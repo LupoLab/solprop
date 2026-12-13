@@ -1,0 +1,483 @@
+# SPDX-FileCopyrightText: 2026 John C. Travers and contributors
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Simulation.from_crystal on an envelope grid (SEP 8 sections 4.9 and 5.5).
+
+Construction moves the grid's carrier to the nearest bin of the frequency lattice and
+builds every table, the launch, the absorber and the simulation on the moved grid; the
+default frame and the launch's pulses stay at the carrier as requested. An envelope
+grid with a narrow temporal collar, a run without a temporal absorber, a product
+margin or a window the products would alias on, a statistic the route refuses there
+and a boundary check other than the default are each refused by name, before any
+table is built. The default statistics drop those the route refuses there, and the
+run has no boundary monitor. A short run through the driver equals the backend's run
+of the same problem.
+
+The grids are built with ``thg=True``: without it the quadratic rule refuses most
+default envelope grids, the 1030 nm one among them. The tolerances, budgets and
+warning levels are test values: SEP 8 Appendix E sets none.
+"""
+
+import dataclasses
+import math
+
+import jaxtyping
+import numpy as np
+import pytest
+
+from backends.crystal_cases import (
+    KERR_TEST_THRESHOLDS,
+    LENGTH,
+    MEDIUM,
+    ORIENTATION,
+    TEST_THRESHOLDS,
+    WAVELENGTH,
+)
+from bounds import gamma
+from builders import one_pole_index, uniaxial_medium
+from sessions.executors import IDENTITY
+from sessions.runs import final_field
+from solprop.backends.node_chunk import crystal_node_bytes
+from solprop.backends.numpy_ref.backend import NumpyRefBackend
+from solprop.backends.session import statistics_unavailable
+from solprop.boundaries import absorber
+from solprop.crystal import (
+    CrystalFrame,
+    CrystalLaunch,
+    construction_memory,
+    frame_group_delay,
+)
+from solprop.driver import Simulation, SimulationSettings
+from solprop.driver import run as driver_run
+from solprop.driver import settings as driver_settings
+from solprop.driver.routes import crystal as crystal_route
+from solprop.exceptions import DriverError
+from solprop.grid import EnvelopeGrid, FieldGrid, LineGrid, PlaneWaveGrid, TimeGrid
+from solprop.monitor import DEFAULT_BOUNDARY_CHECK, BoundaryCheck
+from solprop.output.metadata import _example_metadata
+from solprop.pulses import GaussianPulse, SpatialPulse
+from solprop.stats import StatsSpec, default_spec
+from solprop.stats.catalogue import crystal_refusal
+from solprop.stepper import FixedSchedule, PIController
+from solprop.translate.crystal_assembly import assemble_crystal
+from solprop.translate.crystal_envelope import (
+    carrier_lattice,
+    carrier_samples,
+    collar_qualifies,
+    envelope_support_refusal,
+    moved_grid,
+)
+from solprop.translate.routes import crystal_tables_of
+
+REQUESTED = EnvelopeGrid.from_limits(LENGTH, WAVELENGTH, (5e-7, 2e-6), 1e-13, thg=True)
+"""1030 nm, 500 nm to 2 um, 100 fs: carrier at 40.25 bins, moved by -0.25 of a bin."""
+
+FAR = EnvelopeGrid.from_limits(LENGTH, WAVELENGTH, (6e-7, 1.6e-6), 2e-13, thg=True)
+"""1030 nm, 600 nm to 1.6 um, 200 fs: carrier at 74.42 bins, moved by -0.42 of a bin."""
+
+LINE = LineGrid(300e-6, 64)
+"""A 600 um line of 64 samples, as the field-grid driver tests use."""
+
+KERR = 5e-22
+"""A test value of chi3, m^2/V^2."""
+
+KERR_MEDIUM = uniaxial_medium(1.66, 1.55, MEDIUM.d, chi3=KERR)
+"""MEDIUM with a Kerr term."""
+
+DISPERSIVE = uniaxial_medium(
+    one_pole_index(1.7, 0.1), one_pole_index(1.4, 0.1), MEDIUM.d
+)
+"""MEDIUM's tensor in a normally dispersive crystal (one-pole indices, pole 100 nm)."""
+
+ENVELOPE_DEFAULTS = ("energy", "branch_energy", "mask_shares", "product_margin_share")
+"""The crystal route's default statistics less those it refuses on an envelope grid."""
+
+STEPS = 4
+"""The fixed schedule's uniform steps over LENGTH."""
+
+
+def _settings(**overrides) -> SimulationSettings:
+    # Test values: a stated tolerance, recorded under the fixed schedule.
+    fields = {
+        "backend": "numpy_ref",
+        "controller": PIController(rtol=1e-6, atol=0.0),
+        "n_save": 2,
+        "schedule": FixedSchedule.uniform(0.0, LENGTH, LENGTH / STEPS),
+        "dz_init": LENGTH / STEPS,
+        "dz_max": LENGTH / STEPS,
+    }
+    fields.update(overrides)
+    return SimulationSettings(**fields)
+
+
+def _beam(kind: str):
+    if kind == "plane_wave":
+        return GaussianPulse(wavelength=WAVELENGTH, fwhm=30e-15, energy=1.0)
+    pulse = GaussianPulse(wavelength=WAVELENGTH, fwhm=30e-15, energy=1e-3)
+    return SpatialPulse(pulse, 60e-6)
+
+
+def _envelope(
+    kind: str = "plane_wave", grid: TimeGrid = REQUESTED, medium=MEDIUM, **keywords
+) -> Simulation:
+    """Build a crystal run on `grid` (test values throughout)."""
+    arguments = {
+        "thresholds": TEST_THRESHOLDS,
+        "settings": _settings(),
+        "mask_warning": 1e-3,
+        "launch_budget": 1e-6,
+    }
+    arguments.update(keywords)
+    return Simulation.from_crystal(
+        grid,
+        PlaneWaveGrid() if kind == "plane_wave" else LINE,
+        medium,
+        ORIENTATION,
+        CrystalLaunch.ordinary(_beam(kind)),
+        **arguments,
+    )
+
+
+@pytest.fixture
+def as_production():
+    """Call past the test session's annotation checks, as production calls."""
+    disabled = jaxtyping.config.jaxtyping_disable
+    jaxtyping.config.update("jaxtyping_disable", True)
+    try:
+        yield
+    finally:
+        jaxtyping.config.update("jaxtyping_disable", disabled)
+
+
+@pytest.fixture
+def no_tables(monkeypatch):
+    """Fail if the launch is realised: a refusal must come before any table."""
+
+    def realised(*_args, **_kwargs):
+        raise AssertionError("a table was built before the refusal")
+
+    monkeypatch.setattr(crystal_route, "crystal_launch_state", realised)
+
+
+def test_envelope_cases_hold_their_premises():
+    # Both grids are off the lattice, by a quarter and by four tenths of a bin, and
+    # once moved qualify and hold the quadratic rule; the cubic rule refuses the
+    # first, and with the margin at one half the margin's rule refuses it first.
+    shifts = []
+    for grid in (REQUESTED, FAR):
+        lattice = carrier_lattice(grid)
+        assert not lattice.on_lattice
+        shifts.append(lattice.bin - lattice.mu)
+        moved = moved_grid(grid)
+        assert carrier_lattice(moved).on_lattice
+        assert collar_qualifies(moved)
+        assert envelope_support_refusal(moved, 0.0, 0.5) is None
+    assert -0.3 < shifts[0] < -0.2
+    assert -0.5 < shifts[1] < -0.4
+    moved = moved_grid(REQUESTED)
+    cubic = envelope_support_refusal(moved, KERR, KERR_TEST_THRESHOLDS.product_margin)
+    assert cubic is not None and "for the Kerr term" in cubic
+    margin = envelope_support_refusal(moved, KERR, TEST_THRESHOLDS.product_margin)
+    assert margin is not None and "one half" in margin
+
+
+def test_simulation_holds_the_moved_grid(monkeypatch):
+    # The simulation's grid is the requested one with its carrier on a lattice bin
+    # and the same time axes; the launch, the default absorber and the tables
+    # (their carrier among them) are built on that very object.
+    seen: dict[str, list[object]] = {"launch": [], "collar": [], "assembly": []}
+
+    def spy(name, function, position):
+        def recorded(*args, **kwargs):
+            seen[name].append(args[position])
+            return function(*args, **kwargs)
+
+        return recorded
+
+    for name, owner, attribute, position in (
+        ("launch", crystal_route, "crystal_launch_state", 1),
+        ("collar", driver_settings, "default_collar", 0),
+        ("assembly", crystal_route, "assemble_crystal", 0),
+    ):
+        monkeypatch.setattr(
+            owner, attribute, spy(name, getattr(owner, attribute), position)
+        )
+    simulation = _envelope()
+    grid = simulation.grid
+    assert isinstance(grid, EnvelopeGrid)
+    lattice = carrier_lattice(REQUESTED)
+    mu = grid.omega0 / grid.d_omega
+    assert abs(mu - lattice.bin) <= 1e-9
+    assert grid.d_omega == REQUESTED.d_omega
+    for name in ("t", "t_fine"):
+        assert np.array_equal(getattr(grid, name), getattr(REQUESTED, name))
+    assert (grid.dt, grid.dt_fine) == (REQUESTED.dt, REQUESTED.dt_fine)
+    spec = simulation.crystal
+    assert spec is not None and spec.requested_grid is REQUESTED
+    # The shift the record will state: the moved carrier less the requested one.
+    shift = grid.omega0 - REQUESTED.omega0
+    assert math.isclose(shift, (lattice.bin - lattice.mu) * grid.d_omega, rel_tol=1e-9)
+    assert seen["launch"] and all(one is grid for one in seen["launch"])
+    assert seen["collar"] and all(one is grid for one in seen["collar"])
+    tables = crystal_tables_of(simulation.translate().route)
+    assert tables is not None and tables.carrier is not None
+    assert seen["assembly"] and all(one is grid for one in seen["assembly"])
+    assert np.array_equal(tables.carrier, carrier_samples(grid))
+    # The requested grid's carrier differs from it by a phase ramp of a quarter bin.
+    requested = np.exp(1j * REQUESTED.omega0 * REQUESTED.t_fine)
+    assert np.max(np.abs(tables.carrier - requested)) > 0.1
+
+
+def test_default_frame_reads_the_requested_carrier():
+    # SEP 8 section 5.5: the frame stays at the physical carrier, the requested one.
+    simulation = _envelope()
+    spec = simulation.crystal
+    assert spec is not None
+    assert spec.frame.label == "ordinary"
+    assert spec.frame.wavelength == REQUESTED.reference_wavelength
+    assert simulation.grid.reference_wavelength != REQUESTED.reference_wavelength
+
+
+def test_a_run_keeps_the_requested_carrier_and_its_frame():
+    # A grid moved by 0.42 of a bin in a dispersive crystal. The launch's spectrum is
+    # centred on the requested carrier, not the moved one; the run's frame is the
+    # requested wavelength's group delay, and the run equals, bit for bit, the run
+    # given that frame and differs from the run given the moved wavelength's.
+    simulation = _envelope(grid=FAR, medium=DISPERSIVE)
+    grid = simulation.grid
+    spec = simulation.crystal
+    assert spec is not None
+    # The power spectrum is a Gaussian of rms width 1.6 bins: its sampled centroid
+    # is its centre to within exp(-2 pi^2 1.6^2), 1e-22 of a bin, and the sums'
+    # rounding, gamma(n_omega) of the largest frequency each (measured: 0).
+    power = np.sum(np.abs(spec.launch_state.state[0]) ** 2, axis=0)
+    centroid = float(np.sum(grid.omega * power) / np.sum(power))
+    rounding = 2.0 * gamma(grid.n_omega) * float(np.max(grid.omega))
+    assert abs(centroid - FAR.omega0) <= rounding < 1e-6 * grid.d_omega
+    assert abs(centroid - grid.omega0) >= 0.4 * grid.d_omega
+    margin = TEST_THRESHOLDS.separation_margin
+    requested, moved = (
+        CrystalFrame.branch("ordinary", wavelength=wavelength)
+        for wavelength in (FAR.reference_wavelength, grid.reference_wavelength)
+    )
+    tables = crystal_tables_of(simulation.translate().route)
+    assert tables is not None
+    beta1 = frame_group_delay(
+        requested, DISPERSIVE, ORIENTATION, separation_margin=margin
+    )
+    assert tables.beta1 == beta1
+    other = frame_group_delay(moved, DISPERSIVE, ORIENTATION, separation_margin=margin)
+    assert abs(other - beta1) > 1e-6 * beta1  # the premise: the crystal disperses
+    ends = [
+        np.asarray(one.run().fields("fft")[-1])
+        for one in (
+            simulation,
+            _envelope(grid=FAR, medium=DISPERSIVE, frame=requested),
+            _envelope(grid=FAR, medium=DISPERSIVE, frame=moved),
+        )
+    ]
+    assert np.array_equal(ends[0], ends[1])
+    assert np.max(np.abs(ends[2] - ends[0])) > 1e-3 * np.max(np.abs(ends[0]))
+
+
+NARROW = EnvelopeGrid.from_limits(
+    LENGTH, WAVELENGTH, (5e-7, 2e-6), 1e-13, thg=True, collar_fraction=0.0
+)
+"""REQUESTED without its collar fraction."""
+
+
+def _refusal_cases() -> list[tuple[str, dict, str, str]]:
+    moved = moved_grid(REQUESTED)
+    stats = ("energy", "peak_power_total")
+    cubic = envelope_support_refusal(moved, KERR, KERR_TEST_THRESHOLDS.product_margin)
+    margin = envelope_support_refusal(moved, KERR, TEST_THRESHOLDS.product_margin)
+    assert cubic is not None and margin is not None
+    return [
+        ("no absorber", {"absorber": False}, "absorber", "needs a temporal absorber"),
+        (
+            "no temporal rate",
+            {"absorber": absorber(REQUESTED, temporal=False)},
+            "absorber",
+            "needs a temporal absorber",
+        ),
+        ("narrow collar", {"grid": NARROW}, "grid", "measurement 3"),
+        (
+            "boundary check",
+            {"boundary_check": BoundaryCheck(budget=1e-4)},
+            "boundary_check",
+            "does not run on an envelope grid",
+        ),
+        (
+            "statistic",
+            {"settings": _settings(stats=StatsSpec(names=stats))},
+            "stats",
+            crystal_refusal(stats, "plane_wave", "envelope") or "",
+        ),
+        (
+            "cubic rule",
+            {"medium": KERR_MEDIUM, "thresholds": KERR_TEST_THRESHOLDS},
+            "grid",
+            cubic,
+        ),
+        ("margin", {"medium": KERR_MEDIUM}, "thresholds", margin),
+    ]
+
+
+@pytest.mark.usefixtures("no_tables")
+@pytest.mark.parametrize(
+    ("case", "keywords", "parameter", "text"),
+    _refusal_cases(),
+    ids=[case[0] for case in _refusal_cases()],
+)
+def test_refusals_by_name(case, keywords, parameter, text):
+    # Each refusal names its input and comes before the launch is realised.
+    if case == "narrow collar":
+        assert not collar_qualifies(moved_grid(NARROW))  # the premise
+    with pytest.raises(DriverError) as refused:
+        _envelope(**keywords)
+    assert text in str(refused.value)
+    assert refused.value.parameter == parameter
+
+
+@pytest.mark.usefixtures("as_production", "no_tables")
+def test_a_grid_of_another_type_is_refused_by_name():
+    with pytest.raises(DriverError, match="FieldGrid or an EnvelopeGrid, got Plane"):
+        _envelope(grid=PlaneWaveGrid())  # pyright: ignore[reportArgumentType]
+
+
+def test_default_statistics_on_an_envelope_grid():
+    # The route's defaults less those it refuses there, and no boundary monitor.
+    simulation = _envelope()
+    stats = simulation.settings.stats
+    assert stats is not None and stats.names == ENVELOPE_DEFAULTS
+    assert simulation.settings.boundary_check is None
+    assert simulation._boundary_monitor() is None  # pyright: ignore[reportPrivateUsage]
+    # The default check given explicitly is the default.
+    given = _envelope(boundary_check=BoundaryCheck())
+    assert given.settings.boundary_check is None
+
+
+def test_assigned_settings_on_an_envelope_grid():
+    # Settings assigned to an envelope simulation are resolved as the constructor's.
+    simulation = _envelope()
+    simulation.settings = _settings()
+    stats = simulation.settings.stats
+    assert stats is not None and stats.names == ENVELOPE_DEFAULTS
+    assert simulation.settings.boundary_check is None
+    assert simulation._boundary_monitor() is None  # pyright: ignore[reportPrivateUsage]
+    names = ("energy", "peak_power_total")
+    with pytest.raises(DriverError) as refused:
+        simulation.settings = _settings(stats=StatsSpec(names=names))
+    assert str(refused.value) == crystal_refusal(names, "plane_wave", "envelope")
+    with pytest.raises(DriverError, match="does not run on an envelope grid"):
+        simulation.settings = _settings(boundary_check=BoundaryCheck(budget=1e-4))
+
+
+def test_memory_check_counts_the_envelope_buffers(monkeypatch):
+    # The bound on an envelope grid is the field formula's rows plus one node of the
+    # pass's chunk of its kind and the n_to complex carrier: refused one byte below
+    # it, admitted at it; the report prints the same figure.
+    moved = moved_grid(REQUESTED)
+    rows = construction_memory(n_columns=1, n_omega=moved.n_omega).total
+    extra = crystal_node_bytes(moved.n_to, "envelope") + 16 * moved.n_to
+    assert extra > crystal_node_bytes(moved.n_to) > 0
+    expected = rows + extra
+    monkeypatch.setattr(crystal_route, "_memory_limit", lambda: expected - 1)
+    with pytest.raises(DriverError, match=rf"\({expected} B\)") as refused:
+        _envelope()
+    assert f"n_to = {moved.n_to}" in str(refused.value)
+    monkeypatch.setattr(crystal_route, "_memory_limit", lambda: expected)
+    simulation = _envelope()
+    spec = simulation.crystal
+    assert spec is not None and spec.memory_limit == expected
+    assert simulation.crystal_report().memory == expected
+
+
+FIELD = FieldGrid.from_limits(LENGTH, WAVELENGTH, (5e-7, 2e-6), 1e-13)
+"""The field-grid driver tests' grid."""
+
+
+def test_field_grid_construction_unchanged(monkeypatch):
+    # On a field grid nothing moves and nothing is reduced: the grid as given, the
+    # route's default statistics and boundary check, and the memory bound the rows'
+    # alone.
+    simulation = _envelope(grid=FIELD)
+    assert simulation.grid is FIELD
+    spec = simulation.crystal
+    assert spec is not None and spec.requested_grid is None
+    assert (spec.frame.label, spec.frame.wavelength) == ("ordinary", WAVELENGTH)
+    stats = simulation.settings.stats
+    assert stats is not None and stats.names == default_spec("crystal").names
+    assert simulation.settings.boundary_check == DEFAULT_BOUNDARY_CHECK
+    assert simulation._boundary_monitor() is not None  # pyright: ignore[reportPrivateUsage]
+    rows = construction_memory(n_columns=1, n_omega=FIELD.n_omega).total
+    monkeypatch.setattr(crystal_route, "_memory_limit", lambda: rows)
+    assert _envelope(grid=FIELD).crystal is not None
+    monkeypatch.setattr(crystal_route, "_memory_limit", lambda: rows - 1)
+    with pytest.raises(DriverError, match=rf"\({rows} B\)"):
+        _envelope(grid=FIELD)
+
+
+def test_the_run_gate_refuses_an_envelope_statistic_first():
+    # The driver's first door reads the grid's kind: a statistic the route refuses on
+    # an envelope grid stops there, with the text the backend's door would give.
+    simulation = _envelope()
+    problem = simulation.translate()
+    assert problem.grid_kind == "envelope"
+    names = ("energy", "peak_power_total")
+    later = statistics_unavailable(problem, list(names))
+    assert later is not None and later == crystal_refusal(
+        names, "plane_wave", "envelope"
+    )
+    record = dataclasses.replace(
+        _example_metadata(), simulation_kind="crystal", crystal={"kind": "cartesian"}
+    )
+    with pytest.raises(DriverError) as refused:
+        driver_run._refuse_unrunnable(  # pyright: ignore[reportPrivateUsage]
+            problem,
+            simulation.run_request(),
+            StatsSpec(names=names),
+            0,
+            1,
+            metadata=record,
+        )
+    assert str(refused.value) == later
+
+
+@pytest.mark.parametrize("kind", ["plane_wave", "line"])
+def test_a_driver_run_equals_the_backend_run(kind):
+    # The driver's run of an envelope crystal equals, bit for bit, the reference
+    # backend's run of the problem assembled straight from the same inputs on the
+    # moved grid; the premise, that the run changed the launch, is asserted.
+    simulation = _envelope(kind)
+    output = simulation.run()
+    settings, spec = simulation.settings, simulation.crystal
+    assert spec is not None
+    problem, request = assemble_crystal(
+        simulation.grid,
+        PlaneWaveGrid() if kind == "plane_wave" else LINE,
+        MEDIUM,
+        ORIENTATION,
+        spec.launch_state.state,
+        frame=spec.frame,
+        thresholds=TEST_THRESHOLDS,
+        controller=PIController(rtol=1e-6, atol=0.0),
+        save_planes=np.asarray(settings.save_planes),
+        dz_max=LENGTH / STEPS,
+        dz_init=LENGTH / STEPS,
+        dz_min=settings.dz_min,
+        schedule=settings.schedule,
+        absorber=settings.absorber,
+        absorber_scheme=settings.absorber_scheme or "nonlinear",
+        spatial_absorber=spec.spatial_absorber,
+        stats_spec=settings.stats,
+    )
+    backend = NumpyRefBackend(problem, request, grid=simulation.grid)
+    backend.workspace.bind_crystal_statistics(mask_warning=1e-3)
+    end = final_field(backend, problem, request, export=IDENTITY)
+    ours = np.asarray(output.fields("fft")[-1])
+    assert np.array_equal(ours, end)
+    scale = float(np.max(np.abs(end)))
+    assert np.max(np.abs(end - spec.launch_state.state)) > 1e-3 * scale
+    assert set(ENVELOPE_DEFAULTS) <= set(output.stat_names)

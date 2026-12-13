@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, cast
 import numpy as np
 
 from solprop._display import Displayed, engineering, line
+from solprop.backends.node_chunk import crystal_node_bytes
 from solprop.boundaries import Absorber, SpatialAbsorber
 from solprop.constants import C
 from solprop.crystal import (
@@ -65,21 +66,35 @@ from solprop.driver.settings import (
     _spatial_settings,
 )
 from solprop.exceptions import CrystalError, DriverError, ExecutorError
-from solprop.grid import FieldGrid, FreeGrid, LineGrid, PlaneWaveGrid, TimeGrid
+from solprop.grid import (
+    EnvelopeGrid,
+    FieldGrid,
+    FreeGrid,
+    LineGrid,
+    PlaneWaveGrid,
+    TimeGrid,
+)
 from solprop.monitor import DEFAULT_BOUNDARY_CHECK, BoundaryCheck
-from solprop.stats import default_spec
+from solprop.stats import StatsSpec, default_spec
+from solprop.stats.catalogue import crystal_refusal
 from solprop.stepper.controller import PIController
 from solprop.stepper.multistep import Multistep
 from solprop.stepper.runge_kutta import RungeKutta
 from solprop.stepper.tableau import DOPRI5
 from solprop.translate.crystal import BranchTables, degeneracy_cone
 from solprop.translate.crystal_assembly import assemble_crystal, kerr_support_refusal
+from solprop.translate.crystal_envelope import (
+    QUALIFIED_COLLAR_FRACTION,
+    collar_qualifies,
+    envelope_support_refusal,
+    moved_grid,
+)
 from solprop.translate.crystal_launch import (
     LaunchState,
     crystal_launch_state,
     launch_budget_refusal,
 )
-from solprop.translate.masks import AbsorberScheme, build_masks
+from solprop.translate.masks import AbsorberScheme, build_masks, temporal_rates
 from solprop.translate.problem import PropagationProblem, Translation
 from solprop.translate.routes import crystal_tables_of, route_name
 
@@ -268,6 +283,13 @@ class CrystalSpec:
         Why the limit was unknown (the memory query's failure, or the non-positive
         value it returned); empty when it was known. By default, that the
         specification was not built by construction's memory check.
+    requested_grid : solprop.grid.EnvelopeGrid or None
+        On an envelope grid, the grid as given, before construction moved its carrier
+        onto the frequency lattice (SEP 8 section 5.5): the simulation's grid is the
+        moved one, and the shift of the carrier is ``grid.omega0 -
+        requested_grid.omega0``, at most half a bin, and zero for a grid already on
+        the lattice, which is kept as given. The default frame was resolved at its
+        reference wavelength. ``None`` (the default) on a field grid.
     """
 
     space: PlaneWaveGrid | LineGrid | FreeGrid
@@ -285,6 +307,7 @@ class CrystalSpec:
     )
     memory_limit: int | None = None
     memory_unknown: str = "the specification was not built by Simulation.from_crystal"
+    requested_grid: EnvelopeGrid | None = None
 
 
 @dataclass(frozen=True)
@@ -1154,6 +1177,30 @@ def _read_limit() -> tuple[int | None, str]:
     return limit, ""
 
 
+def _envelope_bytes(grid: TimeGrid) -> int:
+    """Return what an envelope grid's pass holds beside the per-sample rows, bytes.
+
+    One node of the pass's chunk on the fine time grid, of its kind
+    (:func:`~solprop.backends.node_chunk.crystal_node_bytes`), and the tables' carrier,
+    ``n_to`` complex128: a chunk holds at least one node, and the carrier is held
+    whole. Zero on a field grid, whose bound is the rows' alone.
+    """
+    if not isinstance(grid, EnvelopeGrid):
+        return 0
+    return crystal_node_bytes(grid.n_to, "envelope") + 16 * grid.n_to
+
+
+def _held_memory(space: PlaneWaveGrid | FreeGrid, grid: TimeGrid) -> int:
+    """Return the lower bound on what a crystal run holds, bytes (SEP 8 section 6.8).
+
+    :func:`~solprop.crystal.memory.construction_memory`'s total, plus on an envelope
+    grid :func:`_envelope_bytes`: the one the memory check compares and the report
+    prints.
+    """
+    memory = construction_memory(n_columns=space.n_columns, n_omega=grid.n_omega)
+    return memory.total + _envelope_bytes(grid)
+
+
 def _check_memory(
     space: PlaneWaveGrid | FreeGrid, grid: TimeGrid
 ) -> tuple[int | None, str]:
@@ -1163,16 +1210,23 @@ def _check_memory(
     unknown (:func:`_read_limit`), when the check was skipped.
     """
     memory = construction_memory(n_columns=space.n_columns, n_omega=grid.n_omega)
+    total = _held_memory(space, grid)
     limit, unknown = _read_limit()
-    if limit is None or memory.total <= limit:
+    if limit is None or total <= limit:
         return limit, unknown
     rows = ", ".join(
         f"{name} {size // memory.samples} B per sample ({_bytes_text(size)})"
         for name, size in memory.held[:2]
     )
+    fine = _envelope_bytes(grid)
+    if fine:
+        rows += (
+            f"; on the envelope grid one node of the pass and the carrier, "
+            f"{_bytes_text(fine)} on n_to = {grid.n_to} fine samples"
+        )
     msg = (
-        f"the crystal run would hold at least {_bytes_text(memory.total)} "
-        f"({memory.total} B) on {_columns_text(space.n_columns)} x {grid.n_omega} "
+        f"the crystal run would hold at least {_bytes_text(total)} "
+        f"({total} B) on {_columns_text(space.n_columns)} x {grid.n_omega} "
         f"frequency bins = {memory.samples} samples, more than this machine's memory "
         "limit of "
         f"{_bytes_text(limit)} ({limit} B; the least of the physical memory, the "
@@ -1388,7 +1442,6 @@ def crystal_report(
     grid = simulation.grid
     index, parts, note, factor = _feedback(spec, grid, static)
     chi3, source, kerr = _kerr(spec, grid)
-    held = construction_memory(n_columns=spec.space.n_columns, n_omega=grid.n_omega)
     tables = crystal_tables_of(simulation.translate().route)
     assert tables is not None  # a crystal simulation translates to the crystal route
     active = build_masks(grid).active_mask
@@ -1417,7 +1470,7 @@ def crystal_report(
         kind=crystal_kind_name(spec.space),
         thresholds=spec.thresholds,
         launch_budget=spec.launch_budget,
-        memory=held.total,
+        memory=_held_memory(spec.space, grid),
         memory_limit=spec.memory_limit,
         memory_unknown=spec.memory_unknown,
         kerr_chi3=chi3,
@@ -1700,18 +1753,15 @@ def _refuse_input_types(given: Mapping[str, object], frame: object) -> None:
 
 
 def _refuse_inputs(
-    grid: TimeGrid,
+    grid: object,
     space: object,
-    medium: CrystalMedium,
     launch: object,
     spatial_absorber: object,
-    *,
-    thresholds: CrystalThresholds,
 ) -> None:
-    """Refuse a grid, a medium, a launch or a boundary the crystal route cannot take.
+    """Refuse a grid, a launch or a boundary of a type the crystal route cannot take.
 
-    With a nonzero ``chi3``, also grids or a product margin its Kerr term cannot run
-    on (:func:`~solprop.translate.crystal_assembly.kerr_support_refusal`).
+    By type alone, before anything reads them: the annotations do not stop a radial
+    grid at run time. The rules on what the grids hold are :func:`_refuse_support`'s.
     """
     if not isinstance(space, PlaneWaveGrid | FreeGrid):
         msg = (
@@ -1719,10 +1769,10 @@ def _refuse_inputs(
             f"got {type(space).__name__}"
         )
         raise DriverError(msg, parameter="space")
-    if not isinstance(grid, FieldGrid):
+    if not isinstance(grid, FieldGrid | EnvelopeGrid):
         msg = (
-            f"the crystal route runs on a FieldGrid; an envelope grid "
-            f"({type(grid).__name__}) waits for SEP 8 Phase 2"
+            "the crystal route runs on a FieldGrid or an EnvelopeGrid, got "
+            f"{type(grid).__name__}"
         )
         raise DriverError(msg, parameter="grid")
     if not isinstance(launch, CrystalLaunch):
@@ -1736,7 +1786,38 @@ def _refuse_inputs(
             f"transverse axis: give none, got {spatial_absorber!r}"
         )
         raise DriverError(msg, parameter="spatial_absorber")
-    reason = kerr_support_refusal(grid, medium.chi3, thresholds.product_margin)
+
+
+def _refuse_support(
+    grid: TimeGrid, medium: CrystalMedium, thresholds: CrystalThresholds
+) -> None:
+    """Refuse a grid or a product margin the crystal route's products cannot run on.
+
+    On a field grid, with a nonzero ``chi3``: the Kerr term's rules
+    (:func:`~solprop.translate.crystal_assembly.kerr_support_refusal`). On an envelope
+    grid, the moved one: a temporal collar narrower than the qualified one
+    (:func:`~solprop.translate.crystal_envelope.collar_qualifies`), then the product
+    margin and the temporal rules of
+    :func:`~solprop.translate.crystal_envelope.envelope_support_refusal`.
+    """
+    if isinstance(grid, EnvelopeGrid):
+        if not collar_qualifies(grid):
+            window = grid.n_to * grid.dt_fine
+            msg = (
+                "the envelope grid's temporal collar is "
+                f"{grid.t_collar.width_low!r} s wide below the window and "
+                f"{grid.t_collar.width_high!r} s above it, in a window n_to dt_fine = "
+                f"{window!r} s: the crystal route on an envelope grid needs each side "
+                f"at least {QUALIFIED_COLLAR_FRACTION:g} of the window, "
+                f"{QUALIFIED_COLLAR_FRACTION * window!r} s, the collar its products "
+                "were measured with (SEP 8 section 4.9; Part II, Phase 0 report, "
+                "measurement 3); build the grid with the default collar_fraction"
+            )
+            raise DriverError(msg, parameter="grid")
+        reason = envelope_support_refusal(grid, medium.chi3, thresholds.product_margin)
+    else:
+        assert isinstance(grid, FieldGrid)  # _refuse_inputs refused the rest
+        reason = kerr_support_refusal(grid, medium.chi3, thresholds.product_margin)
     if reason is not None:
         # The temporal rule's remedy is the grid, the one-half rule's the margin.
         temporal = reason.startswith("insufficient temporal product support")
@@ -1795,17 +1876,28 @@ def resolved_settings(
     with ``auto_init`` cleared, since the crystal translation has no start-up rule
     and starts at ``dz_init`` (the default first step when it was ``None``); then
     :func:`refuse_settings` again, on what a keyword added (a boundary check asking
-    for a transverse edge), and the plane wave's refusal of a spatial absorber.
+    for a transverse edge), and the plane wave's refusal of a spatial absorber; on an
+    envelope grid, last, its own refusals and reductions, below.
     Settings already resolved are returned as they are, so settings assigned to a
     crystal simulation give the same simulation, record and run as the same
     settings passed to the constructor.
+
+    On an envelope grid the statistics named by default are ``energy``,
+    ``branch_energy``, ``mask_shares`` and ``product_margin_share``:
+    ``default_spec("crystal")`` less those the route refuses there
+    (:data:`~solprop.stats.catalogue.CRYSTAL_ENVELOPE_REFUSED`); an explicit one the
+    route refuses is refused by name; the default boundary check (equal to
+    :data:`~solprop.monitor.DEFAULT_BOUNDARY_CHECK`) is dropped, the run having no
+    boundary monitor there, and any other is refused; and a temporal absorber is
+    required.
 
     Parameters
     ----------
     settings : SimulationSettings
         The settings as given.
     grid : solprop.grid.TimeGrid
-        The field grid, which sizes the default collar and the run's length.
+        The run's time grid (on an envelope grid, the moved one), which sizes the
+        default collar and the run's length.
     space : solprop.grid.PlaneWaveGrid, LineGrid or FreeGrid
         The transverse grid.
     absorber, absorber_scheme, boundary_check, spatial_absorber : optional
@@ -1820,7 +1912,9 @@ def resolved_settings(
     ------
     DriverError
         As :func:`refuse_settings`, for ``absorber=False`` in the settings, or for a
-        spatial absorber on the plane wave.
+        spatial absorber on the plane wave; on an envelope grid, for a statistic the
+        route refuses there, a run without a temporal absorber, or a boundary check
+        other than the default.
     """
     refuse_settings(settings)
     if settings.absorber is False:
@@ -1833,7 +1927,7 @@ def resolved_settings(
         )
         raise DriverError(msg, parameter="absorber")
     if settings.stats is None:
-        settings = dataclasses.replace(settings, stats=default_spec("crystal"))
+        settings = dataclasses.replace(settings, stats=_default_statistics(grid))
     settings = settings.with_boundaries(
         grid,
         absorber=absorber,
@@ -1854,6 +1948,78 @@ def resolved_settings(
             f"transverse axis: give none, got {settings.spatial_absorber!r}"
         )
         raise DriverError(msg, parameter="spatial_absorber")
+    if isinstance(grid, EnvelopeGrid):
+        return _envelope_settings(settings, space)
+    return settings
+
+
+_ENVELOPE_STATISTICS: Final = (
+    "energy",
+    "branch_energy",
+    "mask_shares",
+    "product_margin_share",
+)
+"""The statistics a crystal run on an envelope grid records when its settings name none.
+
+``default_spec("crystal")`` less the statistics an envelope grid refuses
+(:data:`~solprop.stats.catalogue.CRYSTAL_ENVELOPE_REFUSED`): the peak power and the
+absorbed power and energy."""
+
+
+def _default_statistics(grid: TimeGrid) -> StatsSpec:
+    """Return the statistics of a crystal run whose settings name none, by grid kind."""
+    if isinstance(grid, EnvelopeGrid):
+        return StatsSpec(names=_ENVELOPE_STATISTICS)
+    return default_spec("crystal")
+
+
+def _statistics_kind(
+    space: PlaneWaveGrid | LineGrid | FreeGrid,
+) -> Literal["plane_wave", "line", "cartesian"]:
+    """Return the crystal kind a transverse grid makes, as the statistics name it."""
+    if isinstance(space, PlaneWaveGrid):
+        return "plane_wave"
+    return "line" if isinstance(space, LineGrid) else "cartesian"
+
+
+def _envelope_settings(
+    settings: SimulationSettings, space: PlaneWaveGrid | LineGrid | FreeGrid
+) -> SimulationSettings:
+    """Refuse or reduce resolved settings an envelope grid's crystal run cannot take.
+
+    On resolved settings, so that settings assigned later take the same path: a
+    statistic the route refuses on an envelope grid, named
+    (:func:`~solprop.stats.catalogue.crystal_refusal`); no temporal absorber
+    (``absorber=False``, or an absorber with no temporal rate), which the envelope
+    products need (SEP 8 section 4.9); the default boundary check, which the run
+    drops, since the crystal route runs no boundary monitor on an envelope grid; any
+    other boundary check, refused by name.
+    """
+    stats = cast("StatsSpec", settings.stats)
+    refusal = crystal_refusal(
+        [*stats.names, *stats.periodic], _statistics_kind(space), "envelope"
+    )
+    if refusal is not None:
+        raise DriverError(refusal, parameter="stats")
+    if temporal_rates(settings.absorber)[0] is None:
+        msg = (
+            "the crystal route on an envelope grid needs a temporal absorber in its "
+            "temporal collar, the absorber its products were measured with (SEP 8 "
+            "section 4.9); absorber=False, or an absorber whose temporal rates are "
+            "all zero, leaves none: leave absorber at its default, or pass "
+            "solprop.boundaries.absorber(grid)"
+        )
+        raise DriverError(msg, parameter="absorber")
+    check = settings.boundary_check
+    if check == DEFAULT_BOUNDARY_CHECK:
+        return dataclasses.replace(settings, boundary_check=None)
+    if check is not None:
+        msg = (
+            f"boundary_check = {check!r} asks for the boundary monitor, which the "
+            "crystal route does not run on an envelope grid: leave boundary_check at "
+            "its default, which an envelope run drops, or give None"
+        )
+        raise DriverError(msg, parameter="boundary_check")
     return settings
 
 
@@ -1869,7 +2035,7 @@ def adopted_settings(
     settings : SimulationSettings
         The settings assigned.
     grid : solprop.grid.TimeGrid
-        The simulation's field grid.
+        The simulation's time grid (on an envelope grid, the moved one).
 
     Returns
     -------
@@ -1910,10 +2076,13 @@ def from_crystal_body(  # noqa: PLR0917 - called positionally, as the constructo
 ) -> "Simulation":
     """Build a crystal simulation: the body of ``Simulation.from_crystal``.
 
-    In order: the refusals, before any table is built; the frame, defaulted to the
-    launch's branch at the grid's reference wavelength for a launch of one labelled
-    member; the statistics, ``default_spec("crystal")`` when the settings name none;
-    the boundary keywords, the default collars and the route's row; the memory
+    In order: the refusals of a type; on an envelope grid, the move of its carrier to
+    the nearest bin of the frequency lattice
+    (:func:`~solprop.translate.crystal_envelope.moved_grid`, SEP 8 section 5.5), the
+    grid everything after is built on; the refusals of the grids' rules, before any
+    table is built; the settings as :func:`resolved_settings` resolves them; the
+    frame, defaulted to the launch's branch at the reference wavelength of the grid
+    as given (before the move) for a launch of one labelled member; the memory
     check, which refuses a run whose lower bound on held memory
     (:func:`~solprop.crystal.memory.construction_memory`) exceeds the machine's limit,
     and is skipped when the limit is unknown (the query fails or returns 0 B or
@@ -1927,7 +2096,9 @@ def from_crystal_body(  # noqa: PLR0917 - called positionally, as the constructo
     cls : type
         :class:`~solprop.driver.simulation.Simulation`, or a subclass.
     grid : solprop.grid.TimeGrid
-        The field grid.
+        The time grid: a field grid, or an envelope grid whose temporal collar
+        qualifies (:func:`~solprop.translate.crystal_envelope.collar_qualifies`), run
+        with its temporal absorber on the reference backend.
     space : solprop.grid.PlaneWaveGrid, LineGrid or FreeGrid
         The transverse grid.
     medium : solprop.crystal.CrystalMedium
@@ -1971,13 +2142,21 @@ def from_crystal_body(  # noqa: PLR0917 - called positionally, as the constructo
         multistep integrator, a setting the route does not take (the polarisation
         taper among them), a boundary check asking for a transverse edge, a
         `medium`, `orientation`, `thresholds`, `settings` or `frame` of the wrong
-        type, a plane-wave spatial absorber, an envelope, radial or planar
-        grid, a missing frame, a bad `mask_warning` or `launch_budget`; with a
-        nonzero ``chi3``, a fine Nyquist bin not above twice the highest active bin
-        or a product margin of one half or more
-        (:func:`~solprop.translate.crystal_assembly.kerr_support_refusal`); a run whose
+        type, a plane-wave spatial absorber, a radial or planar grid, a missing
+        frame, a bad `mask_warning` or `launch_budget`; with a nonzero ``chi3`` on a
+        field grid, a fine Nyquist bin not above twice the highest active bin or a
+        product margin of one half or more
+        (:func:`~solprop.translate.crystal_assembly.kerr_support_refusal`); on an
+        envelope grid, a temporal collar narrower than the qualified one, the
+        temporal rules and the margin of
+        :func:`~solprop.translate.crystal_envelope.envelope_support_refusal`, a
+        statistic the route refuses there, no temporal absorber, or a boundary check
+        other than the default (:func:`resolved_settings`); a run whose
         lower bound on held memory exceeds the machine's memory limit, naming both
         and the sample count; then an optic axis inside the cone.
+    GridError
+        As :func:`~solprop.translate.crystal_envelope.moved_grid`: an envelope grid
+        whose carrier lies nearer lattice bin 0 than bin 1.
     TranslationError
         As :func:`~solprop.translate.crystal_launch.crystal_launch_state`: a member
         on the plane wave with no light on the mask, among others.
@@ -1998,7 +2177,14 @@ def from_crystal_body(  # noqa: PLR0917 - called positionally, as the constructo
         },
         frame,
     )
-    _refuse_inputs(grid, space, medium, launch, spatial_absorber, thresholds=thresholds)
+    _refuse_inputs(grid, space, launch, spatial_absorber)
+    # The run's grid: an envelope grid's carrier moved onto the frequency lattice
+    # (SEP 8 section 5.5); every table, the launch and the simulation are built on it.
+    # The default frame below reads the grid as given.
+    requested = grid if isinstance(grid, EnvelopeGrid) else None
+    if requested is not None:
+        grid = moved_grid(requested)
+    _refuse_support(grid, medium, thresholds)
     level = _checked_level(mask_warning)
     _check_budget(launch_budget)
     settings = resolved_settings(
@@ -2011,7 +2197,9 @@ def from_crystal_body(  # noqa: PLR0917 - called positionally, as the constructo
         spatial_absorber=spatial_absorber,
     )
     if frame is None:
-        frame = _default_frame(launch, grid)
+        # At the physical carrier, the requested one: a frame at the moved carrier
+        # would delay every output by beta2 times the shift times the length.
+        frame = _default_frame(launch, grid if requested is None else requested)
     memory_limit, memory_unknown = _check_memory(space, grid)
     try:
         realised, tables = crystal_launch_state(
@@ -2049,6 +2237,7 @@ def from_crystal_body(  # noqa: PLR0917 - called positionally, as the constructo
         ),
         memory_limit=memory_limit,
         memory_unknown=memory_unknown,
+        requested_grid=requested,
     )
     simulation = cls(
         grid,
@@ -2074,7 +2263,7 @@ def from_crystal_body(  # noqa: PLR0917 - called positionally, as the constructo
 
 def crystal_translation(
     spec: CrystalSpec,
-    grid: FieldGrid,
+    grid: TimeGrid,
     field0: np.ndarray,
     settings: SimulationSettings,
 ) -> Translation:
@@ -2094,8 +2283,9 @@ def crystal_translation(
     ----------
     spec : CrystalSpec
         The crystal, its grids, frame, thresholds and resolved transverse boundary.
-    grid : solprop.grid.FieldGrid
-        The field grid.
+    grid : solprop.grid.TimeGrid
+        The simulation's grid: a field grid, or an envelope grid with its carrier on
+        the frequency lattice.
     field0 : numpy.ndarray
         The launch's branch amplitudes, complex128, ``(n_columns, 2, n_omega)``,
         equal-flux V/m, kernel convention.
@@ -2129,7 +2319,7 @@ def crystal_translation(
 
 def _assembled(
     spec: CrystalSpec,
-    grid: FieldGrid,
+    grid: TimeGrid,
     field0: np.ndarray,
     settings: SimulationSettings,
     handed: tuple[BranchTables, tuple[object, ...]] | None,

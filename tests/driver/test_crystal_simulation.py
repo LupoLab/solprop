@@ -522,7 +522,13 @@ def test_from_crystal_refuses_inputs():
     launch = CrystalLaunch.ordinary(pulse)
     envelope = EnvelopeGrid.from_limits(1e-4, WAVELENGTH, (5e-7, 2e-6), 1e-13)
     cases = [
-        ((envelope, PlaneWaveGrid(), MEDIUM, launch), {}, "waits for SEP 8 Phase 2"),
+        # No oversampling: the quadratic rule of an envelope grid refuses it.
+        (
+            (envelope, PlaneWaveGrid(), MEDIUM, launch),
+            {},
+            "insufficient temporal product support on an envelope grid under the "
+            "quadratic rule",
+        ),
         ((GRID, RadialGrid(3e-4, 16), MEDIUM, launch), {}, "got RadialGrid"),
         ((GRID, PlanarGrid.__new__(PlanarGrid), MEDIUM, launch), {}, "got PlanarGrid"),
         ((GRID, PlaneWaveGrid(), MEDIUM, pulse), {}, "must be a CrystalLaunch"),

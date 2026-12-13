@@ -1008,6 +1008,7 @@ def _refuse_unrunnable(
             general_modal=problem.transform.modal_tables is not None,
             coupled_flow=problem.linear.coupled_flow is not None,
         ),
+        grid_kind=problem.grid_kind,
     )
     if refusal is not None:
         raise DriverError(refusal)
