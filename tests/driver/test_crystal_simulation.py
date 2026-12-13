@@ -392,6 +392,12 @@ def _trap() -> SimulationSettings:
         (lambda: _settings(shock=False), "settings.shock = False"),
         (lambda: _settings(step_planes=2), "settings.step_planes = 2"),
         (lambda: _settings(auto_init=True), "settings.auto_init = True"),
+        # The free-space aperture and the index planes of SEP 57 have no crystal use.
+        (
+            lambda: _settings(nonlinear_aperture=0.5),
+            "settings.nonlinear_aperture = 0.5",
+        ),
+        (lambda: _settings(index_planes=1e-4), "settings.index_planes = 0.0001"),
     ],
     ids=[
         "native",
@@ -404,6 +410,8 @@ def _trap() -> SimulationSettings:
         "shock",
         "step-planes",
         "auto-init",
+        "nonlinear-aperture",
+        "index-planes",
     ],
 )
 def test_from_crystal_refuses_settings(settings, match):
@@ -520,7 +528,9 @@ def test_every_taken_setting_reaches_the_request():
 def test_from_crystal_refuses_inputs():
     pulse = _beam("plane_wave")
     launch = CrystalLaunch.ordinary(pulse)
-    envelope = EnvelopeGrid.from_limits(1e-4, WAVELENGTH, (5e-7, 2e-6), 1e-13)
+    # An explicit ffac of 2 keeps the coarse grid whole (the default, 4, oversamples).
+    envelope = EnvelopeGrid.from_limits(1e-4, WAVELENGTH, (5e-7, 2e-6), 1e-13, ffac=2.0)
+    assert envelope.n_to == envelope.n_t
     cases = [
         # No oversampling: the quadratic rule of an envelope grid refuses it.
         (

@@ -169,10 +169,15 @@ _UNTAKEN: Final[Mapping[str, tuple[object, str]]] = {
     "evanescent_rate": (None, "the crystal route fixes its evanescent rate"),
     "adiabatic_accuracy": (None, "a crystal does not vary along z"),
     "tdse_execution": (None, "a crystal has no TDSE response"),
+    "nonlinear_aperture": (
+        None,
+        "the crystal prefactor is the route's own and has no transverse aperture",
+    ),
+    "index_planes": (None, "a crystal medium has no transverse index profile"),
 }
 """The settings the crystal translation does not take: their defaults, and why.
 
-Each must be left at its default, or :func:`from_crystal_body` refuses it by name
+Each must be left at its default, or :func:`from_crystal` refuses it by name
 rather than dropping it."""
 
 _NO_TOLERANCE = (
