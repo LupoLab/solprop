@@ -73,10 +73,16 @@ from solprop.translate.stage import terms
 
 solprop_native = pytest.importorskip("solprop_native")
 
-from solprop_native import NativeBackend, _core, backend  # noqa: E402
+from solprop_native import (  # noqa: E402
+    NativeBackend,
+    _core,  # pyright: ignore[reportMissingImports, reportMissingModuleSource]
+    backend,
+)
 from solprop_native import _lowering as lowering  # noqa: E402
 from solprop_native import session as native_session  # noqa: E402
-from solprop_native._core import _testing  # noqa: E402
+from solprop_native._core import (  # noqa: E402  # pyright: ignore[reportMissingImports, reportMissingModuleSource]
+    _testing,
+)
 from solprop_native._lowering import (  # noqa: E402
     _lower,  # pyright: ignore[reportPrivateUsage]
     _LowerPlan,  # pyright: ignore[reportPrivateUsage]

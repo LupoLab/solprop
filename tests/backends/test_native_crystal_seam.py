@@ -55,7 +55,9 @@ from solprop.translate.stage import terms
 
 solprop_native = pytest.importorskip("solprop_native")
 
-from solprop_native import _core  # noqa: E402 - after the importorskip
+from solprop_native import (  # noqa: E402 - after the importorskip
+    _core,  # pyright: ignore[reportMissingImports, reportMissingModuleSource]
+)
 from solprop_native._device import native_node_chunk  # noqa: E402
 from solprop_native._lowering import (  # noqa: E402
     _lower,  # pyright: ignore[reportPrivateUsage]
