@@ -17,10 +17,9 @@ from bounds import EPS
 from convergence_records import Column, Study, record
 from solprop import fourier
 from solprop._ownership import is_held
-from solprop.boundaries import SPLIT_RATE_BUCKETS
 from solprop.constants import C
 from solprop.exceptions import TranslationError
-from solprop.grid import EnvelopeGrid, FieldGrid, FreeGrid
+from solprop.grid import EnvelopeGrid, FieldGrid
 from solprop.linear import (
     DEFAULT_LOSS_POLICY,
     Frame,
@@ -40,10 +39,7 @@ from solprop.profiles import (
     PressureGradient,
 )
 from solprop.pulses import GaussianPulse
-from solprop.spatial import SpatialDispersion, SpatialMedium
 from solprop.translate.chebyshev import DEFAULT_TOL, PiecewiseChebyshev
-from solprop.translate.coupled import CoupledFlowTables
-from solprop.translate.free import free_operators
 from solprop.translate.linop import (
     DEFAULT_MARGIN,
     ROUNDOFF_SAFETY,
@@ -62,7 +58,6 @@ from solprop.translate.linop import (
     tabulate,
     unitary_phase,
     verify_phi,
-    walk_off_buckets,
 )
 
 # The active band runs from twice the longest requested wavelength to a tenth below the
@@ -1344,111 +1339,3 @@ def test_a_z_table_has_no_fixed_terms_to_weight(gradient_table, gradient_z_table
     )
     with pytest.raises(TranslationError, match="fixed terms to weight"):
         rate_weights(gradient_z_table, 0.1)
-
-
-# The docstring example of walk_off_buckets, with its result stored from the function
-# before the admitted mask was added: a quadratic phase about 2e15 rad/s, in run-length
-# pairs (bucket, count) up to the reference bin, which is in the slowest bucket, and
-# mirrored above it.
-_WALK_OFF_RUNS = (
-    (52, 7), (53, 14), (54, 12), (55, 10), (56, 8), (57, 8), (58, 6), (59, 5),
-    (60, 5), (61, 4), (62, 3), (63, 3), (64, 2), (65, 2), (66, 2), (67, 1), (68, 1),
-    (69, 2), (71, 1), (72, 1), (74, 1), (76, 1), (81, 1),
-)  # fmt: skip
-_WALK_OFF_FASTEST = 1.99e-11
-
-
-def _walk_off_example() -> tuple[LinearOperator, np.ndarray]:
-    omega = np.linspace(1.0e15, 3.0e15, 201)
-    operator = -1j * 0.5 * 2e-26 * (omega - 2.0e15) ** 2
-    return constant_phi(operator, 1.0), omega
-
-
-def test_walk_off_without_admitted_is_unchanged():
-    # SEP 8 section 6.4 (C7): the admitted mask is an addition; without it the
-    # buckets and the fastest rate are those stored, bit for bit.
-    table, omega = _walk_off_example()
-    lower = np.concatenate([np.full(count, bucket) for bucket, count in _WALK_OFF_RUNS])
-    stored = np.concatenate([lower, [SPLIT_RATE_BUCKETS - 1], lower[::-1]])
-    buckets, fastest = walk_off_buckets(table, omega, omega > 0)
-    assert np.array_equal(buckets, stored[None, :])
-    assert fastest == _WALK_OFF_FASTEST
-
-
-def test_walk_off_puts_unadmitted_samples_in_the_slowest_bucket():
-    # SEP 8 section 6.4 (C7): on a dense operator a sample off the admitted mask is
-    # unreadable, as an inactive bin is: no propagating light sits there, so its rate
-    # is 0 and its bucket the slowest. Two modes of two polarisations, each mode's
-    # fastest in a different polarisation, so that a mask applied in the wrong row
-    # order (polarisation-major) reads mode 0's slow polarisation.
-    omega = np.linspace(1.0e15, 3.0e15, 201)
-    quadratic = -1j * 0.5 * (omega - 2.0e15) ** 2
-    beta2 = np.array([[1e-26, 2e-26], [4e-26, 1e-26]])
-    table = constant_phi(beta2[..., None] * quadratic, 1.0)
-    active = np.ones(201, dtype=bool)
-    plain, plain_fastest = walk_off_buckets(table, omega, active)
-
-    admitted = np.ones((2, 201), dtype=bool)
-    admitted[1] = False  # mode 1 is off the mask at every bin
-    buckets, fastest = walk_off_buckets(table, omega, active, admitted=admitted)
-    assert np.all(buckets[1] == SPLIT_RATE_BUCKETS - 1)
-    assert np.array_equal(buckets[0], plain[0])
-    assert np.any(plain[1] != SPLIT_RATE_BUCKETS - 1)
-    # Mode 1 walked fastest; with it unreadable the fastest is mode 0's.
-    assert fastest < plain_fastest
-    mode_0 = constant_phi(beta2[:1, :, None] * quadratic, 1.0)
-    assert fastest == walk_off_buckets(mode_0, omega, active)[1]
-
-    # A hole in mode 0's mask reads as an inactive bin does: one-sided beside it.
-    hole = admitted.copy()
-    hole[0, 150] = False
-    gapped = active.copy()
-    gapped[150] = False
-    with_hole, _ = walk_off_buckets(table, omega, active, admitted=hole)
-    inactive, _ = walk_off_buckets(table, omega, gapped)
-    assert np.array_equal(with_hole[0], inactive[0])
-    assert with_hole[0, 150] == SPLIT_RATE_BUCKETS - 1
-
-
-def test_walk_off_refuses_admitted_on_a_separable_operator():
-    # SEP 8 section 6.4 (C7): the admitted mask is the crystal's dense operator's; a
-    # separable operator reads its own evanescent bins and refuses one.
-    time = EnvelopeGrid.from_limits(0.01, 800e-9, (600e-9, 1.2e-6), 150e-15, thg=False)
-    space = FreeGrid(3e-4, 9, 4e-4, 12)
-    dispersion = SpatialDispersion(SpatialMedium(), time, Frame.comoving(time))
-    linear, _ = free_operators(space, dispersion, n_pol=1, z_max=time.length)
-    admitted = np.ones((space.n_columns, time.n_omega), dtype=bool)
-    with pytest.raises(TranslationError, match="admitted applies to a dense operator"):
-        walk_off_buckets(linear, time.omega, time.active_mask, admitted=admitted)
-    # On a dense operator, a mask of another shape is refused by name.
-    table, omega = _walk_off_example()
-    with pytest.raises(TranslationError, match=r"admitted must have shape \(1, 201\)"):
-        walk_off_buckets(table, omega, omega > 0, admitted=np.ones((2, 201), bool))
-
-
-def test_walk_off_refuses_admitted_on_a_coupled_flow():
-    # SEP 8 section 6.4 (C7): a coupled flow's channels add the flow's own rates,
-    # which the mask does not describe; admitted is refused by name there.
-    omega = np.linspace(1.0e15, 3.0e15, 4)
-    table = constant_phi(-1j * np.ones((2, 1, 4)), 1.0)
-    flow = CoupledFlowTables(
-        omega,
-        np.array([0.0, 1.0]),
-        None,
-        np.zeros((2, 2, 2, 4), dtype=complex),
-        np.zeros((1, 2, 2), dtype=complex),
-        np.zeros((1, 2, 4), dtype=complex),
-        np.zeros((1, 2, 4), dtype=complex),
-        None,
-        np.zeros((1, 4)),
-        np.zeros((1, 4)),
-        np.ones((1, 4)),
-        ("frozen_residual",),
-        "lab",
-        "factored",
-    )
-    coupled = dataclasses.replace(table, coupled_flow=flow)
-    with pytest.raises(TranslationError, match="admitted applies to a dense operator"):
-        walk_off_buckets(
-            coupled, omega, np.ones(4, bool), admitted=np.ones((2, 4), bool)
-        )

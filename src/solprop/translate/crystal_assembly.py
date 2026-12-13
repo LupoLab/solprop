@@ -190,7 +190,8 @@ def assemble_crystal(
     :data:`solprop.spatial.EVANESCENT_RATE` (200 1/m, a field rate), the free-space
     routes' value. The operator's samples off ``M`` carry no phase, so the split
     temporal collar's walk-off is read on ``M`` alone
-    (:func:`~solprop.translate.linop.walk_off_buckets` with ``admitted``).
+    (:func:`~solprop.translate.linop.walk_off_buckets` with ``M`` as its per-channel
+    band).
 
     Parameters
     ----------
@@ -931,9 +932,10 @@ def _split_crossing(
     if compiled.absorber_scheme != "split_step" or compiled.temporal_absorber is None:
         return None
     width = min(grid.t_collar.width_low, grid.t_collar.width_high)
-    buckets, fastest = walk_off_buckets(
-        linear, grid.omega, grid.active_mask, admitted=admitted
-    )
+    # A per-channel band (SEP 55's form): ``M`` within the active band, each branch's
+    # row serving its polarisations.
+    band = grid.active_mask[None, :] & admitted
+    buckets, fastest = walk_off_buckets(linear, grid.omega, band)
     crossing = SplitCrossing(buckets, width, fastest=fastest)
     return replace(
         crossing, launch_limit=crossing.limit(crossing.occupancy(launch, None))

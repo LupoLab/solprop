@@ -4746,6 +4746,10 @@ Section numbers (§) and test identifiers are those of Part I as revised on 2026
   `crystal_prefactor_values(omega, active, crop_scale)` and `crystal_prefactor(grid,
   n_modes, *, z_max, margin)`; `TILE_SAMPLES = 2**18`.
 - `translate/linop.py`: `walk_off_buckets(table, omega, active, *, admitted=None)`.
+  (2026-12-13: superseded by the per-channel `active` band of SEP 55, which `main`
+  brought in: `walk_off_buckets(table, omega, active)` takes `active` of shape
+  `(n_modes, n_omega)`, and the crystal assembly passes the active band within
+  `M`, `active_mask[None, :] & admitted`. The `admitted` keyword no longer exists.)
 - `translate/problem.py`: the crystal case of the route check, the contract checks of a
   crystal problem, and the public static `PropagationProblem.check_propagator_mode(name,
   stepper)`.
@@ -4871,7 +4875,9 @@ need. Part I is unchanged.
     the two branches, as on the free-space kinds; the launch's limit reads the
     occupancy. Part I says the bucket "takes the fastest of the two branches and of the
     transverse columns". Wording: "the faster of the two branches, per column, read on
-    the mask".
+    the mask". (2026-12-13: the mask now reaches `walk_off_buckets` as SEP 55's
+    per-channel `active` band, `active_mask[None, :] & admitted`, with the same
+    reading; the `admitted` keyword and its refusals were removed.)
 16. **Refusals until a later part (§5.5, §6.5).** Refused by name: any statistic, until
     the route defines them (since *The statistics and output*, those of §6.5 are
     admitted and the rest refused by name); every envelope grid, not only one without a collar, until
@@ -5095,7 +5101,7 @@ follow-ups*. Every test of this part is in the fast tier.
 | Tile memory | The peak of two tiles against one tile plus the further tables, both measured in the test (the degeneracy check skipped, as it does not set the peak) | 6.99 against 6.44 + 0.54 MB, slack 2 % |
 | Operator | The three cases exactly; $-{\rm Im}\,D$ against $1.6\omega/c-\beta_1\omega$ on the plane wave; volumes 32 + 64 B; construction peak | 0.025 of the bound (6.2e-16 relative); 160 against 176 B per column and bin |
 | Prefactor | prefactor × $F_E$ against $-i\,{\rm crop}$ × `source_map`, five columns, both branches; storage and the compiled copy | 1.50 eps against 4 eps |
-| Walk-off | `admitted=None` bit-identical to the stored buckets; unadmitted samples in the slowest bucket | Exact |
+| Walk-off | `admitted=None` bit-identical to the stored buckets; unadmitted samples in the slowest bucket (2026-12-13: now through the per-channel `active` band of SEP 55, tested in `test_crystal_assembly.py`; the `admitted` keyword's own tests were removed with it) | Exact |
 | Contract | Thirteen refusals on each kind, by message; the operator against its tables' rates and $\beta_1$ (each rate changed, one ulp in each of the four regions, a varying or missing $\beta_1$ table), naming the sample; `tabulate` admitted under the low-storage march; a 1e-300 launch off the mask refused, count 1, share 1.000e+00; the budget at 1.02 times its floor; the collar crossing on a 64-sample line with a designed collar | Exact |
 | Assembly | A valid problem of each kind; $\beta_1$ from the frame; the operator rebuilt in the test; the table spans at a margin of 0.3; the design reads only the grid and the index, its reference index read at a branch frame's wavelength (a one-pole index whose order against $n_e$ changes between 1 and 1.6 µm); the split crossing on the mask, its width the narrower edge of an asymmetric collar | 1.158e-5 against 1.18e-5 m, within one bucket (× 1.176) |
 | Builder | The launch's energy from the synthesised $\mathbf E\times\mathbf H$ flux in time and space, against $\tfrac12\varepsilon_0c\sum|a|^2$ × column weight × temporal weight (§4.4), five cases | 2.2e-16 to 6.7e-16 against 9.7e-13 to 1.79e-12 relative |
@@ -9849,6 +9855,10 @@ Raised by the build:
   which of its later commits change validation, the table holder's copies and the `-0.0`
   normalisation (none changes what a run computes). Part I is unchanged. Drafted by
   Opus 5.5 (AI).
+- 2026-12-13: `main` merged into the implementation branch. Part II notes, dated, that
+  the crystal's sample mask now reaches the split collar's walk-off reading as SEP 55's
+  per-channel `active` band instead of the `admitted` keyword, which was removed. Part I
+  is unchanged. Drafted by Opus 5.5 (AI).
 
 ### AI review — 2026-12-01
 

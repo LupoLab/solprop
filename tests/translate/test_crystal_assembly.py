@@ -34,7 +34,12 @@ from backends.crystal_cases import kerr_bins
 from bounds import EPS
 from builders import biaxial_medium, uniaxial_medium
 from envelope_grids import twin_envelope_grid
-from solprop.boundaries import SplitCrossing, absorber, split_bucket_rates
+from solprop.boundaries import (
+    SplitCrossing,
+    absorber,
+    split_bucket_rates,
+    split_rate_buckets,
+)
 from solprop.constants import C
 from solprop.crystal import (
     CrystalFrame,
@@ -738,11 +743,15 @@ def test_split_crossing_reads_the_admitted_samples(kind):
     crossing = problem.split_crossing
     assert crossing is not None
     tables = problem.route.tables
-    buckets, fastest = walk_off_buckets(
-        problem.linear, _GRID.omega, _GRID.active_mask, admitted=tables.admitted
-    )
+    # The sample mask reaches walk_off_buckets as a per-channel band (SEP 55's form,
+    # one row per transverse column, serving both branches).
+    band = _GRID.active_mask[None, :] & tables.admitted
+    buckets, fastest = walk_off_buckets(problem.linear, _GRID.omega, band)
     assert np.array_equal(crossing.buckets, buckets)
     assert crossing.fastest == fastest
+    # Exact: a sample off the band reads no rate and is in the slowest bucket.
+    slowest = split_rate_buckets(np.zeros(1))[0]
+    assert np.all(crossing.buckets[~band] == slowest)
     occupancy = crossing.occupancy(problem.initial.field0, None)
     assert np.array_equal(
         occupancy,
@@ -807,10 +816,18 @@ def test_split_crossing_limit_is_the_physical_walk_off_on_the_mask():
     bucket = 10.0 ** (9.0 / 128.0)
     assert expected / bucket <= crossing.launch_limit <= expected * bucket
 
+    # The mask reaches the reading as a per-channel band: every active sample off it
+    # is in the slowest bucket (exact: it reads no rate), while read over the active
+    # band alone some of those samples are faster.
+    slowest = split_rate_buckets(np.zeros(1))[0]
+    off = _GRID.active_mask[None, :] & ~problem.route.tables.admitted
+    assert np.any(off)
+    assert np.all(crossing.buckets[off] == slowest)
     # Without the mask the edges read spurious fast rates and the limit falls short.
     buckets, fastest_any = walk_off_buckets(
         problem.linear, _GRID.omega, _GRID.active_mask
     )
+    assert np.any(buckets[off] < slowest)
     unmasked = SplitCrossing(buckets, crossing.width, fastest=fastest_any)
     unmasked_limit = unmasked.limit(unmasked.occupancy(problem.initial.field0, None))
     assert unmasked_limit < expected / bucket
@@ -1527,9 +1544,10 @@ def test_envelope_grid_takes_the_transverse_design_and_the_split_collar():
     crossing = problem.split_crossing
     assert crossing is not None
     tables = problem.route.tables
-    buckets, fastest = walk_off_buckets(
-        problem.linear, _ENV.omega, _ENV.active_mask, admitted=tables.admitted
-    )
+    band = _ENV.active_mask[None, :] & tables.admitted
+    buckets, fastest = walk_off_buckets(problem.linear, _ENV.omega, band)
+    slowest = split_rate_buckets(np.zeros(1))[0]
+    assert np.all(crossing.buckets[~band] == slowest)
     assert np.array_equal(crossing.buckets, buckets)
     assert crossing.fastest == fastest
     assert np.argmax(_ENV.omega) + 1 == np.argmin(_ENV.omega)  # the wrap, inside
