@@ -446,13 +446,30 @@ TEST(Crystal, EachTensorEntryAloneGivesItsHandValue) {
 
 // The Kerr term alone (d zero) for a field along each axis and along (1, 1, 1):
 // P = w eps0 chi3 (E.E) E, exactly zero across a field along one axis. Then with d's
-// xx entry beside it, the sum of both. Bound, fixed before the run: three squares, two
-// sums, the coefficient, the product and the window on each side, gamma(16) of the
-// magnitudes summed.
+// xx entry beside it, the sum of both.
+// Bound, fixed before the run, counted as roundings relative to each term (a fused
+// multiply-add drops a rounding, never adds one, so the counts hold with or without
+// contraction). The pass: the Kerr term's three squares and two sums (3, every term
+// non-negative), eps0 chi3 formed on the host (1), the product with it (1), with E_k
+// (1), the addition to the quadratic part (1) and the window (1): 8; the quadratic
+// part's square (1), times d (1), times 2 eps0 (1; the two is exact), the addition (1)
+// and the window (1): 5. The hand value: w eps0 (1), chi3 (1), the squares and sums
+// (3), their product (1), E_k (1) and the sum (1): 8; w 2 (exact), eps0 (1), d (1),
+// E_0 twice (2) and the sum (1): 5. So gamma(8 + 8) of |Kerr| and gamma(5 + 5) of
+// |quadratic|: within gamma(16) of the magnitudes summed.
+// The count holds only if both sides read the same field, so the amplitudes are formed
+// once, into a table. Formed at each call, `1.25 - 0.2 t` can be one fused
+// multiply-add at one inlined call site and two roundings at the other (a CPU Release
+// build contracts, a Debug build does not): at t = 6, where it cancels to 0.05, the
+// two inputs then differ by 2.2e-15 relative, which the square and the cube carry to
+// 4.4e-15 and 6.7e-15, past gamma(16) = 3.6e-15.
 TEST(Crystal, TheKerrTermAlongEachAxisAndTheDiagonalIsItsHandValue) {
   const double chi3 = 0.9;
-  const auto amplitude = [](const std::size_t t) {
-    return 1.25 - 0.2 * static_cast<double>(t);
+  std::array<double, 8> amplitudes{};
+  for (std::size_t t = 0; t < amplitudes.size(); ++t)
+    amplitudes[t] = 1.25 - 0.2 * static_cast<double>(t);
+  const auto amplitude = [&amplitudes](const std::size_t t) {
+    return amplitudes.at(t);
   };
   double worst = 0.0;
   for (std::size_t axis = 0; axis <= kComponents; ++axis) {
