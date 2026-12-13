@@ -326,6 +326,7 @@ def refusal_for(
     names: Sequence[str],
     *,
     withheld: Sequence[str] = (),
+    grid_kind: Literal["field", "envelope"] = "field",
 ) -> str | None:
     """Return why the first inadmissible accessor is inadmissible, or ``None``.
 
@@ -356,6 +357,11 @@ def refusal_for(
         channels beat, so a per-channel propagation constant is the block's mean and
         ``zdw`` from it is a number that propagates nothing. The route withholds the
         name from its record and every door refuses it by name.
+    grid_kind : {'field', 'envelope'}, optional
+        The kind of the run's time grid, a field grid by default: on an envelope
+        grid a crystal run also refuses the statistics the route refuses there
+        (:data:`~solprop.stats.catalogue.CRYSTAL_ENVELOPE_REFUSED`). A file's is
+        its grid record's ``kind``.
 
     Returns
     -------
@@ -375,7 +381,7 @@ def refusal_for(
     'zdw is unavailable for this ru'
     """
     if capability == "crystal":
-        return crystal_refusal(names, "cartesian")
+        return crystal_refusal(names, "cartesian", grid_kind)
     allowed = ACCESSOR_WHITELIST[capability]
     for name in names:
         if name in withheld:

@@ -16,13 +16,14 @@ import re
 import pytest
 
 from backends.crystal_cases import make_crystal_problem
+from driver.test_crystal_records import ODD_CARRIER, envelope_case, envelope_metadata
 from solprop import processing
 from solprop.backends.numpy_ref import statistics as reference_statistics
 from solprop.capabilities import OPERATIONS
 from solprop.capabilities import output as capabilities_output
 from solprop.driver import Simulation
 from solprop.exceptions import BackendError, DriverError, OutputError
-from solprop.output import capability
+from solprop.output import MemoryOutput, capability
 from solprop.output.capability import (
     ACCESSOR_WHITELIST,
     CAPABILITIES,
@@ -40,7 +41,7 @@ from solprop.output.metadata import _example_metadata
 from solprop.processing._examples import example_crystal_output, example_output
 from solprop.processing.crystal import crystal_statistic
 from solprop.stats import StatsSpec
-from solprop.stats.catalogue import CRYSTAL_STATISTICS
+from solprop.stats.catalogue import CRYSTAL_ENVELOPE_REFUSED, CRYSTAL_STATISTICS
 
 driver_run = importlib.import_module("solprop.driver.run")
 
@@ -273,3 +274,34 @@ def test_the_output_statement_of_a_crystal_file():
             statement.admits(reader)
     modal = capabilities_output(example_output())
     assert modal.admitted_readers is None
+
+
+def test_the_output_statement_of_an_envelope_crystal_file():
+    # On an envelope grid the crystal route refuses its time-domain, real-space and
+    # absorber statistics; the statement of the file says the same, from its grid
+    # record's kind. A field grid's statement is unchanged.
+    output = MemoryOutput()
+    output.open(envelope_metadata(envelope_case(ODD_CARRIER)))
+    metadata = output.metadata
+    assert metadata is not None and metadata.grid.kind == "envelope"
+    statement = capabilities_output(output)
+    assert statement.basis == "crystal"
+    admitted = {name for name in OPERATIONS if statement.admits(name)}
+    # Premise: the operations include statistics the envelope grid refuses.
+    refused_here = set(OPERATIONS) & CRYSTAL_ENVELOPE_REFUSED
+    assert refused_here >= {"peak_power", "peak_intensity"}
+    assert admitted == (set(OPERATIONS) & set(CRYSTAL_STATISTICS)) - refused_here
+    assert admitted == {"energy"}
+    assert "envelope" in statement.refused["peak_power"]
+    field = capabilities_output(example_crystal_output())
+    assert {name for name in OPERATIONS if field.admits(name)} == {
+        "energy",
+        "peak_power",
+        "peak_intensity",
+    }
+    # The door itself: by default, and named, a field grid; an envelope grid
+    # refuses.
+    assert refusal_for("crystal", ["peak_power"]) is None
+    assert refusal_for("crystal", ["peak_power"], grid_kind="field") is None
+    assert refusal_for("crystal", ["peak_power"], grid_kind="envelope") is not None
+    assert refusal_for("crystal", ["energy"], grid_kind="envelope") is None

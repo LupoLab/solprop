@@ -246,7 +246,9 @@ def _statement(handler: Output, resumable: Resumability | None) -> OutputCapabil
         refusal = (
             compression_refusal(basis)
             if name == "compression"
-            else refusal_for(basis, [name], withheld=withheld)
+            else refusal_for(
+                basis, [name], withheld=withheld, grid_kind=metadata.grid.kind
+            )
         )
         if refusal is not None:
             refused[name] = refusal
