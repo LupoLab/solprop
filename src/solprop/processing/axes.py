@@ -127,7 +127,9 @@ def grid_from_record(record: GridRecord) -> TimeGrid:
         omega_fine = index * record.d_omega + record.omega0
         omega = omega_fine[fourier.crop_index(record.n_t, record.n_to, kind="envelope")]
         cls = EnvelopeGrid
-    half = 0.5 * record.n_t * record.dt
+    # The builders' edge is half of n_to dt_fine; halving is exact, so this is the same
+    # number. Half of n_t dt can differ from it by an ulp, since dt is itself rounded.
+    half = 0.5 * record.n_to * record.dt_fine
     grid = cls(
         length=record.length,
         reference_wavelength=record.reference_wavelength,
