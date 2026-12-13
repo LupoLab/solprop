@@ -15,7 +15,7 @@
 | **Requires** | SEP 3 (optmat materials and identities) |
 | **Supersedes** | — |
 | **Superseded-by** | — |
-| **Implementation** | Chris Brahms with Opus 5.5 and Fable 5.2 (AI), on `feature/sep-0008-quadratic-crystal-optics`, pull request [#1014](https://github.com/LupoLab/solprop/pull/1014); Phases 0 to 2 reported in Part II, Phase 3 (native, CPU and device builds; field grids) next |
+| **Implementation** | Chris Brahms with Opus 5.5 and Fable 5.2 (AI), on `feature/sep-0008-quadratic-crystal-optics`, pull request [#1014](https://github.com/LupoLab/solprop/pull/1014); Phases 0 to 2 and the first part of Phase 3 (the native CPU stage on field grids) reported in Part II; the rest of Phase 3 (absorbers, statistics, the default run, the low-storage march and the device qualification) next |
 | **Manual pages** | — |
 
 ## Part I — Proposal
@@ -10020,6 +10020,8 @@ catalogue. This report holds the first part, *The native stage on field grids (C
 - every statistic, the boundary monitor and the absorbed-energy account;
 - dense output and the phase-plane lattice;
 - the low-storage march;
+- the weighted error controller (`PIController(weights=...)`), which `numpy_ref` runs;
+  no part is assigned to it yet (question 1 below);
 - `Simulation.from_crystal`'s admission of `backend="native"` (and of `"auto"` where it
   resolves to native);
 - the memory check at construction for native and device memory (Q8);
@@ -10133,7 +10135,7 @@ check. Section numbers (§) and row identifiers are those of Part I as accepted 
   - `crystal_finish` writes $e^{-\delta_iD}\,P(\omega)\,W(\omega)\sum_kF_{kj}\tilde P_k$
     on the mask, and exactly zero off it.
   - `evaluate_crystal_stage` is dispatched from `evaluate_stage_source`
-    (`trial_stage.inc`), before the separable branch.
+    (`trial_stage.inc`), after the separable branch and before the modal stage.
   - The exponentials are formed again at each stage from $D$, which is held once.
   - The first-same-as-last stage is recycled, so a DOPRI5 or Tsit5 step evaluates the
     pass six times (§6.8).
@@ -10188,8 +10190,7 @@ check. Section numbers (§) and row identifiers are those of Part I as accepted 
     their premises on the reference. The fixtures in `tests/backends/crystal_cases.py`
     gain a builder of variants, with the defaults unchanged.
   - Elsewhere: one test in `native/tests/test_workspace.py` (the group's declared
-    extents); one in `tests/backends/test_native_error_norm.py` (the recycled stage); and
-    the native-backend cases of `tests/backends/test_crystal_refusals.py` now expect the
+    extents), and the native-backend cases of `tests/backends/test_crystal_refusals.py` now expect the
     stage to run.
 - **Documentation.** `docs/dev/kernel-contract.md` and `docs/dev/backends.md`. No release
   note: nothing a user can reach changes while `Simulation.from_crystal` refuses native.
@@ -10299,8 +10300,8 @@ build.* Those that Part I records (§6.9, §11) are not repeated.
   3 rad on every row), but not the per-stage exponentials, which the marching rungs hold.
   A test against the exact $e^{D\,dz}u$ on the mask, independent of both backends, reads
   8.4e-17 to 1.8e-16 against bounds of 5.1e-13 to 9.1e-13.
-- **The evaluation rungs are about 2.3 orders inside their bounds; the marching rungs
-  4.7 or more.**
+- **The evaluation rungs are 2.2 or more orders inside their bounds (ratios 2.8e-3 to
+  6.3e-3); the marching rungs 4.6 or more (2.2e-5 at most, the Tsit5 row's one step).**
   - One evaluation's bound is about 330 eps of the peak on the plane wave, and up to 620
     eps on the 9 × 12 grid at $n_{to}/n_t=4$.
   - Native lands at 0.9 to 3.7 eps of the peak, on the source's peak bins. That is the
@@ -10332,8 +10333,9 @@ build.* Those that Part I records (§6.9, §11) are not repeated.
 
 *Shared code, observed and unchanged.*
 
-- Two native Python tests fail on the laptop both at the start of this part and after it.
-  Both expect a thread count:
+- Two native Python tests fail on the laptop both at the start of this part and after it,
+  when run without the thread variables of the native check script (with
+  `SOLPROP_THREADS=4`, the `test_band_plasma` case passes). Both expect a thread count:
   `test_profile_import.py::test_an_exact_row_sets_the_pool_the_wait_and_the_workspace`
   and `test_band_plasma.py::test_response_column_boundary_preserves_full_and_tail_windows[19]`.
 - Two C++ tests fail on a CUDA build of `main` as on this branch (issue
@@ -10418,7 +10420,7 @@ bounds derived before the run.
 | `test_one_embedded_step_is_the_reference_s`, every row | Solution, error estimate and error norm of one trial | Solution within 1.9e-5 of `field_bound(1)`, error estimate within 2.7e-4 of it; norm difference about 1e-12 against a derived bound of about 1e-6. Tsit5: 1.55e-17 and 1.46e-16 against 7.09e-13; norm 5.6e-14 against 2.1e-8 (relative) |
 | `test_a_pair_ending_below_one_carries_the_whole_step` | Loss row, two pairs that are not first-same-as-last: midpoint/Euler ($c_{\rm last}=\tfrac12$) and a three-stage pair ($c_{\rm last}=\tfrac34$); bound $E$ = stages × steps evaluations | One step 6.6e-18 / 2.0e-13 and 1.7e-17 / 3.0e-13; eight steps 1.9e-16 / 1.6e-12 and 1.4e-16 / 2.4e-12 |
 | `test_the_linear_rung_is_the_exact_propagator_s` | Plane wave, Cartesian, loss row, against `where(M, exp(D dz) u, 0)` | 8.4e-17, 1.8e-16, 1.8e-16 against 5.1e-13, 9.1e-13, 7.1e-13 |
-| `test_the_recycled_stage_is_the_one_it_replaces` (`test_native_error_norm.py`) | DOPRI5 | Within `2·field_bound(1)`; six evaluations a step asserted |
+| `test_the_recycled_stage_is_the_one_it_replaces` | DOPRI5 | Within `2·field_bound(1)`; six evaluations a step asserted |
 | `test_the_load_and_the_stages_leave_nothing_off_the_mask`, `test_the_step_s_finish_zeroes_an_end_state_off_the_mask` | The off-mask line: the load, every native and reference stage row, the end state; an end state seeded off the mask | Exactly zero off $M$; on-mask values unchanged |
 | `test_the_ledger_holds_the_route_s_allocations`, `test_the_crystal_rows_are_zero_on_another_route` | The five crystal rows; ten dropped workspace rows | Exact bytes; zero on a capillary problem |
 | `test_a_plane_wave_s_power_export_is_the_reference_s` | Plane wave, `power=True` | Equal to the identity export on both backends; native within `field_bound(8)` of the reference |
@@ -10546,7 +10548,7 @@ through Kokkos) was edited. Every edit in a file that other routes use is at hos
 | File | What changed |
 |---|---|
 | `problem.hpp`, `problem.cpp`, `bindings/problem.cpp`, `bindings/module.cpp`, `_core.pyi` | The group, its shape checks and its registration; the two predicates |
-| 17 files of `src/general/` and `src/response/` | The predicate split: each call site's condition, nothing else (69 sites) |
+| 15 files of `src/general/` and `src/response/`, with `problem.hpp` and `problem.cpp` | The predicate split: each call site's condition, nothing else (69 sites) |
 | `general/checks.cpp` | The crystal checks first in `require_general_problem`; the free-space block of `require_spatial` skipped on a crystal problem |
 | `general/general_workspace.hpp`, `general/setup.cpp` | The source, $D$ and the prefactor as members; `column_mask()` serves the crystal; allocation, upload, planning and ledger rows; the dropped rows (ternaries gated on `crystal.enabled`) |
 | `general/trial.cpp`, `general/trial_stage.inc` | The fragment's include; a four-line dispatch in `evaluate_stage_source` |
@@ -10555,7 +10557,7 @@ through Kokkos) was edited. Every edit in a file that other routes use is at hos
 | `workspace/workspace.hpp`, `workspace/workspace.cpp` | The refusals of setup records and of a run's and probe's start |
 | `CMakeLists.txt` | Two list entries |
 | `_lowering.py`, `backend.py`, `session.py` | The crystal branches, the admission and its refusals, the export's power conversion |
-| `tests/capability_routes.py`, `native/tests/test_workspace.py`, `tests/backends/test_crystal_refusals.py`, `tests/backends/crystal_cases.py`, `tests/backends/test_native_error_norm.py` | The family registered; one schema test; the native cases inverted; the variant builder; the recycled-stage test |
+| `tests/capability_routes.py`, `native/tests/test_workspace.py`, `tests/backends/test_crystal_refusals.py`, `tests/backends/crystal_cases.py` | The family registered; one schema test; the native cases inverted; the variant builder |
 
 **Counts and checks.**
 
@@ -10646,8 +10648,8 @@ measured.
 - In a release build of a copy, 200 repetitions per variant, one run each: 1.89 ms as
   built; 1.71 ms with $e^{\pm\delta D}$ replaced by 1; and 0.80 ms with the node pass
   removed.
-- So the exponentials take about 0.19 ms a step (about 10 %), and the node pass about
-  1.09 ms (about 58 %). These are differences of single measurements, good to about
+- So the exponentials take about 0.18 ms a step (1.89 − 1.71 ms, about 10 %), and the
+  node pass about 1.09 ms (1.89 − 0.80 ms, about 58 %). These are differences of single measurements, good to about
   ±0.05 ms.
 
 **Size against §6.10.** Net lines added in this part's files (f58c601b..ad37f7c4, the two
@@ -10744,7 +10746,7 @@ Each gives the section, the present text, the proposed text and the evidence.
   Then `_CRYSTAL_ON_DEVICE` can be retired.
 - The device envelope of the bounds (`ladder_bound` on a device) counts the time
   transform's depth only, not the transverse transforms'. At $n_{to}=512$ it is still
-  1.0e-12 for one evaluation, 8 to 14 times the CPU budgets of 7.3e-14 to 1.3e-13,
+  1.0e-12 for one evaluation, 7.8 to 14 times the CPU budgets of 7.3e-14 to 1.3e-13,
   which do count them.
 
 *Small items.*
@@ -10769,7 +10771,8 @@ Each gives the section, the present text, the proposed text and the evidence.
   - Small errors: the per-evaluation bound is loose (330 to 620 eps of the peak, against
     0.9 to 3.7 eps measured), so an error below about 1e-13 of the peak would pass.
   - Errors that only GCC reports: the local presets build with clang, and one such error
-    was found only by the cluster's GCC build.
+    was found only by the cluster's GCC build. The route's first Linux GCC, Windows and
+    HIP builds happen on CI.
   - Device code paths beyond the 20 rows at 4636959a on one CUDA device; no HIP device.
 - **Not run:** `poe check-native`'s wheel stage, the slow lane, Linux and Windows CPU
   builds, and a HIP build.
@@ -10783,7 +10786,12 @@ Each gives the section, the present text, the proposed text and the evidence.
    only in the closing report, or should the remaining parts be scoped against it?
 3. Is the admission in this part of a spectral-only absorber, folded into $D$, accepted
    (choice 1)?
-4. The bit-identity check of other routes lives outside the repository. Should a form of
+4. The user guide says no feature runs on `numpy_ref` alone
+   (`docs/guide/performance/backends.md`, *Features that run on the reference backend*),
+   while `docs/guide/free-space/crystals.md` (*Reference backend only*) says this route
+   does. Should the crystal route join that list as an accepted exception until the
+   driver admits native, and the two pages be reconciled then?
+5. The bit-identity check of other routes lives outside the repository. Should a form of
    it (estimated plans, one thread, calibration off) join the repository's tests, so
    that later parts and other contributors can run it?
 
@@ -11142,6 +11150,10 @@ Each gives the section, the present text, the proposed text and the evidence.
   [#1014](https://github.com/LupoLab/solprop/pull/1014). Phases 0 to 2 were built on that
   branch before acceptance and are reported in Part II; Phase 3 (native, CPU and device
   builds; field grids) is next. Recorded by Claude (Opus 5.5), an AI.
+- 2026-12-13: Implementation updated: Part II reports the first part of Phase 3, the
+  native CPU stage on field grids; absorbers, statistics, the default run, the
+  low-storage march and the device qualification are still to come. Recorded by Claude
+  (Opus 5.5), an AI.
 
 ### AI review — 2026-12-01
 

@@ -70,7 +70,7 @@ repository's [`AGENTS.md`](https://github.com/LupoLab/solprop/blob/main/AGENTS.m
 | `include/solprop_native/runtime/` | Execution spaces and launches, the floating-point policy (`fp.hpp`), vector maths, the CPU thread policy, crossings, field tables, refusals, the host source hook |
 | `include/solprop_native/transforms/` | FFT plans and FFTW wisdom, the Raman FFT, the GEMM kernels, the slab transform (header-only) |
 | `include/solprop_native/problem/` | `Problem`, the tables fixed for a workspace |
-| `include/solprop_native/response/` | The material responses: the plasma band scans, envelope plasma, dispersive Kerr, the general modal source, the far field, the coupled flow |
+| `include/solprop_native/response/` | The material responses: the plasma band scans, envelope plasma, dispersive Kerr, the general modal source, the far field, the coupled flow, the crystal route's node pass |
 | `include/solprop_native/march/` | The steppers: the Adams and Runge-Kutta marches, low-storage RK4IP, dense output, the engines, stage and z tables |
 | `include/solprop_native/session/` | The native execution session (solprop SEP 47) and what it consults: the boundary watch, the transverse edge, the statistics plan |
 | `include/solprop_native/general/` | `GeneralState`, the general route's state; its implementation is private to `src/general/` |

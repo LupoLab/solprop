@@ -2001,7 +2001,8 @@ those bounds.
 **The crystal route** ([SEP 8](seps/sep-0008-quadratic-crystal-optics.md) §6.4 to §6.9)
 runs on the CPU build on field grids, with no absorber term and no statistic. Its source is
 `CrystalSource` (`src/response/crystal.cpp`), and its stage is `trial_crystal.inc`,
-dispatched from `evaluate_stage_source` before the separable branch.
+dispatched from `evaluate_stage_source` after the separable branch and before the
+modal stage.
 
 - A crystal problem has a transverse grid without the separable operator
   (`Problem::has_transverse_grid()` true, `has_separable_operator()` false). The plane
