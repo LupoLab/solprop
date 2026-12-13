@@ -3812,7 +3812,7 @@ decides whether a root is real, are internal constants and are not listed here.
   not built in a later part of Phase 3. Native builds the crystal route on field grids
   and refuses an envelope grid on it by name, and `Final` needs backend parity on field
   grids only. The earlier wording misstated the decision of Chris Brahms; the
-  maintainers' confirmation is still to come.
+  maintainers' confirmation is still to come. Drafted by Claude (Fable 5.2), an AI.
 
 ### AI review — 2026-12-01
 
