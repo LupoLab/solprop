@@ -8571,16 +8571,17 @@ numbers (§) and test identifiers are those of Part I as revised on 2026-12-11.
   - the statistics, the record and the readers: 24976e45, ffc4e141, 780ff208, 0605abd9,
     e5e79e03, 90b12335;
   - the driver and its report: c0130ff9, 11c1335d, 2edf3758, 1022b63b, 5131d153,
-    84a3e2b3, 069ebb44;
-  - the validation tests: 690d645e, fcddd2fe;
+    84a3e2b3, 069ebb44, 2daa1daf, 065d37e6, b9811466;
+  - the validation tests: 690d645e, fcddd2fe, 9dd062b3, c14969af;
   - a test of the first part made to tell a copy's tables from the original's: 33b62699;
   - the manual, the backend notes, the contract and the release notes: 5165cd36,
-    c34eaac7, 36afebad;
+    c34eaac7, 36afebad, 5309518a, 870a92c8;
   - then this record.
-- Changed across 1b866188..069ebb44 (`git diff --shortstat`):
-  - 22 source files, +2635 and −263 lines;
-  - 22 test files, +8209 and −57;
-  - 5 documentation, changelog and figure files, +24 and −19.
+- Changed across 1b866188..c14969af (`git diff --shortstat`):
+  - 22 source files, +2675 and −267 lines;
+  - 22 test files, +9297 and −57;
+  - 14 documentation, changelog and figure files, this record aside, +321 and −38,
+    before the manual's and release notes' last two commits.
 
   One source module is new, `solprop.translate.crystal_envelope`. The tests gain
   `tests/envelope_grids.py` (the twin grid, the state map and the parity tolerance), and
@@ -8648,8 +8649,9 @@ numbers (§) and test identifiers are those of Part I as revised on 2026-12-11.
     envelope grid (choice 6).
 - **The statistics.** `solprop.stats.catalogue.CRYSTAL_ENVELOPE_REFUSED`, the eleven
   statistics refused on an envelope grid; `crystal_refusal(names, kind,
-  grid_kind="field")` names the grid kind in its reason, and every door that admits a
-  statistic passes it. A file's capability statement follows its grid kind.
+  grid_kind="field")` names the grid kind in its reason and raises `GridError` for a
+  kind other than field or envelope, and every door that admits a statistic passes
+  it. A file's capability statement follows its grid kind.
 - **The record and the readers.**
   - The unkeyed group `carrier` of the crystal record (choice 11), required on an
     envelope grid on the lattice.
@@ -8657,8 +8659,10 @@ numbers (§) and test identifiers are those of Part I as revised on 2026-12-11.
     (+1); an envelope file's descriptions of `synthesis.n_t`, `synthesis.omega` and the
     carrier entries are its own, and a field file's bytes are unchanged.
   - `solprop.processing.crystal.requested_frame_wavelength(record)`, also in
-    `solprop.processing` and `solprop.sol`, returns the carrier a run asked for, `None`
-    for a field grid's record, and refuses an envelope record without the group.
+    `solprop.processing` and `solprop.sol`, returns an envelope record's
+    `frame/wavelength`, the frame the run was built with, which a rebuild from the
+    file's grid passes; `None` for a field grid's record; it refuses a direct frame,
+    naming `CrystalFrame.direct`.
 - **The driver.** `Simulation.from_crystal` takes an envelope grid and builds the run on
   the moved grid; `CrystalSpec.requested_grid` keeps the request. Before any table is
   built it refuses, naming the parameter, an envelope grid off the qualified collar, a
@@ -8670,9 +8674,11 @@ numbers (§) and test identifiers are those of Part I as revised on 2026-12-11.
 - **The report.** `CrystalReport` gains `requested_reference_wavelength`,
   `carrier_shift`, `carrier_bin`, `bin_spacing`, `fine_samples`, `band_bins`,
   `skipped_terms` and `left_out`, `None` or empty on a field grid, with printed rows for
-  the carrier, the temporal rules, each skipped group and what the defaults leave out.
-  Its printed form ends "carrier moved S bin from X nm". On a field grid every text is
-  unchanged.
+  the carrier, the temporal rules, each skipped group (the doubly conjugated group's
+  naming the below-band share it removes from the mask diagnostic) and what the defaults
+  leave out, which is listed only when the run takes the defaults. Its printed form ends
+  "carrier moved S bin from X nm", or "carrier on bin m as requested" for a grid already
+  on the lattice. On a field grid every text is unchanged.
 - **Documentation.** The manual's crystal page gains *Envelope grids*; `output.md` the
   envelope recipe and the carrier group; `statistics-catalogue.md` the envelope
   statistics; `backends.md` and `kernel-contract.md` the pass and the seam on envelope
@@ -8697,9 +8703,9 @@ otherwise, the wording proposed for it is under *Proposed corrections to Part I*
    on.** Other envelope grids are refused by name. Cost: with the absorber's form of
    choice 14, every run the driver admits carries a term that a field run does not share
    exactly (*Findings*).
-4. **V-P1 in two forms.** Form A: rounding-level parity on one shared absolute lattice
-   with fixed steps. Form B: physical parity through regridding with a derived
-   tolerance. The plane wave and the line in the default tiers, the Cartesian grid in the
+4. **V-P1 in two forms.** The first: rounding-level parity on one shared absolute
+   lattice with fixed steps (built without the temporal absorber, choice 19). The second:
+   physical parity through regridding with a derived tolerance. The plane wave and the line in the default tiers, the Cartesian grid in the
    slow one.
 5. **V-K3's bands** are chosen so that the doubly conjugated Kerr products land on the
    mask, and the test asserts that their share is not zero.
@@ -8801,22 +8807,35 @@ branch tables; field-grid results, configuration hashes and node chunks bit-iden
 11. **The record's `carrier` group**, on envelope grids only and outside the configuration
     hash: `requested_reference_wavelength` (m), `reference_wavelength` (m, used),
     `shift` (rad/s, used less requested) and `bin`. The hash of an envelope run holds the
-    moved grid. The group is required on a lattice grid, and an envelope record without
-    it is refused by the reader. Off the lattice (choice 4 only) it is absent, since the
-    carrier was not moved. Cost: none found; field-grid hashes and bytes are unchanged.
-12. **Form A's twin grid is built by hand** on the field grid's window, and every case's
+    moved grid. `requested_reference_wavelength` is the reference wavelength of the grid
+    the run was built from: a run built on a grid already on the lattice, such as one
+    read back from a file, records that grid's carrier with a shift of 0. The group is
+    required on a lattice grid; off the lattice (choice 4 only) it is absent, since the
+    carrier was not moved. Cost: none found; field-grid hashes and bytes are
+    unchanged.
+12. **The first form's twin grid is built by hand** on the field grid's window, and every case's
     band edges lie off the lattice: an edge on a bin falls into one grid's active set
     only, by rounding. The twin's state is the field state mapped by
     $S_e[j]=2(n_{t,e}/n_{t,f})(-1)^mS_f[m+j]$.
-13. **No automatic default frame for a rebuild from a file.** The grid a file records is
-    the moved one, and `from_crystal` sees only a grid, so a rebuild with the default
-    frame would frame the run at the moved carrier. Instead: the reader
-    `requested_frame_wavelength`, the manual's instruction to pass
-    `frame=CrystalFrame.branch(label, wavelength=requested_frame_wavelength(record))`,
-    and the frame request in the configuration hash, so that a resume with the wrong
-    frame is refused, naming `crystal.frame.wavelength`. Cost: a fresh rebuild (not a
-    resume) with the default frame runs, framed at the moved carrier; an entry point that
-    takes a record would remove this (question 8).
+13. **No automatic default frame for a rebuild from a file; the reader returns the
+    file's frame.** The grid a file records is the moved one, and `from_crystal` sees
+    only a grid, so a rebuild with the default frame would frame the run at the moved
+    carrier. Instead: the reader `requested_frame_wavelength` returns the record's
+    `frame/wavelength`, the manual tells a rebuild to pass
+    `CrystalFrame.branch(label, wavelength=requested_frame_wavelength(record),
+    plane_normal_axis=axis)` with the record's frame label and axis, and the frame
+    request is in the configuration hash, so that a resume with the wrong frame is
+    refused, naming `crystal.frame.wavelength`. The reader first returned the carrier
+    group's requested wavelength; a run rebuilt on a file's grid records that grid's
+    carrier with a shift of 0, so a second rebuild would then have been framed at the
+    moved carrier. The frame is stored right in every generation: over three
+    generations of rebuilds in a dispersive test crystal, the frame stays at 1030 nm and
+    the third run equals the first bit for bit, where a run framed at the moved carrier
+    departs by more than 1e-3 of the peak. Cost: a fresh rebuild (not a resume) with the
+    default frame runs, framed at the moved carrier; and the reader's meaning is "the
+    frame to pass", not "the carrier asked for", which differ for a run with an explicit
+    frame at another wavelength. An entry point that takes a record would remove the
+    first (question 8).
 14. **The envelope absorber term keeps §6.5's form**, $M(-\alpha_t(t)/2)A$, the rate
     times each branch's envelope on the fine time grid. The real field's term also holds
     $-\alpha_t(t)A^*c^{*2}/2$: the rate's content near $2\omega_0$ coupling the field's
@@ -8847,14 +8866,15 @@ branch tables; field-grid results, configuration hashes and node chunks bit-iden
     less than a bin past the band's edge is cut 3 to 4.5 times by a margin of one bin,
     but the carrier's leakage remains (*Measurements*, statement 5). Reason: only the
     measurement's bypass reaches such a grid. Cost: none for runs the driver admits.
-19. **Form A and V-K3 run without the temporal absorber.** Form A uses the spectral
-    absorber alone, and V-K3 no absorber with the temporal window set to one. Reason:
-    with the default temporal absorber the twins depart by choice 14's term (1.9e-10
-    after 8 steps in form A's 800 nm case, against 3.7e-14 without), and in V-K3 the
-    field run's products ring into the collar at 1.5e-3, which the calibrated collar term
-    of the parity tolerance would turn into a blind tolerance. Cost: form A does not cover
-    the configuration the driver requires; a separate run test does, with a derived
-    coupling term, and form B covers it.
+19. **V-P1's first form and V-K3 run without the temporal absorber, and keep the
+    temporal window.** The first form uses the spectral absorber alone, V-K3 no absorber.
+    Reason: with the default temporal absorber the twins depart by choice 14's term
+    (1.9e-10 after 8 steps in the first form's 800 nm case, against 3.7e-14 without).
+    Each keeps the window and asserts, as a premise, that the window's parts of the two
+    sources agree within a tenth of themselves, and adds their difference to its
+    tolerance. Cost: the first form does not cover the configuration the driver
+    requires; the second form does, with both absorber schemes, but with the pulse clear
+    of the collars, so neither tests the temporal absorber (*Verification*).
 20. **A tie goes to the even bin** (`rint`): a carrier half a bin from two lattice bins
     moves to the even one. Cost: none; the shift is half a bin either way.
 21. **An envelope file's descriptions are written by kind.** `synthesis.n_t` says
@@ -8885,33 +8905,46 @@ branch tables; field-grid results, configuration hashes and node chunks bit-iden
   5.6e-16 and a line's on-axis spectrum to 2.2e-10, so the eleven refusals of choice 9
   are a choice of scope; the nine admitted agree with their twins to 5.7e-16 and with the
   closed forms of lattice tones to 1.4e-15.
-- **Twin parity holds at rounding only while no field reaches the temporal collar.**
-  The window multiplies the polarisation on two different fine grids: on a state that
-  fills the window, the twins' sources differ by up to 5e-4. Form A asserts the launch's
-  edge amplitude and derives a window term from the pass (at most 1.3e-15 in its
-  cases): the generated light, cut at the band's edges by the projection, rings into the
-  collar at 3e-5 to 1.6e-4 of the peak over a run, with or without an absorber, but the
-  window acts on the polarisation. The parity tolerance's calibrated collar term, four
-  times the collar's relative field, would be about 6e-4 there, and is not used.
+- **Twin parity holds at rounding only while little field reaches the temporal
+  collar.** The window multiplies the polarisation on two different fine grids: on a
+  state that fills the window, the twins' sources differ by up to 5e-4. In V-P1's first
+  form the generated light, cut at the band's edges by the projection, rings into the
+  collar at 1.6e-5 to 1.6e-4 of the peak over a run, but the window acts on the
+  polarisation, which there is of second or third order in the collar's field: the
+  window's whole part of the source is 8e-14 to 6.5e-11 of the state over the length,
+  below a rounding-level tolerance. Only the strong case, whose light reaches 7.3e-3 of
+  the peak in the collar, puts the window's part (6.3e-8 of the state) above it; the two
+  grids' parts agree there to 6e-4 of themselves. The parity tolerance's calibrated
+  collar term, four times the collar's relative field, would be about 6e-4, and is not
+  used.
 - **The absorber's form sets the parity of runs the driver admits.** With the default
   absorber, the part of the real field's term that choice 14 leaves out is 7e-6 to 3.3e-3
   of the term, by the pulse's spectrum and its reach into the collar (1.267e-3 for a
   centred pulse and 1.606e-3 in the collar, the values a test pins). Twin runs then
   depart by 2.3e-6 of the peak for a pulse centred in the window whose band-edge
   spectrum rings into the collar, 1.4e-4 with 1.5e-3 of its energy in the collar,
-  1.3e-3 with most of it there, and 6.0e-11 for a pulse well inside the band. Through the
-  driver, an envelope run and its field twin differed by 5e-13 without the tensor and by
-  3.6e-10 to 2e-8 with it, which this term accounts for.
+  1.3e-3 with most of it there, and 6.0e-11 for a pulse well inside the band. Restoring
+  the coupling would not make them agree exactly (choice 14). Through the driver, with
+  the default absorber and 10 fs pulses on an 800 nm, 400 nm to 1 µm, 100 fs grid and
+  its twin, the laboratory fields rebuilt from the two files agree at the launch to
+  4.9e-15 to 6.5e-15 of the peak, at the end of a linear 700 nm run to 8.4e-13, and with
+  χ⁽²⁾ to 2.8e-7 (700 nm), 1.7e-6 (900 nm) and 1.2e-5 (1100 nm, 2.1e-6 of its energy in
+  the collar). The difference lies in the collars, outside the window's central half, and
+  scales with the absorber: with its temporal rates divided by 20 the 700 nm case falls
+  thirteenfold, to 2.2e-8.
 - **The split scheme's factor is sampled on each grid's coarse samples.** The split
   temporal collar applies $\exp(-\alpha\,dz/2)$ on the coarse time samples, which a field
   grid and its envelope twin sample differently: against a product on a fine grid the
   departure is 9.9e-6 on the field grid and 3.5e-6 on the envelope grid. It is within the
-  scheme, not a defect, and no twin row runs under it. Shared code, unchanged.
+  scheme, not a defect; V-P1's second form runs under it with the pulse clear of the
+  collars. Shared code, unchanged.
 - **With the Kerr groups skipped, the mask diagnostic's share above the band lacks the
   third harmonic** that the real cube generates: 0.101 of the field grid's total against
   6.2e-4 of the envelope's, on a 700 to 900 nm pair. With the groups forced on, the two
-  agree to 1.4e-15. The report says so; the in-band shares and the warning are
-  unaffected.
+  agree to 1.4e-15. Where $h\ge2l$ the share below the band also lacks the doubly
+  conjugated group's part at bins 0 to $h-2l$ (the group spans $-(2h-l)$ to $h-2l$);
+  on the report's test band that is 16 bins. The report names both; the in-band shares
+  and the warning are unaffected.
 - **The existing envelope Kerr response of the other routes is not conservative with
   `thg=True`.** It forms $\tfrac c4(3|A|^2+e^{2i\omega_0t}A^2)A$ and nothing at
   $e^{-2i\omega_0t}$: Appendix C.1's doubly conjugated group is missing. On V-K2's two
@@ -8921,9 +8954,9 @@ branch tables; field-grid results, configuration hashes and node chunks bit-iden
   +2.01e-3 over the run, about the third harmonic's share, against 5.1e-11 on a field
   grid; with `thg=False`, 8.5e-10. The term that carries the exchange is
   $\tfrac34|A|^2A^*e^{-2i\omega_0t}$; adding only $\tfrac14A^{*2}Ae^{-2i\omega_0t}$ leaves
-  −1/2. This was measured once, on one case and the default backend, and was not
-  checked independently; the crystal route's own envelope cubic forms the group and is
-  conservative (V-K2). Decision 11: not patched here.
+  −1/2. This rests on one measurement, on one case and the default backend, which was
+  not checked independently; the crystal route's own envelope cubic forms the group and
+  is conservative (V-K2). Decision 11: not patched here.
 - **The index at the moved reference.** On a moved grid the launch's waist and alignment
   refusals read the crystal's largest index at the moved reference, up to half a bin
   from the requested one. For BBO this shifts the two thresholds by 1.5e-4 relative,
@@ -8959,6 +8992,34 @@ branch tables; field-grid results, configuration hashes and node chunks bit-iden
 - **The move covers every grid tried.** On 1260 grids, 65 were on the lattice and came
   back as the same object; 1195 moved, by at most 0.4992 of a bin, and all validate with
   no requested bin lost.
+- **The seam's envelope-axis check is stricter than the field grid's.** An envelope
+  problem must carry an envelope grid's coarse axis ($n_t$ bins, offsets in FFT order)
+  and a crop index equal to those offsets modulo `n_to`, checked in that order (choice
+  15). Before it, a field problem relabelled as an envelope one with its crop index
+  rewritten to its axis, and a problem whose carrier sat one bin off its axis, were
+  admitted; the offsets must be exactly in FFT order, since a range check admits a sorted
+  or permuted axis. All 430 envelope problems assembled in a scan pass.
+- **The temporal refusal's named `ffac` is sufficient, not least.** On 2630 refused grids
+  built without `dt`, each was admitted when rebuilt with the factor named, which was at
+  most 1.24 times the least that works without a Kerr term and 1.94 times with one
+  (median 1.02 to 1.11); with a Kerr term the cubic precaution and the span bound add
+  up. Consistent with sufficiency over the scanned range, not proven for every grid.
+- **The transverse safety ramp's rate depends on the time lattice.** The default ramp
+  (the transverse absorber on the outer tenth of the transverse wavenumbers, folded into
+  the crystal route's linear operator) takes its strength from the medium's wavenumber
+  at the time lattice's lowest in-band bin (`band_wavenumbers` in
+  `solprop/translate/transverse.py`, `resolve_transverse` there, and
+  `safety_ramp_strength` in `solprop/spatial_absorber.py`), so its rate is about
+  inversely proportional to that bin's frequency. Two runs on different time lattices
+  therefore attenuate the ramp's columns differently, by about $L|\Delta\alpha|/4$ of what
+  they hold for content growing along $z$ (the bound is $L|\Delta\alpha|/2$): in V-P1's
+  second form, 1319.17 against 1323.27 1/m (0.3 % apart), predicting 5.1e-5 and measured
+  4.90e-5 on a 16-sample line, where the ramp covers the Nyquist column alone, which is
+  why it first looked like a Nyquist-column effect. With the ramp off, the two routes
+  agree on that column to 1.2e-9 of its content. It is shared code, used by every route
+  with the transverse absorber, not a defect of either crystal route, and it was not
+  changed; it matters only to comparisons across time grids at tolerances below about
+  1e-7 (question 19).
 - **The kernel's carrier is the conjugate of §4.9's.** Part I writes
   $\boldsymbol{\mathcal E}=\mathbf Ae^{-i\omega_0t}$ in the optics convention; the
   kernel holds $E={\rm Re}(Ac)$ with $c=e^{+i\omega_0t}$, and every carrier factor flips
@@ -8966,7 +9027,8 @@ branch tables; field-grid results, configuration hashes and node chunks bit-iden
   `carrier_sign` = +1.
 
 *Shared code, observed and unchanged:* the other routes' envelope Kerr response, the
-split scheme's sampling of its factor, and the pulse-front-delay refusal (above).
+split scheme's sampling of its factor, the transverse ramp's dependence on the time
+lattice, and the pulse-front-delay refusal (above).
 
 ##### Verification and the validation record
 
@@ -8977,12 +9039,13 @@ envelope grid on one window and lattice, the envelope's carrier at bin $m$.
 | Row | Case | Reference | Result | Not covered |
 |---|---|---|---|---|
 | V-K2, envelope half, the core (`test_envelope_cubic_pairing_two_tones`) | Tones at bins 20 and 60, the carrier at bin 40, 20 and 47, `n_to` 161 ($3h-l+1$ for the band [20, 60]) and 256 | Appendix C.2: halves +3/4 and −3/4, total 0, and +3/4 with the $\omega$ band's third-harmonic product removed | Each within 64 eps | — |
-| V-K2, envelope half, through the pass (`test_v_k2_pairing_through_the_envelope_pass`) | The field-grid V-K2 case (1500 nm and 500 nm, biaxial crystal, χ⁽³⁾ = 1e-20) mapped onto its twin at $m$ = 205 (odd), `n_to` 2560 > $3h-l$ = 2480; at the launch and after 100 µm | The field test's sums, rescaled by the ratio of sample counts | Total 2.8e-17 against 1.1e-12; with the bandwidth term, 1.9e-16 and 5.0e-17 against 9.2e-12 and 1.6e-11; halves +0.75000000/−0.75000000 and +0.75003993/−0.75003993 (the field test: 0.7500399) | — |
-| V-K3 (`test_v_k3_doubly_conjugated_products_on_the_mask`, and its two failure tests) | Twin of 1200 nm, 410 to 2300 nm, at $m$ = 66 (`n_to` 876 > 615); 10 fs pulse with its second harmonic at half amplitude; Kerr only ($d=0$), plane wave, 8 fixed steps, no absorber, the window set to one; Kerr phase 0.179 rad | The field grid's run, mapped | Doubly conjugated share of the source on the mask 3.66e-2 (asserted at least 1e-2); departure 1.8e-13 against 6.3e-10 (rounding count with a growth factor of 2.24); without the doubly conjugated group 9.0e-3, with both groups skipped 9.9e-2, each asserted above 1e3 times the tolerance | The envelope window; a temporal absorber (choice 19) |
-| V-P1, form A (`test_v_p1_shared_lattice_*`, six medium cases and one slow) | Twin of 800 nm, 400 nm to 1 µm, 100 fs, `ffac` 4.5 ($n_t$ 216, `n_to` 432) at $m$ = 48 and 49; a constant-index crystal with χ⁽²⁾ and χ⁽³⁾ = 1e-21; the same launch realised on each grid; DOPRI5, 8 or 16 fixed steps; spectral absorber only. Cases: plane wave ($m$ = 48, 49), line, a mismatched cascade over one coherence period, the Kerr groups formed (two colours) and skipped (700 to 900 nm at $m$ = 47), Cartesian 8 × 8 (slow) | The field run, mapped, at every plane | Departures 2.5e-15 to 2.1e-13 of the state's peak against tolerances of 2.4e-10 to 5.3e-10 at the end (a count of roundings with a growth factor, plus a window term from the pass of at most 1.3e-15); energies within 4.4e-16 | The temporal absorber (choice 19); `mask_shares[2]`, which is zero on these grids; the back-conversion case's harmonic share is 1.7e-4 |
+| V-K2, envelope half, through the pass (`test_v_k2_pairing_through_the_envelope_pass[launch, end]`, medium) | The field run's states of the field-grid V-K2 case (1500 nm and 500 nm, biaxial crystal, χ⁽³⁾ = 1e-20) at the launch and after 100 µm (0.20 and 0.51 of the energy in the $3\omega$ band), mapped onto the envelope twin of its grid (carrier on bin 205, `n_to` 2560 > $3h-l$ = 2480) and evaluated by the envelope pass; the pass alone, so no absorber and no propagation on the envelope grid; the pulses vanish where the window is below one (asserted at 1e-9) | Appendix C.2, and the field pass's halves on the same state, rescaled by $4n_{t,e}n_{to,e}/(n_{t,f}n_{to,f})$ | $\sum\omega\,{\rm Im}(\tilde E^*\cdot\tilde P)=0$ to 2.8e-17 of its magnitude (rounding bound 1.4e-12); with the $\omega$ band's third-harmonic product removed, 3/4 plus the bandwidth term to 2e-16 (bounds 9.2e-12 and 1.6e-11); each half equals the field pass's to 3e-17 to 1e-16 of the magnitudes against 2.8e-12, which resolves a relative error of about 4e-11 in either group's factor; the halves are ±0.7500000 and ±0.7500399, also held within the ratio's triangle bound (4.3e-3 and 7.1e-3), a physical estimate and not a bound derived for them. The halves are what pin the two carrier groups: a pass without both passes the total and the ratio | The map's factor (the sums are of degree zero in the state); the vector structure of $\mathbf G$; the window; propagation on the envelope grid |
+| V-K3 (`test_v_k3_doubly_conjugated_products_on_the_mask`, and its two failure tests) | A 10 fs pulse at lattice bin 66 with its second harmonic at bin 132 (half the field, phase 0.7 rad) on the 410 to 2300 nm band (bins 18 to 211, `n_to` 876 > 615), one polarisation, the Kerr term alone (0.18 rad), plane wave, 8 fixed steps over 100 µm; no absorber; the temporal window kept on both grids, with the premise that the two grids' window parts agree within a tenth (at the end 9.5e-9 of the state over the length, agreeing to 2.0e-8 of itself) | The field grid's run, mapped | The doubly conjugated group carries 3.7e-2 of the admitted polarisation at the launch (asserted ≥ 1e-2). The envelope run equals the mapped field run on every active bin to 1.8e-13 of the state, against a rounding budget of 6.3e-10 (with a growth factor of 2.24; the window's term adds 4e-16); without the group the departure is 9.0e-3, with the $\pm2\omega_0$ groups skipped 9.9e-2. Every Kerr-core error tried departs by 7e6 to 1e9 times the tolerance | Any absorber; the carrier's sign (it enters squared); the vector structure of $\mathbf G$ (one branch, $d=0$; the first form of V-P1 carries it); χ⁽²⁾ with the Kerr term; a transverse grid |
+| V-P1, first form (`test_v_p1_shared_lattice_*`, seven medium cases and one slow) | A field grid and its envelope twin on one window, lattice and band (800 nm, 400 nm to 1 µm, 100 fs, `ffac` 4.5; carrier on bin 48, 49 or 47), the same pulse launched on each, χ⁽²⁾ and Kerr (χ⁽³⁾ = 1e-21), the in-stage absorber scheme with the spectral absorber only and no temporal absorber, DOPRI5 on 8 or 16 fixed steps: plane wave at even and odd $m$, a line, second-harmonic generation and return under $\lvert\Delta k\rvert L=2\pi$, the Kerr groups formed (two colours) and skipped (700 to 900 nm), a Cartesian grid (slow), all in a constant-index crystal; and a strong case: a normally dispersive one-pole uniaxial crystal (test values of no real material) at type-I phase matching, 10 fs at 800 nm, 40 J/m², 100 µm, 8 steps, plane wave, $m$ = 49. The window kept, with the premise that the two grids' window parts agree within a tenth (measured 1.9e-5 to 6.2e-3, 6e-4 in the strong case) | The field run, mapped, at every plane | The states agree on every active bin to 2.5e-15 to 2.1e-13 of the state against budgets of 5.7e-13 to 1.7e-12, each built from the twins' operator difference read from the tables, a count of 32 roundings per stage and the source's transform count, times the growth; the smallest margin over the planes is 7.6 to 25. The residual is that of the same pairs run without the nonlinear terms. The strong case converts 2.8 % with a Kerr phase of 0.15 rad and agrees to 1.3e-12 against 1.1e-10; there the window's part of the source is 6.3e-8 of the state and acts alike on the two grids to 6e-4 of itself. A relative error of 1e-10 in the envelope source fails every case (by 1.8 to 4.5), 1e-9 by 18 to 45; one of 1e-11 is at the linear floor and passes. Energies within 4.4e-16 | The temporal absorber; the split scheme; the window other than through the strong case and the premise; anything common to both grids (the operator, the frame, the transverse transforms, the field map); `mask_shares[2]`, which is zero on these grids |
+| V-P1, second form (`test_v_p1_physical_plane_wave`, `test_v_p1_physical_line`, `test_v_p1_physical_cartesian`, slow, and `test_v_p1_regrid_matches_a_direct_sum`) | A one-pole type I crystal (test values) at its phase-matching angle, χ⁽²⁾ and Kerr, 30 fs at 1030 nm with a chirp over 50 µm, run through `Simulation.from_crystal` on a field grid ($n_t$ 768) and on a qualified envelope grid of another window and lattice ($n_t$ 1152, `ffac` 6.5, its carrier moved by +0.23 bin to the odd bin 117), one frame object, both with the default temporal absorber and the default transverse ramp, on 50 fixed steps of 1 µm (0.76 of the in-stage collar's stability limit); the plane wave and a 16-sample line under both absorber schemes (`split_step`, the driver's default, and in-stage), an 8 × 8 Cartesian grid under `split_step` | The laboratory fields, compared through `regrid` (itself checked against a direct sum to 2.1e-14) on the envelope's band | Departures of the peak against tolerances: plane wave 6.6e-11 against 8.3e-9 (split) and 5.4e-11 against 1.9e-8 (in-stage); line 7.5e-9 against 3.0e-8 and 3.8e-8, margins of 4.0 and 5.1; Cartesian 3.9e-10 against 9.1e-9. Each tolerance is summed from measured terms: rounding, the light at the windows' and the bands' edges (the latter a calibrated 5 %), each run's own collar absorption (read per scheme), and the transverse ramp, whose rate follows each time grid's lowest in-band bin (0.3 % apart here) and so bounds the ramp columns' difference by $L\lvert\Delta\alpha\rvert/2$ of what they hold; on the line the departure lies wholly in the ramp column and the row tests that term at its own size. Conversion 1.13 %, 1.04 % and 1.17 %. A relative error of 1e-5 in the envelope Kerr coefficient fails every case (by 2.3 to 13.7), one of 1e-6 in χ⁽²⁾ every case (2.0 to 10.9); the carrier's sign and the difference-frequency term fail by 1e5 or more; the line catches the target errors by only 2.0 to 3.0 | The temporal absorbers themselves: the pulse stays clear of both collars, and the row passed with the envelope's absorber removed; the Kerr groups at $\pm2\omega_0$ and the third harmonic (off the band here; the first form covers them); the walk-off buckets (no node crosses a collar) |
 | Envelope against field runs (`test_crystal_pass_runs_an_envelope_grid`) | Twins on the plane wave ($m$ = 49) and the line ($m$ = 48), no absorber | The field run, mapped | 1.9e-13 and 3.2e-13 to 4.6e-13 against 3.0e-10 and 2.5e-10 | — |
 | The absorber in a run (`test_envelope_run_with_a_temporal_absorber_matches_the_field_run`) | Twins with the default temporal absorber, 8 steps | The field run, mapped, with choice 14's coupling term derived | 1.77e-7 against 2.4e-7 (plane wave) | Light far into the collar |
-| V-E5 on envelope grids (`test_from_crystal_runs_on_an_envelope_grid`, `test_kerr_runs_on_an_envelope_grid`) | Through the driver, plane wave, 4 and 8 fixed steps; χ⁽²⁾, and χ⁽²⁾ with the Kerr term and every group formed | Energy conserved; the drift falls at the stepper's order | χ⁽²⁾: 3.37e-7 and 2.75e-9 (a fall of 123); with the Kerr term 6.7e-7 and 4.8e-9 (140); asserted a fall of at least 16 | Lines and Cartesian grids |
+| V-E5 on envelope grids (`test_from_crystal_runs_on_an_envelope_grid`, `test_kerr_runs_on_an_envelope_grid`) | Through the driver, plane wave, 4 and 8 fixed steps of DOPRI5; χ⁽²⁾, and χ⁽²⁾ with the Kerr term and every group formed | Energy conserved; the drift falls faster than third order; the χ⁽²⁾ state against a 32-step run | χ⁽²⁾: drift 3.37e-7 and 2.75e-9 (a fall of 123); with the Kerr term 6.7e-7 and 4.8e-9 (140); asserted a fall of at least 16. The χ⁽²⁾ state's error is 2.0e-7 and 3.9e-9 of the peak (a fall of 52; the reference's own error 8.9e-11) | Lines and Cartesian grids |
 
 Further tests, by kind:
 
@@ -9018,10 +9081,13 @@ Further tests, by kind:
 
 Every test group was checked against deliberate errors in a scratch copy, each of which
 failed at least one test of its group, with these exceptions: the sign $(-1)^m$ of the
-carrier is invisible to the Kerr-only tests (above), and form A cannot see the order of
-the split scheme's walk-off buckets, which only the split scheme with a temporal absorber
-uses. Two of form A's kills come from validation or a crash rather than parity (the
-prefactor at $\omega-\omega_0$, and field transforms in the envelope source).
+carrier is invisible to the Kerr-only tests (above); neither form of V-P1 sees the order
+of the walk-off buckets, which only a node crossing a collar under the split scheme uses
+(the assembly's per-bin twin test and the split crossing's own tests catch it); and a
+relative error of 1e-11 in the envelope source lies at the linear floor of the twin runs.
+Two of the first form's kills come from validation or a crash rather than parity (the
+prefactor at $\omega-\omega_0$, and field transforms in the envelope source); the same
+error put past the problem's check fails parity by more than 1e7.
 
 *Field-grid runs.* Results did not change while this part was built. Every commit that
 changed a source file was checked against 1b866188 on six cases, each at a fixed node
@@ -9042,9 +9108,9 @@ the end of the first part.
 |---|---|---|
 | V-K1 | The first part, on field grids; this part, the Kerr term through the envelope pass against its field twin and against the real field | The $B$-integral run on an envelope grid |
 | V-K2 | Phase 0; the first part, on a field grid; this part, the envelope half at the core and through the pass | — |
-| V-K3 | This part | The envelope window; a temporal absorber |
+| V-K3 | This part | A temporal absorber; the vector structure of $\mathbf G$, which V-P1's first form carries |
 | V-E5 | Phase 1; the first part, with the Kerr term; this part, on envelope grids through the driver | Lines and Cartesian grids on envelope grids |
-| V-P1 | This part, form A | The temporal absorber in form A |
+| V-P1 | This part, in two forms | The temporal absorber: in neither form does the light reach the collars |
 
 ##### Measurements
 
@@ -9072,8 +9138,8 @@ the end of the first part.
 *Its assumptions.*
 
 - One case: a model crystal with constant indices 1.66 and 1.55, $d_{31}$ = 20 pm/V in
-  the Kleinman 4mm form, cut at 0.4 rad (no dispersion, no phase matching); form A's
-  window and band at $m$ = 49; the plane wave; 20 µm in 8 fixed steps; no Kerr term.
+  the Kleinman 4mm form, cut at 0.4 rad (no dispersion, no phase matching); V-P1's
+  first form's window and band at $m$ = 49; the plane wave; 20 µm in 8 fixed steps; no Kerr term.
 - A Gaussian at about 890 nm, 6 bins below the carrier, of 24.0 to 32.8 fs, with a
   second-harmonic share of 0.75 to 0.87 %.
 - The active band has 86 or 87 bins as $\delta$ changes, and the second-harmonic share
@@ -9119,23 +9185,93 @@ the end of the first part.
    off the lattice is 0.84–1.00 of that on the lattice, which bounds any offset effect
    by 3e-6 (r ≈ 1e-2) to 3e-8 (r ≈ 1e-4) of the state. That bound is not below the
    error measured without the collar, except by a factor under 2 at r ≈ 1e-2.
-7. **D23**: the refusal of off-lattice grids is supported by 2–5 without collar and
+7. **[choice 4]**: the refusal of off-lattice grids is supported by 2–5 without collar and
    absorber. With them, no penalty of an off-lattice carrier was measured; the refusal
    there rests on the lattice run's exactness, not on a measured error.
 8. Not covered: other pulse shapes, the Kerr term (r³ expected, untested), line and
    Cartesian grids, dispersion, phase matching, r below 1e-4 or above 1.4e-2.
-
-In statement 7, D23 is choice 4 of this record: the refusal of off-lattice grids, which
-only the assembly's keyword lifts.
 
 *What the build takes from it.* The move onto the lattice stands (decision 1), and so
 does the refusal of grids off it; no margin of one bin is added off the lattice
 (choice 18). Below $r\approx10^{-4}$ the errors level at 4.8e-11 to 6.1e-10, in a way
 that does not follow $r$; the cause is not established.
 
+**The cost and memory of an envelope grid against a field grid.**
+
+*How it was taken.*
+
+- On the reference backend, from a frozen copy of this part's code during the build
+  (84a3e2b3), one thread, SciPy's pocketfft for the temporal transforms: the time of one
+  evaluation of the crystal pass's right-hand side, the whole of it (the transforms, the
+  cores, the window, the projection and the absorber term; ten temporal transforms per
+  node on both kinds), on the same state, with the tables built outside the timed call.
+  Each repeat in a fresh process; the kinds interleaved in blocks in a rotated order;
+  four repeats; the median CPU over wall time 0.999 to 1.000, and no block below 0.987.
+- Memory: the traced peak of one node step of the source pass, in reals of that grid's
+  own `n_to`, at chunks of 1 to 16 nodes. The tracer does not see the transform
+  library's internal buffers, on either kind.
+- Twelve cases: the plane wave and a 16-node line, χ⁽²⁾ alone and with the Kerr term,
+  and three band ratios $h/l$ of 2.8, 5.5 and 13, set by requesting 400 to 509, 1000 and
+  2364 nm. The field grid is the same 4320-sample grid in all twelve cases; only the
+  band's low edge, and with it the envelope grid, changes. The envelope grid is the
+  field grid's twin with the least admitted `n_to`; the twins' right-hand sides agree
+  to rounding on the active bins.
+- The raw HDF5 file, its scripts and the write-up are kept outside the repository. An
+  independent check recomputed every number from the raw file, timed two cells with its
+  own script (agreeing to within 0.03), and added a narrow band of its own (three
+  repeats, raw file kept).
+
+*Statements*, as the independent check gives them:
+
+1. "On the crystal route's reference backend (numpy_ref, one thread, scipy 1.18.1
+   pocketfft, one Apple-silicon laptop under shared load), one RHS evaluation on the
+   least-n_to envelope twin of a field grid was measured against the field grid with the
+   same window and active bins. With λ_min = 400 nm and a 1 ps request the field grid is
+   the same 4320-sample grid throughout, and the band ratio h/l of the active band was
+   changed by moving its low edge. The envelope cost: with χ(2) alone, 0.96–0.98 of the
+   field's at h/l = 2.8, 1.08–1.10 at 5.5 and 1.14–1.15 at 13; with the Kerr term, 1.05,
+   1.56–1.65 and 1.79–1.83. Reproducibility is about ±0.03."
+2. "The step with the Kerr term between h/l = 2.8 and 5.5 comes from the envelope's ±2ω0
+   groups. They are skipped while 3l > h, which keeps the envelope's n_to above 2h − l.
+   Above that it must exceed 3h − l, and the cubic core forms the harmonic groups."
+3. "The envelope's extra cost is in its contraction cores, not its transforms. At
+   h/l = 5.5 with Kerr, the ten complex transforms per node at n_to = 3072 cost about the
+   same as the field's ten real transforms at 4320, while the envelope's quadratic and
+   cubic cores cost 3.7 and 5.6 times the field's. A transform-count estimate (about
+   1.4) therefore under-predicts the measured 1.56–1.65."
+4. "The choice among admissible sizes moves the ratio by up to 0.3 on a 16-node line.
+   Coarse axes of 1024 bins are slow there because NumPy's transverse transforms over the
+   node axes cost 1.4 times more per bin at that size. A ratio quoted without the grid
+   sizes is good to about ±15 %."
+5. "Both grid kinds' active band runs from ω_min/2 to 1.1 ω_max, so its h/l is at least
+   2.2 whatever is requested. For a 760–840 nm request (h/l = 2.42) with a 1 ps window,
+   the smallest admissible envelope grid costs 0.6–0.9 per RHS of the least-n_to field
+   grid. Against an admitted field grid with a cropped coarse axis it costs 0.88–1.12
+   with the carrier at the active band's centre, and 1.19–1.28 with an 800 nm carrier
+   (plane wave and 16-node line)."
+6. "The traced peak per node of the source pass's node step was 12.0–12.06 n_to reals on
+   field grids (bound 15) and 29.6–34.1 on envelope grids (bound 36), at chunks of 1–16
+   nodes. In bytes per node, the envelope grids of these cases used 1.1–2.0 times the
+   field grid's. On a one-node plane wave the whole envelope RHS peaks at 36.4–38.2 n_to
+   reals, because column-sized buffers that the ledger counts in other rows dominate
+   there."
+
+Statement 5 is the independent check's own measurement, of a 10 % band at 800 nm, whose
+active band, running down to $\omega_{\min}/2$, has $h/l$ = 2.42; there the Kerr term's
+carrier groups are skipped, so its envelope grids are the χ⁽²⁾ ones. These hold for this
+backend, this machine and these grids only: not for the native backends, other
+transform libraries or several threads; not per step or per run, since the step counts
+of the two kinds were not measured; and not as a law in $h/l$, of which three values
+were run with one field grid.
+
+*What the build takes from it.* On this backend an envelope grid is not cheaper per
+evaluation than an admitted field grid, even for a narrow band (question 20). Nothing was
+changed for it.
+
 **Not covered by the measurements.** The carrier's error with the collar and the
 absorber on; the Kerr term's $r^3$ case; other pulse shapes; dispersion and phase
-matching; lines and Cartesian grids.
+matching; lines and Cartesian grids. For the cost: step counts, the memory of a whole
+run, Cartesian grids, and the narrow band's memory.
 
 ##### Proposed corrections to Part I
 
@@ -9198,11 +9334,14 @@ evidence. None is applied: Part I is unchanged.
 8. **§6.8, memory.** *Proposed addition:* "On an envelope grid every fine signal of the
    pass is complex: 36 `n_to` reals per node. The construction check adds one node and
    the carrier." *Evidence:* choice 6; *Findings*, the memory bound.
-9. **§7, V-P1.** *Proposed addition:* "In two forms. Form A: a field grid and an envelope
-   grid on one window and lattice, the same launch realised on each, fixed steps, held
-   to a count of roundings; without the temporal absorber, whose envelope form departs
-   from the field's. Form B: through the driver, with each grid's own window and
-   regridding, held to a sum of measured terms." *Evidence:* decision 4, choice 19.
+9. **§7, V-P1.** *Proposed addition:* "In two forms. The first: a field grid and an
+   envelope grid on one window and lattice, the same launch realised on each, fixed
+   steps, held to a count of roundings; without the temporal absorber, whose envelope
+   form departs from the field's. The second: through the driver, with each grid's own
+   window and lattice and the default absorbers under both absorber schemes, compared
+   through regridding and held to a sum of measured terms, among them the transverse
+   ramp's difference between time lattices. Neither tests the temporal absorber."
+   *Evidence:* decision 4, choice 19; *Verification*.
 10. **Q4.** *Proposed addition:* "Measured for χ⁽²⁾ in one case (Part II, *Envelope
     grids*, *Measurements*): off the lattice, without collar or absorber, the carrier's
     jump adds about $(0.024\text{–}0.043)\,|1-e^{2\pi i\delta}|\,r^2$ of the state; with
@@ -9226,6 +9365,9 @@ evidence. None is applied: Part I is unchanged.
   `absorbed_energy`;
 - an entry point that rebuilds a run from its record, with its frame;
 - a named way for `EnvelopeGrid.from_limits` to ask for the Kerr term's oversampling;
+- the transverse safety ramp's dependence on the time lattice, shared with every route
+  that uses the transverse absorber (question 19);
+- what the route's envelope path is for, given its measured cost (question 20);
 - the carrier's error with the collar and absorber on, and the $r^3$ case of Q4.
 
 ##### Not done and not covered
@@ -9233,8 +9375,10 @@ evidence. None is applied: Part I is unchanged.
 - **Not covered by this part:**
   - the $B$-integral run (V-K1) on an envelope grid;
   - V-E5 on envelope lines and Cartesian grids;
-  - an envelope run with light far into the temporal collar, against its field twin;
-  - the split scheme against a field twin;
+  - an envelope run with light far into the temporal collar, against its field twin,
+    in either absorber scheme: in both forms of V-P1 the light stays clear of the
+    collars;
+  - the split scheme's walk-off buckets against a field twin;
   - the carrier's error with the collar and absorber on, and the Kerr term's $r^3$ case;
   - backends other than the reference backend;
   - a real crystal's d tensor.
@@ -9268,8 +9412,9 @@ The first ten were decided for this build by the SEP's author group or by its ch
    requested carrier, which needs an entry point that takes a record, or should a
    rebuild state its frame (done, enforced by the configuration hash at resume)?
 9. **V-P1's back-conversion** (§11): a mismatched cascade over one coherence period
-   (done), or a phase-matched run past the second harmonic's maximum? In form A the
-   cascade's harmonic share is 1.7e-4.
+   (done), or a phase-matched run past the second harmonic's maximum? In the first form
+   the cascade's harmonic share is 1.7e-4; its strong case, phase-matched, converts
+   2.8 %.
 10. **The incommensurate grid's rules:** should the SEP state them as necessary but not
     sufficient off the lattice (*Measurements*, statement 4)?
 
@@ -9304,6 +9449,22 @@ Raised by the build:
 18. **The memory bound** is 0.079 and 0.177 of the run's traced peak on envelope grids,
     further below it than on field grids. Should the check bound the run's peak too (the
     first part's question 16)?
+19. **The transverse safety ramp's rate follows the time lattice** (*Findings*): it is set
+    from the wavenumber at the lattice's lowest in-band bin, so runs of one problem on
+    different time grids attenuate the ramp's columns differently, by about
+    $L|\Delta\alpha|/4$ of their content (5.1e-5 predicted, 4.90e-5 measured in V-P1's
+    second form). The code is shared by every route with the transverse absorber and was
+    not changed. Options: leave it (done); or set the rate from a wavenumber that does
+    not depend on the lattice, such as the requested band's red edge, which would move
+    every pinned ramp rate in the transverse absorber's tests and records.
+20. **What is the route's envelope path for?** On this backend an envelope grid is not
+    cheaper per evaluation than an admitted field grid even for a narrow band
+    (*Measurements*: for a 760 to 840 nm request, 0.88 to 1.12 of a field grid with a
+    cropped coarse axis with the carrier at the active band's centre, and 1.19 to 1.28
+    with an 800 nm carrier; for wide bands 1.05 to 1.83 with the Kerr term), and the
+    envelope cores cost 2 to 6 times the field's per sample. The envelope grid's
+    requirements (the collar, the absorber, the temporal rules) and its refusals are its
+    other costs. Step counts, native backends and memory per run were not measured.
 
 ## Part III — History
 
@@ -9571,10 +9732,10 @@ Raised by the build:
   moved onto the frequency lattice, the envelope products of the χ⁽²⁾ tensor and the
   Kerr term with strict temporal rules, the launch, the assembly, the pass, the
   statistics, the record and the readers; the validation rows V-K2 on an envelope grid,
-  V-K3 and V-P1, and V-E5 on envelope grids; the measurement of Q4's $r^2$ case; the
-  decisions and the choices of the build, the findings (among them that the other
-  routes' envelope Kerr response is not conservative with its third harmonic), ten
-  proposed corrections to Part I and what Phase 3 inherits. Corrections to the first
+  V-K3 and V-P1 in two forms, and V-E5 on envelope grids; the measurement of Q4's $r^2$
+  case; the measurement of an envelope grid's cost against a field grid's; the decisions and the
+  choices of the build, the findings, ten proposed corrections to Part I and what
+  Phase 3 inherits. Corrections to the first
   part's account of which commits change a computation. Part I is unchanged. Drafted by
   Opus 5.5 (AI).
 
