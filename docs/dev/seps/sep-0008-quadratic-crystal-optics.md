@@ -1410,14 +1410,21 @@ helper function.
 
 ```text
 medium = CrystalMedium(
-    permittivity=(eps_o, eps_o, eps_e),          # per-axis models, principal frame
+    permittivity=(n_o, n_o, n_e),                # per-axis index models, principal frame
     chi2=d_bbo, form="d", source=bbo_reference,  # 3x6, m/V, cited
+    symmetry_tolerance=...,                      # Appendix E, no default
 )
 orientation = CrystalOrientation.from_wave_normal(theta=0.51, phi=0.52, psi=0.0)
-field_grid = FieldGrid.from_limits(1e-3, 800e-9, ...)  # the length, m
+thresholds = CrystalThresholds(
+    cutoff_fraction=..., separation_margin=..., angular_margin=...,
+    birefringence_tolerance=..., n_band_samples=..., anchor_tolerance=...,
+    sign_bound=..., product_margin=...,
+)  # every field required, no default (Appendix E)
+field_grid = FieldGrid.from_limits(1e-3, 800e-9, (350e-9, 1.2e-6), 600e-15)  # m, m, m, s
+line_grid = LineGrid(1e-3, 128)  # the window, m, and the samples
 launch = CrystalLaunch.ordinary(
-    SpatialPulse(GaussianPulse(..., energy=2e-6), w0)  # J/m on a line; the waist
-)
+    SpatialPulse(GaussianPulse(wavelength=800e-9, fwhm=100e-15, energy=2e-6), 100e-6)
+)  # J/m on a line; the waist, m
 simulation = Simulation.from_crystal(
     field_grid, line_grid, medium, orientation, launch,
     thresholds=thresholds,
@@ -1631,6 +1638,22 @@ frequency derivative of the reference group delay per length (s²/m).
 - any noise model (Q6);
 - the statistics, absorbers and options that §6.5 and §6.6 list as refused, and on an
   envelope grid the statistics and boundary checks that §6.5 lists for it.
+
+*Settings, statistics and readers of other routes*
+
+- each setting the route does not take, unless left at its default: `stretch`,
+  `interval_cap`, `interpolate_planes`, `step_planes`, `density`, `shock`,
+  `prefactor_index`, `quadrature`, `components`, `ionisation_field_range`,
+  `polarisation_taper`, `evanescent_rate`, `adiabatic_accuracy`, `tdse_execution`,
+  `nonlinear_aperture` and `index_planes`; and a boundary check that sets
+  `transverse_budget` (§6.5);
+- besides those of §6.5, the statistics of modes, guides and gases: `omega0`, `fwhm_t`,
+  `fwhm_t_outer`, `physical_energy`, `edge_energy`, `zdw`, `density`, `pressure`,
+  `core_radius`, `quadrature_error`, and the species and ionisation statistics;
+- not at construction but on reading: a crystal file, refused by every processing and
+  plotting reader but the file's own readers and those of its layout (§5.6), which the
+  manual's page on output names (`docs/guide/results/output.md`, *A crystal run's
+  record*).
 
 The route has no third-harmonic switch to refuse (§4.10). On an envelope grid the Kerr
 term's carrier groups are formed or skipped by the band's span, and `thg=True` on the grid
@@ -1996,18 +2019,25 @@ carries:
 - the transverse absorber design;
 - a leaf, `CrystalTables`.
 
-`CrystalTables` is defined here, and §6.7 and §9 refer to this list. It holds:
+`CrystalTables` is defined here, and §6.7 and §9 refer to this list. The list groups the
+seventeen fields of `CrystalTables` in `kernel-contract.md` into seven items, each naming
+the fields it covers:
 
 1. the field table, that is, the field map $F_E$ as a stored array (real, 3×2 per sample,
-   §4.4);
-2. the mask $M$;
-3. the frame's $\beta_1$;
-4. the spectral collar's and the ramp's rate vectors;
-5. the identifier of the gauge and labelling rule;
-6. the laboratory tensor (3×6, real);
-7. `chi3`, the Kerr coefficient in m²/V², a float, 0.0 for none (a medium's `None` is
-   carried as 0.0); the fifteenth field of `CrystalTables` in `kernel-contract.md`,
-   followed by the envelope grid's `carrier` and `kerr_harmonics`.
+   §4.4): `field_map`;
+2. the mask $M$ and the transverse columns it is defined on: `admitted`, with each
+   column's wavevector, weight and place in the product box, `q`, `column_weight` and
+   `product_box`;
+3. the frame's $\beta_1$, with the frame as requested: `beta1`, `frame`;
+4. the spectral collar's and the ramp's rate vectors, with the rate of the samples off
+   the mask: `spectral_rate`, `transverse_rate`, `evanescent_rate`;
+5. the identifier of the gauge and labelling rule, its anchor, and the thresholds the
+   tables were built with: `gauge_rule`, `anchor_bin`, `thresholds`;
+6. the laboratory tensor (3×6, real): `d_lab`;
+7. the Kerr term and the envelope grid's carrier: `chi3`, the Kerr coefficient in m²/V²,
+   a float, 0.0 for none (a medium's `None` is carried as 0.0); `carrier`, the carrier
+   factor of an envelope grid's products (`None` on a field grid); and `kerr_harmonics`,
+   whether the Kerr term's carrier-harmonic groups are formed on an envelope grid.
 
 The two $k_{z,j}$ are not stored: they are $-{\rm Im}\,D+\beta_1\omega$.
 
@@ -2080,7 +2110,7 @@ The absorbers (defined in Appendix B) are treated in three groups.
 
 | Consumer | On the crystal route | Status |
 |---|---|---|
-| Boundary monitor, temporal and transverse edges | Reads $\tfrac{\varepsilon_0c}2\lvert a_j\rvert^2$ in the edge cells, under the gauge and labelling rule | A guard, not a statistic |
+| Boundary monitor, on a field grid: the time window's edges | Reads $\tfrac{\varepsilon_0c}2\lvert a_j\rvert^2$ in the time window's edge cells, summed over the transverse columns with their weights, against the boundary check's `budget`. It watches no transverse edge, since that sum over transverse wavevectors has none in node space: a check that sets `transverse_budget` is refused by name. On an envelope grid no boundary monitor runs (below) | A guard, not a statistic |
 | Mask diagnostic (§5.6) | Recorded share of $\widetilde{\mathbf P}$ landing below the band, above it, and beyond the cutoff in $\mathbf q$ | A diagnostic; no stop |
 | Noise, dense observation | Noise refused (Q6). Dense observation admitted with the conversion of the next row | — |
 | `Observation` and saved fields | Branch amplitudes are the raw output. Laboratory fields are formed on the host by the output layer through $F_E$ (§5.6) | Exact |
@@ -2333,7 +2363,7 @@ stepper's accuracy envelope of `testing.md`.
 | V-M3 | Scalar limit | The scalar equation of §4.3, in two set-ups (note 3) | The source prefactor $i\omega/(2\varepsilon_0cn)$ and $\lvert\mathbf e\rvert^2=1/n$, together | Exact to rounding | — |
 | V-M4 | Real maps | Random rotated biaxial samples at oblique $\mathbf q$ | The imaginary part of $F_E$, which must be zero | Rounding | — |
 | V-M5 | Source identity | $\tfrac{\omega}{2\varepsilon_0c}F_E^T$ for a random rotated biaxial $\boldsymbol\varepsilon$ at oblique $\mathbf q$ (§4.4); the directly projected Maxwell system | The forward rows of $L_+C$ after the equal-flux normalisation; one complex source evaluation in both conventions (note 2) | Rounding times condition number, for the flux-orthonormal forward pair of §6.1 (rule 4); backward error times condition number does not bound it for a general eigensolver | 0, 1 |
-| V-M6 | Energy identity | $-\tfrac\omega2{\rm Im}(\widetilde{\mathbf E}^*\cdot\widetilde{\mathbf P})$ per sample, for one evaluation (§4.4) | $\partial_z\tfrac{\varepsilon_0c}2\sum\lvert a_j\rvert^2$, per sample and in total | Rounding | 0, 1 |
+| V-M6 | Energy identity | $-\tfrac\omega2{\rm Im}(\widetilde{\mathbf E}^*\cdot\widetilde{\mathbf P})$ per sample, for one evaluation (§4.4) | $\partial_z\tfrac{\varepsilon_0c}2\sum\lvert a_j\rvert^2$, per sample and in total | Rounding | 0, 1, 2 |
 
 Notes:
 
@@ -2449,7 +2479,7 @@ Notes:
 | V-E2 | Absorbers and mask | A populated sample next to the cutoff with the node collar and the temporal absorber on | Raw $\tfrac{\varepsilon_0c}2\sum\lvert a_j\rvert^2$ against reconstructed E × H energy at an accepted plane; the energy removed by the mask counted in `absorbed_energy` | Rounding | 1 |
 | V-E3 | Absorbed power | One single-channel excitation per mechanism (spectral collar, ramp, node collar, temporal absorber) | Its slot in `absorbed_power` or `absorbed_energy`, its normalisation in J/m, J/m² or J/m³, and zero in the others | Rounding; quadrature | 1 |
 | V-E4 | Polarisation taper | A seeded SHG case with `polarisation_taper=True` | Refused by name | — | — |
-| V-E5 | Energy | A lossless run, with and without the Kerr term, absorbers off, mask on with a large share of the source off it (note 1) | Total E × H energy | Conservation to the stepper's accuracy envelope | 1 |
+| V-E5 | Energy | A lossless run, with and without the Kerr term, absorbers off, mask on with a large share of the source off it (note 1) | Total E × H energy | Conservation to the stepper's accuracy envelope | 1, 2 |
 | V-E6 | Statistics | Each statistic of §6.5: whole-plane ones against $\tfrac{\varepsilon_0c}2\sum\lvert a\rvert^2$, real-space ones against a direct E × H synthesis on a small grid; each refused one refused by name | Each statistic, or its refusal | Rounding; Parseval | 1 |
 
 Note:
@@ -2740,13 +2770,16 @@ route. Phase 0 has been implemented; its report is Part II.
    rows of Phase 1 and the tests of "tensor handling" in Phase 0. V-G2 and V-G6 are read
    as Phase 0 only. V-N9 is placed in Phase 1 from §4.6, not from a group word. V-K4 is
    read as a Kerr row of Phase 2, though "cascading" in Phase 1 could cover it.
-3. *Two phases.* V-A1 to V-A4, V-M1, V-M5, V-M6 and V-G1 are named in Phases 0 and 1, and
-   V-K2 in Phases 0 and 2. The proposal does not say whether such a test runs twice or
-   which phase owns it, except for V-K2: Phase 0 owns V-K2's identities; Phase 2 owns
-   V-K2 in a run, on field grids in its first part and on envelope grids in its second.
+3. *More than one phase.* V-A1 to V-A4, V-M1, V-M5 and V-G1 are named in Phases 0 and 1;
+   V-M6 in Phases 0, 1 and 2; V-E5 in Phases 1 and 2; and V-K2 in Phases 0 and 2. The
+   proposal does not say whether such a test runs more than once or which phase owns it,
+   except for three. Phase 0 owns V-K2's identities; Phase 2 owns V-K2 in a run, on field
+   grids in its first part and on envelope grids in its second. V-E5 and V-M6 without
+   the Kerr term are Phase 1's (V-M6 also Phase 0's), and with it Phase 2's, in its
+   first part.
 4. *Order.* V-G1 and V-G2 are in Phase 0 but read saved files or laboratory output, which
-   Phase 1 builds. V-E5 runs without the Kerr term in Phase 1 and with it in Phase 2.
-   The phase-matching helper is built in Phase 0 and listed again in Phase 1.
+   Phase 1 builds. The phase-matching helper is built in Phase 0 and listed again in
+   Phase 1.
 
 ### 12. Open questions
 
@@ -2811,12 +2844,12 @@ feedback, that is, the mask's margins.
   construction moves $\omega_0$ there and refuses an envelope grid without one, and the
   frame's reference stays the physical carrier (§4.9, §5.5). The jump at the wrap is of
   order $r^2$ for a quadratic term and $r^3$ for the third-harmonic carrier term; this
-  is derived, Phase 0 could not resolve the $r^3$ case, and Phase 2 measures the $r^2$
-  case. Measured for χ⁽²⁾ in one case (Part II, *Envelope grids*, *Measurements*): off
-  the lattice, without collar or absorber, the carrier's jump adds about
-  $(0.024\text{–}0.043)\,|1-e^{2\pi i\delta}|\,r^2$ of the state's norm, with $\delta$
-  the carrier's offset from the lattice in bins; with the collar and absorber its part
-  is not resolved. The Kerr term's $r^3$ case is not measured.
+  is derived. Phase 2 measured the $r^2$ case for χ⁽²⁾, in one case (Part II, *Envelope
+  grids*, *Measurements*): off the lattice, without collar or absorber, the carrier's
+  jump adds about $(0.024\text{–}0.043)\,|1-e^{2\pi i\delta}|\,r^2$ of the state's norm,
+  with $\delta$ the carrier's offset from the lattice in bins; with the collar and
+  absorber its part is not resolved. The Kerr term's $r^3$ case is not measured; Phase 0
+  could not resolve it either.
 - Phase 1: transverse product padding, or admission with a measured margin (§6.7)?
   Taken forward on 2026-12-11 by Chris Brahms, the contributor revising this SEP, as
   decided for this build, to be re-worked if required: no transverse padding. The
@@ -3462,10 +3495,13 @@ giving its value; most are called "stated" in the text. None has a value yet. Th
 says so.
 
 Phase 0's physics functions take every threshold as a required argument with no default.
-Phase 1's public constructor takes every threshold, the mask diagnostic's warning level
-and the settings, with a stated step controller, as required arguments with no default;
-the launch budget defaults to 0.0, which leaves the rounding share in force. Phase 1
-records readings and the ranges tested; defaults are set when the maintainers choose
+Phase 1's public interface does the same: the eight fields of `CrystalThresholds`, the
+medium's `symmetry_tolerance`, the phase-matching helper's `tangential_fraction` and
+`Simulation.from_crystal`'s `mask_warning` (a level, or `None` for no warning) are each
+required, with no default, as are the settings with a stated step controller. The launch
+budget alone has a default, 0.0, which leaves the rounding share in force. The
+longitudinal feedback's bound is not an argument. Phase 1 records readings and the
+ranges tested; no reading sets a value, and defaults are set when the maintainers choose
 values. Tolerances that are rounding detail, such as the tolerance on ${\rm Im}\,k_z$ that
 decides whether a root is real, are internal constants and are not listed here.
 
@@ -3480,8 +3516,8 @@ decides whether a root is real, are internal constants and are not listed here.
 | Tangential tolerance | Whether a critical point of $\Delta k$ is a tangential zero or a near miss, and whether an interval end is an endpoint zero. It does not decide the sign of $\Delta k$, which is decided against the rounding bound $\sigma$; a tolerance at or below $\sigma$ is refused | §5.4 | From Phase 1 derived from the scale $\pi/L$, with $L$ the crystal length given to the helper; the fraction is not yet set |
 | Birefringence tolerance and sampling density | When a critical point of a principal-index difference counts as a zero of the birefringence, and how finely the band is sampled to bracket the zeros | §6.3 part 1 | Not yet set |
 | Phase-error bound of the longitudinal feedback | The absolute error of the weak cascaded phase | §4.6, V-N9 | Phase 0 measured the omitted rate (§4.6); it is stated as a limitation, with the absolute rate, rather than set as a bound (Q3) |
-| Transverse product margin | The margin with which a populated band is admitted; the transverse products are not padded | §5.5, §6.7 | From the Phase 1 measurements (Q4). The limits of exact dealiasing are $2k_{\max}/3$ on each axis for the quadratic product and $k_{\max}/2$ for the cubic Kerr product (Phase 2), the latter strict, on every kind (§6.7) |
-| Warning level of the mask diagnostic | Whether, and when, the diagnostic warns | §5.6 | From the Phase 1 measurements |
+| Transverse product margin | The margin with which a populated band is admitted; the transverse products are not padded | §5.5, §6.7 | Not yet set; a required argument, `product_margin`, with readings from Phase 1 (Q4). The limits of exact dealiasing are $2k_{\max}/3$ on each axis for the quadratic product and $k_{\max}/2$ for the cubic Kerr product (Phase 2), the latter strict, on every kind (§6.7) |
+| Warning level of the mask diagnostic | Whether, and when, the diagnostic warns | §5.6 | Not yet set; a required argument, `mask_warning`, a level or `None` for no warning |
 
 ## Part II — Implementation record
 
@@ -3709,6 +3745,16 @@ decides whether a root is real, are internal constants and are not listed here.
   A.3, A.5), D and E. Drafted by Claude (Opus 5.5), an AI; the derivation of Appendix
   A.5 by Claude (Fable 5.2), an AI. These revisions follow the human review recorded
   above, which read Part I before them.
+- 2026-12-13: Part I brought into line with itself and the implementation in seven
+  places, with no change of design: the example of §5.1 states the medium's
+  `symmetry_tolerance`, the thresholds and the grids; the list of `CrystalTables` in
+  §6.5 names the seventeen fields each item covers; the Phase column of §7 and the list
+  of §11 give V-E5 and V-M6 their part in Phase 2; Q4 (§12) says once what was measured;
+  Appendix E names the thresholds that are required arguments and the one with a
+  default; the monitor table of §6.5 says the boundary monitor watches the time
+  window's edges on a field grid and none runs on an envelope grid; and §5.5 lists the
+  settings, statistics and readers that refuse a crystal run or its file. Drafted by
+  Claude (Opus 5.5), an AI.
 
 ### AI review — 2026-12-01
 
