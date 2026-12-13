@@ -7,12 +7,18 @@
 Each fault of ``backends.crystal_statistics_faults.FAULTS`` is emulated on
 ``numpy_ref``; these tests pin its measured movement in bounds on its row: a fault the
 table says a row kills moves that row by more than a thousand bounds (and by the
-table's floored figure), a marginal one by its figure, and a fault the table says a
-row cannot see is exactly invisible there, its patch shown to act. They also hold what
-the emulation stands on: the ports of the monitor's power, split sums and occupancy
-are the reference's, the native design's ``analytic_flux`` is the reference's within a
-thousandth of its bound, and a second run on one reference workspace repeats its
-first's account bit for bit.
+table's floored figure), a marginal or structural-plus-row one by its figure, and a
+fault the table says a row cannot see is exactly invisible there, its patch shown to
+act. A fault on the ``driver_rung`` path moves the driver row's ``run`` and
+``last_plane`` rungs, and a ``direct`` fault's reference side (:func:`direct
+<backends.crystal_statistics_faults.direct>`) is the reference's own monitor. They
+also hold what the emulation stands on: the ports of the monitor's power, split sums
+and occupancy are the reference's, the native design's ``analytic_flux`` is the
+reference's within a thousandth of its bound, and a second run on one reference
+workspace repeats its first's account bit for bit.
+
+Each row is built, and its unfaulted readings measured, once per module in the
+``built`` fixture's setup, so that no test's call carries a row's build.
 """
 
 import math
@@ -29,22 +35,26 @@ ROWS = {row.id: row for row in rows.statistics_rows()}
 BUILT: dict[str, Built] = {}
 
 
-def _built(row_id: str) -> Built:
-    """Return the row's build, once per row in this module."""
-    if row_id not in BUILT:
-        BUILT[row_id] = ROWS[row_id].build()
-    return BUILT[row_id]
+@pytest.fixture(scope="module")
+def built(request: pytest.FixtureRequest) -> Built:
+    """The row of the test's ``built`` parameter, built and prepared once per module
+    (kept across the fixture's instances, which pytest sets up again as the
+    parameter changes)."""
+    if request.param not in BUILT:
+        BUILT[request.param] = faults.prepare(ROWS[request.param].build())
+    return BUILT[request.param]
 
 
-def _param(row: Row, *values, name: str = ""):
+def _param(row_id: str, *values, name: str = ""):
+    row: Row = ROWS[row_id]
     marks = [pytest.mark.medium] if row.medium else []
-    ident = f"{name} {row.id}" if name else row.id
-    return pytest.param(*values, id=ident, marks=marks)
+    ident = f"{name} {row_id}" if name else row_id
+    return pytest.param(*values, row_id, id=ident, marks=marks)
 
 
 def _entries(*kinds: str):
     return [
-        _param(ROWS[entry.row], entry, name=entry.name)
+        _param(entry.row, entry, name=entry.name)
         for entry in faults.FAULTS
         if entry.kind in kinds
     ]
@@ -52,7 +62,7 @@ def _entries(*kinds: str):
 
 def _zeros():
     return [
-        _param(ROWS[row_id], entry, row_id, name=entry.name)
+        _param(row_id, entry, name=entry.name)
         for entry in faults.FAULTS
         for row_id in entry.zero_on
     ]
@@ -60,10 +70,18 @@ def _zeros():
 
 def _monitored(split: bool):
     return [
-        _param(row, row.id)
+        _param(row.id)
         for row in ROWS.values()
         if rows.case_of(row).monitor
         and (not split or rows.case_of(row).scheme == "split_step")
+    ]
+
+
+def _direct():
+    return [
+        _param(entry.direct_reading()[0], entry, name=entry.name)
+        for entry in faults.FAULTS
+        if "direct" in entry.paths
     ]
 
 
@@ -72,17 +90,31 @@ def test_the_table_holds_every_fault_once_with_a_class_its_figure_supports():
     assert len(names) == len(set(names))
     for entry in faults.FAULTS:
         if entry.kind == "killed":
-            assert entry.figure >= DETECTION, entry.name
+            assert entry.figure >= DETECTION and entry.paths, entry.name
         elif entry.kind == "marginal":
             assert LEAST_DETECTION <= entry.figure < DETECTION, entry.name
+        elif entry.kind == "structural+row":
+            assert 0 < entry.figure < DETECTION and entry.test, entry.name
         else:
-            assert entry.figure < LEAST_DETECTION and entry.test, entry.name
+            assert entry.figure == 0 and entry.test and not entry.paths, entry.name
         assert entry.kind == "not measurable" or entry.row in ROWS, entry.name
+        if entry.paths:
+            # a reading of the monitor's is direct alone; a statistic's is on a rung
+            direct = entry.key.startswith("monitor")
+            assert direct == (entry.paths == ("direct",)), entry.name
+        if "direct" in entry.paths:
+            row_id, key, figure = entry.direct_reading()
+            assert row_id in ROWS and key.startswith("monitor"), entry.name
+            assert figure >= DETECTION, entry.name
 
 
-@pytest.mark.parametrize("entry", _entries("killed", "marginal"))
-def test_a_fault_moves_its_row_by_the_table_s_figure(entry: faults.Fault):
-    measured = faults.measure(entry.name, _built(entry.row))
+@pytest.mark.parametrize(
+    ("entry", "built"),
+    _entries("killed", "marginal", "structural+row"),
+    indirect=["built"],
+)
+def test_a_fault_moves_its_row_by_the_table_s_figure(entry: faults.Fault, built: Built):
+    measured = faults.measure(entry.name, built)
     assert measured.calls > 0
     found = measured.factors[entry.key]
     assert math.floor(found) == pytest.approx(entry.figure, rel=1e-6), found
@@ -90,11 +122,10 @@ def test_a_fault_moves_its_row_by_the_table_s_figure(entry: faults.Fault):
         assert found > DETECTION
 
 
-@pytest.mark.parametrize(("entry", "row_id"), _zeros())
+@pytest.mark.parametrize(("entry", "built"), _zeros(), indirect=["built"])
 def test_a_fault_a_row_cannot_see_is_exactly_invisible_there(
-    entry: faults.Fault, row_id: str
+    entry: faults.Fault, built: Built
 ):
-    built = _built(row_id)
     measured = faults.measure(entry.name, built)
     assert measured.calls > 0, "the patch did not act"
     assert measured.factors
@@ -110,9 +141,43 @@ def test_a_fault_a_row_cannot_see_is_exactly_invisible_there(
     assert not moved
 
 
-@pytest.mark.parametrize("row_id", _monitored(split=False))
-def test_the_ported_monitor_power_and_split_sums_are_the_reference_s(row_id: str):
-    built = _built(row_id)
+@pytest.mark.parametrize(("entry", "built"), _direct(), indirect=["built"])
+def test_a_direct_fault_s_reference_side_is_the_reference_s_monitor(
+    entry: faults.Fault, built: Built
+):
+    """:func:`direct` gives, on the row's states, the reference's own monitor result
+    and the bound the fault's figure is measured in; the fault moves its reading by
+    the figure (pinned)."""
+    _, key, figure = entry.direct_reading()
+    found = faults.measure(entry.name, built).factors[key]
+    assert math.floor(found) == pytest.approx(figure, rel=1e-6), found
+    assert found > DETECTION
+    side = faults.direct(entry.name, built)
+    monitor = built.run_request.boundary.monitor
+    assert monitor is not None and monitor.columns is not None
+    assert side.states and len(side.expected) == len(side.states)
+    reading = key.removeprefix("monitor ")
+    if side.call == "occupancy":
+        crossing = built.problem.split_crossing
+        assert crossing is not None
+        assert side.bound == faults.occupancy_bound(built, faults._steps_bound(built))
+        for state, expected in zip(side.states, side.expected, strict=True):
+            assert np.array_equal(expected, crossing.occupancy(state, monitor.columns))
+        return
+    assert reading in side.labels and side.bound == faults.monitor_bound(built)
+    for k, (state, expected) in enumerate(zip(side.states, side.expected, strict=True)):
+        if side.call == "split sums":
+            again = faults.SPLIT_SUMS(monitor, state, side.steps[k])
+        else:
+            power = faults.MONITOR_POWER(
+                state, monitor.columns, monitor.weights.shape[1]
+            )
+            again = np.array([power.sum(), *(monitor.weights @ power)])
+        np.testing.assert_array_equal(expected, again)
+
+
+@pytest.mark.parametrize("built", _monitored(split=False), indirect=True)
+def test_the_ported_monitor_power_and_split_sums_are_the_reference_s(built: Built):
     states = rows.reference_states(built)
     monitor = built.run_request.boundary.monitor
     assert monitor is not None
@@ -130,9 +195,8 @@ def test_the_ported_monitor_power_and_split_sums_are_the_reference_s(row_id: str
             )
 
 
-@pytest.mark.parametrize("row_id", _monitored(split=True))
-def test_the_ported_occupancy_is_the_reference_s_to_its_sum_s_rounding(row_id: str):
-    built = _built(row_id)
+@pytest.mark.parametrize("built", _monitored(split=True), indirect=True)
+def test_the_ported_occupancy_is_the_reference_s_to_its_sum_s_rounding(built: Built):
     crossing = built.problem.split_crossing
     monitor = built.run_request.boundary.monitor
     assert crossing is not None and monitor is not None
@@ -145,36 +209,49 @@ def test_the_ported_occupancy_is_the_reference_s_to_its_sum_s_rounding(row_id: s
 
 
 @pytest.mark.parametrize(
-    "row_id",
+    "built",
     [
-        _param(row, row.id)
+        _param(row.id)
         for row in ROWS.values()
         if "analytic_flux" in rows.case_of(row).stats
     ],
+    indirect=True,
 )
-def test_the_native_design_s_flux_is_the_reference_s(row_id: str):
-    measured = faults.measure_flux("none", _built(row_id))
+def test_the_native_design_s_flux_is_the_reference_s(built: Built):
+    measured = faults.measure_flux("none", built)
     assert measured.calls > 0
     assert max(measured.factors.values()) < 1 / DETECTION
 
 
-@pytest.mark.parametrize("row_id", [faults.IN_STAGE, faults.COLLAR, faults.SPLIT])
+@pytest.mark.parametrize(
+    "built",
+    [_param(faults.IN_STAGE), _param(faults.COLLAR), _param(faults.SPLIT)],
+    indirect=True,
+)
 def test_a_second_reference_run_on_one_workspace_repeats_the_first_s_account(
-    row_id: str,
+    built: Built,
 ):
-    built = _built(row_id)
     second, _ = faults.account(built, runs=2)
     first, _ = faults.account(built)
     np.testing.assert_array_equal(second, first)
 
 
-@pytest.mark.medium
-@pytest.mark.parametrize("fault", ["M1", "M3", "M4", "M5a", "M5b", "M7"])
-def test_the_driver_s_last_plane_carries_a_monitor_fault_through_the_flux(fault: str):
-    built = _built("crystal line driver statistics")
+@pytest.mark.parametrize(
+    ("entry", "built"),
+    [
+        _param(faults.DRIVER, entry, name=entry.name)
+        for entry in faults.FAULTS
+        if "driver_rung" in entry.paths
+    ],
+    indirect=["built"],
+)
+def test_the_driver_s_rungs_carry_a_driver_rung_fault_through_the_flux(
+    entry: faults.Fault, built: Built
+):
+    """``last_plane`` by more than 1000 bounds, ``run`` by as much or more."""
     fired = faults.Fired()
     found, raised = faults.driver_departures(
-        built, faults.flux_replacements(fault, built, fired)
+        built, faults.flux_replacements(entry.name, built, fired)
     )
     assert not raised and fired.calls > 0
     assert found["last_plane analytic_flux"] > DETECTION

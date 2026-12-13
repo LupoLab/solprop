@@ -46,6 +46,9 @@ direct calls, which a native test of the monitor's power or record reproduces. T
 statistics only (the driver's output holds no monitor reading), so of the monitor's
 faults they carry those that move ``analytic_flux``: on ``last_plane`` by the
 ``steps`` rung's figure, on ``run`` by as much or more (:func:`driver_departures`).
+Each entry of :data:`FAULTS` names the paths that catch it (:data:`Path`), and
+:func:`direct` gives a native test of the monitor the reference's side of the
+``direct`` path: the states, the reference's results and the bound.
 """
 
 import contextlib
@@ -1162,7 +1165,17 @@ def flux_replacements(fault: str, built: Built, fired: Fired) -> Replacements:
 
 # --- the table ------------------------------------------------------------------------
 
-Kind = Literal["killed", "marginal", "structural", "not measurable"]
+Kind = Literal["killed", "marginal", "structural+row", "structural", "not measurable"]
+
+Path = Literal["rung", "driver_rung", "direct", "two_run"]
+"""Where a fault shows against the reference: ``rung``, the ladder's ``launch`` or
+``steps`` rung of its row (a statistic the row asks for); ``driver_rung``, the
+``run`` and ``last_plane`` rungs of a row built through the driver, through
+``analytic_flux`` (they compare statistics only, the driver's output holding no
+monitor reading); ``direct``, a direct call of the monitor's power, split sums or
+occupancy on the row's reference states (:func:`direct`), which no ladder rung makes,
+the ladder's rungs never binding the monitor; ``two_run``, a second run on one
+workspace, which no ladder rung makes either."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1173,10 +1186,15 @@ class Fault:
     reading (``"<rung> <statistic>"``, ``"monitor <reading>"`` for a direct call of the
     monitor's port on the row's states, ``"second run <channel>"`` for a second run on
     one workspace) where it is measured; `figure` the movement there in bounds,
-    floored; `kind` what that makes it: ``killed`` (1000 bounds or more), ``marginal``
-    (100 to 1000), ``structural`` (under 100 on every row, or exactly 0: `test` must
-    catch it), ``not measurable`` (no reference emulation; `test` must exist).
-    `zero_on` names rows where the fault is exactly invisible, its patch acting.
+    floored; `kind` what that makes it: ``killed`` (1000 bounds or more),
+    ``marginal`` (100 to 1000), ``structural+row`` (under 1000 on every row: `test`
+    must catch it, and the row's figure is a secondary check at its true value),
+    ``structural`` (exactly 0 on every row: `test` must catch it), ``not measurable``
+    (no reference emulation; `test` must exist). `paths` are where it shows
+    (:data:`Path`); `zero_on` names rows where it is exactly invisible, its patch
+    acting. A fault whose `key` is a statistic but which also has the ``direct``
+    path names the monitor row, reading and floored figure of that path in
+    `direct_on`.
     """
 
     name: str
@@ -1186,7 +1204,16 @@ class Fault:
     key: str
     figure: int
     test: str
+    paths: tuple[Path, ...] = ("rung",)
     zero_on: tuple[str, ...] = ()
+    direct_on: tuple[str, str, int] | None = None
+
+    def direct_reading(self) -> tuple[str, str, int]:
+        """Return the row, reading and figure of the fault's ``direct`` path."""
+        assert "direct" in self.paths, f"{self.name} has no direct path"
+        if self.direct_on is not None:
+            return self.direct_on
+        return self.row, self.key, self.figure
 
 
 def _row(name: str) -> str:
@@ -1194,11 +1221,17 @@ def _row(name: str) -> str:
 
 
 LINE = _row("line")
+DRIVER = _row("line driver")
 PLANE_WAVE = "crystal plane wave statistics n_to/n_t 4"
 SPLIT = _row("line temporal split")
 IN_STAGE = _row("line temporal in-stage")
 COLLAR = _row("line collar")
 RE_D = _row("line Re D")
+BOTH_IN_STAGE = _row("line collar + temporal in-stage")
+COLLAR_SPLIT = _row("cartesian collar + temporal split")
+CUTOFF = _row("cutoff line temporal split")
+FLUX: tuple[Path, ...] = ("rung", "driver_rung")
+SPLIT_FAULT = "test_the_monitor_record_is_the_reference_s_step_by_step (the same)"
 
 FAULTS: tuple[Fault, ...] = (
     Fault(
@@ -1221,6 +1254,7 @@ FAULTS: tuple[Fault, ...] = (
         0,
         "test_a_crystal_plan_is_lowered_on_its_own_route; "
         "CrystalStatistics.TheEnergyAppliesTheBinWeightsItIsGiven",
+        (),
         zero_on=(LINE, PLANE_WAVE),
     ),
     Fault("S3", "weight 2 dt/n_t", "killed", LINE, "steps energy", 19093767480, ""),
@@ -1234,7 +1268,13 @@ FAULTS: tuple[Fault, ...] = (
         "(S3 there: 29992012121, a ratio of 1.5)",
     ),
     Fault(
-        "S6", "branches swapped", "killed", LINE, "steps branch_energy", 27718495448, ""
+        "S6",
+        "branches swapped",
+        "killed",
+        LINE,
+        "steps branch_energy",
+        27718495448,
+        "share 1628830207; the driver row's share 37981",
     ),
     Fault(
         "S7",
@@ -1242,8 +1282,9 @@ FAULTS: tuple[Fault, ...] = (
         "killed",
         LINE,
         "steps product_margin_share",
-        133460842470,
-        "branch_energy 11951643027; energy exactly unmoved",
+        555908829907,
+        "branch_energy 11951643027; the driver row's share 4242094401110; energy "
+        "exactly unmoved",
     ),
     Fault(
         "S8",
@@ -1290,6 +1331,7 @@ FAULTS: tuple[Fault, ...] = (
         0,
         "test_a_crystal_plan_is_lowered_on_its_own_route; "
         "CrystalStatistics.TheSpectralDensityIsAppliedAtEveryBin",
+        (),
         zero_on=(LINE, PLANE_WAVE),
     ),
     Fault(
@@ -1326,7 +1368,8 @@ FAULTS: tuple[Fault, ...] = (
         COLLAR,
         "steps absorbed_power",
         317054,
-        "cartesian 20x22 collar: 19795",
+        "cartesian 20x22 collar: 19795; the collar's columns hold at most 1e-12 of "
+        "the energy on both rows",
     ),
     Fault(
         "P3",
@@ -1341,11 +1384,12 @@ FAULTS: tuple[Fault, ...] = (
         "P4",
         "evanescent channel without its 2",
         "structural",
-        _row("cutoff line temporal split"),
+        CUTOFF,
         "steps absorbed_power",
         0,
         "CrystalStatistics.TheEvanescentChannelCarriesTwiceTheRate",
-        zero_on=(_row("cutoff line temporal split"), LINE),
+        (),
+        zero_on=(CUTOFF, LINE),
     ),
     Fault(
         "M1",
@@ -1353,9 +1397,11 @@ FAULTS: tuple[Fault, ...] = (
         "killed",
         LINE,
         "steps analytic_flux",
-        60508716,
+        1064792277,
         "guards: line temporal split monitor high 24467097; total unmoved; "
         "CrystalMonitor.ThePowerIsTheCycleAverageNotTheRealSignal",
+        (*FLUX, "direct"),
+        direct_on=(SPLIT, "monitor high", 24467097),
     ),
     Fault(
         "M2",
@@ -1365,6 +1411,7 @@ FAULTS: tuple[Fault, ...] = (
         "monitor total",
         0,
         "CrystalMonitor.TheEndBinsAreNotDoubled",
+        (),
         zero_on=(SPLIT, LINE),
     ),
     Fault(
@@ -1373,8 +1420,10 @@ FAULTS: tuple[Fault, ...] = (
         "killed",
         LINE,
         "steps analytic_flux",
-        94851499,
+        1669133798,
         "monitor total on the split rows 2.3e9 to 3.8e9",
+        (*FLUX, "direct"),
+        direct_on=(SPLIT, "monitor total", 2996661905),
     ),
     Fault(
         "M4",
@@ -1382,8 +1431,10 @@ FAULTS: tuple[Fault, ...] = (
         "killed",
         LINE,
         "steps analytic_flux",
-        71138624,
+        1251850348,
         "CrystalMonitor.ThePackScalesByTheCoarseCount",
+        (*FLUX, "direct"),
+        direct_on=(SPLIT, "monitor total", 2247496428),
     ),
     Fault(
         "M5a",
@@ -1391,8 +1442,9 @@ FAULTS: tuple[Fault, ...] = (
         "killed",
         LINE,
         "steps analytic_flux",
-        35638583709,
+        627144165229,
         "",
+        FLUX,
     ),
     Fault(
         "M5b",
@@ -1400,8 +1452,9 @@ FAULTS: tuple[Fault, ...] = (
         "killed",
         LINE,
         "steps analytic_flux",
-        47425749,
+        834566899,
         "",
+        FLUX,
     ),
     Fault(
         "M6",
@@ -1411,6 +1464,7 @@ FAULTS: tuple[Fault, ...] = (
         "monitor high",
         456387067,
         "analytic_flux exactly unmoved; CrystalMonitor.TheTransformRunsBackward",
+        ("direct",),
     ),
     Fault(
         "M7",
@@ -1418,8 +1472,10 @@ FAULTS: tuple[Fault, ...] = (
         "killed",
         LINE,
         "steps analytic_flux",
-        5675605,
+        99875537,
         "CrystalMonitor.ATailChunkIsTheOneChunkPower",
+        (*FLUX, "direct"),
+        direct_on=(SPLIT, "monitor total", 153399687),
     ),
     Fault(
         "Q1",
@@ -1428,8 +1484,9 @@ FAULTS: tuple[Fault, ...] = (
         SPLIT,
         "monitor found high",
         20351286,
-        "taken 22, found 11: the bands carry it; "
+        "taken 22, found 11: the band sums carry it; "
         "test_the_split_sums_are_the_host_s_from_the_monitor_power",
+        ("direct",),
     ),
     Fault(
         "Q2",
@@ -1439,6 +1496,7 @@ FAULTS: tuple[Fault, ...] = (
         "monitor found",
         20778526,
         "test_the_monitor_record_is_the_reference_s_step_by_step",
+        ("direct",),
     ),
     Fault(
         "Q3",
@@ -1447,7 +1505,8 @@ FAULTS: tuple[Fault, ...] = (
         SPLIT,
         "monitor found",
         10416173,
-        "the same",
+        SPLIT_FAULT,
+        ("direct",),
     ),
     Fault(
         "Q4a",
@@ -1456,7 +1515,8 @@ FAULTS: tuple[Fault, ...] = (
         SPLIT,
         "monitor taken",
         10416173,
-        "the same",
+        SPLIT_FAULT,
+        ("direct",),
     ),
     Fault(
         "Q4b",
@@ -1467,10 +1527,18 @@ FAULTS: tuple[Fault, ...] = (
         0,
         "the rate equals the monitor's on every split row: a native test with "
         "the two different",
+        (),
         zero_on=(SPLIT, _row("cutoff line temporal split many buckets")),
     ),
     Fault(
-        "Q5", "share linearised", "killed", SPLIT, "monitor taken", 108483, "the same"
+        "Q5",
+        "share linearised",
+        "killed",
+        SPLIT,
+        "monitor taken",
+        108483,
+        SPLIT_FAULT,
+        ("direct",),
     ),
     Fault(
         "O1",
@@ -1480,6 +1548,7 @@ FAULTS: tuple[Fault, ...] = (
         "monitor occupancy",
         185735124949939488,
         "test_occupancy_is_the_reference_s",
+        ("direct",),
     ),
     Fault(
         "O2",
@@ -1488,7 +1557,8 @@ FAULTS: tuple[Fault, ...] = (
         SPLIT,
         "monitor occupancy",
         27207297679,
-        "the same",
+        "test_occupancy_is_the_reference_s",
+        ("direct",),
     ),
     Fault(
         "O3",
@@ -1499,6 +1569,7 @@ FAULTS: tuple[Fault, ...] = (
         3362763306,
         "0.19 on the line temporal split; "
         "CrystalMonitor.OccupancyBinsByModeAndFrequency",
+        ("direct",),
     ),
     Fault(
         "O4",
@@ -1507,26 +1578,27 @@ FAULTS: tuple[Fault, ...] = (
         SPLIT,
         "monitor occupancy",
         7201931738,
-        "the same",
+        "test_occupancy_is_the_reference_s",
+        ("direct",),
     ),
     Fault(
         "L1",
         "end power read after mask and split",
         "killed",
-        _row("cartesian collar + temporal split"),
+        COLLAR_SPLIT,
         "steps absorbed_energy",
         8707,
-        "331 on the line collar + temporal split (marginal)",
+        "not claimed on the line collar + temporal split (331)",
         zero_on=(LINE,),
     ),
     Fault(
         "L2",
         "start power stale across the split",
         "killed",
-        _row("cartesian collar + temporal split"),
+        COLLAR_SPLIT,
         "steps absorbed_energy",
         7752,
-        "295 on the line collar + temporal split (marginal)",
+        "not claimed on the line collar + temporal split (295)",
     ),
     Fault(
         "L3",
@@ -1567,22 +1639,22 @@ FAULTS: tuple[Fault, ...] = (
     Fault(
         "L7",
         "split removal from the cycle-averaged share",
-        "marginal",
-        _row("cutoff line temporal split"),
+        "structural+row",
+        CUTOFF,
         "steps absorbed_energy",
         915,
-        "46 on the line temporal split; "
-        "test_the_split_s_step_is_native_s_own_energy_difference",
+        "test_the_split_s_step_is_native_s_own_energy_difference (28 to 51 on the "
+        "other split rows)",
     ),
     Fault(
         "L8",
         "mask-after-split left out",
-        "marginal",
-        _row("cutoff line temporal split"),
+        "structural+row",
+        CUTOFF,
         "steps absorbed_energy",
         944,
-        "under 1 on the other split rows; "
-        "test_the_mask_s_removal_is_inside_the_temporal_channel",
+        "test_the_mask_s_removal_is_inside_the_temporal_channel (under 1 on the "
+        "other split rows)",
     ),
     Fault(
         "L9",
@@ -1603,17 +1675,18 @@ FAULTS: tuple[Fault, ...] = (
         "steps absorbed_energy",
         0,
         "CrystalLedger.ThePowerIsSummedOnTheMaskOnly",
-        zero_on=(IN_STAGE, _row("cutoff line temporal split")),
+        (),
+        zero_on=(IN_STAGE, CUTOFF),
     ),
     Fault(
         "L11",
         "no channel selection",
-        "structural",
-        _row("line collar + temporal split"),
-        "steps absorbed_energy",
-        0,
-        "Crystal.AChannelOfTheAbsorberTermIsItsPart (1.5e9 on a collar + temporal "
-        "in-stage case, not a row)",
+        "killed",
+        BOTH_IN_STAGE,
+        "steps node_collar",
+        1524131446,
+        "0 where one channel acts in-stage alone; "
+        "Crystal.AChannelOfTheAbsorberTermIsItsPart",
         zero_on=(_row("line collar + temporal split"), COLLAR, IN_STAGE),
     ),
     Fault(
@@ -1625,6 +1698,7 @@ FAULTS: tuple[Fault, ...] = (
         1526598420,
         "test_a_second_run_on_one_workspace_starts_its_account_at_zero; "
         "test_a_probe_before_the_run_changes_no_bit_of_the_account",
+        ("two_run",),
     ),
     Fault(
         "N2",
@@ -1653,6 +1727,118 @@ FAULTS: tuple[Fault, ...] = (
         0,
         "test_asking_for_the_account_changes_no_field_bit (a field bit, "
         "not a statistic: no reference emulation)",
+        (),
     ),
 )
 """Every fault, its row, its figure and its class (measured, floored)."""
+
+
+def fault_of(name: str) -> Fault:
+    """Return the table's entry of a fault."""
+    (entry,) = [entry for entry in FAULTS if entry.name == name]
+    return entry
+
+
+class Direct(NamedTuple):
+    """What a direct call of the monitor must give on a row's reference states.
+
+    `call` is the monitor's ``"reading"`` (``sum_t P`` and the four regions
+    ``weights @ P``: total, low, high, collar, rate), its ``"split sums"`` (taken,
+    found, found low, found high, found collar, from the state before each split and
+    its step) or its ``"occupancy"`` (``SplitCrossing.occupancy`` with the monitor's
+    columns); `states` the states it is called on, `steps` each one's step (split
+    sums only), `expected` the reference's result at each, `labels` its elements,
+    `bound` the absolute bound on each element (``monitor_bound`` or
+    :func:`occupancy_bound`), the native result passing within it.
+    """
+
+    call: Literal["reading", "split sums", "occupancy"]
+    states: tuple[np.ndarray, ...]
+    steps: tuple[float, ...]
+    expected: tuple[np.ndarray, ...]
+    labels: tuple[str, ...]
+    bound: float
+
+
+def direct(fault: str, built: Built) -> Direct:
+    """Return the reference's side of a fault's ``direct`` path on a row.
+
+    The call the fault's reading is in (its table key), the row's reference states
+    and the reference's result at each, with the bound: a native test calls its own
+    monitor on the same states and passes within the bound, and the fault moves the
+    element its key names by the table's figure in bounds. For ``Q1`` that is the
+    split sums' bands (``found low``, ``found high``, ``found collar``): its taken and
+    found move by 22 and 11 bounds only.
+    """
+    entry = fault_of(fault)
+    _, key, _ = entry.direct_reading()
+    monitor = built.run_request.boundary.monitor
+    assert monitor is not None and monitor.columns is not None
+    states = rows.reference_states(built)
+    observed = (states.launch, *(step.finished for step in states.steps))
+    columns, n_t = monitor.columns, monitor.weights.shape[1]
+    reading = key.removeprefix("monitor ")
+    if reading == "occupancy":
+        crossing = built.problem.split_crossing
+        assert crossing is not None
+        return Direct(
+            "occupancy",
+            observed,
+            (),
+            tuple(crossing.occupancy(state, columns) for state in observed),
+            tuple(f"bucket {k}" for k in range(SPLIT_RATE_BUCKETS)),
+            _cached(
+                built,
+                "occupancy bound",
+                lambda: occupancy_bound(built, _steps_bound(built)),
+            ),
+        )
+    if reading in _SPLIT:
+        assert monitor.split
+        split_states = tuple(before for before, _ in states.splits)
+        steps = tuple(step.dz for step in states.steps)
+        return Direct(
+            "split sums",
+            split_states,
+            steps,
+            tuple(
+                np.asarray(SPLIT_SUMS(monitor, before, dz))
+                for before, dz in zip(split_states, steps, strict=True)
+            ),
+            _SPLIT,
+            monitor_bound(built),
+        )
+    assert reading in _READING, reading
+    expected = []
+    for state in observed:
+        power = MONITOR_POWER(state, columns, n_t)
+        expected.append(np.array([power.sum(), *(monitor.weights @ power)]))
+    return Direct(
+        "reading", observed, (), tuple(expected), _READING, monitor_bound(built)
+    )
+
+
+def prepare(built: Built) -> Built:
+    """Measure once, on a row's build, what a fault's measurement reads unfaulted.
+
+    The reference's states, every rule's bound at the ``launch`` and ``steps`` rungs,
+    the account without a fault, and the monitor's and occupancy's bounds: kept in
+    ``built.readings``, so that a measurement after this one runs only its fault.
+    """
+    rows.reference_states(built)
+    names = built.run_request.observation.stats.names
+    for rung in ("launch", "steps"):
+        for name in names:
+            rung_bound(built, name, rung)
+    if "absorbed_energy" in names:
+        _cached_account(built)
+    monitor = built.run_request.boundary.monitor
+    if monitor is not None:
+        monitor_bound(built)
+        if built.problem.split_crossing is not None:
+            _cached(
+                built,
+                "occupancy bound",
+                lambda: occupancy_bound(built, _steps_bound(built)),
+            )
+    return built
