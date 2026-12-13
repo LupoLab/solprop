@@ -67,6 +67,7 @@ from solprop.backends.numpy_ref.crystal_pass import CrystalPass
 from solprop.boundaries import absorber
 from solprop.translate import crystal_assembly
 from solprop.translate.problem import PropagationProblem
+from solprop.translate.routes import CrystalRoute
 from solprop.translate.run_request import RunRequest
 
 solprop_native = pytest.importorskip("solprop_native")
@@ -104,9 +105,13 @@ its peak on M, on the cutoff rows' launch (measured: 0.765 with the temporal rat
 0.573 with the node rate)."""
 
 
-NORM_RESOLUTION = 1e-5
-"""The embedded step's norm bound, at most this share of the norm (measured: 7.41e-6
-on the 9 x 12 plane, 9.72e-7 at most on the other in-stage rows)."""
+NORM_RESOLUTION = {"crystal cartesian 9x12 temporal in-stage": 1e-5}
+"""The embedded step's norm bound, at most this share of the norm, on the rows that
+need more than the helper's ``1e-6``. On the 9 x 12 plane's in-stage row the bound is
+7.407e-6 of the norm: the temporal term raises the stages' peak K to 3.383e10 from
+6.765e7 without it while the error estimate and the norm stay where they were, and
+the bound's dominant term grows with K. Every other row keeps ``1e-6``; the closest,
+``line temporal in-stage n_to/n_t 4``, sits at 9.712e-7."""
 
 
 # -- parity ---------------------------------------------------------------------------
@@ -134,11 +139,13 @@ def test_one_embedded_step_of_each_in_stage_row_is_the_reference_s(
 ):
     """One trial's solution, error estimate and norm, each stage carrying the term.
 
-    The norm's bound is premised below :data:`NORM_RESOLUTION` of the norm, not the
-    rows' ``1e-6`` without an absorber: the term raises the stages' peak against the
-    norm's scale.
+    The norm's bound is premised below ``1e-6`` of the norm, as on the rows without an
+    absorber, but on the row :data:`NORM_RESOLUTION` names.
     """
-    check_embedded_step(row, record_property, resolution=NORM_RESOLUTION)
+    if row.id in NORM_RESOLUTION:
+        check_embedded_step(row, record_property, resolution=NORM_RESOLUTION[row.id])
+    else:
+        check_embedded_step(row, record_property)
 
 
 # -- the mask -------------------------------------------------------------------------
@@ -146,14 +153,18 @@ def test_one_embedded_step_of_each_in_stage_row_is_the_reference_s(
 
 def _in_band_off_mask(problem: PropagationProblem) -> np.ndarray:
     """The state's in-band samples off M, ``(n_modes, 2, n_omega)``."""
-    admitted = np.asarray(problem.route.tables.admitted)  # pyright: ignore[reportAttributeAccessIssue]
+    route = problem.route
+    assert isinstance(route, CrystalRoute)
+    admitted = np.asarray(route.tables.admitted)
     active = np.asarray(problem.grids.active_mask)
     return np.broadcast_to((~admitted & active[None, :])[:, None, :], problem.shape)
 
 
 def _off_mask(problem: PropagationProblem) -> np.ndarray:
     """The state's samples off M, ``(n_modes, 2, n_omega)``."""
-    admitted = np.asarray(problem.route.tables.admitted)  # pyright: ignore[reportAttributeAccessIssue]
+    route = problem.route
+    assert isinstance(route, CrystalRoute)
+    admitted = np.asarray(route.tables.admitted)
     return np.broadcast_to(~admitted[:, None, :], problem.shape)
 
 
@@ -223,6 +234,12 @@ def test_a_long_step_leaves_no_nan_off_the_mask(monkeypatch):
     problem, request = make_crystal_variant.__wrapped__(crystal_rows.case_of(row))
     built = Built(problem, request, built.grid, options=built.options)
     phi = np.asarray(problem.linear.phi_constant)
+    # The shared row, built again, is untouched by the patched build.
+    cached = row.build().problem
+    assert cached.linear.phi_constant is not None
+    assert np.all(
+        np.real(cached.linear.phi_constant)[_in_band_off_mask(cached)] == -200.0
+    )
     in_band = _in_band_off_mask(problem)
     outside = _off_mask(problem)
     dz = LENGTH
@@ -324,6 +341,7 @@ def _adaptive(
     )
 
 
+@pytest.mark.medium
 def test_an_adaptive_march_with_an_in_stage_absorber_is_the_reference_s(
     record_property,
 ):
@@ -418,7 +436,7 @@ def test_one_embedded_step_of_each_split_row_is_the_reference_s(
     Native's end after its finish against the reference's end after its own
     (``reference.workspace.finish``): the split acts there, after the trial.
     """
-    check_embedded_step(row, record_property, resolution=NORM_RESOLUTION, finished=True)
+    check_embedded_step(row, record_property, finished=True)
 
 
 def test_the_split_masks_a_trial_state_seeded_off_the_mask(record_property):

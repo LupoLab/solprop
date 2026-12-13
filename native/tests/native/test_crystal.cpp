@@ -1538,6 +1538,11 @@ TEST(Crystal, AbsorberVolumesTooLargeAreRefusedByName) {
   auto short_fine = base;
   short_fine.absorber.fine.pop_back();
   refused(short_fine, "in-stage temporal absorber needs an absorber.fine of n_to = 16");
+  // No assembled problem holds either of the next two values: the workspace's checks
+  // (`require_crystal_absorbers`) refuse a non-finite `absorber.fine` ("must be finite
+  // and not negative") and a collar without `absorber.in_stage` ("a non-zero
+  // crystal.node_rate needs absorber.in_stage") before a source is built, so each is
+  // set on a hand-built problem.
   // At its size but not finite: the text only the finiteness arm reaches (the size
   // arm prints a count other than n_to).
   auto nan_fine = base;

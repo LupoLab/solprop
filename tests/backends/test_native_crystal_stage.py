@@ -712,12 +712,13 @@ def test_a_user_s_split_step_absorber_is_built_and_runs():
         assert parity_ladder.peak_departure(ours, theirs) <= bound
 
 
-def test_a_user_s_in_stage_absorbers_are_built_and_run():
+def test_a_user_s_in_stage_absorbers_are_built_and_run(record_property):
     """A user's own temporal absorber, its spectral rate in ``D``, and a node collar.
 
     The temporal absorber's spectral collar makes ``Re D`` non-zero on M, where the
     in-stage term meets it: its march's end is the reference's within
-    ``field_bound(40)``. The collar's march ends finite.
+    ``field_bound(40)``, and switching every absorber off moves the reference's end by
+    more than a thousand of that bound. The collar's march ends finite.
     """
     from backends.test_native_crystal_seam import _assembled_with  # noqa: PLC0415
 
@@ -734,7 +735,16 @@ def test_a_user_s_in_stage_absorbers_are_built_and_run():
     ours = final_field(NativeBackend(problem, request), problem, owns=True)
     theirs = final_field(NumpyRefBackend(problem, request), problem, owns=True)
     bound = crystal_rows.field_bound(40, Built(problem, request, GRID))
-    assert parity_ladder.peak_departure(ours, theirs) <= bound
+    plain = crystal_rows.without_absorber(problem)
+    off = final_field(NumpyRefBackend(plain, request), plain, owns=True)
+    measured = parity_ladder.peak_departure(ours, theirs)
+    guard = parity_ladder.peak_departure(off, theirs) / bound
+    record_property("measured", measured)
+    record_property("bound", bound)
+    record_property("ratio", measured / bound)
+    record_property("guard", guard)
+    assert guard > parity_ladder.DETECTION
+    assert measured <= bound
     collar = _assembled_with(
         "line",
         LineGrid(300e-6, 32, collar_fraction=1.5),
