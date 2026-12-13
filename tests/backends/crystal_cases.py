@@ -67,8 +67,8 @@ from solprop.stepper import FixedSchedule, PIController
 from solprop.translate import crystal
 from solprop.translate.crystal_assembly import assemble_crystal
 from solprop.translate.crystal_tables import CrystalTables
-from solprop.translate.problem import Translation
-from solprop.translate.routes import CrystalKind
+from solprop.translate.problem import PropagationProblem, Translation
+from solprop.translate.routes import CrystalKind, CrystalRoute
 
 LENGTH = 1e-4
 """The crystal cases' length, m."""
@@ -398,4 +398,21 @@ def make_envelope_crystal_problem(
         absorber=absorber,
         spatial_absorber=spatial_absorber,
         unqualified_envelope=unqualified_envelope,
+    )
+
+
+def with_tables(problem: PropagationProblem, **changes: object) -> PropagationProblem:
+    """The crystal problem with its tables' fields replaced by `changes`."""
+    route = problem.route
+    assert isinstance(route, CrystalRoute)
+    tables = dataclasses.replace(route.tables, **changes)
+    return dataclasses.replace(problem, route=dataclasses.replace(route, tables=tables))
+
+
+def flat_window(problem: PropagationProblem) -> PropagationProblem:
+    """The problem with its fine temporal window set to one."""
+    grids = problem.grids
+    window = np.ones_like(grids.t_window_fine)
+    return dataclasses.replace(
+        problem, grids=dataclasses.replace(grids, t_window_fine=window)
     )

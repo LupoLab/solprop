@@ -33,6 +33,7 @@ from backends.crystal_cases import (
     kerr_tables,
     make_crystal_problem,
     make_envelope_crystal_problem,
+    with_tables,
 )
 from bounds import EPS
 from envelope_grids import twin_envelope_grid
@@ -326,7 +327,7 @@ def _carrier(grids: Grids, n_to: int | None = None) -> np.ndarray:
 
 def _as_envelope(problem: PropagationProblem, **tables: object) -> PropagationProblem:
     """The problem declared on an envelope grid, its tables changed by `tables`."""
-    return dataclasses.replace(_with_tables(problem, **tables), grid_kind="envelope")
+    return dataclasses.replace(with_tables(problem, **tables), grid_kind="envelope")
 
 
 @pytest.mark.parametrize("kind", _KINDS)
@@ -384,11 +385,11 @@ def test_contract_field_refuses_a_carrier(kind):
             f"grid_kind 'field', got an array of {n_to} samples"
         ),
     ):
-        _with_tables(problem, carrier=_carrier(problem.grids)).validate()
+        with_tables(problem, carrier=_carrier(problem.grids)).validate()
     with pytest.raises(
         TranslationError, match=re.escape("tables.kerr_harmonics must be True")
     ):
-        _with_tables(problem, kerr_harmonics=False).validate()
+        with_tables(problem, kerr_harmonics=False).validate()
 
 
 @pytest.mark.parametrize("kind", _KINDS)
@@ -773,7 +774,7 @@ def test_the_envelope_seam_refuses_an_axis_that_is_not_an_envelope_grid_s(kind):
     field = _problem(kind)
     route = field.route
     assert isinstance(route, CrystalRoute)
-    relabelled = _with_tables(
+    relabelled = with_tables(
         dataclasses.replace(
             field, grid_kind="envelope", grids=_envelope_crop(field.grids)
         ),
@@ -790,7 +791,7 @@ def test_the_envelope_seam_refuses_an_axis_that_is_not_an_envelope_grid_s(kind):
     shifted = _envelope_crop(dataclasses.replace(grids, omega0=grids.omega0 + d_omega))
     assert not np.array_equal(shifted.crop_index, grids.crop_index)
     # The carrier moved with omega0, so that the axis is what is refused.
-    moved = _with_tables(problem, carrier=_carrier(shifted))
+    moved = with_tables(problem, carrier=_carrier(shifted))
     with pytest.raises(TranslationError, match=re.escape(_AXIS_REFUSAL)) as refused:
         dataclasses.replace(moved, grids=shifted).validate()
     assert (
@@ -826,11 +827,11 @@ def test_the_envelope_seam_refuses_a_carrier_of_another_value(kind):
     assert isinstance(route, CrystalRoute) and route.tables.carrier is not None
     problem.validate()
     # The integer construction and the floating phase agree within the seam's bound.
-    _with_tables(problem, carrier=_carrier(grids)).validate()
+    with_tables(problem, carrier=_carrier(grids)).validate()
     neighbour = _carrier(dataclasses.replace(grids, omega0=grids.omega0 + d_omega))
     for spoiled in (hold(np.conj(route.tables.carrier)), neighbour):
         with pytest.raises(TranslationError, match=re.escape(_CARRIER_REFUSAL)):
-            _with_tables(problem, carrier=spoiled).validate()
+            with_tables(problem, carrier=spoiled).validate()
     # Off the lattice the carrier is the floating phase, held to the same check.
     field = _problem(kind)
     fine = field.grids
@@ -1122,13 +1123,6 @@ def test_a_power_weight_is_refused_on_every_crystal_kind(kind):
         weighted.validate()
 
 
-def _with_tables(problem: PropagationProblem, **changes: object) -> PropagationProblem:
-    route = problem.route
-    assert isinstance(route, CrystalRoute)
-    tables = dataclasses.replace(route.tables, **changes)
-    return dataclasses.replace(problem, route=dataclasses.replace(route, tables=tables))
-
-
 def _with_phi(
     problem: PropagationProblem, sample: tuple[int, int, int], value: complex
 ) -> PropagationProblem:
@@ -1227,7 +1221,7 @@ def test_the_operator_must_carry_its_tables_rates(kind, change):
             "spectral_rate": lambda: _held(tables.spectral_rate + 5.0),
             "evanescent_rate": lambda: tables.evanescent_rate * 1e3,
         }[change]()
-        changed = _with_tables(problem, **{change: value})
+        changed = with_tables(problem, **{change: value})
     if off_mask:
         column, bin_ = _first_off_mask(problem)
         first = (column, 0, bin_)
@@ -1288,7 +1282,7 @@ def test_the_operator_must_move_at_the_tables_group_delay():
     beta1 = route.tables.beta1
     shifted = float(np.nextafter(beta1, np.inf))
     with pytest.raises(TranslationError, match=r"linear\.beta1") as caught:
-        _with_tables(problem, beta1=shifted).validate()
+        with_tables(problem, beta1=shifted).validate()
     assert f"tables.beta1 = {shifted!r}" in str(caught.value)
     assert f"holds {beta1!r}" in str(caught.value)
     table = problem.linear.beta1

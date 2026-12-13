@@ -32,7 +32,7 @@ from backends.crystal_cases import (
     make_envelope_crystal_problem,
 )
 from bounds import fft_bound, gamma
-from envelope_grids import state_map, twin_envelope_grid
+from envelope_grids import carrier_bin, carrier_offsets, state_map, twin_envelope_grid
 from solprop._ownership import hold
 from solprop.backends.crystal_statistics import (
     CrystalReadings,
@@ -76,16 +76,12 @@ def _twin(m: int | None) -> EnvelopeGrid:
     return twin_envelope_grid(GRID, order=2, m=m)
 
 
-def _carrier_bin(grid: TimeGrid) -> int:
-    return round(grid.omega0 / grid.d_omega)
-
-
 def _absolute_bins(grid: TimeGrid) -> np.ndarray:
     """The absolute lattice bin of each stored bin, in storage order."""
     if isinstance(grid, FieldGrid):
         return np.arange(grid.n_omega)
-    offsets = np.rint((grid.omega - grid.omega0) / grid.d_omega).astype(np.int64)
-    return _carrier_bin(grid) + offsets
+    assert isinstance(grid, EnvelopeGrid)
+    return carrier_bin(grid) + carrier_offsets(grid)
 
 
 @functools.cache
@@ -206,7 +202,8 @@ def _stored(amplitudes: np.ndarray, grid: TimeGrid) -> np.ndarray:
         phase = np.exp(2j * np.pi * (np.outer(bins, sample) % n_t) / n_t)
         signal = np.real(amplitudes @ phase)
         return np.fft.rfft(signal, axis=-1)
-    offsets = bins - _carrier_bin(grid)
+    assert isinstance(grid, EnvelopeGrid)
+    offsets = bins - carrier_bin(grid)
     phase = np.exp(2j * np.pi * (np.outer(offsets, sample) % n_t) / n_t)
     return np.fft.fft(amplitudes @ phase, axis=-1)
 
@@ -303,7 +300,7 @@ def test_envelope_statistics_match_the_closed_forms_of_lattice_tones(kind, m):
     # grid would miss the energy by 2 n_t / (n_t - 1) in the interior.
     field, envelope = _envelope_problem(kind, m)
     grid = _twin(m)
-    assert _carrier_bin(grid) == m
+    assert carrier_bin(grid) == m
     tables_f = _tables(field)
     tables_e = _envelope_tables(tables_f, grid)
     spec = _spec(tables_f)

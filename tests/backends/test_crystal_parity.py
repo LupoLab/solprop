@@ -74,7 +74,6 @@ dispersive crystal (one-pole indices, test values) phase-matches type I at 1030 
 so the runs convert about a percent to the second harmonic.
 """
 
-import dataclasses
 import functools
 import math
 from dataclasses import dataclass
@@ -87,7 +86,9 @@ from backends.crystal_cases import (
     ENVELOPE_FRAME,
     KERR_TEST_THRESHOLDS,
     ORIENTATION,
+    flat_window,
     kerr_medium,
+    with_tables,
 )
 from backends.crystal_runs import mixed_matching_angle
 from bounds import UNIT_ROUNDOFF, fft_bound, propagation_growth, step_budget
@@ -483,23 +484,7 @@ def _source(problem: PropagationProblem, state: np.ndarray) -> np.ndarray:
 
 def _window_part(problem: PropagationProblem, state: np.ndarray) -> np.ndarray:
     """What the temporal window changes in the source: windowed less window one."""
-    grids = problem.grids
-    flat = dataclasses.replace(
-        problem,
-        grids=dataclasses.replace(
-            grids, t_window_fine=np.ones_like(grids.t_window_fine)
-        ),
-    )
-    return _source(problem, state) - _source(flat, state)
-
-
-def _with_harmonics(problem: PropagationProblem, flag: bool) -> PropagationProblem:
-    tables = crystal_tables_of(problem.route)
-    assert tables is not None
-    route = dataclasses.replace(
-        problem.route, tables=dataclasses.replace(tables, kerr_harmonics=flag)
-    )
-    return dataclasses.replace(problem, route=route)
+    return _source(problem, state) - _source(flat_window(problem), state)
 
 
 def _harmonic_share(state: np.ndarray, pair: Pair) -> float:
@@ -794,7 +779,7 @@ def test_v_p1_shared_lattice_kerr_groups(groups):
         # tolerance 1.1e-12). Measured departure at the end 6.2e-14.
         launch = pair.launches[1]
         formed = _source(pair.problems[1], launch)
-        dropped = _source(_with_harmonics(pair.problems[1], False), launch)
+        dropped = _source(with_tables(pair.problems[1], kerr_harmonics=False), launch)
         effect = (
             pair.case.length
             * float(np.max(np.abs(formed - dropped)))
@@ -1175,9 +1160,7 @@ def _physical_kerr_phase(physical: Physical) -> float:
     assert field.dtype == np.float64
     fluence = PHYSICAL_KINDS[physical.kind].fluence
     intensity = 2.0 * math.sqrt(math.log(2.0) / math.pi) * fluence / PHYSICAL_FWHM
-    rate = kerr_phase_rate(
-        tables.chi3, field=field, intensity=intensity, omega=omega
-    )
+    rate = kerr_phase_rate(tables.chi3, field=field, intensity=intensity, omega=omega)
     return rate * PHYSICAL_LENGTH
 
 

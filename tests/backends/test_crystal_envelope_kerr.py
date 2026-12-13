@@ -72,7 +72,13 @@ from backends.test_crystal_kerr import (
 from backends.test_crystal_parity import WINDOW_AGREEMENT, _window_part
 from bounds import fft_bound, propagation_growth
 from builders import biaxial_medium
-from envelope_grids import active_bins, parity_tolerance, state_map, twin_envelope_grid
+from envelope_grids import (
+    active_bins,
+    carrier_offsets,
+    parity_tolerance,
+    state_map,
+    twin_envelope_grid,
+)
 from sessions.executors import IDENTITY
 from sessions.runs import final_field
 from solprop.backends.numpy_ref import crystal_pass as crystal_pass_module
@@ -98,11 +104,6 @@ CHI3 = 1e-20
 """The Kerr coefficient of ``test_crystal_kerr.py``'s runs, m^2/V^2 (a test value)."""
 
 
-def _offsets(grid: EnvelopeGrid) -> np.ndarray:
-    """Each coarse bin's signed offset from the carrier, from the frequencies."""
-    return np.rint((grid.omega - grid.omega0) / grid.d_omega).astype(np.int64)
-
-
 def _carrier(grid: EnvelopeGrid) -> np.ndarray:
     """``exp(+i m d_omega t)`` on the centred fine axis, from integers.
 
@@ -122,13 +123,13 @@ def _fine_envelope(spectra: np.ndarray, grid: EnvelopeGrid) -> np.ndarray:
     from the frequencies rather than the crop index.
     """
     fine = np.zeros((*spectra.shape[:-1], grid.n_to), complex)
-    fine[..., _offsets(grid) % grid.n_to] = spectra
+    fine[..., carrier_offsets(grid) % grid.n_to] = spectra
     return (grid.n_to / grid.n_t) * np.fft.ifft(fine, axis=-1)
 
 
 def _coarse(signal: np.ndarray, grid: EnvelopeGrid) -> np.ndarray:
     """The raw forward transform of fine samples, read at the coarse bins."""
-    return np.fft.fft(signal, axis=-1)[..., _offsets(grid) % grid.n_to]
+    return np.fft.fft(signal, axis=-1)[..., carrier_offsets(grid) % grid.n_to]
 
 
 def _kerr_groups(envelope: np.ndarray, carrier: np.ndarray, chi3: float):

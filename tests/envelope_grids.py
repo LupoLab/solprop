@@ -27,12 +27,12 @@ from solprop.constants import C
 from solprop.grid import EnvelopeGrid, FieldGrid, TimeGrid, _fft_order
 
 
-def _offsets(grid: EnvelopeGrid) -> np.ndarray:
+def carrier_offsets(grid: EnvelopeGrid) -> np.ndarray:
     """Signed integer offsets of an envelope grid's coarse bins from its carrier."""
     return np.rint((grid.omega - grid.omega0) / grid.d_omega).astype(np.int64)
 
 
-def _carrier_bin(grid: EnvelopeGrid) -> int:
+def carrier_bin(grid: EnvelopeGrid) -> int:
     """The lattice bin nearest an envelope grid's carrier."""
     return round(grid.omega0 / grid.d_omega)
 
@@ -45,7 +45,7 @@ def active_bins(grid: TimeGrid) -> np.ndarray:
     grid); off the lattice the bins are mu + offsets, not integers.
     """
     if isinstance(grid, EnvelopeGrid):
-        return np.sort(_carrier_bin(grid) + _offsets(grid)[grid.active_mask])
+        return np.sort(carrier_bin(grid) + carrier_offsets(grid)[grid.active_mask])
     return np.flatnonzero(grid.active_mask)
 
 
@@ -120,8 +120,8 @@ def state_map(
     is 1: the real field's content there is a real cosine stored whole, not one half
     of an analytic pair, so its envelope tone has the field's amplitude.
     """
-    m = _carrier_bin(envelope_grid)
-    target = m + _offsets(envelope_grid)
+    m = carrier_bin(envelope_grid)
+    target = m + carrier_offsets(envelope_grid)
     inside = (target >= 0) & (target < field_grid.n_omega)
     scale = 2.0 * envelope_grid.n_t / field_grid.n_t * (-1.0) ** m
     weight = np.where((target == 0) | (2 * target == field_grid.n_t), 0.5, 1.0)

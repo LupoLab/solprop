@@ -53,10 +53,12 @@ from backends.crystal_cases import (
     LENGTH,
     ORIENTATION,
     crystal_space,
+    flat_window,
     kerr_medium,
     kerr_tables,
     make_crystal_problem,
     make_envelope_crystal_problem,
+    with_tables,
 )
 from bounds import fft_bound, propagation_growth, step_budget
 from envelope_grids import active_bins, state_map, twin_envelope_grid
@@ -195,12 +197,6 @@ def _tables(problem: PropagationProblem):
     tables = crystal_tables_of(problem.route)
     assert tables is not None
     return tables
-
-
-def _with_tables(problem: PropagationProblem, **changes: object) -> PropagationProblem:
-    tables = dataclasses.replace(_tables(problem), **changes)
-    route = dataclasses.replace(problem.route, tables=tables)
-    return dataclasses.replace(problem, route=route)
 
 
 def _evaluate(problem: PropagationProblem, state: np.ndarray, chunk: int = 4):
@@ -401,7 +397,7 @@ def test_envelope_pass_skips_harmonics_when_told(m, monkeypatch):
     monkeypatch.setattr(crystal_pass_module, "contract_cubic_envelope", spy)
     skipped = _evaluate(problem, state, chunk=1)
     assert told == [False]
-    forced = _with_tables(problem, kerr_harmonics=True)
+    forced = with_tables(problem, kerr_harmonics=True)
     full = _evaluate(forced, state, chunk=1)
     assert told == [False, True]
     # The two differ on the fine time grid, where the groups are formed with True
@@ -434,7 +430,7 @@ def test_envelope_pass_skips_harmonics_when_told(m, monkeypatch):
     wide_state = state_map(_field_state("wide", kind), WIDE, _twin("wide", 49))
     assert _tables(wide).kerr_harmonics is True
     formed = _evaluate(wide, wide_state)
-    dropped = _evaluate(_with_tables(wide, kerr_harmonics=False), wide_state)
+    dropped = _evaluate(with_tables(wide, kerr_harmonics=False), wide_state)
     assert np.max(np.abs(dropped - formed)) > 1e-2 * np.max(np.abs(formed))
 
 
@@ -911,15 +907,6 @@ def _two_colour_state() -> np.ndarray:
     return state
 
 
-def _flat(problem: PropagationProblem) -> PropagationProblem:
-    """The problem with its temporal window set to one."""
-    grids = problem.grids
-    window = np.ones_like(grids.t_window_fine)
-    return dataclasses.replace(
-        problem, grids=dataclasses.replace(grids, t_window_fine=window)
-    )
-
-
 def _scaled(shares: MaskShares, factor: float) -> dict[str, float]:
     return {name: factor * getattr(shares, name) for name in CLASSES}
 
@@ -1030,7 +1017,11 @@ def test_envelope_mask_shares_equal_the_field_grid(m):
     factor = (WIDE.n_to / grid.n_to) ** 2
     rounding = 64 * fft_bound(WIDE.n_to)
     for flat in (True, False):
-        pair = (_flat(problem_f), _flat(problem_e)) if flat else (problem_f, problem_e)
+        pair = (
+            (flat_window(problem_f), flat_window(problem_e))
+            if flat
+            else (problem_f, problem_e)
+        )
         field = _scaled(CrystalPass(pair[0], node_chunk=4).mask_shares(state_f), 1.0)
         shares = CrystalPass(pair[1], node_chunk=4).mask_shares(state_e)
         envelope = _scaled(shares, factor)
@@ -1100,7 +1091,7 @@ def _pair_shares(field_grid, grid, state_f, *, flat: bool):
         for each, state in ((field_grid, state_f), (grid, state_e))
     ]
     if flat:
-        problems = [_flat(problem) for problem in problems]
+        problems = [flat_window(problem) for problem in problems]
     factor = (field_grid.n_to / grid.n_to) ** 2
     field = _scaled(CrystalPass(problems[0], node_chunk=1).mask_shares(state_f), 1.0)
     envelope = _scaled(
@@ -1366,7 +1357,7 @@ def test_envelope_mask_shares_without_the_kerr_groups_miss_the_third_harmonic(m)
     )[0].state
     state_e = state_map(state_f, field_grid, grid)
     problem_f, problem_e = (
-        _flat(
+        flat_window(
             make_envelope_crystal_problem(
                 "plane_wave",
                 each,
@@ -1389,7 +1380,7 @@ def test_envelope_mask_shares_without_the_kerr_groups_miss_the_third_harmonic(m)
     skipped = _scaled(CrystalPass(problem_e, node_chunk=1).mask_shares(state_e), factor)
     forced = _scaled(
         CrystalPass(
-            _with_tables(problem_e, kerr_harmonics=True), node_chunk=1
+            with_tables(problem_e, kerr_harmonics=True), node_chunk=1
         ).mask_shares(state_e),
         factor,
     )
