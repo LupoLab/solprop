@@ -5,7 +5,7 @@
 """The crystal route's constructor body and translation (SEP 8 section 5).
 
 :meth:`solprop.driver.simulation.Simulation.from_crystal` builds a χ⁽²⁾ crystal run
-here: :func:`from_crystal_body` refuses by name what the crystal route does not take,
+here: :func:`from_crystal` refuses by name what the crystal route does not take,
 resolves the frame, the statistics and the boundaries, realises the launch
 (:func:`~solprop.translate.crystal_launch.crystal_launch_state`) and builds the
 simulation around a :class:`CrystalSpec`; :func:`crystal_translation` maps the
@@ -118,7 +118,7 @@ __all__ = [
     "crystal_translation",
     "cutoff_fraction_for_angle",
     "describe",
-    "from_crystal_body",
+    "from_crystal",
     "launch_text",
     "medium_text",
     "monitor_columns",
@@ -2343,7 +2343,7 @@ def adopted_settings(
     return settings, dataclasses.replace(spec, spatial_absorber=boundary)
 
 
-def from_crystal_body(  # noqa: PLR0917 - called positionally, as the constructor is
+def from_crystal(  # noqa: PLR0917 - called positionally, as the constructor is
     cls: type["Simulation"],
     grid: TimeGrid,
     space: PlaneWaveGrid | LineGrid | FreeGrid,
@@ -2354,73 +2354,68 @@ def from_crystal_body(  # noqa: PLR0917 - called positionally, as the constructo
     thresholds: CrystalThresholds,
     settings: SimulationSettings,
     mask_warning: float | None,
-    launch_budget: float,
-    frame: CrystalFrame | None,
-    absorber: Absorber | Literal[False] | None,
-    absorber_scheme: AbsorberScheme | None,
-    spatial_absorber: SpatialAbsorber | Literal[False] | None,
-    boundary_check: BoundaryCheck | None,
+    launch_budget: float = 0.0,
+    frame: CrystalFrame | None = None,
+    absorber: Absorber | Literal[False] | None = None,
+    absorber_scheme: AbsorberScheme | None = None,
+    spatial_absorber: SpatialAbsorber | Literal[False] | None = None,
+    boundary_check: BoundaryCheck | None = DEFAULT_BOUNDARY_CHECK,
 ) -> "Simulation":
-    """Build a crystal simulation: the body of ``Simulation.from_crystal``.
+    """Build a χ⁽²⁾ crystal run on a plane wave, a line or a Cartesian grid (SEP 8).
 
-    In order: the refusals of a type; on an envelope grid, the move of its carrier to
-    the nearest bin of the frequency lattice
-    (:func:`~solprop.translate.crystal_envelope.moved_grid`, SEP 8 section 5.5; a
-    carrier exactly half-way between two bins goes to the even one), the grid
-    everything after is built on; the refusals of the grids' rules, before any
-    table is built; the settings as :func:`resolved_settings` resolves them; the
-    frame, defaulted to the launch's branch at the reference wavelength of the grid
-    as given (before the move) for a launch of one labelled member; the memory
-    check, which refuses a run whose lower bound on held memory
-    (:func:`~solprop.crystal.memory.construction_memory`) exceeds the machine's limit,
-    and is skipped when the limit is unknown (the query fails or returns 0 B or
-    less), the spec keeping the limit or the reason; the launch's
-    realisation, a refusal of an optic axis inside the degeneracy cone re-raised with
-    :func:`cone_report`'s numbers; and the simulation, whose spec keeps the branch
-    tables of the realisation for its first translation.
+    Each transverse-spectral sample carries two forward branch amplitudes,
+    equal-flux V/m, slow branch first. The transverse grid sets the measure of every
+    energy: J/m^2 on a :class:`~solprop.grid.PlaneWaveGrid`, J/m (per metre of y) on
+    a :class:`~solprop.grid.LineGrid`, J on a :class:`~solprop.grid.FreeGrid`. No
+    threshold has a default (SEP 8 Appendix E). An optic axis inside the degeneracy
+    cone, or nearer it than the angular margin, is refused, naming the cutoff
+    fraction or spacing that would clear it. Construction builds the branch tables.
 
     Parameters
     ----------
     cls : type
-        :class:`~solprop.driver.simulation.Simulation`, or a subclass.
-    grid : solprop.grid.TimeGrid
-        The time grid: a field grid, or an envelope grid whose temporal collar
-        qualifies (:func:`~solprop.translate.crystal_envelope.collar_qualifies`), run
-        with its temporal absorber on the reference backend.
+        :class:`~solprop.driver.simulation.Simulation`, or a subclass: the class
+        the method is called on.
+    grid : solprop.grid.FieldGrid or EnvelopeGrid
+        An envelope grid needs collars of 0.1 of the window, a temporal absorber and
+        a fine grid wide enough for the quadratic products: the default ``ffac`` of 4
+        where that suffices, else ``thg=True`` or the larger ``ffac`` the refusal
+        names. Its carrier moves at most half a bin onto
+        the lattice (``crystal_report()``, the file's ``/crystal/carrier``); its
+        defaults drop ``peak_power_total`` and the absorbed power and energy; no
+        boundary monitor runs. A file's grid takes the frame at
+        :func:`~solprop.processing.crystal.requested_frame_wavelength`.
     space : solprop.grid.PlaneWaveGrid, LineGrid or FreeGrid
         The transverse grid.
-    medium : solprop.crystal.CrystalMedium
-        The crystal; a nonzero ``chi3`` adds its isotropic, instantaneous Kerr term.
-    orientation : solprop.crystal.CrystalOrientation
-        The rotation from its principal frame to the laboratory.
+    medium, orientation : solprop.crystal.CrystalMedium, CrystalOrientation
+        The crystal (a ``chi3`` adds the isotropic Kerr term) and its rotation.
     launch : solprop.crystal.CrystalLaunch
-        The launch.
+        Temporal pulses on the plane wave, spatial beams otherwise.
     thresholds : solprop.crystal.CrystalThresholds
-        The thresholds of SEP 8 Appendix E, every one stated.
+        Every threshold of SEP 8 Appendix E.
     settings : SimulationSettings
-        The settings, with a stated controller.
+        Required: ``backend="numpy_ref"`` and a stated ``controller`` (SEP 8 Q9);
+        the settings the route does not take left at their defaults.
     mask_warning : float or None
-        The mask-share warning level, finite and positive, or ``None`` for none.
-    launch_budget : float
-        The launch's budget for in-band content off the mask or outside the box,
-        in ``[0, 1)``; the budget in force, the larger of it and the grid's
-        rounding share, is recorded in the run's configuration, as it sets the
-        launch.
-    frame : solprop.crystal.CrystalFrame or None
-        The moving frame, or ``None`` for the default above.
-    absorber : solprop.boundaries.Absorber, False or None
-        As :meth:`~solprop.driver.settings.SimulationSettings.with_boundaries`.
-    absorber_scheme : {'nonlinear', 'split_step'} or None
-        As :meth:`~solprop.driver.settings.SimulationSettings.with_boundaries`.
-    spatial_absorber : solprop.boundaries.SpatialAbsorber, False or None
-        As :meth:`~solprop.driver.settings.SimulationSettings.with_boundaries`.
-    boundary_check : solprop.monitor.BoundaryCheck or None
-        As :meth:`~solprop.driver.settings.SimulationSettings.with_boundaries`.
+        Required (SEP 8 Appendix E, section 5.6): the in-band nonlinear
+        polarisation's part off the mask over its part on it (``mask_shares[2]``)
+        above which the run warns, finite and positive, or ``None``.
+    launch_budget : float, optional
+        The share of a member's in-band field norm, in ``[0, 1)``, that may lie off
+        the mask or outside the product box, zeroed before the member is rescaled
+        to its request; 0.0, the default, admits rounding only (as ``from_free``).
+    frame : solprop.crystal.CrystalFrame or None, optional
+        The moving frame. None takes the branch of a launch of one labelled member
+        at the grid's requested reference wavelength. A labelled launch along a
+        biaxial principal axis names its plane here (``plane_normal_axis``).
+    absorber, absorber_scheme, spatial_absorber, boundary_check : optional
+        As :meth:`~solprop.driver.settings.SimulationSettings.with_boundaries`;
+        the plane wave takes no spatial absorber.
 
     Returns
     -------
     Simulation
-        The crystal simulation, its launch realised, not yet translated.
+        The run, its launch realised, not yet translated.
 
     Raises
     ------
@@ -2435,11 +2430,13 @@ def from_crystal_body(  # noqa: PLR0917 - called positionally, as the constructo
         field grid, a fine Nyquist bin not above twice the highest active bin or a
         product margin of one half or more
         (:func:`~solprop.translate.crystal_assembly.kerr_support_refusal`); on an
-        envelope grid, a temporal collar narrower than the qualified one, the
+        envelope grid, a temporal collar narrower than the qualified one or a periodic
+        window, the
         temporal rules and the margin of
         :func:`~solprop.translate.crystal_envelope.envelope_support_refusal`, a
         statistic the route refuses there, no temporal absorber, or a boundary check
-        other than the default (:func:`resolved_settings`); a run whose
+        other than the default
+        (:func:`~solprop.driver.routes.crystal.resolved_settings`); a run whose
         lower bound on held memory exceeds the machine's memory limit, naming both
         and the sample count; then an optic axis inside the cone.
     GridError
@@ -2455,6 +2452,62 @@ def from_crystal_body(  # noqa: PLR0917 - called positionally, as the constructo
         As :func:`~solprop.translate.crystal_launch.crystal_launch_state`: a tilt
         that reaches the grid's transverse band, or a member on a line or Cartesian
         grid with no light in the active band, among others.
+
+    Notes
+    -----
+    In order: the refusals of a type; on an envelope grid, the move of its carrier to
+    the nearest bin of the frequency lattice
+    (:func:`~solprop.translate.crystal_envelope.moved_grid`, SEP 8 section 5.5; a
+    carrier exactly half-way between two bins goes to the even one), the grid
+    everything after is built on; the refusals of the grids' rules, before any
+    table is built; the settings as
+    :func:`~solprop.driver.routes.crystal.resolved_settings` resolves them; the
+    frame, defaulted to the launch's branch at the reference wavelength of the grid
+    as given (before the move) for a launch of one labelled member; the memory
+    check, which refuses a run whose lower bound on held memory
+    (:func:`~solprop.crystal.memory.construction_memory`) exceeds the machine's limit,
+    and is skipped when the limit is unknown (the query fails or returns 0 B or
+    less), the spec keeping the limit or the reason; the launch's
+    realisation, a refusal of an optic axis inside the degeneracy cone re-raised with
+    :func:`~solprop.driver.routes.crystal.cone_report`'s numbers; and the
+    simulation, whose spec keeps the branch tables of the realisation for its first
+    translation.
+
+    Examples
+    --------
+    A 1 J/m^2, 30 fs pulse on the ordinary branch of a plane wave:
+
+    >>> import numpy as np
+    >>> from solprop.crystal import (
+    ...     CrystalLaunch, CrystalMedium, CrystalOrientation, CrystalThresholds)
+    >>> from solprop.driver import Simulation, SimulationSettings
+    >>> from solprop.grid import FieldGrid, PlaneWaveGrid
+    >>> from solprop.physdata import SellmeierGlass
+    >>> from solprop.pulses import GaussianPulse
+    >>> from solprop.stepper import PIController
+    >>> def constant(n):
+    ...     return SellmeierGlass(
+    ...         name="test", source="constant", wavelength_range=(2e-7, 5e-6),
+    ...         citation="a dispersionless index", poles=((n**2 - 1.0, 0.0),))
+    >>> medium = CrystalMedium.uniaxial(
+    ...     ordinary=constant(1.66), extraordinary=constant(1.55),
+    ...     chi2=np.zeros((3, 6)), form="d", source="no tensor",
+    ...     symmetry_tolerance=0.0)
+    >>> thresholds = CrystalThresholds(  # illustrative values: SEP 8 sets none yet
+    ...     cutoff_fraction=0.05, separation_margin=1e-3, angular_margin=0.05,
+    ...     birefringence_tolerance=1e-4, n_band_samples=16, anchor_tolerance=1e-3,
+    ...     sign_bound=0.5, product_margin=0.5)
+    >>> simulation = Simulation.from_crystal(
+    ...     FieldGrid.from_limits(1e-4, 1030e-9, (5e-7, 2e-6), 1e-13),
+    ...     PlaneWaveGrid(), medium, CrystalOrientation.from_wave_normal(0.4, 0.0),
+    ...     CrystalLaunch.ordinary(
+    ...         GaussianPulse(wavelength=1030e-9, fwhm=30e-15, energy=1.0)),
+    ...     thresholds=thresholds,
+    ...     settings=SimulationSettings(  # an illustrative tolerance
+    ...         backend="numpy_ref", controller=PIController(rtol=1e-6, atol=0.0)),
+    ...     mask_warning=1e-3)  # illustrative
+    >>> simulation
+    Simulation(FieldGrid(...), plane-wave crystal, responses=[], backend=numpy_ref)
     """
     _refuse_input_types(
         {

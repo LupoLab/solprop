@@ -585,7 +585,7 @@ def _unchecked_body(**overrides) -> Simulation:
         "frame": None,
         "launch_budget": BUDGET,
     } | overrides
-    return unchecked(crystal_route.from_crystal_body)(
+    return unchecked(crystal_route.from_crystal)(
         Simulation,
         GRID,
         PlaneWaveGrid(),
