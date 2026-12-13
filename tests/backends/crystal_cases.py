@@ -68,18 +68,26 @@ from solprop.boundaries import absorber as build_absorber
 from solprop.constants import EPS0, C
 from solprop.crystal import (
     CrystalFrame,
+    CrystalLaunch,
     CrystalMedium,
     CrystalOrientation,
     CrystalThresholds,
 )
+from solprop.driver import Simulation, SimulationSettings
+from solprop.driver.routes.crystal import monitor_columns
 from solprop.fourier import energy_weights
 from solprop.grid import FieldGrid, FreeGrid, LineGrid, PlaneWaveGrid, TimeGrid
+from solprop.monitor import DEFAULT_BOUNDARY_CHECK, BoundaryCheck, BoundaryMonitor
+from solprop.pulses import GaussianPulse, SpatialPulse
+from solprop.stats import StatsSpec
 from solprop.stepper import FixedSchedule, PIController
 from solprop.translate import crystal
 from solprop.translate.crystal_assembly import assemble_crystal
 from solprop.translate.crystal_tables import CrystalTables
 from solprop.translate.problem import PropagationProblem, Translation
 from solprop.translate.routes import CrystalKind, CrystalRoute
+from solprop.translate.run_request import describe_run
+from solprop.translate.validation import validate_run
 
 LENGTH = 1e-4
 """The crystal cases' length, m."""
@@ -149,7 +157,10 @@ def _kleinman_d() -> np.ndarray:
     return d
 
 
-MEDIUM = uniaxial_medium(1.66, 1.55, _kleinman_d())
+MEDIUM_INDEX_ORDINARY = 1.66
+"""The ordinary index of :data:`MEDIUM` and of the variants' crystal."""
+
+MEDIUM = uniaxial_medium(MEDIUM_INDEX_ORDINARY, 1.55, _kleinman_d())
 """A uniaxial crystal of constant indices, ordinary 1.66 and extraordinary 1.55."""
 
 ORIENTATION = CrystalOrientation.from_wave_normal(0.4, 0.0)
@@ -446,6 +457,12 @@ VARIANT_CARTESIAN = FreeGrid(300e-6, 9, 400e-6, 12)
 """A 9 x 12 plane at half-widths of 300 and 400 um: 108 columns, not a power of two,
 spacing 66.7 um on both axes."""
 
+FINE_LINE = LineGrid(300e-6, 64)
+"""The 600 um line at 64 samples (spacing 9.4 um): one on which the driver launches
+the variants' 75 um beam, tilted. On :func:`crystal_space`'s 16 samples the product
+box cuts that beam's transverse spectrum, which the assembly zeroes silently and the
+driver's launch refuses (its field then rings to the window's edge)."""
+
 VARIANT_WAIST: dict[CrystalKind, float] = {
     "plane_wave": WAIST,
     "line": WAIST,
@@ -521,7 +538,19 @@ class CrystalVariant:
     any of these but ``schedule`` and ``node_chunk`` is launched by
     :func:`absorber_launch`, a pulse centred at ``delay`` (s) and a beam centred
     ``offset`` (m) along x from the first node, or by :func:`edge_launch` when it
-    is ``cutoff``; neither takes ``phases``.
+    is ``cutoff``; neither takes ``phases``. ``cutoff_launch`` ``"pulse"`` launches
+    the cutoff configuration with :func:`absorber_launch`'s pulse on every admitted
+    sample of the box in place of :func:`edge_launch`'s few bins, so that its light
+    walks at many rates. ``fine_line`` puts a line variant on :data:`FINE_LINE`,
+    where the driver can launch its beam (:func:`make_crystal_simulation`).
+
+    The request's fields, which leave the problem as it is (the variant without them
+    builds the same problem object): ``stats`` the statistics the request names, with
+    the half-open spectral ``windows`` (``(lo, hi)``, rad/s, ``lo <= omega < hi``)
+    and ``regions`` (``(x_lo, x_hi, y_lo, y_hi)`` on the tables' stored ``q``, 1/m,
+    ``x_lo <= q_x < x_hi`` and ``y_lo <= q_y < y_hi``) they need; ``monitor`` a
+    boundary monitor in the request, built as the driver's default check builds one
+    (:func:`variant_monitor`).
     """
 
     kind: CrystalKind
@@ -541,6 +570,12 @@ class CrystalVariant:
     cutoff: bool = False
     node_rate_peak: float = 0.0
     node_chunk: int | None = None
+    cutoff_launch: Literal["edge", "pulse"] = "edge"
+    fine_line: bool = False
+    stats: tuple[str, ...] = ()
+    windows: tuple[tuple[float, float], ...] = ()
+    regions: tuple[tuple[float, float, float, float], ...] = ()
+    monitor: bool = False
 
     @property
     def grid(self) -> FieldGrid:
@@ -552,7 +587,7 @@ class CrystalVariant:
         """The transverse grid.
 
         The cutoff configuration's, a collar grid, the plane wave,
-        :func:`crystal_space`'s line, or the 9 x 12 plane.
+        :func:`crystal_space`'s line or :data:`FINE_LINE`, or the 9 x 12 plane.
         """
         if self.cutoff:
             return crystal_case(self.kind, off_mask=True).space
@@ -563,6 +598,11 @@ class CrystalVariant:
             return COLLAR_LINE if self.kind == "line" else COLLAR_CARTESIAN
         if self.kind == "cartesian":
             return VARIANT_CARTESIAN
+        if self.fine_line:
+            if self.kind != "line":
+                msg = "fine_line chooses the line's sampling: it needs kind 'line'"
+                raise ValueError(msg)
+            return FINE_LINE
         return crystal_space(self.kind)
 
     @property
@@ -793,7 +833,7 @@ def _variant_launch(variant: CrystalVariant, case: CrystalCase) -> np.ndarray:
     if variant.phases != (0.0, 0.0):
         msg = "an absorber variant's launch has fixed branch phases: phases must be 0"
         raise ValueError(msg)
-    if not variant.cutoff:
+    if not variant.cutoff or variant.cutoff_launch == "pulse":
         return absorber_launch(
             case,
             grid,
@@ -822,7 +862,16 @@ def make_crystal_variant(variant: CrystalVariant) -> Translation:
 
     :func:`make_crystal_problem`'s assembly with the variant's crystal, grid, launch,
     loss, absorbers and schedule. The problem is shared: it is read-only throughout.
+    A variant whose request names statistics or a monitor shares the problem object
+    of the same variant without them, and carries a request of its own
+    (:func:`_observed`).
     """
+    bare = dataclasses.replace(variant, stats=(), windows=(), regions=(), monitor=False)
+    if bare != variant:
+        return _observed(variant, make_crystal_variant(bare))
+    if variant.cutoff_launch != "edge" and not variant.cutoff:
+        msg = "cutoff_launch chooses the cutoff configuration's launch: it needs cutoff"
+        raise ValueError(msg)
     if variant.kind == "plane_wave" and variant.tilt != (0.0, 0.0):
         msg = "the plane wave has one column at q = 0: it cannot be tilted"
         raise ValueError(msg)
@@ -837,10 +886,7 @@ def make_crystal_variant(variant: CrystalVariant) -> Translation:
         raise ValueError(msg)
     case = _variant_case(variant)
     grid = variant.grid
-    if variant.absorber == "temporal":
-        absorber = temporal_absorber(grid)
-    else:
-        absorber = spectral_loss(grid, variant.loss) if variant.loss else None
+    absorber = variant_absorber(variant)
     first = LENGTH / variant.steps if variant.schedule is None else variant.schedule[0]
     problem, request = assemble_crystal(
         grid,
@@ -862,6 +908,173 @@ def make_crystal_variant(variant: CrystalVariant) -> Translation:
     if variant.node_rate_peak:
         problem = with_node_rate(problem, variant.node_rate_peak)
     return Translation(problem, request)
+
+
+def variant_absorber(variant: CrystalVariant) -> Absorber | None:
+    """The variant's absorber: the temporal one, a spectral loss, or none."""
+    if variant.absorber == "temporal":
+        return temporal_absorber(variant.grid)
+    return spectral_loss(variant.grid, variant.loss) if variant.loss else None
+
+
+def variant_stats(variant: CrystalVariant) -> StatsSpec:
+    """The statistics the variant's request names, with its windows and regions.
+
+    Windows ``(lo, hi)`` in rad/s, half-open in ``omega``; regions
+    ``(x_lo, x_hi, y_lo, y_hi)`` half-open boxes, which the crystal route reads on
+    its tables' stored ``q`` (1/m), not on ``k``.
+    """
+    return StatsSpec(
+        names=variant.stats,
+        energy_windows=np.array(variant.windows, dtype=float).reshape(-1, 2),
+        spectral_regions=np.array(variant.regions, dtype=float).reshape(-1, 4),
+    )
+
+
+ABSORBER_CHECK = BoundaryCheck(budget=1.0)
+"""The boundary check of an absorber variant's monitor: the default's guards (5 % of
+the window at each edge), so the default's weights, with a budget of one, above
+which no square root of a share can lie, so that it never warns or stops.
+
+The absorber variants put their pulse on the absorber's ramp, in the guard: the
+default check refuses their launch (measured: 0.155 to 0.156 of the energy in the
+guards on the split rows, above ``(10 budget)^2 = 1e-4``), and their absorbers
+remove several per cent of the energy, which it warns of. Their monitor is compared,
+not its alarms."""
+
+
+def monitor_check(variant: CrystalVariant) -> BoundaryCheck:
+    """The check of the variant's monitor: :data:`ABSORBER_CHECK` with an absorber or
+    the cutoff launch, :data:`~solprop.monitor.DEFAULT_BOUNDARY_CHECK` otherwise."""
+    return ABSORBER_CHECK if variant.absorbing else DEFAULT_BOUNDARY_CHECK
+
+
+def variant_monitor(
+    variant: CrystalVariant, problem: PropagationProblem
+) -> BoundaryMonitor:
+    """A boundary monitor for the variant's problem, as the driver builds one.
+
+    ``BoundaryMonitor.build`` under :func:`monitor_check`, reading with
+    ``driver.routes.crystal.monitor_columns`` (the tables' column weights), the
+    temporal absorber's coarse power rate (1/m) when the variant has one, and split
+    when that absorber acts after each step: what ``Simulation._boundary_monitor``
+    builds for a crystal run on a field grid under that check.
+    """
+    absorber = variant_absorber(variant)
+    rate = (
+        None
+        if absorber is None or not np.any(absorber.temporal_rate)
+        else absorber.temporal_rate
+    )
+    return BoundaryMonitor.build(
+        variant.grid,
+        rate,
+        monitor_check(variant),
+        columns=monitor_columns(problem),
+        split=rate is not None and variant.scheme == "split_step",
+    )
+
+
+def _observed(variant: CrystalVariant, bare: Translation) -> Translation:
+    """The bare variant's problem with the variant's statistics and monitor asked for.
+
+    The problem object is the bare variant's own; the request is described afresh
+    from its stepper with :func:`variant_stats` and, with ``monitor``,
+    :func:`variant_monitor`, and validated against the problem.
+    """
+    problem, request = bare
+    monitor = variant_monitor(variant, problem) if variant.monitor else None
+    request = describe_run(
+        request.stepper, stats=variant_stats(variant), monitor=monitor
+    )
+    validate_run(problem, request)
+    return Translation(problem, request)
+
+
+def make_crystal_simulation(case: CrystalVariant) -> Simulation:
+    """Build the variant's run through ``Simulation.from_crystal``, uncached.
+
+    The driver's own translation, so another problem than :func:`make_crystal_variant`
+    assembles: the same grid, transverse grid, crystal, thresholds, frame, schedule
+    and absorbers (none stated as ``False``, so that the driver adds none of its
+    defaults), and a launch of two beams, one on each branch (``slow`` then ``fast``),
+    each a Gaussian pulse of the assembled launch's shape (the variants' 29 fs, or
+    the absorber launch's 10 fs at ``delay``), phase and that branch's equal-flux
+    energy in the assembled launch, on a line or Cartesian grid a Gaussian beam of
+    the variant's waist tilted to put its transverse spectrum's centre near the
+    variant's ``tilt``. The settings: ``backend="numpy_ref"``, the variants'
+    controller, the request's statistics (:func:`variant_stats`), and with
+    ``monitor`` the check :func:`monitor_check` names, so that the run has the
+    driver's own monitor (none without); ``mask_warning=None``; the default launch
+    budget (the 64-sample line's launch loses 7.9e-16 of the band's norm to the
+    mask, measured; the 16-sample line's loses 4.8e-2, which the driver refuses).
+    The cutoff configuration, a hand-built node rate and a beam offset are refused.
+    """
+    if case.cutoff or case.node_rate_peak or case.offset:
+        msg = (
+            "make_crystal_simulation builds a beam the driver can launch: no cutoff "
+            "configuration, node_rate_peak or offset"
+        )
+        raise ValueError(msg)
+    problem = make_crystal_variant(case).problem
+    grid = case.grid
+    medium_case = _variant_case(case)
+    launch = np.asarray(problem.initial.field0)
+    weights = np.asarray(case.space.spectral_weights)[:, None] * energy_weights(
+        grid.n_omega, grid.dt, kind="field"
+    )
+    energies = [
+        0.5 * EPS0 * C * math.fsum((weights * np.abs(launch[:, j]) ** 2).ravel())
+        for j in (0, 1)
+    ]
+    if case.absorbing:
+        fwhm, delay, phases = 10e-15, case.delay, (0.0, 0.4)
+    else:
+        fwhm = 2.0 * math.sqrt(2.0 * math.log(2.0)) / SPECTRAL_WIDTH
+        delay, phases = 0.0, case.phases
+    centre = 2.0 * math.pi * MEDIUM_INDEX_ORDINARY / WAVELENGTH
+    tilt = (math.atan(-case.tilt[0] / centre), math.atan(-case.tilt[1] / centre))
+    members = []
+    for branch, label in enumerate(("slow", "fast")):
+        pulse = GaussianPulse(
+            wavelength=WAVELENGTH,
+            fwhm=fwhm,
+            energy=energies[branch],
+            t0=delay,
+            phases=(phases[branch],),
+        )
+        beam = (
+            pulse
+            if case.kind == "plane_wave"
+            else SpatialPulse(pulse, medium_case.waist, tilt=tilt)
+        )
+        members.append(CrystalLaunch.branch(label, beam))
+    absorber = variant_absorber(case)
+    spatial = _variant_spatial_absorber(case)
+    schedule = _schedule(case)
+    return Simulation.from_crystal(
+        grid,
+        case.space,
+        medium_case.medium,
+        medium_case.orientation,
+        members[0] + members[1],
+        thresholds=medium_case.thresholds,
+        settings=SimulationSettings(
+            backend="numpy_ref",
+            controller=PIController(rtol=1e-8, atol=1e-14),
+            schedule=schedule,
+            save_planes=[LENGTH],
+            dz_init=float(schedule.steps[0]),
+            dz_max=LENGTH,
+            stats=variant_stats(case),
+        ),
+        mask_warning=None,
+        frame=FRAME,
+        absorber=False if absorber is None else absorber,
+        absorber_scheme=case.scheme if case.absorber == "temporal" else None,
+        spatial_absorber=False if spatial is None else spatial,
+        boundary_check=monitor_check(case) if case.monitor else None,
+    )
 
 
 def _schedule(variant: CrystalVariant) -> FixedSchedule:
@@ -886,3 +1099,20 @@ def flat_window(problem: PropagationProblem) -> PropagationProblem:
     return dataclasses.replace(
         problem, grids=dataclasses.replace(grids, t_window_fine=window)
     )
+
+
+def with_launch_limit(problem: PropagationProblem, factor: float) -> PropagationProblem:
+    """The split problem with its crossing's launch limit multiplied by `factor`.
+
+    ``problem.split_crossing`` replaced with its ``launch_limit`` (m) times `factor`,
+    as :func:`with_tables` replaces a table: no design. Assembly clamps an adaptive
+    run's steps to the launch limit and refuses a fixed schedule whose longest step
+    exceeds it, and the monitor's cap, read from the state's occupancy at each check,
+    is never below it on these fixtures (measured along the adaptive runs of every
+    split variant with a monitor): the launch limit binds, never the cap. Raised, it
+    no longer does, and the monitor's cap is the binding one.
+    """
+    crossing = problem.split_crossing
+    assert crossing is not None, "the problem has no split crossing"
+    raised = dataclasses.replace(crossing, launch_limit=crossing.launch_limit * factor)
+    return dataclasses.replace(problem, split_crossing=raised)

@@ -36,6 +36,7 @@ from solprop.backends.session import ExecutionOptions, Start
 from solprop.driver import Simulation
 from solprop.stats import StatsSpec
 from solprop.translate.problem import PropagationProblem
+from solprop.translate.routes import crystal_tables_of
 from solprop.translate.run_request import RunRequest
 
 FIELD_RUNGS = (
@@ -242,20 +243,30 @@ def _backend(backend_class: type, built: Built, request: RunRequest | None = Non
     """Construct a backend on the built row, its own request by default.
 
     With the row's mode set and its run's profiles where it has them, as the driver
-    constructs one: the statistics read them.
+    constructs one: the statistics read them. On a route that carries crystal tables,
+    the backend's crystal statistics are bound with no mask-share warning
+    (``bind_crystal_statistics(mask_warning=None)``), as the driver binds them after
+    construction, when the backend has the method; nothing is bound on another route.
+    Each backend forgets the binding at its own session's close.
     """
     given: dict[str, Any] = {}
     if built.modes is not None:
         given["modes"] = built.modes
     if built.simulation is not None and built.simulation.profiles:
         given["profiles"] = built.simulation.profiles
-    return backend_class(
+    backend = backend_class(
         built.problem,
         built.run_request if request is None else request,
         grid=built.grid,
         options=built.options,
         **given,
     )
+    bind = getattr(backend, "bind_crystal_statistics", None)
+    if bind is not None and crystal_tables_of(built.problem.route) is not None:
+        # A test value: the ladder compares statistics; no level is set (SEP 8
+        # Appendix E sets none), and a level would add the mask-share pass.
+        bind(mask_warning=None)
+    return backend
 
 
 def masked_launch(problem: PropagationProblem) -> np.ndarray:

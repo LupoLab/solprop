@@ -1,0 +1,559 @@
+# SPDX-FileCopyrightText: 2026 John C. Travers and contributors
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""The crystal statistics rows' reference side: their premises, rules and recomputation.
+
+``backends/crystal_statistics_rows.py`` compares every statistic of the crystal route
+with ``numpy_ref``'s; these tests hold what that comparison stands on, with
+``numpy_ref`` alone. Each row builds a valid problem asking for the statistics it
+names, and its rungs run on the reference; the reference's statistics at the launch
+and at the end of the steps are an independent recomputation from its own states
+within a thousandth of the rule's bound; and each premise that lets a fault show is
+measured: the branches differ, the boxes and windows have content at their exact
+edges, the margin shares and the account's channels clear a thousand bounds, the
+monitor's guards hold power and differ, and the time sum of the monitor's power is the
+energy. The tests also pin the refusal of a non-uniform column weight, the crossing
+clamp's premises, and the reason the field bound is not read as an energy bound.
+"""
+
+import dataclasses
+import math
+
+import numpy as np
+import pytest
+
+import parity_ladder
+from backends import crystal_rows
+from backends import crystal_statistics_rows as rows
+from backends.crystal_cases import (
+    GRID,
+    LENGTH,
+    CrystalVariant,
+    make_crystal_variant,
+    with_launch_limit,
+    with_tables,
+)
+from bounds import gamma
+from parity_ladder import DETECTION, Built, Row
+from sessions.runs import run, to_planes
+from solprop.backends.numpy_ref import NumpyRefBackend
+from solprop.constants import EPS0, C
+from solprop.exceptions import BoundaryError, TranslationError
+from solprop.stats import StatsSpec
+from solprop.stepper import FixedSchedule
+from solprop.translate.run_request import describe_run
+from solprop.translate.validation import _refuse_split_crossing, validate_run
+
+STATISTICS_ROWS = rows.statistics_rows()
+BUILT: dict[str, Built] = {}
+
+
+def _built(row: Row) -> Built:
+    """Return the row's build, once per row in this module (a driver's build is not
+    cached by its builder)."""
+    if row.id not in BUILT:
+        BUILT[row.id] = row.build()
+    return BUILT[row.id]
+
+
+def _param(row: Row):
+    marks = [pytest.mark.medium] if row.medium else []
+    return pytest.param(row, id=row.id, marks=marks)
+
+
+def _rows(keep=lambda row, case: True):
+    return [_param(row) for row in STATISTICS_ROWS if keep(row, rows.case_of(row))]
+
+
+ROWS = _rows()
+
+
+def _names(built: Built) -> tuple[str, ...]:
+    return tuple(built.run_request.observation.stats.names)
+
+
+def _schedule(built: Built) -> FixedSchedule:
+    schedule = built.run_request.stepper.schedule
+    assert schedule is not None, "the row's request has no fixed schedule"
+    return schedule
+
+
+def _end(built: Built) -> np.ndarray:
+    return rows.reference_states(built).steps[-1].finished
+
+
+def _bound(built: Built, name: str, rung: str = "steps") -> float:
+    steps = 0 if rung == "launch" else len(_schedule(built).steps)
+    return rows.statistic_rule(
+        built, name, crystal_rows.field_bound(steps, built)
+    ).bound
+
+
+def _statistics(built: Built, row: Row, rung: str) -> dict[str, np.ndarray]:
+    measured = parity_ladder.reference(built, rung, row)
+    found = measured if rung == "launch" else measured.statistics
+    return {name: np.asarray(value) for name, value in found.items()}
+
+
+@pytest.mark.parametrize("row", ROWS)
+def test_a_statistics_row_builds_a_valid_problem_asking_for_its_statistics(row: Row):
+    """Declarations, premises, the statistics asked for and the driver's rungs."""
+    parity_ladder._check_declarations(row)
+    case = rows.case_of(row)
+    built = _built(row)
+    built.problem.validate()
+    premises = row.expect[""]
+    assert callable(premises) and premises(built), "the row's premises fail"
+    assert _names(built) == case.stats
+    driver = "driver" in row.axes["features"]
+    assert driver == (built.simulation is not None)
+    assert tuple(row.rungs) == (rows.DRIVER_RUNGS if driver else rows.RUNGS)
+    assert (built.run_request.boundary.monitor is not None) == case.monitor
+    assert row.every_statistic is rows.statistic_rule
+    # The statistics rows are never among the rows the existing tests read.
+    assert row.id not in {one.id for one in crystal_rows.rows()}
+
+
+@pytest.mark.parametrize("row", ROWS)
+def test_the_reference_s_statistics_are_its_state_s_recomputation(row: Row):
+    """At the launch and at the end of the steps, within the rule's bound / 1000.
+
+    Recomputed from the reference's own states (``rows.recompute``); the account
+    (``absorbed_energy``) is a sum over the march, not a function of one state, and is
+    held by its premises below. Measured: at most 1.8e-5 of the bound.
+    """
+    built = _built(row)
+    states = rows.reference_states(built)
+    for rung, state in (("launch", states.launch), ("steps", _end(built))):
+        found = _statistics(built, row, rung)
+        assert set(found) == set(_names(built))
+        expected = rows.recompute(built, state)
+        for name, value in found.items():
+            if name == "absorbed_energy":
+                continue
+            bound = _bound(built, name, rung)
+            departure = float(np.max(np.abs(value - expected[name])))
+            assert departure <= bound / DETECTION, (
+                f"{rung} {name}: {departure:.3e} from its recomputation, above "
+                f"{bound:.3e} / {DETECTION:g}"
+            )
+
+
+DRIVER_ROWS = _rows(lambda row, case: "driver" in row.axes["features"])
+
+
+@pytest.mark.parametrize("row", DRIVER_ROWS)
+def test_a_driver_row_s_run_and_last_plane_run_on_the_reference(row: Row):
+    """The run's saved planes and the stored last plane: the catalogue's shapes, and
+    the last plane's statistics the end of the steps' within the rule's bound / 1000."""
+    built = _built(row)
+    steps = _statistics(built, row, "steps")
+    marched = parity_ladder.reference(built, "last_plane", row)
+    assert marched.field.shape == built.problem.shape
+    for name, value in marched.statistics.items():
+        assert np.shape(value) == np.shape(steps[name]), name
+        bound = _bound(built, name)
+        assert float(np.max(np.abs(value - steps[name]))) <= bound / DETECTION, name
+    ran = parity_ladder.reference(built, "run", row)
+    for name, value in steps.items():
+        planes = np.asarray(ran.statistics[name])
+        assert planes.shape[1:] == np.shape(value), name
+        bound = _bound(built, name)
+        assert float(np.max(np.abs(planes[-1] - value))) <= bound / DETECTION, name
+
+
+def _asks(name: str):
+    return lambda row, case: name in case.stats
+
+
+@pytest.mark.parametrize("row", _rows(_asks("branch_energy")))
+def test_the_branch_energies_differ(row: Row):
+    """By more than 1000 bounds (measured: 0.73 : 0.27 of the energy on every row)."""
+    built = _built(row)
+    slow, fast = _statistics(built, row, "steps")["branch_energy"]
+    assert abs(slow - fast) > DETECTION * _bound(built, "branch_energy")
+
+
+@pytest.mark.parametrize(
+    "row", _rows(lambda row, case: "region_spectrum" in case.stats and case.tilt[0])
+)
+def test_the_two_boxes_spectra_differ_on_a_tilted_row(row: Row):
+    """By more than 1000 bounds (measured: 1.0e10 to 3.8e10 bounds)."""
+    built = _built(row)
+    boxes = _statistics(built, row, "steps")["region_spectrum"]
+    departure = float(np.max(np.abs(boxes[0] - boxes[1])))
+    assert departure > DETECTION * _bound(built, "region_spectrum")
+
+
+def test_a_window_s_upper_edge_is_a_bin_that_holds_content():
+    """The first window ends exactly on ``omega[41]``, where the launch holds content.
+
+    Above 1e-3 of the peak spectral magnitude, on the line rows and through the driver
+    (measured: the line's content spans bins 39 to 44, its peak at 41).
+    """
+    assert rows.WINDOWS[0][1] == float(np.asarray(GRID.omega)[rows.WINDOW_EDGE_BIN])
+    assert len(rows.WINDOWS) == 3
+    for row in STATISTICS_ROWS:
+        case = rows.case_of(row)
+        if case.kind != "line" or "energy_window" not in case.stats:
+            continue
+        launch = np.abs(rows.reference_states(_built(row)).launch)
+        spectrum = launch.max(axis=(0, 1))
+        assert spectrum[rows.WINDOW_EDGE_BIN] > 1e-3 * spectrum.max(), row.id
+
+
+def test_a_box_s_upper_edge_is_a_stored_q_that_holds_content():
+    """The second box ends exactly on a column's stored ``q_x``, which holds content.
+
+    Above 1e-3 of the peak column's power on the line rows and the 9 x 12 plane. Not
+    on the collar rows, whose wider transverse windows put their columns elsewhere:
+    there the box is an interval between stored ``q``.
+    """
+    edge = rows.REGIONS[1][1]
+    for row in STATISTICS_ROWS:
+        case = rows.case_of(row)
+        if case.kind == "plane_wave" or case.collar:
+            continue
+        if "region_spectrum" not in case.stats:
+            continue
+        built = _built(row)
+        q_x = np.asarray(built.problem.route.tables.q)[:, 0]  # pyright: ignore[reportAttributeAccessIssue]
+        at = q_x == edge
+        assert np.any(at), f"{row.id}: no stored q_x equals the box's edge"
+        power = np.sum(np.abs(rows.reference_states(built).launch) ** 2, axis=(1, 2))
+        assert power[at].max() > 1e-3 * power.max(), row.id
+
+
+@pytest.mark.parametrize(
+    "row",
+    _rows(
+        lambda row, case: (
+            "product_margin_share" in case.stats
+            and row.id
+            in {"crystal line statistics", "crystal cartesian 9x12 statistics"}
+        )
+    ),
+)
+def test_the_margin_shares_clear_their_bound(row: Row):
+    """Above 1000 bounds on the base line and plane (measured: 2.6e8 and 2.3e7 bounds
+    for the smaller branch's share)."""
+    built = _built(row)
+    shares = _statistics(built, row, "steps")["product_margin_share"]
+    assert np.min(shares) > DETECTION * _bound(built, "product_margin_share")
+
+
+def test_the_plane_wave_s_margin_shares_are_zero():
+    """The plane wave's one column is in the box: exactly ``(0.0, 0.0)``."""
+    (row,) = [one for one in STATISTICS_ROWS if rows.case_of(one).kind == "plane_wave"]
+    built = _built(row)
+    for rung in ("launch", "steps"):
+        shares = _statistics(built, row, rung)["product_margin_share"]
+        assert shares.tolist() == [0.0, 0.0]
+
+
+@pytest.mark.parametrize("row", ROWS)
+def test_the_zero_and_nyquist_bins_are_off_the_band(row: Row):
+    """So no row shows a weight or a factor at bins 0 and ``n_omega - 1``: nothing
+    may rely on a row for them."""
+    active = np.asarray(_built(row).problem.grids.active_mask)
+    assert not np.any(active[..., 0]) and not np.any(active[..., -1])
+
+
+@pytest.mark.parametrize("row", ROWS)
+def test_the_monitor_power_s_time_sum_is_the_energy(row: Row):
+    """``eps0 c dt sum_t P == energy`` within 1e-14 relative at every observed state
+    (measured: at most 1.6e-15), and ``analytic_flux == eps0 c max_t P`` within 1e-14
+    where the row asks for it."""
+    built = _built(row)
+    for state in rows.reference_states(built).observed():
+        power = rows.monitor_power(state, built)
+        energy = float(rows.recompute(built, state)["energy"])
+        assert abs(EPS0 * C * built.grid.dt * math.fsum(power) / energy - 1) < 1e-14
+    if "analytic_flux" in _names(built):
+        flux = float(_statistics(built, row, "steps")["analytic_flux"])
+        peak = EPS0 * C * float(np.max(rows.monitor_power(_end(built), built)))
+        assert abs(flux / peak - 1) < 1e-14
+
+
+GUARD_FLOOR = (2.5e-3, 5e-2)
+"""The least share of the power the low and high guards hold on the split rows with
+a monitor, at the launch and the end of the steps: half the measurement, rounded
+down (measured: low 3.52e-3, high 0.1087 at the least)."""
+
+
+@pytest.mark.parametrize(
+    "row",
+    _rows(
+        lambda row, case: (
+            case.monitor and case.absorber == "temporal" and not case.cutoff
+        )
+    ),
+)
+def test_the_monitor_s_guards_hold_power_and_differ(row: Row):
+    """Above :data:`GUARD_FLOOR`, and low and high apart by more than 1000 monitor
+    bounds (measured: 2.3e8 to 5.7e8), with the row's own monitor."""
+    built = _built(row)
+    monitor = built.run_request.boundary.monitor
+    assert monitor is not None
+    bound = rows.monitor_bound(
+        built, crystal_rows.field_bound(len(rows.reference_states(built).steps), built)
+    )
+    for state in (rows.reference_states(built).launch, _end(built)):
+        power = rows.monitor_power(state, built)
+        low, high = np.asarray(monitor.weights)[:2] @ power
+        total = math.fsum(power)
+        assert low > GUARD_FLOOR[0] * total and high > GUARD_FLOOR[1] * total
+        assert abs(low - high) > DETECTION * bound
+
+
+def _claimed(case: CrystalVariant) -> tuple[bool, bool]:
+    """The account's channels the variant holds: ``(node_collar, temporal)``."""
+    return case.collar, case.absorber == "temporal"
+
+
+@pytest.mark.parametrize("row", _rows(_asks("absorbed_energy")))
+def test_the_account_s_channels_are_claimed_or_zero(row: Row):
+    """A claimed channel above 1000 bounds (measured: 1.1e5 to 1.5e9 bounds); the
+    other exactly 0.0."""
+    case = rows.case_of(row)
+    built = _built(row)
+    account = _statistics(built, row, "steps")["absorbed_energy"]
+    bound = _bound(built, "absorbed_energy")
+    for channel, claimed in enumerate(_claimed(case)):
+        if claimed:
+            assert account[channel] > DETECTION * bound, channel
+        else:
+            assert account[channel] == 0.0, channel
+
+
+@pytest.mark.parametrize("row", _rows(lambda row, case: case.schedule is not None))
+def test_a_non_uniform_row_s_consecutive_steps_differ(row: Row):
+    steps = np.asarray(_schedule(_built(row)).steps)
+    assert np.all(steps[1:] != steps[:-1])
+
+
+@pytest.mark.parametrize("row", _rows(_asks("absorbed_power")))
+def test_an_absorbed_power_is_at_most_its_rate_times_the_energy(row: Row):
+    """Each in-stage channel at most its largest rate times the energy (the operator
+    norm the rule's ``rate times form`` rests on); the evanescent channel is exactly
+    0.0, the state being zero off the mask."""
+    built = _built(row)
+    tables = built.problem.route.tables  # pyright: ignore[reportAttributeAccessIssue]
+    rates = (np.max(tables.spectral_rate), np.max(tables.transverse_rate))
+    for state in (rows.reference_states(built).launch, _end(built)):
+        found = rows.recompute(built, state)
+        energy = float(found["energy"])
+        for channel, rate in enumerate(rates):
+            assert found["absorbed_power"][channel] <= rate * energy * (1 + 1e-12)
+    assert _statistics(built, row, "steps")["absorbed_power"][2] == 0.0
+
+
+def test_the_evanescent_channel_reads_zero_at_every_plane():
+    """On the cutoff line, at every edge of its schedule; with capped samples."""
+    (row,) = [
+        one
+        for one in STATISTICS_ROWS
+        if one.id == "crystal cutoff line temporal split statistics"
+    ]
+    built = _built(row)
+    tables = built.problem.route.tables  # pyright: ignore[reportAttributeAccessIssue]
+    capped = ~np.asarray(tables.admitted) & np.asarray(built.grid.active_mask)
+    assert np.count_nonzero(capped) > 0
+    edges = [float(edge) for edge in _schedule(built).edges[1:]]
+    every = to_planes(built.run_request, edges)
+    backend = parity_ladder._backend(
+        NumpyRefBackend, dataclasses.replace(built, run_request=every), every
+    )
+    result = run(backend, built.problem, every, owns=True)
+    channels = [float(one.stats["absorbed_power"][2]) for one in result.observations]
+    # The launch's observation, then one at each edge.
+    assert len(channels) == 1 + len(edges) and set(channels) == {0.0}
+
+
+KAPPA_ROWS = (
+    "crystal line statistics",
+    "crystal cartesian 9x12 statistics",
+    "crystal plane wave statistics n_to/n_t 4",
+    "crystal line Re D statistics",
+    "crystal line collar statistics",
+    "crystal line temporal split statistics",
+)
+
+
+@pytest.mark.parametrize("row", _rows(lambda row, case: row.id in KAPPA_ROWS))
+def test_the_energy_bound_is_not_twice_the_field_s(row: Row):
+    """``kappa = max|a| sum w |a| / sum w |a|^2`` lies in [1.5, 3.0] (measured: 1.86 to
+    2.45), so ``state_energy_bound`` exceeds ``2 b E``: a relative ``2 b`` would not
+    bound the energy, which is why the rules use the energy form."""
+    built = _built(row)
+    state = _end(built)
+    weights = np.broadcast_to(rows.sample_weights(built), state.shape)
+    magnitude = np.abs(state)
+    kappa = (
+        magnitude.max()
+        * math.fsum((weights * magnitude).ravel())
+        / math.fsum((weights * magnitude**2).ravel())
+    )
+    assert 1.5 <= kappa <= 3.0
+    bound = crystal_rows.field_bound(len(rows.reference_states(built).steps), built)
+    energy = float(rows.recompute(built, state)["energy"])
+    assert crystal_rows.state_energy_bound(state, bound, built) > 2 * bound * energy
+
+
+def test_a_cut_row_asks_only_for_what_it_is_cut_to():
+    (row,) = [
+        one
+        for one in STATISTICS_ROWS
+        if one.id == "crystal line temporal split statistics"
+    ]
+    whole = row.build()
+    flux = rows.cut(row, stats=("analytic_flux",))
+    assert flux.id == row.id and flux.rungs == row.rungs
+    assert flux.switch_off is row.switch_off and flux.bound_note == row.bound_note
+    cut_built = flux.build()
+    assert _names(cut_built) == ("analytic_flux",)
+    assert cut_built.run_request.boundary.monitor is not None
+    bare = rows.cut(row, stats=(), monitor=False).build()
+    assert _names(bare) == ()
+    assert bare.run_request.boundary.monitor is None
+    schedule, uncut = (
+        bare.run_request.stepper.schedule,
+        whole.run_request.stepper.schedule,
+    )
+    assert schedule is not None and uncut is not None
+    assert np.array_equal(schedule.steps, uncut.steps)
+    # The uncut row's build is untouched.
+    again = row.build()
+    assert _names(again) == rows.case_of(row).stats
+    assert again.run_request.boundary.monitor is not None
+    # On an assembled row the cut row's problem is the uncut row's object.
+    (line,) = [one for one in STATISTICS_ROWS if one.id == "crystal line statistics"]
+    assert rows.cut(line, stats=()).build().problem is line.build().problem
+
+
+def test_the_existing_variants_are_unchanged():
+    """The 3a and 3b rows' variants take the new fields' defaults, and a variant's
+    statistics, windows, regions and monitor leave its problem the same object."""
+    existing = (
+        *crystal_rows.base_rows(),
+        *crystal_rows.in_stage_rows(),
+        *crystal_rows.split_rows(),
+    )
+    for row in existing:
+        case = crystal_rows.case_of(row)
+        assert (case.stats, case.windows, case.regions) == ((), (), ())
+        assert (case.cutoff_launch, case.fine_line) == ("edge", False)
+        asked = dataclasses.replace(
+            case, stats=("energy",), windows=rows.WINDOWS, regions=rows.REGIONS
+        )
+        assert make_crystal_variant(asked).problem is make_crystal_variant(case).problem
+
+
+def test_a_non_uniform_column_weight_is_refused():
+    """The route's tables must carry the grid's spectral weights: no weighted row."""
+    problem = make_crystal_variant(crystal_rows.variant("line", "chi2+kerr")).problem
+    tables = problem.route.tables  # pyright: ignore[reportAttributeAccessIssue]
+    weight = np.asarray(tables.column_weight) * np.linspace(0.5, 1.5, tables.q.shape[0])
+    weight.setflags(write=False)
+    with pytest.raises(TranslationError, match="column_weight must equal"):
+        with_tables(problem, column_weight=weight).validate()
+
+
+def test_the_crossing_clamp_binds_on_a_raised_launch_limit():
+    """The monitor's cap shortens an adaptive proposal and stops a fixed schedule.
+
+    On the cutoff line's split with its monitor, the launch limit (3.17e-6 m) raised
+    four times (:func:`~backends.crystal_cases.with_launch_limit`): an adaptive run
+    started at 3.5 limits takes no step longer than the limit, the cap the monitor
+    reads at each check (measured: the cap equals the launch limit at every check
+    of every split row's adaptive run); a fixed schedule of steps twice the limit
+    passes the raised limit's assembly check and stops on the reference with the
+    crossing limit's ``BoundaryError``.
+    """
+    case = crystal_rows.cutoff_variant(
+        "line", absorber="temporal", scheme="split_step", monitor=True
+    )
+    problem, request = make_crystal_variant(case)
+    crossing = problem.split_crossing
+    assert crossing is not None
+    limit = crossing.launch_limit
+    raised = with_launch_limit(problem, 4.0)
+    built = crystal_rows.built(case)
+    stepper = dataclasses.replace(
+        request.stepper, schedule=None, dz_init=3.5 * limit, dz_max=LENGTH
+    )
+    adaptive = describe_run(
+        stepper, stats=StatsSpec(), monitor=request.boundary.monitor
+    )
+    validate_run(raised, adaptive)
+    marching = dataclasses.replace(built, problem=raised, run_request=adaptive)
+    backend = parity_ladder._backend(NumpyRefBackend, marching, adaptive)
+    history = run(backend, raised, adaptive, owns=True).joined[0]
+    steps = np.asarray(history.dz)[np.asarray(history.accepted, dtype=bool)]
+    assert steps.max() <= limit
+    count = math.ceil(LENGTH / (2 * limit))
+    schedule = FixedSchedule.uniform(0.0, LENGTH, LENGTH / count)
+    with pytest.raises(TranslationError):
+        _refuse_split_crossing(crossing, schedule)
+    _refuse_split_crossing(raised.split_crossing, schedule)
+    fixed = describe_run(
+        dataclasses.replace(
+            request.stepper, schedule=schedule, dz_init=LENGTH / count, dz_max=LENGTH
+        ),
+        stats=StatsSpec(),
+        monitor=request.boundary.monitor,
+    )
+    marching = dataclasses.replace(built, problem=raised, run_request=fixed)
+    backend = parity_ladder._backend(NumpyRefBackend, marching, fixed)
+    with pytest.raises(BoundaryError, match="crossing limit fell to"):
+        run(backend, raised, fixed, owns=True)
+
+
+def test_the_many_buckets_row_occupies_sixteen_buckets():
+    """Its launch occupies at least 16 distinct walk-off buckets (measured: 19)."""
+    (row,) = [one for one in STATISTICS_ROWS if "many buckets" in one.id]
+    built = _built(row)
+    assert built.run_request.boundary.monitor is not None
+    crossing = built.problem.split_crossing
+    assert crossing is not None
+    power = np.sum(np.abs(rows.reference_states(built).launch) ** 2, axis=1)
+    buckets = np.broadcast_to(np.asarray(crossing.buckets), power.shape)
+    assert np.unique(buckets[power > 0.0]).size >= 16
+
+
+def test_the_split_s_two_removals_are_apart():
+    """The power's removal ``eps0 c dt sum P (1 - exp(-r dz))`` and the energy's drop
+    across the split differ by more than 1000 ``gamma(n_t) E`` on the line split row
+    (measured: 1.1e4 to 8.3e4), so an account taking one for the other shows."""
+    (row,) = [
+        one
+        for one in STATISTICS_ROWS
+        if one.id == "crystal line temporal split statistics"
+    ]
+    built = _built(row)
+    states = rows.reference_states(built)
+    rate = np.asarray(built.problem.responses.temporal_absorber)
+    assert states.splits
+    for (before, after), step in zip(states.splits, states.steps, strict=True):
+        power = rows.monitor_power(before, built)
+        taken = EPS0 * C * built.grid.dt * float(power @ -np.expm1(-rate * step.dz))
+        energy = float(rows.recompute(built, before)["energy"])
+        drop = energy - float(rows.recompute(built, after)["energy"])
+        assert abs(taken - drop) > DETECTION * gamma(built.grid.n_t) * energy
+
+
+def test_a_single_frequency_s_real_power_ripples():
+    """The real signal's power at one bin ripples at ``2 omega`` by twice its mean,
+    1e13 rounding units, where the analytic signal's power is flat to 7e-16."""
+    state = np.zeros((1, 2, GRID.n_omega), complex)
+    state[0, 0, rows.WINDOW_EDGE_BIN] = 1.0
+    factor = np.full(GRID.n_omega, 2.0)
+    factor[0] = factor[-1] = 1.0
+    analytic = 0.5 * np.sum(
+        np.abs(np.fft.ifft(state * factor, n=GRID.n_t)) ** 2, (0, 1)
+    )
+    real = np.sum(np.fft.irfft(state, n=GRID.n_t) ** 2, axis=(0, 1))
+    mean = analytic.mean()
+    assert np.ptp(analytic) < 1e-15 * mean
+    assert np.ptp(real) > DETECTION * gamma(GRID.n_t) * mean
