@@ -12,7 +12,9 @@ margin or a window the products would alias on, a statistic the route refuses th
 and a boundary check other than the default are each refused by name, before any
 table is built. The default statistics drop those the route refuses there, and the
 run has no boundary monitor. A short run through the driver equals the backend's run
-of the same problem.
+of the same problem; runs with the tensor and with the Kerr term keep their energy to
+the stepper's error, under fixed steps and under the controller; and a run resumed by
+a simulation built again from the requested grid is the unbroken run, bit for bit.
 
 The grids are built with ``thg=True``: without it the quadratic rule refuses most
 default envelope grids, the 1030 nm one among them. The tolerances, budgets and
@@ -22,6 +24,7 @@ warning levels are test values: SEP 8 Appendix E sets none.
 import dataclasses
 import math
 
+import h5py
 import jaxtyping
 import numpy as np
 import pytest
@@ -36,6 +39,7 @@ from backends.crystal_cases import (
 )
 from bounds import gamma
 from builders import one_pole_index, uniaxial_medium
+from driver.test_resume import CrashError, Interrupt
 from sessions.executors import IDENTITY
 from sessions.runs import final_field
 from solprop.backends.node_chunk import crystal_node_bytes
@@ -481,3 +485,221 @@ def test_a_driver_run_equals_the_backend_run(kind):
     scale = float(np.max(np.abs(end)))
     assert np.max(np.abs(end - spec.launch_state.state)) > 1e-3 * scale
     assert set(ENVELOPE_DEFAULTS) <= set(output.stat_names)
+
+
+# --- runs -----------------------------------------------------------------------
+
+RUN_LENGTH = 2e-5
+"""The runs' crystal length, m: 20 um."""
+
+RUN_GRID = EnvelopeGrid.from_limits(RUN_LENGTH, 8e-7, (4e-7, 1e-6), 2e-13, thg=True)
+"""800 nm, 400 nm to 1 um, 200 fs: carrier at bin 96, already on the lattice.
+
+The 200 fs window keeps a 30 fs pulse's tails out of the temporal collar (the linear
+run's premise below); in a 100 fs window the collar takes 5e-5 of its energy, which
+the energy statistic alone cannot tell from a conservation defect, since the route
+records no absorbed energy on an envelope grid."""
+
+KERR_GRID = EnvelopeGrid.from_limits(
+    RUN_LENGTH, 8e-7, (4e-7, 1e-6), 2e-13, thg=True, ffac=7.0
+)
+"""RUN_GRID sampled finely enough for the Kerr term's rule: carrier at 109.71 bins,
+moved by 0.29 of a bin."""
+
+RUN_PULSE = GaussianPulse(wavelength=9e-7, fwhm=30e-15, energy=1e3)
+"""A 900 nm, 30 fs pulse of 1e3 J/m^2 (test values).
+
+At 900 nm its second harmonic, 450 nm, lies inside the band, clear of the spectral
+collar above 400 nm: at 800 nm the collar takes 1e-4 of the energy from the
+harmonic's blue wing."""
+
+HARMONIC_WINDOWS = np.array([[0.0, 3.0e15], [3.0e15, np.inf]])
+"""Energy windows, rad/s: the pump (900 nm, 2.09e15) and its harmonic (4.19e15)."""
+
+
+def _run_settings(steps: int | None, **overrides) -> SimulationSettings:
+    """Settings of `steps` fixed steps over RUN_LENGTH, or adaptive for None."""
+    fields: dict[str, object] = {
+        "backend": "numpy_ref",
+        "controller": PIController(rtol=1e-6, atol=0.0),  # a test tolerance
+        "n_save": 2,
+        "stats": StatsSpec(
+            names=("energy", "branch_energy", "energy_window"),
+            energy_windows=HARMONIC_WINDOWS,
+        ),
+    }
+    if steps is None:
+        fields |= {"dz_init": RUN_LENGTH, "dz_max": RUN_LENGTH}
+    else:
+        fields |= {
+            "schedule": FixedSchedule.uniform(0.0, RUN_LENGTH, RUN_LENGTH / steps),
+            "dz_init": RUN_LENGTH / steps,
+            "dz_max": RUN_LENGTH / steps,
+        }
+    fields.update(overrides)
+    return SimulationSettings(**fields)  # pyright: ignore[reportArgumentType]
+
+
+def _run(grid: EnvelopeGrid, medium, steps: int | None, **keywords):
+    """Run RUN_PULSE through `medium` on `grid`; return the simulation and output."""
+    thresholds = KERR_TEST_THRESHOLDS if medium.chi3 else TEST_THRESHOLDS
+    simulation = Simulation.from_crystal(
+        grid,
+        PlaneWaveGrid(),
+        medium,
+        ORIENTATION,
+        CrystalLaunch.ordinary(RUN_PULSE),
+        thresholds=thresholds,
+        settings=_run_settings(steps),
+        mask_warning=1e-3,
+        launch_budget=1e-6,
+        **keywords,
+    )
+    return simulation, simulation.run()
+
+
+def _drift(output) -> float:
+    """The relative change of the energy statistic from the entrance to the exit."""
+    energy = np.asarray(output["stats/energy"])
+    return float(energy[-1] / energy[0] - 1.0)
+
+
+def _assert_inert_absorber(grid: EnvelopeGrid, **keywords) -> None:
+    """Premise: with no tensor the run keeps its energy to rounding.
+
+    The run then multiplies each sample by exp(D h), |.| = 1 on the band: only
+    rounding moves the energy, gamma of the samples times the stages (as the
+    field-grid run test bounds it). So the absorbers act on nothing the pulse
+    holds (measured 2.6e-15 on RUN_GRID).
+    """
+    _, output = _run(grid, uniaxial_medium(1.66, 1.55), 4, **keywords)
+    assert abs(_drift(output)) <= gamma(6 * 4 * grid.n_omega)
+
+
+@pytest.mark.medium
+def test_from_crystal_runs_on_an_envelope_grid():
+    # SEP 8 section 4.9, through the driver. With the absorbers inert on this pulse
+    # (the premise), the energy drift is the stepper's error alone: the two-level
+    # check of the field-grid run test, drift(8) <= drift(4) / 2^4, which a
+    # conservation defect's floor would fail (measured 3.37e-7 and 2.75e-9, a fall
+    # of 123).
+    _assert_inert_absorber(RUN_GRID)
+    drifts = []
+    for steps in (4, 8):
+        simulation, output = _run(RUN_GRID, MEDIUM, steps)
+        assert simulation.grid is RUN_GRID  # on the lattice already: not moved
+        windows = np.asarray(output["stats/energy_window"])[-1].sum(axis=-1)
+        energy = np.asarray(output["stats/energy"])[-1]
+        assert windows[1] / energy > 1e-6  # the premise: the tensor converts
+        drifts.append(abs(_drift(output)))
+    assert drifts[0] > 1e3 * gamma(6 * 4 * RUN_GRID.n_omega)  # the error is seen
+    assert drifts[1] <= drifts[0] / 2**4
+
+
+def _spectral_free(grid: EnvelopeGrid):
+    """The default absorber of `grid`'s moved grid with no spectral rate.
+
+    The temporal collar stays, as the route requires. The spectral collar takes
+    1.3e-9 of the energy from this Kerr run's broadened spectrum (measured: the
+    floor drift(16) = -1.3e-9 vanishes to 4.9e-12 without it), a removal the energy
+    statistic cannot tell from a conservation defect.
+    """
+    boundary = absorber(moved_grid(grid))
+    return dataclasses.replace(
+        boundary, spectral_rate=np.zeros_like(boundary.spectral_rate)
+    )
+
+
+@pytest.mark.medium
+def test_kerr_runs_on_an_envelope_grid():
+    # SEP 8 section 4.10: the tensor and the Kerr term on a moved grid, every Kerr
+    # group formed (3 l is not above h). The same two-level check (measured 6.7e-7
+    # and 4.8e-9, a fall of 140); the premise that the Kerr term acts: its run ends
+    # away from the tensor's alone by more than 1e-3 of the field.
+    boundary = _spectral_free(KERR_GRID)
+    _assert_inert_absorber(KERR_GRID, absorber=boundary)
+    drifts, ends = [], []
+    for steps in (4, 8):
+        simulation, output = _run(KERR_GRID, KERR_MEDIUM, steps, absorber=boundary)
+        assert not carrier_lattice(KERR_GRID).on_lattice
+        moved = simulation.grid
+        assert isinstance(moved, EnvelopeGrid)
+        assert carrier_lattice(moved).on_lattice  # the premise: moved
+        drifts.append(abs(_drift(output)))
+        ends.append(np.asarray(output.fields("fft")[-1]))
+    tables = crystal_tables_of(simulation.translate().route)
+    assert tables is not None and tables.kerr_harmonics
+    _, alone = _run(KERR_GRID, MEDIUM, 4, absorber=boundary)
+    quadratic = np.asarray(alone.fields("fft")[-1])
+    assert np.max(np.abs(ends[0] - quadratic)) > 1e-3 * np.max(np.abs(quadratic))
+    assert drifts[0] > 1e3 * gamma(6 * 4 * KERR_GRID.n_omega)
+    assert drifts[1] <= drifts[0] / 2**4
+
+
+@pytest.mark.medium
+def test_adaptive_steps_on_an_envelope_grid():
+    # The controller's norm is the plain Euclidean norm of the spectral samples on
+    # the norm mask, with no weights by grid kind (numpy_ref passes/stepping.py
+    # error_norm), so it reads an envelope state as it reads a field one. The first
+    # step is the whole crystal, which alone leaves 1.9e-3 of the field and 2.6e-5
+    # of the energy wrong, so the controller has to cut it. Its run ends with the
+    # energy of the fixed 8-step run within its tolerance rtol (measured 5.2e-8
+    # apart), and its field within rtol of the fixed 16-step run's (measured
+    # 1.06e-7; the 16-step run is within 3.4e-10 of one of 128 steps). That the
+    # global error stays within the local tolerance is not a guarantee: measured
+    # 0.1 rtol here and 0.2 rtol at rtol = 1e-4.
+    rtol = 1e-6
+    _, fixed = _run(RUN_GRID, MEDIUM, 8)
+    _, adaptive = _run(RUN_GRID, MEDIUM, None)
+    end = np.asarray(adaptive["stats/energy"])[-1]
+    reference = np.asarray(fixed["stats/energy"])[-1]
+    assert abs(end / reference - 1.0) <= rtol
+    _, fine = _run(RUN_GRID, MEDIUM, 16)
+    field = np.asarray(adaptive.fields("fft")[-1])
+    exact = np.asarray(fine.fields("fft")[-1])
+    assert np.linalg.norm(field - exact) <= rtol * np.linalg.norm(exact)
+    assert np.asarray(adaptive["z"])[-1] == RUN_LENGTH
+
+
+def _read(path, key) -> np.ndarray:
+    with h5py.File(path, "r") as file:
+        dataset = file[key]
+        assert isinstance(dataset, h5py.Dataset), key
+        return np.asarray(dataset[()])
+
+
+def _planed_envelope(**keywords) -> Simulation:
+    """A run on REQUESTED of 4 fixed steps saving a plane after each."""
+    planes = [LENGTH / 4, LENGTH / 2, 3 * LENGTH / 4]
+    settings = _settings(
+        n_save=5,
+        schedule=FixedSchedule.uniform(0.0, LENGTH, LENGTH / STEPS, save_planes=planes),
+    )
+    return _envelope(settings=settings, **keywords)
+
+
+@pytest.mark.medium
+def test_resume_repeats_the_move(tmp_path):
+    # A simulation built again from the same requested grid moves it to the same
+    # grid: the same configuration hash, and a run stopped after its second saved
+    # plane, resumed by a fresh simulation, equals the unbroken run bit for bit:
+    # the field, the planes and every statistic.
+    simulation = _planed_envelope()
+    again = _planed_envelope()
+    assert again.grid is not simulation.grid
+    assert again.grid.omega0 == simulation.grid.omega0 != REQUESTED.omega0
+    assert (
+        again.metadata().configuration_hash()
+        == simulation.metadata().configuration_hash()
+    )
+    whole, part = tmp_path / "whole.h5", tmp_path / "part.h5"
+    simulation.run(whole)
+    with pytest.raises(CrashError):
+        simulation.run(part, progress=Interrupt(2))  # after its second saved plane
+    assert _read(part, "z").size == 3  # the entrance and two planes
+    again.run(part, resume=True)
+    with h5py.File(whole, "r") as file:
+        keys = ["field", "z", *(f"stats/{name}" for name in file["stats"])]  # pyright: ignore[reportGeneralTypeIssues]
+    assert "stats/energy" in keys
+    for key in keys:
+        assert np.array_equal(_read(part, key), _read(whole, key)), key
