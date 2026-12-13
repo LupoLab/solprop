@@ -3697,6 +3697,20 @@ decides whether a root is real, are internal constants and are not listed here.
   The line's numbers were computed by quadrature for this revision. No test's reference
   changes: V-N2 evaluates $J$ by quadrature with the integrand of its geometry. Drafted by
   Claude (Fable 5.2), an AI, after the human review recorded above.
+- 2026-12-13: Part I revised to apply the corrections proposed by the implementation's
+  Phase 1 and Phase 2 reports: 38 items, 14 of them with the wording amended after a
+  re-check against the code with `main` merged. Four repeated statements were brought
+  into line with them: the feedback estimate stored and built is the total with the
+  backward-harmonic cascade (§5.6, §11); the envelope collar's rule (§5.5); the
+  third-harmonic switch, which the route does not have, no longer listed as refused
+  (§5.5); and `CrystalThresholds` counted as a fifth object (§5.1). Appendix A.5 was
+  added with the derivation of the leading non-paraxial correction to focused SHG. The
+  proposals and their evidence are in Part II of the implementation branch's copy of
+  this SEP. Sections changed: §4.0 (notation), §4.5, §4.6, §4.8, §4.9, §4.10, §5.1 to
+  §5.3, §5.5, §5.6, §6.5, §6.7, §6.8, §7, §8, §11, Q4 and Q9 (§12), Appendices A (A.1,
+  A.3, A.5), D and E. Drafted by Claude (Opus 5.5), an AI; the derivation of Appendix
+  A.5 by Claude (Fable 5.2), an AI. These revisions follow the human review recorded
+  above, which read Part I before them.
 
 ### AI review — 2026-12-01
 
