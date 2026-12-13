@@ -118,7 +118,10 @@ def _tables(problem: PropagationProblem) -> CrystalTables:
 
 
 def _envelope_tables(tables: CrystalTables, grid: EnvelopeGrid) -> CrystalTables:
-    """The field tables' per-bin arrays moved onto the envelope grid's bins."""
+    """The field tables' per-bin arrays and anchor moved onto the envelope grid's bins.
+
+    The anchor is the field tables' absolute bin, found among the envelope grid's.
+    """
     target = _absolute_bins(grid)
     inside = (target >= 0) & (target < GRID.n_omega)
 
@@ -132,7 +135,18 @@ def _envelope_tables(tables: CrystalTables, grid: EnvelopeGrid) -> CrystalTables
         admitted=moved(tables.admitted),
         field_map=moved(tables.field_map),
         spectral_rate=moved(tables.spectral_rate),
+        anchor_bin=int(np.flatnonzero(target == tables.anchor_bin)[0]),
     )
+
+
+@pytest.mark.parametrize("m", [41, 42, 55])
+def test_the_moved_tables_keep_their_anchor(m):
+    # The anchor names the same absolute bin on both grids, for any carrier bin.
+    tables = _tables(_envelope_problem("line", 41)[0])
+    grid = _twin(m)
+    moved = _envelope_tables(tables, grid)
+    assert _absolute_bins(grid)[moved.anchor_bin] == tables.anchor_bin
+    assert moved.admitted[0, moved.anchor_bin]
 
 
 def _spec(tables: CrystalTables, names=_ADMITTED) -> StatsSpec:

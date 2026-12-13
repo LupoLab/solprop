@@ -24,6 +24,7 @@ from typing import Literal
 
 import numpy as np
 
+from solprop.exceptions import GridError
 from solprop.stats.definitions import (
     analytic_flux,
     energy,
@@ -799,12 +800,12 @@ Its one column is the axis, so it keeps ``peak_intensity``, ``on_axis_intensity`
 _CRYSTAL_ENVELOPE_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
         "it synthesises each column's laboratory fields in time, which the crystal "
-        "route forms on a field grid only",
+        "route does not form on an envelope grid",
         ("peak_power", "peak_power_window", "peak_power_total", "analytic_flux"),
     ),
     (
         "it synthesises the laboratory fields at the transverse nodes, which the "
-        "crystal route forms on a field grid only",
+        "crystal route does not form on an envelope grid",
         (
             "peak_intensity",
             "on_axis_intensity",
@@ -814,8 +815,8 @@ _CRYSTAL_ENVELOPE_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
         ),
     ),
     (
-        "it reads the absorbers' removal, which the crystal route accounts on a field "
-        "grid only",
+        "it reads the absorbers' removal, which the crystal route does not account on "
+        "an envelope grid",
         ("absorbed_power", "absorbed_energy"),
     ),
 )
@@ -968,6 +969,11 @@ def crystal_refusal(
         envelope grid, for a refusal of its own); ``None`` when every name is
         admitted.
 
+    Raises
+    ------
+    GridError
+        If `grid_kind` is neither ``"field"`` nor ``"envelope"``.
+
     Examples
     --------
     >>> from solprop.stats.catalogue import crystal_refusal
@@ -980,6 +986,11 @@ def crystal_refusal(
     >>> crystal_refusal(["energy", "peak_power"], "line", "envelope")[:60]
     'peak_power is unavailable on an envelope grid of the crystal'
     """
+    if grid_kind not in ("field", "envelope"):
+        raise GridError(
+            f"grid_kind must be 'field' or 'envelope', got {grid_kind!r}: the crystal "
+            "route's refusals depend on the kind of time grid"
+        )
     names = tuple(names)
     for name in names:
         if name in CRYSTAL_STATISTICS:

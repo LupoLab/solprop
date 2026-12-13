@@ -14,9 +14,16 @@ import pytest
 from numpy.testing import assert_allclose
 
 from legacy_geometry import LEGACY_GRID
+from runtime_types import unchecked
 from solprop import fourier, stats
 from solprop.constants import C
-from solprop.exceptions import ModeError, OutputError, ProcessingError, SolpropWarning
+from solprop.exceptions import (
+    GridError,
+    ModeError,
+    OutputError,
+    ProcessingError,
+    SolpropWarning,
+)
 from solprop.grid import EnvelopeGrid, FieldGrid
 from solprop.modes import MarcatiliMode, StepIndexMode
 from solprop.output.records import SavedPlane
@@ -1189,17 +1196,52 @@ def test_envelope_grid_reads_the_route_refusals_first():
 
 
 def test_field_refusals_unchanged():
-    # A field grid's refusals do not depend on the new argument: the default and an
-    # explicit "field" give the same text for every catalogued name and kind.
+    # On a field grid, by default or named, every crystal statistic is admitted on
+    # a line and a Cartesian grid, and the plane wave refuses its two beam widths
+    # only, with its own reason.
+    for grid_kind in ("field", None):
+        extra = () if grid_kind is None else (grid_kind,)
+        for kind in ("line", "cartesian"):
+            for name in sorted(catalogue.CRYSTAL_STATISTICS):
+                assert catalogue.crystal_refusal([name], kind, *extra) is None
+        for name in sorted(catalogue.CRYSTAL_STATISTICS):
+            message = catalogue.crystal_refusal([name], "plane_wave", *extra)
+            if name in ("fwhm_r", "beam_radius"):
+                assert message is not None
+                assert message.startswith(
+                    f"{name} is unavailable on the plane-wave crystal route: "
+                )
+            else:
+                assert message is None
+
+
+def test_a_generator_reaches_the_envelope_pass():
+    # The names are read once for both passes: a generator whose only refusal is an
+    # envelope grid's is still refused, naming it.
     for kind in _CRYSTAL_KINDS:
-        for name in (*sorted(CATALOGUE), "electric_field", "get_power"):
-            default = catalogue.crystal_refusal(["energy", name], kind)
-            assert catalogue.crystal_refusal(["energy", name], kind, "field") == default
-        # A generator is read once and still gives both passes.
-        names = (name for name in ["peak_power", "omega0"])
-        assert catalogue.crystal_refusal(names, kind, "envelope") == (
-            catalogue.crystal_refusal(["omega0"], kind)
-        )
+        names = (name for name in ("energy", "peak_power"))
+        message = catalogue.crystal_refusal(names, kind, "envelope")
+        assert message is not None
+        assert message.startswith("peak_power is unavailable on an envelope grid")
+
+
+def test_envelope_reasons_say_what_the_envelope_grid_lacks():
+    # The reasons say what an envelope grid does not form, and that a field grid
+    # admits the name; none claims the field grid is the only possible one.
+    for name in _ENVELOPE_REFUSED:
+        message = catalogue.crystal_refusal([name], "line", "envelope")
+        assert message is not None
+        assert "on an envelope grid" in message.split(": ", 1)[1]
+        assert message.endswith("; it is available on a field grid")
+        assert "only" not in message
+
+
+@pytest.mark.parametrize("grid_kind", ["fields", "", "Envelope"])
+def test_an_unknown_grid_kind_is_refused(grid_kind):
+    # As production calls it, past the import hook's own check of the literal type.
+    refusal = unchecked(catalogue.crystal_refusal)
+    with pytest.raises(GridError, match=rf"got {grid_kind!r}"):
+        refusal(["energy"], "line", grid_kind)
 
 
 # Written from the tree at 79266277, before the crystal rows: a StatsSpec is part of
