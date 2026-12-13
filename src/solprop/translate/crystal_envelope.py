@@ -314,7 +314,7 @@ def collar_qualifies(grid: EnvelopeGrid) -> bool:
     Each side of the temporal collar must be at least
     :data:`QUALIFIED_COLLAR_FRACTION` of the realised window ``T = n_to dt_fine``
     (section 4.9; Part II, Phase 0 report, measurement 3). A periodic window
-    (``collar_fraction=0``, :attr:`~solprop.grid.EnvelopeGrid.periodic`) has no
+    (``collar_fraction=0``, where ``grid.periodic`` is true) has no
     temporal collar and does not qualify. The other half of the qualification, a
     temporal absorber, is a property of the run, not of the grid.
 
