@@ -1343,6 +1343,10 @@ TWIN_FIELD = FieldGrid.from_limits(1e-4, 800e-9, (400e-9, 1000e-9), 1e-13, ffac=
 """The field grid of the twin cases: n_t 216, n_to 432, active bins 20 to 105, both
 band edges off the lattice, so that its envelope twins share its active bins."""
 
+TILT_LINE = LineGrid(1.5e-3, 256)
+"""A 3 mm line of 256 samples (11.7 um spacing), which holds a 60 um waist tilted by
+5 mrad, focused 0.1 mm into the crystal, inside its window."""
+
 TWIN_FRAME = CrystalFrame.branch("ordinary", wavelength=800e-9)
 """The ordinary branch's group delay at the twin cases' 800 nm."""
 
@@ -1436,7 +1440,7 @@ def test_launch_energy_on_an_envelope_grid(case):
 
 
 @pytest.mark.parametrize("m", [48, 49])
-@pytest.mark.parametrize("member", ["ordinary", "fields", "line"])
+@pytest.mark.parametrize("member", ["ordinary", "fields", "line", "tilted line"])
 def test_launch_states_obey_the_twin_map(m, member):
     # One launch realised on the field grid and on its envelope twin of carrier bin m
     # (one window, one lattice, equal active bins): the envelope state is the field
@@ -1448,11 +1452,14 @@ def test_launch_states_obey_the_twin_map(m, member):
     # launch carries it by exp(-i (k_z - beta1 omega) propz) with the absolute
     # frequency on both grids; a carry with the offset omega - omega0 on the envelope
     # grid would add the phase beta1 omega0 propz, about 1.3e3 rad, and fail the map.
-    # (A tilt is refused on this line: its launch-plane fluence reaches the window's
-    # edge.) The bound, 64 fft_bound(n_t,f), is 4e4 times the measured departure
-    # without propz (1.6e-15) and 330 times it with propz (1.8e-13, the rounding of
-    # a phase k_z propz of about 1.3e3 rad): slack for the two pulse builds, which it
-    # does not count, against map errors of order one.
+    # A tilt is refused on that line (its launch-plane fluence reaches the window's
+    # edge), so the tilted member is on a wider line, TILT_LINE, where the tilt's
+    # transverse wavenumber k sin(tilt) is read from the roots at the absolute
+    # frequency; its removed share is 1.9e-5. The bound, 64 fft_bound(n_t,f), is 4e4
+    # times the measured departure without propz (1.6e-15) and 310 to 350 times it
+    # with propz (1.7e-13 to 1.9e-13, tilted or not: the rounding of a phase k_z propz
+    # of about 1.3e3 rad): slack for the two pulse builds, which it does not count,
+    # against map errors of order one.
     twin = twin_envelope_grid(TWIN_FIELD, m=m)
     assert carrier_lattice(twin).bin == m
     assert np.array_equal(active_bins(twin), active_bins(TWIN_FIELD))
@@ -1462,16 +1469,20 @@ def test_launch_states_obey_the_twin_map(m, member):
     elif member == "fields":
         space = PlaneWaveGrid()
         launch = CrystalLaunch.fields(_twin_pulse(1.0), jones=(0.6, 0.8j))
-    else:
+    elif member == "line":
         space, budget = LINE, 2e-2
         beam = SpatialPulse(_twin_pulse(1e-3), 15e-6, propz=-1e-4)
+        launch = CrystalLaunch.ordinary(beam)
+    else:
+        space, budget = TILT_LINE, 2e-2
+        beam = SpatialPulse(_twin_pulse(1e-3), 60e-6, tilt=(0.005, 0.0), propz=-1e-4)
         launch = CrystalLaunch.ordinary(beam)
     field = _launched(launch, TWIN_FIELD, space, frame=TWIN_FRAME, launch_budget=budget)
     envelope = _launched(launch, twin, space, frame=TWIN_FRAME, launch_budget=budget)
     bound = 64 * fft_bound(TWIN_FIELD.n_t)
     mapped = state_map(field.state, TWIN_FIELD, twin)
     assert_within(envelope.state, mapped, bound, what=f"{member} state, m = {m}")
-    if member == "line":
+    if member in ("line", "tilted line"):
         assert field.removed_share > 100 * bound
     assert_within(
         envelope.removed_share,
