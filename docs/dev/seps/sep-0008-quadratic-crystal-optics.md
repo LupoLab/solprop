@@ -7066,7 +7066,9 @@ Part I or on later phases, with where each is recorded, and then this part's.
   (Cartesian) and $-2.252$ and $-2.251$ (line) at $k_1w_0=40$ and 80. The runs
   give −2.246, −2.230, −2.253, −2.206 (line, $\xi=0.01$) and −0.98, −1.17 (Cartesian,
   $\xi=0.1$) in units of $1/(k_1w_0)^2$. The $\xi$-dependent remainder, to −2.575 at
-  $\xi=1$, is not derived; the tests bound it by $4/(k_1w_0)^2$.
+  $\xi=1$, is not derived; the tests bound it by $4/(k_1w_0)^2$. (2026-12-13: Appendix
+  A.5 of Part I now derives both coefficients, $-\tfrac94$ on the line and $-1$ on
+  Cartesian, from the stated conventions; the remainder stays measured, not derived.)
 - **Appendix A.3's large-$B$ form has a remainder of order $B^{-2}$**: at $\sigma=0$,
   $h=\sqrt\pi F(\xi)/(2B\sqrt\xi)-\lvert f(\xi)\rvert^2/(4B^2)+O(B^{-3})$, with $F$
   $\tan^{-1}$ (Cartesian) or $\sinh^{-1}$ (line) and $\lvert f\rvert^2=(1+\xi^2)^{-p}$,
@@ -7422,7 +7424,10 @@ margin, the mask warning level and the symmetry tolerance.
 
 Each gives the section, the present text, the proposed text and the evidence. The
 wording of the earlier parts' choices is collected here only where Phase 1 is now
-complete; the rest stays in those lists. None is applied: Part I is unchanged.
+complete; the rest stays in those lists. On 2026-12-13 these items were applied to
+Part I, with the wording amended where a re-check against the code with `main` merged
+required it (items 1, 2, 3, 8, 9, 10, 13 and 14); the items below are kept as first
+recorded.
 
 1. **§5.5 *Thresholds*, Appendix E's preamble, §11 Phase 1 *Also builds*.**
    *Present:* "Phase 1's public constructor carries defaults, set from the Phase 1
@@ -7540,6 +7545,8 @@ complete; the rest stays in those lists. None is applied: Part I is unchanged.
     derived in one independent check and is confirmed numerically ($-2.252$, $-2.251$);
     the derivation is not reproduced in this record. Before the wording is adopted, the
     coefficients need a derivation written out from the stated conventions.
+    (2026-12-13: Appendix A.5 of Part I now derives both coefficients from the stated
+    conventions, and the addition was applied saying so.)
 14. **§4.5 and Appendix E, the cutoff fraction.** *Present:* §4.5 condition 2, "both
     forward roots are real, with $k_{z,j}$ above a stated fraction of the branch's
     cutoff"; Appendix E's row, "Condition 2 of the mask, which also covers the refusal of
@@ -8656,7 +8663,9 @@ the end of Phase 1.
 ##### Proposed corrections to Part I
 
 Each gives the section, the present text where there is one, the proposed text and the
-evidence. None is applied: Part I is unchanged.
+evidence. On 2026-12-13 these items were applied to Part I, with the wording amended
+where a re-check against the code with `main` merged required it (items 2, 4 and 6);
+the items below are kept as first recorded.
 
 1. **§11, Phase 2.** *Present:* "*Builds:* the envelope products, the projection, the
    carrier lattice and the carrier-mixing frame; the isotropic Kerr term on field grids
@@ -9684,7 +9693,9 @@ run, Cartesian grids, and the narrow band's memory.
 ##### Proposed corrections to Part I
 
 Each gives the section, the present text where there is one, the proposed text and the
-evidence. None is applied: Part I is unchanged.
+evidence. On 2026-12-13 these items were applied to Part I, with the wording amended
+where a re-check against the code with `main` merged required it (items 3, 6 and 9);
+the items below are kept as first recorded.
 
 1. **§4.10, the carrier groups.** *Present:* "Unlike the existing envelope Kerr response,
    the crystal route therefore has no third-harmonic switch. It always evaluates the

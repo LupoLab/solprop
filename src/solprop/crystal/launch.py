@@ -27,10 +27,13 @@ and J/m^2 (a fluence) on the plane wave, read from the energy of its temporal
 pulse's built spectrum, as :class:`~solprop.pulses.SpatialPulse` reads it. The
 realisation scales each member alone to the equal-flux energy
 ``(eps0 c / 2) sum |a|^2`` of its branch amplitudes (section 4.4): the time-integrated
-axial Poynting flux. The share of a member's field off the crystal's sample mask
-(outside the active band, below cutoff, evanescent) or outside the product box is
-zeroed and not made up, up to a launch budget the caller states and refused beyond
-it: the launched energy is the request less that share
+axial Poynting flux. A member's field off the crystal's sample mask (outside the
+active band, below cutoff, evanescent) or outside the product box is zeroed. The
+share of the member's in-band norm so removed is judged against the launch budget in
+force, the larger of the budget the caller states and
+:func:`~solprop.pulses.rounding_share`, and refused beyond it; spectrum outside the
+active band is cut and not judged. Each member is then rescaled to its requested
+energy, so the launched energy is the request
 (:func:`~solprop.translate.crystal_launch.crystal_launch_state`). A temporal pulse
 whose request is not an energy (a
 :class:`~solprop.pulses.ShapedPulse` given ``peak_power``, or a
