@@ -23,6 +23,7 @@ from solprop._ownership import is_held
 from solprop.exceptions import GridError
 from solprop.grid import EnvelopeGrid, FieldGrid
 from solprop.pulses import GaussianPulse
+from solprop.translate import crystal_envelope
 from solprop.translate.crystal_assembly import kerr_support_refusal
 from solprop.translate.crystal_envelope import (
     LATTICE_TOLERANCE,
@@ -401,7 +402,9 @@ def _oracle_bound(n_real: int) -> float:
 
 ALIAS_FLOOR = 1e-2
 """The least in-band departure asserted at a rule's equality: the alias of the
-edge tones lands on the band with a weight of order one (measured 0.1 to 1)."""
+edge tones lands on the band with a weight of order one (measured 0.59 to 2.3 for
+the quadratic rule and 0.088 to 0.27 for the cubic one, so the floor lies a factor
+8.8 below the least)."""
 
 RULE_BANDS = [
     (20, 105, 48),  # the carrier inside the band, even bin
@@ -555,7 +558,10 @@ def test_rule_through_a_grid():
     assert "116" in text
     assert "190" in text
     assert "EnvelopeGrid.from_limits(..., ffac=...)" in text
-    assert "quadratic products" in text
+    # The rule is applied whatever d, and the text says so rather than blaming
+    # quadratic products a crystal may not have.
+    assert "under the quadratic rule, which the crystal route applies whatever" in text
+    assert "for the quadratic products" not in text
     assert "Kerr" not in text
     # With Kerr present the quadratic rule, applied always, refuses first and names
     # the cubic rule's bound as well.
@@ -634,3 +640,33 @@ def test_rule_off_the_lattice_uses_the_real_bins():
     text = envelope_support_refusal(coarse, 0.0, 0.6)
     assert text is not None
     assert "185.635" in text
+
+
+def test_no_kerr_coefficient_is_no_kerr_term():
+    # A medium's chi3 of None is no Kerr term, as on the field route
+    # (kerr_support_refusal): no skipped group, no margin rule, no cubic rule.
+    narrow = carrier_lattice(
+        twin_envelope_grid(FieldGrid.from_limits(1e-4, 800e-9, (700e-9, 900e-9), 1e-13))
+    )
+    assert skipped_terms(narrow, 5e-22) != ()
+    assert skipped_terms(narrow, None) == ()
+    field = _field_grid()
+    middle = twin_envelope_grid(field, n_to=232)  # quadratic rule holds, cubic not
+    assert envelope_support_refusal(middle, 5e-22, 0.45) is not None
+    assert envelope_support_refusal(middle, None, 0.6) is None
+    assert envelope_support_refusal(middle, None, 0.6) == envelope_support_refusal(
+        middle, 0.0, 0.6
+    )
+    small = twin_envelope_grid(field, n_to=116)
+    assert envelope_support_refusal(small, None, 0.6) == envelope_support_refusal(
+        small, 0.0, 0.6
+    )
+    assert kerr_support_refusal(field, None, 0.6) is None
+
+
+def test_kerr_harmonic_groups_are_public():
+    assert "KERR_HARMONIC_GROUPS" in crystal_envelope.__all__
+    assert crystal_envelope.KERR_HARMONIC_GROUPS == (
+        "Kerr third-harmonic group",
+        "Kerr doubly conjugated group",
+    )
