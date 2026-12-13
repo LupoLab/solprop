@@ -12,11 +12,12 @@ by ``exp(-delta D)`` beside the normalised polarisation and not multiplied by th
 prefactor.
 
 **Parity.** Each row of ``crystal_rows.in_stage_rows`` runs its rungs (the
-derivative, one step, the schedule's steps) within ``crystal_rows.field_bound``,
-switching every absorber off moving the reference by more than a thousand bounds;
-one embedded step's solution, error estimate and norm are compared as for the rows
-without an absorber; and an adaptive march, which rejects its first steps, takes the
-reference's accepted and rejected steps and ends at its state.
+derivative, one step, the schedule's steps) in the case catalogue
+(``test_parity_catalogue.py``) within ``crystal_rows.field_bound``, switching every
+absorber off moving the reference by more than a thousand bounds. Here, one embedded
+step's solution, error estimate and norm are compared as for the rows without an
+absorber; and an adaptive march, which rejects its first steps, takes the reference's
+accepted and rejected steps and ends at its state.
 
 **The mask.** On the cutoff line, whose band has samples off M, the term has content
 there before its mask: every stage row is exactly zero there on both backends; and a
@@ -30,11 +31,13 @@ native and takes the stage without one, bit for bit.
 each accepted step: the state masked by M, carried to the laboratory nodes, each
 node's time signal times ``exp(-rate(t) dz / 2)`` on the coarse grid, carried back and
 masked by M again. Each row of ``crystal_rows.split_rows`` runs its rungs (one step,
-the schedule's steps) and one embedded step against the reference's finished end; a
-state seeded off M is masked before the split and after it; the step after a split
-evaluates its first stage again; the node collar beside the split stays in the stages;
-and an adaptive march, which rejects its first steps, takes the reference's steps,
-with no occupancy passed for the split's crossing limit.
+the schedule's steps) in the case catalogue; here, one embedded step against the
+reference's finished end; the energy the split removes over a row's march; the trial
+state of an assembled split problem zero off M, and a state seeded off M masked before
+the split and after it; the step after a split evaluates its first stage again; the
+node collar beside the split stays in the stages; a monitor refused on a split
+problem; and an adaptive march, which rejects its first steps, takes the reference's
+steps, with no occupancy passed for the split's crossing limit.
 """
 
 import dataclasses
@@ -66,6 +69,8 @@ from sessions.runs import final_field, load_native, native_trial, run
 from solprop.backends.numpy_ref import NumpyRefBackend
 from solprop.backends.numpy_ref.crystal_pass import CrystalPass
 from solprop.boundaries import absorber
+from solprop.constants import EPS0, C
+from solprop.fourier import energy_weights
 from solprop.monitor import BoundaryCheck, BoundaryMonitor
 from solprop.translate import crystal_assembly
 from solprop.translate.problem import PropagationProblem
@@ -123,22 +128,6 @@ the bound's dominant term grows with K. Every other row keeps ``1e-6``; the clos
 
 
 # -- parity ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("row", IN_STAGE)
-def test_each_in_stage_row_s_derivative_is_the_reference_s(row: Row, record_property):
-    """The row's derivative, and from it one step and the schedule's steps.
-
-    Each rung within the row's bound, its reference moved by more than a thousand
-    bounds when every absorber is switched off (``parity_ladder.check``).
-    """
-    readings = parity_ladder.check(NativeBackend, row)
-    # Premise: the rungs the term is judged on were run.
-    assert {"derivative", "one_step", "steps"} <= {one.rung for one in readings}
-    for one in readings:
-        record_property(f"{one.rung} measured", one.measured)
-        record_property(f"{one.rung} bound", float(one.bound))
-        record_property(f"{one.rung} guard", one.guard)
 
 
 @pytest.mark.parametrize("row", IN_STAGE)
@@ -417,24 +406,6 @@ def _split_row(name: str) -> Row:
     return row
 
 
-@pytest.mark.parametrize("row", SPLIT)
-def test_each_split_row_s_rungs_are_the_reference_s(row: Row, record_property):
-    """One step and the schedule's steps, each split after it is accepted.
-
-    Each rung within the row's bound, its reference moved by more than a thousand
-    bounds when every absorber is switched off (``parity_ladder.check``).
-    """
-    readings = parity_ladder.check(NativeBackend, row)
-    # Premise: the row's rungs were run, the schedule's steps among them (the
-    # non-uniform row has no other: its first step is not the one under test).
-    assert "steps" in row.rungs
-    assert set(row.rungs) <= {one.rung for one in readings}
-    for one in readings:
-        record_property(f"{one.rung} measured", one.measured)
-        record_property(f"{one.rung} bound", float(one.bound))
-        record_property(f"{one.rung} guard", one.guard)
-
-
 @pytest.mark.parametrize("row", SPLIT_SOURCED)
 def test_one_embedded_step_of_each_split_row_is_the_reference_s(
     row: Row, record_property
@@ -500,6 +471,164 @@ def test_the_split_masks_a_trial_state_seeded_off_the_mask(record_property):
     assert np.all(theirs[outside] == 0.0)
     assert np.all(ours[outside] == 0.0)
     assert measured <= bound
+
+
+def _energy(state: np.ndarray, built: Built) -> float:
+    """The energy of SEP 8 section 4.4: ``(eps0 c / 2) sum w_c w_b |a|^2``."""
+    route = built.problem.route
+    assert isinstance(route, CrystalRoute)
+    weights = np.asarray(route.tables.column_weight)[:, None, None] * energy_weights(
+        built.grid.n_omega, built.grid.dt, kind="field"
+    )
+    return 0.5 * EPS0 * C * math.fsum((weights * np.abs(state) ** 2).ravel())
+
+
+def _reference_split_march(
+    built: Built,
+) -> tuple[np.ndarray, list[tuple[np.ndarray, np.ndarray]]]:
+    """The reference's march of the row's schedule: its end, and each step's states
+    around the split (the masked state before it, the state after it and its mask),
+    read by wrapping the workspace's split, which it then calls unchanged."""
+    reference = NumpyRefBackend(
+        built.problem, built.run_request, grid=built.grid, options=built.options
+    )
+    pairs: list[tuple[np.ndarray, np.ndarray]] = []
+    workspace = reference.workspace
+    split = workspace._split  # pyright: ignore[reportPrivateUsage]
+
+    def wrapped(masked, rate, dz, *, removed=None):
+        after = split(masked, rate, dz, removed=removed)
+        pairs.append((np.array(masked), np.array(after)))
+        return after
+
+    workspace._split = wrapped  # pyright: ignore[reportPrivateUsage]
+    end = final_field(reference, built.problem, built.run_request, owns=True)
+    return np.asarray(end), pairs
+
+
+REMOVED = 4e-2
+"""The least share of the launch's energy the line's split removes over its eight
+steps (measured: 4.878e-2)."""
+
+
+def _removal_param(name: str, *, medium: bool = False):
+    marks = [pytest.mark.medium] if medium else []
+    return pytest.param(name, id=name, marks=marks)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        _removal_param("line temporal split"),
+        _removal_param("cutoff line temporal split", medium=True),
+    ],
+)
+def test_the_split_s_energy_removal_is_the_reference_s(name: str, record_property):
+    """The energy a row's march loses, on native, is the reference's.
+
+    ``R = E(launch) - E(end)``, with the energy of SEP 8 section 4.4, after the row's
+    schedule on each backend. The launch is one host array, so ``R_native - R_ref =
+    E_ref(end) - E_native(end)``, held to ``crystal_rows.split_removal_bound`` of the
+    reference's states around each split, ``S``: that sum holds the end state's own
+    term at the schedule's field bound, which bounds this difference whenever native's
+    end is within that field bound (the row's ``steps`` rung). The split's removal,
+    ``sum_k E(before_k) - E(after_k)`` on the reference, is premised above a thousand
+    ``S``, so a native split that is absent or misses its half moves ``R`` by more
+    than a thousand bounds. A missing mask after the split is not claimed: on the
+    cutoff line it moves the removal by 961.6 ``S`` at most, under a thousand; the
+    field rungs hold it. On the line the split removes more than :data:`REMOVED` of
+    the launch's energy.
+    """
+    built = _split_row(name).build()
+    problem = built.problem
+    launch = parity_ladder.masked_launch(problem)
+    theirs, pairs = _reference_split_march(built)
+    ours = final_field(
+        NativeBackend(
+            problem, built.run_request, grid=built.grid, options=built.options
+        ),
+        problem,
+        built.run_request,
+        owns=True,
+    )
+    bound = crystal_rows.split_removal_bound(pairs, built)
+    removal = math.fsum(_energy(x, built) - _energy(y, built) for x, y in pairs)
+    launched = _energy(launch, built)
+    removed_theirs = launched - _energy(theirs, built)
+    removed_ours = launched - _energy(np.asarray(ours), built)
+    measured = abs(removed_ours - removed_theirs)
+    record_property("removal over launch", removal / launched)
+    record_property("removal in bounds", removal / bound)
+    record_property("measured", measured)
+    record_property("bound", bound)
+    # Premises: a split after every step, and a removal far above the bound.
+    assert len(pairs) == len(crystal_rows.case_of(_split_row(name)).step_lengths)
+    assert removal > DETECTION * bound
+    if not crystal_rows.case_of(_split_row(name)).cutoff:
+        assert removal > REMOVED * launched
+    assert math.isfinite(measured) and measured <= bound
+
+
+def _trial_state_param(name: str):
+    row = _split_row(name)
+    marks = [pytest.mark.medium] if row.medium else []
+    return pytest.param(row, id=name, marks=marks)
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        _trial_state_param("cutoff line temporal split"),
+        _trial_state_param("cutoff cartesian temporal split"),
+    ],
+)
+def test_the_trial_state_of_an_assembled_split_problem_is_zero_off_the_mask(row: Row):
+    """The state each accepted step hands the split is already zero off M.
+
+    So the mask before the split changes nothing on an assembled problem: a run loads
+    its launch masked by M, every stage is zero off M, and the trial's end is the
+    state plus the stages, times ``exp(dz D)``, sample by sample. On the reference,
+    every state its finish takes over the row's march; on native, the state and every
+    stage of each of the march's trials. The mask before the split is held by the
+    seeded test, :func:`test_the_split_masks_a_trial_state_seeded_off_the_mask`.
+    """
+    built = row.build()
+    problem, request = built.problem, built.run_request
+    outside = _off_mask(problem)
+    schedule = request.stepper.schedule
+    assert schedule is not None
+    # Premise: in-band samples off M, which the launch reaches before its load.
+    assert np.count_nonzero(_in_band_off_mask(problem)[:, 0, :]) >= LEAST_OFF_MASK
+    reference = NumpyRefBackend(
+        problem, request, grid=built.grid, options=built.options
+    )
+    taken: list[np.ndarray] = []
+    workspace = reference.workspace
+    finish = workspace.finish
+
+    def wrapped(state, dz):
+        taken.append(np.array(state))
+        return finish(state, dz)
+
+    workspace.finish = wrapped
+    final_field(reference, problem, request, owns=True)
+    assert len(taken) == len(schedule.steps)
+    assert all(np.all(state[outside] == 0.0) for state in taken)
+    native = NativeBackend(problem, request, grid=built.grid, options=built.options)
+    try:
+        state = load_native(native, problem.initial.field0)
+        z = 0.0
+        for dz in np.asarray(schedule.steps, dtype=float):
+            loaded = np.asarray(_testing.field(state)).reshape(problem.shape)
+            assert np.all(loaded[outside] == 0.0)
+            native_trial(native, z, float(dz))
+            for index in range(len(request.stepper.tableau.nodes)):
+                stage = np.asarray(_testing.stage_to_host(state, index))
+                assert np.all(stage.reshape(problem.shape)[outside] == 0.0)
+            _testing.finish(state, float(dz))
+            z += float(dz)
+    finally:
+        native.close()
 
 
 @pytest.mark.parametrize(

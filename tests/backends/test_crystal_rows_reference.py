@@ -533,17 +533,16 @@ def test_the_cutoff_split_leaves_content_off_the_mask_for_the_mask_to_remove(row
 @pytest.mark.parametrize(
     "row", _absorber_rows(lambda case: case.scheme == "split_step")
 )
-def test_the_split_removal_clears_its_bound_and_the_mask_s_part_does_not(row: Row):
+def test_the_split_removal_clears_its_bound(row: Row):
     """The split's removal over the run is above DETECTION removal bounds.
 
     The bound is ``crystal_rows.split_removal_bound`` of the reference's states
     around each split. So a native split whose removal, ``E(before) - E(after)``
-    summed over the steps, is missing or misses its half moves it by more than
-    ``DETECTION`` bounds (measured: missing, 2.10e8 bounds on the line split and
-    5.48e6 on the cutoff line split; a missing half, 1.94e8 and 5.37e6). The mask's
-    part of the removal is under ``DETECTION`` bounds on every split row (measured:
-    at most 961.6, on the cutoff line): a check of the removal does not see a
-    missing mask after the split, which the field rungs hold.
+    summed over the steps, is missing moves it by more than ``DETECTION`` bounds
+    (measured: 2.10e8 bounds on the line split and 5.48e6 on the cutoff line split).
+    The mask's part of the removal is not claimed: it is under ``DETECTION`` bounds
+    (measured: at most 961.6, on the cutoff line), so a check of the removal does not
+    see a missing mask after the split, which the field rungs hold.
     """
     built = row.build()
     split = _split_run(built)
@@ -552,9 +551,6 @@ def test_the_split_removal_clears_its_bound_and_the_mask_s_part_does_not(row: Ro
     bound = crystal_rows.split_removal_bound(split.pairs, built)
     assert ledger.temporal > DETECTION * bound, (
         f"the split removes {ledger.temporal / bound:.3g} bounds"
-    )
-    assert ledger.mask_after_split < DETECTION * bound, (
-        f"the mask removes {ledger.mask_after_split / bound:.3g} bounds"
     )
 
 

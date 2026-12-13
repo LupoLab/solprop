@@ -10,14 +10,15 @@ laboratory picture by ``exp(+delta D)`` and synthesised through the field map at
 and the omega window, zero off the sample mask M, carried back by ``exp(-delta D)``;
 the accepted state is masked by M after every step, as the reference's.
 
-**Parity.** Every row of ``backends/crystal_rows.py`` (each kind, both oversamplings,
-the chi(2), Kerr and combined terms, the ``Re D`` loss row) runs its rungs through
-``parity_ladder.check``: one evaluation (``source``, ``derivative``), one step
-(``linear``, ``one_step``) and the schedule's eight steps (``steps``), each within the
-row's bound (``crystal_rows.field_bound``), each guarded rung's reference moved by more
-than a thousand bounds when the row's term is switched off. Beside them, one embedded
-step's three outputs are compared directly: the solution, the embedded error estimate
-and the error norm, at bounds formed from the same per-evaluation budget.
+**Parity.** Every row of ``backends/crystal_rows.py`` without an absorber (each kind,
+both oversamplings, the chi(2), Kerr and combined terms, the ``Re D`` loss row) runs
+its rungs in the case catalogue (``test_parity_catalogue.py``): one evaluation
+(``source``, ``derivative``), one step (``linear``, ``one_step``) and the schedule's
+eight steps (``steps``), each within the row's bound (``crystal_rows.field_bound``),
+each guarded rung's reference moved by more than a thousand bounds when the row's
+term is switched off. Here, one embedded step's three outputs are compared directly:
+the solution, the embedded error estimate and the error norm, at bounds formed from
+the same per-evaluation budget.
 
 **The mask.** The rows put no light off M, so the mask is tested on its own, on the
 line whose grid has in-band samples off M: a launch with content there loads as zero
@@ -124,17 +125,6 @@ def _first_dz(request: RunRequest) -> float:
 
 
 # -- parity ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("row", ROWS)
-def test_each_row_s_rungs_are_within_their_bounds(row: Row, record_property):
-    """One evaluation, one step and eight steps, each within the row's bound."""
-    readings = parity_ladder.check(NativeBackend, row)
-    # Premise: the three rungs the stage is judged on were run.
-    assert {"source", "one_step", "steps"} <= {one.rung for one in readings}
-    for one in readings:
-        record_property(f"{one.rung} measured", one.measured)
-        record_property(f"{one.rung} bound", float(one.bound))
 
 
 @dataclasses.dataclass(frozen=True)
@@ -687,6 +677,7 @@ def test_a_weighted_controller_is_refused_in_the_user_s_terms():
     NumpyRefBackend(problem, asked).close()
 
 
+@pytest.mark.medium
 def test_a_user_s_split_step_absorber_is_built_and_runs():
     """Alone and beside a node collar: the split is built and its march is the
     reference's, within ``field_bound(8)``, each on its eight steps."""
@@ -712,6 +703,7 @@ def test_a_user_s_split_step_absorber_is_built_and_runs():
         assert parity_ladder.peak_departure(ours, theirs) <= bound
 
 
+@pytest.mark.medium
 def test_a_user_s_in_stage_absorbers_are_built_and_run(record_property):
     """A user's own temporal absorber, its spectral rate in ``D``, and a node collar.
 

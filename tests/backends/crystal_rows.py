@@ -522,8 +522,12 @@ def base_rows() -> tuple[Row, ...]:
 
 
 def rows() -> tuple[Row, ...]:
-    """Return every crystal row the catalogue runs: :func:`base_rows`."""
-    return base_rows()
+    """Return every crystal row the catalogue runs.
+
+    :func:`base_rows`, then the absorber rows: :func:`in_stage_rows` and
+    :func:`split_rows`.
+    """
+    return (*base_rows(), *in_stage_rows(), *split_rows())
 
 
 # --- the absorber rows ----------------------------------------------------------------
@@ -771,6 +775,7 @@ def in_stage_rows() -> tuple[Row, ...]:
             features=f"{_IN_STAGE}, {_OFF_MASK}",
             why="On the crystal cutoff line the in-stage temporal term is masked as "
             "the reference's is.",
+            medium=True,
         ),
         absorber_row(
             cutoff_variant("line", node_rate_peak=NODE_RATE_PEAK),
@@ -778,6 +783,7 @@ def in_stage_rows() -> tuple[Row, ...]:
             features=f"hand-built node rate, {_OFF_MASK}",
             why="On the crystal cutoff line the in-stage node term alone is masked as "
             "the reference's is.",
+            medium=True,
         ),
     )
 
@@ -815,6 +821,7 @@ def split_rows() -> tuple[Row, ...]:
             features=f"{_SPLIT}, {_OFF_MASK}",
             why="On the crystal cutoff line the mask after the split removes what "
             "the reference's removes.",
+            medium=True,
         ),
         split_row(
             cutoff_variant("cartesian", absorber="temporal", scheme="split_step"),

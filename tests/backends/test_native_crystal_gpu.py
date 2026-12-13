@@ -13,11 +13,15 @@ device build refuses the crystal route by name until V-P2 has passed on a device
 (SEP 8 section 6.9); this module lifts that refusal through the backend's private
 switch, for its own tests only.
 
-The line's and the plane's rows state their node chunk (seven, leaving a remainder);
-one more row runs the 9 x 12 plane with the chunk left automatic, which a device build
-plans through ``solprop_native._device.device_node_chunk``, as native's metadata must
-say (the plane wave has one node, so its rows' automatic chunk is that node). The
-fixture asserts that the build is a device one and sees a device.
+The rows are every crystal row of the catalogue: those without an absorber and the
+absorber rows (the node collar and the temporal absorber in-stage, the temporal
+absorber split after each step, on the plane wave, the line and the plane). The
+line's and the plane's rows state their node chunk (seven, leaving a remainder); two
+more rows run the 9 x 12 plane with the chunk left automatic, one with both terms and
+one with the split, which a device build plans through
+``solprop_native._device.device_node_chunk``, as native's metadata must say (the plane
+wave has one node, so its rows' automatic chunk is that node). The fixture asserts
+that the build is a device one and sees a device.
 
 Every rung's residual, bound and ratio is printed as it is measured, and each is a
 property of the test's report. ``poe test-gpu`` runs with ``-rs``, which hides a
@@ -53,24 +57,29 @@ def _automatic_built(case: CrystalVariant) -> Built:
     return dataclasses.replace(crystal_rows.built(case), options=None)
 
 
-def automatic_row() -> Row:
-    """Return the 9 x 12 plane with both terms at ``n_to / n_t = 4``, chunk automatic.
+AUTOMATIC_TWINS = (
+    "crystal cartesian 9x12 chi2+kerr n_to/n_t 4",
+    "crystal cartesian 9x12 temporal split",
+)
+"""The rows run again with the chunk left automatic: both terms, and the split."""
+
+
+def automatic_row(twin_id: str) -> Row:
+    """Return the catalogue's row `twin_id` with its node chunk left automatic.
 
     Its premises are its chunked twin's on the same problem (the explicit chunk put
     back for the check of them), and the chunk is left automatic; native must report
     that it planned the chunk by the device's rule (``node_chunk_rule``).
     """
-    twin = next(
-        row
-        for row in crystal_rows.rows()
-        if row.id == "crystal cartesian 9x12 chi2+kerr n_to/n_t 4"
-    )
+    twin = next(row for row in crystal_rows.rows() if row.id == twin_id)
     case = crystal_rows.case_of(twin)
-    premises = crystal_rows.premises(case)
+    premises = twin.expect[""]
+    assert callable(premises)
 
     def holds(built: Built) -> bool:
-        chunked = dataclasses.replace(built, options=crystal_rows.options(case.kind))
-        return built.options is None and premises(chunked)
+        # The twin's own chunk, put back (the variant's assembly is cached).
+        chunked = dataclasses.replace(built, options=crystal_rows.built(case).options)
+        return built.options is None and bool(premises(chunked))
 
     holds.__name__ = "the case's premises hold, its chunk automatic"
     return dataclasses.replace(
@@ -83,8 +92,8 @@ def automatic_row() -> Row:
 
 
 def device_rows() -> tuple[Row, ...]:
-    """Return the catalogue's crystal rows and the automatic-chunk row."""
-    return (*crystal_rows.rows(), automatic_row())
+    """Return the catalogue's crystal rows and the automatic-chunk rows."""
+    return (*crystal_rows.rows(), *(automatic_row(twin) for twin in AUTOMATIC_TWINS))
 
 
 @pytest.fixture
