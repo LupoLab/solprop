@@ -195,9 +195,14 @@ def contract_quadratic_envelope(
     optics convention of the SEP, whose envelope is the conjugate of this one, the two
     carrier factors are ``exp(-i w0 t)`` and ``exp(+i w0 t)``.
 
-    Like :func:`contract_quadratic` it validates nothing: a caller in a stage loop has
-    validated `d` and builds `envelope` and `carrier` itself. A non-finite sample is
-    not refused.
+    Like :func:`contract_quadratic` it validates nothing of its inputs' values: a
+    caller in a stage loop has validated `d` and builds `envelope` and `carrier`
+    itself, and a non-finite sample is not refused. It refuses only an `out` that it
+    would fill wrongly without a word: one of another dtype than complex128, which the
+    contraction would round to it, and one that shares memory with `envelope` or
+    `carrier`, which the sum-frequency term overwrites before the difference-frequency
+    term reads them. The two :func:`numpy.shares_memory` checks cost about 0.2 us a
+    call, against milliseconds for the contraction of a chunk of nodes.
 
     Beside its arguments it allocates the six complex products and the three real
     difference-frequency sums, 15 reals per sample of ``n_to`` and node, one complex
@@ -219,13 +224,19 @@ def contract_quadratic_envelope(
         ``exp(+i w0 t)`` on the same samples, shape (n_to,).
     out : numpy.ndarray or None, optional
         A complex128 array of the shape of `envelope` that the polarisation is
-        written into, overwriting what it held; ``None`` for a new array.
+        written into, overwriting what it held, sharing no memory with `envelope` or
+        `carrier`; ``None`` for a new array.
 
     Returns
     -------
     numpy.ndarray
         The envelope of the polarisation in C/m^2, shape (..., 3, n_to), in the frame
         of `envelope`: `out` when given.
+
+    Raises
+    ------
+    CrystalError
+        If `out` is not complex128, or shares memory with `envelope` or `carrier`.
 
     Examples
     --------
@@ -238,6 +249,16 @@ def contract_quadratic_envelope(
     >>> f"{p[2, 0].real:.4e}"  # eps0 d36 (2 Ax Ay) + 2 eps0 d36 (2 Re(Ax Ay*)), c = 1
     '5.3125e-05'
     """
+    if out is not None:
+        _refuse_out(out, "contract_quadratic_envelope")
+        for name, read in (("envelope", envelope), ("carrier", carrier)):
+            if np.shares_memory(out, read):
+                msg = (
+                    f"contract_quadratic_envelope's out shares memory with its {name}, "
+                    "which the sum-frequency term overwrites before the "
+                    "difference-frequency term reads it: give a separate array"
+                )
+                raise CrystalError(msg)
     x, y, z = envelope[..., 0, :], envelope[..., 1, :], envelope[..., 2, :]
     pairs = ((y, z), (x, z), (x, y))
     products = np.empty((*envelope.shape[:-2], 6, envelope.shape[-1]), dtype=complex)
@@ -249,7 +270,9 @@ def contract_quadratic_envelope(
         products[..., row, :] *= 2.0
     if out is None:
         out = np.empty(envelope.shape, dtype=complex)
-    np.einsum("ij,...jt->...it", d, products, out=out)
+    # A matrix product over the six Voigt rows: NumPy's einsum takes a slow path for
+    # complex operands, about 20 times the time of this for the same sums.
+    np.matmul(d, products, out=out)
     out *= EPS0 * carrier
     # Difference frequency: Q_s(A, A*) c* = 2 eps0 d (real Voigt products) c*. Only
     # the real parts enter: Re(A_j A_k*) is the symmetrised (A_j A_k* + A_j* A_k)/2.
@@ -365,9 +388,15 @@ def contract_cubic_envelope(
     ``3 l``, doubly conjugated group up to ``h - 2 l``); SEP 8 section 4.10 evaluates
     the full cubic otherwise.
 
-    Like :func:`contract_cubic` it validates nothing, and given `out` it adds the
-    polarisation into it in place and returns it, so that a pass can add the Kerr
-    term to the quadratic polarisation in one array (SEP 8 section 6.7, step 3).
+    Like :func:`contract_cubic` it validates nothing of its inputs' values, and given
+    `out` it adds the polarisation into it in place and returns it, so that a pass can
+    add the Kerr term to the quadratic polarisation in one array (SEP 8 section 6.7,
+    step 3). It refuses only what it would compute wrongly without a word: an
+    envelope whose component axis is not of length 3 (a fourth row would be left
+    untouched) and an `out` of another dtype than complex128 (the addition would
+    round to it). An `out` that is `envelope` itself, or shares memory with `carrier`,
+    is exact: every row of the envelope is read before the same row of `out` is
+    written, and the carrier is read before any.
 
     Beside its arguments it allocates, per sample of ``n_to`` and node, two complex
     rows of working space and ``s`` and ``2 n`` (7 reals), with the harmonics ``s c^2``
@@ -399,6 +428,12 @@ def contract_cubic_envelope(
         The envelope of the polarisation in C/m^2, shape (..., 3, n_to): `out` when
         given, holding its former values plus the cubic.
 
+    Raises
+    ------
+    CrystalError
+        If `envelope` has no component axis -2 of length 3, or `out` is not
+        complex128.
+
     Examples
     --------
     >>> import numpy as np
@@ -412,6 +447,14 @@ def contract_cubic_envelope(
     >>> f"{p[2, 0].real:.4e}"  # (1/4 + 3/4 + 3/4) eps0 chi3 A^3 at c = 1
     '1.5495e-03'
     """
+    if envelope.ndim < 2 or envelope.shape[-2] != 3:
+        msg = (
+            "contract_cubic_envelope needs 3 components on axis -2 of the envelope, "
+            f"got shape {envelope.shape}"
+        )
+        raise CrystalError(msg)
+    if out is not None:
+        _refuse_out(out, "contract_cubic_envelope")
     rows = (*envelope.shape[:-2], envelope.shape[-1])
     components = [envelope[..., component, :] for component in range(3)]
     # Two rows per node of working space, written in place throughout, so that no
@@ -453,6 +496,16 @@ def contract_cubic_envelope(
         group *= scale
         out[..., index, :] += group
     return out
+
+
+def _refuse_out(out: np.ndarray, core: str) -> None:
+    """Refuse an envelope core's `out` that is not complex128, naming its dtype."""
+    if out.dtype != np.complex128:
+        msg = (
+            f"{core}'s out must be complex128, got {out.dtype}: the polarisation "
+            "would be rounded to it"
+        )
+        raise CrystalError(msg)
 
 
 def kerr_polarisation(

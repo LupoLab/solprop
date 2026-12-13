@@ -9,6 +9,7 @@ and ``P3 = eps0 chi3 (E.E) E``, each the gradient of its energy density when the
 is fully symmetric.
 """
 
+import re
 import tracemalloc
 from fractions import Fraction
 
@@ -527,7 +528,7 @@ def test_envelope_quadratic_matches_the_real_field(low, high, carrier_bin, n_to)
     scale = np.max(np.abs(expected))
     # Two syntheses of up to 71 tones, the two contractions and a transform of each
     # side, held to eight FFT round trips of the ladder relative to the largest bin,
-    # fixed before the comparison (measured at most 1e-15 of it). Every mutant of a
+    # fixed before the comparison (measured at most 1e-15 of it). An error in a
     # factor, conjugate or carrier departs by order one.
     assert_within(
         actual[:, (checked - carrier_bin) % n_to],
@@ -589,6 +590,33 @@ def test_envelope_quadratic_writes_into_out():
     for node in range(2):
         single = contract_quadratic_envelope(d, envelope[node], carrier)
         assert_within(fresh[node], single, gamma(16))
+
+
+def test_envelope_quadratic_refuses_an_out_it_would_fill_wrongly():
+    # The sum-frequency term is written into `out` before the difference-frequency
+    # term reads the envelope and the carrier, so an `out` that shares memory with
+    # either would be filled wrongly without a word; one of another dtype would be
+    # rounded to it. Each is refused by name; a separate complex128 array is not.
+    rng = np.random.default_rng(72)
+    n_to = 32
+    d = rng.standard_normal((3, 6)) * 1e-12  # m/V
+    envelope = (
+        rng.standard_normal((3, n_to)) + 1j * rng.standard_normal((3, n_to))
+    ) * 1e9  # V/m
+    carrier = _tone(7, n_to)
+    with pytest.raises(CrystalError, match="out shares memory with its envelope"):
+        contract_quadratic_envelope(d, envelope, carrier, out=envelope)
+    buffer = np.zeros((4, n_to), dtype=complex)
+    buffer[3] = carrier
+    with pytest.raises(CrystalError, match="out shares memory with its carrier"):
+        contract_quadratic_envelope(d, envelope, buffer[3], out=buffer[1:])
+    single = np.zeros((3, n_to), dtype=np.complex64)
+    with pytest.raises(CrystalError, match="out must be complex128, got complex64"):
+        contract_quadratic_envelope(d, envelope, carrier, out=single)
+    separate = np.empty((3, n_to), dtype=complex)
+    returned = contract_quadratic_envelope(d, envelope, carrier, out=separate)
+    assert returned is separate
+    assert np.array_equal(separate, contract_quadratic_envelope(d, envelope, carrier))
 
 
 def test_envelope_quadratic_holds_its_products_and_one_row():
@@ -685,7 +713,7 @@ def test_envelope_cubic_matches_the_real_field(n_to):
     scale = np.max(np.abs(expected))
     # Two syntheses of 71 tones, the two cores and a transform of each side, held to
     # eight FFT round trips of the ladder relative to the largest bin, fixed before the
-    # comparison (measured at most 1e-15 of it). A mutant of a factor, conjugate,
+    # comparison (measured at most 1e-15 of it). An error in a factor, conjugate,
     # carrier sign or group departs by at least 6e-2 of it.
     assert_within(
         actual[:, (checked - carrier_bin) % n_to],
@@ -818,6 +846,40 @@ def test_envelope_cubic_adds_into_out(harmonics):
             chi3, envelope[node], carrier, harmonics=harmonics
         )
         assert_within(fresh[node], single, gamma(16))
+
+
+def test_envelope_cubic_refuses_what_it_would_compute_wrongly():
+    # An envelope of other than three components (a fourth row would be left
+    # untouched) and an `out` of another dtype than complex128 (the addition would
+    # round to it) are refused by name. An `out` that is the envelope itself, or that
+    # holds the carrier, is exact: each row is read before it is written, the carrier
+    # before any.
+    rng = np.random.default_rng(99)
+    n_to, chi3 = 32, 0.7
+    envelope = rng.standard_normal((3, n_to)) + 1j * rng.standard_normal((3, n_to))
+    carrier = _tone(7, n_to)
+    # Past the type hook, so that the refusal is the core's own, as in production.
+    core = unchecked(contract_cubic_envelope)
+    for components in (2, 4):
+        wrong = np.ones((components, n_to), dtype=complex)
+        with pytest.raises(
+            CrystalError, match=re.escape(f"got shape {(components, n_to)}")
+        ):
+            core(chi3, wrong, carrier)
+    with pytest.raises(CrystalError, match="3 components on axis -2"):
+        core(chi3, np.ones(n_to, dtype=complex), carrier)
+    single = np.zeros((3, n_to), dtype=np.complex64)
+    with pytest.raises(CrystalError, match="out must be complex128, got complex64"):
+        contract_cubic_envelope(chi3, envelope, carrier, out=single)
+    fresh = contract_cubic_envelope(chi3, envelope, carrier)
+    aliased = envelope.copy()
+    contract_cubic_envelope(chi3, aliased, carrier, out=aliased)
+    assert np.array_equal(aliased, envelope + fresh)
+    buffer = np.zeros((4, n_to), dtype=complex)
+    buffer[3] = carrier
+    prior = buffer[1:].copy()
+    contract_cubic_envelope(chi3, envelope, buffer[3], out=buffer[1:])
+    assert np.array_equal(buffer[1:], prior + fresh)
 
 
 def test_envelope_cubic_holds_two_rows_and_its_sums():
