@@ -29,7 +29,10 @@ wrong scale factor, a conjugated or mis-signed term or a lost remainder shows:
   ``k_x = 15 000`` rad/m on the line, ``(6 000, -5 000)`` rad/m on the plane);
 - one row whose operator has ``Re D`` up to 1000 1/m: a spectral power rate ramped
   across the active band, folded into ``D`` as ``-rate / 2``
-  (:func:`backends.crystal_cases.spectral_loss`), with no temporal absorber.
+  (:func:`backends.crystal_cases.spectral_loss`), with no temporal absorber;
+- the shipped pairs: ``DOPRI5`` on every other row, and the line with both terms
+  once more under ``TSIT5`` (seven stages too, other nodes and weights;
+  :func:`tsit5_row`).
 
 Every comparison is peak-normalised (``metric="peak"``).
 
@@ -52,6 +55,7 @@ launch is ``1e-20`` of the row's, so the source is ``1e-20`` (the χ⁽²⁾ ter
 ``1e-40`` (Kerr) of it: the rung is unguarded.
 """
 
+import dataclasses
 import functools
 import math
 from collections.abc import Callable
@@ -68,6 +72,8 @@ from backends.crystal_cases import (
 from bounds import gamma, ladder_bound
 from parity_ladder import Built, Row
 from solprop.backends.session import ExecutionOptions
+from solprop.stepper import TSIT5
+from solprop.stepper.tableau import Tableau
 from solprop.translate.problem import PropagationProblem
 from solprop.translate.routes import CrystalKind
 
@@ -136,9 +142,16 @@ def options(kind: CrystalKind) -> ExecutionOptions | None:
     return None if kind == "plane_wave" else ExecutionOptions(node_chunk=NODE_CHUNK)
 
 
-def built(case: CrystalVariant) -> Built:
-    """Return a variant's problem, request and grid, in its kind's node chunks."""
+def built(case: CrystalVariant, tableau: Tableau | None = None) -> Built:
+    """Return a variant's problem, request and grid, in its kind's node chunks.
+
+    With a `tableau`, the request's embedded pair is that one in place of the
+    assembly's (``DOPRI5``).
+    """
     problem, request = make_crystal_variant(case)
+    if tableau is not None:
+        integration = dataclasses.replace(request.integration, tableau=tableau)
+        request = dataclasses.replace(request, integration=integration)
     return Built(problem, request, case.grid, options=options(case.kind))
 
 
@@ -375,6 +388,43 @@ def loss_row() -> Row:
     )
 
 
+TSIT5_RUNGS = ("source", "derivative", "one_step", "steps")
+"""The Tsit5 row's rungs. Not ``linear``: one step of the operator alone is
+``exp(dz D)`` whatever the pair, which the DOPRI5 twin's rung holds."""
+
+
+def tsit5_row() -> Row:
+    """Return the line with both terms marched by the other shipped pair, ``TSIT5``."""
+    case = variant("line", "chi2+kerr")
+
+    def holds(row: Built) -> bool:
+        # Seven stages a step, as field_bound counts them.
+        tableau = row.run_request.stepper.tableau
+        return premises(case)(row) and tableau is TSIT5 and len(tableau.nodes) == 7
+
+    holds.__name__ = "the case's premises hold, its pair Tsit5"
+    return dataclasses.replace(
+        crystal_row(
+            case,
+            name="line chi2+kerr n_to/n_t 2 tsit5",
+            response="chi2+kerr",
+            features=_features("line", 2) + ", Tsit5's embedded pair",
+            why="On the crystal line the chi(2) and Kerr terms marched by Tsit5's "
+            "stages, nodes and weights are the reference's march.",
+            switch_off=without_quadratic,
+            rungs=TSIT5_RUNGS,
+        ),
+        build=partial(built, case, TSIT5),
+        axes={
+            "route": "crystal line",
+            "stepper": "rk (Tsit5)",
+            "response": "chi2+kerr",
+            "features": _features("line", 2) + ", Tsit5's embedded pair",
+        },
+        expect={"": holds},
+    )
+
+
 @functools.cache
 def rows() -> tuple[Row, ...]:
     """Return every crystal row."""
@@ -385,6 +435,7 @@ def rows() -> tuple[Row, ...]:
     for kind in KINDS:
         found += response_rows(kind, "chi2+kerr", 4)
     found.append(loss_row())
+    found.append(tsit5_row())
     return tuple(found)
 
 
