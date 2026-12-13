@@ -3,19 +3,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // What the general workspace refuses before it allocates, and a trial's scalars.
-// require_general_problem checks a Problem in groups, each refusing by name: the
+// require_general_problem checks a Problem in groups, each refusing by name: first a
+// crystal problem's features and data (require_crystal, require_crystal_features), the
 // extents and their size arithmetic (require_extents), a general modal route's
 // channel mask (require_channel_mask), the spatial measure and the
 // separable and planar geometries (require_spatial), the windows, transforms,
 // operator, tableau and absorbers (require_operator), the plasma and Raman component
 // tables (require_components), the plasma column (require_plasma) and the Raman terms
-// and kernel (require_raman), and a transverse index profile (require_profile).
+// and kernel (require_raman), and a transverse index profile (require_profile); last,
+// a crystal problem, whose stage native does not run yet.
 // GeneralWorkspace::require_trial_scalars checks a
 // trial's TrialScalars against the bound problem.
 
 #include "general_workspace.hpp"
 
+#include <array>
+#include <cstdio>
+#include <string>
 #include <tuple>
+#include <utility>
 
 namespace solprop_native {
 
@@ -168,7 +174,9 @@ void require_spatial(const Problem& problem) {
   }
   // n_y == 1 is solprop's line uniform in y (grid.LineGrid): one y row carrying
   // k_y = 0, transformed by the same two-axis plan with a unit extent.
-  if (problem.free_geometry() &&
+  // A crystal problem's transverse grid (the plane wave's one column included) and its
+  // empty separable data are require_crystal's.
+  if (problem.free_geometry() && !problem.crystal.enabled &&
       (problem.spatial.n_x < 2 || problem.spatial.n_y < 1 ||
        checked_product(problem.spatial.n_x, problem.spatial.n_y, "Cartesian shape") !=
            problem.dims.n_modes ||
@@ -177,7 +185,9 @@ void require_spatial(const Problem& problem) {
        problem.linear.n_prefactor_terms != 1))
     throw std::invalid_argument(
         "Cartesian geometry requires matching axes and scalar separable data");
-  if (problem.has_transverse_grid()) {
+  // A transverse grid carries the separable coefficients, but a crystal problem's,
+  // which has the grid without the operator (require_crystal).
+  if (problem.has_transverse_grid() && !problem.crystal.enabled) {
     if (!std::isfinite(problem.spatial.evanescent_rate) ||
         problem.spatial.evanescent_rate <= 0)
       throw std::invalid_argument(
@@ -233,7 +243,8 @@ void require_spatial(const Problem& problem) {
       require_real(spatial.k_x, false, "spatial_k_x must be finite");
       require_real(spatial.k_y, false, "spatial_k_y must be finite");
     }
-  } else if (problem.spatial.n_y != 0 || problem.spatial.n_p != 0) {
+  } else if (!problem.has_transverse_grid() &&
+             (problem.spatial.n_y != 0 || problem.spatial.n_p != 0)) {
     throw std::invalid_argument("Cartesian axes must be supplied together");
   }
   if (!problem.free_geometry() &&
@@ -583,9 +594,227 @@ void require_profile(const Problem& problem) {
         "only a radial profile carries the inverse of its projection");
 }
 
+// A number as a refusal names it, to seventeen significant digits.
+std::string shown(const double value) {
+  std::array<char, 32> buffer{};
+  std::snprintf(buffer.data(), buffer.size(), "%.17g", value);
+  return buffer.data();
+}
+
+// What a crystal problem is not: each feature the native crystal route does not run,
+// by its field and value. An allow-list: anything the crystal stage does not read is
+// refused here, before the checks of the other routes, which would read it as theirs.
+void require_crystal_features(const Problem& problem) {
+  const auto refuse_feature = [](const char* feature, const char* field,
+                                 const std::string& value) {
+    refuse("the native crystal route does not run ", feature, " (", field, " = ", value,
+           ")");
+  };
+  const auto flag = [](const bool value) { return value ? "true" : "false"; };
+  if (problem.dims.family != FieldFamily::field_real)
+    refuse_feature(problem.dims.family == FieldFamily::envelope
+                       ? "an envelope grid (SEP 8 section 11)"
+                       : "an analytic-signal field family",
+                   "dims.family",
+                   problem.dims.family == FieldFamily::envelope ? "envelope"
+                                                                : "field_analytic");
+  if (problem.kerr.nonlinear)
+    refuse_feature("the Kerr response of the modal routes; its own Kerr term is chi3",
+                   "kerr.nonlinear", flag(problem.kerr.nonlinear));
+  if (problem.plasma.enabled)
+    refuse_feature("a plasma response", "plasma.enabled", flag(problem.plasma.enabled));
+  if (problem.raman.enabled)
+    refuse_feature("a Raman response", "raman.enabled", flag(problem.raman.enabled));
+  if (problem.dispersive.enabled)
+    refuse_feature("a dispersive response", "dispersive.enabled",
+                   flag(problem.dispersive.enabled));
+  if (problem.general.enabled)
+    refuse_feature("the general modal route", "general.enabled",
+                   flag(problem.general.enabled));
+  if (problem.flow.enabled)
+    refuse_feature("a coupled flow", "flow.enabled", flag(problem.flow.enabled));
+  if (problem.profile.enabled)
+    refuse_feature("a transverse index profile", "profile.enabled",
+                   flag(problem.profile.enabled));
+  if (problem.flux.closure)
+    refuse_feature("the magnetic flux closure", "flux.closure",
+                   flag(problem.flux.closure));
+  if (problem.flux.table || !problem.flux.k_squared.empty() ||
+      !problem.flux.k_squared_low.empty() || !problem.flux.kperp_sq.empty() ||
+      !problem.flux.kperp_sq_low.empty())
+    refuse_feature("a non-separable plane measure", "flux.k_squared size",
+                   std::to_string(problem.flux.k_squared.size()));
+  if (problem.stepper.modified_noise)
+    refuse_feature("modified noise", "stepper.modified_noise",
+                   flag(problem.stepper.modified_noise));
+  if (problem.stepper.weighted_controller)
+    refuse_feature("the weighted error controller", "stepper.weighted_controller",
+                   flag(problem.stepper.weighted_controller));
+  if (problem.stepper.low_storage)
+    refuse_feature("the low-storage march", "stepper.low_storage",
+                   flag(problem.stepper.low_storage));
+  for (std::size_t node = 0; node < problem.crystal.node_rate.size(); ++node)
+    if (const double rate = problem.crystal.node_rate[node]; rate != 0.0)
+      refuse_feature("a node collar", concat("crystal.node_rate[", node, "]").c_str(),
+                     shown(rate));
+  if (problem.absorber.in_stage)
+    refuse_feature("an in-stage absorber", "absorber.in_stage",
+                   flag(problem.absorber.in_stage));
+  if (problem.absorber.split_step)
+    refuse_feature("a split-step absorber", "absorber.split_step",
+                   flag(problem.absorber.split_step));
+  if (!problem.absorber.fine.empty() || !problem.absorber.coarse.empty())
+    refuse_feature("a temporal absorber", "absorber.fine size",
+                   std::to_string(problem.absorber.fine.size()));
+}
+
+// solprop SEP 8's crystal route (`Problem::Crystal`): what the crystal stage reads,
+// with nothing beside it that another route's stage would read. A disabled group is
+// empty. An enabled one is refused, by its feature, for anything the native crystal
+// route does not run (require_crystal_features); then it needs a field grid's two
+// branches per column on a transverse grid of n_x n_y columns and as many nodes, the
+// plane wave's one included, with no separable operator; one fixed term of each kind
+// with no data, no z table and no modal transform; no polarisation taper (SEP 8
+// section 6.7); every array at its extent and finite, the sample mask inside the active
+// band, the field map exactly zero off it, and the prefactor zero off the band.
+void require_crystal(const Problem& problem) {
+  const auto& crystal = problem.crystal;
+  if (!crystal.enabled) {
+    if (crystal.epsilon0 != 0.0 || crystal.chi3 != 0.0 || !crystal.field_map.empty() ||
+        !crystal.phi.empty() || !crystal.prefactor.empty() ||
+        !crystal.admitted.empty() || !crystal.d_lab.empty() ||
+        !crystal.column_weight.empty() || !crystal.node_rate.empty())
+      throw std::invalid_argument(
+          "crystal data were supplied while the crystal route is disabled");
+    return;
+  }
+  require_crystal_features(problem);
+  const auto& dims = problem.dims;
+  const auto& spatial = problem.spatial;
+  if (dims.n_omega == 0 || dims.n_modes == 0)
+    throw std::invalid_argument("a crystal problem needs frequencies and columns");
+  if (dims.n_pol_state != 2)
+    refuse("a crystal problem's state holds two branches per column, not ",
+           dims.n_pol_state, " (dims.n_pol_state)");
+  if (dims.n_pol_transform != 1)
+    refuse("a crystal problem has one transform slot, not ", dims.n_pol_transform,
+           " (dims.n_pol_transform)");
+  if (!problem.has_transverse_grid() || spatial.n_y == 0 || spatial.n_p != 0 ||
+      checked_product(spatial.n_x, spatial.n_y, "crystal columns") != dims.n_modes ||
+      dims.n_nodes != dims.n_modes)
+    refuse("a crystal problem's columns and nodes are its transverse grid's: n_x = ",
+           spatial.n_x, ", n_y = ", spatial.n_y, ", n_p = ", spatial.n_p,
+           ", n_modes = ", dims.n_modes, ", n_nodes = ", dims.n_nodes);
+  // The grid without the operator: none of the separable or planar data.
+  for (const auto& [size, name] :
+       {std::pair{spatial.k_squared.size(), "spatial.k_squared"},
+        std::pair{spatial.k_squared_low.size(), "spatial.k_squared_low"},
+        std::pair{spatial.numerator.size(), "spatial.numerator"},
+        std::pair{spatial.clamped.size(), "spatial.clamped"},
+        std::pair{spatial.kperp_sq.size(), "spatial.kperp_sq"},
+        std::pair{spatial.kperp_sq_low.size(), "spatial.kperp_sq_low"},
+        std::pair{spatial.frame.size(), "spatial.frame"},
+        std::pair{spatial.spectral_rate.size(), "spatial.spectral_rate"},
+        std::pair{spatial.user_rate.size(), "spatial.user_rate"},
+        std::pair{spatial.absorber_rate.size(), "spatial.absorber_rate"},
+        std::pair{spatial.kperp_rate.size(), "spatial.kperp_rate"},
+        std::pair{spatial.aperture_edge.size(), "spatial.aperture_edge"},
+        std::pair{spatial.k_x.size(), "spatial.k_x"},
+        std::pair{spatial.k_y.size(), "spatial.k_y"},
+        std::pair{spatial.kappa_sq.size(), "spatial.kappa_sq"},
+        std::pair{spatial.absorber_matrix.size(), "spatial.absorber_matrix"},
+        std::pair{spatial.spectral_weights.size(), "spatial.spectral_weights"},
+        std::pair{spatial.on_axis.size(), "spatial.on_axis"},
+        std::pair{spatial.far_field_slots, "spatial.far_field_slots"},
+        std::pair{spatial.far_field_exact, "spatial.far_field_exact"}})
+    if (size != 0)
+      refuse("a crystal problem carries no separable operator: ", name, " holds ",
+             size);
+  if (spatial.evanescent_rate != 0.0 || spatial.far_field_launch)
+    refuse("a crystal problem carries no separable operator: spatial.evanescent_rate "
+           "= ",
+           shown(spatial.evanescent_rate));
+  // One fixed term of each kind, its data the crystal's own.
+  const auto& linear = problem.linear;
+  if (linear.n_phi_terms != 1 || linear.n_prefactor_terms != 1 || linear.phi_table ||
+      linear.prefactor_table || !linear.phi_terms.empty() ||
+      !linear.prefactor_terms.empty())
+    refuse("a crystal problem's operator and prefactor are crystal.phi and "
+           "crystal.prefactor: one empty fixed term of each, no z table (n_phi_terms "
+           "= ",
+           linear.n_phi_terms, ", n_prefactor_terms = ", linear.n_prefactor_terms, ")");
+  const auto& transform = problem.transform;
+  if (!transform.synthesis_matrix.empty() || !transform.projection_matrix.empty() ||
+      !transform.projection_coarse_matrix.empty() || transform.synthesis != 0.0 ||
+      transform.projection != 0.0)
+    refuse("a crystal problem has no modal transform: synthesis_matrix holds ",
+           transform.synthesis_matrix.size(), " values");
+  // Every array at its extent.
+  const auto bins = dims.n_omega;
+  const auto modes = dims.n_modes;
+  const auto field = checked_product(modes, bins, "crystal field");
+  require_extent(problem.grid.active_mask.size(), bins, "active_mask");
+  require_extent(problem.grid.omega_window.size(), bins, "omega_window");
+  require_extent(crystal.field_map.size(),
+                 checked_product(field, 6, "crystal field map"), "crystal.field_map");
+  require_extent(crystal.phi.size(), checked_product(field, 2, "crystal operator"),
+                 "crystal.phi");
+  require_extent(crystal.prefactor.size(), bins, "crystal.prefactor");
+  require_extent(crystal.admitted.size(), field, "crystal.admitted");
+  require_extent(crystal.d_lab.size(), 18, "crystal.d_lab");
+  require_extent(crystal.column_weight.size(), modes, "crystal.column_weight");
+  require_extent(crystal.node_rate.size(), dims.n_nodes, "crystal.node_rate");
+  // Finite, and the scalars in range.
+  if (!(crystal.epsilon0 > 0.0) || !std::isfinite(crystal.epsilon0))
+    refuse("crystal.epsilon0 must be finite and positive, not ",
+           shown(crystal.epsilon0));
+  if (!std::isfinite(crystal.chi3))
+    refuse("crystal.chi3 must be finite, not ", shown(crystal.chi3));
+  for (const auto& [holds, name] :
+       {std::pair{finite(crystal.field_map), "crystal.field_map"},
+        std::pair{finite(crystal.phi), "crystal.phi"},
+        std::pair{finite(crystal.prefactor), "crystal.prefactor"},
+        std::pair{finite(crystal.d_lab), "crystal.d_lab"}})
+    if (!holds)
+      refuse(name, " must be finite");
+  for (std::size_t column = 0; column < modes; ++column)
+    if (const double weight = crystal.column_weight[column];
+        !(weight > 0.0) || !std::isfinite(weight))
+      refuse("crystal.column_weight[", column, "] must be finite and positive, not ",
+             shown(weight));
+  // SEP 8 section 6.7 refuses the polarisation taper.
+  for (std::size_t bin = 0; bin < bins; ++bin)
+    if (problem.grid.omega_window[bin] != 1.0)
+      refuse("the crystal route refuses the polarisation taper (SEP 8 section 6.7): "
+             "omega_window[",
+             bin, "] = ", shown(problem.grid.omega_window[bin]));
+  // The sample mask inside the band, the field map exactly zero off the mask and the
+  // prefactor zero off the band.
+  for (std::size_t bin = 0; bin < bins; ++bin)
+    if (problem.grid.active_mask[bin] == 0U && crystal.prefactor[bin] != Complex{})
+      refuse("crystal.prefactor must be zero off the active band; bin ", bin,
+             " is not");
+  for (std::size_t column = 0; column < modes; ++column)
+    for (std::size_t bin = 0; bin < bins; ++bin) {
+      if (crystal.admitted[column * bins + bin] == 0U) {
+        for (std::size_t row = 0; row < 6; ++row)
+          if (crystal.field_map[((column * 6) + row) * bins + bin] != 0.0)
+            refuse("crystal.field_map must be exactly zero off the sample mask; "
+                   "column ",
+                   column, ", bin ", bin, " is not");
+      } else if (problem.grid.active_mask[bin] == 0U) {
+        refuse("crystal.admitted holds bin ", bin, " of column ", column,
+               ", which lies outside the active band");
+      }
+    }
+}
+
 } // namespace
 
 void require_general_problem(const Problem& problem) {
+  // First: a crystal problem's features are refused as its own, before another
+  // route's checks read them as theirs.
+  require_crystal(problem);
   require_general_modal(problem);
   require_coupled_flow(problem);
   require_dispersive(problem);
@@ -597,6 +826,12 @@ void require_general_problem(const Problem& problem) {
   require_plasma(problem);
   require_raman(problem, extents.effective_node_pol);
   require_profile(problem);
+  // The crystal stage is not built yet: a crystal problem that passes every check
+  // above is refused here, so that no workspace runs another route's stage on it.
+  if (problem.crystal.enabled)
+    throw std::invalid_argument(
+        "solprop-native does not yet run the crystal route's stage (SEP 8 section "
+        "11, Phase 3); this crystal problem passes its checks");
 }
 
 void GeneralWorkspace::require_trial_scalars(const TrialScalars& scalars) const {

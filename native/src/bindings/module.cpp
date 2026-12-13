@@ -603,6 +603,7 @@ nb::dict schemas() {
   records::collect<native::Problem::Flow>(tables);
   records::collect<native::Problem::Dispersive>(tables);
   records::collect<native::Problem::Profile>(tables);
+  records::collect<native::Problem::Crystal>(tables);
   records::collect<native::march::Lattice>(tables);
   records::collect<RuntimeRecord>(tables);
   return tables;

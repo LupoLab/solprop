@@ -10,9 +10,9 @@
 //
 // Types: `Problem` and its groups (`Dims`, `Grid`, `Spatial`, `Flux`, `Stepper`,
 // `Linear`, `Absorber`, `Transform`, `Kerr`, `Plasma`, `Raman`, `General`, `Flow`,
-// `Dispersive`), with its CPU execution record, FFT planning and shared set-once
-// `Setup` (workspace/run_records.hpp); `FieldFamily`; the statistics and
-// spatial-statistics flags; the plasma column's bounds (`plasma_max_taps`,
+// `Dispersive`, `Profile`, `Crystal`), with its CPU execution record, FFT planning and
+// shared set-once `Setup` (workspace/run_records.hpp); `FieldFamily`; the statistics
+// and spatial-statistics flags; the plasma column's bounds (`plasma_max_taps`,
 // `plasma_diagnostic_parts`). Functions: each group's `describe` (its field table,
 // solprop SEP 52 section 5.3) and `compact_problem` (whether a problem runs on a
 // compact CPU team).
@@ -392,6 +392,34 @@ struct Problem {
     std::vector<double> projection_inverse;
   };
 
+  /** solprop SEP 8's crystal route on a field grid (SEP 8 sections 6.4 and 6.7),
+      row-major: the branch field map `F_E^int` (n_modes, 3, 2, n_omega), the
+      laboratory (x, y, z) components of each equal-flux branch, exactly zero off the
+      sample mask; the dense operator D (n_modes, 2, n_omega) in 1/m, solprop's
+      `linear.phi_constant`; the response prefactor (n_omega), the one row every
+      column and branch of `responses.prefactor_constant` shares, the crop scale
+      inside it; the sample mask (n_modes, n_omega); the laboratory tensor (3, 6) in
+      m/V, columns xx, yy, zz, yz, xz, xy (not the general modal route's order); each
+      column's weight in a transverse sum (n_modes), in m^2, m or 1; and the node
+      collar's power rate (n_nodes) in 1/m. `epsilon0` is in F/m and `chi3`, the
+      isotropic Kerr term's coefficient, in m^2/V^2, zero for none. The transverse
+      extents are `spatial.n_x` and `spatial.n_y` (1 and 1 on the plane wave): a
+      crystal problem has the transverse grid and no separable operator. Disabled,
+      every field is empty or zero. */
+  struct Crystal {
+    bool enabled{};
+    double epsilon0{};
+    double chi3{};
+    std::vector<double> field_map;
+    std::vector<Complex> phi;
+    std::vector<Complex> prefactor;
+    std::vector<unsigned char> admitted;
+    std::vector<double> d_lab;
+    std::vector<double> column_weight;
+    std::vector<double> node_rate;
+    Shapes shapes;
+  };
+
   Dims dims;
   Grid grid;
   Spatial spatial;
@@ -407,6 +435,7 @@ struct Problem {
   Flow flow;
   Dispersive dispersive;
   Profile profile;
+  Crystal crystal;
   // How the workspace's CPU operations thread (solprop SEP 46): set by the caller,
   // refused when unset (`require_cpu_execution`).
   CpuExecution cpu_execution{};
@@ -697,6 +726,22 @@ struct Problem {
       fields::array("wavenumber", &G::wavenumber),
       fields::array("kperp_sq", &G::kperp_sq),
       fields::array("projection_inverse", &G::projection_inverse));
+}
+
+[[nodiscard]] constexpr auto describe(const Problem::Crystal* /*unused*/) {
+  using G = Problem::Crystal;
+  using E = fields::Extent;
+  return fields::table<G>(
+      "Problem.Crystal", fields::value("enabled", &G::enabled),
+      fields::value("epsilon0", &G::epsilon0), fields::value("chi3", &G::chi3),
+      fields::array("field_map", &G::field_map, E::of("n_modes"), E::fixed(3),
+                    E::fixed(2), E::of("n_omega")),
+      fields::array("phi", &G::phi, E::of("n_modes"), E::fixed(2), E::of("n_omega")),
+      fields::array("prefactor", &G::prefactor, E::of("n_omega")),
+      fields::array("admitted", &G::admitted, E::of("n_modes"), E::of("n_omega")),
+      fields::array("d_lab", &G::d_lab, E::fixed(3), E::fixed(6)),
+      fields::array("column_weight", &G::column_weight, E::of("n_modes")),
+      fields::array("node_rate", &G::node_rate, E::of("n_nodes")));
 }
 
 /** Whether `problem` runs on a compact CPU team (`CpuExecution::compact_threads`): one

@@ -131,6 +131,26 @@ def test_the_schemas_state_the_relations_a_transposed_table_breaks() -> None:
     }
 
 
+def test_the_crystal_group_states_the_axes_a_transposed_table_swaps() -> None:
+    """solprop SEP 8: the field map's component and branch axes, the tensor's (3, 6)."""
+    crystal = {
+        entry["name"]: entry for entry in _core.schemas()["Problem.Crystal"]["fields"]
+    }
+    assert crystal["field_map"]["extents"] == ["n_modes", "3", "2", "n_omega"]
+    assert crystal["d_lab"]["extents"] == ["3", "6"]
+    assert crystal["phi"]["extents"] == ["n_modes", "2", "n_omega"]
+    assert crystal["admitted"]["extents"] == ["n_modes", "n_omega"]
+    assert crystal["admitted"]["dtype"] == "bool"
+    assert [crystal[name]["extents"] for name in ("prefactor", "node_rate")] == [
+        ["n_omega"],
+        ["n_nodes"],
+    ]
+    # Bound with the declared rank: a flattened field map is refused on assignment.
+    group = _core.Problem.Crystal()
+    with pytest.raises(ValueError, match=r"crystal\.field_map must be a C-contiguous"):
+        group.field_map = np.zeros(4 * 3 * 2 * 5)
+
+
 # -- the converter -------------------------------------------------------------------
 
 
