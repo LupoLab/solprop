@@ -842,10 +842,6 @@ void require_crystal_absorbers(const Problem& problem) {
   if (absorber.in_stage && !crystal.temporal_in_stage && !collared)
     refuse("absorber.in_stage without crystal.temporal_in_stage needs a non-zero "
            "crystal.node_rate: every entry is zero");
-  // Not run yet: the split step is refused by name once the group is consistent. The
-  // in-stage absorbers (the collar, the temporal absorber inside each stage) run.
-  if (absorber.split_step)
-    refuse_feature("a split-step absorber", "absorber.split_step", "true");
 }
 
 // solprop SEP 8's crystal route (`Problem::Crystal`): what the crystal stage reads,

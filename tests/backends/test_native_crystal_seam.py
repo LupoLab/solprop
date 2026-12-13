@@ -797,15 +797,19 @@ def test_an_in_stage_temporal_absorber_is_built_and_runs_as_lowered():
     _runs(problem, request)
 
 
-def test_a_split_step_absorber_is_refused_as_lowered():
+def test_a_split_step_absorber_is_built_and_runs_as_lowered():
+    """The temporal absorber under the split scheme: its coarse rate, no in-stage
+    term, admitted by every check, and one finite trial."""
     problem, request = _assembled_with(
         "plane_wave", absorber=absorber(GRID), absorber_scheme="split_step"
     )
     native = _lowered(problem, request)
     assert native.absorber.split_step
     assert not native.absorber.in_stage
-    with pytest.raises(ValueError, match=re.escape("(absorber.split_step = true)")):
-        _core.Workspace(native)
+    assert not native.crystal.temporal_in_stage
+    assert native.absorber.coarse.size == problem.grids.n_t
+    _admitted_by_the_checks(native)
+    _runs(problem, request)
 
 
 def test_a_node_collar_is_built_and_runs_as_lowered():
@@ -875,17 +879,10 @@ def test_the_lowering_marks_an_in_stage_temporal_absorber(config: str, in_stage:
 
 
 def test_a_collar_beside_a_temporal_absorber_is_consistent():
-    """Both combined configurations pass every consistency check of the group: the
-    in-stage one is built, the split one stops at the refusal of the split step, a
-    feature the route does not run yet, and not at a "needs"."""
+    """Both combined configurations pass every check of the group and are built:
+    the collar in-stage beside the temporal absorber in-stage or split."""
     _admitted_by_the_checks(_lowered(*_absorbing("collar + temporal in-stage")))
-    native = _lowered(*_absorbing("collar + temporal split"))
-    with pytest.raises(
-        ValueError,
-        match=re.escape("a split-step absorber (absorber.split_step = true)"),
-    ) as caught:
-        _core.Workspace(native)
-    assert "needs" not in str(caught.value)
+    _admitted_by_the_checks(_lowered(*_absorbing("collar + temporal split")))
 
 
 def _written(native: Any, path: str, index: int, value: float) -> None:

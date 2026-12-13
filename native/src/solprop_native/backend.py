@@ -535,9 +535,10 @@ class NativeBackend:
                 flows=_resident_flows(settings.flows, stepper, device=_on_device()),
             )
         crossing = problem.split_crossing
-        if crossing is not None:
+        if crossing is not None and not isinstance(problem.route, CrystalRoute):
             # The split collar's walk-off bucket of each bin (solprop #440), bound by
-            # the first run whose monitor reads its crossing limit.
+            # the first run whose monitor reads its crossing limit. The crystal route
+            # runs no monitor, so its crossing limit clamps no step: none is passed.
             setup["occupancy"] = {
                 "buckets": np.ascontiguousarray(
                     crossing.buckets, dtype=np.uint8
@@ -1173,11 +1174,11 @@ def _refuse_crystal_route(
 ) -> None:
     """Refuse by name, in the user's terms, what the native crystal route does not run.
 
-    solprop SEP 8 section 11: a field grid's Runge-Kutta march on a CPU build, without
-    a split-step absorber and with the unweighted error norm; the in-stage absorbers
-    (a SpatialAbsorber's collar, a TemporalAbsorber under the nonlinear scheme) run. A
-    request's dense output, lattice, monitor and statistics are refused where it is
-    lowered (`_lowering.crystal_refusal`) and by the session.
+    solprop SEP 8 section 11: a field grid's Runge-Kutta march on a CPU build, with the
+    unweighted error norm; the absorbers (a SpatialAbsorber's collar, a
+    TemporalAbsorber under either scheme) run, a split's crossing limit passing no
+    occupancy (`_setup`). A request's dense output, lattice, monitor and statistics are
+    refused where it is lowered (`_lowering.crystal_refusal`) and by the session.
     """
     integrator = stepper.integrator
     envelope, multistep = _crystal_shared_refusals(problem, integrator)
@@ -1198,16 +1199,6 @@ def _refuse_crystal_route(
             stepper.controller.weights is not None,
             "a weighted error controller (PIController(weights=...)): solprop-native "
             "does not yet build it for this route; numpy_ref runs it",
-        ),
-        (
-            problem.responses.temporal_absorber is not None
-            and problem.responses.absorber_scheme == "split_step",
-            "a split-step TemporalAbsorber (the problem's absorber_scheme is "
-            "'split_step')",
-        ),
-        (
-            problem.split_crossing is not None,
-            "a split-step TemporalAbsorber's crossing limit (split_crossing is set)",
         ),
     )
     for refused, what in refusals:

@@ -6,7 +6,8 @@
 // upload of the field map, window and crop, the persistent plans, and the stages of
 // `CrystalSource::evaluate` -- `transverse`, `pack`, `to_time`, `contract`,
 // `to_frequency` and `crop` -- with the synthesis and projection over every column, and
-// the in-stage absorbers' term, `evaluate_absorber`, on its own volumes.
+// the in-stage absorbers' term, `evaluate_absorber`, on its own volumes, and the split
+// step, `apply_split`, on the same volumes with rows of its own.
 // The moves between the plane-major scratch and the chunk's rows take the free
 // route's traversals: host tiles, or a device's team-scratch tiles.
 
@@ -87,9 +88,27 @@ void require_crystal_source(const Problem& problem) {
            n_t, ", n_to = ", n_to, " and n_omega = ", n_omega);
   if (n_to % 2 != 0)
     refuse("the crystal source needs an even n_to, got n_to = ", n_to);
+  const auto& absorber = problem.absorber;
+  // The split step: its pack fills the whole coarse spectrum from the stored bins, the
+  // constructor reads its rate, and its rows are checked from the extents alone.
+  if (absorber.split_step) {
+    if (n_t % 2 != 0 || n_omega != n_t / 2 + 1)
+      refuse(
+          "the crystal source's split step needs an even n_t and n_omega = n_t / 2 + "
+          "1, got n_t = ",
+          n_t, " and n_omega = ", n_omega);
+    if (absorber.coarse.size() != n_t || !finite(absorber.coarse))
+      refuse("the crystal source's split step needs an absorber.coarse of n_t = ", n_t,
+             " finite values, got ", absorber.coarse.size());
+    const auto split_rows = checked_product(problem.dims.node_chunk, crystal_branches,
+                                            "crystal split rows");
+    require_allocation(checked_product(split_rows, n_omega, "crystal split rows"),
+                       sizeof(Complex), "crystal split rows");
+    require_allocation(checked_product(split_rows, n_t, "crystal split rows"),
+                       sizeof(double), "crystal split rows");
+  }
   // The absorber volumes: the scratch's rule (below), two volumes more. Checked from
   // the extents alone, before the tables' sizes are read.
-  const auto& absorber = problem.absorber;
   if (absorber.in_stage || absorber.split_step) {
     const auto volume = checked_product(nodes, n_omega, "crystal absorber volumes");
     const auto padded =
@@ -172,6 +191,7 @@ CrystalSource::CrystalSource(const Problem& problem)
   pack_scale_ = 1.0 / static_cast<double>(n_t_);
   const auto& crystal = problem.crystal;
   absorbing_ = problem.absorber.in_stage || problem.absorber.split_step;
+  split_ = problem.absorber.split_step;
   temporal_ = crystal.temporal_in_stage;
   collar_ = std::ranges::any_of(crystal.node_rate,
                                 [](const double rate) { return rate != 0.0; });
@@ -232,6 +252,19 @@ CrystalSource::CrystalSource(const Problem& problem)
                            [](const double rate) { return -0.5 * rate; });
     collar_factor_ = RealView("solprop_native.crystal.collar_factor", nodes_);
     upload(kernels_, collar_factor_, factor);
+  }
+  // The split's own rate, factor and rows: the factor is formed from each step's dz.
+  if (split_) {
+    const auto two_rows = chunk_ * crystal_branches;
+    split_response_ = kernel_pool_.get(CpuOperation::response, two_rows * n_t_, n_t_);
+    split_tail_response_ =
+        kernel_pool_.get(CpuOperation::response, tail * crystal_branches * n_t_, n_t_);
+    split_rate_ = RealView("solprop_native.crystal.split_rate", n_t_);
+    split_factor_ = RealView("solprop_native.crystal.split_factor", n_t_);
+    split_spectrum_ =
+        ComplexView2("solprop_native.crystal.split_spectrum", two_rows, n_t_ / 2 + 1);
+    split_time_ = RealView2("solprop_native.crystal.split_time", two_rows, n_t_);
+    upload(kernels_, split_rate_, problem.absorber.coarse);
   }
   kernels_.fence("solprop_native crystal upload");
 }
@@ -312,6 +345,21 @@ void CrystalSource::plan() {
                          absorber_tail_spectrum_, absorber_tail_time_,
                          absorber_tail_inverse_, absorber_tail_forward_);
   }
+  // The split's temporal pair over its own rows, for a full chunk and the short last
+  // one; planned after every other, so that their plans and spaces are unchanged.
+  if (split_) {
+    plan_split_rows(split_transforms_, split_spectrum_, split_time_, split_inverse_,
+                    split_forward_);
+    if (const auto tail = nodes_ % chunk_; tail != 0) {
+      const auto leading = std::make_pair(std::size_t{0}, tail * crystal_branches);
+      split_tail_spectrum_ = Kokkos::subview(split_spectrum_, leading, Kokkos::ALL());
+      split_tail_time_ = Kokkos::subview(split_time_, leading, Kokkos::ALL());
+      plan_split_rows(split_tail_transforms_, split_tail_spectrum_, split_tail_time_,
+                      split_tail_inverse_, split_tail_forward_);
+    }
+    graph::deep_copy(kernels_, split_spectrum_, Complex{});
+    graph::deep_copy(kernels_, split_time_, 0.0);
+  }
   // Planning may have overwritten the buffers it planned on.
   graph::deep_copy(kernels_, spectrum_, Complex{});
   graph::deep_copy(kernels_, time_, 0.0);
@@ -329,6 +377,22 @@ void CrystalSource::plan_absorber_rows(const std::size_t rows, ExecutionSpace& s
   spectrum = Kokkos::subview(spectrum_, leading, Kokkos::ALL());
   time = Kokkos::subview(time_, leading, Kokkos::ALL());
   space = fft_pool_.get(CpuOperation::fft, time.size(), n_to_);
+#if !defined(KOKKOS_ENABLE_CUDA) && !defined(KOKKOS_ENABLE_HIP)
+  seed_row_fft_wisdom(space, spectrum, time, KokkosFFT::Direction::backward);
+  seed_row_fft_wisdom(space, time, spectrum, KokkosFFT::Direction::forward);
+#endif
+  inverse = std::make_unique<InversePlan>(space, spectrum, time,
+                                          KokkosFFT::Direction::backward, axis);
+  forward = std::make_unique<ForwardPlan>(space, time, spectrum,
+                                          KokkosFFT::Direction::forward, axis);
+}
+
+void CrystalSource::plan_split_rows(ExecutionSpace& space, const ComplexView2& spectrum,
+                                    const RealView2& time,
+                                    std::unique_ptr<InversePlan>& inverse,
+                                    std::unique_ptr<ForwardPlan>& forward) {
+  constexpr int axis = -1;
+  space = fft_pool_.get(CpuOperation::fft, time.size(), n_t_);
 #if !defined(KOKKOS_ENABLE_CUDA) && !defined(KOKKOS_ENABLE_HIP)
   seed_row_fft_wisdom(space, spectrum, time, KokkosFFT::Direction::backward);
   seed_row_fft_wisdom(space, time, spectrum, KokkosFFT::Direction::forward);
@@ -449,6 +513,57 @@ void CrystalSource::absorber_chunk(const std::size_t first, const std::size_t co
                                             .first = first,
                                             .count = count,
                                             .collared = collar_});
+}
+
+void CrystalSource::apply_split(const double dz) {
+  if (!planned_)
+    throw std::logic_error("the crystal source has not been planned");
+  if (!split_)
+    throw std::logic_error(
+        "the crystal source has no split step: absorber.split_step is false");
+  // This step's factor, formed afresh: nothing of an earlier step's dz is kept.
+  launch::parallel_for(
+      "solprop_native.crystal.split_factor",
+      Kokkos::RangePolicy<ExecutionSpace>(kernels_, 0, n_t_),
+      CrystalSplitFactor{.rate = split_rate_, .factor = split_factor_, .dz = dz});
+  if (nodes_ > 1)
+    absorber_transverse(KokkosFFT::Direction::backward);
+  for (std::size_t first = 0; first < nodes_; first += chunk_)
+    split_chunk(first, std::min(chunk_, nodes_ - first));
+  if (nodes_ > 1)
+    absorber_transverse(KokkosFFT::Direction::forward);
+}
+
+// One chunk of the split: the pack at `1 / n_t` (every coarse bin of the chunk's rows
+// written), the unnormalised pair around the factor, and the copy back with no scale
+// and no collar. A short last chunk runs its own plans over its leading rows.
+void CrystalSource::split_chunk(const std::size_t first, const std::size_t count) {
+  const bool full = count == chunk_;
+  const auto& spectrum = full ? split_spectrum_ : split_tail_spectrum_;
+  const auto& time = full ? split_time_ : split_tail_time_;
+  const auto rows = count * crystal_branches;
+  const auto cells = absorber_cells();
+  general::crossing_for<false, false, true>(
+      "solprop_native.crystal.split_pack", kernels_, rows, n_omega_,
+      CrystalSplitPack{.spectrum = spectrum,
+                       .cells = cells,
+                       .first = first,
+                       .count = count,
+                       .scale = 1.0 / static_cast<double>(n_t_)});
+  graph::execute(full ? *split_inverse_ : *split_tail_inverse_, spectrum, time,
+                 KokkosFFT::Normalization::none);
+  cartesian_for("solprop_native.crystal.split_apply",
+                full ? split_response_ : split_tail_response_, rows, n_t_,
+                CrystalSplitApply{.time = time, .factor = split_factor_});
+  graph::execute(full ? *split_forward_ : *split_tail_forward_, time, spectrum,
+                 KokkosFFT::Normalization::none);
+  general::crossing_for("solprop_native.crystal.split_crop", kernels_, rows, n_omega_,
+                        CrystalAbsorberCrop{.spectrum = spectrum,
+                                            .cells = cells,
+                                            .collar = {},
+                                            .first = first,
+                                            .count = count,
+                                            .collared = false});
 }
 
 void CrystalSource::transverse(const KokkosFFT::Direction direction) {

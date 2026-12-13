@@ -1536,8 +1536,9 @@ void GeneralWorkspace::plan() {
   plan_transverse();
   // The crystal route runs none of the workspace's own temporal transforms: its
   // rows are empty (`allocate`), and a crystal stage dispatches before the modal
-  // stage that reads them (`evaluate_stage_source`). Raman and a split step are
-  // refused on it.
+  // stage that reads them (`evaluate_stage_source`). Raman is refused on it; its
+  // split step runs on the crystal source's own rows and plans, made in its `plan`
+  // above (`split_step` dispatches to `crystal_split_step`).
   if (problem_.crystal.enabled)
     return;
   constexpr int axis = -1;

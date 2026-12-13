@@ -14,8 +14,9 @@
 // 6.5: a node collar, or the temporal absorber inside each stage) a sibling pair runs
 // instead: the input also written at `1 / (n_x n_y)` into the absorber volumes, the
 // term formed beside the node pass (`CrystalSource::evaluate_absorber`), and the term
-// added on M beside the normalised polarisation, before `exp(-delta_i D)`. The
-// refusal of what the route does not run sits here too.
+// added on M beside the normalised polarisation, before `exp(-delta_i D)`. Under the
+// split scheme the temporal absorber acts once after each accepted step instead
+// (`crystal_split_step`). The refusal of what the route does not run sits here too.
 //
 // Part of trial.cpp's translation unit (included there, in order; never
 // compiled alone).
@@ -158,7 +159,66 @@ struct CrystalAbsorbingFinish {
   }
 };
 
+// The split step's input (`crystal_split_step`): at each (node, bin) both branches of
+// the state times `scale` (`1 / (n_x n_y)`) into the absorber volumes where M, and
+// exactly zero off it: the mask before the split.
+struct CrystalSplitInput {
+  ComplexView2 state;
+  ColumnMask admitted;
+  CrystalCells cells;
+  double scale{};
+
+  KOKKOS_INLINE_FUNCTION void operator()(const std::size_t node,
+                                         const std::size_t omega) const {
+    for (std::size_t j = 0; j < crystal_branches; ++j) {
+      const std::size_t column = node * crystal_branches + j;
+      cells(j, omega, node) =
+          admitted(column, omega) != 0U ? scale * state(column, omega) : Complex{};
+    }
+  }
+};
+
+// The split step's output: the volumes back into the state where M, and exactly zero
+// off it: the mask after the split, whose product in time spreads into every bin.
+struct CrystalSplitOutput {
+  ComplexView2 state;
+  ColumnMask admitted;
+  CrystalCells cells;
+
+  KOKKOS_INLINE_FUNCTION void operator()(const std::size_t node,
+                                         const std::size_t omega) const {
+    for (std::size_t j = 0; j < crystal_branches; ++j) {
+      const std::size_t column = node * crystal_branches + j;
+      state(column, omega) =
+          admitted(column, omega) != 0U ? cells(j, omega, node) : Complex{};
+    }
+  }
+};
+
 } // namespace
+
+// The split-step temporal absorber after an accepted step (solprop SEP 8 section 6.5;
+// the reference's `NumpyWorkspace.finish` and `_split`): the state masked by M into
+// the absorber volumes at `1 / (n_x n_y)`, the factor `exp(-0.5 * coarse(t) * dz)` at
+// every laboratory node (`CrystalSource::apply_split`), and back masked by M. At the
+// nodes, not at the stored columns: a column's spectrum is not a real signal's, so a
+// product in time taken per column would pair (omega, k) with (-omega, k).
+void GeneralWorkspace::crystal_split_step(const double dz, const ComplexView2& state) {
+  const auto nodes = problem_.spatial.n_x * problem_.spatial.n_y;
+  const auto cells = crystal_->absorber_cells();
+  const auto admitted = column_mask();
+  general::cartesian_for("solprop_native.crystal.split_input", execution_space_, nodes,
+                         problem_.dims.n_omega,
+                         CrystalSplitInput{.state = state,
+                                           .admitted = admitted,
+                                           .cells = cells,
+                                           .scale = crystal_->inverse_area_count()});
+  crystal_->apply_split(dz);
+  general::cartesian_for(
+      "solprop_native.crystal.split_output", execution_space_, nodes,
+      problem_.dims.n_omega,
+      CrystalSplitOutput{.state = state, .admitted = admitted, .cells = cells});
+}
 
 // `crystal_stage_input`, and both branches times `1 / (n_x n_y)` into the absorber
 // volumes: the in-stage term reads the laboratory amplitudes the node pass reads.

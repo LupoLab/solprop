@@ -21,7 +21,9 @@
 // `QuadraticContraction` and `CubicContraction` (one time sample) and
 // `CrystalContraction` (a chunk's samples in place, with or without the cubic); for the
 // in-stage absorbers' term (SEP 8 section 6.5), `CrystalAbsorberPack`,
-// `CrystalAbsorberRate`, `CrystalAbsorberCrop` and `CrystalCollar`.
+// `CrystalAbsorberRate`, `CrystalAbsorberCrop` and `CrystalCollar`; for the split-step
+// temporal absorber, `CrystalSplitFactor`, `CrystalSplitPack` and `CrystalSplitApply`
+// (its crop is `CrystalAbsorberCrop` without the collar).
 //
 // Functions: `require_crystal_source` refuses a problem the pass cannot execute.
 //
@@ -32,8 +34,9 @@
 // packs a node's spectrum onto the fine grid; the stage input carries `1 / (n_x n_y)`
 // and the prefactor the crop scale, so nothing is applied on the way back. The
 // absorbers' term packs with `1 / n_to` instead (it has no pad scale), its input
-// carries `1 / (n_x n_y)` too, and nothing is applied after. Every transform is
-// unnormalised.
+// carries `1 / (n_x n_y)` too, and nothing is applied after. The split step packs
+// with `1 / n_t` on the coarse grid, its input carries `1 / (n_x n_y)`, and nothing is
+// applied after. Every transform is unnormalised.
 
 #include "solprop_native/problem/problem.hpp"
 #include "solprop_native/runtime/cpu_execution.hpp"
@@ -65,11 +68,14 @@ inline constexpr std::size_t crystal_component_alignment = 4;
  * Refuse a crystal problem this pass cannot execute, naming the field and its value.
  *
  * Called by the constructor before any allocation: the group enabled on a field grid,
- * the transverse extents, the node chunk, the bytes of the absorber volumes (under
- * either absorber scheme), the crop, the time window and the tables at their extents,
- * finite; and the in-stage absorbers' rates the constructor reads: `node_rate` empty or
- * one finite value a node, an in-stage temporal absorber's `absorber.fine` of `n_to`
- * finite values, and `absorber.in_stage` beside either in-stage absorber.
+ * the transverse extents, the node chunk; under the split step an even `n_t` with
+ * `n_omega = n_t / 2 + 1` (its pack fills the whole coarse spectrum from the stored
+ * bins), an `absorber.coarse` of `n_t` finite values and the bytes of its rows; the
+ * bytes of the absorber volumes (under either absorber scheme), the crop, the time
+ * window and the tables at their extents, finite; and the in-stage absorbers' rates the
+ * constructor reads: `node_rate` empty or one finite value a node, an in-stage temporal
+ * absorber's `absorber.fine` of `n_to` finite values, and `absorber.in_stage` beside
+ * either in-stage absorber.
  */
 void require_crystal_source(const Problem& problem);
 
@@ -298,6 +304,48 @@ struct CrystalCollar {
   }
 };
 
+/** The split's field factor on the coarse grid, formed from one step's `dz`:
+    `factor(t) = exp(-0.5 * rate(t) * dz)` (`rate` and `factor`, n_t): the rate is a
+    power rate, the state amplitudes. */
+struct CrystalSplitFactor {
+  ConstRealView rate;
+  RealView factor;
+  double dz{};
+
+  KOKKOS_INLINE_FUNCTION void operator()(const std::size_t sample) const {
+    factor(sample) = Kokkos::exp(-0.5 * rate(sample) * dz);
+  }
+};
+
+/** The split's pack: a chunk's node spectra from the two branch volumes onto the coarse
+    spectrum rows, row `j * count + node` taking branch j, each bin times `scale`
+    (`1 / n_t`, the inverse transform's missing normalisation). Every coarse bin is a
+    stored bin (`n_omega = n_t / 2 + 1`, `require_crystal_source`), so every bin of the
+    row is written. */
+struct CrystalSplitPack {
+  Kokkos::View<Complex**, Layout, MemorySpace> spectrum;
+  CrystalCells cells;
+  std::size_t first{}, count{};
+  double scale{};
+
+  KOKKOS_INLINE_FUNCTION void operator()(const std::size_t row,
+                                         const std::size_t bin) const {
+    spectrum(row, bin) = scale * cells(row / count, bin, first + row % count);
+  }
+};
+
+/** The split on a chunk's coarse time rows, in place: each sample times its factor
+    (`factor`, n_t, `CrystalSplitFactor`). */
+struct CrystalSplitApply {
+  Kokkos::View<double**, Layout, MemorySpace> time;
+  ConstRealView factor;
+
+  KOKKOS_INLINE_FUNCTION void operator()(const std::size_t row,
+                                         const std::size_t sample) const {
+    time(row, sample) *= factor(sample);
+  }
+};
+
 /**
  * The crystal route's node pass on one stage's field.
  *
@@ -321,8 +369,15 @@ struct CrystalCollar {
  * pass's buffers, their first `2 * count` rows, with plans of its own over them; the
  * transverse plans are the node pass's.
  *
- * Every View and plan is allocated at construction and in `plan`; `evaluate` and
- * `evaluate_absorber` allocate nothing.
+ * The split-step temporal absorber (SEP 8 section 6.5), `apply_split`, runs on the
+ * same branch volumes once per accepted step: the backward transverse transform, then
+ * per chunk of nodes the pack onto the coarse spectrum with `1 / n_t`, the
+ * complex-to-real transform, the product with `exp(-0.5 * coarse(t) * dz)`, the
+ * real-to-complex transform and the copy back; last the forward transverse transform.
+ * Its rows, plans, rate and factor are its own; the node collar does not act there.
+ *
+ * Every View and plan is allocated at construction and in `plan`; `evaluate`,
+ * `evaluate_absorber` and `apply_split` allocate nothing.
  */
 class CrystalSource {
 public:
@@ -355,6 +410,15 @@ public:
       an in-stage temporal absorber. */
   void evaluate_absorber();
 
+  /** The split's factor on the absorber volumes, in place. In: both branches at the
+      stored columns times `1 / (n_x n_y)`, zero off M. Out: the stored columns after
+      `exp(-0.5 * coarse(t) * dz)` at every node, no scale left to apply, not yet
+      masked. The factor is formed from this call's `dz`; nothing is kept between calls.
+      Needs the split step. */
+  void apply_split(double dz);
+
+  /** Whether the temporal absorber acts as a split step: `absorber.split_step`. */
+  [[nodiscard]] bool split() const noexcept { return split_; }
   /** Whether the absorber volumes are held: `absorber.in_stage || absorber.split_step`.
       Not the reference's `absorbing` (in-stage only): the split step uses them too. */
   [[nodiscard]] bool holds_absorber_volumes() const noexcept { return absorbing_; }
@@ -436,7 +500,7 @@ private:
   std::size_t n_omega_{}, n_t_{}, n_to_{}, n_x_{}, n_y_{}, nodes_{}, chunk_{};
   std::size_t plane_{}, stride_{};
   double inverse_area_{}, pack_scale_{};
-  bool cubic_{}, planned_{}, absorbing_{}, temporal_{}, collar_{};
+  bool cubic_{}, planned_{}, absorbing_{}, temporal_{}, collar_{}, split_{};
   QuadraticContraction quadratic_;
   CubicContraction cubic_term_;
   // The owner's record (`Problem::cpu_execution`), copied at construction.
@@ -466,13 +530,30 @@ private:
   RealView2 absorber_time_, absorber_tail_time_;
   std::unique_ptr<InversePlan> absorber_inverse_, absorber_tail_inverse_;
   std::unique_ptr<ForwardPlan> absorber_forward_, absorber_tail_forward_;
+  // The split step's: its rate kernel and temporal pair's spaces (a full chunk and the
+  // short last one), the coarse rate and the factor (n_t), and its rows, `(2 * chunk,
+  // n_t / 2 + 1)` complex and `(2 * chunk, n_t)` real, with the leading `2 * tail` rows
+  // and their plans for a short last chunk.
+  ExecutionSpace split_response_, split_tail_response_, split_transforms_,
+      split_tail_transforms_;
+  RealView split_rate_, split_factor_;
+  ComplexView2 split_spectrum_, split_tail_spectrum_;
+  RealView2 split_time_, split_tail_time_;
+  std::unique_ptr<InversePlan> split_inverse_, split_tail_inverse_;
+  std::unique_ptr<ForwardPlan> split_forward_, split_tail_forward_;
   // The absorber term's temporal plans over `rows` leading rows of the node buffers.
   void plan_absorber_rows(std::size_t rows, ExecutionSpace& space,
                           ComplexView2& spectrum, RealView2& time,
                           std::unique_ptr<InversePlan>& inverse,
                           std::unique_ptr<ForwardPlan>& forward);
+  // The split's temporal plans over its rows (a full chunk's, or the leading rows of a
+  // short last chunk).
+  void plan_split_rows(ExecutionSpace& space, const ComplexView2& spectrum,
+                       const RealView2& time, std::unique_ptr<InversePlan>& inverse,
+                       std::unique_ptr<ForwardPlan>& forward);
   void absorber_transverse(KokkosFFT::Direction direction);
   void absorber_chunk(std::size_t first, std::size_t count);
+  void split_chunk(std::size_t first, std::size_t count);
 };
 
 } // namespace solprop_native

@@ -432,6 +432,9 @@ public:
   // and the finish adding the term on the sample mask M.
   void crystal_stage_input_absorbing(std::size_t stage, double dz);
   void crystal_finish_absorbing(std::size_t stage);
+  // The split-step temporal absorber after an accepted step, at the laboratory nodes,
+  // masked by M before and after (`split_step` dispatches here for a crystal problem).
+  void crystal_split_step(double dz, const ComplexView2& state);
   // Refuse, naming `feature`, what the crystal route does not run (SEP 8 section 11).
   void refuse_on_crystal(std::string_view feature) const;
   void seed_free_wisdom();

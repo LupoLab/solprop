@@ -1556,4 +1556,408 @@ TEST(Crystal, AbsorberVolumesTooLargeAreRefusedByName) {
                        "crystal.node_rate: yes");
 }
 
+// -- the split step (SEP 8 section 6.5) ----------------------------------------------
+
+// A problem with the temporal absorber split after each step, as solprop lowers it:
+// the split flag, the rate on the coarse grid and a node rate of zeros. With a non-zero
+// `node_rate` the collar is in-stage beside it (`absorber.in_stage`, a fine rate of
+// zeros).
+native::Problem split_problem(const Shape& shape, const std::vector<double>& coarse,
+                              const std::vector<double>& node_rate = {}) {
+  auto problem = crystal_problem(shape, Tensor{}, 0.0);
+  const auto nodes = shape.n_x * shape.n_y;
+  problem.absorber.split_step = true;
+  problem.absorber.coarse = coarse;
+  problem.crystal.node_rate =
+      node_rate.empty() ? std::vector<double>(nodes, 0.0) : node_rate;
+  if (std::ranges::any_of(node_rate, [](const double rate) { return rate != 0.0; })) {
+    problem.absorber.in_stage = true;
+    problem.absorber.fine.assign(shape.n_to, 0.0);
+  }
+  return problem;
+}
+
+// One split of `lab` (row `column * 2 + branch`) over `dz`: written into the volumes
+// at `1 / (n_x n_y)`, split, read back.
+std::vector<Value> split_of(const native::Problem& problem,
+                            const std::vector<Value>& lab, const double dz) {
+  native::CrystalSource source(problem);
+  source.plan();
+  write_absorber(source, problem, lab);
+  source.apply_split(dz);
+  return read_absorber(source, problem);
+}
+
+// solprop's split (`NumpyWorkspace._split`, free branch, before its mask) as direct
+// sums in the reference's order and normalisation: `ifft2` with 1/(n_x n_y); per node,
+// `irfft` onto n_t samples with 1/n_t (the real parts of the zero and Nyquist bins),
+// times exp(-0.5 coarse(t) dz), a raw `rfft`; a raw `fft2`. `at_nodes = false` is the
+// stored-column shortcut: the same product on each stored column, no transverse pair.
+std::vector<Value> reference_split(const native::Problem& problem,
+                                   const std::vector<Value>& lab, const double dz,
+                                   const bool at_nodes = true) {
+  const auto n_x = problem.spatial.n_x;
+  const auto n_y = problem.spatial.n_y;
+  const auto nodes = n_x * n_y;
+  const auto n_omega = problem.dims.n_omega;
+  const auto n_t = problem.dims.n_t;
+  const auto& rate = problem.absorber.coarse;
+  const auto transverse_phase = [&](const std::size_t c, const std::size_t n,
+                                    const double sign) {
+    const double turns =
+        static_cast<double>(((c % n_x) * (n % n_x)) % n_x) / static_cast<double>(n_x) +
+        static_cast<double>(((c / n_x) * (n / n_x)) % n_y) / static_cast<double>(n_y);
+    return std::polar(1.0, sign * kTwoPi * turns);
+  };
+  const auto temporal_phase = [&](const std::size_t q, const std::size_t t,
+                                  const double sign) {
+    return std::polar(1.0, sign * kTwoPi * static_cast<double>((q * t) % n_t) /
+                               static_cast<double>(n_t));
+  };
+  std::vector<Value> spectrum(2 * nodes * n_omega);
+  for (std::size_t j = 0; j < 2; ++j)
+    for (std::size_t n = 0; n < nodes; ++n)
+      for (std::size_t w = 0; w < n_omega; ++w) {
+        Value value{};
+        if (at_nodes) {
+          for (std::size_t c = 0; c < nodes; ++c)
+            value += lab[(2 * c + j) * n_omega + w] * transverse_phase(c, n, 1.0);
+          value /= static_cast<double>(nodes);
+        } else {
+          value = lab[(2 * n + j) * n_omega + w];
+        }
+        spectrum[(j * nodes + n) * n_omega + w] = value;
+      }
+  std::vector<Value> split(spectrum.size());
+  for (std::size_t j = 0; j < 2; ++j)
+    for (std::size_t n = 0; n < nodes; ++n) {
+      const auto at = [&](const std::size_t w) {
+        return spectrum[(j * nodes + n) * n_omega + w];
+      };
+      std::vector<double> signal(n_t);
+      for (std::size_t t = 0; t < n_t; ++t) {
+        double sum = 0.0;
+        for (std::size_t w = 0; w < n_omega; ++w) {
+          if (w == 0 || 2 * w == n_t)
+            sum += at(w).real() * temporal_phase(w, t, 1.0).real();
+          else
+            sum += 2.0 * (at(w) * temporal_phase(w, t, 1.0)).real();
+        }
+        signal[t] = std::exp(-0.5 * rate[t] * dz) * (sum / static_cast<double>(n_t));
+      }
+      for (std::size_t w = 0; w < n_omega; ++w) {
+        Value value{};
+        for (std::size_t t = 0; t < n_t; ++t)
+          value += signal[t] * temporal_phase(w, t, -1.0);
+        split[(j * nodes + n) * n_omega + w] = value;
+      }
+    }
+  std::vector<Value> result(lab.size());
+  for (std::size_t c = 0; c < nodes; ++c)
+    for (std::size_t j = 0; j < 2; ++j)
+      for (std::size_t w = 0; w < n_omega; ++w) {
+        Value value{};
+        if (at_nodes) {
+          for (std::size_t n = 0; n < nodes; ++n)
+            value +=
+                split[(j * nodes + n) * n_omega + w] * transverse_phase(c, n, -1.0);
+        } else {
+          value = split[(j * nodes + c) * n_omega + w];
+        }
+        result[(2 * c + j) * n_omega + w] = value;
+      }
+  return result;
+}
+
+// The split's budget, relative to the peak, fixed before any run: 32 eps per level of
+// its transforms (n_t and both transverse axes) and gamma(4) for the factor and its
+// product (`crystal_rows.split_budget`), plus the direct sums' gamma(2 n_x n_y +
+// n_omega + n_t + 40).
+double split_bound(const native::Problem& problem) {
+  return 32.0 * kEpsilon *
+             static_cast<double>(ceil_log2(problem.dims.n_t) +
+                                 ceil_log2(problem.spatial.n_x) +
+                                 ceil_log2(problem.spatial.n_y)) +
+         gamma(4) +
+         gamma(2 * problem.dims.n_nodes + problem.dims.n_omega + problem.dims.n_t + 40);
+}
+
+// A plane wave with one coarse bin m in each branch and a constant rate r0: the split
+// is exp(-0.5 r0 dz) times the input. Derivation: the pack writes A / n_t at bin m,
+// the unnormalised complex-to-real transform gives (2 / n_t) Re(A e^{i theta}), the
+// factor scales it, and the raw forward transform returns n_t times each exponential's
+// coefficient. A pack scale of 1/n_to would give half of it (n_to = 2 n_t), a missing
+// half exp(-r0 dz), a dz of one exp(-0.5 r0). Bound, fixed before the run: split_bound.
+TEST(Crystal, TheSplitOfOneFrequencyIsTheHandValue) {
+  const Shape shape{.n_x = 1, .n_y = 1, .n_t = 32, .n_to = 64, .chunk = 1};
+  const std::size_t m = 5;
+  const double r0 = 3.5;
+  const double dz = 0.2;
+  const auto problem = split_problem(shape, std::vector<double>(shape.n_t, r0));
+  const auto n_omega = problem.dims.n_omega;
+  ASSERT_LT(m, n_omega - 1);
+  const Value first = std::polar(2.0, 0.4);
+  const Value second = std::polar(0.7, -1.9);
+  std::vector<Value> lab(2 * n_omega);
+  lab[m] = first;
+  lab[n_omega + m] = second;
+  const double factor = std::exp(-0.5 * r0 * dz);
+  std::vector<Value> expected(lab.size());
+  expected[m] = factor * first;
+  expected[n_omega + m] = factor * second;
+  const auto result = split_of(problem, lab, dz);
+  const double scale = peak(expected);
+  const double bound = split_bound(problem);
+  // Premise: each fault named above moves the result by more than a thousand bounds.
+  ASSERT_GT(std::abs(std::exp(-r0 * dz) - factor) * std::abs(first),
+            1000.0 * bound * scale);
+  ASSERT_GT(std::abs(std::exp(-0.5 * r0) - factor) * std::abs(first),
+            1000.0 * bound * scale);
+  const double deviation = max_deviation(result, expected);
+  EXPECT_LE(deviation, bound * scale);
+  std::cout << "[ measured ] split of one frequency: " << deviation / scale
+            << " of the peak, bound " << bound << '\n';
+}
+
+// The split's product is taken at each node, not at each stored column: on a line of
+// 16 nodes with a k-asymmetric input and a time-dependent rate the split is the
+// per-node direct sums', and the stored-column shortcut (a column's spectrum completed
+// as a real signal pairs +omega at k with -omega at k, not at -k) differs from it by
+// more than a thousand bounds, the premise asserted. Bound, fixed before the run:
+// split_bound, relative to the peak.
+TEST(Crystal, TheSplitActsAtTheNodeNotTheColumn) {
+  const Shape shape{.n_x = 16, .n_y = 1, .n_t = 16, .n_to = 32, .chunk = 5};
+  const double dz = 0.5;
+  const auto problem = split_problem(shape, varying_rate(shape.n_t, 1.3));
+  const auto lab = lab_fill(problem);
+  const auto n_omega = problem.dims.n_omega;
+  // Premise: the input is not symmetric in k (branch 0 of k = +1 and -1 at bin 1).
+  ASSERT_NE(lab[(std::size_t{2} * 1) * n_omega + 1],
+            lab[(std::size_t{2} * 15) * n_omega + 1]);
+  const auto at_nodes = reference_split(problem, lab, dz);
+  const auto per_column = reference_split(problem, lab, dz, false);
+  const double scale = peak(at_nodes);
+  const double bound = split_bound(problem);
+  ASSERT_GT(max_deviation(per_column, at_nodes), 1000.0 * bound * scale);
+  const auto result = split_of(problem, lab, dz);
+  const double deviation = max_deviation(result, at_nodes);
+  const double other = max_deviation(result, per_column);
+  EXPECT_LE(deviation, bound * scale);
+  EXPECT_GT(other, 1000.0 * bound * scale);
+  std::cout << "[ measured ] split at the nodes: " << deviation / scale
+            << " of the peak, per column " << other / scale << ", bound " << bound
+            << '\n';
+}
+
+// Chunks of seven against one chunk of every node, on 16 and on 108 nodes, a collar
+// in-stage beside the split: the node pass and the collar's term run first in both, so
+// that the node rows and the volumes hold their values when the split starts. Bound,
+// fixed before the run, relative to the peak: each side's temporal pair, 32 eps per
+// level of n_t, twice. The node pass after the split keeps its bits (a source with no
+// absorber gives them).
+TEST(Crystal, TheSplitWithATailChunkIsTheOneChunkSplit) {
+  for (const auto& [n_x, n_y] : {std::pair<std::size_t, std::size_t>{16, 1},
+                                 std::pair<std::size_t, std::size_t>{9, 12}}) {
+    const std::size_t nodes = n_x * n_y;
+    const Shape whole{.n_x = n_x, .n_y = n_y, .n_t = 16, .n_to = 32, .chunk = nodes};
+    std::vector<double> node_rate(nodes);
+    for (std::size_t n = 0; n < nodes; ++n)
+      node_rate[n] = 1.0 + fill(n + 9, 0.9);
+    Tensor d{};
+    for (std::size_t index = 0; index < d.size(); ++index)
+      d[index] = fill(index + 31, 0.8);
+    auto problem = split_problem(whole, varying_rate(whole.n_t, 0.6), node_rate);
+    problem.crystal.d_lab.assign(d.begin(), d.end());
+    problem.crystal.chi3 = 6.0;
+    const auto lab = lab_fill(problem);
+    const double dz = 0.7;
+    // The node pass, the collar's term and then the split; the node pass again.
+    const auto run = [&](const native::Problem& chunked) {
+      native::CrystalSource source(chunked);
+      source.plan();
+      const auto view = upload_lab(chunked, lab);
+      source.synthesise(view);
+      source.evaluate();
+      write_absorber(source, chunked, lab);
+      source.evaluate_absorber();
+      write_absorber(source, chunked, lab);
+      source.apply_split(dz);
+      const auto after_split = read_absorber(source, chunked);
+      source.synthesise(view);
+      source.evaluate();
+      return std::pair{after_split, read_scratch(source, chunked)};
+    };
+    const auto [expected, whole_scratch] = run(problem);
+    const double scale = peak(expected);
+    ASSERT_GT(scale, 0.0);
+    const double bound =
+        2.0 * 32.0 * kEpsilon * static_cast<double>(ceil_log2(whole.n_t));
+    auto chunked = problem;
+    chunked.dims.node_chunk = 7;
+    ASSERT_NE(nodes % 7, 0U);
+    const auto [split, scratch] = run(chunked);
+    const double deviation = max_deviation(split, expected);
+    EXPECT_LE(deviation, bound * scale) << nodes << " nodes";
+    // And the direct sums' split.
+    const double direct = max_deviation(split, reference_split(problem, lab, dz));
+    EXPECT_LE(direct, split_bound(problem) * scale) << nodes << " nodes";
+    const auto keeps_its_bits = [&lab](const std::vector<Value>& after,
+                                       native::Problem plain) {
+      plain.absorber = {};
+      plain.crystal.temporal_in_stage = false;
+      plain.crystal.node_rate.clear();
+      const auto clean = evaluated(plain, lab);
+      ASSERT_EQ(after.size(), clean.size());
+      for (std::size_t index = 0; index < clean.size(); ++index) {
+        ASSERT_EQ(after[index].real(), clean[index].real()) << index;
+        ASSERT_EQ(after[index].imag(), clean[index].imag()) << index;
+      }
+    };
+    keeps_its_bits(whole_scratch, problem);
+    keeps_its_bits(scratch, chunked);
+    std::cout << "[ measured ] split tail chunk on " << nodes
+              << " nodes: " << deviation / scale << " of the peak, direct "
+              << direct / scale << ", bound " << bound << '\n';
+  }
+}
+
+// Two splits of different steps each form their own factor: dz then 3 dz on a line of
+// 16 nodes is the reference's split of dz then of 3 dz (which telescope to one of
+// 4 dz), and differs by more than a thousand bounds from two splits of dz (a factor
+// formed once and kept), the premise asserted. Between the two the volumes are written
+// again at 1 / (n_x n_y), as the workspace writes them. Bound, fixed before the run:
+// twice split_bound, relative to the peak.
+TEST(Crystal, TwoSplitsOfDifferentStepsUseTheirOwnFactor) {
+  const Shape shape{.n_x = 16, .n_y = 1, .n_t = 16, .n_to = 32, .chunk = 5};
+  const double dz1 = 0.25;
+  const double dz2 = 3.0 * dz1;
+  const auto problem = split_problem(shape, varying_rate(shape.n_t, 1.1));
+  const auto lab = lab_fill(problem);
+  const auto expected =
+      reference_split(problem, reference_split(problem, lab, dz1), dz2);
+  const auto kept = reference_split(problem, reference_split(problem, lab, dz1), dz1);
+  const double scale = peak(expected);
+  const double bound = 2.0 * split_bound(problem);
+  ASSERT_GT(max_deviation(kept, expected), 1000.0 * bound * scale);
+  native::CrystalSource source(problem);
+  source.plan();
+  write_absorber(source, problem, lab);
+  source.apply_split(dz1);
+  const auto middle = read_absorber(source, problem);
+  write_absorber(source, problem, middle);
+  source.apply_split(dz2);
+  const auto result = read_absorber(source, problem);
+  const double deviation = max_deviation(result, expected);
+  const double telescoped =
+      max_deviation(result, reference_split(problem, lab, dz1 + dz2));
+  EXPECT_LE(deviation, bound * scale);
+  EXPECT_LE(telescoped, bound * scale);
+  std::cout << "[ measured ] two splits: " << deviation / scale << " of the peak, "
+            << telescoped / scale << " from one of their sum, bound " << bound << '\n';
+}
+
+// A split allocates nothing: one unmeasured split first, as
+// AnEvaluationAllocatesNothing, whose note on a device's zero-byte team-scratch events
+// applies here too. On 9 x 12 nodes in chunks of seven (a tail chunk).
+TEST(Crystal, ASplitAllocatesNothing) {
+  const Shape shape{.n_x = 9, .n_y = 12, .n_t = 16, .n_to = 32, .chunk = 7};
+  const auto problem = split_problem(shape, varying_rate(shape.n_t, 0.5));
+  native::CrystalSource source(problem);
+  source.plan();
+  write_absorber(source, problem, lab_fill(problem));
+  source.apply_split(0.3);
+  Kokkos::fence();
+  ToolCapture capture;
+  {
+    const Kokkos::View<double*> probe("test.crystal.probe", 1);
+  }
+  ASSERT_EQ(allocated.size(), 1U);
+  ASSERT_EQ(allocated.front().label, "test.crystal.probe");
+  allocated.clear();
+  for (const double dz : {0.4, 0.9})
+    source.apply_split(dz);
+  Kokkos::fence();
+  std::size_t holding = 0;
+  std::size_t empty = 0;
+  for (const auto& [label, bytes] : allocated) {
+    if (bytes > 0)
+      ++holding;
+    else if (label == "Kokkos::CudaSpace::TeamScratchMemory" ||
+             label == "Kokkos::HIPSpace::TeamScratchMemory")
+      ++empty;
+  }
+  EXPECT_EQ(holding, 0U) << "allocations of at least one byte:\n" << allocation_list();
+  EXPECT_EQ(holding + empty, allocated.size())
+      << "zero-byte allocations under another label:\n"
+      << allocation_list();
+  for (const char* label :
+       {"solprop_native.crystal.split_factor", "solprop_native.crystal.split_pack",
+        "solprop_native.crystal.split_apply", "solprop_native.crystal.split_crop"})
+    EXPECT_TRUE(launched(label)) << label;
+  std::cout << "[ measured ] split allocations in two splits: " << allocated.size()
+            << " (" << empty << " zero-byte team scratch)\n";
+}
+
+// The split fills the whole coarse spectrum from the stored bins: a problem whose
+// n_omega is not n_t / 2 + 1, or whose n_t is odd, is refused by name, and so is a
+// coarse rate the constructor could not read and split rows too large to allocate. A
+// hand-built problem: an assembled one holds a field grid's n_omega = n_t / 2 + 1 and
+// a coarse rate of n_t values (the workspace's checks), and its field map and tables
+// at their extents, which no allocation of the rows' size could hold.
+TEST(Crystal, ASplitOnACroppedCoarseSpectrumIsRefusedByName) {
+  const Shape shape{.n_x = 3, .n_y = 2, .n_t = 16, .n_to = 32, .chunk = 4};
+  const auto base = split_problem(shape, varying_rate(shape.n_t, 1.0));
+  EXPECT_NO_THROW(native::require_crystal_source(base));
+  const auto refused = [](const native::Problem& problem, const std::string& name) {
+    try {
+      native::require_crystal_source(problem);
+    } catch (const std::invalid_argument& error) {
+      EXPECT_NE(std::string(error.what()).find(name), std::string::npos)
+          << error.what();
+      return;
+    }
+    ADD_FAILURE() << "no refusal naming " << name;
+  };
+  auto cropped = base;
+  cropped.dims.n_omega = shape.n_t / 2;
+  refused(cropped, "split step needs an even n_t and n_omega = n_t / 2 + 1, got "
+                   "n_t = 16 and n_omega = 8");
+  // Without the split the same extents fail later, at the crop, not at that rule.
+  auto plain = cropped;
+  plain.absorber = {};
+  refused(plain, "crop_index");
+  auto odd = base;
+  odd.dims.n_t = shape.n_t + 1;
+  odd.absorber.coarse.push_back(1.0);
+  ASSERT_EQ(odd.dims.n_omega, odd.dims.n_t / 2 + 1);
+  refused(odd, "split step needs an even n_t and n_omega = n_t / 2 + 1, got "
+               "n_t = 17 and n_omega = 9");
+  auto short_rate = base;
+  short_rate.absorber.coarse.pop_back();
+  refused(short_rate, "split step needs an absorber.coarse of n_t = 16 finite values, "
+                      "got 15");
+  auto nan_rate = base;
+  nan_rate.absorber.coarse[3] = std::numeric_limits<double>::quiet_NaN();
+  refused(nan_rate, "split step needs an absorber.coarse of n_t = 16 finite values, "
+                    "got 16");
+  EXPECT_THROW(native::CrystalSource{cropped}, std::invalid_argument);
+  // 2^60 nodes in one chunk: the split's rows, 2 * 2^60 * 5 complex values, overflow
+  // a size_t of bytes, checked before the absorber volumes'.
+  auto huge = split_problem(Shape{.n_x = 3, .n_y = 2, .n_t = 8, .n_to = 16, .chunk = 4},
+                            varying_rate(8, 1.0));
+  huge.spatial.n_x = std::size_t{1} << 30U;
+  huge.spatial.n_y = std::size_t{1} << 30U;
+  const std::size_t nodes = std::size_t{1} << 60U;
+  huge.dims.n_modes = nodes;
+  huge.dims.n_nodes = nodes;
+  huge.dims.node_chunk = nodes;
+  try {
+    native::require_crystal_source(huge);
+    ADD_FAILURE() << "no refusal of the split rows";
+  } catch (const std::length_error& error) {
+    EXPECT_NE(std::string(error.what()).find("crystal split rows"), std::string::npos)
+        << error.what();
+  }
+}
+
 } // namespace

@@ -139,15 +139,23 @@ def test_each_row_s_rungs_are_within_their_bounds(row: Row, record_property):
 
 @dataclasses.dataclass(frozen=True)
 class _Trial:
-    """One embedded step's outputs: the norm, the end state and the stages."""
+    """One embedded step's outputs: the norm, the end state and the stages.
+
+    ``finished`` is the end state after the accepted step's boundary treatments (the
+    mask, and a split-step absorber with the mask after it).
+    """
 
     norm: float
     advanced: np.ndarray
     stages: list[np.ndarray]
+    finished: np.ndarray
 
 
 def _reference_trial(built: Built, launch: np.ndarray, dz: float) -> _Trial:
-    """The reference's Runge-Kutta trial from `launch` over `dz`, its end unfinished."""
+    """The reference's Runge-Kutta trial from `launch` over `dz`, its end unfinished.
+
+    Its end finished too, as the reference's workspace finishes an accepted step.
+    """
     reference = NumpyRefBackend(
         built.problem, built.run_request, grid=built.grid, options=built.options
     )
@@ -155,10 +163,13 @@ def _reference_trial(built: Built, launch: np.ndarray, dz: float) -> _Trial:
         load_reference(reference, launch)
         engine = reference._runge_kutta(reference.workspace)  # pyright: ignore[reportPrivateUsage]
         norm = float(engine.trial(0.0, dz))
+        advanced = np.asarray(engine.trial_state)
+        finished, _ = reference.workspace.finish(advanced, dz)
         return _Trial(
             norm,
-            np.asarray(engine.trial_state),
+            advanced,
             [np.asarray(stage) for stage in engine.stages],
+            np.asarray(finished),
         )
     finally:
         reference.close()
@@ -186,7 +197,7 @@ def _native_trial(built: Built, launch: np.ndarray, dz: float) -> _Trial:
         ]
         _testing.finish(state, dz)
         advanced = np.asarray(_testing.field(state)).reshape(problem.shape)
-        return _Trial(norm, advanced, stages)
+        return _Trial(norm, advanced, stages, advanced)
     finally:
         native.close()
 
@@ -201,13 +212,19 @@ def test_one_embedded_step_is_the_reference_s(row: Row, record_property):
 
 
 def check_embedded_step(
-    row: Row, record_property: Any, *, resolution: float = 1e-6
+    row: Row,
+    record_property: Any,
+    *,
+    resolution: float = 1e-6,
+    finished: bool = False,
 ) -> None:
     """Assert one trial's solution, error estimate and norm are the reference's.
 
     Each stage is at most seven evaluations from the state, so it departs from the
     reference's by at most ``b = field_bound(1)`` of the stages' peak ``K``. The
-    solution is compared as the ``one_step`` rung is, at ``b`` of its peak. The error
+    solution is compared as the ``one_step`` rung is, at ``b`` of its peak: native's
+    finished end against the reference's end as its trial leaves it, or, when
+    `finished`, as its finish leaves it (a split-step absorber acts there). The error
     estimate ``sum e_i k_i`` departs by at most ``b K sum |e_i|``. The norm
     ``||P dz sum e_i k_i||_M / s`` departs by the estimate's departure carried to the
     end (``|P| <= 1``, ``Re D <= 0``), at most ``sqrt(N_M)`` times its peak, over the
@@ -255,7 +272,8 @@ def check_embedded_step(
     )
     # The norm's bound leaves it meaning: far below the norm itself.
     assert norm_bound < resolution * reference.norm
-    solution = parity_ladder.peak_departure(ours.advanced, reference.advanced)
+    expected = reference.finished if finished else reference.advanced
+    solution = parity_ladder.peak_departure(ours.advanced, expected)
     error = float(np.max(np.abs(ours_estimate - estimate))) / (spread * peak)
     norm = abs(ours.norm - reference.norm)
     record_property("solution measured", solution)
@@ -556,8 +574,9 @@ def test_a_weighted_controller_is_refused_in_the_user_s_terms():
     NumpyRefBackend(problem, asked).close()
 
 
-def test_a_split_step_absorber_is_refused_in_the_user_s_terms():
-    """Alone and beside a node collar: the split is refused by name."""
+def test_a_user_s_split_step_absorber_is_built_and_runs():
+    """Alone and beside a node collar: the split is built and its march is the
+    reference's, within ``field_bound(8)``, each on its eight steps."""
     from backends.test_native_crystal_seam import _assembled_with  # noqa: PLC0415
 
     split = _assembled_with(
@@ -571,10 +590,13 @@ def test_a_split_step_absorber_is_refused_in_the_user_s_terms():
         spatial_absorber=SpatialAbsorber(),
     )
     for problem, request in (split, collared):
-        with pytest.raises(
-            BackendError, match=r"does not run a split-step TemporalAbsorber"
-        ):
-            NativeBackend(problem, request)
+        # Premise: the split scheme with its crossing limit.
+        assert crystal_rows.split_absorber(problem)
+        assert problem.split_crossing is not None
+        ours = final_field(NativeBackend(problem, request), problem, owns=True)
+        theirs = final_field(NumpyRefBackend(problem, request), problem, owns=True)
+        bound = crystal_rows.field_bound(8, Built(problem, request, GRID))
+        assert parity_ladder.peak_departure(ours, theirs) <= bound
 
 
 def test_a_user_s_in_stage_absorbers_are_built_and_run():
@@ -607,26 +629,6 @@ def test_a_user_s_in_stage_absorbers_are_built_and_run():
     )
     ended = final_field(NativeBackend(*collar), collar[0], owns=True)
     assert np.all(np.isfinite(ended)) and np.any(ended != 0.0)
-
-
-def test_a_split_crossing_is_refused_in_the_user_s_terms():
-    """A split crossing without its temporal absorber, so its own branch is reached.
-
-    The assembly sets ``split_crossing`` only beside a split-step TemporalAbsorber,
-    which is refused first; the problem here carries the crossing alone.
-    """
-    from backends.test_native_crystal_seam import _assembled_with  # noqa: PLC0415
-
-    split, _ = _assembled_with(
-        "plane_wave", absorber=build_absorber(GRID), absorber_scheme="split_step"
-    )
-    problem, request = _plane_wave()
-    crossed = dataclasses.replace(problem, split_crossing=split.split_crossing)
-    # Premise: the crossing alone, without the absorber the other branch names.
-    assert crossed.split_crossing is not None
-    assert crossed.responses.temporal_absorber is None
-    with pytest.raises(BackendError, match=r"does not run a split-step"):
-        NativeBackend(crossed, request)
 
 
 def _observation(request: RunRequest, **changes: object) -> RunRequest:

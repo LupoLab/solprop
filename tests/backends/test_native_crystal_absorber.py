@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""The crystal route's in-stage absorbers on native against ``numpy_ref`` (SEP 8 6.5).
+"""The crystal route's absorbers on native against ``numpy_ref`` (SEP 8 6.5).
 
 Inside each stage the node collar (under either absorber scheme) and the temporal
 absorber (under the ``"nonlinear"`` scheme) add their term to the stage's derivative:
@@ -25,6 +25,16 @@ the finish never forms it there.
 
 **No rate.** A problem whose temporal rate is zero everywhere carries no absorber to
 native and takes the stage without one, bit for bit.
+
+**The split.** Under the ``"split_step"`` scheme the temporal absorber acts once after
+each accepted step: the state masked by M, carried to the laboratory nodes, each
+node's time signal times ``exp(-rate(t) dz / 2)`` on the coarse grid, carried back and
+masked by M again. Each row of ``crystal_rows.split_rows`` runs its rungs (one step,
+the schedule's steps) and one embedded step against the reference's finished end; a
+state seeded off M is masked before the split and after it; the step after a split
+evaluates its first stage again; the node collar beside the split stays in the stages;
+and an adaptive march, which rejects its first steps, takes the reference's steps,
+with no occupancy passed for the split's crossing limit.
 """
 
 import math
@@ -40,12 +50,18 @@ from backends.test_native_crystal_seam import (
     _lowered,  # pyright: ignore[reportPrivateUsage]
 )
 from backends.test_native_crystal_stage import (
+    NATIVE,
+    SETUP,
+    _first_dz,  # pyright: ignore[reportPrivateUsage]
     _native_trial,  # pyright: ignore[reportPrivateUsage]
     _reference_trial,  # pyright: ignore[reportPrivateUsage]
+    _refused_natively,  # pyright: ignore[reportPrivateUsage]
     check_embedded_step,
 )
+from bounds import ladder_bound
+from builders import load_reference
 from parity_ladder import DETECTION, Built, Row
-from sessions.runs import load_native, native_trial, run
+from sessions.runs import final_field, load_native, native_trial, run
 from solprop.backends.numpy_ref import NumpyRefBackend
 from solprop.backends.numpy_ref.crystal_pass import CrystalPass
 from solprop.boundaries import absorber
@@ -57,6 +73,7 @@ solprop_native = pytest.importorskip("solprop_native")
 
 from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     NativeBackend,
+    _core,  # pyright: ignore[reportMissingImports, reportMissingModuleSource]
 )
 from solprop_native._core import (  # noqa: E402  # pyright: ignore[reportMissingImports, reportMissingModuleSource]
     _testing,
@@ -350,3 +367,262 @@ def test_an_adaptive_march_with_an_in_stage_absorber_is_the_reference_s(
     record_property("guard", guard)
     assert guard > DETECTION
     assert math.isfinite(measured) and measured <= bound
+
+
+# -- the split step -------------------------------------------------------------------
+
+
+SPLIT = [_param(row) for row in crystal_rows.split_rows()]
+"""Every row with the temporal absorber split after each accepted step."""
+
+SPLIT_SOURCED = [
+    _param(row)
+    for row in crystal_rows.split_rows()
+    if not crystal_rows.case_of(row).cutoff
+]
+"""The split rows with a nonlinear source: the cutoff rows are linear, so a trial's
+stages, its error estimate and its norm are zero, and their split is the ``one_step``
+rung's alone."""
+
+
+def _split_row(name: str) -> Row:
+    """The split row `name`, without its ``crystal`` prefix."""
+    (row,) = [one for one in crystal_rows.split_rows() if one.id == f"crystal {name}"]
+    return row
+
+
+@pytest.mark.parametrize("row", SPLIT)
+def test_each_split_row_s_rungs_are_the_reference_s(row: Row, record_property):
+    """One step and the schedule's steps, each split after it is accepted.
+
+    Each rung within the row's bound, its reference moved by more than a thousand
+    bounds when every absorber is switched off (``parity_ladder.check``).
+    """
+    readings = parity_ladder.check(NativeBackend, row)
+    # Premise: the row's rungs were run, the schedule's steps among them (the
+    # non-uniform row has no other: its first step is not the one under test).
+    assert "steps" in row.rungs
+    assert set(row.rungs) <= {one.rung for one in readings}
+    for one in readings:
+        record_property(f"{one.rung} measured", one.measured)
+        record_property(f"{one.rung} bound", float(one.bound))
+        record_property(f"{one.rung} guard", one.guard)
+
+
+@pytest.mark.parametrize("row", SPLIT_SOURCED)
+def test_one_embedded_step_of_each_split_row_is_the_reference_s(
+    row: Row, record_property
+):
+    """One trial's error estimate and norm, and its end after the split.
+
+    Native's end after its finish against the reference's end after its own
+    (``reference.workspace.finish``): the split acts there, after the trial.
+    """
+    check_embedded_step(row, record_property, resolution=NORM_RESOLUTION, finished=True)
+
+
+def test_the_split_masks_a_trial_state_seeded_off_the_mask(record_property):
+    """An end state with content off M is masked before the split and after it.
+
+    A run's load masks by M, so the state is seeded through the step's finish
+    (``_testing.adopt``): the cutoff line's launch with every in-band sample off M
+    set to ``P (1 + 0.5i)``. The reference's is its workspace's ``finish``. Native's
+    is exactly zero off M afterwards and the reference's on M within one split's
+    budget (``crystal_rows.split_budget``). A split of the content off M would put
+    it on M through the product in time: the premise is that this content is
+    there, at more than :data:`LEAST_OFF_MASK` samples, with a non-zero imaginary
+    part.
+    """
+    built = _split_row("cutoff line temporal split").build()
+    problem = built.problem
+    in_band = _in_band_off_mask(problem)
+    outside = _off_mask(problem)
+    launch = parity_ladder.masked_launch(problem)
+    state = np.array(launch, dtype=complex)
+    peak = float(np.max(np.abs(state)))
+    state[in_band] = peak * (1.0 + 0.5j)
+    dz = _first_dz(built.run_request)
+    # Premises: content at enough in-band samples off M, complex there.
+    assert np.count_nonzero(in_band[:, 0, :]) >= LEAST_OFF_MASK
+    assert np.all(np.imag(state[in_band]) != 0.0)
+    native = NativeBackend(
+        problem, built.run_request, grid=built.grid, options=built.options
+    )
+    try:
+        workspace = load_native(native, launch)
+        _testing.adopt(
+            workspace, np.ascontiguousarray(state.reshape(-1, state.shape[-1])), dz
+        )
+        ours = np.asarray(_testing.field(workspace)).reshape(problem.shape)
+    finally:
+        native.close()
+    reference = NumpyRefBackend(
+        problem, built.run_request, grid=built.grid, options=built.options
+    )
+    try:
+        load_reference(reference, launch)
+        theirs, _ = reference.workspace.finish(state, dz)
+    finally:
+        reference.close()
+    theirs = np.asarray(theirs)
+    bound = ladder_bound("native", crystal_rows.split_budget(built), built.grid.n_to, 1)
+    measured = parity_ladder.peak_departure(
+        np.where(outside, 0.0, ours), np.where(outside, 0.0, theirs)
+    )
+    record_property("measured", measured)
+    record_property("bound", bound)
+    assert np.all(theirs[outside] == 0.0)
+    assert np.all(ours[outside] == 0.0)
+    assert measured <= bound
+
+
+@pytest.mark.parametrize(
+    "name", ["line temporal split", "line collar + temporal split"]
+)
+def test_the_first_stage_after_a_split_is_evaluated_again(name: str, record_property):
+    """No recycled first stage after a split: the next trial takes seven evaluations.
+
+    Two steps through the session, as the march promotes a recycled stage. The
+    split changed the state after the last stage, so the step's last stage is not
+    the next step's first: the next trial's first stage is a fresh evaluation of the
+    committed state, equal to the one taken with the recycled stage cleared within
+    two of ``field_bound(1)``.
+    """
+    built = _split_row(name).build()
+    request = parity_ladder.first_steps(built.run_request, 2)
+    # Premise: the tableau would recycle its last stage without the split.
+    assert request.stepper.tableau.first_same_as_last
+    native = NativeBackend(
+        built.problem, request, grid=built.grid, options=built.options
+    )
+    try:
+        landed = run(native, built.problem, request)
+        state = native._workspace  # pyright: ignore[reportPrivateUsage]
+        ready = native._diagnostics()["fsal_ready"]  # pyright: ignore[reportPrivateUsage]
+        z = float(landed.observations[-1].z)
+        dz = _first_dz(request)
+        before = native._diagnostics()["rk_source_evaluations"]  # pyright: ignore[reportPrivateUsage]
+        native_trial(native, z, dz)
+        evaluations = native._diagnostics()["rk_source_evaluations"] - before  # pyright: ignore[reportPrivateUsage]
+        first = np.asarray(_testing.stage_to_host(state, 0)).copy()
+        _testing.clear_fsal(state)
+        native_trial(native, z, dz)
+        fresh = np.asarray(_testing.stage_to_host(state, 0)).copy()
+    finally:
+        native.close()
+    assert not ready
+    assert evaluations == 7
+    assert np.max(np.abs(fresh)) > 0.0
+    gap = float(np.max(np.abs(first - fresh)) / np.max(np.abs(fresh)))
+    bound = 2 * crystal_rows.field_bound(1, built)
+    record_property("measured", gap)
+    record_property("bound", bound)
+    assert gap <= bound
+
+
+def test_the_collar_is_not_applied_in_the_split(record_property):
+    """Beside the split, the node collar acts in the stages alone: two steps.
+
+    The row ``line collar + temporal split``'s first two steps on both backends,
+    within ``field_bound(2)``: the collar's rate is non-zero and the split acts.
+    """
+    built = _split_row("line collar + temporal split").build()
+    problem = built.problem
+    geometry = problem.transform.geometry
+    # Premises: a node collar in-stage and the split.
+    assert geometry is not None and np.any(np.asarray(geometry.absorber_rate) > 0.0)
+    assert crystal_rows.split_absorber(problem)
+    request = parity_ladder.first_steps(built.run_request, 2)
+    fields = [
+        final_field(
+            backend_class(problem, request, grid=built.grid, options=built.options),
+            problem,
+            request,
+            owns=True,
+        )
+        for backend_class in (NativeBackend, NumpyRefBackend)
+    ]
+    measured = parity_ladder.peak_departure(*fields)
+    bound = crystal_rows.field_bound(2, built)
+    record_property("measured", measured)
+    record_property("bound", bound)
+    assert measured <= bound
+
+
+def _split_adaptive() -> tuple[PropagationProblem, RunRequest]:
+    """The line's split temporal absorber, marched adaptively from ``dz = L``."""
+    return _assembled_with(
+        "line",
+        steps=1,
+        schedule=None,
+        absorber=absorber(GRID),
+        absorber_scheme="split_step",
+    )
+
+
+def test_an_adaptive_march_under_the_split_is_the_reference_s(record_property):
+    """The line's split temporal absorber on an adaptive march from ``dz = L``.
+
+    Without a boundary monitor the split's crossing limit clamps no step of the
+    reference (it reads it into the monitor alone), so native admits the march. The
+    first steps are rejected, and every accepted step's split is formed from that
+    step's ``dz``: both backends take the same attempts, each accepted step equal
+    within ``1e-9`` relative, and end within ``field_bound(attempts)`` of each other.
+    Switching the absorber off moves the reference's end by more than a thousand of
+    that bound.
+    """
+    problem, request = _split_adaptive()
+    # Premises: adaptive, a split with its crossing, no monitor.
+    assert request.stepper.schedule is None
+    assert request.boundary.monitor is None
+    assert crystal_rows.split_absorber(problem)
+    assert problem.split_crossing is not None
+    assert _lowered(problem, request).absorber.split_step
+    theirs, their_dz, their_accepted = _adaptive(NumpyRefBackend, problem, request)
+    ours, our_dz, our_accepted = _adaptive(NativeBackend, problem, request)
+    rejected = int(np.count_nonzero(~their_accepted))
+    # Premises: a rejected trial, and steps of more than one length.
+    assert rejected >= 1
+    assert np.unique(their_dz[their_accepted]).size >= 2
+    assert np.array_equal(our_accepted, their_accepted)
+    accepted_gap = float(
+        np.max(np.abs(our_dz[our_accepted] / their_dz[their_accepted] - 1.0))
+    )
+    assert accepted_gap <= 1e-9
+    built = Built(problem, request, GRID)
+    attempts = len(their_accepted)
+    bound = crystal_rows.field_bound(attempts, built)
+    off, _, _ = _adaptive(
+        NumpyRefBackend, crystal_rows.without_absorber(problem), request
+    )
+    guard = parity_ladder.peak_departure(off, theirs) / bound
+    measured = parity_ladder.peak_departure(ours, theirs)
+    record_property("attempts", attempts)
+    record_property("rejected", rejected)
+    record_property("accepted dz gap", accepted_gap)
+    record_property("measured", measured)
+    record_property("bound", bound)
+    record_property("guard", guard)
+    assert guard > DETECTION
+    assert math.isfinite(measured) and measured <= bound
+
+
+def test_an_adaptive_split_run_passes_no_occupancy():
+    """The split's crossing reaches native as no occupancy, which it still refuses.
+
+    The backend is built on an adaptive split problem whose ``split_crossing`` is
+    set: its set-once data carries no occupancy, so the workspace's refusal of one is
+    not met. The same problem lowered with an occupancy is refused by name.
+    """
+    problem, request = _split_adaptive()
+    assert problem.split_crossing is not None
+    native = NativeBackend(problem, request)
+    try:
+        assert native._setup()["occupancy"] is None  # pyright: ignore[reportPrivateUsage]
+    finally:
+        native.close()
+    lowered = _lowered(problem, request)
+    field, value, feature = SETUP["occupancy"]
+    setattr(lowered, field, value)
+    with _refused_natively(f"{feature} {NATIVE}"):
+        _core.Workspace(lowered)

@@ -319,6 +319,12 @@ void GeneralWorkspace::form_split_factor(const double dz) {
 }
 
 void GeneralWorkspace::split_step(const double dz, const ComplexView2& advanced) {
+  // The crystal route splits at its laboratory nodes, through the transverse pair, on
+  // rows and a factor of its own: never the per-column passes below.
+  if (crystal_) {
+    crystal_split_step(dz, advanced);
+    return;
+  }
   form_split_factor(dz);
   if (monitoring_split()) {
     // The chunks below add what this step's split finds; the last step's is dropped.
