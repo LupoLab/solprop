@@ -19,10 +19,14 @@ than a thousand bounds when the row's term is switched off. Beside them, one emb
 step's three outputs are compared directly: the solution, the embedded error estimate
 and the error norm, at bounds formed from the same per-evaluation budget.
 
-**The mask.** The rows put no light off M, so the mask is tested on its own: a state
-with content at in-band samples off M, on the line whose grid has them, is exactly
-zero there after one native step, as on the reference; and an end state with that
-content is zeroed there by the step's finish.
+**The mask.** The rows put no light off M, so the mask is tested on its own, on the
+line whose grid has in-band samples off M: a launch with content there loads as zero
+there, and a step's stage rows are exactly zero there on both backends; and an end
+state with that content is zeroed there by the step's finish.
+
+**Other tableaux.** Any embedded pair is admitted: two that are not first-same-as-last
+and end at a node below one (``c_last`` 0.5 and 0.75) hold the step's propagator to the
+whole step, not the last stage's.
 
 **The rest.** The recycled first stage is the one it replaces; the memory ledger
 holds the node pass's rows and the operator's and prefactor's, zero on another
@@ -41,24 +45,31 @@ import numpy as np
 import pytest
 
 import parity_ladder
-from backends import crystal_rows
+from backends import crystal_cases, crystal_rows
 from backends.crystal_cases import GRID, LENGTH, make_crystal_problem
+from bounds import ladder_bound
 from builders import load_reference
 from parity_ladder import Built, Row
 from sessions.runs import load_native, native_trial, run
+from solprop.backends.export import ExportRecipe
 from solprop.backends.numpy_ref import NumpyRefBackend
+from solprop.backends.session import Start
 from solprop.boundaries import SpatialAbsorber
 from solprop.boundaries import absorber as build_absorber
 from solprop.exceptions import BackendError
 from solprop.grid import LineGrid
 from solprop.monitor import BoundaryCheck, BoundaryMonitor
 from solprop.stats import StatsSpec
+from solprop.stepper.controller import PIController
 from solprop.stepper.lattice import layout_lattice
 from solprop.stepper.low_storage import LowStorageRungeKutta
 from solprop.stepper.multistep import Multistep
+from solprop.stepper.tableau import Tableau
+from solprop.translate.crystal_assembly import assemble_crystal
 from solprop.translate.problem import PropagationProblem
 from solprop.translate.routes import CrystalRoute
 from solprop.translate.run_request import RunRequest
+from solprop.translate.stage import terms
 
 solprop_native = pytest.importorskip("solprop_native")
 
@@ -66,6 +77,10 @@ from solprop_native import NativeBackend, _core, backend  # noqa: E402
 from solprop_native import _lowering as lowering  # noqa: E402
 from solprop_native import session as native_session  # noqa: E402
 from solprop_native._core import _testing  # noqa: E402
+from solprop_native._lowering import (  # noqa: E402
+    _lower,  # pyright: ignore[reportPrivateUsage]
+    _LowerPlan,  # pyright: ignore[reportPrivateUsage]
+)
 
 EPS = float(np.finfo(float).eps)
 """The machine epsilon."""
@@ -260,19 +275,35 @@ def _off_mask_state(problem: PropagationProblem) -> tuple[np.ndarray, np.ndarray
     return state, off
 
 
-def test_a_step_leaves_nothing_off_the_mask():
-    """In-band samples off M hold content before the step and exact zeros after."""
+def test_the_load_and_the_stages_leave_nothing_off_the_mask():
+    """A launch's content off M loads as zero, and every stage row is zero off M.
+
+    Neither backend carries content off M into a step: the load masks the state by M
+    (the column mask), not by the band. What a step can put there is its stages'
+    rows, which the finish zeroes off M; with the loaded state zero there, the step's
+    end is zero there too. The post-step mask on its own is
+    :func:`test_the_step_s_finish_zeroes_an_end_state_off_the_mask`'s.
+    """
     problem, request = make_crystal_problem("line", off_mask=True)
     state, off = _off_mask_state(problem)
-    # Premise: there are such samples, and the state holds content there.
+    # Premise: there are such samples, and the launch holds content there.
     assert np.count_nonzero(off) > 0
     assert np.all(state[off] != 0.0)
+    route = problem.route
+    assert isinstance(route, CrystalRoute)
+    outside = ~np.broadcast_to(
+        np.asarray(route.tables.admitted)[:, None, :], problem.shape
+    )
     dz = _first_dz(request)
     native = NativeBackend(problem, request)
     try:
-        load_native(native, state)
+        workspace = load_native(native, state)
+        loaded = np.asarray(_testing.field(workspace)).reshape(problem.shape).copy()
         native_trial(native, 0.0, dz)
-        workspace = native._workspace  # pyright: ignore[reportPrivateUsage]
+        stages = [
+            np.asarray(_testing.stage_to_host(workspace, index)).reshape(problem.shape)
+            for index in range(len(request.stepper.tableau.nodes))
+        ]
         _testing.finish(workspace, dz)
         ours = np.asarray(_testing.field(workspace)).reshape(problem.shape)
     finally:
@@ -282,14 +313,18 @@ def test_a_step_leaves_nothing_off_the_mask():
         load_reference(reference, state)
         engine = reference._runge_kutta(reference.workspace)  # pyright: ignore[reportPrivateUsage]
         engine.trial(0.0, dz)
+        their_stages = [np.asarray(stage).copy() for stage in engine.stages]
         engine.accept(dz)
         theirs = np.asarray(reference.workspace.committed())
     finally:
         reference.close()
+    assert np.all(loaded[off] == 0.0)
+    # Premise: the stages are not zero on M.
+    assert all(np.any(stage[~outside] != 0.0) for stage in stages)
+    assert all(np.all(stage[outside] == 0.0) for stage in stages)
+    assert all(np.all(stage[outside] == 0.0) for stage in their_stages)
     assert np.all(theirs[off] == 0.0)
     assert np.all(ours[off] == 0.0)
-    # And the step moved the samples on M.
-    assert np.any(ours[~off] != state[~off])
 
 
 def test_the_step_s_finish_zeroes_an_end_state_off_the_mask():
@@ -394,9 +429,24 @@ def test_the_ledger_holds_the_route_s_allocations():
     )
     assert ledger["crystal_operator"] == n_modes * n_pol * n_omega * 16
     assert ledger["crystal_prefactor"] == n_omega * 16
-    # The two-branch scratch and the statistics weight are not allocated.
+    # The two-branch scratch and the statistics weight are not allocated, nor the
+    # workspace's own chunk-sized temporal rows and spectra: the node pass holds its
+    # own (``crystal_node_buffers``).
     assert ledger["transverse_scratch"] == 0
     assert ledger["statistics_power_weight"] == 0
+    unused = (
+        "absorber_spectrum",
+        "absorber_time",
+        "fine_spectrum",
+        "modal_time",
+        "projected",
+        "projected_spectrum",
+        "statistics_power",
+        "statistics_spectrum",
+        "statistics_time",
+        "statistics_weighted_time",
+    )
+    assert {name: ledger[name] for name in unused} == dict.fromkeys(unused, 0)
 
 
 def test_the_crystal_rows_are_zero_on_another_route(capillary_problem, field_grid):
@@ -459,6 +509,31 @@ def test_a_march_the_route_does_not_run_is_refused_by_name(integrator, message):
         NativeBackend(problem, _integrator(request, integrator))
 
 
+def test_a_weighted_controller_is_refused_in_the_user_s_terms():
+    """The weighted error norm: numpy_ref runs it, native names it and the reference."""
+    problem, request = _plane_wave()
+    controller = request.error_control.controller
+    weighted = PIController(
+        rtol=controller.rtol,
+        atol=controller.atol,
+        weights=np.ones(problem.shape[-1]),
+    )
+    asked = dataclasses.replace(
+        request,
+        error_control=dataclasses.replace(request.error_control, controller=weighted),
+    )
+    # Premise: the request asks for the weighted norm.
+    assert asked.stepper.controller.weights is not None
+    message = (
+        r"CrystalRoute\) does not run a weighted error controller "
+        r"\(PIController\(weights=\.\.\.\)\): solprop-native does not yet build it "
+        r"for this route; numpy_ref runs it"
+    )
+    with pytest.raises(BackendError, match=message):
+        NativeBackend(problem, asked)
+    NumpyRefBackend(problem, asked).close()
+
+
 def test_each_absorber_is_refused_in_the_user_s_terms():
     from backends.test_native_crystal_seam import _assembled_with  # noqa: PLC0415
 
@@ -477,6 +552,26 @@ def test_each_absorber_is_refused_in_the_user_s_terms():
     )
     with pytest.raises(BackendError, match=r"does not run a SpatialAbsorber's collar"):
         NativeBackend(*collar)
+
+
+def test_a_split_crossing_is_refused_in_the_user_s_terms():
+    """A split crossing without its temporal absorber, so its own branch is reached.
+
+    The assembly sets ``split_crossing`` only beside a split-step TemporalAbsorber,
+    which is refused first; the problem here carries the crossing alone.
+    """
+    from backends.test_native_crystal_seam import _assembled_with  # noqa: PLC0415
+
+    split, _ = _assembled_with(
+        "plane_wave", absorber=build_absorber(GRID), absorber_scheme="split_step"
+    )
+    problem, request = _plane_wave()
+    crossed = dataclasses.replace(problem, split_crossing=split.split_crossing)
+    # Premise: the crossing alone, without the absorber the other branch names.
+    assert crossed.split_crossing is not None
+    assert crossed.responses.temporal_absorber is None
+    with pytest.raises(BackendError, match=r"does not run a split-step"):
+        NativeBackend(crossed, request)
 
 
 def _observation(request: RunRequest, **changes: object) -> RunRequest:
@@ -699,3 +794,256 @@ def test_the_state_refuses_a_statistic_or_monitor_by_name(name: str):
             call(workspace)
     finally:
         native.close()
+
+
+# -- dense output at a run's start and a probe's ---------------------------------------
+
+
+def _adaptive_dense() -> tuple[PropagationProblem, RunRequest, RunRequest]:
+    """The plane wave on adaptive steps, and the same request asking for dense output.
+
+    A fixed schedule's dense output is refused by ``validate_run`` before any backend
+    sees it; on adaptive steps the request reaches the backend. The backend is built
+    on the request without it, whose records configure no dense weights (the setup's
+    own refusal), so that the run's or the probe's start is the one that refuses.
+    """
+    case = crystal_cases.crystal_case("plane_wave")
+    problem, request = assemble_crystal(
+        GRID,
+        case.space,
+        case.medium,
+        case.orientation,
+        crystal_cases.crystal_launch("plane_wave"),
+        frame=crystal_cases.FRAME,
+        thresholds=case.thresholds,
+        controller=PIController(rtol=1e-8, atol=1e-14),
+        save_planes=[LENGTH / 2, LENGTH],
+        dz_max=LENGTH,
+        dz_init=LENGTH / 8,
+    )
+    dense = _observation(request, dense=True)
+    assert request.stepper.schedule is None and dense.stepper.interpolate_planes
+    return problem, request, dense
+
+
+def _bypassed(monkeypatch) -> None:
+    monkeypatch.setattr(native_session, "crystal_refusal", lambda *_: None)
+    monkeypatch.setattr(lowering, "crystal_refusal", lambda *_: None)
+
+
+def test_a_run_s_start_refuses_dense_output_by_name(monkeypatch):
+    """With the session's and the lowering's refusals bypassed, the start refuses."""
+    problem, request, dense = _adaptive_dense()
+    _bypassed(monkeypatch)
+    native = NativeBackend(problem, request)
+    try:
+        # The start's own name, not the state's dense extension's below it.
+        with _refused_natively(f"^dense output {NATIVE}"):
+            run(native, problem, dense)
+    finally:
+        native.close()
+
+
+def test_a_probe_s_start_refuses_dense_output_by_name(monkeypatch):
+    """A probe's start reads the backend's own request, swapped after the build."""
+    problem, request, dense = _adaptive_dense()
+    _bypassed(monkeypatch)
+    native = NativeBackend(problem, request)
+    try:
+        native._request = dense  # pyright: ignore[reportPrivateUsage]
+        with _refused_natively(f"^dense output {NATIVE}"):
+            native.timing_probe(Start.entrance(problem))
+    finally:
+        native.close()
+
+
+# -- exports -------------------------------------------------------------------------
+
+
+def test_a_plane_wave_s_power_export_is_the_reference_s():
+    """A crystal's equal-flux amplitudes are the stored quantity (SEP 8 section 4.4).
+
+    Both backends drop the power conversion on the crystal route, the plane wave's
+    included, and export the field as the identity recipe does.
+    """
+    problem, request = _plane_wave()
+    # Premise: the plane wave has no spatial geometry, so only the route drops it.
+    assert problem.transform.geometry is None
+    recipe = ExportRecipe(power=True, optics=False)
+    identity = ExportRecipe(power=False, optics=False)
+    fields = {}
+    for name, backend_class in (("native", NativeBackend), ("ref", NumpyRefBackend)):
+        for label, chosen in (("power", recipe), ("identity", identity)):
+            built = backend_class(problem, request)
+            try:
+                landed = run(built, problem, request, export=chosen)
+            finally:
+                built.close()
+            fields[name, label] = np.asarray(landed.fields[-1])
+    assert np.array_equal(fields["native", "power"], fields["native", "identity"])
+    assert np.array_equal(fields["ref", "power"], fields["ref", "identity"])
+    bound = crystal_rows.field_bound(8, Built(problem, request, GRID))
+    departure = parity_ladder.peak_departure(
+        fields["native", "power"], fields["ref", "power"]
+    )
+    assert departure <= bound
+
+
+# -- the lowering's node chunk --------------------------------------------------------
+
+
+def test_a_given_node_chunk_is_clamped_to_the_node_count():
+    problem, request = make_crystal_problem("cartesian")
+    n_nodes = problem.transform.n_nodes
+    native = _lower(
+        problem, request, _LowerPlan(terms=terms(problem), node_chunk=10 * n_nodes)
+    )
+    assert native.dims.node_chunk == n_nodes
+    # And a chunk below the count is kept.
+    native = _lower(problem, request, _LowerPlan(terms=terms(problem), node_chunk=3))
+    assert native.dims.node_chunk == 3
+
+
+# -- the linear rung against the exact propagator -------------------------------------
+
+
+LINEAR_ROWS = [
+    _param(row)
+    for row in crystal_rows.rows()
+    if row.id
+    in {
+        "crystal plane wave chi2 n_to/n_t 2",
+        "crystal cartesian 9x12 chi2 n_to/n_t 2",
+        "crystal line chi2 n_to/n_t 2 Re D",
+    }
+]
+"""One row of each kind, the loss row for ``Re D``."""
+
+
+@pytest.mark.parametrize("row", LINEAR_ROWS)
+def test_the_linear_rung_is_the_exact_propagator_s(row: Row, record_property):
+    """One step of a launch at ``1e-20`` against ``exp(D dz) u`` on M, zero off it.
+
+    The step's nonlinear part is at most the full-scale step's departure from the
+    exact linear one, ``r``, times ``1e-20`` (chi(2)) of the field; the bound is
+    the one-step budget plus that, both fixed before the native run.
+    """
+    built = row.build()
+    problem, request = built.problem, built.run_request
+    route = problem.route
+    assert isinstance(route, CrystalRoute)
+    dz = _first_dz(request)
+    phi = np.asarray(problem.linear.phi_constant)
+    admitted = np.broadcast_to(
+        np.asarray(route.tables.admitted)[:, None, :], problem.shape
+    )
+    launch = parity_ladder.masked_launch(problem)
+    exact = np.where(admitted, np.exp(phi * dz) * launch, 0.0)
+    full = parity_ladder.one_step(NumpyRefBackend, built)
+    nonlinear = parity_ladder.peak_departure(full, exact)
+    # Premises: the propagator turns the field (a missing or conjugated one fails), and
+    # the full-scale step's nonlinear part is below the field.
+    assert float(np.max(np.abs(np.imag(phi)))) * dz > 1.0
+    assert nonlinear < 1.0
+    bound = crystal_rows.field_bound(1, built) + parity_ladder.LINEAR_SCALE * nonlinear
+    ours = parity_ladder.linear(NativeBackend, built)
+    departure = parity_ladder.peak_departure(ours, parity_ladder.LINEAR_SCALE * exact)
+    record_property("measured", departure)
+    record_property("bound", bound)
+    assert departure <= bound
+
+
+# -- an embedded pair that is not first-same-as-last ----------------------------------
+
+
+MIDPOINT = Tableau(
+    name="midpoint-euler",
+    nodes=np.array([0.0, 0.5]),
+    matrix=np.array([[0.0, 0.0], [0.5, 0.0]]),
+    solution_weights=np.array([0.0, 1.0]),
+    error_weights=np.array([-1.0, 1.0]),
+    order=2,
+    embedded_order=1,
+    first_same_as_last=False,
+)
+"""The explicit midpoint rule with Euler embedded: two stages, ``c_last = 1/2``."""
+
+THREE_STAGE = Tableau(
+    name="three-stage",
+    nodes=np.array([0.0, 0.5, 0.75]),
+    matrix=np.array([[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [0.0, 0.75, 0.0]]),
+    solution_weights=np.array([2 / 9, 1 / 3, 4 / 9]),
+    error_weights=np.array([2 / 9, 1 / 3 - 1.0, 4 / 9]),
+    order=3,
+    embedded_order=1,
+    first_same_as_last=False,
+)
+"""Bogacki-Shampine's first three stages, ``c_last = 3/4``, not first-same-as-last."""
+
+
+@pytest.mark.parametrize("tableau", [MIDPOINT, THREE_STAGE], ids=lambda one: one.name)
+def test_a_pair_ending_below_one_carries_the_whole_step(
+    tableau: Tableau, record_property
+):
+    """One step and eight on the loss row, at the row's budget per evaluation.
+
+    The step's propagator is ``exp(dz D)``, not the last stage's ``exp(c_last dz D)``:
+    on the loss row the two differ by far more than the bound. Each step takes
+    ``n_stages`` evaluations, none recycled; the bound is the row's per-evaluation
+    budget times the evaluations, as ``crystal_rows.field_bound`` forms it for seven.
+    """
+    (row,) = [one for one in crystal_rows.rows() if crystal_rows.case_of(one).loss]
+    built = row.build()
+    problem = built.problem
+    request = dataclasses.replace(
+        built.run_request,
+        integration=dataclasses.replace(built.run_request.integration, tableau=tableau),
+    )
+    built = dataclasses.replace(built, run_request=request)
+    stages = len(tableau.nodes)
+    dz = _first_dz(request)
+
+    def bound(steps: int) -> float:
+        evaluations = stages * steps
+        return ladder_bound(
+            "native",
+            evaluations * crystal_rows.per_evaluation(built),
+            built.grid.n_to,
+            evaluations,
+        )
+
+    one, eight = bound(1), bound(8)
+    launch = parity_ladder.masked_launch(problem)
+    reference = _reference_trial(built, launch, dz)
+    phi = np.asarray(problem.linear.phi_constant)
+    stale = np.exp(phi * dz * (float(tableau.nodes[-1]) - 1.0)) * reference.advanced
+    # Premises: the pair is the kind asked for, and the last stage's propagator would
+    # miss by far more than the bound.
+    assert not tableau.first_same_as_last and tableau.nodes[-1] < 1.0
+    assert request.stepper.tableau is tableau
+    assert parity_ladder.peak_departure(stale, reference.advanced) > 1e3 * one
+    native = _native(built)
+    try:
+        load_native(native, launch)
+        before = native._diagnostics()["rk_source_evaluations"]  # pyright: ignore[reportPrivateUsage]
+        native_trial(native, 0.0, dz)
+        evaluations = native._diagnostics()["rk_source_evaluations"] - before  # pyright: ignore[reportPrivateUsage]
+    finally:
+        native.close()
+    assert evaluations == stages
+    ours = _native_trial(built, launch, dz)
+    step = parity_ladder.peak_departure(ours.advanced, reference.advanced)
+    marched = []
+    for backend_class in (NativeBackend, NumpyRefBackend):
+        made = backend_class(problem, request, grid=built.grid, options=built.options)
+        try:
+            marched.append(np.asarray(run(made, problem, request).fields[-1]))
+        finally:
+            made.close()
+    steps = parity_ladder.peak_departure(*marched)
+    record_property("one step measured", step)
+    record_property("one step bound", one)
+    record_property("eight steps measured", steps)
+    record_property("eight steps bound", eight)
+    assert step <= one
+    assert steps <= eight
