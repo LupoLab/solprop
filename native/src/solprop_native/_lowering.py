@@ -350,6 +350,10 @@ def _lower(
         node_chunk = native_node_chunk(
             problem, plan_node_chunk(problem), device=_on_device()
         )
+    elif crystal:
+        # The crystal pass's chunk is at most its node count, as `native_node_chunk`
+        # clamps a planned one; a chunk given here is clamped the same way.
+        node_chunk = min(node_chunk, problem.transform.n_nodes)
     general_chunk = plan.general_chunk
     if general_chunk is None and problem.transform.modal_tables is not None:
         general_chunk = general_planned_chunk(problem, plan_node_chunk(problem))
@@ -484,6 +488,20 @@ def _lower(
 def _refuse_crystal(problem: PropagationProblem, request: RunRequest) -> None:
     """Refuse by name what the native crystal route does not run that the request or
     the grid holds; the native checks refuse the rest (solprop SEP 8 section 11)."""
+    reason = crystal_refusal(problem, request)
+    if reason is not None:
+        raise BackendError(reason)
+
+
+def crystal_refusal(problem: PropagationProblem, request: RunRequest) -> str | None:
+    """Return why the native crystal route refuses `request` on `problem`, or ``None``.
+
+    An envelope grid, a multistep march, dense output, a phase-plane lattice, a
+    boundary monitor or any statistic, each by name (solprop SEP 8 section 11);
+    ``None`` on another route.
+    """
+    if not isinstance(problem.route, CrystalRoute):
+        return None
     observation = request.observation
     stats = observation.stats
     refusals = (
@@ -510,7 +528,8 @@ def _refuse_crystal(problem: PropagationProblem, request: RunRequest) -> None:
     )
     for refused, what in refusals:
         if refused:
-            raise BackendError(f"solprop-native's crystal route does not run {what}")
+            return f"solprop-native's crystal route does not run {what}"
+    return None
 
 
 def _lower_crystal(

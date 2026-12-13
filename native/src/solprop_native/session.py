@@ -143,6 +143,7 @@ from solprop.translate.modal import QUADRATURE_ALARM, warn_quadrature
 
 from . import _core, _counters, _transverse, _watch
 from ._load import Loaded, lattice_record
+from ._lowering import crystal_refusal
 from ._march import (
     _BUDGET,
     _DIVERGED,
@@ -298,6 +299,9 @@ def refusal(
     str or None
         The reason, or ``None`` when the session admits the run.
     """
+    crystal = crystal_refusal(problem, request)
+    if crystal is not None:
+        return crystal
     return _statistics_refusal(problem, request.observation.stats)
 
 

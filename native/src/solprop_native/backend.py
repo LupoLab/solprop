@@ -68,6 +68,7 @@ from solprop.translate.plasma_source import plasma_source_record
 from solprop.translate.problem import PropagationProblem, validate_run
 from solprop.translate.responses import ResponseStage
 from solprop.translate.routes import (
+    CrystalRoute,
     GeneralRoute,
     ModalRoute,
     SpatialRoute,
@@ -127,6 +128,13 @@ type ComplexArray = npt.NDArray[np.complex128]
 type RealArray = npt.NDArray[np.float64]
 
 logger = logging.getLogger(__name__)
+
+_CRYSTAL_ON_DEVICE = False
+"""Whether a device build runs the crystal route (solprop SEP 8 section 11).
+
+Its kernels are written for a device, but no device build has been qualified on the
+route, so a device build refuses it by name; a GPU test sets this to run it there.
+"""
 
 
 ADAMS_MAX_CHANNELS = 16
@@ -1159,6 +1167,58 @@ def _refuse_unknown_method(stepper: StepperSettings) -> None:
         )
 
 
+def _refuse_crystal_route(
+    problem: PropagationProblem, stepper: StepperSettings
+) -> None:
+    """Refuse by name, in the user's terms, what the native crystal route does not run.
+
+    solprop SEP 8 section 11: a field grid's Runge-Kutta march on a CPU build, without
+    an absorber of any kind. A request's dense output, lattice, monitor and statistics
+    are refused where it is lowered (`_lowering.crystal_refusal`) and by the session.
+    """
+    integrator = stepper.integrator
+    geometry = problem.transform.geometry
+    rate = None if geometry is None else geometry.absorber_rate
+    refusals = (
+        (
+            problem.grid_kind == "envelope",
+            f"an envelope grid (grid_kind = {problem.grid_kind!r}): it runs field "
+            "grids",
+        ),
+        (
+            _on_device() and not _CRYSTAL_ON_DEVICE,
+            "a device build (this build is "
+            f"{str(_build_facts().info['device_backend']).upper()}): it runs on the "
+            "CPU build",
+        ),
+        (
+            isinstance(integrator, Multistep),
+            f"a multistep march ({type(integrator).__name__})",
+        ),
+        (
+            isinstance(integrator, LowStorageRungeKutta),
+            f"the low-storage march ({type(integrator).__name__})",
+        ),
+        (
+            problem.responses.temporal_absorber is not None,
+            "a TemporalAbsorber (the problem's temporal_absorber is set)",
+        ),
+        (
+            rate is not None and bool(np.any(rate)),
+            "a SpatialAbsorber's collar (collar_fraction leaves a non-zero "
+            "absorber_rate)",
+        ),
+        (
+            problem.split_crossing is not None,
+            "a SpatialAbsorber's split crossing (split_crossing is set)",
+        ),
+    )
+    for refused, what in refusals:
+        if refused:
+            msg = f"solprop-native's crystal route (CrystalRoute) does not run {what}"
+            raise BackendError(msg)
+
+
 def _refuse_unsupported(problem: PropagationProblem, stepper: StepperSettings) -> None:
     _refuse_unknown_method(stepper)
     # The route by its variant (solprop SEP 47 section 6.2), refused by name before
@@ -1179,6 +1239,8 @@ def _refuse_unsupported(problem: PropagationProblem, stepper: StepperSettings) -
             | SpatialRoute(kind="radial" | "cartesian" | "planar" | "line")
         ):
             pass
+        case CrystalRoute():
+            _refuse_crystal_route(problem, stepper)
         case _:
             raise BackendError(
                 f"solprop-native does not execute the {type(route).__name__} route"
