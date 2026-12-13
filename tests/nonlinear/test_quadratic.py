@@ -904,6 +904,17 @@ def test_envelope_cubic_refuses_an_out_over_the_envelopes_later_rows():
     assert view is not envelope
     contract_cubic_envelope(chi3, envelope, carrier, out=view)
     assert np.array_equal(buffer[1:], before[1:] + fresh)
+    # Same first element and shape but other strides: other elements, refused. With
+    # the envelope rows 0 to 2 of a buffer and out its rows 0, 2 and 4, the row of
+    # out written second is the envelope's third row, before that row is read.
+    rows = rng.standard_normal((6, n_to)) + 1j * rng.standard_normal((6, n_to))
+    first_rows, every_second = rows[:3], rows[::2]
+    assert first_rows.shape == every_second.shape
+    assert first_rows.strides != every_second.strides
+    start = first_rows.__array_interface__["data"][0]
+    assert start == every_second.__array_interface__["data"][0]
+    with pytest.raises(CrystalError, match="overlaps the envelope"):
+        contract_cubic_envelope(chi3, first_rows, carrier, out=every_second)
 
 
 def test_envelope_cubic_holds_two_rows_and_its_sums():
