@@ -1444,9 +1444,15 @@ def test_launch_states_obey_the_twin_map(m, member):
     # an independent construction of the map, and the removed shares are equal. The
     # sign (-1)^m is seen at odd m only; m = 48 checks the rest. The line's narrow
     # waist puts part of its norm outside the product box, so that the removed share
-    # compared is not zero. The bound, 64 fft_bound(n_t,f), is about 4e4 times the
-    # measured departure (1.6e-15): slack for the two pulse builds, which it does not
-    # count, against map errors of order one.
+    # compared is not zero. Its focus lies 0.1 mm into the crystal (propz), so the
+    # launch carries it by exp(-i (k_z - beta1 omega) propz) with the absolute
+    # frequency on both grids; a carry with the offset omega - omega0 on the envelope
+    # grid would add the phase beta1 omega0 propz, about 1.3e3 rad, and fail the map.
+    # (A tilt is refused on this line: its launch-plane fluence reaches the window's
+    # edge.) The bound, 64 fft_bound(n_t,f), is 4e4 times the measured departure
+    # without propz (1.6e-15) and 330 times it with propz (1.8e-13, the rounding of
+    # a phase k_z propz of about 1.3e3 rad): slack for the two pulse builds, which it
+    # does not count, against map errors of order one.
     twin = twin_envelope_grid(TWIN_FIELD, m=m)
     assert carrier_lattice(twin).bin == m
     assert np.array_equal(active_bins(twin), active_bins(TWIN_FIELD))
@@ -1458,7 +1464,8 @@ def test_launch_states_obey_the_twin_map(m, member):
         launch = CrystalLaunch.fields(_twin_pulse(1.0), jones=(0.6, 0.8j))
     else:
         space, budget = LINE, 2e-2
-        launch = CrystalLaunch.ordinary(SpatialPulse(_twin_pulse(1e-3), 15e-6))
+        beam = SpatialPulse(_twin_pulse(1e-3), 15e-6, propz=-1e-4)
+        launch = CrystalLaunch.ordinary(beam)
     field = _launched(launch, TWIN_FIELD, space, frame=TWIN_FRAME, launch_budget=budget)
     envelope = _launched(launch, twin, space, frame=TWIN_FRAME, launch_budget=budget)
     bound = 64 * fft_bound(TWIN_FIELD.n_t)

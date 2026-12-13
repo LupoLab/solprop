@@ -454,7 +454,14 @@ def _name(member: LaunchMember) -> str:
 
 
 def _largest_index(medium: CrystalMedium, grid: TimeGrid) -> float:
-    """Return the crystal's largest principal index at the grid's reference."""
+    """Return the crystal's largest principal index at the grid's reference.
+
+    On an envelope grid whose carrier was moved onto the frequency lattice this is the
+    moved reference, within half a bin of the requested one, so the index (and what
+    is read from it: the waist's medium and the alignment refusals' thresholds)
+    differs from the index at the requested reference by ``dn/domega`` times at most
+    half a bin.
+    """
     omega = np.array([2.0 * math.pi * C / grid.reference_wavelength])
     return math.sqrt(float(np.max(medium.principal_permittivity(omega))))
 
