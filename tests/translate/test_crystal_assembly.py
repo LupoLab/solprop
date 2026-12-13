@@ -31,6 +31,7 @@ import pytest
 
 from backends.crystal_cases import kerr_bins
 from builders import biaxial_medium, uniaxial_medium
+from envelope_grids import twin_envelope_grid
 from solprop.boundaries import SplitCrossing, absorber, split_bucket_rates
 from solprop.constants import C
 from solprop.crystal import (
@@ -47,6 +48,7 @@ from solprop.grid import (
     LineGrid,
     PlaneWaveGrid,
     RadialGrid,
+    TimeGrid,
 )
 from solprop.physdata import SellmeierGlass
 from solprop.spatial import EVANESCENT_RATE, SpatialDispersion, SpatialMedium
@@ -56,6 +58,14 @@ from solprop.stepper import PIController
 from solprop.translate import assembly as general
 from solprop.translate import crystal
 from solprop.translate import crystal_assembly as assembly
+from solprop.translate.crystal_envelope import (
+    carrier_lattice,
+    carrier_samples,
+    collar_qualifies,
+    envelope_support_refusal,
+    kerr_harmonics_on_band,
+    moved_grid,
+)
 from solprop.translate.linop import walk_off_buckets
 from solprop.translate.problem import LOG_DBL_MAX, _walk_arrays, validate_run
 from solprop.translate.routes import CrystalKind, crystal_tables_of
@@ -75,12 +85,6 @@ _THRESHOLDS = CrystalThresholds(  # test values: SEP 8 Appendix E sets none yet
 
 _LENGTH = 1e-3
 """The run length, m."""
-
-_ENVELOPE = (
-    "the crystal route runs on a field grid; an envelope grid waits for its carrier "
-    "lattice (SEP 8 section 4.9, Phase 2), so use a field grid"
-)
-"""The refusal of an envelope grid, by the assembly and by the contract alike."""
 
 _GRID = FieldGrid.from_limits(_LENGTH, 1e-6, (5e-7, 2e-6), 1e-13)
 _BETA1 = 5.4e-9
@@ -110,7 +114,7 @@ def _space(kind: CrystalKind) -> PlaneWaveGrid | FreeGrid:
 
 def _launch(
     space: PlaneWaveGrid | FreeGrid,
-    grid: FieldGrid = _GRID,
+    grid: TimeGrid = _GRID,
     margin: float = _THRESHOLDS.product_margin,
 ) -> np.ndarray:
     """A Gaussian beam and pulse on branch 0, zero off the active band and the box.
@@ -234,16 +238,13 @@ def test_assemble_crystal_prefactor_meets_the_seam_rules():
 
 def test_assemble_crystal_refusals():
     # SEP 8 section 5.5: each input the route cannot run is refused by name. A medium
-    # with chi3 is admitted (test_assemble_crystal_admits_a_kerr_coefficient).
-    envelope = EnvelopeGrid.from_limits(_LENGTH, 1e-6, (5e-7, 2e-6), 1e-13)
-    # Worded as the contract's own refusal (test_crystal_contract.py), which names
-    # the problem's grid kind in place of the grid's type.
-    refusal = f"{_ENVELOPE}; got EnvelopeGrid"
-    with pytest.raises(TranslationError, match=re.escape(refusal)):
+    # with chi3 is admitted (test_assemble_crystal_admits_a_kerr_coefficient), and an
+    # envelope grid that qualifies (test_assembly_builds_on_a_moved_envelope_grid).
+    with pytest.raises(TranslationError, match=r"field or an envelope grid.*Plane"):
         _assemble(
             "plane_wave",
-            grid=envelope,
-            launch=np.zeros((1, 2, envelope.n_omega), complex),
+            grid=PlaneWaveGrid(),
+            launch=np.zeros((1, 2, _GRID.n_omega), complex),
         )
     with pytest.raises(TranslationError, match=r"spatial_absorber.*plane wave"):
         _assemble("plane_wave", spatial_absorber=SpatialAbsorber(real_space=False))
@@ -1194,3 +1195,370 @@ def test_assembly_refuses_tables_without_their_inputs():
         _assemble(
             "line", space=space, branches=tables, branches_inputs=_inputs(space)[:5]
         )
+
+
+# Envelope grids (SEP 8 sections 4.9, 4.10, 5.5 and 6.7). The route runs an envelope
+# grid whose carrier sits on the frequency lattice, with a temporal collar of at least
+# QUALIFIED_COLLAR_FRACTION of the window on each side and a temporal absorber; the
+# product rules are the envelope grid's (crystal_envelope.envelope_support_refusal).
+
+_REQUESTED = EnvelopeGrid.from_limits(_LENGTH, 1e-6, (5e-7, 2e-6), 1e-13, thg=True)
+"""An envelope grid as requested: the carrier at 42.67 bins, off the lattice."""
+
+_ENV = moved_grid(_REQUESTED)
+"""_REQUESTED with its carrier moved to the lattice: bin 43 (odd, so the carrier's
+sign (-1)^m shows), n_to 256, active bins 11 to 93; the quadratic rule holds (175),
+the cubic one does not (268)."""
+
+_FORM_A = twin_envelope_grid(
+    FieldGrid.from_limits(_LENGTH, 800e-9, (400e-9, 1000e-9), 1e-13, ffac=4.5)
+)
+"""The envelope twin of a field grid: bins 20 to 105 about bin 48, n_to 348, above
+both rules (190, 295); the Kerr harmonic groups reach the band (3 x 20 <= 105)."""
+
+_NARROW = twin_envelope_grid(
+    FieldGrid.from_limits(_LENGTH, 800e-9, (700e-9, 900e-9), 1e-13)
+)
+"""The envelope twin of a narrow band: bins 22 to 59, so 3 l > h and the Kerr
+harmonic groups lie off the band; n_to 156."""
+
+
+def _assemble_envelope(kind: CrystalKind, grid: EnvelopeGrid, **changes: object):
+    """`_assemble` on an envelope grid, the launch on it; a temporal absorber unless
+    `changes` gives one (a narrow collar holds none: its taper needs four samples)."""
+    space = changes.get("space") or _space(kind)
+    assert isinstance(space, PlaneWaveGrid | FreeGrid)
+    thresholds = changes.get("thresholds", _THRESHOLDS)
+    assert isinstance(thresholds, CrystalThresholds)
+    arguments: dict[str, object] = {
+        "grid": grid,
+        "launch": _launch(space, grid, thresholds.product_margin),
+    }
+    if "absorber" not in changes:
+        arguments["absorber"] = absorber(grid)
+    return _assemble(kind, **(arguments | changes))
+
+
+def _kerr_medium(chi3: float | None = _KERR):
+    return biaxial_medium(1.5, 1.6, 1.7, chi3=chi3)
+
+
+def test_envelope_cases_hold_their_premises():
+    requested, moved = carrier_lattice(_REQUESTED), carrier_lattice(_ENV)
+    assert not requested.on_lattice
+    assert moved.on_lattice
+    assert moved.bin == 43
+    assert (_ENV.n_to, round(moved.lowest), round(moved.highest)) == (256, 11, 93)
+    for grid in (_REQUESTED, _ENV, _FORM_A, _NARROW):
+        assert collar_qualifies(grid)
+    assert envelope_support_refusal(_REQUESTED, 0.0, 0.5) is None
+    assert envelope_support_refusal(_ENV, 0.0, 0.5) is None
+    assert envelope_support_refusal(_ENV, _KERR, 0.45) is not None
+    assert envelope_support_refusal(_FORM_A, _KERR, 0.45) is None
+    assert envelope_support_refusal(_NARROW, _KERR, 0.45) is None
+    assert kerr_harmonics_on_band(carrier_lattice(_FORM_A))
+    assert not kerr_harmonics_on_band(carrier_lattice(_NARROW))
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+def test_assembly_builds_on_a_moved_envelope_grid(kind):
+    # SEP 8 sections 4.9 and 6.7: the carrier crosses the seam as the kernel's
+    # exp(+i omega0 t_fine) on the fine axis; the anchor is the active bin nearest
+    # omega0 on the FFT-ordered axis; the problem is an envelope problem and validates.
+    space = _space(kind)
+    problem, request = _assemble_envelope(kind, _ENV, space=space)
+    tables = crystal_tables_of(problem.route)
+    assert tables is not None
+    assert problem.grid_kind == "envelope"
+    assert problem.shape == (space.n_columns, 2, _ENV.n_t)
+    carrier = tables.carrier
+    assert carrier is not None
+    assert carrier.shape == (_ENV.n_to,)
+    assert np.array_equal(carrier, carrier_samples(_ENV))
+    # Independently: the float form, to a few roundings of the phase 2 pi m.
+    float_form = np.exp(1j * _ENV.omega0 * _ENV.t_fine)
+    assert np.max(np.abs(carrier - float_form)) <= 8e-15 * 43
+    assert carrier[0] == -1.0  # (-1)^m at t_0 = -T/2, m = 43 odd
+    assert tables.kerr_harmonics is True
+    assert _ENV.active_mask[tables.anchor_bin]
+    assert abs(_ENV.omega[tables.anchor_bin] - _ENV.omega0) <= _ENV.d_omega / 2
+    assert problem.responses.temporal_absorber is not None
+    constant = problem.responses.prefactor_constant
+    assert constant is not None
+    vector = crystal.crystal_prefactor_values(
+        _ENV.omega, _ENV.active_mask, _ENV.crop_scale
+    )
+    assert np.array_equal(constant, np.broadcast_to(vector, problem.shape))
+    problem.validate()
+    validate_run(problem, request)
+
+
+def test_assembly_refuses_a_grid_off_the_lattice(monkeypatch):
+    # SEP 8 section 5.5: a carrier off the lattice is moved by the driver, not here.
+    # The grid qualifies otherwise and passes the product rules (premises above), so
+    # the lattice is the one reason.
+    monkeypatch.setattr(assembly, "branch_tiles", _refuse_branch_tiles)
+    lattice = carrier_lattice(_REQUESTED)
+    with pytest.raises(TranslationError) as refusal:
+        _assemble_envelope("plane_wave", _REQUESTED)
+    message = str(refusal.value)
+    assert (
+        "the carrier is not on the frequency lattice; `Simulation.from_crystal` "
+        "moves it"
+    ) in message
+    assert repr(lattice.mu) in message
+    assert "unqualified_envelope" not in message
+
+
+def test_assembly_refuses_a_narrow_collar(monkeypatch):
+    # SEP 8 section 4.9: each temporal collar at least 0.1 of the window, the
+    # measured case; the narrow grid is on the lattice and passes the product rules.
+    monkeypatch.setattr(assembly, "branch_tiles", _refuse_branch_tiles)
+    narrow = moved_grid(
+        EnvelopeGrid.from_limits(
+            _LENGTH, 1e-6, (5e-7, 2e-6), 1e-13, thg=True, collar_fraction=0.0
+        )
+    )
+    assert carrier_lattice(narrow).on_lattice
+    assert not collar_qualifies(narrow)
+    assert envelope_support_refusal(narrow, 0.0, 0.5) is None
+    with pytest.raises(TranslationError, match="temporal collar") as refusal:
+        _assemble_envelope("plane_wave", narrow, absorber=None)
+    message = str(refusal.value)
+    assert repr(narrow.t_collar.width_low) in message
+    assert repr(narrow.n_to * narrow.dt_fine) in message
+
+
+@pytest.mark.parametrize("temporal", [None, False])
+def test_assembly_refuses_without_a_temporal_absorber(temporal, monkeypatch):
+    # SEP 8 section 4.9: the qualified case ran with the temporal absorber on. The
+    # compiled responses would carry none (temporal_rates), and the refusal comes
+    # before the branch tables.
+    monkeypatch.setattr(assembly, "branch_tiles", _refuse_branch_tiles)
+    boundary = None if temporal is None else absorber(_ENV, temporal=False)
+    with pytest.raises(TranslationError, match="temporal absorber") as refusal:
+        _assemble_envelope("plane_wave", _ENV, absorber=boundary)
+    assert ("absorber=None" in str(refusal.value)) is (temporal is None)
+
+
+def test_assembly_accepts_all_three_when_unqualified():
+    # The bypass of a measurement: off the lattice, a narrow collar and no absorber,
+    # all admitted; the carrier is then the float form exp(1j omega0 t_fine).
+    grid = EnvelopeGrid.from_limits(
+        _LENGTH, 1030e-9, (5e-7, 2e-6), 1e-13, thg=True, collar_fraction=0.0
+    )
+    assert not carrier_lattice(grid).on_lattice
+    assert not collar_qualifies(grid)
+    problem, request = _assemble_envelope(
+        "plane_wave", grid, absorber=None, unqualified_envelope=True
+    )
+    tables = crystal_tables_of(problem.route)
+    assert tables is not None
+    assert problem.responses.temporal_absorber is None
+    assert tables.carrier is not None
+    assert np.array_equal(tables.carrier, np.exp(1j * grid.omega0 * grid.t_fine))
+    problem.validate()
+    validate_run(problem, request)
+
+
+def test_assembly_refuses_by_the_cubic_rule(monkeypatch):
+    # SEP 8 section 4.10: the default thg grid at 800 nm has n_to 288, below
+    # 3 h - l = 295; refused before the branch tables, in the rule's own words.
+    monkeypatch.setattr(assembly, "branch_tiles", _refuse_branch_tiles)
+    grid = moved_grid(
+        EnvelopeGrid.from_limits(_LENGTH, 800e-9, (400e-9, 1000e-9), 1e-13, thg=True)
+    )
+    expected = envelope_support_refusal(grid, _KERR, 0.45)
+    assert expected is not None
+    with pytest.raises(TranslationError) as refusal:
+        _assemble_envelope(
+            "plane_wave", grid, medium=_kerr_medium(), thresholds=_KERR_THRESHOLDS
+        )
+    message = str(refusal.value)
+    assert message == expected
+    assert "288" in message
+    assert "295" in message
+
+
+def test_assembly_refuses_the_margin_before_tables(monkeypatch):
+    # SEP 8 section 6.7: with a Kerr term the product margin lies below one half, on
+    # every grid kind; refused before the branch tables. The grid holds both temporal
+    # rules, so the margin is the one reason.
+    assert envelope_support_refusal(_FORM_A, _KERR, 0.45) is None
+    expected = assembly.kerr_support_refusal(_GRID, _KERR, 0.5)
+    assert expected is not None
+    assert expected.startswith("chi3 is")
+    monkeypatch.setattr(assembly, "branch_tiles", _refuse_branch_tiles)
+    with pytest.raises(TranslationError) as refusal:
+        _assemble_envelope("plane_wave", _FORM_A, medium=_kerr_medium())
+    assert str(refusal.value) == expected
+
+
+@pytest.mark.parametrize(
+    ("grid", "chi3", "harmonics"),
+    [
+        (_NARROW, _KERR, False),
+        (_FORM_A, _KERR, True),
+        (_FORM_A, 0.0, True),
+        (_NARROW, 0.0, True),
+        (_NARROW, None, True),
+    ],
+    ids=["narrow-kerr", "form-a-kerr", "form-a-no-kerr", "narrow-zero", "narrow-none"],
+)
+def test_assembly_sets_kerr_harmonics(grid, chi3, harmonics):
+    # SEP 8 section 4.10: the Kerr groups at +/- 2 omega0 are skipped only when their
+    # whole support lies off the band (3 l > h); without a Kerr term the flag is True.
+    problem, request = _assemble_envelope(
+        "plane_wave", grid, medium=_kerr_medium(chi3), thresholds=_KERR_THRESHOLDS
+    )
+    tables = crystal_tables_of(problem.route)
+    assert tables is not None
+    assert tables.kerr_harmonics is harmonics
+    assert tables.chi3 == (0.0 if chi3 is None else chi3)
+    problem.validate()
+    validate_run(problem, request)
+
+
+_SEAM_CASES = [
+    (_ENV, 0.0, False),
+    (_ENV, _KERR, False),
+    (_REQUESTED, 0.0, True),
+    (_REQUESTED, _KERR, True),
+    (_FORM_A, _KERR, False),
+    (_NARROW, _KERR, False),
+    (
+        moved_grid(
+            EnvelopeGrid.from_limits(
+                _LENGTH, 800e-9, (400e-9, 1000e-9), 1e-13, thg=True
+            )
+        ),
+        _KERR,
+        False,
+    ),
+    (
+        EnvelopeGrid.from_limits(_LENGTH, 1030e-9, (400e-9, 1e-6), 1e-13, thg=True),
+        _KERR,
+        True,
+    ),
+    (
+        EnvelopeGrid.from_limits(
+            _LENGTH, 1030e-9, (400e-9, 1e-6), 1e-13, thg=True, ffac=2.0
+        ),
+        0.0,
+        True,
+    ),
+]
+"""(grid, chi3, unqualified_envelope): on and off the lattice, admitted and refused by
+either rule; off the lattice the rules compare real band edges."""
+
+
+@pytest.mark.parametrize(("grid", "chi3", "unqualified"), _SEAM_CASES)
+def test_the_seam_agrees_with_the_assembly_on_envelope_grids(grid, chi3, unqualified):
+    # The assembly refuses exactly what the envelope rule refuses, and every problem it
+    # admits passes the problem's own checks, which apply the same rules from the
+    # problem's data alone.
+    expected = envelope_support_refusal(grid, chi3, _KERR_THRESHOLDS.product_margin)
+    assert carrier_lattice(grid).on_lattice is not unqualified
+    arguments = {
+        "medium": _kerr_medium(chi3),
+        "thresholds": _KERR_THRESHOLDS,
+        "unqualified_envelope": unqualified,
+    }
+    if unqualified:
+        # The bypass needs no absorber, and the coarse grid's collars hold none.
+        arguments["absorber"] = None
+    if expected is not None:
+        with pytest.raises(TranslationError) as refusal:
+            _assemble_envelope("plane_wave", grid, **arguments)
+        assert str(refusal.value) == expected
+        return
+    problem, request = _assemble_envelope("plane_wave", grid, **arguments)
+    problem.validate()
+    validate_run(problem, request)
+
+
+def test_the_seam_cases_cover_both_verdicts_on_and_off_the_lattice():
+    verdicts = {
+        (
+            carrier_lattice(grid).on_lattice,
+            envelope_support_refusal(grid, chi3, 0.45) is None,
+        )
+        for grid, chi3, _ in _SEAM_CASES
+    }
+    assert verdicts == {(True, True), (True, False), (False, True), (False, False)}
+
+
+def test_envelope_grid_takes_the_transverse_design_and_the_split_collar():
+    # The transverse design (SEP 40) is resolved on the envelope grid, and the split
+    # collar's walk-off is read on the FFT-ordered axis, whose wrap (the highest bin
+    # stored just before the lowest) lies inside it: walk_off_buckets sorts the axis
+    # before differencing it.
+    problem, _ = _assemble_envelope(
+        "line",
+        _ENV,
+        space=_COLLAR_LINE,
+        spatial_absorber=_SPATIAL,
+        absorber_scheme="split_step",
+    )
+    assert problem.route.transverse is not None
+    crossing = problem.split_crossing
+    assert crossing is not None
+    tables = problem.route.tables
+    buckets, fastest = walk_off_buckets(
+        problem.linear, _ENV.omega, _ENV.active_mask, admitted=tables.admitted
+    )
+    assert np.array_equal(crossing.buckets, buckets)
+    assert crossing.fastest == fastest
+    assert np.argmax(_ENV.omega) + 1 == np.argmin(_ENV.omega)  # the wrap, inside
+    problem.validate()
+
+
+@pytest.mark.parametrize("chi3", [None, _KERR])
+def test_field_grid_translation_unchanged(chi3):
+    # A field grid carries no carrier and forms every Kerr group; the envelope
+    # bypass changes nothing on it, its refusals included.
+    medium = _kerr_medium(chi3)
+    problem, request = _assemble_kerr("line", medium=medium)
+    bypassed, bypassed_request = _assemble_kerr(
+        "line", medium=medium, unqualified_envelope=True
+    )
+    for name in ("dz_max", "dz_init", "dz_min"):
+        assert getattr(bypassed_request.stepper, name) == getattr(
+            request.stepper, name
+        ), name
+    for each in (problem, bypassed):
+        tables = crystal_tables_of(each.route)
+        assert tables is not None
+        assert each.grid_kind == "field"
+        assert tables.carrier is None
+        assert tables.kerr_harmonics is True
+    assert np.array_equal(bypassed.initial.field0, problem.initial.field0)
+    assert np.array_equal(
+        bypassed.responses.prefactor_constant, problem.responses.prefactor_constant
+    )
+    for name in ("field_map", "admitted", "q", "d_lab", "spectral_rate"):
+        assert np.array_equal(
+            getattr(bypassed.route.tables, name), getattr(problem.route.tables, name)
+        ), name
+    coarse = FieldGrid.from_limits(_LENGTH, 1e-6, (5e-7, 2e-6), 1e-13, ffac=2.2)
+    with pytest.raises(TranslationError, match="product support"):
+        _assemble_kerr(
+            "line",
+            grid=coarse,
+            launch=_launch(_space("line"), coarse, 0.45),
+            unqualified_envelope=True,
+        )
+
+
+def test_envelope_grid_refuses_the_field_grid_statistics(monkeypatch):
+    # SEP 8 section 6.5: the time-domain, real-space and absorber statistics are
+    # refused on an envelope grid by name, before the branch tables; the same
+    # specification is admitted on a field grid.
+    statistics = StatsSpec(names=("energy", "peak_power"))
+    _assemble("plane_wave", stats_spec=statistics)
+    monkeypatch.setattr(assembly, "branch_tiles", _refuse_branch_tiles)
+    with pytest.raises(
+        TranslationError,
+        match="peak_power is unavailable on an envelope grid of the crystal route",
+    ):
+        _assemble_envelope("plane_wave", _ENV, stats_spec=statistics)

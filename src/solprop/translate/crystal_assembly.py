@@ -6,6 +6,8 @@ r"""Assemble a validated kernel problem of a χ⁽²⁾ crystal (SEP 8 sections 
 
 :func:`assemble_crystal` is the crystal route's translation entry point, beside
 :func:`~solprop.translate.assembly.assemble`, which is built around scalar media. It
+runs on a field grid or on an envelope grid whose carrier sits on the frequency
+lattice (:mod:`~solprop.translate.crystal_envelope`, SEP 8 section 4.9). It
 builds the branch tables (:func:`~solprop.translate.crystal.branch_tiles`), the dense
 linear operator and the constant prefactor, the transform of the plane wave, the line
 or the Cartesian grid, the compiled responses (none but the crystal's own prefactor)
@@ -38,7 +40,7 @@ import logging
 import math
 from collections.abc import Sequence
 from dataclasses import replace
-from typing import Final
+from typing import Final, TypedDict
 
 import numpy as np
 from jaxtyping import Bool, Complex
@@ -57,7 +59,14 @@ from solprop.crystal import (
 )
 from solprop.crystal.thresholds import CUBIC_PRODUCT_LIMIT
 from solprop.exceptions import TranslationError
-from solprop.grid import FieldGrid, FreeGrid, LineGrid, PlaneWaveGrid, TimeGrid
+from solprop.grid import (
+    EnvelopeGrid,
+    FieldGrid,
+    FreeGrid,
+    LineGrid,
+    PlaneWaveGrid,
+    TimeGrid,
+)
 from solprop.linear import Frame
 from solprop.spatial import EVANESCENT_RATE, SpatialDispersion, SpatialMedium
 from solprop.spatial_absorber import SpatialAbsorber, SpatialAbsorberDesign
@@ -81,6 +90,14 @@ from solprop.translate.crystal import (
     crystal_prefactor,
     product_box,
 )
+from solprop.translate.crystal_envelope import (
+    QUALIFIED_COLLAR_FRACTION,
+    carrier_lattice,
+    carrier_samples,
+    collar_qualifies,
+    envelope_support_refusal,
+    kerr_harmonics_on_band,
+)
 from solprop.translate.crystal_tables import (
     CrystalTables,
     _kerr_temporal_refusal,
@@ -92,6 +109,7 @@ from solprop.translate.masks import (
     DEFAULT_ABSORBER_SCHEME,
     AbsorberScheme,
     build_masks,
+    temporal_rates,
 )
 from solprop.translate.problem import (
     DEFAULT_STRETCH,
@@ -116,7 +134,7 @@ logger = logging.getLogger(__name__)
 
 @host_blas()
 def assemble_crystal(
-    grid: FieldGrid,
+    grid: TimeGrid,
     space: PlaneWaveGrid | LineGrid | FreeGrid,
     medium: CrystalMedium,
     orientation: CrystalOrientation,
@@ -140,6 +158,7 @@ def assemble_crystal(
     margin: float = DEFAULT_MARGIN,
     branches: BranchTables | None = None,
     branches_inputs: tuple[object, ...] | None = None,
+    unqualified_envelope: bool = False,
 ) -> Translation:
     r"""Turn a χ⁽²⁾ crystal and its launch into a validated kernel problem (SEP 8).
 
@@ -175,11 +194,19 @@ def assemble_crystal(
 
     Parameters
     ----------
-    grid : solprop.grid.FieldGrid
-        The time grid. Its fine Nyquist frequency must reach twice its highest active
-        frequency, for the quadratic products (``ffac`` of about 4.4 or more); with a
-        Kerr term, its fine Nyquist bin must lie strictly above twice the highest
-        active bin (:func:`kerr_support_refusal`).
+    grid : solprop.grid.FieldGrid or solprop.grid.EnvelopeGrid
+        The time grid. A field grid's fine Nyquist frequency must reach twice its
+        highest active frequency, for the quadratic products (``ffac`` of about 4.4 or
+        more); with a Kerr term, its fine Nyquist bin must lie strictly above twice
+        the highest active bin (:func:`kerr_support_refusal`). An envelope grid must
+        qualify (SEP 8 section 4.9): its carrier on the frequency lattice
+        (:func:`~solprop.translate.crystal_envelope.moved_grid`), each side of its
+        temporal collar at least
+        :data:`~solprop.translate.crystal_envelope.QUALIFIED_COLLAR_FRACTION` of the
+        window, and a temporal `absorber`; and its fine window must hold the products
+        (:func:`~solprop.translate.crystal_envelope.envelope_support_refusal`). The
+        tables then carry its carrier, ``exp(+i omega0 t_fine)`` in the kernel
+        convention, and whether the Kerr term's groups at ``+/- 2 omega0`` are formed.
     space : solprop.grid.PlaneWaveGrid, LineGrid or FreeGrid
         The transverse grid: the plane wave, a line or a Cartesian grid.
     medium : solprop.crystal.CrystalMedium
@@ -247,6 +274,13 @@ def assemble_crystal(
         must be the very object given here (compared by identity, not value), so
         that tables built for another crystal, cut, grid, frame or threshold are
         never used.
+    unqualified_envelope : bool, optional
+        Admit an envelope grid that does not qualify: off the lattice, with a narrow
+        collar or without a temporal absorber, for a measurement of what
+        qualification protects against. Its carrier is then
+        ``exp(1j omega0 t_fine)``, which jumps at the window's wrap, and on a grid
+        off the lattice the product rules are necessary, not sufficient: products
+        leak across all bins there. Default False; no effect on a field grid.
 
     Returns
     -------
@@ -257,11 +291,17 @@ def assemble_crystal(
     ------
     TranslationError
         Naming the quantity: a transverse grid that is not a plane wave, line or
-        Cartesian grid (a radial grid among them); a time grid that is not a field
-        grid; a `spatial_absorber` on the plane wave; a launch of the wrong shape; a
-        fine grid whose Nyquist frequency is below twice the highest active
-        frequency; with a nonzero ``chi3``, a fine Nyquist bin not above twice the
-        highest active bin or a product margin of one half or more
+        Cartesian grid (a radial grid among them); a time grid that is not a field or
+        an envelope grid; unless `unqualified_envelope`, an envelope grid whose
+        carrier is off the frequency lattice, whose temporal collar is too narrow, or
+        that runs without a temporal absorber; an envelope grid whose fine window
+        does not hold the products, or with a nonzero ``chi3`` a product margin of
+        one half or more
+        (:func:`~solprop.translate.crystal_envelope.envelope_support_refusal`); a
+        `spatial_absorber` on the plane wave; a launch of the wrong shape; a field
+        grid whose fine Nyquist frequency is below twice the highest active
+        frequency; with a nonzero ``chi3``, a field grid's fine Nyquist bin not above
+        twice the highest active bin or a product margin of one half or more
         (:func:`kerr_support_refusal`); no positive save plane; a statistic the route
         does not admit, or a periodic one (SEP 8 section 6.5); ``energy_window`` or
         ``peak_power_window`` with no energy window; a nonzero
@@ -312,7 +352,16 @@ def assemble_crystal(
     >>> problem.shape, problem.route.kind
     ((1, 2, 129), 'plane_wave')
     """
-    _refuse_inputs(grid, space, medium, launch, spatial_absorber, thresholds=thresholds)
+    _refuse_inputs(
+        grid,
+        space,
+        medium,
+        launch,
+        spatial_absorber,
+        absorber=absorber,
+        thresholds=thresholds,
+        unqualified_envelope=unqualified_envelope,
+    )
     _refuse_branches(
         branches,
         branches_inputs,
@@ -357,7 +406,7 @@ def assemble_crystal(
         ),
     )
     statistics = StatsSpec() if stats_spec is None else stats_spec
-    _refuse_crystal_statistics(statistics, _kind(space))
+    _refuse_crystal_statistics(statistics, _kind(space), grid.kind)
     _refuse_custom_rate(absorber)
     # The box half of the launch's check, in the shared message, whose count here
     # covers the samples outside the box alone; the mask half needs the tables.
@@ -446,6 +495,7 @@ def assemble_crystal(
         frame=frame,
         thresholds=thresholds,
         chi3=0.0 if medium.chi3 is None else medium.chi3,
+        **_carrier_tables(grid, medium.chi3),
     )
     route = CrystalRoute(
         kind=_kind(space), transform=transform, tables=tables, transverse=design
@@ -584,18 +634,27 @@ index, 2 x 96 = 192
 
 
 def _refuse_inputs(
-    grid: TimeGrid,
+    grid: object,
     space: object,
     medium: CrystalMedium,
     launch: np.ndarray,
     spatial_absorber: SpatialAbsorber | None,
     *,
+    absorber: Absorber | None,
     thresholds: CrystalThresholds,
+    unqualified_envelope: bool,
 ) -> None:
     """Refuse by name what the crystal route cannot run (SEP 8 sections 5.5, 6.7).
 
-    The transverse grid is checked before anything reads it: the annotation alone
-    does not stop a radial grid at run time.
+    The transverse and time grids are checked before anything reads them: the
+    annotations alone do not stop a radial grid at run time. An envelope grid is
+    checked for its carrier and collar (unless `unqualified_envelope`), then for its
+    own product rules
+    (:func:`~solprop.translate.crystal_envelope.envelope_support_refusal`), then for
+    a temporal absorber (unless `unqualified_envelope`): the compiled responses carry
+    one exactly when :func:`~solprop.translate.masks.temporal_rates` returns one, so
+    the refusal comes before the branch tables. A field grid is checked for its Kerr
+    rules and its fine Nyquist frequency.
     """
     if not isinstance(space, PlaneWaveGrid | FreeGrid):
         msg = (
@@ -603,11 +662,13 @@ def _refuse_inputs(
             f"{type(space).__name__}"
         )
         raise TranslationError(msg)
-    if not isinstance(grid, FieldGrid):
+    if isinstance(grid, EnvelopeGrid):
+        if not unqualified_envelope:
+            _refuse_unqualified(grid)
+    elif not isinstance(grid, FieldGrid):
         msg = (
-            "the crystal route runs on a field grid; an envelope grid waits for its "
-            "carrier lattice (SEP 8 section 4.9, Phase 2), so use a field grid; "
-            f"got {type(grid).__name__}"
+            "the crystal route runs on a field or an envelope grid, got "
+            f"{type(grid).__name__}"
         )
         raise TranslationError(msg)
     if spatial_absorber is not None and isinstance(space, PlaneWaveGrid):
@@ -624,6 +685,14 @@ def _refuse_inputs(
             f"{np.shape(launch)}"
         )
         raise TranslationError(msg)
+    if isinstance(grid, EnvelopeGrid):
+        chi3 = 0.0 if medium.chi3 is None else medium.chi3
+        support = envelope_support_refusal(grid, chi3, thresholds.product_margin)
+        if support is not None:
+            raise TranslationError(support)
+        if not unqualified_envelope and temporal_rates(absorber)[0] is None:
+            raise TranslationError(_absorber_refusal(absorber))
+        return
     kerr = kerr_support_refusal(grid, medium.chi3, thresholds.product_margin)
     if kerr is not None:
         raise TranslationError(kerr)
@@ -641,6 +710,79 @@ def _refuse_inputs(
             f"{math.ceil(10.0 * grid.ffac * 2.0 * highest / nyquist) / 10.0:g} or more"
         )
         raise TranslationError(msg)
+
+
+def _refuse_unqualified(grid: EnvelopeGrid) -> None:
+    """Refuse an envelope grid off the lattice or with a narrow collar (section 4.9).
+
+    The route's envelope products are exact on a grid whose carrier is a lattice bin
+    and were measured harmless with a temporal collar of
+    :data:`~solprop.translate.crystal_envelope.QUALIFIED_COLLAR_FRACTION` of the window
+    on each side (SEP 8 Part II, Phase 0 report, measurement 3); the temporal
+    absorber, the third condition, is checked once the responses are compiled.
+    """
+    lattice = carrier_lattice(grid)
+    if not lattice.on_lattice:
+        msg = (
+            f"the envelope grid's carrier omega0 = {grid.omega0!r} rad/s sits at "
+            f"mu = {lattice.mu!r} bins of d_omega = {grid.d_omega!r} rad/s, "
+            f"{abs(lattice.mu - lattice.bin):.3g} of a bin from the lattice bin "
+            f"{lattice.bin}: the carrier is not on the frequency lattice; "
+            "`Simulation.from_crystal` moves it (SEP 8 sections 4.9 and 5.5), and "
+            "solprop.translate.crystal_envelope.moved_grid builds the moved grid"
+        )
+        raise TranslationError(msg)
+    if not collar_qualifies(grid):
+        window = grid.n_to * grid.dt_fine
+        msg = (
+            "the envelope grid's temporal collar is "
+            f"{grid.t_collar.width_low!r} s wide below the window and "
+            f"{grid.t_collar.width_high!r} s above it, in a window n_to dt_fine = "
+            f"{window!r} s: the crystal route on an envelope grid needs each side at "
+            f"least {QUALIFIED_COLLAR_FRACTION:g} of the window, "
+            f"{QUALIFIED_COLLAR_FRACTION * window!r} s, the collar it was measured "
+            "with (SEP 8 section 4.9); build the grid with the default "
+            "collar_fraction"
+        )
+        raise TranslationError(msg)
+
+
+def _absorber_refusal(absorber: Absorber | None) -> str:
+    """Write the refusal of an envelope grid run without a temporal absorber."""
+    given = (
+        "absorber=None"
+        if absorber is None
+        else "an absorber without its temporal part (temporal=False)"
+    )
+    return (
+        "the crystal route on an envelope grid needs a temporal absorber in its "
+        "temporal collar, the absorber the envelope products were measured with "
+        f"(SEP 8 section 4.9); got {given}: pass "
+        "absorber=solprop.boundaries.absorber(grid)"
+    )
+
+
+class _CarrierTables(TypedDict, total=False):
+    """The fields of the tables that depend on the grid's kind."""
+
+    carrier: Complex[np.ndarray, " n_to"]
+    kerr_harmonics: bool
+
+
+def _carrier_tables(grid: TimeGrid, chi3: float | None) -> _CarrierTables:
+    """Return the tables' carrier and Kerr flag of the grid's kind (section 4.9).
+
+    A field grid has no carrier and evaluates every Kerr group. An envelope grid's
+    carrier is the kernel's ``exp(+i omega0 t_fine)``
+    (:func:`~solprop.translate.crystal_envelope.carrier_samples`), and its Kerr groups
+    at ``+/- 2 omega0`` are formed unless their whole support lies off the band
+    (:func:`~solprop.translate.crystal_envelope.kerr_harmonics_on_band`); without a
+    Kerr term the flag is True, as the problem's check requires.
+    """
+    if not isinstance(grid, EnvelopeGrid):
+        return {}
+    harmonics = not chi3 or kerr_harmonics_on_band(carrier_lattice(grid))
+    return {"carrier": carrier_samples(grid), "kerr_harmonics": bool(harmonics)}
 
 
 _BRANCH_INPUTS: Final = (
