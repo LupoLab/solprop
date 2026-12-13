@@ -1048,8 +1048,10 @@ void require_crystal(const Problem& problem) {
                column, ", ", bin, "] = true");
       }
     }
-  // Off the mask the stage multiplies the state's zero by exp(-dz D) (SEP 8 section
-  // 6.4), which overflows to inf, and inf times zero is a NaN, where Re D > 0.
+  // Off the mask the stage input multiplies the state's zero by exp(+delta D) and the
+  // whole step's propagator by exp(+delta_s D), delta = z1 - z0 > 0 (SEP 8 section
+  // 6.4): where Re D > 0 these overflow to inf, and inf times zero is a NaN. The
+  // inverse, exp(-delta D), acts on the mask only.
   for (std::size_t column = 0; column < modes; ++column)
     for (std::size_t branch = 0; branch < 2; ++branch)
       for (std::size_t bin = 0; bin < bins; ++bin)

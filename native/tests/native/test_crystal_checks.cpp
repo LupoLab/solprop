@@ -164,9 +164,11 @@ TEST(CrystalChecks, EachArrayIsHeldToItsExtentByName) {
   }
 }
 
-// Off the sample mask the stage multiplies by exp(-dz D), which overflows for Re D > 0
-// and meets a zero there: an operator that grows off the mask is refused by its
-// column, branch and bin. On the mask, and at a real part of zero, it is admitted.
+// Off the sample mask the stage input and the whole step's propagator multiply by
+// exp(+delta D), delta = z1 - z0 > 0, which overflows for Re D > 0 and meets a zero
+// there (exp(-delta D) acts on the mask only): an operator that grows off the mask is
+// refused by its column, branch and bin. On the mask, and at a real part of zero, it is
+// admitted.
 TEST(CrystalChecks, AGrowingOperatorOffTheMaskIsRefusedByName) {
   const std::vector<std::pair<std::function<void(native::Problem&)>, std::string>>
       cases{

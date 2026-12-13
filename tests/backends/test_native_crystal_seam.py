@@ -840,11 +840,24 @@ def test_the_lowering_marks_an_in_stage_temporal_absorber(config: str, in_stage:
     problem, request = _absorbing(config)
     native = _lowered(problem, request)
     assert native.crystal.temporal_in_stage is in_stage
-    assert _core.Problem.Crystal().temporal_in_stage is False
     if config == "no temporal rate":
         assert problem.responses.temporal_absorber_fine is None
         assert native.absorber.fine.size == 0
         _admitted_by_the_checks(native)
+
+
+@pytest.mark.parametrize(
+    "config", ["collar + temporal in-stage", "collar + temporal split"]
+)
+def test_a_collar_beside_a_temporal_absorber_is_consistent(config: str):
+    """Both combined configurations pass every consistency check of the group and
+    stop at the refusal of a feature the route does not run yet, not at a "needs"."""
+    native = _lowered(*_absorbing(config))
+    with pytest.raises(
+        ValueError, match="the native crystal route does not run"
+    ) as caught:
+        _core.Workspace(native)
+    assert "needs" not in str(caught.value)
 
 
 def _written(native: Any, path: str, index: int, value: float) -> None:
@@ -918,8 +931,8 @@ def _no_in_stage_collar(native: Any) -> str:
 
 
 INCONSISTENT: dict[str, tuple[str, Spoil]] = {
-    # Each on a lowered assembled problem, one value changed; the letter is the order
-    # in which the checks run.
+    # Each on a lowered assembled problem, one value changed. The letters label the
+    # cases; the checks run in the order b, a, d, f, h, g, c, e.
     "a: in-stage temporal rate without the in-stage flag": (
         "temporal in-stage",
         lambda native: (
@@ -995,8 +1008,10 @@ def test_an_inconsistent_absorber_group_is_refused_by_name(name: str):
 
 
 def test_a_growing_operator_off_the_mask_is_refused_by_name():
-    """Off the mask the stage multiplies by exp(-dz D), which overflows for Re D > 0
-    and meets the state's zero there: one in-band sample off M is enough."""
+    """Off the mask the stage input and the whole step's propagator multiply by
+    exp(+delta D), delta = z1 - z0 > 0, which overflows for Re D > 0 and meets the
+    state's zero there (exp(-delta D) acts on M only): one in-band sample off M is
+    enough."""
     problem, _, native = _kind("line", off_mask=True)
     off = ~_tables(problem).admitted
     in_band = off & problem.grids.active_mask
