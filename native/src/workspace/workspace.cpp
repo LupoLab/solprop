@@ -489,8 +489,6 @@ Workspace::trial_engine(std::unique_ptr<session::Dense>* const dense) {
     return low_storage_engine();
   if (!runge_kutta_)
     throw std::logic_error("the native Runge-Kutta trial is not configured");
-  if (dense != nullptr)
-    refuse_on_crystal("dense output");
   auto engine = std::make_unique<engines::ResidentRungeKutta>(
       general,
       [this](const double z, const double dz) { return staged_trial(z, dz, false); },

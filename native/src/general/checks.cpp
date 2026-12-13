@@ -10,8 +10,7 @@
 // separable and planar geometries (require_spatial), the windows, transforms,
 // operator, tableau and absorbers (require_operator), the plasma and Raman component
 // tables (require_components), the plasma column (require_plasma) and the Raman terms
-// and kernel (require_raman), and a transverse index profile (require_profile); last,
-// a crystal problem, whose stage native does not run yet.
+// and kernel (require_raman), and a transverse index profile (require_profile).
 // GeneralWorkspace::require_trial_scalars checks a
 // trial's TrialScalars against the bound problem.
 

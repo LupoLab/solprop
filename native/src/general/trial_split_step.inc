@@ -319,7 +319,6 @@ void GeneralWorkspace::form_split_factor(const double dz) {
 }
 
 void GeneralWorkspace::split_step(const double dz, const ComplexView2& advanced) {
-  refuse_on_crystal("a split-step absorber");
   form_split_factor(dz);
   if (monitoring_split()) {
     // The chunks below add what this step's split finds; the last step's is dropped.

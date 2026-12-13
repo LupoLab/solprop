@@ -3317,7 +3317,7 @@ struct StepExponent {
 } // namespace
 
 void GeneralWorkspace::rk_dense_allocate(const std::vector<double>& weights) {
-  refuse_on_crystal("dense output");
+  refuse_on_crystal("a Runge-Kutta march's dense extension");
   if (problem_.stepper.low_storage || stages_.extent(0) == 0)
     throw std::logic_error("Runge-Kutta dense output needs the Runge-Kutta stages");
   if (weights.size() != problem_.stepper.n_stages ||

@@ -109,6 +109,22 @@ TEST(CrystalChecks, ADisabledGroupsArraysAndAnElidedRegisterAreRefusedByName) {
   }
 }
 
+// The state's own dense extension, below the workspace's refusals of dense output: a
+// crystal state refuses it by name before it reads the weights.
+TEST(CrystalChecks, TheStateRefusesADenseExtensionByName) {
+  native::GeneralState state(crystal_problem());
+  try {
+    state.rk_dense_allocate(std::vector<double>(7, 0.0));
+    FAIL() << "a crystal state allocated a dense extension";
+  } catch (const std::invalid_argument& error) {
+    const std::string found = error.what();
+    EXPECT_NE(found.find("a Runge-Kutta march's dense extension is not run on the "
+                         "crystal route by solprop-native"),
+              std::string::npos)
+        << found;
+  }
+}
+
 TEST(CrystalChecks, EachArrayIsHeldToItsExtentByName) {
   const std::vector<std::pair<std::function<void(native::Problem&)>, std::string>>
       cases{
