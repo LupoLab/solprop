@@ -785,8 +785,10 @@ TEST(Crystal, ALineAlongXEqualsTheSameLineAlongY) {
 // `Kokkos::CudaSpace::TeamScratchMemory` at every team-policy launch that asks for no
 // level-1 scratch (`CudaInternal::resize_team_scratch_space` allocates `bytes` while
 // its recorded size is still zero): two per chunk here, from the pack's and the crop's
-// tiled crossings. They hold no memory, so the test counts allocations of at least one
-// byte, and admits zero-byte ones under that label alone.
+// tiled crossings. Its HIP back end takes the same path under
+// `Kokkos::HIPSpace::TeamScratchMemory`. They hold no memory, so the test counts
+// allocations of at least one byte, and admits zero-byte ones under those two labels
+// alone.
 TEST(Crystal, AnEvaluationAllocatesNothing) {
   Tensor d{};
   d[5] = 0.6;
@@ -822,7 +824,8 @@ TEST(Crystal, AnEvaluationAllocatesNothing) {
     for (const auto& [label, bytes] : allocated) {
       if (bytes > 0)
         ++holding;
-      else if (label == "Kokkos::CudaSpace::TeamScratchMemory")
+      else if (label == "Kokkos::CudaSpace::TeamScratchMemory" ||
+               label == "Kokkos::HIPSpace::TeamScratchMemory")
         ++empty;
     }
     EXPECT_EQ(holding, 0U) << "allocations of at least one byte:\n"

@@ -254,7 +254,9 @@ public:
   CrystalSource& operator=(CrystalSource&&) = delete;
 
   /** Create the temporal pair (with the short last chunk's) and, for more than one
-      node, the transverse pair. */
+      node, the transverse pair. On a device the transverse plans' work area allocated
+      here is not in `memory_ledger`: the caller counts it, so a workspace calls `plan`
+      inside its own device-growth window (as it does its other plans). */
   void plan();
   /** The node pass on the scratch, in place. */
   void evaluate();
