@@ -284,6 +284,7 @@ Some symbols keep more than one meaning. This table lists them all.
 | $\mathbf h_j$, $h$ | The magnetic field of a branch. The focusing function $h(\sigma,B,\xi)$ of Appendix A. In §4.9 and §4.10, $h$ and $l$ are the active band's highest and lowest bins |
 | $N$, $N_r$ | The Nyquist bin of a field grid (§4.10). The photon flux of wave $r$ (§4.11) |
 | $R$ | The rotation (§4.1). A ratio to a reference in §4.6 and Appendix A.5 |
+| $M$ | The sample mask (§4.5). The coupling ratio of Appendix A.5 |
 | $G$, $G_m$, $D$, $D_z$ | The flux form (§4.2) and the dense linear operator (§6.4). In §4.6, $G_m$ and $D_z$ are components of the driven polarisation $d\,\mathbf e_1\mathbf e_1$ |
 | $C$, $C(\mathbf q)$ | The source coupling of the Berreman system (§4.2). The coupling to the harmonic in note 2 of §7 |
 | $\mathbf B$, $B$ | The magnetic flux density. The walk-off parameter of Appendix A. In "$B$-integral" (§7), the accumulated nonlinear phase |
@@ -292,7 +293,7 @@ Some symbols keep more than one meaning. This table lists them all.
 | $\mathbf A$, $A_r$, $dA$ | The envelope. The amplitude of wave $r$, a function of position in Appendix A. An area element |
 | $\mathbf P$, $P_1$, $P_2$ | A polarisation. Beam powers (§7, Appendix A) |
 | $k_m$, $n_j$, $k_r$, $n_r$ | In §4.2, $k_m$ are the four roots of $K$ and $n_j$ the two wave-normal indices at one sample. Elsewhere $k_r$ and $n_r$ are the wavenumber and index of wave $r$ |
-| $a$, $b$, $c$, $l$ | In the frame relations of §4.1 and in $\varepsilon_a$ (§5.3), $a,b,c$ are indices of the principal frame, and $l$ and $c$ label the laboratory and crystal frames. Elsewhere $a$ is the state, $c$ the speed of light, $b$ the confocal parameter (Appendix A) and $l$ a summation index, or the active band's lowest bin (§4.9, §4.10). The superscript of $\mathbf e_j^{\rm a}$ marks the anchor (§6.3) |
+| $a$, $b$, $c$, $l$ | In the frame relations of §4.1 and in $\varepsilon_a$ (§5.3), $a,b,c$ are indices of the principal frame, and $l$ and $c$ label the laboratory and crystal frames. Elsewhere $a$ is the state, $c$ the speed of light, $b$ the confocal parameter (Appendix A) and $l$ a summation index, or the active band's lowest bin (§4.9, §4.10). In Appendix A.5, $a$ and $b$ are also the two axes normal to the optic axis $\mathbf c$. The superscript of $\mathbf e_j^{\rm a}$ marks the anchor (§6.3) |
 | $i$, $j$, $k$ | Cartesian indices in a tensor sum. Otherwise the imaginary unit or the idler label, the branch index, and a wavenumber |
 | $r$, $s$, $T$ | $r$ is a wave label, and the radius in Appendix A.1. $s$ is the signal label, the integration variable of Appendix A.3, the slope of the coupling in note 2 of §7, and the mark of the stored axis in $\mathbf k^{(s)}$. $T$ is the window length, and the transpose as a superscript |
 | $\perp$, $\parallel$ | Transverse to $z$. In Appendix A.2 only, normal to and along the optic axis |
@@ -2382,7 +2383,13 @@ Notes:
    evaluates $J$ over the crystal's own length and does not use the deep-focus limit
    (Appendix A.1). The tolerance is set by the paraxial terms $(\lambda/\pi w_0)^2$ and
    $\Delta k/k_1$, the pulse's bandwidth and group-delay mismatch, and on Cartesian the
-   harmonic's diffraction anisotropy $n_e^2/n_o^2-1$.
+   harmonic's diffraction anisotropy $n_e^2/n_o^2-1$. As $\xi\to0$, for a Gaussian launch
+   in equal-flux amplitudes and a tensor driving the polarisation along the optic axis,
+   the leading non-paraxial correction to the harmonic energy is $-\tfrac94/(k_1w_0)^2$
+   on the line and $-1/(k_1w_0)^2$ on Cartesian, derived in Appendix A.5; at larger
+   $\xi$ a remainder ($-2.575/(k_1w_0)^2$ at $\xi=1$ on the line) is measured, not
+   derived. Depletion is bounded in the tests by $4\eta_p\max(1,h(-\sigma)/h(\sigma))$,
+   with $\eta_p$ the peak conversion, an order-of-magnitude bound.
 2. V-N3 set-up: critically phase-matched o + o → e in a synthetic, weakly birefringent
    uniaxial medium with indices constant within each band and different between the
    bands, so that $\sigma$ and $B$ can be set independently (with constant indices
@@ -2398,7 +2405,10 @@ Notes:
    for an ordinary pair driving the polarisation along the optic axis ($d_{31}=d_{32}$),
    the coupling to the extraordinary harmonic is $C(\mathbf q)=C(0)(1+s\,q_x)$ with
    $s=(\cot\theta-\tan\rho)/k_2$, $q_x$ in the walk-off plane, first order in the
-   divergence with walk-off; another tensor element gives another slope.
+   divergence with walk-off; another tensor element gives another slope. The leading
+   non-paraxial correction is that of note 1, derived in Appendix A.5 in the limit
+   $\xi\to0$ for V-N2's set-up; the remainder that depends on $\xi$ is measured, not
+   derived, and depletion is bounded as in note 1.
 3. V-N7 detects a step controller that does not resolve the weak band (§6.8).
 
 **Kerr term.**
@@ -2947,6 +2957,8 @@ This appendix gives two closed-form references for second-harmonic generation by
 focused Gaussian beam: one without walk-off (A.1 and A.2) and one with walk-off (A.3). They
 are not part of the model. They serve the two test rows *Focused SHG* and *Focused SHG
 with walk-off* of §7. Sections A.2 and A.4 say how far a crystal meets their assumptions.
+Section A.5 derives the leading non-paraxial correction to the harmonic energy in the
+plane-wave limit.
 
 The notation is that of §4.11: wave 1 is the fundamental and wave 2 the harmonic,
 $\omega_2=2\omega_1$, $k_r=n_r\omega_r/c$, and $\Delta k=k_2-2k_1$. In this appendix
@@ -3192,6 +3204,77 @@ of $B$ of order one is still reached there. The reason is that
 $B=(\rho/\delta_0)\sqrt\xi$, with $\delta_0=2/(w_0k_1)$ the beam's divergence, which
 follows from $\sqrt\xi=\sqrt{L/b}=\sqrt{L/k_1}/w_0$. A wide waist makes $\delta_0$ as small
 as $\rho$.
+
+#### A.5 The leading non-paraxial correction in the plane-wave limit
+
+The references of A.1 and A.3 are paraxial. For the set-up of V-N2 the first correction
+to the harmonic energy can be derived in the limit $\xi=L/b\to0$, where every phase
+factor of the integrand is one. In this subsection $\mathbf q$ is the fundamental's
+transverse wavevector and $\mathbf Q$ the harmonic's, $R$ is the ratio of step 1 and $M$
+the coupling ratio defined there, not the rotation and the mask of §4.
+
+**Assumptions.** Propagation along $z$; the optic axis $\mathbf c$ along $y$; an ordinary
+pair driving an extraordinary harmonic; a tensor that drives the polarisation along the
+optic axis only, $P_c=2\varepsilon_0d_{31}(E_a^2+E_b^2)$ with $a$ and $b$ the two axes
+normal to $\mathbf c$ ($d_{31}=d_{32}$); a Gaussian launch in equal-flux amplitudes,
+$a(\mathbf q)\propto e^{-|\mathbf q|^2w_0^2/4}$; $k_2=2k_1$; weak birefringence, so that
+the harmonic's polarisation and flux at $\mathbf Q\ne0$ are those of an isotropic medium,
+with an error of relative order $(n_e-n_o)/n$ in the correction.
+
+**Step 1, the energy.** Every plane wave is normalised to the same flux along $z$, so
+the energy is $\sum|A|^2$, and a wave's amplitude grows as
+$dA_2(\mathbf Q)/dz\propto\mathbf e_2(\mathbf Q)^*\!\cdot\mathbf P(\mathbf Q)$ with no
+further factor that depends on $\mathbf Q$ (§4.4, *Equal-flux normalisation*). With
+$\mathbf q'=\mathbf Q-\mathbf q$, the ratio of the harmonic energy to its paraxial value
+is
+
+$$
+R=\frac{\sum_{\mathbf Q}\bigl|\int d\mathbf q\,a(\mathbf q)a(\mathbf q')M\bigr|^2}
+{\sum_{\mathbf Q}\bigl|\int d\mathbf q\,a(\mathbf q)a(\mathbf q')\bigr|^2},\qquad
+M=\frac{\mathbf e_2(\mathbf Q)^*\!\cdot d:{\mathbf e_1(\mathbf q)\mathbf e_1(\mathbf q')}}
+{\mathbf e_2(0)^*\!\cdot d:{\mathbf e_1(0)\mathbf e_1(0)}}.
+$$
+
+**Step 2, the fields to second order.** The ordinary field is normal to $\mathbf k$ and
+to $\mathbf c$, so it lies in the $x$–$z$ plane, along
+$(1-q_x^2/2k_1^2,\,0,\,-q_x/k_1)$. Its flux along $z$ is
+$\tfrac12n\varepsilon_0c|\mathbf E|^2k_z/k$, so equal flux gives
+$|\mathbf e_1|^2=k/k_z=1+|\mathbf q|^2/2k_1^2$. The extraordinary field lies in the plane
+of $\mathbf k$ and $\mathbf c$, normal to $\mathbf k$: its component along $\mathbf c$ is
+$1-Q_y^2/2k_2^2$, times the flux factor $1+|\mathbf Q|^2/4k_2^2$.
+
+**Step 3, the coupling.** Only $E_x$ and $E_z$ of the fundamental drive $P_c$, and only
+the harmonic's component along $\mathbf c$ receives it. In units of $1/k_1^2$, with
+$\mathbf p=(\mathbf q-\mathbf q')/2$:
+
+| Source | Term of $M-1$ |
+|---|---|
+| The rotation of the two fundamental fields, $\mathbf e_1\!\cdot\mathbf e_1'$ | $-(q_x-q_x')^2/2=-2p_x^2$ |
+| The fundamental's flux normalisation | $(\lvert\mathbf q\rvert^2+\lvert\mathbf q'\rvert^2)/4=\lvert\mathbf Q\rvert^2/8+\lvert\mathbf p\rvert^2/2$ |
+| The harmonic's flux normalisation | $\lvert\mathbf Q\rvert^2/16$ |
+| The harmonic field's tilt away from $\mathbf c$ | $-Q_y^2/8$ |
+
+so $M-1=\bigl(\tfrac3{16}Q_x^2-\tfrac32p_x^2\bigr)+\bigl(\tfrac1{16}Q_y^2+\tfrac12p_y^2\bigr)$.
+
+**Step 4, the averages.**
+$a(\mathbf q)a(\mathbf q')=e^{-|\mathbf Q|^2w_0^2/8}e^{-|\mathbf p|^2w_0^2/2}$, so
+$\langle p_i^2\rangle=1/w_0^2$ in the inner integral and $\langle Q_i^2\rangle=2/w_0^2$ in
+the outer sum, and $R-1=2\langle M-1\rangle$:
+
+- on the line, with $x$ alone, $R-1=2(\tfrac38-\tfrac32)/(k_1w_0)^2=-\tfrac94/(k_1w_0)^2$;
+- on Cartesian, the $y$ terms add $2(\tfrac18+\tfrac12)=\tfrac54$, and
+  $R-1=-1/(k_1w_0)^2$.
+
+The last row of the table exists only for $Q_y\ne0$ and so never appears on the line.
+
+**Check.** The exact sums, without the expansion, give $-2.2518$, $-2.2504$ and $-2.2501$
+on the line at $k_1w_0=40$, 80 and 160, and $-1.003$ and $-1.0007$ on Cartesian at 40 and
+80, in units of $1/(k_1w_0)^2$. The overlap with the solver's own branch fields
+($n_o=1.5$, $n_e=1.5005$) gives $-2.252$, $-2.251$, $-1.003$ and $-1.001$ (Part II,
+*Findings*, focused SHG).
+
+**Limit of validity.** The derivation holds for $\xi\to0$. The remainder that depends on
+$\xi$ ($-2.575/(k_1w_0)^2$ at $\xi=1$ on the line) is measured, not derived.
 
 ### Appendix B — Code terms and existing facilities
 
