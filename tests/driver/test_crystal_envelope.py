@@ -619,7 +619,11 @@ def _assert_inert_absorber(grid: EnvelopeGrid, **keywords) -> None:
     The run then multiplies each sample by exp(D h), |.| = 1 on the band: only
     rounding moves the energy, gamma of the samples times the stages (as the
     field-grid run test bounds it). So the absorbers act on nothing the pulse
-    holds (measured 2.6e-15 on RUN_GRID).
+    holds (measured 2.6e-15 on RUN_GRID). The fixed-step runs rely on this: their
+    steps (2.5 and 5 um) exceed the in-stage temporal absorber's explicit stability
+    limit, ``stable_step`` of its rate (0.52 um on RUN_GRID's moved grid), which is
+    harmless only while the temporal collar holds nothing; a pulse reaching the
+    collar on these steps would grow there.
     """
     _, output = _run(grid, uniaxial_medium(1.66, 1.55), 4, **keywords)
     assert abs(_drift(output)) <= gamma(6 * 4 * grid.n_omega)
@@ -627,22 +631,30 @@ def _assert_inert_absorber(grid: EnvelopeGrid, **keywords) -> None:
 
 @pytest.mark.medium
 def test_from_crystal_runs_on_an_envelope_grid():
-    # SEP 8 section 4.9, through the driver. With the absorbers inert on this pulse
-    # (the premise), the energy drift is the stepper's error alone: the two-level
-    # check of the field-grid run test, drift(8) <= drift(4) / 2^4, which a
-    # conservation defect's floor would fail (measured 3.37e-7 and 2.75e-9, a fall
-    # of 123).
+    # SEP 8 section 4.9, through the driver, under the default scheme, DOPRI5
+    # (order 5). With the absorbers inert on this pulse (the premise), the energy
+    # drift is the stepper's error alone. The test pins convergence faster than
+    # third order, the fall of a fourth-order scheme, drift(8) <= drift(4) / 2^4,
+    # which a conservation defect's floor or a third-order scheme (a fall of 8)
+    # would fail (measured 3.37e-7 and 2.75e-9, a fall of 123); and the same of the
+    # final state against a 32-step run (measured 2.0e-7 and 3.9e-9 of its peak, a
+    # fall of 52, the reference's own error 8.9e-11). Four steps are not yet in the
+    # asymptotic regime, so neither fall is a clean power of two.
     _assert_inert_absorber(RUN_GRID)
-    drifts = []
-    for steps in (4, 8):
+    drifts, ends = [], []
+    for steps in (4, 8, 32):
         simulation, output = _run(RUN_GRID, MEDIUM, steps)
         assert simulation.grid is RUN_GRID  # on the lattice already: not moved
         windows = np.asarray(output["stats/energy_window"])[-1].sum(axis=-1)
         energy = np.asarray(output["stats/energy"])[-1]
         assert windows[1] / energy > 1e-6  # the premise: the tensor converts
         drifts.append(abs(_drift(output)))
+        ends.append(np.asarray(output.fields("fft")[-1]))
     assert drifts[0] > 1e3 * gamma(6 * 4 * RUN_GRID.n_omega)  # the error is seen
     assert drifts[1] <= drifts[0] / 2**4
+    peak = float(np.max(np.abs(ends[2])))
+    errors = [float(np.max(np.abs(end - ends[2]))) / peak for end in ends[:2]]
+    assert errors[1] <= errors[0] / 2**4
 
 
 def _spectral_free(grid: EnvelopeGrid):
@@ -662,8 +674,9 @@ def _spectral_free(grid: EnvelopeGrid):
 @pytest.mark.medium
 def test_kerr_runs_on_an_envelope_grid():
     # SEP 8 section 4.10: the tensor and the Kerr term on a moved grid, every Kerr
-    # group formed (3 l is not above h). The same two-level check (measured 6.7e-7
-    # and 4.8e-9, a fall of 140); the premise that the Kerr term acts: its run ends
+    # group formed (3 l is not above h). The same two-level check of the energy
+    # drift under DOPRI5, faster than third order (measured 6.7e-7 and 4.8e-9, a
+    # fall of 140); the premise that the Kerr term acts: its run ends
     # away from the tensor's alone by more than 1e-3 of the field.
     boundary = _spectral_free(KERR_GRID)
     _assert_inert_absorber(KERR_GRID, absorber=boundary)
@@ -819,6 +832,13 @@ def test_report_prints_the_shift():
         "the crystal route that it refuses on an envelope grid. The run has no "
         "boundary monitor."
     )
+    # Statistics named by the settings: nothing is left out of them, and the row
+    # says only that the run has no boundary monitor.
+    named = _envelope(
+        settings=_settings(stats=StatsSpec(names=("energy", "spectral_flux")))
+    ).crystal_report()
+    assert named.left_out == ()
+    assert _rows(named)["left out"] == "The run has no boundary monitor."
 
 
 SKIPPED_SENTENCE = (
@@ -869,17 +889,26 @@ def test_report_names_skipped_terms():
         f"lies wholly above the band ({lowest} to {highest}), {condition} (SEP 8 "
         f"section 4.10). {SKIPPED_SENTENCE}"
     )
+    assert 0 <= highest - 2 * lowest < lowest  # below the band, its top above 0
     assert rows["Kerr doubly conjugated group"] == (
         f"not evaluated: its support, absolute bins {lowest - 2 * highest} to "
         f"{highest - 2 * lowest}, lies wholly below the band ({lowest} to "
-        f"{highest}), {condition} (SEP 8 section 4.10)"
+        f"{highest}), {condition} (SEP 8 section 4.10). The mask diagnostic's share "
+        "below the band therefore leaves out its part at bins 0 to "
+        f"{highest - 2 * lowest}."
     )
-    assert highest - 2 * lowest < lowest  # below the band, as the row says
     assert rows["temporal rules"].endswith(
-        f"Kerr rule: not applied, n_to above 3 x {highest} - {lowest} = "
-        f"{3 * highest - lowest}, since the Kerr term's groups at +/- 2 omega0 are "
-        "skipped."
+        f"Kerr rule (n_to above 3 x {highest} - {lowest} = {3 * highest - lowest}): "
+        "not applied, since the Kerr term's groups at +/- 2 omega0 are skipped."
     )
+    # The grid is on the lattice as requested: the report says it was not moved.
+    bin_ = round(grid.omega0 / grid.d_omega)
+    assert SKIPPING.omega0 == grid.omega0 and report.carrier_shift == 0.0
+    assert rows["carrier"] == (
+        "on the frequency lattice as requested (SEP 8 section 5.5): "
+        f"{SKIPPING.reference_wavelength * 1e9:.6g} nm at bin {bin_}, not moved."
+    )
+    assert repr(report).endswith(f", carrier on bin {bin_} as requested)")
     assert str(report).count("does not mean that") == 1
     # Every group formed: a band over a factor 3.
     report, tables, grid = _kerr_report(KERR_GRID)

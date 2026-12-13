@@ -1018,10 +1018,11 @@ class CrystalReport(Displayed):
         on an envelope grid whose Kerr term's groups at ``+/- 2 omega0`` cannot
         reach the band (``3 l > h``), and none otherwise.
     left_out : tuple of str
-        On an envelope grid, the crystal route's default statistics
-        (``default_spec("crystal")``) that the route refuses there and leaves out
-        of the defaults; the run has no boundary monitor either. Empty on a field
-        grid.
+        On an envelope grid whose run takes the default statistics, the crystal
+        route's default statistics (``default_spec("crystal")``) that the route
+        refuses there and leaves out of them. Empty on a field grid and on a run
+        whose settings name their own statistics. An envelope grid's run has no
+        boundary monitor either way.
 
     Examples
     --------
@@ -1067,7 +1068,7 @@ class CrystalReport(Displayed):
             For example ``CrystalReport(feedback index -1.2e-22, 0 m^2/W, cone
             0.1339 rad, least clearance 0.2161 rad, admitted 100 %)``; on an envelope
             grid it ends with the carrier's move, for example ``carrier moved
-            -0.2516 bin from 1030 nm``.
+            -0.2516 bin from 1030 nm``, or ``carrier on bin 96 as requested``.
         """
         parts = [
             ("", f"feedback index {_feedback_text(self.feedback_index)}"),
@@ -1080,7 +1081,9 @@ class CrystalReport(Displayed):
             parts.append(
                 (
                     "",
-                    f"carrier moved {shift / self.bin_spacing:+.4f} bin from "
+                    f"carrier on bin {self.carrier_bin} as requested"
+                    if shift == 0.0
+                    else f"carrier moved {shift / self.bin_spacing:+.4f} bin from "
                     f"{requested * 1e9:.6g} nm",
                 )
             )
@@ -1174,28 +1177,29 @@ class CrystalReport(Displayed):
         ):
             return []
         used = 2.0 * math.pi * C / (bin_ * spacing)
+        carrier = (
+            f"on the frequency lattice as requested (SEP 8 section 5.5): "
+            f"{requested * 1e9:.6g} nm at bin {bin_}, not moved."
+            if shift == 0.0
+            else "moved onto the frequency lattice (SEP 8 section 5.5): requested "
+            f"{requested * 1e9:.6g} nm, used {used * 1e9:.6g} nm at bin {bin_}.\n"
+            f"Shift {shift:.6g} rad/s, {shift / spacing:+.4f} of the bin spacing "
+            f"{spacing:.6g} rad/s."
+        )
         rows: list[tuple[str, object]] = [
-            (
-                "carrier",
-                "moved onto the frequency lattice (SEP 8 section 5.5): requested "
-                f"{requested * 1e9:.6g} nm, used {used * 1e9:.6g} nm at bin {bin_}.\n"
-                f"Shift {shift:.6g} rad/s, {shift / spacing:+.4f} of the bin spacing "
-                f"{spacing:.6g} rad/s.",
-            ),
+            ("carrier", carrier),
             ("temporal rules", _rules_text(self)),
         ]
         lowest, highest = self.band_bins
         for name in self.skipped_terms:
             rows.append((name, _skipped_text(name, lowest, highest)))
+        monitor = "The run has no boundary monitor."
         if self.left_out:
-            rows.append(
-                (
-                    "left out",
-                    f"{', '.join(self.left_out)}: default statistics of the crystal "
-                    "route that it refuses on an envelope grid.\n"
-                    "The run has no boundary monitor.",
-                )
+            monitor = (
+                f"{', '.join(self.left_out)}: default statistics of the crystal "
+                f"route that it refuses on an envelope grid.\n{monitor}"
             )
+        rows.append(("left out", monitor))
         return rows
 
     def _kerr_rows(self) -> list[tuple[str, object]]:
@@ -1235,7 +1239,7 @@ def _rules_text(report: CrystalReport) -> str:
     ]
     if report.kerr_chi3 is not None:
         lines.append(
-            f"Kerr rule: not applied, n_to above 3 x {highest} - {lowest} = {cubic}, "
+            f"Kerr rule (n_to above 3 x {highest} - {lowest} = {cubic}): not applied, "
             "since the Kerr term's groups at +/- 2 omega0 are skipped."
             if report.skipped_terms
             else f"Kerr rule: n_to above 3 x {highest} - {lowest} = {cubic}."
@@ -1260,11 +1264,17 @@ def _skipped_text(name: str, lowest: int, highest: int) -> str:
             f"lies wholly above the band ({lowest} to {highest}), since {condition} "
             f"(SEP 8 section 4.10).\n{_SKIPPED_ABOVE}"
         )
-    return (
+    text = (
         f"not evaluated: its support, absolute bins {lowest - 2 * highest} to "
         f"{highest - 2 * lowest}, lies wholly below the band ({lowest} to {highest}), "
         f"since {condition} (SEP 8 section 4.10)"
     )
+    if highest - 2 * lowest >= 0:
+        text += (
+            ".\nThe mask diagnostic's share below the band therefore leaves out its "
+            f"part at bins 0 to {highest - 2 * lowest}."
+        )
+    return text
 
 
 def _bytes_text(size: int) -> str:
@@ -1583,7 +1593,8 @@ def crystal_report(
     assert tables is not None  # a crystal simulation translates to the crystal route
     active = build_masks(grid).active_mask
     admitted = np.asarray(tables.admitted)[:, active]
-    envelope = _envelope_report(spec, grid, tables)
+    defaults = _takes_defaults(simulation.settings.stats, grid)
+    envelope = _envelope_report(spec, grid, tables, defaults=defaults)
     return CrystalReport(
         feedback_index=index,
         feedback_parts=parts,
@@ -1619,11 +1630,12 @@ def crystal_report(
 
 
 def _envelope_report(
-    spec: CrystalSpec, grid: TimeGrid, tables: CrystalTables
+    spec: CrystalSpec, grid: TimeGrid, tables: CrystalTables, *, defaults: bool
 ) -> dict[str, Any]:
     """Return the report's envelope fields: the carrier, the rules, skips, left out.
 
-    Empty on a field grid, whose report has the fields' defaults.
+    Empty on a field grid, whose report has the fields' defaults. Nothing is left
+    out unless the run takes the default statistics (`defaults`).
     """
     requested = spec.requested_grid
     if requested is None or not isinstance(grid, EnvelopeGrid):
@@ -1643,7 +1655,7 @@ def _envelope_report(
         "left_out": tuple(
             name
             for name in default_spec("crystal").names
-            if name in CRYSTAL_ENVELOPE_REFUSED
+            if defaults and name in CRYSTAL_ENVELOPE_REFUSED
         ),
     }
 
@@ -2139,6 +2151,23 @@ def _default_statistics(grid: TimeGrid) -> StatsSpec:
     if isinstance(grid, EnvelopeGrid):
         return StatsSpec(names=_ENVELOPE_STATISTICS)
     return default_spec("crystal")
+
+
+def _takes_defaults(stats: StatsSpec | None, grid: TimeGrid) -> bool:
+    """Return whether `stats` asks for exactly the default statistics on `grid`.
+
+    Field by field, since a :class:`~solprop.stats.StatsSpec` compares by identity.
+    """
+    default = _default_statistics(grid)
+    return (
+        stats is not None
+        and stats.names == default.names
+        and stats.periodic == default.periodic
+        and stats.period == default.period
+        and stats.apertures is None
+        and stats.energy_windows.size == 0
+        and stats.spectral_regions.size == 0
+    )
 
 
 def _statistics_kind(
