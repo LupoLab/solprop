@@ -48,7 +48,7 @@ from solprop._ownership import hold
 from solprop.constants import C
 from solprop.crystal.thresholds import CUBIC_PRODUCT_LIMIT
 from solprop.exceptions import GridError
-from solprop.grid import WINDOW_FACTOR, EnvelopeGrid, _fft_order
+from solprop.grid import WINDOW_FACTOR, EnvelopeGrid
 
 __all__ = [
     "KERR_HARMONIC_GROUPS",
@@ -237,10 +237,14 @@ def moved_grid(grid: EnvelopeGrid) -> EnvelopeGrid:
         raise GridError(msg)
     wavelength = 2.0 * math.pi * C / (lattice.bin * grid.d_omega)
     omega0 = 2.0 * math.pi * C / wavelength
-    # The axes come from the class's own formula, offset times d_omega plus omega0:
-    # integer bins times d_omega would differ from it in the last place, and validate()
-    # compares with no absolute slack, which fails where a bin sits at absolute zero.
-    omega_fine = _fft_order(grid.n_to) * grid.d_omega + omega0
+    # The axes come from the class's own formula, offset times d_omega plus omega0,
+    # with the offsets in FFT order as solprop.grid forms them (exact integers, the
+    # upper half shifted down by n_to): integer bins times d_omega would differ from
+    # it in the last place, and validate() compares with no absolute slack, which
+    # fails where a bin sits at absolute zero.
+    offsets = np.arange(grid.n_to, dtype=float)
+    offsets[grid.n_to // 2 :] -= grid.n_to
+    omega_fine = offsets * grid.d_omega + omega0
     moved = dataclasses.replace(
         grid,
         reference_wavelength=wavelength,
