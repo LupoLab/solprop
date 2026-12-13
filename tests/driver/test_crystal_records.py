@@ -1289,7 +1289,31 @@ def test_every_carrier_entry_is_described(tmp_path):
             assert text == _ENVELOPE_CRYSTAL_DESCRIPTIONS[f"synthesis.{name}"], name
             assert text != _CRYSTAL_ENTRIES[f"synthesis.{name}"][1], name
         assert "n_t // 2 + 1" not in texts["n_t"]
-        assert "FFT order" in texts["omega"]
+        # The formulas each text states, pinned as written: the bin spacing from
+        # the coarse samples, the offsets in FFT order, n_omega = n_t, and the
+        # used carrier from the stored omega0 and its bin.
+        pinned = {
+            "synthesis/omega": (
+                "in FFT order, not sorted",
+                "omega0 + p domega",
+                "p = 0, 1, ..., n_t / 2 - 1, -n_t / 2, ..., -1",
+                "domega = 2 pi / (n_t dt)",
+            ),
+            "synthesis/n_t": ("on an envelope grid n_omega = n_t",),
+            "carrier/reference_wavelength": (
+                "2 pi c / synthesis/omega0",
+                "omega0 = bin domega",
+                "domega = 2 pi / (n_t dt) from synthesis/n_t and synthesis/dt",
+            ),
+            "carrier/bin": (
+                "omega0 = m domega",
+                "domega = 2 pi / (n_t dt) from synthesis/n_t and synthesis/dt",
+            ),
+        }
+        for name, statements in pinned.items():
+            text = str(_dataset(file, f"crystal/{name}").attrs["description"])
+            for statement in statements:
+                assert statement in text, (name, statement)
         for name, value in case.carrier.items():
             stored = np.asarray(cast("h5py.Dataset", group[name])[()])
             assert stored.item() == value, name
