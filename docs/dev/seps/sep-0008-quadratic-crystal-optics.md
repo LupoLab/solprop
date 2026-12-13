@@ -797,8 +797,8 @@ conditions hold:
    of $\omega/c$.
 
 The fraction of condition 2 and the margin of condition 3 are thresholds that have no
-value yet, and the fraction has no exact definition yet (Appendix E). Condition 2 also
-refuses a forward root that is evanescent (§6.1).
+value yet (Appendix E). Condition 2 also refuses a forward root that is evanescent
+(§6.1).
 
 The separation of condition 3 is signed because in a biaxial crystal a forward-flux root
 can lie below a backward-flux root. Such a sample has a negative separation and is
@@ -840,6 +840,19 @@ the mask's limit in $\mathbf q$, taken as a continuous set. The mask is a set of
 samples, and the domain is the continuous range of frequency and wave-normal direction
 that those samples span. The difference matters for the next point, because an optic axis
 can lie between two samples.
+
+The domain's cone of wave normals is set by the lowest active frequency. With
+$\hat q=\sqrt{\max k_x^2+\max k_y^2}$ the corner of the stored grid, $n_{\rm lo}$ and
+$n_{\rm hi}$ the least and greatest principal index over the band's samples,
+$\omega_{\rm lo}$ the lowest active frequency and $f_c$ the cutoff fraction of condition 2,
+its half-angle is
+$\theta_c=\min(\arcsin\min(1,\hat qc/(n_{\rm lo}\omega_{\rm lo})),\ \arccos(f_c/n_{\rm hi}))$;
+$\theta_c\ge\pi/2$ is refused, and the plane wave's cone is 0. Where the transverse grid
+reaches evanescence at the lowest active frequency, the cutoff fraction is a maximum
+wave-normal angle, $f_c=n_{\rm hi}\cos\theta_{\max}$, chosen with the orientation; on a
+coarser grid the grid's corner sets the cone. The active band, not the requested one, sets
+the cone, and the gauge's sign rule needs $f_c\gtrsim n_{\rm hi}\,\text{sign bound}$, a
+sufficient bound in principal-plane geometry.
 
 **Degeneracy.** The two forward roots coincide along an optic axis, and at any frequency
 where the birefringence vanishes. There the individual branch vectors are not unique: any
@@ -921,8 +934,33 @@ No real crystal tensor was used. Since $\chi^{(2)}=2d$, these rates are four tim
 at $d=1$ pm/V. The manual quotes the absolute rate, not a fraction of the cascaded phase.
 From Phase 1, construction reports a closed-form estimate of the omitted term at normal
 incidence for the actual tensor and orientation, as an equivalent nonlinear index
-(§5.6). Phase 1 compares the route with the slab reference (test row *Longitudinal
-feedback*, V-N9, §7). Including the longitudinal feedback is a follow-up
+(§5.6): the sum of the longitudinal part,
+$-2D_z^2/(\varepsilon_0c\,\varepsilon_{zz}(2\omega))$ in m²/W, with $D_z$ the $z$
+component of $d\,\mathbf e_1\mathbf e_1$ for the pump's equal-flux field $\mathbf e_1$,
+and the backward-harmonic cascade below.
+
+The omitted driving of the backward waves (the first omission) adds a phase of the same
+order. At $\mathbf q=0$, with $A$ the fundamental's equal-flux amplitude
+($\lvert A\rvert^2=2I/(\varepsilon_0c)$ at intensity $I$), $\mathbf e_1$ its equal-flux
+field, $\mathbf e_m$ those of the harmonic branches $m$ (the backward branch has the
+forward one's $\mathbf e$ at $\mathbf q=0$), $n_1$ and $n_{2,m}$ their indices,
+$G_m=\mathbf e_m\cdot d\,\mathbf e_1\mathbf e_1$ and Kleinman symmetry: the harmonic
+polarisation drives each backward branch with mismatch $(2\omega/c)(n_1+n_{2,m})$, so to
+leading order in its inverse the driven backward field is
+$\mathbf E_{b}=-\sum_m\mathbf e_mG_mA^2e^{2ik_1z}/(2(n_1+n_{2,m}))$; its mixing with the
+fundamental back into the fundamental changes the index by
+$\Delta n=-\sum_mG_m^2\lvert A\rvert^2/(2(n_1+n_{2,m}))$, that is, a nonlinear index of
+$-\sum_mG_m^2/(\varepsilon_0c\,(n_1+n_{2,m}))$ in m²/W. The longitudinal part alone
+understates the omitted phase wherever $G_m\neq0$: by a factor 4.15 in one checked case
+(optmat's BBO indices, type I at 800 nm, $\theta=29.2256°$, $\phi=75°$, $\mathbf q=0$, a
+3m-form model tensor with $d_{31}/d_{22}=0.1$), and by a factor that varies with the
+orientation and the tensor: on the 3m form at the measured type I and type II
+orientations the cascade term is 0.8 to 56 times the longitudinal part. With the cascade
+added, the estimate agrees with the slab to a ratio $R=0.9985$ to $1.0000001$ over 22
+model tensors at $\mathbf q=0$, 800 nm.
+
+Phase 1 compares the route with the slab reference (test row *Longitudinal feedback*,
+V-N9, §7). Including the longitudinal feedback is a follow-up
 ([#1008](https://github.com/LupoLab/solprop/issues/1008)).
 
 #### 4.7 Walk-off, dispersion and phase matching
@@ -1329,7 +1367,7 @@ Names are provisional. The implementation follows the existing frozen-dataclass 
 
 #### 5.1 Objects
 
-The interface has four objects, one constructor (`Simulation.from_crystal`) and one
+The interface has five objects, one constructor (`Simulation.from_crystal`) and one
 helper function.
 
 | Object | Purpose |
@@ -1338,7 +1376,8 @@ helper function.
 | `CrystalOrientation` | The rotation from the crystal's principal frame to the laboratory (§4.1) |
 | `CrystalFrame` | The reference of the moving frame (§4.8) |
 | `CrystalLaunch` | The launch: laboratory fields inside the crystal, projected onto the forward branches |
-| `Simulation.from_crystal` | Builds the simulation from the medium, the orientation, the length (m), the temporal grid, the transverse grid (`FreeGrid`, `LineGrid`, or the plane-wave grid, Q1), the launch, the frame and the backend, with the existing run and output interface |
+| `CrystalThresholds` | The thresholds of Appendix E that the route uses (the mask's cutoff fraction and separation margin, those of the degeneracy check and of the gauge, and the transverse product margin), each required, with no default (§5.5) |
+| `Simulation.from_crystal` | Builds the simulation from the medium, the orientation, the temporal grid (which gives the length, m), the transverse grid (`FreeGrid`, `LineGrid`, or the plane-wave grid, Q1), the launch, the thresholds, the frame and the settings (which give the backend), with the existing run and output interface, except the methods that replace the input (`with_input`, `input_port`, `with_mixture`, `runner`), refused on the crystal route until a later phase |
 | `crystal_phase_matching` | The phase-matching helper: zeros of $\Delta k$ in an interval of angle, with their branches, $\Delta k$, walk-off, each wave's group delay $\partial k_z/\partial\omega$ (from which any group-velocity mismatch follows) and the angular sensitivity $\partial\Delta k/\partial\theta$ (§5.4) |
 
 ```text
@@ -1347,19 +1386,26 @@ medium = CrystalMedium(
     chi2=d_bbo, form="d", source=bbo_reference,  # 3x6, m/V, cited
 )
 orientation = CrystalOrientation.from_wave_normal(theta=0.51, phi=0.52, psi=0.0)
-simulation = Simulation.from_crystal(
-    medium=medium, orientation=orientation, length=1e-3,
-    grid=field_grid, transverse=line_grid,
-    launch=CrystalLaunch.branch("ordinary", pulse, energy_per_width=2e-6),
-    frame=CrystalFrame.branch("extraordinary", wavelength=400e-9),
-    backend="native",
+field_grid = FieldGrid.from_limits(1e-3, 800e-9, ...)  # the length, m
+launch = CrystalLaunch.ordinary(
+    SpatialPulse(GaussianPulse(..., energy=2e-6), w0)  # J/m on a line; the waist
 )
+simulation = Simulation.from_crystal(
+    field_grid, line_grid, medium, orientation, launch,
+    thresholds=thresholds,
+    settings=SimulationSettings(
+        backend="numpy_ref", controller=PIController(rtol=..., atol=...)
+    ),
+    mask_warning=...,
+    frame=CrystalFrame.branch("extraordinary", wavelength=400e-9),
+)  # launch_budget=... is optional, 0.0 by default (§5.5)
 result = simulation.run()
 ```
 
 #### 5.2 Fields
 
-The fields of the four objects are as follows. `CrystalMedium` holds:
+The fields of the first four objects are as follows; `CrystalThresholds` holds the
+thresholds named in its row of §5.1. `CrystalMedium` holds:
 
 - exactly three principal-axis permittivity models. A uniaxial crystal passes its
   ordinary model twice; Phase 1 adds a `CrystalMedium.uniaxial(n_o, n_e, ...)`
@@ -1397,9 +1443,10 @@ which principal axis is 3.
 - a branch and a wavelength, at $\mathbf q=0$;
 - a group delay per length (s/m).
 
-When the launch has one branch, the frame defaults to that branch at the grid's reference
-wavelength. When the launch has two branches, the frame is required, and a missing frame is
-refused by name.
+The frame defaults only for a launch of one labelled member, to that member's branch at
+the grid's reference wavelength as given (on an envelope grid, the requested carrier,
+§4.9); it is required for two or more members or a laboratory-field member, and a
+missing frame is refused by name.
 
 `CrystalLaunch` does the following:
 
@@ -1409,6 +1456,12 @@ refused by name.
 - It normalises the energy by $\tfrac{\varepsilon_0c}2\sum|a|^2$ (J, J/m or J/m²).
 - It offers branch-aware helpers (`ordinary`, `extraordinary`, `slow`, `fast`; §6.3,
   part 2) that keep the frequency-dependent eigenpolarisation.
+
+Each member requests an energy in the grid's measure (J, J/m or J/m²); a peak-power or
+average-power request is refused until a later phase. A beam's tilt and displacement act
+at the launch plane, after `propz`, as for `SpatialPulse`; `propz` propagates each branch
+under its own operator; the tilt is the internal wave-normal angle. The launch is inside
+the crystal: no Fresnel factor.
 
 #### 5.3 Material inputs
 
@@ -1515,15 +1568,20 @@ frequency derivative of the reference group delay per length (s²/m).
 - a rotation that is not proper;
 - a tensor that is not symmetric within tolerance, unless `symmetrise=True`;
 - a frequency in the active band outside a model's range;
-- a missing frame reference for a two-branch launch.
+- a missing frame reference for a launch of two or more members or a laboratory-field
+  member.
 
 *Grid and launch*
 
 - a radial grid;
 - an envelope grid without a collar (§4.9);
-- a launch with content outside the sample mask (§4.5);
-- insufficient temporal product support, or a launch with transverse content beyond the
-  product margin (§6.7).
+- a launch whose share of its in-band norm off the sample mask or outside the product box
+  exceeds the launch budget in force, the larger of the stated budget and the rounding
+  share ($8\,n_{\rm columns}n_\omega\epsilon_{\rm mach}$, the share of its norm that the
+  forming transforms may leave there in rounding); content within it, and spectrum
+  outside the active band, is zeroed, each member is then rescaled to its requested
+  energy, and the share is reported (§4.5, §6.7);
+- insufficient temporal product support (§6.7).
 
 *Model limits*
 
@@ -1537,9 +1595,12 @@ frequency derivative of the reference group delay per length (s²/m).
 
 **Thresholds.** Several rules of this proposal compare a quantity with a "stated"
 tolerance, margin or bound. None has a value yet. Phase 0's physics functions take each
-as a required argument with no default. Phase 1's public constructor carries defaults,
-set from the Phase 1 measurements. Appendix E lists them, with the phase or open question that settles each where
-there is one.
+as a required argument with no default. Phase 1's public constructor takes every
+threshold, the mask diagnostic's warning level and the settings, with a stated step
+controller, as required arguments with no default; the launch budget defaults to 0.0,
+which leaves the rounding share in force. Phase 1 records readings and the ranges tested;
+defaults are set when the maintainers choose values. Appendix E lists them, with the
+phase or open question that settles each where there is one.
 
 #### 5.6 Output
 
@@ -1552,9 +1613,10 @@ The file stores:
   grid, the mask's parameters, the frame, and the identifier of the gauge and labelling
   rule of §6.3 with its anchor;
 - the tensor and its provenance, and the flux convention;
-- from Phase 1, the estimate of the omitted longitudinal feedback that construction
-  reports (§4.6): a closed form at normal incidence for the actual tensor and orientation,
-  given as an equivalent nonlinear index (m²/W).
+- from Phase 1, the estimate of the omitted feedback that construction reports (§4.6),
+  the total of the longitudinal part and the backward-harmonic cascade: a closed form at
+  normal incidence for the actual tensor and orientation, given as an equivalent
+  nonlinear index (m²/W).
 
 Four rules govern reading:
 
@@ -1563,7 +1625,9 @@ Four rules govern reading:
   function that translation used.
 - The backend never forms laboratory fields.
 - The resume hash, the digest that identifies a run for a resume, includes the identifier
-  of the gauge and labelling rule. A resume or read under another rule is refused.
+  of the gauge and labelling rule. A resume or read under another rule is refused. A
+  crystal run resumes at the warning level its file records; a crystal run does not
+  start from a saved plane.
 - Older processing refuses a crystal file rather than computing a scalar energy from it.
   The file's simulation kind for this route is `"crystal"`, so that older readers refuse
   the file by name; today a file of an unknown kind would be read as a modal one. This was
@@ -1576,6 +1640,14 @@ records a diagnostic of $\widetilde{\mathbf P}$ alone, split by where it lands (
 active band, above it, beyond the cutoff in $\mathbf q$), relative to the part on $M$.
 Whether the diagnostic warns, and at what level, is decided from the Phase 1 measurements
 on the use cases of §2.1. Nothing stops a run on it.
+
+**Construction report.** `Simulation.crystal_report` gives, when called, the feedback
+estimate (the total and its longitudinal and cascade parts) with its limits, the admitted
+cone with the cutoff fraction and spacing that would clear the nearest optic axis, the
+gauge's tilt limit, the least birefringence, the admitted share, the launch's removed
+share and the budget in force, the lower bound on held memory with the machine's limit,
+with a Kerr term the Kerr index of each branch, and on an envelope grid the carrier, the
+temporal rules and any term not evaluated; the phase-matching helper on request.
 
 ### 6. Implementation strategies
 
@@ -2237,15 +2309,21 @@ Notes:
    $\Delta k/k_1$, the pulse's bandwidth and group-delay mismatch, and on Cartesian the
    harmonic's diffraction anisotropy $n_e^2/n_o^2-1$.
 2. V-N3 set-up: critically phase-matched o + o → e in a synthetic, weakly birefringent
-   uniaxial medium, undepleted, quasi-continuous as in V-N2. The geometries are Cartesian,
-   and line with the transverse axis in the walk-off plane. $B$ runs from 0 to about 4 at
-   fixed $\xi$, with both signs of $\sigma$ and of $\rho$, and the large-$B$ form is
-   checked: $\sqrt\pi\,\tan^{-1}\xi/(2B\sqrt\xi)$ on the Cartesian geometry and
-   $\sqrt\pi\,\sinh^{-1}\xi/(2B\sqrt\xi)$ on the line (Appendix A.3). The test covers the
-   walk-off of the generated wave inside a nonlinear run, where V-L1 tests only linear
-   propagation. The tolerance is set by the paraxial terms, $\rho^2$, the pulse's
-   bandwidth and group-delay mismatch, and the harmonic's diffraction anisotropy, of the
-   order of the birefringence.
+   uniaxial medium with indices constant within each band and different between the
+   bands, so that $\sigma$ and $B$ can be set independently (with constant indices
+   $\sigma/B=k_1w_0\tan\theta/\sqrt\xi$), undepleted, quasi-continuous as in V-N2. The
+   geometries are Cartesian, and line with the transverse axis in the walk-off plane. $B$
+   runs from 0 to about 4 at fixed $\xi$, with both signs of $\sigma$ and of $\rho$, and
+   the large-$B$ form is checked: $\sqrt\pi\,\tan^{-1}\xi/(2B\sqrt\xi)$ on the Cartesian
+   geometry and $\sqrt\pi\,\sinh^{-1}\xi/(2B\sqrt\xi)$ on the line (Appendix A.3). The
+   test covers the walk-off of the generated wave inside a nonlinear run, where V-L1
+   tests only linear propagation. The tolerance is set by the paraxial terms, $\rho^2$,
+   the pulse's bandwidth and group-delay mismatch, and the harmonic's diffraction
+   anisotropy, of the order of the birefringence, and the coupling's angular dependence:
+   for an ordinary pair driving the polarisation along the optic axis ($d_{31}=d_{32}$),
+   the coupling to the extraordinary harmonic is $C(\mathbf q)=C(0)(1+s\,q_x)$ with
+   $s=(\cot\theta-\tan\rho)/k_2$, $q_x$ in the walk-off plane, first order in the
+   divergence with walk-off; another tensor element gives another slope.
 3. V-N7 detects a step controller that does not resolve the weak band (§6.8).
 
 **Kerr term.**
@@ -2349,8 +2427,8 @@ examples of the manual.
   structure suggests at implementation). It covers the Maxwell construction, frames and
   tensor conventions, the conservative model, envelopes and the carrier lattice, flux,
   phase matching and what is refused.
-- **How-to.** A short how-to for setting up a crystal from optmat models and a cited
-  tensor.
+- **How-to.** Setting up a crystal from optmat models and a cited tensor is covered by
+  the manual page's *Stating a run*.
 - **Tutorial.** Type I SHG in BBO on a line grid, showing walk-off.
 - **Gallery.** A worked example of noncollinear OPA. LBO examples follow when optmat has
   its record.
@@ -2497,15 +2575,16 @@ route. Phase 0 has been implemented; its report is Part II.
   kernel's convention, the backends' conditions that identify a free geometry (C6) and the
   plane-wave grid (C8); the plane-wave, line and Cartesian geometries; launch,
   frame and output; the statistics, absorbers and monitor of §6.5 and §6.6; the
-  phase-matching helper; refusal by name on native.
-- *Also builds, from the Phase 0 findings:* the estimate of the omitted longitudinal
-  feedback as an equivalent nonlinear index (§4.6, §5.6); in the phase-matching helper,
+  phase-matching helper; refusal by name on native, including `backend="auto"`, which
+  resolves to it.
+- *Also builds, from the Phase 0 findings:* the estimate of the omitted feedback, the
+  longitudinal part and the backward-harmonic cascade, as an equivalent nonlinear index
+  (§4.6, §5.6); in the phase-matching helper,
   $\partial^2\Delta k/\partial\theta^2$ at each zero, polarisation-following labels with
   the same naming for the launch and the frame, and the crystal length as an argument
   from which the tangential tolerance is derived (§5.4, §6.3); the constructor
-  `CrystalMedium.uniaxial` (§5.2); the anchor's refusal restricted to the components up
-  to the deciding one (§6.3, part 3); and the defaults of the public constructor's
-  thresholds (§5.5, Appendix E).
+  `CrystalMedium.uniaxial` (§5.2); and the anchor's refusal restricted to the components
+  up to the deciding one (§6.3, part 3).
 - *Measures:* the forward-approximation bounds (Q3), the weak-band controller measurement
   (Q9) and the step counts (§6.8). All three need the propagator.
 - *Tests:* "the tensor, mode, identity, mask, walk-off, SHG, SFG, focused-SHG, depletion,
@@ -2850,9 +2929,9 @@ does not give this case. It is derived here by the same substitution.
   error between the diffraction phase and the mismatch phase, which sinc² cannot show,
   reverses this asymmetry.
 - *An optimum, on the Cartesian geometry.* With the waist at the centre of a crystal of
-  length $L$, $|J|^2/(bL)$ has its maximum 1.068 at $L/b=2.84$ and $|\Delta k|L=3.2$, the
-  optimum of Boyd and Kleinman [18, eq. 2.32] as quoted in [5, eq. 2.10.14]. In the sign
-  used here the optimum is at negative mismatch, $\Delta kL=-3.2$.
+  length $L$, $|J|^2/(bL)$ has its maximum $h=1.0677$ at $\xi=L/b=2.838$, $\sigma=0.574$,
+  that is $\Delta kL=-3.26$, the optimum of Boyd and Kleinman [18, eq. 2.32] as quoted in
+  [5, eq. 2.10.14]. In the sign used here the optimum is at negative mismatch.
 - *The line geometry.* The plane-wave limit is the same. The asymmetry holds in kind, and
   the optimum does not exist; the factors, limits and numbers of the two items above are
   for the Cartesian integrand and do not carry over. On the line the driving polarisation
@@ -2963,11 +3042,15 @@ for positive uniaxial crystals too [18, Appendix 1].
 
 **Properties that a test can use.**
 
-- At $B=0$, $h=|J|^2/(bL)$, with the maximum 1.068 at $\xi=2.84$ [18, eq. 2.32].
+- At $B=0$, $h=|J|^2/(bL)$, with the maximum $h=1.0677$ at $\xi=2.838$, $\sigma=0.574$,
+  that is $\Delta kL=-3.26$ [18, eq. 2.32].
 - For large walk-off, $h$ optimised over $\sigma$ tends to
   $\sqrt\pi\,\tan^{-1}\xi/(2B\sqrt\xi)$ for $4B^2>\xi>6/B^2$ [18, eq. 2.61]. The maximum
   of this form is $0.712/B$ at $\xi=1.392$. Reference [18] prints $0.714/B$
-  [18, eq. 2.62].
+  [18, eq. 2.62]. At $\sigma=0$ the form holds with a remainder
+  $-\lvert f(\xi)\rvert^2/(4B^2)+O(B^{-3})$, with $f$ the focusing factor of the
+  integrand (next item): $\lvert f(\xi)\rvert^2=(1+\xi^2)^{-1}$ here, and
+  $(1+\xi^2)^{-1/2}$ for the line's form.
 - On the line geometry with its transverse axis in the walk-off plane, the same average
   applies to the line integrand of A.1. Boyd and Kleinman do not give this case. It is
   derived here by the five steps above, which hold unchanged with $(1+2iz/b)^{-1/2}$ in
@@ -3180,14 +3263,17 @@ giving its value; most are called "stated" in the text. None has a value yet. Th
 says so.
 
 Phase 0's physics functions take every threshold as a required argument with no default.
-Phase 1's public constructor carries defaults, set from the Phase 1 measurements.
-Tolerances that are rounding detail, such as the tolerance on ${\rm Im}\,k_z$ that
+Phase 1's public constructor takes every threshold, the mask diagnostic's warning level
+and the settings, with a stated step controller, as required arguments with no default;
+the launch budget defaults to 0.0, which leaves the rounding share in force. Phase 1
+records readings and the ranges tested; defaults are set when the maintainers choose
+values. Tolerances that are rounding detail, such as the tolerance on ${\rm Im}\,k_z$ that
 decides whether a root is real, are internal constants and are not listed here.
 
 | Threshold | What it decides | Used in | When it is set |
 |---|---|---|---|
 | Symmetry tolerance of the tensor | Whether an input χ⁽²⁾ counts as fully symmetric | §4.1, the refusal of §5.5, V-A3 | Not yet set |
-| Cutoff fraction of the mask | Condition 2 of the mask, which also covers the refusal of an evanescent forward root (§6.1, rule 1) | §4.5, §6.1 | Not yet set. Q3 proposes that the mask's margins are measured against the slab reference. It must lie well above the accuracy of the computed roots near cutoff, about 1e-10 ω/c; the tolerance on ${\rm Im}\,k_z$ is an internal rounding constant (Phase 0: 1e-9 ω/c) |
+| Cutoff fraction of the mask | Condition 2 of the mask, which also covers the refusal of an evanescent forward root (§6.1, rule 1). Where the transverse grid reaches evanescence at the lowest active frequency it is a maximum wave-normal angle, $f_c=n_{\rm hi}\cos\theta_{\max}$, chosen with the orientation; the active band sets the cone, and the gauge's sign rule needs $f_c\gtrsim n_{\rm hi}\,\text{sign bound}$ (§4.5) | §4.5, §6.1 | Not yet set. Q3 proposes that the mask's margins are measured against the slab reference. It must lie well above the accuracy of the computed roots near cutoff, about 1e-10 ω/c; the tolerance on ${\rm Im}\,k_z$ is an internal rounding constant (Phase 0: 1e-9 ω/c) |
 | Separation margin of the mask | Condition 3 of the mask: the least admitted signed separation, the smallest forward-flux root minus the largest backward-flux root, in units of $\omega/c$ | §4.5, §6.1 | As the row above |
 | Angular margin of the degeneracy check | How close an optic axis may lie to the cone of directions of the domain | §6.3 part 1, V-M2 | Not yet set |
 | Anchor sign tolerance | When the sign rule at the anchor is refused as too close to its threshold | §6.3 part 3 | Not yet set |
