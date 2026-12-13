@@ -34,11 +34,12 @@ from backends.crystal_cases import (
     make_crystal_problem,
     make_envelope_crystal_problem,
 )
+from envelope_grids import twin_envelope_grid
 from solprop import fourier
 from solprop._ownership import hold
 from solprop.boundaries import SpatialAbsorber, absorber
 from solprop.exceptions import TranslationError
-from solprop.grid import EnvelopeGrid, FreeGrid, LineGrid
+from solprop.grid import EnvelopeGrid, FieldGrid, FreeGrid, LineGrid
 from solprop.nonlinear.responses import KerrResponse
 from solprop.spatial import EVANESCENT_RATE
 from solprop.spatial_absorber import (
@@ -448,6 +449,19 @@ _OFF_LATTICE_FFAC2 = _envelope_grid(
 )
 """The same with ffac 2: n_to 128 against 2 h - l = 185.635."""
 
+_THG_FFAC2 = _envelope_grid((400e-9, 1000e-9), thg=True, ffac=2.0)
+"""n_to 96; the active band, absolute bins 20 to 95, reaches the coarse axis's end."""
+
+_TWIN_AXIS_END = twin_envelope_grid(
+    FieldGrid.from_limits(1e-4, 800e-9, (400e-9, 1000e-9), 1e-13, ffac=4.5),
+    m=49,
+    n_t=114,
+    n_to=228,
+)
+"""n_t 114 of n_to 228, carrier bin 49; the active band, absolute bins 20 to 105,
+ends on the last coarse bin, offset 56 = n_t/2 - 1, inside the fine window: the rules
+read n_t, not n_to, to find the axis's end."""
+
 
 def _absolute_bins(grids: Grids) -> np.ndarray:
     """Each coarse bin's absolute bin omega / d_omega, from the frequencies alone."""
@@ -482,6 +496,8 @@ def _refusal(
         _NARROW,
         _OFF_LATTICE,
         _OFF_LATTICE_FFAC2,
+        _THG_FFAC2,
+        _TWIN_AXIS_END,
     ],
     ids=[
         "thg",
@@ -490,6 +506,8 @@ def _refusal(
         "narrow",
         "off-lattice",
         "off-lattice-ffac2",
+        "thg-ffac2",
+        "twin-axis-end",
     ],
 )
 @pytest.mark.parametrize("chi3", [0.0, _CHI3])
@@ -497,7 +515,8 @@ def test_the_envelope_seam_rule_is_the_assembly_s(grid, chi3):
     # The problem holds Grids, not the grid: from them it finds the same lattice,
     # bit for bit, and, with the Kerr groups evaluated exactly when they can reach
     # the band (as the assembly sets the tables), refuses exactly as the assembly's
-    # rule does, in its words, on and off the lattice.
+    # rule does, in its words, on and off the lattice, the oversampling factor it
+    # names included: the grids carry n_t, n_to and ffac as the grid does.
     grids = build_masks(grid)
     d_omega = 2.0 * np.pi / (grids.n_to * grids.dt_fine)
     lattice = carrier_lattice(grid)
@@ -507,6 +526,10 @@ def test_the_envelope_seam_rule_is_the_assembly_s(grid, chi3):
     harmonics = kerr_harmonics_on_band(lattice) if chi3 else True
     expected = envelope_support_refusal(grid, chi3, 0.45)
     assert _refusal(grids, chi3, harmonics=harmonics) == expected
+    if expected is not None:
+        assert f"the grid has ffac = {grid.ffac!r}: build it with ffac of about" in (
+            expected
+        )
 
 
 def test_the_envelope_seam_admits_a_kerr_grid_above_the_cubic_rule():

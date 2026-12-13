@@ -13,6 +13,7 @@ pulse built by :meth:`~solprop.pulses.GaussianPulse.build` on each grid.
 import dataclasses
 import itertools
 import math
+import re
 
 import numpy as np
 import pytest
@@ -567,7 +568,7 @@ def test_rule_through_a_grid():
     # the cubic rule's bound as well.
     both = envelope_support_refusal(small, 5e-22, 0.45)
     assert both is not None
-    assert both.startswith(text.split("; build")[0])
+    assert both.startswith(text.split("; the grid has ffac")[0])
     assert "3 x 105 - 20 = 295" in both
 
 
@@ -669,4 +670,114 @@ def test_kerr_harmonic_groups_are_public():
     assert crystal_envelope.KERR_HARMONIC_GROUPS == (
         "Kerr third-harmonic group",
         "Kerr doubly conjugated group",
+    )
+
+
+# --- the oversampling factor a temporal refusal names (SEP 8 sections 4.9 and 6.7) ---
+
+_NAMED_FFAC = re.compile(
+    r"; the grid has ffac = ([0-9.]+): build it with ffac of about "
+    r"([0-9.]+) or more, EnvelopeGrid\.from_limits\(\.\.\., "
+    r"ffac=\.\.\.\) with no dt requested$"
+)
+
+
+def _requested(
+    reference: float,
+    limits: tuple[float, float],
+    trange: float,
+    thg: bool,
+    ffac: float | None,
+    lattice: bool,
+) -> EnvelopeGrid:
+    """A grid from_limits builds without dt, moved onto the lattice if `lattice`."""
+    grid = EnvelopeGrid.from_limits(1e-4, reference, limits, trange, thg=thg, ffac=ffac)
+    return moved_grid(grid) if lattice else grid
+
+
+_FFAC_SCAN = [
+    *itertools.product(
+        (700e-9, 800e-9, 1030e-9),
+        ((400e-9, 1000e-9), (300e-9, 2000e-9), (600e-9, 1600e-9)),
+        (3e-14, 1e-13),
+        (False, True),
+        (None, 2.0, 3.0),
+        (True, False),
+    ),
+    # Two grids whose named factor needs the half bin the carrier may have moved: the
+    # band reaches an end of the coarse axis, and the bound of omega_min / 2 or
+    # 1.1 omega_max counts from the requested carrier.
+    (900e-9, (300e-9, 2000e-9), 3e-14, True, 3.0, True),
+    (1030e-9, (600e-9, 1600e-9), 5e-14, True, 2.0, True),
+]
+"""Reference, limits, window, thg, ffac and whether moved, of the scanned grids."""
+
+
+@pytest.mark.parametrize("chi3", [0.0, 5e-22])
+def test_a_temporal_refusal_names_an_ffac_that_admits_the_rebuilt_grid(chi3):
+    # Each scanned grid that a temporal rule refuses names an ffac above its own
+    # (envelope_support_refusal: the window in bins is ffac times a span that does not
+    # depend on ffac, and the rebuilt band is bounded from this grid). Rebuilt with it,
+    # all else as requested and moved as before, the grid is admitted. The scan covers
+    # both rules, both sides of the lattice, and bands that end inside the coarse axis
+    # and that reach its end, where only the span bounds the rebuilt band.
+    seen = set()
+    for reference, limits, trange, thg, ffac, lattice in _FFAC_SCAN:
+        grid = _requested(reference, limits, trange, thg, ffac, lattice)
+        text = envelope_support_refusal(grid, chi3, 0.45)
+        if text is None:
+            continue
+        named = _NAMED_FFAC.search(text)
+        assert named is not None, text
+        assert float(named.group(1)) == grid.ffac
+        suffices = float(named.group(2))
+        assert suffices > grid.ffac
+        rebuilt = _requested(reference, limits, trange, thg, suffices, lattice)
+        assert envelope_support_refusal(rebuilt, chi3, 0.45) is None, (
+            reference,
+            limits,
+            trange,
+            thg,
+            ffac,
+            lattice,
+            suffices,
+        )
+        found = carrier_lattice(grid)
+        half = grid.n_t // 2
+        offsets = (round(found.lowest - found.mu), round(found.highest - found.mu))
+        seen.add(("not more than 3 x" in text, "cubic"))
+        seen.add((found.on_lattice, "lattice"))
+        seen.add((offsets[0] == -half or offsets[1] == half - 1, "axis end"))
+    rules = {True, False} if chi3 else {False}
+    assert seen == {
+        *((rule, "cubic") for rule in rules),
+        (True, "lattice"),
+        (False, "lattice"),
+        (True, "axis end"),
+        (False, "axis end"),
+    }
+
+
+def test_the_named_ffac_holds_where_the_band_reaches_the_axis_end():
+    # thg with ffac 2: the coarse axis ends below 1.1 omega_max, so the bin above the
+    # band is not inactive and bounds nothing; the named factor comes from the span.
+    # A factor read from that bin, 2 (2 x 96 - 19) / 96 = 3.7, leaves the rebuilt grid
+    # refused.
+    request = (800e-9, (400e-9, 1000e-9), 1e-13, True, 2.0, True)
+    grid = _requested(*request)
+    found = carrier_lattice(grid)
+    assert round(found.highest - found.mu) == grid.n_t // 2 - 1  # the premise
+    text = envelope_support_refusal(grid, 0.0, 0.6)
+    assert text is not None
+    named = _NAMED_FFAC.search(text)
+    assert named is not None
+    lowest, highest = round(found.lowest), round(found.highest)
+    from_the_bin = math.ceil(10 * 2.0 * (2 * (highest + 1) - (lowest - 1)) / grid.n_to)
+    assert (lowest, highest, grid.n_to, from_the_bin) == (20, 95, 96, 37)
+    rebuilt = _requested(*request[:4], from_the_bin / 10, True)
+    assert envelope_support_refusal(rebuilt, 0.0, 0.6) is not None
+    suffices = float(named.group(2))
+    assert (
+        envelope_support_refusal(_requested(*request[:4], suffices, True), 0.0, 0.6)
+        is None
     )

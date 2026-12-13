@@ -75,6 +75,7 @@ from solprop.translate.crystal_envelope import (
     _bins,
     _edges,
     _temporal_rules_refusal,
+    _Window,
     kerr_harmonics_on_band,
 )
 from solprop.translate.crystal_tables import CrystalTables, _kerr_temporal_refusal
@@ -2510,7 +2511,10 @@ def _envelope_product_refusal(
             "only when they lie off the band (SEP 8 section 4.10)"
         )
     return _temporal_rules_refusal(
-        grids.n_to, lattice, chi3, harmonics=chi3 != 0.0 and kerr_harmonics
+        _Window(grids.n_t, grids.n_to, grids.ffac),
+        lattice,
+        chi3,
+        harmonics=chi3 != 0.0 and kerr_harmonics,
     )
 
 

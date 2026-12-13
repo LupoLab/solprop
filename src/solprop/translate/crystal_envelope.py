@@ -48,7 +48,7 @@ from solprop._ownership import hold
 from solprop.constants import C
 from solprop.crystal.thresholds import CUBIC_PRODUCT_LIMIT
 from solprop.exceptions import GridError
-from solprop.grid import EnvelopeGrid, _fft_order
+from solprop.grid import WINDOW_FACTOR, EnvelopeGrid, _fft_order
 
 __all__ = [
     "KERR_HARMONIC_GROUPS",
@@ -443,6 +443,30 @@ def envelope_support_refusal(
     not a bin shift and the products leak across all bins at the window's wrap, so
     the rules are necessary, not sufficient.
 
+    The text of a temporal rule names an ``ffac`` that suffices for the grid
+    :meth:`~solprop.grid.EnvelopeGrid.from_limits` builds with it and the same other
+    arguments, without a requested ``dt``. Without ``dt`` the fine spacing is
+    ``2 pi / (ffac span)``, ``span`` the relative frequency span the limits ask for,
+    the larger of ``omega_max - omega0`` (``1.1 omega_max - omega0`` without ``thg``)
+    and ``omega0 - omega_min / 2``; so ``n_to d_omega = ffac span``, and ``span`` does
+    not depend on ``ffac``. In bins of this grid, ``s = n_to / ffac``, and a grid
+    rebuilt with ``ffac'`` has a window of ``ffac' s`` of them. The rules compare
+    absolute frequencies, ``n_to d_omega > order omega_h - omega_l``, and the rebuilt
+    grid's active band lies strictly between ``omega_min / 2`` and ``1.1 omega_max``,
+    which are bounded from this grid alone: ``1.1 omega_max <= 1.1 (mu + 1/2 + s)``
+    and ``omega_min / 2 >= mu - 1/2 - s`` in bins, since ``span`` reaches both from
+    the requested carrier, within half a bin of ``mu`` (:func:`moved_grid` moves it
+    at most that far); and, where the
+    band ends inside the coarse axis, below its last bin and above its first, by the
+    inactive bins next to it, ``h + 1`` and ``l - 1``. With ``u`` and ``v`` the least
+    upper and the greatest lower of those bounds,
+    ``ffac' >= (order u - v) / s`` suffices, rounded up to a tenth, on the lattice or
+    off it; ``order`` is 3 when a Kerr term's groups at ``+/- 2 omega0`` can reach a
+    band within the bounds, ``3 v <= u``, and 2 otherwise, so that the factor named
+    for the quadratic rule passes the cubic rule as well. The factor always exceeds
+    ``ffac``. A grid built with a requested ``dt`` finer than the limits ask for has
+    a wider window than ``ffac`` gives, and the factor named does not apply to it.
+
     Parameters
     ----------
     grid : EnvelopeGrid
@@ -458,9 +482,9 @@ def envelope_support_refusal(
     str or None
         The refusal's text, naming ``n_to``, the bound it fails and both bins, with
         :meth:`EnvelopeGrid.from_limits(..., ffac=...)
-        <solprop.grid.EnvelopeGrid.from_limits>` as the control (starting
-        "insufficient temporal product support"), or the margin and the one-half rule;
-        ``None`` when every rule holds.
+        <solprop.grid.EnvelopeGrid.from_limits>` as the control and the ``ffac`` that
+        suffices, or why none is named (starting "insufficient temporal product
+        support"), or the margin and the one-half rule; ``None`` when every rule holds.
 
     Examples
     --------
@@ -473,38 +497,95 @@ def envelope_support_refusal(
     ... )
     >>> envelope_support_refusal(grid, 0.0, 0.6) is None
     True
-    >>> print(envelope_support_refusal(grid, 5e-22, 0.45).split(";")[0])
+    >>> text = envelope_support_refusal(grid, 5e-22, 0.45)
+    >>> print(text.split(";")[0])
     insufficient temporal product support for the Kerr term (chi3 = 5e-22 m^2/V^2) \
 on an envelope grid: the fine window's n_to = 288 samples are not more than \
 3 x 105 - 20 = 295 bins
+    >>> print(text.split("; ")[-1])
+    the grid has ffac = 6.0: build it with ffac of about 6.3 or more, \
+EnvelopeGrid.from_limits(..., ffac=...) with no dt requested
+    >>> rebuilt = moved_grid(
+    ...     EnvelopeGrid.from_limits(
+    ...         1e-4, 800e-9, (4e-7, 1e-6), 1e-13, thg=True, ffac=6.3
+    ...     )
+    ... )
+    >>> envelope_support_refusal(rebuilt, 5e-22, 0.45) is None
+    True
     """
+    window = _Window(grid.n_t, grid.n_to, grid.ffac)
     if chi3 is None or chi3 == 0.0:
         return _temporal_rules_refusal(
-            grid.n_to, carrier_lattice(grid), 0.0, harmonics=False
+            window, carrier_lattice(grid), 0.0, harmonics=False
         )
     if product_margin >= CUBIC_PRODUCT_LIMIT:
         return _margin_refusal(chi3, product_margin)
     lattice = carrier_lattice(grid)
     harmonics = kerr_harmonics_on_band(lattice)
-    return _temporal_rules_refusal(grid.n_to, lattice, chi3, harmonics=harmonics)
+    return _temporal_rules_refusal(window, lattice, chi3, harmonics=harmonics)
+
+
+@dataclass(frozen=True)
+class _Window:
+    """The sizes of an envelope grid the temporal rules and their text read.
+
+    ``n_t`` coarse and ``n_to`` fine samples and the oversampling factor ``ffac``: what
+    a grid and a problem's :class:`~solprop.translate.masks.Grids` both carry.
+    """
+
+    n_t: int
+    n_to: int
+    ffac: float
 
 
 def _temporal_rules_refusal(
-    n_to: int, lattice: CarrierLattice, chi3: float, *, harmonics: bool
+    window: _Window, lattice: CarrierLattice, chi3: float, *, harmonics: bool
 ) -> str | None:
     """Return the first temporal rule of :func:`envelope_support_refusal` that fails.
 
-    Rules 2 and 3 on a fine window of ``n_to`` samples and the band of ``lattice``:
-    the quadratic rule always, the cubic rule when ``harmonics``, the Kerr term's
-    ``+/- 2 omega0`` groups being evaluated. One rule for the assembly and for a
-    problem's own check, which knows whether the groups are evaluated from its tables.
+    Rules 2 and 3 on the fine window of ``window.n_to`` samples and the band of
+    ``lattice``: the quadratic rule always, the cubic rule when ``harmonics``, the
+    Kerr term's ``+/- 2 omega0`` groups being evaluated. One rule for the assembly and
+    for a problem's own check, which knows whether the groups are evaluated from its
+    tables.
+    """
+    n_to = window.n_to
+    lowest, highest = _edges(lattice)
+    order: Literal[2, 3] | None = None
+    if not _rule_holds(n_to, lowest, highest, 2):
+        order = 2
+    elif harmonics and not _rule_holds(n_to, lowest, highest, 3):
+        order = 3
+    if order is None:
+        return None
+    text = _temporal_refusal(n_to, lowest, highest, order, chi3, harmonics)
+    return text + _ffac_hint(window, lattice, chi3)
+
+
+def _ffac_hint(window: _Window, lattice: CarrierLattice, chi3: float) -> str:
+    """Write the control closing a temporal rule's refusal: an ``ffac`` that suffices.
+
+    The bound of :func:`envelope_support_refusal`, rounded up to a tenth.
     """
     lowest, highest = _edges(lattice)
-    if not _rule_holds(n_to, lowest, highest, 2):
-        return _temporal_refusal(n_to, lowest, highest, 2, chi3, harmonics)
-    if harmonics and not _rule_holds(n_to, lowest, highest, 3):
-        return _temporal_refusal(n_to, lowest, highest, 3, chi3, harmonics)
-    return None
+    span = window.n_to / window.ffac  # in bins: n_to d_omega = ffac span
+    # The requested carrier, which span is measured from, is within half a bin of mu:
+    # moved_grid moves it at most that far. 1.1 omega_max <= 1.1 (omega0 + span) and
+    # omega_min / 2 >= omega0 - span.
+    upper = WINDOW_FACTOR * (lattice.mu + 0.5 + span)
+    lower = lattice.mu - 0.5 - span
+    half = window.n_t // 2
+    if round(lattice.highest - lattice.mu) < window.n_t - half - 1:
+        upper = min(upper, highest + 1.0)  # an inactive bin above the band
+    if round(lattice.lowest - lattice.mu) > -half:
+        lower = max(lower, lowest - 1.0)  # an inactive bin below the band
+    order = 3.0 if chi3 != 0.0 and 3.0 * lower <= upper else 2.0
+    suffices = math.ceil(10.0 * (order * upper - lower) / span) / 10.0
+    return (
+        f"; the grid has ffac = {window.ffac!r}: build it with ffac of about "
+        f"{suffices:g} or more, EnvelopeGrid.from_limits(..., ffac=...) with no dt "
+        "requested"
+    )
 
 
 def _edges(lattice: CarrierLattice) -> tuple[float, float]:
@@ -537,7 +618,10 @@ def _temporal_refusal(  # noqa: PLR0917 - the rule's inputs, in order
     chi3: float,
     harmonics: bool,
 ) -> str:
-    """Write the text of a failed temporal rule of :func:`envelope_support_refusal`."""
+    """Write the text of a failed temporal rule of :func:`envelope_support_refusal`.
+
+    Up to the control, which :func:`_ffac_hint` writes.
+    """
     bound = order * highest - lowest
     if order == 2:
         what = (
@@ -569,8 +653,7 @@ def _temporal_refusal(  # noqa: PLR0917 - the rule's inputs, in order
         f"band on absolute bins {_bins(lowest)} to {_bins(highest)} (omega / "
         f"d_omega), {reach}; the window stores bins modulo n_to, so a product "
         f"{_bins(bound)} or fewer bins from the band aliases onto it (SEP 8 sections "
-        f"4.9, 4.10 and 6.7){also}; build the grid with a larger ffac, "
-        "EnvelopeGrid.from_limits(..., ffac=...)"
+        f"4.9, 4.10 and 6.7){also}"
     )
 
 
