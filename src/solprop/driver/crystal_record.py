@@ -292,13 +292,30 @@ def _carrier(
 ) -> dict[str, object]:
     """Return the ``carrier`` group of an envelope run, checked against its grid.
 
-    Empty when `carrier` is ``None``. Refused on a field grid, which has no carrier,
-    and where an entry is missing, unknown, of the wrong type or not the grid's:
+    Empty when `carrier` is ``None`` on a field grid, or on an envelope grid off the
+    frequency lattice, whose carrier was not moved and has no bin. Refused when
+    ``None`` on an envelope grid on the lattice, whose record would not say which
+    carrier was asked for; on a field grid, which has no carrier; and where an entry
+    is missing, unknown, of the wrong type or not the grid's:
     the used wavelength must give the grid's ``omega0``, the shift must be the used
     carrier's angular frequency less the requested one's, and ``bin * d_omega`` the
     grid's ``omega0``, each within rounding.
     """
+    grids = problem.grids
+    omega0 = float(grids.omega0)
+    d_omega = 2.0 * math.pi / (grids.n_to * grids.dt_fine)
     if carrier is None:
+        mu = omega0 / d_omega
+        if problem.grid_kind == "envelope" and abs(mu - round(mu)) <= LATTICE_TOLERANCE:
+            msg = (
+                "carrier=None was given for a run on an envelope grid whose carrier is "
+                f"on the frequency lattice, omega0 / d_omega = {mu!r}: its record must "
+                "say which carrier was requested, so pass carrier={"
+                "'requested_reference_wavelength': ..., 'reference_wavelength': ..., "
+                "'shift': ..., 'bin': ...}; only a grid off the lattice, whose carrier "
+                "was not moved, takes None"
+            )
+            raise DriverError(msg)
         return {}
     if problem.grid_kind != "envelope":
         msg = (
@@ -326,9 +343,6 @@ def _carrier(
     if not isinstance(bin_, numbers.Integral) or isinstance(bin_, bool):
         msg = f"carrier['bin'] must be an integer, got {bin_!r}"
         raise DriverError(msg)
-    grids = problem.grids
-    omega0 = float(grids.omega0)
-    d_omega = 2.0 * math.pi / (grids.n_to * grids.dt_fine)
     rounding = _CARRIER_ROUNDING * omega0
     checks = (
         (
@@ -567,9 +581,11 @@ def crystal_record(
         ``reference_wavelength`` (m, finite and positive), ``shift`` (rad/s) and
         ``bin`` (int), exactly these. ``None``, the default, writes no ``carrier``
         group; a field grid takes only ``None``, and so, in effect, does an envelope
-        grid off the frequency lattice, whose carrier has no bin. An envelope
-        record without the group does not say which carrier was requested:
-        :func:`solprop.processing.crystal.requested_frame_wavelength` refuses it.
+        grid off the frequency lattice, whose carrier has no bin. An envelope grid
+        on the lattice refuses ``None``: a record without the group would not say
+        which carrier was requested, and
+        :func:`solprop.processing.crystal.requested_frame_wavelength` refuses such
+        a record.
 
     Returns
     -------
@@ -588,7 +604,9 @@ def crystal_record(
         ``e_u e_v`` beyond rounding at any admitted active bin of ``q = 0`` or, on a
         line or a Cartesian grid, of the column of the largest ``|q_x|`` admitted at
         the anchor (see Notes); if `feedback_omega` or `mask_warning` is neither
-        ``None`` nor finite and positive; or if `carrier` is given on a field grid,
+        ``None`` nor finite and positive; if `carrier` is ``None`` on an envelope
+        grid whose carrier is on the frequency lattice; or if `carrier` is given on a
+        field grid,
         or does not hold exactly its four entries, of their types, or is not the
         grid's: ``2 pi c / reference_wavelength`` and ``bin * d_omega`` must each be
         the grid's ``omega0``, and ``shift`` the grid's ``omega0`` less

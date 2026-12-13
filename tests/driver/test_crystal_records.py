@@ -1028,8 +1028,11 @@ class EnvelopeCase:
 
 
 @functools.cache
-def envelope_case(wavelength: float) -> EnvelopeCase:
+def envelope_case(wavelength: float, *, moved: bool = True) -> EnvelopeCase:
     """The shared plane-wave problem moved onto an envelope grid at `wavelength`.
+
+    With ``moved=False`` the grid is the requested one, off the lattice, as the
+    assembly's bypass runs it.
 
     The grid is moved onto the frequency lattice as a run moves it; the branch
     tables and the operator are built on it by the functions the assembly calls,
@@ -1042,8 +1045,8 @@ def envelope_case(wavelength: float) -> EnvelopeCase:
     requested = EnvelopeGrid.from_limits(
         LENGTH, wavelength, (5e-7, 2e-6), 1e-13, thg=True
     )
-    grid = moved_grid(requested)
-    assert grid is not requested  # premise: the carrier moves
+    grid = moved_grid(requested) if moved else requested
+    assert (grid is not requested) == moved  # premise: the carrier moves, if asked
     problem, request = make_crystal_problem("plane_wave")
     tables = crystal_tables_of(problem.route)
     assert tables is not None
@@ -1096,7 +1099,13 @@ def envelope_case(wavelength: float) -> EnvelopeCase:
 
 
 def envelope_record(case: EnvelopeCase, **changes: Any) -> dict[str, object]:
-    """The crystal record of an envelope case, with its carrier unless changed."""
+    """The crystal record of an envelope case, with its carrier unless changed.
+
+    ``carrier=None`` gives the record without its carrier group, as a file written
+    without one holds it: the record is written with the group, which is then
+    taken out, since the case's grid is on the lattice, where the record refuses
+    ``None``.
+    """
     arguments: dict[str, Any] = {
         "medium": MEDIUM,
         "orientation": ORIENTATION,
@@ -1105,6 +1114,9 @@ def envelope_record(case: EnvelopeCase, **changes: Any) -> dict[str, object]:
         "mask_warning": None,
         "carrier": case.carrier,
     }
+    if "carrier" in changes and changes["carrier"] is None:
+        record = envelope_record(case, **(changes | {"carrier": case.carrier}))
+        return {key: value for key, value in record.items() if key != "carrier"}
     return crystal_record(case.problem, case.tables, **(arguments | changes))
 
 
@@ -1388,15 +1400,51 @@ def test_record_refuses_a_carrier_without_its_wavelengths():
         )
 
 
-def test_record_without_a_carrier_on_an_envelope_grid_has_no_group():
-    # The group is written only when given; the envelope's synthesis is written
-    # whatever the carrier argument.
-    case = envelope_case(EVEN_CARRIER)
-    record = envelope_record(case, carrier=None)
+def _record_arguments() -> dict[str, Any]:
+    """The plane-wave envelope case's record arguments, carrier left out."""
+    return {
+        "medium": MEDIUM,
+        "orientation": ORIENTATION,
+        "space": PlaneWaveGrid(),
+        "feedback_omega": None,
+        "mask_warning": None,
+    }
+
+
+@pytest.mark.parametrize("wavelength", [EVEN_CARRIER, ODD_CARRIER])
+def test_record_refuses_no_carrier_on_a_lattice_envelope_grid(wavelength):
+    # A run on an envelope grid on the lattice moved its carrier there: a record
+    # without the group would not say which carrier was requested, so None is
+    # refused, by name, given or defaulted.
+    case = envelope_case(wavelength)
+    mu = case.grid.omega0 / case.grid.d_omega
+    assert abs(mu - round(mu)) <= 1e-9  # the premise: on the lattice
+    given: dict[str, Any]
+    for given in ({"carrier": None}, {}):
+        with pytest.raises(
+            DriverError, match=r"carrier=None was given .* on the frequency lattice"
+        ):
+            crystal_record(case.problem, case.tables, **_record_arguments(), **given)
+
+
+def test_record_without_a_carrier_off_the_lattice_has_no_group():
+    # An envelope grid off the lattice, whose carrier was not moved (the requested
+    # grid, as the assembly's bypass runs it), has no bin: None is its carrier,
+    # and the group is not written. The envelope's synthesis is written all the
+    # same.
+    case = envelope_case(EVEN_CARRIER, moved=False)
+    mu = case.grid.omega0 / case.grid.d_omega
+    assert abs(mu - round(mu)) > 0.1  # the premise: off the lattice
+    arguments = _record_arguments()
+    record = crystal_record(case.problem, case.tables, **arguments, carrier=None)
     assert "carrier" not in record
     synthesis = cast("dict[str, object]", record["synthesis"])
     assert synthesis["recipe"] == ENVELOPE_SYNTHESIS_RECIPE
     assert set(synthesis) == FIELD_SYNTHESIS_ENTRIES | {"omega0", "carrier_sign"}
+    assert synthesis["omega0"] == case.requested.omega0
+    # A carrier given there is refused: it has no bin.
+    with pytest.raises(DriverError, match=r"carrier\['bin'\] = 40 is not the grid's"):
+        crystal_record(case.problem, case.tables, **arguments, carrier=case.carrier)
 
 
 def _stored_synthesis(path) -> dict[str, Any]:
