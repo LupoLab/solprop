@@ -394,9 +394,12 @@ def contract_cubic_envelope(
     step 3). It refuses only what it would compute wrongly without a word: an
     envelope whose component axis is not of length 3 (a fourth row would be left
     untouched) and an `out` of another dtype than complex128 (the addition would
-    round to it). An `out` that is `envelope` itself, or shares memory with `carrier`,
-    is exact: every row of the envelope is read before the same row of `out` is
-    written, and the carrier is read before any.
+    round to it), and an `out` that overlaps `envelope` other than as the same array
+    (a row of `out` can lie over a later row of the envelope, written before that
+    row is read). An `out`
+    that is `envelope` itself, or shares memory with `carrier`, is exact: every row of
+    the envelope is read before the same row of `out` is written, and the carrier is
+    read before any.
 
     Beside its arguments it allocates, per sample of ``n_to`` and node, two complex
     rows of working space and ``s`` and ``2 n`` (7 reals), with the harmonics ``s c^2``
@@ -432,7 +435,7 @@ def contract_cubic_envelope(
     ------
     CrystalError
         If `envelope` has no component axis -2 of length 3, or `out` is not
-        complex128.
+        complex128, or `out` overlaps `envelope` without being the same array.
 
     Examples
     --------
@@ -455,6 +458,13 @@ def contract_cubic_envelope(
         raise CrystalError(msg)
     if out is not None:
         _refuse_out(out, "contract_cubic_envelope")
+        if np.shares_memory(out, envelope) and not _same_array(out, envelope):
+            msg = (
+                "contract_cubic_envelope cannot add into an out that overlaps the "
+                "envelope other than as the same array: a row of out can lie over a "
+                "later row of the envelope, written before that row is read"
+            )
+            raise CrystalError(msg)
     rows = (*envelope.shape[:-2], envelope.shape[-1])
     components = [envelope[..., component, :] for component in range(3)]
     # Two rows per node of working space, written in place throughout, so that no
@@ -496,6 +506,16 @@ def contract_cubic_envelope(
         group *= scale
         out[..., index, :] += group
     return out
+
+
+def _same_array(first: np.ndarray, second: np.ndarray) -> bool:
+    """Whether two arrays view the same elements in the same order."""
+    start = first.__array_interface__["data"][0]
+    return (
+        first.shape == second.shape
+        and first.strides == second.strides
+        and start == second.__array_interface__["data"][0]
+    )
 
 
 def _refuse_out(out: np.ndarray, core: str) -> None:

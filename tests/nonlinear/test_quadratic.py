@@ -882,6 +882,30 @@ def test_envelope_cubic_refuses_what_it_would_compute_wrongly():
     assert np.array_equal(buffer[1:], prior + fresh)
 
 
+def test_envelope_cubic_refuses_an_out_over_the_envelopes_later_rows():
+    # An `out` that overlaps the envelope other than as the same array can lie over a
+    # later row of it, written before that row is read: refused by name. A
+    # different view of the same elements in the same order is the same array, and
+    # exact.
+    rng = np.random.default_rng(103)
+    n_to, chi3 = 32, 0.7
+    buffer = rng.standard_normal((4, n_to)) + 1j * rng.standard_normal((4, n_to))
+    carrier = _tone(7, n_to)
+    envelope = buffer[1:]
+    fresh = contract_cubic_envelope(chi3, envelope.copy(), carrier)
+    # Premise: the overlap is real, and the core's term is not zero on the rows.
+    assert np.shares_memory(buffer[:3], envelope)
+    assert np.all(np.abs(fresh) > 0.0)
+    before = buffer.copy()
+    with pytest.raises(CrystalError, match="overlaps the envelope"):
+        contract_cubic_envelope(chi3, envelope, carrier, out=buffer[:3])
+    assert np.array_equal(buffer, before)
+    view = envelope[...]
+    assert view is not envelope
+    contract_cubic_envelope(chi3, envelope, carrier, out=view)
+    assert np.array_equal(buffer[1:], before[1:] + fresh)
+
+
 def test_envelope_cubic_holds_two_rows_and_its_sums():
     # SEP 8 sections 4.10 and 6.8: added into `out`, the core holds two complex rows
     # of working space, s, 2n and s c^2 (9 reals per sample and node) and the carrier
