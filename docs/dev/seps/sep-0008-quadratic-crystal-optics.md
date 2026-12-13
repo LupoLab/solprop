@@ -2235,8 +2235,12 @@ already does. This is accepted for Phase 1, taken forward on 2026-12-11 by Chris
 the contributor revising this SEP, as decided for this build, to be re-worked if required;
 the maintainers' confirmation is still to come. A representation without the coefficients
 would be a contract change that touches the radial route, and is left. The default
-Runge–Kutta march (a seven-stage 5(4) pair) holds about nine state volumes (stages, state
-and error). This is an estimate, to be read from the memory ledger in Phase 1.
+Runge–Kutta march (a seven-stage 5(4) pair) holds, beside the state, eleven state volumes
+on `numpy_ref` (seven stages, two accumulators and two propagators; read from the memory
+ledger in Phase 0) and thirteen on native (seven stages, and the advanced state, the
+solution, the error, the residual, the recycled stage and the whole step's propagator;
+read from the allocations of the native workspace). An earlier estimate of about nine,
+made before either was read, is superseded.
 
 The pass of the nonlinear evaluation follows the free-space pattern of §6.7. It never
 holds a fine-grid volume. It holds only the three electric components on the coarse
@@ -2244,13 +2248,14 @@ grid, overwritten in place by the polarisation one node chunk at a time, plus a 
 chunk. The transverse products are not padded (§6.7), so that is one and a half state
 volumes on a line and on a Cartesian grid.
 
-| Grid (transverse columns × frequencies) | State | Tables | $D$ (3 states) | Stepper (≈9 states) | Nonlinear scratch (1.5 states) |
+| Grid (transverse columns × frequencies) | State | Tables | $D$ (3 states) | Stepper (11 states, `numpy_ref`) | Nonlinear scratch (1.5 states) |
 |---|---|---|---|---|---|
-| line, 256 × 2049 | 16 MiB | 24 MiB | 48 MiB | 144 MiB | 24 MiB |
-| Cartesian, 64 × 64 × 1025 | 128 MiB | 192 MiB | 384 MiB | 1.1 GiB | 192 MiB |
-| Cartesian, 256 × 256 × 2049 | 4 GiB | 6 GiB | 12 GiB | 36 GiB | 6 GiB |
+| line, 256 × 2049 | 16 MiB | 24 MiB | 48 MiB | 176 MiB | 24 MiB |
+| Cartesian, 64 × 64 × 1025 | 128 MiB | 192 MiB | 384 MiB | 1.4 GiB | 192 MiB |
+| Cartesian, 256 × 256 × 2049 | 4 GiB | 6 GiB | 12 GiB | 44 GiB | 6 GiB |
 
-The table is allocation arithmetic on that pattern, not a set of recommended grids. Line
+The table is allocation arithmetic on that pattern, not a set of recommended grids. On
+native the stepper's column is thirteen state volumes: 208 MiB, 1.6 GiB and 52 GiB. Line
 and small Cartesian problems fit a workstation. The stepper's registers dominate large
 Cartesian ones, then $D$ with its coefficient arrays, then the tables and the scratch,
 which are equal in size. Large Cartesian runs are
@@ -3813,6 +3818,11 @@ decides whether a root is real, are internal constants and are not listed here.
   and refuses an envelope grid on it by name, and `Final` needs backend parity on field
   grids only. The earlier wording misstated the decision of Chris Brahms; the
   maintainers' confirmation is still to come. Drafted by Claude (Fable 5.2), an AI.
+- 2026-12-13: §6.8's count of the state volumes held by the default Runge–Kutta march is
+  corrected from an estimate of about nine to the counts read from the two backends,
+  eleven beside the state on `numpy_ref` (Phase 0's memory ledger) and thirteen on
+  native (its workspace's allocations), and the stepper column of the table follows.
+  Drafted by Claude (Fable 5.2), an AI.
 
 ### AI review — 2026-12-01
 
