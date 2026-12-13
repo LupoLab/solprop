@@ -119,11 +119,14 @@ resource, the atomic binding, is the driver's and crosses explicitly (§6).
 §6.5) on the plane wave, a line or a Cartesian grid: the state's two polarisation slots are
 the two forward branches of each column, read through the route's tables. It carries no
 plane measure (`FluxPlan`): the equal-flux branches share the `epsilon_0 c/2` measure with
-the grid's own weights. In this release `numpy_ref` executes the crystal route on a field
-grid and refuses it by name on an envelope grid, and `native` refuses it by name.
+the grid's own weights. In this release `numpy_ref` executes the crystal route on field
+and envelope grids, and `native` refuses it by name.
 `validate` holds a crystal problem to its tables: two polarisation slots, the carrier
 its grid kind needs (`tables.carrier`, below), the temporal rules of its grid kind
-(`tables.chi3`, below), no noise, no response beside the χ⁽²⁾ tensor (`response_order`
+(`tables.chi3`, below), on an envelope grid a coarse axis that is an envelope grid's
+(`n_omega == n_t`, the offsets `rint((omega - omega0) / d_omega)` exactly
+`0, ..., n_t/2 - 1, -n_t/2, ..., -1`) and a `crop_index` equal to those offsets modulo
+`n_to`, no noise, no response beside the χ⁽²⁾ tensor (`response_order`
 of the accumulation stage alone), an `omega_window` of ones (no polarisation taper), the
 dense constant operator of §3 with no power weight, whose values its tables fix exactly
 (as §3's *The crystal route's operator* states: the real part on the mask, the whole value off

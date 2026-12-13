@@ -471,6 +471,21 @@ are the route's.
   and the compiled prefactor. Per node of a chunk it holds 12 `n_to` reals (the field,
   the six products and the polarisation; 12.0 to 12.6 measured), and never a fine-grid
   volume; `evaluate` peaks at 96 B per (column, bin).
+- *On an envelope grid* (SEP 8 §4.9). The grid kind selects the temporal transforms
+  (complex, the whole spectrum in FFT order) and the cores:
+  `contract_quadratic_envelope` and `contract_cubic_envelope` take the envelope `A` of
+  `E = Re(A c)` and the tables' carrier `c = exp(+i omega0 t)` on the fine time axis
+  (`tables.carrier`, `None` on a field grid), and return twice the polarisation's
+  envelope less a group that lies wholly below zero frequency. The quadratic core keeps
+  the sum and the difference terms, `(1/2) Q(A, A) c + Q_s(A, A*) c*`; the cubic core
+  the self and cross terms, the third harmonic `(A.A) A c^2 / 4` and the doubly
+  conjugated group `conj(G) c*^2 / 4`, `G = (A.A) A* + 2 (A.A*) A`, the last two only
+  when `tables.kerr_harmonics` is true. What the cores leave at and below zero
+  frequency is removed by the projection, the field map being zero outside the active
+  band. The carrier is built from integers, `(-1)^m exp(2 pi i ((m n) mod n_to) / n_to)`
+  for the lattice bin `m`, so its phase at the window's wrap is exact. Per node of a
+  chunk every fine signal is complex: 31.0 to 34.4 `n_to` reals measured, bounded by
+  36 (`crystal_node_bytes(n_to, "envelope")`, 288 `n_to` B).
 - *Node chunk.* The temporal transforms (`scipy.fft`) take batched rows in pairs and an
   odd row by another path, so a result depends on the node chunk at rounding level:
   equal chunks give identical bits, different chunks (as after a resume under another
@@ -490,7 +505,17 @@ are the route's.
   column, even without a node collar: a node's one-sided spectrum is that of a real
   signal, whereas a column's, completed as if it were real, would pair `omega` at `q`
   with `-omega` at `q` instead of at `-q` (SEP 8's Phase 1 report records the departure
-  from §6.5 item 3's "per transverse column").
+  from §6.5 item 3's "per transverse column"). On an envelope grid the temporal rate
+  multiplies each branch's envelope on the fine time grid, `M (-alpha_t(t)/2) A`, the
+  form §6.5 states. The real field's term would also hold
+  `-alpha_t(t) conj(A) conj(c)^2 / 2`, the rate's content near `2 omega0` coupling the
+  field's negative frequencies into the band, which this form leaves out; both are
+  passive. With the default absorber the part left out is 7e-6 to 3.3e-3 of the term,
+  and it limits parity with a field grid's twin once light reaches the collar (SEP 8
+  Part II, *Envelope grids*). The split scheme's factor `exp(-alpha dz / 2)` is applied
+  on each grid's coarse samples (`passes.stepping`), which a field grid and its envelope
+  twin sample differently: 9.9e-6 and 3.5e-6 against a fine-grid product in the case
+  measured, so the two schemes' twins are not compared at rounding.
 - *Integrators.* The Runge–Kutta tableaux run with `propagator_mode="auto"` resolved to
   `recompute`; `LowStorageRungeKutta` resolves `auto` to `tabulate`, its one held
   volume of `exp(h D / 2)`, as on every constant operator (a departure from SEP 8 §6.4
@@ -504,10 +529,14 @@ are the route's.
   cycle-averaged one does not. Only a monitor built with `columns=tables.column_weight`
   and no transverse edge is admitted (`crystal_monitor_refusal`), checked in
   `HostPrepared` and in `NumpyWorkspace.bind_monitor`, so a directly built session
-  cannot bypass it; a transverse edge is refused by name.
+  cannot bypass it; a transverse edge is refused by name. The driver builds no monitor
+  for a run on an envelope grid, and refuses a boundary check other than the default
+  there.
 - *Statistics and export.* `ReferenceStatistics.collect` hands a crystal problem to
   `collect_crystal` (`backends/crystal_statistics.py`), which forms every statistic SEP
-  8 §6.5 admits and refuses the rest by name: whole-plane sums of `|a_j|^2`, the
+  8 §6.5 admits and refuses the rest by name (on an envelope grid, the eleven of
+  `stats.catalogue.CRYSTAL_ENVELOPE_REFUSED`, by `crystal_refusal(names, kind,
+  grid_kind)`): whole-plane sums of `|a_j|^2`, the
   time-domain flux of the laboratory fields synthesised per column from `F_E` and the
   magnetic map `F_H` (`solprop.crystal.magnetic_map`, never tabulated), and the
   real-space statistics through the free route's reductions. The level of the
@@ -519,7 +548,12 @@ are the route's.
 - *Diagnostic and energy.* `CrystalPass.mask_shares(lab)` returns a `MaskShares`, four
   sums of the windowed polarisation's spectral energy: below the active band, above it,
   in band off `M`, on `M`, in (C/m²)² times the transverse measure, meant as ratios. It
-  runs on request, outside any stage, and is not in the ledger: it holds the scratch
+  runs on request, outside any stage, and is not in the ledger. On an envelope grid it
+  sorts the fine bins by absolute frequency, `nu = mu + j` lattice steps, with the
+  weights 1/2 above zero, 1/4 at zero and 0 below, which give the field grid's
+  one-sided sums; where the Kerr term's carrier groups are skipped, its share above the
+  band lacks the third harmonic (0.101 of the total on a field grid against 6e-4 on its
+  envelope twin, a 700 to 900 nm pair), while the in-band sums are unaffected. It holds the scratch
   and the larger of the source pass's node buffers and about 200 KiB of the einsum's
   cast buffers. `MaskShares`, `crystal_energy` and `off_mask_energy` live in
   `backends/crystal_statistics.py`, which imports no backend, and are re-exported by
@@ -2176,10 +2210,13 @@ one acts; and the route's held arrays, `crystal_tables` (the field map 48 B, the
 1 B and the per-column and per-frequency vectors), `crystal_operator` 96 B (the constant
 `D` and its expansion coefficients) and `crystal_prefactor` 64 B (the table's
 coefficients and the compiled constant). `crystal_node_buffers` is the chunk times
-`crystal_node_bytes(n_to)` = `96 n_to + 48 (n_to // 2 + 1)` B: the source pass's three
-field components, six products and three polarisation components, and its three fine
-spectra; the absorber term's own node buffers (at most 48 `n_to` B, 47.5 measured on
-the plane wave at a chunk of one node) are smaller and never live beside them. The
+`crystal_node_bytes(n_to, kind)`, on a field grid `96 n_to + 48 (n_to // 2 + 1)` B: the
+source pass's three field components, six products and three polarisation components,
+and its three fine spectra; the absorber term's own node buffers (at most 48 `n_to` B,
+47.5 measured on the plane wave at a chunk of one node) are smaller and never live
+beside them. On an envelope grid it is 288 `n_to` B, 36 `n_to` reals (18 complex)
+against at most 34.4 measured (two nodes, `n_to = 348`); the mask diagnostic's
+node loop holds 32.0 and the absorber term 8.3. The
 node-chunk planner sizes a crystal problem's chunk by the same function, not by the
 free route's two-component inventory. `tracemalloc` holds one stage's absorber term and
 evaluation within the pass's rows and one state volume (the returned derivative), plus
