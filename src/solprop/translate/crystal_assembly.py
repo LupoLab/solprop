@@ -301,12 +301,12 @@ def assemble_crystal(
         one half or more
         (:func:`~solprop.translate.crystal_envelope.envelope_support_refusal`); a
         `spatial_absorber` on the plane wave; a launch of the wrong shape; a field
-        grid whose fine Nyquist frequency is below twice the highest active
-        frequency; with a nonzero ``chi3``, a field grid's fine Nyquist bin not above
-        twice the highest active bin or a product margin of one half or more
-        (:func:`kerr_support_refusal`); no positive save plane; a statistic the route
-        does not admit, or a periodic one (SEP 8 section 6.5); ``energy_window`` or
-        ``peak_power_window`` with no energy window; a nonzero
+        grid with no active bin, or whose fine Nyquist frequency is below twice the
+        highest active frequency; with a nonzero ``chi3``, a field grid's fine
+        Nyquist bin not above twice the highest active bin or a product margin of
+        one half or more (:func:`kerr_support_refusal`); no positive save plane; a
+        statistic the route does not admit, or a periodic one (SEP 8 section 6.5);
+        ``energy_window`` or ``peak_power_window`` with no energy window; a nonzero
         ``absorber.user_rate``; `branches` without `branches_inputs` or the
         reverse, a record of other than six inputs, or one whose input is not the
         object given here, naming it; and as
@@ -655,8 +655,8 @@ def _refuse_inputs(
     (:func:`~solprop.translate.crystal_envelope.envelope_support_refusal`), then for
     a temporal absorber (unless `unqualified_envelope`): the compiled responses carry
     one exactly when :func:`~solprop.translate.masks.temporal_rates` returns one, so
-    the refusal comes before the branch tables. A field grid is checked for its Kerr
-    rules and its fine Nyquist frequency.
+    the refusal comes before the branch tables. A field grid is checked for an active
+    bin, then for its Kerr rules and its fine Nyquist frequency.
     """
     if not isinstance(space, PlaneWaveGrid | FreeGrid):
         msg = (
@@ -695,6 +695,16 @@ def _refuse_inputs(
         if not unqualified_envelope and temporal_rates(absorber)[0] is None:
             raise TranslationError(_absorber_refusal(absorber))
         return
+    if not np.any(grid.active_mask):
+        msg = (
+            "the crystal route needs an active band: the field grid's active_mask "
+            f"selects none of its n_omega = {grid.n_omega} bins, spaced "
+            f"d_omega = {grid.d_omega!r} rad/s, strictly between 0.5 omega_min = "
+            f"{0.5 * grid.omega_min!r} rad/s and omega_max_window = "
+            f"{grid.omega_max_window!r} rad/s; a longer time window spaces the bins "
+            "more finely"
+        )
+        raise TranslationError(msg)
     kerr = kerr_support_refusal(grid, medium.chi3, thresholds.product_margin)
     if kerr is not None:
         raise TranslationError(kerr)

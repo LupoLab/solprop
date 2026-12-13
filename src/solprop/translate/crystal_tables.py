@@ -76,9 +76,10 @@ def _kerr_temporal_refusal(
       bins, of a field grid or of a problem's grids.
     """
     active = np.flatnonzero(active_mask)
-    # No active bin, nothing to fold. A problem with none is refused by its
-    # prefactor's checks (`_check_prefactor_constant`, `_check_crystal_prefactor`);
-    # the assembly has no refusal of its own for it.
+    # No active bin, nothing to fold. The assembly refuses a field grid with none by
+    # name before it asks this (`crystal_assembly._refuse_inputs`); a problem with
+    # none is refused by its prefactor's checks (`_check_prefactor_constant`,
+    # `_check_crystal_prefactor`).
     if active.size == 0:
         return None
     nyquist = n_to // 2

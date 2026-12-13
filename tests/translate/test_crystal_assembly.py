@@ -305,6 +305,30 @@ _KERR_THRESHOLDS = dataclasses.replace(_THRESHOLDS, product_margin=0.45)
 """_THRESHOLDS with a margin below one half (a test value), as a Kerr term needs."""
 
 
+@pytest.mark.parametrize("chi3", [None, 5e-22], ids=["chi2", "chi2+kerr"])
+def test_assemble_crystal_refuses_a_field_grid_with_no_active_bin(chi3):
+    # A window of 1e-13 s spaces the bins 2.07e12 rad/s apart, and no bin lies in the
+    # active band of a 1 to 2 mm window, (0.5 omega_min, omega_max_window) = (4.71e11,
+    # 2.07e12) rad/s: nothing would propagate, and the Nyquist rule's maximum over the
+    # active bins has nothing to take. Refused by name, with or without a Kerr term
+    # (whose own rule finds nothing to fold and passes).
+    empty = FieldGrid.from_limits(_LENGTH, 1e-6, (1e-3, 2e-3), 1e-13, ffac=4.4)
+    assert not np.any(empty.active_mask)
+    medium = _MEDIUM if chi3 is None else _kerr_medium(chi3)
+    with pytest.raises(TranslationError, match="needs an active band") as refusal:
+        _assemble(
+            "plane_wave",
+            grid=empty,
+            medium=medium,
+            thresholds=_KERR_THRESHOLDS,
+            launch=np.zeros((1, 2, empty.n_omega), complex),
+        )
+    message = str(refusal.value)
+    assert f"n_omega = {empty.n_omega} bins" in message
+    assert repr(empty.d_omega) in message
+    assert repr(empty.omega_max_window) in message
+
+
 def _assemble_kerr(kind: CrystalKind, **changes: object):
     """`_assemble` under the Kerr thresholds, the launch in their box."""
     space = changes.get("space") or _space(kind)
