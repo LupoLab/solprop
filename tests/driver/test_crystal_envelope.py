@@ -72,6 +72,7 @@ from solprop.grid import (
 from solprop.monitor import DEFAULT_BOUNDARY_CHECK, BoundaryCheck
 from solprop.output import open_file
 from solprop.output.metadata import _example_metadata
+from solprop.output.records import GridRecord
 from solprop.processing.axes import grid_from_record
 from solprop.processing.crystal import requested_frame_wavelength
 from solprop.pulses import GaussianPulse, SpatialPulse
@@ -266,7 +267,11 @@ def test_a_requested_grid_the_run_was_not_moved_from_is_refused():
     assert abs(shift) > 0.5 * simulation.grid.d_omega  # the premise: not a move
     # The same requested carrier, another time window: not the mover's output.
     longer = EnvelopeGrid.from_limits(LENGTH, WAVELENGTH, (5e-7, 2e-6), 2e-13, thg=True)
-    for requested in (other, longer):
+    differ = "The requested grid, moved, and the run's grid differ in: "
+    for requested, named in (
+        (other, "differ in: reference_wavelength, "),
+        (longer, "; t, shape (256,) against (128,);"),
+    ):
         with pytest.raises(DriverError) as refused:
             _rebuilt_with(
                 simulation, dataclasses.replace(spec, requested_grid=requested)
@@ -274,12 +279,27 @@ def test_a_requested_grid_the_run_was_not_moved_from_is_refused():
         text = str(refused.value)
         assert f"at {requested.reference_wavelength!r} m" in text
         assert f"at {simulation.grid.reference_wavelength!r} m" in text
+        assert differ in text and named in text
         assert refused.value.parameter == "crystal"
+    # A run grid one ulp off in its collar's outer edge: the refusal names the one
+    # field and its two values, so that a rounding difference shows as one.
+    grid = simulation.grid
+    edge = grid.t_collar.zero_high
+    nudged = dataclasses.replace(
+        grid,
+        t_collar=dataclasses.replace(
+            grid.t_collar, zero_high=float(np.nextafter(edge, 1.0))
+        ),
+    )
+    with pytest.raises(DriverError) as refused:
+        Simulation(nudged, (), (), spec.launch, settings=_settings(), crystal=spec)
+    text = str(refused.value)
+    assert differ + f"t_collar, {grid.t_collar!r} against {nudged.t_collar!r}." in text
     # A requested grid with a field grid is no pair either.
     field = _envelope(grid=FIELD)
     field_spec = field.crystal
     assert field_spec is not None
-    with pytest.raises(DriverError, match="not the grid this FieldGrid"):
+    with pytest.raises(DriverError, match=r"FieldGrid .* A field grid is never moved"):
         _rebuilt_with(field, dataclasses.replace(field_spec, requested_grid=REQUESTED))
 
 
@@ -1081,6 +1101,64 @@ def test_rebuild_from_a_file_grid(tmp_path):
     assert requested is not None and requested == WAVELENGTH
     frame = CrystalFrame.branch("ordinary", wavelength=requested)
     _planed_envelope(grid=grid, frame=frame).run(part, resume=True)
+    with h5py.File(whole, "r") as file:
+        keys = ["field", "z", *(f"stats/{name}" for name in file["stats"])]  # pyright: ignore[reportGeneralTypeIssues]
+    for key in keys:
+        assert np.array_equal(_read(part, key), _read(whole, key)), key
+
+
+EDGE_ULP = EnvelopeGrid.from_limits(LENGTH, 790e-9, (6.9e-7, 9.1e-7), 2.5e-13, thg=True)
+"""790 nm, 690 to 910 nm, 250 fs: half of n_t dt is an ulp from the collar's edge."""
+
+
+def _planed_edge_ulp(grid: TimeGrid, **keywords) -> Simulation:
+    """A run of 4 fixed steps on `grid` about 790 nm, saving a plane after each."""
+    planes = [LENGTH / 4, LENGTH / 2, 3 * LENGTH / 4]
+    settings = _settings(
+        n_save=5,
+        schedule=FixedSchedule.uniform(0.0, LENGTH, LENGTH / STEPS, save_planes=planes),
+    )
+    pulse = GaussianPulse(wavelength=790e-9, fwhm=30e-15, energy=1.0)
+    return Simulation.from_crystal(
+        grid,
+        PlaneWaveGrid(),
+        MEDIUM,
+        ORIENTATION,
+        CrystalLaunch.ordinary(pulse),
+        thresholds=TEST_THRESHOLDS,
+        settings=settings,
+        mask_warning=1e-3,
+        launch_budget=1e-6,
+        **keywords,
+    )
+
+
+@pytest.mark.medium
+def test_a_rebuild_from_the_file_grid_resumes_where_the_collar_edge_rounds(tmp_path):
+    # On this grid half of n_t dt differs from the collar's edge, half of n_to dt_fine,
+    # by an ulp. The file's grid comes back equal to the run's all the same, so a run
+    # rebuilt from it with the file's frame resumes and equals the unbroken run bit
+    # for bit, and the original run's crystal is admitted on it.
+    simulation = _planed_edge_ulp(EDGE_ULP)
+    grid = simulation.grid
+    assert isinstance(grid, EnvelopeGrid)
+    record = GridRecord.from_grid(grid)
+    assert 0.5 * record.n_t * record.dt != grid.t_collar.zero_high  # the premise
+    whole, part = tmp_path / "whole.h5", tmp_path / "part.h5"
+    simulation.run(whole)
+    with pytest.raises(CrashError):
+        simulation.run(part, progress=Interrupt(2))
+    with open_file(part) as handler:
+        metadata = handler.metadata
+    assert metadata is not None and metadata.crystal is not None
+    rebuilt = grid_from_record(metadata.grid)
+    assert rebuilt.t_collar == grid.t_collar
+    spec = simulation.crystal
+    assert spec is not None
+    Simulation(rebuilt, (), (), spec.launch, settings=_settings(), crystal=spec)
+    requested = requested_frame_wavelength(metadata.crystal)
+    frame = CrystalFrame.branch("ordinary", wavelength=requested)
+    _planed_edge_ulp(rebuilt, frame=frame).run(part, resume=True)
     with h5py.File(whole, "r") as file:
         keys = ["field", "z", *(f"stats/{name}" for name in file["stats"])]  # pyright: ignore[reportGeneralTypeIssues]
     for key in keys:

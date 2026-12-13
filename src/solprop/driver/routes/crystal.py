@@ -2257,19 +2257,49 @@ def _refuse_requested_grid(spec: CrystalSpec, grid: TimeGrid) -> None:
     if requested is None:
         return
     if isinstance(grid, EnvelopeGrid):
-        moved = moved_grid(requested)
-        if type(moved) is type(grid) and all(
-            _same_setting(getattr(moved, one.name), getattr(grid, one.name))
-            for one in dataclasses.fields(grid)
-        ):
+        differences = _grid_differences(moved_grid(requested), grid)
+        if not differences:
             return
+        reason = (
+            "the requested grid, moved, and the run's grid differ in: "
+            f"{'; '.join(differences)}"
+        )
+    else:
+        reason = "a field grid is never moved"
     msg = (
         f"the crystal's requested_grid, at {requested.reference_wavelength!r} m, is "
         f"not the grid this {type(grid).__name__} at {grid.reference_wavelength!r} m "
-        "was moved from onto the frequency lattice (SEP 8 section 5.5): build the run "
-        "with Simulation.from_crystal, which keeps the pair"
+        "was moved from onto the frequency lattice (SEP 8 section 5.5). "
+        f"{reason[0].upper()}{reason[1:]}. Build the run with Simulation.from_crystal, "
+        "which keeps the pair"
     )
     raise DriverError(msg, parameter="crystal")
+
+
+def _grid_differences(moved: EnvelopeGrid, grid: EnvelopeGrid) -> list[str]:
+    """Name each field in which two grids differ, with the two values.
+
+    An array by its first differing sample (or its two shapes), anything else by
+    its two values; empty when the grids agree in every field.
+    """
+    differences = []
+    for one in dataclasses.fields(grid):
+        first, second = getattr(moved, one.name), getattr(grid, one.name)
+        if _same_setting(first, second):
+            continue
+        if isinstance(first, np.ndarray) and isinstance(second, np.ndarray):
+            if first.shape != second.shape:
+                text = f"shape {first.shape} against {second.shape}"
+            else:
+                index = int(np.flatnonzero(first != second)[0])
+                text = (
+                    f"sample {index}: {float(first.flat[index])!r} against "
+                    f"{float(second.flat[index])!r}"
+                )
+        else:
+            text = f"{first!r} against {second!r}"
+        differences.append(f"{one.name}, {text}")
+    return differences
 
 
 def adopted_settings(
