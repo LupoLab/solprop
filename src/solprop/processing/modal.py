@@ -1306,8 +1306,10 @@ def mode_amplitudes(
     ------
     solprop.exceptions.OutputError
         If the output is not a radial, Cartesian or line run, or the guide declares no
-        sampling or moves along z.
+        sampling or moves along z, or the output is a crystal run's (SEP 8 section
+        5.6).
     """
+    refuse_crystal(output, "mode_amplitudes")
     metadata = output.metadata
     spatial = None if metadata is None else metadata.spatial
     if spatial is None or spatial.get("kind") not in ("radial", "free"):

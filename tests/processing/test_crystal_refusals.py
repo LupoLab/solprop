@@ -202,6 +202,7 @@ def _arguments() -> Mapping[str, tuple[tuple[object, ...], dict[str, object]]]:
         "electric_field": ((), guide),
         "instantaneous_flux": ((), guide),
         "magnetic_field": ((), guide),
+        "mode_amplitudes": ((), guide),
         "physical_energy": none,
         "plane_nodes": ((), guide),
         "reconstructed_flux": ((), guide),
