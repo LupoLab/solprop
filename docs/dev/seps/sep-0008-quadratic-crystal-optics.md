@@ -8577,16 +8577,22 @@ numbers (§) and test identifiers are those of Part I as revised on 2026-12-11.
     e5e79e03, 90b12335;
   - the driver and its report: c0130ff9, 11c1335d, 2edf3758, 1022b63b, 5131d153,
     84a3e2b3, 069ebb44, 2daa1daf, 065d37e6, b9811466;
-  - the validation tests: 690d645e, fcddd2fe, 9dd062b3, c14969af;
+  - the validation tests: 690d645e, fcddd2fe, 84eb4d09, 9dd062b3, c14969af;
   - a test of the first part made to tell a copy's tables from the original's: 33b62699;
   - the manual, the backend notes, the contract and the release notes: 5165cd36,
     c34eaac7, 36afebad, 5309518a, 870a92c8;
-  - then this record.
-- Changed across 1b866188..c14969af (`git diff --shortstat`):
-  - 22 source files, +2675 and −267 lines;
-  - 22 test files, +9297 and −57;
-  - 14 documentation, changelog and figure files, this record aside, +321 and −38,
-    before the manual's and release notes' last two commits.
+  - then this record: 5178a9dc, acab2861;
+  - corrections after it: to the code and tests, 9b7b4a7e, 2053f32b (two driver
+    refusals), eb989772 (the carrier's value at the seam), b8c39dc7, 52e11fbc,
+    430a0597; to this record, the manual and the release notes, 8a5d2ae0, 710c1248 and
+    the commit that adds this line.
+- Changed across 1b866188..430a0597 (`git diff --shortstat`):
+  - 23 source files, +2786 and −273 lines;
+  - 22 test files, +9440 and −68;
+  - 14 documentation, changelog and figure files, this record aside, +382 and −39,
+    before the documents' commit that adds this line.
+- The default lane (the fast and medium tiers) at 430a0597: 24015 passed, 58 skipped,
+  5 xfailed, 0 failed.
 
   One source module is new, `solprop.translate.crystal_envelope`. The tests gain
   `tests/envelope_grids.py` (the twin grid, the state map and the parity tolerance), and
@@ -8636,7 +8642,12 @@ numbers (§) and test identifiers are those of Part I as revised on 2026-12-11.
   the products to the envelope rules, in the assembly's words; admits
   `kerr_harmonics=False` only with a Kerr term whose groups lie off the band; and requires
   a coarse axis that is an envelope grid's (`n_omega == n_t`, the offsets in FFT order)
-  and a crop index equal to those offsets modulo `n_to`.
+  and a crop index equal to those offsets modulo `n_to`. It also compares the carrier's
+  values with $e^{+i\omega_0t_n}$ on the fine axis, built from integers on the lattice
+  and in floating point off it, within $8\epsilon(1+\pi|\mu|)$, $\mu$ the carrier in
+  lattice bins, so that a conjugated carrier or another bin's is refused; two correct
+  constructions differ by 6.3 to 10.6 times less than the bound on bins 40, 41, 480 and
+  512.
 - **The launch.** `crystal_launch_state` realises a launch on an envelope grid with that
   grid's energy weights, and carries a waist placed by `propz` at each sample's absolute
   frequency.
@@ -8672,7 +8683,13 @@ numbers (§) and test identifiers are those of Part I as revised on 2026-12-11.
   the moved grid; `CrystalSpec.requested_grid` keeps the request. Before any table is
   built it refuses, naming the parameter, an envelope grid off the qualified collar, a
   run without a temporal absorber, the temporal rules, a refused statistic and a boundary
-  check other than the default. The default statistics are reduced, and no boundary
+  check other than the default. An envelope grid whose temporal collar is too short for
+  a temporal absorber (fewer than 4 coarse samples per edge, where the default absorber
+  is spectral-only) is refused as `grid`, with a longer time window as the remedy, before
+  the absorber refusal, whose remedies would not work there (*Findings*). A
+  `CrystalSpec` whose `requested_grid` is not the grid the run's grid was moved from
+  (field by field, through `moved_grid`), or that has one on a field grid, is refused as
+  `crystal`, naming both reference wavelengths, whenever settings are assigned. The default statistics are reduced, and no boundary
   monitor runs (choice 10). The memory check adds one envelope node of the pass and the
   carrier, and its refusal names a smaller `ffac` as a remedy. The default frame is
   resolved at the requested carrier.
@@ -8734,8 +8751,12 @@ otherwise, the wording proposed for it is under *Proposed corrections to Part I*
     mask diagnostic, the record with its synthesis recipe, and the readers. **Refused by
     name:** the boundary monitor and the remaining statistics. Cost: the route's own
     default statistics and monitor would be refused; choice 10 reduces the defaults.
-11. **The other routes' envelope Kerr response is not patched.** A minimal example is
-    kept outside the repository, for an issue (*Findings*).
+11. **The other routes' envelope Kerr response is not patched.** A minimal failing
+    example is kept outside the repository, for an issue (*Findings*).
+
+    Established later, in this part: the group the response leaves out is already
+    documented (Part I §4.10, the primer's Kerr page); what the example shows and the
+    documents do not state is the energy it gains (*Findings*, question 21).
 
 *Carried over from the first part:* the product margin strictly below one half with a
 Kerr term, checked first on both kinds; no threshold given a default; no schema change;
@@ -8913,6 +8934,16 @@ branch tables; field-grid results, configuration hashes and node chunks bit-iden
   700 to 900 nm grid at 800 nm reaches it.
 - **Decision 3 with decision 10 refuses the route's own defaults** (`peak_power_total`,
   `absorbed_power`, `absorbed_energy` and the boundary monitor); choice 10 resolves it.
+- **A collar wide enough by fraction can be too short for a temporal absorber.** On an
+  800 nm, 700 to 900 nm, 60 fs grid with `thg=True` the moved grid has 32 coarse samples
+  and 3 on each edge of its collar: the collar qualifies (choice 3), but
+  `boundaries.absorber` needs at least 4 samples per edge, so the default absorber is
+  spectral-only and the run was refused by the absorber refusal, whose remedies (leave
+  `absorber` at its default, or pass `solprop.boundaries.absorber(grid)`) do not work on
+  such a grid. The driver now asks the boundaries module's own test first and refuses
+  the grid, naming a longer time window: a 90 fs window at the same band holds a
+  temporal absorber. A larger `collar_fraction` is not named: at 0.15 the grid's
+  spectral collar fails instead.
 - **The refused statistics agree with their field twins too.** `analytic_flux` agrees to
   5.6e-16 and a line's on-axis spectrum to 2.2e-10, so the eleven refusals of choice 9
   are a choice of scope; the nine admitted agree with their twins to 5.7e-16 and with the
@@ -9404,8 +9435,9 @@ evidence. None is applied: Part I is unchanged.
 
 *For the maintainers*, beside the questions below:
 
-- an issue for the other routes' envelope Kerr response with `thg=True` (*Findings*),
-  with its minimal failing example;
+- an issue for the other routes' envelope Kerr response with `thg=True` asking that the
+  guide and the `KerrResponse` docstring state its energy gain (*Findings*, question
+  21), with its minimal example;
 - the eleven statistics refused on envelope grids, the boundary monitor, and
   `absorbed_energy`;
 - an entry point that rebuilds a run from its record, with its frame;

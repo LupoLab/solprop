@@ -484,6 +484,11 @@ Each of these is refused by name, with the parameter, before any table is built:
   grid asked for with a smaller `collar_fraction` can still qualify.
 - **A temporal absorber**: the default absorber has one. `absorber=False`, or an absorber
   without a temporal rate, is refused.
+- **A collar long enough for that absorber**: each edge of the temporal collar must span
+  at least 4 coarse samples, or the default absorber has no temporal part. Such a grid
+  (an 800 nm, 700 to 900 nm, 60 fs grid with `thg=True` has 3) is refused as `grid`,
+  before the absorber, with a longer time window (`trange`) as the remedy; at the same
+  band 90 fs is enough.
 - **Fine sampling for the products.** With $l$ and $h$ the lowest and highest active
   bins in absolute frequency, $\omega/\delta\omega$, the fine grid's `n_to` samples must
   exceed $2h-l$, and with a Kerr term whose groups at $\pm2\omega_0$ are formed (below),
@@ -503,6 +508,11 @@ Fixed steps longer than the temporal absorber's stable step are safe only while 
 reaches the collar.
 
 The report's *temporal rules* row prints `n_to`, the band's bins and each rule's bound.
+
+A `CrystalSpec` built by hand whose `requested_grid` is not the grid the run's grid was
+moved from, or that has one on a field grid, is refused as `crystal` when settings are
+assigned, naming both reference wavelengths: build the run with
+`Simulation.from_crystal`, which keeps the pair.
 
 ### The Kerr term's carrier groups
 
