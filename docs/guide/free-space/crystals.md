@@ -275,7 +275,12 @@ source, the part on the mask does instead, about 0.9 of the total. Only $r_2$, t
 in-band part off the mask over the part on it, reads the mask; it is identically zero on
 a plane wave. The warning reads
 $r_2$ at every saved plane once a level is stated, even when `mask_shares` is not asked
-for. Nothing stops a run on it.
+for. Nothing stops a run on it. The ratios below and above the band are not comparable
+between a field grid and an [envelope grid](#envelope-grids): each counts what its own
+fine time grid holds, and products beyond it fold differently on the two kinds, so on
+twin grids whose states agree to 1e-12 the ratio above the band read 0.4329 on the
+field grid against 0.2346 on the envelope grid (χ⁽²⁾, a 40 fs pulse at 1030 nm). $r_2$
+does not depend on this.
 
 ### What has been measured
 
@@ -451,7 +456,7 @@ The time axes and the bin spacing are unchanged; the frequency axis shifts by th
   shows its reference wavelength (799.1 nm above). The construction report's *carrier*
   row prints the requested and the used carrier, the shift in rad/s and in bins, and the
   used bin, or says that the carrier was not moved for a grid already on the lattice (a
-  tie, half a bin from two bins, goes to the even one); the printed report ends with the
+  tie, half a bin from two bins, goes to the even one); the report's repr ends with the
   move; {py:class}`~solprop.driver.routes.crystal.CrystalReport` holds them as
   `requested_reference_wavelength`, `carrier_shift` (rad/s, used less requested),
   `bin_spacing` and `carrier_bin`. The file holds them in `/crystal/carrier`
@@ -542,14 +547,18 @@ would not make the two runs agree exactly. With the default absorber the part le
 7e-6 to 3.3e-3 of the absorber's term, and it sets how closely an envelope run follows a
 field run on the same window and lattice, by how much light reaches the collar:
 
-- 8.4e-13 of the peak for a linear run of a 10 fs pulse at 700 nm, through the driver;
-- 6.0e-11 for a pulse well inside the band;
-- with χ⁽²⁾, 2.8e-7 at 700 nm to 1.2e-5 for a 10 fs pulse at 1100 nm, through the
-  driver, the difference lying in the collars (cutting the absorber's rates twentyfold
-  cut it thirteenfold);
-- 2.3e-6 for a pulse centred in the window whose band-edge spectrum rings into the
-  collar, 1.4e-4 with 1.5e-3 of its energy in the collar, and 1.3e-3 with most of it
-  there.
+- through the driver, with the default (split) scheme, over 20 µm in 40 fixed steps on
+  an 800 nm, 400 nm to 1 µm, 100 fs grid: 8.4e-13 of the peak for a linear run of a
+  10 fs pulse at 700 nm; with χ⁽²⁾, 2.8e-7 at 700 nm to 1.2e-5 for a 10 fs pulse at
+  1100 nm (the latter also without χ⁽²⁾), the difference lying in the collars (cutting
+  the absorber's rates twentyfold cut it thirteenfold);
+- on a plane wave with χ⁽²⁾ and Kerr, 10 fs pulses and 40 fixed steps on the same
+  band, with `absorber_scheme="nonlinear"`: 6.0e-11 for a pulse at 700 nm, well inside
+  the band; for pulses at 1100 nm, 2.3e-6 for one centred in the window whose band-edge
+  spectrum rings into the collar, 1.4e-4 with 1.5e-3 of its energy in the collar, and
+  1.3e-3 with most of it there;
+- the same four with the default split scheme, whose factor the two grids also sample
+  differently: 2.7e-6, 1.2e-5, 1.0e-3 and 1.0e-2.
 
 Keep the light away from the temporal collar.
 
