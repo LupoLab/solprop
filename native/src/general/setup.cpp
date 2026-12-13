@@ -119,7 +119,7 @@ void GeneralWorkspace::allocate() {
                                 "profile's remainder");
   // A separable pass re-forms its input once, at its exchange (solprop SEP 24 section
   // 4.3): it folds two in-stage terms, not three (solprop SEP 57's phase 3).
-  if (problem_.stepper.low_storage && problem_.separable_operator() &&
+  if (problem_.stepper.low_storage && problem_.has_transverse_grid() &&
       problem_.profile.remainder_in_stage && problem_.absorber.in_stage &&
       (problem_.kerr.nonlinear || problem_.plasma.enabled || problem_.raman.enabled ||
        problem_.dispersive.enabled))
@@ -127,7 +127,7 @@ void GeneralWorkspace::allocate() {
         "the low-storage march on a Cartesian or line grid folds at most two in-stage "
         "terms, and a response, an in-stage absorber and a transverse index profile's "
         "remainder are three: run it with RungeKutta()");
-  if (problem_.stepper.low_storage && problem_.separable_operator() &&
+  if (problem_.stepper.low_storage && problem_.has_transverse_grid() &&
       problem_.stepper.low_storage_flows > 1)
     throw std::invalid_argument(
         "the low-storage march holds at most one flow volume on "
@@ -136,7 +136,7 @@ void GeneralWorkspace::allocate() {
   const auto n = problem_.dims.n_omega;
   const auto chunk_rows = problem_.dims.node_chunk * problem_.effective_node_pol();
   const auto transform_rows =
-      problem_.transverse_layout()
+      problem_.has_transverse_grid()
           ? 0
           : problem_.dims.n_nodes * problem_.dims.n_pol_transform;
   // A planar chunk's temporal rows are its y rows' columns, not its nodes.
@@ -146,7 +146,7 @@ void GeneralWorkspace::allocate() {
   separable_aliased_ = problem_.free_geometry() && !problem_.slab_geometry() &&
                        !problem_.dispersive.enabled && temporal_columns == chunk_rows;
   const auto statistic_nodes =
-      problem_.transverse_layout() ? problem_.dims.node_chunk : problem_.dims.n_modes;
+      problem_.has_transverse_grid() ? problem_.dims.node_chunk : problem_.dims.n_modes;
   // Spatial statistics reconstruct one chunk of physical nodes at a time.
   const auto statistics_rows = problem_.slab_geometry() ? chunk_rows : temporal_columns;
   allocate_separable(n);
@@ -154,7 +154,7 @@ void GeneralWorkspace::allocate() {
   allocate_low_storage(columns, n);
   if (problem_.stepper.modified_noise)
     noise_ = ComplexView2("solprop_native.noise", columns, n);
-  if (!problem_.transverse_layout() && problem_.flow.enabled)
+  if (!problem_.has_transverse_grid() && problem_.flow.enabled)
     stage_phase_ = ComplexView2("solprop_native.step.stage_phase", columns, n);
   partials_ =
       RealView2("solprop_native.step.error_partials", 3,
@@ -184,10 +184,11 @@ void GeneralWorkspace::allocate() {
   carrier_ = ComplexView("solprop_native.kerr.carrier", problem_.dims.n_to);
   phi_terms_ = ComplexView3(
       "solprop_native.linear.phi_terms",
-      problem_.transverse_layout() ? 0 : problem_.linear.n_phi_terms, columns, n);
+      problem_.has_transverse_grid() ? 0 : problem_.linear.n_phi_terms, columns, n);
   prefactor_terms_ = ComplexView3(
       "solprop_native.response.prefactor_terms",
-      problem_.transverse_layout() ? 0 : problem_.linear.n_prefactor_terms, columns, n);
+      problem_.has_transverse_grid() ? 0 : problem_.linear.n_prefactor_terms, columns,
+      n);
   tableau_ = RealView("solprop_native.step.tableau",
                       problem_.stepper.n_stages * problem_.stepper.n_stages);
   {
@@ -239,9 +240,9 @@ void GeneralWorkspace::allocate() {
   allocate_transforms(columns, transform_rows, temporal_columns);
   fine_spectrum_ = ComplexView2("solprop_native.fft.fine_spectrum", temporal_columns,
                                 fine_spectrum_size());
-  if (!problem_.transverse_layout() && problem_.dims.n_omega != fine_spectrum_size())
+  if (!problem_.has_transverse_grid() && problem_.dims.n_omega != fine_spectrum_size())
     fine_gaps_ = IndexView("solprop_native.fft.fine_gaps", 3 * fine_gap_runs().size());
-  if (problem_.transverse_layout() && problem_.dims.n_omega != fine_spectrum_size()) {
+  if (problem_.has_transverse_grid() && problem_.dims.n_omega != fine_spectrum_size()) {
     std::vector<std::size_t> bins;
     for (const auto& [bin, length] : fine_gap_runs())
       for (std::size_t offset = 0; offset < length; ++offset)
@@ -279,7 +280,7 @@ void GeneralWorkspace::allocate_profile() {
     profile_plane_u_ = RealView("solprop_native.profile.plane_u", nodes);
     profile_plane_g_ = RealView("solprop_native.profile.plane_g", nodes);
   }
-  if (problem_.transverse_layout())
+  if (problem_.has_transverse_grid())
     return;
   profile_scaled_ = RealView2("solprop_native.profile.scaled_inverse", nodes, modes);
   const auto columns = problem_.n_columns();
@@ -321,14 +322,14 @@ void GeneralWorkspace::form_profile() {
     copy_vector(execution_space_, profile_u_, shape);
     copy_vector(execution_space_, profile_g_, term);
   }
-  if (!problem_.transverse_layout()) {
+  if (!problem_.has_transverse_grid()) {
     copy_vector(execution_space_, profile_forward_,
                 problem_.transform.projection_matrix);
     copy_vector(execution_space_, profile_inverse_, profile.projection_inverse);
   }
   // The remainder at the entrance: `u` itself, and radially `F diag(u) F^-1`.
   reset_remainder();
-  if (problem_.transverse_layout()) {
+  if (problem_.has_transverse_grid()) {
     execution_space_.fence("solprop_native profile fields");
     return;
   }
@@ -357,7 +358,7 @@ void GeneralWorkspace::form_profile() {
 
 // A separable geometry's transverse scratch, gaps and statistics geometry.
 void GeneralWorkspace::allocate_separable(const std::size_t n) {
-  if (problem_.transverse_layout()) {
+  if (problem_.has_transverse_grid()) {
     // Keeping transform axes trailing avoids Kokkos-FFT's per-execution
     // transpose allocations. The canonical state retains omega-contiguous columns.
     transverse_ = problem_.slab_geometry()
@@ -366,34 +367,35 @@ void GeneralWorkspace::allocate_separable(const std::size_t n) {
                       : ComplexView3("solprop_native.free.transverse",
                                      problem_.dims.n_pol_state * n,
                                      problem_.spatial.n_y, problem_.spatial.n_x);
-    if (!problem_.separable_operator())
-      return;
-    spatial_.square = ComplexView("solprop_native.free.k_squared", n);
-    spatial_.square_low = ComplexView("solprop_native.free.k_squared_low", n);
-    spatial_.numerator = ComplexView("solprop_native.free.numerator", n);
-    spatial_.clamped = ComplexView("solprop_native.free.clamped", n);
-    spatial_.transverse =
-        RealView("solprop_native.free.kperp_sq", problem_.dims.n_modes);
-    spatial_.transverse_low =
-        RealView("solprop_native.free.kperp_sq_low", problem_.dims.n_modes);
-    spatial_.frame = RealView("solprop_native.free.frame", n);
-    spatial_.spectral_rate = RealView("solprop_native.free.spectral_rate", n);
-    spatial_.user_rate = RealView("solprop_native.free.user_rate", n);
-    spatial_.absorber = RealView("solprop_native.free.absorber", problem_.dims.n_modes);
-    spatial_.transverse_rate =
-        RealView("solprop_native.free.kperp_rate", problem_.dims.n_modes);
-    spatial_.aperture_edge = RealView("solprop_native.free.aperture_edge", n);
-    spatial_.evanescent = problem_.spatial.evanescent_rate;
-    if (problem_.slab_geometry()) {
-      spatial_.kappa =
-          ComplexView2("solprop_native.slab.kappa_sq", problem_.spatial.n_p, n);
-      spatial_.channels = problem_.spatial.n_p;
+    if (problem_.has_separable_operator()) {
+      spatial_.square = ComplexView("solprop_native.free.k_squared", n);
+      spatial_.square_low = ComplexView("solprop_native.free.k_squared_low", n);
+      spatial_.numerator = ComplexView("solprop_native.free.numerator", n);
+      spatial_.clamped = ComplexView("solprop_native.free.clamped", n);
+      spatial_.transverse =
+          RealView("solprop_native.free.kperp_sq", problem_.dims.n_modes);
+      spatial_.transverse_low =
+          RealView("solprop_native.free.kperp_sq_low", problem_.dims.n_modes);
+      spatial_.frame = RealView("solprop_native.free.frame", n);
+      spatial_.spectral_rate = RealView("solprop_native.free.spectral_rate", n);
+      spatial_.user_rate = RealView("solprop_native.free.user_rate", n);
+      spatial_.absorber =
+          RealView("solprop_native.free.absorber", problem_.dims.n_modes);
+      spatial_.transverse_rate =
+          RealView("solprop_native.free.kperp_rate", problem_.dims.n_modes);
+      spatial_.aperture_edge = RealView("solprop_native.free.aperture_edge", n);
+      spatial_.evanescent = problem_.spatial.evanescent_rate;
+      if (problem_.slab_geometry()) {
+        spatial_.kappa =
+            ComplexView2("solprop_native.slab.kappa_sq", problem_.spatial.n_p, n);
+        spatial_.channels = problem_.spatial.n_p;
+      }
+      flux_ = spatial_;
+      if (problem_.flux.closure)
+        flux_transverse_ = ComplexView3("solprop_native.flux.closure_transverse",
+                                        transverse_.extent(0), transverse_.extent(1),
+                                        transverse_.extent(2));
     }
-    flux_ = spatial_;
-    if (problem_.flux.closure)
-      flux_transverse_ =
-          ComplexView3("solprop_native.flux.closure_transverse", transverse_.extent(0),
-                       transverse_.extent(1), transverse_.extent(2));
   } else if (!problem_.flux.k_squared.empty()) {
     flux_.square = ComplexView("solprop_native.flux.k_squared", n);
     flux_.square_low = ComplexView("solprop_native.flux.k_squared_low", n);
@@ -426,7 +428,7 @@ void GeneralWorkspace::allocate_low_storage(const std::size_t columns,
     recycled_ = ComplexView2("solprop_native.step.recycled", columns, n);
     whole_propagator_ =
         ComplexView2("solprop_native.step.whole_propagator", columns, n);
-    if (!problem_.transverse_layout())
+    if (!problem_.has_transverse_grid())
       stage_inverse_ = ComplexView2("solprop_native.step.stage_inverse", columns, n);
   }
 }
@@ -466,7 +468,7 @@ void GeneralWorkspace::allocate_statistics(const std::size_t columns,
                    problem_.dims.n_t);
   statistics_power_ =
       RealView2("solprop_native.statistics.power", statistic_nodes, problem_.dims.n_t);
-  if (problem_.flux.closure && !problem_.transverse_layout())
+  if (problem_.flux.closure && !problem_.has_transverse_grid())
     statistics_magnitude_ = RealView2("solprop_native.statistics.flux_magnitude",
                                       statistic_nodes, problem_.dims.n_t);
   statistics_total_power_ =
@@ -1139,6 +1141,8 @@ void GeneralWorkspace::allocate_parts() {
     general_ = std::make_unique<GeneralModalSource>(problem_);
     // The source owns execution-space copies; the host maps are the largest arrays a
     // general guide carries and nothing reads them again.
+    // (Never release `problem_.spatial.k_squared` this way: `has_separable_operator()`
+    // reads it for the workspace's lifetime.)
     std::vector<Complex>().swap(problem_.general.synthesis);
     std::vector<Complex>().swap(problem_.general.projection);
     std::vector<double>().swap(problem_.general.tensor);
@@ -1152,7 +1156,7 @@ void GeneralWorkspace::allocate_parts() {
   if (problem_.spatial.far_field_launch)
     launch_ = ComplexView2("solprop_native.far_field.launch", problem_.n_columns(),
                            problem_.dims.n_omega);
-  if (problem_.dispersive.enabled && problem_.separable_operator()) {
+  if (problem_.dispersive.enabled && problem_.has_separable_operator()) {
     // The planar kind's slab rule in x; free space has none.
     const bool slab = problem_.slab_geometry();
     separable_dispersive_ = std::make_unique<SeparableDispersive>(
@@ -1210,7 +1214,7 @@ void GeneralWorkspace::upload() {
     copy_vector(execution_space_, raman_component_fraction_,
                 problem_.raman.component_fraction);
   }
-  if (problem_.separable_operator()) {
+  if (problem_.has_separable_operator()) {
     copy_vector(execution_space_, spatial_.square, problem_.spatial.k_squared);
     copy_vector(execution_space_, spatial_.square_low, problem_.spatial.k_squared_low);
     copy_vector(execution_space_, spatial_.numerator, problem_.spatial.numerator);
@@ -1229,7 +1233,7 @@ void GeneralWorkspace::upload() {
                 problem_.spatial.aperture_edge);
     if (problem_.slab_geometry())
       copy_vector(execution_space_, spatial_.kappa, problem_.spatial.kappa_sq);
-  } else if (!problem_.transverse_layout() && !problem_.flux.k_squared.empty()) {
+  } else if (!problem_.has_transverse_grid() && !problem_.flux.k_squared.empty()) {
     copy_vector(execution_space_, flux_.square, problem_.flux.k_squared);
     copy_vector(execution_space_, flux_.square_low, problem_.flux.k_squared_low);
     copy_vector(execution_space_, flux_.transverse, problem_.flux.kperp_sq);
@@ -1428,7 +1432,7 @@ void GeneralWorkspace::plan() {
   // before its wisdom stays at FFTW_ESTIMATE for the run.
   if (problem_.free_geometry())
     seed_free_wisdom();
-  else if (!problem_.transverse_layout())
+  else if (!problem_.has_transverse_grid())
     seed_modal_wisdom();
   seed_stream_wisdom();
 #endif
@@ -1599,7 +1603,7 @@ void GeneralWorkspace::plan() {
           projected_coarse_spectrum_, KokkosFFT::Direction::forward, axis);
   }
   if constexpr (cpu_size_policy_enabled) {
-    if (problem_.transverse_layout()) {
+    if (problem_.has_transverse_grid()) {
       const auto full_units = transverse_units_per_chunk();
       const auto tail_units = transverse_units() % full_units;
       const auto rows_per_unit =
@@ -2028,7 +2032,7 @@ std::map<std::string, std::size_t> GeneralWorkspace::base_memory_ledger() const 
       // solprop SEP 34: a radial run's plane-measure squares and its material table
       // (a separable run's alias its operator's), and the magnetic closure's
       // transverse volume of a separable run's local flux statistics.
-      {"flux_coefficients", problem_.separable_operator()
+      {"flux_coefficients", problem_.has_separable_operator()
                                 ? 0
                                 : bytes(flux_.square, flux_.square_low,
                                         flux_.transverse, flux_.transverse_low)},

@@ -80,7 +80,7 @@ void Problem::validate() const {
 bool compact_problem(const Problem& problem) noexcept {
   return problem.n_columns() == 1 && problem.dims.n_nodes == 1 &&
          problem.dims.n_pol_transform == 1 && !problem.general.enabled &&
-         !problem.flow.enabled && !problem.transverse_layout() &&
+         !problem.flow.enabled && !problem.has_transverse_grid() &&
          problem.dims.n_to < problem.cpu_execution.compact_max_fine_samples;
 }
 

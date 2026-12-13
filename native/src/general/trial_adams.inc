@@ -27,7 +27,7 @@ void GeneralWorkspace::adams_allocate(const std::size_t slots, const bool compen
                                       const bool interpolate) {
   if (slots == 0 || slots > adams_max_samples)
     throw std::invalid_argument("the Adams history needs 1 to 8 rows");
-  if (compensated && problem_.separable_operator())
+  if (compensated && problem_.has_separable_operator())
     throw std::logic_error("a separable operator needs no compensation");
   const auto columns = problem_.n_columns();
   const auto n = problem_.dims.n_omega;
@@ -171,7 +171,7 @@ SOLPROP_NATIVE_STRICT_FUNCTION KOKKOS_INLINE_FUNCTION Complex adams_phase_sum(
 // separable route the step's length times each element's operator, as the stage
 // kernel forms the whole propagator; otherwise `sum_t dPhi_t Phi_t` in term order.
 void GeneralWorkspace::adams_phase() {
-  if (problem_.separable_operator()) {
+  if (problem_.has_separable_operator()) {
     const auto spatial = spatial_;
     const auto active = active_mask_;
     const auto delta = stage_phi_delta_;
@@ -724,7 +724,7 @@ GeneralWorkspace::table_terms_to_host(const TableKind kind,
 // row of weights, into a fresh host array: a diagnostic, outside any trial.
 std::vector<Complex>
 GeneralWorkspace::phase_sum_to_host(const std::vector<double>& weights) {
-  if (problem_.transverse_layout())
+  if (problem_.has_transverse_grid())
     throw std::logic_error("a separable operator has no Phi terms");
   require_extent(weights.size(), problem_.linear.n_phi_terms, "phase weights");
   RealView row("solprop_native.diagnostic.phase_weights", weights.size());
@@ -2110,7 +2110,7 @@ std::vector<double> GeneralWorkspace::adams_elementwise_trial(
   using Tasks = Kokkos::RangePolicy<ExecutionSpace>;
 #endif
   const auto tasks = Tasks(adams_execution_space_, 0, columns * blocks);
-  const bool separable = problem_.separable_operator();
+  const bool separable = problem_.has_separable_operator();
   const auto spatial = spatial_;
   const auto active = active_mask_;
   const auto n_pol = problem_.dims.n_pol_state;
@@ -3346,7 +3346,7 @@ void GeneralWorkspace::rk_dense_hold(const double dz) {
     weights.dense[stage] = rk_dense_weights_[stage];
   }
   // The trial's own scalars are bound: their last row is the whole step's.
-  const StepExponent step{.separable = problem_.separable_operator(),
+  const StepExponent step{.separable = problem_.has_separable_operator(),
                           .spatial = spatial_,
                           .active = active_mask_,
                           .delta = stage_phi_delta_,
@@ -3395,7 +3395,7 @@ void GeneralWorkspace::rk_dense_observe(const double theta, const TrialScalars& 
   require_trial_scalars(carry);
   graph::deep_copy(execution_space_, rk_dense_held_, current_);
   upload_trial(carry);
-  const StepExponent flow{.separable = problem_.separable_operator(),
+  const StepExponent flow{.separable = problem_.has_separable_operator(),
                           .spatial = spatial_,
                           .active = active_mask_,
                           .delta = stage_phi_delta_,

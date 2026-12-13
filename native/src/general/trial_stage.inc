@@ -134,7 +134,7 @@ void GeneralWorkspace::stage_entry_with(const std::size_t stage, const double dz
   const auto n = problem_.dims.n_omega;
   const auto n_phi = problem_.linear.n_phi_terms;
   const auto n_stages = problem_.stepper.n_stages;
-  const auto gaps = problem_.transverse_layout() ? 0 : fine_spectrum_size() - n;
+  const auto gaps = problem_.has_transverse_grid() ? 0 : fine_spectrum_size() - n;
   const bool last = stage + 1 == n_stages;
   // The whole step's propagator is the last stage's when their phases are equal.
   const bool reuse_whole = last && lossless && whole_repeats_;
@@ -270,7 +270,7 @@ void GeneralWorkspace::evaluate_stage_source(const std::size_t stage, const doub
                                              const bool accumulate) {
   if (!defer_quadrature_)
     coarse_pending_ = false;
-  if (problem_.separable_operator()) {
+  if (problem_.has_separable_operator()) {
     evaluate_separable_stage(stage, dz, accumulate);
     return;
   }
@@ -429,7 +429,7 @@ void GeneralWorkspace::bind_host_source(std::shared_ptr<HostSource> source) {
 #if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
   throw BackendRefusal("a host source runs on the native CPU build only");
 #else
-  if (general_ || problem_.transverse_layout() || problem_.n_columns() != 1 ||
+  if (general_ || problem_.has_transverse_grid() || problem_.n_columns() != 1 ||
       problem_.dims.family != FieldFamily::field_real)
     throw BackendRefusal("a host source takes one real-field column of a modal route");
   const auto n = problem_.dims.n_omega;

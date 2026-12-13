@@ -328,7 +328,7 @@ void GeneralWorkspace::split_step(const double dz, const ComplexView2& advanced)
         Kokkos::RangePolicy<ExecutionSpace>(execution_space_, 0, 1),
         KOKKOS_LAMBDA(const std::size_t) { found() = SplitSums{}; });
   }
-  if (problem_.separable_operator()) {
+  if (problem_.has_separable_operator()) {
     separable_split_step(dz, advanced);
     return;
   }

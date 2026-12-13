@@ -309,7 +309,7 @@ void require_coupled_flow(const Problem& problem) {
   }
   // The action contracts the channel axis of a scalar state; the synthesis may resolve
   // two transverse components, which the flow never reads.
-  if (problem.dims.n_pol_state != 1 || problem.transverse_layout())
+  if (problem.dims.n_pol_state != 1 || problem.has_transverse_grid())
     throw std::invalid_argument("a coupled flow mixes one channel axis of a scalar "
                                 "modal state, with no polarisation axis");
   if (problem.stepper.modified_noise)

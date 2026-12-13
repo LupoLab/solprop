@@ -227,7 +227,7 @@ void GeneralWorkspace::bind_edge(const std::vector<double>& faces,
   require_extent(faces.size(), 4 * nodes, "edge faces");
   require_extent(clip.size(), 4 * nodes, "edge clip");
   require_extent(totals.size(), 4 * nodes, "edge totals");
-  if (problem_.transverse_layout()) {
+  if (problem_.has_transverse_grid()) {
     require_extent(nodes, transverse_units(), "edge nodes");
     require_extent(synthesis.size(), 0, "a separable edge's synthesis");
   } else {
@@ -283,10 +283,10 @@ void GeneralWorkspace::bind_edge_lines(const EdgeLines& lines) {
     EdgeLine line;
     line.axis = lines.axes[index];
     line.nodes = lines.counts[index];
-    line.rows = planes * (problem_.slab_geometry()        ? problem_.spatial.n_p
-                          : !problem_.transverse_layout() ? std::size_t{1}
-                          : line.axis == 1                ? problem_.spatial.n_y
-                                                          : problem_.spatial.n_x);
+    line.rows = planes * (problem_.slab_geometry()          ? problem_.spatial.n_p
+                          : !problem_.has_transverse_grid() ? std::size_t{1}
+                          : line.axis == 1                  ? problem_.spatial.n_y
+                                                            : problem_.spatial.n_x);
     line.first = lines.inward[2 * index];
     line.last = lines.inward[2 * index + 1];
     line.factor = lines.factors[index];
@@ -383,7 +383,7 @@ EdgeNumbers GeneralWorkspace::edge_reading(const bool faces, const bool whole,
   const auto n_pol = problem_.dims.n_pol_state;
   const auto n = problem_.dims.n_omega;
   EdgeNumbers reading;
-  const bool separable = problem_.transverse_layout();
+  const bool separable = problem_.has_transverse_grid();
   if (separable)
     separable_load_current();
   const auto take = [&reading](const MonitorSums& sums) {

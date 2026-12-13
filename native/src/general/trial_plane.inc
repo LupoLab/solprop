@@ -120,7 +120,7 @@ void GeneralWorkspace::compose_remainder() {
 
 void GeneralWorkspace::reset_remainder() {
   graph::deep_copy(execution_space_, profile_remainder_u_, profile_u_);
-  if (!problem_.transverse_layout())
+  if (!problem_.has_transverse_grid())
     compose_remainder();
   profile_interval_.reset();
 }
@@ -148,7 +148,7 @@ void GeneralWorkspace::phase_plane(const int kind, const double delta,
     constexpr int close = 2;
     if (kind != close && profile_interval_ != interval) {
       form_power_law(profile_remainder_u_, RealView(), taper[2], taper[3]);
-      if (!problem_.transverse_layout())
+      if (!problem_.has_transverse_grid())
         compose_remainder();
       profile_interval_ = interval;
     }
@@ -158,7 +158,7 @@ void GeneralWorkspace::phase_plane(const int kind, const double delta,
   const auto kappa = profile_wavenumber_;
   const auto n = problem_.dims.n_omega;
   const auto n_pol = problem_.dims.n_pol_state;
-  if (problem_.transverse_layout()) {
+  if (problem_.has_transverse_grid()) {
     // The state to real space in the transverse scratch (ifft2), each plane `(omega,
     // polarisation)` of nodes multiplied, and back (fft2): nothing of the state's size
     // beyond the stage's own scratch (SEP 57 section 6.3, rule 1).

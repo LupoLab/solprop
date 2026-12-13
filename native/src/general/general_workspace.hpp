@@ -368,7 +368,7 @@ public:
   void stage_entry(std::size_t stage, double dz);
   template <EntryPhase Mode> void stage_entry_with(std::size_t stage, double dz);
   void finish_or_defer(std::size_t stage);
-  // Free space and the hybrid planar kind (`Problem::transverse_layout`).
+  // Free space and the hybrid planar kind (`Problem::has_transverse_grid`).
   TransverseLayout transverse_layout() const noexcept {
     const std::size_t plane = transverse_.extent(1) * transverse_.extent(2);
     return problem_.slab_geometry() ? TransverseLayout{.inner = problem_.spatial.n_p,
@@ -539,7 +539,7 @@ public:
     return problem_.plasma.enabled && !problem_.plasma.envelope;
   }
   bool held_radial() const noexcept {
-    return held_plasma() && !problem_.transverse_layout() &&
+    return held_plasma() && !problem_.has_transverse_grid() &&
            !problem_.spatial.spectral_weights.empty();
   }
   // Whether a device takes a modal stage's forward transforms -- the projection's
@@ -568,7 +568,7 @@ public:
       return false;
 #endif
     return problem_.dims.family == FieldFamily::field_real &&
-           !problem_.transverse_layout() && !problem_.general.enabled &&
+           !problem_.has_transverse_grid() && !problem_.general.enabled &&
            !problem_.dispersive.enabled && !problem_.plasma.envelope &&
            !held_radial() &&
            (problem_.absorber.in_stage || held_plasma() ||
@@ -592,7 +592,7 @@ public:
     // The validated seven-stage FSAL tableau identifies the ordinary DOPRI5
     // route without another seam field. Other consumers retain eager spectra.
     return problem_.stepper.first_same_as_last && problem_.stepper.n_stages == 7 &&
-           !problem_.stepper.low_storage && !problem_.transverse_layout() &&
+           !problem_.stepper.low_storage && !problem_.has_transverse_grid() &&
            !general_ && !flow_ && !dispersive_ && !problem_.plasma.envelope &&
            !held_radial() && !problem_.transform.projection_coarse_matrix.empty();
   }

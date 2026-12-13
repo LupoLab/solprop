@@ -177,7 +177,7 @@ void require_spatial(const Problem& problem) {
        problem.linear.n_prefactor_terms != 1))
     throw std::invalid_argument(
         "Cartesian geometry requires matching axes and scalar separable data");
-  if (problem.transverse_layout()) {
+  if (problem.has_transverse_grid()) {
     if (!std::isfinite(problem.spatial.evanescent_rate) ||
         problem.spatial.evanescent_rate <= 0)
       throw std::invalid_argument(
@@ -274,16 +274,16 @@ void require_operator(const Problem& problem, const Extents& extents) {
                    "projection_coarse_matrix");
   // A z table's terms are slots its evaluation fills, so nothing crosses for them.
   if ((problem.linear.phi_table || problem.linear.prefactor_table) &&
-      problem.transverse_layout())
+      problem.has_transverse_grid())
     throw std::invalid_argument("a separable operator takes no z table");
   require_extent(problem.linear.phi_terms.size(),
-                 problem.transverse_layout() || problem.linear.phi_table
+                 problem.has_transverse_grid() || problem.linear.phi_table
                      ? 0
                      : checked_product(problem.linear.n_phi_terms, field, "phi_terms"),
                  "phi_terms");
   require_extent(
       problem.linear.prefactor_terms.size(),
-      problem.transverse_layout() || problem.linear.prefactor_table
+      problem.has_transverse_grid() || problem.linear.prefactor_table
           ? 0
           : checked_product(problem.linear.n_prefactor_terms, field, "prefactor_terms"),
       "prefactor_terms");
@@ -524,7 +524,7 @@ void require_profile(const Problem& problem) {
           "transverse index profile data were supplied while the profile is disabled");
     return;
   }
-  const bool radial = !problem.transverse_layout() &&
+  const bool radial = !problem.has_transverse_grid() &&
                       !problem.spatial.spectral_weights.empty() &&
                       problem.dims.n_modes == problem.dims.n_nodes;
   if (!(radial || problem.free_geometry()) || problem.general.enabled ||

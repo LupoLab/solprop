@@ -915,7 +915,7 @@ DispersiveResponse::DispersiveResponse(const Problem& problem, CpuExecutionPool&
       stage_(std::move(views)),
       weights_(problem,
                pool.get(CpuOperation::stage, problem.dispersive.inputs.size())) {
-  if (problem.general.enabled || problem.transverse_layout())
+  if (problem.general.enabled || problem.has_transverse_grid())
     throw std::invalid_argument(
         "the fused dispersive response runs on the channel transform's node path");
   const bool complex = form_ != DispersiveForm::real;
@@ -1298,7 +1298,7 @@ SeparableDispersive::SeparableDispersive(const Problem& problem, CpuExecutionPoo
       slab_(problem.slab_geometry()), stage_(std::move(views)),
       weights_(problem,
                pool.get(CpuOperation::stage, problem.dispersive.inputs.size())) {
-  if (!problem.separable_operator())
+  if (!problem.has_separable_operator())
     throw std::invalid_argument("the separable dispersive response runs on the "
                                 "Cartesian free-space, line and planar routes");
   // A chunk's temporal rows: a free-space chunk's nodes times their components, a
