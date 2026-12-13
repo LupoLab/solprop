@@ -40,6 +40,7 @@ absolute frequency, which the field map removes at the projection: it is zero ou
 the active band, which lies above zero.
 """
 
+import math
 import operator
 from typing import Literal
 
@@ -221,6 +222,8 @@ class CrystalPass:
         self._kerr_harmonics = tables.kerr_harmonics
         self._crop_index = grids.crop_index
         self._n_to = grids.n_to
+        self._omega0 = grids.omega0
+        self._dt_fine = grids.dt_fine
         self._pad_scale = grids.pad_scale
         self._t_window = grids.t_window_fine
         self._node_chunk = operator.index(node_chunk)
@@ -431,6 +434,16 @@ class CrystalPass:
         completed as if it were real, would pair the frequency ``omega`` at ``q``
         with ``-omega`` at ``q`` instead of at ``-q``.
 
+        On an envelope grid the rate multiplies each branch's envelope ``A`` on the
+        fine time grid, as SEP 8 section 6.5 applies it to the branch amplitude in
+        time, and the term is ``M (-alpha_t(t) / 2) A``. The real field's term is the
+        envelope of ``-alpha_t(t) Re(A c) / 2``, ``c = exp(+i omega0 t)``, which also
+        holds ``-alpha_t(t) conj(A) conj(c)^2 / 2``: the rate's content at
+        frequencies between twice the lowest and twice the highest active frequency
+        couples the field's negative frequencies into the band. The envelope term
+        leaves that coupling out. Both are passive: ``Re(conj(A) alpha_t A)`` is
+        ``alpha_t |A|^2``, at least zero.
+
         It holds one two-branch complex volume, 32 B per (column, bin), the result, on
         which the transverse transforms and the mask run in place, and while it masks
         a Boolean of the samples off ``M``, 1 B per (column, bin). With the temporal
@@ -445,7 +458,9 @@ class CrystalPass:
         at four or more, 4.3 to 5.0 on a 16 x 8 grid at four or more. With the node
         collar alone it holds no node buffer, but the in-place product with the
         collar allocates a temporary of one more two-branch volume: about 64 B per
-        (column, bin) in all (63.4 measured on a 32-node line).
+        (column, bin) in all (63.4 measured on a 32-node line). On an envelope grid
+        the fine time signals are complex: measured 8.3 ``n_to`` reals per node of a
+        chunk of four, on a 16-node line with ``n_to = 4096``.
 
         A `channel` asks for one absorber's term alone, ``M (-alpha_node / 2) a`` or
         ``M (-alpha_t(t) / 2) a``, with the same transforms and the same memory: the
@@ -518,14 +533,16 @@ class CrystalPass:
         """Replace node spectra by their absorber term, per chunk of nodes, in place.
 
         ``temporal`` and ``collar`` are the field factors, minus half the power
-        rates: the temporal one on the fine time grid, the node one per node.
+        rates: the temporal one on the fine time grid, the node one per node. The
+        temporal transforms are the grid kind's: on an envelope grid the rate
+        multiplies each branch's envelope.
         """
         for first in range(0, len(nodes), self._node_chunk):
             rows = slice(first, first + self._node_chunk)
-            field = to_time(nodes[rows], self._crop_index, self._n_to, kind="field")
+            field = to_time(nodes[rows], self._crop_index, self._n_to, kind=self._kind)
             # In place: a product would be one more fine-grid array per node.
             field *= temporal
-            timed = to_frequency(field, self._crop_index, kind="field")
+            timed = to_frequency(field, self._crop_index, kind=self._kind)
             del field
             if collar is None:
                 nodes[rows] = timed
@@ -615,6 +632,28 @@ class CrystalPass:
         band is one interval of bins, which the field grid's crop places at the
         fine grid's own bins, so the three classes cover every fine bin.
 
+        On an envelope grid the fine spectrum is the whole complex one, and its bin
+        of signed offset ``j`` is the absolute frequency ``nu = mu + j`` in lattice
+        steps, ``mu = omega0 n_to dt_fine / (2 pi)`` (an integer on the lattice). The
+        envelope cores return ``2 P c*`` less a group that lies strictly below zero,
+        so above zero bin ``nu`` holds twice the real polarisation's content there,
+        at zero ``2 p0``, and below zero what the real signal's positive side already
+        counts. The weights are therefore ``1/2`` for ``nu > 0``, ``1/4`` at ``nu = 0``
+        and 0 below: the field grid's one-sided weights 2 and 1 on ``|P~|^2``, so
+        that ``total`` is ``n_to`` times the node-weighted sum of the real
+        polarisation's square over the fine samples, as on a field grid. ``below`` is
+        ``0 <= nu`` below the lowest active bin and ``above`` beyond the highest, to
+        the top of the fine window. On twin grids (one window and lattice) every sum
+        is the field grid's times ``(n_to,e / n_to,f)^2``, and the shares are equal,
+        when the temporal window is one where the field is; the window's harmonics
+        move to bins at and above zero a part of the most negative group, which only
+        the field grid forms. ``below`` and ``above`` count what the fine window
+        holds: products outside ``[mu - n_to/2, mu + n_to/2)`` fold, from above to
+        below zero (weight 0) or from below to above, and on a field grid products
+        beyond the fine Nyquist bin fold too, onto other bins; they never fold into
+        the band, which the temporal rules keep clear (SEP 8 section 6.7), so the
+        in-band shares, which the mask warning reads, do not depend on that folding.
+
         It is not counted in the memory ledger's stage rows, which bound a stage;
         a caller who runs it holds, beside its own arrays, the pass's scratch
         (48 B per (column, bin)) and the larger of two things. In the node loop,
@@ -646,37 +685,85 @@ class CrystalPass:
         # The same synthesis and node polarisation as the stage (`polarisation`), so
         # the diagnostic measures the polarisation the stage projects.
         scratch = self._synthesise(lab)
-        # n_to is even (the real transforms of a field grid take 2 (n_fo - 1)
-        # samples), so the last bin is the Nyquist bin, which has no partner.
-        # The classes below assume the active band is one interval of fine bins: it
-        # is, since `TimeGrid.active_mask` (solprop.grid) is an open interval of the
-        # field grid's increasing omega, and a field grid's crop index is
-        # arange(n_omega) (`solprop.fourier.crop_index`), the fine grid's own bins.
-        one_sided = np.full(self._n_to // 2 + 1, 2.0)
-        one_sided[0] = one_sided[-1] = 1.0
-        active = np.flatnonzero(self._active)
-        lowest = int(self._crop_index[active[0]])
-        highest = int(self._crop_index[active[-1]])
+        (below_bins, below_weights), (above_bins, above_weights), in_band = (
+            self._mask_classes()
+        )
         below = above = 0.0
         for first in range(0, len(lab), self._node_chunk):
             rows = slice(first, first + self._node_chunk)
             polarisation = self._node_polarisation(scratch, rows)
-            spectrum = fourier.forward(polarisation, kind="field")
+            spectrum = fourier.forward(polarisation, kind=self._kind)
             del polarisation
             weight = self._node_weight[rows]
-            below += _weighted_power(spectrum[..., :lowest], one_sided[:lowest], weight)
-            above += _weighted_power(
-                spectrum[..., highest + 1 :], one_sided[highest + 1 :], weight
-            )
+            below += _weighted_power(spectrum[..., below_bins], below_weights, weight)
+            above += _weighted_power(spectrum[..., above_bins], above_weights, weight)
             scratch[:, rows] = spectrum[..., self._crop_index].transpose(1, 0, 2)
             del spectrum
         self._to_columns(scratch)
-        # Zero outside the active band, so the mask's two sides below are in band.
-        in_band = np.where(self._active, one_sided[self._crop_index], 0.0)
         admitted = self._admitted[:, 0, :]
         on_mask = _masked_power(scratch, admitted, in_band, self._column_weight)
         off_mask = _masked_power(scratch, ~admitted, in_band, self._column_weight)
         return MaskShares(below=below, above=above, off_mask=off_mask, on_mask=on_mask)
+
+    def _mask_classes(
+        self,
+    ) -> tuple[
+        tuple[slice, Float[np.ndarray, " n_below"]],
+        tuple[slice, Float[np.ndarray, " n_above"]],
+        Float[np.ndarray, " n_omega"],
+    ]:
+        """Return the mask diagnostic's fine bins and weights by class.
+
+        The fine bins below the band and their weights, those above it, and the
+        weight of each coarse bin, zero outside the active band (so the mask's two
+        sides are in band). On a field grid, slices of the one-sided spectrum; on an
+        envelope grid, the whole spectrum with zero weight outside the class.
+        """
+        active = np.flatnonzero(self._active)
+        if self._kind == "field":
+            # n_to is even (the real transforms of a field grid take 2 (n_fo - 1)
+            # samples), so the last bin is the Nyquist bin, which has no partner. The
+            # classes assume the active band is one interval of fine bins: it is,
+            # since `TimeGrid.active_mask` (solprop.grid) is an open interval of the
+            # field grid's increasing omega, and a field grid's crop index is
+            # arange(n_omega) (`solprop.fourier.crop_index`), the fine grid's own
+            # bins.
+            one_sided = np.full(self._n_to // 2 + 1, 2.0)
+            one_sided[0] = one_sided[-1] = 1.0
+            lowest = int(self._crop_index[active[0]])
+            highest = int(self._crop_index[active[-1]])
+            return (
+                (slice(None, lowest), one_sided[:lowest]),
+                (slice(highest + 1, None), one_sided[highest + 1 :]),
+                np.where(self._active, one_sided[self._crop_index], 0.0),
+            )
+        nu = self._absolute_bins
+        weights = np.where(nu > 0.0, 0.5, 0.0)
+        weights[nu == 0.0] = 0.25
+        band = nu[self._crop_index[active]]
+        lowest, highest = float(band.min()), float(band.max())
+        whole = slice(None)
+        return (
+            (whole, np.where((nu >= 0.0) & (nu < lowest), weights, 0.0)),
+            (whole, np.where(nu > highest, weights, 0.0)),
+            np.where(self._active, weights[self._crop_index], 0.0),
+        )
+
+    @property
+    def _absolute_bins(self) -> Float[np.ndarray, " n_to"]:
+        """Each fine bin's frequency in units of the lattice step, ``mu + j``.
+
+        ``mu = omega0 n_to dt_fine / (2 pi)`` and ``j`` the bin's signed offset in FFT
+        order (``n_to`` is even). On the lattice (``mu`` within 1e-9 of an integer)
+        ``mu`` is that integer, so that the zero frequency is a bin exactly.
+        """
+        n_to = self._n_to
+        mu = self._omega0 * n_to * self._dt_fine / (2.0 * math.pi)
+        if abs(mu - round(mu)) <= 1e-9:
+            mu = float(round(mu))
+        offsets = np.arange(n_to)
+        offsets[n_to // 2 :] -= n_to
+        return mu + offsets
 
 
 def crystal_ledger(
@@ -693,8 +780,9 @@ def crystal_ledger(
     - ``crystal_node_buffers``: ``min(node_chunk, n_modes)`` nodes of
       :func:`~solprop.backends.node_chunk.crystal_node_bytes`, the larger per-node
       peak of the two passes that take nodes to the fine time grid, the source pass
-      and the absorber term, which are never live together. The source pass's Kerr
-      term, when present, stays within it (:class:`CrystalPass`).
+      and the absorber term, which are never live together, by the grid's kind (an
+      envelope grid's fine signals are complex). The source pass's Kerr term, when
+      present, stays within it (:class:`CrystalPass`).
     - ``crystal_projection``: the two-branch projection (32 B per sample), held
       beside the scratch while it is formed and beside
       :func:`~solprop.backends.numpy_ref.passes.stepping.stage_output`'s temporaries
@@ -761,7 +849,7 @@ def crystal_ledger(
     return {
         "crystal_scratch": 48 * samples,
         "crystal_node_buffers": min(node_chunk, n_modes)
-        * crystal_node_bytes(problem.grids.n_to),
+        * crystal_node_bytes(problem.grids.n_to, problem.grid_kind),
         "crystal_projection": 32 * samples,
         "crystal_absorber": 32 * samples if absorbing else 0,
         "crystal_tables": _held(

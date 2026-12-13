@@ -53,6 +53,7 @@ import numpy as np
 
 from solprop.backends.session import ExecutionOptions
 from solprop.exceptions import BackendError
+from solprop.fourier import GridKind
 from solprop.translate.responses import ResponseStage
 from solprop.translate.routes import crystal_tables_of, route_name
 
@@ -141,41 +142,60 @@ group buffers (solprop issue #349); the dispersive admission adds its own to it.
 """
 
 
-def crystal_node_bytes(n_to: int) -> int:
+def crystal_node_bytes(n_to: int, kind: GridKind = "field") -> int:
     """Return the bytes one node of a chunk adds to the crystal route's pass.
 
     The crystal pass (SEP 8 section 6.7) takes a chunk of laboratory nodes to the
-    fine time grid. Per node, the source pass holds the three field components, the
-    contraction's six quadratic products and the three polarisation components, 12
-    ``n_to`` float64 (96 ``n_to`` B), and its temporal transforms hold the three
-    components' fine one-sided spectra, ``3 (n_to // 2 + 1)`` complex128. Measured
-    with :mod:`tracemalloc`, the source pass adds 12.0 to 12.6 ``n_to`` reals per
-    node (its fine spectra are not live beside the products) and the in-stage
-    absorber term, two branches per node, 4.3 to 5.94, at most 6.0; the two are
-    never live together, since the absorber term is formed before the source pass
-    starts. So the larger, the source pass, sizes the chunk, and the sum of its two
-    parts bounds it with room to spare. The isotropic Kerr term, when the tables
+    fine time grid. On a field grid, per node, the source pass holds the three field
+    components, the contraction's six quadratic products and the three polarisation
+    components, 12 ``n_to`` float64 (96 ``n_to`` B), and its temporal transforms
+    hold the three components' fine one-sided spectra, ``3 (n_to // 2 + 1)``
+    complex128. Measured with :mod:`tracemalloc`, the source pass adds 12.0 to 12.6
+    ``n_to`` reals per node (its fine spectra are not live beside the products) and
+    the in-stage absorber term, two branches per node, 4.3 to 5.94, at most 6.0; the
+    two are never live together, since the absorber term is formed before the source
+    pass starts. So the larger, the source pass, sizes the chunk, and the sum of its
+    two parts bounds it with room to spare. The isotropic Kerr term, when the tables
     carry one, adds no transform and is added in place once the contraction's
     products are freed, holding two ``n_to`` reals beside the field and the
     polarisation: the source pass's measured peak is the same with it, and this
     value does not depend on it, so neither does a run's node chunk.
 
+    On an envelope grid every fine signal is complex: the three field components,
+    the six products and the three polarisation components are 12 ``n_to``
+    complex128, and the transforms' full fine spectra and the core's temporaries
+    (the difference products' real contraction, a conjugate, the carrier products)
+    are counted as 6 more, 18 ``n_to`` complex128 (288 ``n_to`` B) in all. Measured
+    with :mod:`tracemalloc` at ``n_to = 4096`` on a 16-node line, a chunk of four
+    nodes adds 31.5 ``n_to`` reals per node (31.0 per node beyond the first, and two
+    for the carrier-sized temporaries of the chunk) with or without the Kerr term
+    and its harmonic groups, so this value is 1.14 times the measured peak; the mask
+    diagnostic's node loop holds 32.0 and the absorber term 8.3.
+
     Parameters
     ----------
     n_to : int
         Samples of the fine (oversampled) time grid, positive.
+    kind : {'field', 'envelope'}, optional
+        The grid's kind, the problem's
+        :attr:`~solprop.translate.problem.PropagationProblem.grid_kind`.
 
     Returns
     -------
     int
-        ``8 * 12 * n_to + 16 * 3 * (n_to // 2 + 1)`` bytes.
+        ``8 * 12 * n_to + 16 * 3 * (n_to // 2 + 1)`` bytes on a field grid,
+        ``16 * 18 * n_to`` on an envelope grid.
 
     Examples
     --------
     >>> from solprop.backends.node_chunk import crystal_node_bytes
     >>> crystal_node_bytes(512)
     61488
+    >>> crystal_node_bytes(512, "envelope")
+    147456
     """
+    if kind == "envelope":
+        return 16 * 18 * n_to
     return 8 * 12 * n_to + 16 * 3 * (n_to // 2 + 1)
 
 
@@ -329,7 +349,7 @@ def _host_chunk(problem: PropagationProblem, budget: int) -> int:
     if crystal_tables_of(problem.route) is not None:
         # The crystal pass's own buffers, three components wide; the route admits no
         # response with buffers of its own.
-        per_node = crystal_node_bytes(n_to)
+        per_node = crystal_node_bytes(n_to, problem.grid_kind)
         if budget < per_node:
             msg = (
                 f"the {route_name(problem.route)} route's node_budget of {budget} B "

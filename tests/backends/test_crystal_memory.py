@@ -11,13 +11,21 @@ per-node buffers, and agrees with the design-time model
 """
 
 import dataclasses
+import functools
 import math
 import tracemalloc
 
 import numpy as np
 import pytest
 
-from backends.crystal_cases import GRID, KINDS, kerr_tables, make_crystal_problem
+from backends.crystal_cases import (
+    GRID,
+    KINDS,
+    kerr_tables,
+    make_crystal_problem,
+    make_envelope_crystal_problem,
+)
+from envelope_grids import twin_envelope_grid
 from runtime_types import unchecked
 from solprop.backends.memory import reference_base_memory
 from solprop.backends.node_chunk import (
@@ -32,11 +40,12 @@ from solprop.backends.numpy_ref.crystal_pass import (
     CrystalPass,
     crystal_ledger,
 )
+from solprop.backends.numpy_ref.passes.transforms import to_frequency
 from solprop.backends.session import ExecutionOptions
 from solprop.boundaries import absorber
 from solprop.crystal import crystal_memory
 from solprop.exceptions import BackendError, CrystalError
-from solprop.grid import EnvelopeGrid
+from solprop.grid import EnvelopeGrid, FieldGrid
 from solprop.nonlinear.gnlse import problem_from
 from solprop.pulses import SechPulse
 from solprop.stepper import PIController
@@ -436,3 +445,120 @@ def test_crystal_node_bytes_bound_the_pass_with_kerr(kind):
     budget = 3 * crystal_node_bytes(n_to)
     options = ExecutionOptions(node_budget=budget)
     assert plan_node_chunk(kerr, options) == plan_node_chunk(problem, options)
+
+
+def test_field_node_bytes_unchanged():
+    # SEP 8 section 6.8: a field grid's value, and so its runs' node chunks, are what
+    # they were before the grid kind was an argument.
+    for n_to in (64, 1000):
+        expected = 8 * 12 * n_to + 16 * 3 * (n_to // 2 + 1)
+        assert crystal_node_bytes(n_to) == expected
+        assert crystal_node_bytes(n_to, "field") == expected
+
+
+_ENVELOPE_N_TO = 4096
+
+
+@functools.cache
+def _envelope_line(terms: str):
+    """A 16-node line on an envelope twin of the wide band with n_to = 4096.
+
+    `terms`: "chi2" (no Kerr), "harmonics" (Kerr with its +/- 2 omega0 groups, as
+    the band asks), "no_harmonics" (the same tables told to skip them). The temporal
+    absorber is weak (1 cm), so the problem validates on 8 steps.
+    """
+    field = FieldGrid.from_limits(1e-4, 800e-9, (400e-9, 1000e-9), 1e-13, ffac=4.5)
+    grid = twin_envelope_grid(field, m=48, n_t=128, n_to=_ENVELOPE_N_TO)
+    launch = np.zeros((16, 2, grid.n_omega), complex)
+    chi3 = None if terms == "chi2" else 1e-21
+    problem, request = make_envelope_crystal_problem(
+        "line", grid, launch, chi3=chi3, absorber=absorber(grid, boundary_length=1e-2)
+    )
+    if terms == "no_harmonics":
+        tables = crystal_tables_of(problem.route)
+        assert tables is not None and tables.kerr_harmonics is True
+        tables = dataclasses.replace(tables, kerr_harmonics=False)
+        problem = dataclasses.replace(
+            problem, route=dataclasses.replace(problem.route, tables=tables)
+        )
+    return problem, request
+
+
+def _peak(work) -> int:
+    """The traced peak of `work()` above what was held when it started, bytes."""
+    work()  # warm-up: the transform library's plan caches
+    tracemalloc.start()
+    try:
+        base = tracemalloc.get_traced_memory()[0]
+        work()
+        return tracemalloc.get_traced_memory()[1] - base
+    finally:
+        tracemalloc.stop()
+
+
+def _node_steps(crystal_pass, problem, state):
+    """The source pass's and the absorber term's steps on the first chunk of 4 nodes."""
+    rows = slice(0, 4)
+    scratch = crystal_pass._synthesise(state)  # pyright: ignore[reportPrivateUsage]
+    temporal = crystal_pass._temporal_factor  # pyright: ignore[reportPrivateUsage]
+    assert temporal is not None
+
+    def source() -> None:
+        polarisation = crystal_pass._node_polarisation(  # pyright: ignore[reportPrivateUsage]
+            scratch, rows
+        )
+        to_frequency(polarisation, problem.grids.crop_index, kind="envelope")
+
+    def timed() -> None:
+        crystal_pass._timed_term(  # pyright: ignore[reportPrivateUsage]
+            state[rows].copy(), temporal, None
+        )
+
+    return source, timed
+
+
+def test_envelope_node_bytes_bound_the_measured_peak():
+    # SEP 8 section 6.8: on an envelope grid every fine signal of the pass is complex.
+    # crystal_node_bytes(n_to, "envelope") is set from the traced peak of one chunk of
+    # 4 nodes at n_to = 4096: the source pass's node step (the field to the fine time
+    # grid, the contraction, the Kerr term, the window and the forward transform),
+    # which holds nothing at zero nodes (its scratch is the caller's). The bound is
+    # at least the peak and at most 1.25 times it, with and without the Kerr term and
+    # its harmonic groups; the absorber term's node step (the two branches' envelopes
+    # in time) and the mask diagnostic's stay below it. Measured: 31.5 n_to reals per
+    # node for every term set (31.0 per node beyond the first), against 36; the
+    # absorber term's step 8.3.
+    per_node = crystal_node_bytes(_ENVELOPE_N_TO, "envelope")
+    assert per_node != crystal_node_bytes(_ENVELOPE_N_TO)
+    measured = {}
+    for terms in ("chi2", "harmonics", "no_harmonics"):
+        problem, _ = _envelope_line(terms)
+        assert problem.grid_kind == "envelope"
+        assert problem.grids.n_to == _ENVELOPE_N_TO
+        crystal_pass = CrystalPass(problem, node_chunk=4)
+        state = _state(problem)
+        source, timed = _node_steps(crystal_pass, problem, state)
+        measured[terms] = _peak(source)
+        assert _peak(timed) <= 4 * per_node, terms
+    largest = max(measured.values())
+    assert largest <= 4 * per_node <= 1.25 * largest, (measured, per_node)
+
+
+def test_envelope_ledger_and_chunk_take_the_grid_kind():
+    # SEP 8 section 6.8: the ledger's node-buffer row and the node chunk's plan read
+    # the envelope value on an envelope problem, so a budget of one field-grid node
+    # holds no envelope node.
+    problem, request = _envelope_line("chi2")
+    per_node = crystal_node_bytes(_ENVELOPE_N_TO, "envelope")
+    ledger = crystal_ledger(problem, node_chunk=4, absorbing=True)
+    assert ledger["crystal_node_buffers"] == 4 * per_node
+    budget = 5 * per_node
+    plan = plan_node_chunk(problem, ExecutionOptions(node_budget=budget))
+    assert plan.chunk == _even_chunk(16, 5)
+    refusal = f"cannot hold one node's fine-grid buffers, {per_node} B"
+    with pytest.raises(BackendError, match=refusal):
+        plan_node_chunk(
+            problem,
+            ExecutionOptions(node_budget=crystal_node_bytes(_ENVELOPE_N_TO) + 1),
+        )
+    assert _ledger(problem, request, chunk=4)["crystal_node_buffers"] == 4 * per_node
