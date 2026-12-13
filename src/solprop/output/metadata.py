@@ -764,8 +764,7 @@ _CRYSTAL_ENTRIES: dict[str, tuple[str, str]] = {
     "synthesis.omega0": (
         "rad/s",
         "an envelope grid's carrier, the one the run used: the stored spectra are "
-        "of the envelope about it, at omega0 + offset domega in FFT order, n_omega = "
-        "n_t",
+        "of the envelope about it, at omega, omega0 + p domega in FFT order",
     ),
     "synthesis.carrier_sign": (
         "1",
@@ -779,8 +778,10 @@ _CRYSTAL_ENTRIES: dict[str, tuple[str, str]] = {
     ),
     "carrier.reference_wavelength": (
         "m",
-        "the vacuum wavelength of the carrier the run used, on the frequency "
-        "lattice: omega0 = bin domega, domega = 2 pi / (n_to dt_fine)",
+        "the vacuum wavelength of the carrier the run used, 2 pi c / "
+        "synthesis/omega0: the requested one moved onto the frequency lattice, "
+        "omega0 = bin domega, with domega = 2 pi / (n_t dt) from synthesis/n_t and "
+        "synthesis/dt",
     ),
     "carrier.shift": (
         "rad/s",
@@ -788,7 +789,8 @@ _CRYSTAL_ENTRIES: dict[str, tuple[str, str]] = {
     ),
     "carrier.bin": (
         "index",
-        "the used carrier's bin m on the frequency lattice, omega0 = m domega",
+        "the used carrier's bin m on the frequency lattice, omega0 = m domega, "
+        "domega = 2 pi / (n_t dt) from synthesis/n_t and synthesis/dt",
     ),
 }
 """Every leaf of a crystal record: its units and its meaning, by dotted path.
@@ -797,6 +799,19 @@ What :mod:`solprop.output.hdf5` writes beside each dataset of a crystal file's
 ``crystal`` group, so that the file is read without solprop. A text entry's units are
 ``"text"``, an index's ``"index"``, a dimensionless number's ``"1"``; an entry that may
 be ``None`` is an empty dataset then, and its description says what that means.
+"""
+
+_ENVELOPE_CRYSTAL_DESCRIPTIONS: dict[str, str] = {
+    "synthesis.omega": (
+        "the angular frequency of every bin of the stored envelope spectra, shape "
+        "(n_omega,), in FFT order, not sorted: omega0 + p domega with the offsets "
+        "p = 0, 1, ..., n_t / 2 - 1, -n_t / 2, ..., -1 and domega = 2 pi / (n_t dt)"
+    ),
+    "synthesis.n_t": "the number of time samples; on an envelope grid n_omega = n_t",
+}
+"""The meaning of the crystal record's entries whose field-grid text is false on an
+envelope grid, by dotted path: :mod:`solprop.output.hdf5` writes these instead on an
+envelope run's file, and the text of :data:`_CRYSTAL_ENTRIES` on a field run's.
 """
 
 _CRYSTAL_GROUPS = {

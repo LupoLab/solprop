@@ -178,8 +178,9 @@ ENVELOPE_SYNTHESIS_RECIPE = (
     "run on an envelope grid: one complex envelope about the carrier "
     "omega0 = /crystal/synthesis/omega0, the carrier the run used "
     "(/crystal/carrier/reference_wavelength). The bins are in FFT order, not sorted: "
-    "omega_k = /crystal/synthesis/omega[k] = omega0 + j_k domega, with the offsets "
-    "j_k = 0, 1, ..., n_t / 2 - 1, -n_t / 2, ..., -1 and n_omega = n_t; "
+    "omega_k = /crystal/synthesis/omega[k] = omega0 + p_k domega, with the offsets "
+    "p_k = 0, 1, ..., n_t / 2 - 1, -n_t / 2, ..., -1, n_omega = n_t and the bin "
+    "spacing domega = 2 pi / (n_t dt) = omega[1] - omega[0]; "
     "/crystal/omega_active is in the same order. "
     "u = x, y, z is the laboratory component, j the branch, k the frequency bin, c "
     "the column and n the time sample. "
@@ -198,8 +199,8 @@ ENVELOPE_SYNTHESIS_RECIPE = (
     "n_t = /crystal/synthesis/n_t), s = /crystal/synthesis/carrier_sign = +1 (the "
     "kernel's carrier exp(+1j omega0 t)), at t_n = t_first + n dt = (n - n_t / 2) dt, "
     "dt = /crystal/synthesis/dt, t the time in the frame moving at /crystal/beta1. "
-    "So a unit tone cos((omega0 + j domega) t) is the kernel's spectrum n_t (-1)^j "
-    "at offset j, and the stored (optics) spectrum n_t. "
+    "So a unit tone cos((omega0 + p domega) t) is the kernel's spectrum n_t (-1)^p "
+    "at offset p, and the stored (optics) spectrum n_t. "
     "A reader working in the optics convention throughout uses A itself, the "
     "transverse factor exp(+1j q_c . (r - r_0)), and the time factor "
     "exp(-1j omega_k t), t measured from the window centre "
@@ -275,6 +276,17 @@ def _synthesis(
     return synthesis
 
 
+def _wavelength(carrier: Mapping[str, object], key: str) -> float:
+    """Return a carrier's wavelength entry as a float; refuse one not finite and > 0."""
+    value = carrier[key]
+    if isinstance(value, numbers.Real) and not isinstance(value, bool):
+        number = float(value)
+        if math.isfinite(number) and number > 0.0:
+            return number
+    msg = f"carrier[{key!r}] must be a finite, positive wavelength in m, got {value!r}"
+    raise DriverError(msg)
+
+
 def _carrier(
     problem: PropagationProblem, carrier: Mapping[str, object] | None
 ) -> dict[str, object]:
@@ -300,17 +312,9 @@ def _carrier(
             f"{carrier!r}"
         )
         raise DriverError(msg)
-    requested = _positive_or_none(
-        carrier["requested_reference_wavelength"],
-        "carrier['requested_reference_wavelength']",
-    )
-    used = _positive_or_none(
-        carrier["reference_wavelength"], "carrier['reference_wavelength']"
-    )
+    requested = _wavelength(carrier, "requested_reference_wavelength")
+    used = _wavelength(carrier, "reference_wavelength")
     shift, bin_ = carrier["shift"], carrier["bin"]
-    if requested is None or used is None:
-        msg = "the carrier's two wavelengths must be given, finite and positive, in m"
-        raise DriverError(msg)
     if not (
         isinstance(shift, numbers.Real)
         and not isinstance(shift, bool)
@@ -562,7 +566,10 @@ def crystal_record(
         An envelope run's carrier: ``requested_reference_wavelength`` and
         ``reference_wavelength`` (m, finite and positive), ``shift`` (rad/s) and
         ``bin`` (int), exactly these. ``None``, the default, writes no ``carrier``
-        group; a field grid takes only ``None``.
+        group; a field grid takes only ``None``, and so, in effect, does an envelope
+        grid off the frequency lattice, whose carrier has no bin. An envelope
+        record without the group does not say which carrier was requested:
+        :func:`solprop.processing.crystal.requested_frame_wavelength` refuses it.
 
     Returns
     -------
@@ -583,9 +590,9 @@ def crystal_record(
         the anchor (see Notes); if `feedback_omega` or `mask_warning` is neither
         ``None`` nor finite and positive; or if `carrier` is given on a field grid,
         or does not hold exactly its four entries, of their types, or is not the
-        grid's: the used wavelength's angular frequency, the shift (used less
-        requested) and ``bin * d_omega`` must each be the grid's ``omega0`` within
-        rounding.
+        grid's: ``2 pi c / reference_wavelength`` and ``bin * d_omega`` must each be
+        the grid's ``omega0``, and ``shift`` the grid's ``omega0`` less
+        ``2 pi c / requested_reference_wavelength``, within rounding.
 
     Notes
     -----

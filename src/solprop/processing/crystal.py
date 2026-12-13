@@ -583,13 +583,17 @@ def requested_frame_wavelength(record: Mapping[str, object]) -> float | None:
     -------
     float or None
         The requested carrier's vacuum wavelength, m; ``None`` for a run on a field
-        grid, whose record has no ``carrier``.
+        grid, which has no carrier.
 
     Raises
     ------
     solprop.exceptions.OutputError
         If the record's ``carrier`` is not a mapping holding a finite, positive
-        ``requested_reference_wavelength``.
+        ``requested_reference_wavelength``; or if the record is an envelope run's
+        (its ``synthesis`` holds the carrier ``omega0``) without a ``carrier``
+        group, which does not say which carrier was requested: a record written
+        without one, as on an envelope grid off the frequency lattice, which is
+        not moved and whose carrier is then the grid's own ``reference_wavelength``.
 
     Examples
     --------
@@ -603,6 +607,16 @@ def requested_frame_wavelength(record: Mapping[str, object]) -> float | None:
     1.03e-06
     """
     if "carrier" not in record:
+        synthesis = record.get("synthesis")
+        if isinstance(synthesis, Mapping) and "omega0" in synthesis:
+            msg = (
+                "the crystal record is an envelope run's (its synthesis holds the "
+                "carrier omega0) and has no carrier group, so it does not say which "
+                "carrier was requested: it was written without one, as on an "
+                "envelope grid off the frequency lattice, which is not moved; read "
+                "the carrier the run used from the grid record's reference_wavelength"
+            )
+            raise OutputError(msg)
         return None
     carrier = record["carrier"]
     value = (

@@ -34,7 +34,12 @@ from backends.crystal_cases import (
 )
 from backends.crystal_runs import crystal_case as assembled_case
 from bounds import fft_bound
-from driver.test_crystal_records import ODD_CARRIER, envelope_case, envelope_metadata
+from driver.test_crystal_records import (
+    ODD_CARRIER,
+    envelope_case,
+    envelope_metadata,
+    envelope_record,
+)
 from runtime_types import unchecked
 from solprop.backends.numpy_ref import NumpyRefBackend
 from solprop.backends.session import Start
@@ -1001,7 +1006,7 @@ def test_the_example_s_energy_is_its_launch_s():
 
 def test_readers_on_an_envelope_record(tmp_path):
     # A file of a plane-wave run on an envelope grid, its carrier moved to the odd
-    # bin 39, holding a hand-made state of the complex envelope. Every reader takes
+    # bin 41, holding a hand-made state of the complex envelope. Every reader takes
     # the bins in the file's (FFT) order: the rebuild compares the record's active
     # bins and frequencies with the rebuilt grid's in that order and reproduces the
     # stored map; the amplitudes and the laboratory field come back as written; the
@@ -1042,6 +1047,15 @@ def test_readers_on_an_envelope_record(tmp_path):
     assert requested == ODD_CARRIER
     assert requested != case.carrier["reference_wavelength"]
     assert requested == case.requested.reference_wavelength
+
+
+def test_requested_frame_wavelength_refuses_an_envelope_record_without_carrier():
+    # An envelope record written without its carrier group does not say which
+    # carrier was requested: refused, not answered as a field grid's None.
+    record = envelope_record(envelope_case(ODD_CARRIER), carrier=None)
+    assert "carrier" not in record
+    with pytest.raises(OutputError, match=r"envelope run's .* no carrier group"):
+        requested_frame_wavelength(record)
 
 
 def test_requested_frame_wavelength_is_none_on_a_field_record(shared_runs):

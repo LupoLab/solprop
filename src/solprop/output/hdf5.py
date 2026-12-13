@@ -45,6 +45,7 @@ from solprop.output.metadata import (
     _CRYSTAL_FIELD_CONVENTION,
     _CRYSTAL_GROUPS,
     _CRYSTAL_SPECTRAL_AXIS,
+    _ENVELOPE_CRYSTAL_DESCRIPTIONS,
     _TEXT,
     RunMetadata,
 )
@@ -490,15 +491,27 @@ def _write_crystal_group(
     record: Mapping[str, object],
     prefix: str,
     kind: str,
+    *,
+    grid_kind: str,
 ) -> None:
-    """Write a crystal record's entries into `group`, each with units and meaning."""
+    """Write a crystal record's entries into `group`, each with units and meaning.
+
+    On an envelope grid's record an entry of
+    :data:`~solprop.output.metadata._ENVELOPE_CRYSTAL_DESCRIPTIONS` takes its meaning
+    from there.
+    """
     group.attrs["description"] = _CRYSTAL_GROUPS[prefix]
     for name, value in record.items():
         path = f"{prefix}.{name}" if prefix else name
         if path in _CRYSTAL_GROUPS and isinstance(value, Mapping):
             child = group.create_group(name)
             _write_crystal_group(
-                file, child, cast("Mapping[str, object]", value), path, kind
+                file,
+                child,
+                cast("Mapping[str, object]", value),
+                path,
+                kind,
+                grid_kind=grid_kind,
             )
             continue
         if path not in _CRYSTAL_ENTRIES:
@@ -508,6 +521,8 @@ def _write_crystal_group(
             )
             raise OutputError(msg)
         units, description = _CRYSTAL_ENTRIES[path]
+        if grid_kind == "envelope":
+            description = _ENVELOPE_CRYSTAL_DESCRIPTIONS.get(path, description)
         dataset = _crystal_dataset(
             file, group, name, value, text=units.startswith(_TEXT)
         )
@@ -529,7 +544,9 @@ def _write_crystal(file: h5py.File, metadata: RunMetadata) -> None:
     if crystal is None:
         return
     group = file.create_group(_CRYSTAL_KEY)
-    _write_crystal_group(file, group, crystal, "", str(crystal["kind"]))
+    _write_crystal_group(
+        file, group, crystal, "", str(crystal["kind"]), grid_kind=metadata.grid.kind
+    )
 
 
 def _read_record(file: h5py.File) -> RunMetadata:
