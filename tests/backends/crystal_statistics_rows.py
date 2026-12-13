@@ -402,7 +402,7 @@ def _whole_plane_bound(  # noqa: PLR0911 - one branch per statistic
     ``|a|^2``, its largest element (the comparison is absolute over the elements),
     and the sum's rounding, ``gamma(n_columns 2 n_omega)`` times the statistic's
     scale: the energy for an energy, the beam spectrum's peak for a spectrum, 1 for
-    a share, the largest rate times the energy for a power. The scale bounds every
+    a share, a channel's own sum for a power. The scale bounds every
     element of the statistic, so that a statistic that is zero on the row (a region
     that holds no column, a channel no rate reaches) still has a positive bound.
     """
@@ -447,15 +447,26 @@ def _whole_plane_bound(  # noqa: PLR0911 - one branch per statistic
             np.asarray(tables.transverse_rate)[:, None],
             np.where(capped, 2.0 * tables.evanescent_rate, 0.0),
         )
-        channels = [K * float(np.sum(rate * per_sample)) for rate in rates]
-        # The rates the tables hold, the evanescent cap's whether or not a sample is
-        # capped: so that a row on which every channel reads 0 has a positive bound.
+        power = np.abs(state) ** 2 * sample_weights(built)
+        power = power.sum(axis=1)  # (c, b): the channel's own sum, over K
+        # Each channel's form plus the rounding of its own sum of non-negative terms,
+        # gamma times that sum: the largest over the channels.
+        bound = max(
+            K * float(np.sum(rate * per_sample))
+            + rounding * K * float(np.sum(rate * power))
+            for rate in rates
+        )
+        if bound > 0.0:
+            return bound
+        # No rate reaches the state: the rates the tables hold, the evanescent cap's
+        # whether or not a sample is capped, times the energy, so that the bound is
+        # positive.
         largest = max(
             float(np.max(tables.spectral_rate)),
             float(np.max(tables.transverse_rate)),
             2.0 * float(tables.evanescent_rate),
         )
-        return max(channels) + rounding * largest * energy
+        return rounding * largest * energy
     raise AssertionError(f"{name} is not a whole-plane statistic")
 
 
@@ -633,8 +644,10 @@ def statistic_rule(built: Built, name: str, field_bound: float) -> Statistic:
       plus ``3 gamma`` (:func:`_share_bound`).
     - ``absorbed_power``: each channel's rate times the energy form on its samples
       (spectral ``alpha_S`` per bin, transverse ``alpha_T`` per column, evanescent
-      ``2 alpha_E`` on the in-band samples off ``M``), the largest channel, plus
-      ``gamma`` times the largest rate times the energy.
+      ``2 alpha_E`` on the in-band samples off ``M``) plus ``gamma`` times the
+      channel's own sum ``K sum rate w_c w_b |a|^2`` (a sum of non-negative terms),
+      the largest channel; where no rate reaches the state, ``gamma`` times the
+      largest rate the tables hold times the energy, so that the bound is positive.
     - ``analytic_flux``: ``eps0 c monitor_bound(built, field_bound)``, the
       norm-product form of :func:`monitor_bound`: W, W/m or W/m^2.
     - ``absorbed_energy``: :func:`account_bound`.

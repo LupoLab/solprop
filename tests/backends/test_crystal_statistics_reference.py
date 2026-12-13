@@ -557,3 +557,23 @@ def test_a_single_frequency_s_real_power_ripples():
     mean = analytic.mean()
     assert np.ptp(analytic) < 1e-15 * mean
     assert np.ptp(real) > DETECTION * gamma(GRID.n_t) * mean
+
+
+@pytest.mark.parametrize(
+    "row",
+    _rows(
+        lambda row, case: (
+            "absorbed_power" in case.stats
+            and (case.collar or row.id.endswith("Re D statistics"))
+        )
+    ),
+)
+def test_an_absorbed_power_channel_clears_its_bound(row: Row):
+    """The channel the row holds, above 1000 bounds at the end of the steps: the
+    spectral one on Re D (measured: 3.4e10 bounds), the transverse one under a node
+    collar (measured: 3.2e4 to 3.8e4)."""
+    case = rows.case_of(row)
+    built = _built(row)
+    power = _statistics(built, row, "steps")["absorbed_power"]
+    channel = 1 if case.collar else 0
+    assert power[channel] > DETECTION * _bound(built, "absorbed_power")
