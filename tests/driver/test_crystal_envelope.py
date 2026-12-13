@@ -22,6 +22,7 @@ warning levels are test values: SEP 8 Appendix E sets none.
 """
 
 import dataclasses
+import json
 import math
 
 import h5py
@@ -46,6 +47,7 @@ from solprop.backends.node_chunk import crystal_node_bytes
 from solprop.backends.numpy_ref.backend import NumpyRefBackend
 from solprop.backends.session import statistics_unavailable
 from solprop.boundaries import absorber
+from solprop.constants import C
 from solprop.crystal import (
     CrystalFrame,
     CrystalLaunch,
@@ -55,11 +57,15 @@ from solprop.crystal import (
 from solprop.driver import Simulation, SimulationSettings
 from solprop.driver import run as driver_run
 from solprop.driver import settings as driver_settings
+from solprop.driver.crystal_record import crystal_record
 from solprop.driver.routes import crystal as crystal_route
-from solprop.exceptions import DriverError
+from solprop.exceptions import DriverError, OutputError
 from solprop.grid import EnvelopeGrid, FieldGrid, LineGrid, PlaneWaveGrid, TimeGrid
 from solprop.monitor import DEFAULT_BOUNDARY_CHECK, BoundaryCheck
+from solprop.output import open_file
 from solprop.output.metadata import _example_metadata
+from solprop.processing.axes import grid_from_record
+from solprop.processing.crystal import requested_frame_wavelength
 from solprop.pulses import GaussianPulse, SpatialPulse
 from solprop.stats import StatsSpec, default_spec
 from solprop.stats.catalogue import crystal_refusal
@@ -703,3 +709,249 @@ def test_resume_repeats_the_move(tmp_path):
     assert "stats/energy" in keys
     for key in keys:
         assert np.array_equal(_read(part, key), _read(whole, key)), key
+
+
+# --- report and record ---------------------------------------------------------------
+
+SKIPPING = EnvelopeGrid.from_limits(LENGTH, 8e-7, (7e-7, 9e-7), 1e-13, thg=True)
+"""800 nm, 700 to 900 nm: an active band of 1.8 um to 636 nm, under a factor 3."""
+
+
+def _band(grid: EnvelopeGrid) -> tuple[int, int]:
+    """The lowest and highest active bins omega / d_omega, read off the axis."""
+    bins = np.rint(grid.omega[grid.active_mask] / grid.d_omega).astype(int)
+    return int(bins.min()), int(bins.max())
+
+
+def _rows(report) -> dict[str, str]:
+    """The report's printed rows, each value joined onto one line."""
+    _, rows = report._describe()  # pyright: ignore[reportPrivateUsage]
+    return {key: " ".join(str(value).split()) for key, value in rows}
+
+
+def test_report_prints_the_shift():
+    # SEP 8 section 5.5: the report states the requested and used carriers, the
+    # shift between them in rad/s and in bins (at most half a bin), the used bin,
+    # the temporal rule's numbers and the statistics the defaults leave out.
+    simulation = _envelope()
+    grid = simulation.grid
+    assert isinstance(grid, EnvelopeGrid)
+    report = simulation.crystal_report()
+    shift = grid.omega0 - REQUESTED.omega0
+    assert report.carrier_shift == shift
+    spacing = REQUESTED.d_omega
+    assert report.bin_spacing == spacing
+    assert abs(shift) <= spacing / 2
+    # Independently of the lattice helper: the requested carrier in bins, rounded.
+    mu = REQUESTED.omega0 / spacing
+    assert report.carrier_bin == round(mu) == 40
+    assert math.isclose(shift / spacing, round(mu) - mu, rel_tol=1e-9)
+    assert report.requested_reference_wavelength == WAVELENGTH
+    lowest, highest = _band(grid)
+    assert report.band_bins == (lowest, highest)
+    assert report.fine_samples == grid.n_to
+    assert report.skipped_terms == ()
+    assert report.left_out == ("peak_power_total", "absorbed_power", "absorbed_energy")
+    rows = _rows(report)
+    used = grid.reference_wavelength * 1e9
+    assert rows["carrier"] == (
+        "moved onto the frequency lattice (SEP 8 section 5.5): requested 1030 nm, "
+        f"used {used:.6g} nm at bin 40. Shift {shift:.6g} rad/s, "
+        f"{shift / spacing:+.4f} of the bin spacing {spacing:.6g} rad/s."
+    )
+    assert f"{shift / spacing:+.4f}" == "-0.2516"
+    assert rows["temporal rules"] == (
+        f"n_to = {grid.n_to} fine samples; the active band lies on absolute bins "
+        f"{lowest} to {highest} (omega / d_omega). Quadratic rule: n_to above 2 x "
+        f"{highest} - {lowest} = {2 * highest - lowest}."
+    )
+    assert grid.n_to > 2 * highest - lowest  # the rule the report states holds
+    assert rows["left out"] == (
+        "peak_power_total, absorbed_power, absorbed_energy: default statistics of "
+        "the crystal route that it refuses on an envelope grid. The run has no "
+        "boundary monitor."
+    )
+
+
+SKIPPED_SENTENCE = (
+    "The mask diagnostic's share above the band therefore leaves out the third "
+    "harmonic generated there: a small share above the band does not mean that "
+    "none is generated."
+)
+
+
+def _kerr_report(grid: EnvelopeGrid):
+    """The report of a Kerr run on `grid`, and its tables."""
+    simulation = Simulation.from_crystal(
+        grid,
+        PlaneWaveGrid(),
+        KERR_MEDIUM,
+        ORIENTATION,
+        CrystalLaunch.ordinary(GaussianPulse(wavelength=8e-7, fwhm=30e-15, energy=1.0)),
+        thresholds=KERR_TEST_THRESHOLDS,
+        settings=_settings() if grid.length == LENGTH else _run_settings(4),
+        mask_warning=1e-3,
+        launch_budget=1e-6,
+    )
+    tables = crystal_tables_of(simulation.translate().route)
+    assert tables is not None
+    return simulation.crystal_report(), tables, simulation.grid
+
+
+def test_report_names_skipped_terms():
+    # SEP 8 section 4.10: on a band under a factor 3 (3 l > h) the Kerr term's
+    # groups at +/- 2 omega0 lie wholly off it and are skipped; the report names
+    # both, each with its support and the condition, says that the mask
+    # diagnostic's share above the band then leaves the third harmonic out, and
+    # states that the Kerr term's rule does not apply. On a wider band (and without
+    # a Kerr term) nothing is skipped and the sentence is absent.
+    report, tables, grid = _kerr_report(SKIPPING)
+    assert isinstance(grid, EnvelopeGrid)
+    lowest, highest = _band(grid)
+    assert 3 * lowest > highest  # the premise, read off the axis
+    assert not tables.kerr_harmonics
+    assert report.skipped_terms == (
+        "Kerr third-harmonic group",
+        "Kerr doubly conjugated group",
+    )
+    rows = _rows(report)
+    condition = f"since 3 x {lowest} = {3 * lowest} is above {highest}"
+    assert rows["Kerr third-harmonic group"] == (
+        f"not evaluated: its support, absolute bins {3 * lowest} to {3 * highest}, "
+        f"lies wholly above the band ({lowest} to {highest}), {condition} (SEP 8 "
+        f"section 4.10). {SKIPPED_SENTENCE}"
+    )
+    assert rows["Kerr doubly conjugated group"] == (
+        f"not evaluated: its support, absolute bins {lowest - 2 * highest} to "
+        f"{highest - 2 * lowest}, lies wholly below the band ({lowest} to "
+        f"{highest}), {condition} (SEP 8 section 4.10)"
+    )
+    assert highest - 2 * lowest < lowest  # below the band, as the row says
+    assert rows["temporal rules"].endswith(
+        f"Kerr rule: not applied, n_to above 3 x {highest} - {lowest} = "
+        f"{3 * highest - lowest}, since the Kerr term's groups at +/- 2 omega0 are "
+        "skipped."
+    )
+    assert str(report).count("does not mean that") == 1
+    # Every group formed: a band over a factor 3.
+    report, tables, grid = _kerr_report(KERR_GRID)
+    assert isinstance(grid, EnvelopeGrid)
+    lowest, highest = _band(grid)
+    assert 3 * lowest <= highest and tables.kerr_harmonics
+    assert report.skipped_terms == ()
+    rows = _rows(report)
+    assert rows["temporal rules"].endswith(
+        f"Kerr rule: n_to above 3 x {highest} - {lowest} = {3 * highest - lowest}."
+    )
+    assert "group" not in " ".join(rows)
+    assert "does not mean that" not in str(report)
+    # No Kerr term: no Kerr rule and nothing skipped.
+    report = _envelope().crystal_report()
+    assert report.skipped_terms == ()
+    assert "Kerr" not in str(report)
+
+
+@pytest.mark.medium
+def test_file_stores_requested_and_used_carrier(tmp_path):
+    # SEP 8 section 5.6: an envelope run's file holds the carrier group: the
+    # requested and used wavelengths (m), the shift (rad/s) and the used bin, read
+    # back with h5py alone, and the reader returns the requested wavelength.
+    simulation = _envelope()
+    grid = simulation.grid
+    path = tmp_path / "run.h5"
+    simulation.run(path)
+    expected = {
+        "requested_reference_wavelength": (WAVELENGTH, "m"),
+        "reference_wavelength": (grid.reference_wavelength, "m"),
+        "shift": (grid.omega0 - REQUESTED.omega0, "rad/s"),
+        "bin": (40, "index"),
+    }
+    assert expected["reference_wavelength"][0] != WAVELENGTH  # the premise: moved
+    with h5py.File(path, "r") as file:
+        group = file["crystal/carrier"]
+        assert isinstance(group, h5py.Group)
+        assert set(group) == set(expected)
+        for name, (value, units) in expected.items():
+            dataset = group[name]
+            assert isinstance(dataset, h5py.Dataset)
+            assert dataset[()].item() == value, name
+            assert dataset.attrs["units"] == units, name
+    with open_file(path) as handler:
+        metadata = handler.metadata
+    assert metadata is not None and metadata.crystal is not None
+    assert requested_frame_wavelength(metadata.crystal) == WAVELENGTH
+
+
+@pytest.mark.medium
+def test_rebuild_from_a_file_grid(tmp_path):
+    # The grid read back from an envelope file is the moved one, on the lattice.
+    # Rebuilt from it with the default frame, the run is framed at the moved
+    # carrier, not the requested one the file's run was framed at: the resume key
+    # holds the frame, so its resume is refused, naming the frame's wavelength.
+    # Rebuilt with the frame at the file's requested carrier, it resumes, and the
+    # run equals the unbroken one bit for bit.
+    simulation = _planed_envelope()
+    whole, part = tmp_path / "whole.h5", tmp_path / "part.h5"
+    simulation.run(whole)
+    with pytest.raises(CrashError):
+        simulation.run(part, progress=Interrupt(2))
+    with open_file(part) as handler:
+        metadata = handler.metadata
+    assert metadata is not None and metadata.crystal is not None
+    grid = grid_from_record(metadata.grid)
+    assert isinstance(grid, EnvelopeGrid)
+    assert carrier_lattice(grid).on_lattice
+    assert grid.omega0 == simulation.grid.omega0
+    with pytest.raises(OutputError, match="cannot be resumed") as refused:
+        _planed_envelope(grid=grid).run(part, resume=True)
+    assert "crystal.frame.wavelength" in str(refused.value)
+    requested = requested_frame_wavelength(metadata.crystal)
+    assert requested is not None and requested == WAVELENGTH
+    frame = CrystalFrame.branch("ordinary", wavelength=requested)
+    _planed_envelope(grid=grid, frame=frame).run(part, resume=True)
+    with h5py.File(whole, "r") as file:
+        keys = ["field", "z", *(f"stats/{name}" for name in file["stats"])]  # pyright: ignore[reportGeneralTypeIssues]
+    for key in keys:
+        assert np.array_equal(_read(part, key), _read(whole, key)), key
+
+
+def test_field_report_and_record_unchanged():
+    # On a field grid the report has no carrier, rule, skipped or left-out row and
+    # the fields' defaults, and the record no carrier group: it is the record
+    # written without a carrier. (The bytes of field files, their hashes and the
+    # report's text are held against the code before envelope grids by a
+    # comparison outside the suite.)
+    simulation = _envelope(grid=FIELD)
+    report = simulation.crystal_report()
+    for name in (
+        "requested_reference_wavelength",
+        "carrier_shift",
+        "carrier_bin",
+        "bin_spacing",
+        "fine_samples",
+        "band_bins",
+    ):
+        assert getattr(report, name) is None, name
+    assert (report.skipped_terms, report.left_out) == ((), ())
+    rows = _rows(report)
+    assert not {"carrier", "temporal rules", "left out"} & set(rows)
+    assert "group" not in " ".join(rows)
+    spec = simulation.crystal
+    assert spec is not None
+    problem = simulation.translate()
+    record = crystal_route.record(spec, problem, FIELD)
+    assert "carrier" not in record
+    tables = crystal_tables_of(problem.route)
+    assert tables is not None
+    plain = crystal_record(
+        problem,
+        tables,
+        medium=spec.medium,
+        orientation=spec.orientation,
+        space=spec.space,
+        feedback_omega=2.0 * math.pi * C / FIELD.reference_wavelength,
+        mask_warning=spec.mask_warning,
+    )
+    assert json.dumps(record, sort_keys=True, default=repr) == json.dumps(
+        plain, sort_keys=True, default=repr
+    )

@@ -76,7 +76,7 @@ from solprop.grid import (
 )
 from solprop.monitor import DEFAULT_BOUNDARY_CHECK, BoundaryCheck
 from solprop.stats import StatsSpec, default_spec
-from solprop.stats.catalogue import crystal_refusal
+from solprop.stats.catalogue import CRYSTAL_ENVELOPE_REFUSED, crystal_refusal
 from solprop.stepper.controller import PIController
 from solprop.stepper.multistep import Multistep
 from solprop.stepper.runge_kutta import RungeKutta
@@ -84,7 +84,9 @@ from solprop.stepper.tableau import DOPRI5
 from solprop.translate.crystal import BranchTables, degeneracy_cone
 from solprop.translate.crystal_assembly import assemble_crystal, kerr_support_refusal
 from solprop.translate.crystal_envelope import (
+    KERR_HARMONIC_GROUPS,
     QUALIFIED_COLLAR_FRACTION,
+    carrier_lattice,
     collar_qualifies,
     envelope_support_refusal,
     moved_grid,
@@ -94,6 +96,7 @@ from solprop.translate.crystal_launch import (
     crystal_launch_state,
     launch_budget_refusal,
 )
+from solprop.translate.crystal_tables import CrystalTables
 from solprop.translate.masks import AbsorberScheme, build_masks, temporal_rates
 from solprop.translate.problem import PropagationProblem, Translation
 from solprop.translate.routes import crystal_tables_of, route_name
@@ -987,6 +990,37 @@ class CrystalReport(Displayed):
         ``1 / cos^4 rho`` on an extraordinary branch of walk-off ``rho``. Part of the
         model, unlike `feedback_index`, which estimates what the forward model
         omits. ``None`` with `kerr_chi3`.
+    requested_reference_wavelength : float or None
+        On an envelope grid, the carrier asked for, m: the reference wavelength of
+        the grid as given, before its carrier was moved onto the frequency lattice
+        (SEP 8 section 5.5); the grid the run uses, and its reference wavelength,
+        are the moved ones. ``None`` on a field grid.
+    carrier_shift : float or None
+        The moved carrier's angular frequency less the requested one's, rad/s, at
+        most half of `bin_spacing` either way; ``None`` on a field grid.
+    carrier_bin : int or None
+        The moved carrier's bin ``m`` of the lattice, ``omega0 = m d_omega``;
+        ``None`` on a field grid.
+    bin_spacing : float or None
+        The lattice's bin spacing ``d_omega = 2 pi / (n_to dt_fine)``, rad/s;
+        ``None`` on a field grid.
+    fine_samples : int or None
+        The fine window's ``n_to`` samples, which the temporal rules hold against
+        the band; ``None`` on a field grid.
+    band_bins : tuple of int or None
+        ``(l, h)``, the lowest and highest absolute bins ``omega / d_omega`` of the
+        active band on the lattice; ``None`` on a field grid.
+    skipped_terms : tuple of str
+        The product terms the run does not evaluate, whose whole support lies off
+        the band (:func:`~solprop.translate.crystal_envelope.skipped_terms`): the
+        names in :data:`~solprop.translate.crystal_envelope.KERR_HARMONIC_GROUPS`
+        on an envelope grid whose Kerr term's groups at ``+/- 2 omega0`` cannot
+        reach the band (``3 l > h``), and none otherwise.
+    left_out : tuple of str
+        On an envelope grid, the crystal route's default statistics
+        (``default_spec("crystal")``) that the route refuses there and leaves out
+        of the defaults; the run has no boundary monitor either. Empty on a field
+        grid.
 
     Examples
     --------
@@ -1014,6 +1048,14 @@ class CrystalReport(Displayed):
     kerr_chi3: float | None
     kerr_source: str | None
     kerr_index: tuple[float, float] | None
+    requested_reference_wavelength: float | None = None
+    carrier_shift: float | None = None
+    carrier_bin: int | None = None
+    bin_spacing: float | None = None
+    fine_samples: int | None = None
+    band_bins: tuple[int, int] | None = None
+    skipped_terms: tuple[str, ...] = ()
+    left_out: tuple[str, ...] = ()
 
     def __repr__(self) -> str:
         """Return a one-line description: the feedback, the cone and its clearance.
@@ -1046,6 +1088,7 @@ class CrystalReport(Displayed):
             ("feedback parts", _parts_text(self.feedback_parts)),
             ("feedback note", self.feedback_note),
             *self._kerr_rows(),
+            *self._envelope_rows(),
             (
                 "degeneracy cone",
                 f"{_angle(cone.cone)}: grid term {_angle(cone.grid_term)}, mask "
@@ -1108,6 +1151,43 @@ class CrystalReport(Displayed):
         ]
         return f"CrystalReport: what the {self.kind} run's construction found", rows
 
+    def _envelope_rows(self) -> list[tuple[str, object]]:
+        """Return an envelope grid's rows: carrier, temporal rules, skips, left out."""
+        requested, shift = self.requested_reference_wavelength, self.carrier_shift
+        spacing, bin_ = self.bin_spacing, self.carrier_bin
+        if (
+            requested is None
+            or shift is None
+            or spacing is None
+            or bin_ is None
+            or self.band_bins is None
+        ):
+            return []
+        used = 2.0 * math.pi * C / (bin_ * spacing)
+        rows: list[tuple[str, object]] = [
+            (
+                "carrier",
+                "moved onto the frequency lattice (SEP 8 section 5.5): requested "
+                f"{requested * 1e9:.6g} nm, used {used * 1e9:.6g} nm at bin {bin_}.\n"
+                f"Shift {shift:.6g} rad/s, {shift / spacing:+.4f} of the bin spacing "
+                f"{spacing:.6g} rad/s.",
+            ),
+            ("temporal rules", _rules_text(self)),
+        ]
+        lowest, highest = self.band_bins
+        for name in self.skipped_terms:
+            rows.append((name, _skipped_text(name, lowest, highest)))
+        if self.left_out:
+            rows.append(
+                (
+                    "left out",
+                    f"{', '.join(self.left_out)}: default statistics of the crystal "
+                    "route that it refuses on an envelope grid.\n"
+                    "The run has no boundary monitor.",
+                )
+            )
+        return rows
+
     def _kerr_rows(self) -> list[tuple[str, object]]:
         """Return the Kerr term's rows, one short sentence a line; none without it."""
         if self.kerr_chi3 is None or self.kerr_index is None:
@@ -1132,6 +1212,49 @@ class CrystalReport(Displayed):
                 "estimates what the forward model omits.",
             ),
         ]
+
+
+def _rules_text(report: CrystalReport) -> str:
+    """Return the temporal rules' row: ``n_to`` against each rule's bound, in bins."""
+    lowest, highest = cast("tuple[int, int]", report.band_bins)
+    quadratic, cubic = 2 * highest - lowest, 3 * highest - lowest
+    lines = [
+        f"n_to = {report.fine_samples} fine samples; the active band lies on absolute "
+        f"bins {lowest} to {highest} (omega / d_omega).",
+        f"Quadratic rule: n_to above 2 x {highest} - {lowest} = {quadratic}.",
+    ]
+    if report.kerr_chi3 is not None:
+        lines.append(
+            f"Kerr rule: not applied, n_to above 3 x {highest} - {lowest} = {cubic}, "
+            "since the Kerr term's groups at +/- 2 omega0 are skipped."
+            if report.skipped_terms
+            else f"Kerr rule: n_to above 3 x {highest} - {lowest} = {cubic}."
+        )
+    return "\n".join(lines)
+
+
+_SKIPPED_ABOVE: Final = (
+    "The mask diagnostic's share above the band therefore leaves out the third "
+    "harmonic generated there: a small share above the band does not mean that "
+    "none is generated."
+)
+"""What a run whose Kerr harmonic groups are skipped says of its mask shares."""
+
+
+def _skipped_text(name: str, lowest: int, highest: int) -> str:
+    """Return a skipped term's row: its support and why it lies off the band."""
+    condition = f"3 x {lowest} = {3 * lowest} is above {highest}"
+    if name == KERR_HARMONIC_GROUPS[0]:
+        return (
+            f"not evaluated: its support, absolute bins {3 * lowest} to {3 * highest}, "
+            f"lies wholly above the band ({lowest} to {highest}), since {condition} "
+            f"(SEP 8 section 4.10).\n{_SKIPPED_ABOVE}"
+        )
+    return (
+        f"not evaluated: its support, absolute bins {lowest - 2 * highest} to "
+        f"{highest - 2 * lowest}, lies wholly below the band ({lowest} to {highest}), "
+        f"since {condition} (SEP 8 section 4.10)"
+    )
 
 
 def _bytes_text(size: int) -> str:
@@ -1446,6 +1569,7 @@ def crystal_report(
     assert tables is not None  # a crystal simulation translates to the crystal route
     active = build_masks(grid).active_mask
     admitted = np.asarray(tables.admitted)[:, active]
+    envelope = _envelope_report(spec, grid, tables)
     return CrystalReport(
         feedback_index=index,
         feedback_parts=parts,
@@ -1476,7 +1600,38 @@ def crystal_report(
         kerr_chi3=chi3,
         kerr_source=source,
         kerr_index=kerr,
+        **envelope,
     )
+
+
+def _envelope_report(
+    spec: CrystalSpec, grid: TimeGrid, tables: CrystalTables
+) -> dict[str, Any]:
+    """Return the report's envelope fields: the carrier, the rules, skips, left out.
+
+    Empty on a field grid, whose report has the fields' defaults.
+    """
+    requested = spec.requested_grid
+    if requested is None or not isinstance(grid, EnvelopeGrid):
+        return {}
+    lattice = carrier_lattice(grid)
+    skipped = (
+        KERR_HARMONIC_GROUPS if tables.chi3 != 0.0 and not tables.kerr_harmonics else ()
+    )
+    return {
+        "requested_reference_wavelength": float(requested.reference_wavelength),
+        "carrier_shift": float(grid.omega0 - requested.omega0),
+        "carrier_bin": lattice.bin,
+        "bin_spacing": float(grid.d_omega),
+        "fine_samples": int(grid.n_to),
+        "band_bins": (round(lattice.lowest), round(lattice.highest)),
+        "skipped_terms": skipped,
+        "left_out": tuple(
+            name
+            for name in default_spec("crystal").names
+            if name in CRYSTAL_ENVELOPE_REFUSED
+        ),
+    }
 
 
 def _kerr(
@@ -2366,9 +2521,11 @@ def record(
     problem : solprop.translate.problem.PropagationProblem
         Its translated problem.
     grid : solprop.grid.TimeGrid
-        Its field grid: the estimate of the omitted ``2 omega`` self-phase (the
+        Its time grid: the estimate of the omitted ``2 omega`` self-phase (the
         longitudinal part plus the backward-harmonic cascade) is taken at its
-        reference frequency.
+        reference frequency. On an envelope grid, the moved one: the record's
+        ``carrier`` group holds the carrier the spec's requested grid asked for,
+        the one the run used, the shift between them and the used carrier's bin.
 
     Returns
     -------
@@ -2377,6 +2534,15 @@ def record(
     """
     tables = crystal_tables_of(problem.route)
     assert tables is not None  # a crystal simulation translates to the crystal route
+    requested = spec.requested_grid
+    carrier = None
+    if requested is not None and isinstance(grid, EnvelopeGrid):
+        carrier = {
+            "requested_reference_wavelength": float(requested.reference_wavelength),
+            "reference_wavelength": float(grid.reference_wavelength),
+            "shift": float(grid.omega0 - requested.omega0),
+            "bin": carrier_lattice(grid).bin,
+        }
     return crystal_record(
         problem,
         tables,
@@ -2385,6 +2551,7 @@ def record(
         space=spec.space,
         feedback_omega=2.0 * math.pi * C / grid.reference_wavelength,
         mask_warning=spec.mask_warning,
+        carrier=carrier,
     )
 
 
