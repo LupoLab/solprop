@@ -28,7 +28,7 @@ Proposals that are active, in draft, accepted, in progress or deferred.
 | [2](sep-0002-two-photon-absorption.md) | Two-photon absorption | Draft | Feature |
 | [5](sep-0005-solid-ionisation.md) | Solid ionisation and bulk filamentation | Draft | Feature |
 | [7](sep-0007-laser-gain-dynamics.md) | Laser gain dynamics in solid-core fibres | Draft | Feature |
-| [8](sep-0008-quadratic-crystal-optics.md) | Second-order nonlinearity and birefringent crystal optics | Accepted | Feature |
+| [8](sep-0008-quadratic-crystal-optics.md) | Second-order nonlinearity and birefringent crystal optics | In progress | Feature |
 | [9](sep-0009-propagation-statistics.md) | Broadband beam measurements and propagation statistics | Draft | Feature |
 | [10](sep-0010-low-rank-raman.md) | Low-rank Raman kernels along density paths | Draft | Feature |
 | [11](sep-0011-finite-density-gas-index.md) | Finite-density gas index and mixture optics | Draft | Change |
