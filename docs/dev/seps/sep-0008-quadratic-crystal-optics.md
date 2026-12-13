@@ -2101,8 +2101,14 @@ The absorbers (defined in Appendix B) are treated in three groups.
    not a local field absorber, since $a_j(x)$ is not the field. Its reflection is
    qualified as SEP 40's is.
 3. *Temporal absorber, either scheme.* It is applied to each branch's amplitude in time,
-   per transverse column. The full mask $M$ is then applied, in place of the
-   frequency-only active mask that the free-space routes re-apply. It is passive in the
+   at each node of the transverse grid: after the inverse transverse transform and before
+   the forward one, as the node collar is. It is not applied to the stored transverse
+   columns one by one. A real factor in time couples a column at $(\omega,\mathbf q)$ to
+   the real signal's negative frequencies, which belong to the column at $-\mathbf q$, so
+   the two operations differ unless the amplitudes are symmetric in $\mathbf q$. On a
+   plane wave there is one column and the two are the same. The full mask $M$ is then
+   applied, in place of the frequency-only active mask that the free-space routes
+   re-apply. It is passive in the
    energy norm by Parseval, with the same caveat. On an envelope grid the temporal rate
    multiplies each branch's envelope on the fine time grid. The real field's term would
    also couple, through the rate's content near $2\omega_0$, the field's negative
@@ -2246,7 +2252,11 @@ The pass of the nonlinear evaluation follows the free-space pattern of §6.7. It
 holds a fine-grid volume. It holds only the three electric components on the coarse
 grid, overwritten in place by the polarisation one node chunk at a time, plus a bounded
 chunk. The transverse products are not padded (§6.7), so that is one and a half state
-volumes on a line and on a Cartesian grid.
+volumes on a line and on a Cartesian grid. A node collar, or a temporal absorber in the
+in-stage scheme, adds one state volume to this: the two branch amplitudes on the coarse
+grid, held while the absorber acts on them at the nodes (row `crystal_absorber` of the
+memory ledger, 32 B per sample). The table's last column is for a run without them; with
+them it is two and a half state volumes.
 
 | Grid (transverse columns × frequencies) | State | Tables | $D$ (3 states) | Stepper (11 states, `numpy_ref`) | Nonlinear scratch (1.5 states) |
 |---|---|---|---|---|---|
@@ -2294,8 +2304,10 @@ $\pi/\Delta k$ in BBO, computed from optmat's BBO model (Tamošauskas et al. [12
 The last two rows are the cascaded products that are present when the grid holds the third
 harmonic. The cascaded phase that §4.11 says "emerges from the propagated harmonic"
 requires these products to be resolved. Steps are therefore of the order of a micrometre
-or less, $10^3$ or more per millimetre. Each step has seven evaluations of the pass (six
-on native, which reuses the last stage, `stepper.md` §2).
+or less, $10^3$ or more per millimetre. Each step has seven evaluations of the pass.
+Native reuses the last stage as the next step's first (`stepper.md` §2) and so has six,
+except under the split-step temporal absorber, where the state changes after the step and
+the stage is evaluated again: seven.
 
 This is independent of how the controller's norm is chosen (Q9). A norm that does not see
 the weak mismatched bands takes longer steps and gets their phase wrong, which the
@@ -3831,6 +3843,13 @@ decides whether a root is real, are internal constants and are not listed here.
   `numpy_ref` only; a backend whose transform plans can differ between runs is held to
   V-P2's parity bound (§7). Raised in review of pull request #1015. Drafted by Claude
   (Fable 5.2), an AI.
+- 2026-12-13: §6.5 and §6.8 corrected against the implementation as built. The temporal
+  absorber acts at each node of the transverse grid, not per transverse column (§6.5,
+  group 3), as Part II's Phase 1 report already says; a step under the split-step
+  temporal absorber has seven evaluations on native too (§6.8); and an absorber that acts
+  inside the stage holds one more state volume, which the memory paragraph now counts
+  (§6.8). Found while designing the native absorbers. Drafted by Claude (Fable 5.2), an
+  AI.
 
 ### AI review — 2026-12-01
 
