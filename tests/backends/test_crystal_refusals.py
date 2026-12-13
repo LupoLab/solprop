@@ -2,14 +2,15 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""The native backend refuses the crystal route by name; the reference runs it.
+"""The native backend refuses a crystal route it does not run by name; both run it.
 
-The native backend's ``_refuse_unsupported`` names the crystal route before
-``validate_run`` and before anything is allocated (SEP 8 section 6.7, C9); the
-reference executes it. Two forms are held: a valid line problem whose route is replaced
-by a hand-built line crystal route, where native's refusal must come first whatever the
-rest holds, and a valid crystal problem of each kind assembled by
-``backends/crystal_cases.py``, end to end.
+The native backend's ``_refuse_unsupported`` names the crystal route on an envelope
+grid before ``validate_run`` and before anything is allocated (SEP 8 section 6.7, C9);
+the reference executes the route, and so does native on a field grid. Two forms are
+held: a line problem on an envelope grid whose route is replaced by a hand-built line
+crystal route, where native's refusal must come first whatever the rest holds, and a
+valid crystal problem of each kind assembled by ``backends/crystal_cases.py``, end to
+end.
 
 The built problem's launch is checked against the equal-flux energy of SEP 8 section
 4.4 by an independent construction: the branch fields re-solved, the real laboratory
@@ -145,11 +146,14 @@ def test_numpy_ref_runs_a_built_crystal_problem(built):
     assert np.all(np.isfinite(state))
 
 
-def test_native_refuses_a_built_crystal_problem_by_name(built):
+def test_native_runs_a_built_crystal_problem(built):
+    # SEP 8 section 6.7 on native: a valid crystal problem of each kind runs to its
+    # last plane on a CPU build (its parity: backends/test_native_crystal_stage.py).
     native = pytest.importorskip("solprop_native")
     problem, request = built
-    with pytest.raises(BackendError, match="CrystalRoute"):
-        native.NativeBackend(problem, request)
+    state = final_field(native.NativeBackend(problem, request), problem, request)
+    assert state.shape == problem.shape
+    assert np.all(np.isfinite(state))
 
 
 def _anchor_bin() -> int:

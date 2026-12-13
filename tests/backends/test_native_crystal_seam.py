@@ -4,14 +4,13 @@
 
 """The crystal route's seam on native: its lowering and its checks (SEP 8 section 6.9).
 
-Below the backend, which refuses the route until native runs its stage: each crystal
-problem the parity rows build is lowered (``_lower``) and its ``Problem.Crystal``
-group compared, value for value, with the tables, the operator and the prefactor it
-came from; the grid's windows and counts with the reference pass's own. The native
-checks admit every row, the spectral-only loss included, and then refuse it because
-the stage is not built. Each feature the crystal route does not run is refused by
-name, in the lowering or in the native checks, and so is a field map or tensor with
-its axes swapped although its size is right.
+Below the backend: each crystal problem the parity rows build is lowered (``_lower``)
+and its ``Problem.Crystal`` group compared, value for value, with the tables, the
+operator and the prefactor it came from; the grid's windows and counts with the
+reference pass's own. The native checks admit every row, the spectral-only loss
+included, and the workspace is built. Each feature the crystal route does not run is
+refused by name, in the lowering or in the native checks, and so is a field map or
+tensor with its axes swapped although its size is right.
 """
 
 import dataclasses
@@ -63,9 +62,6 @@ from solprop_native._lowering import (  # noqa: E402
     _LowerPlan,  # pyright: ignore[reportPrivateUsage]
 )
 
-ADMITTED = "this crystal problem passes its checks"
-"""The native checks' last refusal: every check before it admitted the problem."""
-
 KINDS = (
     ("plane_wave", False),
     ("line", False),
@@ -114,13 +110,12 @@ def _transverse_shape(problem: PropagationProblem) -> tuple[int, int]:
 
 
 def _admitted_by_the_checks(native: Any) -> None:
-    """Assert that every native check admits `native`, up to the stage's refusal.
+    """Assert that every native check admits `native`: the workspace is built.
 
     The workspace takes the problem it is built from: `native` is spent after.
     """
     native.validate()
-    with pytest.raises(ValueError, match=re.escape(ADMITTED)):
-        _core.Workspace(native)
+    _core.Workspace(native).close()
 
 
 # -- the lowering -------------------------------------------------------------------
@@ -678,9 +673,8 @@ def test_each_refusal_names_the_field_that_fired(name: str):
     _admitted_by_the_checks(native)
     native = _lowered(problem, request)
     expected = REFUSALS[name](native)
-    with pytest.raises(ValueError, match=re.escape(expected)) as refused:
+    with pytest.raises(ValueError, match=re.escape(expected)):
         _core.Workspace(native)
-    assert ADMITTED not in str(refused.value)
 
 
 DISABLED: dict[str, tuple[object, str]] = {
