@@ -2315,21 +2315,21 @@ class Simulation(Displayed):
         """Build a χ⁽²⁾ crystal run on a plane wave, a line or a Cartesian grid (SEP 8).
 
         Each transverse-spectral sample carries two forward branch amplitudes,
-        equal-flux V/m, slow branch first. The transverse grid sets the measure of
-        every energy: J/m^2 on a :class:`~solprop.grid.PlaneWaveGrid`, J/m (per metre
-        of y) on a :class:`~solprop.grid.LineGrid`, J on a
-        :class:`~solprop.grid.FreeGrid`. No threshold has a default (SEP 8 Appendix E
-        is open). The grid's degeneracy cone must keep every optic axis outside it by
-        the angular margin; a launch refused for one is reported with the cutoff
-        fraction or spacing that would clear it (the manual's crystal page).
-        Construction realises the launch, building the branch tables (about 1.2 kB
-        per column and bin) before any estimate can be asked for; the first
-        translation takes them, and builds none of its own.
+        equal-flux V/m, slow branch first. The transverse grid sets the measure of every
+        energy: J/m^2 on a :class:`~solprop.grid.PlaneWaveGrid`, J/m (per metre of y) on
+        a :class:`~solprop.grid.LineGrid`, J on a :class:`~solprop.grid.FreeGrid`. No
+        threshold has a default (SEP 8 Appendix E is open). The grid's degeneracy cone
+        must keep every optic axis outside it by the angular margin; a launch refused
+        for one is reported with the cutoff fraction or spacing that would clear it (the
+        manual's crystal page). Construction realises the launch and builds the branch
+        tables (about 1.2 kB per column and bin), which the first translation takes.
 
         Parameters
         ----------
-        grid : solprop.grid.FieldGrid
-            The field grid; an envelope grid waits for SEP 8 Phase 2.
+        grid : solprop.grid.FieldGrid or EnvelopeGrid
+            An envelope grid needs its default temporal collars, a temporal absorber
+            and fine sampling (``thg=True`` or a larger ``ffac``); its carrier moves to
+            the nearest lattice bin, at most half a bin, as ``crystal_report()`` says.
         space : solprop.grid.PlaneWaveGrid, LineGrid or FreeGrid
             The transverse grid.
         medium, orientation : solprop.crystal.CrystalMedium, CrystalOrientation
@@ -2352,8 +2352,8 @@ class Simulation(Displayed):
             to its request; 0.0, the default, admits rounding only (as ``from_free``).
         frame : solprop.crystal.CrystalFrame or None, optional
             The moving frame. None takes the branch of a launch of one labelled member
-            at the grid's reference wavelength. A labelled launch along a biaxial
-            principal axis names its plane here (``plane_normal_axis``).
+            at the grid's requested reference wavelength. A labelled launch along a
+            biaxial principal axis names its plane here (``plane_normal_axis``).
         absorber, absorber_scheme, spatial_absorber, boundary_check : optional
             As :meth:`~solprop.driver.settings.SimulationSettings.with_boundaries`;
             the plane wave takes no spatial absorber.
