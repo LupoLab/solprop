@@ -60,7 +60,7 @@ from solprop.driver import run as driver_run
 from solprop.driver import settings as driver_settings
 from solprop.driver.crystal_record import crystal_record
 from solprop.driver.routes import crystal as crystal_route
-from solprop.exceptions import DriverError, OutputError
+from solprop.exceptions import DriverError, GridError, OutputError
 from solprop.grid import (
     EnvelopeGrid,
     FieldGrid,
@@ -247,6 +247,56 @@ def test_simulation_holds_the_moved_grid(monkeypatch):
     assert np.max(np.abs(tables.carrier - requested)) > 0.1
 
 
+def _rebuilt_with(simulation: Simulation, spec) -> Simulation:
+    """Build `simulation`'s grid again with the crystal `spec`."""
+    return Simulation(
+        simulation.grid, (), (), spec.launch, settings=_settings(), crystal=spec
+    )
+
+
+def test_a_requested_grid_the_run_was_not_moved_from_is_refused():
+    # The record reads the carrier's shift from the pair: a requested grid the run's
+    # grid was not moved from would be recorded as a move of more than half a bin.
+    simulation = _envelope()
+    spec = simulation.crystal
+    assert spec is not None
+    other = EnvelopeGrid.from_limits(LENGTH, 1080e-9, (5e-7, 2e-6), 1e-13, thg=True)
+    shift = simulation.grid.omega0 - other.omega0
+    assert abs(shift) > 0.5 * simulation.grid.d_omega  # the premise: not a move
+    # The same requested carrier, another time window: not the mover's output.
+    longer = EnvelopeGrid.from_limits(LENGTH, WAVELENGTH, (5e-7, 2e-6), 2e-13, thg=True)
+    for requested in (other, longer):
+        with pytest.raises(DriverError) as refused:
+            _rebuilt_with(
+                simulation, dataclasses.replace(spec, requested_grid=requested)
+            )
+        text = str(refused.value)
+        assert f"at {requested.reference_wavelength!r} m" in text
+        assert f"at {simulation.grid.reference_wavelength!r} m" in text
+        assert refused.value.parameter == "crystal"
+    # A requested grid with a field grid is no pair either.
+    field = _envelope(grid=FIELD)
+    field_spec = field.crystal
+    assert field_spec is not None
+    with pytest.raises(DriverError, match="not the grid this FieldGrid"):
+        _rebuilt_with(field, dataclasses.replace(field_spec, requested_grid=REQUESTED))
+
+
+@pytest.mark.parametrize(
+    "grid", [REQUESTED, FAR, moved_grid(REQUESTED)], ids=["moved", "far", "on"]
+)
+def test_every_pair_the_driver_builds_is_its_own(grid):
+    # A grid moved by construction, and one already on the lattice (kept as given),
+    # pass with their own spec, as does a copy of the run's grid.
+    simulation = _envelope(grid=grid)
+    spec = simulation.crystal
+    assert spec is not None and spec.requested_grid is grid
+    assert _rebuilt_with(simulation, spec).crystal is spec
+    copy = dataclasses.replace(simulation.grid)
+    assert copy is not simulation.grid
+    Simulation(copy, (), (), spec.launch, settings=_settings(), crystal=spec)
+
+
 def test_default_frame_reads_the_requested_carrier():
     # SEP 8 section 5.5: the frame stays at the physical carrier, the requested one.
     simulation = _envelope()
@@ -357,6 +407,31 @@ def test_refusals_by_name(case, keywords, parameter, text):
         _envelope(**keywords)
     assert text in str(refused.value)
     assert refused.value.parameter == parameter
+
+
+SHORT = EnvelopeGrid.from_limits(LENGTH, 8e-7, (7e-7, 9e-7), 6e-14, thg=True)
+"""800 nm, 700 to 900 nm, 60 fs: 32 coarse samples, 3 on each edge of the collar."""
+
+
+@pytest.mark.usefixtures("no_tables")
+@pytest.mark.parametrize("keywords", [{}, {"absorber": False}], ids=["default", "off"])
+def test_a_collar_too_short_for_a_taper_is_refused_by_the_grid(keywords):
+    # The collar is wide enough by fraction but spans too few coarse samples for a
+    # taper, so the default absorber is spectral-only and no absorber has temporal
+    # rates: the refusal names the grid and the remedy that works.
+    moved = moved_grid(SHORT)
+    assert collar_qualifies(moved)  # the premise: refused by samples, not by width
+    assert not driver_settings.default_collar(moved).temporal
+    with pytest.raises(GridError, match="spans 3 grid samples"):
+        absorber(moved)
+    with pytest.raises(DriverError) as refused:
+        _envelope(grid=SHORT, **keywords)
+    assert "longer time window (trange)" in str(refused.value)
+    assert "at least 4 coarse samples" in str(refused.value)
+    assert refused.value.parameter == "grid"
+    # The remedy: a longer window at the same band holds a temporal taper.
+    longer = EnvelopeGrid.from_limits(LENGTH, 8e-7, (7e-7, 9e-7), 9e-14, thg=True)
+    assert driver_settings.default_collar(moved_grid(longer)).temporal
 
 
 @pytest.mark.usefixtures("no_tables")

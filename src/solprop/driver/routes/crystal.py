@@ -35,7 +35,8 @@ import numpy as np
 
 from solprop._display import Displayed, engineering, line
 from solprop.backends.node_chunk import crystal_node_bytes
-from solprop.boundaries import Absorber, SpatialAbsorber
+from solprop.boundaries import MIN_COLLAR_SAMPLES, Absorber, SpatialAbsorber
+from solprop.boundaries import absorber as default_absorber
 from solprop.constants import C
 from solprop.crystal import (
     CrystalFrame,
@@ -65,7 +66,7 @@ from solprop.driver.settings import (
     _spatial_default,
     _spatial_settings,
 )
-from solprop.exceptions import CrystalError, DriverError, ExecutorError
+from solprop.exceptions import CrystalError, DriverError, ExecutorError, GridError
 from solprop.grid import (
     EnvelopeGrid,
     FieldGrid,
@@ -2130,7 +2131,7 @@ def resolved_settings(
         )
         raise DriverError(msg, parameter="spatial_absorber")
     if isinstance(grid, EnvelopeGrid):
-        return _envelope_settings(settings, space)
+        return _envelope_settings(settings, grid, space)
     return settings
 
 
@@ -2179,8 +2180,29 @@ def _statistics_kind(
     return "line" if isinstance(space, LineGrid) else "cartesian"
 
 
+def _refuse_narrow_collar(grid: EnvelopeGrid) -> None:
+    """Refuse an envelope grid on which no temporal absorber can be built.
+
+    :func:`solprop.boundaries.absorber`'s own test of the collar's edges, so that the
+    two agree; on such a grid the default absorber is spectral-only.
+    """
+    try:
+        default_absorber(grid)
+    except GridError as error:
+        msg = (
+            "the crystal route on an envelope grid needs a temporal absorber in its "
+            "temporal collar (SEP 8 section 4.9), and this grid's collar is too "
+            f"narrow to hold one: {error}. Build the grid with a longer time window "
+            f"(trange), so that each edge of its temporal collar spans at least "
+            f"{MIN_COLLAR_SAMPLES} coarse samples of dt = {grid.dt!r} s"
+        )
+        raise DriverError(msg, parameter="grid") from error
+
+
 def _envelope_settings(
-    settings: SimulationSettings, space: PlaneWaveGrid | LineGrid | FreeGrid
+    settings: SimulationSettings,
+    grid: EnvelopeGrid,
+    space: PlaneWaveGrid | LineGrid | FreeGrid,
 ) -> SimulationSettings:
     """Refuse or reduce resolved settings an envelope grid's crystal run cannot take.
 
@@ -2188,7 +2210,9 @@ def _envelope_settings(
     statistic the route refuses on an envelope grid, named
     (:func:`~solprop.stats.catalogue.crystal_refusal`); no temporal absorber
     (``absorber=False``, or an absorber with no temporal rate), which the envelope
-    products need (SEP 8 section 4.9); the default boundary check, which the run
+    products need (SEP 8 section 4.9), refused by the grid when its temporal collar is
+    too narrow to hold one (the default absorber is then spectral-only); the default
+    boundary check, which the run
     drops, since the crystal route runs no boundary monitor on an envelope grid; any
     other boundary check, refused by name.
     """
@@ -2199,6 +2223,7 @@ def _envelope_settings(
     if refusal is not None:
         raise DriverError(refusal, parameter="stats")
     if temporal_rates(settings.absorber)[0] is None:
+        _refuse_narrow_collar(grid)
         msg = (
             "the crystal route on an envelope grid needs a temporal absorber in its "
             "temporal collar, the absorber its products were measured with (SEP 8 "
@@ -2218,6 +2243,33 @@ def _envelope_settings(
         )
         raise DriverError(msg, parameter="boundary_check")
     return settings
+
+
+def _refuse_requested_grid(spec: CrystalSpec, grid: TimeGrid) -> None:
+    """Refuse a spec whose requested grid is not the one `grid` was moved from.
+
+    The run's envelope grid must be
+    :func:`~solprop.translate.crystal_envelope.moved_grid` of the requested one, field
+    by field: the record and the report read the carrier's shift (at most half a bin)
+    from the pair, so another grid would be recorded as a move it never made.
+    """
+    requested = spec.requested_grid
+    if requested is None:
+        return
+    if isinstance(grid, EnvelopeGrid):
+        moved = moved_grid(requested)
+        if type(moved) is type(grid) and all(
+            _same_setting(getattr(moved, one.name), getattr(grid, one.name))
+            for one in dataclasses.fields(grid)
+        ):
+            return
+    msg = (
+        f"the crystal's requested_grid, at {requested.reference_wavelength!r} m, is "
+        f"not the grid this {type(grid).__name__} at {grid.reference_wavelength!r} m "
+        "was moved from onto the frequency lattice (SEP 8 section 5.5): build the run "
+        "with Simulation.from_crystal, which keeps the pair"
+    )
+    raise DriverError(msg, parameter="crystal")
 
 
 def adopted_settings(
@@ -2244,8 +2296,10 @@ def adopted_settings(
     Raises
     ------
     DriverError
-        As :func:`resolved_settings`.
+        As :func:`resolved_settings`; or if the crystal's requested grid is not the
+        one `grid` was moved from, naming both reference wavelengths.
     """
+    _refuse_requested_grid(spec, grid)
     settings = resolved_settings(settings, grid, spec.space)
     boundary = _transverse_boundary(spec.space, settings)
     if _same_setting(spec.spatial_absorber, boundary):
