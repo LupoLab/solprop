@@ -507,13 +507,15 @@ On an envelope grid the route forms nine of these: `energy`, `branch_energy`,
 `region_spectrum`, `mask_shares` and `product_margin_share`, with the envelope
 grid's energy weights (`dt / n_t` on every bin) and the same units. The other eleven
 ({py:data}`~solprop.stats.catalogue.CRYSTAL_ENVELOPE_REFUSED`) are refused there by
-name, with the grid kind in the reason (`crystal_refusal(names, kind, grid_kind)`), and
-a field grid forms them. The default statistics on an envelope grid are `energy`,
+name, each reason saying what the envelope grid does not form or account for, with the
+grid kind (`crystal_refusal(names, kind, grid_kind)`, which raises `GridError` for a grid
+kind other than `"field"` or `"envelope"`); a field grid forms them. The default statistics on an envelope grid are `energy`,
 `branch_energy`, `mask_shares` and `product_margin_share`. `mask_shares` sorts the fine
 spectrum by absolute frequency, so its classes mean what they mean on a field grid;
 where the Kerr term's groups at twice the carrier are skipped (a band under a factor of
-3), its share above the band leaves out the third harmonic
-([envelope grids](../free-space/crystals.md#the-kerr-terms-carrier-groups)).
+3), its share above the band leaves out the third harmonic, and where the doubly
+conjugated group reaches above zero frequency its share below the band leaves out that
+group's part ([envelope grids](../free-space/crystals.md#the-kerr-terms-carrier-groups)).
 
 ### Spatial width requirements
 

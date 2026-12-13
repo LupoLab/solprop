@@ -415,12 +415,15 @@ bin with weight 1, at `t_n = (n - n_t/2) dt`, with `carrier_sign = +1` the sign 
 kernel's carrier. A unit tone `cos((omega0 + p domega) t)` is stored as `n_t`. The run
 moved its carrier onto the frequency lattice before it started
 ([envelope grids](../free-space/crystals.md#envelope-grids)), and `/crystal/carrier`
-records the move: `requested_reference_wavelength` and `reference_wavelength` (m, the
-carrier asked for and the one used), `shift` (rad/s, used less requested) and `bin`
-(the used carrier's bin on the lattice `2 pi / (n_t dt)`). It is not in the
+records the move: `requested_reference_wavelength` (m, the reference wavelength of the
+grid the run was built from), `reference_wavelength` (m, the carrier used), `shift`
+(rad/s, used less requested) and `bin` (the used carrier's bin on the lattice
+`2 pi / (n_t dt)`). A run built on a grid already on the lattice, such as one read back
+from a file, records that grid's carrier with a shift of 0. The group is not in the
 configuration hash, which holds the grid the run used and the frame as requested.
-{py:func}`~solprop.processing.crystal.requested_frame_wavelength` reads the requested
-carrier, to rebuild the run with its frame.
+{py:func}`~solprop.processing.crystal.requested_frame_wavelength` reads `frame/wavelength`,
+the frame the run was built with, which a rebuild from the file's grid passes as its
+frame; it refuses a direct frame.
 
 With solprop, {py:mod}`solprop.processing.crystal` reads the file:
 {py:func}`~solprop.processing.crystal.crystal_field_map` returns the stored map, whatever

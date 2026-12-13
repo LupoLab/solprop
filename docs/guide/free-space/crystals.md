@@ -418,18 +418,24 @@ print(
 envelope_output = envelope.run("envelope.h5", progress="none")
 print("branch energies at the exit, J/m^2:", envelope_output["stats/branch_energy"][-1])
 
-# Rebuilt from the file: its grid is the moved one, so state the requested frame.
+# Rebuilt from the file: its grid is the moved one, so pass the file's frame.
 with open_file("envelope.h5") as handler:
     stored = grid_of(handler)
     record = handler.metadata.crystal
 again = envelope_run(
     stored,
-    CrystalFrame.branch("ordinary", wavelength=requested_frame_wavelength(record)),
+    CrystalFrame.branch(
+        record["frame"]["label"],
+        wavelength=requested_frame_wavelength(record),
+        plane_normal_axis=record["frame"]["plane_normal_axis"],
+    ),
 )
+print(f"frame of the rebuilt run: {requested_frame_wavelength(record) * 1e9:.1f} nm")
 ```
 
-The carrier moves by +0.3333 of a bin, from 800 to 799.108 nm, and the run's branch
-energies at the exit are the field grid's to 1.3e-14 and 3.2e-14 of each.
+The carrier moves by +0.3333 of a bin, from 800 to 799.108 nm, the run's branch
+energies at the exit are the field grid's to 1.3e-14 and 3.2e-14 of each, and the
+rebuilt run is framed at 800 nm, as the file's run was.
 
 ### The carrier moves onto the lattice
 
@@ -444,7 +450,9 @@ The time axes and the bin spacing are unchanged; the frequency axis shifts by th
 - **Where it shows.** `simulation.grid` is the moved grid, and the printed simulation
   shows its reference wavelength (799.1 nm above). The construction report's *carrier*
   row prints the requested and the used carrier, the shift in rad/s and in bins, and the
-  used bin; {py:class}`~solprop.driver.routes.crystal.CrystalReport` holds them as
+  used bin, or says that the carrier was not moved for a grid already on the lattice (a
+  tie, half a bin from two bins, goes to the even one); the printed report ends with the
+  move; {py:class}`~solprop.driver.routes.crystal.CrystalReport` holds them as
   `requested_reference_wavelength`, `carrier_shift` (rad/s, used less requested),
   `bin_spacing` and `carrier_bin`. The file holds them in `/crystal/carrier`
   ([a crystal run's record](../results/output.md#a-crystal-runs-record)).
@@ -486,6 +494,9 @@ Each of these is refused by name, with the parameter, before any table is built:
 - **With a Kerr term**, `product_margin` below 1/2, as on a field grid; it is checked
   first.
 
+Fixed steps longer than the temporal absorber's stable step are safe only while no light
+reaches the collar.
+
 The report's *temporal rules* row prints `n_to`, the band's bins and each rule's bound.
 
 ### The Kerr term's carrier groups
@@ -498,8 +509,10 @@ wave and its third harmonic and without which the term does not conserve energy
 $3l>h$, the two carrier groups lie wholly off it, and the run skips them; the report
 names each, with its support. The [mask diagnostic](#the-sample-mask-and-its-diagnostic)
 then lacks the third harmonic: its share above the band no longer shows it (on a 700 to
-900 nm pair, 0.101 of the field grid's total against 6e-4 of the envelope's), and the
-report says so. The in-band shares, which the warning reads, are unaffected.
+900 nm pair, 0.101 of the field grid's total against 6e-4 of the envelope's). Where the
+doubly conjugated group reaches above zero frequency ($h\ge2l$), its share below the
+band also lacks that group's part at bins 0 to $h-2l$. The report says both. The in-band
+shares, which the warning reads, are unaffected.
 
 ### What is refused, and the defaults
 
@@ -510,8 +523,9 @@ report says so. The in-band shares, which the warning reads, are unaffected.
   intensities, `analytic_flux`, the on-axis readings, the widths and the absorbed power
   and energy) are refused by name on an envelope grid, and a field grid forms them.
 - **Defaults.** The default statistics are `energy`, `branch_energy`, `mask_shares` and
-  `product_margin_share`; the report's *left out* row names the field grid's defaults
-  that are dropped.
+  `product_margin_share`: `peak_power_total`, `absorbed_power` and `absorbed_energy` are
+  dropped. When a run takes these defaults, the report's *left out* row names the
+  dropped ones; otherwise it says only that no boundary monitor runs.
 - **Boundary monitor.** None runs: the default `boundary_check` is accepted and any
   other is refused, so nothing watches the time window's edges during the run. Read the
   energy statistics instead.
@@ -523,12 +537,21 @@ report says so. The in-band shares, which the warning reads, are unaffected.
 The temporal absorber multiplies each branch's envelope by its rate on the fine time
 grid, the form SEP 8 §6.5 states. The same absorber on the real field would also couple,
 through the rate's content near $2\omega_0$, the field's negative frequencies into the
-band; the envelope form leaves that out. Both are passive. With the default absorber the
-part left out is 7e-6 to 3.3e-3 of the absorber's term, and it sets how closely an
-envelope run follows a field run on the same lattice: to 6.0e-11 of the peak for a pulse
-well inside the band, 2.3e-6 for a pulse centred in the window whose band-edge spectrum
-rings into the collar, 1.4e-4 with 1.5e-3 of its energy in the collar and 1.3e-3 with
-most of it there. Keep the light away from the temporal collar.
+band; the envelope form leaves that out. Both are passive, and restoring the coupling
+would not make the two runs agree exactly. With the default absorber the part left out is
+7e-6 to 3.3e-3 of the absorber's term, and it sets how closely an envelope run follows a
+field run on the same window and lattice, by how much light reaches the collar:
+
+- 8.4e-13 of the peak for a linear run of a 10 fs pulse at 700 nm, through the driver;
+- 6.0e-11 for a pulse well inside the band;
+- with χ⁽²⁾, 2.8e-7 at 700 nm to 1.2e-5 for a 10 fs pulse at 1100 nm, through the
+  driver, the difference lying in the collars (cutting the absorber's rates twentyfold
+  cut it thirteenfold);
+- 2.3e-6 for a pulse centred in the window whose band-edge spectrum rings into the
+  collar, 1.4e-4 with 1.5e-3 of its energy in the collar, and 1.3e-3 with most of it
+  there.
+
+Keep the light away from the temporal collar.
 
 ### Memory
 
@@ -544,11 +567,18 @@ The grid a file records, and {py:func}`~solprop.processing.axes.grid_of` rebuild
 moved grid. Given to `from_crystal` with the default frame, it frames the run at the
 moved carrier, not at the one the file's run was framed at; the configuration hash holds
 the frame as requested, so resuming the file with it is refused, naming
-`crystal.frame.wavelength`. State the frame:
-`CrystalFrame.branch(label, wavelength=requested_frame_wavelength(record))`, with
-{py:func}`~solprop.processing.crystal.requested_frame_wavelength` reading the record's
-requested carrier, as the example above does. It returns `None` for a field grid's
-record.
+`crystal.frame.wavelength`. Pass the file's frame, as the example above does:
+`CrystalFrame.branch(record["frame"]["label"], wavelength=requested_frame_wavelength(record),
+plane_normal_axis=record["frame"]["plane_normal_axis"])`.
+{py:func}`~solprop.processing.crystal.requested_frame_wavelength` returns the record's
+`frame/wavelength`, the frame the file's run was built with: the requested carrier when
+the frame was left to its default. A run rebuilt this way records the same frame, so the
+value holds over any chain of rebuilds. It returns `None` for a field grid's record, and
+refuses a direct frame, which a rebuild passes as
+`CrystalFrame.direct(record["frame"]["group_delay"])`. Do not use the carrier group's
+`requested_reference_wavelength` as the frame: it is the reference wavelength of the grid
+the run was built from, so a run rebuilt on a file's grid records that grid's own
+carrier, with a shift of 0.
 
 ### Forming the field from the file
 
@@ -1078,6 +1108,18 @@ where their results are kept. What has been measured so far:
   set-up) does not list; on the line at $\xi=2.84$ and $B=0$ to 4 only. Not covered: $\sigma=0$
   with $B<4$, other $\xi$ with walk-off on the line, walk-off along $y$, a real dispersive
   crystal.
+- **Envelope grids against field grids** (V-P1, Part II, *Envelope grids*), in two forms.
+  On one window and lattice, with fixed steps, the spectral absorber only and no temporal
+  absorber, the two runs agree on every active bin to 2.5e-15 to 1.3e-12 of the state,
+  against budgets of 5.7e-13 to 1.1e-10 built from rounding counts, the strongest case
+  converting 2.8 % with a Kerr phase of 0.15 rad in a dispersive test crystal. Through
+  `from_crystal`, on different windows and lattices with the default absorbers under
+  both absorber schemes, the laboratory fields agree to 5.4e-11 to 7.5e-9 of the peak
+  against a sum of measured terms. Neither form tests the temporal absorber: the pulses
+  stay clear of the collars (see [above](#the-absorber-and-the-field-grids-twin)).
+- **The Kerr term's carrier groups on an envelope grid** (V-K2, V-K3): the energy
+  exchange between a wave and its third harmonic, and the doubly conjugated group on
+  the mask, against the field grid's pass and run.
 
 ## Reading the output
 
