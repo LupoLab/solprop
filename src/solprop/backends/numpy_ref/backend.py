@@ -33,6 +33,7 @@ from solprop.backends.node_chunk import NodeChunkPlan, plan_node_chunk
 from solprop.backends.numpy_ref.dense import AdamsDense, RungeKuttaDense
 from solprop.backends.numpy_ref.engines import NumpyLowStorage, NumpyRungeKutta
 from solprop.backends.numpy_ref.marches.adams import HostAdamsMarch
+from solprop.backends.numpy_ref.marches.lattice import LatticeCursor
 from solprop.backends.numpy_ref.marches.low_storage import HostLowStorageMarch
 from solprop.backends.numpy_ref.marches.runge_kutta import RungeKuttaMarch
 from solprop.backends.numpy_ref.multistep import (
@@ -270,6 +271,7 @@ class NumpyRefBackend:
                     schedule=schedule,
                     proposal=stepper.dz_init,
                     name=self.name,
+                    lattice=self._lattice_cursor(),
                 )
             )
         else:
@@ -289,9 +291,17 @@ class NumpyRefBackend:
             schedule=stepper.schedule,
             proposal=stepper.dz_init,
             name=self.name,
+            lattice=self._lattice_cursor(),
         )
         dense = RungeKuttaDense(self._workspace, engine) if policy.interpolate else None
         return HostMethod(march, dense)
+
+    def _lattice_cursor(self) -> LatticeCursor | None:
+        """Return a fresh cursor on the run's phase planes, or ``None`` (SEP 57)."""
+        lattice = self._request.lattice
+        if lattice is None:
+            return None
+        return LatticeCursor(lattice, self._workspace.phase_plane)
 
     def _runge_kutta(self, workspace: NumpyWorkspace) -> NumpyRungeKutta:
         """Return the Runge-Kutta engine over the workspace; a test may script one."""
@@ -314,6 +324,10 @@ class NumpyRefBackend:
 
     def _adams(self, method: Multistep, host: object) -> HostMethod:
         """Return the Adams march over a fresh engine, its dense output and rows."""
+        if self._request.lattice is not None:
+            # The translation refuses it (StepperSettings); a test's switch cannot.
+            msg = "an Adams history cannot be carried across an index profile's planes"
+            raise BackendError(msg)
         stepper = self._stepper
         interpolate = bool(stepper.interpolate_planes)
         # SEP 16's exponential formulation keeps untransported samples in the same

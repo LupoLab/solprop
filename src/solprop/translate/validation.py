@@ -138,6 +138,7 @@ class _Assembly:
     kinks: tuple[tuple[float, str], ...] = ()
     taper_coupling: bool = True
     evanescent_rate: float | None = None
+    nonlinear_aperture: float | None = None
     spatial_absorber: SpatialAbsorber | None = None
     launch: Complex[np.ndarray, "n_modes n_pol n_omega"] | None = None
     adiabatic_accuracy: AdiabaticAccuracy | None = None
@@ -149,15 +150,27 @@ def _check_operator_settings(
     spatial: bool,
     evanescent_rate: float | None,
     spatial_absorber: SpatialAbsorber | None,
+    nonlinear_aperture: float | None = None,
 ) -> None:
     """Refuse the separable-operator settings where they cannot apply.
 
     - ``evanescent_rate``: the requested evanescent cap, m^-1.
+    - ``nonlinear_aperture``: the requested nonlinear aperture, rad.
     """
-    if not spatial and (evanescent_rate is not None or spatial_absorber is not None):
+    if not spatial and (
+        evanescent_rate is not None
+        or spatial_absorber is not None
+        or nonlinear_aperture is not None
+    ):
         msg = (
-            "evanescent_rate and spatial_absorber set the spatial operator, and "
-            "this run has no spatial grid"
+            "evanescent_rate, nonlinear_aperture and spatial_absorber set the spatial "
+            "operator, and this run has no spatial grid"
+        )
+        raise TranslationError(msg)
+    if nonlinear_aperture is not None and not 0.0 < nonlinear_aperture <= math.pi / 2:
+        msg = (
+            "nonlinear_aperture must be an angle in (0, pi/2] rad, got "
+            f"{nonlinear_aperture!r}"
         )
         raise TranslationError(msg)
     if evanescent_rate is not None and (
@@ -431,13 +444,6 @@ def _check_general(
             "frozen-frequency form"
         )
         raise TranslationError(msg)
-    if grid.kind != "field":
-        msg = (
-            "a general modal route is a field-grid route: its leaves are tabulated "
-            "on the canonical coarse grid, and an envelope grid's axis is in FFT "
-            "order about omega_0 and is not the increasing axis a leaf declares"
-        )
-        raise TranslationError(msg)
     if refusals.n_pol != 1:
         msg = (
             f"a general modal route puts every physical channel in n_modes and "
@@ -445,10 +451,14 @@ def _check_general(
         )
         raise TranslationError(msg)
     check_noise_basis(route.metric, has_noise=refusals.has_noise)
-    support = np.all(route.tables.valid, axis=1)[:, grid.crop_index]
+    # The union of the channels' supports must cover the band: a channel absent
+    # below its limit is carried from there up, and the first, which sets the frame,
+    # has the whole band (SEP 55).
+    support = np.any(route.tables.valid, axis=1)[:, grid.crop_index]
     outside = grid.active_mask[None, :] & ~support
     if np.any(outside):
-        first = float(grid.omega[np.flatnonzero(np.any(outside, axis=0))[0]])
+        # The lowest such bin, not the first: an envelope grid's axis is in FFT order.
+        first = float(np.min(grid.omega[np.any(outside, axis=0)]))
         msg = (
             f"the run's active band reaches {first:.6e} rad/s, where the guide's "
             "reference is not defined: outside its support every stored profile is "
@@ -479,7 +489,7 @@ def _check_tdse_assembly_route(
         )
     if density is not None:
         raise TranslationError(
-            "TDSE takes density from its helium fill; drop the density override"
+            "TDSE takes density from its gas fill; drop the density override"
         )
 
 

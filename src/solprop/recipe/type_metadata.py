@@ -652,7 +652,7 @@ _ENTRIES: Final[dict[str, tuple[Parameter, ...]]] = {
             "ffac",
             _number(minimum=2.0),
             "advanced",
-            "Fine-grid oversampling factor; 6 with third harmonics, else 2.",
+            "Fine-grid oversampling factor; 6 with third harmonics, else 4.",
         ),
     ),
     "FieldGrid.from_limits": _grid(
@@ -701,6 +701,24 @@ _ENTRIES: Final[dict[str, tuple[Parameter, ...]]] = {
             Form("array"),
             "advanced",
             "Transverse wavevector boxes in rad/m, one row each.",
+        ),
+        _keyword(
+            "edge_bands",
+            Form("array"),
+            "advanced",
+            "Each channel's edge band, rad/s; a partial guide's run sets its own.",
+        ),
+        _keyword(
+            "edge_labels",
+            Form("array"),
+            "advanced",
+            "The channels the edge bands belong to.",
+        ),
+        _keyword(
+            "edge_threshold",
+            _number(minimum=0.0, maximum=1.0, exclusive=True),
+            "advanced",
+            "Share of a plane's energy in an edge band that warns.",
         ),
     ),
     "BoundaryCheck": _type(
@@ -1298,6 +1316,24 @@ _ENTRIES: Final[dict[str, tuple[Parameter, ...]]] = {
         ),
         _keyword("knots", _integer(4), "advanced", "Frequency knots across the band."),
         _keyword("n_r", _integer(1), "advanced", "Radial nodes per element."),
+        _keyword(
+            "cutoff",
+            _choice("drop", "refuse"),
+            "advanced",
+            "Carry a channel from its limit up, or refuse a guide that drops one.",
+        ),
+        _keyword(
+            "limits",
+            _MAPPING,
+            "advanced",
+            "Raised channel limits, rad/s, by channel label.",
+        ),
+        _keyword(
+            "cutoff_collar",
+            _number(minimum=0.0),
+            "advanced",
+            "Relative width of the absorbing window above a channel's limit.",
+        ),
     ),
     "gamma3": _type(
         "nonlinear",
@@ -1510,6 +1546,20 @@ _ENTRIES: Final[dict[str, tuple[Parameter, ...]]] = {
             _number("m^-1", minimum=0.0, exclusive=True),
             "advanced",
             "Cap on the evanescent field attenuation.",
+        ),
+        _keyword(
+            "nonlinear_aperture",
+            _number("rad", minimum=0.0, exclusive=True),
+            "advanced",
+            "Angle, at most pi/2, beyond which a free-space run's nonlinear source "
+            "is switched off smoothly.",
+        ),
+        _keyword(
+            "index_planes",
+            _LENGTH,
+            "advanced",
+            "Interval between a transverse index profile's phase planes.",
+            display="mm",
         ),
         _keyword(
             "spatial_absorber",

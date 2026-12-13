@@ -30,6 +30,7 @@ from solprop.output.records import (
     StepperRecord,
     StepStats,
 )
+from solprop.processing.modal import ReferenceTables, reference_tables
 from solprop.pulses import GaussianPulse
 from solprop.stats import (
     GENERAL_MODAL_ACCESSORS,
@@ -37,7 +38,6 @@ from solprop.stats import (
     collect,
     default_spec,
 )
-from solprop.translate.modal_tables import ModalTransformTables
 
 __all__ = [
     "example_general_output",
@@ -247,10 +247,7 @@ def example_general_output(n_z: int = 3) -> MemoryOutput:
             },
             "frame": "shared co-moving",
             "power_weight": "constant",
-            "active_band": [
-                float(grid.omega[grid.active_mask][0]),
-                float(grid.omega[grid.active_mask][-1]),
-            ],
+            "active_band": list(grid.active_band),
             "noise_reference_basis": None,
             "accessors": sorted(GENERAL_MODAL_ACCESSORS),
         },
@@ -268,7 +265,7 @@ def example_general_output(n_z: int = 3) -> MemoryOutput:
     return output
 
 
-def example_general_run() -> tuple[MemoryOutput, ModalTransformTables, ModalGuide]:
+def example_general_run() -> tuple[MemoryOutput, ReferenceTables, ModalGuide]:
     """Return a **real** general modal run, with the tables and guide it was run on.
 
     The one example here that solves and propagates, for the accessors that need
@@ -279,8 +276,8 @@ def example_general_run() -> tuple[MemoryOutput, ModalTransformTables, ModalGuid
     first compilation of its plans.
 
     - Returns: the opened in-memory output, the
-      :class:`~solprop.translate.modal_tables.ModalTransformTables` rebuilt from the
-      guide, and the :class:`~solprop.modes.guide.ModalGuide` itself.
+      :class:`~solprop.processing.modal.ReferenceTables` rebuilt from the guide, and
+      the :class:`~solprop.modes.guide.ModalGuide` itself.
     """
     # Imported here: this module is otherwise backend-free, and only this helper
     # solves a provider and runs a propagation.
@@ -291,7 +288,6 @@ def example_general_run() -> tuple[MemoryOutput, ModalTransformTables, ModalGuid
         MaterialKerr,
         PowerLawPermittivity,
     )
-    from solprop.translate.general import general_modal_route  # noqa: PLC0415
 
     wavelength, length, contrast = 1.03e-6, 1e-5, 0.0095
     grid = FieldGrid.from_limits(length, wavelength, (1.0e-6, 1.06e-6), 400e-15)
@@ -305,8 +301,8 @@ def example_general_run() -> tuple[MemoryOutput, ModalTransformTables, ModalGuid
         extent=2.0,
         core_responses=(MaterialKerr(n2=2.7e-20, at=wavelength),),
     )
-    active = grid.omega[grid.active_mask]
-    knots = np.linspace(0.99 * float(active[0]), 1.01 * float(active[-1]), 9)
+    low, high = grid.active_band
+    knots = np.linspace(0.99 * low, 1.01 * high, 9)
     guide = ModalGuide.from_provider(
         provider,
         knots,
@@ -328,10 +324,7 @@ def example_general_run() -> tuple[MemoryOutput, ModalTransformTables, ModalGuid
     )
     output = simulation.run(progress="none")
     assert isinstance(output, MemoryOutput)
-    tables = general_modal_route(
-        guide, grid, z_max=length, omega_reference=float(grid.omega0)
-    ).tables
-    return output, tables, guide
+    return output, reference_tables(output, guide=guide), guide
 
 
 def _example_rows(  # noqa: PLR0917 - called positionally

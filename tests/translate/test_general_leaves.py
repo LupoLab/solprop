@@ -23,7 +23,7 @@ import pytest
 from numpy.testing import assert_allclose
 
 from solprop.exceptions import MaterialRangeWarning, TranslationError
-from solprop.grid import FieldGrid
+from solprop.grid import EnvelopeGrid, FieldGrid
 from solprop.modes import MarcatiliMode
 from solprop.nonlinear.responses import KerrResponse
 from solprop.pulses import GaussianPulse
@@ -44,6 +44,15 @@ from solprop.translate.routes import GeneralRoute
 
 OMEGA = np.linspace(1.0e15, 2.0e15, 3)
 N_OMEGA = len(OMEGA)
+
+
+def envelope_axis():
+    """Three bins of an envelope grid's own axis: the carrier, above it, below it.
+
+    In FFT order about the carrier, so not increasing, as such a grid stores it.
+    """
+    grid = EnvelopeGrid.from_limits(1e-3, 800e-9, (700e-9, 900e-9), 1e-12)
+    return np.asarray(grid.omega)[[0, 1, -1]]
 
 
 def override(builder, name, value):
@@ -272,20 +281,20 @@ def test_a_metric_identity_must_be_non_empty(field):
 
 
 @pytest.mark.parametrize(
-    "omega",
+    ("omega", "message"),
     [
-        np.array([]),
-        np.array([1.0e15, np.inf, 2.0e15]),
-        np.array([2.0e15, 1.0e15, 3.0e15]),
+        (np.array([]), "finite, non-empty vector"),
+        (np.array([1.0e15, np.inf, 2.0e15]), "finite, non-empty vector"),
+        (np.array([1.0e15, 2.0e15, 1.0e15]), "repeats an entry"),
     ],
 )
-def test_a_metric_frequency_axis_must_be_a_finite_increasing_vector(omega):
-    with pytest.raises(TranslationError, match="increasing vector"):
+def test_a_metric_frequency_axis_must_be_finite_and_distinct(omega, message):
+    with pytest.raises(TranslationError, match=message):
         identity_metric(omega=omega)
 
 
 def test_a_metric_frequency_axis_must_be_one_dimensional():
-    with pytest.raises(TranslationError, match="increasing vector"):
+    with pytest.raises(TranslationError, match="finite, non-empty vector"):
         past_the_hook(identity_metric(), omega=np.array([[1.0e15, 2.0e15]]))
 
 
@@ -294,9 +303,11 @@ def test_a_metric_position_axis_must_be_increasing():
         identity_metric(z_edges=np.array([1.0, 0.0]))
 
 
-def test_a_metric_frequency_axis_must_be_non_negative():
-    with pytest.raises(TranslationError, match="non-negative"):
-        identity_metric(omega=np.array([-1.0e15, 1.0e15, 2.0e15]))
+def test_a_metric_frequency_axis_may_be_an_envelope_grids_own():
+    """An envelope grid's axis is in FFT order about its carrier, and is the leaf's."""
+    axis = envelope_axis()
+    metric = identity_metric(omega=axis)
+    np.testing.assert_array_equal(metric.omega, axis)
 
 
 def test_a_metric_frequency_axis_may_start_at_zero():
@@ -421,9 +432,16 @@ def test_a_flow_identity_must_be_non_empty(field):
         override(dense_flow, field, "")
 
 
-def test_a_flow_frequency_axis_must_be_non_negative():
-    with pytest.raises(TranslationError, match="non-negative"):
-        dense_flow(omega=np.array([-1.0e15, 1.0e15, 2.0e15]))
+def test_a_flow_frequency_axis_may_be_an_envelope_grids_own():
+    """A flow acts bin by bin, so the grid's own order is the leaf's."""
+    axis = envelope_axis()
+    flow = dense_flow(omega=axis)
+    np.testing.assert_array_equal(flow.omega, axis)
+
+
+def test_a_flow_frequency_axis_must_not_repeat_a_bin():
+    with pytest.raises(TranslationError, match=r"coupled_flow\.omega repeats"):
+        dense_flow(omega=np.array([1.0e15, 2.0e15, 1.0e15]))
 
 
 def test_a_flow_position_axis_must_be_increasing():
@@ -686,6 +704,21 @@ def test_a_delayed_regional_term_is_carried_with_its_kernel_and_support():
         )
 
 
+def test_a_regional_record_with_delayed_terms_does_not_restrict():
+    """Delayed terms are executed on three components; only a Kerr record is cut."""
+    assert kerr_regions().restricted(1).instantaneous_tensor.shape == (1, 1, 1, 1, 1)
+    record = kerr_regions(
+        delayed_tensor=np.zeros((1, 2, 3, 3, 3, 3)),
+        delayed_kernel=np.zeros((1, 1, 1, 2, 16)),
+        kernel_valid_samples=np.zeros((1, 2), dtype=np.int32),
+    )
+    assert record.restricted(3) is record
+    with pytest.raises(
+        TranslationError, match="executed on 3 components and do not restrict to 1"
+    ):
+        record.restricted(1)
+
+
 @pytest.mark.parametrize("chi3", [np.zeros((0, 1, 1)), np.zeros((1, 1, 4))])
 def test_a_regional_susceptibility_is_checked_against_the_responses(chi3):
     with pytest.raises(TranslationError, match="chi3 must have"):
@@ -812,19 +845,17 @@ def modal_tables_on(problem, run_request, grid, n_nodes=4, n_modes=1, **override
         overrides.pop("z_edges", [0.0, run_request.stepper.z_end]), dtype=float
     )
     positions = len(z_edges)
-    field = np.zeros((positions, n_nodes, 3, n_modes, len(omega)), dtype=complex)
+    intervals = interval_count(positions)
     fields = {
         "omega": omega,
         "omega_fine": fine,
         "z_edges": z_edges,
-        "synthesis": None,
-        "projection": None,
-        "electric": field,
-        "magnetic": field,
-        "backward_electric": None,
-        "backward_magnetic": None,
-        "reciprocal_gram": None,
-        "coordinate_dual": None,
+        "synthesis": np.zeros(
+            (intervals, 1, n_nodes, 3, n_modes, len(omega)), dtype=complex
+        ),
+        "projection": np.zeros(
+            (intervals, 1, n_modes, n_nodes, 3, len(omega)), dtype=complex
+        ),
         "node_xy": np.tile(
             np.stack([np.arange(n_nodes) * 1e-6, np.zeros(n_nodes)], axis=1),
             (positions, 1, 1),
@@ -835,7 +866,7 @@ def modal_tables_on(problem, run_request, grid, n_nodes=4, n_modes=1, **override
         # Nothing is inside the support of an all-zero reference, which is what the
         # mask is for: a fine bin outside it is zero, not an invalid profile.
         "valid": np.zeros((positions, n_modes, len(fine)), dtype=bool),
-        "profile_error": np.zeros((interval_count(positions), len(omega))),
+        "profile_error": np.zeros((intervals, len(omega))),
         "factors": None,
         "gauge_id": "lab",
         "model_id": "hand-built-reference",
@@ -882,7 +913,11 @@ def with_leaves(problem, **leaves):
         # The transform is the route's. A general modal reference makes the route a
         # general one; any other change is set on a copy, past the route's own check.
         if transform.modal_tables is not None and transform.geometry is None:
-            changed["route"] = GeneralRoute(transform)
+            rows = (transform.modal_tables.n_modes, problem.grids.active_mask.size)
+            changed["route"] = GeneralRoute(
+                transform,
+                _frozen_rows(problem.grids.active_mask, rows),
+            )
         else:
             route = copy.copy(problem.route)
             object.__setattr__(route, "transform", transform)
@@ -1160,3 +1195,10 @@ def test_metric_at_evaluates_the_stored_block_and_passes_the_identity_through():
 def test_metric_at_refuses_a_diagonal_metric_by_name():
     with pytest.raises(TranslationError, match="no executed statistics path"):
         metric_at(diagonal_metric(n_modes=2), 0.0)
+
+
+def _frozen_rows(mask, rows):
+    """Return the active mask repeated over a route's channels, read-only."""
+    copied = np.array(np.broadcast_to(mask, rows))
+    copied.setflags(write=False)
+    return copied

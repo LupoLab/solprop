@@ -10,6 +10,7 @@ import warnings
 import numpy as np
 import pytest
 from benchmarks.builders import build, capillary, gnlse, spatial_grids
+from benchmarks.index_profiles import guide_grids
 from benchmarks.records import SuiteError
 from benchmarks.registry import CASES, SEED, STEPPERS, select
 
@@ -142,16 +143,25 @@ def test_the_raman_shock_case_launches_the_published_pulse():
 
 
 # Building a Cartesian case allocates its whole launch (12 and 35 GB at the peak for
-# the 384- and 768-square Kerr beams), so free-space sizes are read from the builders'
-# grids; the two solved-mode guides solve their modes (5 and 8 GB) and are left out.
-SOLVED_GUIDES = ("grin_nonlinear", "moving_solid_guide")
+# the 384- and 768-square Kerr beams, and gigabytes for SEP 57's graded-index fibre),
+# so free-space sizes are read from the builders' grids; the solved-mode guides and
+# their twins solve their modes (5 and 8 GB, and SEP 55's use case tens of gigabytes)
+# and are left out.
+SOLVED_GUIDES = ("grin_nonlinear", "moving_solid_guide", "grin_long", "grin_wide")
 
 
-@pytest.mark.parametrize("name", [name for name in CASES if name not in SOLVED_GUIDES])
+def _solved(name):
+    return any(name == guide or name.startswith(f"{guide}_") for guide in SOLVED_GUIDES)
+
+
+@pytest.mark.parametrize("name", [name for name in CASES if not _solved(name)])
 def test_declared_dimensions_follow_the_builders(name):
     case = CASES[name]
     if case.builder in ("kerr", "spatial") and name != "planar":
         grid, space = spatial_grids(name)
+        columns, modes = space.n_columns, None
+    elif case.builder == "guide":
+        grid, space = guide_grids(name)
         columns, modes = space.n_columns, None
     else:
         # Some builders keep their sources' model warnings (an ultraviolet
@@ -225,24 +235,34 @@ def test_tracked_definitions_change_only_with_a_new_revision():
     # digest covers the registry's declared fields; builder edits need the same.
     # Every case starts at revision 1 with the first history rows, at the release.
     assert [(case.name, case.revision, case.digest[:12]) for case in select()] == [
-        ("gnlse_raman_shock", 1, "3da05c17d16e"),
-        ("gnlse_soliton", 1, "46cd5ec245e2"),
+        ("gnlse_raman_shock", 2, "97204c0a07ba"),
+        ("gnlse_soliton", 2, "de9ed1210817"),
         ("rdw", 1, "dbbc8e09cd88"),
         ("he_rdw_averaged", 1, "f9ebec0f93a7"),
         ("argon_blueshift", 1, "a48ead7cf1dc"),
         ("argon_blueshift_averaged", 1, "06b8b09e4444"),
-        ("argon_blueshift_envelope", 1, "0b376ed0c4ae"),
+        ("argon_blueshift_envelope", 2, "b3c8b3d1e195"),
         ("h2_raman_averaged", 1, "4b7440bfae07"),
         ("ctc", 1, "5e88b5b3b60f"),
         ("radial_filament_256", 2, "a7bd268f25df"),
         ("grin_nonlinear", 1, "5a1ddf84368a"),
-        ("kerr_beam_384", 1, "88c44c3d288c"),
-        ("kerr_beam_192", 1, "1c8baa576a04"),
+        ("kerr_beam_384", 2, "d4cabe38992d"),
+        ("kerr_beam_192", 2, "deab15ce327b"),
     ]
     # Revision 2 for SEP 40: spatial_absorber requests a collar, and the radial
     # filaments' wall moves out to 1.5 mm, which their light no longer reaches.
     revisions = {case.name: case.revision for case in CASES.values()}
     for name in ("spatial_absorber", "radial_filament_256", "radial_filament_512"):
+        assert revisions.pop(name) == 2, name
+    # Revision 2 for the default envelope oversampling (ffac 4): the tracked envelope
+    # cases' fine grids doubled.
+    for name in (
+        "gnlse_raman_shock",
+        "gnlse_soliton",
+        "argon_blueshift_envelope",
+        "kerr_beam_384",
+        "kerr_beam_192",
+    ):
         assert revisions.pop(name) == 2, name
     assert set(revisions.values()) == {1}
 

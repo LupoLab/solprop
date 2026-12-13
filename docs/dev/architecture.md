@@ -90,10 +90,14 @@ subtracts the gate's edge term `F[g' S]/(i omega)` on the active bins. The raw p
 drive and separate in-stage field absorber are unchanged. This is a recorded
 finite-window approximation, not a model of absorption, walk-off or phase mismatch.
 Cubic-replacement policies also subtract the third-order current and supply their
-separately specified polarisation; their sources are never gated.
+separately specified polarisation; their sources are gated only under an atomic
+window, which argon TDCIS alone admits with them. Argon TDCIS's complement policy is
+the third case: the native remainder less a declared share of optmat's cubic current
+of the field the atom received, gated and edge-free as above, with a non-zero
+polarisation, optmat's whole cubic term, which is never gated by the atomic window.
 
 The TDSE binding uses the shared Adams hooks and the step and plane policies of the
-optical march. Every descriptor has one layout, `solprop.tdse-descriptor.v5`, which binds
+optical march. Every descriptor has one layout, `solprop.tdse-descriptor.v6`, which binds
 the closure, model, window and grid collar geometry into its identity. The saved output
 records the absolute launch, the TDSE identity, the outcome and any terminal checkpoint
 beside the step limits and the dense and step-plane policies. The full-band sensitivity to
@@ -212,7 +216,7 @@ other upward edge and on an allowance no longer used:
 - **X → T**, below.
 
 **The X → T edges.** `solprop.processing.modal` imports
-`solprop.translate.modal_tables.ModalTransformTables` and
+`solprop.translate.modal_tables.ModalTransformTables` and `ModalReference` and
 `solprop.translate.general.guide_identity` and `reference_tables`, and that is inherent
 to the output schema rather than incidental. A general modal file records what its E/H
 reference **is** -- the table identity, the guide identity -- and not the reference's
@@ -268,7 +272,7 @@ against `src/solprop` by `tests/test_structure_figures.py`.
 | Location under `src/solprop/` | Responsibility | Layer |
 |---|---|---|
 | `__init__.py`, `exceptions.py`, `log.py`, `constants.py` | Lazy public imports, the exception hierarchy, package logging and the progress protocols, and SI constants | package-wide / P |
-| `grid.py`, `fourier.py`, `hankel.py`, `spatial.py`, `adiabatic.py` | Temporal and spatial grids (radial, the Cartesian plane, and `LineGrid`, its x axis uniform in y per unit width), Fourier conventions, raw Hankel transforms, spatial media, the axial-flux measure of a plane (`SpatialFlux`, SEP 34) and the adiabatic path certificate of a z-varying medium | P |
+| `grid.py`, `fourier.py`, `hankel.py`, `spatial.py`, `transverse_profile.py`, `adiabatic.py` | Temporal and spatial grids (radial, the Cartesian plane, and `LineGrid`, its x axis uniform in y per unit width), Fourier conventions, raw Hankel transforms, spatial media and their transverse index profiles (SEP 57), the axial-flux measure of a plane (`SpatialFlux`, SEP 34) and the adiabatic path certificate of a z-varying medium | P |
 | `profiles.py`, `gasflow.py`, `pulses.py`, `noise.py`, `polarisation.py`, `optics.py`, `tools/` | Longitudinal paths, steady gas flow in a hollow fibre (the taper- and temperature-aware, choked, regime-checked fill, its flow report and calculators), temporal/spatial inputs, noise, polarisation algebra, linear optical elements as transfer functions, and the design calculators: pulse shape numbers (`tools/pulse.py`), soliton numbers (`soliton.py`), beam numbers (`beam.py`), the fill and zero-dispersion search a design evaluates (`waveguide.py`), dispersive-wave phase matching (`phase_matching.py`), the parameter solvers (`design.py`) and the soliton parameters and designs of a capillary (`capillary.py`), all re-exported from `solprop.tools` | P |
 | `coupling/` | Coupling simulations through a coherent field at a reference plane (SEP 31): the field plane with its reference, geometry, metric, basis identity and provenance (`plane.py`), the input port of a receiving simulation and its bound launch (`port.py`), temporal remapping (`remap.py`), the coupling models, their scalar mode profiles and the recorded pair envelopes (`models.py`, `envelopes.py`), `couple` with its admission budget and report (`coupler.py`), and the synthesis of a guide's exit field (`outcouple.py`), and the transport core: the linear elements between planes (`elements.py`) and the ordered transport of a plane with its ledger (`transport.py`); NumPy, SciPy and other P modules only | P |
 | `physdata/` | Species, mixtures, equations of state, transport properties (viscosity, sound speed, mean free path), optical material data, metals, nonlinear and Raman data | P |

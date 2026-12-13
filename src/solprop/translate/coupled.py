@@ -132,14 +132,28 @@ def _vector(values: object, name: str) -> Float[np.ndarray, " n_entries"]:
     - ``values``: the candidate axis.
     - Returns: a read-only C-contiguous copy.
     """
+    array = _frequencies(values, name)
+    if np.any(np.diff(array) <= 0):
+        msg = f"{name} must be increasing"
+        raise TranslationError(msg)
+    return array
+
+
+def _frequencies(values: object, name: str) -> Float[np.ndarray, " n_entries"]:
+    """Return a frozen, finite float64 vector with no repeated entry.
+
+    A frequency axis is the run grid's own: increasing on a field grid and in FFT
+    order about the carrier on an envelope grid. Every flow and metric acts bin by
+    bin, so the order is the grid's to declare.
+
+    - Returns: a read-only C-contiguous copy.
+    """
     array = frozen_copy(values, np.float64)
-    if (
-        array.ndim != 1
-        or not array.size
-        or not np.all(np.isfinite(array))
-        or np.any(np.diff(array) <= 0)
-    ):
-        msg = f"{name} must be a finite, non-empty, increasing vector"
+    if array.ndim != 1 or not array.size or not np.all(np.isfinite(array)):
+        msg = f"{name} must be a finite, non-empty vector"
+        raise TranslationError(msg)
+    if np.unique(array).size != array.size:
+        msg = f"{name} repeats an entry"
         raise TranslationError(msg)
     return array
 
@@ -223,8 +237,9 @@ class ModalMetricTables(Displayed):
         refuses a diagonal metric, which nothing builds.
     omega : numpy.ndarray
         The canonical coarse angular frequencies in rad/s, shape ``(n_omega,)``,
-        increasing and non-negative. A problem's leaf carries ``grids.omega``
-        itself, whose first bin is zero on a field grid
+        finite and distinct, in the run's own layout: increasing from zero on a
+        field grid, in FFT order about ``omega0`` on an envelope grid. A problem's
+        leaf carries ``grids.omega`` itself
         (:meth:`solprop.translate.problem.PropagationProblem.validate`).
     z_edges : numpy.ndarray
         Stored positions in m, shape ``(n_edges,)``, increasing. The
@@ -360,7 +375,8 @@ class ModalMetricTables(Displayed):
             ("kind", self.kind),
             (
                 "frequencies",
-                f"{self.n_omega}, {self.omega[0]:.4e} to {self.omega[-1]:.4e} rad/s",
+                f"{self.n_omega}, {np.min(self.omega):.4e} to "
+                f"{np.max(self.omega):.4e} rad/s",
             ),
             (
                 "z",
@@ -395,13 +411,12 @@ class ModalMetricTables(Displayed):
         if not (self.gauge_id and self.certificate_id):
             msg = "modal_metric: gauge_id and certificate_id must be non-empty"
             raise TranslationError(msg)
-        object.__setattr__(self, "omega", _vector(self.omega, "modal_metric.omega"))
+        object.__setattr__(
+            self, "omega", _frequencies(self.omega, "modal_metric.omega")
+        )
         object.__setattr__(
             self, "z_edges", _vector(self.z_edges, "modal_metric.z_edges")
         )
-        if self.omega[0] < 0:
-            msg = "modal_metric.omega must be non-negative"
-            raise TranslationError(msg)
         self._validate_arrays()
 
     def _validate_arrays(self) -> None:
@@ -517,8 +532,9 @@ class CoupledFlowTables(Displayed):
     ----------
     omega : numpy.ndarray
         The canonical coarse angular frequencies in rad/s, shape ``(n_omega,)``,
-        increasing and non-negative. A problem's leaf carries ``grids.omega``
-        itself, whose first bin is zero on a field grid
+        finite and distinct, in the run's own layout: increasing from zero on a
+        field grid, in FFT order about ``omega0`` on an envelope grid. A problem's
+        leaf carries ``grids.omega`` itself
         (:meth:`solprop.translate.problem.PropagationProblem.validate`).
     z_edges : numpy.ndarray
         Interval edges in m, shape ``(n_edges,)``, increasing.
@@ -690,7 +706,8 @@ class CoupledFlowTables(Displayed):
             ("representation", self.representation),
             (
                 "frequencies",
-                f"{len(self.omega)}, {self.omega[0]:.4e} to {self.omega[-1]:.4e} rad/s",
+                f"{len(self.omega)}, {np.min(self.omega):.4e} to "
+                f"{np.max(self.omega):.4e} rad/s",
             ),
             (
                 "z",
@@ -718,13 +735,12 @@ class CoupledFlowTables(Displayed):
         if not (self.gauge_id and self.certificate_id):
             msg = "coupled_flow: gauge_id and certificate_id must be non-empty"
             raise TranslationError(msg)
-        object.__setattr__(self, "omega", _vector(self.omega, "coupled_flow.omega"))
+        object.__setattr__(
+            self, "omega", _frequencies(self.omega, "coupled_flow.omega")
+        )
         object.__setattr__(
             self, "z_edges", _vector(self.z_edges, "coupled_flow.z_edges")
         )
-        if self.omega[0] < 0:
-            msg = "coupled_flow.omega must be non-negative"
-            raise TranslationError(msg)
         self._validate_representation()
         self._validate_optional()
         self._validate_bounds()

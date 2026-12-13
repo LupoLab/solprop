@@ -177,14 +177,16 @@ because they read the columns as modes ([below](#spatial-files-and-the-modal-rea
        on this page. The general names are refused, because such a run carries
        neither a certified flux metric nor a stored E/H reference.
    * - ``general_modal``
-     - Thirteen names: ``physical_energy``, ``spectral_flux``, ``analytic_flux``,
+     - Fifteen names: ``physical_energy``, ``edge_energy`` (SEP 55),
+       ``spectral_flux``, ``analytic_flux``,
        ``omega0``, ``fwhm_t``,
        ``fwhm_t_outer`` and ``zdw``, and from :py:mod:`solprop.processing.modal` the
        reconstruction accessors ``electric_field``, ``magnetic_field``,
-       ``instantaneous_flux`` and ``coordinate_intensity`` together with
+       ``instantaneous_flux``, ``coordinate_intensity`` and ``reconstructed_flux``
+       together with
        ``channel_labels`` and ``plane_nodes``. ``energy``, ``peak_power``, ``peak_power_total``, their
        windowed forms and ``peak_intensity`` are refused by name, with the
-       replacement. The same thirteen are the ``accessors`` list a general modal record
+       replacement. The same fifteen are the ``accessors`` list a general modal record
        publishes, so a file says what it admits.
    * - ``spatial``
      - A radial, Cartesian, line or planar beam: every statistic unchanged (its

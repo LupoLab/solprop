@@ -177,13 +177,18 @@ RouteName = Literal[
     "waveguide",
     "waveguide slab",
     "radial",
+    "radial guide",
     "free",
+    "free guide",
     "planar",
 ]
 """A row of :data:`ROUTE_DEFAULTS`.
 
 The six interfaces, with two variants whose noise differs: a capillary beside the TDSE
 response, and a waveguide of slab modes. The Cartesian and line grids share ``free``.
+A free-space medium with a transverse index profile (SEP 57) takes its grid's
+``guide`` row: ``RungeKutta()`` on every grid, because a phase plane is a jump that an
+Adams history cannot be carried across.
 """
 
 NoisePolicy = Literal["input", "quiet", "unmeasured"]
@@ -260,7 +265,13 @@ ROUTE_DEFAULTS: Mapping[str, RouteDefaults] = MappingProxyType(
         "radial": RouteDefaults(
             "Multistep", SPATIAL_RTOL, SPATIAL_ATOL, "input", None, "split_step"
         ),
+        "radial guide": RouteDefaults(
+            "RungeKutta", SPATIAL_RTOL, SPATIAL_ATOL, "input", None, "split_step"
+        ),
         "free": RouteDefaults(
+            "RungeKutta", FREE_RTOL, FREE_ATOL, "quiet", FREE_NOISE, "split_step"
+        ),
+        "free guide": RouteDefaults(
             "RungeKutta", FREE_RTOL, FREE_ATOL, "quiet", FREE_NOISE, "split_step"
         ),
         "planar": RouteDefaults(

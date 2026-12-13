@@ -591,6 +591,7 @@ MODULES = {
         Module("grid.py"),
         Module("hankel.py"),
         Module("spatial.py"),
+        Module("transverse_profile.py"),
         Module("profiles.py"),
         Module("adiabatic.py"),
         Module("gasflow.py"),
@@ -696,6 +697,7 @@ MODULES = {
                 "low_storage",
                 "controller",
                 "schedule",
+                "lattice",
                 "settings",
             ),
         ),
@@ -737,6 +739,7 @@ MODULES = {
                 "spatial",
                 "transverse",
                 "collar_check",
+                "index_profile",
                 "flux",
                 "coupling",
                 "responses",
@@ -790,13 +793,14 @@ MODULES = {
                 "adams_kernels",
                 "adams_tables",
                 "general_modal",
+                "planes",
                 "session",
                 "session_parts",
             ),
         ),
         Module(
             "backends/numpy_ref/marches/",
-            ("host", "runge_kutta", "adams", "low_storage"),
+            ("host", "runge_kutta", "adams", "low_storage", "lattice"),
         ),
         Module(
             "backends/numpy_ref/passes/",
@@ -1252,9 +1256,13 @@ which is why they name none.
 STEP_PASSES = (
     ("accept_step", "y ← exp(ΔΦ)·(y + h·acc_sol)"),
     ("error_norm", "the embedded difference, reduced in index order"),
-    ("apply_hard_mask", "active_mask, once per accepted step"),
+    (
+        "band_mask",
+        "active_mask; each channel's row of channel_mask on the general route",
+    ),
+    ("apply_hard_mask", "band_mask, once per accepted step"),
     ("apply_temporal_rate", "the split-step absorber, when absorber_scheme is that"),
-    ("absorber_term", "the in-stage absorber, masked to the active band"),
+    ("absorber_term", "the in-stage absorber, masked to band_mask"),
 )
 """What runs once per step rather than per stage, and the reference pass for each."""
 

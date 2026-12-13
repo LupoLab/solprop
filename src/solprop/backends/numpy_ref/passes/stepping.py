@@ -22,6 +22,8 @@ from solprop import boundaries, fourier
 from solprop.backends.numpy_ref.passes.transforms import to_frequency
 from solprop.fourier import GridKind
 from solprop.stepper.controller import PIController
+from solprop.translate.problem import PropagationProblem
+from solprop.translate.routes import GeneralRoute
 
 __all__ = [
     "absorber_term",
@@ -29,6 +31,7 @@ __all__ = [
     "accumulate",
     "apply_hard_mask",
     "apply_temporal_rate",
+    "band_mask",
     "error_norm",
     "stage_input",
     "stage_output",
@@ -288,7 +291,7 @@ def absorber_term(
     temporal_rate_fine: Float[np.ndarray, " n_to"] | None,
     radial: Float[np.ndarray, "n_modes_r n_modes_r"] | None,
     crop_index: Int[np.ndarray, " n_crop"],
-    active_mask: Bool[np.ndarray, " n_active"],
+    active_mask: Bool[np.ndarray, " n_active"] | Bool[np.ndarray, "n_modes 1 n_active"],
     *,
     kind: GridKind,
 ) -> Complex[np.ndarray, "n_modes n_pol n_omega"]:
@@ -339,7 +342,9 @@ def absorber_term(
         Where each coarse bin sits in the fine spectrum, ``numpy.intp``, shape
         ``(n_omega,)``.
     active_mask : numpy.ndarray
-        The band the equation is solved on, Boolean, shape ``(n_omega,)``.
+        The band the equation is solved on, Boolean, shape ``(n_omega,)``; or a
+        general route's channel bins, shape ``(n_modes, 1, n_omega)``
+        (:func:`band_mask`).
     kind : {'field', 'envelope'}
         Spectral layout.
 
@@ -369,11 +374,40 @@ def absorber_term(
     return to_frequency(term, crop_index, kind=kind) * active_mask
 
 
+def band_mask(
+    problem: PropagationProblem,
+) -> Bool[np.ndarray, " n_omega"] | Bool[np.ndarray, "n_modes 1 n_omega"]:
+    """Return the mask a march writes a stage's spectrum through.
+
+    The one site the reference backend takes the mask from. On every route but the
+    general modal one it is ``grids.active_mask``, the band the equation is solved
+    on. On the general route it is ``route.channel_mask``, each channel's own bins
+    (SEP 55), shaped to broadcast over the state's polarisation axis; with every
+    channel over the whole band its rows are the active band and the result is the
+    same mask. Both :func:`absorber_term` and :func:`apply_hard_mask` take it.
+
+    Parameters
+    ----------
+    problem : solprop.translate.problem.PropagationProblem
+        The problem being stepped.
+
+    Returns
+    -------
+    numpy.ndarray
+        Boolean, shape ``(n_omega,)`` or, on the general route,
+        ``(n_modes, 1, n_omega)``.
+    """
+    route = problem.route
+    if isinstance(route, GeneralRoute):
+        return np.asarray(route.channel_mask)[:, None, :]
+    return problem.grids.active_mask
+
+
 def apply_hard_mask(
     state: Complex[np.ndarray, "n_modes n_pol n_omega"],
-    active_mask: Bool[np.ndarray, " n_active"],
+    active_mask: Bool[np.ndarray, " n_active"] | Bool[np.ndarray, "n_modes 1 n_active"],
 ) -> Complex[np.ndarray, "n_modes n_pol n_omega"]:
-    r"""Zero the state outside the active band.
+    r"""Zero the state outside the active band, or outside each channel's bins.
 
     ``y <- y * active_mask``, once per accepted step. The hard band limit is the one
     boundary that stays a 0/1 mask rather than becoming a rate, because it is
@@ -389,7 +423,8 @@ def apply_hard_mask(
         square root of watts.
     active_mask : numpy.ndarray
         The active band, ``omega_min/2 < omega < 1.1 omega_max``, Boolean, shape
-        ``(n_omega,)``.
+        ``(n_omega,)``; or a general route's channel bins, shape
+        ``(n_modes, 1, n_omega)`` (:func:`band_mask`).
 
     Returns
     -------

@@ -11,7 +11,8 @@ The general modal route propagates a guide's own three-component E and H
 step-index
 fibre, propagates twenty microns of it with ``prop_waveguide(provider=...)``, and
 compares the self-phase modulation it accumulates with the calibrated GNLSE route
-at the matched Poynting coefficient.
+at the matched Poynting coefficient. It runs the general route twice, on a field
+grid and on an envelope grid.
 
 The comparison is only meaningful because the fibre *is* weakly guiding: the
 vector coefficient, which carries the longitudinal field and the
@@ -79,18 +80,12 @@ strand = ModalGuide.from_step_index(
 
 # The knots must span the run's whole *active* band, which starts at half the
 # lowest declared frequency; the envelope grid below reaches further still, and one
-# guide serves both routes.
+# guide serves both grids. ``active_band`` is the band's two ends on either kind.
 envelope_grid = EnvelopeGrid.from_limits(
     WINDOW_LENGTH, 835e-9, (790e-9, 890e-9), 200e-15
 )
-low = min(
-    float(grid.omega[grid.active_mask].min()),
-    float(envelope_grid.omega[envelope_grid.active_mask].min()),
-)
-high = max(
-    float(grid.omega[grid.active_mask].max()),
-    float(envelope_grid.omega[envelope_grid.active_mask].max()),
-)
+low = min(grid.active_band[0], envelope_grid.active_band[0])
+high = max(grid.active_band[1], envelope_grid.active_band[1])
 nodes = strand.node_rule(0.99 * low, n_r=24)
 guide = ModalGuide.from_provider(
     strand, np.linspace(0.99 * low, 1.01 * high, 13), nodes=nodes
@@ -120,12 +115,14 @@ print(f"they differ by {abs(gamma - scalar) / gamma:.2e}")
 # A short run through each route, and each one's own dispersion-only
 # reference: a guide whose regions declare no response, and gamma = 0.
 #
-# The general route's default cubic is the **real** one, ``kerr_form="real"``,
-# which radiates a third harmonic. That is the physical model a field-grid run
-# wants, but it is not what an envelope route carries: ``prop_gnlse`` has no room
-# for ``3 omega`` at all. The like-for-like comparison below therefore asks for
-# ``kerr_form="analytic"``, the analytic-signal form, which carries the
-# fundamental band alone. The two are one model in two representations and agree
+# On a field grid the general route's default cubic is the **real** one,
+# ``kerr_form="real"``, which radiates a third harmonic. That is the physical model
+# a field-grid run wants, but it is not what an envelope route carries:
+# ``prop_gnlse`` has no room for ``3 omega`` at all. The like-for-like comparison
+# below therefore asks for ``kerr_form="analytic"``, the analytic-signal form,
+# which carries the fundamental band alone. On an envelope grid the analytic form
+# is the general route's default, and its only form, so the third run needs no
+# ``kerr_form``. The two are one model in two representations and agree
 # for the matched narrowband approximation, up to representation and numerical error —
 # the
 # general modal manual page says why — so what the
@@ -173,6 +170,12 @@ runs = {
     "general, linear": prop_waveguide(
         (), LENGTH, provider=linear_guide, kerr_form="analytic", **field, **common
     ),
+    "general, envelope": prop_waveguide(
+        (), LENGTH, provider=guide, **envelope, **common
+    ),
+    "general, envelope, linear": prop_waveguide(
+        (), LENGTH, provider=linear_guide, **envelope, **common
+    ),
     "gnlse": prop_gnlse(gamma, LENGTH, fibre=channel, shock=True, **envelope, **common),
     "gnlse, linear": prop_gnlse(
         0.0, LENGTH, fibre=channel, shock=True, **envelope, **common
@@ -191,13 +194,18 @@ def nonlinear_phase(turned, straight, kind):
 
 
 # %%
-# In the internal FFT convention both routes turn by ``-gamma P(t) L``
+# In the internal FFT convention every run turns by ``-gamma P(t) L``
 # (the public optics-convention phase has the opposite sign), plotted against the
 # local power
 # so that the two grids' different time samples fall on one curve.
 fig, ax = plt.subplots(figsize=(6, 3.5), constrained_layout=True)
 for name, kind, style in (
     ("general", "field", {"marker": "o", "linestyle": "none", "markersize": 3}),
+    (
+        "general, envelope",
+        "envelope",
+        {"marker": "x", "linestyle": "none", "markersize": 4},
+    ),
     ("gnlse", "envelope", {"linewidth": 1.5}),
 ):
     _, phase, power = nonlinear_phase(runs[name], runs[f"{name}, linear"], kind)

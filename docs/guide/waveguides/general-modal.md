@@ -24,13 +24,15 @@ It is reached through the waveguide entry points, with one extra argument:
 {func}`~solprop.driver.interface.prop_waveguide` take a `provider=` in place of a gas
 fill. What the route supports, and what it refuses rather than approximates, is set out
 in the last two sections of this page; read them before planning a run. In short: the route
-runs on **a field grid, for a guide of constant geometry or a solid guide whose geometry
-moves along z**, on `numpy_ref` and the native backend (its CPU build and
+runs on **a field grid or an envelope grid, for a guide of constant geometry or a solid
+guide whose geometry moves along z**, on `numpy_ref` and the native backend (its CPU build and
 its CUDA and HIP device builds alike); a coupled flow runs on all of them too. A general
 modal run writes, reads back and resumes an HDF5 file, and a scan point writes one. A
 declared basis over a block that is
 only *nearly* degenerate propagates as a coupled matrix flow, and a guide whose geometry
-moves carries the connection of its moving basis, which couples its channels.
+moves carries the connection of its moving basis, which couples its channels. A
+graded-index channel that is bound over only part of the active band is carried over that
+part ([channels over part of the band](#channels-over-part-of-the-band)).
 [Declared, refused, recorded](#declared-refused-recorded) is the whole route on one
 screen.
 
@@ -72,11 +74,11 @@ strand = ModalGuide.from_step_index(
 
 # 2. The guide: the provider, solved on its own node rule at its own knots, over
 #    the run's whole ACTIVE band -- twice the declared one, see below.
-active = grid.omega[grid.active_mask]
+low, high = grid.active_band
 guide = ModalGuide.from_provider(
     strand,
-    np.linspace(0.99 * active[0], 1.01 * active[-1], 13),
-    nodes=strand.node_rule(0.99 * float(active[0]), n_r=24),
+    np.linspace(0.99 * low, 1.01 * high, 13),
+    nodes=strand.node_rule(0.99 * low, n_r=24),
 )
 
 # 3. The run. The guide supplies its own channels, so `modes` is empty.
@@ -169,7 +171,8 @@ A graded-index guide has no recorded envelope; its report says so and leaves the
 uncounted. It is *not* $Q$, the record's
 other map ([modal projection](modal-projection.md#the-synthesis-and-projection-maps)),
 which contracts a *polarisation* for a **source** term. For a field you sample yourself,
-{py:func}`~solprop.translate.modal_tables.project_transverse_field` applies the
+{py:func}`~solprop.translate.modal_tables.project_transverse_field` applies, to the
+guide's E/H reference ({py:func}`~solprop.translate.modal_tables.modal_reference`), the
 coordinate dual of the channels' own span, whose E-only closure is exact for a forward
 superposition of the channels.
 
@@ -211,7 +214,8 @@ propagated as a coupled flow and checked against the provider's own basis, see
 {doc}`../../auto_tutorials/waveguides/plot_07_split_block`. The [guide to guided
 propagation](solid-fibres.md) sets out the workflow step by step, and the
 [graded-index worked example](../../auto_examples/waveguides/plot_04_graded_index_multimode.rst) runs a
-multimode fibre at full size.
+multimode fibre at full size. The [channel-limits worked example](../../auto_examples/waveguides/plot_07_graded_index_channel_limits.rst)
+runs a graded-index fibre with seven channels, each over its own band.
 
 **A guide must be solved over at least twice the band a run declares.**
 `Grid.active_mask` runs from half the lowest declared frequency to the window's highest,
@@ -220,9 +224,11 @@ so the `FieldGrid` above, declared over 790–890 nm, has an active band of
 it, at the low end of which a weakly bound mode reaches furthest into the cladding and a
 truncating node rule discards most of it. Outside the table's own knots the stored
 reference is an explicit zero, and a run that reaches there is refused with both bands
-in the message rather than propagated against zeros. An `EnvelopeGrid` of the same
-window has a slightly wider active band, so a guide meant to serve a comparison against
-{func}`~solprop.driver.interface.prop_gnlse` has to cover the union of the two.
+in the message rather than propagated against zeros. `grid.active_band` gives the band's
+two ends on either grid kind. An `EnvelopeGrid` of the same window has a slightly wider
+active band, so a guide meant to serve both grids has to cover the union of the two. The
+*knots* must span the active band; whether every *channel* must be bound across it
+depends on the provider ([channels over part of the band](#channels-over-part-of-the-band)).
 
 **The collar, and not the route, sets the step on a short grid.** `from_waveguide`
 builds the grid's default temporal collar, applied as a rate inside every stage
@@ -255,6 +261,126 @@ simulation = Simulation.from_waveguide(
 `prop_gnlse` builds its own grid's default collar too, so a like-for-like comparison with
 it passes `absorber=False` to both.
 
+## Channels over part of the band
+
+The active band reaches down to half the lowest declared frequency, and a high-order
+channel of a graded-index fibre can be bound at the pump and cut off well above that
+foot. Such a channel is carried over its own **support**: from its **limit**, the lowest
+knot from which the provider certifies it at every knot up to the top of the band, to the
+top of the band. Below its limit the channel is absent. Its amplitude, its linear
+operator, its nonlinear prefactor and its rows of the synthesis and projection maps are
+zero there, and every march keeps them exactly zero (the route's `channel_mask`,
+[kernel contract](../../dev/kernel-contract.md)). The model is a truncation of the basis
+that depends on frequency, of the same kind as the fixed channel count every run already
+declares ([SEP 55](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0055-per-channel-frequency-support.md)).
+`numpy_ref` and `native` both run such a guide.
+
+```text
+guide = ModalGuide.from_provider(grin, knots, nodes=rule)                  # cutoff="drop"
+guide = ModalGuide.from_provider(grin, knots, nodes=rule, cutoff="refuse")  # strict
+guide = ModalGuide.from_provider(grin, knots, nodes=rule, limits={"LP0,5": omega})
+print(guide)   # each partial channel's limit, its tail fraction and Gram defect there
+```
+
+- **`cutoff="drop"` is the default.** A provider that can report a partial channel set
+  ({py:class}`~solprop.modes.vector.PartialModalProvider`; at present
+  {py:class}`~solprop.modes.graded_index.GradedIndexProvider` alone) is sampled with
+  `solve_partial`, and a channel it cannot certify at a knot is absent there. The guide
+  then warns once, when it is built, with a
+  {py:class}`~solprop.exceptions.ChannelSupportWarning` naming each channel it drops and
+  its limit, and its printed form gives each limit with the channel's tail fraction there
+  and its interpolated Gram defect over the first knot gap above it
+  ({py:class}`~solprop.modes.guide.ChannelLimit`). A guide whose channels all cover the
+  band is the same under either value of `cutoff`. Every other provider, the step-index
+  ones among them, is solved strictly under either value, so a channel of theirs that is
+  not bound at the foot of the active band is refused by name.
+- **`cutoff="refuse"`** refuses a guide with a channel that is not certified at every
+  knot, by the name the provider's strict `solve` gives.
+- **`limits={"LP0,5": omega}`** raises a channel's limit to the lowest knot at or above
+  `omega`, in rad/s, for a channel that is certified but not wanted below some frequency.
+  A limit below the provider's own, one that leaves the channel fewer than four knots,
+  and one named twice are refused.
+- **`cutoff_collar=delta`** damps each partial channel over
+  $[\omega_m, \omega_m(1+\delta)]$. It is off by default; the graded-index page says why.
+
+`ModalGuide.on_grid` takes the same three keywords, and the guide's identity records
+them, at their defaults too, with each channel's support.
+
+**What must still cover the whole band.** The guide's knots must span the run's active
+band, as above. Its first channel sets the run's co-moving frame and must be present at
+every knot: a guide whose first channel is partial is refused when it is built, and the
+translation layer refuses a `channel_mask` whose first row is not the whole active band.
+Each other channel's support must be one run of at least four knots (a cubic needs four)
+that reaches the top of the band. The route's gate on the interpolated basis
+(`gram_atol`, [normalisation](modal-projection.md#normalisation-and-why-the-power-weight-is-one))
+measures, at each bin, the channels present there: an absent channel's row and column of
+the flux Gram are taken as the identity's, so they neither fail the gate nor hide a
+defect in the present block.
+
+**The edge report.** A channel's limit is where its model is least faithful: its field
+reaches furthest into the cladding there, and below it the channel would still be guided
+by the fibre down to its cut-off, but is not carried. A run on a guide with a partial
+channel therefore records `edge_energy` beside `physical_energy`: each channel's energy in
+the band just above its limit, $[\omega_m, \omega_m(1 + 0.02))$ and at least one bin wide.
+At the first saved plane where a channel's edge band holds more than 1e-3 of the run's
+`physical_energy`, the run warns with a
+{py:class}`~solprop.exceptions.ChannelEdgeWarning` naming the channel. How launches and
+noise are cut to the supports, what a hard edge does to light near a limit, the channel
+collar, and how the width and threshold were chosen are set out on the graded-index page,
+under [channels that are bound over part of the band](graded-index.md#channels-that-are-bound-over-part-of-the-band)
+and {ref}`launches, noise and the edge report <channel-edge-report>`. The
+[channel-limits worked example](../../auto_examples/waveguides/plot_07_graded_index_channel_limits.rst)
+runs a fibre with seven channels this way.
+
+A guide whose geometry moves, and a guide that declares a channel basis or degenerate
+blocks, cannot have a partial channel; each is refused by name
+([declared, refused, recorded](#declared-refused-recorded)).
+
+## On an envelope grid
+
+The route runs on an {py:class}`~solprop.grid.EnvelopeGrid` as it does on a field grid,
+with the same guide, the same launch and the same statistics. Only the instantaneous
+cubic's analytic form is carried there, because an envelope grid holds the fundamental
+band and not its third harmonic:
+
+* `kerr_form` defaults to `None`, which takes the grid's own form: `"real"` on a field
+  grid and `"analytic"` on an envelope grid. An explicit `"real"` on an envelope grid is
+  refused by name.
+* The silica tensor Raman model, a gas region's electronic response and SEP 6's
+  dispersive cubic (its number-conserving sector) are carried as on a field grid.
+* A moving guide, a declared basis, a split block's coupled flow and channels over part
+  of the band are all admitted. So are the capillary's coherent wall and its taper
+  coupling ([the coherent wall](coherent-wall.md#the-coherent-wall)).
+
+The cubic is evaluated on the envelope's own time axis, with no carrier, so it needs no
+real-signal oversampling. A field grid has to sample the carrier, and on a broad band it
+needs far more samples per step than an envelope grid. These are the fine time samples
+per node and component for a 6 ps window from 600 to 2100 nm about 1064 nm, as for a
+graded-index fibre with seven channels on a 100 µm core:
+
+| grid | fine time samples | spectral bins |
+|---|---|---|
+| `FieldGrid`, default oversampling, real cubic | 24 576 | 6 145 |
+| `FieldGrid`, `ffac=2.2` (the least), analytic cubic | 9 216 | 4 609 |
+| `EnvelopeGrid`, analytic cubic | 4 096 | 4 096 |
+
+How much of that saving reaches the step depends on the backend. The node transforms are
+only part of a step: the per-node cubic, the synthesis and the projection scale with the
+spectral bins and the channels, and an envelope grid has almost as many active bins as
+the field grid.
+
+An envelope grid at its default oversampling keeps the product of three envelopes'
+spectra inside the window, but not entirely clear of its edges. On the window above,
+for that fibre at 50 kW over 0.12 mm, doubling the envelope grid's oversampling moved the output by
+$1\times10^{-7}$ of its peak, a part in $3\times10^{4}$ of the nonlinear phase. Make
+the same check on your own window before relying on the default.
+
+An envelope run agrees with the field run on the bins the two grids share, to the
+rounding of the two runs, when the field run takes the analytic cubic and the two
+grids' bins coincide. The test suite checks this for a step-index pair, a split block, a
+graded-index guide, a moving guide, a Raman region and a gas region, and for the wall and
+the taper.
+
 ## Noise, statistics and what comes back
 
 Because the basis is orthonormal in true power, **one photon per channel per bin already
@@ -267,10 +393,14 @@ in each bin is exactly what it was and the per-channel numbers are redistributed
 is the point — a fixed-modulus random-phase draw is *not* invariant in distribution
 under unitary mixing, so drawing again in the declared basis would be a different
 stochastic model. A basis with unequal channel norms is neither of those and is refused
-by name.
+by name. On a guide with a channel over part of the band, the draw is made as for full
+supports and then cut to each channel's band, so a channel holds no photon below its
+limit ([shot noise](../media/noise.md)).
 
 The route's default statistics are `omega0`, **`physical_energy`**, **`analytic_flux`**,
-`fwhm_t` and `fwhm_t_outer`. The two in bold are its own names, and both are scalars: a
+`fwhm_t` and `fwhm_t_outer`, with `edge_energy` added on a guide with a channel over part
+of the band ([above](#channels-over-part-of-the-band)). The two in bold are its own
+names, and both are scalars: a
 coordinate energy and a coordinate power are not additive on a basis that is not
 orthonormal, so the names that promise one are refused here rather than redefined. `physical_energy` is the same-frequency product of the state
 with the basis's flux metric, integrated over frequency; `analytic_flux` is the peak over
@@ -352,8 +482,9 @@ it.
 |---|---|---|
 | the guide: a provider, its material regions and their responses, solved on its own node rule at knots spanning the run's **active** band | `ModalGuide.from_provider(provider, omega, nodes=...)` | [running one](#running-one), [the three objects](modal-projection.md#the-three-objects) |
 | each region's response: the instantaneous cubic by `chi3=`, or by `n2=` with the wavelength `at=` it was measured at, and the silica tensor Raman model beside it; or a gas fill, whose law the run's electronic policy sets | `MaterialRegion(..., (MaterialKerr(...), SilicaTensorResponse(...)))`, `MaterialRegion(..., (GasKerr(mixture),))` | [the response at a node](modal-projection.md#the-response-at-a-node) |
-| the cubic's form | `kerr_form="real"` (the default, third harmonic included) or `"analytic"` | [the response at a node](modal-projection.md#the-response-at-a-node) |
+| the cubic's form | `kerr_form="real"` (third harmonic included) or `"analytic"`; the default follows the grid: real on a field grid, analytic on an envelope grid | [the response at a node](modal-projection.md#the-response-at-a-node) |
 | the launch | `channel=` (an index or a label) or `incident=` (a `SpatialPulse` coupled under `coupling=`, of which the captured share enters) | [running one](#running-one) |
+| how a channel that is not bound across the band is treated: carried from its limit (the default), refused, or carried from a raised limit, with or without a channel collar | `cutoff=`, `limits=` and `cutoff_collar=` on `from_provider` and `on_grid` | [channels over part of the band](#channels-over-part-of-the-band) |
 | a unitary change of basis — of an exactly degenerate block, which stays diagonal, or of a split one, which becomes a coupled flow | `basis=` and `degenerate_blocks=` on `from_provider` | [declaring a circular basis](modal-bases.md#declaring-a-circular-basis), [a split block](modal-bases.md#a-declared-basis-of-a-block-that-is-only-nearly-degenerate) |
 | the statistics | `omega0`, `physical_energy`, `analytic_flux`, `fwhm_t` and `fwhm_t_outer` (the defaults), `spectral_flux` by name | [noise, statistics and what comes back](#noise-statistics-and-what-comes-back) |
 
@@ -362,11 +493,21 @@ at the translation layer and in the backend.
 
 * Every gas keyword beside a provider: the guide owns its materials, its responses and
   its transverse rule, and a keyword silently ignored would read as applied.
-* A guide that does not span the active band, or whose sampled or interpolated Gram is
-  further from orthonormal than `gram_atol`: the run would propagate against zeros, or
+* A guide whose knots do not span the active band, or whose sampled or interpolated Gram
+  is further from orthonormal than `gram_atol`: the run would propagate against zeros, or
   against a basis it declares orthonormal and is not.
+* A channel that is not bound across the band, where the guide cannot carry it over part
+  of it: under `cutoff="refuse"`, for a provider that cannot report a partial set (the
+  step-index ones), and on a guide whose geometry moves. Beside a partial channel: a first
+  channel that does not cover the band (it sets the frame), a support of fewer than four
+  knots or one that does not reach the top of the band, a declared basis or degenerate
+  blocks, a named-channel launch that keeps less than 1e-3 of its energy inside its
+  channel's band, an input state or noise floor with light in a channel below its limit,
+  and a resume across a change of supports
+  ([channels over part of the band](#channels-over-part-of-the-band)).
 * An `n2` with no `at=` whose conversion to $\chi^{(3)}$ moves by more than one per cent
-  across the band, and the real cubic on a grid with no room for its harmonic.
+  across the band; the real cubic on a field grid with no room for its harmonic, and on
+  any envelope grid ([on an envelope grid](#on-an-envelope-grid)).
 * A nonunitary basis, or one acting outside a declared block; and beside a split block,
   the `modified` noise model (its kept-apart draw's transport through a coupled flow is
   not measured; the `input` draw is part of the launch and is admitted) and a block
@@ -382,7 +523,8 @@ at the translation layer and in the backend.
 **How to read the record.** `output.metadata.modal` is the run's modal
 identity, and every entry of it is in the key a resume is checked against. `basis` says
 which kind of channels the state carries; `guide` names the provider, the sampling it
-was solved on and — only where one was declared — the change of basis with its matrix;
+was solved on (with `cutoff`, `limits`, `cutoff_collar` and each channel's support) and —
+only where one was declared — the change of basis with its matrix;
 `tables` and `metric` carry the table and metric identities with the measured Gram
 departures; `channels` lists the labels row by row; `accessors` lists the statistics and
 reconstructions the basis admits, which is where a withheld `zdw` is visibly absent; and
@@ -411,9 +553,11 @@ CPU build and its CUDA and HIP device builds:
   `prop_waveguide(..., provider=guide)`, with the launch, the noise draw, the statistics
   above, in-memory results and an HDF5 file that reads back and resumes;
 * the three-component nonlinear source, chunked over nodes with its own memory ledger;
-* the instantaneous cubic in two declared forms, `kerr_form="real"` (the default, third
-  harmonic included) and `"analytic"`, and the silica tensor Raman model as a region's
-  declared delayed response;
+* the instantaneous cubic in two declared forms, `kerr_form="real"` (third harmonic
+  included; the default on a field grid) and `"analytic"` (the default, and the only
+  form, on an envelope grid), and the silica tensor Raman model as a region's declared
+  delayed response;
+* a **field** or an **envelope** grid ([on an envelope grid](#on-an-envelope-grid));
 * a region's gas fill under the run's electronic policy, the dispersive cubic of SEP 6
   on every backend;
 * a declared **unitary change of basis**, with its circular-pair constructor, its dense
@@ -432,13 +576,19 @@ CPU build and its CUDA and HIP device builds:
   own E and H, with `GradedIndexProvider(core_responses=…)` declaring what its core
   responds with;
 * a launch into a **named channel** or a declared **transverse field**, and a
-  [scan](../workflows/scans.md) of launches on one guide.
+  [scan](../workflows/scans.md) of launches on one guide;
+* each channel of a graded-index guide over **its own band**, from its limit to the top
+  of the active band, with launches and noise cut to it and the edge report
+  ([channels over part of the band](#channels-over-part-of-the-band)).
 
-The route admits one combination and no other: a **field** grid; an identity metric
+The route admits one combination and no other: a **field** grid, or an **envelope**
+grid with the analytic cubic; an identity metric
 whose certified defect is inside the route's budget, or the dense metric of a declared
 unitary change of basis of one; a constant geometry (one Chebyshev interval of degree
 zero along z) or a moving solid guide's sectioned maps beside the frozen-residual flow
-that carries their connection; a state with `n_pol = 1`; the constant unit power weight;
+that carries their connection; a state with `n_pol = 1`; each channel over its row of
+the route's `channel_mask` (the whole active band or, on a constant guide, the band from
+its limit up); the constant unit power weight;
 and each region's declared responses — the instantaneous cubic in either form, and the
 delayed silica tensor Raman model beside it — over the reference's own three components.
 Everything else is refused by name, at the entry point, again at the translation layer
@@ -480,21 +630,32 @@ Not implemented, and refused rather than approximated:
   orthonormal reference described above. A *nonunitary* transform leaves a skewed or
   leaky basis whose flow is a matrix exponential and whose noise transport nothing has
   measured, and it is refused at three layers by name;
-* a guide sampled over a support **narrower than the run's active band**. An opt-in
-  fallback — the field zero-filled outside the support, the run warning by name when
-  energy reaches its edge — would suit guides whose every solve is expensive, such as
-  finite-element tables, but it is not built: the linear operator asks every channel for
-  a propagation constant across the whole active band, through the one site every route
-  in the package shares. A guide that does not span the active band is therefore
-  refused, with both bands in the message.
+* a guide whose **knots** do not span the run's active band. Each channel may be carried
+  over part of the band ([above](#channels-over-part-of-the-band)), but the guide's
+  knots, and its first channel, must cover all of it: outside the knots the maps are
+  zero, and the first channel sets the frame. Such a guide is refused, with both bands in
+  the message;
+* per-channel supports beyond the one form above: a support that changes along z (so a
+  **moving** guide carries every channel over the whole band), an upper limit per
+  channel, a support that is not one interval, a partial channel beside a **declared
+  basis** or **degenerate blocks**, and a partial channel from any provider other than
+  `GradedIndexProvider` (the step-index providers solve strictly).
 
 Two approximations are worth naming because a reader would otherwise take them as exact.
-Outside the guide's sampled band the stored reference is an **explicit zero** rather than
-an extrapolated profile — which is why the table must span the whole active band, twice
-the declared one or more, as above. And on a constant guide the node rule is frozen at
-the entrance geometry (a moving solid guide's rule moves with its interfaces, section by
-section): the rule's certified tail bound and its sampled Gram belong to that geometry
-and to no other.
+Outside the guide's knots the execution maps are an **explicit zero** rather than an
+extrapolated profile, which is why the knots must span the whole active band, twice the
+declared one or more, as above. Inside them, a channel below its limit is dropped, and
+the limit is where the provider can still certify the channel on its finite domain,
+which lies above the channel's cut-off: between the two the fibre guides light the model
+does not carry, and below the cut-off the model has no leaky mode to carry what the fibre
+would radiate ([graded-index fibres](graded-index.md#channels-that-are-bound-over-part-of-the-band)).
+The edge report says when a run puts light near a limit. And on a constant guide the node rule is
+frozen at the entrance geometry (a moving solid guide's rule moves with its interfaces,
+section by section): the rule's certified tail bound and its sampled Gram belong to that
+geometry and to no other.
 
 The design of the incident-beam launch (`incident=` under `coupling=`) and its coupling
 budget is [SEP 31](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0031-simulation-coupling.md).
+
+Per-channel frequency support was designed in
+[SEP 55](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0055-per-channel-frequency-support.md).

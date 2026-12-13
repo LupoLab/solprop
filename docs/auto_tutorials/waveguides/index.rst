@@ -93,7 +93,7 @@ graded-index fibre.
 
 .. raw:: html
 
-    <div class="sphx-glr-thumbcontainer" tooltip="The general modal route propagates a guide&#x27;s own three-component E and H (/guide/waveguides/general-modal). This example builds a weakly guiding step-index fibre, propagates twenty microns of it with prop_waveguide(provider=...), and compares the self-phase modulation it accumulates with the calibrated GNLSE route at the matched Poynting coefficient.">
+    <div class="sphx-glr-thumbcontainer" tooltip="The general modal route propagates a guide&#x27;s own three-component E and H (/guide/waveguides/general-modal). This example builds a weakly guiding step-index fibre, propagates twenty microns of it with prop_waveguide(provider=...), and compares the self-phase modulation it accumulates with the calibrated GNLSE route at the matched Poynting coefficient. It runs the general route twice, on a field grid and on an envelope grid.">
 
 .. only:: html
 

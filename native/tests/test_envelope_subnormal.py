@@ -47,6 +47,7 @@ from solprop.translate.run_request import RunRequest
 
 from solprop_native import NativeBackend
 from bounds import fft_bound
+from legacy_geometry import LEGACY_ENVELOPE
 from solprop_native._core import _testing  # pyright: ignore[reportPrivateUsage]
 
 pytestmark = pytest.mark.filterwarnings(
@@ -67,7 +68,9 @@ def host_case(
     radius: float = 125e-6,
 ) -> tuple[PropagationProblem, RunRequest, EnvelopeGrid]:
     """Return the original's case: argon, two components, 10 % preionised."""
-    grid = EnvelopeGrid.from_limits(0.001, 800e-9, (500e-9, 1.2e-6), 80e-15)
+    grid = EnvelopeGrid.from_limits(
+        0.001, 800e-9, (500e-9, 1.2e-6), 80e-15, **LEGACY_ENVELOPE
+    )
     mode = MarcatiliMode(radius, "Ar", 1.0, loss_scale=0.0)
     pulse = GaussianPulse(wavelength=800e-9, fwhm=20e-15, energy=1e-5).build(grid)
     field = pulse * np.array([1.0, 0.35j])[None, :, None] / np.sqrt(1 + 0.35**2)

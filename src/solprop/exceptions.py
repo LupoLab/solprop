@@ -24,6 +24,8 @@ __all__ = [
     "BoundaryWarning",
     "CalibrationError",
     "CalibrationNotice",
+    "ChannelEdgeWarning",
+    "ChannelSupportWarning",
     "ConvergenceError",
     "CouplingError",
     "DiluteScalingWarning",
@@ -448,6 +450,25 @@ class ApertureEdgeWarning(SolpropWarning):
 
 class GeneralModalBasisWarning(SolpropWarning):
     """A general modal basis leaves its budget somewhere the run's light can reach."""
+
+
+class ChannelSupportWarning(SolpropWarning):
+    """A modal guide carries a channel over only part of its band (SEP 55).
+
+    Issued when the guide is built, naming each channel that is absent below a limit
+    inside the sampled band and the limit, so that a declared channel count is not
+    read as that many channels over the whole band.
+    """
+
+
+class ChannelEdgeWarning(SolpropWarning):
+    """A run holds much of its energy just above a channel's limit (SEP 55).
+
+    Issued once per channel and run, at the first saved plane where the channel's
+    ``edge_energy`` exceeds the statistics' ``edge_threshold`` of the plane's
+    ``physical_energy``: light between a channel's cut-off and its limit, or near the
+    limit of a weakly guided field, is where the model is least faithful.
+    """
 
 
 class BoundaryWarning(SolpropWarning):

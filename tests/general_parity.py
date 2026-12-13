@@ -65,6 +65,7 @@ from solprop import fourier
 from solprop.backends.numpy_ref.general_modal import (
     GeneralMaps,
     delayed_polarisation,
+    dispersive_polarisation,
     general_source,
     symmetric_cubic,
     symmetric_kerr_coefficients,
@@ -116,11 +117,11 @@ CASES = ("pair", "pair_analytic", "circular", "raman", "split", "grin")
 """Every parity case, in the order the report lists them."""
 
 
-def split_guide_with_kerr(grid):
+def split_guide_with_kerr(grid, band=None):
     """Return the split TE01/TM01 guide in its own coordinates, with a Kerr core.
 
     The split block (``modal_provider_cases``) without its declared rotation, so without
-    a coupled flow.
+    a coupled flow. ``band`` replaces the grid's active band, in rad/s.
     """
     provider = make_provider(
         radius=6e-6,
@@ -128,8 +129,7 @@ def split_guide_with_kerr(grid):
         indices=(1.45, 1.40),
         kerr=MaterialKerr(chi3=GENERAL_CHI3),
     )
-    active = grid.omega[grid.active_mask]
-    lo, hi = float(active[0]), float(active[-1])
+    lo, hi = band if band is not None else grid.active_band
     return ModalGuide.from_provider(
         provider,
         np.linspace(0.99 * lo, 1.01 * hi, 17),
@@ -193,32 +193,71 @@ def problem_for(grid, guide, route, state, **overrides):
     return assemble(grid, list(guide.mode_collection), [], state, **arguments)
 
 
-def reference_source(maps, state, grid):
-    """Return the reference backend's source for a state, shape (n_modes, n_omega)."""
+def reference_source(maps, state, grid, **stage):
+    """Return the reference backend's source for a state, shape (n_modes, n_omega).
+
+    ``stage`` is a stage bundle's ``transform_weights`` and ``dispersive_densities``,
+    for a moving guide or a dispersive region (:func:`launch_stage`).
+    """
     return general_source(
-        state, maps, grid.crop_index, n_to=grid.n_to, pad_scale=grid.pad_scale
+        state,
+        maps,
+        grid.crop_index,
+        n_to=grid.n_to,
+        pad_scale=grid.pad_scale,
+        kind=grid.kind,
+        **stage,
     )[:, 0]
 
 
-def nonlinear_scale(maps, state, grid):
+def launch_stage(problem, run_request, grid):
+    """Return the first stage's ``transform_weights`` and densities at the launch.
+
+    What :func:`reference_source` and :func:`conditioning` need beside the maps for a
+    moving guide or a dispersive region, read off an open reference backend.
+    """
+    from builders import load_reference  # noqa: PLC0415
+    from solprop.backends.numpy_ref import NumpyRefBackend  # noqa: PLC0415
+
+    backend = NumpyRefBackend(problem, run_request, grid=grid)
+    try:
+        load_reference(backend)
+        backend.workspace.hoist(0.0)
+        bundle = backend.workspace.stage_scalars(0.0, 0.0)
+        return {
+            "transform_weights": bundle.transform_weights,
+            "dispersive_densities": bundle.dispersive_kerr_densities,
+        }
+    finally:
+        backend.close()
+
+
+def nonlinear_scale(maps, state, grid, **stage):
     """Return ``Phi = L ||N(a)|| / ||a||`` at a state, dimensionless."""
-    source = reference_source(maps, state, grid)
+    source = reference_source(maps, state, grid, **stage)
     return float(
         LENGTH * grid.crop_scale * np.linalg.norm(source) / np.linalg.norm(state)
     )
 
 
-def conditioning(maps: GeneralMaps, state, grid):
+def conditioning(
+    maps: GeneralMaps, state, grid, transform_weights=None, dispersive_densities=()
+):
     """Return ``kappa``, the projected sum's conditioning, from the reference pass.
 
     The pass of ``general_source`` written out over every node at once, keeping the
     projected polarisation spectrum ``P`` so that ``|| sum |Q| |P| || / || sum Q P ||``
-    can be formed.
+    can be formed: on either grid kind, at one stage's maps and densities.
     """
+    maps = maps.at(transform_weights)
+    envelope = grid.kind == "envelope"
     crop, n_to = grid.crop_index, grid.n_to
-    doubling = np.full(fourier.n_omega_for(n_to, "field"), 2.0)
-    doubling[0] = doubling[-1] = 1.0
-    scaled = state[:, 0, :] * (grid.pad_scale * doubling[crop])
+    if envelope:
+        scaled = state[:, 0, :] * grid.pad_scale
+    else:
+        doubling = np.full(fourier.n_omega_for(n_to, "field"), 2.0)
+        doubling[0] = doubling[-1] = 1.0
+        scaled = state[:, 0, :] * (grid.pad_scale * doubling[crop])
     spectrum = np.einsum("qcmw,mw->qcw", maps.synthesis, scaled)
     buffer = np.zeros((*spectrum.shape[:2], n_to), dtype=complex)
     buffer[..., crop] = spectrum
@@ -236,9 +275,20 @@ def conditioning(maps: GeneralMaps, state, grid):
         assert maps.node_response is not None
         drive = np.real(pair) if maps.form == "real" else 0.5 * np.real(pair)
         polarisation = polarisation + delayed_polarisation(
-            field, drive, maps, maps.node_response
+            field, drive, maps, maps.node_response, envelope=envelope
         )
-    projected = fourier.forward(np.real(polarisation), kind="field")[..., crop]
+    if maps.dispersive is not None:
+        assert maps.node_region is not None
+        polarisation = polarisation + dispersive_polarisation(
+            analytic if envelope else np.real(analytic),
+            maps.dispersive,
+            maps.node_region,
+            dispersive_densities,
+            kind=grid.kind,
+        )
+    projected = fourier.forward(
+        polarisation if envelope else np.real(polarisation), kind=grid.kind
+    )[..., crop]
     exact = np.einsum("mqcw,qcw->mw", maps.projection, projected)
     majorant = np.einsum("mqcw,qcw->mw", np.abs(maps.projection), np.abs(projected))
     return float(np.linalg.norm(majorant) / np.linalg.norm(exact))

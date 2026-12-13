@@ -9,7 +9,9 @@ the effective-area (mode-averaged) model is in those terms and what it gets wron
 ionisation, how the field-scale rules compare with the default, and how to choose. The
 rules and their qualification are described in
 [SEP 19](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0019-field-scale-quadrature.md), which also records
-the evidence.
+the evidence. The general modal route of a solid fibre takes its nodes from its provider
+instead, and merges the nodes that see the same field; the
+[last section](#folded-nodes-on-the-general-modal-route) says when.
 
 ## The radial integral is an integral over the field scale
 
@@ -175,3 +177,50 @@ the field synthesised on the axis, at the cost of one extra row's rate scan per 
 plane -- or none with the Radau rule, whose first node is the axis. The TDSE route
 defines no plasma statistic and never evaluates an atom for one. The definitions are on
 [the statistics page](../results/statistics.md).
+
+## Folded nodes on the general modal route
+
+The [general modal route](general-modal.md) does not use the rules of this chapter. It
+evaluates the material's response at each node of its provider's own rule
+(`node_rule`): Gauss nodes in each radial panel, at equally spaced angles. Synthesis,
+response and projection are each done for every node at every stage, so there too the node count sets
+much of the cost of a step. The capillary rules above fold nothing.
+
+When a run's execution maps are built
+({py:func}`~solprop.translate.modal_tables.modal_transform_tables`), nodes that lie in
+one material region and whose stored E is the same, bit for bit, in every channel at
+every frequency knot (and, on a moving guide, at every position) are merged into one
+node ({py:func}`~solprop.translate.modal_tables.node_classes`). The merged node keeps the
+first node's position and the sum of the class's area weights; its row of the synthesis
+is the field they share, and its column of the projection is the sum of their columns.
+Every response the route evaluates is local in the field, so nodes that see the same
+field in the same material give the same polarisation, and the merge is exact. Measured
+on an LP guide over four nonlinear steps on both backends, the folded run agreed with
+the unfolded one to within 1e-12 of the field's scale, and the folded maps equal the unfolded
+ones summed over each class, bit for bit
+([SEP 55](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0055-per-channel-frequency-support.md), phase 1). The radial
+rule itself is unchanged.
+
+Which nodes fold is read from the samples, not assumed from the mode family:
+
+- An `LP` sector of azimuthal order zero of
+  {py:class}`~solprop.modes.graded_index.GradedIndexProvider` on its default rule. Its
+  field does not depend on the angle, and the rule takes two angles, $\pi/2$ and
+  $3\pi/2$, which put the nodes on the y axis, where the radius is recovered exactly. Every
+  pair folds, and the run steps on half the rule's nodes.
+- On a rule of more angles, only the nodes whose radius the provider recovers alike to
+  the last bit fold. Fewer fold, and how many may differ between machines.
+- A field that varies with the angle, such as a hybrid guide's, folds nothing.
+
+**What you see.** {py:class}`~solprop.translate.modal_tables.ModalTransformTables` counts
+the folded nodes in `n_nodes`, its printed block and its `repr`, and the rule's in
+`n_rule_nodes`. The run's identity (`output.metadata.modal`, its `tables` entry) records
+the rule's count, because the folded count depends on rounding. The guide's own rule and
+the reconstruction accessors of {py:mod}`solprop.processing.modal` (`plane_nodes`,
+`electric_field` and the rest) work on every node of the rule, since they rebuild the
+fields from the guide. `modal_transform_tables(..., fold=False)` keeps every node, for a
+comparison. The maps' memory scales with the folded count
+([memory](../performance/resources.md#memory)). On the 52 µm graded-index fibre of
+SEP 55, with 384 radial positions at two angles, folding took a step of the `grin_long`
+benchmark from 7.6 s to 3.8 s (an AMD EPYC 7763 at 16 threads, single runs on a shared
+node; [benchmarks](../../dev/benchmarks.md#the-general-route-on-a-long-window-sep-55)).

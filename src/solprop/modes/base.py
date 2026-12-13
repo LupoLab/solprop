@@ -89,6 +89,14 @@ relative step of 3e-3, 1.5e-6 at 4e-3 and 4.8e-7 at 8e-3. A helium-filled capill
 _DECIBEL_PER_NEPER: Final = 10.0 / math.log(10.0)
 """Conversion from a power loss coefficient in 1/m to dB/m."""
 
+_SUPPORT_MARGIN: Final = 0.025
+"""Relative frequency :func:`zdw` keeps inside the ends of a mode's declared support.
+
+A mode that is tabulated over part of a band (a guide's channel with a limit, SEP
+55) declares it as ``support``, and its index cannot be read outside it. The search
+reads ``beta_1`` 1.5 % either side of a zero and differences it over two stencils of
+:data:`BETA2_RELATIVE_STEP`, so its window is kept 2.5 % inside the support's ends."""
+
 _ZDW_SAMPLES: Final = 512
 """Samples, evenly spaced in frequency, on which :func:`zdw` reads the sign of
 ``beta_2``: 2.3e13 rad/s apart across its default window."""
@@ -574,6 +582,12 @@ def zdw(
     another sign change inside one sample interval restore the sign and are both
     missed.
 
+    A mode that declares a ``support``, the band ``(lower, upper)`` in rad/s it is
+    tabulated over (:attr:`solprop.modes.guide.ProviderChannelMode.support`), is
+    searched only inside it, 2.5 % of its ends' frequency from them
+    (``_SUPPORT_MARGIN``): a channel that is absent below its limit has no dispersion
+    there, and the search reads past its window's ends.
+
     Parameters
     ----------
     mode : Mode
@@ -624,6 +638,21 @@ def zdw(
         )
     if near is not None and not (math.isfinite(near) and near > 0.0):
         raise ModeError(f"near must be a positive, finite wavelength in m, got {near}")
+    support = getattr(mode, "support", None)
+    if support is not None:
+        # Only an end nearer the support's than the margin moves: a search reads
+        # past its window's ends, and one that reached outside the support would
+        # be refused there, so a window well inside it is searched as before.
+        lower, upper = support
+        shortest = max(shortest, 2.0 * math.pi * C * (1 + _SUPPORT_MARGIN) / upper)
+        longest = min(longest, 2.0 * math.pi * C / (lower * (1 + _SUPPORT_MARGIN)))
+        if not shortest < longest:
+            raise NoZeroDispersionError(
+                f"the mode is present only from {2 * math.pi * C / upper * 1e9:.4g} "
+                f"to {2 * math.pi * C / lower * 1e9:.4g} nm, which leaves no window "
+                f"inside {wavelength_limits[0] * 1e9:.4g}-"
+                f"{wavelength_limits[1] * 1e9:.4g} nm to search"
+            )
     window = f"{shortest * 1e9:.4g}-{longest * 1e9:.4g} nm"
     zeros, changes = _zero_frequencies(
         mode,

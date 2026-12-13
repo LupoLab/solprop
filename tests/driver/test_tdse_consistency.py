@@ -544,13 +544,13 @@ def test_any_key_input_change_misses(monkeypatch, change):
     elif change == "wavelength":
         changes["reference_wavelength"] = 1030e-9
     elif change == "optmat":
-        original = tdse_consistency._helium_reference
+        original = tdse_consistency._reference
 
-        def other_optmat():
-            reference, support, identity = original()
+        def other_optmat(material):
+            reference, support, identity = original(material)
             return reference, support, {**identity, "optmat_version": "0.9.0"}
 
-        monkeypatch.setattr(tdse_consistency, "_helium_reference", other_optmat)
+        monkeypatch.setattr(tdse_consistency, "_reference", other_optmat)
     else:
         monkeypatch.setattr(tdse_consistency, "PROTOCOL_VERSION", 2)
     result = _check(source, basis=basis, **changes)
@@ -716,6 +716,19 @@ def test_standalone_check_uses_the_cache_and_returns_its_ledger(monkeypatch, cac
     assert not refreshed.from_cache
 
 
+def test_standalone_check_passes_the_hacc_setup_cache(monkeypatch, cache, tmp_path):
+    fake = install(monkeypatch)
+    fake.response = alpha_law(1.01)
+    directory = str(tmp_path / "hacc-cache")
+    check_consistency(
+        hacc_response(preset_basis(1)),
+        TDSEExecution(max_atomic_calls=1, hacc_cache=directory),
+        reference_wavelength=_LAMBDA,
+    )
+    assert fake.prepare_options == [{"cache": directory}]
+    assert [arguments["cache"] for arguments in fake.plan_arguments] == [directory]
+
+
 def test_standalone_check_refuses_sae_and_reports_provider_failures(monkeypatch):
     fake = install(monkeypatch)
     sae_basis = TDSEBasis("sae", (0.0, 1e-9), (4,), 3, 1e-17, source="sae control")
@@ -735,7 +748,7 @@ def test_standalone_check_refuses_sae_and_reports_provider_failures(monkeypatch)
         ),
         TDSESampling(),
     )
-    with pytest.raises(BackendError, match="haCC responses only"):
+    with pytest.raises(BackendError, match="haCC and TDCIS responses only"):
         check_consistency(sae, TDSEExecution(), reference_wavelength=_LAMBDA)
     response = hacc_response(preset_basis(1))
     fake.failure = "plan_driven"
@@ -868,7 +881,7 @@ _SAE_BASIS = TDSEBasis("sae", (0.0, 1e-9), (4,), 3, 1e-17, source="sae")
 def test_explicit_guards_replace_the_remaining_assertions():
     with pytest.raises(BackendError, match="no deviation"):
         tdse_consistency._deviation(None)
-    with pytest.raises(BackendError, match="haCC responses only"):
+    with pytest.raises(BackendError, match="haCC and TDCIS responses only"):
         tdse_consistency.gate_run(
             _Source(alpha_law(1.0)),
             TDSEGasResponse(

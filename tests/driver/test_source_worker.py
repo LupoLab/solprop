@@ -617,7 +617,7 @@ def exits(monkeypatch):
     return recorder
 
 
-def _serve(monkeypatch, adapter, requests):
+def _serve(monkeypatch, adapter, requests, cpus=None):
     """Run the worker's ``main`` here; return its status, messages and signal handlers.
 
     The requests are written first; the parent's end of their pipe is closed after
@@ -653,7 +653,8 @@ def _serve(monkeypatch, adapter, requests):
         os.dup2(replies_write, 1)
         os.close(requests_read)
         os.close(replies_write)
-        status = _source_worker.main([adapter, str(CONTROL_LIMIT)])
+        arguments = [adapter, str(CONTROL_LIMIT)]
+        status = _source_worker.main(arguments if cpus is None else [*arguments, cpus])
         serving = [signal.getsignal(number) for number in numbers]
     finally:
         for descriptor, original in enumerate(saved):
@@ -711,6 +712,57 @@ def test_the_worker_serves_requests_in_order_until_close(monkeypatch, exits):
     assert cast("Any", messages[4][1])["type"] == "builtins.RecursionError"
     assert messages[5][1] == "after"
     assert serving == [signal.SIG_IGN, signal.SIG_IGN]
+
+
+@pytest.mark.parametrize(
+    ("sent", "available", "expected"),
+    [("0,2", True, [(0, [0, 2])]), ("", True, []), ("0,2", False, [])],
+)
+@pytest.mark.medium
+@POSIX
+def test_the_worker_sets_the_cpus_it_is_sent_where_the_platform_can(
+    monkeypatch, exits, sent, available, expected
+):
+    calls = []
+    if available:
+        monkeypatch.setattr(
+            os,
+            "sched_setaffinity",
+            lambda pid, cpus: calls.append((pid, list(cpus))),
+            raising=False,
+        )
+    else:
+        monkeypatch.delattr(os, "sched_setaffinity", raising=False)
+    status, messages, _, inbound = _serve(
+        monkeypatch, "source_adapters", [("close", None)], cpus=sent
+    )
+    assert status == 0
+    assert exits.wait() == [_source_worker._ORPHANED]
+    os.close(inbound)
+    assert calls == expected
+    assert [kind for kind, _ in messages] == ["hello"]
+
+
+@pytest.mark.medium
+@pytest.mark.skipif(
+    not hasattr(os, "sched_setaffinity"), reason="no CPU affinity on this platform"
+)
+def test_a_worker_runs_on_the_cpus_it_is_given_not_its_starting_thread_s():
+    """Issue #970: an OpenMP runtime with binding on leaves this thread one place."""
+    granted = sorted(os.sched_getaffinity(0))
+    os.sched_setaffinity(0, granted[:1])
+    workers = []
+    try:
+        workers = [_worker(), _worker(cpus=granted)]
+    finally:
+        os.sched_setaffinity(0, granted)
+    try:
+        inherited, given = (started.request("affinity") for started in workers)
+    finally:
+        for started in workers:
+            started.kill()
+    assert inherited == granted[:1]
+    assert given == granted
 
 
 @pytest.mark.parametrize(

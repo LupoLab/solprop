@@ -2,13 +2,15 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Declare the immutable, provider-independent helium TDSE response specification.
+"""Declare the immutable, provider-independent TDSE response specification.
 
-:class:`TDSEGasResponse` is the complete electronic nonlinear response of scalar helium,
-built from its atomic basis (:class:`TDSEBasis`, or the haCC two-electron model
-:class:`HaccBasis`), its :class:`TDSECalibration`, the refinement of the response
+:class:`TDSEGasResponse` is the complete electronic nonlinear response of a scalar gas,
+helium or (research status) argon, built from its atomic basis (:class:`TDSEBasis`, the
+haCC two-electron model :class:`HaccBasis`, or the argon TDCIS model
+:class:`TDCISBasis`), its :class:`TDSECalibration`, the refinement of the response
 lattice (:class:`TDSESampling`), the runtime resources (:class:`TDSEExecution`), the
-atomic time window (:class:`TDSEAtomicWindow`) and the weak-field consistency policy
+atomic time window (:class:`TDSEAtomicWindow`), the band of the field that drives the
+atom (:class:`TDSEDriveBand`) and the weak-field consistency policy
 (:class:`TDSEConsistency`). All quantities are SI. The optional atomic package is
 imported only by the runtime adapter, never by these records. SEP 12 describes the
 linear, cubic and ionisation calibrations and the restricted first implementation, and
@@ -17,6 +19,7 @@ SEP 20 the haCC model, the window and the consistency policy; the manual page is
 """
 
 import math
+import os
 import re
 from collections.abc import Sequence
 from dataclasses import KW_ONLY, asdict, dataclass, field
@@ -30,10 +33,12 @@ from solprop.nonlinear.responses import ResponseTraits
 
 __all__ = [
     "HaccBasis",
+    "TDCISBasis",
     "TDSEAtomicWindow",
     "TDSEBasis",
     "TDSECalibration",
     "TDSEConsistency",
+    "TDSEDriveBand",
     "TDSEExecution",
     "TDSEGasResponse",
     "TDSEKerrModel",
@@ -41,11 +46,26 @@ __all__ = [
     "TDSESampling",
 ]
 
-TDSEKerrModel = Literal["optmat_cubic", "tdse_shadow", "tdse_native"]
-"""The three explicit cubic retention or replacement policies of SEP 12."""
+TDSEKerrModel = Literal[
+    "optmat_cubic", "tdse_shadow", "tdse_native", "optmat_complement"
+]
+"""The explicit cubic retention or replacement policies.
 
-TDSEModel = Literal["sae", "hacc"]
-"""The atomic model family: single active electron, or two-electron haCC (SEP 20)."""
+The three of SEP 12, and ``optmat_complement`` (argon TDCIS, research status): the
+model keeps its own third order, optmat's whole cubic term acts on the whole field,
+and the declared share of that term that the model already holds is taken out of the
+atom's current (SEP 56).
+"""
+
+TDSEModel = Literal["sae", "hacc", "tdcis"]
+"""The atomic model family.
+
+Single active electron (``sae``), two-electron haCC of helium (``hacc``, SEP 20), or
+argon TDCIS (``tdcis``, research status). The last two are the provider's
+coupled-channel models, whose current is the whole atom's.
+"""
+
+_TARGETS = {"sae": "helium", "hacc": "helium", "tdcis": "argon"}
 
 _MAX_ANGULAR_ORDER = 4096
 _MAX_RADIAL_ORDER = 64
@@ -241,6 +261,53 @@ def _radial_axis(edges: Sequence[float], orders: Sequence[int]) -> None:
             raise MaterialError("radial orders must be <= 64")
 
 
+def _absorber_and_gauge(basis: "HaccBasis | TDCISBasis") -> None:
+    """Validate a coupled-channel basis's absorber, gauge, cut, step and provenance."""
+    values = (
+        basis.scaling_radius,
+        basis.scaling_angle,
+        basis.infinite_order,
+        basis.decay,
+    )
+    if any(value is None for value in values):
+        raise MaterialError("all four irECS fields must be given")
+    positive(basis.scaling_radius, "scaling_radius", MaterialError, reject_bool=True)
+    positive(basis.scaling_angle, "scaling_angle", MaterialError, reject_bool=True)
+    positive(basis.decay, "decay", MaterialError, reject_bool=True)
+    _count(basis.infinite_order, "infinite_order")
+    if basis.scaling_radius not in basis.radial_edges[1:]:
+        raise MaterialError("scaling_radius must exactly equal a radial edge")
+    if basis.scaling_angle >= math.pi / 2 or basis.infinite_order > _MAX_RADIAL_ORDER:
+        raise MaterialError("scaling requires angle < pi/2 and infinite_order <= 64")
+    if basis.gauge_radius is not None:
+        positive(basis.gauge_radius, "gauge_radius", MaterialError, reject_bool=True)
+        if (
+            basis.gauge_radius not in basis.radial_edges
+            or not basis.gauge_radius < basis.scaling_radius
+        ):
+            raise MaterialError(
+                "gauge_radius must be a radial edge strictly inside scaling_radius"
+            )
+    positive(basis.cut_energy, "cut_energy", MaterialError, reject_bool=True)
+    positive(basis.max_step_au, "max_step_au", MaterialError, reject_bool=True)
+    _text(basis.source, "basis source")
+
+
+def _coerce_floats(basis: "HaccBasis | TDCISBasis") -> None:
+    """Store a coupled-channel basis's real fields as plain floats."""
+    object.__setattr__(basis, "radial_edges", tuple(map(float, basis.radial_edges)))
+    for name in (
+        "scaling_radius",
+        "scaling_angle",
+        "decay",
+        "cut_energy",
+        "max_step_au",
+    ):
+        object.__setattr__(basis, name, float(getattr(basis, name)))
+    if basis.gauge_radius is not None:
+        object.__setattr__(basis, "gauge_radius", float(basis.gauge_radius))
+
+
 @dataclass(frozen=True)
 class HaccBasis:
     """Describe a helium haCC model and basis, a provider preset or a custom one.
@@ -340,19 +407,7 @@ class HaccBasis:
         _count(self.angular_order, "angular_order")
         if self.angular_order > _MAX_HACC_ANGULAR:
             raise MaterialError("angular_order must be <= 120")
-        self._validate_scaling()
-        if self.gauge_radius is not None:
-            positive(self.gauge_radius, "gauge_radius", MaterialError, reject_bool=True)
-            if (
-                self.gauge_radius not in self.radial_edges
-                or not self.gauge_radius < self.scaling_radius
-            ):
-                raise MaterialError(
-                    "gauge_radius must be a radial edge strictly inside scaling_radius"
-                )
-        positive(self.cut_energy, "cut_energy", MaterialError, reject_bool=True)
-        positive(self.max_step_au, "max_step_au", MaterialError, reject_bool=True)
-        _text(self.source, "basis source")
+        _absorber_and_gauge(self)
         if self.preset is not None:
             match = (
                 _PRESET_IDENTITY.fullmatch(self.preset)
@@ -368,38 +423,7 @@ class HaccBasis:
                 raise MaterialError("preset model number disagrees with ions")
             if self.gauge_radius is None:
                 raise MaterialError("a preset haCC basis requires a gauge radius")
-        object.__setattr__(self, "radial_edges", tuple(map(float, self.radial_edges)))
-        for name in (
-            "scaling_radius",
-            "scaling_angle",
-            "decay",
-            "cut_energy",
-            "max_step_au",
-        ):
-            object.__setattr__(self, name, float(getattr(self, name)))
-        if self.gauge_radius is not None:
-            object.__setattr__(self, "gauge_radius", float(self.gauge_radius))
-
-    def _validate_scaling(self) -> None:
-        """Require a complete exterior-scaling specification at a radial edge."""
-        values = (
-            self.scaling_radius,
-            self.scaling_angle,
-            self.infinite_order,
-            self.decay,
-        )
-        if any(value is None for value in values):
-            raise MaterialError("all four irECS fields must be given")
-        positive(self.scaling_radius, "scaling_radius", MaterialError, reject_bool=True)
-        positive(self.scaling_angle, "scaling_angle", MaterialError, reject_bool=True)
-        positive(self.decay, "decay", MaterialError, reject_bool=True)
-        _count(self.infinite_order, "infinite_order")
-        if self.scaling_radius not in self.radial_edges[1:]:
-            raise MaterialError("scaling_radius must exactly equal a radial edge")
-        if self.scaling_angle >= math.pi / 2 or self.infinite_order > _MAX_RADIAL_ORDER:
-            raise MaterialError(
-                "scaling requires angle < pi/2 and infinite_order <= 64"
-            )
+        _coerce_floats(self)
 
     @property
     def identity(self) -> str:  # numpydoc ignore=RT01
@@ -451,6 +475,134 @@ class HaccBasis:
 
 
 @dataclass(frozen=True)
+class TDCISBasis:
+    """Describe an argon TDCIS model and basis (research status).
+
+    Singlet time-dependent configuration-interaction singles of argon with 3s and 3p
+    holes and no spin-orbit coupling: the Hartree-Fock ground state plus one electron
+    promoted from a 3s or 3p orbital, the active electron on a radial finite-element
+    axis absorbed by infinite-range exterior complex scaling beyond
+    ``scaling_radius``. It runs on the provider's coupled-channel route, as
+    :class:`HaccBasis` does, and its current is the whole atom's. Every field is SI
+    except ``max_step_au``, an explicitly named exception that preserves the
+    provider's exact binary step ceiling in atomic units of time.
+
+    The provider has no argon preset, so every record is custom and unqualified. The
+    escaped-electron closure of the total current, which the cubic replacement
+    requires, needs a mixed gauge. The provider puts the closure sphere at the largest
+    element edge strictly below ``gauge_radius`` and needs at least two elements inside
+    that sphere, so ``gauge_radius`` must be the fourth edge or beyond. The closure
+    takes the frozen 3s and 3p orbitals to lie inside its sphere; the provider reports
+    a bound on what that neglects with every call.
+
+    Attributes
+    ----------
+    thresholds : {'experimental_holes', 'hf'}
+        Hole energies: the measured 3p and 3s ionisation thresholds, or the
+        Hartree-Fock orbital energies.
+    radial_edges : tuple of float
+        Element boundaries in m, from zero, strictly increasing.
+    radial_orders : tuple of int
+        Points per element, each 2 to 64.
+    angular_order : int
+        Largest ``l`` of the active electron, 1 to 120.
+    scaling_radius : float
+        R0 in m, exactly a nonzero radial edge, where irECS starts.
+    scaling_angle : float
+        irECS angle in rad, strictly between 0 and pi/2.
+    infinite_order : int
+        Points of the infinite element, 1 to 64.
+    decay : float
+        Positive infinite-element decay exponent in 1/m.
+    gauge_radius : float or None
+        Rg in m, a radial edge strictly inside R0: length gauge inside, velocity gauge
+        outside (the mixed gauge). ``None`` is the pure velocity-gauge control, whose
+        total current has no escaped-electron closure.
+    cut_energy : float
+        Positive spectral cut above the ground root in J.
+    max_step_au : float
+        Positive largest RK4 step in atomic units of time.
+    source : str
+        Provenance: the user's reasons for this basis.
+    preset : str or None
+        Reserved for a provider preset identity; only ``None`` is admitted.
+
+    Raises
+    ------
+    MaterialError
+        If a field is out of range, of the wrong type or inconsistent.
+
+    Examples
+    --------
+    >>> from solprop.nonlinear.tdse import TDCISBasis
+    >>> a0 = 5.29177210544e-11
+    >>> basis = TDCISBasis(
+    ...     "experimental_holes", tuple(x * a0 for x in (0.0, 1.0, 2.0, 4.0, 12.0)),
+    ...     (6, 6, 6, 6), 2, 12 * a0, 0.15, 6, 1.0 / a0, 4 * a0, 1e-16, 0.05,
+    ...     source="tiny unconverged basis",
+    ... )
+    >>> basis.label, basis.qualified
+    ('argon TDCIS (custom)', False)
+    """
+
+    thresholds: Literal["experimental_holes", "hf"]
+    radial_edges: tuple[float, ...]
+    radial_orders: tuple[int, ...]
+    angular_order: int
+    scaling_radius: float
+    scaling_angle: float
+    infinite_order: int
+    decay: float
+    gauge_radius: float | None
+    cut_energy: float
+    max_step_au: float
+    _: KW_ONLY
+    source: str
+    preset: str | None = None
+
+    def __post_init__(self) -> None:
+        """Validate the thresholds, axis, absorber, gauge and absent preset."""
+        if self.thresholds not in ("experimental_holes", "hf"):
+            raise MaterialError(
+                "TDCISBasis thresholds must be experimental_holes or hf"
+            )
+        _radial_axis(self.radial_edges, self.radial_orders)
+        _count(self.angular_order, "angular_order")
+        if self.angular_order > _MAX_HACC_ANGULAR:
+            raise MaterialError("angular_order must be <= 120")
+        _absorber_and_gauge(self)
+        if self.preset is not None:
+            raise MaterialError(
+                "TDCISBasis admits preset=None only: the provider has no argon preset"
+            )
+        _coerce_floats(self)
+
+    @property
+    def identity(self) -> str:  # numpydoc ignore=RT01
+        """SHA-256 identity of every field, tagged as an argon TDCIS basis.
+
+        Hexadecimal digest of canonical JSON with ``kind="tdcis_argon"``.
+        """
+        return canonical_digest({"kind": "tdcis_argon", **asdict(self)}, finite=True)
+
+    @property
+    def label(self) -> str:  # numpydoc ignore=RT01
+        """The model's name, with ``(custom)`` for a non-preset basis.
+
+        ``argon TDCIS (custom)``: every record is custom.
+        """
+        return "argon TDCIS (custom)"
+
+    @property
+    def qualified(self) -> bool:  # numpydoc ignore=RT01
+        """Whether the record claims a provider preset's qualification.
+
+        Always False: the provider has no argon preset.
+        """
+        return False
+
+
+@dataclass(frozen=True)
 class TDSEAtomicWindow:
     """Drive the atom only over an interval of the optical lattice (SEP 20, 4.6).
 
@@ -458,10 +610,10 @@ class TDSEAtomicWindow:
     ``-duration / 2`` and stops at the last at or before ``+duration / 2``. The drive
     and the nonlinear source are both multiplied by the same gate: a Planck taper of
     width ``taper`` inside each end, one between the tapers and zero outside. The gate
-    is the source gate of the windowed response, so a window needs the native closure,
-    whose source is gated. Dropping the field
-    outside the window is a finite-memory approximation, not a property of FFT
-    padding.
+    is the source gate of the windowed response, so a window needs a policy whose
+    source is gated: the native closure for the single-active-electron model, any
+    admitted policy of a whole-atom model. Dropping the field outside the window is a
+    finite-memory approximation, not a property of FFT padding.
 
     Attributes
     ----------
@@ -495,6 +647,59 @@ class TDSEAtomicWindow:
                 raise MaterialError(
                     "atomic window taper must be less than half its duration"
                 )
+
+
+@dataclass(frozen=True)
+class TDSEDriveBand:
+    """Low-pass the field that drives the atom, and nothing else.
+
+    Field components at wavelengths longer than ``pass_wavelength`` reach the atom
+    whole, those shorter than ``stop_wavelength`` do not reach it, and between them the
+    weight is ``cos^2(pi (omega - omega_pass) / (2 (omega_stop - omega_pass)))``. The
+    weight multiplies the lab-frame spectrum before the atom's nodal fields are
+    synthesised. The optmat Kerr term of ``optmat_cubic`` or ``optmat_complement`` is
+    formed from the whole field and the source enters every bin. The share of that
+    term which ``optmat_complement`` subtracts from the atom's current is formed from
+    the filtered field, as the atom's response is.
+
+    The band removes the part of the source that is linear in the field's own content
+    near a bound line of the atomic model, which otherwise limits the propagation step
+    when the frequency grid reaches the line. It is an approximation: the atom's
+    response to the removed components, including their linear response beyond
+    optmat's, is dropped.
+
+    Attributes
+    ----------
+    pass_wavelength : float
+        Shortest wavelength in m that reaches the atom whole, finite and positive.
+    stop_wavelength : float
+        Longest wavelength in m that does not reach the atom, finite, positive and
+        shorter than ``pass_wavelength``.
+
+    Raises
+    ------
+    MaterialError
+        If a value is non-finite, non-positive or boolean, or the stop wavelength is
+        not shorter than the pass wavelength.
+    """
+
+    pass_wavelength: float
+    stop_wavelength: float
+
+    def __post_init__(self) -> None:
+        """Validate the two wavelengths before any grid is known."""
+        for name in ("pass_wavelength", "stop_wavelength"):
+            positive(
+                getattr(self, name),
+                f"drive band {name}",
+                MaterialError,
+                reject_bool=True,
+            )
+            object.__setattr__(self, name, float(getattr(self, name)))
+        if not self.stop_wavelength < self.pass_wavelength:
+            raise MaterialError(
+                "drive band stop_wavelength must be shorter than pass_wavelength"
+            )
 
 
 @dataclass(frozen=True)
@@ -637,6 +842,13 @@ class TDSEExecution:
         Positive limit on attempted provider calls, including failures and diagnostics.
     complement : {'deterministic', 'vendor_blas'}
         Explicit provider projector arithmetic; availability is checked at preparation.
+    hacc_cache : str or None
+        Directory of the provider's haCC setup cache, which keeps the field-independent
+        order-one kernel and helium neutral between worker starts; held as a string.
+        ``None`` passes nothing, so the provider follows its own environment variable
+        ``PYRORAPTOR_HACC_CACHE`` (no cache when that is unset). haCC responses only;
+        the provider must accept a ``cache`` argument. Never part of the resume
+        identity.
     """
 
     device: Literal["cpu", "cuda", "hip"] = "cpu"
@@ -644,6 +856,7 @@ class TDSEExecution:
     max_batch_rows: int = 32
     max_atomic_calls: int | None = None
     complement: Literal["deterministic", "vendor_blas"] = "deterministic"
+    hacc_cache: str | os.PathLike[str] | None = None
 
     def __post_init__(self) -> None:
         """Validate resource limits without importing or initializing a runtime."""
@@ -651,6 +864,15 @@ class TDSEExecution:
             raise MaterialError("TDSE device must be cpu, cuda or hip")
         if self.complement not in ("deterministic", "vendor_blas"):
             raise MaterialError("TDSE complement must be deterministic or vendor_blas")
+        if self.hacc_cache is not None:
+            # A string keeps the execution record JSON-compatible in run metadata.
+            try:
+                directory = os.fspath(self.hacc_cache)
+            except TypeError:
+                directory = None
+            if not isinstance(directory, str) or not directory.strip():
+                raise MaterialError("TDSE hacc_cache must name a directory")
+            object.__setattr__(self, "hacc_cache", directory)
         _count(self.max_batch_rows, "max_batch_rows")
         for name in ("memory_limit", "max_atomic_calls"):
             value = getattr(self, name)
@@ -660,21 +882,22 @@ class TDSEExecution:
 
 @dataclass(frozen=True)
 class TDSEGasResponse:
-    """Own the complete electronic nonlinear response of scalar helium.
+    """Own the complete electronic nonlinear response of a scalar gas.
 
     Attributes
     ----------
     target : str
-        Initially ``helium`` only, in its prepared ground state.
-    basis : TDSEBasis or HaccBasis
+        ``helium`` for ``model="sae"`` and ``model="hacc"``, ``argon`` for
+        ``model="tdcis"``, in its prepared ground state.
+    basis : TDSEBasis, HaccBasis or TDCISBasis
         Fully resolved atomic specification: an SAE radial, angular, spectral-cut and
         potential record for ``model="sae"``, a haCC model and basis for
-        ``model="hacc"``.
+        ``model="hacc"``, an argon TDCIS model and basis for ``model="tdcis"``.
     max_atomic_step : float
         Positive maximum internal atomic step in s; actual subdivision is recorded.
-        For haCC it must equal ``basis.max_step_au`` in seconds within two units in
-        the last place; the provider receives ``basis.max_step_au`` itself.
-    kerr_model : {'optmat_cubic', 'tdse_shadow', 'tdse_native'}
+        For haCC and TDCIS it must equal ``basis.max_step_au`` in seconds within two
+        units in the last place; the provider receives ``basis.max_step_au`` itself.
+    kerr_model : {'optmat_cubic', 'tdse_shadow', 'tdse_native', 'optmat_complement'}
         Cubic replacement policy. The native option retains the complete native
         nonlinear current after first-order subtraction, with explicit scaling, and
         its source is always gated and edge-free (SEP 26): the remainder ``S`` is
@@ -685,14 +908,31 @@ class TDSEGasResponse:
         needs a steady-current certificate of at most 1e-10 on the lattice and band,
         checked at translation. Raw provider currents are unchanged; the cubic
         replacements are never gated.
-        haCC admits ``tdse_native`` only: the provider has no third order of its
-        closed whole-atom current.
+        haCC admits ``tdse_native`` only. Argon TDCIS admits ``optmat_cubic``, for
+        which the provider returns the third order of the closed whole-atom current,
+        and ``tdse_native``; it refuses ``tdse_shadow``. With an atomic window, the
+        TDCIS ``optmat_cubic`` remainder (the total current less its first and third
+        orders) is gated and made edge-free exactly as the native remainder is, with
+        the same certificate; optmat's cubic term itself is never gated.
+        ``optmat_complement`` (argon TDCIS only, research status) keeps the model's
+        own third order. Its polarisation is optmat's whole instantaneous term
+        ``eps0 chi3 n0 E^3``, with the cubic coefficient at the grid's reference
+        wavelength, formed from the whole field and never gated. Its current is
+        ``n0 [j_tot - j_1 - cubic_ratio eps0 chi3 d/dt E_d^3]``, gated and edge-free
+        as for ``tdse_native``: the total current less its first order and less the
+        share of optmat's term that the model already holds, for the field ``E_d``
+        the atom received (the drive after the drive band and the atomic window's
+        gate). The model supplies its third order with its own dispersion and
+        optmat the constant part that the model lacks; where the atom is not driven
+        the field sees optmat's whole term. The provider is asked for the first
+        order only, so the velocity gauge is admitted as for ``tdse_native``.
     remainder_scale : float
         Positive finite dimensionless current-remainder scale. Applied after
         subtracting the raw first-order current for ``tdse_native``, or the raw
         first- and third-order currents for the other policies. Native scale 1
         retains the unscaled nonlinearity; any other positive value is explicit.
-        haCC requires exactly 1.0: its current is already the whole atom's.
+        haCC and TDCIS require exactly 1.0: their current is already the whole
+        atom's.
     calibration : TDSECalibration
         Separate evidence identity and domain; never an implicit electron multiplier.
     sampling : TDSESampling
@@ -700,20 +940,44 @@ class TDSEGasResponse:
     cubic_scale : float or None
         Positive finite dimensionless third-order dipole scale, required only for
         ``tdse_shadow``. It is independent of ``remainder_scale``.
-    model : {'sae', 'hacc'}
-        Atomic model family, which must match the basis type.
+    cubic_ratio : float or None
+        The model's share ``r`` of optmat's cubic coefficient at the grid's reference
+        wavelength, dimensionless, finite and strictly between 0 and 1: a declared
+        number, which solprop does not measure. Required for ``optmat_complement``,
+        which subtracts ``r`` times optmat's instantaneous cubic current of the
+        field the atom received from the atom's current, and refused for every other
+        policy. Outside the atomic window the atom is not driven and nothing is
+        subtracted, so the field there sees optmat's whole cubic term. In the
+        convention of
+        ``solprop.driver.tdse_consistency.cubic_evidence``, whose ``kappa_3`` is
+        optmat's coefficient over the model's, ``r = 1 / kappa_3``. Recorded in a
+        descriptor and in run metadata whether set or not, as every new
+        configuration field is; the descriptor schema that added it is version 6.
+    model : {'sae', 'hacc', 'tdcis'}
+        Atomic model family, which must match the basis type and the target.
     atomic_window : TDSEAtomicWindow, 'auto' or None
         Interval of the optical lattice the atom is driven over. ``"auto"``
         resolves to ``None`` (the full lattice) for SAE and to
-        ``TDSEAtomicWindow()`` (the requested duration, 5 fs tapers) for haCC.
-        An explicit ``None`` selects the full lattice for haCC too.
+        ``TDSEAtomicWindow()`` (the requested duration, 5 fs tapers) for haCC and
+        TDCIS. An explicit ``None`` selects the full lattice for them too. SAE admits
+        a window with ``tdse_native`` only.
+    drive_band : TDSEDriveBand or None
+        Low-pass of the field that drives the atom; ``None`` drives it with the whole
+        field. Argon TDCIS with ``optmat_cubic`` or ``optmat_complement`` only, whose
+        optmat Kerr term keeps the whole field. With ``optmat_complement`` the
+        model's own share of the third order and the share subtracted for it both
+        come from the filtered field, so a component beyond the stop sees optmat's
+        whole Kerr term.
+        Recorded in a descriptor and in run metadata whether set or not, as every
+        new configuration field is; the descriptor schema that added it is
+        version 6.
     consistency : TDSEConsistency
-        Policy of the haCC weak-field linear check; only the default is admitted
-        for SAE. Never part of a descriptor, identity or resume key.
+        Policy of the haCC and TDCIS weak-field linear check; only the default is
+        admitted for SAE. Never part of a descriptor, identity or resume key.
     """
 
     target: str
-    basis: TDSEBasis | HaccBasis
+    basis: TDSEBasis | HaccBasis | TDCISBasis
     max_atomic_step: float
     kerr_model: TDSEKerrModel
     remainder_scale: float
@@ -721,8 +985,10 @@ class TDSEGasResponse:
     sampling: TDSESampling
     _: KW_ONLY
     cubic_scale: float | None = None
+    cubic_ratio: float | None = None
     model: TDSEModel = "sae"
     atomic_window: TDSEAtomicWindow | Literal["auto"] | None = "auto"
+    drive_band: TDSEDriveBand | None = None
     consistency: TDSEConsistency = field(
         default=TDSEConsistency(), metadata={"record": False}
     )
@@ -736,10 +1002,9 @@ class TDSEGasResponse:
         positive(
             self.remainder_scale, "remainder_scale", MaterialError, reject_bool=True
         )
-        if self.kerr_model not in ("optmat_cubic", "tdse_shadow", "tdse_native"):
-            raise MaterialError("unknown TDSE Kerr model")
-        if isinstance(self.basis, HaccBasis):
-            self._validate_hacc(self.basis)
+        self._validate_policy()
+        if isinstance(self.basis, HaccBasis | TDCISBasis):
+            self._validate_whole_atom(self.basis)
         elif self.consistency != TDSEConsistency():
             raise MaterialError("the consistency check applies to haCC responses only")
         if self.kerr_model == "tdse_shadow":
@@ -748,8 +1013,22 @@ class TDSEGasResponse:
             positive(self.cubic_scale, "cubic_scale", MaterialError, reject_bool=True)
         elif self.cubic_scale is not None:
             raise MaterialError("cubic_scale is available only for tdse_shadow")
+        self._validate_cubic_ratio()
         self._resolve_window()
         self._require_native_window()
+        if self.drive_band is not None:
+            if not isinstance(self.drive_band, TDSEDriveBand):
+                raise MaterialError("drive_band must be a TDSEDriveBand record or None")
+            if self.model != "tdcis" or self.kerr_model not in (
+                "optmat_cubic",
+                "optmat_complement",
+            ):
+                raise MaterialError(
+                    "a drive band is available for model='tdcis' with "
+                    "kerr_model='optmat_cubic' or 'optmat_complement' only: the "
+                    "native control would take its whole cubic response from the "
+                    "filtered field"
+                )
         if isinstance(self.basis, TDSEBasis):
             order = 1 if self.kerr_model == "tdse_native" else 3
             if self.basis.lmax < order:
@@ -761,17 +1040,22 @@ class TDSEGasResponse:
 
     def _validate_records(self) -> None:
         """Require the target, model and the record types each model needs."""
-        if self.target != "helium":
-            raise MaterialError("TDSEGasResponse initially supports helium only")
-        if self.model not in ("sae", "hacc"):
-            raise MaterialError("TDSE model must be sae or hacc")
+        if self.model not in _TARGETS:
+            raise MaterialError("TDSE model must be sae, hacc or tdcis")
+        if self.target != _TARGETS[self.model]:
+            raise MaterialError(
+                "TDSEGasResponse supports helium (sae, hacc) and argon (tdcis) only: "
+                f"model={self.model!r} requires target={_TARGETS[self.model]!r}"
+            )
         if not isinstance(self.calibration, TDSECalibration):
             raise MaterialError(
                 "TDSEGasResponse requires a basis and calibration record"
             )
-        expected = TDSEBasis if self.model == "sae" else HaccBasis
+        expected = {"sae": TDSEBasis, "hacc": HaccBasis, "tdcis": TDCISBasis}[
+            self.model
+        ]
         if not isinstance(self.basis, expected):
-            if isinstance(self.basis, (TDSEBasis, HaccBasis)):
+            if isinstance(self.basis, (TDSEBasis, HaccBasis, TDCISBasis)):
                 raise MaterialError(
                     f"model={self.model!r} requires a {expected.__name__}, "
                     f"not a {type(self.basis).__name__}"
@@ -784,24 +1068,71 @@ class TDSEGasResponse:
         if not isinstance(self.consistency, TDSEConsistency):
             raise MaterialError("consistency must be a TDSEConsistency record")
 
-    def _validate_hacc(self, basis: HaccBasis) -> None:
-        """Apply the whole-atom rules of SEP 20 section 5.1 to a haCC response."""
-        if self.kerr_model != "tdse_native":
+    def _validate_policy(self) -> None:
+        """Require a known Kerr policy, and argon TDCIS for the complement."""
+        if self.kerr_model not in (
+            "optmat_cubic",
+            "tdse_shadow",
+            "tdse_native",
+            "optmat_complement",
+        ):
+            raise MaterialError("unknown TDSE Kerr model")
+        if self.kerr_model == "optmat_complement" and self.model != "tdcis":
+            raise MaterialError(
+                f"model={self.model!r} refuses kerr_model='optmat_complement': the "
+                "complement of the model's own third order is available for "
+                "model='tdcis' only"
+            )
+
+    def _validate_cubic_ratio(self) -> None:
+        """Require the declared cubic share of ``optmat_complement``, and only there."""
+        if self.kerr_model != "optmat_complement":
+            if self.cubic_ratio is not None:
+                raise MaterialError(
+                    "cubic_ratio is available only for optmat_complement"
+                )
+            return
+        if self.cubic_ratio is None:
+            raise MaterialError("optmat_complement requires cubic_ratio")
+        positive(self.cubic_ratio, "cubic_ratio", MaterialError, reject_bool=True)
+        if not self.cubic_ratio < 1:
+            raise MaterialError(
+                "cubic_ratio must be less than 1: it is the model's share of optmat's "
+                f"cubic coefficient, got {self.cubic_ratio!r}"
+            )
+
+    def _validate_whole_atom(self, basis: HaccBasis | TDCISBasis) -> None:
+        """Apply the whole-atom rules of SEP 20 section 5.1 to a haCC or TDCIS model."""
+        name = "haCC" if isinstance(basis, HaccBasis) else "TDCIS"
+        if isinstance(basis, HaccBasis) and self.kerr_model != "tdse_native":
             raise MaterialError(
                 f"haCC refuses kerr_model={self.kerr_model!r}: the provider has no "
                 "third order of the closed whole-atom current; use tdse_native"
             )
-        # Exactly one: the closed current already counts both electrons of one atom
+        if self.kerr_model == "tdse_shadow":
+            raise MaterialError(
+                "TDCIS refuses kerr_model='tdse_shadow': use optmat_cubic (the cubic "
+                "replacement) or tdse_native"
+            )
+        if self.kerr_model == "optmat_cubic" and basis.gauge_radius is None:
+            raise MaterialError(
+                "TDCIS in the velocity gauge (gauge_radius=None) refuses "
+                "kerr_model='optmat_cubic': the cubic replacement subtracts the third "
+                "order of the closed total current, and the velocity gauge has no "
+                "escaped-electron closure; use a mixed gauge or tdse_native"
+            )
+        # Exactly one: the closed current already counts every electron of one atom
         # (SEP 20 section 4.2). nextafter(1.0, 2.0) is refused as well.
         if self.remainder_scale != 1.0:
             raise MaterialError(
-                "haCC requires remainder_scale == 1.0: its current is the whole "
+                f"{name} requires remainder_scale == 1.0: its current is the whole "
                 "atom's, so an electron-count multiplier has no meaning"
             )
         step = basis.max_step_au * AU_TIME
         if abs(self.max_atomic_step - step) > 2 * math.ulp(step):
             raise MaterialError(
-                f"haCC max_atomic_step must be basis.max_step_au in seconds ({step!r})"
+                f"{name} max_atomic_step must be basis.max_step_au in seconds "
+                f"({step!r})"
             )
 
     def _resolve_window(self) -> None:
@@ -810,18 +1141,34 @@ class TDSEGasResponse:
         if isinstance(window, str):
             if window != "auto":
                 raise MaterialError("atomic_window must be a record, 'auto' or None")
-            resolved = TDSEAtomicWindow() if self.model == "hacc" else None
+            resolved = TDSEAtomicWindow() if self.whole_atom else None
             object.__setattr__(self, "atomic_window", resolved)
         elif window is not None and not isinstance(window, TDSEAtomicWindow):
             raise MaterialError("atomic_window must be a record, 'auto' or None")
 
     def _require_native_window(self) -> None:
-        """Require the native closure of a window, whose gate is the source gate."""
-        if self.atomic_window is not None and self.kerr_model != "tdse_native":
+        """Require the native closure of an SAE window, whose gate is the source gate.
+
+        A whole-atom model's Kerr policies are admitted above; each has a gated
+        remainder.
+        """
+        if (
+            self.atomic_window is not None
+            and self.kerr_model != "tdse_native"
+            and not self.whole_atom
+        ):
             raise MaterialError(
                 "an atomic window requires kerr_model='tdse_native': the window's "
                 "gate is the gate of the native source"
             )
+
+    @property
+    def whole_atom(self) -> bool:  # numpydoc ignore=RT01
+        """Whether the model is a coupled-channel one whose current is the whole atom's.
+
+        True for ``model="hacc"`` and ``model="tdcis"``, False for ``model="sae"``.
+        """
+        return self.model != "sae"
 
     @property
     def traits(self) -> ResponseTraits:  # numpydoc ignore=RT01

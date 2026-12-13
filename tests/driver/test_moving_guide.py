@@ -79,6 +79,7 @@ from solprop.output.hdf5 import check_cache, read_resume_state
 from solprop.output.memory import MemoryOutput
 from solprop.output.records import ModeRecord
 from solprop.processing.modal import (
+    ReferenceTables,
     _plane_reference,
     _plane_rule,
     electric_field,
@@ -192,9 +193,15 @@ def test_a_moving_guide_runs_ten_steps_end_to_end_and_records_its_path(
     assert sampling is not None and sampling.path is not None
     # The field accessors rebuild a plane on its own modes at its own nodes, which
     # the reconstruction tests below check against a constant guide of that shape.
-    tables = general_modal_route(
-        kinked, grin_grid(), z_max=LENGTH, omega_reference=float(grin_grid().omega0)
-    ).tables
+    tables = ReferenceTables(
+        general_modal_route(
+            kinked,
+            grin_grid(),
+            z_max=LENGTH,
+            omega_reference=float(grin_grid().omega0),
+        ).tables,
+        None,
+    )
     nodes = path_rule(kinked.field_provider, sampling.nodes, LENGTH).weights.size
     assert electric_field(run, tables=tables, plane=-1, guide=kinked).shape == (
         nodes,
@@ -1042,10 +1049,12 @@ def kinked_run(kinked):
         simulation.settings, absorber=None, boundary_check=None
     )
     run = cast("MemoryOutput", simulation.run(progress="none"))
-    tables = general_modal_route(
+    route = general_modal_route(
         kinked, grid, z_max=LENGTH, omega_reference=float(grid.omega0)
-    ).tables
-    return run, tables
+    )
+    # A moving guide's route rebuilds no one reference: it is solved at each plane.
+    assert route.reference() is None
+    return run, ReferenceTables(route.tables, None)
 
 
 def test_a_moving_guide_s_reference_is_rebuilt_along_its_path(kinked, kinked_run):
@@ -1059,13 +1068,14 @@ def test_a_moving_guide_s_reference_is_rebuilt_along_its_path(kinked, kinked_run
 
 
 def _constant_reference(radius):
-    """Return a constant guide of one radius and its reference tables."""
+    """Return a constant guide of one radius and its rebuilt E/H reference."""
     grid = grin_grid()
     constant = grin_taper(radius, kerr=True)
-    tables = general_modal_route(
+    reference = general_modal_route(
         constant, grid, z_max=LENGTH, omega_reference=float(grid.omega0)
-    ).tables
-    return constant, tables
+    ).reference()
+    assert reference is not None
+    return constant, reference
 
 
 def test_a_moving_guide_s_plane_is_reconstructed_on_that_plane_s_own_modes(
@@ -1087,7 +1097,9 @@ def test_a_moving_guide_s_plane_is_reconstructed_on_that_plane_s_own_modes(
     radius = float(kinked_radius()(np.array([MID]))[0])
     _, reference = _constant_reference(radius)
     moved = path_rule(kinked.field_provider, kinked.sampling.nodes, MID)
-    np.testing.assert_array_equal(moved.xy, reference.node_xy[0])
+    np.testing.assert_array_equal(moved.xy, reference.node_xy)
+    # The entrance's own modes, solved again there as any plane's are.
+    start = _plane_reference(tables, kinked, 0.0)
     amplitudes = np.sum(run.fields("fft")[index], axis=1)
     rounding = 64 * np.finfo(float).eps
     for accessor, stored in (
@@ -1098,13 +1110,13 @@ def test_a_moving_guide_s_plane_is_reconstructed_on_that_plane_s_own_modes(
             run, tables=tables, z=MID, analytic=True, convention="fft", guide=kinked
         )
         expected = analytic_field(
-            grid, np.einsum("qcmw,mw->qcw", getattr(reference, stored)[0], amplitudes)
+            grid, np.einsum("qcmw,mw->qcw", getattr(reference, stored), amplitudes)
         )
         scale = float(np.max(np.abs(expected)))
         # One solve and one contraction on each side, in the same order: rounding.
         np.testing.assert_allclose(rebuilt, expected, rtol=0, atol=rounding * scale)
         entrance = analytic_field(
-            grid, np.einsum("qcmw,mw->qcw", getattr(tables, stored)[0], amplitudes)
+            grid, np.einsum("qcmw,mw->qcw", getattr(start, stored), amplitudes)
         )
         moved_by = float(np.max(np.abs(entrance - expected))) / scale
         record_property(f"{stored}_entrance_departure", moved_by)
@@ -1145,9 +1157,7 @@ def test_a_moving_guide_s_reconstructed_flux_integrates_to_its_physical_energy(
     index = int(np.argmin(np.abs(run["z"] - position)))
     radius = float(kinked_radius()(np.array([position]))[0])
     _, reference = _constant_reference(radius)
-    bound = _gram_departure(
-        (reference.electric[0], reference.magnetic[0]), reference.weights[0]
-    )
+    bound = _gram_departure((reference.electric, reference.magnetic), reference.weights)
     record_property("gram_departure", bound)
     flux = reconstructed_flux(run, tables=tables, plane=index, guide=kinked)
     integrated = float(np.sum(flux)) * float(grid.dt)

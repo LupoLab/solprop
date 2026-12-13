@@ -132,6 +132,7 @@ STATISTIC_IDS: Mapping[str, int] = {
             "fwhm_r",
             "zdw",
             *ON_AXIS_PLASMA_STATISTICS,
+            "edge_energy",
         )
     )
 }
@@ -220,10 +221,12 @@ ADMITTED_GENERAL_STATISTICS = (
     "fwhm_t",
     "fwhm_t_outer",
     "zdw",
+    "edge_energy",
 )
 """The statistics it evaluates on a general modal basis: functionals of ``a.H W a``,
-where the metric is constant on each of its intervals, and the channels'
-zero-dispersion wavelength."""
+where the metric is constant on each of its intervals, the channels'
+zero-dispersion wavelength, and the energy each channel holds in its own edge band
+(SEP 55), which reads the state itself."""
 
 _ROUTES = {"modal": 0, "spatial": 1, "general": 2}
 _ADMITTED: dict[str, frozenset[str]] = {
@@ -645,6 +648,7 @@ def _shape(
         "energy_window": (n_windows, modes, pol),
         "peak_power": (modes,),
         "zdw": (modes,),
+        "edge_energy": (modes,),
         "peak_power_window": (n_windows, modes),
         "beam_radius": (2,),
         "species_ionisation": (species, nodes),
@@ -1117,6 +1121,7 @@ def lower(
         "n_absorbed": len(ABSORBED_CHANNELS),
         "root": None,
         "spectral_prefactor": 0.0,
+        "edges": np.empty(0),
         "profiles": [None, None, None],
         "widths": 0,
         "width_x": np.empty(0),
@@ -1233,6 +1238,10 @@ def lower(
             )
     if route == "general":
         plan["root"] = _root_table(problem)
+        if "edge_energy" in asked:
+            plan["edges"] = np.ascontiguousarray(
+                spec.edge_bands, dtype=np.float64
+            ).reshape(-1)
         if "spectral_flux" in asked:
             if grid is None:
                 msg = "the spectral flux needs the time grid at construction"

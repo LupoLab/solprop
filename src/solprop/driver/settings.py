@@ -342,6 +342,15 @@ class SimulationSettings(Displayed):
         :func:`solprop.spatial.physical_evanescent_rate` gives the rate at which the
         grid's non-propagating content decays physically. Refused without a spatial
         grid; a replayed step it would overflow is refused at translation.
+    nonlinear_aperture : float or None
+        The angle from the axis in rad, in ``(0, pi/2]`` and in the medium, beyond
+        which a free-space run's nonlinear source is switched off smoothly, zero at
+        grazing incidence, so that no column's source exceeds
+        ``9 / (8 cos(nonlinear_aperture))`` times the axial one (the
+        [free-space model](../guide/free-space/model.md)). ``None``, the default,
+        keeps :data:`solprop.spatial.NONLINEAR_APERTURE` (45 degrees);
+        ``math.pi / 2`` keeps the exact prefactor on every propagating column.
+        Refused without a spatial grid; a spatial run records it at its default too.
     spatial_absorber : solprop.boundaries.SpatialAbsorber, False or None
         The transverse boundary of a free-space run (SEP 40). ``None``, the default,
         is ``SpatialAbsorber(real_space=False)``: a wall or a wrap at the grid's
@@ -365,6 +374,14 @@ class SimulationSettings(Displayed):
         when light reaches the edge, and the energy the temporal collar removed at the
         end. The default :class:`~solprop.monitor.BoundaryCheck` warns at a field-error
         budget of 1e-3 and stops at ten times it; ``None`` watches nothing.
+    index_planes : float or None
+        The interval between the phase planes of a transverse index profile, in m,
+        finite and positive (SEP 57); ``None``, the default, takes a fortieth of the
+        guide's shortest ray period (``z_p / 20`` for a parabola). A spacing above
+        twice that is refused. The run records the lattice it lays out. Read only
+        beside a profile, whose run steps with ``RungeKutta()`` by default on every
+        grid, and whose ``LowStorageRungeKutta()`` takes the lattice's intervals as
+        its schedule when none is given.
 
     Raises
     ------
@@ -423,9 +440,11 @@ class SimulationSettings(Displayed):
     fields: FieldsChoice = "all"
     field_planes: Sequence[int] = ()
     evanescent_rate: float | None = None
+    nonlinear_aperture: float | None = None
     spatial_absorber: SpatialAbsorber | Literal[False] | None = None
     adiabatic_accuracy: AdiabaticAccuracy | None = None
     boundary_check: BoundaryCheck | None = DEFAULT_BOUNDARY_CHECK
+    index_planes: float | None = None
     _default_integrator: Multistep | RungeKutta | None = dataclasses.field(
         default=None, repr=False, compare=False
     )
@@ -574,6 +593,19 @@ class SimulationSettings(Displayed):
             )
         if self.tdse_execution is not None:
             _admit_tdse_execution(self)
+        if self.index_planes is not None and not (
+            math.isfinite(self.index_planes) and self.index_planes > 0
+        ):
+            msg = f"index_planes must be finite and positive, got {self.index_planes!r}"
+            raise DriverError(msg, parameter="index_planes")
+        if self.nonlinear_aperture is not None and not (
+            0.0 < self.nonlinear_aperture <= math.pi / 2
+        ):
+            msg = (
+                "nonlinear_aperture must be an angle in (0, pi/2] rad, got "
+                f"{self.nonlinear_aperture!r}"
+            )
+            raise DriverError(msg, parameter="nonlinear_aperture")
         # The annotation refuses another integrator first wherever the annotations are
         # checked at run time, as in the test suite.
         if not isinstance(
@@ -912,9 +944,13 @@ def _admit_low_storage(
 
     The march replays a prescribed schedule, lands on its edges and accepts every
     step, so it needs a schedule and has no interpolated planes. Every registered
-    backend executes it (:data:`LOW_STORAGE_BACKENDS`).
+    backend executes it (:data:`LOW_STORAGE_BACKENDS`). A run with a transverse index
+    profile replays its lattice's intervals when no schedule is given (SEP 57); the
+    settings learn that they belong to one when a route adopts them, so the schedule
+    is required only then.
     """
-    if settings.schedule is None:
+    guided = settings._route is not None and settings._route.endswith(" guide")
+    if settings.schedule is None and settings._route is not None and not guided:
         msg = (
             f"the {integrator.name} march replays a prescribed schedule; pass "
             "schedule=FixedSchedule.uniform(...), or step adaptively with RungeKutta()"
@@ -1168,7 +1204,9 @@ def _scheme(settings: SimulationSettings) -> AbsorberScheme:
     return cast("AbsorberScheme", str(settings.absorber_scheme))
 
 
-def _spatial_settings(settings: SimulationSettings, route: str) -> SimulationSettings:
+def _spatial_settings(
+    settings: SimulationSettings, route: str, *, guided: bool = False
+) -> SimulationSettings:
     """Give a spatial run's settings the route's defaults (SEP 37, SEP 21).
 
     - Returns: `settings`, reading the route's row of
@@ -1180,7 +1218,14 @@ def _spatial_settings(settings: SimulationSettings, route: str) -> SimulationSet
       are interpolated). Settings that already belong to a route, this one or another
       (settings copied from a modal run, for a comparison), keep what that route
       resolved and are returned as they are.
+    - ``guided``: the medium has a transverse index profile, whose row of the table
+      is the grid's own with ``" guide"`` appended (SEP 57). Settings carried from
+      the same grid without a profile take that row.
     """
+    if guided:
+        route = f"{route} guide"
+        if settings._route == route.removesuffix(" guide"):
+            return dataclasses.replace(settings, _route=route)
     if settings._route is not None:
         return settings
     return dataclasses.replace(settings, _route=route)
@@ -1223,9 +1268,8 @@ def _boundary(
 def default_collar(grid: TimeGrid) -> Absorber:
     """Return a route's default absorbing boundaries on a grid (SEP 21).
 
-    :func:`solprop.boundaries.absorber` at its defaults, spectral-only when the grid
-    leaves too little room outside the request for a temporal collar to taper
-    (``collar_fraction=0`` and no rounding slack).
+    :func:`solprop.boundaries.absorber` at its defaults, spectral-only on a periodic
+    grid (``collar_fraction=0``), which has no temporal collar.
 
     Parameters
     ----------

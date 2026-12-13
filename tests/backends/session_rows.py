@@ -110,6 +110,7 @@ from backends.spatial_cases import LENGTH as RADIAL_LENGTH
 from backends.spatial_cases import make_problem as radial_problem
 from general_parity import conditioning, nonlinear_scale, problem_for, scaled_case
 from general_parity import source_bound as general_source_bound
+from legacy_geometry import ON_THE_DEFAULT_ENVELOPE
 from march_bounds import FIXED_ORDER, march_bound
 from parity_ladder import Built, Row
 from solprop.backends.numpy_ref import NumpyRefBackend
@@ -1189,6 +1190,7 @@ def _spatial_rows() -> tuple[Row, ...]:
             build=partial(radial, family),
             switch_off=without_kerr,
             rungs={"steps": parity()},
+            expect=ON_THE_DEFAULT_ENVELOPE if family == "envelope" else {},
         )
         for family in ("envelope", "field_analytic")
     )
@@ -1212,6 +1214,7 @@ def _spatial_rows() -> tuple[Row, ...]:
             build=partial(cartesian, mode, collar=collar, noisy=noisy),
             switch_off=without_kerr,
             rungs={"steps": parity(transverse="columns")},
+            expect=ON_THE_DEFAULT_ENVELOPE,
         )
         for mode in MODES
         for collar in (False, True)

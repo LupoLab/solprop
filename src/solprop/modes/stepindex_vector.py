@@ -395,7 +395,9 @@ class StepIndexProvider(Displayed):
 
     A returned :class:`~solprop.modes.vector.ModalSample` is always fully valid:
     an unsupported channel is refused by name rather than masked out, so
-    ``valid`` is all ``True`` in every sample this provider returns.
+    ``valid`` is all ``True`` in every sample this provider returns. It is not a
+    :class:`~solprop.modes.vector.PartialModalProvider`, so a guide of it refuses
+    such a channel under either ``cutoff`` (SEP 55, #976).
 
     Attributes
     ----------

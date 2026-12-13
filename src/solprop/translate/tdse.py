@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Define the provider-free host contract for the helium TDSE response.
+"""Define the provider-free host contract for the TDSE response.
 
 The seam holds immutable descriptors and owning SI arrays; the driver owns the optional
 native runtime, stable row chunks and transactional call reservations. No physical
@@ -16,6 +16,7 @@ subtraction, calibration or density factor is applied here.
   :class:`TDSEResult` responses and charging calls through :class:`AtomicCallBudget`
   and :class:`AtomicCallLedger`.
 - :func:`waveform_identity` hashes host waveforms for diagnostic reuse.
+- :func:`drive_band_weight` is the spectral weight of a response's drive band.
 
 The manual page is ``docs/guide/media/tdse.md``; the binding is
 ``docs/dev/kernel-contract.md`` section 6.
@@ -34,6 +35,7 @@ from jaxtyping import Bool, Float
 
 from solprop._identity import canonical_json, text_digest
 from solprop._ownership import frozen_copy, hold
+from solprop.constants import C
 from solprop.exceptions import (
     BackendError,
     ResponseBudgetError,
@@ -50,10 +52,12 @@ from solprop.grid import (
 )
 from solprop.nonlinear.tdse import (
     HaccBasis,
+    TDCISBasis,
     TDSEAtomicWindow,
     TDSEBasis,
     TDSECalibration,
     TDSEConsistency,
+    TDSEDriveBand,
     TDSEGasResponse,
     TDSEKerrModel,
     TDSEModel,
@@ -70,6 +74,7 @@ __all__ = [
     "TDSEDescriptor",
     "TDSEPurpose",
     "TDSEResult",
+    "drive_band_weight",
     "lattice_times",
     "refine_response_grid",
     "resolve_atomic_window",
@@ -106,10 +111,18 @@ def refine_response_grid(grid: TimeGrid, sampling: TDSESampling) -> FieldGrid:
     Raises
     ------
     TranslationError
-        If an envelope or an inconsistent grid is supplied.
+        If an envelope, a periodic or an inconsistent grid is supplied.
     """
     if not isinstance(grid, FieldGrid):
         raise TranslationError("TDSE response sampling requires a FieldGrid")
+    if grid.periodic:
+        # The atom is switched on by the temporal collar, which a periodic window
+        # (collar_fraction=0) does not have; its state is time-ordered from the window's
+        # start, so a response that wraps around the window has no meaning.
+        raise TranslationError(
+            "a TDSE response needs a temporal collar to switch the atom on; give the "
+            "grid collar_fraction > 0 (collar_fraction=0 is a periodic window)"
+        )
     grid.validate()
     if sampling.refinement == 1:
         return grid
@@ -299,13 +312,16 @@ def resolve_atomic_window(
     )
 
 
-def _basis_from_json(values: Mapping[str, object]) -> TDSEBasis | HaccBasis:
-    """Rebuild either basis type from its primitive record."""
+def _basis_from_json(
+    values: Mapping[str, object],
+) -> TDSEBasis | HaccBasis | TDCISBasis:
+    """Rebuild a basis of any type from its primitive record."""
     basis = dict(values)
-    if basis.pop("kind", None) == "hacc_helium":
+    kind = basis.pop("kind", None)
+    if kind in _WHOLE_ATOM_KINDS:
         for name in ("radial_edges", "radial_orders"):
             basis[name] = tuple(cast("list[object]", basis[name]))
-        return HaccBasis(**cast("dict[str, Any]", basis))
+        return _WHOLE_ATOM_KINDS[kind](**cast("dict[str, Any]", basis))
     for name in ("radial_edges", "radial_orders", "cuts"):
         basis[name] = tuple(cast("list[object]", basis[name]))
     return TDSEBasis(**cast("dict[str, Any]", basis))
@@ -317,7 +333,8 @@ def _response_from_json(encoded: str) -> TDSEGasResponse:
     calibration = dict(record["calibration"])
     for name in ("wavelength_range", "limitations"):
         calibration[name] = tuple(calibration[name])
-    window = record.get("atomic_window")
+    window = record["atomic_window"]
+    band = record["drive_band"]
     return TDSEGasResponse(
         **{
             **record,
@@ -325,31 +342,55 @@ def _response_from_json(encoded: str) -> TDSEGasResponse:
             "calibration": TDSECalibration(**calibration),
             "sampling": TDSESampling(**record["sampling"]),
             "atomic_window": None if window is None else TDSEAtomicWindow(**window),
+            "drive_band": None if band is None else TDSEDriveBand(**band),
             "consistency": TDSEConsistency(),
         }
     )
 
 
-DESCRIPTOR_SCHEMA = "solprop.tdse-descriptor.v5"
+_WHOLE_ATOM_KINDS: dict[object, type[HaccBasis] | type[TDCISBasis]] = {
+    "hacc_helium": HaccBasis,
+    "tdcis_argon": TDCISBasis,
+}
+"""The ``kind`` tag of each coupled-channel basis record."""
+
+DESCRIPTOR_SCHEMA = "solprop.tdse-descriptor.v6"
 """The one TDSE descriptor schema solprop writes and reads.
 
 Its response record carries every field of the response but the consistency policy:
 ``model`` and ``atomic_window`` (``null`` for the full lattice), with a ``kind``-tagged
-haCC basis. Version 5 is SEP 26's version-4 layout without the ``source_filter`` key:
+haCC (``hacc_helium``) or argon TDCIS (``tdcis_argon``) basis, ``cubic_ratio``
+(``null`` unless the policy is ``optmat_complement``) and ``drive_band`` (``null``
+without a band). Version 6 is version 5 with ``cubic_ratio`` and ``drive_band``
+required; version 5 was SEP 26's version-4 layout without the ``source_filter`` key:
 the source form follows from ``kerr_model``, the native closure's source being always
 the edge-free gated one. Earlier versions are not read.
 """
 
 
+_NATIVE_REMAINDER = ("tdse_native", "optmat_complement")
+"""The policies whose current source is the native remainder, of provider order one."""
+
+
+def _shadow_order(kerr_model: str) -> int:
+    """Return the highest shadow order a policy subtracts from the total current.
+
+    - Returns: 1 for the native remainder, 3 for a cubic replacement.
+    """
+    return 1 if kerr_model in _NATIVE_REMAINDER else 3
+
+
 def _response_record(response: TDSEGasResponse) -> dict[str, object]:
     """Return a response's primitive descriptor record.
 
-    - Returns: the response record; the consistency policy never enters it.
+    - Returns: the response record with every field at its value, set or not;
+      the consistency policy never enters it.
     """
     record = asdict(response)
     del record["consistency"]
-    if isinstance(response.basis, HaccBasis):
-        record["basis"] = {"kind": "hacc_helium", **record["basis"]}
+    for kind, basis in _WHOLE_ATOM_KINDS.items():
+        if isinstance(response.basis, basis):
+            record["basis"] = {"kind": kind, **record["basis"]}
     return record
 
 
@@ -361,8 +402,10 @@ def _validate_schema(encoded: str) -> None:
         raise TranslationError(
             f"unsupported TDSE descriptor schema; only {DESCRIPTOR_SCHEMA} is read"
         )
-    if not {"model", "atomic_window"} <= response.keys():
-        raise TranslationError("TDSE descriptor records model and atomic_window")
+    if not {"model", "atomic_window", "cubic_ratio", "drive_band"} <= response.keys():
+        raise TranslationError(
+            "TDSE descriptor records model, atomic_window, cubic_ratio and drive_band"
+        )
     _validated_collar(configuration)
     if configuration["lattice"]["tail_policy"] != "unchanged":
         raise TranslationError("TDSE raw-current tail_policy must remain unchanged")
@@ -470,13 +513,15 @@ class TDSEDescriptor:
         False: preparation must satisfy the provider's removed-component check.
 
     Every descriptor has the one schema :data:`DESCRIPTOR_SCHEMA`: the complete
-    response record (``model``, a ``kind``-tagged haCC basis and ``atomic_window``), the
-    exact SI collar breakpoints in ``lattice.time_collar``, ``lattice.atomic_window``
-    when a window is set (its gate replacing the collar), and, for haCC, the pinned
-    ``setup`` record of SEP 20 section 6.2. Raw atomic histories retain
-    ``tail_policy="unchanged"``. A native descriptor's source is gated and edge-free
-    (:attr:`gated`); its gate is admitted by the steady-current certificate when the
-    problem is validated.
+    response record (``model``, a ``kind``-tagged haCC or TDCIS basis,
+    ``atomic_window``, ``cubic_ratio`` and ``drive_band``), the exact
+    SI collar breakpoints in ``lattice.time_collar``,
+    ``lattice.atomic_window`` when a window is set (its gate replacing the collar),
+    and, for haCC and TDCIS, the pinned ``setup`` record of SEP 20 section 6.2. Raw
+    atomic histories retain ``tail_policy="unchanged"``. The source of a descriptor
+    with the native remainder (:attr:`native_remainder`), or of one with an atomic
+    window, is gated and edge-free (:attr:`gated`); its gate is admitted by the
+    steady-current certificate when the problem is validated.
     """
 
     configuration_json: str = field(repr=False)
@@ -511,7 +556,7 @@ class TDSEDescriptor:
             response = configuration["response"]
             lattice = configuration["lattice"]
             setup = configuration["setup"]
-            order = 1 if response_spec.kerr_model == "tdse_native" else 3
+            order = _shadow_order(response_spec.kerr_model)
             outputs = (
                 "full" if response_spec.kerr_model == "tdse_shadow" else "total_current"
             )
@@ -519,6 +564,7 @@ class TDSEDescriptor:
                 raise TranslationError(
                     "TDSE model requires a different order/output policy"
                 )
+            _check_drive_band(response_spec, lattice["reference_wavelength"])
             window = _resolved_window(
                 response_spec, lattice["samples"], lattice["spacing"]
             )
@@ -530,7 +576,7 @@ class TDSEDescriptor:
                 )
             expected_setup = (
                 _hacc_setup()
-                if response_spec.model == "hacc"
+                if response_spec.whole_atom
                 else _setup(
                     lattice["samples"] if window is None else window.samples,
                     lattice["spacing"],
@@ -578,11 +624,30 @@ class TDSEDescriptor:
     def gated(self) -> bool:  # numpydoc ignore=RT01
         """Whether the source is gated and edge-free (SEP 26).
 
-        True for the native closure, whose remainder current is gated by the
-        window or grid collar with the edge term removed; False for the cubic
-        replacements, whose sources are never gated.
+        True for the native remainder (:attr:`native_remainder`), which is gated by
+        the window or grid collar with the edge term removed, and for a cubic
+        replacement with an atomic window (argon TDCIS with ``optmat_cubic``), whose
+        remainder is gated by the window in the same way; False for a cubic
+        replacement on the full lattice. An optmat cubic term itself is never gated.
         """
-        return self.kerr_model == "tdse_native"
+        return self.native_remainder or self.atomic_window is not None
+
+    @property
+    def native_remainder(self) -> bool:  # numpydoc ignore=RT01
+        """Whether the current source is the total current less its first order alone.
+
+        True for ``tdse_native`` and ``optmat_complement``, whose provider order is
+        one; False for the policies that subtract the third order as well.
+        """
+        return self.kerr_model in _NATIVE_REMAINDER
+
+    @property
+    def whole_atom(self) -> bool:  # numpydoc ignore=RT01
+        """Whether the model is a coupled-channel one whose current is the whole atom's.
+
+        True for haCC and TDCIS, False for SAE.
+        """
+        return self.response.whole_atom
 
     @property
     def model(self) -> TDSEModel:  # numpydoc ignore=RT01
@@ -681,19 +746,20 @@ class TDSEDescriptor:
             standard lattice.
         """
         grid.validate()
-        order = 1 if response.kerr_model == "tdse_native" else 3
+        order = _shadow_order(response.kerr_model)
         outputs: Literal["full", "total_current"] = (
             "full" if response.kerr_model == "tdse_shadow" else "total_current"
         )
         window = _resolved_window(response, grid.n_to, grid.dt_fine)
+        _check_drive_band(response, grid.reference_wavelength)
         if (
-            window is not None or response.kerr_model == "tdse_native"
+            window is not None or response.kerr_model in _NATIVE_REMAINDER
         ) and not np.array_equal(grid.t_fine, lattice_times(grid.n_to, grid.dt_fine)):
             raise TranslationError(
                 "an atomic window or a gated native source requires the standard "
                 "fine response lattice"
             )
-        if response.model == "hacc":
+        if response.whole_atom:
             setup = _hacc_setup()
         else:
             setup = _setup(
@@ -740,6 +806,20 @@ class TDSEDescriptor:
             time_origin=float(grid.t_fine[0]),
             max_atomic_step=response.max_atomic_step,
             **asdict(_setup_fields(response.model, setup)),
+        )
+
+
+def _check_drive_band(response: TDSEGasResponse, reference_wavelength: float) -> None:
+    """Require a drive band to pass the lattice's reference wavelength whole.
+
+    - ``reference_wavelength``: the response grid's reference wavelength in m.
+    """
+    band = response.drive_band
+    if band is not None and not band.pass_wavelength < reference_wavelength:
+        raise TranslationError(
+            "the drive band's pass_wavelength must be shorter than the grid's "
+            f"reference wavelength ({reference_wavelength!r} m): the band is a "
+            "low-pass above the driving field"
         )
 
 
@@ -840,6 +920,33 @@ def _gate_from_json(encoded: str) -> Float[np.ndarray, " n_to"] | None:
     lattice = json.loads(encoded)["lattice"]
     gate = window.gate_values(lattice_times(lattice["samples"], lattice["spacing"]))
     return hold(gate)
+
+
+def drive_band_weight(
+    band: TDSEDriveBand, omega: Float[np.ndarray, " n_omega"]
+) -> Float[np.ndarray, " n_omega"]:
+    """Return the spectral weight of a drive band on angular-frequency bins.
+
+    Parameters
+    ----------
+    band : TDSEDriveBand
+        Pass and stop wavelengths of the field that drives the atom.
+    omega : numpy.ndarray
+        Angular frequencies in rad/s; the weight depends on their magnitude.
+
+    Returns
+    -------
+    numpy.ndarray
+        Dimensionless weights in ``[0, 1]``: one up to the pass frequency, zero from
+        the stop frequency, and ``cos^2`` of a quarter period between them.
+    """
+    low = 2 * math.pi * C / band.pass_wavelength
+    high = 2 * math.pi * C / band.stop_wavelength
+    position = np.clip((np.abs(omega) - low) / (high - low), 0.0, 1.0)
+    weight: Float[np.ndarray, " n_omega"] = np.cos(0.5 * math.pi * position) ** 2
+    # cos(pi/2) is 6e-17 in floating point; the stop band is exactly zero.
+    weight[position == 1.0] = 0.0
+    return weight
 
 
 def waveform_identity(fields: Float[np.ndarray, "n_nodes n_to"]) -> str:

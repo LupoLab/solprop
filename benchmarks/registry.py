@@ -38,6 +38,9 @@ SETS = (
     "advanced",
     "backend-exercise",
     "sep47",
+    "sep55",
+    "sep57",
+    "general-envelope",
 )
 TRACKING = "tracking"
 STEPPERS = ("default", "multistep", "multistep-interaction", "rk")
@@ -210,27 +213,31 @@ class Case:
         }
 
 
+# Revision 2 of the envelope-grid cases (gnlse_raman_shock, gnlse_soliton,
+# argon_blueshift_envelope and the Kerr beams): the default envelope oversampling
+# (ffac 4) doubles the nonlinear response's fine grid. Their costs are revision 1's
+# until the next release run measures them.
 _TRACKED = (
     Case(
         "gnlse_raman_shock",
-        1,
+        2,
         ("tracking", "mode-averaged"),
         "prop_gnlse",
         "gnlse",
         0.15,
-        (1, 16384, 16384),
+        (1, 16384, 32768),
         "Dudley, Genty and Coen, Rev. Mod. Phys. 78, 1135 (2006), section III: "
         "50 fs FWHM",
         cost=(49.9, 69.0),
     ),
     Case(
         "gnlse_soliton",
-        1,
+        2,
         ("tracking", "mode-averaged"),
         "prop_gnlse",
         "gnlse",
         1.3278075458959397,
-        (1, 3072, 3072),
+        (1, 3072, 6144),
         "docs/introduction/tutorials/plot_02_soliton.py; one soliton period, noiseless",
         cost=(0.79, 0.80),
     ),
@@ -282,12 +289,12 @@ _TRACKED = (
     ),
     Case(
         "argon_blueshift_envelope",
-        1,
+        2,
         ("tracking", "modal-capillary"),
         "prop_capillary",
         "capillary",
         0.2,
-        (1, 1728, 1728),
+        (1, 1728, 3456),
         "argon_blueshift on the envelope grid",
         cost=(2.38, 2.62),
     ),
@@ -349,12 +356,12 @@ _TRACKED = (
     # work of a longer schedule.
     Case(
         "kerr_beam_384",
-        1,
+        2,
         ("tracking", "free-space"),
         "prop_free",
         "kerr",
         2e-6,
-        (384, 384, 750, 750),
+        (384, 384, 750, 1500),
         "fused-silica Kerr beam, four fixed RK4IP steps",
         widths=("production",),
         planes=1,
@@ -364,12 +371,12 @@ _TRACKED = (
     ),
     Case(
         "kerr_beam_192",
-        1,
+        2,
         ("tracking", "free-space"),
         "prop_free",
         "kerr",
         2e-6,
-        (192, 192, 384, 384),
+        (192, 192, 384, 768),
         "fused-silica Kerr beam, four fixed RK4IP steps",
         widths=("1",),
         planes=1,
@@ -464,7 +471,7 @@ _FREE = (
         "prop_free",
         "kerr",
         3e-6,
-        (768, 768, 750, 750),
+        (768, 768, 750, 1500),
         "fused-silica Kerr beam, fixed RK4IP steps",
         planes=1,
         fields="planes",
@@ -487,7 +494,7 @@ _FREE = (
         "prop_planar",
         "spatial",
         0.05,
-        (2, 32, 384, 384),
+        (2, 32, 384, 768),
         "two-mode Ar slab",
     ),
     Case(
@@ -559,14 +566,14 @@ _EXERCISES = tuple(
             "vector_raman",
             "prop_capillary",
             2e-4,
-            (1, 2, 192, 192),
+            (1, 2, 192, 384),
             "the vector Raman tutorial's circular pump and delayed probe",
         ),
         (
             "envelope_plasma",
             "prop_capillary",
             8e-6,
-            (1, 1, 256, 256),
+            (1, 1, 256, 512),
             "docs/tutorials/capillaries/plot_05_envelope_plasma.py",
         ),
         (
@@ -591,13 +598,13 @@ _EXERCISES = tuple(
             (2, 1, 576, 1152),
             "trapezoid plasma",
         ),
-        ("noise", "prop_gnlse", 1e-3, (1, 1, 1536, 1536), "modified-noise fibre"),
-        ("dense_output", "prop_gnlse", 1.0, (1, 1, 1024, 1024), "dense output"),
+        ("noise", "prop_gnlse", 1e-3, (1, 1, 1536, 3072), "modified-noise fibre"),
+        ("dense_output", "prop_gnlse", 1.0, (1, 1, 1024, 2048), "dense output"),
         (
             "absorber_schemes",
             "prop_gnlse",
             1e-3,
-            (1, 1, 1536, 1536),
+            (1, 1, 1536, 3072),
             "split-step absorber",
         ),
         (
@@ -611,7 +618,7 @@ _EXERCISES = tuple(
             "far_field_stats",
             "prop_free",
             1e-3,
-            (224, 64, 160, 160),
+            (224, 64, 160, 320),
             "docs/tutorials/free_space/plot_07_far_field_statistics.py",
         ),
     )
@@ -625,7 +632,7 @@ _SESSION = {
     "interface": "prop_gnlse",
     "builder": "session",
     "length": 0.016,
-    "dimensions": (1, 3072, 3072),
+    "dimensions": (1, 3072, 6144),
     "planes": 2,
 }
 _SEP47 = (
@@ -719,9 +726,124 @@ _SEP47 = (
     ),
 )
 
+# SEP 55 section 6.2: the graded-index use case at the scale its first phase is held
+# to. The step controller, not the declared dz_max of a tenth of the self-imaging
+# period, sets the step here: about 3.1 um (long) and 12 um (wide) on solprop 0.4.x,
+# measured on an AMD EPYC 7763. Each length is about ten such steps, the window the
+# SEP's target is measured on; the grid keeps the collar of the 10 cm run
+# (benchmarks.guides.grin_use_case).
+_SEP55 = (
+    Case(
+        "grin_long",
+        1,
+        ("sep55",),
+        "prop_waveguide",
+        "advanced",
+        3.1e-5,
+        (2, 81920, 163840),
+        "SEP 55 section 6.2 long: 26 um GRIN core, two LP0m channels, 40 ps window",
+        widths=("production",),
+        planes=2,
+    ),
+    Case(
+        "grin_wide",
+        1,
+        ("sep55",),
+        "prop_waveguide",
+        "advanced",
+        1.2e-4,
+        (7, 12288, 24576),
+        "SEP 55 section 6.2 wide: 100 um GRIN core, seven LP0m channels, 6 ps window",
+        widths=("production",),
+        planes=2,
+    ),
+)
+
+# SEP 57 section 6.3: a graded-index fibre on a free-space grid, each case beside its
+# twin without the profile on the same fixed schedule of ten intervals of z_p / 20
+# (30.8 um), the use case's beam and time grids (benchmarks.index_profiles).
+_SEP57_STEP = 3.0784839315733195e-05
+_SEP57_SHAPES = {
+    "index_radial": (200, 81920, 163840),
+    "index_cartesian_128": (128, 128, 12288, 24576),
+    "index_cartesian_128_envelope": (128, 128, 27648, 55296),
+    "index_cartesian_128_envelope_raman": (128, 128, 27648, 55296),
+}
+_SEP57 = (
+    *(
+        Case(
+            f"{name}{twin}",
+            1,
+            ("sep57",),
+            "prop_free",
+            "guide",
+            10 * _SEP57_STEP,
+            shape,
+            "SEP 57 section 6.3: the fibre of section 2, ten intervals"
+            + (", no profile" if twin else ""),
+            planes=1,
+            step=_SEP57_STEP,
+            fields="planes",
+        )
+        for name, shape in _SEP57_SHAPES.items()
+        for twin in ("", "_plain")
+    ),
+    Case(
+        "index_radial_taper",
+        1,
+        ("sep57",),
+        "prop_free",
+        "guide",
+        10 * _SEP57_STEP,
+        (200, 81920, 163840),
+        "SEP 57 section 6.3: the radial case on a radius taper",
+        planes=1,
+        step=_SEP57_STEP,
+        fields="planes",
+    ),
+)
+
+# #208: each SEP 55 case on its envelope grid, and the field grid's like-for-like twin
+# with the same analytic-signal cubic at the smallest oversampling (ffac 2.2), over the
+# same length (benchmarks.guides.GRIN_TWINS).
+_TWIN_LABELS = {
+    "envelope": "envelope grid, analytic cubic",
+    "analytic": "field grid at ffac 2.2, analytic cubic",
+}
+_TWIN_SIZES = {
+    "grin_long": {"envelope": (27648, 55296), "analytic": (55296, 55296)},
+    "grin_wide": {"envelope": (4096, 8192), "analytic": (9216, 9216)},
+}
+_SEP55_TWINS = tuple(
+    Case(
+        f"{case.name}_{twin}",
+        1,
+        ("general-envelope",),
+        case.interface,
+        case.builder,
+        case.length,
+        (case.dimensions[0], *sizes),
+        f"{case.source}; {_TWIN_LABELS[twin]}",
+        widths=case.widths,
+        planes=case.planes,
+    )
+    for case in _SEP55
+    for twin, sizes in _TWIN_SIZES[case.name].items()
+)
+
 CASES = {
     case.name: case
-    for case in (*_TRACKED, *_MODAL, *_FREE, *_ADVANCED, *_EXERCISES, *_SEP47)
+    for case in (
+        *_TRACKED,
+        *_MODAL,
+        *_FREE,
+        *_ADVANCED,
+        *_EXERCISES,
+        *_SEP47,
+        *_SEP55,
+        *_SEP57,
+        *_SEP55_TWINS,
+    )
 }
 CASES["smoke"] = Case(
     "smoke",
@@ -730,7 +852,7 @@ CASES["smoke"] = Case(
     "prop_gnlse",
     "smoke",
     1e-4,
-    (1, 192, 192),
+    (1, 192, 384),
     "a short noiseless fibre for testing the runner; not a workload",
     planes=2,
 )

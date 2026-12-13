@@ -114,7 +114,7 @@ def test_hacc_run_records_model_window_consistency_and_ledger(fake, cache, windo
     assert output.metadata is not None
     assert output.metadata.schema_version == SCHEMA_VERSION == 3
     descriptor = json.loads(plain(output.metadata.tdse)["configuration_json"])
-    assert descriptor["schema"] == "solprop.tdse-descriptor.v5"
+    assert descriptor["schema"] == "solprop.tdse-descriptor.v6"
     assert descriptor["response"]["model"] == "hacc"
     assert descriptor["response"]["basis"]["preset"] == preset_basis(1).preset
     record = _execution(output)

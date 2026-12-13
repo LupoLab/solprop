@@ -1,0 +1,6 @@
+ModalReference: the E/H reference of a general guide
+  frequencies: 4, 4 inside the band
+  z:           0 m
+  channels:    1
+  nodes:       30
+  gauge:       analytic-real-transverse

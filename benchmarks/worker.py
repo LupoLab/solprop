@@ -646,6 +646,8 @@ def measure(
     simulation = build(configuration)
     problem = simulation.translate()
     construction = time.perf_counter() - started
+    # The process's peak so far, at each boundary: the peak's phase is then known.
+    peak_construction = peak_rss()
     single = CASES[configuration["case"]].workload == "run"
     started = time.perf_counter()
     # SOLPROP_BENCH_NODE_BUDGET reaches the backend through its options, on a build
@@ -672,6 +674,7 @@ def measure(
         else None
     )
     backend_seconds = time.perf_counter() - started
+    peak_backend = peak_rss()
     retention = (
         field_retention(
             _before_request(problem) if request is None else request,
@@ -725,6 +728,8 @@ def measure(
             "warmup_seconds": warmup,
             "repetitions": repetitions,
             "peak_rss_bytes": peak_rss(),
+            "peak_rss_construction_bytes": peak_construction,
+            "peak_rss_backend_bytes": peak_backend,
             # The run's workspace stays allocated, so the drop in free memory from
             # before construction to after the warm-up is what the run holds.
             "device_bytes": None

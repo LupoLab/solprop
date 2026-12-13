@@ -40,6 +40,7 @@ What each decomposition represents, and what it assumes:
 | [planar, uniform in y](#planar-hollow-guides-uniform-in-y) | `SlabMode` rows, TE and TM separate | real matrix projection on a slab Gauss(–Kronrod) rule in x, one y node of unit width | field truncated at the plates; one wall pair in $n_{\rm eff}$ | uniform in y |
 | [line free space](#line-free-space-x-only) | $k_x$ columns, one $k_y = 0$ | 1-D FFT: the Cartesian FFT with $n_y = 1$ | periodic in x; absorbing collar in x when an absorber is declared | uniform in y |
 | [planar, resolved in y](#planar-guides-resolved-in-y) | `(p, k_y)` columns, the slab channel fastest | slab rule's real matrix projection in x times an FFT in y | field truncated at the plates, one wall pair per channel; periodic in y with an absorbing collar | one polarisation family, constant gap and media |
+| [a guide on a free-space grid](#a-guide-on-a-free-space-grid) | the grid's own columns | the grid's own transform; phase planes in real space along z | the grid's own | scalar: a weak, continuous profile, $\Delta f \le 0.01$ |
 | [radial and azimuthal](#radial-and-azimuthal-free-space-considered-not-built) | considered, not built | | | |
 
 How each is reached, and where it runs:
@@ -775,6 +776,41 @@ is $n_{\rm modes}\,n_y$ columns and $n_x n_y$ nodes per time sample.
 settings=...)` and `Simulation.from_planar`; `numpy_ref` and native CPU
 execute it, native within derived bounds of `numpy_ref`.
 
+## A guide on a free-space grid
+
+```{figure} ../figures/guide_on_grid.svg
+:width: 100%
+:alt: A radial grid of 24 nodes with a graded-index core of radius a marked; beneath, the index profile and a beam on the nodes.
+
+A parabolic core on the radial grid's own nodes: no mode table, and light beyond the
+guide's aperture reaches the grid's edge as in uniform free space.
+```
+
+A radial, Cartesian or line grid carries a weak, continuous transverse index profile on
+its medium (`SpatialMedium(..., profile=)`): a graded-index fibre or slab, or a taper of
+one. The state stays the grid's own columns, so every mode the grid resolves propagates,
+bound or not, with no mode table and no cut-off rule, and any launch the grid resolves can
+be made.
+
+**Expansion.** The grid's own. The profile is no basis: its local wavenumber difference
+$U = k(\sqrt{1 - 2\Delta f} - 1)$ is applied as a phase multiplication in real space at
+planes on a lattice along z, and a small windowed obliquity remainder is carried in the
+stages ([the model](../free-space/model.md#a-transverse-index-profile)).
+
+**Boundary.** The grid's own. Light a mode loses below its cut-off, and whatever the
+launch puts beyond the guide's aperture, spreads into the cladding and is removed at the
+edge as in uniform free space; the collar's design check propagates through the guide.
+
+**Assumes.** Each Cartesian component obeys the scalar one-way equation; the vector term
+of the guide is neglected, as the `LP` modes neglect it; the contrast is at most 0.01 and
+the profile continuous with its gradient (a step index is refused). A radial grid takes a
+round profile only.
+
+**Cost.** The grid's, plus two transverse transforms and a multiplication at each plane,
+one and a half planes an interval, and the remainder's own pass in every stage on a
+Cartesian grid. The step is at most the lattice's interval, $z_p/20$ for a parabola. See
+[guides on a grid](../free-space/guides.md).
+
 ## Radial and azimuthal free space: considered, not built
 
 ```{figure} ../figures/radial_azimuthal.svg
@@ -851,3 +887,7 @@ assumes no more.
 12. **A planar guide whose beam does something in y** — self-focusing, break-up, a
     finite height: the [hybrid planar grid](#planar-guides-resolved-in-y), in J. Cost:
     $n_{\rm modes}\times(6h+6)$ per y sample plus $n_y\log n_y$ per mode.
+13. **A graded-index fibre with many modes, an offset or tilted launch, light past
+    cut-off, or a taper**: [a guide on a free-space grid](#a-guide-on-a-free-space-grid).
+    Cost: the grid's, with steps no longer than the lattice's interval; the general
+    route stays the right one for a few channels whose dispersion must be exact.

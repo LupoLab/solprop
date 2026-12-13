@@ -244,10 +244,11 @@ def test_an_occupied_band_the_target_cannot_hold_is_refused_or_reported():
 
 def test_a_band_crop_on_the_same_lattice_removes_what_it_reports():
     source = envelope(limits=(500e-9, 1.6e-6))
-    # Equal dt and window, a different short-wavelength limit: one lattice whose
-    # active band no longer holds the pulse's blue wing.
+    # Equal fine dt and window, a different short-wavelength limit: one lattice whose
+    # active band no longer holds the pulse's blue wing. The fine dt is the one to
+    # match: the coarse dt of an oversampled grid is a multiple of it.
     target = EnvelopeGrid.from_limits(
-        1.0, 800e-9, (850e-9, 1.6e-6), 1e-12, dt=source.dt
+        1.0, 800e-9, (850e-9, 1.6e-6), 1e-12, dt=source.dt_fine
     )
     assert np.array_equal(target.omega, source.omega)
     plane = plane_of(gaussian(), source)
@@ -281,7 +282,7 @@ def test_a_band_crop_on_the_same_lattice_removes_what_it_reports():
 def test_a_band_crop_on_the_same_lattice_zeroes_the_nodal_fields_too(magnetic):
     source = envelope(limits=(500e-9, 1.6e-6))
     target = EnvelopeGrid.from_limits(
-        1.0, 800e-9, (850e-9, 1.6e-6), 1e-12, dt=source.dt
+        1.0, 800e-9, (850e-9, 1.6e-6), 1e-12, dt=source.dt_fine
     )
     spectra = np.ones((2, 3, source.n_omega), complex)
     nodal = NodalField(

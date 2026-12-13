@@ -202,14 +202,17 @@ text { font-family: Inter, "Helvetica Neue", Helvetica, Arial, sans-serif; fill:
 <text x="900.0" y="377.0" font-size="12" class="bold">error_norm</text>
 <text x="908.0" y="392.5" font-size="12" class="dim">the embedded difference, reduced in</text>
 <text x="908.0" y="408.0" font-size="12" class="dim">index order</text>
-<text x="900.0" y="423.5" font-size="12" class="bold">apply_hard_mask</text>
-<text x="908.0" y="439.0" font-size="12" class="dim">active_mask, once per accepted step</text>
-<text x="900.0" y="454.5" font-size="12" class="bold">apply_temporal_rate</text>
-<text x="908.0" y="470.0" font-size="12" class="dim">the split-step absorber, when</text>
-<text x="908.0" y="485.5" font-size="12" class="dim">absorber_scheme is that</text>
-<text x="900.0" y="501.0" font-size="12" class="bold">absorber_term</text>
-<text x="908.0" y="516.5" font-size="12" class="dim">the in-stage absorber, masked to the</text>
-<text x="908.0" y="532.0" font-size="12" class="dim">active band</text>
+<text x="900.0" y="423.5" font-size="12" class="bold">band_mask</text>
+<text x="908.0" y="439.0" font-size="12" class="dim">active_mask; each channel's row of</text>
+<text x="908.0" y="454.5" font-size="12" class="dim">channel_mask on the general route</text>
+<text x="900.0" y="470.0" font-size="12" class="bold">apply_hard_mask</text>
+<text x="908.0" y="485.5" font-size="12" class="dim">band_mask, once per accepted step</text>
+<text x="900.0" y="501.0" font-size="12" class="bold">apply_temporal_rate</text>
+<text x="908.0" y="516.5" font-size="12" class="dim">the split-step absorber, when</text>
+<text x="908.0" y="532.0" font-size="12" class="dim">absorber_scheme is that</text>
+<text x="900.0" y="547.5" font-size="12" class="bold">absorber_term</text>
+<text x="908.0" y="563.0" font-size="12" class="dim">the in-stage absorber, masked to</text>
+<text x="908.0" y="578.5" font-size="12" class="dim">band_mask</text>
 <text x="32" y="1022.0" font-size="12" class="dim">Per step: 6 stages, 12 modal batched FFTs and 6 node-chunk FFT pairs for Raman, one controller decision, one accept pass, one hard-mask multiply. Steps land on save planes</text>
 <text x="32" y="1037.5" font-size="12" class="dim">and hard kinks (ADR-009).</text>
 </svg>

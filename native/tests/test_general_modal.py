@@ -294,7 +294,7 @@ def _parity_bound(case: Case, reference: ComplexArray, linear: ComplexArray) -> 
     tables = case.problem.transform.modal_tables
     assert tables is not None
     n_to = case.problem.grids.n_to
-    components = int(tables.electric.shape[2])
+    components = tables.n_components
     nodes = int(tables.region_index.size)
     modes = case.problem.shape[0]
     delayed = case.problem.responses.regional_responses
@@ -367,7 +367,7 @@ def test_the_run_repeats_to_rounding_and_the_ledger_is_the_routes(
     assert float(np.max(np.abs(second - first))) <= bound
     tables = case.problem.transform.modal_tables
     assert tables is not None
-    components = int(tables.electric.shape[2])
+    components = tables.n_components
     nodes = int(tables.region_index.size)
     n_to = case.problem.grids.n_to
     chunk = min(

@@ -39,7 +39,7 @@ from solprop.spatial import (
     spatial_energy,
     spatial_intensity,
 )
-from solprop.stats.catalogue import CATALOGUE, PROFILE_STATISTICS
+from solprop.stats.catalogue import CATALOGUE, PROFILE_STATISTICS, StatDefinition
 from solprop.stats.definitions import (
     _power_half_width,
     _window_masks,
@@ -108,6 +108,22 @@ def _zdw_or_nan(
             stacklevel=3,
         )
     return values
+
+
+def _table_of(entry: StatDefinition, spec: StatsSpec) -> np.ndarray | None:
+    """Return the spec's table a statistic reads, or ``None`` for one that reads none.
+
+    The spectral windows of a windowed statistic, refused when there are none, and the
+    edge bands of ``edge_energy`` (SEP 55), which the spec itself requires.
+    """
+    if "windows" in entry.requires:
+        if spec.n_windows == 0:
+            msg = f"the {entry.name!r} statistic needs at least one energy window"
+            raise OutputError(msg)
+        return spec.energy_windows
+    if "edges" in entry.requires:
+        return spec.edge_bands
+    return None
 
 
 def collect(
@@ -220,11 +236,10 @@ def collect(
             raise OutputError(msg)
         elif entry.evaluate is not None and entry.metric:
             values[name] = entry.evaluate(grid, field, metric=metric)
-        elif entry.evaluate is not None and "windows" in entry.requires:
-            if spec.n_windows == 0:
-                msg = f"the {name!r} statistic needs at least one energy window"
-                raise OutputError(msg)
-            values[name] = entry.evaluate(grid, field, spec.energy_windows)
+        elif (
+            entry.evaluate is not None and (table := _table_of(entry, spec)) is not None
+        ):
+            values[name] = entry.evaluate(grid, field, table)
         elif entry.evaluate is not None:
             values[name] = entry.evaluate(grid, field)
         elif entry.backend:

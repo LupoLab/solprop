@@ -3153,7 +3153,7 @@ void GeneralWorkspace::adams_exponential_accept(const double dz, const std::size
   if (!masked)
     split_step(dz, advanced_);
   const bool compensated = adams_trial_compensated_;
-  const auto active = active_mask_;
+  const auto active = column_mask();
   const auto advanced = advanced_;
   const auto states = adams_states_;
   const auto rates = adams_rates_;
@@ -3168,7 +3168,7 @@ void GeneralWorkspace::adams_exponential_accept(const double dz, const std::size
         const auto first = (task % blocks) * adams_block;
         const auto last = first + adams_block < n ? first + adams_block : n;
         for (std::size_t index = first; index < last; ++index) {
-          if (masked && active(index) == 0U)
+          if (masked && active(column, index) == 0U)
             advanced(column, index) = Complex{};
           store(free, column, index) = source(column, index);
           if (compensated) {

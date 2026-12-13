@@ -285,6 +285,17 @@ def metadata_for(
             "inverse_scale": geometry.inverse_scale,
             "window": geometry.window,
             "absorber_rate": geometry.absorber_rate,
+            # A transverse index profile as the kernels read it, and its lattice of
+            # phase planes (SEP 57): recorded on every spatial run, None at their
+            # default, so a resume with another profile or spacing is refused.
+            "index_profile": geometry.profile,
+            "index_lattice": None
+            if request.lattice is None
+            else request.lattice.record(),
+            # A taper's adiabatic certificate, Lambda (SEP 57 section 4.7).
+            "index_variation": None
+            if request.profile_path is None
+            else request.profile_path.variation,
             "flux_model": "scalar-axial-admittance",
             "flux_plan": flux_record(flux_of(problem.route)),
         }

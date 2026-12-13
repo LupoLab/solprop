@@ -56,7 +56,12 @@ from solprop.processing.axes import (
     grid_of,
     spatial_grid_of,
 )
-from solprop.processing.modal import _checked_tables, _plane_rule, _spectra
+from solprop.processing.modal import (
+    ReferenceTables,
+    _checked_tables,
+    _plane_rule,
+    _spectra,
+)
 from solprop.recipe import Recipe
 from solprop.spatial import (
     SpatialFlux,
@@ -66,7 +71,7 @@ from solprop.spatial import (
 )
 from solprop.translate.coupled import ModalMetricTables, metric_at
 from solprop.translate.flux import flux_from_record
-from solprop.translate.modal_tables import ModalTransformTables
+from solprop.translate.general import GeneralModalRoute
 from solprop.translate.spatial import axial_admittance
 
 __all__ = ["PLANE_TOLERANCE", "FluenceMap", "field_plane", "fluence_map"]
@@ -417,11 +422,9 @@ def _general_parts(
         msg = "source= carries no general modal guide"
         raise ProcessingError(msg)
     try:
-        checked = _checked_tables(
-            metadata,
-            cast("ModalTransformTables", _source_part(general, "tables")),
-            guide,
-        )
+        route = cast("GeneralModalRoute", general)
+        _checked_tables(metadata, route.tables, guide)
+        checked = ReferenceTables(route.tables, route.reference())
         # The E/H synthesis is electric_field's and magnetic_field's, admitted by
         # that name on every general basis.
         electric, magnetic, _ = _spectra(
