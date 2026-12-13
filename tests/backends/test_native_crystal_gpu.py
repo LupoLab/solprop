@@ -1,0 +1,129 @@
+# SPDX-FileCopyrightText: 2026 John C. Travers and contributors
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""The crystal route's parity rows on a device build of native (SEP 8 V-P2, note 2).
+
+The catalogue's crystal rows (``backends/crystal_rows.py``), rung by rung against
+``numpy_ref`` through ``parity_ladder.check``, as ``test_parity_catalogue.py`` runs them
+on a CPU build, with the same bounds: :func:`backends.crystal_rows.field_bound` goes
+through ``bounds.ladder_bound``, which on a device build takes the larger of the CPU
+budget and the predeclared device envelope (``bounds.fft_bound`` per evaluation). A
+device build refuses the crystal route by name until V-P2 has passed on a device
+(SEP 8 section 6.9); this module lifts that refusal through the backend's private
+switch, for its own tests only.
+
+The line's and the plane's rows state their node chunk (seven, leaving a remainder);
+one more row runs the 9 x 12 plane with the chunk left automatic, which a device build
+plans through ``solprop_native._device.device_node_chunk`` (the plane wave has one node,
+so its rows' automatic chunk is that node).
+
+Every rung's residual, bound and ratio is printed as it is measured, so that a run's
+log (``pytest -rP``, which shows a passing test's output) is the record of the device's
+numbers, and each is a property of the test's report (``--junitxml``); a failing rung's
+are in its failure too.
+"""
+
+import dataclasses
+from functools import partial
+
+import pytest
+
+import parity_ladder
+from backends import crystal_rows
+from backends.crystal_cases import CrystalVariant
+from bounds import device_backend
+from parity_ladder import Built, Reading, Row
+
+pytestmark = pytest.mark.gpu
+
+solprop_native = pytest.importorskip("solprop_native")
+native_backend = pytest.importorskip("solprop_native.backend")
+
+
+def _automatic_built(case: CrystalVariant) -> Built:
+    """Return the row's build with its node chunk left to the backend's plan."""
+    return dataclasses.replace(crystal_rows.built(case), options=None)
+
+
+def automatic_row() -> Row:
+    """Return the 9 x 12 plane with both terms at ``n_to / n_t = 4``, chunk automatic.
+
+    Its premises are its chunked twin's on the same problem (the explicit chunk put
+    back for the check of them), and the chunk is left automatic.
+    """
+    twin = next(
+        row
+        for row in crystal_rows.rows()
+        if row.id == "crystal cartesian 9x12 chi2+kerr n_to/n_t 4"
+    )
+    case = crystal_rows.case_of(twin)
+    premises = crystal_rows.premises(case)
+
+    def holds(built: Built) -> bool:
+        chunked = dataclasses.replace(built, options=crystal_rows.options(case.kind))
+        return built.options is None and premises(chunked)
+
+    holds.__name__ = "the case's premises hold, its chunk automatic"
+    return dataclasses.replace(
+        twin,
+        id=f"{twin.id} automatic chunk",
+        build=partial(_automatic_built, case),
+        expect={"": holds},
+    )
+
+
+def device_rows() -> tuple[Row, ...]:
+    """Return the catalogue's crystal rows and the automatic-chunk row."""
+    return (*crystal_rows.rows(), automatic_row())
+
+
+@pytest.fixture
+def crystal_on_device(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Skip without a device build; on one, lift the backend's refusal of the route."""
+    if device_backend("native") == "none":
+        pytest.skip("the installed solprop-native build has no accelerator backend")
+    monkeypatch.setattr(native_backend, "_CRYSTAL_ON_DEVICE", True)
+
+
+def _printed(row_id: str, record_property):
+    """Return a :class:`parity_ladder.Reading` maker that prints and records each."""
+
+    def make(rung: str, measured: float, bound: float, guard=None) -> Reading:
+        guarded = "unguarded" if guard is None else f"guard {guard:.3g} bounds"
+        print(  # noqa: T201 - the device's record
+            f"{row_id} | {rung}: residual {measured:.3e}, bound {bound:.3e}, "
+            f"ratio {measured / bound:.3e}, {guarded}"
+        )
+        record_property(rung, {"residual": measured, "bound": bound, "guard": guard})
+        return Reading(rung, measured, bound, guard)
+
+    return make
+
+
+@pytest.mark.parametrize("row", [pytest.param(row, id=row.id) for row in device_rows()])
+def test_every_rung_agrees_with_the_reference_on_a_device(
+    row: Row,
+    crystal_on_device: None,
+    monkeypatch: pytest.MonkeyPatch,
+    record_property,
+) -> None:
+    del crystal_on_device
+    info = solprop_native.build_info()
+    built = row.build()
+    backend = solprop_native.NativeBackend(
+        built.problem, built.run_request, grid=built.grid, options=built.options
+    )
+    try:
+        metadata = backend.metadata()
+    finally:
+        backend.close()
+    print(  # noqa: T201 - the device's record
+        f"{row.id} | build {info.device_backend} {info.device_arch}, node chunk "
+        f"{metadata['node_chunk']} ({metadata['node_chunk_rule']} rule)"
+    )
+    # Each rung's reading printed as the check makes it, so that a rung that passes
+    # beside one that fails is in the log too.
+    monkeypatch.setattr(parity_ladder, "Reading", _printed(row.id, record_property))
+    readings = parity_ladder.check(solprop_native.NativeBackend, row)
+    assert {reading.rung for reading in readings} == set(row.rungs)
