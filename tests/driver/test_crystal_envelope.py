@@ -80,6 +80,7 @@ from solprop.stats.catalogue import CRYSTAL_ENVELOPE_REFUSED, crystal_refusal
 from solprop.stepper import FixedSchedule, PIController
 from solprop.translate.crystal_assembly import assemble_crystal
 from solprop.translate.crystal_envelope import (
+    KERR_HARMONIC_GROUPS,
     carrier_lattice,
     carrier_samples,
     collar_qualifies,
@@ -914,6 +915,25 @@ def test_report_prints_the_shift():
     ).crystal_report()
     assert named.left_out == ()
     assert _rows(named)["left out"] == "The run has no boundary monitor."
+    # The default names with energy windows are statistics the settings name, not
+    # the defaults: the report does not say the defaults left anything out.
+    windows = StatsSpec(
+        names=ENVELOPE_DEFAULTS, energy_windows=np.array([[1e15, 3e15]])
+    )
+    windowed = _envelope(settings=_settings(stats=windows)).crystal_report()
+    assert windowed.left_out == ()
+    assert _rows(windowed)["left out"] == "The run has no boundary monitor."
+
+
+def test_the_skipped_row_names_bin_zero_where_the_support_ends_on_it():
+    # At h = 2 l the doubly conjugated group's support ends on bin 0, which the mask
+    # diagnostic weighs at one quarter, so the row says its share leaves that bin
+    # out; one bin lower the support ends below zero, weighed 0, and the row does
+    # not.
+    name = KERR_HARMONIC_GROUPS[1]
+    text = crystal_route._skipped_text(name, 10, 20)
+    assert text.endswith("leaves out its part at bins 0 to 0.")
+    assert "leaves out" not in crystal_route._skipped_text(name, 10, 19)
 
 
 SKIPPED_SENTENCE = (

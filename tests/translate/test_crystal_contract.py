@@ -34,6 +34,7 @@ from backends.crystal_cases import (
     make_crystal_problem,
     make_envelope_crystal_problem,
 )
+from bounds import EPS
 from envelope_grids import twin_envelope_grid
 from solprop import fourier
 from solprop._ownership import hold
@@ -56,6 +57,7 @@ from solprop.translate import crystal
 from solprop.translate.chebyshev import PiecewiseChebyshev
 from solprop.translate.crystal_assembly import assemble_crystal
 from solprop.translate.crystal_envelope import (
+    LATTICE_TOLERANCE,
     _axis_lattice,
     carrier_lattice,
     envelope_support_refusal,
@@ -513,7 +515,7 @@ def _refusal(
         "twin-axis-end",
     ],
 )
-@pytest.mark.parametrize("chi3", [0.0, _CHI3])
+@pytest.mark.parametrize("chi3", [0.0, _CHI3, -_CHI3])
 def test_the_envelope_seam_rule_is_the_assembly_s(grid, chi3):
     # The problem holds Grids, not the grid: from them it finds the same lattice,
     # bit for bit, and, with the Kerr groups evaluated exactly when they can reach
@@ -818,7 +820,8 @@ def test_the_envelope_seam_refuses_a_carrier_of_another_value(kind):
     problem = _assembled(kind, _THG)
     grids = problem.grids
     d_omega = 2.0 * np.pi / (grids.n_to * grids.dt_fine)
-    assert grids.omega0 / d_omega == pytest.approx(48.0, abs=1e-9)  # the premise
+    # The premise: on the lattice, as the lattice module counts it.
+    assert grids.omega0 / d_omega == pytest.approx(48.0, abs=LATTICE_TOLERANCE)
     route = problem.route
     assert isinstance(route, CrystalRoute) and route.tables.carrier is not None
     problem.validate()
@@ -866,7 +869,12 @@ def test_an_assembled_envelope_problem_passes_the_crop_check(lattice):
     on = carrier_lattice(grid).on_lattice
     assert on is (lattice == "on")
     offsets = (grid.omega - grid.omega0) / grid.d_omega
-    assert np.max(np.abs(offsets - np.rint(offsets))) < 1e-9
+    # The axis is offset times d_omega plus omega0: each sample carries a rounding of
+    # its own size, which the difference and the quotient carry into the offset in
+    # bins; four units of |omega| / d_omega cover the three (measured 1.4e-14 against
+    # 1.1e-13 on both grids).
+    rounding = 4.0 * EPS * float(np.max(np.abs(grid.omega))) / grid.d_omega
+    assert np.max(np.abs(offsets - np.rint(offsets))) <= rounding
     assert np.array_equal(
         problem.grids.crop_index,
         fourier.crop_index(grid.n_t, grid.n_to, kind="envelope"),

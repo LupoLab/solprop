@@ -1078,6 +1078,8 @@ def test_requested_frame_wavelength_is_none_on_a_field_record(shared_runs):
         "1.03e-6",
         {"label": "ordinary"},
         {"label": "ordinary", "wavelength": math.nan},
+        {"label": "ordinary", "wavelength": math.inf},
+        {"label": "ordinary", "wavelength": 0.0},
         {"label": "ordinary", "wavelength": -1.03e-6},
         {"label": "ordinary", "wavelength": True},
     ],

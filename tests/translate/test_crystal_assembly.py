@@ -1588,13 +1588,14 @@ def test_envelope_grid_refuses_the_field_grid_statistics(monkeypatch):
 
 
 def test_envelope_tables_equal_their_field_twin_per_absolute_bin():
-    # Form A's premise at the seam (SEP 8 section 7, V-P1): on one window and one
-    # lattice, the envelope problem's quantities at its bin j are the field problem's
-    # at bin m + j. A dispersive crystal (the package's BBO model), an odd carrier
-    # bin, a line with a spatial absorber and the split collar, so that the operator,
-    # the polarisation vectors, the spectral rate, the prefactor and the walk-off
-    # buckets are each built on the FFT-ordered envelope axis. Each must use the
-    # absolute frequency, in the axis's own order.
+    # The premise of V-P1's first form, the shared-lattice comparison (SEP 8 section
+    # 7), checked at the seam: on one window and one lattice, the envelope problem's
+    # quantities at its bin j are the field problem's at bin m + j. A dispersive
+    # crystal (the package's BBO model), an odd carrier bin, a line with a spatial
+    # absorber and the split collar, so that the operator, the polarisation vectors,
+    # the spectral rate, the prefactor and the walk-off buckets are each built on the
+    # FFT-ordered envelope axis. Each must use the absolute frequency, in the axis's
+    # own order.
     field = FieldGrid.from_limits(_LENGTH, 800e-9, (400e-9, 1000e-9), 1e-13, ffac=4.5)
     m = 49
     twin = twin_envelope_grid(field, m=m)
