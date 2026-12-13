@@ -307,9 +307,15 @@ double max_deviation(const std::vector<Value>& left, const std::vector<Value>& r
 }
 
 // Kokkos Tools callbacks: the kernels launched and the allocations made while a capture
-// lives.
+// lives. Only allocations that go through Kokkos (Views, `kokkos_malloc`, Kokkos's own
+// internal buffers) reach the callback; FFTW's planner, cuFFT's own memory and the C++
+// heap do not.
+struct Allocation {
+  std::string label;
+  std::uint64_t bytes;
+};
 std::vector<std::string> launched_kernels;
-std::size_t allocations = 0;
+std::vector<Allocation> allocated;
 
 struct ToolCapture {
   Kokkos::Tools::Experimental::EventSet previous =
@@ -317,14 +323,16 @@ struct ToolCapture {
 
   ToolCapture() {
     launched_kernels.clear();
-    allocations = 0;
+    allocated.clear();
     Kokkos::Tools::Experimental::set_begin_parallel_for_callback(
         [](const char* name, std::uint32_t /*device*/, std::uint64_t* /*id*/) {
           launched_kernels.emplace_back(name);
         });
     Kokkos::Tools::Experimental::set_allocate_data_callback(
-        [](Kokkos::Profiling::SpaceHandle /*space*/, const char* /*label*/,
-           const void* /*pointer*/, std::uint64_t /*size*/) { ++allocations; });
+        [](Kokkos::Profiling::SpaceHandle /*space*/, const char* label,
+           const void* /*pointer*/, const std::uint64_t size) {
+          allocated.push_back({.label = label, .bytes = size});
+        });
   }
   ~ToolCapture() { Kokkos::Tools::Experimental::set_callbacks(previous); }
   ToolCapture(const ToolCapture&) = delete;
@@ -332,6 +340,14 @@ struct ToolCapture {
   ToolCapture(ToolCapture&&) = delete;
   ToolCapture& operator=(ToolCapture&&) = delete;
 };
+
+// The captured allocations, one `label (bytes)` per line, for a failure message.
+std::string allocation_list() {
+  std::string result;
+  for (const auto& [label, bytes] : allocated)
+    result += "  " + label + " (" + std::to_string(bytes) + " B)\n";
+  return result;
+}
 
 bool launched(const std::string& label) {
   return std::ranges::find(launched_kernels, label) != launched_kernels.end();
@@ -494,6 +510,37 @@ TEST(Crystal, AZeroKerrCoefficientLaunchesNoKerrKernel) {
   }
 }
 
+// The bits of a zero Kerr coefficient: with every entry of d's x row negative and the
+// field zero at one sample, the quadratic sum is a negative zero, which adding a Kerr
+// term of +0 * 0 would turn positive. The pass built without the cubic keeps -0.0
+// there. solprop's pass skips the term at chi3 = 0 too; its einsum starts each sum at
+// +0.0, so it holds +0.0 at that sample, equal in value.
+TEST(Crystal, AZeroKerrCoefficientKeepsTheQuadraticBits) {
+  Tensor d{};
+  for (std::size_t j = 0; j < kVoigt; ++j)
+    d[j] = -0.1 * static_cast<double>(j + 1);
+  constexpr std::size_t silent = 2;
+  const auto field = [](const std::size_t t) {
+    std::array<double, kComponents> e{};
+    if (t != silent)
+      e = {1.5, -0.7, 2.3};
+    return e;
+  };
+  // Premise: the witness tells the two passes apart, in the pass's own order.
+  {
+    const double negative = -0.1 * 0.0;
+    ASSERT_TRUE(std::signbit(negative));
+    ASSERT_FALSE(std::signbit(negative + 0.0 * 0.0));
+  }
+  const auto result = contracted(d, 0.0, field);
+  EXPECT_EQ(result[silent][0], 0.0);
+  EXPECT_TRUE(std::signbit(result[silent][0]));
+  // With the term, the same sample is +0.0.
+  const auto kerr = contracted(d, 0.9, field);
+  EXPECT_EQ(kerr[silent][0], 0.0);
+  EXPECT_FALSE(std::signbit(kerr[silent][0]));
+}
+
 // A monochromatic plane wave: branch 0 maps to x alone and carries A at coarse bin m,
 // d's xx entry and chi3 act. Derivation, by hand, from the two scale factors:
 //   the stored spectrum is the raw forward DFT of the coarse samples, so the field is
@@ -641,7 +688,8 @@ TEST(Crystal, SynthesisThenProjectionIsTheIdentityForAnOrthonormalMap) {
 }
 
 // A 9 x 12 grid (108 nodes, not a power of two) in chunks of seven (fifteen and a
-// remainder of three), at n_to = 2 n_t and 4 n_t, with d's eighteen entries and chi3
+// remainder of three), at n_to = n_t (no fine bin left to zero, and the coarse Nyquist
+// bin packed into the fine one), 2 n_t and 4 n_t, with d's eighteen entries and chi3
 // all non-zero and the window not all ones, against solprop's pass as direct sums.
 // Bound, fixed before the run, relative to the peak as SEP 8's parity rows hold the
 // pass: its per-evaluation budget plus the direct sums' gamma(2 n_x n_y + n_omega +
@@ -652,10 +700,12 @@ TEST(Crystal, AGridInChunksOfSevenMatchesTheDirectHostPass) {
   for (std::size_t index = 0; index < d.size(); ++index)
     d[index] = fill(index + 31, 0.8);
   ASSERT_TRUE(std::ranges::none_of(d, [](const double value) { return value == 0.0; }));
-  for (const std::size_t ratio : {std::size_t{2}, std::size_t{4}}) {
+  for (const std::size_t ratio : {std::size_t{1}, std::size_t{2}, std::size_t{4}}) {
     const Shape shape{.n_x = 9, .n_y = 12, .n_t = 16, .n_to = ratio * 16, .chunk = 7};
     const auto problem = crystal_problem(shape, d, 6.0);
     ASSERT_NE(problem.dims.n_nodes % shape.chunk, 0U);
+    // Premise: at n_to = n_t every fine bin is a coarse one, the Nyquist bin last.
+    ASSERT_EQ(problem.dims.n_omega == shape.n_to / 2 + 1, ratio == 1);
     ASSERT_TRUE(std::ranges::any_of(problem.grid.time_window,
                                     [](const double value) { return value != 1.0; }));
     const auto lab = lab_fill(problem);
@@ -727,7 +777,16 @@ TEST(Crystal, ALineAlongXEqualsTheSameLineAlongY) {
 }
 
 // An evaluation, and the synthesis and projection beside it, allocate nothing: every
-// View and plan was made at construction and in `plan`.
+// View and plan was made at construction and in `plan`. One unmeasured pass first, so
+// that growth on first use (a device's team scratch, its kernel launch buffers) is not
+// counted. The capture sees Kokkos allocations only (see ToolCapture).
+//
+// A Cuda build of Kokkos 5.2 reports a zero-byte allocation labelled
+// `Kokkos::CudaSpace::TeamScratchMemory` at every team-policy launch that asks for no
+// level-1 scratch (`CudaInternal::resize_team_scratch_space` allocates `bytes` while
+// its recorded size is still zero): two per chunk here, from the pack's and the crop's
+// tiled crossings. They hold no memory, so the test counts allocations of at least one
+// byte, and admits zero-byte ones under that label alone.
 TEST(Crystal, AnEvaluationAllocatesNothing) {
   Tensor d{};
   d[5] = 0.6;
@@ -737,23 +796,43 @@ TEST(Crystal, AnEvaluationAllocatesNothing) {
   source.plan();
   const auto view = upload_lab(problem, lab_fill(problem));
   LabView out("test.crystal.projected", view.extent(0), view.extent(1));
+  source.synthesise(view);
+  source.evaluate();
+  source.project(out);
+  Kokkos::fence();
   const auto ledger = source.memory_ledger();
   {
     ToolCapture capture;
-    // Premise: the capture counts an allocation.
+    // Premise: the capture records an allocation with its label and size.
     {
       const Kokkos::View<double*> probe("test.crystal.probe", 1);
     }
-    ASSERT_EQ(allocations, 1U);
-    allocations = 0;
+    ASSERT_EQ(allocated.size(), 1U);
+    ASSERT_EQ(allocated.front().label, "test.crystal.probe");
+    ASSERT_EQ(allocated.front().bytes, sizeof(double));
+    allocated.clear();
     for (int repeat = 0; repeat < 2; ++repeat) {
       source.synthesise(view);
       source.evaluate();
       source.project(out);
     }
     Kokkos::fence();
-    EXPECT_EQ(allocations, 0U);
+    std::size_t holding = 0;
+    std::size_t empty = 0;
+    for (const auto& [label, bytes] : allocated) {
+      if (bytes > 0)
+        ++holding;
+      else if (label == "Kokkos::CudaSpace::TeamScratchMemory")
+        ++empty;
+    }
+    EXPECT_EQ(holding, 0U) << "allocations of at least one byte:\n"
+                           << allocation_list();
+    EXPECT_EQ(holding + empty, allocated.size())
+        << "zero-byte allocations under another label:\n"
+        << allocation_list();
     EXPECT_TRUE(launched("solprop_native.crystal.pack"));
+    std::cout << "[ measured ] allocations in two passes: " << allocated.size() << " ("
+              << empty << " zero-byte team scratch)\n";
   }
   EXPECT_EQ(source.memory_ledger(), ledger);
 }
@@ -767,12 +846,9 @@ TEST(Crystal, TheLedgerRowsAreTheAllocatedViews) {
   const auto n_omega = problem.dims.n_omega;
   const auto volume = problem.dims.n_modes * n_omega;
   const auto stride = (volume + 3) / 4 * 4;
-  std::size_t work = 0;
-#if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
-  work = source.memory_ledger().at("crystal_scratch") - 3 * stride * sizeof(Complex);
-#endif
-  EXPECT_EQ(source.memory_ledger().at("crystal_scratch"),
-            (3 * stride + work) * sizeof(Complex));
+  // Planning (and a device's transverse work area) changes no row.
+  EXPECT_EQ(source.memory_ledger(), ledger);
+  EXPECT_EQ(ledger.at("crystal_scratch"), 3 * stride * sizeof(Complex));
   const auto rows = 3 * shape.chunk;
   EXPECT_EQ(ledger.at("crystal_node_buffers"),
             rows * (shape.n_to / 2 + 1) * sizeof(Complex) +
@@ -833,6 +909,16 @@ TEST(Crystal, AProblemThePassCannotRunIsRefusedByName) {
   auto crop = base;
   crop.grid.crop_index.back() = shape.n_to;
   refused(crop, "crop_index");
+  // A rising crop that is not the leading bins, and an odd fine grid.
+  auto shifted = base;
+  for (auto& bin : shifted.grid.crop_index)
+    ++bin;
+  ASSERT_LE(shifted.grid.crop_index.back(), shape.n_to / 2);
+  refused(shifted, "crop_index");
+  auto odd = base;
+  odd.dims.n_to = shape.n_to + 1;
+  odd.grid.time_window.push_back(1.0);
+  refused(odd, "even n_to");
   auto kerr = base;
   kerr.crystal.chi3 = std::numeric_limits<double>::infinity();
   refused(kerr, "chi3");

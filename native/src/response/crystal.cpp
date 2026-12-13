@@ -84,15 +84,19 @@ void require_crystal_source(const Problem& problem) {
     refuse("the crystal source needs 0 < n_t <= n_to and 0 < n_omega <= n_to / 2 + 1, "
            "got n_t = ",
            n_t, ", n_to = ", n_to, " and n_omega = ", n_omega);
+  if (n_to % 2 != 0)
+    refuse("the crystal source needs an even n_to, got n_to = ", n_to);
+  // A field grid's coarse bins are the leading bins of the fine one-sided spectrum
+  // (solprop `fourier.crop_index`): the only crop the pass is built and tested for.
   const auto& crop = problem.grid.crop_index;
   if (crop.size() != n_omega)
     refuse("the crystal source's crop_index has ", crop.size(), " bins, expected ",
            n_omega);
   for (std::size_t omega = 0; omega < n_omega; ++omega)
-    if (crop[omega] > n_to / 2 || (omega > 0 && crop[omega] <= crop[omega - 1]))
-      refuse("the crystal source's crop_index must rise inside the fine one-sided "
-             "spectrum of ",
-             n_to / 2 + 1, " bins, got ", crop[omega], " at bin ", omega);
+    if (crop[omega] != omega)
+      refuse("the crystal source's crop_index must be a field grid's, the leading "
+             "bins of the fine spectrum, got ",
+             crop[omega], " at bin ", omega);
   if (problem.grid.time_window.size() != n_to || !finite(problem.grid.time_window))
     refuse("the crystal source's time_window must hold n_to = ", n_to,
            " finite values, got ", problem.grid.time_window.size());
@@ -407,8 +411,10 @@ std::map<std::string, std::size_t> CrystalSource::memory_ledger() const {
   constexpr auto real_bytes = sizeof(double);
   constexpr auto index_bytes = sizeof(std::size_t);
   return {
-      // The three padded component volumes, and a device's transverse work area.
-      {"crystal_scratch", (scratch_.size() + transform_work_.size()) * complex_bytes},
+      // The three padded component volumes. A device's transverse work area is made in
+      // `plan` and is not counted here: it is plan-time device memory, which a caller
+      // that plans inside its own measurement window counts there.
+      {"crystal_scratch", scratch_.size() * complex_bytes},
       {"crystal_node_buffers",
        spectrum_.size() * complex_bytes + time_.size() * real_bytes},
       {"crystal_tables", (field_map_.size() + time_window_.size()) * real_bytes +

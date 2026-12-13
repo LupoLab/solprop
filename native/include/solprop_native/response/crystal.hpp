@@ -282,8 +282,9 @@ public:
       rows. */
   [[nodiscard]] const ComplexView2& node_spectrum() const noexcept { return spectrum_; }
 
-  /** Persistent allocations by row: `crystal_scratch` (with a device's transverse
-      work area), `crystal_node_buffers`, `crystal_tables`; bytes. */
+  /** Persistent allocations made at construction, by row: `crystal_scratch`,
+      `crystal_node_buffers`, `crystal_tables`; bytes. Plan-time memory (the plans and
+      a device's transverse work area) is not among them. */
   [[nodiscard]] std::map<std::string, std::size_t> memory_ledger() const;
   /** The same rows, all zero, for a problem that does not take the route. */
   [[nodiscard]] static std::map<std::string, std::size_t> empty_ledger();
