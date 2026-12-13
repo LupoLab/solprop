@@ -12,9 +12,19 @@ reference), and switching the row's term off moves each guarded rung's reference
 more than ``parity_ladder.DETECTION`` of its bounds, so that a backend that dropped
 the term cannot pass. Where a row claims both source terms, each term's own share of
 the first stage clears the same thousand bounds.
+
+The absorber rows (``crystal_rows.in_stage_rows`` and ``crystal_rows.split_rows``)
+hold the same, their guard switching every absorber off, and the premises that let
+a wrong absorber show: the temporal absorber removes a share of the energy, on a
+pulse on its ramp and a beam whose transverse spectrum is not symmetric; the node
+collar holds part of the beam; the cutoff rows have in-band samples off the mask and,
+under the split, content there for the mask to remove; the non-uniform schedule's
+steps differ.
 """
 
 import dataclasses
+import math
+from functools import partial
 
 import numpy as np
 import pytest
@@ -22,8 +32,14 @@ import pytest
 import parity_ladder
 from backends import crystal_rows
 from backends.crystal_cases import CrystalVariant, make_crystal_variant, with_tables
+from backends.crystal_runs import with_stats
+from bounds import ladder_bound
 from parity_ladder import DETECTION, Built, Row
+from sessions.runs import run
 from solprop.backends.numpy_ref import NumpyRefBackend
+from solprop.constants import EPS0, C
+from solprop.fourier import energy_weights
+from solprop.translate.problem import Translation
 
 
 def _param(row: Row):
@@ -31,11 +47,11 @@ def _param(row: Row):
     return pytest.param(row, id=row.id, marks=marks)
 
 
-ROWS = [_param(row) for row in crystal_rows.rows()]
+ROWS = [_param(row) for row in crystal_rows.base_rows()]
 
 BOTH = [
     _param(row)
-    for row in crystal_rows.rows()
+    for row in crystal_rows.base_rows()
     if row.axes["response"] == "chi2+kerr" and "linear" in row.rungs
 ]
 """The rows with both terms, once each (not their second row, the Kerr guard's)."""
@@ -167,7 +183,7 @@ def test_each_term_of_two_has_its_own_share_of_the_first_stage(row: Row):
 
 QUADRATIC = [
     _param(row)
-    for row in crystal_rows.rows()
+    for row in crystal_rows.base_rows()
     if crystal_rows.case_of(row).quadratic and "linear" in row.rungs
 ]
 """The rows with the χ⁽²⁾ term, once each (not a Kerr guard's second row)."""
@@ -210,7 +226,7 @@ def test_the_loss_row_decays_and_its_rate_moves_the_march():
     more than ``DETECTION`` bounds from the row's, so a backend that dropped
     ``Re D`` fails the ``steps`` rung.
     """
-    (row,) = [one for one in crystal_rows.rows() if one.id.endswith("Re D")]
+    (row,) = [one for one in crystal_rows.base_rows() if one.id.endswith("Re D")]
     case = crystal_rows.case_of(row)
     assert case.loss == crystal_rows.LOSS
     built = row.build()
@@ -242,3 +258,273 @@ def test_the_loss_row_decays_and_its_rate_moves_the_march():
 def test_the_plane_wave_refuses_a_tilt():
     with pytest.raises(ValueError, match="cannot be tilted"):
         make_crystal_variant(CrystalVariant("plane_wave", tilt=(1.0, 0.0)))
+
+
+# --- the absorber rows ----------------------------------------------------------------
+
+ABSORBER_ROWS = [
+    _param(row) for row in (*crystal_rows.in_stage_rows(), *crystal_rows.split_rows())
+]
+
+
+def _absorber_rows(keep) -> list:
+    """The absorber rows whose case `keep` accepts."""
+    return [
+        _param(row)
+        for row in (*crystal_rows.in_stage_rows(), *crystal_rows.split_rows())
+        if keep(crystal_rows.case_of(row))
+    ]
+
+
+def _energy(state: np.ndarray, built: Built, select: np.ndarray | None = None) -> float:
+    """The equal-flux energy of SEP 8 section 4.4, on the samples `select` keeps."""
+    tables = built.problem.route.tables  # pyright: ignore[reportAttributeAccessIssue]
+    weights = np.asarray(tables.column_weight)[:, None, None] * energy_weights(
+        built.grid.n_omega, built.grid.dt, kind="field"
+    )
+    power = weights * np.abs(state) ** 2
+    if select is not None:
+        power = np.where(select[:, None, :], power, 0.0)
+    return 0.5 * EPS0 * C * math.fsum(power.ravel())
+
+
+def _in_band_off_mask(built: Built) -> np.ndarray:
+    """Each column's in-band samples off the mask M, (n_columns, n_omega)."""
+    tables = built.problem.route.tables  # pyright: ignore[reportAttributeAccessIssue]
+    active = np.asarray(built.problem.grids.active_mask)
+    return active[None, :] & ~np.asarray(tables.admitted)
+
+
+CUTOFF_OFF_MASK = {"line": 250, "cartesian": 2500}
+"""The least in-band samples off M on the cutoff grids (measured: 275 and 2831)."""
+
+
+@pytest.mark.parametrize("row", ABSORBER_ROWS)
+def test_an_absorber_row_builds_a_valid_problem_with_the_features_it_claims(row: Row):
+    """The premises; the steps rung at the row's own step count; the node chunk.
+
+    The default grids have no in-band sample off M, so a band mask in place of M is
+    invisible on them (only the cutoff rows can catch it); the cutoff grids have at
+    least :data:`CUTOFF_OFF_MASK` of them.
+    """
+    parity_ladder._check_declarations(row)
+    case = crystal_rows.case_of(row)
+    built = row.build()
+    built.problem.validate()
+    premises = row.expect[""]
+    assert callable(premises) and premises(built), (
+        "the row's premises fail on its build"
+    )
+    schedule = built.run_request.stepper.schedule
+    assert schedule is not None
+    steps = row.rungs["steps"]
+    assert isinstance(steps, partial) and steps.func is crystal_rows.field_bound
+    assert steps.args == (len(schedule.steps),)
+    assert steps(built) == crystal_rows.field_bound(len(case.step_lengths), built)
+    if case.oversampling == 4:
+        assert built.grid.n_to == 4 * built.grid.n_t
+    off_mask = int(np.count_nonzero(_in_band_off_mask(built)))
+    if case.cutoff:
+        assert off_mask >= CUTOFF_OFF_MASK[case.kind], f"{off_mask} samples off M"
+    else:
+        assert off_mask == 0, f"{off_mask} in-band samples off M"
+    if case.kind == "plane_wave":
+        assert built.options is None
+        return
+    assert built.options is not None
+    assert built.options.node_chunk == case.node_chunk == crystal_rows.NODE_CHUNK
+    backend = parity_ladder._backend(NumpyRefBackend, built)
+    try:
+        assert backend._chunk_plan.chunk == case.node_chunk
+    finally:
+        backend.close()
+
+
+@pytest.mark.parametrize("row", ABSORBER_ROWS)
+def test_every_absorber_rung_runs_on_the_reference_and_the_absorbers_move_it(
+    row: Row,
+):
+    """Each rung's reference is finite; without the absorbers it moves by DETECTION.
+
+    Measured: 6.70e7 to 7.22e12 bounds over the rows and rungs.
+    """
+    built = row.build()
+    off = dataclasses.replace(built, problem=row.switch_off(built.problem))
+    assert not crystal_rows.in_stage_absorber(off.problem)
+    assert not crystal_rows.split_absorber(off.problem)
+    for rung, bound_of in row.rungs.items():
+        bound = bound_of(built)
+        assert 0 < bound < 1e-10, f"{rung}: bound {bound:.3e}"
+        reference = parity_ladder._field(parity_ladder.reference(built, rung, row))
+        assert np.all(np.isfinite(reference)), f"{rung}: the reference is not finite"
+        guard = _share(row, built, off, rung)
+        assert guard > DETECTION, (
+            f"{rung}: switching the absorbers off moves the reference by {guard:.3g} "
+            f"bounds, not more than {DETECTION:g}"
+        )
+
+
+REMOVED = 4e-2
+"""The least share of the launch energy the temporal absorber removes over a row's
+schedule (measured: 4.85e-2 to 7.31e-2)."""
+
+ASYMMETRY = 1e-3
+"""How far apart, relative to the peak, ``|a(k)|`` and ``|a(-k)|`` must be somewhere
+on a tilted launch (measured: 0.81 on the line, 0.90 on the plane)."""
+
+
+@pytest.mark.parametrize(
+    "row", _absorber_rows(lambda case: case.absorber == "temporal" and not case.cutoff)
+)
+def test_a_temporal_row_s_pulse_is_on_the_ramp_and_the_absorber_takes_energy(row: Row):
+    """The pulse peaks within a sample of its delay; the absorber removes a share.
+
+    The share is the energy without the absorbers less the energy with them, after
+    the row's steps, over the launch's: more than :data:`REMOVED`, so a missing half
+    or a wrong scale moves the field by far more than its bound. On a tilted launch
+    ``|a(k)|`` differs from ``|a(-k)|`` by :data:`ASYMMETRY` of the peak, so that a
+    temporal factor applied per stored column, not per node, shows.
+    """
+    case = crystal_rows.case_of(row)
+    built = row.build()
+    grid = built.grid
+    launch = np.asarray(built.problem.initial.field0)
+    signal = np.fft.irfft(launch[:, 0, :], n=grid.n_t, axis=-1)
+    peak = float(np.asarray(grid.t)[np.argmax(np.sum(signal**2, axis=0))])
+    assert abs(peak - case.delay) <= grid.dt, f"the pulse peaks at {peak:.4e} s"
+    off = dataclasses.replace(built, problem=row.switch_off(built.problem))
+    on_field = parity_ladder._field(parity_ladder.reference(built, "steps", row))
+    off_field = parity_ladder._field(parity_ladder.reference(off, "steps", row))
+    removed = (_energy(off_field, built) - _energy(on_field, built)) / _energy(
+        launch, built
+    )
+    assert removed > REMOVED, f"the absorber removes {removed:.3e} of the launch"
+    if not any(case.tilt):
+        return
+    tables = built.problem.route.tables  # pyright: ignore[reportAttributeAccessIssue]
+    q = np.asarray(tables.q)
+    profile = np.sqrt(np.sum(np.abs(launch) ** 2, axis=(1, 2)))
+    tolerance = 1e-6 * float(np.max(np.abs(q)))  # columns on a grid: exact pairs
+    differences = [
+        abs(profile[column] - profile[mirror[0]])
+        for column in range(len(q))
+        if (
+            mirror := np.flatnonzero(np.all(np.abs(q + q[column]) <= tolerance, 1))
+        ).size
+    ]
+    asymmetry = max(differences) / float(profile.max())
+    assert asymmetry > ASYMMETRY, f"|a(k)| and |a(-k)| differ by {asymmetry:.3e}"
+
+
+COLLAR_SHARE = 1.7e-3
+"""The least share of the launch's energy on the nodes with a non-zero collar rate
+(measured: 3.494e-3 on the line, whose beam is between the collar's two sides,
+0.99997 on the plane, where the collar covers 431 of the 440 nodes)."""
+
+
+@pytest.mark.parametrize("row", _absorber_rows(lambda case: case.collar))
+def test_a_collar_row_s_beam_reaches_the_collar(row: Row):
+    """The rate acts on a quarter of the nodes and more, where part of the beam is.
+
+    On the plane ``n_x != n_y`` and the rate is not symmetric under transposition,
+    so a collar read in ``(y, x)`` order shows.
+    """
+    built = row.build()
+    problem = built.problem
+    geometry = problem.transform.geometry
+    assert geometry is not None
+    rate = np.asarray(geometry.absorber_rate)
+    assert np.count_nonzero(rate) > rate.size / 4
+    n_x, n_y = geometry.shape
+    launch = np.asarray(problem.initial.field0)
+    nodes = np.fft.ifft2(launch.reshape(n_y, n_x, -1), axes=(0, 1)).reshape(
+        launch.shape
+    )
+    power = np.sum(
+        np.abs(nodes) ** 2
+        * energy_weights(built.grid.n_omega, built.grid.dt, kind="field"),
+        axis=(1, 2),
+    )
+    share = float(power[rate > 0].sum() / power.sum())
+    assert share > COLLAR_SHARE, f"{share:.3e} of the beam on the collar's nodes"
+    if crystal_rows.case_of(row).kind == "cartesian":
+        assert n_x != n_y
+        transposed = rate.reshape(n_x, n_y).T.reshape(-1)
+        assert np.max(np.abs(rate - transposed)) > 0.1 * rate.max()
+
+
+OFF_MASK_ENERGY = 1e-8
+"""The least in-band energy off M after the first split factor, over the launch's
+(measured: 1.42e-7 on the cutoff line, 8.82e-8 on the cutoff plane)."""
+
+MASK_SHARE = (1e-4, 3e-4)
+"""The mask's share of the split's whole removal (measured: 1.754e-4 on the cutoff
+line, 1.623e-4 on the plane)."""
+
+
+@pytest.mark.parametrize(
+    "row", _absorber_rows(lambda case: case.cutoff and case.scheme == "split_step")
+)
+def test_the_cutoff_split_leaves_content_off_the_mask_for_the_mask_to_remove(row: Row):
+    """After the first split factor, before its mask, content is off M in band.
+
+    More than :data:`OFF_MASK_ENERGY` of the launch's energy, and the mask after the
+    split removes :data:`MASK_SHARE` of the split's removal over the run (the
+    reference's absorbed-energy account): a missing or misplaced mask shows.
+    """
+    built = row.build()
+    problem, request = with_stats(
+        Translation(built.problem, built.run_request), ("absorbed_energy",)
+    )
+    backend = NumpyRefBackend(problem, request, grid=built.grid, options=built.options)
+    # A test value: no mask-share warning (SEP 8 Appendix E sets no level).
+    backend.workspace.bind_crystal_statistics(mask_warning=None)
+    workspace = backend.workspace
+    before_mask: list[np.ndarray] = []
+    split_mask = workspace._split_mask
+
+    def capture(state, removed):
+        before_mask.append(np.array(state))
+        return split_mask(state, removed)
+
+    workspace._split_mask = capture
+    run(backend, problem, request)
+    ledger = workspace.absorbed_ledger
+    assert ledger is not None
+    off_mask = _energy(before_mask[0], built, _in_band_off_mask(built)) / _energy(
+        np.asarray(problem.initial.field0), built
+    )
+    assert off_mask > OFF_MASK_ENERGY, f"{off_mask:.3e} of the launch off M in band"
+    share = ledger.mask_after_split / ledger.temporal
+    assert MASK_SHARE[0] < share < MASK_SHARE[1], f"the mask removes {share:.3e}"
+
+
+def test_the_non_uniform_schedule_has_unequal_steps():
+    """No two consecutive steps are equal; the first is 20 % from their mean."""
+    (row,) = [one for one in crystal_rows.split_rows() if "non-uniform" in one.id]
+    schedule = row.build().run_request.stepper.schedule
+    assert schedule is not None
+    steps = np.asarray(schedule.steps)
+    assert np.all(np.diff(steps) != 0.0)
+    assert abs(steps[0] / steps.mean() - 1.0) > 0.2
+
+
+@pytest.mark.parametrize("row", ROWS)
+def test_the_existing_rows_bounds_are_unchanged(row: Row):
+    """Without an absorber every rung's bound is the one before the absorbers.
+
+    ``ladder_bound`` of seven evaluations a step at ``per_evaluation``, bit for bit:
+    the absorbers' additions are nothing on a row without one.
+    """
+    built = row.build()
+    assert not crystal_rows.in_stage_absorber(built.problem)
+    assert not crystal_rows.split_absorber(built.problem)
+    for rung, bound_of in row.rungs.items():
+        evaluations = max(1, 7 * crystal_rows.STEPS[rung])
+        before = ladder_bound(
+            "native",
+            evaluations * crystal_rows.per_evaluation(built),
+            built.grid.n_to,
+            evaluations,
+        )
+        assert bound_of(built) == before, rung

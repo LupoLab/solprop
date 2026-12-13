@@ -64,7 +64,14 @@ from functools import partial
 import numpy as np
 
 from backends.crystal_cases import (
+    CARTESIAN_TILT,
+    COLLAR_OFFSET,
     KINDS,
+    LINE_TILT,
+    NODE_RATE_PEAK,
+    NONUNIFORM_STEPS,
+    PLANE_WAVE_STEPS,
+    TEMPORAL_DELAY,
     CrystalVariant,
     make_crystal_variant,
     with_tables,
@@ -143,16 +150,22 @@ def options(kind: CrystalKind) -> ExecutionOptions | None:
 
 
 def built(case: CrystalVariant, tableau: Tableau | None = None) -> Built:
-    """Return a variant's problem, request and grid, in its kind's node chunks.
+    """Return a variant's problem, request and grid, in its node chunks.
 
-    With a `tableau`, the request's embedded pair is that one in place of the
-    assembly's (``DOPRI5``).
+    The variant's ``node_chunk``, or :data:`NODE_CHUNK`, but on the plane wave. With
+    a `tableau`, the request's embedded pair is that one in place of the assembly's
+    (``DOPRI5``).
     """
     problem, request = make_crystal_variant(case)
     if tableau is not None:
         integration = dataclasses.replace(request.integration, tableau=tableau)
         request = dataclasses.replace(request, integration=integration)
-    return Built(problem, request, case.grid, options=options(case.kind))
+    chunked = (
+        None
+        if case.kind == "plane_wave"
+        else ExecutionOptions(node_chunk=case.node_chunk or NODE_CHUNK)
+    )
+    return Built(problem, request, case.grid, options=chunked)
 
 
 def without_quadratic(problem: PropagationProblem) -> PropagationProblem:
@@ -242,33 +255,100 @@ def premises(case: CrystalVariant) -> Callable[[Built], bool]:
 # --- the bounds -----------------------------------------------------------------------
 
 
+def _depth(built: Built, samples: int) -> int:
+    """Return the FFT levels along time (`samples`) and both transverse axes."""
+    n_x, n_y = transverse_shape(built.problem)
+    return (
+        math.ceil(math.log2(samples))
+        + math.ceil(math.log2(n_x))
+        + math.ceil(math.log2(n_y))
+    )
+
+
 def per_evaluation(built: Built) -> float:
     """Return one evaluation's rounding budget, relative to the peak.
 
     ``32 eps`` per FFT level along time and both transverse axes (``ceil log2 1`` is
     nothing), and ``gamma(40)`` for the synthesis, contraction and projection.
     """
-    n_x, n_y = transverse_shape(built.problem)
-    depth = (
-        math.ceil(math.log2(built.grid.n_to))
-        + math.ceil(math.log2(n_x))
-        + math.ceil(math.log2(n_y))
+    return 32 * EPS * _depth(built, built.grid.n_to) + gamma(40)
+
+
+def absorber_evaluation(built: Built) -> float:
+    """Return the in-stage absorber term's rounding budget per evaluation.
+
+    Its own transform chain along time (``n_to``) and both transverse axes at ``32
+    eps`` per level, and ``gamma(8)`` for the rate's product, the collar's, their sum
+    and the term's addition to the stage.
+    """
+    return 32 * EPS * _depth(built, built.grid.n_to) + gamma(8)
+
+
+def split_budget(built: Built) -> float:
+    """Return the split temporal absorber's rounding budget per accepted step.
+
+    Its transform chain along coarse time (``n_t``) and both transverse axes at ``32
+    eps`` per level, and ``gamma(4)`` for the factor ``exp(-rate dz / 2)`` and its
+    product.
+    """
+    return 32 * EPS * _depth(built, built.grid.n_t) + gamma(4)
+
+
+def in_stage_absorber(problem: PropagationProblem) -> bool:
+    """Return whether an absorber acts in-stage: the node collar or the temporal one.
+
+    The node collar is in-stage under both schemes, the temporal absorber under
+    ``"nonlinear"`` alone.
+    """
+    geometry = problem.transform.geometry
+    collar = geometry is not None and bool(np.any(geometry.absorber_rate))
+    responses = problem.responses
+    temporal = (
+        responses.temporal_absorber_fine is not None
+        and responses.absorber_scheme == "nonlinear"
     )
-    return 32 * EPS * depth + gamma(40)
+    return collar or temporal
+
+
+def split_absorber(problem: PropagationProblem) -> bool:
+    """Return whether the temporal absorber acts after each accepted step."""
+    responses = problem.responses
+    return (
+        responses.temporal_absorber is not None
+        and responses.absorber_scheme == "split_step"
+    )
 
 
 def field_bound(steps: int, built: Built) -> float:
-    """Return a field's bound after `steps` steps: seven evaluations a step, or one."""
+    """Return a field's bound after `steps` steps: seven evaluations a step, or one.
+
+    Each evaluation with an in-stage absorber adds :func:`absorber_evaluation`, and
+    each step under the split :func:`split_budget`; both are nothing without one, so
+    a row without an absorber keeps its bound bit for bit. The device envelope counts
+    a temporal round trip per evaluation, one more per evaluation for the in-stage
+    term and one per step for the split.
+    """
+    problem = built.problem
+    in_stage = 1 if in_stage_absorber(problem) else 0
+    split = 1 if split_absorber(problem) else 0
     evaluations = max(1, 7 * steps)
-    return ladder_bound(
-        "native", evaluations * per_evaluation(built), built.grid.n_to, evaluations
-    )
+    established = evaluations * (
+        per_evaluation(built) + in_stage * absorber_evaluation(built)
+    ) + steps * split * split_budget(built)
+    round_trips = evaluations * (1 + in_stage) + steps * split
+    return ladder_bound("native", established, built.grid.n_to, round_trips)
 
 
 BOUND_NOTE = (
     "32 eps per FFT level (time and both transverse axes) and gamma(40) for the "
     "synthesis, contraction and projection of the three components, per evaluation; "
-    "seven evaluations a step, added (ladder_bound)."
+    "seven evaluations a step, added (ladder_bound). With an in-stage absorber "
+    "(the node collar, or the temporal absorber under the nonlinear scheme) each "
+    "evaluation adds the term's own chain, 32 eps per level along n_to and the "
+    "transverse axes and gamma(8); under the split scheme each step adds 32 eps per "
+    "level along n_t and the transverse axes and gamma(4). The device envelope "
+    "counts one temporal round trip per evaluation, one more for an in-stage "
+    "absorber, and one per split."
 )
 
 
@@ -426,8 +506,8 @@ def tsit5_row() -> Row:
 
 
 @functools.cache
-def rows() -> tuple[Row, ...]:
-    """Return every crystal row."""
+def base_rows() -> tuple[Row, ...]:
+    """Return every crystal row without an absorber."""
     found: list[Row] = []
     for kind in KINDS:
         for response in RESPONSES:
@@ -437,6 +517,366 @@ def rows() -> tuple[Row, ...]:
     found.append(loss_row())
     found.append(tsit5_row())
     return tuple(found)
+
+
+def rows() -> tuple[Row, ...]:
+    """Return every crystal row the catalogue runs: :func:`base_rows`."""
+    return base_rows()
+
+
+# --- the absorber rows ----------------------------------------------------------------
+
+
+def without_absorber(problem: PropagationProblem) -> PropagationProblem:
+    """Return the problem with no absorber beyond those folded into ``D``.
+
+    The temporal absorber (its coarse and fine rates), the node rate (zeroed) and the
+    split crossing removed; the spectral collar and the transverse ramp, which are in
+    ``D``, are kept.
+    """
+    responses = dataclasses.replace(
+        problem.responses, temporal_absorber=None, temporal_absorber_fine=None
+    )
+    problem = dataclasses.replace(problem, responses=responses, split_crossing=None)
+    geometry = problem.transform.geometry
+    if geometry is None:
+        return problem
+    zeros = np.zeros_like(geometry.absorber_rate)
+    zeros.setflags(write=False)
+    transform = dataclasses.replace(
+        problem.transform, geometry=dataclasses.replace(geometry, absorber_rate=zeros)
+    )
+    route = dataclasses.replace(problem.route, transform=transform)
+    return dataclasses.replace(problem, route=route)
+
+
+def absorber_premises(case: CrystalVariant) -> Callable[[Built], bool]:
+    """Return the predicate that the built absorber row has what its case claims.
+
+    The oversampling and the schedule's steps; the temporal absorber present exactly
+    when claimed, under the claimed scheme; an in-stage term and a split exactly
+    when claimed, the split crossing with the split; a node rate exactly with a
+    collar or a hand-built rate; the terms the crystal claims (none on the cutoff
+    configuration); off the plane wave, the row's node chunk, which leaves a
+    remainder.
+    """
+
+    def holds(row: Built) -> bool:
+        problem = row.problem
+        responses = problem.responses
+        tables = problem.route.tables  # pyright: ignore[reportAttributeAccessIssue]
+        geometry = problem.transform.geometry
+        schedule = row.run_request.stepper.schedule
+        temporal = case.absorber == "temporal"
+        collar = case.collar or case.node_rate_peak != 0.0
+        checks = [
+            row.grid.n_to == case.oversampling * row.grid.n_t,
+            schedule is not None
+            and np.array_equal(schedule.steps, np.asarray(case.step_lengths)),
+            (responses.temporal_absorber is not None) == temporal,
+            not temporal or responses.absorber_scheme == case.scheme,
+            in_stage_absorber(problem)
+            == (collar or (temporal and case.scheme == "nonlinear")),
+            split_absorber(problem) == (temporal and case.scheme == "split_step"),
+            (problem.split_crossing is not None) == split_absorber(problem),
+            (geometry is not None and bool(np.any(geometry.absorber_rate))) == collar,
+            (tables.chi3 != 0.0) == (case.chi3 != 0.0),
+            generic_tensor(tables.d_lab)
+            if case.quadratic
+            else not np.any(tables.d_lab),
+        ]
+        if case.kind == "plane_wave":
+            checks.append(row.options is None)
+        else:
+            n_x, n_y = transverse_shape(problem)
+            chunk = case.node_chunk or NODE_CHUNK
+            checks += [
+                row.options is not None and row.options.node_chunk == chunk,
+                (n_x * n_y) % chunk != 0,
+            ]
+        return all(checks)
+
+    holds.__name__ = "the absorber case's premises hold"
+    return holds
+
+
+ABSORBER_RUNG_STEPS = {"derivative": 0, "one_step": 1}
+"""The steps each absorber rung marches but ``steps``, the row's whole schedule."""
+
+
+def absorber_row(
+    case: CrystalVariant,
+    *,
+    name: str,
+    features: str,
+    why: str,
+    rungs: tuple[str, ...],
+    medium: bool = False,
+) -> Row:
+    """Return an absorber row: peak-normalised, each rung at :func:`field_bound`.
+
+    The ``steps`` rung is bound at the row's own step count; the guard switches
+    every absorber off (:func:`without_absorber`).
+    """
+    counts = ABSORBER_RUNG_STEPS | {"steps": len(case.step_lengths)}
+    response = "none" if case.cutoff else "chi2+kerr"
+    return Row(
+        id=f"crystal {name}",
+        why=why,
+        axes={
+            "route": f"crystal {case.kind}",
+            "stepper": "rk",
+            "response": response,
+            "features": features,
+        },
+        build=partial(built, case),
+        rungs={rung: partial(field_bound, counts[rung]) for rung in rungs},
+        switch_off=without_absorber,
+        bound_note=BOUND_NOTE,
+        expect={"": absorber_premises(case)},
+        metric="peak",
+        medium=medium,
+    )
+
+
+def temporal_variant(kind: CrystalKind, **changes: object) -> CrystalVariant:
+    """Return a temporal absorber row's variant: both terms, the pulse on the ramp.
+
+    Tilted off the plane wave, in node chunks of :data:`NODE_CHUNK`, on
+    :data:`~backends.crystal_cases.PLANE_WAVE_STEPS` steps on the plane wave.
+    """
+    plane_wave = kind == "plane_wave"
+    tilt = {"plane_wave": (0.0, 0.0), "line": LINE_TILT, "cartesian": CARTESIAN_TILT}
+    return dataclasses.replace(
+        CrystalVariant(
+            kind,
+            chi3=CHI3,
+            tilt=tilt[kind],
+            absorber="temporal",
+            delay=TEMPORAL_DELAY,
+            steps=PLANE_WAVE_STEPS if plane_wave else 8,
+            node_chunk=None if plane_wave else NODE_CHUNK,
+        ),
+        **changes,
+    )
+
+
+def collar_variant(kind: CrystalKind, **changes: object) -> CrystalVariant:
+    """Return a node collar row's variant: both terms, on a collar grid.
+
+    On the line the beam is centred :data:`~backends.crystal_cases.COLLAR_OFFSET`
+    from the first node, between the collar's two sides, whose nodes hold 3.5e-3 of
+    the launch's energy; on the plane it is centred on the first node and the collar
+    covers 431 of the 440 nodes.
+    """
+    offset = COLLAR_OFFSET if kind == "line" else 0.0
+    return dataclasses.replace(
+        CrystalVariant(
+            kind, chi3=CHI3, collar=True, offset=offset, node_chunk=NODE_CHUNK
+        ),
+        **changes,
+    )
+
+
+def cutoff_variant(kind: CrystalKind, **changes: object) -> CrystalVariant:
+    """Return a cutoff row's variant: no nonlinearity, 32 steps, the edge launch."""
+    return dataclasses.replace(
+        CrystalVariant(
+            kind,
+            quadratic=False,
+            cutoff=True,
+            steps=CUTOFF_STEPS,
+            node_chunk=NODE_CHUNK,
+        ),
+        **changes,
+    )
+
+
+CUTOFF_STEPS = 32
+"""The cutoff rows' uniform step count."""
+
+IN_STAGE_RUNGS = ("derivative", "one_step", "steps")
+"""An in-stage absorber row's rungs: the derivative sees the term."""
+
+SPLIT_RUNGS = ("one_step", "steps")
+"""A split row's rungs. Not ``derivative``: the split acts after an accepted step,
+so the first stage does not see it and its guard could not pass."""
+
+
+@functools.cache
+def in_stage_rows() -> tuple[Row, ...]:
+    """Return the rows with an in-stage absorber alone (scheme ``"nonlinear"``)."""
+    temporal = "temporal absorber in-stage"
+    rows_: list[tuple[str, CrystalVariant, str, str, bool]] = [
+        (
+            "line temporal in-stage",
+            temporal_variant("line"),
+            f"{temporal}, pulse on the ramp, tilted beam, node chunk 7 with a "
+            "remainder",
+            "On the crystal line the temporal absorber acts in-stage at each "
+            "laboratory node as the reference's does.",
+            False,
+        ),
+        (
+            "cartesian 9x12 temporal in-stage",
+            temporal_variant("cartesian"),
+            f"{temporal}, n_x != n_y, tilted beam, node chunk 7 with a remainder",
+            "On the crystal 9 x 12 plane the temporal absorber acts in-stage at each "
+            "laboratory node as the reference's does.",
+            True,
+        ),
+        (
+            "line temporal in-stage n_to/n_t 4",
+            temporal_variant("line", oversampling=4),
+            f"{temporal}, n_to/n_t = 4",
+            "On the crystal line with n_to/n_t = 4 the in-stage temporal term's "
+            "transform scale is the reference's.",
+            False,
+        ),
+        (
+            "plane wave temporal in-stage",
+            temporal_variant("plane_wave"),
+            f"{temporal}, {PLANE_WAVE_STEPS} steps",
+            "On the crystal plane wave the temporal absorber acts in-stage as the "
+            "reference's does.",
+            False,
+        ),
+        (
+            "line collar",
+            collar_variant("line"),
+            "node collar, 3.5e-3 of the beam on its nodes",
+            "On the crystal line the designed node collar acts in-stage at each "
+            "laboratory node as the reference's does.",
+            False,
+        ),
+        (
+            "cartesian 20x22 collar",
+            collar_variant("cartesian"),
+            "node collar, n_x != n_y",
+            "On the crystal 20 x 22 plane the designed node collar acts in-stage at "
+            "each laboratory node, in the reference's node order.",
+            True,
+        ),
+        (
+            "line collar + temporal in-stage",
+            collar_variant("line", absorber="temporal", delay=TEMPORAL_DELAY),
+            f"node collar and {temporal}",
+            "On the crystal line the node collar and the in-stage temporal absorber "
+            "add as the reference's do.",
+            False,
+        ),
+        (
+            "cutoff line temporal in-stage",
+            cutoff_variant("line", absorber="temporal"),
+            f"{temporal}, in-band samples off the mask, {CUTOFF_STEPS} steps",
+            "On the crystal cutoff line the in-stage temporal term is masked as the "
+            "reference's is.",
+            False,
+        ),
+        (
+            "cutoff line node rate",
+            cutoff_variant("line", node_rate_peak=NODE_RATE_PEAK),
+            f"hand-built node rate, in-band samples off the mask, {CUTOFF_STEPS} steps",
+            "On the crystal cutoff line the in-stage node term alone is masked as the "
+            "reference's is.",
+            False,
+        ),
+    ]
+    return tuple(
+        absorber_row(
+            case,
+            name=name,
+            features=features,
+            why=why,
+            rungs=IN_STAGE_RUNGS,
+            medium=medium,
+        )
+        for name, case, features, why, medium in rows_
+    )
+
+
+@functools.cache
+def split_rows() -> tuple[Row, ...]:
+    """Return the rows with the temporal absorber split after each accepted step."""
+    split = "temporal absorber split"
+    rows_: list[tuple[str, CrystalVariant, str, str, tuple[str, ...], bool]] = [
+        (
+            "line temporal split",
+            temporal_variant("line", scheme="split_step"),
+            f"{split}, pulse on the ramp, tilted beam, node chunk 7 with a remainder",
+            "On the crystal line the split temporal absorber acts after each step at "
+            "each laboratory node as the reference's does.",
+            SPLIT_RUNGS,
+            False,
+        ),
+        (
+            "cartesian 9x12 temporal split",
+            temporal_variant("cartesian", scheme="split_step"),
+            f"{split}, n_x != n_y, tilted beam, node chunk 7 with a remainder",
+            "On the crystal 9 x 12 plane the split temporal absorber acts after each "
+            "step at each laboratory node as the reference's does.",
+            SPLIT_RUNGS,
+            True,
+        ),
+        (
+            "plane wave temporal split",
+            temporal_variant("plane_wave", scheme="split_step"),
+            f"{split}, {PLANE_WAVE_STEPS} steps",
+            "On the crystal plane wave the split temporal absorber acts after each "
+            "step as the reference's does.",
+            SPLIT_RUNGS,
+            False,
+        ),
+        (
+            "cutoff line temporal split",
+            cutoff_variant("line", absorber="temporal", scheme="split_step"),
+            f"{split}, in-band samples off the mask, {CUTOFF_STEPS} steps",
+            "On the crystal cutoff line the mask after the split removes what the "
+            "reference's removes.",
+            SPLIT_RUNGS,
+            False,
+        ),
+        (
+            "cutoff cartesian temporal split",
+            cutoff_variant("cartesian", absorber="temporal", scheme="split_step"),
+            f"{split}, in-band samples off the mask, {CUTOFF_STEPS} steps",
+            "On the crystal cutoff plane the mask after the split removes what the "
+            "reference's removes, on both axes.",
+            SPLIT_RUNGS,
+            True,
+        ),
+        (
+            "line temporal split non-uniform",
+            temporal_variant("line", scheme="split_step", schedule=NONUNIFORM_STEPS),
+            f"{split}, non-uniform schedule",
+            "On the crystal line each step's split factor is formed from that step's "
+            "length, as the reference's is.",
+            ("steps",),
+            False,
+        ),
+        (
+            "line collar + temporal split",
+            collar_variant(
+                "line", absorber="temporal", delay=TEMPORAL_DELAY, scheme="split_step"
+            ),
+            f"node collar in-stage and {split}",
+            "On the crystal line the node collar stays in-stage beside the split "
+            "temporal absorber, as the reference's does.",
+            SPLIT_RUNGS,
+            False,
+        ),
+    ]
+    return tuple(
+        absorber_row(
+            case,
+            name=name,
+            features=features,
+            why=why,
+            rungs=rungs,
+            medium=medium,
+        )
+        for name, case, features, why, rungs, medium in rows_
+    )
 
 
 def case_of(row: Row) -> CrystalVariant:

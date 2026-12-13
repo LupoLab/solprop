@@ -57,6 +57,7 @@ import dataclasses
 import functools
 import math
 from dataclasses import dataclass
+from typing import Literal
 
 import numpy as np
 
@@ -495,9 +496,25 @@ class CrystalVariant:
     ``tilt`` the centre of its transverse spectrum, ``(k_x, k_y)`` in rad/m, zero on
     the plane wave; ``loss`` the peak of a spectral power rate (1/m) that rises
     linearly from zero at the lowest active frequency, folded into the linear
-    operator as ``Re D = -rate / 2`` (:func:`spectral_loss`). Every variant is under
+    operator as ``Re D = -rate / 2`` (:func:`spectral_loss`); ``steps`` the count of
+    uniform steps over :data:`LENGTH`. Every variant but the cutoff one is under
     :data:`KERR_TEST_THRESHOLDS`, so that a Kerr term and its absence share a product
     box.
+
+    The absorbers' fields: ``absorber`` ``"temporal"`` adds
+    :func:`temporal_absorber`, applied as ``scheme`` says (in-stage under
+    ``"nonlinear"``, after each step under ``"split_step"``); ``collar`` puts the
+    beam on :data:`COLLAR_LINE` or :data:`COLLAR_CARTESIAN` with a designed node
+    collar; ``node_rate_peak`` (1/m) replaces the geometry's node rate by
+    :func:`with_node_rate`'s; ``cutoff`` takes the off-mask configuration
+    (:func:`crystal_case`), a crystal with no nonlinearity and
+    :func:`edge_launch`'s state; ``schedule`` the step lengths (m, summing to
+    :data:`LENGTH`) in place of ``steps`` uniform ones; ``node_chunk`` the node chunk
+    of the rows that run the variant (``None``: theirs by default). A variant with
+    any of these but ``schedule`` and ``node_chunk`` is launched by
+    :func:`absorber_launch`, a pulse centred at ``delay`` (s) and a beam centred
+    ``offset`` (m) along x from the first node, or by :func:`edge_launch` when it
+    is ``cutoff``; neither takes ``phases``.
     """
 
     kind: CrystalKind
@@ -508,6 +525,15 @@ class CrystalVariant:
     tilt: tuple[float, float] = (0.0, 0.0)
     loss: float = 0.0
     steps: int = 8
+    absorber: Literal["none", "temporal"] = "none"
+    scheme: Literal["nonlinear", "split_step"] = "nonlinear"
+    collar: bool = False
+    delay: float = 0.0
+    offset: float = 0.0
+    schedule: tuple[float, ...] | None = None
+    cutoff: bool = False
+    node_rate_peak: float = 0.0
+    node_chunk: int | None = None
 
     @property
     def grid(self) -> FieldGrid:
@@ -516,10 +542,40 @@ class CrystalVariant:
 
     @property
     def space(self) -> PlaneWaveGrid | FreeGrid:
-        """The plane wave, :func:`crystal_space`'s line, or the 9 x 12 plane."""
+        """The transverse grid.
+
+        The cutoff configuration's, a collar grid, the plane wave,
+        :func:`crystal_space`'s line, or the 9 x 12 plane.
+        """
+        if self.cutoff:
+            return crystal_case(self.kind, off_mask=True).space
+        if self.collar:
+            if self.kind == "plane_wave":
+                msg = "the plane wave has no transverse nodes: it has no node collar"
+                raise ValueError(msg)
+            return COLLAR_LINE if self.kind == "line" else COLLAR_CARTESIAN
         if self.kind == "cartesian":
             return VARIANT_CARTESIAN
         return crystal_space(self.kind)
+
+    @property
+    def step_lengths(self) -> tuple[float, ...]:
+        """The schedule's step lengths, m: ``schedule``, or ``steps`` uniform ones.
+
+        The uniform ones as ``FixedSchedule.uniform`` forms them, which differ from
+        ``LENGTH / steps`` by its rounding.
+        """
+        return tuple(float(step) for step in _schedule(self).steps)
+
+    @property
+    def absorbing(self) -> bool:
+        """Whether the variant has an absorber or the cutoff configuration's launch."""
+        return (
+            self.absorber != "none"
+            or self.collar
+            or self.cutoff
+            or self.node_rate_peak != 0.0
+        )
 
 
 def spectral_loss(grid: FieldGrid, peak: float) -> Absorber:
@@ -541,45 +597,275 @@ def spectral_loss(grid: FieldGrid, peak: float) -> Absorber:
     return dataclasses.replace(base, spectral_rate=rate)
 
 
-@functools.cache
-def make_crystal_variant(variant: CrystalVariant) -> Translation:
-    """Assemble a variant over :data:`LENGTH` on its fixed steps, built once.
+COLLAR_LINE = LineGrid(300e-6, 32, collar_fraction=1.5)
+"""The collar rows' line: 32 nodes over a 600 um window, a designed node collar."""
 
-    :func:`make_crystal_problem`'s assembly with the variant's crystal, grid, launch
-    and loss. The problem is shared: it is read-only throughout.
+COLLAR_CARTESIAN = FreeGrid(300e-6, 20, 320e-6, 22, collar_fraction=6.0)
+"""The collar rows' plane: 20 x 22 nodes, ``n_x != n_y``, a designed node collar."""
+
+COLLAR_KAPPA = 1.3e4
+""":data:`COLLAR_CARTESIAN`'s protected band, ``SpatialAbsorber(kappa=...)``, rad/m;
+the line's absorber takes the band from the launch (``SpatialAbsorber()``)."""
+
+TEMPORAL_DELAY = 6.0e-14
+"""The temporal absorber rows' pulse centre, s: on the absorber's ramp."""
+
+COLLAR_OFFSET = 700e-6
+"""The collar rows' beam offset on :data:`COLLAR_LINE` from its first node, m.
+
+The first node is at x = -750 um, so the beam is centred at x = -50 um, between the
+collar's two sides (nodes with a non-zero rate at |x| >= 328 um): 3.5e-3 of the
+launch's energy lies on the collar's nodes."""
+
+LINE_TILT = (1.5e4, 0.0)
+"""The absorber rows' transverse spectrum's centre on the line, ``(k_x, k_y)``,
+rad/m."""
+
+CARTESIAN_TILT = (6e3, -5e3)
+"""The absorber rows' transverse spectrum's centre on the plane, ``(k_x, k_y)``,
+rad/m."""
+
+_NONUNIFORM_WEIGHTS = (1.0, 3.0, 2.0, 0.5, 1.5, 2.5, 1.0, 0.5)
+
+NONUNIFORM_STEPS = tuple(
+    float(step)
+    for step in LENGTH * np.asarray(_NONUNIFORM_WEIGHTS) / sum(_NONUNIFORM_WEIGHTS)
+)
+"""Eight unequal step lengths over :data:`LENGTH`, m, in the ratio 1 : 3 : 2 : 0.5 :
+1.5 : 2.5 : 1 : 0.5: no two consecutive steps equal."""
+
+PLANE_WAVE_STEPS = 8
+"""The plane wave's absorber rows' uniform step count.
+
+The assembly admits :func:`temporal_absorber` in-stage on the plane wave at eight
+steps and the reference's march is finite there: the fine rate peaks at 1260 1/m, so
+the largest ``0.5 rate dz`` is 7.875e-3."""
+
+NODE_RATE_PEAK = 2.0e3
+"""The hand-built node rate's peak, 1/m (:func:`with_node_rate`)."""
+
+
+def temporal_absorber(grid: FieldGrid) -> Absorber:
+    """The absorber rows' temporal absorber: no spectral rate.
+
+    The default design over a reference length of 1 cm, whose temporal power rate
+    ramps up towards both window edges; its spectral rate zeroed, so that only the
+    temporal absorber (in-stage or split) acts.
     """
-    if variant.kind == "plane_wave" and variant.tilt != (0.0, 0.0):
-        msg = "the plane wave has one column at q = 0: it cannot be tilted"
-        raise ValueError(msg)
-    case = CrystalCase(
+    base = build_absorber(grid, boundary_length=1e-2)
+    return dataclasses.replace(base, spectral_rate=np.zeros(grid.n_omega))
+
+
+def _periodic_pulse(grid: FieldGrid, centre: float) -> np.ndarray:
+    """``crystal_runs.periodic_pulse``: 10 fs at 1030 nm, peak 1e7 V/m, at `centre`."""
+    # A local import: crystal_runs imports this module.
+    from backends.crystal_runs import periodic_pulse  # noqa: PLC0415
+
+    return periodic_pulse(grid, centre=centre, fwhm=10e-15, peak_field=1e7)
+
+
+def absorber_launch(
+    case: CrystalCase,
+    grid: FieldGrid,
+    *,
+    delay: float,
+    offset: float,
+    tilt: tuple[float, float],
+    waist: float,
+) -> np.ndarray:
+    """The absorber rows' launch, (n_columns, 2, n_omega), V/m, read-only.
+
+    A 10 fs pulse of peak field 1e7 V/m at 1030 nm centred at `delay` (s) on branch 0
+    (``crystal_runs.periodic_pulse``), and ``0.6 exp(0.4i)`` of it on branch 1. Its
+    transverse spectrum is a Gaussian of 1/e field radius `waist` (m) centred at
+    `tilt` (``(k_x, k_y)``, rad/m), times ``exp(-i k_x offset)``: in the internal
+    convention, whose phase origin is the first node, the beam centred `offset` (m)
+    along x from the first node, built in k as a phase ramp. On :data:`COLLAR_LINE`
+    a real-space Gaussian at x = :data:`COLLAR_OFFSET` is refused by the assembly
+    (the protected band on the x faces reaches the safety ramp); the ramp of that
+    offset centres the beam at x = -50 um, which it admits, as it admits a
+    real-space Gaussian there. Zero off the mask and outside the product box. Not
+    normalised to an energy.
+    """
+    space = case.space
+    tables = crystal.branch_tiles(
+        case.medium,
+        case.orientation,
+        grid,
+        space,
+        frame=FRAME,
+        thresholds=case.thresholds,
+    )
+    box = crystal.product_box(space, case.thresholds.product_margin)
+    temporal = _periodic_pulse(grid, delay)
+    if isinstance(space, PlaneWaveGrid):
+        transverse = np.ones(1, complex)
+    else:
+        k_x, k_y = np.asarray(space.k_x), np.asarray(space.k_y)
+        k_squared = np.add.outer((k_y - tilt[1]) ** 2, (k_x - tilt[0]) ** 2)
+        shift = np.exp(-1j * k_x * offset)[None, :] * np.ones_like(k_y)[:, None]
+        transverse = (np.exp(-k_squared * waist**2 / 4.0) * shift).ravel()
+    launch = np.zeros((transverse.size, 2, grid.n_omega), complex)
+    launch[:, 0] = transverse[:, None] * temporal
+    launch[:, 1] = 0.6 * cmath.exp(0.4j) * launch[:, 0]
+    launch = np.where((tables.admitted & box[:, None])[:, None, :], launch, 0.0)
+    launch.setflags(write=False)
+    return launch
+
+
+def edge_launch(
+    tables: crystal.BranchTables, box: np.ndarray, grid: FieldGrid
+) -> np.ndarray:
+    """The cutoff rows' launch, (n_columns, 2, n_omega), V/m, read-only.
+
+    On the mask, in the product box, one bin above an in-band sample off the mask and
+    the two bins above that one while they stay on the mask: seeded normal values
+    (seed 7) of 1e7 V/m on branch 0 and, rotated by 0.9 rad, on branch 1. So that the
+    first step moves content off the mask, where a mask that is missed or misplaced
+    leaves it.
+    """
+    admitted = np.asarray(tables.admitted)
+    off = np.asarray(grid.active_mask) & ~admitted
+    below = np.zeros_like(off)
+    below[:, 1:] = off[:, :-1]
+    selection = admitted & below & box[:, None]
+    for shift in (1, 2):
+        selection[:, shift:] |= selection[:, :-shift] & admitted[:, shift:]
+    rng = np.random.default_rng(7)
+    values = rng.standard_normal((*admitted.shape, 2)) * 1e7
+    launch = np.zeros((admitted.shape[0], 2, grid.n_omega), complex)
+    launch[:, 0] = np.where(selection, values[..., 0], 0.0)
+    launch[:, 1] = np.where(selection, values[..., 1] * cmath.exp(0.9j), 0.0)
+    launch.setflags(write=False)
+    return launch
+
+
+def with_node_rate(problem: PropagationProblem, peak: float) -> PropagationProblem:
+    """The problem with the node rate ``peak (i / (n - 1))^2`` (1/m) at node ``i``.
+
+    In place of the geometry's ``absorber_rate``: a hand-built rate, no design, so
+    that a grid whose collar the assembly would not design (the cutoff line's) has
+    an in-stage node term whose content off the mask is not zero.
+    """
+    geometry = problem.transform.geometry
+    assert geometry is not None, "the plane wave has no nodes"
+    n = geometry.absorber_rate.size
+    rate = peak * (np.arange(n) / (n - 1.0)) ** 2
+    rate.setflags(write=False)
+    transform = dataclasses.replace(
+        problem.transform, geometry=dataclasses.replace(geometry, absorber_rate=rate)
+    )
+    route = dataclasses.replace(problem.route, transform=transform)
+    return dataclasses.replace(problem, route=route)
+
+
+def _variant_case(variant: CrystalVariant) -> CrystalCase:
+    """The variant's configuration: the cutoff one, or the variants' crystal."""
+    if variant.cutoff:
+        if variant.quadratic or variant.chi3:
+            msg = "the cutoff configuration's crystal has no nonlinearity"
+            raise ValueError(msg)
+        off_mask = crystal_case(variant.kind, off_mask=True)
+        return dataclasses.replace(off_mask, medium=uniaxial_medium(1.6, 1.5))
+    waist = WAIST if variant.collar else VARIANT_WAIST[variant.kind]
+    return CrystalCase(
         variant.space,
         generic_medium(variant.chi3 or None, quadratic=variant.quadratic),
         ORIENTATION,
         KERR_TEST_THRESHOLDS,
-        VARIANT_WAIST[variant.kind],
+        waist,
         LAUNCH_ENERGY[variant.kind],
     )
-    amplitudes = tuple(
-        amplitude * cmath.exp(1j * phase)
-        for amplitude, phase in zip(BRANCH_AMPLITUDES, variant.phases, strict=True)
-    )
+
+
+def _variant_launch(variant: CrystalVariant, case: CrystalCase) -> np.ndarray:
+    """The variant's launch: the Gaussian, :func:`absorber_launch` or the edge one."""
     grid = variant.grid
-    length, steps = LENGTH, variant.steps
-    return assemble_crystal(
+    if not variant.absorbing:
+        amplitudes = tuple(
+            amplitude * cmath.exp(1j * phase)
+            for amplitude, phase in zip(BRANCH_AMPLITUDES, variant.phases, strict=True)
+        )
+        return _gaussian_launch(case, grid, amplitudes, variant.tilt)
+    if variant.phases != (0.0, 0.0):
+        msg = "an absorber variant's launch has fixed branch phases: phases must be 0"
+        raise ValueError(msg)
+    if not variant.cutoff:
+        return absorber_launch(
+            case,
+            grid,
+            delay=variant.delay,
+            offset=variant.offset,
+            tilt=variant.tilt,
+            waist=case.waist,
+        )
+    tables = crystal.branch_tiles(
+        case.medium,
+        case.orientation,
+        grid,
+        case.space,
+        frame=FRAME,
+        thresholds=case.thresholds,
+    )
+    box = crystal.product_box(case.space, case.thresholds.product_margin)
+    return edge_launch(tables, box, grid)
+
+
+def _variant_spatial_absorber(variant: CrystalVariant) -> SpatialAbsorber | None:
+    """The collar's spatial absorber: the launch's band on the line, a set one else."""
+    if not variant.collar:
+        return None
+    return (
+        SpatialAbsorber()
+        if variant.kind == "line"
+        else SpatialAbsorber(kappa=COLLAR_KAPPA)
+    )
+
+
+@functools.cache
+def make_crystal_variant(variant: CrystalVariant) -> Translation:
+    """Assemble a variant over :data:`LENGTH` on its fixed steps, built once.
+
+    :func:`make_crystal_problem`'s assembly with the variant's crystal, grid, launch,
+    loss, absorbers and schedule. The problem is shared: it is read-only throughout.
+    """
+    if variant.kind == "plane_wave" and variant.tilt != (0.0, 0.0):
+        msg = "the plane wave has one column at q = 0: it cannot be tilted"
+        raise ValueError(msg)
+    case = _variant_case(variant)
+    grid = variant.grid
+    if variant.absorber == "temporal":
+        absorber = temporal_absorber(grid)
+    else:
+        absorber = spectral_loss(grid, variant.loss) if variant.loss else None
+    first = LENGTH / variant.steps if variant.schedule is None else variant.schedule[0]
+    problem, request = assemble_crystal(
         grid,
         case.space,
         case.medium,
         case.orientation,
-        _gaussian_launch(case, grid, amplitudes, variant.tilt),
+        _variant_launch(variant, case),
         frame=FRAME,
         thresholds=case.thresholds,
         controller=PIController(rtol=1e-8, atol=1e-14),
-        save_planes=[length],
-        dz_max=length,
-        dz_init=length / steps,
-        schedule=FixedSchedule.uniform(0.0, length, length / steps),
-        absorber=spectral_loss(grid, variant.loss) if variant.loss else None,
+        save_planes=[LENGTH],
+        dz_max=LENGTH,
+        dz_init=first,
+        schedule=_schedule(variant),
+        absorber=absorber,
+        absorber_scheme=variant.scheme,
+        spatial_absorber=_variant_spatial_absorber(variant),
     )
+    if variant.node_rate_peak:
+        problem = with_node_rate(problem, variant.node_rate_peak)
+    return Translation(problem, request)
+
+
+def _schedule(variant: CrystalVariant) -> FixedSchedule:
+    """The variant's schedule: uniform as before, or its step lengths."""
+    if variant.schedule is None:
+        return FixedSchedule.uniform(0.0, LENGTH, LENGTH / variant.steps)
+    return FixedSchedule(np.asarray(variant.schedule))
 
 
 def with_tables(problem: PropagationProblem, **changes: object) -> PropagationProblem:
