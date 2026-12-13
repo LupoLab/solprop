@@ -121,9 +121,11 @@ class OutputCapabilities:
     refused : collections.abc.Mapping
         For each of :data:`OPERATIONS` the file's basis refuses, its refusal. A
         spatial file admits ``energy``: its statistic is the beam's physical energy.
-        A crystal file admits ``energy``, ``peak_power`` and ``peak_intensity``, its
-        statistics of the laboratory fields (read with
-        :func:`~solprop.processing.crystal.crystal_statistic`), and refuses the rest.
+        A crystal file on a field grid admits ``energy``, ``peak_power`` and
+        ``peak_intensity``, its statistics of the laboratory fields (read with
+        :func:`~solprop.processing.crystal.crystal_statistic`), and refuses the rest;
+        on an envelope grid it admits ``energy`` only, the route refusing
+        :data:`~solprop.stats.catalogue.CRYSTAL_ENVELOPE_REFUSED` there.
     refused_readers : collections.abc.Mapping
         For each processing or plotting reader of
         :data:`~solprop.output.capability.COLUMN_READINGS` that refuses the file, its
