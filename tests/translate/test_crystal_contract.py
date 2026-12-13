@@ -312,13 +312,14 @@ def _envelope(problem: PropagationProblem) -> None:
     dataclasses.replace(problem, grid_kind="envelope").validate()
 
 
-def _carrier(n_to: int, m: int = 49) -> np.ndarray:
-    """``exp(+i omega0 t_n)`` on a centred axis of `n_to` samples, frozen.
+def _carrier(grids: Grids, n_to: int | None = None) -> np.ndarray:
+    """``exp(+i omega0 t_n)`` of `grids` on a centred axis of `n_to` samples, frozen.
 
-    ``omega0`` on bin m: ``(-1)^m exp(2 pi i (m n mod n_to) / n_to)``.
+    ``t_n = (n - n_to / 2) dt_fine``, with ``n_to`` the grids' own by default.
     """
-    n = np.arange(n_to)
-    return hold((-1) ** m * np.exp(2j * np.pi * ((m * n) % n_to) / n_to))
+    count = grids.n_to if n_to is None else n_to
+    times = (np.arange(count) - count / 2) * grids.dt_fine
+    return hold(np.exp(1j * grids.omega0 * times))
 
 
 def _as_envelope(problem: PropagationProblem, **tables: object) -> PropagationProblem:
@@ -342,7 +343,7 @@ def test_contract_envelope_needs_a_carrier(kind):
     with pytest.raises(TranslationError, match=re.escape(_NO_CARRIER)) as refused:
         _as_envelope(problem)._check_route(None)
     assert f"grids.n_to = {n_to}" in str(refused.value)
-    admitted = _as_envelope(problem, carrier=_carrier(n_to))
+    admitted = _as_envelope(problem, carrier=_carrier(problem.grids))
     assert admitted._check_route(None) is None
     with pytest.raises(
         TranslationError,
@@ -351,13 +352,13 @@ def test_contract_envelope_needs_a_carrier(kind):
         ),
     ):
         _as_envelope(
-            problem, carrier=_carrier(n_to), kerr_harmonics=False
+            problem, carrier=_carrier(problem.grids), kerr_harmonics=False
         )._check_route(None)
     # A Kerr term of either sign may skip its groups: the flag is refused only
     # without one.
     for chi3 in (_CHI3, -_CHI3):
         tables = kerr_tables(
-            route.tables, chi3, carrier=_carrier(n_to), kerr_harmonics=False
+            route.tables, chi3, carrier=_carrier(problem.grids), kerr_harmonics=False
         )
         skipped = dataclasses.replace(
             problem,
@@ -381,7 +382,7 @@ def test_contract_field_refuses_a_carrier(kind):
             f"grid_kind 'field', got an array of {n_to} samples"
         ),
     ):
-        _with_tables(problem, carrier=_carrier(n_to)).validate()
+        _with_tables(problem, carrier=_carrier(problem.grids)).validate()
     with pytest.raises(
         TranslationError, match=re.escape("tables.kerr_harmonics must be True")
     ):
@@ -404,8 +405,10 @@ def test_contract_carrier_length_is_n_to(kind):
                 f"sampled on the fine time axis, grids.n_to = {n_to}"
             ),
         ):
-            _as_envelope(problem, carrier=_carrier(length))._check_route(None)
-    assert _as_envelope(problem, carrier=_carrier(n_to))._check_route(None) is None
+            carrier = _carrier(problem.grids, length)
+            _as_envelope(problem, carrier=carrier)._check_route(None)
+    carrier = _carrier(problem.grids)
+    assert _as_envelope(problem, carrier=carrier)._check_route(None) is None
 
 
 # --- the temporal rules on an envelope grid (SEP 8 sections 4.9, 4.10, 6.7) -----------
@@ -768,14 +771,11 @@ def test_the_envelope_seam_refuses_an_axis_that_is_not_an_envelope_grid_s(kind):
     field = _problem(kind)
     route = field.route
     assert isinstance(route, CrystalRoute)
-    fine = field.grids.n_to
-    relabelled = dataclasses.replace(
-        field,
-        grid_kind="envelope",
-        grids=_envelope_crop(field.grids),
-        route=dataclasses.replace(
-            route, tables=dataclasses.replace(route.tables, carrier=_carrier(fine))
+    relabelled = _with_tables(
+        dataclasses.replace(
+            field, grid_kind="envelope", grids=_envelope_crop(field.grids)
         ),
+        carrier=_carrier(field.grids),
     )
     n_omega, n_t = relabelled.grids.n_omega, relabelled.grids.n_t
     assert n_omega == n_t // 2 + 1  # the premise: a one-sided axis
@@ -787,8 +787,10 @@ def test_the_envelope_seam_refuses_an_axis_that_is_not_an_envelope_grid_s(kind):
     d_omega = 2.0 * np.pi / (grids.n_to * grids.dt_fine)
     shifted = _envelope_crop(dataclasses.replace(grids, omega0=grids.omega0 + d_omega))
     assert not np.array_equal(shifted.crop_index, grids.crop_index)
+    # The carrier moved with omega0, so that the axis is what is refused.
+    moved = _with_tables(problem, carrier=_carrier(shifted))
     with pytest.raises(TranslationError, match=re.escape(_AXIS_REFUSAL)) as refused:
-        dataclasses.replace(problem, grids=shifted).validate()
+        dataclasses.replace(moved, grids=shifted).validate()
     assert (
         f"(n_t = {grids.n_t}): {grids.n_t} of {grids.n_t} bins differ; bin 0 is -1 "
         "bins from omega0"
@@ -802,6 +804,39 @@ def test_the_envelope_seam_refuses_an_axis_that_is_not_an_envelope_grid_s(kind):
     assert refusal is not None
     assert refusal.startswith(_AXIS_REFUSAL)
     assert f"bin 0 is {-(grids.n_t // 2)} bins from omega0" in refusal
+
+
+_CARRIER_REFUSAL = "tables.carrier is not the kernel's carrier exp(+i omega0 t)"
+
+
+@pytest.mark.parametrize("kind", ["plane_wave", "line"])
+def test_the_envelope_seam_refuses_a_carrier_of_another_value(kind):
+    # SEP 8 section 4.9: the carrier is exp(+i omega0 t_n) on the centred fine axis.
+    # Its length, dtype and modulus do not fix it: the optics sign's carrier (the
+    # conjugate) and the next bin's pass those checks and are refused by value. The
+    # grid's carrier sits on bin 48; the neighbour, on odd bin 49, differs in its sign.
+    problem = _assembled(kind, _THG)
+    grids = problem.grids
+    d_omega = 2.0 * np.pi / (grids.n_to * grids.dt_fine)
+    assert grids.omega0 / d_omega == pytest.approx(48.0, abs=1e-9)  # the premise
+    route = problem.route
+    assert isinstance(route, CrystalRoute) and route.tables.carrier is not None
+    problem.validate()
+    # The integer construction and the floating phase agree within the seam's bound.
+    _with_tables(problem, carrier=_carrier(grids)).validate()
+    neighbour = _carrier(dataclasses.replace(grids, omega0=grids.omega0 + d_omega))
+    for spoiled in (hold(np.conj(route.tables.carrier)), neighbour):
+        with pytest.raises(TranslationError, match=re.escape(_CARRIER_REFUSAL)):
+            _with_tables(problem, carrier=spoiled).validate()
+    # Off the lattice the carrier is the floating phase, held to the same check.
+    field = _problem(kind)
+    fine = field.grids
+    mu = fine.omega0 * fine.n_to * fine.dt_fine / (2.0 * np.pi)
+    assert abs(mu - round(mu)) > 0.01  # the premise: off the lattice
+    assert _as_envelope(field, carrier=_carrier(fine))._check_route(None) is None
+    conjugate = hold(np.conj(_carrier(fine)))
+    with pytest.raises(TranslationError, match=re.escape(_CARRIER_REFUSAL)):
+        _as_envelope(field, carrier=conjugate)._check_route(None)
 
 
 def _zero_launch(grid: EnvelopeGrid) -> np.ndarray:

@@ -71,9 +71,11 @@ from solprop.translate.chebyshev import PiecewiseChebyshev
 from solprop.translate.coupled import flow_edge_slack
 from solprop.translate.crystal import crystal_prefactor_values
 from solprop.translate.crystal_envelope import (
+    LATTICE_TOLERANCE,
     _axis_lattice,
     _bins,
     _edges,
+    _lattice_carrier,
     _temporal_rules_refusal,
     _Window,
     kerr_harmonics_on_band,
@@ -801,6 +803,9 @@ class PropagationProblem:
                     f"{n_to} (SEP 8 section 4.9)"
                 )
                 raise TranslationError(msg)
+            wrong = _carrier_value_refusal(self.grids, carrier)
+            if wrong is not None:
+                raise TranslationError(wrong)
             if tables.chi3 == 0.0 and not tables.kerr_harmonics:
                 msg = (
                     "tables.kerr_harmonics must be True without a Kerr term "
@@ -2422,6 +2427,44 @@ def _walk_tables(problem: PropagationProblem) -> list[tuple[str, PiecewiseChebys
             for j, table in enumerate(term.decay_rates)
         )
     return [(name, table) for name, table in candidates if table is not None]
+
+
+def _carrier_value_refusal(
+    grids: Grids, carrier: Complex[np.ndarray, " n_to"]
+) -> str | None:
+    """Return why an envelope grid's carrier is not ``exp(+i omega0 t)``, or None.
+
+    The samples are compared with those
+    :func:`~solprop.translate.crystal_envelope.carrier_samples` builds from the same
+    numbers: on lattice bin ``m`` (``omega0 / d_omega`` within
+    :data:`~solprop.translate.crystal_envelope.LATTICE_TOLERANCE` of it, ``d_omega = 2
+    pi / (n_to dt_fine)``) from integers, otherwise ``exp(1j omega0 t_n)`` on the
+    centred axis ``t_n = (n - n_to / 2) dt_fine``. Two correct constructions differ by
+    the rounding of a phase of at most ``pi |mu|`` and of the exponential, a few units
+    of ``eps (1 + pi |mu|)``; the bound below is eight. A conjugated carrier or another
+    bin's departs by order one wherever its phase is not a multiple of ``pi``.
+    """
+    n_to = grids.n_to
+    mu = grids.omega0 / (2.0 * math.pi / (n_to * grids.dt_fine))
+    nearest = int(np.rint(mu))
+    if abs(mu - nearest) <= LATTICE_TOLERANCE:
+        expected = _lattice_carrier(nearest, n_to)
+    else:
+        times = (np.arange(n_to, dtype=float) - n_to / 2) * grids.dt_fine
+        expected = np.exp(1j * grids.omega0 * times)
+    bound = 8.0 * float(np.finfo(np.float64).eps) * (1.0 + math.pi * abs(mu))
+    departure = np.abs(carrier - expected)
+    wrong = np.flatnonzero(departure > bound)
+    if not wrong.size:
+        return None
+    first = int(wrong[0])
+    return (
+        "tables.carrier is not the kernel's carrier exp(+i omega0 t) on the fine time "
+        f"axis t_n = (n - n_to / 2) dt_fine, omega0 = {grids.omega0!r} rad/s at "
+        f"{mu!r} bins: {wrong.size} of {n_to} samples depart by more than "
+        f"{bound:.3g}; sample {first} is {complex(carrier[first])!r}, not "
+        f"{complex(expected[first])!r} (SEP 8 section 4.9)"
+    )
 
 
 def _envelope_crop_refusal(grids: Grids) -> str | None:

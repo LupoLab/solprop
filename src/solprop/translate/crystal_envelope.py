@@ -290,13 +290,18 @@ def carrier_samples(grid: EnvelopeGrid) -> Complex[np.ndarray, " n_to"]:
     lattice = carrier_lattice(grid)
     if not lattice.on_lattice:
         return hold(np.exp(1j * grid.omega0 * grid.t_fine))
-    m = lattice.bin
-    n_to = grid.n_to
-    # Reduced modulo n_to in integers, so the phase never carries the rounding of a
-    # large product: omega0 t_n = 2 pi m n / n_to - pi m on the centred axis.
+    return hold(_lattice_carrier(lattice.bin, grid.n_to))
+
+
+def _lattice_carrier(m: int, n_to: int) -> Complex[np.ndarray, " n_to"]:
+    """Return the carrier on lattice bin `m` of a centred fine axis of `n_to` samples.
+
+    Reduced modulo ``n_to`` in integers, so the phase never carries the rounding of a
+    large product: ``omega0 t_n = 2 pi m n / n_to - pi m`` on the centred axis.
+    """
     turns = (m * np.arange(n_to)) % n_to
     sign = -1.0 if m % 2 else 1.0
-    return hold(sign * np.exp(2j * np.pi * turns / n_to))
+    return sign * np.exp(2j * np.pi * turns / n_to)
 
 
 def collar_qualifies(grid: EnvelopeGrid) -> bool:

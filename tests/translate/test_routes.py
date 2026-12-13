@@ -463,9 +463,10 @@ def test_a_problem_checks_its_crystal_route_against_its_state(spatial_problem):
         )._check_route(None)
     # SEP 8 section 4.9: an envelope grid needs the carrier on the fine time axis, and
     # a field grid carries none.
-    n_to = problem.grids.n_to
-    n = np.arange(n_to)
-    carrier = np.exp(2j * np.pi * ((49 * n) % n_to) / n_to) * -1.0
+    # The carrier is exp(+i omega0 t_n) on the centred fine axis, the grids' own.
+    grids = problem.grids
+    times = (np.arange(grids.n_to) - grids.n_to / 2) * grids.dt_fine
+    carrier = np.exp(1j * grids.omega0 * times)
     carrier.setflags(write=False)
     with_carrier = dataclasses.replace(
         route, tables=dataclasses.replace(route.tables, carrier=carrier)

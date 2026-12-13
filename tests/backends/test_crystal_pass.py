@@ -411,18 +411,18 @@ _TWIN_FIELD = FieldGrid.from_limits(LENGTH, 800e-9, (400e-9, 1000e-9), 1e-13, ff
 
 @pytest.mark.parametrize("kind", ["plane_wave", "line"])
 def test_a_field_problem_declared_envelope_is_refused(kind):
-    # A field problem relabelled envelope, with a carrier of n_to samples (odd bin
-    # 49), keeps the field grid's one-sided axis of n_t/2 + 1 bins and its crop
-    # index, the leading bins of a one-sided spectrum; the pass would put its coarse
-    # bins at the wrong offsets from the carrier. The problem's check refuses it by
-    # name, for the size of its axis, before any run.
+    # A field problem relabelled envelope, with its carrier exp(+i omega0 t) on the
+    # n_to fine samples, keeps the field grid's one-sided axis of n_t/2 + 1 bins and
+    # its crop index, the leading bins of a one-sided spectrum; the pass would put
+    # its coarse bins at the wrong offsets from the carrier. The problem's check
+    # refuses it by name, for the size of its axis, before any run.
     translation = make_crystal_problem(kind)
     problem, request = translation.problem, translation.request
     tables = crystal_tables_of(problem.route)
     assert tables is not None
-    n_to = problem.grids.n_to
-    turns = (49 * np.arange(n_to)) % n_to
-    carrier = hold(-np.exp(2j * np.pi * turns / n_to))
+    grids = problem.grids
+    times = (np.arange(grids.n_to) - grids.n_to / 2) * grids.dt_fine
+    carrier = hold(np.exp(1j * grids.omega0 * times))
     route = dataclasses.replace(
         problem.route, tables=dataclasses.replace(tables, carrier=carrier)
     )
