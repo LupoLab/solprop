@@ -43,6 +43,7 @@ from builders import one_pole_index, uniaxial_medium
 from driver.test_resume import CrashError, Interrupt
 from sessions.executors import IDENTITY
 from sessions.runs import final_field
+from solprop import fourier
 from solprop.backends.node_chunk import crystal_node_bytes
 from solprop.backends.numpy_ref.backend import NumpyRefBackend
 from solprop.backends.session import statistics_unavailable
@@ -60,7 +61,14 @@ from solprop.driver import settings as driver_settings
 from solprop.driver.crystal_record import crystal_record
 from solprop.driver.routes import crystal as crystal_route
 from solprop.exceptions import DriverError, OutputError
-from solprop.grid import EnvelopeGrid, FieldGrid, LineGrid, PlaneWaveGrid, TimeGrid
+from solprop.grid import (
+    EnvelopeGrid,
+    FieldGrid,
+    LineGrid,
+    PlaneWaveGrid,
+    TimeGrid,
+    _fft_order,
+)
 from solprop.monitor import DEFAULT_BOUNDARY_CHECK, BoundaryCheck
 from solprop.output import open_file
 from solprop.output.metadata import _example_metadata
@@ -68,7 +76,7 @@ from solprop.processing.axes import grid_from_record
 from solprop.processing.crystal import requested_frame_wavelength
 from solprop.pulses import GaussianPulse, SpatialPulse
 from solprop.stats import StatsSpec, default_spec
-from solprop.stats.catalogue import crystal_refusal
+from solprop.stats.catalogue import CRYSTAL_ENVELOPE_REFUSED, crystal_refusal
 from solprop.stepper import FixedSchedule, PIController
 from solprop.translate.crystal_assembly import assemble_crystal
 from solprop.translate.crystal_envelope import (
@@ -249,6 +257,7 @@ def test_default_frame_reads_the_requested_carrier():
     assert simulation.grid.reference_wavelength != REQUESTED.reference_wavelength
 
 
+@pytest.mark.medium  # three runs: 0.8 s
 def test_a_run_keeps_the_requested_carrier_and_its_frame():
     # A grid moved by 0.42 of a bin in a dispersive crystal. The launch's spectrum is
     # centred on the requested carrier, not the moved one; the run's frame is the
@@ -350,6 +359,20 @@ def test_refusals_by_name(case, keywords, parameter, text):
     assert refused.value.parameter == parameter
 
 
+@pytest.mark.usefixtures("no_tables")
+def test_a_statistic_is_refused_for_the_run_s_kind():
+    # On a line the route's reasons are a line's: fwhm_r is refused there by the
+    # envelope grid's reason, where a plane wave would refuse it as a plane wave.
+    names = ("energy", "fwhm_r")
+    line_text = crystal_refusal(names, "line", "envelope")
+    plane_text = crystal_refusal(names, "plane_wave", "envelope")
+    assert line_text is not None and line_text != plane_text  # the premise
+    with pytest.raises(DriverError) as refused:
+        _envelope("line", settings=_settings(stats=StatsSpec(names=names)))
+    assert str(refused.value) == line_text
+    assert refused.value.parameter == "stats"
+
+
 @pytest.mark.usefixtures("as_production", "no_tables")
 def test_a_grid_of_another_type_is_refused_by_name():
     with pytest.raises(DriverError, match="FieldGrid or an EnvelopeGrid, got Plane"):
@@ -363,9 +386,23 @@ def test_default_statistics_on_an_envelope_grid():
     assert stats is not None and stats.names == ENVELOPE_DEFAULTS
     assert simulation.settings.boundary_check is None
     assert simulation._boundary_monitor() is None  # pyright: ignore[reportPrivateUsage]
-    # The default check given explicitly is the default.
+    # The default check given explicitly is the default, compared by equality: an
+    # equal but distinct object in the settings is dropped as the default is.
     given = _envelope(boundary_check=BoundaryCheck())
     assert given.settings.boundary_check is None
+    distinct = BoundaryCheck()
+    assert distinct == DEFAULT_BOUNDARY_CHECK and distinct is not DEFAULT_BOUNDARY_CHECK
+    held = _envelope(settings=_settings(boundary_check=distinct))
+    assert held.settings.boundary_check is None
+    # The default statistics are the route's defaults less the refused ones.
+    assert (
+        tuple(
+            name
+            for name in default_spec("crystal").names
+            if name not in CRYSTAL_ENVELOPE_REFUSED
+        )
+        == ENVELOPE_DEFAULTS
+    )
 
 
 def test_assigned_settings_on_an_envelope_grid():
@@ -397,6 +434,7 @@ def test_memory_check_counts_the_envelope_buffers(monkeypatch):
     with pytest.raises(DriverError, match=rf"\({expected} B\)") as refused:
         _envelope()
     assert f"n_to = {moved.n_to}" in str(refused.value)
+    assert "a smaller ffac, as far as the temporal rules admit" in str(refused.value)
     monkeypatch.setattr(crystal_route, "_memory_limit", lambda: expected)
     simulation = _envelope()
     spec = simulation.crystal
@@ -425,8 +463,12 @@ def test_field_grid_construction_unchanged(monkeypatch):
     monkeypatch.setattr(crystal_route, "_memory_limit", lambda: rows)
     assert _envelope(grid=FIELD).crystal is not None
     monkeypatch.setattr(crystal_route, "_memory_limit", lambda: rows - 1)
-    with pytest.raises(DriverError, match=rf"\({rows} B\)"):
+    with pytest.raises(DriverError, match=rf"\({rows} B\)") as refused:
         _envelope(grid=FIELD)
+    assert str(refused.value).endswith(
+        "lower bound (no stepper, scratch or transient): use fewer transverse "
+        "columns or frequency bins"
+    )
 
 
 def test_the_run_gate_refuses_an_envelope_statistic_first():
@@ -455,6 +497,7 @@ def test_the_run_gate_refuses_an_envelope_statistic_first():
     assert str(refused.value) == later
 
 
+@pytest.mark.medium  # a run through the driver and one through the backend
 @pytest.mark.parametrize("kind", ["plane_wave", "line"])
 def test_a_driver_run_equals_the_backend_run(kind):
     # The driver's run of an envelope crystal equals, bit for bit, the reference
@@ -747,6 +790,11 @@ def test_report_prints_the_shift():
     assert report.carrier_bin == round(mu) == 40
     assert math.isclose(shift / spacing, round(mu) - mu, rel_tol=1e-9)
     assert report.requested_reference_wavelength == WAVELENGTH
+    # The feedback estimate is the moved grid's, as the simulation's repr shows its
+    # reference; the report's repr and carrier row tie the two together.
+    assert report.feedback_wavelength == grid.reference_wavelength != WAVELENGTH
+    assert "reference=1.036 um" in repr(simulation)
+    assert repr(report).endswith(", carrier moved -0.2516 bin from 1030 nm)")
     lowest, highest = _band(grid)
     assert report.band_bins == (lowest, highest)
     assert report.fine_samples == grid.n_to
@@ -933,6 +981,7 @@ def test_field_report_and_record_unchanged():
     ):
         assert getattr(report, name) is None, name
     assert (report.skipped_terms, report.left_out) == ((), ())
+    assert "carrier" not in repr(report)
     rows = _rows(report)
     assert not {"carrier", "temporal rules", "left out"} & set(rows)
     assert "group" not in " ".join(rows)
@@ -954,4 +1003,48 @@ def test_field_report_and_record_unchanged():
     )
     assert json.dumps(record, sort_keys=True, default=repr) == json.dumps(
         plain, sort_keys=True, default=repr
+    )
+
+
+TIE_BASE = EnvelopeGrid.from_limits(
+    LENGTH, WAVELENGTH, (4.5e-7, 1.6e-6), 2e-13, thg=True
+)
+"""1030 nm, 450 nm to 1.6 um, 200 fs: the grid the ties below are offset from."""
+
+
+def _tied(k: int) -> EnvelopeGrid:
+    """TIE_BASE with its carrier exactly half-way between bins k and k + 1.
+
+    The wavelength is searched unit by unit in the last place around
+    2 pi c / ((k + 1/2) d_omega) until omega0 / d_omega is k + 1/2 exactly; the
+    axes are the class's own formula about that carrier.
+    """
+    target = 2.0 * math.pi * C / ((k + 0.5) * TIE_BASE.d_omega)
+    for step in range(-200, 201):
+        wavelength = target + step * float(np.spacing(target))
+        omega0 = 2.0 * math.pi * C / wavelength
+        if omega0 / TIE_BASE.d_omega == k + 0.5:
+            fine = _fft_order(TIE_BASE.n_to) * TIE_BASE.d_omega + omega0
+            crop = fourier.crop_index(TIE_BASE.n_t, TIE_BASE.n_to, kind="envelope")
+            grid = dataclasses.replace(
+                TIE_BASE,
+                reference_wavelength=wavelength,
+                omega_fine=fine,
+                omega=fine[crop],
+            )
+            grid.validate()
+            return grid
+    raise AssertionError(f"no exact tie at {k} + 1/2")  # pragma: no cover
+
+
+@pytest.mark.parametrize(("k", "even"), [(74, 74), (75, 76)])
+def test_a_tie_moves_the_carrier_to_the_even_bin(k, even):
+    # A carrier exactly half-way between two bins goes to the even one, down from
+    # 74.5 and up from 75.5, by half a bin either way.
+    requested = _tied(k)
+    assert requested.omega0 / requested.d_omega == k + 0.5  # the premise: a tie
+    grid = _envelope(grid=requested).grid
+    assert grid.omega0 / grid.d_omega == pytest.approx(even, abs=1e-9)
+    assert abs(grid.omega0 - requested.omega0) == pytest.approx(
+        0.5 * requested.d_omega, rel=1e-9
     )

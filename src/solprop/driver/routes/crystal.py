@@ -291,8 +291,9 @@ class CrystalSpec:
         onto the frequency lattice (SEP 8 section 5.5): the simulation's grid is the
         moved one, and the shift of the carrier is ``grid.omega0 -
         requested_grid.omega0``, at most half a bin, and zero for a grid already on
-        the lattice, which is kept as given. The default frame was resolved at its
-        reference wavelength. ``None`` (the default) on a field grid.
+        the lattice, which is kept as given. A carrier exactly half-way between two
+        bins goes to the even one (NumPy's ``rint``). The default frame was resolved
+        at its reference wavelength. ``None`` (the default) on a field grid.
     """
 
     space: PlaneWaveGrid | LineGrid | FreeGrid
@@ -1064,17 +1065,26 @@ class CrystalReport(Displayed):
         -------
         str
             For example ``CrystalReport(feedback index -1.2e-22, 0 m^2/W, cone
-            0.1339 rad, least clearance 0.2161 rad, admitted 100 %)``.
+            0.1339 rad, least clearance 0.2161 rad, admitted 100 %)``; on an envelope
+            grid it ends with the carrier's move, for example ``carrier moved
+            -0.2516 bin from 1030 nm``.
         """
-        return line(
-            "CrystalReport",
-            [
-                ("", f"feedback index {_feedback_text(self.feedback_index)}"),
-                ("", f"cone {self.cone.cone:.4g} rad"),
-                ("", f"least clearance {_least_clearance(self.cone):.4g} rad"),
-                ("", f"admitted {100.0 * self.admitted_share:.4g} %"),
-            ],
-        )
+        parts = [
+            ("", f"feedback index {_feedback_text(self.feedback_index)}"),
+            ("", f"cone {self.cone.cone:.4g} rad"),
+            ("", f"least clearance {_least_clearance(self.cone):.4g} rad"),
+            ("", f"admitted {100.0 * self.admitted_share:.4g} %"),
+        ]
+        requested, shift = self.requested_reference_wavelength, self.carrier_shift
+        if requested is not None and shift is not None and self.bin_spacing:
+            parts.append(
+                (
+                    "",
+                    f"carrier moved {shift / self.bin_spacing:+.4f} bin from "
+                    f"{requested * 1e9:.6g} nm",
+                )
+            )
+        return line("CrystalReport", parts)
 
     def _describe(self) -> tuple[str, list[tuple[str, object]]]:
         """Return the title and the rows of the printed block."""
@@ -1342,10 +1352,15 @@ def _check_memory(
         for name, size in memory.held[:2]
     )
     fine = _envelope_bytes(grid)
+    remedy = "use fewer transverse columns or frequency bins"
     if fine:
         rows += (
             f"; on the envelope grid one node of the pass and the carrier, "
             f"{_bytes_text(fine)} on n_to = {grid.n_to} fine samples"
+        )
+        remedy += (
+            ", or, on the envelope grid, fewer fine samples (a smaller ffac, as far "
+            "as the temporal rules admit)"
         )
     msg = (
         f"the crystal run would hold at least {_bytes_text(total)} "
@@ -1354,8 +1369,7 @@ def _check_memory(
         "limit of "
         f"{_bytes_text(limit)} ({limit} B; the least of the physical memory, the "
         f"control group's limit and the SLURM allocation); the largest rows: {rows}. "
-        "The figure is a lower bound (no stepper, scratch or transient): use fewer "
-        "transverse columns or frequency bins"
+        f"The figure is a lower bound (no stepper, scratch or transient): {remedy}"
     )
     raise DriverError(msg)
 
@@ -2108,11 +2122,10 @@ def resolved_settings(
     return settings
 
 
-_ENVELOPE_STATISTICS: Final = (
-    "energy",
-    "branch_energy",
-    "mask_shares",
-    "product_margin_share",
+_ENVELOPE_STATISTICS: Final = tuple(
+    name
+    for name in default_spec("crystal").names
+    if name not in CRYSTAL_ENVELOPE_REFUSED
 )
 """The statistics a crystal run on an envelope grid records when its settings name none.
 
@@ -2233,8 +2246,9 @@ def from_crystal_body(  # noqa: PLR0917 - called positionally, as the constructo
 
     In order: the refusals of a type; on an envelope grid, the move of its carrier to
     the nearest bin of the frequency lattice
-    (:func:`~solprop.translate.crystal_envelope.moved_grid`, SEP 8 section 5.5), the
-    grid everything after is built on; the refusals of the grids' rules, before any
+    (:func:`~solprop.translate.crystal_envelope.moved_grid`, SEP 8 section 5.5; a
+    carrier exactly half-way between two bins goes to the even one), the grid
+    everything after is built on; the refusals of the grids' rules, before any
     table is built; the settings as :func:`resolved_settings` resolves them; the
     frame, defaulted to the launch's branch at the reference wavelength of the grid
     as given (before the move) for a launch of one labelled member; the memory
