@@ -2229,7 +2229,8 @@ Notes:
    medium, undepleted, with a pulse long enough that the harmonic power follows
    $P_1(t)^2$. The geometries are line, with the transverse axis normal to the optic axis,
    and Cartesian. The mismatch takes both signs, and $L/b$ runs from the plane-wave limit
-   through the optimum at 2.84. The asymmetry in the sign of $\Delta k$ fixes the sign of
+   through 2.84, the optimum on the Cartesian geometry (the line has none at a finite
+   $L/b$, Appendix A.1). The asymmetry in the sign of $\Delta k$ fixes the sign of
    diffraction against that of the mismatch in the kernel convention (§6.4). The test
    evaluates $J$ over the crystal's own length and does not use the deep-focus limit
    (Appendix A.1). The tolerance is set by the paraxial terms $(\lambda/\pi w_0)^2$ and
@@ -2832,8 +2833,9 @@ does not give this case. It is derived here by the same substitution.
 
 - *Plane-wave limit.* For $b\gg L$ it reduces to $|J|^2=L^2{\rm sinc}^2(\Delta kL/2)$
   [5, eq. 2.10.12], and $P_2$ to the plane-wave law integrated over the beam.
-- *Asymmetry in the sign of the mismatch.* $J$ is not even in $\Delta k$. The driving
-  polarisation carries the factor $(1+i\zeta)^{-2}$, whose phase is $-2\tan^{-1}\zeta$,
+- *Asymmetry in the sign of the mismatch.* $J$ is not even in $\Delta k$. On the
+  Cartesian geometry the driving polarisation carries the factor $(1+i\zeta)^{-2}$,
+  whose phase is $-2\tan^{-1}\zeta$,
   while a free harmonic beam carries $-\tan^{-1}\zeta$. The Gouy phase of the driving
   polarisation is thus twice that of a free harmonic. The surplus, a total of $-\pi$
   through the focus, acts as an extra mismatch that only a negative $\Delta k$ (in the
@@ -2847,12 +2849,30 @@ does not give this case. It is derived here by the same substitution.
   $\Delta k>0$ the contour closes in the lower half plane and encloses nothing. A sign
   error between the diffraction phase and the mismatch phase, which sinc² cannot show,
   reverses this asymmetry.
-- *An optimum.* With the waist at the centre of a crystal of length $L$, $|J|^2/(bL)$ has
-  its maximum 1.068 at $L/b=2.84$ and $|\Delta k|L=3.2$, the optimum of Boyd and Kleinman
-  [18, eq. 2.32] as quoted in [5, eq. 2.10.14]. In the sign used here the optimum is at
-  negative mismatch, $\Delta kL=-3.2$.
+- *An optimum, on the Cartesian geometry.* With the waist at the centre of a crystal of
+  length $L$, $|J|^2/(bL)$ has its maximum 1.068 at $L/b=2.84$ and $|\Delta k|L=3.2$, the
+  optimum of Boyd and Kleinman [18, eq. 2.32] as quoted in [5, eq. 2.10.14]. In the sign
+  used here the optimum is at negative mismatch, $\Delta kL=-3.2$.
+- *The line geometry.* The plane-wave limit is the same. The asymmetry holds in kind, and
+  the optimum does not exist; the factors, limits and numbers of the two items above are
+  for the Cartesian integrand and do not carry over. On the line the driving polarisation
+  carries $(1+i\zeta)^{-1}$ and a free harmonic $(1+i\zeta)^{-1/2}$, so the surplus of
+  Gouy phase is $-\pi/2$ through the focus, half the Cartesian one, and conversion again
+  favours $\Delta k<0$. For a focus deep inside the medium,
+  $J\to b\sqrt\pi\,e^{b\Delta k/2}/\sqrt{-b\Delta k/2}$ for $\Delta k<0$ and $J\to0$ for
+  $\Delta k>0$: this is the Fourier transform of $(1+2iz/b)^{-1/2}$, whose singularity at
+  $z=ib/2$ is a branch point in place of the pole. At zero mismatch, with the waist at
+  the centre, $J=2b\,\operatorname{Im}\sqrt{1+iL/b}$, so
+  $|J|^2/(bL)=2\,[\sqrt{1+(L/b)^2}-1]/(L/b)$: 1.416 at $L/b=2.84$, already above the
+  Cartesian maximum, and rising towards 2. The maximum over $\Delta k$ also rises with
+  $L/b$ without reaching a largest value: 1.70 at $L/b=2.84$ (at $\Delta kL=-1.59$),
+  2.95 at $L/b=100$, and 3.01 in the limit (at $\Delta kL=-2.61$). Boyd and Kleinman do
+  not give this case. The closed forms are derived here; the numbers are by quadrature.
 
-**Two cautions for a test.** The second-harmonic integrand falls only as $1/z'$, so a
+**Two cautions for a test.** Both are stated for the Cartesian integrand; on the line
+the integrand falls only as $1/\sqrt{z'}$ and at $\Delta k=0$ $J$ grows without bound
+with $L/b$ (the item above), so the same conclusion holds more strongly. The
+second-harmonic integrand falls only as $1/z'$, so a
 finite crystal approaches the deep-focus limit slowly: $|J|$ is still 7% from it at
 $L/b=10$ and $b\Delta k=-2$. And at $\Delta k=0$ the deep-focus value is $J\to\pi b/2$,
 not zero, because the symmetric integral of $1/(1+4z^2/b^2)$ is $\pi b/2$. A test therefore
@@ -9882,6 +9902,15 @@ Raised by the build:
   **Reviewers**; review status `Reviewed`. The lifecycle status stays `Draft`: acceptance
   is the maintainers'. This entry was written by Claude (Fable 5.2), an AI, at the
   reviewer's instruction.
+- 2026-12-13: A point of an automated review of the pull request (Codex, on commit
+  e458328c): the optimum of Appendix A.1, 1.068 at $L/b=2.84$, is the Cartesian one, and
+  V-N2 also runs on the line. Appendix A.1 now restricts the optimum, the factors of the
+  asymmetry and the two cautions to the Cartesian integrand and gains an item for the
+  line: its Gouy surplus, its deep-focus limit, its closed form at zero mismatch and the
+  absence of an optimum at a finite $L/b$. Note 1 of §7 (the V-N2 set-up) says so too.
+  The line's numbers were computed by quadrature for this revision. No test's reference
+  changes: V-N2 evaluates $J$ by quadrature with the integrand of its geometry. Drafted by
+  Claude (Fable 5.2), an AI, after the human review recorded above.
 
 ### AI review — 2026-12-01
 
