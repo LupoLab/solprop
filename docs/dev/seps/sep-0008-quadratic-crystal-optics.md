@@ -11065,8 +11065,8 @@ and the maintainers to confirm. Each has its reason and its cost if wrong.
    signal. The cost of the shortcut was measured (*Findings*): 5.0e4 to 4.7e5 bounds
    on every row that is not a plane wave.
 6. **The stage with an absorber is a pair of sibling kernels**, not an edit of the
-   first part's. This keeps the absorber-free stage bit-identical. Cost: about twenty
-   duplicated lines, to be merged when the route is complete.
+   first part's. The absorber-free stage runs the first part's code unchanged. Cost:
+   about twenty duplicated lines, to be merged when the route is complete.
 7. **Native is stricter than the reference off the mask.** The finish selects zero
    there; the reference's product would give NaN where $e^{-\delta D}$ overflows. The
    test of this is native-only.
@@ -11116,15 +11116,16 @@ The crystal route's does not.
   by 2.1e3 to 1.8e4 bounds, and the test of the stage after a split fails. An
   independent build measured 1.06e4 bounds on a two-step comparison.
 - **The mask before the split changes nothing on an assembled problem.** The trial
-  state is already zero off $M$ there, and omitting the mask leaves every rung of all
-  seven split rows bit-identical. A test seeds a state off the mask and fails without
-  it, by 1.1e10 bounds (9.745e-4 against 8.615e-14). A second test holds the premise:
+  state is already zero off $M$ there, and with the mask omitted every rung of all
+  seven split rows had the unfaulted run's bits. A test seeds a state off the mask and
+  fails without it, by 1.1e10 bounds (9.745e-4 against 8.615e-14). A second test holds
+  the premise:
   on the two cutoff split rows, every reference state, and on native the field and
   each stage of every step, are zero off $M$
   (`test_the_trial_state_of_an_assembled_split_problem_is_zero_off_the_mask`).
 - **A band mask in place of $M$ after the split is seen only by the cutoff rows.** On
-  the five split rows whose mask is the band, every rung is bit-identical with the
-  fault planted; the cutoff line moves by 6.3e8 bounds.
+  the five split rows whose mask is the band, every rung had the unfaulted run's bits
+  with the fault planted; the cutoff line moves by 6.3e8 bounds.
 - **The factor of an earlier step reused is seen only where steps differ.** On the
   rows of equal steps `one_step` is unchanged and `steps` differs by at most 6.1e-16
   relative, not bit for bit (each step's $dz$ is rounded on its own), far below any
@@ -11144,11 +11145,51 @@ The crystal route's does not.
   the transverse grid and `crystal.phi`. The refusal is one line for every problem with
   a transverse grid, so its text changed on the free-space routes too. No test read
   the old text; a test now holds the new one on a free-space Cartesian grid.
-- **The in-stage rows' digests differ between a release build and the installed
-  build.** They are equal between two release builds, of the commit before the split
-  and of the split's. The difference was taken to be the build configuration and was
-  not examined further; the comparison of this part's commits was made between like
-  builds.
+- **Two native runs agree to the last bit only when they use the same FFTW plans.**
+  On a CPU build the row transforms are FFTW plans, and a serial row plan is measured
+  (`FFTW_MEASURE`): it picks its algorithm by timing. The test suite runs with
+  `SOLPROP_CALIBRATION=off`, so every process measures afresh and keeps no wisdom
+  file, and may choose a different exact algorithm, with different rounding.
+  - Measured on the line split row, one thread: with calibration off, the one-chunk
+    end had six different digests in six processes, and a march in chunks of 6
+    differed from the march in one chunk by 7.7e-16 to 1.11e-15 of the peak,
+    differently each time. With the calibration store's wisdom file the one-chunk
+    digest was the same in five processes and the difference 7.07e-16 every time. With
+    `SOLPROP_FFTW_PLAN=estimate` and calibration off the one-chunk digest was the same
+    in four processes and the chunked march bit-identical to it.
+  - The in-stage row varies too: with calibration off, 5.87e-17, 5.87e-17 and 1.64e-17
+    in three processes.
+  - So, on a CPU build, a march in several node chunks agrees with the march in one to
+    rounding (measured 7e-16 to 1.1e-15 of the peak under the split, up to 6e-17
+    in-stage). It is bit-identical only when both use the same FFTW plans (for example
+    `SOLPROP_FFTW_PLAN=estimate`): each chunk size is a different batched transform,
+    and a fresh `FFTW_MEASURE` plan may choose a different exact algorithm in each
+    process, so the last bits vary between runs. With no plan measured afresh, as with
+    a kept wisdom file, the result is reproducible.
+  - It is not a stale or out-of-range read. Established three ways: the pack, the
+    transforms and the crop were read to cover exactly the rows and bins they use,
+    with a short last chunk on its own plans; with the row buffers filled with NaN, or
+    with 1e300, before every chunk, the output under estimated plans had the unpoisoned
+    build's digest, in one chunk and in 6, while a pack planted one bin short did give
+    NaN (the control); and 13 GoogleTests, the two tail-chunk tests among them, pass
+    under the address and undefined-behaviour sanitizers with Kokkos bounds checks,
+    with no report.
+  - It is not threading: it persists on one thread, and within one process, once the
+    plans exist, the result is reproducible.
+- **What this means for the bit comparisons in this record.**
+  - The check of the other routes pins its plans (*Other routes are unchanged*), so
+    its bit-identity is reproducible.
+  - A comparison inside one process on the same transforms (the zero-rate test, the
+    GoogleTests' zeros) uses the same plans.
+  - The comparisons of digests between processes made for this part (the rows'
+    digests across commits; the planted faults that left a row's bits unchanged) did
+    not pin their plans. Each is reported as observed. Equal bits there show that
+    nothing changed; they could not have been relied on to be equal.
+  - The in-stage rows' digests differed between a release build and the installed
+    build, and were equal between two release builds, of the commit before the split
+    and of the split's. Build flags change the bits even under estimated plans (two
+    builds of one commit gave different digests there), and measured plans can too;
+    which it was here was not separated.
 - **A GoogleTest of the first part failed in an arm64 release build.**
   `Crystal.TheKerrTermAlongEachAxisAndTheDiagonalIsItsHandValue` read 5.01e-19 against
   a bound of 2.62e-19 at a sample that is nearly zero; in relative terms, 6.79e-15
@@ -11266,9 +11307,9 @@ d7a87a6b. A dash is a rung the row does not run.
 | One embedded step, the split rows that are not linear | The same, after the split | On the five built first: all within 1.6e-3 of the bound |
 | `test_the_term_is_zero_off_the_mask` | The two cutoff in-stage rows, every stage of one trial | Exactly zero off $M$ on both backends. Premise: before masking, the term off $M$ reaches 0.765 and 0.573 of its peak |
 | `test_a_long_step_leaves_no_nan_off_the_mask` | The cutoff row built with an evanescent cap of 1e8 1/m (${\rm Re}\,D=-10^8$ 1/m off $M$), one step of the length, 1e-4 m, so $e^{-\delta D}$ is $e^{2000}$ or more off $M$ from the first moving stage ($\delta=0.2$) and overflows | Every partial finite; every stage zero off $M$ and non-zero on it. Native only (choice 7) |
-| `test_a_zero_rate_takes_the_plain_stage` | A temporal absorber whose rate is zero | The plain stage, bit for bit |
-| `test_an_in_stage_flag_with_a_zero_rate_is_the_march_without_an_absorber` | The line in-stage row with `temporal_in_stage` set and both rates all zero (the flag, `absorber.in_stage` and the $n_{to}$ zero rates asserted) | The end is bit-identical to native's march without an absorber (bound 1.09e-11); guard, the row's own rate, 2.63e9 bounds |
-| `test_an_automatic_chunk_of_several_passes_is_one_chunk_s_march` | The CPU build's automatic node chunk, its budget set so that the host rule plans several chunks (6 of 16 nodes; 11 of 32), against the same row in one chunk | In-stage and collar: bit-identical. Under the split: not bit-identical, 7.2e-16 to 9.4e-16 between runs, against a bound of 6.4e-12. Guards 6.7e7 bounds or more |
+| `test_a_zero_rate_takes_the_plain_stage` | A temporal absorber whose rate is zero | It lowers to no absorber; one trial's stages and partials have the plain stage's bits (one process, the same transforms and so the same plans) |
+| `test_an_in_stage_flag_with_a_zero_rate_is_the_march_without_an_absorber` | The line in-stage row with `temporal_in_stage` set and both rates all zero (the flag, `absorber.in_stage` and the $n_{to}$ zero rates asserted) | The end agrees with native's march without an absorber within its bound, 1.09e-11 (measured 0 in the run recorded); identical when both runs use the same FFTW plans (*Findings*). Guard, the row's own rate, 2.63e9 bounds |
+| `test_an_automatic_chunk_of_several_passes_is_one_chunk_s_march` | The CPU build's automatic node chunk, its budget set so that the host rule plans several chunks (6 of 16 nodes; 11 of 32), against the same row in one chunk | Each agrees within its bound: in-stage (bound 1.09e-11), collar (1.17e-11) and split (6.4e-12). Measured with freshly measured plans: up to 1.11e-15 of the peak under the split and up to 5.87e-17 in-stage, varying between processes, and 0 in some runs; bit-identical under the same FFTW plans (*Findings*). Guards 6.7e7 bounds or more |
 | `test_the_split_masks_a_trial_state_seeded_off_the_mask` | Cutoff line, a state seeded off $M$ through a private seam | 1.787e-3 of one split's budget on $M$ (1.539e-16 against 8.615e-14); exactly zero off $M$ |
 | `test_the_first_stage_after_a_split_is_evaluated_again` | Two rows, after two steps | No recycled stage held; seven evaluations in the next trial; stage 0 equal to one evaluated afresh |
 | `test_the_collar_is_not_applied_in_the_split` | Line collar and temporal split | 5.26e-16 against 3.12e-12 |
@@ -11353,11 +11394,11 @@ arm64, Debug).
 | A collar alone at one node of 9 × 12 | Hand value; the transposed node must miss by 1000 bounds | 9.41e-14 | 2.80e-15; transposed 2 |
 | Collar and temporal parts add | Each part, and direct sums; the product form must miss by 1000 bounds | 5.02e-13, 1.672e-13 | 3.74e-16, 1.68e-15 |
 | The term at the node, not the column | Direct sums on a line with a k-asymmetric input; per-column sums differ by 0.165 | 9.79e-14, 1.12e-13 | 9.93e-16, 1.12e-15 |
-| The term with a tail chunk, 16 and 108 nodes | One chunk; then the source pass's scratch against a source without absorbers | 7.11e-14 | 0 and 0; the scratch bit-identical |
+| The term with a tail chunk, 16 and 108 nodes | One chunk; then the source pass's scratch against a source without absorbers | 7.11e-14 | 0 and 0 in the run recorded; the scratch bit-identical |
 | One node against a 3 × 4 grid with one column | Native, and direct sums | 9.61e-14 | 2.92e-16, 2.70e-16 |
 | The split of one frequency | Hand value | 5.66e-14 | 7.88e-17 |
 | The split at the node, not the column | Direct sums | 7.93e-14 | 1.08e-15 |
-| The split with a tail chunk | One chunk; direct sums | 5.68e-14 | 0 (the same bits); 1.24e-15 and 2.26e-15 |
+| The split with a tail chunk | One chunk; direct sums | 5.68e-14 | 0 in the run recorded; 1.24e-15 and 2.26e-15 |
 | Two splits of different steps | Direct sums, each step's own factor | 1.585e-13 | 2.01e-15 |
 | An absorber evaluation and a split allocate nothing | Kokkos allocation callback | No allocation of 1 B or more | 0 |
 
@@ -11429,8 +11470,8 @@ absorber, stage and seam modules, and the `Crystal` GoogleTests.
 | The split's pack at $1/n_{to}$ for $1/n_t$ | line temporal split, `one_step` and `steps` | 6.2e11; 1.5e11 | 6.29e11; 1.566e11 | the energy check on both rows; 4 GoogleTests |
 | The split on the stored columns | line and cutoff line temporal split, `one_step` | 8.0e4; 4.7e5 | 8.1e4; 4.7e5 | the energy check on both rows; 3 GoogleTests |
 | No mask after the split | cutoff line temporal split, `one_step` | 6.3e8 | 6.36e8 | the line split row's `one_step` moves too, by 3.9e6 |
-| A band mask for $M$ after the split | cutoff line temporal split, `one_step` | 6.3e8 | 6.36e8 | every rung of the five split rows whose mask is the band is bit-identical |
-| No mask before the split | no row moves: all 13 split rungs bit-identical | — | 0 | `test_the_split_masks_a_trial_state_seeded_off_the_mask` fails: 9.745e-4 against 8.615e-14, 1.1e10 bounds |
+| A band mask for $M$ after the split | cutoff line temporal split, `one_step` | 6.3e8 | 6.36e8 | every rung of the five split rows whose mask is the band had the unfaulted run's bits |
+| No mask before the split | no row moves: all 13 split rungs had the unfaulted run's bits | — | 0 | `test_the_split_masks_a_trial_state_seeded_off_the_mask` fails: 9.745e-4 against 8.615e-14, 1.1e10 bounds |
 | The factor from the first call's $dz$ | line temporal split, unequal steps, `steps` | 1.5e9 | 1.5e9 | the adaptive split test as it then was (accepted steps differ by 8.1e-3 against a tolerance of 1e-9); 1 GoogleTest; rows of equal steps: *Findings* |
 | The recycled first stage kept across a split | line temporal split, `steps` | 1.5e4 | 5.5e4 | 5 Python tests |
 | The short last chunk skipped in the split | line temporal split, `one_step` | 1.6e9 | 1.601e9 | the energy check on both rows; 3 GoogleTests |
@@ -11464,10 +11505,16 @@ repeat.
 
 **Other routes are unchanged, bit for bit.** The first part's check of 38 cases passed
 after each commit that changed native code, and last at 813270fd: every case
-bit-identical and every earlier ledger row unchanged. The twenty rows of the first part
-keep their digests (final field, one trial's partials and its stages) from f57ebd01 to
-84e6a75b. The nine in-stage rows keep theirs across the split's commit, between like
-builds (*Findings*).
+bit-identical and every earlier ledger row unchanged.
+
+- What makes it reproducible: the check clears the environment of every thread, FFTW
+  and package setting and then runs each case on one thread, with calibration off and
+  with `SOLPROP_FFTW_PLAN=estimate`. An estimated plan is chosen without timing, so
+  it is the same in every process.
+- The twenty rows of the first part kept their digests (final field, one trial's
+  partials and its stages) from f57ebd01 to 84e6a75b, and the nine in-stage rows kept
+  theirs across the split's commit, between like builds. Those digests were taken
+  without pinned plans and are reported as observed (*Findings*).
 
 **Shared files touched.** No body of an existing kernel was edited.
 
@@ -11652,9 +11699,6 @@ every removed line.
   - With the split's dispatch removed, the free route's pass would run on empty rows
     and crash instead of refusing. The tests catch it; a refusal inside that pass
     would edit a kernel other routes use.
-  - Under the split, a march in several node chunks is not bit-identical to the march
-    in one (9.4e-16 at most, varying between runs), where the in-stage term is. Why
-    was not examined.
   - No fault was planted natively against the tests added last (the three rows, the
     zero-rate flag, the several chunks, the adaptive marches). They rest on their
     asserted guards, and the adaptive comparison on perturbations made in Python: one
