@@ -592,10 +592,18 @@ AUTO_REFUSAL = (
 """How every refusal of a backend left at "auto" begins."""
 
 
+COPIED = (
+    "settings copied from ones left at 'auto' and given backend='native' read as "
+    "left at 'auto'"
+)
+"""What every refusal of a backend left at "auto" says of copied settings."""
+
+
 def _assert_auto_refusal(refused: pytest.ExceptionInfo[DriverError], *held: str):
     text = str(refused.value)
     assert refused.value.parameter == "backend"
     assert text.startswith(AUTO_REFUSAL), text
+    assert f"({COPIED})" in text, text
     for one in held:
         assert one in text, (one, text)
     assert text.endswith(f"; for this run, give {NUMPY_REF_REMEDY}"), text
@@ -662,7 +670,7 @@ def test_an_unnamed_backend_is_refused_by_name_for_what_native_lacks(backend, wh
     if backend == "auto":
         _assert_auto_refusal(refused, what)
         assert str(refused.value) == (
-            f"{AUTO_REFUSAL}{what}; for this run, give {NUMPY_REF_REMEDY}"
+            f"{AUTO_REFUSAL}{what} ({COPIED}); for this run, give {NUMPY_REF_REMEDY}"
         )
     else:
         _assert_native_refusal(
@@ -710,6 +718,37 @@ def test_a_copy_of_unnamed_settings_given_numpy_ref_runs_the_reference():
     metadata = simulation.run(progress="none").metadata
     assert metadata is not None and metadata.backend is not None
     assert metadata.backend.name == "numpy_ref"
+
+
+@pytest.mark.usefixtures("auto_is_native")
+def test_the_run_takes_the_backend_the_policy_returns(monkeypatch):
+    # Construction and settings assigned later run the backend resolved_backend
+    # returns, not merely the settings' own: a policy whose unnamed branch alone
+    # returned another name (a fallback, which is not built) would change the backend
+    # that runs, with no change to its callers. Here a stand-in policy returns
+    # numpy_ref for settings left at "auto" that native lacks, and the run follows.
+    policy = crystal_route.resolved_backend
+
+    def falling_back(settings: SimulationSettings, grid: object) -> str:
+        if not settings.backend_named and isinstance(
+            settings.integrator, LowStorageRungeKutta
+        ):
+            return "numpy_ref"
+        return policy(settings, grid)
+
+    monkeypatch.setattr(crystal_route, "resolved_backend", falling_back)
+    lacking = _settings(backend="auto", integrator=LowStorageRungeKutta())
+    simulation = _simulation(settings=lacking, mask_warning=None, absorber=False)
+    assert simulation.settings.backend == "numpy_ref"
+    metadata = simulation.run(progress="none").metadata
+    assert metadata is not None and metadata.backend is not None
+    assert metadata.backend.name == "numpy_ref"
+    assigned = _simulation(mask_warning=None)
+    assigned.settings = lacking
+    assert assigned.settings.backend == "numpy_ref"
+    # Settings native runs are left as they are.
+    kept = _settings(backend="auto")
+    assert _simulation(settings=kept, mask_warning=None).settings.backend == "native"
 
 
 @pytest.mark.usefixtures("no_tables", "auto_is_native")
@@ -841,9 +880,6 @@ _WEIGHTED = {
 """A weighted controller (test weights; the check reads only that there are some)."""
 
 
-_DEFAULT_WAITS = "the default set waits"
-"""A case's statistics: ``stats=None``, while a name of the default set waits."""
-
 _ONE_WAITS = "a statistic that waits"
 """A case's statistics: ``energy`` and the first name that waits, while one does."""
 
@@ -852,9 +888,8 @@ _ONE_WAITS = "a statistic that waits"
 @pytest.mark.parametrize(
     ("grid", "overrides", "level", "first"),
     [
-        (_ENVELOPE, {"stats": _DEFAULT_WAITS}, None, "on an EnvelopeGrid"),
+        (_ENVELOPE, {"stats": None}, None, "on an EnvelopeGrid"),
         (_ENVELOPE, {"stats": _ONE_WAITS}, None, "on an EnvelopeGrid"),
-        (GRID, {"stats": _DEFAULT_WAITS}, 1e-3, "with the default statistics"),
         (GRID, {"stats": _ONE_WAITS}, 1e-3, "statistics it lacks: {waiting}"),
         (
             GRID,
@@ -866,7 +901,6 @@ _ONE_WAITS = "a statistic that waits"
     ids=[
         "envelope-default-statistics",
         "envelope-named-statistic",
-        "default-statistics-level",
         "named-statistic-level",
         "weights-low-storage",
     ],
@@ -878,13 +912,9 @@ def test_native_names_the_earlier_of_two_adjacent_refusals(
     # statistics, the warning level, the weighted controller, the low-storage march.
     # The statistics rule is broken only while a statistic waits; once none does, the
     # case has no pair to order, and native lacks none of the statistics it named.
+    # The default statistics wait for none: on the envelope grid, the grid alone.
     overrides = dict(overrides)
-    if overrides.get("stats") == _DEFAULT_WAITS:
-        if not _default_pending():
-            assert crystal_route._native_statistics_lacking(None) is None  # pyright: ignore[reportPrivateUsage]
-            return
-        overrides["stats"] = None
-    elif overrides.get("stats") == _ONE_WAITS:
+    if overrides.get("stats") == _ONE_WAITS:
         if not _pending():
             stats = _native_stats(*sorted(CRYSTAL_STATISTICS))
             assert crystal_route._native_statistics_lacking(stats) is None  # pyright: ignore[reportPrivateUsage]
@@ -939,26 +969,13 @@ def test_a_multistep_integrator_is_refused_with_a_remedy_the_backend_runs(
 def test_native_assigned_later_meets_the_same_checks():
     # The parity ladder's driver rungs assign a copy with another backend to a built
     # simulation: the setter reads the copy as the constructor reads its settings.
-    # The resolved settings name the default set, so its names that wait are refused
-    # as named, while one does; once none does, both are assigned.
-    waiting = _default_pending()
+    # The resolved settings name the default set, which native runs: both are
+    # assigned.
     simulation = _simulation(mask_warning=None)
-    if waiting:
-        with pytest.raises(DriverError) as refused:
-            simulation.settings = dataclasses.replace(
-                simulation.settings, backend="native"
-            )
-        _assert_native_refusal(
-            refused, f"statistics it lacks: {', '.join(waiting)} (settings.stats)"
-        )
-        with pytest.raises(DriverError) as refused:
-            simulation.settings = _settings(backend="native")
-        _assert_native_refusal(refused, "the default statistics")
-    else:
-        simulation.settings = dataclasses.replace(simulation.settings, backend="native")
-        assert simulation.settings.backend == "native"
-        simulation.settings = _settings(backend="native")
-        assert simulation.settings.backend == "native"
+    simulation.settings = dataclasses.replace(simulation.settings, backend="native")
+    assert simulation.settings.backend == "native"
+    simulation.settings = _settings(backend="native")
+    assert simulation.settings.backend == "native"
     admitted = _simulation(
         "line", settings=_native(backend="numpy_ref"), mask_warning=None
     )

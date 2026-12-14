@@ -2024,15 +2024,17 @@ def resolved_backend(settings: SimulationSettings, grid: object) -> str:
     The route's policy for its backend, in one place. :func:`refuse_settings` first,
     so that what the route refuses on every backend (settings of another route, a
     multistep integrator, a setting it does not take) is named as the route names it;
-    then :func:`native_refusal`. A named backend is the name, once the native backend,
-    when named, runs the run. A backend left at ``"auto"``, which
+    then :func:`native_refusal`. A named backend is returned as named, once the
+    native backend, if it is the one named, is known to run the run. A backend left at
+    ``"auto"``, which
     :class:`~solprop.driver.settings.SimulationSettings` resolves to ``"native"``
     (:func:`~solprop.backends.registry.resolve_name`, which refuses where native is
     not installed), is ``"native"`` when the native backend runs the run, and
     otherwise a refusal naming what it lacks and ``backend='numpy_ref'`` as the
     remedy: never a fallback to the reference. Read by :func:`from_crystal` on the
     settings as given, so that ``stats=None`` is still the default statistics, and
-    by :func:`adopted_settings` on settings assigned to a crystal simulation.
+    by :func:`adopted_settings` on settings assigned to a crystal simulation; both
+    run the backend it returns.
 
     Parameters
     ----------
@@ -2044,7 +2046,7 @@ def resolved_backend(settings: SimulationSettings, grid: object) -> str:
     Returns
     -------
     str
-        The backend's name, as the settings hold it.
+        The backend the run uses: the settings' own today, since nothing falls back.
 
     Raises
     ------
@@ -2065,10 +2067,26 @@ def resolved_backend(settings: SimulationSettings, grid: object) -> str:
     """
     refuse_settings(settings)
     refusal = native_refusal(settings, grid)
-    if refusal is not None:
-        # A refusal under "auto" too, never a fallback: the remedy is named instead.
-        raise DriverError(refusal, parameter="backend")
-    return settings.backend
+    if refusal is None:
+        return settings.backend
+    # A refusal under "auto" too, never a fallback. A fallback would return another
+    # name here for settings left at "auto" (not settings.backend_named), and the
+    # callers would run it (_with_resolved_backend).
+    raise DriverError(refusal, parameter="backend")
+
+
+def _with_resolved_backend(
+    settings: SimulationSettings, grid: object
+) -> SimulationSettings:
+    """Return `settings` with the backend :func:`resolved_backend` returns.
+
+    The settings themselves while it is theirs, as it is unless the policy changes; a
+    copy given the other name otherwise.
+    """
+    backend = resolved_backend(settings, grid)
+    if backend == settings.backend:
+        return settings
+    return dataclasses.replace(settings, backend=backend)
 
 
 def native_refusal(settings: SimulationSettings, grid: object) -> str | None:
@@ -2118,7 +2136,9 @@ def native_refusal(settings: SimulationSettings, grid: object) -> str | None:
     if not settings.backend_named:
         return (
             "backend='auto' resolves to native, which does not yet run the crystal "
-            f"route {what}; for this run, give SimulationSettings(backend='numpy_ref')"
+            f"route {what} (settings copied from ones left at 'auto' and given "
+            "backend='native' read as left at 'auto'); for this run, give "
+            "SimulationSettings(backend='numpy_ref')"
         )
     return (
         f"backend='native' does not yet run the crystal route {what}. The native "
@@ -2618,7 +2638,7 @@ def adopted_settings(
         construction refuses it.
     """
     _refuse_requested_grid(spec, grid)
-    resolved_backend(settings, grid)
+    settings = _with_resolved_backend(settings, grid)
     settings = resolved_settings(settings, grid, spec.space)
     # The bound moves with the backend and the integrator: compared again with the
     # limit construction read, so that the report never prints a bound above it.
@@ -2828,7 +2848,7 @@ def from_crystal(  # noqa: PLR0917 - called positionally, as the constructor is
     level = _checked_level(mask_warning)
     _check_budget(launch_budget)
     # On the settings as given, where stats=None still means the default statistics.
-    resolved_backend(settings, grid)
+    settings = _with_resolved_backend(settings, grid)
     settings = resolved_settings(
         settings,
         grid,

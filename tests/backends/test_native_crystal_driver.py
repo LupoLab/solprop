@@ -32,11 +32,13 @@ from backends import crystal_rows
 from backends import crystal_statistics_faults as faults
 from backends import crystal_statistics_rows as rows
 from backends.crystal_cases import (
+    FINE_LINE,
     GRID,
     LENGTH,
     MEDIUM,
     ORIENTATION,
     TEST_THRESHOLDS,
+    WAVELENGTH,
     make_crystal_problem,
     make_crystal_simulation,
     temporal_absorber,
@@ -49,12 +51,15 @@ from solprop.backends.crystal_statistics import warn_mask_share
 from solprop.backends.numpy_ref import NumpyRefBackend
 from solprop.boundaries import SpatialAbsorber
 from solprop.crystal import CrystalLaunch
-from solprop.driver import Simulation
+from solprop.driver import Simulation, SimulationSettings
 from solprop.exceptions import BackendError
-from solprop.grid import FieldGrid, LineGrid
+from solprop.grid import FieldGrid, LineGrid, PlaneWaveGrid
 from solprop.monitor import BoundaryWarning
 from solprop.output import open_file
+from solprop.pulses import GaussianPulse, SpatialPulse
 from solprop.stats import StatsSpec, default_spec
+from solprop.stepper import PIController
+from solprop.stepper.schedule import FixedSchedule
 from solprop.translate.routes import CrystalKind
 
 solprop_native = pytest.importorskip("solprop_native")
@@ -337,11 +342,6 @@ def test_an_unnamed_run_hands_its_level_to_native_and_is_silent_on_a_line(
     fired at the backend level only: the driver builds no run with a share off the
     mask near a level (``make_crystal_simulation`` refuses the cutoff
     configuration)."""
-    from driver.test_crystal_simulation import (  # noqa: PLC0415
-        _settings,
-        _simulation,
-    )
-
     bound: list[tuple[float | None, bool | None]] = []
     seen: list[float] = []
     original_bind = NativeBackend.bind_crystal_statistics
@@ -358,9 +358,7 @@ def test_an_unnamed_run_hands_its_level_to_native_and_is_silent_on_a_line(
 
     monkeypatch.setattr(NativeBackend, "bind_crystal_statistics", bind)
     monkeypatch.setattr(native_session, "warn_mask_share", warn)
-    simulation = _simulation(
-        "line", settings=_settings(backend="auto"), mask_warning=1e-3
-    )
+    simulation = _beam_run(FINE_LINE, backend="auto", level=1e-3)
     assert simulation.settings.backend == "native"
     assert not simulation.settings.backend_named
     with caplog.at_level(logging.WARNING, logger=WARNINGS):
@@ -645,7 +643,7 @@ def test_an_unnamed_default_run_resumed_is_refused_by_name_with_the_backend_that
     a run with the backend left at ``"auto"`` and the default statistics, stopped
     after its first plane and resumed as it was built, is refused before any step,
     naming ``absorbed_energy``, the resume and ``backend='numpy_ref'``, never resumed
-    on the reference unasked; the file keeps its planes. Resumed with
+    on the reference unasked; the file is untouched, byte for byte. Resumed with
     ``backend='numpy_ref'`` named, the same file continues to the end.
 
     Medium: two driver runs of the 64-column line."""
@@ -659,45 +657,55 @@ def test_an_unnamed_default_run_resumed_is_refused_by_name_with_the_backend_that
     before = _read(part, "z")
     assert before.tolist() == [0.0, PLANES[0]]
     assert _file_execution(part)["absorbed_energy"]["interpolated"] is False
+    written = part.read_bytes()
     with pytest.raises(BackendError) as refused:
         _run(_unnamed(case, planes=PLANES), part, resume=True)
     text = str(refused.value)
     for word in ("absorbed_energy", "resume", "backend='numpy_ref'"):
         assert word in text, text
-    assert np.array_equal(_read(part, "z"), before)
+    # The file is untouched: its size and its bytes.
+    assert part.stat().st_size == len(written)
+    assert part.read_bytes() == written
     _run(_unnamed(case, "numpy_ref", planes=PLANES), part, resume=True)
     assert _read(part, "z").tolist() == [0.0, *PLANES]
 
 
-def _collar_line() -> Any:
-    """The 64-sample line inside a node collar (``collar_fraction`` 1.1, room for
-    it), built through ``Simulation.from_crystal`` with a ``SpatialAbsorber`` and the
-    driver's default temporal absorber and check."""
-    from driver.test_crystal_simulation import (  # noqa: PLC0415
-        BUDGET,
-        _beam,
-        _settings,
+def _beam_run(
+    space: Any,
+    *,
+    backend: str = "numpy_ref",
+    level: float | None = None,
+    **keywords: Any,
+) -> Any:
+    """A 30 fs pulse at ``WAVELENGTH`` on the ordinary branch, as a beam of 60 um
+    waist off the plane wave, through ``Simulation.from_crystal`` with the driver's
+    default boundaries unless `keywords` name one: a stated tolerance, eight uniform
+    steps, the launch budget 1e-6 and the energy 1 J/m^2 or 1 mJ/m (test values)."""
+    plane_wave = isinstance(space, PlaneWaveGrid)
+    pulse = GaussianPulse(
+        wavelength=WAVELENGTH, fwhm=30e-15, energy=1.0 if plane_wave else 1e-3
     )
-
+    step = LENGTH / 8
+    settings = SimulationSettings(
+        backend=backend,
+        controller=PIController(rtol=1e-6, atol=0.0),
+        n_save=2,
+        schedule=FixedSchedule.uniform(0.0, LENGTH, step),
+        dz_init=step,
+        dz_max=step,
+    )
     return Simulation.from_crystal(
         GRID,
-        LineGrid(300e-6, 64, collar_fraction=1.1),
+        space,
         MEDIUM,
         ORIENTATION,
-        CrystalLaunch.ordinary(_beam("line")),
+        CrystalLaunch.ordinary(pulse if plane_wave else SpatialPulse(pulse, 60e-6)),
         thresholds=TEST_THRESHOLDS,
-        settings=_settings(spatial_absorber=SpatialAbsorber()),
-        mask_warning=None,
-        launch_budget=BUDGET,
+        settings=settings,
+        mask_warning=level,
+        launch_budget=1e-6,
+        **keywords,
     )
-
-
-def _defaults(kind: str) -> Any:
-    """The kind's run of ``test_crystal_simulation``: the driver's default temporal
-    absorber, collar scheme and boundary check."""
-    from driver.test_crystal_simulation import _simulation  # noqa: PLC0415
-
-    return _simulation(kind, mask_warning=None)
 
 
 def _with_temporal(scheme: str) -> Callable[[], Any]:
@@ -728,7 +736,7 @@ DRIVER_BUILT: dict[str, Callable[[], Any]] = {
     "plane_wave temporal split_step": lambda: make_crystal_simulation(
         crystal_rows.temporal_variant("plane_wave", scheme="split_step")
     ),
-    "plane_wave driver defaults": lambda: _defaults("plane_wave"),
+    "plane_wave driver defaults": lambda: _beam_run(PlaneWaveGrid()),
     "line": lambda: make_crystal_simulation(_LINE_VARIANT),
     "line temporal nonlinear": lambda: make_crystal_simulation(
         crystal_rows.temporal_variant("line", scheme="nonlinear", fine_line=True)
@@ -736,8 +744,10 @@ DRIVER_BUILT: dict[str, Callable[[], Any]] = {
     "line temporal split_step": lambda: make_crystal_simulation(
         crystal_rows.temporal_variant("line", scheme="split_step", fine_line=True)
     ),
-    "line driver defaults": lambda: _defaults("line"),
-    "line node collar": _collar_line,
+    "line driver defaults": lambda: _beam_run(FINE_LINE),
+    "line node collar": lambda: _beam_run(
+        LineGrid(300e-6, 64, collar_fraction=1.1), spatial_absorber=SpatialAbsorber()
+    ),
     "cartesian": lambda: make_crystal_simulation(rows.fine_cartesian()),
     "cartesian temporal nonlinear": _with_temporal("nonlinear"),
     "cartesian temporal split_step": _with_temporal("split_step"),
