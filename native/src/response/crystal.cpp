@@ -205,6 +205,12 @@ CrystalSource::CrystalSource(const Problem& problem)
     }
     band_ = count != 0 && count == highest_ - lowest_ + 1;
   }
+  // The node weight of the mask's sums below and above the band is derived from the
+  // column weights (`n_columns` times one of them): checked uniform here, where the
+  // problem's host copy is read, and refused by `mask_sums` otherwise.
+  if (const auto& weights = problem.crystal.column_weight; !weights.empty())
+    uneven_columns_ = std::ranges::any_of(
+        weights, [&](const double weight) { return weight != weights.front(); });
   const auto& crystal = problem.crystal;
   absorbing_ = problem.absorber.in_stage || problem.absorber.split_step;
   split_ = problem.absorber.split_step;
@@ -623,6 +629,10 @@ std::array<double, 4> CrystalSource::mask_sums(const ConstMaskView& admitted,
   if (!band_)
     refuse("the mask's class sums of the statistic `mask_shares` need the active band "
            "as one interval of bins: grid.active_mask is not one on this problem");
+  if (uneven_columns_)
+    refuse("the mask's class sums of the statistic `mask_shares` weigh each node by "
+           "n_columns times the column weight, which needs uniform column weights: "
+           "crystal.column_weight is not uniform on this problem");
   if (admitted.extent(0) != nodes_ * crystal_branches * n_omega_ ||
       column_weight.extent(0) != nodes_)
     throw std::invalid_argument("the mask's class sums read the sample mask (n_modes * "

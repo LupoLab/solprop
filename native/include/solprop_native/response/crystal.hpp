@@ -41,12 +41,14 @@
 #include "solprop_native/problem/problem.hpp"
 #include "solprop_native/runtime/cpu_execution.hpp"
 #include "solprop_native/runtime/execution.hpp"
+#include "solprop_native/runtime/refuse.hpp"
 #include "solprop_native/transforms/fft_plan.hpp"
 
 #include <KokkosFFT.hpp>
 #include <Kokkos_Core.hpp>
 
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -374,7 +376,9 @@ KOKKOS_INLINE_FUNCTION double one_sided_weight(const std::size_t bin,
  * + bins`, `g_m` the one-sided weight (`one_sided_weight`), in (C/m^2)^2 times the
  * transverse measure. The node weight `w_node` is the cell area, `n_columns` times a
  * column's weight (the column weights are uniform: the cell area over the column
- * count; 1 on the plane wave).
+ * count; 1 on the plane wave). The reference reads each node's own weight
+ * (`spatial_weights`); for uniform column weights the two agree to one rounding, and
+ * the source refuses the sums on a problem whose column weights are not uniform.
  */
 struct CrystalMaskFine {
   Kokkos::View<Complex**, Layout, MemorySpace> spectrum;
@@ -430,18 +434,28 @@ struct CrystalMaskColumns {
  * the mask (`on == 0`) each of the first three is `inf` where its sum is not zero and 0
  * where it is, and the fourth is 0. Dimensionless. Only additions and divisions, so no
  * contraction can move a bit; it is formed where it is called, in the crystal plan's
- * strict unit. Refuses, as the reference does, sums that are not finite.
+ * strict unit. Refuses, as the reference does, sums that are not finite: a
+ * `BackendRefusal`, which solprop raises as `BackendError`.
  */
 [[nodiscard]] inline std::array<double, 4>
 crystal_mask_shares(const std::array<double, 4>& sums) {
   const auto [below, above, off, on] = sums;
   if (!std::isfinite(below) || !std::isfinite(above) || !std::isfinite(off) ||
-      !std::isfinite(on))
-    throw std::invalid_argument(
-        "the mask diagnostic is not finite (below = " + std::to_string(below) +
-        ", above = " + std::to_string(above) + ", off = " + std::to_string(off) +
-        ", on = " + std::to_string(on) +
-        "): the state carries NaN or Inf, so mask_shares cannot be evaluated");
+      !std::isfinite(on)) {
+    // Each sum in its shortest exact form (`std::to_string` would print a small sum
+    // as 0.000000).
+    const auto shortest = [](const double value) {
+      std::array<char, 32> digits{};
+      const auto written =
+          std::to_chars(digits.data(), digits.data() + digits.size(), value);
+      return std::string(digits.data(), written.ptr);
+    };
+    refuse<BackendRefusal>("the mask diagnostic is not finite (below = ",
+                           shortest(below), ", above = ", shortest(above),
+                           ", off = ", shortest(off), ", on = ", shortest(on),
+                           "): the state carries NaN or Inf, so mask_shares and the "
+                           "mask-share warning cannot be evaluated");
+  }
   if (on > 0.0) {
     const double total = below + above + off + on;
     return {below / on, above / on, off / on, on / total};
@@ -642,6 +656,9 @@ private:
   // `n_omega` bins, which the sums then refuse.
   std::size_t lowest_{}, highest_{};
   bool band_{};
+  // Whether the problem's column weights differ between columns, which the mask's
+  // node weight (`n_columns` times one column's weight) does not allow.
+  bool uneven_columns_{};
   double inverse_area_{}, pack_scale_{};
   bool cubic_{}, planned_{}, absorbing_{}, temporal_{}, collar_{}, split_{};
   QuadraticContraction quadratic_;

@@ -280,9 +280,13 @@ TEST(CrystalMask, AboveRunsToTheFineGridSTop) {
 // (`off + on`) equal the in-band power of the node spectra summed per node with the
 // node weight `w_node = n_columns w_c` (Parseval through the unnormalised forward
 // transverse transform), formed here on the host from the source's own node spectra
-// chunk by chunk. Swapping the two weights moves either side by n_columns = 108. Bound:
-// the forward transverse transform's 32 eps a level (ceil log2 9 + ceil log2 12),
-// which the per-node side does not take, and both reductions.
+// chunk by chunk; and the sums below and above the band (`below + above`) equal the
+// node spectra's power outside the band, `[0, lowest)` and `(highest, n_to / 2]`, with
+// the node weight. Swapping the two weights moves either comparison by n_columns =
+// 108. Bounds: in band, the forward transverse transform's 32 eps a level (ceil log2 9
+// + ceil log2 12), which the per-node side does not take, and both reductions; out of
+// band, two evaluations of the node spectra (twice the pass error, the sources' plans
+// being their own) and both reductions.
 TEST(CrystalMask, TheNodeWeightAndTheColumnWeightDifferByTheColumnCount) {
   const Shape shape{.n_x = 9,
                     .n_y = 12,
@@ -306,6 +310,7 @@ TEST(CrystalMask, TheNodeWeightAndTheColumnWeightDifferByTheColumnCount) {
   source.synthesise(upload_lab(problem, lab));
   source.transverse(KokkosFFT::Direction::backward);
   double per_node = 0.0;
+  double outside = 0.0;
   const auto nyquist = shape.n_to / 2;
   for (std::size_t first = 0; first < nodes; first += shape.chunk) {
     const auto count = std::min(shape.chunk, nodes - first);
@@ -319,6 +324,11 @@ TEST(CrystalMask, TheNodeWeightAndTheColumnWeightDifferByTheColumnCount) {
       for (std::size_t bin = shape.lowest; bin <= shape.highest; ++bin)
         per_node += node_weight * native::one_sided_weight(bin, nyquist) *
                     power_of(spectrum(row, bin));
+    for (std::size_t row = 0; row < count * kComponents; ++row)
+      for (std::size_t bin = 0; bin <= nyquist; ++bin)
+        if (bin < shape.lowest || bin > shape.highest)
+          outside += node_weight * native::one_sided_weight(bin, nyquist) *
+                     power_of(spectrum(row, bin));
   }
   ASSERT_GT(sums[2], 0.0);
   ASSERT_GT(sums[3], 0.0);
@@ -326,6 +336,32 @@ TEST(CrystalMask, TheNodeWeightAndTheColumnWeightDifferByTheColumnCount) {
                      static_cast<double>(ceil_log2(shape.n_x) + ceil_log2(shape.n_y));
   const auto terms = kComponents * nodes * (shape.highest - shape.lowest + 1);
   EXPECT_NEAR(sums[2] + sums[3], per_node, sum_bound(tau, per_node, terms));
+  ASSERT_GT(sums[0], 0.0);
+  ASSERT_GT(sums[1], 0.0);
+  const auto outside_terms = kComponents * nodes * (nyquist + 1);
+  EXPECT_NEAR(sums[0] + sums[1], outside,
+              sum_bound(2.0 * pass_error(shape.n_to, 0), outside, outside_terms));
+}
+
+// Column weights that differ between columns are refused by name: the node weight of
+// the sums below and above the band is n_columns times one column's weight.
+TEST(CrystalMask, ColumnWeightsThatAreNotUniformAreRefusedByName) {
+  const Shape shape{.n_x = 3, .n_y = 4, .n_t = 16, .n_to = 32, .chunk = 5};
+  auto problem = mask_problem(shape, false);
+  problem.crystal.column_weight.assign(shape.n_x * shape.n_y, 0.25);
+  problem.crystal.column_weight[5] = 0.5;
+  native::CrystalSource source(problem);
+  source.plan();
+  source.synthesise(upload_lab(problem, lab_fill(problem, 3)));
+  const auto all = upload_mask(problem, every_sample);
+  try {
+    static_cast<void>(source.mask_sums(all, upload_weights(problem, 0.25)));
+    ADD_FAILURE() << "uneven column weights were summed";
+  } catch (const std::invalid_argument& error) {
+    EXPECT_NE(std::string(error.what()).find("crystal.column_weight is not uniform"),
+              std::string::npos)
+        << error.what();
+  }
 }
 
 // -- chunks, buffers, allocations -----------------------------------------------------
@@ -467,8 +503,16 @@ TEST(CrystalMask, NothingOnTheMaskGivesInfAndZero) {
     std::array<double, 4> sums{1.0, 1.0, 1.0, 1.0};
     sums[index] = index % 2 == 0 ? nan : kInfinity;
     EXPECT_THROW(static_cast<void>(native::crystal_mask_shares(sums)),
-                 std::invalid_argument)
+                 native::BackendRefusal)
         << "sum " << index;
+  }
+  // The message keeps a small sum's digits (`std::to_string` would print 0.000000).
+  try {
+    static_cast<void>(native::crystal_mask_shares({1e-20, 0.0, nan, 1.0}));
+    ADD_FAILURE() << "a NaN sum was finished";
+  } catch (const native::BackendRefusal& error) {
+    EXPECT_NE(std::string(error.what()).find("below = 1e-20"), std::string::npos)
+        << error.what();
   }
 }
 
