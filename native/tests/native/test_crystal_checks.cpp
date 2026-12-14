@@ -663,6 +663,27 @@ TEST(CrystalStatisticsPlan, EvaluationRefusesAnIdTheCrystalRouteDoesNotKnow) {
   }
 }
 
+// A plan reaches the evaluation unvalidated through the test seams: one whose bin count
+// is not its bin weights' (which the state holds to its own grid) is refused by name
+// before any statistic is read, so that no sum is indexed past the bins.
+TEST(CrystalStatisticsPlan, EvaluationRefusesABinCountOtherThanTheWeights) {
+  native::GeneralState state(native::test::crystal_statistics_problem());
+  state.set_initial(std::vector<Complex>(6, Complex(1.0)), {});
+  for (const std::size_t n_omega : {std::size_t{2}, std::size_t{4}, std::size_t{64}}) {
+    SCOPED_TRACE(n_omega);
+    auto plan = native::test::crystal_statistics_plan({Stat::beam_spectrum});
+    plan.n_omega = n_omega;
+    try {
+      static_cast<void>(statistics::evaluate(state, plan, 0.0));
+      ADD_FAILURE() << "a crystal plan of " << n_omega << " bins was evaluated";
+    } catch (const std::invalid_argument& error) {
+      EXPECT_EQ(std::string(error.what()),
+                "a crystal statistics plan's n_omega = " + std::to_string(n_omega) +
+                    " is not its 3 bin weights' count");
+    }
+  }
+}
+
 // A crystal plan is evaluated on a crystal state only, and a crystal state evaluates
 // no other route's plan, even an empty one.
 TEST(CrystalStatisticsPlan, EvaluationHoldsThePlanToTheStatesRoute) {
