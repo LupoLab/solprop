@@ -43,6 +43,7 @@ __all__ = [
     "BACKEND_NAMES",
     "REQUIRE_DEVICE_SETTING",
     "available",
+    "device_build",
     "resolve_name",
     "select",
 ]
@@ -163,8 +164,29 @@ def resolve_name(name: str = "auto") -> str:
     raise BackendError(str(refusal)) from refusal
 
 
-def _device_build(name: str) -> bool:
-    """Return whether a backend steps on an accelerator in this installation."""
+def device_build(name: str) -> bool:
+    """Return whether a backend steps on an accelerator in this installation.
+
+    The answer reads the installed native build's device backend, never a free-memory
+    figure or a device count, and is ``False`` for ``numpy_ref`` and wherever the
+    native package is not installed.
+
+    Parameters
+    ----------
+    name : str
+        A backend name, or ``"auto"``, as :func:`resolve_name` takes it.
+
+    Returns
+    -------
+    bool
+        Whether the named backend's build steps on a CUDA or HIP device.
+
+    Examples
+    --------
+    >>> from solprop.backends.registry import device_build
+    >>> device_build("numpy_ref")
+    False
+    """
     if resolve_name(name) != "native" or not _native_installed():
         return False
     return _devices()[0] != "none"

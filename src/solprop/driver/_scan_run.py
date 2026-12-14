@@ -39,7 +39,7 @@ import numpy as np
 from solprop.backends import select
 from solprop.backends.events import ObservationReady, Terminal
 from solprop.backends.protocol import Backend
-from solprop.backends.registry import _device_build
+from solprop.backends.registry import device_build as _device_build
 from solprop.backends.session import Start
 from solprop.backends.sessions import start_session
 from solprop.driver._scan_context import current_executor
