@@ -68,14 +68,30 @@ WAITING_EXPECTED = Counter(
         # The catalogue's set and the catalogue itself.
         ("src/solprop/stats/catalogue.py", "CRYSTAL_STATISTICS"),
         ("src/solprop/stats/catalogue.py", "_catalogue"),
+        # Native's one table, which holds every statistic of the route, built or not.
+        (
+            "native/include/solprop_native/session/statistics_plan.hpp",
+            "crystal_statistics",
+        ),
+        # The tables of every statistic of every route.
+        ("native/include/solprop_native/session/statistics_plan.hpp", "Stat"),
+        ("native/src/session/statistics_plan.cpp", "statistic_names"),
+        ("native/src/solprop_native/_statistics.py", "STATISTIC_IDS"),
+        # The crystal evaluation's dispatch: one branch of code a statistic.
+        ("native/src/session/statistics_crystal_plan.cpp", "evaluate_crystal"),
     }
 )
 """Each bracket group in the sources that holds the waiting markers, with why it may.
-The driver's list of the names that wait (``_NATIVE_PENDING``) may hold them too, until
-it loses one of them, and is not required."""
+The driver's list of the names that wait (``_NATIVE_PENDING``) and the start's refusal
+of the statistics not built (``refuse_crystal_statistics``) may hold them too, until
+each loses one of them, and are not required."""
 
-PENDING = ("src/solprop/driver/routes/crystal.py", "_NATIVE_PENDING")
-"""The driver's list of the names that wait, as the scan names it."""
+PENDING = (
+    ("src/solprop/driver/routes/crystal.py", "_NATIVE_PENDING"),
+    ("native/src/workspace/workspace.cpp", "refuse_crystal_statistics"),
+)
+"""The lists of the names that wait, as the scan names them: the driver's and the
+start's refusal."""
 
 
 def _enclosing_name(text: str, start: int) -> str:
@@ -145,7 +161,7 @@ def test_the_plan_s_table_is_the_catalogue_s_set_and_the_two_lists_are_what_is_b
     ids = testing.crystal_statistic_ids()
     table = [names[index] for index in ids]
     assert len(set(table)) == len(table), table
-    assert set(table) == set(admitted)
+    assert set(table) == set(CRYSTAL_STATISTICS)
     assert len(set(admitted)) == len(admitted)
     pending = set(crystal_route._NATIVE_PENDING)  # pyright: ignore[reportPrivateUsage]
     assert set(admitted) == set(NATIVE_STATISTICS) == set(CRYSTAL_STATISTICS) - pending
@@ -154,7 +170,8 @@ def test_the_plan_s_table_is_the_catalogue_s_set_and_the_two_lists_are_what_is_b
 def test_no_second_copy_of_the_set_exists_in_the_sources():
     assert copies(ROOT) == EXPECTED
     waiting = copies(ROOT, WAITING_MARKERS)
-    waiting.pop(PENDING, None)
+    for pending in PENDING:
+        waiting.pop(pending, None)
     assert waiting == WAITING_EXPECTED
 
 

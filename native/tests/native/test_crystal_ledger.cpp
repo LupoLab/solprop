@@ -113,6 +113,8 @@ native::Problem grid(const std::size_t n_x, const std::size_t n_y,
   crystal.q.assign(nodes * 2, 0.0);
   crystal.product_box.assign(nodes, 1U);
   crystal.transverse_rate.assign(nodes, 0.0);
+  // One on-axis weight a column (the statistics here read none).
+  crystal.on_axis.assign(nodes, Complex(1.0 / static_cast<double>(nodes), 0.0));
   return problem;
 }
 

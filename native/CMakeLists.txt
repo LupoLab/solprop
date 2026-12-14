@@ -637,6 +637,9 @@ if(BUILD_TESTING)
     tests/native/test_crystal_statistics.cpp
     tests/native/test_crystal_monitor.cpp
     tests/native/test_crystal_ledger.cpp
+    tests/native/test_crystal_time_domain.cpp
+    tests/native/test_crystal_real_space.cpp
+    tests/native/test_crystal_mask.cpp
     tests/native/test_vmath.cpp
     tests/native/test_workspace.cpp
   )

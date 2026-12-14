@@ -123,6 +123,7 @@ from ._lowering import (
     _ZTables,
 )
 from ._march import _envelope_errors, _NativeAdamsMarch
+from ._memory import crystal_device_refusal
 from ._probe import NativeProbe
 from ._statistics import (
     StatisticsLowering,
@@ -308,6 +309,15 @@ class NativeBackend:
             device=_on_device(),
             setup=self._setup(),
         )
+        # A crystal problem on a device is refused before its workspace is built where
+        # its statistics would not fit in the device's free memory now (decided by the
+        # build's facts, never by a zero free count).
+        if isinstance(problem.route, CrystalRoute) and _on_device():
+            refused = crystal_device_refusal(
+                problem, self._node_chunk, _core.device_free_bytes()
+            )
+            if refused is not None:
+                raise BackendError(refused)
         # One workspace for the backend's life (solprop SEP 52 section 5.3): the
         # problem and every set-once table, guard and geometry cross once, here.
         self._workspace = _core.Workspace(_lower(problem, request, plan))

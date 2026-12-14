@@ -176,6 +176,15 @@ std::vector<double> whole_plane(GeneralState& state, const Plan& plan, const Sta
   }
 }
 
+/** A statistic of the route's table whose evaluation is laid and not built: refused by
+    its catalogue name, after the state's reading it needs (which refuses first while
+    its kernel is a stub). */
+[[noreturn]] void unbuilt(const Stat stat) {
+  refuse<std::invalid_argument>("statistic `", statistic_name(stat),
+                                "` is not evaluated on the crystal route by "
+                                "solprop-native yet");
+}
+
 } // namespace
 
 std::vector<double> evaluate_crystal(GeneralState& state, const Plan& plan) {
@@ -222,6 +231,38 @@ std::vector<double> evaluate_crystal(GeneralState& state, const Plan& plan) {
     case Stat::absorbed_power:
       values = whole_plane(state, plan, stat, sums);
       break;
+    // The time-domain statistics, the maxima of the power rows over the coarse
+    // samples (`GeneralState::crystal_power_rows`, timedomain_crystal.inc): each
+    // branch is laid and refused until its evaluation is built (one label a line: a
+    // statistic built takes its label out to a branch of its own).
+    case Stat::peak_power:
+    case Stat::peak_power_window:
+    case Stat::peak_power_total:
+      static_cast<void>(state.crystal_power_rows());
+      unbuilt(stat);
+    // The mask's shares, from its four class sums (`GeneralState::crystal_mask_sums`,
+    // `CrystalSource::mask_sums`): laid and refused until its evaluation is built.
+    case Stat::mask_shares:
+      static_cast<void>(state.crystal_mask_sums());
+      unbuilt(stat);
+    // The on-axis statistics, from the four rows at x = y = 0 and their power over
+    // the coarse samples (`GeneralState::crystal_on_axis_rows`,
+    // `GeneralState::crystal_on_axis_power`, realspace_crystal.inc): laid and refused
+    // until their evaluation is built.
+    case Stat::on_axis_intensity:
+      static_cast<void>(state.crystal_on_axis_power());
+      unbuilt(stat);
+    case Stat::on_axis_spectrum:
+      static_cast<void>(state.crystal_on_axis_rows());
+      unbuilt(stat);
+    // The node statistics and the fluence widths, from the nodes' partials
+    // (`GeneralState::crystal_node_partials`, realspace_crystal.inc): laid and refused
+    // until their evaluation is built (one label a line, as above).
+    case Stat::peak_intensity:
+    case Stat::beam_radius:
+    case Stat::fwhm_r:
+      static_cast<void>(state.crystal_node_partials());
+      unbuilt(stat);
     default:
       refuse<std::logic_error>("statistic `", statistic_name(stat),
                                "` has no branch on the crystal route");

@@ -36,7 +36,7 @@ from backends.crystal_cases import (
     make_envelope_crystal_problem,
 )
 from parity_ladder import Built, Row
-from sessions.runs import load_native, native_trial
+from sessions.runs import load_native, native_trial, run
 from solprop import fourier
 from solprop.backends.node_chunk import plan_node_chunk
 from solprop.backends.numpy_ref.crystal_pass import CrystalPass
@@ -47,6 +47,7 @@ from solprop.grid import EnvelopeGrid, LineGrid
 from solprop.monitor import BoundaryCheck, BoundaryMonitor
 from solprop.spatial_absorber import SpatialAbsorber
 from solprop.stats import StatsSpec
+from solprop.stats.catalogue import CRYSTAL_STATISTICS
 from solprop.stepper import PIController
 from solprop.stepper.lattice import layout_lattice
 from solprop.stepper.multistep import Multistep
@@ -65,7 +66,13 @@ from solprop_native import (  # noqa: E402 - after the importorskip  # pyright: 
     _core,  # pyright: ignore[reportMissingImports, reportMissingModuleSource]
 )
 from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImports]
+    _lowering as lowering,  # pyright: ignore[reportMissingImports]
+)
+from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     _statistics as statistics,  # pyright: ignore[reportMissingImports]
+)
+from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImports]
+    session as native_session,  # pyright: ignore[reportMissingImports]
 )
 from solprop_native._device import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     native_node_chunk,
@@ -355,8 +362,8 @@ REQUESTS: dict[str, tuple[Callable[[RunRequest], RunRequest], str]] = {
         r"this boundary monitor: .* with the tables' column weights",
     ),
     "statistics": (
-        lambda request: _observation(request, stats=StatsSpec(names=("peak_power",))),
-        r"statistics \('peak_power',\)",
+        lambda request: _observation(request, stats=StatsSpec(names=("fwhm_t",))),
+        r"statistics \('fwhm_t',\)",
     ),
 }
 
@@ -730,6 +737,10 @@ DISABLED: dict[str, tuple[object, str]] = {
     "spectral_rate": (np.zeros(4), "crystal.spectral_rate holds 4 values"),
     "transverse_rate": (np.zeros(2), "crystal.transverse_rate holds 2 values"),
     "evanescent_rate": (200.0, "crystal.evanescent_rate = 200"),
+    "beta1": (5e-9, f"crystal.beta1 = {g(5e-9)}"),
+    "on_axis": (np.ones(2, dtype=complex), "crystal.on_axis holds 2 values"),
+    "inverse_mu0": (EPS0 * C**2, f"crystal.inverse_mu0 = {g(EPS0 * C**2)}"),
+    "impedance": (1.0 / (EPS0 * C), f"crystal.impedance = {g(1.0 / (EPS0 * C))}"),
 }
 
 
@@ -1237,6 +1248,193 @@ def test_a_negated_wavevector_is_refused_by_name():
         _core.Workspace(native)
 
 
+# -- the time-domain and real-space statistics' own fields -----------------------------
+
+
+@pytest.mark.parametrize("kind", ["plane_wave", "line", "cartesian"])
+def test_the_lowering_carries_beta1(kind: str):
+    """The frame's inverse velocity, s/m, bit for bit the reference's: the tables'
+    ``beta1``, which its magnetic map reads."""
+    problem, _, native = _kind(kind)
+    beta1 = _tables(problem).beta1
+    assert _bits([native.crystal.beta1]) == _bits([beta1])
+    assert native.crystal.beta1 > 0.0
+    _admitted_by_the_checks(native)
+
+
+@pytest.mark.parametrize("kind", ["plane_wave", "line", "cartesian"])
+def test_the_lowering_carries_the_on_axis_weights(kind: str):
+    """Each column's on-axis weight, bit for bit the geometry's (``on_axis``), never
+    recomputed; on the plane wave its one column's, exactly 1. The spatial group's
+    ``on_axis`` stays empty on the route."""
+    problem, _, native = _kind(kind)
+    weights = np.asarray(native.crystal.on_axis)
+    assert weights.dtype == np.complex128
+    geometry = problem.transform.geometry
+    if geometry is None:
+        assert np.array_equal(
+            weights.view(np.uint64), np.array([1.0 + 0.0j]).view(np.uint64)
+        )
+    else:
+        expected = np.ascontiguousarray(geometry.on_axis, dtype=np.complex128)
+        assert weights.shape == (problem.shape[0],)
+        assert np.array_equal(weights.view(np.uint64), expected.view(np.uint64))
+        # Premise: the weights are not all one value.
+        assert np.unique(weights).size > 1
+    assert np.asarray(native.spatial.on_axis).size == 0
+    _admitted_by_the_checks(native)
+
+
+def test_on_axis_weights_of_the_wrong_size_or_not_finite_are_refused_by_name():
+    _, _, native = _kind("line")
+    n_modes = native.dims.n_modes
+    _set(native, "crystal.on_axis", np.ones(n_modes - 1, dtype=complex))
+    expected = f"crystal.on_axis holds {n_modes - 1} values, not {n_modes} (n_modes)"
+    with pytest.raises(ValueError, match=re.escape(expected)):
+        _core.Workspace(native)
+    _, _, native = _kind("line")
+    weights = np.array(native.crystal.on_axis)
+    weights[3] = complex(np.nan, 0.0)
+    _set(native, "crystal.on_axis", weights)
+    expected = f"crystal.on_axis must be finite: crystal.on_axis[3] = {gc(weights[3])}"
+    with pytest.raises(ValueError, match=re.escape(expected)):
+        _core.Workspace(native)
+
+
+@pytest.mark.parametrize("kind", ["plane_wave", "line", "cartesian"])
+def test_the_lowering_carries_the_two_constants(kind: str):
+    """``1/mu0`` (m/H) and ``Z0`` (ohm), bit for bit as the reference forms them
+    (``crystal/poynting.py``'s ``EPS0 * C**2``; the real-space pass's
+    ``1 / (EPS0 * C)``)."""
+    _, _, native = _kind(kind)
+    assert _bits([native.crystal.inverse_mu0]) == _bits([EPS0 * C**2])
+    assert _bits([native.crystal.impedance]) == _bits([1.0 / (EPS0 * C)])
+
+
+@pytest.mark.parametrize("path", ["crystal.inverse_mu0", "crystal.impedance"])
+@pytest.mark.parametrize(
+    ("value", "shown"), [(0.0, "0"), (-1.0, "-1"), (np.inf, "inf"), (np.nan, "nan")]
+)
+def test_a_constant_that_is_not_finite_and_positive_is_refused_by_name(
+    path: str, value: float, shown: str
+):
+    _, _, native = _kind("line")
+    _set(native, path, value)
+    expected = f"{path} must be finite and positive: {path} = {shown}"
+    with pytest.raises(ValueError, match=re.escape(expected)):
+        _core.Workspace(native)
+
+
+@pytest.mark.parametrize(("value", "shown"), [(np.inf, "inf"), (np.nan, "nan")])
+def test_a_beta1_that_is_not_finite_is_refused_by_name(value: float, shown: str):
+    _, _, native = _kind("line")
+    _set(native, "crystal.beta1", value)
+    expected = f"crystal.beta1 must be finite: crystal.beta1 = {shown}"
+    with pytest.raises(ValueError, match=re.escape(expected)):
+        _core.Workspace(native)
+
+
+def test_the_host_problem_arrays_count_the_on_axis_weights():
+    """The weights stay on the host after upload (the real-space bind copies them to
+    the device), 16 bytes a column, in ``host_problem_arrays``: the row is the stage's
+    formula with them, and the formula without them is ``16 n_modes`` short."""
+    from backends.test_native_crystal_stage import (  # noqa: PLC0415
+        _native,  # pyright: ignore[reportPrivateUsage]
+        _row,  # pyright: ignore[reportPrivateUsage]
+        native_crystal_rows,
+    )
+
+    built = _row("crystal line chi2 n_to/n_t 2").build()
+    native = _native(built)
+    try:
+        ledger = native.memory_ledger()
+        chunk = native.metadata()["node_chunk"]
+    finally:
+        native.close()
+    n_modes = built.problem.shape[0]
+    host = native_crystal_rows(built, chunk)["host_problem_arrays"]
+    assert ledger["host_problem_arrays"] == host
+    assert host - 16 * n_modes != ledger["host_problem_arrays"]
+
+
+def test_the_field_map_accessor_is_the_lowered_table():
+    """``CrystalSource::field_map()``, read back from the device, is the lowered field
+    map bit for bit, ``(n_modes, 3, 2, n_omega)``: the table the time-domain kernels
+    read, though the host copy is released at upload."""
+    for kind in ("plane_wave", "line", "cartesian"):
+        problem, _, native = _kind(kind)
+        expected = np.ascontiguousarray(_tables(problem).field_map, dtype=np.float64)
+        workspace = _core.Workspace(native)
+        try:
+            found = _core._testing.crystal_field_map(workspace)  # pyright: ignore[reportPrivateUsage]
+        finally:
+            workspace.close()
+        assert found.shape == expected.shape == (problem.shape[0], 3, 2, GRID.n_omega)
+        assert np.array_equal(_bits(found), _bits(expected)), kind
+
+
+def test_the_pass_counts_are_zero_before_any_statistic():
+    """The time-domain and the mask passes are counted from each load; none has run on
+    a built and loaded workspace, and the two statistics rows of the ledger read zero
+    until a bind plans one of theirs."""
+    problem, request, native = _kind("line")
+    workspace = _core.Workspace(native)
+    try:
+        assert _core._testing.crystal_pass_counts(workspace) == (0, 0)  # pyright: ignore[reportPrivateUsage]
+        ledger = workspace.diagnostics()["memory_ledger"]
+        assert ledger["crystal_time_domain"] == 0
+        assert ledger["crystal_real_space"] == 0
+    finally:
+        workspace.close()
+    del problem, request
+
+
+@pytest.mark.parametrize(
+    ("source", "chunk"),
+    [
+        pytest.param("line", 7, id="chunk 7 of 16"),
+        pytest.param("line", 1, id="chunk 1 of 16"),
+        pytest.param("line", 16, id="chunk 16 of 16"),
+        pytest.param("line", 5, id="chunk 5 of 16"),
+        pytest.param("plane_wave", 1, id="plane wave"),
+        pytest.param("fine", 11, id="chunk 11 of 1554", marks=pytest.mark.medium),
+    ],
+)
+def test_the_monitor_plans_two_rows(source: str, chunk: int):
+    """The monitor's rows have a backward plan on their leading two rows: its own
+    (``pair``), or the full chunk's or the tail's where that one already transforms two
+    (a plan runs on its own extents only). Made at setup with the monitor's others,
+    inside the planning window whose growth the ``fft_plan_*_growth`` rows count; on
+    the 37 x 42 plane in its own chunks of 11 (tail 3) and on the line in chunks of
+    7 (tail 2)."""
+    if source == "fine":
+        # The plane's extents in one centred beam: the plans read the extents alone.
+        case = dataclasses.replace(
+            crystal_statistics_rows.fine_cartesian(), displacements=None, tilts=None
+        )
+        built = crystal_rows.built(case)
+        native = _lowered(built.problem, _plain(built.run_request), built)
+    else:
+        _, _, native = _kind(source)
+    _set(native, "dims.node_chunk", chunk)
+    n_modes = native.dims.n_modes
+    tail = n_modes % chunk
+    workspace = _core.Workspace(native)
+    try:
+        plans = _core._testing.crystal_monitor_plans(workspace)  # pyright: ignore[reportPrivateUsage]
+        ledger = workspace.diagnostics()["memory_ledger"]
+    finally:
+        workspace.close()
+    assert plans["chunk"] == 2 * chunk
+    assert plans["tail"] == 2 * tail
+    made = chunk != 1 and tail != 1
+    assert plans["pair"] == (2 if made else 0)
+    # Every two-row transform has a plan: the pair's, the full chunk's or the tail's.
+    assert 2 in (plans["chunk"], plans["tail"], plans["pair"])
+    assert "fft_plan_heap_growth" in ledger
+    assert "fft_plan_device_growth" in ledger
+
+
 def _crystal_lowering(kind: str, spec: StatsSpec | None = None):
     problem, request = make_crystal_problem(kind)  # pyright: ignore[reportArgumentType]
     held = request.observation.stats if spec is None else spec
@@ -1320,24 +1518,10 @@ def test_each_crystal_statistic_packs_at_its_catalogued_shape(kind: str):
         assert plan.packed_size == math.prod(shape), name
 
 
-WAITING = (
-    "peak_power",
-    "peak_power_window",
-    "peak_power_total",
-    "peak_intensity",
-    "on_axis_intensity",
-    "on_axis_spectrum",
-    "fwhm_r",
-    "beam_radius",
-    "mask_shares",
-)
-"""The crystal route's statistics outside the eleven the plan evaluates."""
-
-
-@pytest.mark.parametrize("name", ["peak_power", "mask_shares"])
+@pytest.mark.parametrize("name", ["fwhm_t", "zdw"])
 def test_the_adapter_refuses_a_statistic_outside_the_crystal_set_by_name(name: str):
     """``lower`` itself, on a crystal problem: a statistic the route never evaluates
-    (one with an id, one without) raises ``BackendError`` naming it."""
+    raises ``BackendError`` naming it."""
     problem, request = make_crystal_problem("line")
     with pytest.raises(BackendError, match=re.escape(repr((name,)))):
         statistics.lower(
@@ -1345,16 +1529,11 @@ def test_the_adapter_refuses_a_statistic_outside_the_crystal_set_by_name(name: s
         )
 
 
-@pytest.mark.parametrize("name", WAITING)
+@pytest.mark.parametrize("name", ["fwhm_t", "omega0"])
 def test_a_statistic_outside_the_crystal_set_is_refused_by_the_plan(name: str):
     """Through ``Plan.validate`` on a crystal plan built from lowered values, by
-    name. ``mask_shares`` has no id at all: no plan can name it, and the adapter
-    leaves it uncovered."""
-    problem, lowering = _crystal_lowering("line")
-    if name not in statistics.STATISTIC_IDS:
-        assert name == "mask_shares"
-        assert statistics.uncovered(problem, (name,)) == (name,)
-        return
+    name."""
+    _, lowering = _crystal_lowering("line")
     values = dict(lowering.values, outputs=[statistics.STATISTIC_IDS[name]])
     expected = f"statistic `{name}` is not evaluated on the crystal route"
     with pytest.raises(ValueError, match=re.escape(expected)):
@@ -1362,15 +1541,13 @@ def test_a_statistic_outside_the_crystal_set_is_refused_by_the_plan(name: str):
 
 
 def test_every_other_statistic_id_is_refused_by_its_name_on_the_crystal_route():
-    """Every id outside the eleven, by the name the adapter gives it: the native
-    names agree with ``STATISTIC_IDS``."""
+    """Every id outside the catalogue's crystal set, by the name the adapter gives
+    it: the native names agree with ``STATISTIC_IDS``."""
     _, lowering = _crystal_lowering("line")
     others = [
-        name
-        for name in statistics.STATISTIC_IDS
-        if name not in crystal_statistics_rows.COMPARED_STATISTICS
+        name for name in statistics.STATISTIC_IDS if name not in CRYSTAL_STATISTICS
     ]
-    assert len(others) == len(statistics.STATISTIC_IDS) - 11 == 34
+    assert len(others) == len(statistics.STATISTIC_IDS) - 20 == 26
     for name in others:
         values = dict(lowering.values, outputs=[statistics.STATISTIC_IDS[name]])
         expected = f"statistic `{name}` is not evaluated on the crystal route"
@@ -1378,11 +1555,11 @@ def test_every_other_statistic_id_is_refused_by_its_name_on_the_crystal_route():
             _core.StatisticsPlan(values)
 
 
-def test_the_new_ids_follow_the_other_routes_ids():
-    """The four the crystal route adds, after the 41 the other routes use, whose ids
-    are unchanged."""
+def test_mask_shares_has_id_45_and_the_table_holds_twenty():
+    """The five the crystal route adds follow the 41 the other routes use, whose ids
+    are unchanged; native's table holds the catalogue's twenty crystal statistics."""
     ids = statistics.STATISTIC_IDS
-    assert len(ids) == 45
+    assert len(ids) == 46
     assert [ids[name] for name in ("omega0", "zdw", "edge_energy")] == [0, 35, 40]
     assert [
         ids[name]
@@ -1391,9 +1568,79 @@ def test_the_new_ids_follow_the_other_routes_ids():
             "branch_spectrum",
             "absorbed_energy",
             "product_margin_share",
+            "mask_shares",
         )
-    ] == [41, 42, 43, 44]
-    assert "mask_shares" not in ids
+    ] == [41, 42, 43, 44, 45]
+    table = _core._testing.crystal_statistic_ids()  # pyright: ignore[reportPrivateUsage]
+    names = {index: name for name, index in ids.items()}
+    assert len(table) == 20
+    assert {names[index] for index in table} == set(CRYSTAL_STATISTICS)
+    assert table == sorted(table)
+
+
+REMAINING_WIDTHS = {
+    "peak_power": lambda n_windows, n_omega: 2,
+    "peak_power_window": lambda n_windows, n_omega: 2 * n_windows,
+    "peak_power_total": lambda n_windows, n_omega: 1,
+    "peak_intensity": lambda n_windows, n_omega: 1,
+    "on_axis_intensity": lambda n_windows, n_omega: 1,
+    "on_axis_spectrum": lambda n_windows, n_omega: n_omega,
+    "beam_radius": lambda n_windows, n_omega: 2,
+    "fwhm_r": lambda n_windows, n_omega: 1,
+    "mask_shares": lambda n_windows, n_omega: 4,
+}
+"""The nine statistics' widths on the crystal route, by windows and bins."""
+
+
+@pytest.mark.parametrize("n_windows", [1, 3])
+def test_each_remaining_statistic_has_its_width_on_the_crystal_route(n_windows: int):
+    """The packed width of each of the nine, on the line: the catalogue's crystal
+    shape's size (``peak_power`` per branch, the window statistic window-major with
+    its two branches, ``mask_shares`` four)."""
+    windows = np.array([[float(k), k + 0.5] for k in range(n_windows)])
+    spec = StatsSpec(energy_windows=windows)
+    _, lowering = _crystal_lowering("line", spec)
+    assert set(REMAINING_WIDTHS) == set(CRYSTAL_STATISTICS) - set(
+        crystal_statistics_rows.COMPARED_STATISTICS
+    )
+    for name, width in REMAINING_WIDTHS.items():
+        values = dict(lowering.values, outputs=[statistics.STATISTIC_IDS[name]])
+        plan = _core.StatisticsPlan(values)
+        assert plan.packed_size == width(n_windows, GRID.n_omega), name
+
+
+def test_each_remaining_statistic_is_refused_by_name_until_built(monkeypatch):
+    """Each crystal statistic native does not evaluate yet (the catalogue's set less
+    the adapter's) is refused by name: by the Python refusal on an assembled problem,
+    and, that bypassed, by the run's start (``refuse_crystal_statistics``). Each of the
+    nine the adapter admits evaluates through a plan of it."""
+    admitted = set(statistics.ADMITTED_CRYSTAL_STATISTICS)
+    waiting = set(CRYSTAL_STATISTICS) - admitted
+    problem, request = make_crystal_problem("line")
+    for name in sorted(waiting):
+        asked = _observation(request, stats=StatsSpec(names=(name,)))
+        reason = lowering.crystal_refusal(problem, asked)
+        assert reason is not None, name
+        assert f"statistics ('{name}',)" in reason
+    monkeypatch.setattr(native_session, "crystal_refusal", lambda *_: None)
+    monkeypatch.setattr(lowering, "crystal_refusal", lambda *_: None)
+    monkeypatch.setattr(statistics, "uncovered", lambda *_: ())
+    native = NativeBackend(problem, request)
+    try:
+        for name in sorted(waiting):
+            asked = _observation(request, stats=StatsSpec(names=(name,)))
+            expected = (
+                f"the statistic `{name}` is not run on the crystal route by "
+                "solprop-native"
+            )
+            with pytest.raises((ValueError, BackendError), match=re.escape(expected)):
+                run(native, problem, asked)
+        for name in sorted(admitted & set(REMAINING_WIDTHS)):
+            asked = _observation(request, stats=StatsSpec(names=(name,)))
+            result = run(native, problem, asked)
+            assert all(name in one.stats for one in result.observations), name
+    finally:
+        native.close()
 
 
 def test_periodic_statistics_stay_refused_on_the_crystal_route():

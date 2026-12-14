@@ -584,6 +584,21 @@ void CrystalSource::transverse(const KokkosFFT::Direction direction) {
     graph::execute(plan, volume, volume, KokkosFFT::Normalization::none);
 }
 
+// A volume of a component's shape outside the scratch: laid for the real-space
+// statistics' fourth volume, refused until it is built.
+void CrystalSource::transverse(const ComplexView3& /*volume*/,
+                               const KokkosFFT::Direction /*direction*/) {
+  refuse("the crystal source's transverse transform of a volume outside its scratch "
+         "is not run by solprop-native yet");
+}
+
+// The mask's class sums: laid for `mask_shares`, refused until they are built.
+std::array<double, 4> CrystalSource::mask_sums(const ConstMaskView& /*admitted*/,
+                                               const ConstRealView& /*column_weight*/) {
+  refuse("the mask's class sums of the statistic `mask_shares` are not run on the "
+         "crystal route by solprop-native yet");
+}
+
 // The chunk's fine spectra from the scratch at its nodes: row `k * count + node` takes
 // component k, each crop bin times `1 / n_t`, the pad scale and the inverse transform's
 // missing `1 / n_to` together. The bins outside the crop are zeroed every chunk: the

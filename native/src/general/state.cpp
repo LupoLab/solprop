@@ -129,7 +129,11 @@ GeneralState::GeneralState(Problem problem)
 GeneralState::~GeneralState() = default;
 void GeneralState::set_initial(const std::span<const Complex> field,
                                const std::span<const Complex> noise) {
-  with_team(&GeneralWorkspace::set_initial, field, noise);
+  with_team([&](GeneralWorkspace& workspace) {
+    workspace.set_initial(field, noise);
+    // The crystal route's statistics passes are counted from each load.
+    workspace.crystal_passes_ = {};
+  });
 }
 void GeneralState::overwrite_field(const std::span<const Complex> field) {
   with_team(&GeneralWorkspace::overwrite_field, field);
@@ -435,6 +439,77 @@ CrystalTablesView GeneralState::crystal_tables() const {
 }
 CrystalCounters GeneralState::crystal_counters() const noexcept {
   return workspace_ ? workspace_->crystal_counters_ : CrystalCounters{};
+}
+void GeneralState::crystal_bind_time_domain(const statistics::Plan& plan) {
+  with_team(&GeneralWorkspace::crystal_bind_time_domain, plan);
+}
+void GeneralState::crystal_bind_real_space(const statistics::Plan& plan) {
+  with_team(&GeneralWorkspace::crystal_bind_real_space, plan);
+}
+// The crystal route's time-domain, real-space and mask readings of the committed
+// state, each the device's own views copied to the host, refused before a load.
+CrystalRows<double> GeneralState::crystal_power_rows() {
+  return with_team([](GeneralWorkspace& workspace) {
+    workspace.require_loaded();
+    const auto rows = workspace.crystal_power_rows(workspace.current_);
+    const auto host = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace{}, rows);
+    return CrystalRows<double>{
+        .values = std::vector<double>(host.data(), host.data() + host.size()),
+        .rows = host.extent(0)};
+  });
+}
+CrystalRows<Complex> GeneralState::crystal_on_axis_rows() {
+  return with_team([](GeneralWorkspace& workspace) {
+    workspace.require_loaded();
+    const auto rows = workspace.crystal_on_axis_rows(workspace.current_);
+    const auto host = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace{}, rows);
+    return CrystalRows<Complex>{
+        .values = std::vector<Complex>(host.data(), host.data() + host.size()),
+        .rows = host.extent(0)};
+  });
+}
+std::vector<double> GeneralState::crystal_on_axis_power() {
+  return with_team([](GeneralWorkspace& workspace) {
+    workspace.require_loaded();
+    const auto power = workspace.crystal_on_axis_power(workspace.current_);
+    const auto host = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace{}, power);
+    return std::vector<double>(host.data(), host.data() + host.size());
+  });
+}
+CrystalRows<double> GeneralState::crystal_node_partials() {
+  return with_team([](GeneralWorkspace& workspace) {
+    workspace.require_loaded();
+    const auto partials = workspace.crystal_node_partials(workspace.current_);
+    const auto host =
+        Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace{}, partials);
+    return CrystalRows<double>{
+        .values = std::vector<double>(host.data(), host.data() + host.size()),
+        .rows = host.extent(0)};
+  });
+}
+std::array<double, 4> GeneralState::crystal_mask_sums() {
+  return with_team([](GeneralWorkspace& workspace) {
+    workspace.require_loaded();
+    return workspace.crystal_mask_sums(workspace.current_);
+  });
+}
+CrystalPasses GeneralState::crystal_passes() const {
+  return with_team([](const GeneralWorkspace& workspace) {
+    return CrystalPasses{.time_domain = workspace.crystal_time_domain_passes(),
+                         .mask = workspace.crystal_mask_passes()};
+  });
+}
+std::vector<double> GeneralState::crystal_field_map() const {
+  return with_team([](const GeneralWorkspace& workspace) {
+    if (!workspace.crystal_)
+      workspace.refuse_crystal_part("the crystal route's field map");
+    const auto host = Kokkos::create_mirror_view_and_copy(
+        Kokkos::HostSpace{}, workspace.crystal_->field_map());
+    return std::vector<double>(host.data(), host.data() + host.size());
+  });
+}
+CrystalMonitorPlans GeneralState::crystal_monitor_plans() const {
+  return with_team(&GeneralWorkspace::crystal_monitor_plans);
 }
 void GeneralState::phase_plane(const int kind, const double delta,
                                const std::span<const double> taper,

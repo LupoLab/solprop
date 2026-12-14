@@ -35,7 +35,7 @@ import pytest
 
 import parity_ladder
 from backends import crystal_rows, crystal_statistics_rows
-from backends.crystal_cases import GRID, KINDS, make_crystal_problem
+from backends.crystal_cases import GRID, KINDS, LENGTH, make_crystal_problem
 from backends.crystal_statistics_rows import WHOLE_PLANE
 from backends.spatial_cases import make_problem
 from bounds import gamma
@@ -45,13 +45,14 @@ from solprop.backends.crystal_statistics import crystal_energy
 from solprop.backends.numpy_ref import NumpyRefBackend
 from solprop.backends.spatial import FarFieldTables
 from solprop.constants import EPS0, C
+from solprop.driver.routes import crystal as crystal_route
 from solprop.exceptions import BackendError, ProcessingError
 from solprop.fourier import energy_weights
 from solprop.grid import FieldGrid, FreeGrid
 from solprop.pulses import GaussianPulse, SpatialPulse
 from solprop.spatial import SpatialMedium
 from solprop.stats import StatsSpec
-from solprop.stats.catalogue import CATALOGUE, CRYSTAL_SHAPES
+from solprop.stats.catalogue import CATALOGUE, CRYSTAL_SHAPES, CRYSTAL_STATISTICS
 from solprop.translate.routes import CrystalKind, crystal_tables_of
 
 solprop_native = pytest.importorskip("solprop_native")
@@ -69,6 +70,7 @@ from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImpor
     session as native_session,
 )
 from solprop_native._core import (  # noqa: E402  # pyright: ignore[reportMissingImports, reportMissingModuleSource]
+    StatisticsPlan,
     _testing,
 )
 
@@ -168,31 +170,29 @@ def test_each_whole_plane_statistic_is_lowered_and_run_by_name(name: str):
     assert all(name in one.stats for one in result.observations)
 
 
-def test_a_statistic_the_crystal_route_never_evaluates_is_refused_natively_by_name(
-    monkeypatch,
-):
-    """``peak_power`` stays refused on the route: by the lowering, naming the
-    statistics the route evaluates; with that bypassed, by the native plan's own check
-    as it is built, before the run's start sees it. The start's own refusal of such a
-    plan is held by ``CrystalStatistics.AStartRefusesAPlanOutsideTheRoutesSet``."""
+def test_a_statistic_the_crystal_route_never_evaluates_is_refused_natively_by_name():
+    """``fwhm_t`` stays refused on the route (the catalogue refuses it first on every
+    backend, and the adapter lowers no output for it): by the lowering, naming the
+    statistics the route evaluates; and by the native plan's own check as a plan of it
+    is built from the lowered values. The start's own refusal of such a plan is held
+    by ``CrystalStatistics.AStartRefusesAPlanOutsideTheRoutesSet``."""
     problem, request = make_crystal_problem("plane_wave")
-    asked = request.for_run(stats=StatsSpec(names=("peak_power",)))
+    asked = request.for_run(stats=StatsSpec(names=("fwhm_t",)))
     reason = lowering.crystal_refusal(problem, asked)
     assert reason is not None
     evaluated = native_statistics.ADMITTED_CRYSTAL_STATISTICS
     assert reason == (
-        "solprop-native's crystal route does not run statistics ('peak_power',) (it "
+        "solprop-native's crystal route does not run statistics ('fwhm_t',) (it "
         f"evaluates {repr(evaluated) if evaluated else 'none'})"
     )
-    _bypassed(monkeypatch)
-    native = NativeBackend(problem, request)
-    try:
-        with _refused_natively(
-            re.escape("statistic `peak_power` is not evaluated on the crystal route")
-        ):
-            run(native, problem, asked)
-    finally:
-        native.close()
+    lowered = native_statistics.lower(
+        problem, request.observation.stats, (), grid=GRID, z_end=LENGTH
+    )
+    values = dict(lowered.values, outputs=[native_statistics.STATISTIC_IDS["fwhm_t"]])
+    with _refused_natively(
+        re.escape("statistic `fwhm_t` is not evaluated on the crystal route")
+    ):
+        StatisticsPlan(values)
 
 
 def test_a_mask_warning_level_is_refused_by_name_on_native():
@@ -422,42 +422,32 @@ def test_the_evanescent_channel_is_exactly_zero_at_every_plane():
     assert all(channel == 0.0 for channel in channels)
 
 
-WAITING = (
-    "peak_power",
-    "peak_power_window",
-    "peak_power_total",
-    "peak_intensity",
-    "on_axis_intensity",
-    "on_axis_spectrum",
-    "fwhm_r",
-    "beam_radius",
-    "mask_shares",
-)
-"""The crystal route's statistics native does not evaluate yet."""
-
-
-@pytest.mark.parametrize("name", WAITING)
-def test_a_statistic_that_waits_is_refused_by_name(name: str):
-    """In a plan otherwise of the whole-plane statistics, on the crystal line, the
-    statistic native does not evaluate is refused by name, alone: the lowering's
-    reason and the backend's error name it and none of the admitted ones."""
+def test_a_statistic_that_waits_is_refused_by_name():
+    """In a plan otherwise of the whole-plane statistics, on the crystal line, each
+    statistic native does not evaluate yet is refused by name, alone: the lowering's
+    reason and the backend's error name it and none of the admitted ones. The names
+    that wait are the catalogue's crystal set less the adapter's, which is the
+    driver's list of them; once none waits, there is none to refuse."""
     problem, request = make_crystal_problem("line")
-    spec = StatsSpec(
-        names=(*WHOLE_PLANE, name),
-        energy_windows=np.asarray(crystal_statistics_rows.WINDOWS),
-        spectral_regions=np.asarray(crystal_statistics_rows.REGIONS),
-    )
-    asked = request.for_run(stats=spec)
     admitted = native_statistics.ADMITTED_CRYSTAL_STATISTICS
+    waiting = set(CRYSTAL_STATISTICS) - set(admitted)
+    assert waiting == set(crystal_route._NATIVE_PENDING)  # pyright: ignore[reportPrivateUsage]
     assert set(WHOLE_PLANE) <= set(admitted)
-    expected = (
-        f"solprop-native's crystal route does not run statistics ('{name}',) (it "
-        f"evaluates {admitted!r})"
-    )
-    assert lowering.crystal_refusal(problem, asked) == expected
-    with pytest.raises(BackendError) as refused:
-        NativeBackend(problem, asked)
-    assert expected in str(refused.value)
+    for name in sorted(waiting):
+        spec = StatsSpec(
+            names=(*WHOLE_PLANE, name),
+            energy_windows=np.asarray(crystal_statistics_rows.WINDOWS),
+            spectral_regions=np.asarray(crystal_statistics_rows.REGIONS),
+        )
+        asked = request.for_run(stats=spec)
+        expected = (
+            f"solprop-native's crystal route does not run statistics ('{name}',) (it "
+            f"evaluates {admitted!r})"
+        )
+        assert lowering.crystal_refusal(problem, asked) == expected, name
+        with pytest.raises(BackendError) as refused:
+            NativeBackend(problem, asked)
+        assert expected in str(refused.value), name
 
 
 def _shape(name: str, n_windows: int, n_omega: int, n_regions: int) -> tuple[int, ...]:

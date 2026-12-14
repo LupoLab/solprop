@@ -188,6 +188,33 @@ struct CrystalCounters {
   std::size_t account_terms = 0;
 };
 
+/** Counts of the crystal route's statistics passes since the last load (every load
+    starts them at zero, a probe's read-back included), for tests that hold a statistic
+    to the passes it takes: the backward transforms of the time-domain power rows
+    (`time_domain`, counted where the rows are formed) and the mask's class sums
+    (`mask`, one a call of `crystal_mask_sums`). */
+struct CrystalPasses {
+  std::size_t time_domain = 0;
+  std::size_t mask = 0;
+};
+
+/** A row-major host copy of a device view of rows: `values`, `rows` rows of
+    `values.size() / rows` each. */
+template <class Value> struct CrystalRows {
+  std::vector<Value> values;
+  std::size_t rows = 0;
+};
+
+/** The rows each of the crystal monitor's backward plans transforms in place, its
+    rows' leading ones, made at setup: a full node chunk's `2 chunk`, a short last
+    chunk's `2 tail` (zero for none), and the leading pair's two (`pair`, zero where
+    the full or the tail plan already transforms two rows). */
+struct CrystalMonitorPlans {
+  std::size_t chunk = 0;
+  std::size_t tail = 0;
+  std::size_t pair = 0;
+};
+
 /**
  * The crystal route's tables its statistics read (solprop SEP 8 section 6.5), as the
  * workspace keeps them on the host after its upload: views onto the bound problem's
@@ -223,6 +250,14 @@ enum class TableKind { phi, prefactor, rate, flux };
 }
 
 class GeneralWorkspace;
+
+namespace statistics {
+struct Plan;
+} // namespace statistics
+
+/** The device's free memory in bytes, as the vendor runtime reports it now; zero on a
+    host build (general/memory.cpp, the workspace's own query). */
+[[nodiscard]] std::size_t free_device_bytes();
 
 /** Multicolumn general state with batched FFTs and chunked node transforms. */
 class GeneralState {
@@ -501,6 +536,41 @@ public:
   [[nodiscard]] CrystalTablesView crystal_tables() const;
   /** The crystal route's pass counts (`CrystalCounters`), zero on another route. */
   [[nodiscard]] CrystalCounters crystal_counters() const noexcept;
+  /**
+   * The crystal route's time-domain, real-space and mask statistics (solprop SEP 8
+   * section 6.5), each a host copy of the workspace's device views at the committed
+   * state (rows with their count, `CrystalRows`), refused before a load and on
+   * another route, and by name while its kernel is not built. The binds take a run's
+   * plan (each of a start's plans in turn) and allocate what it asks of their part; a
+   * plan that asks nothing of a part leaves it as it is.
+   *
+   * `crystal_power_rows`: the time-domain power rows `(2 + 1 + 2 n_windows, n_t)`
+   * row-major, W/m^2 times the column weight's unit summed over the columns (so W,
+   * W/m or W/m^2 by the grid): branch 0, branch 1, the total of the summed field,
+   * then each window's two branch rows, window-major. `crystal_on_axis_rows`: the
+   * four rows `(4, n_omega)` row-major at `x = y = 0`, `E_x, E_y, Z0 H_y, -Z0 H_x`,
+   * V/m per bin. `crystal_on_axis_power`: `(n_t)`, the two pairs' summed
+   * `Re(z(E_p) conj(z(Z0 H_p')))` over the coarse samples, V^2/m^2, no `K`.
+   * `crystal_node_partials`: `(n_nodes, 3)` row-major, the free route's slots: 0 the
+   * signed fluence `dt sum_t K I`, J/m^2 (the clamped profile over its maximum once
+   * the plane's moments have run), 1 `max_t K I`, W/m^2, 2 `K dt sum_t |E| |G|`,
+   * J/m^2. `crystal_mask_sums`: `[below, above, off, on]`, the class sums of the
+   * mask's pass, no ratio. `crystal_passes`: the passes since the last load.
+   */
+  void crystal_bind_time_domain(const statistics::Plan& plan);
+  void crystal_bind_real_space(const statistics::Plan& plan);
+  [[nodiscard]] CrystalRows<double> crystal_power_rows();
+  [[nodiscard]] CrystalRows<Complex> crystal_on_axis_rows();
+  [[nodiscard]] std::vector<double> crystal_on_axis_power();
+  [[nodiscard]] CrystalRows<double> crystal_node_partials();
+  [[nodiscard]] std::array<double, 4> crystal_mask_sums();
+  [[nodiscard]] CrystalPasses crystal_passes() const;
+  /** The crystal route's field map `F_E` as the source holds it on the device, copied
+      to the host: `(n_modes, 3, 2, n_omega)` row-major, index `((column * 3 +
+      component) * 2 + branch) * n_omega + bin`, the lowered table's own values. */
+  [[nodiscard]] std::vector<double> crystal_field_map() const;
+  /** The rows the crystal monitor's plans transform (`CrystalMonitorPlans`). */
+  [[nodiscard]] CrystalMonitorPlans crystal_monitor_plans() const;
   [[nodiscard]] double quadrature_error() const;
   [[nodiscard]] double quadrature_peak();
   /** Keep the last low-storage step's stiffness indicator, started at `z` over `dz`, if

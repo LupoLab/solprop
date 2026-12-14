@@ -160,6 +160,7 @@ constexpr std::array<const char*, stat_count> statistic_names{
     "branch_spectrum",
     "absorbed_energy",
     "product_margin_share",
+    "mask_shares",
 };
 
 /** A crystal width rule as a count: `Plan::width` on the crystal route, in solprop's
@@ -793,6 +794,21 @@ void Plan::validate() const {
       if (!crystal_statistic(stat))
         throw std::invalid_argument(std::string("statistic `") + statistic_name(stat) +
                                     "` is not evaluated on the crystal route");
+    // The plane wave's one column has no transverse profile, so no fluence width:
+    // solprop's catalogue refuses the two first; this is native's own guard.
+    if (n_nodes == 1)
+      for (const Stat stat : outputs)
+        if (stat == Stat::fwhm_r || stat == Stat::beam_radius)
+          throw std::invalid_argument(
+              std::string("statistic `") + statistic_name(stat) +
+              "` is not evaluated on the crystal route's plane wave: its one column "
+              "has no transverse profile");
+    // The crystal route takes no fluence width rule yet.
+    if (widths != Widths::none)
+      throw std::invalid_argument(
+          "a fluence width rule is not run on the crystal route by solprop-native: "
+          "widths = " +
+          std::to_string(static_cast<int>(widths)));
     check(n_pol == 2, "on the crystal route reads two branches per column");
     check(bin_weights.size() == n_omega,
           "on the crystal route has one bin weight a frequency bin");
@@ -879,7 +895,9 @@ void Plan::validate() const {
                                                                 table.n_values == 1;
                                                        }),
           "lacks a mode's zero-dispersion wavelength table");
-  if (wanted.any({Stat::beam_radius, Stat::fwhm_r})) {
+  // The crystal route's fluence widths are held in its own branch above: it takes no
+  // width rule yet, and a run's start refuses the two by name until it does.
+  if (route != Route::crystal && wanted.any({Stat::beam_radius, Stat::fwhm_r})) {
     check(route == Route::spatial && widths != Widths::none,
           "asks for fluence widths without their rule");
     check(width_x.size() >= 2 && width_terms > 0, "lacks the widths' axis");

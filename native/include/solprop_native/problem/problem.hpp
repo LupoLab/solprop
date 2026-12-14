@@ -418,7 +418,17 @@ struct Problem {
       `spectral_rate` (n_omega) and `transverse_rate` (n_modes), each a power rate in
       1/m, which `D` carries as `-rate / 2`; and `evanescent_rate`, 1/m, a field
       rate: `D` carries `-evanescent_rate` on the in-band samples off the mask, so the
-      power there decays at twice it. Disabled, every field is empty or zero. */
+      power there decays at twice it.
+
+      And four the time-domain and real-space statistics read, copied, never
+      recomputed: `beta1`, s/m, the frame's inverse velocity, which the axial root
+      `k_z = -Im D + beta1 omega` on the mask adds back (solprop's `tables.beta1`);
+      `on_axis` (n_modes), each column's complex weight of the field at `x = y = 0`,
+      `exp(-i (k_y y[0] + k_x x[0])) / n_columns` as solprop's geometry stores it
+      (columns x fastest; the one entry of the plane wave exactly 1); `inverse_mu0`,
+      `1 / mu0` in m/H, and `impedance`, `Z0 = 1 / (eps0 c)` in ohm, each as solprop
+      forms it (`EPS0 C^2` and `1 / (EPS0 C)`): native holds neither constant of its
+      own. Disabled, every field is empty or zero. */
   struct Crystal {
     bool enabled{};
     double epsilon0{};
@@ -436,6 +446,10 @@ struct Problem {
     std::vector<double> spectral_rate;
     std::vector<double> transverse_rate;
     double evanescent_rate{};
+    double beta1{};
+    std::vector<Complex> on_axis;
+    double inverse_mu0{};
+    double impedance{};
     Shapes shapes;
   };
 
@@ -766,7 +780,11 @@ struct Problem {
       fields::array("product_box", &G::product_box, E::of("n_modes")),
       fields::array("spectral_rate", &G::spectral_rate, E::of("n_omega")),
       fields::array("transverse_rate", &G::transverse_rate, E::of("n_modes")),
-      fields::value("evanescent_rate", &G::evanescent_rate));
+      fields::value("evanescent_rate", &G::evanescent_rate),
+      fields::value("beta1", &G::beta1),
+      fields::array("on_axis", &G::on_axis, E::of("n_modes")),
+      fields::value("inverse_mu0", &G::inverse_mu0),
+      fields::value("impedance", &G::impedance));
 }
 
 /** Whether `problem` runs on a compact CPU team (`CpuExecution::compact_threads`): one

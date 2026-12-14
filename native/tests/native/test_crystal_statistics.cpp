@@ -170,6 +170,8 @@ native::Problem grid_problem(const std::size_t n_x, const std::size_t n_y) {
   crystal.q.assign(2 * modes, 0.0);
   crystal.product_box.assign(modes, 1U);
   crystal.transverse_rate.assign(modes, 0.0);
+  // One on-axis weight a column (the statistics here read none).
+  crystal.on_axis.assign(modes, Complex(1.0 / static_cast<double>(modes), 0.0));
   return problem;
 }
 
@@ -585,14 +587,14 @@ TEST(CrystalStatistics, AStartRefusesAPlanOutsideTheRoutesSet) {
   using native::statistics::Plan;
   using native::statistics::Stat;
   native::Workspace workspace(native::test::crystal_statistics_problem());
-  auto outside = native::test::crystal_statistics_plan({Stat::peak_power});
+  auto outside = native::test::crystal_statistics_plan({Stat::fwhm_t});
   auto other = native::test::crystal_statistics_plan({Stat::energy});
   other.route = native::statistics::Route::modal;
   const std::string tail =
       " is not run on the crystal route by solprop-native (solprop "
       "SEP 8 section 11): it is refused on this crystal problem";
   const std::vector<std::pair<Plan, std::string>> cases{
-      {outside, "the statistic `peak_power`" + tail},
+      {outside, "the statistic `fwhm_t`" + tail},
       {other, "a statistics plan of another route" + tail},
   };
   for (const auto& [plan, expected] : cases) {

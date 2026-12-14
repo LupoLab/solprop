@@ -493,6 +493,14 @@ class Problem:
 
         evanescent_rate: float
 
+        beta1: float
+
+        on_axis: npt.NDArray[np.complex128]
+
+        inverse_mu0: float
+
+        impedance: float
+
     stage_tables: Mapping[str, object] | None
 
     z_slots: Mapping[str, object] | None
@@ -718,6 +726,7 @@ def clenshaw_points(
     out: npt.NDArray[np.complex128],
 ) -> int: ...
 def configure_runtime(record: Mapping[str, object]) -> dict[str, str]: ...
+def device_free_bytes() -> int: ...
 def export_fftw_wisdom() -> str | None: ...
 def reference_stream_copies(elements: int, warm: int, repeats: int) -> list[float]: ...
 def schemas() -> dict[str, Any]: ...

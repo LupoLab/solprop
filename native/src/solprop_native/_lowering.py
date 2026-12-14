@@ -34,7 +34,7 @@ from solprop.backends.spatial import (
     holds_launch,
     radial_absorber_matrix,
 )
-from solprop.constants import EPS0
+from solprop.constants import EPS0, C
 from solprop.exceptions import BackendError
 from solprop.grid import RadialGrid
 from solprop.stats import StatsSpec
@@ -658,8 +658,9 @@ def _lower_crystal(problem: PropagationProblem, lowered: _core.Problem) -> None:
     inside; the node collar's power rate as the geometry's, zero on the plane wave's
     one node; whether the temporal absorber acts inside each stage, stated rather than
     read from the rates, so that an all-zero rate changes no path; and the tables the
-    statistics read (``q``, the product box, the three absorber rates) as the tables
-    hold them. A prefactor that is
+    statistics read (``q``, the product box, the three absorber rates, ``beta1``, the
+    geometry's on-axis weights, ``1/mu0`` and ``Z0``) as the reference holds them. A
+    prefactor that is
     not finite, or whose rows differ as values (a zero of either sign is one value), is
     refused by name.
     """
@@ -722,6 +723,19 @@ def _lower_crystal(problem: PropagationProblem, lowered: _core.Problem) -> None:
         tables.transverse_rate, dtype=np.float64
     )
     crystal.evanescent_rate = float(tables.evanescent_rate)
+    # The time-domain and real-space statistics' own, each as the reference forms it:
+    # the frame's inverse velocity (s/m) the magnetic map's axial root adds back; the
+    # geometry's on-axis weight per column (the plane wave's one column weighs exactly
+    # 1); and 1/mu0 = eps0 c^2 (m/H) and Z0 = 1/(eps0 c) (ohm), which native holds no
+    # constant of its own to form.
+    crystal.beta1 = float(tables.beta1)
+    crystal.on_axis = (
+        np.ones(1, dtype=np.complex128)
+        if geometry is None
+        else np.ascontiguousarray(geometry.on_axis, dtype=np.complex128)
+    )
+    crystal.inverse_mu0 = EPS0 * C**2
+    crystal.impedance = 1.0 / (EPS0 * C)
 
 
 def _lower_profile(native: _core.Problem, problem: PropagationProblem) -> None:

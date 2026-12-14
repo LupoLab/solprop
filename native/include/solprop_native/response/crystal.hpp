@@ -393,6 +393,8 @@ public:
   using ComplexView3 = Kokkos::View<Complex***, Layout, MemorySpace>;
   using RealView2 = Kokkos::View<double**, Layout, MemorySpace>;
   using IndexView = Kokkos::View<std::size_t*, Layout, MemorySpace>;
+  /** A sample mask on the device, one byte a (row, bin), row-major. */
+  using ConstMaskView = Kokkos::View<const unsigned char*, Layout, MemorySpace>;
 
   /** Check the problem, then allocate and upload every View; `plan` follows. */
   explicit CrystalSource(const Problem& problem);
@@ -446,6 +448,17 @@ public:
 
   /** The scratch: three component volumes, `3 * stride` values. */
   [[nodiscard]] const ComplexView& scratch() const noexcept { return scratch_; }
+  /** The field map `F_E` on the device, `(n_modes, 3, 2, n_omega)` real, index
+      `((column * 3 + component) * 2 + branch) * n_omega + bin`: the lowered table's
+      own values, for the statistics' kernels (the host copy is released at upload). */
+  [[nodiscard]] ConstRealView field_map() const noexcept { return field_map_; }
+  /** The mask's class sums (solprop SEP 8 section 6.5) of the state in the scratch, as
+      `synthesise` left it: `[below, above, off, on]`, no ratio. `admitted` is the
+      sample mask, `(2 n_modes, n_omega)` bytes, a row per state column `mode * 2 +
+      branch` (both branches hold the mode's row); `column_weight` each mode's column
+      weight `(n_modes)`. Both on the device, the workspace's. Not built: refused. */
+  [[nodiscard]] std::array<double, 4> mask_sums(const ConstMaskView& admitted,
+                                                const ConstRealView& column_weight);
   /** The scratch's addressing. */
   [[nodiscard]] CrystalCells cells() const noexcept {
     return {.values = scratch_, .stride = stride_, .plane = plane_};
@@ -489,6 +502,10 @@ public:
   /** Project the scratch into `out`. */
   void project(const ComplexView2& out);
   void transverse(KokkosFFT::Direction direction);
+  /** The source's transverse transform on `volume`, a component volume of the
+      scratch's shape and alignment `(n_omega, n_y, n_x)` outside the scratch, in place,
+      unnormalised. Not built: refused. */
+  void transverse(const ComplexView3& volume, KokkosFFT::Direction direction);
   void pack(std::size_t first, std::size_t count);
   void to_time(std::size_t count);
   void contract(std::size_t count);

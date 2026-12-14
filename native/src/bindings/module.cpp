@@ -23,6 +23,7 @@
 #include "helpers.hpp"
 #include "march.hpp"
 #include "records.hpp"
+#include "solprop_native/general/general_state.hpp"
 #include "solprop_native/problem/problem.hpp"
 #include "solprop_native/runtime/crossing.hpp"
 #include "solprop_native/runtime/execution.hpp"
@@ -646,6 +647,9 @@ NB_MODULE(_core, module_) {
 #endif
       },
       nb::sig("def available_device_memory() -> int | None"));
+  // The device's free memory now, for the crystal route's device budget: zero on a
+  // host build (the workspace's own query, general/memory.cpp).
+  module_.def("device_free_bytes", [] { return native::free_device_bytes(); });
   // solprop issue #595: a captured plan's execution alone, against estimate's.
   module_.def(
       "time_fft_plan",

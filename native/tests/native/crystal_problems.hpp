@@ -50,6 +50,12 @@ inline Problem crystal_statistics_problem(const double column_weight = 1.0) {
   crystal.spectral_rate.assign(3, 0.0);
   crystal.transverse_rate = {0.0};
   crystal.evanescent_rate = 200.0;
+  // The time-domain and real-space statistics' own: no frame velocity, the plane
+  // wave's one on-axis weight, and the vacuum constants as solprop forms them.
+  crystal.beta1 = 0.0;
+  crystal.on_axis = {Complex(1.0, 0.0)};
+  crystal.inverse_mu0 = 8.8541878128e-12 * 299792458.0 * 299792458.0;
+  crystal.impedance = 1.0 / (8.8541878128e-12 * 299792458.0);
   return problem;
 }
 

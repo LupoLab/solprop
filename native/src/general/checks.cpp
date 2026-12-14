@@ -762,17 +762,22 @@ void require_crystal_empty(const Problem::Crystal& crystal) {
         std::pair{crystal.q.size(), "crystal.q"},
         std::pair{crystal.product_box.size(), "crystal.product_box"},
         std::pair{crystal.spectral_rate.size(), "crystal.spectral_rate"},
-        std::pair{crystal.transverse_rate.size(), "crystal.transverse_rate"}})
+        std::pair{crystal.transverse_rate.size(), "crystal.transverse_rate"},
+        std::pair{crystal.on_axis.size(), "crystal.on_axis"}})
     if (size != 0)
       refuse("crystal data were supplied while the crystal route is disabled: ", field,
              " holds ", size, " values");
   if (crystal.temporal_in_stage)
     refuse("crystal data were supplied while the crystal route is disabled: "
            "crystal.temporal_in_stage = true");
-  if (crystal.evanescent_rate != 0.0)
-    refuse("crystal data were supplied while the crystal route is disabled: "
-           "crystal.evanescent_rate = ",
-           shown(crystal.evanescent_rate));
+  for (const auto& [value, field] :
+       {std::pair{crystal.evanescent_rate, "crystal.evanescent_rate"},
+        std::pair{crystal.beta1, "crystal.beta1"},
+        std::pair{crystal.inverse_mu0, "crystal.inverse_mu0"},
+        std::pair{crystal.impedance, "crystal.impedance"}})
+    if (value != 0.0)
+      refuse("crystal data were supplied while the crystal route is disabled: ", field,
+             " = ", shown(value));
 }
 
 // The index of the first entry of `values` that is not zero, or their size.
@@ -897,6 +902,21 @@ void require_crystal_statistics_tables(const Problem& problem) {
     refuse("crystal.evanescent_rate must be finite and not negative: "
            "crystal.evanescent_rate = ",
            shown(rate));
+  // The time-domain and real-space statistics' own: the frame's inverse velocity, the
+  // on-axis weights and the two vacuum constants, each copied as solprop forms it.
+  if (!std::isfinite(crystal.beta1))
+    refuse("crystal.beta1 must be finite: crystal.beta1 = ", shown(crystal.beta1));
+  require_crystal_extent(crystal.on_axis.size(), modes, "crystal.on_axis", "(n_modes)");
+  for (std::size_t index = 0; index < crystal.on_axis.size(); ++index)
+    if (const auto weight = crystal.on_axis[index];
+        !std::isfinite(weight.real()) || !std::isfinite(weight.imag()))
+      refuse("crystal.on_axis must be finite: crystal.on_axis[", index,
+             "] = ", shown(weight));
+  for (const auto& [value, field] :
+       {std::pair{crystal.inverse_mu0, "crystal.inverse_mu0"},
+        std::pair{crystal.impedance, "crystal.impedance"}})
+    if (!(value > 0.0) || !std::isfinite(value))
+      refuse(field, " must be finite and positive: ", field, " = ", shown(value));
 }
 
 // solprop SEP 8's crystal route (`Problem::Crystal`): what the crystal stage reads,

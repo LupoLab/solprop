@@ -1283,6 +1283,28 @@ void GeneralWorkspace::refuse_crystal_part(const std::string_view feature) const
                                     "take the crystal route");
 }
 
+void GeneralWorkspace::refuse_crystal_unbuilt(const std::string_view feature) const {
+  refuse_on_crystal(feature);
+  refuse_crystal_part(feature);
+}
+
+// The mask's pass (solprop SEP 8 section 6.5): the state synthesised into the source's
+// scratch, then the source's class sums with what the workspace holds on the device and
+// the source does not, the sample mask (a row per flat column, both branches the
+// mode's) and the column weights by mode.
+std::array<double, 4> GeneralWorkspace::crystal_mask_sums(const ComplexView2& state) {
+  if (!crystal_)
+    refuse_crystal_part("the crystal route's mask sums");
+  crystal_->synthesise(state);
+  const auto sums = crystal_->mask_sums(column_mask().bins, crystal_column_weights_);
+  ++crystal_passes_.mask;
+  return sums;
+}
+
+std::size_t GeneralWorkspace::crystal_mask_passes() const {
+  return crystal_passes_.mask;
+}
+
 // D and the prefactor, and the sample mask M as a row per column, column c taking its
 // transverse column's row c / 2 (both branches together, solprop's
 // `apply_sample_mask`). The node pass holds its own copies of the tables and factors,
@@ -2006,6 +2028,12 @@ std::map<std::string, std::size_t> GeneralWorkspace::memory_ledger() const {
                                 crystal_statistics_bytes() + crystal_account_bytes()
                           : 0);
   ledger.emplace("crystal_monitor_rows", crystal_ ? crystal_monitor_bytes() : 0);
+  // The time-domain and the real-space statistics' views, made by the bind that plans
+  // one of theirs (the device angular frequencies and on-axis weights among them):
+  // zero before it and on every other route. The node partials are the free route's
+  // member, counted in `spatial_statistics_partials`.
+  ledger.emplace("crystal_time_domain", crystal_ ? crystal_time_domain_bytes() : 0);
+  ledger.emplace("crystal_real_space", crystal_ ? crystal_real_space_bytes() : 0);
   ledger.merge(base_memory_ledger());
   if (host_source_)
     // solprop SEP 49: the host's field and source rows and the source's view.
@@ -2134,13 +2162,15 @@ std::map<std::string, std::size_t> GeneralWorkspace::base_memory_ledger() const 
            // workspace keeps; `crystal_tables` holds the source's Views alone. The
            // statistics' tables stay on the host: q (16 B a column), the product box
            // (1 B a column), the spectral rate (8 B a bin) and the transverse rate
-           // (8 B a column).
+           // (8 B a column); and the on-axis weights (16 B a column), which the
+           // real-space statistics' bind copies to the device.
            reserved(problem_.crystal.field_map, problem_.crystal.phi,
                     problem_.crystal.prefactor, problem_.crystal.admitted,
                     problem_.crystal.d_lab, problem_.crystal.column_weight,
                     problem_.crystal.node_rate) +
            reserved(problem_.crystal.q, problem_.crystal.product_box,
-                    problem_.crystal.spectral_rate, problem_.crystal.transverse_rate) +
+                    problem_.crystal.spectral_rate, problem_.crystal.transverse_rate,
+                    problem_.crystal.on_axis) +
            reserved(problem_.raman.undamped, problem_.raman.tensor_weights,
                     problem_.raman.row_component, problem_.raman.component_fraction) +
            reserved(problem_.general.synthesis, problem_.general.projection,

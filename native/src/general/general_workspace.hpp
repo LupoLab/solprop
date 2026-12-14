@@ -40,6 +40,10 @@ void require_general_problem(const Problem& problem);
 struct CrystalStatisticsPart;
 struct CrystalMonitorPart;
 struct CrystalAccountPart;
+// The time-domain and real-space statistics' own state, each defined in its file
+// (timedomain_crystal.inc, realspace_crystal.inc).
+struct CrystalTimeDomainPart;
+struct CrystalRealSpacePart;
 
 class GeneralWorkspace {
 public:
@@ -507,6 +511,43 @@ public:
   std::array<double, 2> crystal_absorbed_energy() const;
   CrystalAccount crystal_account() const;
   std::size_t crystal_account_bytes() const;
+  // The leading two rows' backward plan of the monitor's rows (monitor_crystal.inc,
+  // made at setup): the pair plan, or the full or tail plan where that one transforms
+  // two rows; and the rows each plan transforms.
+  const ComplexPlan& crystal_pair_plan() const;
+  CrystalMonitorPlans crystal_monitor_plans() const;
+  // timedomain_crystal.inc: the time-domain statistics' bind (at a run's start, the
+  // plan in hand: it allocates the power rows `(2 + 1 + 2 n_windows, n_t)`, the
+  // windows' gates and `crystal_omega_` when the plan asks for a time-domain
+  // statistic, and does nothing otherwise), the committed or given state's power rows
+  // on the device, the part's bytes (the `crystal_time_domain` row) and the backward
+  // transforms of the power rows since the load (`crystal_passes_.time_domain`).
+  void crystal_bind_time_domain(const statistics::Plan& plan);
+  const RealView2& crystal_power_rows(const ComplexView2& state);
+  std::size_t crystal_time_domain_bytes() const;
+  std::size_t crystal_time_domain_passes() const;
+  // realspace_crystal.inc: the real-space statistics' bind (the four on-axis rows and
+  // their power row, the device on-axis weights `crystal_on_axis_`, and for a node
+  // statistic the fourth component volume and `spatial_statistics_partials_`, when the
+  // plan asks for one of the five; nothing otherwise), the four on-axis rows `(4,
+  // n_omega)`, `E_x, E_y, Z0 H_y, -Z0 H_x` at x = y = 0, their power row `(n_t)`, the
+  // nodes' partials (`spatial_statistics_partials_`, `(n_nodes, 3)`, the free route's
+  // slots), and the part's bytes (the `crystal_real_space` row; the partials are
+  // counted in `spatial_statistics_partials`).
+  void crystal_bind_real_space(const statistics::Plan& plan);
+  const ComplexView2& crystal_on_axis_rows(const ComplexView2& state);
+  const RealView& crystal_on_axis_power(const ComplexView2& state);
+  const RealView2& crystal_node_partials(const ComplexView2& state);
+  std::size_t crystal_real_space_bytes() const;
+  // The mask's class sums of `state` (setup.cpp): `synthesise(state)` into the
+  // source's scratch, then the source's sums with the sample mask (`column_mask()`)
+  // and the column weights by mode, `[below, above, off, on]`, no ratio; each call
+  // counted in `crystal_passes_.mask`. And the passes since the last load.
+  std::array<double, 4> crystal_mask_sums(const ComplexView2& state);
+  std::size_t crystal_mask_passes() const;
+  // A crystal part's entry that is not built yet, refused by `feature`'s name on a
+  // crystal problem (`refuse_on_crystal`) and as a logic error on another route.
+  [[noreturn]] void refuse_crystal_unbuilt(std::string_view feature) const;
   void seed_free_wisdom();
   void seed_modal_wisdom();
   void seed_stream_wisdom();
@@ -1202,6 +1243,16 @@ public:
   std::shared_ptr<CrystalStatisticsPart> crystal_statistics_;
   std::shared_ptr<CrystalMonitorPart> crystal_monitor_;
   std::shared_ptr<CrystalAccountPart> crystal_account_;
+  // The time-domain and real-space statistics' own state (null until a bind plans one
+  // of theirs), the device views both read that nothing uploads at setup: the
+  // angular frequencies `(n_omega)`, rad/s, made by the time-domain bind, and the
+  // on-axis weights `(n_modes)`, complex, made by the real-space bind; each counted in
+  // its bind's row. And the statistics passes since the last load (`CrystalPasses`).
+  std::shared_ptr<CrystalTimeDomainPart> crystal_time_domain_;
+  std::shared_ptr<CrystalRealSpacePart> crystal_real_space_;
+  RealView crystal_omega_;
+  ComplexView crystal_on_axis_;
+  CrystalPasses crystal_passes_;
   bool absorber_quiet_ = false;
   // solprop's boundary monitor (SEP 21, ADR-057), bound for a run that watches its
   // window: its four time weights `(4, n_t)` (low guard, high guard, the collar's

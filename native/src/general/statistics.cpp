@@ -14,10 +14,13 @@
 // axis_populations, solprop SEP 19); spatial_statistics, the transverse plane's; and
 // aperture_statistics, the far-field pass's (solprop SEP 23). The crystal route's
 // statistics, monitor and absorbed-energy account are in statistics_crystal.inc,
-// monitor_crystal.inc and ledger_crystal.inc (included at the end, solprop SEP 8).
+// monitor_crystal.inc and ledger_crystal.inc, its time-domain and real-space
+// statistics in timedomain_crystal.inc and realspace_crystal.inc, the second reading
+// the first (included at the end in that order, solprop SEP 8).
 
 #include "general_workspace.hpp"
 #include "memory.hpp"
+#include "solprop_native/session/statistics_plan.hpp"
 
 namespace solprop_native {
 
@@ -1816,5 +1819,7 @@ std::vector<double> GeneralWorkspace::spatial_statistics(const std::uint64_t fla
 #include "statistics_crystal.inc"
 #include "monitor_crystal.inc"
 #include "ledger_crystal.inc"
+#include "timedomain_crystal.inc"
+#include "realspace_crystal.inc"
 // clang-format on
 } // namespace solprop_native

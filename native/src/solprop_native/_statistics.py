@@ -142,6 +142,7 @@ STATISTIC_IDS: Mapping[str, int] = {
             "branch_spectrum",
             "absorbed_energy",
             "product_margin_share",
+            "mask_shares",
         )
     )
 }
@@ -271,10 +272,32 @@ _CRYSTAL_MONITOR: tuple[str, ...] = ("analytic_flux",)
 _CRYSTAL_LEDGER: tuple[str, ...] = ("absorbed_energy",)
 
 
+# The time-domain statistics: peak_power, peak_power_window and peak_power_total,
+# the maxima over the coarse samples of the power rows the field map and the magnetic
+# map form from the state, each branch's, each window's pair and the summed field's.
+# None is admitted while its evaluation is not built.
+_CRYSTAL_TIME_DOMAIN: tuple[str, ...] = ()
+
+
+# The real-space statistics: on_axis_intensity and on_axis_spectrum from the four rows
+# at x = y = 0, and peak_intensity, beam_radius and fwhm_r from the nodes' partials and
+# the plane's fluence. None is admitted while its evaluation is not built.
+_CRYSTAL_REAL_SPACE: tuple[str, ...] = ()
+
+
+# The mask's shares: mask_shares, the energy below and above the band and in band off
+# the mask, each over the energy on it, then on it over the total, from the mask's
+# four class sums. Not admitted while its evaluation is not built.
+_CRYSTAL_MASK: tuple[str, ...] = ()
+
+
 ADMITTED_CRYSTAL_STATISTICS: tuple[str, ...] = (
     *_CRYSTAL_WHOLE_PLANE,
     *_CRYSTAL_MONITOR,
     *_CRYSTAL_LEDGER,
+    *_CRYSTAL_TIME_DOMAIN,
+    *_CRYSTAL_REAL_SPACE,
+    *_CRYSTAL_MASK,
 )
 """The statistics the native plan evaluates on the crystal route (SEP 8 sections 6.5
 and 6.6), on a field grid: the whole-plane sums of the stored state, the boundary

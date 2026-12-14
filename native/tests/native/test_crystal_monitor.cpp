@@ -114,6 +114,8 @@ native::Problem monitor_problem(const Grid& grid,
   crystal.product_box.assign(nodes, 1U);
   crystal.spectral_rate.assign(n_omega, 0.0);
   crystal.transverse_rate.assign(nodes, 0.0);
+  // One on-axis weight a column, each `1 / n_columns` (the transverse origin at 0).
+  crystal.on_axis.assign(nodes, Complex(1.0 / static_cast<double>(nodes), 0.0));
   return problem;
 }
 

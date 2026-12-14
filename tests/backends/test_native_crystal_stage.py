@@ -495,8 +495,9 @@ def native_crystal_rows(
     they are lowered, and the crystal arrays kept after upload: the column weights
     (``n_modes``) and the statistics' tables, ``q`` (``2 n_modes``), the product box
     (``n_modes`` bytes), the spectral rate (``n_omega``) and the transverse rate
-    (``n_modes``); the field map, D, the prefactor row, the sample mask, the
-    laboratory tensor and the collar's rates are released there.
+    (``n_modes``), and the on-axis weights (``n_modes`` complex); the field map, D,
+    the prefactor row, the sample mask, the laboratory tensor and the collar's rates
+    are released there.
     """
     problem = built.problem
     route = problem.route
@@ -527,6 +528,7 @@ def native_crystal_rows(
         + 8 * n_modes
         + (16 + 1 + 8) * n_modes
         + 8 * n_omega
+        + 16 * n_modes
     )
     return {
         "crystal_scratch": 3 * stride * 16,
@@ -661,6 +663,8 @@ def test_the_crystal_rows_are_zero_on_another_route(capillary_problem, field_gri
         "crystal_prefactor",
         "crystal_statistics",
         "crystal_monitor_rows",
+        "crystal_time_domain",
+        "crystal_real_space",
     )
     assert {name: ledger[name] for name in rows} == dict.fromkeys(rows, 0)
 
@@ -859,9 +863,9 @@ NATIVE = "is not run on the crystal route by solprop-native"
 
 RUN_FEATURES: dict[str, tuple[Any, str, str]] = {
     "statistics": (
-        lambda request: request.for_run(stats=StatsSpec(names=("peak_power",))),
-        r"statistics \('peak_power',\)",
-        r"statistic `peak_power` is not evaluated on the crystal route",
+        lambda request: request.for_run(stats=StatsSpec(names=("fwhm_t",))),
+        r"statistics \('fwhm_t',\)",
+        r"statistic `fwhm_t` is not evaluated on the crystal route",
     ),
     "lattice": (
         lambda request: dataclasses.replace(
@@ -905,12 +909,19 @@ def _refused_natively(message: str) -> Any:
     return pytest.raises((ValueError, BackendError), match=message)
 
 
-@pytest.mark.parametrize("name", RUN_FEATURES)
+@pytest.mark.parametrize(
+    "name", [name for name in RUN_FEATURES if name != "statistics"]
+)
 def test_the_workspace_refuses_a_run_s_feature_by_name(name: str, monkeypatch):
     """With the session's and the lowering's refusals bypassed, native refuses.
 
     The adapter's own check of the statistics' names is bypassed too, so that the
-    plan reaches native.
+    plan reaches native. The statistics' entry is not run here: the catalogue refuses
+    ``fwhm_t`` before native on every backend, and the adapter lowers no output for
+    it; the native plan's check of it is held by the seam's
+    ``test_a_statistic_outside_the_crystal_set_is_refused_by_the_plan`` and a run's
+    start's refusal of a statistic not built by its
+    ``test_each_remaining_statistic_is_refused_by_name_until_built``.
     """
     problem, request = _plane_wave()
     change, _, native_message = RUN_FEATURES[name]

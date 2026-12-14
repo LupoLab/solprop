@@ -74,6 +74,12 @@ native::Problem crystal_problem() {
   crystal.spectral_rate.assign(3, 0.0);
   crystal.transverse_rate = {0.0};
   crystal.evanescent_rate = 200.0;
+  // The time-domain and real-space statistics' own: no frame velocity, the plane
+  // wave's one on-axis weight, and the vacuum constants as solprop forms them.
+  crystal.beta1 = 0.0;
+  crystal.on_axis = {Complex(1.0, 0.0)};
+  crystal.inverse_mu0 = 8.8541878128e-12 * 299792458.0 * 299792458.0;
+  crystal.impedance = 1.0 / (8.8541878128e-12 * 299792458.0);
   return problem;
 }
 
@@ -450,6 +456,8 @@ TEST(CrystalChecks, TheStatisticsTablesAreCountedWithTheProblemsHostArrays) {
            [](native::Problem& p) {
              return reserve_spare(p.crystal.transverse_rate, spare);
            }},
+          {"on_axis",
+           [](native::Problem& p) { return reserve_spare(p.crystal.on_axis, spare); }},
   };
   for (const auto& [name, reserve] : cases) {
     SCOPED_TRACE(name);
@@ -468,8 +476,10 @@ TEST(CrystalChecks, TheStatisticsTablesAreCountedWithTheProblemsHostArrays) {
 }
 
 // The crystal route's statistics plan (solprop SEP 8 section 6.5): the eleven
-// statistics it admits, each at its width, and every other statistic refused by its
-// catalogue name, so that no statistic body of another route reads a crystal state.
+// statistics it evaluates, each at its width, the nine of its table whose evaluation is
+// laid and not built, each at its width, and every statistic outside the table refused
+// by its catalogue name, so that no statistic body of another route reads a crystal
+// state.
 namespace statistics = native::statistics;
 using statistics::Stat;
 
@@ -529,7 +539,9 @@ TEST(CrystalStatisticsPlan, TheCrystalRouteAdmitsItsStatisticsAtTheirWidths) {
                "product_margin_share");
   EXPECT_EQ(static_cast<int>(Stat::branch_energy), 41);
   EXPECT_EQ(static_cast<int>(Stat::product_margin_share), 44);
-  EXPECT_EQ(statistics::stat_count, 45);
+  EXPECT_EQ(static_cast<int>(Stat::mask_shares), 45);
+  EXPECT_EQ(statistics::stat_count, 46);
+  EXPECT_STREQ(statistics::statistic_name(Stat::mask_shares), "mask_shares");
   for (const Stat stat : crystal_set) {
     const std::string name = statistics::statistic_name(stat);
     EXPECT_FALSE(name.empty());
@@ -544,10 +556,60 @@ TEST(CrystalStatisticsPlan, TheCrystalRouteAdmitsItsStatisticsAtTheirWidths) {
   EXPECT_STREQ(statistics::statistic_name(Stat::analytic_flux), "analytic_flux");
 }
 
+// The nine of the table whose evaluation is laid and not built: each validates and
+// packs its width on one window and on three (`n_windows` pairs of edges), the window
+// statistic window-major.
+TEST(CrystalStatisticsPlan, TheRemainingStatisticsHaveTheirWidths) {
+  const std::vector<std::pair<Stat, std::size_t>> widths{
+      {Stat::peak_power, 2},       {Stat::peak_power_total, 1},
+      {Stat::peak_intensity, 1},   {Stat::on_axis_intensity, 1},
+      {Stat::on_axis_spectrum, 5}, {Stat::beam_radius, 2},
+      {Stat::fwhm_r, 1},           {Stat::mask_shares, 4}};
+  for (const std::size_t windows : {std::size_t{1}, std::size_t{3}}) {
+    auto plan = crystal_plan({Stat::energy});
+    plan.windows.clear();
+    for (std::size_t window = 0; window < windows; ++window) {
+      plan.windows.push_back(static_cast<double>(window));
+      plan.windows.push_back(static_cast<double>(window) + 0.5);
+    }
+    SCOPED_TRACE(windows);
+    for (const auto& [stat, width] : widths) {
+      EXPECT_TRUE(statistics::crystal_statistic(stat))
+          << statistics::statistic_name(stat);
+      auto asked = plan;
+      asked.outputs = {stat};
+      EXPECT_NO_THROW(asked.validate()) << statistics::statistic_name(stat);
+      EXPECT_EQ(asked.width(stat), width) << statistics::statistic_name(stat);
+    }
+    EXPECT_EQ(plan.width(Stat::peak_power_window), 2 * windows);
+  }
+}
+
+// The plane wave's one column has no fluence width, and no crystal plan takes a width
+// rule's fluence widths yet: refused by name.
+TEST(CrystalStatisticsPlan, ThePlaneWaveRefusesTheFluenceWidthsByName) {
+  for (const Stat stat : {Stat::beam_radius, Stat::fwhm_r}) {
+    const std::string name = statistics::statistic_name(stat);
+    SCOPED_TRACE(name);
+    auto plan = crystal_plan({stat});
+    plan.n_modes = 1;
+    plan.n_nodes = 1;
+    try {
+      plan.validate();
+      ADD_FAILURE() << "a plane-wave crystal plan admitted " << name;
+    } catch (const std::invalid_argument& error) {
+      EXPECT_EQ(std::string(error.what()),
+                "statistic `" + name +
+                    "` is not evaluated on the crystal route's plane wave: its one "
+                    "column has no transverse profile");
+    }
+  }
+}
+
 TEST(CrystalStatisticsPlan, EveryOtherStatisticIsRefusedByItsName) {
   for (int id = 0; id < statistics::stat_count; ++id) {
     const auto stat = static_cast<Stat>(id);
-    if (std::ranges::find(crystal_set, stat) != crystal_set.end())
+    if (statistics::crystal_statistic(stat))
       continue;
     const std::string name = statistics::statistic_name(stat);
     SCOPED_TRACE(name);
@@ -684,7 +746,7 @@ TEST(CrystalStatisticsPlan, EvaluationDispatchesTheCrystalRouteToItsOwnPlan) {
 TEST(CrystalStatisticsPlan, EvaluationRefusesAnIdTheCrystalRouteDoesNotKnow) {
   native::GeneralState state(native::test::crystal_statistics_problem());
   state.set_initial(std::vector<Complex>(6, Complex(1.0)), {});
-  for (const Stat stat : {Stat::peak_power, Stat::omega0, Stat::beam_radius}) {
+  for (const Stat stat : {Stat::fwhm_t, Stat::omega0}) {
     const auto name = std::string(statistics::statistic_name(stat));
     SCOPED_TRACE(name);
     const auto plan = native::test::crystal_statistics_plan({Stat::energy, stat});

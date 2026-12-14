@@ -23,6 +23,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace solprop_native {
 
@@ -267,13 +268,33 @@ void Workspace::refuse_crystal_statistics(const RunStart& start) const {
   // The crystal route's statistics (`statistics::crystal_statistics`); the plan's own
   // check refuses any other id as the plan is built, and a plan built otherwise is
   // refused here.
+  //
+  // And the statistics of the route's table whose evaluation is not built yet, each
+  // refused by its catalogue name: an entry leaves this list as its evaluation is
+  // built, and the list may end empty.
+  const std::vector<Stat> unbuilt{
+      // The time-domain statistics: the power rows' maxima over the coarse samples.
+      Stat::peak_power,
+      Stat::peak_power_window,
+      Stat::peak_power_total,
+      // The mask's shares: its four class sums.
+      Stat::mask_shares,
+      // The on-axis statistics: the four rows at x = y = 0.
+      Stat::on_axis_intensity,
+      Stat::on_axis_spectrum,
+      // The node statistics and the fluence widths: the nodes' partials.
+      Stat::peak_intensity,
+      Stat::beam_radius,
+      Stat::fwhm_r,
+  };
   for (const auto* plan : plans_of(start)) {
     if (plan == nullptr)
       continue;
     if (plan->route != statistics::Route::crystal)
       refuse_on_crystal("a statistics plan of another route");
     for (const Stat id : plan->outputs) {
-      if (!statistics::crystal_statistic(id))
+      if (!statistics::crystal_statistic(id) ||
+          std::ranges::find(unbuilt, id) != unbuilt.end())
         refuse_on_crystal(statistic_feature(id));
     }
   }
@@ -772,8 +793,17 @@ std::unique_ptr<Run> Workspace::start(RunStart start) {
           "starts and resumes at a unit boundary only");
     march_state.lattice = march::Cursor{.plane = *plane, .opened = false};
   }
-  if (crystal_)
+  if (crystal_) {
     bind_crystal_account(start);
+    // The time-domain and real-space statistics' parts, each bound to every plan of
+    // the start in turn: a plan that asks nothing of a part leaves it as it is.
+    for (const auto* plan : plans_of(start)) {
+      if (plan == nullptr)
+        continue;
+      state().crystal_bind_time_domain(*plan);
+      state().crystal_bind_real_space(*plan);
+    }
+  }
   // The load first: a history's rows are read from a loaded state. They are every one
   // checked before any is copied, so that a refused history leaves the rows as they
   // were and starts no run.

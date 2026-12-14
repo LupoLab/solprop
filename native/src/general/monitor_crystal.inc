@@ -59,7 +59,10 @@
 struct CrystalMonitorPart {
   // `(2 chunk, n_t)`: both branch rows of each mode of a node chunk, in place.
   ComplexView2 rows;
-  std::unique_ptr<ComplexPlan> inverse, tail_inverse;
+  // The backward plans on the rows' leading `2 chunk` and `2 tail` rows, and on their
+  // leading two (`pair_inverse`, made where neither of the others transforms two: a
+  // plan executes on its own extents only), for one mode's pair of rows.
+  std::unique_ptr<ComplexPlan> inverse, tail_inverse, pair_inverse;
   // `P(t)`, `(n_t)`.
   RealView power;
   // The bound monitor's `(4, n_t)` weights: low guard, high guard, the collar's
@@ -218,8 +221,31 @@ void GeneralWorkspace::plan_crystal_monitor() {
   };
   part.inverse = plan_rows(crystal_branches * part.chunk);
   // A short last chunk transforms its leading rows only.
-  if (const auto tail = problem_.dims.n_modes % part.chunk; tail != 0)
+  const auto tail = problem_.dims.n_modes % part.chunk;
+  if (tail != 0)
     part.tail_inverse = plan_rows(crystal_branches * tail);
+  // One mode's two rows, for the statistics that transform a pair alone.
+  if (part.chunk != 1 && tail != 1)
+    part.pair_inverse = plan_rows(crystal_branches);
+}
+
+const ComplexPlan& GeneralWorkspace::crystal_pair_plan() const {
+  if (!crystal_)
+    refuse_crystal_part("the crystal monitor's pair plan");
+  const auto& part = *crystal_monitor_;
+  if (part.pair_inverse)
+    return *part.pair_inverse;
+  return part.chunk == 1 ? *part.inverse : *part.tail_inverse;
+}
+
+CrystalMonitorPlans GeneralWorkspace::crystal_monitor_plans() const {
+  if (!crystal_)
+    refuse_crystal_part("the crystal monitor's plans");
+  const auto& part = *crystal_monitor_;
+  const auto tail = problem_.dims.n_modes % part.chunk;
+  return {.chunk = part.inverse ? crystal_branches * part.chunk : 0,
+          .tail = part.tail_inverse ? crystal_branches * tail : 0,
+          .pair = part.pair_inverse ? crystal_branches : 0};
 }
 
 void GeneralWorkspace::crystal_bind_monitor(const std::vector<double>& weights,

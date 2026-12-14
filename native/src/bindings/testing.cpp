@@ -1793,6 +1793,111 @@ void bind_testing(nb::module_& testing) {
         return std::pair{powers[0], powers[1]};
       },
       "workspace"_a);
+  // The crystal route's time-domain, real-space and mask readings of the committed
+  // state (solprop SEP 8 section 6.5), each read from the device's views; refused by
+  // name while their kernels are not built.
+  testing.def(
+      "crystal_pass_counts",
+      [](BoundWorkspace& owner) {
+        const auto passes = owner.workspace().state().crystal_passes();
+        return std::pair{passes.time_domain, passes.mask};
+      },
+      "workspace"_a);
+  testing.def(
+      "crystal_power_rows",
+      [](BoundWorkspace& owner) {
+        auto& state = owner.workspace().state();
+        native::CrystalRows<double> rows;
+        {
+          const nb::gil_scoped_release release;
+          rows = state.crystal_power_rows();
+        }
+        return real_output(std::move(rows.values), rows.rows);
+      },
+      "workspace"_a);
+  testing.def(
+      "crystal_on_axis_rows",
+      [](BoundWorkspace& owner) {
+        auto& state = owner.workspace().state();
+        native::CrystalRows<native::Complex> rows;
+        {
+          const nb::gil_scoped_release release;
+          rows = state.crystal_on_axis_rows();
+        }
+        const auto width = rows.rows == 0 ? 0 : rows.values.size() / rows.rows;
+        return complex_output(rows.values, {rows.rows, width});
+      },
+      "workspace"_a);
+  testing.def(
+      "crystal_on_axis_power",
+      [](BoundWorkspace& owner) {
+        auto& state = owner.workspace().state();
+        std::vector<double> values;
+        {
+          const nb::gil_scoped_release release;
+          values = state.crystal_on_axis_power();
+        }
+        return vector_output(std::move(values));
+      },
+      "workspace"_a);
+  testing.def(
+      "crystal_node_partials",
+      [](BoundWorkspace& owner) {
+        auto& state = owner.workspace().state();
+        native::CrystalRows<double> rows;
+        {
+          const nb::gil_scoped_release release;
+          rows = state.crystal_node_partials();
+        }
+        return real_output(std::move(rows.values), rows.rows);
+      },
+      "workspace"_a);
+  testing.def(
+      "crystal_mask_sums",
+      [](BoundWorkspace& owner) {
+        auto& state = owner.workspace().state();
+        std::array<double, 4> sums{};
+        {
+          const nb::gil_scoped_release release;
+          sums = state.crystal_mask_sums();
+        }
+        return vector_output(std::vector<double>(sums.begin(), sums.end()));
+      },
+      "workspace"_a);
+  // The crystal source's field map as it holds it on the device, `(n_modes, 3, 2,
+  // n_omega)`; and the rows each of the crystal monitor's backward plans transforms.
+  testing.def(
+      "crystal_field_map",
+      [](BoundWorkspace& owner) {
+        const auto& state = owner.workspace().state();
+        const auto tables = state.crystal_tables();
+        std::vector<double> values;
+        {
+          const nb::gil_scoped_release release;
+          values = state.crystal_field_map();
+        }
+        auto storage = std::make_unique<RealStorage>(std::move(values));
+        auto* pointer = storage.get();
+        nb::capsule holder(pointer, [](void* value) noexcept {
+          const std::unique_ptr<RealStorage> held(static_cast<RealStorage*>(value));
+        });
+        static_cast<void>(storage.release()); // the capsule owns it now
+        const std::array<std::size_t, 4> shape{tables.column_weight.size(), 3, 2,
+                                               tables.omega.size()};
+        return RealOutput(pointer->data(), shape.size(), shape.data(), holder);
+      },
+      "workspace"_a);
+  testing.def(
+      "crystal_monitor_plans",
+      [](BoundWorkspace& owner) {
+        const auto plans = owner.workspace().state().crystal_monitor_plans();
+        nb::dict out;
+        out["chunk"] = plans.chunk;
+        out["tail"] = plans.tail;
+        out["pair"] = plans.pair;
+        return out;
+      },
+      "workspace"_a);
   testing.def(
       "crystal_counters",
       [](BoundWorkspace& owner) {

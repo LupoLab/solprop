@@ -101,10 +101,11 @@ enum class Stat : int {
   branch_spectrum = 42,
   absorbed_energy = 43,
   product_margin_share = 44,
+  mask_shares = 45,
 };
 
 /** The number of `Stat` values. */
-inline constexpr int stat_count = 45;
+inline constexpr int stat_count = 46;
 
 /** A statistic's solprop catalogue name, the key `STATISTIC_IDS` gives its id. */
 [[nodiscard]] const char* statistic_name(Stat stat) noexcept;
@@ -115,7 +116,9 @@ inline constexpr int stat_count = 45;
     node collar, temporal); `(n_windows, 2)`, window-major and branch-minor; one per
     stored frequency bin, `n_omega`; `(2, n_omega)`, branch-major; `(n_regions,
     n_omega)`, region-major; five, in `solprop.spatial.ABSORBED_CHANNELS`' order
-    (spectral, transverse, evanescent, then two zeros); four shares. `Plan::width` turns
+    (spectral, transverse, evanescent, then two zeros); four shares (`mask_shares`:
+    below and above the band, off the mask, each over the energy on it, then on it
+    over the total). `Plan::width` turns
     the rule into a count (statistics_plan.cpp). The rules start at 1, so that a row
     written without one holds 0, which no rule takes, and fails to compile. */
 enum class CrystalWidth : int {
@@ -139,23 +142,37 @@ struct CrystalStatistic {
     each with its width rule: the one list of them in native. `Plan::validate`, the
     plan's width, the crystal evaluation and a crystal run's start each read their
     admission here; any statistic outside it is refused by its catalogue name. The
-    whole-plane spectral sums, the boundary monitor's analytic flux and the
-    absorbed-energy account, in id order. */
+    whole-plane spectral sums, the boundary monitor's analytic flux, the
+    absorbed-energy account, the time-domain statistics (the power's maxima over the
+    coarse samples), the real-space statistics (on the axis, at the nodes, and the
+    fluence widths) and the mask's shares, in id order. A statistic whose evaluation
+    is not built yet is refused by name at a run's start
+    (`Workspace::refuse_crystal_statistics`). */
 inline constexpr std::array crystal_statistics{
     CrystalStatistic{.stat = Stat::energy, .width = CrystalWidth::one},
     CrystalStatistic{.stat = Stat::energy_window,
                      .width = CrystalWidth::per_window_pair},
+    CrystalStatistic{.stat = Stat::peak_power, .width = CrystalWidth::two},
+    CrystalStatistic{.stat = Stat::peak_power_window,
+                     .width = CrystalWidth::per_window_pair},
+    CrystalStatistic{.stat = Stat::peak_power_total, .width = CrystalWidth::one},
+    CrystalStatistic{.stat = Stat::peak_intensity, .width = CrystalWidth::one},
     CrystalStatistic{.stat = Stat::spectral_flux, .width = CrystalWidth::per_bin},
     CrystalStatistic{.stat = Stat::analytic_flux, .width = CrystalWidth::one},
+    CrystalStatistic{.stat = Stat::on_axis_intensity, .width = CrystalWidth::one},
+    CrystalStatistic{.stat = Stat::on_axis_spectrum, .width = CrystalWidth::per_bin},
     CrystalStatistic{.stat = Stat::absorbed_power, .width = CrystalWidth::channels5},
     CrystalStatistic{.stat = Stat::beam_spectrum, .width = CrystalWidth::per_bin},
     CrystalStatistic{.stat = Stat::region_spectrum,
                      .width = CrystalWidth::per_region_bin},
+    CrystalStatistic{.stat = Stat::beam_radius, .width = CrystalWidth::two},
+    CrystalStatistic{.stat = Stat::fwhm_r, .width = CrystalWidth::one},
     CrystalStatistic{.stat = Stat::branch_energy, .width = CrystalWidth::two},
     CrystalStatistic{.stat = Stat::branch_spectrum,
                      .width = CrystalWidth::per_branch_bin},
     CrystalStatistic{.stat = Stat::absorbed_energy, .width = CrystalWidth::two},
     CrystalStatistic{.stat = Stat::product_margin_share, .width = CrystalWidth::two},
+    CrystalStatistic{.stat = Stat::mask_shares, .width = CrystalWidth::shares4},
 };
 
 /** Whether `stat` is a row of `crystal_statistics`, the crystal route's admission. */
