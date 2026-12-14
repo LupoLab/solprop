@@ -11817,12 +11817,21 @@ grid). Fault identifiers (S1, P4, L7 and so on) are those of
     35cb2550, f88b5861, cb732c70;
   - the rows in the catalogue, the test of the three features together and the device
     test: 9c0b6b5e, 68031b5c;
-  - the manual and this record: d257e922, 584ac1aa and the commits that close it.
-- Changed across 42b53deb..584ac1aa (`git diff --stat`): 29 files under `native/src`
-  and `src/solprop`, +2525 and −78 lines; 5 files under `native/include`, +216 and −13;
-  24 files under `tests` and `native/tests`, +10927 and −128. Under `src/solprop` three
-  files changed: `driver/routes/crystal.py`, `driver/settings.py` and one line of
-  `recipe/registry.py`.
+  - the manual and this record: d257e922, 584ac1aa and the commits that close it;
+  - corrections after the record was first written: the test's list of the units
+    built without floating-point contraction (5a201309, 51afb33d); a scan's memory
+    probe (f0b02356, 9095ecc6); the premise of the adaptive tests (89abb098); the
+    remedies two refusals name (594ac537, 69203b3d); a structural test of the energy
+    statistic after a split's mask (b3a3410c); an empty function and a dead branch
+    removed (85185211); the device test's twice-evaluated statistics (b9d7f288).
+- Changed across 42b53deb..9095ecc6 (`git diff --stat`): 31 files under `native/src`
+  and `src/solprop`, +2561 and −91 lines; 5 files under `native/include`, +216 and −13;
+  27 files under `tests` and `native/tests`, +11154 and −131. Under `src/solprop` five
+  files changed: `driver/routes/crystal.py`, `driver/settings.py`, one line of
+  `recipe/registry.py`, and for the scan's probe `driver/_scan_run.py` and
+  `driver/run.py`. Up to 584ac1aa, the commit the device run measured (*On a device*),
+  the first two figures were 29 files, +2525 and −78, and the last 24 files, +10927
+  and −128.
 
 ##### Delivered
 
@@ -11865,6 +11874,12 @@ grid). Fault identifiers (S1, P4, L7 and so on) are those of
   `parameter="backend"`, naming what native lacks, what it runs and the remedy
   `SimulationSettings(backend='numpy_ref')`. The same check runs on settings assigned
   to a built simulation.
+- **A scan of crystal runs that keep statistics.** A pool's or a queue's memory probe
+  loads its point at the launch plane and reads the run's statistics there. It now
+  binds a crystal point's warning level as the run does (`_Work.probe` in
+  `driver/_scan_run.py`, through the run's own `_crystal_binding`), so such a scan
+  completes on both backends. Before, the probe's launch was refused on both for
+  want of the binding, on the reference before this part as well.
 - **Five tables of the problem's crystal group**, which the statistics read and the
   lowering copies from the route's tables: `q`, `product_box`, `spectral_rate`,
   `transverse_rate` and `evanescent_rate`, each checked at its extent and for its
@@ -11883,7 +11898,8 @@ grid). Fault identifiers (S1, P4, L7 and so on) are those of
    was not built: nothing falls back silently. Cost: a user states the backend and,
    for native, the statistics. A known limit: settings copied with
    `dataclasses.replace` from unnamed ones and given the very backend `"auto"` resolved
-   to still read as unnamed.
+   to still read as unnamed. The refusal says so, and that the settings are to be
+   built afresh with the backend named.
 2. **A mask-share warning level is refused on native**, not ignored: the warning reads
    `mask_shares`. Two tests hold the refusal, at the backend and at the entry point,
    and are to be removed only by the part that builds the diagnostic and takes it at
@@ -11964,6 +11980,11 @@ corrected for them here; they are recorded as found.
      to rounding with χ⁽²⁾ off as well. The Kerr term alone is quartic, 7.9e-18 $s^4$
      J/m. The division of the cubic part between the window and the tensor is read
      from that one substitution, not evaluated term by term.
+   - That the cubic part goes with the delay, the non-symmetric tensor's share of it
+     included, is this row's result and not a rule. The non-symmetric part's term is
+     not a derivative of the window, so nothing in the form above makes it vanish for
+     a pulse clear of the ramp. The quartic part that remains on this row was not
+     divided between the Kerr term and the tensor.
    - The removal itself scales as $s^2$, so the closure is tested at $s$ = 1e-2, where
      $X$ is 2.3e-9 of the account
      (`test_the_account_s_removal_is_native_s_own_energy_loss`): native's temporal
@@ -12048,10 +12069,18 @@ proposal of the crystal's length. The crossing's factor and launch limit are sca
 (1e-4 m).
 
 - Premises on the reference: a trial is rejected; the first trial is the scaled launch
-  limit, where without the monitor it is the crystal's length.
-- The reference accepts 16 steps and rejects 2. Native has the same pattern, with each
-  step within 1.7e-12 relative of the reference's (1e-9 is allowed, a chosen tolerance
-  and not a derived bound).
+  limit, where without the monitor it is the crystal's length; and every decision is
+  clear of its threshold. With $e$ a trial's error norm, accepted at $e\le1$ and
+  going as $dz^5$ in the controller's model, a step within the tolerance moves
+  $\ln e$ by at most 5e-9; the norm's own arithmetic is allowed as much again, and the
+  premise is that every trial's $|\ln e|$ exceeds twice that sum, 2e-8. The least on
+  this march is 0.97.
+- The reference accepts 16 steps and rejects 2. Native's norms are asserted within
+  1e-8 of the reference's in $\ln e$ (measured: 1.6e-12), from which, with the
+  premise, the same acceptances follow; they are asserted too. Each step is within
+  1.7e-12 relative of the reference's as measured when the test was written and
+  1.5e-13 in a later run (1e-9 is allowed, a chosen tolerance and not a derived
+  bound; the clearance above is derived from it).
 - The final field is within 1.3e-4 of its bound and the worst statistic within 6.7e-5
   of its own, the account among them; the monitor's record agrees within its bounds,
   with the positions where a guard peaked compared within 1e-9, since each is a sum of
@@ -12095,7 +12124,10 @@ on six rows:
 
 - The whole run's record equals the reference's on the three rows that bind a monitor:
   counts and positions exactly, shares and removed fractions within their bounds.
-- An adaptive march under the split with a monitor takes the reference's steps; a
+- An adaptive march under the split with a monitor takes the reference's steps, held
+  by the same assertions as the march of the three features: on its cutoff
+  configuration every trial's norm is exactly zero on both backends, and every step
+  was bit-equal when measured. A
   fixed schedule the crossing limit would shorten is refused in the reference's words;
   the warning and the stop have the reference's texts.
 - An independent model in NumPy, with an explicit transform matrix and no shared code,
@@ -12175,7 +12207,7 @@ down.
 
 | Class | Count | Members |
 |---|---|---|
-| Caught on a row: a rung of a statistics row, or a direct call on a row's states, moves by 1000 bounds or more | 41 | forty of the table and one cross-feature fault |
+| Caught on a row: a rung of a statistics row, or a direct call on a row's states, moves by 1000 bounds or more | 41 | forty of the table and one cross-feature fault, which a structural test carries as well |
 | Under 1000 bounds on every row, or not a statistic; caught by named structural tests only | 4 | L7, L8, N1 (on native), N4 |
 | Exactly invisible on the rows by construction; carried by a structural test | 6 | S2, S11, P4, M2, Q4b, L10 |
 | Visible on the rows only at rounding; carried by a structural test | 1 | a cross-feature fault |
@@ -12204,7 +12236,7 @@ The faults, with the reference's figure from the fault table and native's agains
 | P3, no $w_c$ in `absorbed_power` | line with a spectral rate, steps | 1.44e16 | equal to 1.4e-16 relative |
 | P4, evanescent channel without its 2 | cutoff split, line | 0 | 0; `CrystalStatistics.TheEvanescentChannelCarriesTwiceTheRate` fails |
 | M1, real-signal power in the monitor | line, steps, `analytic_flux`; a direct reading on the line split | 1.06e9; 2.44e7 | to the 3 digits recorded; equal |
-| M2, last bin doubled | every row | 0 | 4.9e-6 on the line split's flux; `CrystalMonitor.TheEndBinsAreNotDoubled` fails |
+| M2, last bin doubled | line split, the monitor's total; line | 0 | 4.9e-6 on the line split's flux; `CrystalMonitor.TheEndBinsAreNotDoubled` fails |
 | M3, $\lvert z\rvert^2$ without the half | the same two | 1.66e9; 2.99e9 | to 3 digits; equal |
 | M4, pack at $1/n_{to}$ | the same two | 1.24e9; 2.24e9 | to 3 digits; equal |
 | M5a, flux without $\varepsilon_0c$ | line, steps, `analytic_flux` | 6.24e11 | to 3 digits |
@@ -12230,14 +12262,14 @@ The faults, with the reference's figure from the fault table and native's agains
 | L7, the split's removal from the cycle-averaged share | cutoff line temporal split; the other split rows | 915; 28 to 50 | 915; 28 to 50 |
 | L8, the mask's part left out | cutoff line temporal split; the others | 944; 0.03 to 0.09 | 944.5 |
 | L9, the first step's length for every step | line temporal in-stage and line collar, unequal steps | 5.25e8; 1.47e6 | equal; the row of equal steps moves at rounding only (4.66e-7 against 6.99e-7 unfaulted) |
-| L10, power summed off $M$ as well | every row | 0 | 0; `CrystalLedger.ThePowerIsSummedOnTheMaskOnly` fails |
+| L10, power summed off $M$ as well | line temporal in-stage; cutoff line temporal split | 0 | 0 on the rows; `CrystalLedger.ThePowerIsSummedOnTheMaskOnly` fails |
 | L11, no channel selection | line collar and temporal in-stage | 1.52e9 | to 4 digits |
 | N1, the launch does not reset the account | two runs on one workspace | 1.52e9 | 0 in every Python test (*Findings*, 5); `CrystalLedger.ALaunchResetsTheAccountAndTakesItsPowers` fails |
 | N2, the launch keeps the old start powers | line temporal in-stage | 1.11e8 | to 4 digits |
 | N3, end power read from the committed state | the same | 5.59e7 | to 3 digits |
 | N4, the absorber volumes leak into the next stage | not a statistic | — | rows within 0.026 under a factor $1+10^{-12}$; `test_asking_for_the_account_changes_no_field_bit` fails |
-| The energy statistic read before the mask that ends a split | cutoff line temporal split, steps, `energy` | — | **1083**; 0.052 to 0.114 on the other split rows |
-| The account's split difference on the unmasked state | every account row | — | 2.3e-5 or less, as unfaulted; `CrystalLedger.TheSplitSStepIsTheEnergyDifference` fails |
+| The energy statistic read before the mask that ends a split | cutoff line temporal split, steps, `energy` | — | 1083; 0.052 to 0.114 on the other split rows; `CrystalLedger.TheEnergyStatisticReadsTheStateAfterTheSplitSMask` fails, at 1.41e14 of its bound |
+| The account's split difference on the unmasked state | every account row | — | 2.3e-5 or less (2.4e-5 or less unfaulted); `CrystalLedger.TheSplitSStepIsTheEnergyDifference` fails |
 | The monitor's split sums formed after the account's hook | — | — | no test fails |
 
 - **The survivor is equivalent.** Swapping the order of the monitor's split sums and
@@ -12248,11 +12280,22 @@ The faults, with the reference's figure from the fault table and native's agains
   All 173 Python tests of the account, monitor and driver modules and all 95 `Crystal`
   GoogleTests pass under the swap. A test would become possible only if a split hook
   began to write the state or a shared buffer.
-- **One margin is thin.** The energy read before the mask that ends a split is caught
-  on one row only, the cutoff line temporal split, at 1083 bounds against the 1000 the
-  class requires. On the row that has the statistics, the account and the monitor
-  through the driver it moves the energy by 0.114 of a bound. A change of the cutoff
-  row's fixture could hide this fault, and no structural test carries it.
+- **One row's margin is thin, and a structural test now stands behind it.** The
+  energy read before the mask that ends a split is caught on one row only, the cutoff
+  line temporal split, at 1083 bounds against the 1000 the class requires. On the row
+  that has the statistics, the account and the monitor through the driver it moves the
+  energy by 0.114 of a bound, so a change of the cutoff row's fixture could hide it
+  from the rows. `CrystalLedger.TheEnergyStatisticReadsTheStateAfterTheSplitSMask`
+  (b3a3410c) holds it without them: on a plane wave with two bins off $M$ and a split
+  rate that leaves one coarse time sample of four, the statistic through the crystal
+  plan is held to the finished state's energy, read back and summed by hand, within
+  $\gamma_{16}$ of it. Its premises are that the finished state holds exactly nothing
+  off $M$ and that the mask's removal exceeds a quarter of the energy kept and a
+  million bounds; the removal measured half the energy kept (0.0699 against 0.1398,
+  in the fixture's units) and the residual 0 bounds. With the fault planted again in
+  the form of the finished state's energy plus the account's `mask_after_split`,
+  which is the energy before that mask, the test fails at 1.41e14 of its bound. The
+  rows were not run under this second plant, nor the new test under the first.
 - **L7 and L8 exceed 100 bounds on the cutoff line row alone** (915 and 944). Their
   structural tests assert the split's step as native's own energy difference and the
   mask's part inside the temporal channel, on both cutoff rows. Under L7 the closure
@@ -12276,14 +12319,19 @@ The faults, with the reference's figure from the fault table and native's agains
 - The flux-path figures of the monitor and most of the account's were recorded to
   three or four digits when their pieces were built, and agree with the table to those
   digits.
-- After the last plant the tree was restored and rebuilt: 95 `Crystal` GoogleTests
-  passed, and the eight native crystal modules gave 580 passed and 1 skipped (the
-  device module).
+- After the last of the fifty-three plants the tree was restored and rebuilt: 95
+  `Crystal` GoogleTests passed, and the eight native crystal modules gave 580 passed
+  and 1 skipped (the device module). After the later plant under the structural test
+  the file was restored from a copy and the rebuilt `Crystal` GoogleTests passed.
 
 **Other routes are unchanged, bit for bit.** The first part's check of 38 cases of the
 other routes passed after each piece that changed native code, and last at cb732c70:
-every case bit-identical and every earlier ledger row unchanged. The commits after it
-change tests and documentation alone. That check does not read `metadata()`; an
+every case bit-identical and every earlier ledger row unchanged. The commits from
+there to 584ac1aa change tests and documentation alone. The later ones change code:
+they remove the account's empty allocation function and a dead branch of a refusal,
+reword two refusals, and bind the level in a scan's probe. The check passed again
+after the last of the changes to the native sources. That check does not read
+`metadata()`; an
 independent run compared it before and after a run on 37 cases of the other routes
 and found no key added or removed and the provider keys identical.
 
@@ -12296,7 +12344,7 @@ the crystal route's code is in files of its own (`statistics_crystal.inc`,
 |---|---|---|
 | `problem.hpp`, `problem.cpp`, `_core.pyi` | Five fields of the crystal group with their table entries | Empty on another route; `checks.cpp` refuses them supplied on a disabled group |
 | `general/checks.cpp` | `require_crystal_statistics_tables` | Reached on a crystal problem alone, after every earlier check, so no earlier refusal moves |
-| `general/setup.cpp` | The statistics', monitor's and account's allocations and the monitor's plans; the tables kept on the host after upload; two ledger rows | Inside the crystal branch of setup; both rows read 0 without a crystal source; the kept arrays are empty elsewhere |
+| `general/setup.cpp` | The statistics' and the monitor's allocations (the account has none: it sums into scalars) and the monitor's plans; the tables kept on the host after upload; two ledger rows | Inside the crystal branch of setup; both rows read 0 without a crystal source; the kept arrays are empty elsewhere |
 | `general/trial.cpp` | The account's start at a load; a test entry that overwrites the loaded field | The hook runs only where an account is bound, which only a crystal run does |
 | `general/trial_finish.inc` | Four lines: the account's end powers before the mask and the split | Behind the same test |
 | `general/trial_crystal.inc` | The monitor's and the account's hooks in the split step | The crystal route's own split |
@@ -12309,6 +12357,7 @@ the crystal route's code is in files of its own (`statistics_crystal.inc`,
 | `_lowering.py`, `_statistics.py`, `backend.py`, `session.py` | The crystal plan and tables, the refusals, the record, the binding of the warning level | On another route: one false branch in `metadata()`, one early return in `advance()`, one flag assignment at a start, and the provider keys as before |
 | `src/solprop/driver/settings.py`, `recipe/registry.py` | The hidden record of what `"auto"` resolved to, and its name in the recipe's list | Outside the resume key and the comparison; read by the crystal route alone |
 | `src/solprop/driver/routes/crystal.py` | The admission and its refusals | The route's own module |
+| `src/solprop/driver/_scan_run.py`, `driver/run.py` | The scan's memory probe binds a crystal point's warning level before its launch; `_crystal_binding` takes the level by keyword | On another route the probe is handed nothing to bind and does not read the simulation's metadata; a fibre point's probe test runs that branch |
 
 The occupancy record is now passed at setup on a crystal problem with a split
 crossing, as on every route. For a route that is not the crystal route the old and the
@@ -12323,33 +12372,83 @@ new condition are the same expression.
 - The `Crystal` GoogleTests passed under `cpu-sanitize` with no sanitizer report when
   the whole-plane statistics, the monitor and the account were each built (72, 72 and
   70 tests). They were not run under it at the last commit for this record.
-- At 9c0b6b5e: the catalogue's 56 crystal rows pass.
+- At 9c0b6b5e: the catalogue's 56 crystal rows pass. They passed again after
+  85185211; the three commits after that run change the text of one refusal of the
+  entry point and test code.
+- At 584ac1aa the whole default lane gave 25 939 passed, 60 skipped, 5 expected
+  failures and 1 failed. The failure was the test that lists the units built without
+  floating-point contraction: it did not list `session/statistics_crystal_plan.cpp`,
+  which the build has compiled so since c7fb8db1; the runs of the crystal modules
+  made while the part was built do not include that test. 5a201309 adds the unit to
+  the test's list.
+- At 9095ecc6: the `Crystal` GoogleTests under `cpu-debug`, 96 passed; the eight native
+  crystal modules with the contraction test above, the reference's readings test and
+  the driver's scan, crystal and run tests, 1287 passed and 1 skipped (a
+  test that needs a device). Under `cpu-sanitize` the
+  `CrystalLedger` and `CrystalStatistics` GoogleTests, 31, passed after b3a3410c and
+  before 85185211, which only deletes code.
+- A scan (`tests/driver/test_crystal_scan.py`, on each backend): a `Pool` scan of two
+  points of the 64-column line run, keeping `energy`, ends with both points done and a
+  finite, positive energy at the launch and at the saved plane; and the probe alone,
+  run in the test's process. Before f0b02356 both points failed on both backends, with
+  the refusal of statistics asked before the level is bound.
 - The route's device module collects 79 tests, all skipped on a CPU build.
 - basedpyright 0 errors, with and without the native package; ruff, codespell,
   clang-format and clang-tidy clean on the files touched, as each piece was built.
 - The documentation build passes with this record.
-- Not recorded here: a run of the whole default lane or of the slow lane at the last
-  commit.
+- Not recorded here: a run of the whole default lane after 584ac1aa, or of the slow
+  lane.
 
 **On a device.** The route's device test (`tests/backends/test_native_crystal_gpu.py`)
 now holds 59 rows (the 39 field rows, the 17 statistics rows and three twins with the
 node chunk left automatic, one of them the line split row through the driver), the
 ledger's twelve configurations, the monitor's record on the three rows that bind one,
-four byte rows of the statistics and the monitor, and a per-bin statistic evaluated
-twice on one state, compared within its rounding. Its ledger figures for the two new
-rows are the CPU build's formulae, not yet measured on a device.
+four byte rows of the statistics and the monitor, and statistics evaluated twice on
+one state, each pair compared within its rounding. Its ledger figures for the two new
+rows are the CPU build's formulae.
 
-**The device run of this part is not recorded yet: its figures are to be added here
-when the run is available.**
+- **The run.** At 584ac1aa a fresh environment was built with GCC 14 and CUDA 13
+  (`AMPERE86`) on a cluster, and the device test ran on one NVIDIA A40: 79 passed. The
+  test lifts the device build's refusal for itself, as in the part before.
+  - The 79: the 59 rows; the ledger's twelve configurations; the monitor's three
+    records; the four byte rows; one test of statistics evaluated twice.
+  - The worst reading of any of the 59 rows is 9.556e-4 of its bound, at a derivative
+    rung; the next two rows' worst are 8.087e-4 and 7.118e-4, at source rungs. Every
+    row's worst reading is a field rung (source, derivative or one step): no statistic
+    is the worst reading of any row. The record kept does not give the worst statistic
+    on a device.
+  - The four byte-row tests pass, so `crystal_statistics` and `crystal_monitor_rows`
+    hold the CPU build's formulae on the device.
+  - In the same job the repository's device lane passed: 402 passed and 1 skipped
+    under `tests/` (373 and 1 at the end of the part before), 31 passed and 1 skipped
+    under `native/`.
+- **The C++ suite** ran on the A40 at cb732c70: 338 of 351 passed, the only failures
+  the two of issue [#1016](https://github.com/LupoLab/solprop/issues/1016), and no
+  crystal test skipped.
+- **What that run did not measure.** It preceded every commit after 584ac1aa
+  (*Scope*). Two of them change one test's list, and others the documentation alone.
+  Of the eight from f0b02356 to
+  9095ecc6, the native library changes by one empty function removed, and the adapter
+  by a dead branch and an unused argument removed (85185211) and by the text of a
+  device build's refusal, which the test lifts (594ac537). The driver's binding of
+  the warning level, on the path of the row built through the driver, changed how it
+  is called (f0b02356). One commit changes the device test itself (b9d7f288): the
+  run evaluated `branch_spectrum`, `region_spectrum` and the monitor's power twice,
+  each element written by one thread; the test now also evaluates `energy` and
+  `energy_window`, sums reduced across threads, and those two comparisons have not
+  run on a device (on the CPU build, called directly, they agree exactly). The
+  GoogleTest added by b3a3410c is not in the C++ run above.
+- Not on a device at all: the two adaptive marches with a monitor, and the scan.
 
-A device build still refuses the route outside that test. Lifting the refusal is the
-device qualification's (§6.9).
+A device build still refuses the route outside that test; its refusal now names the
+remedies, a CPU build of solprop-native or `backend='numpy_ref'`. Lifting the refusal
+is the device qualification's (§6.9).
 
 **Row coverage of §7 after this part.**
 
 | Row | Where validated | Not covered, or the limit |
 |---|---|---|
-| V-P2 | On the CPU build: the first two parts' rows; seventeen statistics rows with eleven statistics at the launch and after the steps, two of them over a run and at its last plane through the driver with its boundary monitor; the account and its record; one adaptive march with the statistics, the account and a binding monitor. On a device: as the part before left it | The other nine statistics; this part's rows on a device; the qualification run |
+| V-P2 | On the CPU build: the first two parts' rows; seventeen statistics rows with eleven statistics at the launch and after the steps, two of them over a run and at its last plane through the driver with its boundary monitor; the account and its record; one adaptive march with the statistics, the account and a binding monitor. On one device (CUDA, A40), at 584ac1aa, with the build's refusal lifted by the test: the thirty-nine field rows and the seventeen statistics rows at their rungs, the monitor's record on three rows and the ledger's two new rows | The other nine statistics; on a device, an adaptive march with a monitor and the whole-plane sums evaluated twice; the qualification run |
 
 ##### Measurements
 
@@ -12376,18 +12475,27 @@ in this part.
 - On a device each accepted split step pays one host round trip for the monitor's
   sums, and the account several synchronisations a step. Read from the code.
 
-**Size against §6.10.** Across 42b53deb..584ac1aa, `git diff --stat` gives +2525 and
-−78 lines in 29 files under `src/solprop` and `native/src`, and +10927 and −128 lines
-in 24 files under `tests` and `native/tests`. §6.10 gives 650–1050 lines of code for
-the native work of the whole SEP and 4000–6000 lines of tests for the whole SEP. The
-two are not the same count: the diff counts every line, comments and blank lines
-included, and §6.10 counts lines of code. The lines were not counted by kind for this
-part.
+**Size against §6.10.** Across 42b53deb..9095ecc6, `git diff --stat` gives +2561 and
+−91 lines in 31 files under `src/solprop` and `native/src`, +216 and −13 in 5 files
+under `native/include`, and +11154 and −131 lines in 27 files under `tests` and
+`native/tests`. §6.10 gives 650–1050 lines of code for the native work of the whole
+SEP and 4000–6000 lines of tests for the whole SEP. The two are not the same count:
+the diff counts every line, comments and blank lines included, and §6.10 counts lines
+of code. A count of code lines alone (comments, blank lines and docstrings removed),
+made once outside the repository across 42b53deb..584ac1aa, gave +1519 and −34 in
+the C++ of `native/src` and `native/include`, about 70 of them the test entries of
+the bindings; +266 and −26 in the adapter's Python; and +132 and −19 under
+`src/solprop`. By that count the C++ and the adapter of this part are 1785 lines,
+1.70 times the top of §6.10's range for the whole SEP, and with the 1926 of the two
+parts before, the native code of Phase 3 is 3711 lines, 3.53 times the top. The count
+was not repeated for this record, and was not checked to be made as the earlier
+parts' were. Whether the estimate is revised is a question below.
 
 ##### Not done and not covered
 
 - **Not covered by this part's evidence:**
-  - A device: no result of this part on a device is recorded (above).
+  - On a device: the commits after 584ac1aa; `energy` and `energy_window` evaluated
+    twice; an adaptive march with a monitor; a scan (*On a device*).
   - The cost of the monitor's rows and of the account per step: not timed on the CPU
     or on a device.
   - A monitor cadence that skips steps on this route; the account with a monitor under
@@ -12395,19 +12503,28 @@ part.
   - A column weight that is not uniform reaches no row, because the route's
     validation admits none; a kernel-level test with supplied weights holds the
     layout.
-  - A scanned crystal run: the scan's memory probe starts a session without binding
-    the warning level, so a scan that asks for crystal statistics would be refused
-    there on both backends. Read from the code, not run.
+  - A scan of crystal runs on a `Queue` or a cluster executor, or on a Cartesian grid
+    or a plane wave: the committed test scans the line on a `Pool` of one worker. The
+    other executors reach the same probe (read from the code, not run).
+  - The driver on a Cartesian grid on native: both driver rows are the line. On the
+    test fixtures' 9 × 12 grid the launch loses 1.0e-2 or more of its norm outside the
+    product box, against a launch budget of 2.475e-11, so the entry point refuses the
+    run.
   - Small errors, as in the earlier parts: the bounds are loose against the residuals.
 - **Known and left:**
-  - The energy read before the mask that ends a split rests on one row at 1083 bounds
-    (*Faults planted*).
+  - Among the rows, the energy read before the mask that ends a split is caught on
+    one alone, at 1083 bounds; a structural test now holds it (*Faults planted*).
+  - The step tolerance of the adaptive comparisons, 1e-9, is chosen, not derived.
   - The low-storage finish has no account hook; the march is refused on the route.
     Dense output is refused too; if either is admitted the account must be revisited.
   - Five statistics rows took 1.05 to 2.8 s each on a loaded machine and are not in
     the medium tier. Marking them would move 134 tests.
-  - Comments in the native sources that still describe the route as it was before this
-    part (in `setup.cpp`, on statistics; in `backend.py`, on the occupancy).
+  - The set of eleven statistics is written in five places (the driver's and the
+    adapter's lists, which a test holds equal, and three in the C++), and three
+    reduction kernels differ only in their test of the mask. Neither was consolidated:
+    a new kernel would need a device run of its own.
+  - `GeneralState::overwrite_field`, a test entry on the production class. Its comment
+    says no step may follow it, and nothing enforces that.
 - **Not run:** see *Counts and checks*; Linux and Windows CPU builds and a HIP build of
   these commits, which run on CI.
 
@@ -12420,20 +12537,20 @@ part.
   changes with them.
 - *A resume on native.* Restoring the account at a load that resumes, and the account
   at an interpolated plane with dense output.
-- *The device qualification.* This part's rows on a device, the ledger's two new rows
-  measured there, and the cost of the host round trips.
+- *The device qualification.* The device test at the last commit, with the sums it
+  now evaluates twice; an adaptive march with a monitor on a device; and the cost of
+  the host round trips.
 - *The low-storage part.* The account's hook in that finish.
 
 ##### Questions for the SEP's authors and the maintainers
 
-1. Should a structural test carry the energy read before the mask that ends a split,
-   which one row holds at 1083 bounds (*Faults planted*)?
-2. Should the plane wave's metadata keep the two provider keys with a value of its own
+1. Should the plane wave's metadata keep the two provider keys with a value of its own
    (choice 7), so that every route reports the same keys?
-3. Is the refusal of `backend="auto"` on this route, until native runs the default
+2. Is the refusal of `backend="auto"` on this route, until native runs the default
    statistics, accepted (choice 1)?
-4. Should Part I be corrected for the four departures above, as it was for the three
+3. Should Part I be corrected for the four departures above, as it was for the three
    of the part before?
+4. Is §6.10's estimate of the native code to be revised (*Measurements*)?
 
 ## Part III — History
 
