@@ -462,10 +462,13 @@ class SimulationSettings(Displayed):
     """The controller the settings took from the route's defaults. A copy carries it
     with the controller, so the copy still knows the caller gave none; any other
     controller counts as given."""
-    _backend_auto: bool = dataclasses.field(default=False, repr=False, compare=False)
-    """Whether the settings were given ``backend="auto"``, set before the name is
-    resolved. A copy made with :func:`dataclasses.replace` carries it with the resolved
-    name; :attr:`backend_named` reads the two together. Outside the resume key."""
+    _backend_auto: str | None = dataclasses.field(
+        default=None, repr=False, compare=False
+    )
+    """The name ``backend="auto"`` resolved to when the settings were built, or
+    ``None`` when the backend was named. A copy made with :func:`dataclasses.replace`
+    carries it while the copy's backend is that name, and drops it otherwise;
+    :attr:`backend_named` reads it. Outside the resume key."""
     # Whether the caller named the integrator, set per instance in __post_init__.
     integrator_named = False
     # Whether the controller is the route's default, set per instance in __post_init__.
@@ -626,9 +629,7 @@ class SimulationSettings(Displayed):
         # backend steps the exponential formulation on every route, and the
         # interaction one on every route but a coupled flow, which it refuses by name
         # (SEP 16 phases 3 and 5).
-        if self.backend == "auto":
-            object.__setattr__(self, "_backend_auto", True)
-        object.__setattr__(self, "backend", resolve_name(self.backend))
+        self._resolve_backend()
         if isinstance(self.integrator, Multistep):
             rtol = getattr(self.controller, "rtol", None)
             if self.schedule is None and rtol is not None and rtol >= LOOSE_ADAMS_RTOL:
@@ -639,6 +640,19 @@ class SimulationSettings(Displayed):
                     "integrator=RungeKutta() for a rough look"
                 )
                 warnings.warn(msg, SolpropWarning, stacklevel=3)
+
+    def _resolve_backend(self) -> None:
+        """Resolve the backend's name, and record the name ``"auto"`` resolved to.
+
+        A copy given another backend drops the record: that name was given.
+        """
+        backend = resolve_name(self.backend)
+        if self.backend == "auto":
+            record = backend
+        else:
+            record = self._backend_auto if self._backend_auto == backend else None
+        object.__setattr__(self, "_backend_auto", record)
+        object.__setattr__(self, "backend", backend)
 
     def _resolve_defaults(self) -> None:
         """Take the route's default for each of the stepping choices the caller left.
@@ -687,17 +701,21 @@ class SimulationSettings(Displayed):
     def backend_named(self) -> bool:  # numpydoc ignore=RT01
         """Whether the caller named the backend, rather than leaving it at ``"auto"``.
 
-        False when the settings were given ``backend="auto"``, the default, and hold
-        the name it resolves to (:func:`~solprop.backends.registry.resolve_name`).
-        A copy made with :func:`dataclasses.replace` carries the record, so a copy
-        given another backend reads as named and a copy given ``"auto"`` as unnamed.
-        Known limit: a copy of unnamed settings given ``backend="native"``, the name
-        ``"auto"`` resolves to, still reads as unnamed, since the copy cannot tell
-        the name given from the name resolved. Only the crystal route reads it,
-        which does not choose a backend by default; the record is outside the
-        comparison, the printed forms, the resume key and a recipe's settings.
+        False when the settings were given ``backend="auto"``, the default, and still
+        hold the name it resolved to when they were built
+        (:func:`~solprop.backends.registry.resolve_name`). Read from that record
+        alone, without resolving ``"auto"`` again, so settings moved to a machine
+        where it cannot be resolved still answer. A copy made with
+        :func:`dataclasses.replace` and given ``"auto"`` reads as unnamed; a copy given
+        another backend reads as named, and so do that copy's own copies, whatever
+        they are given. Known limit: a direct copy of unnamed settings given the very
+        name ``"auto"`` resolved to (``backend="native"`` where native is installed)
+        still reads as unnamed: it cannot be told from a copy given nothing. Only the
+        crystal route reads it, which does not choose a backend by default; the record
+        is outside the comparison, the printed forms, the resume key and a recipe's
+        settings.
         """
-        return not (self._backend_auto and self.backend == resolve_name("auto"))
+        return self._backend_auto is None or self.backend != self._backend_auto
 
     def execution_options(self) -> ExecutionOptions:
         """Return the execution options a backend is prepared with (SEP 47).

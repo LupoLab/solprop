@@ -587,6 +587,14 @@ def test_native_leaves_another_route_s_settings_to_the_route_s_refusal():
         simulation.settings = settings
 
 
+NATIVE_RUNS = (
+    "a FieldGrid with mask_warning=None, integrator=RungeKutta() under an unweighted "
+    "controller, and statistics named among "
+    f"{', '.join(crystal_route.NATIVE_STATISTICS)}"
+)
+"""What every refusal of the native backend says it runs."""
+
+
 @pytest.mark.usefixtures("no_tables", "auto_is_native")
 def test_an_unnamed_backend_is_refused_on_the_crystal_route():
     with pytest.raises(DriverError) as refused:
@@ -595,8 +603,7 @@ def test_an_unnamed_backend_is_refused_on_the_crystal_route():
     assert refused.value.parameter == "backend"
     assert text == (
         "the crystal route does not choose a backend by default yet: name "
-        "backend='numpy_ref', or backend='native' for a run that names only the "
-        f"statistics {', '.join(crystal_route.NATIVE_STATISTICS)}"
+        f"backend='numpy_ref', or backend='native' for a run on {NATIVE_RUNS}"
     )
     # Left at "auto" with the statistics native runs, it is still refused: the route
     # does not choose native by default.
@@ -612,31 +619,61 @@ def test_a_backend_left_at_auto_reads_as_unnamed_and_a_stated_one_as_named():
     assert _settings(backend="native").backend_named
     assert _settings(backend="numpy_ref").backend_named
     # A copy carries the record: another backend given to it reads as named, ...
-    assert dataclasses.replace(auto, backend="numpy_ref").backend_named
+    other = dataclasses.replace(auto, backend="numpy_ref")
+    assert other.backend_named
     assert not dataclasses.replace(auto, dz_max=LENGTH / 4).backend_named
-    # ... "auto" given to a copy of named settings as unnamed, ...
+    # ... and stays named whatever is given to its own copies, the name "auto"
+    # resolves to among them: the record went with the other backend.
+    assert dataclasses.replace(other, backend="native").backend_named
+    # "auto" given to a copy of named settings reads as unnamed, ...
     named = _settings(backend="numpy_ref")
     assert not dataclasses.replace(named, backend="auto").backend_named
-    # ... and, the known limit, the name "auto" resolves to given to a copy of
-    # unnamed settings still as unnamed: the copy cannot tell it from the resolution.
+    # ... and, the known limit, the name "auto" resolves to given to a direct copy of
+    # unnamed settings still as unnamed: such a copy cannot be told from one that was
+    # given nothing.
     assert not dataclasses.replace(auto, backend="native").backend_named
 
 
-@pytest.mark.usefixtures("auto_is_native")
-def test_the_hidden_backend_record_is_outside_the_resume_key_and_the_recipe():
-    named = _simulation()
-    assert named.settings.backend_named
-    # Settings that hold numpy_ref but carry the "auto" record are still named (auto
-    # resolves to native): the record alone differs between the two runs.
-    carried = _simulation(settings=dataclasses.replace(_settings(), _backend_auto=True))
-    assert carried.settings._backend_auto and not named.settings._backend_auto
-    assert carried.metadata().configuration_hash() == (
-        named.metadata().configuration_hash()
+def test_the_backend_record_is_read_without_resolving_auto(monkeypatch):
+    # Settings left at "auto" and read where "auto" cannot be resolved (unpickled on a
+    # machine without the native package): the record answers by itself.
+    monkeypatch.setattr(
+        "solprop.driver.settings.resolve_name",
+        lambda name="auto": "native" if name == "auto" else name,
     )
+    auto = _settings(backend="auto")
+
+    def unresolvable(name="auto"):
+        if name == "auto":
+            raise AssertionError("the record resolved auto again")
+        return name
+
+    monkeypatch.setattr("solprop.driver.settings.resolve_name", unresolvable)
+    kept = pickle.loads(pickle.dumps(auto))
+    assert not kept.backend_named
+    assert dataclasses.replace(kept, backend="numpy_ref").backend_named
+
+
+def test_the_hidden_backend_record_is_outside_the_resume_key_and_the_recipe():
+    # A crystal run's settings always name their backend, so their record is empty;
+    # the backend itself is outside the resume key (the record's own absence from it
+    # is shown on another route, in test_backend_default.py).
+    reference = _simulation("line", settings=_native(backend="numpy_ref"))
+    native = _simulation("line", settings=_native(), mask_warning=None)
+    assert reference.settings._backend_auto is None
+    assert native.settings._backend_auto is None
+    # The level is in the record; state the same on both.
+    stated = _simulation(
+        "line", settings=_native(backend="numpy_ref"), mask_warning=None
+    )
+    assert stated.metadata().configuration_hash() == (
+        native.metadata().configuration_hash()
+    )
+    assert reference.settings.backend_named and native.settings.backend_named
     assert "_backend_auto" in REGISTRY["SimulationSettings"].omitted
 
 
-def test_named_3c_statistics_pass_the_driver_s_check_for_native(monkeypatch):
+def test_statistics_native_runs_pass_the_driver_s_check_for_native(monkeypatch):
     # Construction only: nothing selects a backend or runs, so no native package is
     # loaded; the native run itself is the backend's to test.
     def selected(*_args, **_kwargs):
@@ -647,6 +684,100 @@ def test_named_3c_statistics_pass_the_driver_s_check_for_native(monkeypatch):
     assert simulation.settings.backend == "native"
     assert simulation.settings.stats is not None
     assert simulation.settings.stats.names == crystal_route.NATIVE_STATISTICS
+    # No statistic at all is among them too, and is kept as asked: only stats=None
+    # takes the default set.
+    empty = _simulation(
+        "line", settings=_native(stats=StatsSpec(names=())), mask_warning=None
+    )
+    assert empty.settings.stats is not None
+    assert empty.settings.stats.names == ()
+
+
+_ENVELOPE = EnvelopeGrid.from_limits(LENGTH, WAVELENGTH, (5e-7, 2e-6), 1e-13, thg=True)
+"""An envelope grid the route admits on numpy_ref (1030 nm, as the envelope tests)."""
+
+_WEIGHTED = {
+    "controller": PIController(rtol=1e-6, atol=0.0, weights=np.ones(GRID.omega.size))
+}
+"""A weighted controller (test weights; the check reads only that there are some)."""
+
+
+@pytest.mark.usefixtures("no_tables")
+@pytest.mark.parametrize(
+    ("grid", "overrides", "level", "first"),
+    [
+        (_ENVELOPE, {"stats": None}, None, "on an EnvelopeGrid"),
+        (
+            _ENVELOPE,
+            {"stats": _native_stats("energy", "peak_power")},
+            None,
+            "on an EnvelopeGrid",
+        ),
+        (GRID, {"stats": None}, 1e-3, "with the default statistics"),
+        (
+            GRID,
+            {"stats": _native_stats("energy", "peak_power")},
+            1e-3,
+            "statistics it lacks: peak_power",
+        ),
+        (GRID, _WEIGHTED, 1e-3, "mask_warning = 0.001"),
+        (
+            GRID,
+            {**_WEIGHTED, "integrator": LowStorageRungeKutta()},
+            None,
+            "a weighted controller",
+        ),
+    ],
+    ids=[
+        "envelope-default-statistics",
+        "envelope-named-statistic",
+        "default-statistics-level",
+        "named-statistic-level",
+        "level-weights",
+        "weights-low-storage",
+    ],
+)
+def test_native_names_the_earlier_of_two_adjacent_refusals(
+    grid, overrides, level, first
+):
+    # Each run breaks two adjacent rules of the refusal order: the envelope grid, the
+    # statistics, the warning level, the weighted controller, the low-storage march.
+    with pytest.raises(DriverError) as refused:
+        Simulation.from_crystal(
+            grid,
+            PlaneWaveGrid(),
+            MEDIUM,
+            ORIENTATION,
+            CrystalLaunch.ordinary(_beam("plane_wave")),
+            thresholds=TEST_THRESHOLDS,
+            settings=_native(**overrides),
+            mask_warning=level,
+            launch_budget=BUDGET,
+        )
+    _assert_native_refusal(refused, first)
+
+
+@pytest.mark.usefixtures("no_tables")
+@pytest.mark.parametrize(
+    ("backend", "remedy"),
+    [
+        ("native", "give integrator=RungeKutta()"),
+        ("numpy_ref", "give integrator=RungeKutta() or LowStorageRungeKutta()"),
+    ],
+)
+def test_a_multistep_integrator_is_refused_with_a_remedy_the_backend_runs(
+    backend, remedy
+):
+    # No backend runs the crystal route with a multistep integrator, and the native
+    # backend no low-storage march either: the remedy named is one the backend runs.
+    settings = _native(backend=backend, integrator=Multistep(order=4))
+    with pytest.raises(DriverError) as refused:
+        _simulation(settings=settings, mask_warning=None)
+    assert refused.value.parameter == "integrator"
+    assert str(refused.value) == (
+        f"the crystal route does not run a multistep integrator on any backend: "
+        f"{remedy}"
+    )
 
 
 def test_native_assigned_later_meets_the_same_checks():

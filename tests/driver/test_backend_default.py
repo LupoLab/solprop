@@ -108,7 +108,7 @@ def test_the_backend_record_changes_nothing_another_route_reads(auto_resolves):
     auto_resolves("native")
     auto, named = settings(), settings(backend="native")
     assert auto.backend == named.backend == "native"
-    assert auto._backend_auto and not named._backend_auto
+    assert auto._backend_auto == "native" and named._backend_auto is None
     assert not auto.backend_named and named.backend_named
     field = {one.name: one for one in dataclasses.fields(SimulationSettings)}
     assert not field["_backend_auto"].compare and not field["_backend_auto"].repr
@@ -122,16 +122,30 @@ def test_the_backend_record_changes_nothing_another_route_reads(auto_resolves):
         pickle.loads(pickle.dumps(auto)),
         copy_module.deepcopy(auto),
     ):
-        assert kept._backend_auto and not kept.backend_named
+        assert kept._backend_auto == "native" and not kept.backend_named
     for kept in (
         dataclasses.replace(named, dz_max=0.0005),
         pickle.loads(pickle.dumps(named)),
         copy_module.deepcopy(named),
     ):
-        assert not kept._backend_auto and kept.backend_named
+        assert kept._backend_auto is None and kept.backend_named
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        auto._backend_auto = None  # pyright: ignore[reportAttributeAccessIssue]
+
+    # A subclass, plain or a dataclass, keeps the record and its reading.
+    class Plain(SimulationSettings):
+        pass
+
+    @dataclasses.dataclass(frozen=True, eq=False)
+    class Data(SimulationSettings):
+        pass
+
+    for kind in (Plain, Data):
+        built = kind(controller=PIController(rtol=1e-8, atol=1e-14), save_planes=[1e-3])
+        assert built._backend_auto == "native" and not built.backend_named
     with pytest.raises(RecipeError, match="unknown key '_backend_auto'"):
         build_object(
-            {"type": "SimulationSettings", "_backend_auto": True},
+            {"type": "SimulationSettings", "_backend_auto": "native"},
             BuildContext(),
             "settings",
         )
@@ -139,8 +153,9 @@ def test_the_backend_record_changes_nothing_another_route_reads(auto_resolves):
 
 def test_the_backend_record_is_outside_another_route_s_resume_key(auto_resolves):
     # A GNLSE run left at "auto" and the same run naming what "auto" resolved to
-    # have one resume key; and the record may change after translation, being
-    # outside every setting a translated simulation compares.
+    # have one resume key; and the record may change after translation (naming the
+    # backend clears it), being outside every setting a translated simulation
+    # compares.
     auto_resolves("numpy_ref")
 
     def gnlse(**keywords):
@@ -160,13 +175,16 @@ def test_the_backend_record_is_outside_another_route_s_resume_key(auto_resolves)
         )
 
     auto, named = gnlse(), gnlse(backend="numpy_ref")
-    assert auto.settings._backend_auto and not named.settings._backend_auto
+    assert auto.settings._backend_auto == "numpy_ref"
+    assert named.settings._backend_auto is None
     assert auto.metadata().configuration_hash() == (
         named.metadata().configuration_hash()
     )
-    named.translate()
-    named.settings = dataclasses.replace(named.settings, _backend_auto=True)
-    assert named.settings._backend_auto
+    # Naming the other backend, an execution setting, clears it (naming numpy_ref,
+    # the name "auto" resolved to here, would be the documented limit).
+    auto.translate()
+    auto.settings = dataclasses.replace(auto.settings, backend="native")
+    assert auto.settings._backend_auto is None and auto.settings.backend_named
 
 
 @pytest.mark.parametrize("kind", ["gnlse", "capillary", "waveguide", "radial", "free"])

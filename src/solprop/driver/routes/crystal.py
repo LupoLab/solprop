@@ -203,7 +203,11 @@ flux read from the boundary monitor. A native crystal run names its statistics a
 these (:func:`native_refusal`); the rest of
 :data:`~solprop.stats.catalogue.CRYSTAL_STATISTICS` runs on ``numpy_ref``."""
 
-_NATIVE_SET = ", ".join(NATIVE_STATISTICS)
+_NATIVE_RUNS = (
+    "a FieldGrid with mask_warning=None, integrator=RungeKutta() under an unweighted "
+    f"controller, and statistics named among {', '.join(NATIVE_STATISTICS)}"
+)
+"""What the native backend runs on the crystal route, as every refusal of it says."""
 
 _NO_TOLERANCE = (
     "the crystal route has no qualified tolerance yet (SEP 8 Q9): give "
@@ -1894,13 +1898,12 @@ def refuse_settings(settings: SimulationSettings) -> None:
     if not settings.backend_named:
         msg = (
             "the crystal route does not choose a backend by default yet: name "
-            "backend='numpy_ref', or backend='native' for a run that names only the "
-            f"statistics {_NATIVE_SET}"
+            f"backend='numpy_ref', or backend='native' for a run on {_NATIVE_RUNS}"
         )
         raise DriverError(msg, parameter="backend")
     if isinstance(settings.integrator, Multistep) and settings.integrator_named:
         # An integrator left unnamed resolves to the crystal row's Runge-Kutta.
-        _refuse_multistep()
+        _refuse_multistep(settings.backend)
     if route is None and settings.auto_init and settings.dz_init is not None:
         # Adoption sets auto_init where dz_init was left None, and the crystal run
         # then starts at the default first step; asked for beside a dz_init, the
@@ -1981,9 +1984,8 @@ def native_refusal(
         return None
     return (
         f"backend='native' does not yet run the crystal route {what}. The native "
-        "backend runs a FieldGrid with mask_warning=None, no weighted controller and "
-        f"no low-storage march, and statistics named among {_NATIVE_SET}; for this "
-        "run, give SimulationSettings(backend='numpy_ref')"
+        f"backend runs {_NATIVE_RUNS}; for this run, give "
+        "SimulationSettings(backend='numpy_ref')"
     )
 
 
@@ -2040,7 +2042,9 @@ def _refuse_native(
     :func:`refuse_settings` first, so that what the route refuses on every backend
     (settings of another route, a backend left at ``"auto"``, a setting it does not
     take) is named as the route names it; then :func:`native_refusal`, naming the
-    backend.
+    backend. :func:`resolved_settings` reads :func:`refuse_settings` again, on the
+    same settings and on the resolved ones: the repeat is deliberate and cheap, each
+    caller standing on its own.
     """
     refuse_settings(settings)
     refusal = native_refusal(settings, grid, mask_warning)
@@ -2048,11 +2052,20 @@ def _refuse_native(
         raise DriverError(refusal, parameter="backend")
 
 
-def _refuse_multistep() -> None:
-    """Refuse the multistep integrator, which numpy_ref does not run on a crystal."""
+def _refuse_multistep(backend: str) -> None:
+    """Refuse the multistep integrator, which no backend runs on a crystal.
+
+    The remedy names the marches `backend` runs: the native backend has no
+    low-storage march on this route.
+    """
+    remedy = (
+        "RungeKutta()"
+        if backend == "native"
+        else ("RungeKutta() or LowStorageRungeKutta()")
+    )
     msg = (
-        "numpy_ref does not run the crystal route with a multistep integrator: give "
-        "integrator=RungeKutta() or LowStorageRungeKutta()"
+        "the crystal route does not run a multistep integrator on any backend: give "
+        f"integrator={remedy}"
     )
     raise DriverError(msg, parameter="integrator")
 
