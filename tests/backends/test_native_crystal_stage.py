@@ -234,31 +234,14 @@ def check_embedded_step(
     spread = float(np.sum(np.abs(weights)))
     estimate = sum(w * k for w, k in zip(weights, reference.stages, strict=True))
     ours_estimate = sum(w * k for w, k in zip(weights, ours.stages, strict=True))
-    mask = np.broadcast_to(problem.grids.norm_mask, problem.shape)
-    counted = int(np.count_nonzero(mask))
-    controller = request.stepper.controller
-    scale = float(
-        controller.scale(
-            float(np.linalg.norm(launch[mask])),
-            float(np.linalg.norm(reference.advanced[mask])),
-        )
-    )
     phi = np.asarray(problem.linear.phi_constant)
     # Premises: the error estimate is not zero, the operator does not grow, and every
     # side is finite.
     assert np.max(np.abs(estimate)) > 0.0 and reference.norm > 0.0
     assert np.max(np.real(phi)) <= 0.0
     assert all(np.all(np.isfinite(stage)) for stage in ours.stages)
-    norm_bound = (
-        reference.norm
-        * (
-            math.sqrt(counted)
-            * bound
-            * float(np.max(np.abs(reference.advanced)))
-            / float(np.linalg.norm(reference.advanced[mask]))
-            + 3 * EPS
-        )
-        + math.sqrt(counted) * dz * spread * bound * peak / scale
+    norm_bound = embedded_norm_bound(
+        built, launch, reference.advanced, reference.stages, reference.norm, dz, bound
     )
     # The norm's bound leaves it meaning: far below the norm itself.
     assert norm_bound < resolution * reference.norm
@@ -274,6 +257,49 @@ def check_embedded_step(
     assert solution <= bound
     assert error <= bound
     assert norm <= norm_bound
+
+
+def embedded_norm_bound(
+    built: Built,
+    state: np.ndarray,
+    advanced: np.ndarray,
+    stages: list[np.ndarray],
+    norm: float,
+    dz: float,
+    bound: float,
+) -> float:
+    """Return how far a backend's error norm of one trial departs from `norm`.
+
+    The trial from `state` over `dz` ends at `advanced` with `stages`, as the
+    reference takes it, and scores `norm`; each of the other backend's stages departs
+    from the reference's by at most `bound` of the stages' peak. The bound of
+    :func:`check_embedded_step`: the estimate's departure carried to the end, at most
+    ``sqrt(N_M)`` times its peak, over the scale, plus the norm's relative change
+    with the scale and ``3 eps`` for its own sums.
+    """
+    problem, request = built.problem, built.run_request
+    weights = np.asarray(request.stepper.tableau.error_weights, dtype=float)
+    peak = max(float(np.max(np.abs(stage))) for stage in stages)
+    spread = float(np.sum(np.abs(weights)))
+    mask = np.broadcast_to(problem.grids.norm_mask, problem.shape)
+    counted = int(np.count_nonzero(mask))
+    scale = float(
+        request.stepper.controller.scale(
+            float(np.linalg.norm(state[mask])),
+            float(np.linalg.norm(advanced[mask])),
+        )
+    )
+    return (
+        norm
+        * (
+            math.sqrt(counted)
+            * bound
+            * float(np.max(np.abs(advanced)))
+            / float(np.linalg.norm(advanced[mask]))
+            + 3 * EPS
+        )
+        + math.sqrt(counted) * dz * spread * bound * peak / scale
+    )
 
 
 def test_the_loss_row_s_operator_decays():

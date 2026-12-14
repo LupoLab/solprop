@@ -36,12 +36,13 @@ reference's finished end; the energy the split removes over a row's march; the t
 state of an assembled split problem zero off M, and a state seeded off M masked before
 the split and after it; the step after a split evaluates its first stage again; the
 node collar beside the split stays in the stages; a monitor refused on a split
-problem; and an adaptive march, which rejects its first steps, takes the reference's
+problem; and an adaptive march, which rejects its first step, takes the reference's
 steps, with no occupancy passed for the split's crossing limit.
 """
 
 import dataclasses
 import math
+from typing import Any
 
 import numpy as np
 import pytest
@@ -61,17 +62,22 @@ from backends.test_native_crystal_stage import (
     _reference_trial,  # pyright: ignore[reportPrivateUsage]
     _refused_natively,  # pyright: ignore[reportPrivateUsage]
     check_embedded_step,
+    embedded_norm_bound,
 )
 from bounds import ladder_bound
 from builders import load_reference
 from parity_ladder import DETECTION, Built, Row
 from sessions.runs import final_field, load_native, native_trial, run
+from solprop.backends import rk_core
 from solprop.backends.numpy_ref import NumpyRefBackend
 from solprop.backends.numpy_ref.crystal_pass import CrystalPass
+from solprop.backends.numpy_ref.engines import NumpyRungeKutta
+from solprop.backends.records import runge_kutta_policy
 from solprop.boundaries import absorber
 from solprop.constants import EPS0, C
 from solprop.fourier import energy_weights
 from solprop.monitor import BoundaryCheck, BoundaryMonitor
+from solprop.stepper.schedule import StepTargets, landing
 from solprop.translate import crystal_assembly
 from solprop.translate.problem import PropagationProblem
 from solprop.translate.routes import CrystalRoute
@@ -321,67 +327,359 @@ def test_a_zero_rate_takes_the_plain_stage():
 # -- an adaptive march ----------------------------------------------------------------
 
 
-def _adaptive(
-    backend: type, problem: PropagationProblem, request: RunRequest
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """The march's final state and every attempt's step and acceptance."""
-    marching = backend(problem, request)
+@dataclasses.dataclass(frozen=True)
+class _March:
+    """An adaptive march's final state and every attempt's step, acceptance, norm."""
+
+    end: np.ndarray
+    dz: np.ndarray
+    accepted: np.ndarray
+    norm: np.ndarray
+
+
+def _march(backend: Any, problem: PropagationProblem, request: RunRequest) -> _March:
+    """Run `backend` (closed afterwards) and return its march."""
     try:
-        result = run(marching, problem, request)
+        result = run(backend, problem, request)
     finally:
-        marching.close()
+        backend.close()
     attempts = result.joined[0]
-    return (
+    return _March(
         np.asarray(result.fields[-1]),
         np.asarray(attempts.dz, dtype=float),
         np.asarray(attempts.accepted, dtype=bool),
+        np.asarray(attempts.error_norm, dtype=float),
     )
+
+
+@dataclasses.dataclass(frozen=True)
+class _Attempt:
+    """One reference trial: its start, its state there and its end, its stages."""
+
+    z: float
+    dz: float
+    norm: float
+    state: np.ndarray
+    advanced: np.ndarray
+    stages: list[np.ndarray]
+
+
+def _reference_march(
+    problem: PropagationProblem, request: RunRequest
+) -> tuple[_March, list[_Attempt]]:
+    """The reference's adaptive march, and every trial it took, read as it took it.
+
+    Its engine's trials are wrapped to copy their inputs and outputs; the arithmetic
+    is the engine's own.
+    """
+    reference = NumpyRefBackend(problem, request)
+    taken: list[_Attempt] = []
+
+    class Recording(NumpyRungeKutta):
+        def trial(self, z: float, dz: float) -> float:
+            state = np.array(self._workspace.committed())  # pyright: ignore[reportPrivateUsage]
+            norm = super().trial(z, dz)
+            stages = [np.array(stage) for stage in self.stages]
+            taken.append(
+                _Attempt(z, dz, norm, state, np.array(self.trial_state), stages)
+            )
+            return norm
+
+    tableau = request.stepper.tableau
+    reference._runge_kutta = lambda workspace: Recording(workspace, tableau)  # pyright: ignore[reportPrivateUsage]
+    return _march(reference, problem, request), taken
+
+
+FIRST_ORDER = 0.1
+"""The largest bound on an error norm's logarithmic departure the propagation of
+:func:`_step_departures` is taken to first order at: the terms it drops are at most
+this share of the ones it keeps."""
+
+
+def _step_departures(
+    problem: PropagationProblem,
+    request: RunRequest,
+    march: _March,
+    rounding: np.ndarray,
+    drift: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, dict[str, float]]:
+    """Bound, to first order, how far another backend's steps and norms depart.
+
+    Replays the reference's decisions through its own controller functions
+    (``rk_core``, ``landing``) and carries each attempt's departures as linear
+    combinations of independent sources, two an attempt: its error constant's
+    rounding (`rounding`) and its drift with the attempt's position (`drift` times the
+    bound on the position's departure). Returns, per attempt, the bound ``tau`` on
+    ``|log(dz' / dz)|`` of the executed step and ``nu`` on ``|log(e' / e)|`` of its
+    norm; and, per decision, the least ratio of its distance from its threshold, in
+    the logarithm, to the bound on its departure: ``"accept"`` (the norm against
+    one), ``"factor"`` (a factor against its clip) and ``"landing"`` (the gap to the
+    end against the capped step and the stretch).
+    """
+    stepper = request.stepper
+    policy = runge_kutta_policy(problem, stepper)
+    controller = policy.controller
+    targets = StepTargets(
+        save_planes=np.asarray(policy.save_planes, dtype=np.float64),
+        hard_kinks=np.asarray(policy.hard_kinks, dtype=np.float64),
+        breakpoints=np.asarray(policy.breakpoints, dtype=np.float64),
+        dz_max=policy.dz_max,
+        z_end=policy.z_end,
+        stretch=policy.stretch,
+    )
+    count = len(march.dz)
+    order = controller.estimator_order + 1
+    sources = np.zeros(2 * count)
+    proposal_departure = np.zeros(2 * count)
+    position_departure = np.zeros(2 * count)
+    history: list[tuple[float, np.ndarray]] = []
+    tau, nu = np.zeros(count), np.zeros(count)
+    clearance: dict[str, float] = {}
+
+    def size(departure: np.ndarray) -> float:
+        return float(np.abs(departure) @ sources)
+
+    def clear(kind: str, distance: float, bound: float) -> None:
+        ratio = abs(distance) / bound if bound > 0.0 else math.inf
+        clearance[kind] = min(clearance.get(kind, math.inf), ratio)
+
+    proposal, z = float(stepper.dz_init), 0.0
+    for k in range(count):
+        sources[2 * k] = rounding[k]
+        sources[2 * k + 1] = drift[k] * size(position_departure)
+        constant = np.zeros(2 * count)
+        constant[2 * k : 2 * k + 2] = 1.0
+        stop = landing(z, proposal, targets)
+        assert stop.dz == march.dz[k], f"the replay's step {k} is not the march's"
+        capped = min(proposal, policy.dz_max)
+        capped_departure = (
+            proposal_departure if proposal < policy.dz_max else np.zeros(2 * count)
+        )
+        gap = policy.z_end - z
+        for edge in (capped, policy.stretch * capped):
+            clear(
+                "landing",
+                math.log(gap / edge),
+                size(capped_departure) + size(position_departure) / gap,
+            )
+        executed = (
+            -position_departure / gap if stop.z_target is not None else capped_departure
+        )
+        tau[k] = size(executed)
+        nu[k] = size(constant + order * executed)
+        clear("accept", math.log(march.norm[k]), nu[k])
+        # The equivalent norm is the constant times the proposal to the order.
+        equivalent_departure = constant + order * proposal_departure
+        equivalent, accepted = rk_core.decide(
+            policy, float(march.norm[k]), stop.dz, proposal
+        )
+        assert accepted == march.accepted[k]
+        if accepted:
+            position_departure = position_departure + stop.dz * executed
+            z = stop.z_target if stop.z_target is not None else z + stop.dz
+            history.append((equivalent, equivalent_departure))
+            following = rk_core.propose(policy, proposal, [norm for norm, _ in history])
+        else:
+            following = rk_core.reject(policy, proposal, equivalent)
+        raw, change, limits = _factor(
+            controller,
+            history if accepted else [(equivalent, equivalent_departure)],
+            rejected=not accepted,
+        )
+        for limit in limits:
+            clear("factor", math.log(raw / limit), size(change))
+        if limits and limits[0] < raw < limits[1]:
+            proposal_departure = proposal_departure + change
+        clear("factor", math.log(following / policy.dz_max), size(proposal_departure))
+        if following >= policy.dz_max:
+            proposal_departure = np.zeros(2 * count)
+        proposal = following
+    return tau, nu, clearance
+
+
+def _factor(
+    controller: Any, history: list[tuple[float, np.ndarray]], *, rejected: bool
+) -> tuple[float, np.ndarray, tuple[float, ...]]:
+    """Return a step factor before its clip, its departure, and its clip's limits.
+
+    After a rejection, `history` is the rejected attempt's equivalent norm and its
+    departure: ``0.8 e^(-1/5)`` between ``min_factor`` and one. After an accepted
+    step it is the accepted steps' equivalent norms and departures: the PI rule of
+    a lag of one, ``0.8 e_(n-1)^(-beta1) e_(n-2)^(-beta2)`` between ``min_factor``
+    and ``max_factor``, or one, unclipped, while the history is shorter than the lag
+    and one.
+    """
+    if rejected:
+        ((equivalent, departure),) = history
+        order = controller.estimator_order + 1
+        raw = controller.safety * equivalent ** (-1.0 / order)
+        return raw, -departure / order, (controller.min_factor, 1.0)
+    index = len(history) - 1 - controller.lag
+    if index < 0:
+        return 1.0, np.zeros_like(history[0][1]), ()
+    current, current_departure = history[index]
+    previous, previous_departure = (
+        history[index - 1] if index >= 1 else (1.0, np.zeros_like(current_departure))
+    )
+    raw = controller.safety * current**-controller.beta1 * previous**-controller.beta2
+    change = (
+        -controller.beta1 * current_departure - controller.beta2 * previous_departure
+    )
+    return raw, change, (controller.min_factor, controller.max_factor)
+
+
+def _drift(attempts: list[_Attempt], march: _March, order: int) -> np.ndarray:
+    """Each attempt's bound on how fast its error constant moves with its position.
+
+    The constant is ``e / dz^order``; its logarithm's change over each accepted
+    step, per metre, on the reference's march; at each attempt the largest of the
+    three accepted steps around it, 1/m.
+    """
+    accepted = np.flatnonzero(march.accepted)
+    constant = np.log(march.norm) - order * np.log(march.dz)
+    z = np.array([attempt.z for attempt in attempts])
+    slopes = np.abs(np.diff(constant[accepted])) / np.diff(z[accepted])
+    drift = np.zeros(len(attempts))
+    for k in range(len(attempts)):
+        after = int(np.searchsorted(accepted, k))
+        around = [
+            slopes[i] for i in (after - 2, after - 1, after) if 0 <= i < slopes.size
+        ]
+        drift[k] = max(around)
+    return drift
+
+
+def check_adaptive_march(
+    problem: PropagationProblem, request: RunRequest, record_property: Any
+) -> None:
+    """Assert native's adaptive march takes the reference's decisions and steps.
+
+    **Each attempt's norm.** Another backend's trial from the same state over the
+    same step scores the reference's norm ``e_k`` within
+    ``test_native_crystal_stage.embedded_norm_bound`` at ``field_bound(a + 1)``,
+    ``a`` steps accepted before it: a relative departure ``rho_k`` of the error
+    constant ``C_k = e_k / dz_k^(q + 1)``, ``q + 1 = 5`` the estimator's order plus
+    one, the model the controller's equivalent norm and rejection factor rest on.
+    Native's attempt also starts where its own steps put it, ``Delta z_k`` from the
+    reference's, which moves ``log C`` by at most ``sigma_k |Delta z_k|``, ``sigma_k``
+    the largest change of the reference's ``log C`` per metre over the three accepted
+    steps around the attempt.
+
+    **The controller's propagation**, in logarithms, where it is linear. Write ``p``
+    for the proposal's departure, ``c_k`` for the constant's. The norm departs by
+    ``c_k + 5 p_exec``, the equivalent norm by ``c_k + 5 p``. A rejection takes the
+    proposal by ``0.8 e_hat^(-1/5)``, so ``p`` moves by ``-(c_k + 5 p) / 5``; an
+    accepted step, with a lag of one, by ``0.8 e_hat_(n-1)^(-beta1)
+    e_hat_(n-2)^(-beta2)``, so ``p`` moves by ``-beta1 (c + 5 p)_(n-1) - beta2
+    (c + 5 p)_(n-2)``; a clipped factor or ``dz_max`` leaves ``p`` (or sets it to
+    zero). The executed step is the proposal's, or on landing the gap to the end, which
+    departs by ``-Delta z / gap``; ``Delta z`` sums the executed steps' departures. Each
+    ``p`` is carried as a combination of the sources, so that the controller's own
+    damping is kept, and bounded by its coefficients' magnitudes times each source's
+    bound (:func:`_step_departures`): ``tau_k`` for the executed step, ``nu_k`` for
+    the norm. The terms dropped are second order: products of departures, and the
+    schedules' different truncation errors (a departure times a local error).
+
+    **Premises, on the reference.** Every decision is clear of its threshold by more
+    than its departure's bound: each norm's logarithm by more than ``nu_k``, each
+    factor from its clip, each landing from the capped step and from its stretch, so
+    that no correct implementation can take another decision; every ``nu_k`` below
+    :data:`FIRST_ORDER`; at least one rejected step; the replay takes the march's
+    steps exactly.
+
+    **Assertions.** The same acceptances; each attempt's step within ``expm1(tau_k)``
+    and norm within ``expm1(nu_k)`` relative; the end within ``field_bound(attempts)``
+    of the reference's, each attempt at most seven evaluations. Switching the absorber
+    off moves the reference's end by more than a thousand of that bound.
+    """
+    built = Built(problem, request, GRID)
+    # Premises: adaptive, from no start-up rule, the PI rule of a lag of one, the
+    # operator does not grow.
+    assert request.stepper.schedule is None
+    assert not request.stepper.auto_init
+    controller = request.stepper.controller
+    assert controller.lag == 1 and controller.weights is None
+    assert controller.estimator_order + 1 == 5
+    assert np.max(np.real(np.asarray(problem.linear.phi_constant))) <= 0.0
+    theirs, attempts = _reference_march(problem, request)
+    ours = _march(NativeBackend(problem, request), problem, request)
+    rejected = int(np.count_nonzero(~theirs.accepted))
+    before = np.concatenate([[0], np.cumsum(theirs.accepted)[:-1]])
+    rounding = np.array(
+        [
+            embedded_norm_bound(
+                built,
+                attempt.state,
+                attempt.advanced,
+                attempt.stages,
+                attempt.norm,
+                attempt.dz,
+                crystal_rows.field_bound(int(accepted) + 1, built),
+            )
+            / attempt.norm
+            for attempt, accepted in zip(attempts, before, strict=True)
+        ]
+    )
+    tau, nu, clearance = _step_departures(
+        problem, request, theirs, rounding, _drift(attempts, theirs, 5)
+    )
+    record_property("attempts", len(attempts))
+    record_property("rejected", rejected)
+    record_property("largest step bound", float(np.max(tau)))
+    record_property("largest norm bound", float(np.max(nu)))
+    for kind, ratio in clearance.items():
+        record_property(f"{kind} clearance", ratio)
+    assert rejected >= 1
+    assert np.unique(theirs.dz[theirs.accepted]).size >= 2
+    assert float(np.max(nu)) < FIRST_ORDER, f"a norm's bound is {np.max(nu):.3g}"
+    assert all(ratio > 1.0 for ratio in clearance.values()), clearance
+    assert np.array_equal(ours.accepted, theirs.accepted)
+    step_gap = np.abs(ours.dz / theirs.dz - 1.0)
+    norm_gap = np.abs(ours.norm / theirs.norm - 1.0)
+    moved = tau > 0.0
+    record_property(
+        "step gap in bounds", float(np.max(step_gap[moved] / np.expm1(tau[moved])))
+    )
+    record_property("norm gap in bounds", float(np.max(norm_gap / np.expm1(nu))))
+    assert np.all(step_gap <= np.expm1(tau))
+    assert np.all(norm_gap <= np.expm1(nu))
+    bound = crystal_rows.field_bound(len(attempts), built)
+    off = _march(
+        NumpyRefBackend(crystal_rows.without_absorber(problem), request),
+        crystal_rows.without_absorber(problem),
+        request,
+    )
+    guard = parity_ladder.peak_departure(off.end, theirs.end) / bound
+    measured = parity_ladder.peak_departure(ours.end, theirs.end)
+    record_property("measured", measured)
+    record_property("bound", bound)
+    record_property("guard", guard)
+    assert guard > DETECTION
+    assert math.isfinite(measured) and measured <= bound
+
+
+IN_STAGE_START = 30
+"""The in-stage adaptive march's first step, ``L / 30``. From ``L``, the first two
+attempts' norm bounds exceed their norms 2.5e249 and 1.1e39 times, so no premise of
+a decision can hold there; from ``L / 30`` two steps are rejected and every decision
+clears its bound."""
 
 
 @pytest.mark.medium
 def test_an_adaptive_march_with_an_in_stage_absorber_is_the_reference_s(
     record_property,
 ):
-    """The line's in-stage temporal absorber on an adaptive march from ``dz = L``.
+    """The line's in-stage temporal absorber on an adaptive march from ``L / 30``.
 
-    The first steps are rejected. Both backends take the same attempts, each
-    accepted step equal within ``1e-9`` relative, and end within
-    ``field_bound(attempts)`` of each other: each attempt is at most seven
-    evaluations. Switching the absorber off moves the reference's end by more than a
-    thousand of that bound.
+    Its first steps are rejected; :func:`check_adaptive_march` holds it.
     """
     problem, request = _assembled_with(
-        "line", steps=1, schedule=None, absorber=absorber(GRID)
+        "line", steps=IN_STAGE_START, schedule=None, absorber=absorber(GRID)
     )
-    # Premises: adaptive, an in-stage temporal term, and a first step of the length.
-    assert request.stepper.schedule is None
+    # Premises: an in-stage temporal term.
     assert crystal_rows.in_stage_absorber(problem)
     assert _lowered(problem, request).crystal.temporal_in_stage
-    theirs, their_dz, their_accepted = _adaptive(NumpyRefBackend, problem, request)
-    ours, our_dz, our_accepted = _adaptive(NativeBackend, problem, request)
-    rejected = int(np.count_nonzero(~their_accepted))
-    assert rejected >= 1
-    assert np.array_equal(our_accepted, their_accepted)
-    accepted_gap = float(
-        np.max(np.abs(our_dz[our_accepted] / their_dz[their_accepted] - 1.0))
-    )
-    assert accepted_gap <= 1e-9
-    built = Built(problem, request, GRID)
-    attempts = len(their_accepted)
-    bound = crystal_rows.field_bound(attempts, built)
-    off, _, _ = _adaptive(
-        NumpyRefBackend, crystal_rows.without_absorber(problem), request
-    )
-    guard = parity_ladder.peak_departure(off, theirs) / bound
-    measured = parity_ladder.peak_departure(ours, theirs)
-    record_property("attempts", attempts)
-    record_property("rejected", rejected)
-    record_property("accepted dz gap", accepted_gap)
-    record_property("measured", measured)
-    record_property("bound", bound)
-    record_property("guard", guard)
-    assert guard > DETECTION
-    assert math.isfinite(measured) and measured <= bound
+    check_adaptive_march(problem, request, record_property)
 
 
 # -- the split step -------------------------------------------------------------------
@@ -704,11 +1002,18 @@ def test_the_collar_is_not_applied_in_the_split(record_property):
     assert measured <= bound
 
 
+SPLIT_START = 24
+"""The split adaptive march's first step, ``L / 24``. From ``L`` the first two
+attempts' norm bounds exceed the norm 4.7e244 and 3.4e36 times, so no premise of a
+decision can hold there; from ``L / 25`` no step is rejected; from ``L / 24`` the
+first is, and every decision clears its bound."""
+
+
 def _split_adaptive() -> tuple[PropagationProblem, RunRequest]:
-    """The line's split temporal absorber, marched adaptively from ``dz = L``."""
+    """The line's split temporal absorber, marched adaptively from ``L / 24``."""
     return _assembled_with(
         "line",
-        steps=1,
+        steps=SPLIT_START,
         schedule=None,
         absorber=absorber(GRID),
         absorber_scheme="split_step",
@@ -717,50 +1022,20 @@ def _split_adaptive() -> tuple[PropagationProblem, RunRequest]:
 
 @pytest.mark.medium
 def test_an_adaptive_march_under_the_split_is_the_reference_s(record_property):
-    """The line's split temporal absorber on an adaptive march from ``dz = L``.
+    """The line's split temporal absorber on an adaptive march from ``L / 24``.
 
     Without a boundary monitor the split's crossing limit clamps no step of the
     reference (it reads it into the monitor alone), so native admits the march. The
-    first steps are rejected, and every accepted step's split is formed from that
-    step's ``dz``: both backends take the same attempts, each accepted step equal
-    within ``1e-9`` relative, and end within ``field_bound(attempts)`` of each other.
-    Switching the absorber off moves the reference's end by more than a thousand of
-    that bound.
+    first step is rejected, and every accepted step's split is formed from that
+    step's ``dz``; :func:`check_adaptive_march` holds it.
     """
     problem, request = _split_adaptive()
-    # Premises: adaptive, a split with its crossing, no monitor.
-    assert request.stepper.schedule is None
+    # Premises: a split with its crossing, no monitor.
     assert request.boundary.monitor is None
     assert crystal_rows.split_absorber(problem)
     assert problem.split_crossing is not None
     assert _lowered(problem, request).absorber.split_step
-    theirs, their_dz, their_accepted = _adaptive(NumpyRefBackend, problem, request)
-    ours, our_dz, our_accepted = _adaptive(NativeBackend, problem, request)
-    rejected = int(np.count_nonzero(~their_accepted))
-    # Premises: a rejected trial, and steps of more than one length.
-    assert rejected >= 1
-    assert np.unique(their_dz[their_accepted]).size >= 2
-    assert np.array_equal(our_accepted, their_accepted)
-    accepted_gap = float(
-        np.max(np.abs(our_dz[our_accepted] / their_dz[their_accepted] - 1.0))
-    )
-    assert accepted_gap <= 1e-9
-    built = Built(problem, request, GRID)
-    attempts = len(their_accepted)
-    bound = crystal_rows.field_bound(attempts, built)
-    off, _, _ = _adaptive(
-        NumpyRefBackend, crystal_rows.without_absorber(problem), request
-    )
-    guard = parity_ladder.peak_departure(off, theirs) / bound
-    measured = parity_ladder.peak_departure(ours, theirs)
-    record_property("attempts", attempts)
-    record_property("rejected", rejected)
-    record_property("accepted dz gap", accepted_gap)
-    record_property("measured", measured)
-    record_property("bound", bound)
-    record_property("guard", guard)
-    assert guard > DETECTION
-    assert math.isfinite(measured) and measured <= bound
+    check_adaptive_march(problem, request, record_property)
 
 
 def test_a_monitor_on_a_split_problem_is_refused_by_name(monkeypatch):
