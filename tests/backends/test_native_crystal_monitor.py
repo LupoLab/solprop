@@ -311,6 +311,24 @@ def test_the_monitor_record_is_the_reference_s_step_by_step(row: Row):
         run(backend, built.problem, built.run_request, monitor=record, owns=True)
         records.append(record)
     reference, native = records
+    _assert_records_agree(built, reference, native)
+
+
+def _assert_records_agree(
+    built: Built,
+    reference: dict[str, object],
+    native: dict[str, object],
+    *,
+    positions: float = 0.0,
+) -> None:
+    """Assert native's whole monitor record is the reference's on the built row: its
+    counts exactly, its positions (where a guard peaked) within `positions` relative,
+    exactly by default, each share within the shares' movement under
+    ``monitor_bound`` (the docstring of
+    :func:`test_the_monitor_record_is_the_reference_s_step_by_step`), the launch
+    energy within that bound in the record's units. A fixed schedule's positions are
+    its edges on both backends; an adaptive march's are sums of steps that agree only
+    to the controller's rounding."""
     assert reference.keys() == native.keys()
     bound = faults.monitor_bound(built)
     totals = [
@@ -342,6 +360,9 @@ def test_the_monitor_record_is_the_reference_s_step_by_step(row: Row):
         elif key in shares:
             assert isinstance(expected, float) and isinstance(value, float)
             assert abs(value - expected) <= shares[key], (key, value, expected)
+        elif key in {"guard_low_at", "guard_high_at"} and expected is not None:
+            assert isinstance(expected, float) and isinstance(value, float)
+            assert abs(value - expected) <= positions * abs(expected), key
         else:
             assert value == expected, key
 
@@ -471,6 +492,117 @@ def test_an_adaptive_march_under_the_split_with_a_monitor_takes_the_reference_s_
     bound = crystal_rows.field_bound(int(np.count_nonzero(accepted)), built)
     peak = float(np.max(np.abs(reference_field)))
     assert np.max(np.abs(native_field - reference_field)) <= bound * peak
+
+
+CAP_SCALE = 0.1
+"""The crossing's factor (and so its launch limit) scaled on the line collar + split.
+
+Its launch limit, 1.54e-4 m, exceeds the crystal (1e-4 m), so its monitor's cap never
+binds; scaled by 0.1 the cap at the launch's check is 1.54e-5 m, below the controller's
+first proposal (the crystal's length) and above the steps it accepts (8.6e-6 m,
+measured on the reference): the cap shortens the first trials, which the controller
+still rejects, and so moves every step that follows."""
+
+
+def _adaptive(
+    backend_class: type, built: Built, problem: PropagationProblem, request: RunRequest
+) -> tuple[Any, np.ndarray, dict[str, np.ndarray], dict[str, object]]:
+    """The run's step history, final field, last statistics and monitor record."""
+    marching = dataclasses.replace(built, problem=problem, run_request=request)
+    backend = parity_ladder._backend(backend_class, marching, request)
+    record: dict[str, object] = {}
+    result = run(backend, problem, request, monitor=record, owns=True)
+    last = result.observations[-1]
+    assert last.z == LENGTH
+    statistics = {name: np.asarray(value) for name, value in last.stats.items()}
+    return result.joined[0], _final_field(result), statistics, record
+
+
+@pytest.mark.medium
+def test_the_three_features_together_take_the_reference_s_adaptive_steps():
+    """Every statistic, the account and a bound monitor whose cap binds, in one
+    adaptive run under the split: native takes the reference's steps and its results
+    are the reference's.
+
+    The line collar + temporal split row, uncut (every statistic the rows compare, the
+    node collar's and the split's account, the monitor), marched adaptively from a
+    first proposal of the crystal's length with the crossing scaled by
+    :data:`CAP_SCALE`. Premises on the reference: a trial was rejected, and the
+    monitor's cap shortened the first proposal (without the monitor the first trial is
+    the crystal's length). Native: the same accepted and rejected trials, each ``dz``
+    within 1e-9 relative; the final field within the row's field bound at the accepted
+    count; each statistic at the end, the account among them, within
+    ``statistic_rule`` at that bound; the monitor's whole record within its bounds.
+    The bounds read the reference's states along the accepted steps, replayed as a
+    fixed schedule on the scaled problem.
+    """
+    built = _rows()["crystal line collar + temporal split statistics"].build()
+    crossing = built.problem.split_crossing
+    assert crossing is not None
+    scaled = dataclasses.replace(
+        crossing,
+        factor=crossing.factor * CAP_SCALE,
+        launch_limit=crossing.launch_limit * CAP_SCALE,
+    )
+    problem = dataclasses.replace(built.problem, split_crossing=scaled)
+    stepper = dataclasses.replace(
+        built.run_request.stepper, schedule=None, dz_init=LENGTH, dz_max=LENGTH
+    )
+    stats = built.run_request.observation.stats
+    monitor = built.run_request.boundary.monitor
+    assert set(stats.names) == set(rows.COMPARED_STATISTICS) and monitor is not None
+    adaptive = describe_run(stepper, stats=stats, monitor=monitor)
+    validate_run(problem, adaptive)
+    reference, reference_field, expected, reference_record = _adaptive(
+        NumpyRefBackend, built, problem, adaptive
+    )
+    accepted = np.asarray(reference.accepted)
+    dz = np.asarray(reference.dz)
+    control, _, _, _ = _adaptive(
+        NumpyRefBackend,
+        built,
+        problem,
+        describe_run(stepper, stats=StatsSpec(), monitor=None),
+    )
+    # Premises: a rejected trial, and the cap shortened the first proposal.
+    assert np.count_nonzero(~accepted) >= 1
+    assert math.isclose(dz[0], scaled.launch_limit, rel_tol=1e-12)
+    assert np.asarray(control.dz)[0] == LENGTH > dz[0]
+    native, native_field, found, native_record = _adaptive(
+        NativeBackend, built, problem, adaptive
+    )
+    assert np.array_equal(np.asarray(native.accepted), accepted)
+    native_dz = np.asarray(native.dz)
+    assert native_dz.shape == dz.shape
+    assert np.max(np.abs(native_dz - dz) / dz) <= 1e-9
+    replay = dataclasses.replace(
+        built,
+        problem=problem,
+        run_request=describe_run(
+            dataclasses.replace(stepper, schedule=FixedSchedule(dz[accepted])),
+            stats=stats,
+            monitor=monitor,
+        ),
+    )
+    steps = int(np.count_nonzero(accepted))
+    field_bound = crystal_rows.field_bound(steps, replay)
+    states = rows.reference_states(replay)
+    peak = float(np.max(np.abs(reference_field)))
+    # Premise: the replay's states are the adaptive run's.
+    assert np.max(np.abs(states.steps[-1].finished - reference_field)) <= (
+        field_bound * peak
+    )
+    assert np.max(np.abs(native_field - reference_field)) <= field_bound * peak
+    assert found.keys() == expected.keys()
+    for name, value in expected.items():
+        rule = rows.statistic_rule(replay, name, field_bound)
+        assert rule.absolute
+        assert np.max(np.abs(found[name] - value)) < rule.bound, name
+    # Premise: the account holds something on both channels.
+    account = expected["absorbed_energy"]
+    assert np.all(account > 1000 * rows.account_bound(replay, field_bound))
+    # Where a guard peaked: a sum of steps, each within the controller's 1e-9.
+    _assert_records_agree(replay, reference_record, native_record, positions=1e-9)
 
 
 def test_a_fixed_schedule_the_crossing_would_shorten_is_refused_as_the_reference_refuses():  # noqa: E501

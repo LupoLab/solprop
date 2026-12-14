@@ -15,53 +15,84 @@ switch, for its own tests only.
 
 The rows are every crystal row of the catalogue: those without an absorber and the
 absorber rows (the node collar and the temporal absorber in-stage, the temporal
-absorber split after each step, on the plane wave, the line and the plane). The
-line's and the plane's rows state their node chunk (seven, leaving a remainder); two
-more rows run the 9 x 12 plane with the chunk left automatic, one with both terms and
-one with the split, which a device build plans through
-``solprop_native._device.device_node_chunk``, as native's metadata must say (the plane
-wave has one node, so its rows' automatic chunk is that node). The fixture asserts
-that the build is a device one and sees a device.
+absorber split after each step, on the plane wave, the line and the plane), and the
+statistics rows (``backends/crystal_statistics_rows.py``: every whole-plane statistic,
+the analytic flux and the absorbed-energy account at the launch and after the steps,
+and through the driver, with its boundary monitor, the complete run and its last
+plane). The line's and the plane's rows state their node chunk (seven, leaving a
+remainder); three more rows run with the chunk left automatic, the 9 x 12 plane with
+both terms and with the split, and the line's split statistics row through the driver
+(64 columns, every statistic, the account and the monitor), which a device build plans
+through ``solprop_native._device.device_node_chunk``, as native's metadata must say
+(the plane wave has one node, so its rows' automatic chunk is that node). The fixture
+asserts that the build is a device one and sees a device.
+
+Beside the rows: the monitor's whole record on the rows that bind one, the crystal
+rows of the memory ledger, the statistics' and the monitor's rows among them, and a
+per-bin statistic evaluated twice on one state, which a reduction that races (one
+that loses or doubles a contribution) moves past the sum's rounding.
 
 Every rung's residual, bound and ratio is printed as it is measured, and each is a
-property of the test's report. ``poe test-gpu`` runs with ``-rs``, which hides a
+property of the test's report; each row then prints its worst ratio to its bound
+(``worst ratio``). ``poe test-gpu`` runs with ``-rs``, which hides a
 passing test's output: a qualification run keeps the record with ``-rP`` (the
 captured output of the passing tests) or ``--junitxml`` (the properties). A failing
 rung's numbers are in its failure too.
 """
 
 import dataclasses
+from collections.abc import Callable
 from functools import partial
 
+import numpy as np
 import pytest
 
 import parity_ladder
 from backends import crystal_rows
+from backends import crystal_statistics_rows as statistics_rows
 from backends.crystal_cases import CrystalVariant
+from backends.test_native_crystal_monitor import (
+    _assert_records_agree,  # pyright: ignore[reportPrivateUsage]
+)
 from backends.test_native_crystal_stage import (
     LEDGER_CASES,
     _row,  # pyright: ignore[reportPrivateUsage]
     native_crystal_rows,
 )
-from bounds import device_backend
+from bounds import device_backend, gamma
 from parity_ladder import Built, Reading, Row
+from sessions.runs import launch_statistics, load_native, run
+from solprop.backends.numpy_ref import NumpyRefBackend
+from solprop.stats import StatsSpec
 
 pytestmark = pytest.mark.gpu
 
 solprop_native = pytest.importorskip("solprop_native")
 native_backend = pytest.importorskip("solprop_native.backend")
+from solprop_native._core import (  # noqa: E402  # pyright: ignore[reportMissingImports, reportMissingModuleSource]
+    _testing,
+)
 
 
-def _automatic_built(case: CrystalVariant) -> Built:
+def _automatic_built(
+    build: Callable[[CrystalVariant], Built], case: CrystalVariant
+) -> Built:
     """Return the row's build with its node chunk left to the backend's plan."""
-    return dataclasses.replace(crystal_rows.built(case), options=None)
+    return dataclasses.replace(build(case), options=None)
 
 
 AUTOMATIC_TWINS = (
     "crystal cartesian 9x12 chi2+kerr n_to/n_t 4",
     "crystal cartesian 9x12 temporal split",
+    "crystal line temporal split statistics",
 )
-"""The rows run again with the chunk left automatic: both terms, and the split."""
+"""The rows run again with the chunk left automatic: both terms, the split, and the
+split's statistics, account and monitor through the driver."""
+
+
+def catalogue_rows() -> tuple[Row, ...]:
+    """Return the catalogue's crystal rows: the field rows and the statistics rows."""
+    return (*crystal_rows.rows(), *statistics_rows.statistics_rows())
 
 
 def automatic_row(twin_id: str) -> Row:
@@ -69,31 +100,34 @@ def automatic_row(twin_id: str) -> Row:
 
     Its premises are its chunked twin's on the same problem (the explicit chunk put
     back for the check of them), and the chunk is left automatic; native must report
-    that it planned the chunk by the device's rule (``node_chunk_rule``).
+    that it planned the chunk by the device's rule (``node_chunk_rule``), beside the
+    twin's own metadata.
     """
-    twin = next(row for row in crystal_rows.rows() if row.id == twin_id)
-    case = crystal_rows.case_of(twin)
+    twin = next(row for row in catalogue_rows() if row.id == twin_id)
+    build = twin.build
+    assert isinstance(build, partial)
+    case = statistics_rows.case_of(twin)
     premises = twin.expect[""]
     assert callable(premises)
 
     def holds(built: Built) -> bool:
         # The twin's own chunk, put back (the variant's assembly is cached).
-        chunked = dataclasses.replace(built, options=crystal_rows.built(case).options)
+        chunked = dataclasses.replace(built, options=build.func(case).options)
         return built.options is None and bool(premises(chunked))
 
     holds.__name__ = "the case's premises hold, its chunk automatic"
     return dataclasses.replace(
         twin,
         id=f"{twin.id} automatic chunk",
-        build=partial(_automatic_built, case),
+        build=partial(_automatic_built, build.func, case),
         expect={"": holds},
-        metadata={"node_chunk_rule": "device"},
+        metadata={**twin.metadata, "node_chunk_rule": "device"},
     )
 
 
 def device_rows() -> tuple[Row, ...]:
     """Return the catalogue's crystal rows and the automatic-chunk rows."""
-    return (*crystal_rows.rows(), *(automatic_row(twin) for twin in AUTOMATIC_TWINS))
+    return (*catalogue_rows(), *(automatic_row(twin) for twin in AUTOMATIC_TWINS))
 
 
 @pytest.fixture
@@ -149,7 +183,14 @@ def test_every_rung_agrees_with_the_reference_on_a_device(
     # beside one that fails is in the log too.
     monkeypatch.setattr(parity_ladder, "Reading", _printed(row.id, record_property))
     readings = parity_ladder.check(solprop_native.NativeBackend, row)
-    assert {reading.rung for reading in readings} == set(row.rungs)
+    worst = max(readings, key=lambda reading: reading.measured / reading.bound)
+    print(  # noqa: T201 - the device's record
+        f"{row.id} | worst ratio {worst.measured / worst.bound:.3e} ({worst.rung})"
+    )
+    # Every rung read: its field, or on a statistics row its statistics
+    # ("<rung> <statistic>"), where the launch's statistics may all be zeros held by
+    # their absolute rule alone.
+    assert {reading.rung.split(" ")[0] for reading in readings} == set(row.rungs)
 
 
 @pytest.mark.parametrize(
@@ -187,3 +228,160 @@ def test_the_ledger_holds_the_absorber_s_allocations_on_a_device(
         f"{ledger['fft_plan_device_growth']} B"
     )
     assert {name: ledger[name] for name in expected} == expected
+
+
+# -- the statistics, the monitor and the account beside the rows -----------------------
+
+MONITOR_ROWS = (
+    "crystal line temporal split statistics",
+    "crystal cartesian 9x12 temporal split statistics",
+    "crystal line collar + temporal split statistics",
+)
+"""The statistics rows whose request binds a boundary monitor under the split."""
+
+
+def _statistics_row(row_id: str) -> Row:
+    return next(row for row in statistics_rows.statistics_rows() if row.id == row_id)
+
+
+@pytest.mark.parametrize(
+    "row_id", [pytest.param(name, id=name) for name in MONITOR_ROWS]
+)
+def test_the_monitor_s_record_is_the_reference_s_on_a_device(
+    row_id: str, crystal_on_device: None
+) -> None:
+    """The whole record of each split row's monitor, a run on each backend: its counts
+    and positions exactly, its shares within ``monitor_bound`` at the steps' field
+    bound, which on a device build takes the device envelope
+    (:func:`backends.test_native_crystal_monitor._assert_records_agree`)."""
+    del crystal_on_device
+    built = statistics_rows.cut(_statistics_row(row_id), stats=()).build()
+    assert built.run_request.boundary.monitor is not None
+    records: list[dict[str, object]] = []
+    for backend_class in (NumpyRefBackend, solprop_native.NativeBackend):
+        backend = parity_ladder._backend(backend_class, built)  # pyright: ignore[reportPrivateUsage]
+        record: dict[str, object] = {}
+        run(backend, built.problem, built.run_request, monitor=record, owns=True)
+        records.append(record)
+    print(  # noqa: T201 - the device's record
+        f"{row_id} | monitor record: {records[1].get('steps')} steps, removed "
+        f"{records[1].get('removed_fraction')} against "
+        f"{records[0].get('removed_fraction')}"
+    )
+    reference, native = records
+    _assert_records_agree(built, reference, native)
+
+
+STATISTICS_LEDGER = (
+    "crystal plane wave statistics n_to/n_t 4",
+    "crystal line statistics",
+    "crystal cartesian 9x12 statistics",
+    "crystal line temporal split statistics",
+)
+"""The statistics rows whose ledger is checked: each grid kind, the driver's line."""
+
+
+@pytest.mark.parametrize(
+    "row_id", [pytest.param(name, id=name) for name in STATISTICS_LEDGER]
+)
+def test_the_statistics_and_monitor_rows_hold_their_bytes_on_a_device(
+    row_id: str, crystal_on_device: None
+) -> None:
+    """Before any run, ``crystal_statistics`` holds the bin weights on the device and
+    as given and the column weights on the device, ``8 (n_modes + 2 n_omega)`` bytes,
+    and the whole-plane sums' views (the stored ``q`` and the column sums, ``(n_modes,
+    2)`` each; the branch sums ``(2, n_omega)``; one region's row ``(n_omega)``), ``8
+    (4 n_modes + 3 n_omega)`` bytes; ``crystal_monitor_rows`` the monitor's rows ``(2
+    chunk, n_t)`` complex and its power ``(n_t)``, ``32 chunk n_t + 8 n_t`` bytes, at
+    the node chunk native planned. The same on a CPU build: the views are device
+    views there too."""
+    del crystal_on_device
+    built = _statistics_row(row_id).build()
+    backend = solprop_native.NativeBackend(
+        built.problem, built.run_request, grid=built.grid, options=built.options
+    )
+    try:
+        ledger = backend.memory_ledger()
+        chunk = backend.metadata()["node_chunk"]
+    finally:
+        backend.close()
+    assert isinstance(chunk, int)
+    n_modes, _, n_omega = built.problem.shape
+    n_t = built.grid.n_t
+    expected = {
+        "crystal_statistics": 8 * (n_modes + 2 * n_omega)
+        + 8 * (4 * n_modes + 3 * n_omega),
+        "crystal_monitor_rows": 32 * chunk * n_t + 8 * n_t,
+    }
+    print(  # noqa: T201 - the device's record
+        f"{row_id} | node chunk {chunk}, statistics and monitor rows {expected}"
+    )
+    assert {name: ledger[name] for name in expected} == expected
+
+
+def _twice(row_id: str) -> tuple[Built, list[dict[str, np.ndarray]], list[np.ndarray]]:
+    """Each per-bin statistic and the monitor's ``P(t)`` evaluated twice, on one native
+    backend, on the reference's state at the end of the row's steps."""
+    built = _statistics_row(row_id).build()
+    state = statistics_rows.reference_states(built).steps[-1].finished
+    asked = built.run_request.observation.stats
+    stats = StatsSpec(
+        names=("branch_spectrum", "region_spectrum"),
+        energy_windows=asked.energy_windows,
+        spectral_regions=asked.spectral_regions,
+    )
+    backend = parity_ladder._backend(solprop_native.NativeBackend, built)  # pyright: ignore[reportPrivateUsage]
+    spectra: list[dict[str, np.ndarray]] = []
+    powers: list[np.ndarray] = []
+    try:
+        for _ in range(2):
+            # Each session's close forgets the warning level: bound again, as the
+            # driver binds it before each run.
+            backend.bind_crystal_statistics(mask_warning=None)
+            spectra.append(
+                launch_statistics(
+                    backend, built.problem, built.run_request, field=state, stats=stats
+                )
+            )
+        for _ in range(2):
+            workspace = load_native(backend, state)
+            powers.append(
+                np.array(_testing.crystal_monitor_power(workspace)).reshape(-1)
+            )
+    finally:
+        backend.close()
+    return built, spectra, powers
+
+
+TWICE = "crystal cartesian 9x12 statistics"
+"""The row a statistic is evaluated twice on: 108 columns, both region boxes filled."""
+
+
+def test_a_statistic_evaluated_twice_on_a_device_agrees_to_its_rounding(
+    crystal_on_device: None,
+) -> None:
+    """``branch_spectrum``, ``region_spectrum`` and the monitor's ``P(t)``, evaluated
+    twice on one state with the same plans: each element within twice the rounding of
+    its own sum of non-negative terms, ``2 gamma(2 n_modes)`` of the larger of the two
+    (a bin of a branch sums ``n_modes`` terms, a region's bin and ``P`` at one time
+    sample at most ``2 n_modes``). A reduction whose order varies between launches
+    stays inside; one that races, losing or doubling a term, moves an element by that
+    term, far outside on every bin that holds light."""
+    del crystal_on_device
+    built, spectra, powers = _twice(TWICE)
+    n_modes = built.problem.shape[0]
+    rounding = 2.0 * gamma(2 * n_modes)
+    worst = 0.0
+    pairs = [(spectra[0][name], spectra[1][name]) for name in spectra[0]]
+    pairs.append((powers[0], powers[1]))
+    for one, other in pairs:
+        first, second = np.asarray(one, float), np.asarray(other, float)
+        # Premise: the output holds light.
+        assert first.max() > 0.0
+        scale = np.maximum(np.abs(first), np.abs(second))
+        assert np.all(np.abs(first - second) <= rounding * scale)
+        held = scale > 0.0
+        worst = max(
+            worst, float(np.max(np.abs(first - second)[held] / scale[held])) / rounding
+        )
+    print(f"{TWICE} | evaluated twice: worst {worst:.3e} of the rounding")  # noqa: T201
