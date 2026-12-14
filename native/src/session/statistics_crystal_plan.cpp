@@ -208,12 +208,13 @@ std::vector<double> evaluate_crystal(GeneralState& state, const Plan& plan) {
     if (!evaluated(stat))
       refuse<std::invalid_argument>("statistic `", statistic_name(stat),
                                     "` is not evaluated on the crystal route");
-  // The state holds the weights to its own bins; the sums are finished over the plan's
-  // `n_omega`, which an unvalidated plan could set past them.
-  state.crystal_weights(plan.intensity_factor, plan.bin_weights);
+  // The sums are finished over the plan's `n_omega`, which an unvalidated plan could
+  // set past its weights: refused before the state holds any of the plan's weights.
   if (plan.n_omega != plan.bin_weights.size())
     refuse("a crystal statistics plan's n_omega = ", plan.n_omega, " is not its ",
            plan.bin_weights.size(), " bin weights' count");
+  // The state holds the weights to its own bins.
+  state.crystal_weights(plan.intensity_factor, plan.bin_weights);
   std::vector<double> packed;
   std::optional<CrystalSums> sums;
   for (const Stat stat : plan.outputs) {

@@ -520,7 +520,8 @@ void GeneralWorkspace::set_initial(const std::span<const Complex> field,
 }
 
 // A test entry: the loaded state replaced by `field` as given, not masked. A cached
-// derivative of the state it replaces is dropped.
+// derivative of the state it replaces is dropped; the stage caches and the account's
+// start powers are not, so no step may follow it before a new load.
 void GeneralWorkspace::overwrite_field(const std::span<const Complex> field) {
   require_loaded();
   require_extent(field.size(), problem_.n_columns() * problem_.dims.n_omega, "field");
