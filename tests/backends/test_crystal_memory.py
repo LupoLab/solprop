@@ -859,4 +859,6 @@ def test_a_device_build_s_check_counts_the_host_s_part_alone(monkeypatch):
     monkeypatch.setattr(crystal_route, "_memory_limit", lambda: held - 1)
     with pytest.raises(DriverError, match="counts the host's part alone") as refused:
         crystal_route._check_memory(space, grid, settings=settings)  # pyright: ignore[reportPrivateUsage]
-    assert f"({held} B)" in str(refused.value)
+    text = str(refused.value)
+    assert f"({held} B)" in text
+    assert f"({held} B) is held once the run is translated. The figure" in text

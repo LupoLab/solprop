@@ -1470,6 +1470,7 @@ def _check_memory(
             "as the temporal rules admit)"
         )
     left_out = _LEFT_OUT[settings.backend if memory.run else "device"]
+    march = " and the rest by the backend's march" if memory.run else ""
     msg = (
         f"the crystal run on backend={settings.backend!r} would hold at least "
         f"{_bytes_text(bound)} ({bound} B) on {_columns_text(space.n_columns)} x "
@@ -1478,8 +1479,7 @@ def _check_memory(
         f"{_bytes_text(limit)} ({limit} B; the least of the physical memory, the "
         f"control group's limit and the SLURM allocation); the largest rows: {rows}. "
         f"Of it, {_bytes_text(memory.total)} ({memory.total} B) is held once the run "
-        f"is translated and the rest by the backend's march. The figure is a lower "
-        f"bound ({left_out}): {remedy}"
+        f"is translated{march}. The figure is a lower bound ({left_out}): {remedy}"
     )
     raise DriverError(msg)
 
