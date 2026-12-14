@@ -410,6 +410,56 @@ def test_every_absorber_rung_runs_on_the_reference_and_the_absorbers_move_it(
         )
 
 
+def _without_temporal(problem):
+    """Return the problem with the temporal absorber and its split removed only."""
+    responses = dataclasses.replace(
+        problem.responses, temporal_absorber=None, temporal_absorber_fine=None
+    )
+    return dataclasses.replace(problem, responses=responses, split_crossing=None)
+
+
+def _without_collar(problem):
+    """Return the problem with the node rate zeroed only."""
+    geometry = problem.transform.geometry
+    assert geometry is not None
+    zeros = np.zeros_like(geometry.absorber_rate)
+    zeros.setflags(write=False)
+    transform = dataclasses.replace(
+        problem.transform, geometry=dataclasses.replace(geometry, absorber_rate=zeros)
+    )
+    return dataclasses.replace(
+        problem, route=dataclasses.replace(problem.route, transform=transform)
+    )
+
+
+@pytest.mark.parametrize(
+    "row", _absorber_rows(lambda case: case.absorber == "temporal" and case.collar)
+)
+def test_each_absorber_of_a_combined_row_moves_it_alone(row: Row, record_property):
+    """Either absorber of a collar and temporal row, alone off, moves it by DETECTION.
+
+    The row's own guard switches both off, so it passes with one of them inert; this
+    switches each off alone, the other kept, and compares at the ``steps`` rung.
+    Measured: the temporal absorber alone 1.76e9 to 2.52e9 bounds, the collar alone
+    6.30e7 to 8.14e7.
+    """
+    built = row.build()
+    problem = built.problem
+    # Premises: both absorbers are present.
+    geometry = problem.transform.geometry
+    assert problem.responses.temporal_absorber is not None
+    assert geometry is not None and np.any(geometry.absorber_rate)
+    switches = (("temporal", _without_temporal), ("collar", _without_collar))
+    for absorber, switch in switches:
+        other = dataclasses.replace(built, problem=switch(problem))
+        guard = _share(row, built, other, "steps")
+        record_property(f"{absorber} alone off", guard)
+        assert guard > DETECTION, (
+            f"switching the {absorber} absorber off alone moves the reference by "
+            f"{guard:.3g} bounds, not more than {DETECTION:g}"
+        )
+
+
 REMOVED = 4e-2
 """The least share of the launch energy the temporal absorber removes over a row's
 schedule (measured: 4.85e-2 to 7.30e-2)."""

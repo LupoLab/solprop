@@ -302,14 +302,17 @@ def _trial_bits(problem: PropagationProblem, request: RunRequest) -> list[bytes]
     return [np.ascontiguousarray(partials).tobytes(), *stages]
 
 
-def test_a_zero_rate_takes_the_plain_stage():
+def test_a_zero_rate_takes_the_plain_stage(monkeypatch):
     """A temporal rate of zero everywhere lowers to no absorber and keeps the bits.
 
     The line's temporal absorber with no temporal rate (its spectral collar is in D)
     against the same assembly with the rate and then every absorber removed
     (``crystal_rows.without_absorber``): one trial's stage rows and partials are the
-    same bits. With the rate, they are not.
+    same bits. With the rate, they are not. Equal bits need the same FFT plans in both
+    runs: a plan measured afresh may choose another exact algorithm, with other
+    rounding, so the plans are pinned (``SOLPROP_FFTW_PLAN=estimate``).
     """
+    monkeypatch.setenv("SOLPROP_FFTW_PLAN", "estimate")
     zero, request = _assembled_with(
         "line", steps=40, absorber=absorber(GRID, temporal=False)
     )
@@ -353,7 +356,7 @@ def _native_end(
 
 
 def test_an_in_stage_flag_with_a_zero_rate_is_the_march_without_an_absorber(
-    record_property,
+    monkeypatch, record_property
 ):
     """The in-stage term switched on with a rate of zero everywhere changes nothing.
 
@@ -361,10 +364,14 @@ def test_an_in_stage_flag_with_a_zero_rate_is_the_march_without_an_absorber(
     zeros: lowered, the flag ``crystal.temporal_in_stage`` is set, ``absorber.in_stage``
     too, and the fine rate is ``n_to`` zeros, so every stage takes the in-stage
     term's path and adds ``-0.5 * 0 * E``. Its march's end is native's end without an
-    absorber (``crystal_rows.without_absorber``) within ``field_bound(8)`` of the row
-    (measured: the same bits). The row's own rate moves native's end by more than a
+    absorber (``crystal_rows.without_absorber``) within ``field_bound(8)`` of the row,
+    and, the FFT plans pinned (``SOLPROP_FFTW_PLAN=estimate``) so that both marches
+    run the same plans, the same bits: the zero term adds exactly nothing. Unpinned, a
+    plan measured afresh may choose another exact algorithm with other rounding, so
+    equal bits would not follow. The row's own rate moves native's end by more than a
     thousand of that bound, so the path is live.
     """
+    monkeypatch.setenv("SOLPROP_FFTW_PLAN", "estimate")
     built = _row_named("line temporal in-stage").build()
     problem = built.problem
     responses = problem.responses
@@ -395,9 +402,9 @@ def test_an_in_stage_flag_with_a_zero_rate_is_the_march_without_an_absorber(
     record_property("measured", measured)
     record_property("bound", bound)
     record_property("guard", guard)
-    record_property("bit-identical", bool(np.array_equal(ours, without)))
     assert guard > DETECTION
     assert math.isfinite(measured) and measured <= bound
+    assert np.array_equal(ours, without)
 
 
 # -- the node chunk -------------------------------------------------------------------
@@ -412,6 +419,16 @@ CHUNKS = 3
 count over three, rounded up, nodes."""
 
 
+def _on_device() -> bool:
+    """Whether the installed native build executes on an accelerator."""
+    return solprop_native.build_info().device_backend != "none"
+
+
+@pytest.mark.skipif(
+    _on_device(),
+    reason="the host rule plans the chunk only on a CPU build: a device build's "
+    "automatic plan takes the device's rule, which may plan one chunk",
+)
 @pytest.mark.parametrize("name", CHUNK_ROWS)
 def test_an_automatic_chunk_of_several_passes_is_one_chunk_s_march(
     name: str, monkeypatch, record_property
@@ -423,9 +440,10 @@ def test_an_automatic_chunk_of_several_passes_is_one_chunk_s_march(
     ``ceil(n_nodes / 3)`` nodes' bytes (``node_chunk.crystal_node_bytes``) makes the
     same rule plan more than one chunk, still from the default (``node_chunk_source``
     ``"default"``, ``node_chunk_rule`` ``"host"``). The row's schedule in those
-    chunks ends within ``field_bound(steps)`` of the one-chunk march (measured: the
-    same bits in-stage and with the collar; under the split 7.2e-16 to 9.4e-16 of
-    the peak, varying between runs); switching every absorber off moves the
+    chunks ends within ``field_bound(steps)`` of the one-chunk march (measured: up to
+    1.1e-15 of the peak, varying between runs). Each chunk size is another batched
+    transform, whose plan, measured afresh in each process, may choose another exact
+    algorithm, so equal bits are not claimed. Switching every absorber off moves the
     reference's end by more than a thousand of that bound.
     """
     built = dataclasses.replace(_row_named(name).build(), options=None)
@@ -472,7 +490,6 @@ def test_an_automatic_chunk_of_several_passes_is_one_chunk_s_march(
     record_property("measured", measured)
     record_property("bound", bound)
     record_property("guard", guard)
-    record_property("bit-identical", bool(np.array_equal(chunked, whole)))
     assert guard > DETECTION
     assert math.isfinite(measured) and measured <= bound
 
@@ -543,10 +560,18 @@ def _reference_march(
     return _march(reference, problem, request), taken
 
 
+MODEL_MARGIN = 2.0
+"""The margin on the error model's step and norm departures (``tau``, ``nu``) and on
+the decisions' clearance. The model is the controller's own (``e = C h^5``) with a
+drift estimated from the reference's march; injecting a relative change into each
+attempt's norm in turn and summing the measured responses gives the true first-order
+worst case at up to 1.04 of ``tau`` (split march from ``L / 24``) and 1.00 (in-stage
+from ``L / 30``): two covers that."""
+
 FIRST_ORDER = 0.1
-"""The largest bound on an error norm's logarithmic departure the propagation of
-:func:`_step_departures` is taken to first order at: the terms it drops are at most
-this share of the ones it keeps."""
+"""The largest estimate of an error norm's logarithmic departure (``nu``, without
+:data:`MODEL_MARGIN`) the propagation of :func:`_step_departures` is taken to first
+order at: the terms it drops are then about this share of the ones it keeps."""
 
 
 def _step_departures(
@@ -556,18 +581,19 @@ def _step_departures(
     rounding: np.ndarray,
     drift: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, dict[str, float]]:
-    """Bound, to first order, how far another backend's steps and norms depart.
+    """Estimate, to first order, how far another backend's steps and norms depart.
 
     Replays the reference's decisions through its own controller functions
     (``rk_core``, ``landing``) and carries each attempt's departures as linear
     combinations of independent sources, two an attempt: its error constant's
     rounding (`rounding`) and its drift with the attempt's position (`drift` times the
-    bound on the position's departure). Returns, per attempt, the bound ``tau`` on
-    ``|log(dz' / dz)|`` of the executed step and ``nu`` on ``|log(e' / e)|`` of its
-    norm; and, per decision, the least ratio of its distance from its threshold, in
-    the logarithm, to the bound on its departure: ``"accept"`` (the norm against
-    one), ``"factor"`` (a factor against its clip) and ``"landing"`` (the gap to the
-    end against the capped step and the stretch).
+    estimate of the position's departure), under the controller's error model with
+    the drift estimated from the reference's march. Returns, per attempt, the
+    estimate ``tau`` of the worst ``|log(dz' / dz)|`` of the executed step and ``nu``
+    of the worst ``|log(e' / e)|`` of its norm; and, per decision, the least ratio of
+    its distance from its threshold, in the logarithm, to its departure's estimate:
+    ``"accept"`` (the norm against one), ``"factor"`` (a factor against its clip) and
+    ``"landing"`` (the gap to the end against the capped step and the stretch).
     """
     stepper = request.stepper
     policy = runge_kutta_policy(problem, stepper)
@@ -603,7 +629,11 @@ def _step_departures(
         constant = np.zeros(2 * count)
         constant[2 * k : 2 * k + 2] = 1.0
         stop = landing(z, proposal, targets)
-        assert stop.dz == march.dz[k], f"the replay's step {k} is not the march's"
+        # Premises: the replay's step is the march's, and the only landing is the
+        # end, the gap the step is measured from.
+        assert stop.dz == march.dz[k] and stop.z_target in (None, policy.z_end), (
+            f"the replay's step {k} is not the march's, or lands short of the end"
+        )
         capped = min(proposal, policy.dz_max)
         capped_departure = (
             proposal_departure if proposal < policy.dz_max else np.zeros(2 * count)
@@ -714,9 +744,10 @@ def check_adaptive_march(
     constant ``C_k = e_k / dz_k^(q + 1)``, ``q + 1 = 5`` the estimator's order plus
     one, the model the controller's equivalent norm and rejection factor rest on.
     Native's attempt also starts where its own steps put it, ``Delta z_k`` from the
-    reference's, which moves ``log C`` by at most ``sigma_k |Delta z_k|``, ``sigma_k``
-    the largest change of the reference's ``log C`` per metre over the three accepted
-    steps around the attempt.
+    reference's, which is taken to move ``log C`` by ``sigma_k |Delta z_k|``,
+    ``sigma_k`` the largest change of the reference's ``log C`` per metre over the
+    three accepted steps around the attempt: an estimate from the reference's march,
+    not a bound.
 
     **The controller's propagation**, in logarithms, where it is linear. Write ``p``
     for the proposal's departure, ``c_k`` for the constant's. The norm departs by
@@ -728,22 +759,35 @@ def check_adaptive_march(
     zero). The executed step is the proposal's, or on landing the gap to the end, which
     departs by ``-Delta z / gap``; ``Delta z`` sums the executed steps' departures. Each
     ``p`` is carried as a combination of the sources, so that the controller's own
-    damping is kept, and bounded by its coefficients' magnitudes times each source's
-    bound (:func:`_step_departures`): ``tau_k`` for the executed step, ``nu_k`` for
-    the norm. The terms dropped are second order: products of departures, and the
-    schedules' different truncation errors (a departure times a local error).
+    damping is kept, and sized by its coefficients' magnitudes times each source's
+    size (:func:`_step_departures`): ``tau_k`` for the executed step, ``nu_k`` for
+    the norm. These are the first-order worst case under the controller's error model,
+    with the drift estimated from the reference's march: an estimate, not a proven
+    bound. The terms dropped are second order: products of departures, and the
+    schedules' different truncation errors (a departure times a local error). Both are
+    used with :data:`MODEL_MARGIN`.
 
     **Premises, on the reference.** Every decision is clear of its threshold by more
-    than its departure's bound: each norm's logarithm by more than ``nu_k``, each
-    factor from its clip, each landing from the capped step and from its stretch, so
-    that no correct implementation can take another decision; every ``nu_k`` below
-    :data:`FIRST_ORDER`; at least one rejected step; the replay takes the march's
-    steps exactly.
+    than :data:`MODEL_MARGIN` times its departure's estimate: each norm's logarithm
+    from zero, each factor from its clip, each landing from the capped step and from
+    its stretch, so that a backend whose norms are within their bounds takes the same
+    decision under that model; every unmargined ``nu_k`` below :data:`FIRST_ORDER`;
+    at least one rejected step; the only landing is the end; the replay takes the
+    march's steps exactly.
 
-    **Assertions.** The same acceptances; each attempt's step within ``expm1(tau_k)``
-    and norm within ``expm1(nu_k)`` relative; the end within ``field_bound(attempts)``
-    of the reference's, each attempt at most seven evaluations. Switching the absorber
-    off moves the reference's end by more than a thousand of that bound.
+    **Assertions.** The same acceptances; each attempt's step within
+    ``expm1(MODEL_MARGIN tau_k)`` and norm within ``expm1(MODEL_MARGIN nu_k)``
+    relative. Where ``tau_k = 0`` (the first attempts, ``dz_init`` and its products
+    with a clipped constant factor) the step check is bit equality: both backends
+    form that step from the same input by the same correctly rounded products, so it
+    is exact by construction, a structural comparison. The end within
+    ``field_bound(attempts)`` of the reference's: the rounding bound of seven
+    evaluations an attempt along the reference's steps. It assumes the two backends'
+    steps agree as closely as they are measured to; it is not derived from ``tau``,
+    and is tighter than ``tau`` implies (a step departure ``x`` moves the end by
+    about ``5 x`` of that step's local error), so a backend using the whole step
+    tolerance could fail it without being wrong. Switching the absorber off moves the
+    reference's end by more than a thousand of that bound.
     """
     built = Built(problem, request, GRID)
     # Premises: adaptive, from no start-up rule, the PI rule of a lag of one, the
@@ -778,24 +822,27 @@ def check_adaptive_march(
     )
     record_property("attempts", len(attempts))
     record_property("rejected", rejected)
-    record_property("largest step bound", float(np.max(tau)))
-    record_property("largest norm bound", float(np.max(nu)))
+    record_property("largest step estimate", float(np.max(tau)))
+    record_property("largest norm estimate", float(np.max(nu)))
     for kind, ratio in clearance.items():
         record_property(f"{kind} clearance", ratio)
     assert rejected >= 1
     assert np.unique(theirs.dz[theirs.accepted]).size >= 2
-    assert float(np.max(nu)) < FIRST_ORDER, f"a norm's bound is {np.max(nu):.3g}"
-    assert all(ratio > 1.0 for ratio in clearance.values()), clearance
+    assert float(np.max(nu)) < FIRST_ORDER, f"a norm's estimate is {np.max(nu):.3g}"
+    assert all(ratio > MODEL_MARGIN for ratio in clearance.values()), clearance
     assert np.array_equal(ours.accepted, theirs.accepted)
     step_gap = np.abs(ours.dz / theirs.dz - 1.0)
     norm_gap = np.abs(ours.norm / theirs.norm - 1.0)
     moved = tau > 0.0
     record_property(
-        "step gap in bounds", float(np.max(step_gap[moved] / np.expm1(tau[moved])))
+        "step gap in bounds",
+        float(np.max(step_gap[moved] / np.expm1(MODEL_MARGIN * tau[moved]))),
     )
-    record_property("norm gap in bounds", float(np.max(norm_gap / np.expm1(nu))))
-    assert np.all(step_gap <= np.expm1(tau))
-    assert np.all(norm_gap <= np.expm1(nu))
+    record_property(
+        "norm gap in bounds", float(np.max(norm_gap / np.expm1(MODEL_MARGIN * nu)))
+    )
+    assert np.all(step_gap <= np.expm1(MODEL_MARGIN * tau))
+    assert np.all(norm_gap <= np.expm1(MODEL_MARGIN * nu))
     bound = crystal_rows.field_bound(len(attempts), built)
     off = _march(
         NumpyRefBackend(crystal_rows.without_absorber(problem), request),
@@ -1225,7 +1272,11 @@ OTHER_ADAPTIVE = [
         id="plane wave temporal in-stage",
         marks=pytest.mark.medium,
     ),
-    pytest.param("plane wave temporal split", id="plane wave temporal split"),
+    pytest.param(
+        "plane wave temporal split",
+        id="plane wave temporal split",
+        marks=pytest.mark.medium,
+    ),
 ]
 """The adaptive marches beside the line's temporal ones: the node collar alone on
 :data:`~backends.crystal_cases.COLLAR_LINE` from ``L`` (two steps rejected); the
@@ -1234,7 +1285,8 @@ temporal absorber in-stage on the 16 x 8 plane and on the plane wave from ``L / 
 norm); and split on the plane wave from ``L / 24`` (one rejected; from ``L`` its first
 norm bound is 2.4e244 of its norm, from ``L / 30`` none is rejected). Each test,
 assembly included, took 1.3 s (the collar), 9.4 s (the plane), 1.6 s and 0.8 s (the
-plane wave's) on one process: all but the last are medium."""
+plane wave's) on one process. Each is a functional check on a real short march, so
+each is medium."""
 
 
 @pytest.mark.parametrize("name", OTHER_ADAPTIVE)
