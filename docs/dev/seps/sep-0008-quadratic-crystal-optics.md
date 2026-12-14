@@ -13070,6 +13070,157 @@ reference before a native kernel existed: 36 killed, none marginal, 4 structural
 1 that moves nothing, the classes above. They were measured again after each change
 to the bounds, with no change of class.
 
+**Mutants on the finished part.** Sixty-one faults were planted on the integrated
+tree at c06e4a62, one at a time, in a separate copy of the tree: every fault of the
+four tables above and of their later additions, and six more that the tables do not
+hold, one of them planted on each backend. For each, the tree was checked clean, the
+fault applied, the build made again, and only the named tests run: the kernel's
+GoogleTest suite, the named Python tests and the catalogue's row as registered. The
+tree was then restored and checked clean, for all sixty-one. One planted patch had to
+be rewritten to compile: the column weight taken as 1 in the mask's sums left a
+variable unused, which the test build refuses, and was planted as the weight times
+zero plus one. "Bounds" is how far the named reading moved as a multiple of its
+bound, rounded down to two figures. No row states a threshold of its own, so the
+threshold is 1000 bounds throughout.
+
+| Class | Count | Members |
+|---|---|---|
+| Killed on a row: the registered row fails, by 1000 bounds or more at a finite reading | 39 | thirteen of the time-domain statistics, nine on the axis and of the magnetic map, eight at the nodes and of the widths, nine of the mask |
+| Killed on a row with a width that is not finite on native alone | 2 | no transverse transform; $n_x$ and $n_y$ swapped in the synthesis |
+| Killed by a named test, with no row run | 14 | the seven later additions to the kernels' tables and the seven plantings of the six further faults |
+| Structural: the row passes and the named test fails | 5 | below |
+| Moves nothing, as claimed | 1 | the forward temporal transform |
+| Surviving | 0 | |
+| Left unplanted | 0 | |
+
+- *The two without a factor.* With no transverse transform, and with $n_x$ and $n_y$
+  swapped, native's width is not finite where the reference's is. The ladder reads a
+  NaN on one side as an infinite departure and stops, so it gives no factor at the
+  statistic the reference's figure is for (7.7e12 and 2.5e9 there).
+- *The smallest kills on a row:* the peak over time taken before the column sum,
+  7.8e4 bounds; the forward transverse transform, 8.1e4; the second moment about the
+  window's centre, 1.3e5.
+- *The five structural faults.* Each row passes with the small figure on the
+  statistic the fault touches, and each named test fails.
+
+| Fault | Row | Figure on the touched statistic (largest over every reading of the row) | Reference's figure | Fails |
+|---|---|---|---|---|
+| On-axis weights conjugated | line split | 4.9e-5, launch, `on_axis_spectrum` (0.019) | 9.9e-5 | `CrystalRealSpace.TheAxisWeightsAreNotConjugated` and the axis rows' hand values |
+| On-axis spectrum with the interior density at every bin | plane wave | 8e-5, launch, `on_axis_intensity` (0.015) | 8e-5 | `CrystalRealSpace.TheOnAxisSpectrumWeighsTheEndBinsByTheBinWeights` |
+| The fluence taken on the fine time step | 9 × 12 | 0, launch, `fwhm_r`, the larger of the two widths (0.018) | 8e-5 | the test of the fluence the widths read, and eight kernel tests |
+| The fluence without $K$ | 9 × 12 | 8.7e-9, launch, `fwhm_r` (0.018) | – | the same test, and three kernel tests |
+| The peak read at the node of largest fluence | 9 × 12 | 5.2e-8, steps, `peak_intensity` (0.018) | 8e-5 | `CrystalRealSpace.ThePeakIsTakenOverEveryNode` |
+
+  The last three were run on the 9 × 12 row, where the reference's table has the
+  plane-wave row: the plane wave has no widths and one node, so a pass there would
+  say nothing of these faults.
+- *The forward temporal transform:* the row and the time-domain suite pass, with
+  1.8e-4 at the launch on `peak_power_window`, the clean residual, against the
+  reference's 1.3e-4.
+
+The faults killed on a row, with the reading that failed, native's factor and the
+reference's figure.
+
+| Fault | Row, rung, statistic | Native | Reference |
+|---|---|---|---|
+| A real-signal product in the flux | line split, launch, `peak_power_window` | 2.4e11 | 2.4e11 |
+| The free-space closure in the magnetic map | plane wave, launch, `on_axis_spectrum` | 2.0e12 | 2.0e12 |
+| $k_z$ without $\beta_1\omega$ | plane wave, launch, `on_axis_spectrum` | 5.1e12 | 5.1e12 |
+| $H_x$ and $H_y$ swapped in the map | plane wave, launch, `on_axis_spectrum` | 5.9e12 | 5.9e12 |
+| $H_x$ and $H_y$ swapped in the time-domain pack alone | plane wave, launch, `peak_power_window` | 2.2e11 | 5.9e12 on `on_axis_spectrum`, which this planting does not touch (below) |
+| $\mathbf q$ negated in the magnetic map | line split, launch, `peak_power_window` | 1.2e7 | 1.2e7 |
+| Interior bins not doubled | line split, launch, `peak_power_window` | 1.8e11 | 1.8e11 |
+| The pack scaled by the fine count | plane wave, launch, `peak_power_window` | 2.1e11 | 2.1e11 |
+| A window closed at its upper edge | line split, launch, `peak_power_window` | 1.4e11 | 1.4e11 |
+| A window's gate shifted one bin | plane wave, launch, `peak_power_window` | 1.4e11 | 1.6e11 |
+| The branches swapped | line split, launch, `peak_power` | 1.2e11 | 1.5e11 on `peak_power_window`, inside its bound on native |
+| An $E_yH_x$ term added | line split, launch, `peak_power_window` | 2.5e11 | 2.5e11 |
+| An unconjugated product in the flux | plane wave, launch, `peak_power_total` | 5.2e10 | 5.2e10 |
+| The total as the peak of the sum of the branch rows | 37 × 42, steps, `peak_power_total` | 5.4e5 | 5.4e5 |
+| The column weight taken as 1 | 37 × 42, launch, `peak_power_window` | 1.4e24 | 1.4e24 |
+| The analytic flux for the total | 37 × 42, steps, `peak_power_total` | 5.3e5 | 5.3e5 |
+| The peak over time taken before the column sum | 37 × 42, steps, `peak_power_total` | 7.8e4 | 7.7e4 |
+| The axis taken as node 0 | line driver, launch, `on_axis_spectrum` | 2.6e11 | 2.6e11 |
+| The axis taken as the nearest node | 9 × 12, launch, `on_axis_spectrum` | 1.0e10 | 1.0e10 |
+| The maximum over time per pair, then summed, on the axis | plane wave, steps, `on_axis_intensity` | 8.6e7 | 8.6e7 |
+| A real-signal product on the axis | plane wave, launch, `on_axis_intensity` | 4.8e10 | 4.8e10 |
+| The closure rows taken as the field rows | plane wave, launch, `on_axis_spectrum` | 2.0e12 | 2.0e12 |
+| The forward transverse transform | 9 × 12, launch, `fwhm_r` | 8.1e4 | 8.1e4 |
+| The transverse scale as its square root | 37 × 42, launch, `peak_intensity` | 2.3e12 | 2.3e12 |
+| The second moment about the window's centre | 37 × 42, launch, `beam_radius` | 1.3e5 | 7.1e4 |
+| The $1/e^2$ and half-maximum levels swapped | line split, launch, `fwhm_r` | 2.8e8 | 2.8e8 |
+| The second moment's factor dropped | line split, launch, `beam_radius` | 1.1e8 | 1.1e8 |
+| A real-signal product at the nodes | plane wave, launch, `peak_intensity` | 2.6e10 | 4.8e10 on `on_axis_intensity`, inside its bound on native |
+| The free-space closure at the nodes alone | plane wave, launch, `peak_intensity` | 4.0e10 | 2.0e12 on `on_axis_spectrum`, which this planting does not touch (below) |
+| The peak over time per pair, then summed, at the nodes | 37 × 42, steps, `peak_intensity` | 7.4e5; the launch passes | 3.3e8 at the launch, of another fault (below) |
+| Below and above weighted by the column weight | off-mask, launch, `mask_shares` | 2.8e8 | 2.8e8 |
+| Interior fine bins weighted 1 | plane wave, launch, `mask_shares` | 4.3e8 | 4.3e8 |
+| The zero bin left out of below | plane wave, launch, `mask_shares` | 4.5e8 | 4.5e8 |
+| Above stopped at the coarse grid's top | off-mask, launch, `mask_shares` | 6.3e7 | 6.3e7 |
+| On and off split by the band, not the mask | off-mask, launch, `mask_shares` | 9.6e7 | 9.6e7 |
+| The in-band sums per node, before the transverse transform | off-mask, launch, `mask_shares` | 7.7e7 | 7.7e7 |
+| The temporal window left out | line split, launch, `mask_shares` | 3.6e6 | 3.6e6 |
+| The ratios taken to the total | plane wave, launch, `mask_shares` | 1.0e9 | 1.0e9 |
+| The highest active bin counted above | line split, launch, `mask_shares` | 3.7e6 | 3.6e6 |
+
+*The rule of acceptance, and the three cases under the reference's headline figure.*
+A killed fault is to fail its row by 1000 bounds or more and by at least a tenth of
+the reference's figure for the same fault. Every fault killed on a row meets the
+first. Three plantings fall under a tenth of the figure the reference's table gives,
+which is for another statistic or another fault; each was then measured on the
+reference at the statistic the planting moves.
+
+| Planting | Row | Statistic, rung | Reference | Native | Native over reference |
+|---|---|---|---|---|---|
+| $H_x$ and $H_y$ swapped in the time-domain pack alone | plane wave | `peak_power_window`, launch | 2.26e11 | 2.26e11 | 1.00 |
+| | | `peak_power_window`, steps | 4.53e10 | 4.53e10 | 1.00 |
+| | | `peak_power`, launch and steps | 1.34e11 and 4.88e9 | 1.34e11 and 4.88e9 | 1.00 |
+| | | `peak_power_total`, launch and steps | 1.02e11 and 8.2e8 | 1.02e11 and 8.2e8 | 1.00 |
+| The free-space closure at the nodes alone | plane wave | `peak_intensity`, launch | 4.02e10 | 4.02e10 | 1.00 |
+| | | `peak_intensity`, steps | 1.62e9 | 1.62e9 | 1.00 |
+| The peak over time per pair, then summed, at the nodes | 37 × 42 | `peak_intensity`, launch | 3.32e8 | under 1 (the row passes there) | another fault |
+| | | `peak_intensity`, steps | 2.61e7 | 7.47e5 | 0.029, another fault |
+
+- The first two are met at a ratio of 1.00 on every statistic the planting moves.
+  The planting in the map and the one on the axis rows reach the headline figures
+  (5.9e12 and 2.0e12).
+- *The third is a different fault from the reference's emulation.* The reference's
+  emulation takes each pair's maximum over every node and time and then sums the two,
+  so the two maxima can come from different nodes; it also applies the same to
+  `on_axis_intensity`. The native planting takes, at each node, the sum of the two
+  pairs' maxima over time, and then the largest node. Computed in the reference's
+  arithmetic on the 37 × 42 row's states, the native form moves `peak_intensity` by
+  0 at the launch, where within any one node the two pairs peak at the same sample,
+  and by 7.47e5 bounds after the steps. Native moves by exactly that: under 1 at the
+  launch and 7.47e5 after the steps, a ratio of 1.00 against the same fault. The
+  reference's variant, with the maxima from different nodes, has not been planted on
+  native (*Not done and not covered*). On the axis the fault of the same name is
+  carried at 8.6e7 on the plane wave.
+
+*The faults killed by a named test alone.*
+
+| Fault | Killed by |
+|---|---|
+| A row's maximum taken without regard to a NaN | `CrystalTimeDomain.ANaNInARowIsItsMaximum` |
+| Rows no bind planned left at zero | `CrystalTimeDomain.ARowNoBindPlannedReadsNaN` |
+| A later bind of other windows accepted | `CrystalTimeDomain.ALaterBindOfOtherWindowsIsRefused` |
+| The fourth volume transformed forward | `CrystalRealSpace.TheFourthVolumeRunsBackward` |
+| A line's fluence budget from the largest fluence | `CrystalRealSpace.TheLineBudgetIsTheLargestMagnitudes` |
+| The two entries of `beam_radius` swapped | `CrystalRealSpace.ALineGaussianHasTheHandWidthsInOrder` and `NoRingFitsAtACornerAndTheSecondMomentStays` |
+| `fwhm_r` read as the $1/e^2$ radius | `CrystalRealSpace.ALineGaussianHasTheHandWidthsInOrder` |
+| The warning's once-a-run flag not reset: on the reference at a load, on native carried across sessions | `test_a_second_run_on_one_backend_warns_again`, each backend's own case |
+| `mask_shares` delivered when not asked | `test_the_warning_alone_evaluates_the_diagnostic_and_delivers_no_statistic` and `test_a_driver_level_without_mask_shares_diagnoses_for_the_warning_alone` |
+| A mask pass with no level and no name | `test_no_level_and_no_name_runs_no_mask_pass` |
+| The widths' count of rounding terms without the column count | `test_a_fluence_below_minus_the_budget_is_refused_as_the_reference_refuses_it` |
+| The scratch not rewritten by the next stage after a node pass | `test_asking_for_the_node_statistics_changes_no_field_bit` |
+| The route falling back to `numpy_ref` for a backend left at `"auto"` | the three cases of `test_an_unnamed_backend_is_refused_by_name_for_what_native_lacks` for a backend left at `"auto"` |
+
+The last six are the further faults. One of them, the scratch not rewritten by the
+next stage, is the campaign's own reading of what to plant: no buffer the node pass
+writes is read by a stage before the stage rewrites it, so the planting makes the
+next stage skip its input once after a node pass and read what the pass left. If
+another fault was meant by that name, it is not planted.
+
 **Other routes are unchanged, bit for bit.** The first part's check of 38 cases of the
 other routes passed after each piece that changed native code, and last on the build
 of c06e4a62: every case bit-identical and every earlier ledger row unchanged. The
@@ -13204,6 +13355,10 @@ not §6.10's count of lines of code; no count of code lines was made for this pa
     built.
 - **Not covered by this part's evidence:**
   - The device's memory check end to end on a device.
+  - The reference's form of "the peak over time per pair, then summed" at the nodes,
+    with the two pairs' maxima taken from different nodes, has not been planted on
+    native. The form planted takes both maxima at one node and is a smaller fault
+    (*Mutants on the finished part*).
   - A statistic that overflows from a finite state (*Findings*, 3).
   - A column weight that is not uniform: the mask kernel refuses it, and the route's
     validation admits none.
