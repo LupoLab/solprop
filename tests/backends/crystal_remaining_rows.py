@@ -25,8 +25,9 @@ takes keyword switches that change one line, which the fault table of
 reference to rounding (``test_crystal_remaining_reference.py``).
 
 **The rules** (:func:`remaining_rule`): every statistic absolutely, the largest over
-the states the reference's march reads, each form derived in its function's
-docstring; ``mask_shares`` with one bound per ratio.
+the states the reference's march reads (the launch alone under the launch rung's
+field bound), each form derived in its function's docstring; ``mask_shares`` with one
+bound per ratio.
 
 **The off-mask row** (:func:`off_mask_built`) is the existing off-mask line problem
 (``crystal_cases.make_crystal_problem("line", off_mask=True)``) launched from a white
@@ -702,16 +703,18 @@ def real_bounds(  # noqa: PLR0915 - the derivation's terms in its order
     on-axis interpolant (``|on_axis_c| = 1/N``); native's ``F_H`` adds ``gamma(8)
     max|a| (Z0 / N) sum r(|F_H|)`` (:func:`time_bounds`). Rounding: the temporal
     transforms move a node's signal by ``tau ||z||_2`` over its time samples, ``tau =
-    6 x 32 eps (ceil log2 n_t + ceil log2 N)``: the reference's three temporal levels
+    6 x 32 eps (ceil log2 n_t + ceil log2 n_x + ceil log2 n_y)``: the reference's
+    three temporal levels
     and native's one, and two transverse transforms (the reference's and native's),
     counted on every level; the transverse transform's error is bounded in norm over
     the nodes at each bin, so at one node it adds ``tau (1/n_t) sum_b f_b ||X_b|| /
     sqrt(N)``, ``||X_b||`` the pair's 2-norm over the columns (Parseval with numpy's
     ``1/N``). The on-axis contraction (a sum of ``N`` products) adds ``gamma(2 (N +
-    4))`` (both evaluations, as every rounding count here)
-    (1/n_t) sum_b f_b sum_c |on_axis_c| |X_cb|`` in place of the transverse term.
+    4)) (1/n_t) sum_b f_b sum_c |on_axis_c| |X_cb|`` in place of the transverse term
+    (both evaluations: every rounding count below is doubled in its argument, but
+    native's ``F_H`` term, which is native's alone).
     Then ``I = K sum_p Re(E_p G_p*)`` moves by at most ``K sum_p (|E_p| dG_p + |G_p|
-    dE_p + dE_p dG_p)``, plus its own rounding ``gamma(8) K sum_p |E_p| |G_p|``; the
+    dE_p + dE_p dG_p)``, plus its own rounding ``gamma(16) K sum_p |E_p| |G_p|``; the
     peak by the largest of that over the nodes and time (``peak_intensity``) or over
     time at the axis (``on_axis_intensity``).
 
@@ -724,8 +727,7 @@ def real_bounds(  # noqa: PLR0915 - the derivation's terms in its order
 
     The fluence ``F = max(dt sum_t I, 0)`` moves at a node by at most ``dt sum_t`` of
     the intensity's movement there, plus the time sum's rounding ``gamma(2 (n_t + 8)) K
-    dt
-    sum_t sum_p |E_p| |G_p|``; the largest over the nodes is what
+    dt sum_t sum_p |E_p| |G_p|``; the largest over the nodes is what
     :func:`width_bounds` reads. On the plane wave the one column is the axis and the
     peak intensity is ``peak_power_total`` on the reference: its bound is the larger of
     the two forms (:func:`remaining_bounds`).
@@ -741,7 +743,7 @@ def real_bounds(  # noqa: PLR0915 - the derivation's terms in its order
     largest = float(np.abs(state).max())
     spread = field_bound * largest
     factor = doubling(grid.n_omega)
-    tau = 6 * 32 * EPS * (math.ceil(math.log2(n_t)) + math.ceil(math.log2(max(n, 2))))
+    tau = 6 * 32 * EPS * (math.ceil(math.log2(n_t)) + _transverse_levels(built))
     field, closure = pairs(built, state)
     # The field movement of each pair at any point, and per bin (the spectrum's).
     rows_e = (electric[:, 0], electric[:, 1])
@@ -779,7 +781,7 @@ def real_bounds(  # noqa: PLR0915 - the derivation's terms in its order
         for p in (0, 1)
     )
     axis_scale = K * sum(np.abs(za[p]) * np.abs(zc[p]) for p in (0, 1))
-    bounds = {"on_axis_intensity": float(np.max(axis_form + gamma(8) * axis_scale))}
+    bounds = {"on_axis_intensity": float(np.max(axis_form + gamma(16) * axis_scale))}
     w_b = energy_weights(grid.n_omega, grid.dt, kind="field") / grid.d_omega
     spectrum = (
         K
@@ -819,7 +821,7 @@ def real_bounds(  # noqa: PLR0915 - the derivation's terms in its order
         for p in (0, 1)
     )
     magnitude = K * np.sum(np.abs(ze) * np.abs(zg), axis=1)  # (node, t)
-    bounds["peak_intensity"] = float(np.max(moved + gamma(8) * magnitude))
+    bounds["peak_intensity"] = float(np.max(moved + gamma(16) * magnitude))
     intensity = K * np.sum(np.real(ze * np.conj(zg)), axis=1)
     fluence = np.maximum(grid.dt * np.sum(intensity, axis=-1), 0.0)
     fluence_moved = float(
@@ -849,9 +851,8 @@ def width_bounds(  # noqa: PLR0915 - the derivation's terms in its order
     ``w' / w`` lies within ``sqrt((1 -/+ A) / (1 +/- B))``, ``B = d N / M0``, so
     ``|dw| / w <= max(sqrt((1 + A) / (1 - B)) - 1, 1 - sqrt((1 - A) / (1 + B)))``, both
     sides taken (the lower exceeds ``(A + B) / (2 (1 - B))`` when ``A > 7 B``). The
-    centroid ``c = sum s r / M0`` moves by at most ``delta = d sum
-    |r
-    - c| / (M0 - d N)``.
+    centroid ``c = sum s r / M0`` moves by at most ``delta = d sum |r - c| / (M0 - d
+    N)``.
 
     **Threshold radii.** The normalised fluence moves by at most ``2 d / (1 - d)`` at a
     node (its value and its maximum), its bilinear (line: linear) interpolant by as
@@ -1028,6 +1029,13 @@ class MaskBounds(NamedTuple):
     sums: Sums
 
 
+def _transverse_levels(built: Built) -> int:
+    """The transverse transform's FFT levels, per axis: ``ceil log2 n_x + ceil log2
+    n_y`` (0 on the plane wave), as ``crystal_rows.per_evaluation`` counts them."""
+    n_x, n_y = crystal_rows.transverse_shape(built.problem)
+    return math.ceil(math.log2(n_x)) + math.ceil(math.log2(n_y))
+
+
 def mask_bounds(built: Built, state: np.ndarray, field_bound: float) -> MaskBounds:
     """Return the mask diagnostic's bound at one state, dimensionless.
 
@@ -1052,13 +1060,16 @@ def mask_bounds(built: Built, state: np.ndarray, field_bound: float) -> MaskBoun
 
     **Rounding.** The pass's transforms err in norm, on each backend, by at most ``32
     eps`` per level relative to the norm transformed (``tau = 2 x 32 eps (ceil log2
-    n_to + ceil log2 N)`` for one synthesis and its inverse on both backends). Into the
+    n_to + ceil log2 n_x + ceil log2 n_y)`` for one synthesis and its inverse on both
+    backends; the transverse levels per axis, as ``crystal_rows.per_evaluation``
+    counts them). Into the
     polarisation: the synthesised field errs by ``||dE|| <= tau ||E||``, and pointwise
-    ``|dP| <= (2 c2 E + 9 c3 E^2) |dE|`` to first order (``c2``, ``c3`` as above; the
-    cubic's gradient ``eps0 |chi3| (2 E E^T + E.E)`` has a row sum of at most ``3
-    sqrt(3) eps0 |chi3| E^2 <= c3 E^2 sqrt(3)`` per component, taken as ``9 c3 E^2``,
-    a conservative form), so ``||dP_in|| <= G tau ||E||`` with ``G = 2 c2
-    E + 9 c3 E^2`` and ``||E|| <= n_to sqrt(3 sum w_node) E`` (the volume norm of a
+    each component moves by at most ``(2 c2 E + 3 c3 E^2) max_l |dE_l|`` to first
+    order (``c2``, ``c3`` as above, ``E`` the per-component sup: the cubic's gradient
+    ``eps0 chi3 (2 E_k E_l + delta_kl E.E)`` has a row sum of at most ``eps0 |chi3| (2
+    E 3 E + 3 E^2) = 3 c3 E^2``), and ``max_l |dE_l|`` is at most the sample's 2-norm,
+    so over the three components ``||dP_in|| <= G tau ||E||`` with ``G = sqrt(3) (2 c2
+    E + 3 c3 E^2)`` and ``||E|| <= n_to sqrt(3 sum w_node) E`` (the volume norm of a
     field bounded by ``E``). Out of it: the fine forward and transverse forward
     transforms err by ``tau sqrt(T)``, ``T`` the four sums together (``||P||^2 = T``).
     Both are added to ``sqrt(D)``. Each class sum is a reduction of at most ``m = 3 N
@@ -1094,9 +1105,9 @@ def mask_bounds(built: Built, state: np.ndarray, field_bound: float) -> MaskBoun
     node_sum = float(np.sum(node_weights)) * (n if node_weights.size == 1 else 1)
     volume = p._n_to**2 * 3 * node_sum * pointwise**2
     sums = mask_sums(built, state, source=p)
-    levels = math.ceil(math.log2(p._n_to)) + math.ceil(math.log2(max(n, 2)))
+    levels = math.ceil(math.log2(p._n_to)) + _transverse_levels(built)
     tau = 2 * 32 * EPS * levels
-    gradient = 2 * c2 * largest + 9 * c3 * largest**2
+    gradient = math.sqrt(3.0) * (2 * c2 * largest + 3 * c3 * largest**2)
     field_norm = p._n_to * math.sqrt(3 * node_sum) * largest
     perturbation = (
         math.sqrt(volume) + gradient * tau * field_norm + tau * math.sqrt(sums.total)
@@ -1155,11 +1166,11 @@ def remaining_bounds(built: Built, field_bound: float) -> dict[str, float]:
     step's finished state, :func:`crystal_statistics_rows.reference_states`), so that
     it holds at the end of the steps and every saved plane; under the launch rung's
     field bound (no step), which only the launch is compared under, the launch state's
-    alone. Measured once
-    per field bound and kept in ``built.readings``. On the plane wave the one column
-    is the axis and ``peak_intensity`` is ``peak_power_total`` on the reference: the
-    three take the largest of their forms. ``mask_shares``'s per-ratio bounds, the
-    largest over the states ratio by ratio, are :func:`remaining_element_bounds`.
+    alone. Measured once per field bound and kept in ``built.readings``. On the plane
+    wave the one column is the axis and ``peak_intensity`` is ``peak_power_total`` on
+    the reference: the three take the largest of their forms. ``mask_shares``'s
+    per-ratio bounds, the largest over the states ratio by ratio, are
+    :func:`remaining_element_bounds`.
 
     The cache is keyed by the field bound alone: the states are the row's own
     reference states, themselves cached on `built`, so a key cannot meet other states.
@@ -1332,7 +1343,8 @@ def off_mask_built() -> Built:
 BOUND_NOTE = (
     "Field rungs: the crystal rows' bound (crystal_rows.field_bound) at the row's own "
     "step count. Statistics: absolute, each from its rung's field bound "
-    "(remaining_rule), the largest over the reference's states: a sup movement of "
+    "(remaining_rule), the largest over the states that rung compares (the launch "
+    "alone at the launch rung, else the launch and every step): a sup movement of "
     "each analytic signal, e r(T) with r(T) = (1/n_t) sum f_b |T_b| (over N at the "
     "nodes and the axis), plus 32 eps per transform level in norm and native's F_H "
     "rounding, carried through Re(E H*) to the peak; the per-bin form for the "

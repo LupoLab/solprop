@@ -143,6 +143,11 @@ def test_per_element_bounds_of_another_shape_are_refused():
         pytest.param({"absolute": False}, id="not absolute"),
         pytest.param({"bound": 2.0}, id="not the largest"),
         pytest.param({"bounds": np.array([1.0, 0.0])}, id="a zero bound"),
+        pytest.param({"bounds": np.array([1.0, -1.0])}, id="a negative bound"),
+        pytest.param({"bounds": np.array([1.0, math.nan])}, id="a NaN bound"),
+        pytest.param(
+            {"bound": math.inf, "bounds": np.array([1.0, math.inf])}, id="an infinite"
+        ),
     ],
 )
 def test_inconsistent_per_element_bounds_are_refused(changes):
@@ -450,7 +455,7 @@ def test_the_end_bins_weigh_otherwise_than_the_density():
     # Unit amplitude at bin n_omega - 1: the on-axis spectrum's weight there is
     # w_b / d_omega = dt^2 / (2 pi), a quarter of the density 2 dt^2 / pi that every
     # interior bin carries; measured 4.2e14 roundings (gamma(8)) apart, on the
-    # crystal grid every row shares.
+    # crystal grid of the line and Cartesian rows (the plane wave has its own).
     grid = GRID
     weights = fourier.energy_weights(grid.n_omega, grid.dt, kind="field")
     d_omega = 2.0 * math.pi / (grid.n_t * grid.dt)
@@ -485,8 +490,8 @@ def _rounding(built: Built, state: np.ndarray) -> remaining.MaskBounds:
 )
 def test_the_white_state_s_share_off_the_mask_is_far_above_rounding(switch):
     # The off-mask row's white state: its ratios split by the band and not the mask
-    # (measured: 2.5e8 roundings away), or summed per node before the transverse
-    # transform (2.0e8), against the mask bound with no field movement.
+    # (measured: 1.5e8 roundings away), or summed per node before the transverse
+    # transform (1.2e8), against the mask bound with no field movement.
     built = _built(OFF_MASK)
     state = remaining.off_mask_state()
     bounds = _rounding(built, state)
@@ -497,7 +502,7 @@ def test_the_white_state_s_share_off_the_mask_is_far_above_rounding(switch):
 
 def test_the_temporal_window_moves_the_white_state_s_shares():
     # The white state's polarisation fills the window to its edges: the ratios with
-    # the fine window and under flat_window differ by 1.3e7 roundings (measured).
+    # the fine window and under flat_window differ by 7.4e6 roundings (measured).
     built = _built(OFF_MASK)
     state = remaining.off_mask_state()
     bounds = _rounding(built, state)
@@ -512,7 +517,7 @@ def test_the_temporal_window_moves_the_white_state_s_shares():
 def test_the_highest_active_bin_is_in_band_on_a_kerr_plane_wave():
     # Unit amplitude at the highest active bin of a Kerr-only plane wave: its
     # polarisation there is in band and on the mask (0.85 of the total, measured);
-    # counted above, the ratios move by 1.7e10 roundings.
+    # counted above, the ratios move by 3.3e10 roundings.
     built = crystal_rows.built(crystal_rows.variant("plane_wave", "kerr"))
     state = remaining.highest_bin_state(built)
     bounds = _rounding(built, state)
@@ -595,18 +600,29 @@ def test_a_fluence_negative_beyond_its_budget_has_no_width():
     )
 
 
+REFUSING = ("k_z without the frame's beta1 omega", "H_x and H_y swapped")
+
+
 @pytest.mark.medium
-@pytest.mark.parametrize(
-    "fault", [fault for fault in faults.REMAINING_FAULTS if fault.refuses_widths]
-)
-def test_a_fault_marked_refusing_makes_the_reference_refuse_the_widths(fault):
-    # The line driver row at the launch: the reference refuses the widths under the
-    # fault (its fluence negative beyond the budget).
+@pytest.mark.parametrize("name", REFUSING)
+def test_a_fault_marked_refusing_makes_the_reference_refuse_the_widths(name):
+    # The line driver row at the launch: under the fault the reference refuses the
+    # widths for a fluence negative beyond its budget, and the table marks it so.
+    assert BY_NAME[name].refuses_widths
     built = _built(LINES[0])
     fired = faults.Fired()
-    replacements = faults._remaining_faults()[fault.name](built, fired)
-    with faults.remaining_patched(replacements), pytest.raises(BackendError):
+    replacements = faults._remaining_faults()[name](built, fired)
+    with (
+        faults.remaining_patched(replacements),
+        pytest.raises(BackendError, match="nonnegative fluence profile"),
+    ):
         faults.remaining_collect(built, _states(built)["launch"])
+    assert fired.calls > 0
+
+
+def test_only_the_named_faults_are_marked_refusing():
+    marked = {fault.name for fault in faults.REMAINING_FAULTS if fault.refuses_widths}
+    assert marked == set(REFUSING)
 
 
 @pytest.mark.medium
@@ -624,3 +640,57 @@ def test_a_width_fault_not_marked_refusing_gives_a_nan(name):
         found = faults.remaining_collect(built, _states(built)["launch"])
     widths = np.concatenate([np.ravel(found[w]) for w in remaining.WIDTHS])
     assert np.any(np.isnan(widths))
+
+
+def _line_fluence(outward, tilt: float = 1e-3) -> np.ndarray:
+    """A fluence on the off-mask line's 16 nodes: `outward` from the centre on both
+    sides, tilted by ``1 + tilt x / x_max`` so that the centroid leaves the window's
+    centre (where the ring count sits on an integer)."""
+    x = np.asarray(_line_geometry().axes[0], float)
+    values = np.asarray(outward, float)
+    return np.concatenate([values[::-1], values]) * (1.0 + tilt * x / x[-1])
+
+
+@pytest.mark.parametrize(
+    ("outward", "moved", "tilt", "message"),
+    [
+        pytest.param([1.0] * 8, 1e-6, 1e-3, "no 1/e\\^2 crossing", id="no crossing"),
+        pytest.param(
+            [0.14, 1, 1, 1, 0.1, 0, 0, 0],
+            1e-3,
+            1e-3,
+            "a ring before",
+            id="axis at the level",
+        ),
+        pytest.param(
+            [1, 1, 1, 1, 1, 1, 0.2, 0.07],
+            1e-4,
+            1e-3,
+            "last interval",
+            id="last interval",
+        ),
+        pytest.param(
+            [1, 1, 1, 1, 0.05, 0.06, 0.07, 0.08],
+            1e-6,
+            1e-3,
+            "does not fall",
+            id="rising",
+        ),
+        pytest.param(
+            [1, 0.9, 0.6, 0.3, 0.1, 0.1, 0.1, 0.1], 1e-6, 0.0, "beyond", id="flat"
+        ),
+        pytest.param(
+            [1, 1, 1, 1, 1, 1, 1, 0.1], 1e-6, 0.0, "number of rings", id="ring count"
+        ),
+    ],
+)
+def test_each_width_premise_raises_by_name(outward, moved, tilt, message):
+    # Synthetic profiles on the off-mask line (16 nodes, rings at half the spacing),
+    # each breaking one premise of the crossing bound; a smooth profile passes.
+    built = _built(OFF_MASK)
+    with pytest.raises(remaining.WidthPremiseError, match=message):
+        remaining.width_bounds(built, _line_fluence(outward, tilt), moved, "synthetic")
+    smooth = _line_fluence([1, 0.9, 0.6, 0.3, 0.1, 0.03, 0.01, 0.001])
+    assert set(remaining.width_bounds(built, smooth, 1e-6, "synthetic")) == set(
+        remaining.WIDTHS
+    )

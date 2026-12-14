@@ -2509,7 +2509,7 @@ REMAINING_FAULTS: tuple[RemainingFault, ...] = (
         "killed",
         "crystal plane wave remaining statistics n_to/n_t 4",
         "launch peak_power_total",
-        4.9e10,
+        5.2e10,
         sites=("_time_domain",),
     ),
     RemainingFault(
@@ -2551,7 +2551,7 @@ REMAINING_FAULTS: tuple[RemainingFault, ...] = (
         "killed",
         "crystal cartesian 9x12 remaining statistics",
         "launch fwhm_r",
-        8.2e04,
+        8.1e04,
         sites=("_real_space",),
     ),
     RemainingFault(
@@ -2592,7 +2592,7 @@ REMAINING_FAULTS: tuple[RemainingFault, ...] = (
         "structural",
         "crystal plane wave remaining statistics n_to/n_t 4",
         "launch on_axis_intensity",
-        7.5e-05,
+        8e-05,
         "test_the_fluence_the_widths_read_is_dt_times_the_sum_of_the_intensity",
         ("_real_space",),
     ),
@@ -2625,7 +2625,7 @@ REMAINING_FAULTS: tuple[RemainingFault, ...] = (
         "structural",
         "crystal plane wave remaining statistics n_to/n_t 4",
         "launch on_axis_intensity",
-        7.5e-05,
+        8e-05,
         "CrystalRealSpace.TheOnAxisSpectrumWeighsTheEndBinsByTheBinWeights",
         ("_real_space",),
     ),
@@ -2650,7 +2650,7 @@ REMAINING_FAULTS: tuple[RemainingFault, ...] = (
         "killed",
         "crystal plane wave remaining statistics n_to/n_t 4",
         "launch on_axis_intensity",
-        4.5e10,
+        4.8e10,
         sites=("_real_space",),
     ),
     RemainingFault(
@@ -2658,7 +2658,7 @@ REMAINING_FAULTS: tuple[RemainingFault, ...] = (
         "structural",
         "crystal plane wave remaining statistics n_to/n_t 4",
         "launch on_axis_intensity",
-        7.5e-05,
+        8e-05,
         "CrystalRealSpace.ThePeakIsTakenOverEveryNode",
         ("_real_space",),
     ),
@@ -2667,7 +2667,7 @@ REMAINING_FAULTS: tuple[RemainingFault, ...] = (
         "killed",
         "crystal off-mask line mask statistics",
         "launch mask_shares",
-        3e08,
+        2.8e08,
         sites=("CrystalPass.mask_shares",),
     ),
     RemainingFault(
@@ -2675,7 +2675,7 @@ REMAINING_FAULTS: tuple[RemainingFault, ...] = (
         "killed",
         "crystal plane wave remaining statistics n_to/n_t 4",
         "launch mask_shares",
-        4.5e08,
+        4.3e08,
         sites=("CrystalPass.mask_shares",),
     ),
     RemainingFault(
@@ -2683,16 +2683,18 @@ REMAINING_FAULTS: tuple[RemainingFault, ...] = (
         "killed",
         "crystal plane wave remaining statistics n_to/n_t 4",
         "launch mask_shares",
-        4.7e08,
+        4.5e08,
         sites=("CrystalPass.mask_shares",),
     ),
     # On the Cartesian rows alone 98 (9 x 12) and 420 (37 x 42) bounds, at the steps.
+    # On a Cartesian grid the mask kernel's test that above runs to the fine grid's
+    # top (CrystalMask.AboveRunsToTheFineGridSTop) carries it.
     RemainingFault(
         "above stopped at the coarse grid's top",
         "killed",
         "crystal off-mask line mask statistics",
         "launch mask_shares",
-        6.9e07,
+        6.3e07,
         sites=("CrystalPass.mask_shares",),
     ),
     RemainingFault(
@@ -2700,7 +2702,7 @@ REMAINING_FAULTS: tuple[RemainingFault, ...] = (
         "killed",
         "crystal off-mask line mask statistics",
         "launch mask_shares",
-        1e08,
+        9.6e07,
         sites=("CrystalPass.mask_shares",),
     ),
     RemainingFault(
@@ -2708,7 +2710,7 @@ REMAINING_FAULTS: tuple[RemainingFault, ...] = (
         "killed",
         "crystal off-mask line mask statistics",
         "launch mask_shares",
-        8.5e07,
+        7.7e07,
         sites=("CrystalPass.mask_shares",),
     ),
     RemainingFault(
@@ -2716,7 +2718,7 @@ REMAINING_FAULTS: tuple[RemainingFault, ...] = (
         "killed",
         "crystal line temporal split remaining statistics",
         "launch mask_shares",
-        3.7e06,
+        3.6e06,
         sites=("CrystalPass.mask_shares",),
     ),
     RemainingFault(
