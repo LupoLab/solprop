@@ -846,7 +846,6 @@ _WEIGHTED = {
 @pytest.mark.parametrize(
     ("grid", "overrides", "level", "first"),
     [
-        (_ENVELOPE, {"stats": None}, None, "on an EnvelopeGrid"),
         (_ENVELOPE, _WEIGHTED, 1e-3, "on an EnvelopeGrid"),
         (
             GRID,
@@ -856,7 +855,6 @@ _WEIGHTED = {
         ),
     ],
     ids=[
-        "envelope-default-statistics",
         "envelope-weights",
         "weights-low-storage",
     ],
@@ -865,8 +863,7 @@ def test_native_names_the_earlier_of_two_adjacent_refusals(
     grid, overrides, level, first
 ):
     # Each run breaks two adjacent rules of the refusal order: the envelope grid, the
-    # weighted controller, the low-storage march (on the envelope grid, the default
-    # statistics or a weighted controller beside it).
+    # weighted controller, the low-storage march.
     with pytest.raises(DriverError) as refused:
         Simulation.from_crystal(
             grid,

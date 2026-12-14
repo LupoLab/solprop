@@ -71,9 +71,6 @@ from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImpor
 from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     _statistics as statistics,  # pyright: ignore[reportMissingImports]
 )
-from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    session as native_session,  # pyright: ignore[reportMissingImports]
-)
 from solprop_native._device import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     native_node_chunk,
 )
@@ -1635,36 +1632,25 @@ def test_each_remaining_statistic_is_admitted_by_the_plan_at_its_width(n_windows
         assert plan.packed_size == width(n_windows, GRID.n_omega), name
 
 
-def test_each_remaining_statistic_is_refused_by_name_until_built(monkeypatch):
-    """Each crystal statistic native does not evaluate yet (the catalogue's set less
-    the adapter's) is refused by name: by the Python refusal on an assembled problem,
-    and, that bypassed, by the run's start (``refuse_crystal_statistics``). Each of the
-    nine the adapter admits runs through the backend, unbypassed
-    (:func:`_runs_each_admitted`)."""
+def test_every_statistic_of_the_route_is_admitted_and_each_remaining_one_runs():
+    """The adapter admits every name of the route's table: its set is the catalogue's
+    crystal set, and the Python refusal passes each name alone and all twenty
+    together on an assembled problem (the windows and regions in the spec). Each of
+    the nine runs through the backend (:func:`_runs_each_admitted`). A name outside
+    the table is refused by name at the adapter
+    (``test_native_crystal_statistics.py``, ``fwhm_t``, the exact text), the plan and
+    the run's start (``native/tests/native``)."""
     admitted = set(statistics.ADMITTED_CRYSTAL_STATISTICS)
-    waiting = set(CRYSTAL_STATISTICS) - admitted
+    assert admitted == set(CRYSTAL_STATISTICS)
     problem, request = make_crystal_problem("line")
-    for name in sorted(waiting):
-        asked = _observation(request, stats=StatsSpec(names=(name,)))
-        reason = lowering.crystal_refusal(problem, asked)
-        assert reason is not None, name
-        assert f"statistics ('{name}',)" in reason
-    monkeypatch.setattr(native_session, "crystal_refusal", lambda *_: None)
-    monkeypatch.setattr(lowering, "crystal_refusal", lambda *_: None)
-    monkeypatch.setattr(statistics, "uncovered", lambda *_: ())
-    native = NativeBackend(problem, request)
-    try:
-        for name in sorted(waiting):
-            asked = _observation(request, stats=StatsSpec(names=(name,)))
-            expected = (
-                f"the statistic `{name}` is not run on the crystal route by "
-                "solprop-native"
-            )
-            with pytest.raises((ValueError, BackendError), match=re.escape(expected)):
-                run(native, problem, asked)
-    finally:
-        native.close()
-    monkeypatch.undo()
+    for names in [(name,) for name in sorted(admitted)] + [tuple(sorted(admitted))]:
+        spec = StatsSpec(
+            names=names,
+            energy_windows=np.asarray(crystal_statistics_rows.WINDOWS),
+            spectral_regions=np.asarray(crystal_statistics_rows.REGIONS),
+        )
+        asked = _observation(request, stats=spec)
+        assert lowering.crystal_refusal(problem, asked) is None, names
     _runs_each_admitted(sorted(admitted & set(REMAINING_WIDTHS)))
 
 

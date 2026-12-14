@@ -15,6 +15,7 @@ is bound, an invalid level.
 """
 
 import dataclasses
+import functools
 import logging
 import math
 import warnings
@@ -820,7 +821,8 @@ def test_all_twenty_statistics_and_a_level_take_the_reference_s_adaptive_steps(
     backends (:data:`~backends.crystal_cases.MASK_LEVEL`, far above this line's share
     off the mask, so the mask diagnostic runs at every plane for the warning and is
     silent). Premise on the reference: a trial was rejected. Native: the same count
-    of accepted trials and of rejected ones, and every name at the last plane. A
+    of accepted trials and of rejected ones, the same decision at each trial, and
+    every name at the last plane. A
     statistic native's march evaluated otherwise than its admission said, or one whose
     evaluation disturbed the state the controller reads, would change a decision.
 
@@ -849,7 +851,52 @@ def test_all_twenty_statistics_and_a_level_take_the_reference_s_adaptive_steps(
     assert rejected >= 1
     assert int(np.count_nonzero(ours)) == int(np.count_nonzero(theirs))
     assert int(np.count_nonzero(~ours)) == rejected
+    # Each trial's decision, in order, not the counts alone.
+    assert np.array_equal(ours, theirs)
     assert our_names == their_names == sorted(CRYSTAL_STATISTICS)
+
+
+TOGETHER_ROWS = (ADAPTIVE_ROW, "crystal cartesian 9x12 statistics")
+"""The rows all twenty statistics are compared on together: the line with the collar,
+the split, its monitor and the account, and the 9 x 12 plane (two axes)."""
+
+
+@pytest.mark.medium
+@pytest.mark.parametrize("row_id", TOGETHER_ROWS)
+def test_all_twenty_statistics_together_are_the_reference_s_on_native(
+    row_id: str, record_property
+):
+    """``parity_ladder.check`` of native on a statistics row cut to every name of
+    ``CRYSTAL_STATISTICS`` on its fixed schedule, at each of its rungs: every
+    statistic within its own bound (``crystal_remaining_rows.remaining_rule``, which
+    keeps ``statistic_rule`` for the eleven earlier names), the fields within theirs.
+
+    Each statistic is compared alone or beside its own set on the registered rows;
+    here all twenty share one plane's scratch on native (the node partials, the
+    monitor's rows, the mask sums' transforms), so a statistic that left scratch
+    another reads would move a value only here.
+
+    Medium: the 64-column line or the 9 x 12 plane on both backends with every
+    statistic (seconds)."""
+    row = _statistics_row(row_id)
+    cut = rows.cut(row, stats=tuple(sorted(CRYSTAL_STATISTICS)), rungs=tuple(row.rungs))
+    together = dataclasses.replace(
+        cut,
+        build=functools.partial(remaining.named, cut.build, cut.id),
+        every_statistic=remaining.remaining_rule,
+    )
+    case = rows.case_of(row)
+    if row_id == ADAPTIVE_ROW:
+        assert case.monitor and "absorbed_energy" in case.stats
+    readings = parity_ladder.check(NativeBackend, together)
+    compared = {reading.rung for reading in readings}
+    for rung in together.rungs:
+        assert {f"{rung} {name}" for name in CRYSTAL_STATISTICS} <= compared
+    worst = max(
+        (reading for reading in readings if reading.rung.count(" ")),
+        key=lambda reading: reading.measured / reading.bound,
+    )
+    record_property("worst", f"{worst.rung} {worst.measured / worst.bound:.3e}")
 
 
 # -- the metadata ------------------------------------------------------------------
