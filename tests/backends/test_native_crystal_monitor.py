@@ -9,7 +9,9 @@ samples: on every statistics row, at the launch and each finished state of the
 reference's march, it is the reference's ``crystal_monitor_power`` within
 ``monitor_bound`` at the loaded state's field bound, and ``epsilon_0 c dt sum_t P`` is
 native's own energy (the seam ``crystal_energy``) to rounding, which ties the coarse
-count's ``1 / n_t``, the half and the end bins' factor to the energy's weights. The
+count's ``1 / n_t``, the half and the interior bins' factor of 2 to the energy's
+weights (the end bins hold nothing on these rows: their factor is
+``CrystalMonitor.TheEndBinsAreNotDoubled``'s). The
 analytic flux ``epsilon_0 c max_t P`` is the reference's on every row through the
 ladder, within ``statistic_rule``.
 
@@ -177,7 +179,9 @@ def test_the_monitor_power_is_the_reference_s(row: Row):
 def test_the_power_s_time_integral_is_the_energy(row: Row):
     """``epsilon_0 c dt sum_t P`` is native's own energy ``K sum w_c w_b |a|^2`` of the
     same loaded state (Parseval over the coarse samples: the pack's ``1 / n_t``, the
-    half and the end bins' factor against the energy's weights), within the rounding
+    half and the interior bins' factor of 2 against the energy's weights; the zero and
+    Nyquist bins are empty on every row, so their factor is not seen here), within the
+    rounding
     of the two sums and the transform, ``(gamma(n_columns n_omega + n_t) + 64 eps
     ceil(log2 n_t)) E``, fixed before the run."""
     built = rows.cut(row, stats=()).build()
@@ -363,9 +367,9 @@ def test_the_split_sums_are_the_host_s_from_the_monitor_power():
 
     Structural, and the ruling check of the split sums: a split account read from the
     real signal's power (the other routes' monitor) moves the parity comparison by only
-    5.7 to 17 bounds for ``removed`` and 2.8 to 8.6 for ``found`` (study D.4;
-    re-measured on the fault table's row, 22 bounds for ``taken`` and 11 for
-    ``found``, the band sums 2.0e7), below the ladder's least guard of 100. This test
+    5.7 to 17 bounds for ``removed`` and 2.8 to 8.6 for ``found`` (on the fault
+    table's row, 22 bounds for ``taken`` and 11 for ``found``, the band sums 2.0e7),
+    below the ladder's least guard of 100. This test
     and the GoogleTest ``CrystalMonitor.TheSplitSumsAreFormedBeforeTheFactor`` carry
     the guard: the state ``S`` is the row's launch, loaded on the sample mask, and
     handed to the finish with a step (``_testing.adopt``), so that the masked state
@@ -547,7 +551,7 @@ def test_a_guard_share_above_the_check_s_levels_warns_and_stops_as_the_reference
 # -- without the monitor, and a probe --------------------------------------------------
 
 
-def test_a_split_run_without_a_monitor_is_unchanged():
+def test_a_split_run_without_a_monitor_is_the_reference_s_and_keeps_no_record():
     """The line split row without its monitor: native's final field is the
     reference's within the row's field bound, and the run keeps no record."""
     built = rows.cut(_rows()[SPLIT], stats=(), monitor=False).build()

@@ -29,7 +29,10 @@
 // allocates and plans at setup, `P` accumulated across the chunks with time the outer
 // index. Only the samples on the sample mask M are packed: the split's hook receives
 // the state as the step left it, before M, and the reference reads the masked state
-// there; every committed state is on M already.
+// there; every committed state is on M already. The reading and the analytic flux
+// mask the committed state too, where the reference reads it as it is: the two agree
+// on every state a march commits (the load and the finish mask it), and differ only on
+// a committed state off M, which no march makes.
 //
 // **The reading** (`watch.cpp`'s layout, `reading_head = 10`): `[sum_t P, the four
 // weighted sums weights(k, :) @ P, removed, the last split's four found sums]`, then,
@@ -50,7 +53,8 @@
 // The monitor's own state: its rows, plans and `P`, allocated and planned at setup on
 // every crystal problem (a run's plan reaches the workspace only at its start, too late
 // to plan a transform); its weights, allocated at the first bind and kept; and, on the
-// host (each a reduction's host result), what the splits removed since the last
+// host (each a reduction's host result, read back at each accepted split: one host
+// round trip per step on a device), what the splits removed since the last
 // reading and the last split's sums.
 struct CrystalMonitorPart {
   // `(2 chunk, n_t)`: both branch rows of each mode of a node chunk, in place.
