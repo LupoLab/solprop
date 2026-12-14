@@ -2066,8 +2066,9 @@ TEST(Crystal, TheLedgerRowsAreEveryViewTheSourceAllocates) {
     const auto n_to = problem.dims.n_to;
     const auto n_omega = problem.dims.n_omega;
     // Premise: a short last chunk off the plane wave.
-    if (nodes > 1)
+    if (nodes > 1) {
       ASSERT_NE(nodes % chunk, 0U);
+    }
     const auto stride = (nodes * n_omega + 3) / 4 * 4;
     const auto gaps = n_to / 2 + 1 - n_omega;
     const std::map<std::string, std::size_t> expected{

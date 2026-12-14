@@ -303,9 +303,11 @@ TEST(CrystalChecks, TheHostKeepsOnlyTheColumnWeightsAfterUpload) {
     const auto ledger = ledger_of(std::move(problem));
     EXPECT_EQ(ledger.at("host_problem_arrays"),
               plain.at("host_problem_arrays") + (kept ? added : 0U));
-    for (const auto& [row, bytes] : plain)
-      if (row != "host_problem_arrays" && !row.starts_with("fft_plan"))
+    for (const auto& [row, bytes] : plain) {
+      if (row != "host_problem_arrays" && !row.starts_with("fft_plan")) {
         EXPECT_EQ(ledger.at(row), bytes) << row;
+      }
+    }
   }
 }
 
