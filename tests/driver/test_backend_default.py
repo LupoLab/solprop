@@ -4,6 +4,7 @@
 
 """Resolve backend defaults before scans or runs acquire native resources."""
 
+import copy as copy_module
 import dataclasses
 import importlib.machinery
 import importlib.util
@@ -26,6 +27,7 @@ from solprop.driver import (
     prop_gnlse,
     prop_waveguide,
 )
+from solprop.driver import settings as driver_settings
 from solprop.exceptions import (
     MaterialRangeWarning,
 )
@@ -34,6 +36,8 @@ from solprop.modes import MarcatiliMode
 from solprop.output import MemoryOutput
 from solprop.profiles import PiecewiseLinear
 from solprop.pulses import GaussianPulse, SpatialPulse
+from solprop.recipe.errors import RecipeError
+from solprop.recipe.registry import BuildContext, build_object
 from solprop.spatial import SpatialMedium
 from solprop.stepper import PIController
 
@@ -81,6 +85,88 @@ def test_settings_keep_the_resolved_name_across_replacement_and_transfer(
     assert dataclasses.replace(original, dz_init=0.0005).backend == installation
     assert pickle.loads(pickle.dumps(original)).backend == installation
     assert settings(backend="numpy_ref").backend == "numpy_ref"
+
+
+@pytest.fixture
+def auto_resolves(monkeypatch):
+    """Resolve "auto" to the name given, without probing an installed package."""
+
+    def resolve(resolved: str) -> None:
+        monkeypatch.setattr(
+            driver_settings,
+            "resolve_name",
+            lambda name="auto": resolved if name == "auto" else name,
+        )
+
+    return resolve
+
+
+def test_the_backend_record_changes_nothing_another_route_reads(auto_resolves):
+    # The record of a backend left at "auto" is read by the crystal route alone. On
+    # settings of any other route it must not enter the comparison, the hash, the
+    # printed forms or a recipe, and every copy must carry it.
+    auto_resolves("native")
+    auto, named = settings(), settings(backend="native")
+    assert auto.backend == named.backend == "native"
+    assert auto._backend_auto and not named._backend_auto
+    assert not auto.backend_named and named.backend_named
+    field = {one.name: one for one in dataclasses.fields(SimulationSettings)}
+    assert not field["_backend_auto"].compare and not field["_backend_auto"].repr
+    # The settings compare and hash by identity (eq=False), so no field enters either.
+    assert SimulationSettings.__eq__ is object.__eq__
+    assert SimulationSettings.__hash__ is object.__hash__
+    assert repr(auto) == repr(named)
+    assert str(auto) == str(named)
+    for kept in (
+        dataclasses.replace(auto, dz_max=0.0005),
+        pickle.loads(pickle.dumps(auto)),
+        copy_module.deepcopy(auto),
+    ):
+        assert kept._backend_auto and not kept.backend_named
+    for kept in (
+        dataclasses.replace(named, dz_max=0.0005),
+        pickle.loads(pickle.dumps(named)),
+        copy_module.deepcopy(named),
+    ):
+        assert not kept._backend_auto and kept.backend_named
+    with pytest.raises(RecipeError, match="unknown key '_backend_auto'"):
+        build_object(
+            {"type": "SimulationSettings", "_backend_auto": True},
+            BuildContext(),
+            "settings",
+        )
+
+
+def test_the_backend_record_is_outside_another_route_s_resume_key(auto_resolves):
+    # A GNLSE run left at "auto" and the same run naming what "auto" resolved to
+    # have one resume key; and the record may change after translation, being
+    # outside every setting a translated simulation compares.
+    auto_resolves("numpy_ref")
+
+    def gnlse(**keywords):
+        return Simulation.from_gnlse(
+            0.11,
+            0.01,
+            [0.0, 0.0, -1.183e-26],
+            wavelength=835e-9,
+            wavelength_limits=(500e-9, 2e-6),
+            trange=1e-12,
+            width=100e-15,
+            peak_power=9.8,
+            shape="sech",
+            n_save=3,
+            noise=None,
+            **keywords,
+        )
+
+    auto, named = gnlse(), gnlse(backend="numpy_ref")
+    assert auto.settings._backend_auto and not named.settings._backend_auto
+    assert auto.metadata().configuration_hash() == (
+        named.metadata().configuration_hash()
+    )
+    named.translate()
+    named.settings = dataclasses.replace(named.settings, _backend_auto=True)
+    assert named.settings._backend_auto
 
 
 @pytest.mark.parametrize("kind", ["gnlse", "capillary", "waveguide", "radial", "free"])

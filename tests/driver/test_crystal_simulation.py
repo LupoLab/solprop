@@ -98,9 +98,12 @@ from solprop.physdata.glasses import OptmatGlass
 from solprop.physdata.mixtures import Mixture
 from solprop.processing import crystal as processing_crystal
 from solprop.pulses import GaussianPulse, SpatialPulse
+from solprop.recipe.registry import REGISTRY
 from solprop.spatial import SpatialMedium
 from solprop.stats import StatsSpec, default_spec
+from solprop.stats.catalogue import CATALOGUE, CRYSTAL_STATISTICS
 from solprop.stepper import PIController, band_weights
+from solprop.stepper.low_storage import LowStorageRungeKutta
 from solprop.stepper.multistep import Multistep
 from solprop.stepper.runge_kutta import RungeKutta
 from solprop.stepper.schedule import FixedSchedule
@@ -378,7 +381,6 @@ def _trap() -> SimulationSettings:
 @pytest.mark.parametrize(
     ("settings", "match"),
     [
-        (lambda: _settings(backend="native"), "runs on numpy_ref only"),
         (lambda: _settings(controller=None), "no qualified tolerance yet"),
         (_trap, "a route's default tolerance"),
         (_free_settings, "resolved for the radial route"),
@@ -400,7 +402,6 @@ def _trap() -> SimulationSettings:
         (lambda: _settings(index_planes=1e-4), "settings.index_planes = 0.0001"),
     ],
     ids=[
-        "native",
         "no-controller",
         "defaulted-controller",
         "free-settings",
@@ -419,15 +420,252 @@ def test_from_crystal_refuses_settings(settings, match):
         _simulation(settings=settings())
 
 
-def test_from_crystal_refuses_auto_resolved_to_native(monkeypatch, no_tables):
-    # "auto", the default, resolves to the native backend where it is installed: the
-    # resolution is forced here, so the case runs where native is not installed.
+NATIVE_WAITING = (
+    "peak_power",
+    "peak_power_window",
+    "peak_power_total",
+    "peak_intensity",
+    "on_axis_intensity",
+    "on_axis_spectrum",
+    "fwhm_r",
+    "beam_radius",
+    "mask_shares",
+)
+"""The crystal statistics solprop-native does not run yet, each refused by name."""
+
+NUMPY_REF_REMEDY = "SimulationSettings(backend='numpy_ref')"
+"""The remedy every refusal of the native backend ends with."""
+
+
+@pytest.fixture
+def auto_is_native(monkeypatch):
+    """Resolve "auto" to the native backend, as where it is installed.
+
+    Forced, so that the case runs where native is not installed, and so that the
+    installed package is never probed.
+    """
     monkeypatch.setattr(
         "solprop.driver.settings.resolve_name",
-        lambda name: "native" if name == "auto" else name,
+        lambda name="auto": "native" if name == "auto" else name,
     )
-    with pytest.raises(DriverError, match=r"backend='auto', the default, resolves"):
+
+
+def _native_stats(*names: str) -> StatsSpec:
+    # The window spans the active band and the region every stored q (test values):
+    # energy_window and region_spectrum need one of each.
+    omega = np.asarray(GRID.omega)[GRID.active_mask]
+    return StatsSpec(
+        names=names or crystal_route.NATIVE_STATISTICS,
+        energy_windows=np.array([[float(omega.min()), float(omega.max()) + 1.0]]),
+        spectral_regions=np.array([[-1e9, 1e9, -1e9, 1e9]]),
+    )
+
+
+def _native(**overrides) -> SimulationSettings:
+    """Settings that name the native backend and only the statistics it runs."""
+    return _settings(**{"backend": "native", "stats": _native_stats(), **overrides})
+
+
+def _assert_native_refusal(refused: pytest.ExceptionInfo[DriverError], *held: str):
+    text = str(refused.value)
+    assert refused.value.parameter == "backend"
+    for one in held:
+        assert one in text, (one, text)
+    assert text.endswith(
+        f"statistics named among {', '.join(crystal_route.NATIVE_STATISTICS)}; for "
+        f"this run, give {NUMPY_REF_REMEDY}"
+    ), text
+    assert "Phase" not in text
+
+
+def test_the_native_statistics_are_known_crystal_statistics_in_catalogue_order():
+    native = crystal_route.NATIVE_STATISTICS
+    assert len(set(native)) == len(native) == 11
+    assert set(native) <= CRYSTAL_STATISTICS
+    assert not set(native) & set(NATIVE_WAITING)
+    # Together with the nine that wait they are the route's whole catalogue.
+    assert set(native) | set(NATIVE_WAITING) == CRYSTAL_STATISTICS
+    assert native == tuple(name for name in CATALOGUE if name in native)
+
+
+@pytest.mark.usefixtures("no_tables")
+def test_native_refuses_the_default_statistics_by_name():
+    with pytest.raises(DriverError) as refused:
+        _simulation(settings=_settings(backend="native"))
+    _assert_native_refusal(
+        refused, "the default statistics", "peak_power_total", "mask_shares"
+    )
+    # The premise: the two named are the default set's only names native lacks.
+    waiting = set(default_spec("crystal").names) - set(crystal_route.NATIVE_STATISTICS)
+    assert waiting == {"peak_power_total", "mask_shares"}
+
+
+@pytest.mark.usefixtures("no_tables")
+@pytest.mark.parametrize("name", NATIVE_WAITING)
+def test_native_refuses_a_statistic_that_waits_by_name(name):
+    # On a line, where every one of the nine is admitted on numpy_ref.
+    settings = _native(stats=_native_stats("energy", name))
+    with pytest.raises(DriverError) as refused:
+        _simulation("line", settings=settings, mask_warning=None)
+    _assert_native_refusal(refused, f"statistics it lacks: {name} (settings.stats)")
+
+
+@pytest.mark.usefixtures("no_tables")
+def test_native_refuses_a_stated_mask_warning_level():
+    # Stated levels are read through mask_shares, which native does not compute yet:
+    # a run with a level would warn at no level, silently.
+    with pytest.raises(DriverError) as refused:
+        _simulation(settings=_native(), mask_warning=1e-3)
+    _assert_native_refusal(refused, "mask_warning = 0.001", "mask_shares")
+
+
+@pytest.mark.usefixtures("no_tables")
+def test_native_refuses_an_envelope_grid():
+    grid = EnvelopeGrid.from_limits(LENGTH, WAVELENGTH, (5e-7, 2e-6), 1e-13, thg=True)
+    with pytest.raises(DriverError) as refused:
+        Simulation.from_crystal(
+            grid,
+            PlaneWaveGrid(),
+            MEDIUM,
+            ORIENTATION,
+            CrystalLaunch.ordinary(_beam("plane_wave")),
+            thresholds=TEST_THRESHOLDS,
+            settings=_native(),
+            mask_warning=None,
+        )
+    _assert_native_refusal(refused, "on an EnvelopeGrid")
+
+
+@pytest.mark.usefixtures("no_tables")
+def test_native_refuses_a_weighted_controller():
+    controller = PIController(rtol=1e-6, atol=0.0, weights=np.ones(GRID.omega.size))
+    with pytest.raises(DriverError) as refused:
+        _simulation(settings=_native(controller=controller), mask_warning=None)
+    _assert_native_refusal(
+        refused, "a weighted controller", "settings.controller = PIController(weights"
+    )
+
+
+@pytest.mark.usefixtures("no_tables")
+def test_native_refuses_the_low_storage_march():
+    with pytest.raises(DriverError) as refused:
+        _simulation(
+            settings=_native(integrator=LowStorageRungeKutta()), mask_warning=None
+        )
+    _assert_native_refusal(
+        refused, "the low-storage march", "settings.integrator = LowStorageRungeKutta"
+    )
+
+
+@pytest.mark.usefixtures("no_tables")
+@pytest.mark.parametrize(
+    ("setting", "match"),
+    [
+        ({"interpolate_planes": True}, "settings.interpolate_planes = True"),
+        ({"step_planes": 2}, "settings.step_planes = 2"),
+    ],
+    ids=["dense-output", "step-lattice"],
+)
+def test_native_leaves_dense_output_and_the_lattice_to_the_route_s_refusals(
+    setting, match
+):
+    # The route takes neither on any backend, so the native check has no case for
+    # them: past it, the route's own refusal names the setting.
+    with pytest.raises(DriverError, match=match) as refused:
+        _simulation(settings=_native(**setting), mask_warning=None)
+    assert refused.value.parameter != "backend"
+
+
+@pytest.mark.usefixtures("no_tables", "auto_is_native")
+def test_an_unnamed_backend_is_refused_on_the_crystal_route():
+    with pytest.raises(DriverError) as refused:
         _simulation(settings=_settings(backend="auto"))
+    text = str(refused.value)
+    assert refused.value.parameter == "backend"
+    assert text == (
+        "the crystal route does not choose a backend by default yet: name "
+        "backend='numpy_ref', or backend='native' for a run that names only the "
+        f"statistics {', '.join(crystal_route.NATIVE_STATISTICS)}"
+    )
+    # Left at "auto" with the statistics native runs, it is still refused: the route
+    # does not choose native by default.
+    with pytest.raises(DriverError, match="does not choose a backend by default"):
+        _simulation(settings=_native(backend="auto"), mask_warning=None)
+
+
+@pytest.mark.usefixtures("auto_is_native")
+def test_a_backend_left_at_auto_reads_as_unnamed_and_a_stated_one_as_named():
+    auto = _settings(backend="auto")
+    assert auto.backend == "native"
+    assert not auto.backend_named
+    assert _settings(backend="native").backend_named
+    assert _settings(backend="numpy_ref").backend_named
+    # A copy carries the record: another backend given to it reads as named, ...
+    assert dataclasses.replace(auto, backend="numpy_ref").backend_named
+    assert not dataclasses.replace(auto, dz_max=LENGTH / 4).backend_named
+    # ... "auto" given to a copy of named settings as unnamed, ...
+    named = _settings(backend="numpy_ref")
+    assert not dataclasses.replace(named, backend="auto").backend_named
+    # ... and, the known limit, the name "auto" resolves to given to a copy of
+    # unnamed settings still as unnamed: the copy cannot tell it from the resolution.
+    assert not dataclasses.replace(auto, backend="native").backend_named
+
+
+@pytest.mark.usefixtures("auto_is_native")
+def test_the_hidden_backend_record_is_outside_the_resume_key_and_the_recipe():
+    named = _simulation()
+    assert named.settings.backend_named
+    # Settings that hold numpy_ref but carry the "auto" record are still named (auto
+    # resolves to native): the record alone differs between the two runs.
+    carried = _simulation(settings=dataclasses.replace(_settings(), _backend_auto=True))
+    assert carried.settings._backend_auto and not named.settings._backend_auto
+    assert carried.metadata().configuration_hash() == (
+        named.metadata().configuration_hash()
+    )
+    assert "_backend_auto" in REGISTRY["SimulationSettings"].omitted
+
+
+def test_named_3c_statistics_pass_the_driver_s_check_for_native(monkeypatch):
+    # Construction only: nothing selects a backend or runs, so no native package is
+    # loaded; the native run itself is the backend's to test.
+    def selected(*_args, **_kwargs):
+        raise AssertionError("construction selected a backend")
+
+    monkeypatch.setattr("solprop.backends.registry.select", selected)
+    simulation = _simulation("line", settings=_native(), mask_warning=None)
+    assert simulation.settings.backend == "native"
+    assert simulation.settings.stats is not None
+    assert simulation.settings.stats.names == crystal_route.NATIVE_STATISTICS
+
+
+def test_native_assigned_later_meets_the_same_checks():
+    # The parity ladder's driver rungs assign a copy with another backend to a built
+    # simulation: the setter reads the copy as the constructor reads its settings.
+    simulation = _simulation(mask_warning=None)
+    with pytest.raises(DriverError) as refused:
+        simulation.settings = dataclasses.replace(simulation.settings, backend="native")
+    # The resolved settings name the default set, so its names are refused as named.
+    _assert_native_refusal(refused, "peak_power_total, mask_shares")
+    with pytest.raises(DriverError) as refused:
+        simulation.settings = _settings(backend="native")
+    _assert_native_refusal(refused, "the default statistics")
+    stated = _simulation("line", settings=_native(backend="numpy_ref"))
+    with pytest.raises(DriverError) as refused:
+        stated.settings = _native()
+    _assert_native_refusal(refused, "mask_warning = 0.001")
+    admitted = _simulation(
+        "line", settings=_native(backend="numpy_ref"), mask_warning=None
+    )
+    admitted.settings = _native()
+    assert admitted.settings.backend == "native"
+
+
+def test_numpy_ref_is_unchanged():
+    simulation = _simulation()
+    assert simulation.settings.backend == "numpy_ref"
+    assert simulation.settings.backend_named
+    assert simulation.settings.stats is not None
+    assert simulation.settings.stats.names == default_spec("crystal").names
 
 
 def test_from_crystal_refuses_settings_assigned_later():
