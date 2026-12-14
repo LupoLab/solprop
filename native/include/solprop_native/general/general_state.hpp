@@ -236,6 +236,11 @@ public:
 
   /** Load the field and noise from host memory, one copy into the memory space. */
   void set_initial(std::span<const Complex> field, std::span<const Complex> noise);
+  /** A test entry: write `field` over the loaded state as given, NOT masked (the load
+      and every finish mask), for a reading of content no march leaves off the sample
+      mask; on any memory space. Nothing else of a load is repeated: the noise, the
+      crystal account and the step's history are those of the load before. */
+  void overwrite_field(std::span<const Complex> field);
   [[nodiscard]] std::vector<double> trial_step(double dz, const TrialScalars& scalars);
   void prepare_trial(double dz, const TrialScalars& scalars);
   /** Adopt an Adams step's end state through the shared finish. */

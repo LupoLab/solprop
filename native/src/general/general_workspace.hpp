@@ -53,6 +53,7 @@ public:
   GeneralWorkspace& operator=(GeneralWorkspace&&) = delete;
 
   void set_initial(std::span<const Complex> field, std::span<const Complex> noise);
+  void overwrite_field(std::span<const Complex> field);
   std::vector<double> trial_step(double dz, const TrialScalars& scalars);
   void prepare_trial(double dz, const TrialScalars& scalars);
   void adopt(const std::vector<Complex>& field, double dz);

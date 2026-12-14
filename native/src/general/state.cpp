@@ -131,6 +131,9 @@ void GeneralState::set_initial(const std::span<const Complex> field,
                                const std::span<const Complex> noise) {
   with_team(&GeneralWorkspace::set_initial, field, noise);
 }
+void GeneralState::overwrite_field(const std::span<const Complex> field) {
+  with_team(&GeneralWorkspace::overwrite_field, field);
+}
 std::vector<double> GeneralState::trial_step(const double dz,
                                              const TrialScalars& scalars) {
   return with_team(&GeneralWorkspace::trial_step, dz, scalars);

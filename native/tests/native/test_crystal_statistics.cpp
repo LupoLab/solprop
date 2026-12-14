@@ -400,9 +400,9 @@ TEST(CrystalStatistics, TheMarginShareOfAnEmptyBranchIsZero) {
 
 // The evanescent cap acts on the in-band samples off the sample mask; its field rate
 // `alpha_E` is a power rate `2 alpha_E`. Bin 1 is off the mask and in the band, bin 2
-// off both: content written there past the load's mask (as no march leaves it) gives
-// `capped = w_1 (|a_0|^2 + |a_1|^2)` at bin 1 alone and the channel `K 2 alpha_E
-// capped`.
+// off both: content written there past the load's mask (`overwrite_field`, as no march
+// leaves it, on a host or a device build) gives `capped = w_1 (|a_0|^2 + |a_1|^2)` at
+// bin 1 alone and the channel `K 2 alpha_E capped`.
 TEST(CrystalStatistics, TheEvanescentChannelCarriesTwiceTheRate) {
   auto problem = native::test::crystal_statistics_problem();
   problem.grid.active_mask = {1U, 1U, 0U};
@@ -411,19 +411,16 @@ TEST(CrystalStatistics, TheEvanescentChannelCarriesTwiceTheRate) {
   problem.crystal.field_map[1] = 0.0;
   native::GeneralState state(std::move(problem));
   state.set_initial(plane_wave_state({{0, 0, Complex(1.0)}}), {});
-  // A host build's committed field, read in place; a device build has none to write.
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast): the state's own memory
-  auto* field = const_cast<Complex*>(state.host_field());
-  if (field == nullptr)
-    GTEST_SKIP() << "the committed field is not host-accessible";
-  field[0 * 3 + 1] = Complex(1.0);
-  field[1 * 3 + 1] = Complex(0.0, 2.0);
-  field[0 * 3 + 2] = Complex(8.0);
+  state.overwrite_field(plane_wave_state({{0, 0, Complex(1.0)},
+                                          {0, 1, Complex(1.0)},
+                                          {1, 1, Complex(0.0, 2.0)},
+                                          {0, 2, Complex(8.0)}}));
+  const double capped = 0.25 * (1.0 + 4.0);
   const auto sums = sums_of(state, native::crystal_sum_capped);
-  EXPECT_EQ(sums.capped, 0.25 * (1.0 + 4.0));
+  EXPECT_EQ(sums.capped, capped);
   const auto power = evaluated(state, Stat::absorbed_power, 1);
   ASSERT_EQ(power.size(), 5U);
-  EXPECT_EQ(power[2], 0.5 * 2.0 * 200.0 * 1.25);
+  EXPECT_EQ(power[2], 0.5 * 2.0 * 200.0 * capped);
   EXPECT_EQ(power[0], 0.0);
   EXPECT_EQ(power[1], 0.0);
   EXPECT_EQ(power[3], 0.0);

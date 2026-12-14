@@ -519,6 +519,18 @@ void GeneralWorkspace::set_initial(const std::span<const Complex> field,
     crystal_account_launch();
 }
 
+// A test entry: the loaded state replaced by `field` as given, not masked. A cached
+// derivative of the state it replaces is dropped.
+void GeneralWorkspace::overwrite_field(const std::span<const Complex> field) {
+  require_loaded();
+  require_extent(field.size(), problem_.n_columns() * problem_.dims.n_omega, "field");
+  upload_span(execution_space_, crossing_ring_, current_, field);
+  crossed_.from_host += field.size_bytes();
+  clear_fsal();
+  stash_is_current_ = false;
+  execution_space_.fence("solprop_native overwrite_field");
+}
+
 // Point the per-stage scalar views at a slot of the packed buffer.
 void GeneralWorkspace::bind_stage_scalars(const std::size_t slot) {
   const auto stages = problem_.stepper.n_stages;
