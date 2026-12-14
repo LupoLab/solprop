@@ -438,20 +438,32 @@ def auto_is_native(monkeypatch):
     )
 
 
+ROUTE_STATISTICS = tuple(name for name in CATALOGUE if name in CRYSTAL_STATISTICS)
+"""Every statistic of the crystal route, in the catalogue's order: all run on native."""
+
+
 def _native_stats(*names: str) -> StatsSpec:
     # The window spans the active band and the region every stored q (test values):
     # energy_window and region_spectrum need one of each.
     omega = np.asarray(GRID.omega)[GRID.active_mask]
     return StatsSpec(
-        names=names or crystal_route.NATIVE_STATISTICS,
+        names=names or ROUTE_STATISTICS,
         energy_windows=np.array([[float(omega.min()), float(omega.max()) + 1.0]]),
         spectral_regions=np.array([[-1e9, 1e9, -1e9, 1e9]]),
     )
 
 
 def _native(**overrides) -> SimulationSettings:
-    """Settings that name the native backend and only the statistics it runs."""
+    """Settings that name the native backend and every statistic of the route."""
     return _settings(**{"backend": "native", "stats": _native_stats(), **overrides})
+
+
+NATIVE_RUNS = (
+    "The native backend runs a FieldGrid with integrator=RungeKutta() under an "
+    "unweighted controller, and every statistic of the route; for this run, give "
+    f"{NUMPY_REF_REMEDY}"
+)
+"""How every refusal of a backend named native ends."""
 
 
 def _assert_native_refusal(refused: pytest.ExceptionInfo[DriverError], *held: str):
@@ -459,39 +471,12 @@ def _assert_native_refusal(refused: pytest.ExceptionInfo[DriverError], *held: st
     assert refused.value.parameter == "backend"
     for one in held:
         assert one in text, (one, text)
-    assert text.endswith(
-        f"statistics named among {', '.join(crystal_route.NATIVE_STATISTICS)}; for "
-        f"this run, give {NUMPY_REF_REMEDY}"
-    ), text
+    assert text.endswith(NATIVE_RUNS), text
     assert "Phase" not in text
 
 
-def _pending() -> tuple[str, ...]:
-    """The crystal statistics native does not run yet, as the route lists them."""
-    return crystal_route._NATIVE_PENDING  # pyright: ignore[reportPrivateUsage]
-
-
-def _default_pending() -> list[str]:
-    """The default set's statistics that wait, in the default set's order."""
-    return [name for name in default_spec("crystal").names if name in _pending()]
-
-
-def test_the_native_statistics_are_known_crystal_statistics_in_catalogue_order():
-    native = crystal_route.NATIVE_STATISTICS
-    pending = _pending()
-    assert len(set(native)) == len(native)
-    assert len(set(pending)) == len(pending)
-    assert not set(native) & set(pending)
-    # Together with those that wait they are the route's whole catalogue.
-    assert set(native) | set(pending) == CRYSTAL_STATISTICS
-    assert native == tuple(name for name in CATALOGUE if name in native)
-
-
 def test_native_takes_the_default_statistics():
-    # Native runs the whole default set, whatever still waits: the default run is
-    # built on it, with a warning level and without.
-    assert not _default_pending()
-    assert crystal_route._native_statistics_lacking(None) is None  # pyright: ignore[reportPrivateUsage]
+    # The default run is built on native, with a warning level and without.
     for level in (1e-3, None):
         simulation = _simulation(
             settings=_settings(backend="native"), mask_warning=level
@@ -501,21 +486,18 @@ def test_native_takes_the_default_statistics():
         assert simulation.settings.stats.names == default_spec("crystal").names
 
 
-def test_native_refuses_a_statistic_that_waits_by_name(request):
-    # On a line, where every statistic of the route is admitted on numpy_ref; each
-    # refusal comes before any table is built.
-    if _pending():
-        request.getfixturevalue("no_tables")
-    for name in _pending():
-        settings = _native(stats=_native_stats("energy", name))
-        with pytest.raises(DriverError) as refused:
-            _simulation("line", settings=settings, mask_warning=None)
-        _assert_native_refusal(refused, f"statistics it lacks: {name} (settings.stats)")
-    if not _pending():
-        # Nothing waits: a run naming every statistic of the route is refused none.
-        settings = _native(stats=_native_stats(*sorted(CRYSTAL_STATISTICS)))
-        simulation = _simulation("line", settings=settings, mask_warning=None)
-        assert simulation.settings.backend == "native"
+@pytest.mark.usefixtures("auto_is_native")
+@pytest.mark.parametrize("backend", ["native", "auto"])
+def test_a_run_naming_every_statistic_of_the_route_is_refused_none(backend):
+    # On a line, where every statistic of the route is admitted: named or reached by
+    # "auto", native takes them all.
+    settings = _native(
+        backend=backend, stats=_native_stats(*sorted(CRYSTAL_STATISTICS))
+    )
+    simulation = _simulation("line", settings=settings, mask_warning=None)
+    assert simulation.settings.backend == "native"
+    assert simulation.settings.stats is not None
+    assert set(simulation.settings.stats.names) == CRYSTAL_STATISTICS
 
 
 @pytest.mark.usefixtures("no_tables")
@@ -676,26 +658,6 @@ def test_an_unnamed_backend_is_refused_by_name_for_what_native_lacks(backend, wh
         _assert_native_refusal(
             refused, f"backend='native' does not yet run the crystal route {what}. "
         )
-
-
-@pytest.mark.usefixtures("auto_is_native")
-def test_an_unnamed_backend_is_refused_by_name_for_a_statistic_that_waits(request):
-    # Each statistic native does not run yet, named under "auto", is refused by name
-    # before any table is built; once none waits, a run naming every statistic of
-    # the route resolves to native.
-    if _pending():
-        request.getfixturevalue("no_tables")
-    for name in _pending():
-        settings = _native(backend="auto", stats=_native_stats("energy", name))
-        with pytest.raises(DriverError) as refused:
-            _simulation("line", settings=settings, mask_warning=None)
-        _assert_auto_refusal(refused, f"statistics it lacks: {name} (settings.stats)")
-    if not _pending():
-        settings = _native(
-            backend="auto", stats=_native_stats(*sorted(CRYSTAL_STATISTICS))
-        )
-        simulation = _simulation("line", settings=settings, mask_warning=None)
-        assert simulation.settings.backend == "native"
 
 
 @pytest.mark.usefixtures("auto_is_native")
@@ -861,7 +823,7 @@ def test_statistics_native_runs_pass_the_driver_s_check_for_native(monkeypatch):
     simulation = _simulation("line", settings=_native(), mask_warning=None)
     assert simulation.settings.backend == "native"
     assert simulation.settings.stats is not None
-    assert simulation.settings.stats.names == crystal_route.NATIVE_STATISTICS
+    assert simulation.settings.stats.names == ROUTE_STATISTICS
     # No statistic at all is among them too, and is kept as asked: only stats=None
     # takes the default set.
     empty = _simulation(
@@ -880,17 +842,12 @@ _WEIGHTED = {
 """A weighted controller (test weights; the check reads only that there are some)."""
 
 
-_ONE_WAITS = "a statistic that waits"
-"""A case's statistics: ``energy`` and the first name that waits, while one does."""
-
-
 @pytest.mark.usefixtures("no_tables")
 @pytest.mark.parametrize(
     ("grid", "overrides", "level", "first"),
     [
         (_ENVELOPE, {"stats": None}, None, "on an EnvelopeGrid"),
-        (_ENVELOPE, {"stats": _ONE_WAITS}, None, "on an EnvelopeGrid"),
-        (GRID, {"stats": _ONE_WAITS}, 1e-3, "statistics it lacks: {waiting}"),
+        (_ENVELOPE, _WEIGHTED, 1e-3, "on an EnvelopeGrid"),
         (
             GRID,
             {**_WEIGHTED, "integrator": LowStorageRungeKutta()},
@@ -900,8 +857,7 @@ _ONE_WAITS = "a statistic that waits"
     ],
     ids=[
         "envelope-default-statistics",
-        "envelope-named-statistic",
-        "named-statistic-level",
+        "envelope-weights",
         "weights-low-storage",
     ],
 )
@@ -909,18 +865,8 @@ def test_native_names_the_earlier_of_two_adjacent_refusals(
     grid, overrides, level, first
 ):
     # Each run breaks two adjacent rules of the refusal order: the envelope grid, the
-    # statistics, the warning level, the weighted controller, the low-storage march.
-    # The statistics rule is broken only while a statistic waits; once none does, the
-    # case has no pair to order, and native lacks none of the statistics it named.
-    # The default statistics wait for none: on the envelope grid, the grid alone.
-    overrides = dict(overrides)
-    if overrides.get("stats") == _ONE_WAITS:
-        if not _pending():
-            stats = _native_stats(*sorted(CRYSTAL_STATISTICS))
-            assert crystal_route._native_statistics_lacking(stats) is None  # pyright: ignore[reportPrivateUsage]
-            return
-        overrides["stats"] = _native_stats("energy", _pending()[0])
-        first = first.format(waiting=_pending()[0])
+    # weighted controller, the low-storage march (on the envelope grid, the default
+    # statistics or a weighted controller beside it).
     with pytest.raises(DriverError) as refused:
         Simulation.from_crystal(
             grid,

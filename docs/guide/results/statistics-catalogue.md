@@ -450,9 +450,8 @@ wavevector lies in its half-open box. Either backend asks the caller for the
 mask-share warning level, or `None` for no warning, before it collects any statistic,
 since SEP 8 sets no default; the native backend takes `None` alone.
 
-The native backend evaluates eleven of the route's statistics, on a field grid
-({py:data}`~solprop.driver.routes.crystal.NATIVE_STATISTICS`): these whole-plane ones
-with `absorbed_power` and `product_margin_share`, and `analytic_flux` and
+The native backend evaluates eleven of the route's statistics, on a field grid: these
+whole-plane ones with `absorbed_power` and `product_margin_share`, and `analytic_flux` and
 `absorbed_energy`. The other nine run on the reference backend alone: the time-domain
 `peak_power`, `peak_power_window` and `peak_power_total`, the real-space
 `peak_intensity`, `on_axis_intensity`, `on_axis_spectrum`, `fwhm_r` and `beam_radius`,

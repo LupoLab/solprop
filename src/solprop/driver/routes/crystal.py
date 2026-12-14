@@ -79,12 +79,7 @@ from solprop.grid import (
 )
 from solprop.monitor import DEFAULT_BOUNDARY_CHECK, BoundaryCheck
 from solprop.stats import StatsSpec, default_spec
-from solprop.stats.catalogue import (
-    CATALOGUE,
-    CRYSTAL_ENVELOPE_REFUSED,
-    CRYSTAL_STATISTICS,
-    crystal_refusal,
-)
+from solprop.stats.catalogue import CRYSTAL_ENVELOPE_REFUSED, crystal_refusal
 from solprop.stepper.controller import PIController
 from solprop.stepper.low_storage import LowStorageRungeKutta
 from solprop.stepper.multistep import Multistep
@@ -114,7 +109,6 @@ if TYPE_CHECKING:
     from solprop.driver.simulation import Simulation
 
 __all__ = [
-    "NATIVE_STATISTICS",
     "RESPONSES",
     "ConeReport",
     "CrystalReport",
@@ -191,28 +185,9 @@ _UNTAKEN: Final[Mapping[str, tuple[object, str]]] = {
 Each must be left at its default, or :func:`from_crystal` refuses it by name
 rather than dropping it."""
 
-_NATIVE_PENDING: Final[tuple[str, ...]] = ()
-"""The crystal statistics solprop-native does not run yet, one name a line.
-
-Each is refused by name on the native backend, whether named or reached by ``"auto"``
-(:func:`resolved_backend`), and runs on ``numpy_ref``. A name leaves this list when
-native runs it; :data:`NATIVE_STATISTICS` follows."""
-
-NATIVE_STATISTICS: Final[tuple[str, ...]] = tuple(
-    name
-    for name in CATALOGUE
-    if name in CRYSTAL_STATISTICS and name not in _NATIVE_PENDING
-)
-"""The crystal statistics solprop-native runs, in the catalogue's order.
-
-:data:`~solprop.stats.catalogue.CRYSTAL_STATISTICS` less those that still wait. A
-native crystal run takes the default statistics or names its statistics among these
-(:func:`native_refusal`); the rest of the route's statistics run on ``numpy_ref``."""
-
 _NATIVE_RUNS = (
     "a FieldGrid with integrator=RungeKutta() under an unweighted controller, and "
-    "the default statistics or statistics named among "
-    f"{', '.join(NATIVE_STATISTICS)}"
+    "every statistic of the route"
 )
 """What the native backend runs on the crystal route, as every refusal of it says."""
 
@@ -2086,9 +2061,9 @@ def _with_resolved_backend(
 def native_refusal(settings: SimulationSettings, grid: object) -> str | None:
     """Return why solprop-native does not run this crystal run, or None.
 
-    The native backend runs a field grid under settings that take the default
-    statistics or name their statistics among :data:`NATIVE_STATISTICS`, with any
-    warning level, no weighted controller and no low-storage march. What the route
+    The native backend runs a field grid with any statistics of the route
+    (:data:`~solprop.stats.catalogue.CRYSTAL_STATISTICS`) and any warning level,
+    under no weighted controller and no low-storage march. What the route
     refuses on every backend (settings of another route, dense output, a step
     lattice, a transverse edge, a multistep integrator) is left to
     :func:`refuse_settings`, which :func:`resolved_backend` reads first. A device
@@ -2145,9 +2120,6 @@ def _native_lacks(settings: SimulationSettings, grid: object) -> str | None:
     """Name the first thing the native backend does not run, in the refusal's order."""
     if isinstance(grid, EnvelopeGrid):
         return "on an EnvelopeGrid"
-    lacking = _native_statistics_lacking(settings.stats)
-    if lacking is not None:
-        return lacking
     controller = settings.controller
     if controller is not None and controller.weights is not None:
         return (
@@ -2159,24 +2131,6 @@ def _native_lacks(settings: SimulationSettings, grid: object) -> str | None:
             "with the low-storage march (settings.integrator = LowStorageRungeKutta())"
         )
     return None
-
-
-def _native_statistics_lacking(stats: StatsSpec | None) -> str | None:
-    """Name the statistics outside :data:`NATIVE_STATISTICS`, or the default set's.
-
-    ``None`` when every statistic asked, or every one of the default set, is among
-    them.
-    """
-    names = default_spec("crystal").names if stats is None else stats.names
-    lacking = [name for name in names if name not in NATIVE_STATISTICS]
-    if not lacking:
-        return None
-    if stats is None:
-        return (
-            "with the default statistics (settings.stats = None), which include "
-            f"{', '.join(lacking)}"
-        )
-    return f"with statistics it lacks: {', '.join(lacking)} (settings.stats)"
 
 
 def _refuse_multistep(settings: SimulationSettings) -> None:
@@ -2698,10 +2652,9 @@ def from_crystal(  # noqa: PLR0917 - called positionally, as the constructor is
         Required: a stated ``controller`` (SEP 8 Q9); the settings the route does
         not take left at their defaults. The backend left at ``"auto"`` resolves
         to ``"native"``, as on every route, and ``backend="native"`` runs a field
-        grid with the default statistics or statistics named among
-        :data:`~solprop.driver.routes.crystal.NATIVE_STATISTICS`, with any
-        ``mask_warning``, no weighted controller and no low-storage march; native,
-        named or left at ``"auto"``, is refused by name for anything else, with
+        grid with any statistics of the route and any ``mask_warning``, under no
+        weighted controller and no low-storage march; native, named or left at
+        ``"auto"``, is refused by name for anything else, with
         ``backend="numpy_ref"`` as the remedy and never a fallback
         (:func:`~solprop.driver.routes.crystal.resolved_backend`).
     mask_warning : float or None

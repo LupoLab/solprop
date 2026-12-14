@@ -19,9 +19,8 @@ energy alone takes no pass of the sums; the evanescent channel reads exactly zer
 masked state; a crystal line's region whose ``q_y`` interval excludes zero reads
 exactly zero, with no far-field tables formed.
 
-**The refusals** (section 11). A statistic of the route that native does not evaluate
-yet is refused by name where the request is lowered; a statistic outside the route's
-set is refused natively by the plan's own check. Binding no level is accepted, and a
+**The refusals** (section 11). A statistic outside the route's set is refused
+natively by the plan's own check. Binding no level is accepted, and a
 session's close forgets the binding; a binding is refused on another route and on a
 closed backend. The mask-share warning level is test_native_crystal_mask's.
 """
@@ -45,14 +44,13 @@ from solprop.backends.crystal_statistics import crystal_energy
 from solprop.backends.numpy_ref import NumpyRefBackend
 from solprop.backends.spatial import FarFieldTables
 from solprop.constants import EPS0, C
-from solprop.driver.routes import crystal as crystal_route
 from solprop.exceptions import BackendError, ProcessingError
 from solprop.fourier import energy_weights
 from solprop.grid import FieldGrid, FreeGrid
 from solprop.pulses import GaussianPulse, SpatialPulse
 from solprop.spatial import SpatialMedium
 from solprop.stats import StatsSpec
-from solprop.stats.catalogue import CATALOGUE, CRYSTAL_SHAPES, CRYSTAL_STATISTICS
+from solprop.stats.catalogue import CATALOGUE, CRYSTAL_SHAPES
 from solprop.translate.routes import CrystalKind, crystal_tables_of
 
 solprop_native = pytest.importorskip("solprop_native")
@@ -412,34 +410,6 @@ def test_the_evanescent_channel_is_exactly_zero_at_every_plane():
     channels = [float(one.stats["absorbed_power"][2]) for one in result.observations]
     assert len(channels) == 1 + len(edges)
     assert all(channel == 0.0 for channel in channels)
-
-
-def test_a_statistic_that_waits_is_refused_by_name():
-    """In a plan otherwise of the whole-plane statistics, on the crystal line, each
-    statistic native does not evaluate yet is refused by name, alone: the lowering's
-    reason and the backend's error name it and none of the admitted ones. The names
-    that wait are the catalogue's crystal set less the adapter's, which is the
-    driver's list of them; once none waits, there is none to refuse."""
-    problem, request = make_crystal_problem("line")
-    admitted = native_statistics.ADMITTED_CRYSTAL_STATISTICS
-    waiting = set(CRYSTAL_STATISTICS) - set(admitted)
-    assert waiting == set(crystal_route._NATIVE_PENDING)  # pyright: ignore[reportPrivateUsage]
-    assert set(WHOLE_PLANE) <= set(admitted)
-    for name in sorted(waiting):
-        spec = StatsSpec(
-            names=(*WHOLE_PLANE, name),
-            energy_windows=np.asarray(crystal_statistics_rows.WINDOWS),
-            spectral_regions=np.asarray(crystal_statistics_rows.REGIONS),
-        )
-        asked = request.for_run(stats=spec)
-        expected = (
-            f"solprop-native's crystal route does not run statistics ('{name}',) (it "
-            f"evaluates {admitted!r})"
-        )
-        assert lowering.crystal_refusal(problem, asked) == expected, name
-        with pytest.raises(BackendError) as refused:
-            NativeBackend(problem, asked)
-        assert expected in str(refused.value), name
 
 
 def _shape(name: str, n_windows: int, n_omega: int, n_regions: int) -> tuple[int, ...]:

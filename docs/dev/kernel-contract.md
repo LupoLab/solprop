@@ -129,10 +129,8 @@ with a split collar's occupancy, and the absorbed-energy account. It refuses by 
 envelope grid, a device build, the other nine statistics and every feature it does not
 yet run (SEP 8 §11; the list is in [backends.md §9](backends.md)).
 `Simulation.from_crystal` admits `backend="native"` for a field-grid run whose settings
-name their statistics among those eleven
-(`solprop.driver.routes.crystal.NATIVE_STATISTICS`, held equal to the native list by a
-test), with `mask_warning=None`, a Runge–Kutta integrator and an unweighted controller;
-it refuses a backend left at `"auto"`. On native, the route is lowered as
+name their statistics among those eleven, with `mask_warning=None`, a Runge–Kutta
+integrator and an unweighted controller; it refuses a backend left at `"auto"`. On native, the route is lowered as
 `Problem.Crystal`: the field map, the mask, the laboratory tensor, the Kerr coefficient,
 `D` held once, the prefactor as one row over frequency, the column weights, the node
 collar's rate per laboratory node and `temporal_in_stage`, which says that the temporal

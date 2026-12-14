@@ -4,7 +4,7 @@
 
 """The crystal route on native through the driver (SEP 8 section 11).
 
-A run that names only the statistics native runs (``NATIVE_STATISTICS``) with
+A run that names any statistics of the route (``CRYSTAL_STATISTICS``) with
 ``mask_warning=None`` goes through ``Simulation.from_crystal`` to native: its saved
 planes, its statistics, its boundary monitor and the absorbed-energy account it
 records are the reference's within the statistics rows' bounds
@@ -35,6 +35,7 @@ from backends.crystal_cases import (
     FINE_LINE,
     GRID,
     LENGTH,
+    MASK_LEVEL,
     MEDIUM,
     ORIENTATION,
     TEST_THRESHOLDS,
@@ -58,9 +59,12 @@ from solprop.monitor import BoundaryWarning
 from solprop.output import open_file
 from solprop.pulses import GaussianPulse, SpatialPulse
 from solprop.stats import StatsSpec, default_spec
+from solprop.stats.catalogue import CRYSTAL_STATISTICS
 from solprop.stepper import PIController
 from solprop.stepper.schedule import FixedSchedule
 from solprop.translate.routes import CrystalKind
+from solprop.translate.run_request import describe_run
+from solprop.translate.validation import validate_run
 
 solprop_native = pytest.importorskip("solprop_native")
 from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImports]
@@ -774,6 +778,78 @@ def test_every_driver_built_variant_constructs_and_takes_a_step_unnamed(which: s
     assert handler.metadata.backend.name == "native"
     assert int(np.count_nonzero(handler["step_history/accepted"])) >= 1
     assert set(handler.stat_names) == set(default_spec("crystal").names)
+
+
+# -- every statistic on an adaptive march ------------------------------------------
+
+
+ADAPTIVE_ROW = "crystal line collar + temporal split statistics"
+"""The row the adaptive march is built on: the node collar in-stage, the temporal
+absorber split after each step and the split's boundary monitor, on the line."""
+
+
+def _statistics_row(row_id: str) -> Row:
+    return next(row for row in rows.statistics_rows() if row.id == row_id)
+
+
+def _adaptive_steps(
+    backend_class: type, built: Built, request: Any, level: float
+) -> tuple[np.ndarray, list[str]]:
+    """The run's accepted flags, one per attempt, and the statistics of its last
+    plane, the warning level bound after the ladder's binding."""
+    backend = parity_ladder._backend(backend_class, built, request)  # pyright: ignore[reportPrivateUsage]
+    backend.bind_crystal_statistics(mask_warning=level)
+    record: dict[str, object] = {}
+    result = run(backend, built.problem, request, monitor=record, owns=True)
+    assert record, "the run bound no monitor"
+    last = result.observations[-1]
+    assert last.z == LENGTH
+    return np.asarray(result.joined[0].accepted, dtype=bool), sorted(last.stats)
+
+
+@pytest.mark.medium
+def test_all_twenty_statistics_and_a_level_take_the_reference_s_adaptive_steps(
+    caplog, record_property
+):
+    """Every statistic of the route and a warning level on one adaptive march: native
+    accepts and rejects as many trials as the reference.
+
+    The line collar + temporal split row asking for every name of
+    ``CRYSTAL_STATISTICS`` (its windows and regions kept), its monitor bound, no
+    schedule and a first proposal of the crystal's length, a level bound on both
+    backends (:data:`~backends.crystal_cases.MASK_LEVEL`, far above this line's share
+    off the mask, so the mask diagnostic runs at every plane for the warning and is
+    silent). Premise on the reference: a trial was rejected. Native: the same count
+    of accepted trials and of rejected ones, and every name at the last plane. A
+    statistic native's march evaluated otherwise than its admission said, or one whose
+    evaluation disturbed the state the controller reads, would change a decision.
+
+    Medium: two adaptive runs of the 64-column line with every statistic (seconds)."""
+    built = rows.cut(
+        _statistics_row(ADAPTIVE_ROW), stats=tuple(sorted(CRYSTAL_STATISTICS))
+    ).build()
+    stepper = dataclasses.replace(
+        built.run_request.stepper, schedule=None, dz_init=LENGTH, dz_max=LENGTH
+    )
+    stats = built.run_request.observation.stats
+    monitor = built.run_request.boundary.monitor
+    assert monitor is not None
+    assert set(stats.names) == CRYSTAL_STATISTICS
+    adaptive = describe_run(stepper, stats=stats, monitor=monitor)
+    validate_run(built.problem, adaptive)
+    with caplog.at_level(logging.WARNING, logger=WARNINGS):
+        theirs, their_names = _adaptive_steps(
+            NumpyRefBackend, built, adaptive, MASK_LEVEL
+        )
+        ours, our_names = _adaptive_steps(NativeBackend, built, adaptive, MASK_LEVEL)
+    assert [record for record in caplog.records if record.name == WARNINGS] == []
+    rejected = int(np.count_nonzero(~theirs))
+    record_property("accepted", int(np.count_nonzero(theirs)))
+    record_property("rejected", rejected)
+    assert rejected >= 1
+    assert int(np.count_nonzero(ours)) == int(np.count_nonzero(theirs))
+    assert int(np.count_nonzero(~ours)) == rejected
+    assert our_names == their_names == sorted(CRYSTAL_STATISTICS)
 
 
 # -- the metadata ------------------------------------------------------------------

@@ -7,11 +7,12 @@
 Native admits a crystal statistic through one table, ``statistics::crystal_statistics``
 (``statistics_plan.hpp``), which its plan's checks, its widths, its evaluation and a
 run's start all read. The adapter lowers the names of its three tuples
-(``ADMITTED_CRYSTAL_STATISTICS``), and the driver admits the catalogue's set less the
-names that wait (``NATIVE_STATISTICS``, from ``_NATIVE_PENDING``). The table and the
-two lists name the same statistics. In the sources, no other group of brackets holds
-three names that only a list of the route's statistics would hold together: one of
-each of the adapter's three groups, or one of each kind of the names that wait.
+(``ADMITTED_CRYSTAL_STATISTICS``), and the driver admits the catalogue's set
+(``CRYSTAL_STATISTICS``), all of which native runs. The table and the two sets name the
+same statistics. In the sources, no other group of brackets holds three names that
+only a list of the route's statistics would hold together: one of each of the
+adapter's three groups, or one each of the time-domain, real-space and mask
+statistics.
 """
 
 import re
@@ -20,8 +21,6 @@ from pathlib import Path
 
 import pytest
 
-from solprop.driver.routes import crystal as crystal_route
-from solprop.driver.routes.crystal import NATIVE_STATISTICS
 from solprop.stats.catalogue import CRYSTAL_STATISTICS
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -60,8 +59,8 @@ name the group is enclosed in, with why it may: listed once each, so that a copy
 beside one of them, or a second group within one of them, is seen."""
 
 WAITING_MARKERS = ("peak_power_total", "on_axis_spectrum", "mask_shares")
-"""One name of each kind of the statistics native does not run yet (the time-domain,
-the real-space and the mask's): a group holding all three lists them."""
+"""One name each of the time-domain, real-space and mask statistics: a group holding
+all three lists them."""
 
 WAITING_EXPECTED = Counter(
     {
@@ -81,17 +80,12 @@ WAITING_EXPECTED = Counter(
         ("native/src/session/statistics_crystal_plan.cpp", "evaluate_crystal"),
     }
 )
-"""Each bracket group in the sources that holds the waiting markers, with why it may.
-The driver's list of the names that wait (``_NATIVE_PENDING``) and the start's refusal
-of the statistics not built (``refuse_crystal_statistics``) may hold them too, until
-each loses one of them, and are not required."""
+"""Each bracket group in the sources that holds the second markers, with why it may.
+The start's refusal of the statistics outside the route's set
+(``refuse_crystal_statistics``) may hold them too, and is not required."""
 
-PENDING = (
-    ("src/solprop/driver/routes/crystal.py", "_NATIVE_PENDING"),
-    ("native/src/workspace/workspace.cpp", "refuse_crystal_statistics"),
-)
-"""The lists of the names that wait, as the scan names them: the driver's and the
-start's refusal."""
+PENDING = (("native/src/workspace/workspace.cpp", "refuse_crystal_statistics"),)
+"""The start's refusal, as the scan names it."""
 
 
 def _enclosing_name(text: str, start: int) -> str:
@@ -151,9 +145,9 @@ def copies(root: Path, markers: tuple[str, ...] = MARKERS) -> Counter[tuple[str,
 
 
 def test_the_plan_s_table_is_the_catalogue_s_set_and_the_two_lists_are_what_is_built():
-    """Native's table, the adapter's list and the driver's name the same statistics:
-    neither side admits one the other refuses. Read as sets, without a count, so that
-    a statistic admitted on both sides at once changes nothing here."""
+    """Native's table, the adapter's list and the catalogue's set name the same
+    statistics: the adapter admits every statistic of the route, as the driver
+    does."""
     testing = pytest.importorskip("solprop_native._core")._testing
     native_statistics = pytest.importorskip("solprop_native._statistics")
     admitted = native_statistics.ADMITTED_CRYSTAL_STATISTICS
@@ -163,22 +157,21 @@ def test_the_plan_s_table_is_the_catalogue_s_set_and_the_two_lists_are_what_is_b
     assert len(set(table)) == len(table), table
     assert set(table) == set(CRYSTAL_STATISTICS)
     assert len(set(admitted)) == len(admitted)
-    pending = set(crystal_route._NATIVE_PENDING)  # pyright: ignore[reportPrivateUsage]
-    assert set(admitted) == set(NATIVE_STATISTICS) == set(CRYSTAL_STATISTICS) - pending
+    assert set(table) == set(admitted) == set(CRYSTAL_STATISTICS)
 
 
 def test_no_second_copy_of_the_set_exists_in_the_sources():
     assert copies(ROOT) == EXPECTED
-    waiting = copies(ROOT, WAITING_MARKERS)
-    for pending in PENDING:
-        waiting.pop(pending, None)
-    assert waiting == WAITING_EXPECTED
+    second = copies(ROOT, WAITING_MARKERS)
+    for allowed in PENDING:
+        second.pop(allowed, None)
+    assert second == WAITING_EXPECTED
 
 
 def test_a_planted_copy_of_the_set_is_found(tmp_path):
     """The scan's premise: a list of the route's names, in Python or in C++, beside an
-    expected one or a second within one name, and a list of the names that wait, are
-    each found by file and name."""
+    expected one or a second within one name, and a list of the time-domain,
+    real-space and mask names, are each found by file and name."""
     python = tmp_path / "src" / "solprop" / "planted.py"
     python.parent.mkdir(parents=True)
     python.write_text(

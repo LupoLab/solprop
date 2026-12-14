@@ -1118,9 +1118,8 @@ these hold:
 
 - the time grid is a `FieldGrid` (on a plane wave, a line or a Cartesian grid);
 - the settings name their statistics (`stats=StatsSpec(names=...)`), each among the
-  eleven the native backend evaluates
-  ({py:data}`~solprop.driver.routes.crystal.NATIVE_STATISTICS`): `energy`,
-  `energy_window`, `spectral_flux`, `analytic_flux`, `region_spectrum`,
+  eleven the native backend evaluates: `energy`, `energy_window`, `spectral_flux`,
+  `analytic_flux`, `region_spectrum`,
   `beam_spectrum`, `absorbed_power`, `branch_energy`, `branch_spectrum`,
   `absorbed_energy` and `product_margin_share`;
 - `mask_warning=None`;
