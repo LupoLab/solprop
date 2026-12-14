@@ -10979,8 +10979,9 @@ half steps. The node collar is not applied in it. The mask is applied before and
     the two branch volumes, 32 B per sample with the scratch's padding; and
     `crystal_split_rows`, $2\,\text{chunk}\,(16\,(n_t/2+1)+8\,n_t)$ B.
   - `crystal_tables` now also counts the in-stage temporal factor ($8n_{to}$ B), the
-    collar factor ($8n_{\rm nodes}$ B), the split's rate and factor ($8n_t$ B each) and
-    the host copy of the column weights ($8n_{\rm modes}$ B).
+    collar factor ($8n_{\rm nodes}$ B) and the split's rate and factor ($8n_t$ B each).
+    The host copy of the column weights ($8n_{\rm modes}$ B) is counted in
+    `host_problem_arrays`, with the problem's other host copies.
   - `absorber_rates`, an existing row, holds the workspace's own copies of the rates.
   - The free route's gap index is no longer allocated on the route (`fine_gaps`, 1024 B
     on the fixtures, now 0).
@@ -11315,8 +11316,9 @@ firing test when the term was built; each now has one, and each fails with its a
 removed.
 
 *In the ledger* (eight faults): one branch volume counted; the split's time rows counted
-as complex; the collar factor, the split factor, the temporal factor or the column
-weights left out of the tables; the free route's gaps allocated; the scratch rule
+as complex; the collar factor, the split factor or the temporal factor left out of the
+tables; the column weights left out of the host copies; the free route's gaps
+allocated; the scratch rule
 dropped. Each fails a ledger test.
 
 *On the reference alone.* Stages after the first reading the first stage's term, from
@@ -11391,7 +11393,7 @@ Cartesian 9 × 12 (108 columns):
 |---|---|---|---|---|---|
 | `crystal_scratch` | 668736 | 668736 | 668736 | 668736 | 668736 |
 | `crystal_node_buffers` | 172368 | 430416 | 172368 | 430416 | 172368 |
-| `crystal_tables` | 675752 | 687408 | 679848 | 687408 | 679848 |
+| `crystal_tables` | 674888 | 687408 | 678984 | 687408 | 678984 |
 | `crystal_absorber` | 0 | 0 | 445824 | 445824 | 445824 |
 | `crystal_split_rows` | 0 | — | 0 | — | 57568 |
 | `crystal_operator` | 445824 | 1337472 | 445824 | 1337472 | 445824 |

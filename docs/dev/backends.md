@@ -2322,7 +2322,9 @@ chunk times `48 (n_to/2 + 1) + 24 n_to` B, 0.40 of the reference's field-grid fi
 `n_to` = 512 and 864; and `crystal_tables`, the field map (48 B per sample), the fine
 time window, the crop and gap indices, the absorbers' factors (`8 n_to` B for the
 in-stage temporal factor, `8 n_nodes` B for the collar's, `8 n_t` B each for the split's
-rate and factor) and the host copy of the column weights. The mask is a row of `masks`.
+rate and factor), the pass's views alone. The host copy of the column weights, the one
+crystal array kept after upload, is counted with the problem's other host copies in
+`host_problem_arrays`. The mask is a row of `masks`.
 `crystal_absorber` is the two branch volumes the absorbers work on, 32 B per sample with
 the scratch's padding, allocated with a node collar, an in-stage temporal absorber or a
 split step; `crystal_split_rows` is the split's node rows, `2 chunk (16 (n_t/2 + 1) +
