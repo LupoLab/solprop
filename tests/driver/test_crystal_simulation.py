@@ -622,8 +622,9 @@ def test_a_backend_left_at_auto_reads_as_unnamed_and_a_stated_one_as_named():
     other = dataclasses.replace(auto, backend="numpy_ref")
     assert other.backend_named
     assert not dataclasses.replace(auto, dz_max=LENGTH / 4).backend_named
-    # ... and stays named whatever is given to its own copies, the name "auto"
-    # resolves to among them: the record went with the other backend.
+    # ... and stays named whatever backend other than "auto" is given to its own
+    # copies, the name "auto" resolves to among them: the record went with the other
+    # backend.
     assert dataclasses.replace(other, backend="native").backend_named
     # "auto" given to a copy of named settings reads as unnamed, ...
     named = _settings(backend="numpy_ref")

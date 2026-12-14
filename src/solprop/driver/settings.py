@@ -708,12 +708,12 @@ class SimulationSettings(Displayed):
         where it cannot be resolved still answer. A copy made with
         :func:`dataclasses.replace` and given ``"auto"`` reads as unnamed; a copy given
         another backend reads as named, and so do that copy's own copies, whatever
-        they are given. Known limit: a direct copy of unnamed settings given the very
-        name ``"auto"`` resolved to (``backend="native"`` where native is installed)
-        still reads as unnamed: it cannot be told from a copy given nothing. Only the
-        crystal route reads it, which does not choose a backend by default; the record
-        is outside the comparison, the printed forms, the resume key and a recipe's
-        settings.
+        backend other than ``"auto"`` they are given. Known limit: a direct copy of
+        unnamed settings given the very name ``"auto"`` resolved to
+        (``backend="native"`` where native is installed) still reads as unnamed: it
+        cannot be told from a copy given nothing. Only the crystal route reads it,
+        which does not choose a backend by default; the record is outside the
+        comparison, the printed forms, the resume key and a recipe's settings.
         """
         return self._backend_auto is None or self.backend != self._backend_auto
 
