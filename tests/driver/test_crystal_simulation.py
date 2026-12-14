@@ -576,6 +576,17 @@ def test_native_leaves_dense_output_and_the_lattice_to_the_route_s_refusals(
     assert refused.value.parameter != "backend"
 
 
+def test_native_leaves_another_route_s_settings_to_the_route_s_refusal():
+    # Settings resolved for another route are refused whole, by the route, whatever
+    # the backend; the native check reads only settings the route takes.
+    settings = dataclasses.replace(_free_settings(), backend="native")
+    with pytest.raises(DriverError, match="resolved for the radial route"):
+        _simulation(settings=settings)
+    simulation = _simulation()
+    with pytest.raises(DriverError, match="resolved for the radial route"):
+        simulation.settings = settings
+
+
 @pytest.mark.usefixtures("no_tables", "auto_is_native")
 def test_an_unnamed_backend_is_refused_on_the_crystal_route():
     with pytest.raises(DriverError) as refused:

@@ -1944,8 +1944,9 @@ def native_refusal(
     their statistics among :data:`NATIVE_STATISTICS`, with ``mask_warning=None``
     (the warning reads ``mask_shares``, which it does not compute), no weighted
     controller and no low-storage march. What the route refuses on every backend
-    (dense output, a step lattice, a transverse edge, a multistep integrator) is
-    left to :func:`refuse_settings`, as is a backend left at ``"auto"``.
+    (settings of another route, dense output, a step lattice, a transverse edge, a
+    multistep integrator) is left to :func:`refuse_settings`, which both callers
+    read first, as is a backend left at ``"auto"``.
 
     Parameters
     ----------
@@ -2034,7 +2035,14 @@ def _native_statistics_lacking(stats: StatsSpec | None) -> str | None:
 def _refuse_native(
     settings: SimulationSettings, grid: object, mask_warning: object
 ) -> None:
-    """Raise :func:`native_refusal`'s refusal, if there is one, naming the backend."""
+    """Refuse settings the native backend cannot run, after the route's own refusals.
+
+    :func:`refuse_settings` first, so that what the route refuses on every backend
+    (settings of another route, a backend left at ``"auto"``, a setting it does not
+    take) is named as the route names it; then :func:`native_refusal`, naming the
+    backend.
+    """
+    refuse_settings(settings)
     refusal = native_refusal(settings, grid, mask_warning)
     if refusal is not None:
         raise DriverError(refusal, parameter="backend")
@@ -2609,8 +2617,10 @@ def from_crystal(  # noqa: PLR0917 - called positionally, as the constructor is
     (:func:`~solprop.translate.crystal_envelope.moved_grid`, SEP 8 section 5.5; a
     carrier exactly half-way between two bins goes to the even one), the grid
     everything after is built on; the refusals of the grids' rules, before any
-    table is built; the native backend's admission, on the settings as given
-    (:func:`~solprop.driver.routes.crystal.native_refusal`); the settings as
+    table is built; the route's refusals of the settings as given
+    (:func:`~solprop.driver.routes.crystal.refuse_settings`), then the native
+    backend's admission (:func:`~solprop.driver.routes.crystal.native_refusal`); the
+    settings as
     :func:`~solprop.driver.routes.crystal.resolved_settings` resolves them; the
     frame, defaulted to the launch's branch at the reference wavelength of the grid
     as given (before the move) for a launch of one labelled member; the memory
