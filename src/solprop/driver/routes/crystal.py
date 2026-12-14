@@ -191,11 +191,7 @@ _UNTAKEN: Final[Mapping[str, tuple[object, str]]] = {
 Each must be left at its default, or :func:`from_crystal` refuses it by name
 rather than dropping it."""
 
-_NATIVE_PENDING: Final[tuple[str, ...]] = (
-    "peak_intensity",
-    "fwhm_r",
-    "beam_radius",
-)
+_NATIVE_PENDING: Final[tuple[str, ...]] = ()
 """The crystal statistics solprop-native does not run yet, one name a line.
 
 Each is refused by name on the native backend, whether named or reached by ``"auto"``

@@ -627,7 +627,7 @@ public:
   void transverse(KokkosFFT::Direction direction);
   /** The source's transverse transform on `volume`, a component volume of the
       scratch's shape and alignment `(n_omega, n_y, n_x)` outside the scratch, in place,
-      unnormalised. Not built: refused. */
+      unnormalised; none on one node. Its instance is fenced before the return. */
   void transverse(const ComplexView3& volume, KokkosFFT::Direction direction);
   void pack(std::size_t first, std::size_t count);
   void to_time(std::size_t count);

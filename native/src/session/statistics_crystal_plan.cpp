@@ -17,6 +17,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -224,13 +225,47 @@ std::vector<double> on_axis_spectrum(const Plan& plan,
   return spectrum;
 }
 
-/** A statistic of the route's table whose evaluation is laid and not built: refused by
-    its catalogue name, after the state's reading it needs (which refuses first while
-    its kernel is a stub). */
-[[noreturn]] void unbuilt(const Stat stat) {
-  refuse<std::invalid_argument>("statistic `", statistic_name(stat),
-                                "` is not evaluated on the crystal route by "
-                                "solprop-native yet");
+/** `peak_intensity` from the nodes' partials `(n_nodes, 3)`: the largest of every
+    node's slot 1 (`max_t K I`, W/m^2), NaN where any is (NumPy's `max`), over every
+    node, never the brightest-fluence node's alone. */
+double node_peak(const CrystalRows<double>& partials) {
+  std::vector<double> peaks(partials.rows);
+  for (std::size_t node = 0; node < partials.rows; ++node)
+    peaks[node] = partials.values[3 * node + 1];
+  return row_max(peaks);
+}
+
+/** `beam_radius`' and `fwhm_r`'s three widths (second moment, 1/e^2, FWHM; m) from the
+    nodes' signed fluence, slot 0 of the partials (`dt sum_t K I`, J/m^2), by the free
+    route's host code (session_widths.cpp) under the plan's rule: a line's block of the
+    nodes' fluence, the axis (NaN: only a radial rule reads it) and the largest
+    magnitude (slot 2), which fixes the rounding budget, for `of_block`; a plane's
+    moments over the device partials, then its trace, for `of_plane`, in the free
+    route's order (the moments leave slot 0 scaled for the trace). The node pass has
+    run (`partials`). Each refuses as the reference does: a fluence below minus its
+    budget by name. */
+std::array<double, 3> fluence_widths(GeneralState& state, const Plan& plan,
+                                     const CrystalRows<double>& partials) {
+  const std::size_t n_nodes = plan.n_nodes;
+  if (partials.rows != n_nodes || partials.values.size() != 3 * n_nodes)
+    refuse<std::logic_error>("the crystal route's node partials hold ", partials.rows,
+                             " rows, not the plan's ", n_nodes, " nodes");
+  if (plan.widths == Widths::plane) {
+    const auto moments = state.plane_fluence_moments();
+    return widths::of_plane(state, plan,
+                            std::vector<double>(moments.begin(), moments.end()));
+  }
+  std::vector<double> block(n_nodes + 2);
+  double size = partials.values[2];
+  for (std::size_t node = 0; node < n_nodes; ++node) {
+    block[node] = partials.values[3 * node];
+    const double magnitude = partials.values[3 * node + 2];
+    if (magnitude > size)
+      size = magnitude;
+  }
+  block[n_nodes] = std::numeric_limits<double>::quiet_NaN();
+  block[n_nodes + 1] = size;
+  return widths::of_block(plan, block);
 }
 
 } // namespace
@@ -261,6 +296,8 @@ std::vector<double> evaluate_crystal(GeneralState& state, const Plan& plan) {
   std::optional<std::vector<double>> on_axis_power;
   std::optional<CrystalRows<double>> node_partials;
   std::optional<std::array<double, 4>> mask_sums;
+  // The widths, formed once a plan from the node partials and read by both widths.
+  std::optional<std::array<double, 3>> fluence;
   for (const Stat stat : plan.outputs) {
     std::vector<double> values;
     switch (stat) {
@@ -349,14 +386,29 @@ std::vector<double> evaluate_crystal(GeneralState& state, const Plan& plan) {
       values = on_axis_spectrum(plan, state.crystal_tables().omega, *on_axis_rows);
       break;
     // The node statistics and the fluence widths, from the nodes' partials
-    // (`GeneralState::crystal_node_partials`, realspace_crystal.inc): laid and refused
-    // until their evaluation is built (one label a line, as above).
+    // (`GeneralState::crystal_node_partials`, realspace_crystal.inc): the peak of
+    // `K I` over every node and coarse sample, and the widths of the signed fluence
+    // (`beam_radius` the second-moment and 1/e^2 radii, `fwhm_r` twice the
+    // half-maximum radius).
     case Stat::peak_intensity:
+      if (!node_partials)
+        node_partials = state.crystal_node_partials();
+      values = {node_peak(*node_partials)};
+      break;
     case Stat::beam_radius:
+      if (!node_partials)
+        node_partials = state.crystal_node_partials();
+      if (!fluence)
+        fluence = fluence_widths(state, plan, *node_partials);
+      values = {(*fluence)[0], (*fluence)[1]};
+      break;
     case Stat::fwhm_r:
       if (!node_partials)
         node_partials = state.crystal_node_partials();
-      unbuilt(stat);
+      if (!fluence)
+        fluence = fluence_widths(state, plan, *node_partials);
+      values = {(*fluence)[2]};
+      break;
     default:
       refuse<std::logic_error>("statistic `", statistic_name(stat),
                                "` has no branch on the crystal route");

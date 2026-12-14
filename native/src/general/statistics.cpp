@@ -1214,9 +1214,12 @@ std::vector<double> GeneralWorkspace::plane_fluence_trace(
     const double center_x, const double center_y, const double dx, const double dy,
     const double extent, const double spacing, const std::size_t n_radii,
     const std::vector<double>& cosines, const std::vector<double>& sines) {
-  refuse_on_crystal("a statistic");
-  if (!plane_fluence_held_)
+  // On the crystal route the trace follows the moments of a bind that planned a
+  // width; reached any other way it is a statistic the route does not take there.
+  if (!plane_fluence_held_) {
+    refuse_on_crystal("a statistic");
     throw std::logic_error("a plane's fluence trace follows the call that holds it");
+  }
   plane_fluence_held_ = false;
   if (cosines.size() != sines.size() || (n_radii != 0 && cosines.empty()) ||
       !(dx > 0.0) || !(dy > 0.0) || !(extent > 0.0) ||

@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -605,12 +606,34 @@ void CrystalSource::transverse(const KokkosFFT::Direction direction) {
     graph::execute(plan, volume, volume, KokkosFFT::Normalization::none);
 }
 
-// A volume of a component's shape outside the scratch: laid for the real-space
-// statistics' fourth volume, refused until it is built.
-void CrystalSource::transverse(const ComplexView3& /*volume*/,
-                               const KokkosFFT::Direction /*direction*/) {
-  refuse("the crystal source's transverse transform of a volume outside its scratch "
-         "is not run by solprop-native yet");
+// A volume of a component's shape outside the scratch (the real-space statistics'
+// fourth volume), in place and unnormalised, on the plans the three components share:
+// those were made on the first component's view, so the volume must have its extents
+// and its alignment (FFTW executes a plan on other arrays of the same alignment only).
+// The plane wave's one node takes no transform. Its instance is fenced before the
+// return: a caller reads the volume on its own.
+void CrystalSource::transverse(const ComplexView3& volume,
+                               const KokkosFFT::Direction direction) {
+  if (!planned_)
+    throw std::logic_error("the crystal source has not been planned");
+  if (volume.extent(0) != n_omega_ || volume.extent(1) != n_y_ ||
+      volume.extent(2) != n_x_)
+    refuse("the crystal source's transverse transform takes a volume (n_omega, n_y, "
+           "n_x) = (",
+           n_omega_, ", ", n_y_, ", ", n_x_, "), not (", volume.extent(0), ", ",
+           volume.extent(1), ", ", volume.extent(2), ")");
+  constexpr std::uintptr_t alignment = crystal_component_alignment * sizeof(Complex);
+  if (reinterpret_cast<std::uintptr_t>(volume.data()) % alignment !=
+      reinterpret_cast<std::uintptr_t>(components_[0].data()) % alignment)
+    refuse("the crystal source's transverse transform takes a volume aligned as its "
+           "scratch's, to ",
+           alignment, " bytes");
+  if (nodes_ == 1)
+    return;
+  const auto& plan = direction == KokkosFFT::Direction::forward ? *transverse_forward_
+                                                                : *transverse_inverse_;
+  graph::execute(plan, volume, volume, KokkosFFT::Normalization::none);
+  transverse_space_.fence("solprop_native crystal transverse volume");
 }
 
 // The mask's class sums: `evaluate`'s steps on the synthesised scratch, the fine sums

@@ -262,30 +262,18 @@ void Workspace::refuse_crystal_run(const RunStart& start) const {
 // 6.5): a plan of another route, and a statistic outside the route's set.
 
 void Workspace::refuse_crystal_statistics(const RunStart& start) const {
-  using statistics::Stat;
   if (!crystal_)
     return;
   // The crystal route's statistics (`statistics::crystal_statistics`); the plan's own
   // check refuses any other id as the plan is built, and a plan built otherwise is
   // refused here.
-  //
-  // And the statistics of the route's table whose evaluation is not built yet, each
-  // refused by its catalogue name: an entry leaves this list as its evaluation is
-  // built, and the list may end empty.
-  const std::vector<Stat> unbuilt{
-      // The node statistics and the fluence widths: the nodes' partials.
-      Stat::peak_intensity,
-      Stat::beam_radius,
-      Stat::fwhm_r,
-  };
   for (const auto* plan : plans_of(start)) {
     if (plan == nullptr)
       continue;
     if (plan->route != statistics::Route::crystal)
       refuse_on_crystal("a statistics plan of another route");
     for (const Stat id : plan->outputs) {
-      if (!statistics::crystal_statistic(id) ||
-          std::ranges::find(unbuilt, id) != unbuilt.end())
+      if (!statistics::crystal_statistic(id))
         refuse_on_crystal(statistic_feature(id));
     }
   }

@@ -12,8 +12,12 @@
 // ingredient where a wrong reading of it lands more than 1000 rounding bounds away.
 // And the bind's views counted, nothing allocated at an evaluation, every pair plan of
 // the monitor giving one power, and the readings refused before a bind that plans
-// them. The node partials (peak_intensity, beam_radius, fwhm_r) are laid and not
-// built: refused by name.
+// them. The node statistics (peak_intensity, beam_radius, fwhm_r): the node field is
+// the backward transverse transform of the columns, x fastest, `1 / (n_x n_y)` once;
+// the partials are the fluence on the coarse step, the peak over time and the
+// magnitude; the peak is taken over every node; a short last chunk gives the one
+// chunk's partials; a negative fluence is refused by name; a width rule the grid cannot
+// read is refused at the bind.
 
 #include "bounds.hpp"
 #include "crystal_problems.hpp"
@@ -603,6 +607,7 @@ TEST(CrystalRealSpace, AnEvaluationAllocatesNothing) {
   const auto again = native::statistics::evaluate(state, plan, 0.0);
   Kokkos::Tools::Experimental::set_callbacks(previous);
   EXPECT_EQ(again.size(), plan.packed_size());
+  // One workspace's plans serve both evaluations: no plan pins are needed.
   EXPECT_EQ(again, first);
   EXPECT_TRUE(allocated_bytes.empty()) << allocated_bytes.size() << " allocations";
 }
@@ -624,18 +629,13 @@ TEST(CrystalRealSpace, TheBindsViewsAreCountedInItsRow) {
   EXPECT_EQ(state.memory_ledger().at("crystal_time_domain"), 8 * kBins);
 }
 
-// Before a bind that plans one of them the on-axis rows and their power are refused
-// by name; the node partials, the node field, the plane's moments and a bind that
-// plans a node statistic are refused by name while they are not built. A bind of
+// Before a bind that plans one of them the on-axis rows and their power, and the node
+// partials, the node field and the plane's moments, are refused by name. A bind of
 // neither refuses nothing and allocates nothing; `validate` admits a crystal plan with
 // a width rule (whether a fluence width needs one is the bind's to refuse).
-TEST(CrystalRealSpace, TheReadingsAreRefusedBeforeABindAndTheNodesUntilBuilt) {
+TEST(CrystalRealSpace, TheReadingsAreRefusedBeforeABindThatPlansThem) {
   native::GeneralState state(native::test::crystal_statistics_problem());
   state.set_initial(std::vector<Complex>(6, Complex(1.0)), {});
-  const std::string nodes = "the node partials of the real-space statistics "
-                            "(peak_intensity, beam_radius, fwhm_r) is not run on the "
-                            "crystal route by solprop-native (solprop SEP 8 section "
-                            "11): it is refused on this crystal problem";
   const auto refused = [](const auto& call, const std::string& expected) {
     try {
       call();
@@ -652,21 +652,457 @@ TEST(CrystalRealSpace, TheReadingsAreRefusedBeforeABindAndTheNodesUntilBuilt) {
                               "bind that plans one of them";
   refused([&] { static_cast<void>(state.crystal_on_axis_rows()); }, unbound);
   refused([&] { static_cast<void>(state.crystal_on_axis_power()); }, unbound);
+  const std::string nodes = "the node partials of the real-space statistics "
+                            "(peak_intensity, beam_radius, fwhm_r) are read after a "
+                            "bind that plans one of them";
   refused([&] { static_cast<void>(state.crystal_node_partials()); }, nodes);
   refused([&] { static_cast<void>(state.crystal_node_field()); }, nodes);
   refused([&] { static_cast<void>(state.plane_fluence_moments()); },
           "the plane's fluence moments need the node partials, which no bind has "
           "allocated on this problem");
-  refused(
-      [&] {
-        state.crystal_bind_real_space(
-            native::test::crystal_statistics_plan({Stat::peak_intensity}));
-      },
-      nodes);
   EXPECT_EQ(state.memory_ledger().at("crystal_real_space"), 0U);
   auto plan = native::test::crystal_statistics_plan({Stat::energy});
   plan.widths = native::statistics::Widths::plane;
   EXPECT_NO_THROW(plan.validate());
+}
+
+// ------------------------------------------------------------- the node statistics
+
+// A node problem of `n_x` by `n_y` modes: `axis_problem`'s, its three bins at omega =
+// 2, 4, 6 rad/s (a spacing other than 1, and `s_b = inverse_mu0 / omega_b` other than
+// `1 / (b + 1)`).
+native::Problem node_problem(const std::size_t n_x, const std::size_t n_y) {
+  auto problem = axis_problem(n_x, n_y);
+  problem.grid.omega = {2.0, 4.0, 6.0};
+  return problem;
+}
+
+// `Im D = -omega_b` at every sample, so `k_z = omega_b` and `k_z s_b = inverse_mu0`:
+// for a field along x alone (`e_y = e_z = 0`) the closure `Z0 H_y` is `Z0 inverse_mu0`
+// times the field at every column and bin, and the flux `Re(E conj(G))` is that factor
+// times `|E|^2`, nonnegative at every node and sample.
+void forward_beam(native::Problem& problem) {
+  const auto modes = problem.dims.n_modes;
+  for (std::size_t column = 0; column < 2 * modes; ++column)
+    for (std::size_t bin = 0; bin < kBins; ++bin)
+      problem.crystal.phi[column * kBins + bin] =
+          Complex(-1.0, -problem.grid.omega[bin]);
+}
+
+// The plan of `outputs` on an `n_x` by `n_y` grid with its width rule: a line's x (unit
+// spacing about 0) for `n_y = 1`, else a plane's x and y (spacing 1.5 in y) and eight
+// ring angles; `exp(-2)`, and the term count `2 n_t + n_modes`.
+native::statistics::Plan node_plan(std::vector<Stat> outputs, const std::size_t n_x,
+                                   const std::size_t n_y) {
+  auto plan = axis_plan(std::move(outputs), n_x * n_y);
+  plan.width_terms = 2 * kSamples + n_x * n_y;
+  plan.e2_fraction = std::exp(-2.0);
+  for (std::size_t ix = 0; ix < n_x; ++ix)
+    plan.width_x.push_back(static_cast<double>(ix) -
+                           0.5 * static_cast<double>(n_x - 1));
+  if (n_y == 1) {
+    plan.widths = native::statistics::Widths::line;
+    return plan;
+  }
+  plan.widths = native::statistics::Widths::plane;
+  for (std::size_t iy = 0; iy < n_y; ++iy)
+    plan.width_y.push_back(
+        1.5 * (static_cast<double>(iy) - 0.5 * static_cast<double>(n_y - 1)));
+  for (std::size_t angle = 0; angle < 8; ++angle) {
+    const double theta = 2.0 * std::numbers::pi * static_cast<double>(angle) / 8.0;
+    plan.ring_cosines.push_back(std::cos(theta));
+    plan.ring_sines.push_back(std::sin(theta));
+  }
+  return plan;
+}
+
+// The node field's sample of row `row` (`E_x, E_y, Z0 H_y`) at bin `bin` and node
+// `node`: rows of the scratch's stride, each `(n_omega, n_y, n_x)` flat.
+Complex field_at(const native::CrystalRows<Complex>& field, const std::size_t row,
+                 const std::size_t bin, const std::size_t node,
+                 const std::size_t plane) {
+  const std::size_t stride = field.values.size() / field.rows;
+  return field.values.at(row * stride + bin * plane + node);
+}
+
+// One column of the 9 x 12 plane at FFT index `(c_x, c_y) = (2, 3)` (mode `3 9 + 2`),
+// polarised along x (`e_x = 0.6`, branch 0, bin 1): its node field, read after the node
+// pass's synthesis and transverse transform.
+struct OneColumn {
+  static constexpr std::size_t n_x = 9;
+  static constexpr std::size_t n_y = 12;
+  static constexpr std::size_t modes = n_x * n_y;
+  static constexpr std::size_t c_x = 2;
+  static constexpr std::size_t c_y = 3;
+  Complex amplitude{1.5, -0.8};
+  double e_x = 0.6;
+  native::CrystalRows<Complex> field;
+
+  OneColumn() {
+    auto problem = node_problem(n_x, n_y);
+    const std::size_t mode = c_y * n_x + c_x;
+    set_electric(problem, mode, 0, 1, {.x = e_x, .y = 0.0, .z = 0.0});
+    native::GeneralState state(std::move(problem));
+    state.set_initial(state_of(modes, {{2 * mode, 1, amplitude}}), {});
+    state.crystal_bind_real_space(node_plan({Stat::peak_intensity}, n_x, n_y));
+    field = state.crystal_node_field();
+  }
+  // `(e_x a / (n_x n_y)) exp(sign 2 pi i (c_x x / n_x + c_y y / n_y))` at node `node`:
+  // the backward transform's phase for `sign = +1`, the forward's for `-1`.
+  [[nodiscard]] Complex value(const std::size_t node, const double sign) const {
+    const std::size_t ix = node % n_x;
+    const std::size_t iy = node / n_x;
+    const double phase = 2.0 * std::numbers::pi *
+                         (static_cast<double>(c_x * ix) / static_cast<double>(n_x) +
+                          static_cast<double>(c_y * iy) / static_cast<double>(n_y));
+    return e_x * amplitude / static_cast<double>(modes) *
+           Kokkos::polar(1.0, sign * phase);
+  }
+  // The transform's normwise rounding at one node: `gamma(64)` of the 2-norm of the
+  // node field, `|e_x a| / sqrt(n_x n_y)`.
+  [[nodiscard]] double bound() const {
+    return native::test::gamma(64) * e_x * Kokkos::abs(amplitude) /
+           std::sqrt(static_cast<double>(modes));
+  }
+};
+
+// The node field of one column is `(e_x a / (n_x n_y)) exp(+2 pi i (c_x x / n_x + c_y y
+// / n_y))` at every node of bin 1, `1 / (n_x n_y)` once (numpy's `ifft2`); its other
+// bins and its `E_y` row hold exactly nothing. Premise: the three rows are the
+// scratch's volumes, unpadded (`3 n_omega n_x n_y` values).
+TEST(CrystalRealSpace, TheNodeFieldOfOneColumnIsTheHandValue) {
+  const OneColumn column;
+  const auto& field = column.field;
+  ASSERT_EQ(field.rows, 3U);
+  ASSERT_EQ(field.values.size(), 3 * kBins * OneColumn::modes);
+  for (std::size_t node = 0; node < OneColumn::modes; ++node) {
+    EXPECT_LT(Kokkos::abs(field_at(field, 0, 1, node, OneColumn::modes) -
+                          column.value(node, 1.0)),
+              column.bound())
+        << node;
+    for (const std::size_t bin : {std::size_t{0}, std::size_t{2}}) {
+      EXPECT_EQ(field_at(field, 0, bin, node, OneColumn::modes), Complex{}) << node;
+    }
+    for (std::size_t bin = 0; bin < kBins; ++bin) {
+      EXPECT_EQ(field_at(field, 1, bin, node, OneColumn::modes), Complex{}) << node;
+    }
+  }
+}
+
+// The same column read at node (1, 1): the backward transform's phase `+2 pi (2 / 9 + 3
+// / 12)`, more than 1000 bounds from the forward transform's, its conjugate.
+TEST(CrystalRealSpace, TheTransverseTransformRunsBackward) {
+  const OneColumn column;
+  const std::size_t node = OneColumn::n_x + 1;
+  const Complex found = field_at(column.field, 0, 1, node, OneColumn::modes);
+  // Premise: the forward transform reads otherwise.
+  ASSERT_GT(Kokkos::abs(column.value(node, -1.0) - column.value(node, 1.0)),
+            1000.0 * column.bound());
+  EXPECT_LT(Kokkos::abs(found - column.value(node, 1.0)), column.bound());
+}
+
+// A column at `(c_x, c_y) = (1, 0)` of the 9 x 12 plane: its node field varies along x
+// (node index fastest) and not along y; read as `(n_x, n_y)` it would vary along the
+// other axis. Premise: two neighbours in x differ by more than 1000 bounds.
+TEST(CrystalRealSpace, TheGridIsXFastest) {
+  constexpr std::size_t n_x = 9;
+  constexpr std::size_t n_y = 12;
+  constexpr std::size_t modes = n_x * n_y;
+  const Complex a(0.7, 0.2);
+  auto problem = node_problem(n_x, n_y);
+  set_electric(problem, 1, 0, 1, {.x = 1.0, .y = 0.0, .z = 0.0});
+  native::GeneralState state(std::move(problem));
+  state.set_initial(state_of(modes, {{2, 1, a}}), {});
+  state.crystal_bind_real_space(node_plan({Stat::peak_intensity}, n_x, n_y));
+  const auto field = state.crystal_node_field();
+  const double bound =
+      native::test::gamma(64) * Kokkos::abs(a) / std::sqrt(static_cast<double>(modes));
+  // Premise: x varies.
+  ASSERT_GT(
+      Kokkos::abs(field_at(field, 0, 1, 1, modes) - field_at(field, 0, 1, 0, modes)),
+      1000.0 * bound);
+  for (std::size_t iy = 1; iy < n_y; ++iy)
+    for (std::size_t ix = 0; ix < n_x; ++ix) {
+      EXPECT_LT(Kokkos::abs(field_at(field, 0, 1, iy * n_x + ix, modes) -
+                            field_at(field, 0, 1, ix, modes)),
+                2.0 * bound)
+          << ix << " " << iy;
+    }
+}
+
+// The plane wave's one node (no transverse transform) with branch 0 along x and branch
+// 1 along y at bins 1 and 2: the partials are, from the written-out analytic signals
+// `z` of `E_x`, `G_x = Z0 h_y a_0`, `E_y`, `G_y = -Z0 h_x a_1` (`k_z = -2`), the
+// fluence `dt sum_t K I` on the coarse step (`dt = 0.25`), `max_t K I` and `K dt sum_t
+// sum_p |z_E| |z_G|`, `I = sum_p Re(z_E conj(z_G))`. Premises: the fluence on the fine
+// step (`dt n_t / n_to`) and the peak taken as the mean lie more than 1000 bounds away.
+TEST(CrystalRealSpace, ThePartialsOfOneToneAreTheHandValues) {
+  auto problem = node_problem(1, 1);
+  for (const std::size_t bin : {std::size_t{1}, std::size_t{2}}) {
+    set_electric(problem, 0, 0, bin, {.x = 0.6, .y = 0.0, .z = 0.0});
+    set_electric(problem, 0, 1, bin, {.x = 0.0, .y = 0.8, .z = 0.0});
+  }
+  const auto n_to = problem.dims.n_to;
+  const double dt = problem.grid.dt;
+  const std::vector<double> omega = problem.grid.omega;
+  const std::array<Complex, kBins> a0{Complex{}, Complex(1.0, 0.5), Complex(-0.3, 0.7)};
+  const std::array<Complex, kBins> a1{Complex{}, Complex(0.4, -0.2), Complex(0.9, 0.1)};
+  native::GeneralState state(std::move(problem));
+  state.set_initial(
+      state_of(1, {{0, 1, a0[1]}, {0, 2, a0[2]}, {1, 1, a1[1]}, {1, 2, a1[2]}}), {});
+  const auto plan = node_plan({Stat::peak_intensity}, 1, 1);
+  state.crystal_bind_real_space(plan);
+  const auto partials = state.crystal_node_partials();
+  ASSERT_EQ(partials.rows, 1U);
+  ASSERT_EQ(partials.values.size(), 3U);
+  std::array<Complex, kBins> e_x{};
+  std::array<Complex, kBins> g_x{};
+  std::array<Complex, kBins> e_y{};
+  std::array<Complex, kBins> g_y{};
+  for (std::size_t bin = 1; bin < kBins; ++bin) {
+    const double scale = inverse_mu0() / omega[bin];
+    const auto h0 = magnetic_of({.x = 0.6, .y = 0.0, .z = 0.0}, 0.0, 0.0, -2.0, scale);
+    const auto h1 = magnetic_of({.x = 0.0, .y = 0.8, .z = 0.0}, 0.0, 0.0, -2.0, scale);
+    e_x.at(bin) = 0.6 * a0.at(bin);
+    g_x.at(bin) = impedance() * (h0.y * a0.at(bin));
+    e_y.at(bin) = 0.8 * a1.at(bin);
+    g_y.at(bin) = -impedance() * (h1.x * a1.at(bin));
+  }
+  const auto z_ex = analytic(e_x);
+  const auto z_gx = analytic(g_x);
+  const auto z_ey = analytic(e_y);
+  const auto z_gy = analytic(g_y);
+  const double factor = plan.intensity_factor;
+  double sum = 0.0;
+  double peak = -std::numeric_limits<double>::infinity();
+  double magnitude = 0.0;
+  for (std::size_t sample = 0; sample < kSamples; ++sample) {
+    const double value = factor * (real_product(z_ex.at(sample), z_gx.at(sample)) +
+                                   real_product(z_ey.at(sample), z_gy.at(sample)));
+    sum += value;
+    peak = std::max(peak, value);
+    magnitude += Kokkos::abs(z_ex.at(sample)) * Kokkos::abs(z_gx.at(sample)) +
+                 Kokkos::abs(z_ey.at(sample)) * Kokkos::abs(z_gy.at(sample));
+  }
+  const double fluence = dt * sum;
+  const double reached = reach(e_x) * reach(g_x) + reach(e_y) * reach(g_y);
+  const double peak_bound = native::test::gamma(64) * factor * reached;
+  const double fluence_bound =
+      native::test::gamma(64) * factor * dt * static_cast<double>(kSamples) * reached;
+  const double fine = dt * static_cast<double>(kSamples) / static_cast<double>(n_to);
+  // Premises: the fine step's fluence and the mean for the peak read otherwise.
+  ASSERT_GT(Kokkos::abs(fine * sum - fluence), 1000.0 * fluence_bound);
+  ASSERT_GT(Kokkos::abs(sum / static_cast<double>(kSamples) - peak),
+            1000.0 * peak_bound);
+  EXPECT_NEAR(partials.values[0], fluence, fluence_bound);
+  EXPECT_NEAR(partials.values[1], peak, peak_bound);
+  EXPECT_NEAR(partials.values[2], factor * dt * magnitude, fluence_bound);
+}
+
+// Two nodes (a 2 x 1 line, `forward_beam`, so `I = c |z_E|^2`, `c = Z0 inverse_mu0`):
+// node 0 holds `(0, 1, 1)` over the bins, a short bright pulse; node 1 `(0, 1.25, 0)`,
+// a long weak one, brighter in fluence. `peak_intensity` is the peak over every node
+// and sample, at node 0, more than 1000 bounds above node 1's peak (premises: node 1's
+// fluence the larger, read from the partials too).
+TEST(CrystalRealSpace, ThePeakIsTakenOverEveryNode) {
+  auto problem = node_problem(2, 1);
+  forward_beam(problem);
+  for (std::size_t mode = 0; mode < 2; ++mode)
+    for (std::size_t bin = 1; bin < kBins; ++bin)
+      set_electric(problem, mode, 0, bin, {.x = 1.0, .y = 0.0, .z = 0.0});
+  const std::array<Complex, kBins> bright{Complex{}, Complex(1.0), Complex(1.0)};
+  const std::array<Complex, kBins> weak{Complex{}, Complex(1.25), Complex{}};
+  // The columns whose backward transform `(X_0 + (-1)^n X_1) / 2` gives the two nodes.
+  std::vector<Placed> placed;
+  placed.reserve(2 * (kBins - 1));
+  for (std::size_t bin = 1; bin < kBins; ++bin) {
+    placed.emplace_back(0, bin, bright.at(bin) + weak.at(bin));
+    placed.emplace_back(2, bin, bright.at(bin) - weak.at(bin));
+  }
+  native::GeneralState state(std::move(problem));
+  state.set_initial(state_of(2, placed), {});
+  const auto plan = node_plan({Stat::peak_intensity}, 2, 1);
+  const auto values = evaluated(state, plan);
+  ASSERT_EQ(values.size(), 1U);
+  const auto partials = state.crystal_node_partials();
+  const double c = impedance() * inverse_mu0();
+  const double factor = plan.intensity_factor;
+  const auto node_peak = [&](const std::array<Complex, kBins>& spectrum) {
+    const auto z = analytic(spectrum);
+    double best = -std::numeric_limits<double>::infinity();
+    for (const Complex sample : z)
+      best = std::max(best, factor * real_product(sample, c * sample));
+    return best;
+  };
+  const double expected = node_peak(bright);
+  const double bound =
+      native::test::gamma(64) * factor * c *
+      std::max(reach(bright) * reach(bright), reach(weak) * reach(weak));
+  // Premises: node 1 is the brighter in fluence, and its peak reads otherwise.
+  ASSERT_GT(partials.values[3], partials.values[0]);
+  ASSERT_GT(expected - node_peak(weak), 1000.0 * bound);
+  EXPECT_NEAR(values[0], expected, bound);
+}
+
+// A beam along x on the 9 x 12 plane (`forward_beam`; each column's own `e_x`), its
+// state `filled_state`, at node chunk `chunk`.
+native::Problem beam_problem(const std::size_t chunk) {
+  auto problem = filled_problem(9, 12, chunk);
+  forward_beam(problem);
+  for (std::size_t mode = 0; mode < 108; ++mode)
+    for (std::size_t branch = 0; branch < 2; ++branch)
+      for (std::size_t bin = 0; bin < kBins; ++bin)
+        set_electric(problem, mode, branch, bin,
+                     {.x = std::cos(0.3 * static_cast<double>(mode + branch + bin)),
+                      .y = 0.0,
+                      .z = 0.0});
+  return problem;
+}
+
+// A node chunk of 7 on 108 nodes (a short last chunk of 3, the tail plan) gives the
+// partials one chunk of 108 gives, within the temporal transforms' rounding
+// (`gamma(64)` of the largest magnitude, slot 2, and of it over `dt` for the peak).
+TEST(CrystalRealSpace, ATailChunkIsTheOneChunkPartials) {
+  std::vector<native::CrystalRows<double>> found;
+  for (const std::size_t chunk : {std::size_t{7}, std::size_t{108}}) {
+    native::GeneralState state(beam_problem(chunk));
+    state.set_initial(filled_state(108), {});
+    state.crystal_bind_real_space(node_plan({Stat::peak_intensity}, 9, 12));
+    found.push_back(state.crystal_node_partials());
+  }
+  ASSERT_EQ(found[0].values.size(), 3U * 108);
+  double largest = 0.0;
+  for (std::size_t node = 0; node < 108; ++node)
+    largest = std::max(largest, found[1].values[3 * node + 2]);
+  // Premise: the partials carry flux.
+  ASSERT_GT(largest, 0.0);
+  const double bound = native::test::gamma(64) * largest;
+  for (std::size_t node = 0; node < 108; ++node) {
+    EXPECT_NEAR(found[0].values[3 * node], found[1].values[3 * node], bound) << node;
+    EXPECT_NEAR(found[0].values[3 * node + 1], found[1].values[3 * node + 1],
+                bound / 0.25)
+        << node;
+    EXPECT_NEAR(found[0].values[3 * node + 2], found[1].values[3 * node + 2], bound)
+        << node;
+  }
+}
+
+// An evaluation of the node statistics and a plane's widths after the bind allocates
+// nothing on the device or the host's Kokkos spaces (the first evaluation done before
+// counting) and gives the same values (one workspace's plans serve both).
+TEST(CrystalRealSpace, ANodeEvaluationAllocatesNothing) {
+  native::GeneralState state(beam_problem(7));
+  state.set_initial(filled_state(108), {});
+  const auto plan =
+      node_plan({Stat::peak_intensity, Stat::beam_radius, Stat::fwhm_r}, 9, 12);
+  const auto first = evaluated(state, plan);
+  ASSERT_EQ(first.size(), 4U);
+  const auto previous = Kokkos::Tools::Experimental::get_callbacks();
+  allocated_bytes.clear();
+  Kokkos::Tools::Experimental::set_allocate_data_callback(
+      [](Kokkos::Profiling::SpaceHandle /*space*/, const char* /*label*/,
+         const void* /*pointer*/, const std::uint64_t size) {
+        if (size > 0)
+          allocated_bytes.push_back(size);
+      });
+  const auto again = native::statistics::evaluate(state, plan, 0.0);
+  Kokkos::Tools::Experimental::set_callbacks(previous);
+  ASSERT_EQ(again.size(), first.size());
+  for (std::size_t index = 0; index < first.size(); ++index) {
+    EXPECT_TRUE(again[index] == first[index] ||
+                (std::isnan(again[index]) && std::isnan(first[index])))
+        << index;
+  }
+  EXPECT_TRUE(allocated_bytes.empty()) << allocated_bytes.size() << " allocations";
+}
+
+// A beam whose closure is opposite to its field (`k_z = -2`) has a negative fluence at
+// every node, beyond its budget: the widths are refused by name, on a line (the block)
+// and on a plane (the moments), as solprop refuses them.
+TEST(CrystalRealSpace, ANegativeFluenceIsRefusedByName) {
+  for (const auto& [n_x, n_y] : {std::pair<std::size_t, std::size_t>{9, 1},
+                                 std::pair<std::size_t, std::size_t>{4, 3}}) {
+    const auto modes = n_x * n_y;
+    auto problem = node_problem(n_x, n_y);
+    for (std::size_t mode = 0; mode < modes; ++mode)
+      set_electric(problem, mode, 0, 1, {.x = 1.0, .y = 0.0, .z = 0.0});
+    std::vector<Placed> placed;
+    placed.reserve(modes);
+    for (std::size_t mode = 0; mode < modes; ++mode)
+      placed.emplace_back(2 * mode, 1,
+                          Kokkos::polar(1.0 / (1.0 + static_cast<double>(mode)), 0.3));
+    native::GeneralState state(std::move(problem));
+    state.set_initial(state_of(modes, placed), {});
+    try {
+      static_cast<void>(evaluated(state, node_plan({Stat::beam_radius}, n_x, n_y)));
+      ADD_FAILURE() << "widths of a negative fluence on " << n_x << " x " << n_y;
+    } catch (const std::invalid_argument& error) {
+      EXPECT_NE(std::string(error.what()).find("need a nonnegative fluence profile"),
+                std::string::npos)
+          << error.what();
+    }
+  }
+}
+
+// The bind refuses by name a width without a rule, a radial rule, a line rule on a
+// plane, a plane rule of the wrong extents and a line rule of the wrong count; a peak
+// alone needs none.
+TEST(CrystalRealSpace, TheBindRefusesAWidthRuleTheGridCannotRead) {
+  const auto refused = [](const native::Problem& problem,
+                          const native::statistics::Plan& plan,
+                          const std::string& expected) {
+    native::GeneralState state(native::Problem{problem});
+    state.set_initial(state_of(problem.dims.n_modes, {}), {});
+    try {
+      state.crystal_bind_real_space(plan);
+      ADD_FAILURE() << "bound: " << expected;
+    } catch (const std::invalid_argument& error) {
+      EXPECT_NE(std::string(error.what()).find(expected), std::string::npos)
+          << error.what();
+    }
+  };
+  const auto plane = node_problem(4, 3);
+  auto none = node_plan({Stat::fwhm_r}, 4, 3);
+  none.widths = native::statistics::Widths::none;
+  refused(plane, none, "need the plan's width rule, and this plan has none");
+  auto radial = node_plan({Stat::beam_radius}, 4, 3);
+  radial.widths = native::statistics::Widths::radial;
+  refused(plane, radial, "take a line rule (3) or a plane rule (4)");
+  auto line_on_plane = node_plan({Stat::beam_radius}, 4, 3);
+  line_on_plane.widths = native::statistics::Widths::line;
+  refused(plane, line_on_plane, "of a line rule need a line");
+  auto short_y = node_plan({Stat::beam_radius}, 4, 3);
+  short_y.width_y.pop_back();
+  refused(plane, short_y, "of a plane rule need the grid's 4 x and 3 y samples");
+  auto short_x = node_plan({Stat::beam_radius}, 9, 1);
+  short_x.width_x.pop_back();
+  refused(node_problem(9, 1), short_x, "of a line rule need a line");
+  native::GeneralState state(native::Problem{plane});
+  state.set_initial(state_of(12, {}), {});
+  EXPECT_NO_THROW(state.crystal_bind_real_space(axis_plan({Stat::peak_intensity}, 12)));
+}
+
+// The node bind's views: the fourth volume's `16 n_omega n_nodes` B and the intensity
+// rows' `8 chunk n_t` B in `crystal_real_space`, the partials' `24 n_nodes` B in
+// `spatial_statistics_partials`, the device frequencies' `8 n_omega` B in
+// `crystal_time_domain`; none after a bind of neither; an on-axis bind after it adds
+// its own rows and weights only.
+TEST(CrystalRealSpace, TheNodeBindsViewsAreCountedInTheirRows) {
+  constexpr std::size_t modes = 108;
+  constexpr std::size_t chunk = 7;
+  native::GeneralState state(beam_problem(chunk));
+  state.set_initial(state_of(modes, {}), {});
+  state.crystal_bind_real_space(axis_plan({Stat::energy}, modes));
+  EXPECT_EQ(state.memory_ledger().at("crystal_real_space"), 0U);
+  EXPECT_EQ(state.memory_ledger().at("spatial_statistics_partials"), 0U);
+  state.crystal_bind_real_space(axis_plan({Stat::peak_intensity}, modes));
+  const std::size_t nodes = std::size_t{16} * kBins * modes + 8 * chunk * kSamples;
+  EXPECT_EQ(state.memory_ledger().at("crystal_real_space"), nodes);
+  EXPECT_EQ(state.memory_ledger().at("spatial_statistics_partials"), 24 * modes);
+  EXPECT_EQ(state.memory_ledger().at("crystal_time_domain"), 8 * kBins);
+  state.crystal_bind_real_space(axis_plan({Stat::on_axis_spectrum}, modes));
+  EXPECT_EQ(state.memory_ledger().at("crystal_real_space"),
+            nodes + std::size_t{4} * 16 * kBins + 8 * kSamples + 16 * modes);
 }
 
 } // namespace

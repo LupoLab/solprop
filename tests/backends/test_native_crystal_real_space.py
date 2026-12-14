@@ -2,21 +2,28 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""The crystal route's on-axis statistics on native, against the reference.
+"""The crystal route's real-space statistics on native, against the reference.
 
 ``on_axis_intensity`` and ``on_axis_spectrum`` (solprop SEP 8 section 6.5): the
 columns contracted with the on-axis weights into the field and its closure ``Z0
 (H_y, -H_x)`` at x = y = 0, then the peak over the coarse samples of ``K sum_p Re(z(E_p)
-conj(z(G_p)))`` and the spectrum ``K (w_b / d_omega) sum_p Re(E_p conj(G_p))``. Each
-remaining statistics row (``backends.crystal_remaining_rows.remaining_rows``) cut to
-its on-axis statistics and run on both backends, each within ``remaining_rule``'s
-bound at the launch and after the steps; native's four on-axis rows against the
-reference's field and closure contracted with ``geometry.on_axis`` on the reference's
-own states; on the plane wave the on-axis intensity and the total power within both
-bounds; the catalogue's shapes; and the bytes of the part's ledger row.
+conj(z(G_p)))`` and the spectrum ``K (w_b / d_omega) sum_p Re(E_p conj(G_p))``. The
+node statistics: ``peak_intensity``, the peak of the same flux over every node (the
+backward transverse transform of the four component volumes, numpy's ``ifft2``) and
+coarse sample, and the widths ``beam_radius`` and ``fwhm_r`` of the signed fluence
+``dt sum_t K I`` at the nodes (``dt`` the coarse step) by the free route's host code.
+Each remaining statistics row (``backends.crystal_remaining_rows.remaining_rows``) cut
+to its on-axis or its node statistics and run on both backends, each within
+``remaining_rule``'s bound at the launch and after the steps; native's four on-axis
+rows against the reference's field and closure contracted with ``geometry.on_axis``
+on the reference's own states; the fluence the widths read, the centroid the second
+moment is taken about, the widths' NaN cases and their refusal of a negative fluence;
+on the plane wave the on-axis intensity, the peak intensity and the total power within
+their bounds; the catalogue's shapes; and the bytes of the part's ledger row.
 """
 
 import dataclasses
+import math
 from functools import partial
 from typing import Any
 
@@ -28,10 +35,13 @@ from backends import crystal_remaining_rows as remaining
 from backends import crystal_statistics_rows as rows
 from backends.crystal_cases import GRID, LENGTH, make_crystal_problem
 from bounds import gamma
-from parity_ladder import Built, Row
-from sessions.runs import load_native, run
+from parity_ladder import DETECTION, Built, Row
+from sessions.runs import load_native, run, saved
 from solprop.backends.numpy_ref import NumpyRefBackend
+from solprop.backends.spatial import fluence_budget, signed_fluence_widths
 from solprop.constants import EPS0, C
+from solprop.exceptions import BackendError, TranslationError
+from solprop.spatial import cartesian_fluence_widths
 from solprop.stats import StatsSpec
 from solprop.stats.catalogue import CATALOGUE, CRYSTAL_SHAPES
 
@@ -42,11 +52,16 @@ from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImpor
 from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     _statistics as statistics,
 )
+from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImports]
+    _wisdom as wisdom,
+)
 from solprop_native._core import (  # noqa: E402  # pyright: ignore[reportMissingImports, reportMissingModuleSource]
     _testing,
 )
 
 ON_AXIS = remaining.ON_AXIS
+NODES = remaining.NODES
+WIDTHS = remaining.WIDTHS
 
 PLANE_WAVE = "crystal plane wave remaining statistics n_to/n_t 4"
 """The row whose one column is the axis: its on-axis intensity is the total power."""
@@ -217,6 +232,8 @@ def test_on_a_plane_wave_the_axis_intensity_is_the_total_power(rung: str):
     )
     intensity = float(mine["on_axis_intensity"])
     assert intensity != 0.0
+    # Premise: the summed bound is far below the value, so the comparison can fail.
+    assert bound < 1e-6 * abs(intensity)
     assert abs(intensity - float(mine["peak_power_total"])) < bound
 
 
@@ -281,3 +298,376 @@ def test_the_on_axis_bytes_are_exact(names: tuple[str, ...]):
             native.close()
         assert ledger["crystal_real_space"] == expected, asked_names
         assert ledger["crystal_time_domain"] == time_domain, asked_names
+
+
+# -- the node statistics ---------------------------------------------------------------
+
+WIDTH = {"peak_intensity": 1, "beam_radius": 2, "fwhm_r": 1}
+"""How many values each node statistic packs."""
+
+LINE = "crystal line driver remaining statistics"
+"""The line row: 64 nodes, one transverse axis."""
+
+FINE = "crystal cartesian 37x42 driver remaining statistics"
+"""The displaced, tilted 37 x 42 plane: its centroid off the window's centre."""
+
+
+def _asked_nodes(row: Row) -> tuple[str, ...]:
+    """The node statistics `row` asks for."""
+    return tuple(name for name in rows.case_of(_inner(row)).stats if name in NODES)
+
+
+def _node_params() -> list[Any]:
+    return [
+        pytest.param(row, id=row.id, marks=[pytest.mark.medium] if row.medium else [])
+        for row in remaining.remaining_rows()
+        if isinstance(cast_partial(row).args[0], partial) and _asked_nodes(row)
+    ]
+
+
+def cast_partial(row: Row) -> partial[Built]:
+    """The row's build, a ``functools.partial``."""
+    build = row.build
+    assert isinstance(build, partial)
+    return build
+
+
+@pytest.mark.parametrize("row", _node_params())
+def test_each_node_statistic_is_the_reference_s_at_the_launch_and_after_the_steps(
+    row: Row,
+):
+    """``parity_ladder.check`` of native against the reference on the row's ``launch``
+    and ``steps`` rungs, the row asking for its node statistics alone (no monitor):
+    ``peak_intensity`` on every row (on the plane wave its one column's flux), the
+    widths on every line and plane row, each within ``remaining_rule``'s bound."""
+    asked = _asked_nodes(row)
+    cut = _cut(row, asked)
+    readings = parity_ladder.check(NativeBackend, cut)
+    compared = {reading.rung for reading in readings}
+    assert {f"{rung} {name}" for rung in ("launch", "steps") for name in asked} <= (
+        compared
+    )
+    if cut.build().problem.transform.geometry is not None:
+        assert set(asked) == set(NODES)
+
+
+def _built_nodes(name: str) -> Built:
+    """The row `name` cut to its node statistics, built."""
+    row = _row(name)
+    return _cut(row, _asked_nodes(row)).build()
+
+
+def _native_nodes(
+    built: Built, state: np.ndarray, names: tuple[str, ...] = NODES
+) -> tuple[dict[str, np.ndarray], np.ndarray]:
+    """Native's node statistics of `state` (``_testing.evaluate`` after a bind) and its
+    node partials read BEFORE any width is evaluated, ``(n_nodes, 3)``."""
+    request = built.run_request.for_run(stats=StatsSpec(names=names))
+    native = parity_ladder._backend(NativeBackend, built, request)  # pyright: ignore[reportPrivateUsage]
+    try:
+        workspace = load_native(native, state)
+        plan = _lowered_plan(built, names)
+        _testing.crystal_bind_statistics(workspace, plan)
+        partials = np.array(_testing.crystal_node_partials(workspace))
+        packed = np.ravel(_testing.evaluate(workspace, plan, 0.0))
+    finally:
+        native.close()
+    values: dict[str, np.ndarray] = {}
+    at = 0
+    for name in names:
+        values[name] = packed[at : at + WIDTH[name]]
+        at += WIDTH[name]
+    assert at == packed.size
+    return values, partials
+
+
+def _delayed_copy(built: Built, state: np.ndarray) -> np.ndarray:
+    """`state` plus itself moved by an eighth of the window in x and a quarter of the
+    coarse window in time: two equal beams at different nodes and times, so the
+    profile of each node's fluence (their sum) and that of its peak over time (the
+    larger) differ in shape. Each column's phase alone moves: zero stays zero off the
+    sample mask."""
+    geometry = built.problem.transform.geometry
+    assert geometry is not None
+    n_x, _ = geometry.shape
+    n_t, n_omega = built.grid.n_t, built.grid.n_omega
+    columns = np.arange(state.shape[0])
+    shift = np.exp(-2j * np.pi * (columns % n_x) * (n_x // 8) / n_x)
+    delay = np.exp(-2j * np.pi * np.arange(n_omega) * (n_t // 4) / n_t)
+    return state + state * shift[:, None, None] * delay[None, None, :]
+
+
+def _profile_widths(built: Built, profile: np.ndarray) -> np.ndarray:
+    """``cartesian_fluence_widths`` of a profile at the nodes (``beam_radius``,
+    then ``fwhm_r``)."""
+    geometry = built.problem.transform.geometry
+    assert geometry is not None
+    x, y = (np.asarray(axis) for axis in geometry.axes)
+    return np.asarray(cartesian_fluence_widths(x, y, np.maximum(profile, 0.0)))
+
+
+@pytest.mark.medium
+@pytest.mark.parametrize("name", [LINE, "crystal cartesian 9x12 remaining statistics"])
+def test_the_fluence_the_widths_read_is_dt_times_the_sum_of_the_intensity(name: str):
+    """Slot 0 of native's node partials, the fluence the widths read, read before any
+    width is evaluated, is the reference's ``dt sum_t I`` at every node (``dt`` the
+    coarse step) within the fluence's rounding bound (``real_bounds(..., 0).moved``:
+    both backends' transforms, no field movement), on the row's launch state. The
+    fluence on the fine step (``dt_fine = dt n_t / n_to``) and a fluence without ``K``
+    lie more than 1000 of that bound away (premises; the reference side measured the
+    fine step at 2.6e10 bounds): the width rows cannot see either, since a width is
+    invariant under a scale of the fluence. Second, on a state whose peak profile
+    over time and fluence profile differ in shape by construction (the launch plus a
+    copy moved in x and delayed), native's widths are the reference's within the
+    width bound, and a width of the peak profile (slot 1) more than 1000 bounds
+    away: widths read from the peak's slot fail."""
+    built = _built_nodes(name)
+    grid = built.grid
+    state = rows.reference_states(built).launch
+    _, partials = _native_nodes(built, state)
+    intensity = remaining.real_space(built, state)["_intensity"]
+    moved = remaining.real_bounds(built, state, 0.0).moved
+    coarse = grid.dt * np.sum(intensity, axis=-1)
+    assert grid.dt_fine != grid.dt
+    node = int(np.argmax(coarse))
+    fine = grid.dt_fine * float(np.sum(intensity[node]))
+    assert abs(coarse[node] - fine) > DETECTION * moved
+    assert abs(coarse[node] - coarse[node] / remaining.K) > DETECTION * moved
+    assert partials.shape == (built.problem.transform.n_nodes, 3)
+    departure = float(np.max(np.abs(partials[:, 0] - coarse)))
+    assert departure <= moved, f"{departure / moved:.3g} bounds"
+
+    moved_state = _delayed_copy(built, state)
+    reference = remaining.real_space(built, moved_state)
+    real = remaining.real_bounds(built, moved_state, 0.0)
+    assert real.fluence is not None
+    bounds = remaining.width_bounds(built, real.fluence, real.moved, name)
+    expected = np.concatenate([reference["beam_radius"], [reference["fwhm_r"]]])
+    held = np.array([bounds["beam_radius"]] * 2 + [bounds["fwhm_r"]])
+    from_peak = _profile_widths(built, np.max(reference["_intensity"], axis=-1))
+    assert np.all(np.isfinite(expected))
+    assert np.any(np.abs(from_peak - expected) > DETECTION * held)
+    found, _ = _native_nodes(built, moved_state)
+    ours = np.concatenate([found["beam_radius"], found["fwhm_r"]])
+    assert np.all(np.abs(ours - expected) <= held), np.abs(ours - expected) / held
+
+
+@pytest.mark.medium
+def test_the_second_moment_is_taken_about_the_centroid():
+    """On the 37 x 42 plane, whose beam is displaced and tilted, native's
+    second-moment radius at the launch is the reference's within its bound, and the
+    radius about the window's centre lies more than 1000 bounds away (premise): the
+    moments are taken about the fluence centroid, which lies off the centre."""
+    built = _built_nodes(FINE)
+    state = rows.reference_states(built).launch
+    reference = remaining.real_space(built, state)
+    real = remaining.real_bounds(built, state, 0.0)
+    assert real.fluence is not None
+    bound = remaining.width_bounds(built, real.fluence, real.moved, FINE)["beam_radius"]
+    geometry = built.problem.transform.geometry
+    assert geometry is not None
+    x, y = (np.asarray(axis) for axis in geometry.axes)
+    fluence = np.maximum(reference["_fluence"], 0.0).reshape(y.size, x.size)
+    total = float(np.sum(fluence))
+    x_c = float(np.sum(fluence * x[None, :])) / total
+    y_c = float(np.sum(fluence * y[:, None])) / total
+    centre_x, centre_y = 0.5 * (x[0] + x[-1]), 0.5 * (y[0] + y[-1])
+    extent = math.hypot(
+        max(centre_x - x[0], x[-1] - centre_x), max(centre_y - y[0], y[-1] - centre_y)
+    )
+    squared = ((x[None, :] - centre_x) / extent) ** 2 + (
+        (y[:, None] - centre_y) / extent
+    ) ** 2
+    about_centre = extent * math.sqrt(2.0 * float(np.sum(fluence * squared)) / total)
+    expected = float(reference["beam_radius"][0])
+    assert (x_c, y_c) != (centre_x, centre_y)
+    assert abs(about_centre - expected) > DETECTION * bound
+    found, _ = _native_nodes(built, state, ("beam_radius",))
+    assert abs(float(found["beam_radius"][0]) - expected) <= bound
+
+
+def _wrapped_state(built: Built) -> np.ndarray:
+    """The launch moved by 7/16 of the line's window in x (a phase on each column, so
+    the fluence stays the launch's, moved cyclically): the beam wraps round the
+    window's edges and its centroid falls where the fluence is near zero, so that no
+    ring reaches the 1/e^2 or half-maximum level (the reference reads ``(second, nan,
+    nan)``, measured)."""
+    geometry = built.problem.transform.geometry
+    assert geometry is not None
+    n_x, n_y = geometry.shape
+    assert n_y == 1
+    launch = rows.reference_states(built).launch
+    columns = np.arange(launch.shape[0])
+    shift = np.exp(-2j * np.pi * (columns % n_x) * (7 * n_x // 16) / n_x)
+    return launch * shift[:, None, None]
+
+
+@pytest.mark.medium
+def test_a_width_that_is_nan_on_the_reference_is_nan_on_native():
+    """Where the reference's widths are NaN, native's are, entry by entry: on the line,
+    a beam wrapped round the window's edges (``_wrapped_state``: ``(second, nan,
+    nan)``, premise asserted on the reference; ``width_bounds`` takes no state
+    without a crossing, so the finite entry's value is the rows' to hold); and a
+    zero state (no fluence: three NaN)."""
+    built = _built_nodes(LINE)
+    state = _wrapped_state(built)
+    reference = remaining.real_space(built, state)
+    expected = np.concatenate([reference["beam_radius"], [reference["fwhm_r"]]])
+    assert np.isfinite(expected[0])
+    assert np.all(np.isnan(expected[1:]))
+    found, _ = _native_nodes(built, state, WIDTHS)
+    ours = np.concatenate([found["beam_radius"], found["fwhm_r"]])
+    assert np.array_equal(np.isnan(ours), np.isnan(expected))
+    zero = np.zeros_like(state)
+    found, _ = _native_nodes(built, zero, WIDTHS)
+    zero_reference = remaining.real_space(built, zero)
+    assert np.all(np.isnan(zero_reference["beam_radius"]))
+    assert np.isnan(zero_reference["fwhm_r"])
+    assert np.all(np.isnan(found["beam_radius"]))
+    assert np.all(np.isnan(found["fwhm_r"]))
+
+
+def test_a_fluence_below_minus_the_budget_is_refused_as_the_reference_refuses_it():
+    """The crystal line's plan (its width rule and term count, ``2 n_t + n_modes``, the
+    reference's ``field.shape[1] n_t + n_modes``) through native's host finishing
+    (``_testing.fluence_block_widths``, the function the crystal evaluation calls on a
+    line): a Gaussian fluence with one node at minus twice its budget is refused with
+    the reference's message (``BackendError`` there); at minus half the budget it is
+    read as zero, and the widths are the reference's of the clamped profile."""
+    problem, asked = _line(("beam_radius", "fwhm_r"))
+    plan = statistics.lower(
+        problem, asked.observation.stats, WIDTHS, grid=GRID, z_end=LENGTH
+    ).plan
+    assert plan is not None
+    geometry = problem.transform.geometry
+    assert geometry is not None
+    n_terms = 2 * GRID.n_t + problem.transform.n_modes
+    assert statistics._width_rule(problem)["width_terms"] == n_terms  # pyright: ignore[reportPrivateUsage]
+    x = np.asarray(geometry.axes[0], float)
+    fluence = np.exp(-2.0 * (x / (0.25 * (x[-1] - x[0]))) ** 2)
+    budget = fluence_budget(fluence, n_terms)
+    size = float(np.max(fluence))
+
+    def block(values: np.ndarray) -> np.ndarray:
+        return np.concatenate([values, [math.nan, size]])
+
+    refused = fluence.copy()
+    refused[0] = -2.0 * budget[0]
+    with pytest.raises(BackendError) as theirs:
+        signed_fluence_widths(geometry, refused, budget, 0.0)
+    with pytest.raises(ValueError, match="nonnegative fluence profile") as ours:
+        _testing.fluence_block_widths(plan, block(refused))
+    assert str(ours.value) == str(theirs.value)
+    rounded = fluence.copy()
+    rounded[0] = -0.5 * budget[0]
+    clamped = fluence.copy()
+    clamped[0] = 0.0
+    expected = signed_fluence_widths(geometry, clamped, budget, 0.0)
+    assert tuple(_testing.fluence_block_widths(plan, block(rounded))) == expected
+
+
+def test_the_widths_are_refused_on_a_plane_wave_by_name():
+    """On the plane wave, which has no transverse profile, each width is refused by
+    name before a backend is built (the translation's refusal, on every backend; the
+    native bind's own refusal of a width rule is the C++ tests'); ``peak_intensity``
+    lowers to a plan."""
+    problem, request = make_crystal_problem("plane_wave")
+    for name in WIDTHS:
+        with pytest.raises(TranslationError, match=f"{name} is unavailable"):
+            asked = request.for_run(stats=StatsSpec(names=(name,)))
+            NativeBackend(problem, asked, grid=GRID).close()
+    asked = request.for_run(stats=StatsSpec(names=("peak_intensity",)))
+    plan = statistics.lower(
+        problem, asked.observation.stats, ("peak_intensity",), grid=GRID, z_end=LENGTH
+    ).plan
+    assert plan is not None
+
+
+@pytest.mark.parametrize("rung", ["launch", "steps"])
+def test_on_a_plane_wave_the_three_peaks_agree(rung: str):
+    """On the plane wave the one node is the axis and the one column (weight 1):
+    native's ``peak_intensity`` (the node pass), ``on_axis_intensity`` (the on-axis
+    rows) and ``peak_power_total`` (the power rows) lie within the sum of their
+    bounds of one another, at the launch and after the steps (premise: the bound far
+    below the value)."""
+    names = ("peak_intensity", "on_axis_intensity", "peak_power_total")
+    cut = _cut(_row(PLANE_WAVE), names)
+    built = cut.build()
+    ours = parity_ladder.RUNGS[rung](NativeBackend, built, cut)
+    mine = ours if rung == "launch" else ours.statistics
+    field_bound = cut.rungs[rung](built)
+    bound = sum(
+        remaining.remaining_rule(built, name, field_bound).bound for name in names
+    )
+    peak = float(mine["peak_intensity"])
+    assert bound < 1e-6 * abs(peak)
+    for name in names[1:]:
+        assert abs(peak - float(mine[name])) < bound, name
+
+
+@pytest.mark.parametrize("names", [("peak_intensity",), WIDTHS])
+def test_the_fourth_volume_is_held_only_when_planned(names: tuple[str, ...]):
+    """After a start that plans a node statistic or a width, ``crystal_real_space``
+    holds the fourth component volume, ``16 n_omega n_nodes`` B, and the intensity
+    rows, ``8 chunk n_t`` B; ``spatial_statistics_partials`` the node partials, ``24
+    n_nodes`` B; ``crystal_time_domain`` the device frequencies, ``8 n_omega`` B. A
+    start that plans none holds none of them."""
+    n_t, n_omega = GRID.n_t, GRID.n_omega
+    for asked_names, planned in ((names, True), (("energy",), False)):
+        problem, asked = _line(asked_names)
+        n_nodes = int(problem.transform.n_nodes)
+        native = NativeBackend(problem, asked, grid=GRID)
+        try:
+            native.bind_crystal_statistics(mask_warning=None)
+            run(native, problem, asked)
+            ledger = native._workspace.diagnostics()["memory_ledger"]
+            chunk = _testing.crystal_monitor_plans(native._workspace)["chunk"] // 2
+        finally:
+            native.close()
+        real_space = 16 * n_omega * n_nodes + 8 * chunk * n_t if planned else 0
+        assert ledger["crystal_real_space"] == real_space, asked_names
+        assert ledger["spatial_statistics_partials"] == (
+            24 * n_nodes if planned else 0
+        ), asked_names
+        assert ledger["crystal_time_domain"] == (8 * n_omega if planned else 0)
+
+
+def _pin_plans(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pin the FFT plans of every workspace the test builds, or skip it by name:
+    ESTIMATE planning and no calibration (no stored plan file), both set before any
+    workspace is built, and no stored wisdom."""
+    monkeypatch.setenv("SOLPROP_FFTW_PLAN", "estimate")
+    monkeypatch.setenv("SOLPROP_CALIBRATION", "off")
+    stored = wisdom.wisdom_file()
+    if stored is not None:
+        pytest.skip(
+            f"stored FFTW plans could be loaded ({stored}): a bit comparison of two "
+            "workspaces needs SOLPROP_CALIBRATION=off and no SOLPROP_FFTW_WISDOM"
+        )
+
+
+def test_asking_for_the_node_statistics_changes_no_field_bit(monkeypatch):
+    """The node pass writes the source's scratch, which every stage rewrites before
+    it reads it, the monitor's rows and views of its own: the crystal line's saved
+    fields are the same bits with and without the node statistics asked (the widths
+    were evaluated: premise). Premise for the bits of two workspaces: the same plans
+    (``_pin_plans``)."""
+    _pin_plans(monkeypatch)
+    fields = []
+    for names in (("energy", *NODES), ("energy",)):
+        problem, asked = _line(names)
+        native = NativeBackend(problem, asked, grid=GRID)
+        try:
+            native.bind_crystal_statistics(mask_warning=None)
+            result = run(native, problem, asked)
+        finally:
+            native.close()
+        if "beam_radius" in names:
+            assert all(
+                np.all(np.isfinite(observation.stats["beam_radius"]))
+                for observation in result.observations
+            )
+        fields.append([np.asarray(field) for _, field in saved(result)])
+    assert len(fields[0]) == len(fields[1]) >= 1
+    for ours, theirs in zip(*fields, strict=True):
+        assert np.array_equal(ours.view(np.uint64), theirs.view(np.uint64))

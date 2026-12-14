@@ -283,12 +283,16 @@ _CRYSTAL_TIME_DOMAIN: tuple[str, ...] = (
 
 
 # The real-space statistics: on_axis_intensity and on_axis_spectrum from the four rows
-# at x = y = 0, the columns contracted with the on-axis weights. The node statistics,
-# from the nodes' partials and the plane's fluence, are not admitted while their
-# evaluation is not built.
+# at x = y = 0, the columns contracted with the on-axis weights; peak_intensity, the
+# peak over the nodes and the coarse samples of the axial flux, and the fluence widths
+# beam_radius and fwhm_r of the nodes' signed fluence, by the plan's width rule (a line
+# or a plane), from the nodes' partials.
 _CRYSTAL_REAL_SPACE: tuple[str, ...] = (
     "on_axis_intensity",
     "on_axis_spectrum",
+    "peak_intensity",
+    "fwhm_r",
+    "beam_radius",
 )
 
 
@@ -1375,6 +1379,10 @@ def lower(
             )
     if route == "crystal":
         plan.update(_crystal_plan(problem, spec))
+        # The fluence widths read the geometry's rule, as a spatial route's: a line or a
+        # plane (the plane wave has no geometry, and its plan refuses the widths).
+        if asked & {"beam_radius", "fwhm_r"} and transform.geometry is not None:
+            plan.update(_width_rule(problem))
     if route == "general":
         plan["root"] = _root_table(problem)
         if "edge_energy" in asked:
