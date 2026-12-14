@@ -257,9 +257,9 @@ void Workspace::refuse_crystal_run(const RunStart& start) const {
   refuse_crystal_ledger(start);
 }
 
-// ------------------------------------------------------- the crystal route's
-// statistics What a crystal run's start may not ask of its statistics (solprop SEP 8
-// section 6.5): a plan of another route, a statistic outside the route's set, and the
+// ------------------------------------------------- the crystal route's statistics
+// What a crystal run's start may not ask of its statistics (solprop SEP 8 section
+// 6.5): a plan of another route, a statistic outside the route's set, and the
 // whole-plane statistics solprop-native does not evaluate on the route.
 
 void Workspace::refuse_crystal_statistics(const RunStart& start) const {
@@ -292,10 +292,10 @@ void Workspace::refuse_crystal_statistics(const RunStart& start) const {
   }
 }
 
-// ------------------------------------------------- the crystal route's boundary
-// monitor What a crystal run may not ask of the boundary monitor: the monitor, a
-// transverse edge and the analytic flux at a run's start, and a split collar's
-// occupancy at setup.
+// ------------------------------------------- the crystal route's boundary monitor
+// What a crystal run may not ask of the boundary monitor: the monitor, a transverse
+// edge and the analytic flux at a run's start, and a split collar's occupancy at
+// setup.
 
 void Workspace::refuse_crystal_monitor(const RunStart* const start,
                                        const bool occupancy) const {
@@ -314,8 +314,8 @@ void Workspace::refuse_crystal_monitor(const RunStart* const start,
       refuse_on_crystal(statistic_feature(statistics::Stat::analytic_flux));
 }
 
-// ------------------------------------------- the crystal route's absorbed-energy
-// account What a crystal run's start may not ask of the absorbed-energy account: the
+// ------------------------------------ the crystal route's absorbed-energy account
+// What a crystal run's start may not ask of the absorbed-energy account: the
 // `absorbed_energy` statistic, which keeps it. A start carries no resume of its own:
 // every start loads, and the account starts at zero there.
 
