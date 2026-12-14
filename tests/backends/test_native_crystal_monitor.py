@@ -575,7 +575,9 @@ def test_a_probe_before_the_run_leaves_the_monitor_s_record_unchanged():
     backend: the second run's record is the first's bit for bit. Exact by
     construction: the same workspace, plans and operations on the same launch, and a
     probe's load unbinds the monitor, so nothing of its trial reaches what the splits
-    removed."""
+    removed. Its premise holds whatever ``SOLPROP_CALIBRATION`` says: no second
+    workspace is built, so no plan is made between the two runs and no stored FFTW
+    plan can enter one of them alone."""
     built = rows.cut(_rows()[SPLIT], stats=()).build()
     backend = _native(built)
     try:

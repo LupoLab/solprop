@@ -54,6 +54,9 @@ from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImpor
     _lowering as lowering,
 )
 from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImports]
+    _wisdom as wisdom,
+)
+from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     session as native_session,
 )
 from solprop_native._core import (  # noqa: E402  # pyright: ignore[reportMissingImports, reportMissingModuleSource]
@@ -135,6 +138,27 @@ def _kept(native: Any, built: Built, state: np.ndarray) -> Any:
 
 def _flat(state: np.ndarray) -> np.ndarray:
     return np.ascontiguousarray(state, dtype=np.complex128).reshape(-1)
+
+
+def _pin_plans(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pin the FFT plans of every workspace the test builds, or skip it by name.
+
+    Two workspaces round alike only under the same FFTW plans: ESTIMATE planning
+    (``SOLPROP_FFTW_PLAN=estimate``, set here before any workspace is built) and no
+    stored wisdom, which a build loads and applies even under ESTIMATE. The suite's
+    conftest sets ``SOLPROP_CALIBRATION=off`` before the native package is imported,
+    so that no stored plan file is read; a shell that sets it otherwise, or names a
+    file in ``SOLPROP_FFTW_WISDOM``, makes the bits of two workspaces no premise of
+    the test, which is then skipped. Plans this process measured earlier are offered
+    to both workspaces alike, and ESTIMATE measures none between them.
+    """
+    monkeypatch.setenv("SOLPROP_FFTW_PLAN", "estimate")
+    stored = wisdom.wisdom_file()
+    if stored is not None:
+        pytest.skip(
+            f"stored FFTW plans could be loaded ({stored}): a bit comparison of two "
+            "workspaces needs SOLPROP_CALIBRATION=off and no SOLPROP_FFTW_WISDOM"
+        )
 
 
 def _accounts(result: Any) -> list[np.ndarray]:
@@ -247,9 +271,11 @@ def test_a_probe_before_the_run_changes_no_bit_of_the_account(monkeypatch):
     read-back (whose finish runs the account's hooks: premise, the term count
     rises), then a second run: the second run's account is the first's at every
     plane, bit for bit, and a fresh backend's. The probe's reload starts the account
-    again; a launch that kept the probe's step would carry it. Plans pinned
-    (``SOLPROP_FFTW_PLAN=estimate``) for the fresh backend's bits."""
-    monkeypatch.setenv("SOLPROP_FFTW_PLAN", "estimate")
+    again: after the read-back it holds none of the first run's sums (a launch that
+    kept them would; the second run's start resets the account before its own load,
+    so its record alone could not show it). Premise for the fresh backend's bits: its
+    plans are the first's (``_pin_plans``)."""
+    _pin_plans(monkeypatch)
     built = _built("line temporal in-stage")
     problem = built.problem
     request = _asked(built)
@@ -262,6 +288,10 @@ def test_a_probe_before_the_run_changes_no_bit_of_the_account(monkeypatch):
         probe.trial()
         probe.field()
         assert _testing.crystal_counters(workspace)["account_terms"] > before
+        # The probe's reload started the account again: the run's sums are gone.
+        account = workspace.crystal_account()
+        assert account["node_collar"] == account["temporal"] == 0.0
+        assert account["mask_after_split"] == 0.0
         second = _accounts(run(native, problem, request))
     finally:
         native.close()
@@ -442,14 +472,16 @@ def test_the_mask_s_removal_is_inside_the_temporal_channel(name: str):
         reference.close()
 
 
-def test_the_account_s_removal_is_the_host_side_check_s():
-    """On the line's split row the account's temporal channel is the energy the march
-    lost, ``R = E(launch) - E(end)`` (the check made from outside the backend before
-    the account existed), as far as the reference's is: the stage is not exactly
-    lossless (its energy moves by its truncation error, ``rtol``-sized, 6e-8 of the
-    account measured), so ``temporal - R`` is compared across the backends, which
-    take the same steps. It moves by the account's bound (``statistic_rule``) and
-    ``R``'s (``split_removal_bound`` of the reference's split pairs)."""
+LAUNCH_SCALE = 1e-2
+"""The launch's scale in the closure of native's account on its own energy loss."""
+
+EXCHANGE_CUBED = 1.52e-16
+"""The stages' exchange on the line's split row per cube of the launch's scale, J/m:
+the limit of ``X / s^3`` as ``s`` falls, measured on the reference (below)."""
+
+
+def _line_split(scale: float = 1.0) -> Built:
+    """The line's split row, the account alone asked, its launch times `scale`."""
     (row,) = [
         one
         for one in crystal_rows.split_rows()
@@ -458,19 +490,95 @@ def test_the_account_s_removal_is_the_host_side_check_s():
     case = dataclasses.replace(crystal_rows.case_of(row), stats=ACCOUNT)
     built = crystal_rows.built(case)
     problem = built.problem
+    initial = dataclasses.replace(
+        problem.initial, field0=np.asarray(problem.initial.field0) * scale
+    )
+    return dataclasses.replace(
+        built, problem=dataclasses.replace(problem, initial=initial)
+    )
+
+
+def _account_and_loss(side: Any, built: Built) -> tuple[float, float]:
+    """`side`'s account's temporal channel at the end of the row's steps, and the
+    energy its march lost, ``R = E(launch) - E(end)``, both energies formed here."""
+    problem = built.problem
     launched = _energy(np.asarray(parity_ladder.masked_launch(problem)), built)
+    backend_ = side(built)
+    try:
+        planes = saved(run(backend_, problem, built.run_request))
+    finally:
+        backend_.close()
+    absorbed = np.asarray(planes[-1][0].stats["absorbed_energy"], dtype=float)
+    assert absorbed[0] == 0.0
+    return float(absorbed[1]), launched - _energy(np.asarray(planes[-1][1]), built)
+
+
+def _exchange(built: Built) -> float:
+    """The reference's stages' change of the energy over the row's steps, ``X =
+    sum_k E_M(before_k) - E(start_k)``: each step's masked state before its split
+    less the state the step started from."""
+    states = rows.reference_states(built)
+    starts = (states.launch, *(step.finished for step in states.steps[:-1]))
+    return math.fsum(
+        _energy(before, built) - _energy(start, built)
+        for start, (before, _) in zip(starts, states.splits, strict=True)
+    )
+
+
+def test_the_account_s_removal_is_native_s_own_energy_loss():
+    """On the line's split row, its launch scaled by ``s = 1e-2``, native's temporal
+    channel is the energy native's own march lost, ``R = E(launch) - E(end)``.
+
+    Exactly, the split's removals telescope: ``temporal - R = X``, the stages' own
+    change of ``K sum w_c w_b |a|^2``, ``X = sum_k E_M(before_k) - E(start_k)``. The
+    stages do not conserve that measure: ``X`` is the exchange of the chi(2) model's
+    energy, not integrator error. Measured on the reference (launch scale 1): ``X``
+    is 3.873e-17, 3.834e-17, 3.832e-17 J/m at 8, 16 and 32 steps (no ``dz^5``
+    fall), and ``X / s^3`` is 3.873e-17, 9.538e-17, 1.237e-16, 1.407e-16,
+    1.509e-16, 1.519e-16 J/m at ``s`` = 1, 0.5, 0.25, 0.1, 0.01, 0.001: cubic as
+    ``s`` falls (the exchange's leading term is trilinear in ``a``), its higher
+    orders lowering it, so that ``X <= c s^3`` with ``c = EXCHANGE_CUBED``, 1.52e-16
+    J/m. The removal ``R`` scales as ``s^2`` (6.68e-10 s^2 J/m), so at ``s = 1e-2``
+    the exchange is 2.3e-9 of the account.
+
+    Bound, fixed before native runs: the exchange's allowance ``2 c s^3`` (the
+    measured prefactor with a margin of two, for native's ``X`` against the
+    reference's and for a prefactor that moves) plus the rounding of the ``2 n_steps
+    + 2`` energies the two sides are formed from, each a sum of ``n`` non-negative
+    terms at most ``E(launch) + X``: ``gamma(n + n_steps) (2 n_steps + 2) (E(launch)
+    + X)``. Premise, asserted: the reference's ``X`` at this launch is positive and
+    at most ``c s^3``. The cycle-averaged substitute for the split's step (fault L7)
+    moves the account by 58 of this bound (3.27e-22 J/m) here, where native's
+    residual reads 0.46 of it.
+    """
+    built = _line_split(LAUNCH_SCALE)
+    exchange = _exchange(built)
+    assert 0.0 < exchange <= EXCHANGE_CUBED * LAUNCH_SCALE**3
+    states = rows.reference_states(built)
+    steps = len(states.steps)
+    launched = _energy(states.launch, built)
+    bound = 2.0 * EXCHANGE_CUBED * LAUNCH_SCALE**3 + gamma(
+        states.launch.size + steps
+    ) * (2 * steps + 2) * (launched + exchange)
+    temporal, lost = _account_and_loss(_native, built)
+    assert temporal > DETECTION * bound
+    assert abs(temporal - lost) <= bound
+
+
+def test_the_account_less_the_energy_lost_is_the_reference_s():
+    """On the line's split row, at its own launch, the account's temporal channel
+    less the energy the march lost, ``temporal - R`` with ``R = E(launch) -
+    E(end)``, is the stages' exchange of the energy (3.9e-17 J/m, 5.8e-8 of the
+    account: see ``test_the_account_s_removal_is_native_s_own_energy_loss``), the
+    same on both backends, which take the same steps. It moves by the account's
+    bound (``statistic_rule``) and ``R``'s (``split_removal_bound`` of the
+    reference's split pairs). A cross-check of the two parities the ladder holds
+    (the account's and the field's), not a closure of its own."""
+    built = _line_split()
     drifts = []
     for side in (_native, _reference):
-        backend_ = side(built)
-        try:
-            planes = saved(run(backend_, problem, built.run_request))
-        finally:
-            backend_.close()
-        absorbed = np.asarray(planes[-1][0].stats["absorbed_energy"], dtype=float)
-        assert absorbed[0] == 0.0
-        drifts.append(
-            absorbed[1] - (launched - _energy(np.asarray(planes[-1][1]), built))
-        )
+        temporal, lost = _account_and_loss(side, built)
+        drifts.append(temporal - lost)
     pairs = list(rows.reference_states(built).splits)
     field_bound = crystal_rows.field_bound(len(pairs), built)
     bound = (
@@ -492,8 +600,9 @@ def test_asking_for_the_account_changes_no_field_bit(name: str, monkeypatch):
     """The account's powers are formed on the stage's absorber volumes, which every
     stage and split rewrites at its input: the final state of the row's schedule is
     the same bits with and without ``absorbed_energy`` asked (the account formed its
-    terms: premise), plans pinned (``SOLPROP_FFTW_PLAN=estimate``)."""
-    monkeypatch.setenv("SOLPROP_FFTW_PLAN", "estimate")
+    terms: premise). Premise for the bits of two workspaces: the same plans
+    (``_pin_plans``)."""
+    _pin_plans(monkeypatch)
     built = _built(name)
     problem = built.problem
     ends = []
