@@ -69,7 +69,7 @@ from backends.test_native_crystal_stage import (
 )
 from bounds import device_backend, gamma
 from parity_ladder import Built, Reading, Row
-from sessions.runs import launch_statistics, load_native, run
+from sessions.runs import launch_statistics, load_native, pin_plans, run
 from solprop.backends.numpy_ref import NumpyRefBackend
 from solprop.stats import StatsSpec
 
@@ -497,13 +497,6 @@ TWICE_REMAINING = "crystal cartesian 9x12 remaining statistics"
 between nodes along x."""
 
 
-def _pin_plans(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Pin the FFT plans of every workspace the test builds: ESTIMATE planning and no
-    calibration (no stored plan file), both set before any workspace is built."""
-    monkeypatch.setenv("SOLPROP_FFTW_PLAN", "estimate")
-    monkeypatch.setenv("SOLPROP_CALIBRATION", "off")
-
-
 def test_a_remaining_statistic_evaluated_twice_on_a_device_agrees_to_its_rounding(
     crystal_on_device: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -518,14 +511,16 @@ def test_a_remaining_statistic_evaluated_twice_on_a_device_agrees_to_its_roundin
     rounding: ``2 gamma(2 n_modes)`` for the power rows and the on-axis power (a time
     sample sums ``n_modes`` columns of two branches) and for the on-axis rows (the
     weighted sum over the columns, complex: held to the largest modulus of the
-    output, since its terms cancel); ``2 gamma(2 n_t)`` for a node's partials (its
+    output, since its terms cancel), the on-axis power held to its largest value too
+    (a transform of the on-axis rows, whose terms cancel at a sample far below the
+    peak); ``2 gamma(2 n_t)`` for a node's partials (its
     time samples, two branches); ``2 gamma(2 n_modes n_omega)`` for the mask's class
     sums, reduced across threads over every sample. A reduction whose order varies
     between launches stays inside; one that races, losing or doubling a contribution,
     moves an element by that contribution, far outside on every element that holds
     light."""
     del crystal_on_device
-    _pin_plans(monkeypatch)
+    pin_plans(monkeypatch)
     built = _remaining_row(TWICE_REMAINING).build()
     state = statistics_rows.reference_states(built).steps[-1].finished
     spec = built.run_request.observation.stats
@@ -573,7 +568,9 @@ def test_a_remaining_statistic_evaluated_twice_on_a_device_agrees_to_its_roundin
         assert value.shape == other.shape, name
         # Premise: the output holds light.
         assert np.max(np.abs(value)) > 0.0, name
-        if np.iscomplexobj(value):
+        # Output-wide where terms cancel: the complex on-axis rows and the on-axis
+        # power transformed from them.
+        if np.iscomplexobj(value) or name == "on-axis power":
             scale = np.full(value.shape, max(np.abs(value).max(), np.abs(other).max()))
         else:
             scale = np.maximum(np.abs(value), np.abs(other))

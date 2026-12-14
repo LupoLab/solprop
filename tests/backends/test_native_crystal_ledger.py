@@ -35,7 +35,7 @@ from backends import crystal_rows
 from backends import crystal_statistics_rows as rows
 from bounds import gamma
 from parity_ladder import Built, Row
-from sessions.runs import load_native, run, saved, summary
+from sessions.runs import load_native, pin_plans, run, saved, summary
 from solprop.backends.crystal_statistics import crystal_energy, crystal_monitor_power
 from solprop.backends.numpy_ref import NumpyRefBackend
 from solprop.backends.session import Start
@@ -52,9 +52,6 @@ from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImpor
 )
 from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     _lowering as lowering,
-)
-from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    _wisdom as wisdom,
 )
 from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     session as native_session,
@@ -138,27 +135,6 @@ def _kept(native: Any, built: Built, state: np.ndarray) -> Any:
 
 def _flat(state: np.ndarray) -> np.ndarray:
     return np.ascontiguousarray(state, dtype=np.complex128).reshape(-1)
-
-
-def _pin_plans(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Pin the FFT plans of every workspace the test builds, or skip it by name.
-
-    Two workspaces round alike only under the same FFTW plans: ESTIMATE planning
-    (``SOLPROP_FFTW_PLAN=estimate``, set here before any workspace is built) and no
-    stored wisdom, which a build loads and applies even under ESTIMATE. The suite's
-    conftest sets ``SOLPROP_CALIBRATION=off`` before the native package is imported,
-    so that no stored plan file is read; a shell that sets it otherwise, or names a
-    file in ``SOLPROP_FFTW_WISDOM``, makes the bits of two workspaces no premise of
-    the test, which is then skipped. Plans this process measured earlier are offered
-    to both workspaces alike, and ESTIMATE measures none between them.
-    """
-    monkeypatch.setenv("SOLPROP_FFTW_PLAN", "estimate")
-    stored = wisdom.wisdom_file()
-    if stored is not None:
-        pytest.skip(
-            f"stored FFTW plans could be loaded ({stored}): a bit comparison of two "
-            "workspaces needs SOLPROP_CALIBRATION=off and no SOLPROP_FFTW_WISDOM"
-        )
 
 
 def _accounts(result: Any) -> list[np.ndarray]:
@@ -274,8 +250,8 @@ def test_a_probe_before_the_run_changes_no_bit_of_the_account(monkeypatch):
     again: after the read-back it holds none of the first run's sums (a launch that
     kept them would; the second run's start resets the account before its own load,
     so its record alone could not show it). Premise for the fresh backend's bits: its
-    plans are the first's (``_pin_plans``)."""
-    _pin_plans(monkeypatch)
+    plans are the first's (``pin_plans``)."""
+    pin_plans(monkeypatch)
     built = _built("line temporal in-stage")
     problem = built.problem
     request = _asked(built)
@@ -628,8 +604,8 @@ def test_asking_for_the_account_changes_no_field_bit(name: str, monkeypatch):
     stage and split rewrites at its input: the final state of the row's schedule is
     the same bits with and without ``absorbed_energy`` asked (the account formed its
     terms: premise). Premise for the bits of two workspaces: the same plans
-    (``_pin_plans``)."""
-    _pin_plans(monkeypatch)
+    (``pin_plans``)."""
+    pin_plans(monkeypatch)
     built = _built(name)
     problem = built.problem
     ends = []
