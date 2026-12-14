@@ -40,9 +40,10 @@ def crystal_device_bytes(
     node_chunk : int
         The nodes the workspace transforms at once, positive.
     integrator : object or None, optional
-        The run's Runge-Kutta method, whose tableau sets the stages; ``None`` counts
-        the fewest stages a tableau has, two, so that a caller that does not pass
-        it never over-counts.
+        What carries the run's tableau, whose stages the march holds: the run's
+        ``StepperSettings`` or its ``RungeKutta``, read as ``integrator.tableau``.
+        ``None`` counts the fewest stages a tableau has, two, so that a caller that
+        does not pass it never over-counts.
 
     Returns
     -------

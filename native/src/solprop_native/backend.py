@@ -310,11 +310,16 @@ class NativeBackend:
             setup=self._setup(),
         )
         # A crystal problem on a device is refused before its workspace is built where
-        # its statistics would not fit in the device's free memory now (decided by the
-        # build's facts, never by a zero free count).
+        # its march's views (its tableau's stages among them, read off the stepping
+        # policy: `stepper.integrator` is None for Runge-Kutta), scratch, tables and
+        # a chunk of node buffers would not fit in the device's free memory now
+        # (decided by the build's facts, never by a zero free count).
         if isinstance(problem.route, CrystalRoute) and _on_device():
             refused = crystal_device_refusal(
-                problem, self._node_chunk, _core.device_free_bytes()
+                problem,
+                self._node_chunk,
+                _core.device_free_bytes(),
+                integrator=stepper,
             )
             if refused is not None:
                 raise BackendError(refused)
