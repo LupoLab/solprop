@@ -483,6 +483,16 @@ class Problem:
 
         temporal_in_stage: bool
 
+        q: npt.NDArray[np.float64]
+
+        product_box: npt.NDArray[np.bool_]
+
+        spectral_rate: npt.NDArray[np.float64]
+
+        transverse_rate: npt.NDArray[np.float64]
+
+        evanescent_rate: float
+
     stage_tables: Mapping[str, object] | None
 
     z_slots: Mapping[str, object] | None

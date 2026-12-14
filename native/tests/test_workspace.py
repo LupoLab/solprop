@@ -154,6 +154,25 @@ def test_the_crystal_group_states_the_axes_a_transposed_table_swaps() -> None:
         group.field_map = np.zeros(4 * 3 * 2 * 5)
 
 
+def test_the_crystal_group_states_the_statistics_tables() -> None:
+    """solprop SEP 8 section 6.5: ``q`` per column (q_x, q_y), the product box, the
+    two power rates and the cap's field rate, a scalar."""
+    crystal = {
+        entry["name"]: entry for entry in _core.schemas()["Problem.Crystal"]["fields"]
+    }
+    assert crystal["q"]["extents"] == ["n_modes", "2"]
+    assert crystal["q"]["dtype"] == "float64"
+    assert crystal["product_box"]["extents"] == ["n_modes"]
+    assert crystal["product_box"]["dtype"] == "bool"
+    assert crystal["spectral_rate"]["extents"] == ["n_omega"]
+    assert crystal["transverse_rate"]["extents"] == ["n_modes"]
+    assert crystal["evanescent_rate"]["kind"] == "float"
+    assert _core.Problem.Crystal().evanescent_rate == 0.0
+    group = _core.Problem.Crystal()
+    with pytest.raises(ValueError, match=r"crystal\.q must be a C-contiguous"):
+        group.q = np.zeros(8)
+
+
 # -- the converter -------------------------------------------------------------------
 
 

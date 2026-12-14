@@ -423,8 +423,8 @@ BoundStatisticsPlan::BoundStatisticsPlan(const nb::dict values) {
   namespace statistics = native::statistics;
   try {
     const auto route = nb::cast<int>(values["route"]);
-    if (route < 0 || route > 2)
-      throw std::invalid_argument("a statistics plan's route is 0, 1 or 2");
+    if (route < 0 || route > 3)
+      throw std::invalid_argument("a statistics plan's route is 0, 1, 2 or 3");
     plan->route = static_cast<statistics::Route>(route);
     for (const auto item : nb::cast<nb::list>(values["outputs"])) {
       const auto id = nb::cast<int>(item);
@@ -487,6 +487,8 @@ BoundStatisticsPlan::BoundStatisticsPlan(const nb::dict values) {
     plan->n_absorbed = nb::cast<std::size_t>(values["n_absorbed"]);
     plan->root = table_from<std::complex<double>>(values["root"]);
     plan->spectral_prefactor = nb::cast<double>(values["spectral_prefactor"]);
+    plan->bin_weights = real_vector(exact_array<RealInput>(values["bin_weights"]));
+    plan->spectral_density = nb::cast<double>(values["spectral_density"]);
     plan->edges = real_vector(exact_array<RealInput>(values["edges"]));
     const auto widths = nb::cast<int>(values["widths"]);
     if (widths < 0 || widths > 4)

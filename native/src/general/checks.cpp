@@ -758,13 +758,21 @@ void require_crystal_empty(const Problem::Crystal& crystal) {
         std::pair{crystal.admitted.size(), "crystal.admitted"},
         std::pair{crystal.d_lab.size(), "crystal.d_lab"},
         std::pair{crystal.column_weight.size(), "crystal.column_weight"},
-        std::pair{crystal.node_rate.size(), "crystal.node_rate"}})
+        std::pair{crystal.node_rate.size(), "crystal.node_rate"},
+        std::pair{crystal.q.size(), "crystal.q"},
+        std::pair{crystal.product_box.size(), "crystal.product_box"},
+        std::pair{crystal.spectral_rate.size(), "crystal.spectral_rate"},
+        std::pair{crystal.transverse_rate.size(), "crystal.transverse_rate"}})
     if (size != 0)
       refuse("crystal data were supplied while the crystal route is disabled: ", field,
              " holds ", size, " values");
   if (crystal.temporal_in_stage)
     refuse("crystal data were supplied while the crystal route is disabled: "
            "crystal.temporal_in_stage = true");
+  if (crystal.evanescent_rate != 0.0)
+    refuse("crystal data were supplied while the crystal route is disabled: "
+           "crystal.evanescent_rate = ",
+           shown(crystal.evanescent_rate));
 }
 
 // The index of the first entry of `values` that is not zero, or their size.
@@ -844,6 +852,53 @@ void require_crystal_absorbers(const Problem& problem) {
            "crystal.node_rate: every entry is zero");
 }
 
+// The tables the crystal route's statistics read (SEP 8 section 6.5), checked after
+// everything the stage reads, so that no earlier refusal moves: each at its extent;
+// `q` finite, with no negative zero and, on the plane wave, exactly zero; the two power
+// rates and the cap's field rate finite and not negative (a zero of either sign
+// admitted, as the node collar's is). `q` is the tables' own, copied: they form it as
+// `0.0 - k^(s)`, which leaves +0.0 at a zero column, so a q negated rather than copied
+// shows as a negative zero here and is refused (a box test `x_lo <= q_x` does not tell
+// -0.0 from +0.0, so no statistic would).
+void require_crystal_statistics_tables(const Problem& problem) {
+  const auto& crystal = problem.crystal;
+  const auto modes = problem.dims.n_modes;
+  require_crystal_extent(crystal.q.size(), checked_product(modes, 2, "crystal q"),
+                         "crystal.q", "(n_modes, 2)");
+  require_crystal_extent(crystal.product_box.size(), modes, "crystal.product_box",
+                         "(n_modes)");
+  require_crystal_extent(crystal.spectral_rate.size(), problem.dims.n_omega,
+                         "crystal.spectral_rate", "(n_omega)");
+  require_crystal_extent(crystal.transverse_rate.size(), modes,
+                         "crystal.transverse_rate", "(n_modes)");
+  if (const auto index = first_nonfinite(crystal.q); index != crystal.q.size())
+    refuse("crystal.q must be finite: crystal.q[", index,
+           "] = ", shown(crystal.q[index]));
+  for (std::size_t index = 0; index < crystal.q.size(); ++index)
+    if (const double value = crystal.q[index]; value == 0.0 && std::signbit(value))
+      refuse("crystal.q must hold no negative zero (it is the tables' q, copied): "
+             "crystal.q[",
+             index / 2, ", ", index % 2, "] = ", shown(value));
+  // The plane wave's one column is the axial plane wave.
+  if (problem.spatial.n_x == 1 && problem.spatial.n_y == 1)
+    for (std::size_t axis = 0; axis < 2; ++axis)
+      if (crystal.q[axis] != 0.0)
+        refuse("the plane wave's one column is at q = 0: crystal.q[0, ", axis,
+               "] = ", shown(crystal.q[axis]));
+  for (const auto& [values, field] :
+       {std::pair{&crystal.spectral_rate, "crystal.spectral_rate"},
+        std::pair{&crystal.transverse_rate, "crystal.transverse_rate"}})
+    for (std::size_t index = 0; index < values->size(); ++index)
+      if (const double rate = (*values)[index]; !(rate >= 0.0) || !std::isfinite(rate))
+        refuse(field, " must be finite and not negative: ", field, "[", index,
+               "] = ", shown(rate));
+  if (const double rate = crystal.evanescent_rate;
+      !(rate >= 0.0) || !std::isfinite(rate))
+    refuse("crystal.evanescent_rate must be finite and not negative: "
+           "crystal.evanescent_rate = ",
+           shown(rate));
+}
+
 // solprop SEP 8's crystal route (`Problem::Crystal`): what the crystal stage reads,
 // with nothing beside it that another route's stage would read. A disabled group is
 // empty. An enabled one is refused, by its feature, for anything the native crystal
@@ -854,8 +909,9 @@ void require_crystal_absorbers(const Problem& problem) {
 // section 6.7) and a field grid's unit carrier; every array at its extent and finite,
 // the sample mask inside the active band, the field map exactly zero off it, the
 // operator not growing off it, and the prefactor zero off the band; and the absorber
-// group consistent (require_crystal_absorbers). Each refusal names the field that
-// fired and its value.
+// group consistent (require_crystal_absorbers); last, the statistics' tables
+// (require_crystal_statistics_tables). Each refusal names the field that fired and its
+// value.
 void require_crystal(const Problem& problem) {
   const auto& crystal = problem.crystal;
   if (!crystal.enabled) {
@@ -1047,6 +1103,7 @@ void require_crystal(const Problem& problem) {
                  "sample mask: crystal.phi[",
                  column, ", ", branch, ", ", bin, "] = ", shown(value));
   require_crystal_absorbers(problem);
+  require_crystal_statistics_tables(problem);
 }
 
 } // namespace

@@ -83,6 +83,9 @@ from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImpor
     _lowering as lowering,
 )
 from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImports]
+    _statistics as native_statistics,
+)
+from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     session as native_session,
 )
 from solprop_native._core import (  # noqa: E402  # pyright: ignore[reportMissingImports, reportMissingModuleSource]
@@ -489,8 +492,10 @@ def native_crystal_rows(
     8-byte indices, the two byte masks, the frequency window and the frequencies,
     ``n_omega`` each; the fine time window and the carrier, ``n_to`` real and complex),
     the tableau's (``s^2 + 3 s`` values of ``s`` stages), the two temporal rates where
-    they are lowered, and the column weights (``n_modes``), the one crystal array kept
-    after upload: the field map, D, the prefactor row, the sample mask, the
+    they are lowered, and the crystal arrays kept after upload: the column weights
+    (``n_modes``) and the statistics' tables, ``q`` (``2 n_modes``), the product box
+    (``n_modes`` bytes), the spectral rate (``n_omega``) and the transverse rate
+    (``n_modes``); the field map, D, the prefactor row, the sample mask, the
     laboratory tensor and the collar's rates are released there.
     """
     problem = built.problem
@@ -520,6 +525,8 @@ def native_crystal_rows(
         + 8 * (stages * stages + 3 * stages)
         + rates
         + 8 * n_modes
+        + (16 + 1 + 8) * n_modes
+        + 8 * n_omega
     )
     return {
         "crystal_scratch": 3 * stride * 16,
@@ -896,11 +903,16 @@ NATIVE = "is not run on the crystal route by solprop-native"
 
 @pytest.mark.parametrize("name", RUN_FEATURES)
 def test_the_workspace_refuses_a_run_s_feature_by_name(name: str, monkeypatch):
-    """With the session's and the lowering's refusals bypassed, the start refuses."""
+    """With the session's and the lowering's refusals bypassed, the start refuses.
+
+    The adapter's statistics lowering, which evaluates no statistic on the crystal
+    route yet, is bypassed too, so that the plan reaches the start.
+    """
     problem, request = _plane_wave()
     change, _, feature = RUN_FEATURES[name]
     monkeypatch.setattr(native_session, "crystal_refusal", lambda *_: None)
     monkeypatch.setattr(lowering, "crystal_refusal", lambda *_: None)
+    monkeypatch.setattr(native_statistics, "uncovered", lambda *_: ())
     native = NativeBackend(problem, request)
     try:
         with _refused_natively(f"{feature} {NATIVE}"):

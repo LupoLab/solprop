@@ -10,15 +10,20 @@
 // that elides its stage register, are refused by name; so are an operator that grows
 // off the sample mask and a node collar's rate that is negative, not finite or on the
 // plane wave, each value printed by name on every platform. After upload the host
-// keeps the column weights alone of the group's arrays.
+// keeps the column weights and the statistics' tables alone of the group's arrays.
+// The crystal route's statistics plan: its statistics and their widths, and every
+// other statistic refused by name.
 
 #include "general_problems.hpp"
 #include "solprop_native/general/general_state.hpp"
 #include "solprop_native/problem/problem.hpp"
 #include "solprop_native/response/crystal.hpp"
+#include "solprop_native/session/statistics_plan.hpp"
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <functional>
@@ -61,6 +66,13 @@ native::Problem crystal_problem() {
   crystal.d_lab.assign(18, 1e-12);
   crystal.column_weight = {1.0};
   crystal.node_rate = {0.0};
+  // The statistics' tables: the plane wave's one column at q = 0, inside the product
+  // box, with no spectral or transverse rate and the cap's field rate.
+  crystal.q = {0.0, 0.0};
+  crystal.product_box = {1U};
+  crystal.spectral_rate.assign(3, 0.0);
+  crystal.transverse_rate = {0.0};
+  crystal.evanescent_rate = 200.0;
   return problem;
 }
 
@@ -231,6 +243,102 @@ TEST(CrystalChecks, TheNodeRateIsHeldToItsSizeSignAndFiniteness) {
   }
 }
 
+// The statistics' tables (solprop SEP 8 section 6.5): each at its extent; the
+// wavevector finite, copied from the tables and so holding no negative zero (the tables
+// form it as `0.0 - k`, which gives +0.0 at a zero column; a q negated in the lowering
+// would show here), and on the plane wave exactly zero; the spectral and transverse
+// power rates and the cap's field rate finite and not negative, a zero of either sign
+// admitted as the node collar's is. A disabled group holds none of them.
+TEST(CrystalChecks, TheStatisticsTablesAreHeldToTheirSizesSignsAndFiniteness) {
+  constexpr double inf = std::numeric_limits<double>::infinity();
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const std::vector<std::pair<std::function<void(native::Problem&)>, std::string>>
+      cases{
+          {[](native::Problem& p) { p.crystal.q.pop_back(); },
+           "crystal.q holds 1 values, not 2 (n_modes, 2)"},
+          {[](native::Problem& p) { p.crystal.product_box.clear(); },
+           "crystal.product_box holds 0 values, not 1 (n_modes)"},
+          {[](native::Problem& p) { p.crystal.spectral_rate.pop_back(); },
+           "crystal.spectral_rate holds 2 values, not 3 (n_omega)"},
+          {[](native::Problem& p) { p.crystal.transverse_rate.push_back(0.0); },
+           "crystal.transverse_rate holds 2 values, not 1 (n_modes)"},
+          {[](native::Problem& p) { p.crystal.q[1] = inf; },
+           "crystal.q must be finite: crystal.q[1] = inf"},
+          {[nan](native::Problem& p) { p.crystal.q[0] = nan; },
+           "crystal.q must be finite: crystal.q[0] = nan"},
+          {[](native::Problem& p) { p.crystal.q[1] = -0.0; },
+           "crystal.q must hold no negative zero (it is the tables' q, copied): "
+           "crystal.q[0, 1] = -0"},
+          {[](native::Problem& p) { p.crystal.q[0] = 1.0; },
+           "the plane wave's one column is at q = 0: crystal.q[0, 0] = 1"},
+          {[](native::Problem& p) { p.crystal.spectral_rate[1] = -1.0; },
+           "crystal.spectral_rate must be finite and not negative: "
+           "crystal.spectral_rate[1] = -1"},
+          {[](native::Problem& p) { p.crystal.spectral_rate[2] = inf; },
+           "crystal.spectral_rate must be finite and not negative: "
+           "crystal.spectral_rate[2] = inf"},
+          {[nan](native::Problem& p) { p.crystal.spectral_rate[0] = -nan; },
+           "crystal.spectral_rate must be finite and not negative: "
+           "crystal.spectral_rate[0] = nan"},
+          {[](native::Problem& p) { p.crystal.transverse_rate[0] = -1.0; },
+           "crystal.transverse_rate must be finite and not negative: "
+           "crystal.transverse_rate[0] = -1"},
+          {[](native::Problem& p) { p.crystal.transverse_rate[0] = -inf; },
+           "crystal.transverse_rate must be finite and not negative: "
+           "crystal.transverse_rate[0] = -inf"},
+          {[](native::Problem& p) { p.crystal.evanescent_rate = -1.0; },
+           "crystal.evanescent_rate must be finite and not negative: "
+           "crystal.evanescent_rate = -1"},
+          {[](native::Problem& p) { p.crystal.evanescent_rate = inf; },
+           "crystal.evanescent_rate must be finite and not negative: "
+           "crystal.evanescent_rate = inf"},
+          {[nan](native::Problem& p) { p.crystal.evanescent_rate = nan; },
+           "crystal.evanescent_rate must be finite and not negative: "
+           "crystal.evanescent_rate = nan"},
+          {[](native::Problem& p) { p.crystal.spectral_rate = {-0.0, 5.0, 0.0}; },
+           "built"},
+          {[](native::Problem& p) { p.crystal.transverse_rate = {7.0}; }, "built"},
+          {[](native::Problem& p) { p.crystal.evanescent_rate = 0.0; }, "built"},
+          {[](native::Problem& p) { p.crystal.product_box = {0U}; }, "built"},
+  };
+  for (const auto& [spoil, message] : cases) {
+    SCOPED_TRACE(message);
+    auto problem = crystal_problem();
+    spoil(problem);
+    const auto found = refusal(std::move(problem));
+    if (message == "built")
+      EXPECT_EQ(found, "built");
+    else
+      EXPECT_NE(found.find(message), std::string::npos) << found;
+  }
+  // A disabled group: each of the five, by name.
+  const std::vector<
+      std::pair<std::function<void(native::Problem::Crystal&)>, std::string>>
+      disabled{
+          {[](native::Problem::Crystal& c) { c.q = {0.0, 0.0}; },
+           "crystal.q holds 2 values"},
+          {[](native::Problem::Crystal& c) { c.product_box = {1U}; },
+           "crystal.product_box holds 1 values"},
+          {[](native::Problem::Crystal& c) { c.spectral_rate = {0.0}; },
+           "crystal.spectral_rate holds 1 values"},
+          {[](native::Problem::Crystal& c) { c.transverse_rate = {0.0}; },
+           "crystal.transverse_rate holds 1 values"},
+          {[](native::Problem::Crystal& c) { c.evanescent_rate = 200.0; },
+           "crystal.evanescent_rate = 200"},
+  };
+  for (const auto& [spoil, message] : disabled) {
+    SCOPED_TRACE(message);
+    auto problem = native::test::base_problem(native::FieldFamily::field_real);
+    spoil(problem.crystal);
+    const auto found = refusal(std::move(problem));
+    EXPECT_NE(found.find("crystal data were supplied while the crystal route is "
+                         "disabled: " +
+                         message),
+              std::string::npos)
+        << found;
+  }
+}
+
 // The bytes `values` gains when `spare` more values than it holds are reserved.
 template <typename Value>
 std::size_t reserve_spare(std::vector<Value>& values, const std::size_t spare) {
@@ -239,8 +347,9 @@ std::size_t reserve_spare(std::vector<Value>& values, const std::size_t spare) {
   return (values.capacity() - before) * sizeof(Value);
 }
 
-// Of the crystal group's host arrays the workspace keeps the column weights alone
-// after upload, and counts them with the problem's other host copies
+// Of the crystal stage's host arrays the workspace keeps the column weights alone
+// after upload (the statistics' tables stay too: the next test), and counts them with
+// the problem's other host copies
 // (`host_problem_arrays`); the crystal tables' row holds the source's Views only.
 // Spare capacity reserved on an array before construction moves into the workspace
 // with it: it shows in `host_problem_arrays` for the column weights and in no row for
@@ -308,6 +417,217 @@ TEST(CrystalChecks, TheHostKeepsOnlyTheColumnWeightsAfterUpload) {
         EXPECT_EQ(ledger.at(row), bytes) << row;
       }
     }
+  }
+}
+
+// The statistics' tables stay on the host with the column weights and are counted with
+// the problem's other host copies (`host_problem_arrays`): spare capacity reserved on
+// each moves into the workspace with it and shows there, and in no other row.
+TEST(CrystalChecks, TheStatisticsTablesAreCountedWithTheProblemsHostArrays) {
+  constexpr std::size_t spare = 1000;
+  const auto ledger_of = [](native::Problem built) {
+    const native::GeneralState state(std::move(built));
+    return state.memory_ledger();
+  };
+  const auto plain = ledger_of(crystal_problem());
+  const std::vector<
+      std::pair<const char*, std::function<std::size_t(native::Problem&)>>>
+      cases{
+          {"q", [](native::Problem& p) { return reserve_spare(p.crystal.q, spare); }},
+          {"product_box",
+           [](native::Problem& p) {
+             return reserve_spare(p.crystal.product_box, spare);
+           }},
+          {"spectral_rate",
+           [](native::Problem& p) {
+             return reserve_spare(p.crystal.spectral_rate, spare);
+           }},
+          {"transverse_rate",
+           [](native::Problem& p) {
+             return reserve_spare(p.crystal.transverse_rate, spare);
+           }},
+  };
+  for (const auto& [name, reserve] : cases) {
+    SCOPED_TRACE(name);
+    auto problem = crystal_problem();
+    const auto added = reserve(problem);
+    ASSERT_GT(added, 0U);
+    const auto ledger = ledger_of(std::move(problem));
+    EXPECT_EQ(ledger.at("host_problem_arrays"),
+              plain.at("host_problem_arrays") + added);
+    for (const auto& [row, bytes] : plain) {
+      if (row != "host_problem_arrays" && !row.starts_with("fft_plan")) {
+        EXPECT_EQ(ledger.at(row), bytes) << row;
+      }
+    }
+  }
+}
+
+// The crystal route's statistics plan (solprop SEP 8 section 6.5): the eleven
+// statistics it admits, each at its width, and every other statistic refused by its
+// catalogue name, so that no statistic body of another route reads a crystal state.
+namespace statistics = native::statistics;
+using statistics::Stat;
+
+constexpr std::array crystal_set{
+    Stat::energy,          Stat::branch_energy,       Stat::energy_window,
+    Stat::beam_spectrum,   Stat::spectral_flux,       Stat::branch_spectrum,
+    Stat::region_spectrum, Stat::absorbed_power,      Stat::absorbed_energy,
+    Stat::analytic_flux,   Stat::product_margin_share};
+
+// Four columns of two branches on five bins, two energy windows and three regions.
+statistics::Plan crystal_plan(std::vector<Stat> outputs) {
+  statistics::Plan plan;
+  plan.route = statistics::Route::crystal;
+  plan.outputs = std::move(outputs);
+  plan.n_modes = 4;
+  plan.n_pol = 2;
+  plan.n_t = 8;
+  plan.n_omega = 5;
+  plan.n_nodes = 4;
+  plan.windows = {1.0, 2.0, 2.0, 3.0};
+  plan.regions = {-1.0, 0.0, -1.0, 1.0, 0.0, 1.0, -1.0, 1.0, -2.0, 2.0, -2.0, 2.0};
+  plan.n_regions = 3;
+  plan.n_absorbed = 5;
+  plan.intensity_factor = 0.5;
+  plan.bin_weights = {0.125, 0.5, 0.5, 0.5, 0.125};
+  plan.spectral_density = 0.25;
+  return plan;
+}
+
+TEST(CrystalStatisticsPlan, TheCrystalRouteAdmitsItsStatisticsAtTheirWidths) {
+  const auto plan =
+      crystal_plan(std::vector<Stat>(crystal_set.begin(), crystal_set.end()));
+  EXPECT_NO_THROW(plan.validate());
+  const std::vector<std::pair<Stat, std::size_t>> widths{
+      {Stat::energy, 1},
+      {Stat::branch_energy, 2},
+      {Stat::energy_window, 4},
+      {Stat::beam_spectrum, 5},
+      {Stat::spectral_flux, 5},
+      {Stat::branch_spectrum, 10},
+      {Stat::region_spectrum, 15},
+      {Stat::absorbed_power, 5},
+      {Stat::absorbed_energy, 2},
+      {Stat::analytic_flux, 1},
+      {Stat::product_margin_share, 2}};
+  std::size_t total = 0;
+  for (const auto& [stat, width] : widths) {
+    EXPECT_EQ(plan.width(stat), width) << statistics::statistic_name(stat);
+    total += width;
+  }
+  EXPECT_EQ(plan.packed_size(), total);
+  // The names the adapter's ids give them.
+  EXPECT_STREQ(statistics::statistic_name(Stat::branch_energy), "branch_energy");
+  EXPECT_STREQ(statistics::statistic_name(Stat::branch_spectrum), "branch_spectrum");
+  EXPECT_STREQ(statistics::statistic_name(Stat::absorbed_energy), "absorbed_energy");
+  EXPECT_STREQ(statistics::statistic_name(Stat::product_margin_share),
+               "product_margin_share");
+  EXPECT_EQ(static_cast<int>(Stat::branch_energy), 41);
+  EXPECT_EQ(static_cast<int>(Stat::product_margin_share), 44);
+  EXPECT_EQ(statistics::stat_count, 45);
+  for (const Stat stat : crystal_set) {
+    const std::string name = statistics::statistic_name(stat);
+    EXPECT_FALSE(name.empty());
+    EXPECT_EQ(name.find(' '), std::string::npos) << name;
+  }
+  EXPECT_STREQ(statistics::statistic_name(Stat::energy), "energy");
+  EXPECT_STREQ(statistics::statistic_name(Stat::energy_window), "energy_window");
+  EXPECT_STREQ(statistics::statistic_name(Stat::beam_spectrum), "beam_spectrum");
+  EXPECT_STREQ(statistics::statistic_name(Stat::spectral_flux), "spectral_flux");
+  EXPECT_STREQ(statistics::statistic_name(Stat::region_spectrum), "region_spectrum");
+  EXPECT_STREQ(statistics::statistic_name(Stat::absorbed_power), "absorbed_power");
+  EXPECT_STREQ(statistics::statistic_name(Stat::analytic_flux), "analytic_flux");
+}
+
+TEST(CrystalStatisticsPlan, EveryOtherStatisticIsRefusedByItsName) {
+  for (int id = 0; id < statistics::stat_count; ++id) {
+    const auto stat = static_cast<Stat>(id);
+    if (std::ranges::find(crystal_set, stat) != crystal_set.end())
+      continue;
+    const std::string name = statistics::statistic_name(stat);
+    SCOPED_TRACE(name);
+    try {
+      crystal_plan({Stat::energy, stat}).validate();
+      ADD_FAILURE() << "a crystal plan admitted " << name;
+    } catch (const std::invalid_argument& error) {
+      EXPECT_EQ(std::string(error.what()),
+                "statistic `" + name + "` is not evaluated on the crystal route");
+    }
+  }
+}
+
+TEST(CrystalStatisticsPlan, ItsOwnTablesAreHeldToTheirExtents) {
+  const std::vector<std::pair<std::function<void(statistics::Plan&)>, std::string>>
+      cases{
+          {[](statistics::Plan& p) { p.n_pol = 1; }, "two branches"},
+          {[](statistics::Plan& p) { p.bin_weights.pop_back(); }, "bin weight"},
+          {[](statistics::Plan& p) { p.bin_weights[2] = -1.0; }, "bin weight"},
+          {[](statistics::Plan& p) {
+             p.bin_weights[0] = std::numeric_limits<double>::infinity();
+           },
+           "bin weight"},
+          {[](statistics::Plan& p) { p.spectral_density = 0.0; }, "spectral density"},
+          {[](statistics::Plan& p) {
+             p.spectral_density = std::numeric_limits<double>::quiet_NaN();
+           },
+           "spectral density"},
+  };
+  for (const auto& [spoil, message] : cases) {
+    SCOPED_TRACE(message);
+    auto plan = crystal_plan({Stat::energy});
+    spoil(plan);
+    try {
+      plan.validate();
+      ADD_FAILURE() << "a spoilt crystal plan validated";
+    } catch (const std::invalid_argument& error) {
+      EXPECT_NE(std::string(error.what()).find(message), std::string::npos)
+          << error.what();
+    }
+  }
+}
+
+// Another route admits the four ids the crystal route added (validate refuses only an
+// unknown id there) and its evaluation refuses each by the final refusal, as it does
+// any statistic its route does not form.
+TEST(CrystalStatisticsPlan, AnotherRouteRefusesTheNewIdsAtEvaluation) {
+  native::GeneralState state(
+      native::test::general_problem(native::FieldFamily::field_real));
+  for (const Stat stat : {Stat::branch_energy, Stat::branch_spectrum,
+                          Stat::absorbed_energy, Stat::product_margin_share}) {
+    SCOPED_TRACE(statistics::statistic_name(stat));
+    statistics::Plan plan;
+    plan.route = statistics::Route::modal;
+    plan.outputs = {stat};
+    plan.n_modes = 1;
+    plan.n_pol = 1;
+    plan.n_t = 4;
+    plan.n_omega = 3;
+    plan.n_nodes = 1;
+    EXPECT_NO_THROW(plan.validate());
+    try {
+      static_cast<void>(statistics::evaluate(state, plan, 0.0));
+      ADD_FAILURE() << "a modal plan evaluated a crystal statistic";
+    } catch (const std::logic_error& error) {
+      EXPECT_EQ(std::string(error.what()), "statistic " +
+                                               std::to_string(static_cast<int>(stat)) +
+                                               " is not evaluated on this route");
+    }
+  }
+}
+
+// Below the workspace, which refuses any statistics plan on a crystal run, the plan's
+// evaluation refuses the crystal route by name until its passes exist.
+TEST(CrystalStatisticsPlan, EvaluationRefusesTheCrystalRouteByName) {
+  native::GeneralState state(crystal_problem());
+  const auto plan = crystal_plan({Stat::absorbed_energy});
+  plan.validate();
+  try {
+    static_cast<void>(statistics::evaluate(state, plan, 0.0));
+    ADD_FAILURE() << "a crystal plan was evaluated";
+  } catch (const std::logic_error& error) {
+    EXPECT_NE(std::string(error.what()).find("crystal route"), std::string::npos)
+        << error.what();
   }
 }
 

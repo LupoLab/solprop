@@ -562,7 +562,9 @@ def _lower_crystal(problem: PropagationProblem, lowered: _core.Problem) -> None:
     column and branch of ``responses.prefactor_constant`` shares, its crop scale
     inside; the node collar's power rate as the geometry's, zero on the plane wave's
     one node; whether the temporal absorber acts inside each stage, stated rather than
-    read from the rates, so that an all-zero rate changes no path. A prefactor that is
+    read from the rates, so that an all-zero rate changes no path; and the tables the
+    statistics read (``q``, the product box, the three absorber rates) as the tables
+    hold them. A prefactor that is
     not finite, or whose rows differ as values (a zero of either sign is one value), is
     refused by name.
     """
@@ -614,6 +616,17 @@ def _lower_crystal(problem: PropagationProblem, lowered: _core.Problem) -> None:
         else np.ascontiguousarray(geometry.absorber_rate, dtype=np.float64)
     )
     crystal.temporal_in_stage = _temporal_in_stage(problem)
+    # The statistics' tables (SEP 8 section 6.5), copied and never recomputed: q is
+    # the tables' `0.0 - k^(s)` per column, (q_x, q_y) with x fastest, which holds no
+    # negative zero (the native checks refuse one, as a negated q would show it); the
+    # spectral and transverse rates are power rates, the evanescent rate a field rate.
+    crystal.q = np.ascontiguousarray(tables.q, dtype=np.float64)
+    crystal.product_box = np.ascontiguousarray(tables.product_box, dtype=np.bool_)
+    crystal.spectral_rate = np.ascontiguousarray(tables.spectral_rate, dtype=np.float64)
+    crystal.transverse_rate = np.ascontiguousarray(
+        tables.transverse_rate, dtype=np.float64
+    )
+    crystal.evanescent_rate = float(tables.evanescent_rate)
 
 
 def _lower_profile(native: _core.Problem, problem: PropagationProblem) -> None:

@@ -112,6 +112,106 @@ private:
 
 using Results = std::array<std::vector<double>, stat_count>;
 
+// Each statistic's catalogue name, by its id: `solprop_native._statistics.
+// STATISTIC_IDS`, whose order the ids are.
+constexpr std::array<const char*, stat_count> statistic_names{
+    "omega0",
+    "energy",
+    "energy_window",
+    "peak_power",
+    "peak_power_window",
+    "peak_power_total",
+    "fwhm_t",
+    "fwhm_t_outer",
+    "electron_density",
+    "peak_ionisation_rate",
+    "peak_intensity",
+    "quadrature_error",
+    "species_ionisation",
+    "species_electron_density",
+    "species_peak_ionisation_rate",
+    "species_density",
+    "species_ionisation_energy",
+    "plasma_undershoot",
+    "plasma_work_defect",
+    "plasma_boundary_level",
+    "physical_energy",
+    "spectral_flux",
+    "analytic_flux",
+    "on_axis_intensity",
+    "on_axis_spectrum",
+    "absorbed_power",
+    "beam_spectrum",
+    "region_spectrum",
+    "aperture_spectrum",
+    "aperture_on_axis_spectrum",
+    "density",
+    "pressure",
+    "core_radius",
+    "beam_radius",
+    "fwhm_r",
+    "zdw",
+    "on_axis_electron_density",
+    "on_axis_peak_ionisation_rate",
+    "on_axis_species_electron_density",
+    "on_axis_species_peak_ionisation_rate",
+    "edge_energy",
+    "branch_energy",
+    "branch_spectrum",
+    "absorbed_energy",
+    "product_margin_share",
+};
+
+/** Whether the crystal route evaluates `stat` (solprop SEP 8 section 6.5): the
+    whole-plane spectral sums, the boundary monitor's analytic flux and the absorbed
+    energy. Every other statistic, whose bodies read another route's tables, is
+    refused by name. */
+bool crystal_statistic(const Stat stat) {
+  switch (stat) {
+  case Stat::energy:
+  case Stat::branch_energy:
+  case Stat::energy_window:
+  case Stat::beam_spectrum:
+  case Stat::spectral_flux:
+  case Stat::branch_spectrum:
+  case Stat::region_spectrum:
+  case Stat::product_margin_share:
+  case Stat::absorbed_power:
+  case Stat::analytic_flux:
+  case Stat::absorbed_energy:
+    return true;
+  default:
+    return false;
+  }
+}
+
+/** `Plan::width` on the crystal route: solprop's crystal shapes (statistics_plan.hpp).
+ */
+std::size_t crystal_width(const Plan& plan, const Stat stat) {
+  constexpr std::size_t branches = 2;
+  switch (stat) {
+  case Stat::branch_energy:
+  case Stat::product_margin_share:
+  case Stat::absorbed_energy:
+    return branches;
+  case Stat::energy_window:
+    return plan.windows.size() / 2 * branches;
+  case Stat::beam_spectrum:
+  case Stat::spectral_flux:
+    return plan.n_omega;
+  case Stat::branch_spectrum:
+    return branches * plan.n_omega;
+  case Stat::region_spectrum:
+    return plan.n_regions * plan.n_omega;
+  case Stat::absorbed_power:
+    // `solprop.spatial.ABSORBED_CHANNELS`: spectral, transverse, evanescent and the
+    // two channels the crystal route does not have, zero.
+    return 5;
+  default:
+    return 1;
+  }
+}
+
 void put(Results& results, const Stat stat, std::vector<double> values) {
   results[static_cast<std::size_t>(stat)] = std::move(values);
 }
@@ -686,6 +786,25 @@ void Plan::validate() const {
   for (const Stat stat : outputs)
     check(static_cast<int>(stat) >= 0 && static_cast<int>(stat) < stat_count,
           "names an unknown statistic");
+  if (route == Route::crystal) {
+    // The crystal route's own statistics only, so that no statistic body of another
+    // route, which reads that route's tables, is reached on a crystal state.
+    for (const Stat stat : outputs)
+      if (!crystal_statistic(stat))
+        throw std::invalid_argument(std::string("statistic `") + statistic_name(stat) +
+                                    "` is not evaluated on the crystal route");
+    check(n_pol == 2, "on the crystal route reads two branches per column");
+    check(bin_weights.size() == n_omega,
+          "on the crystal route has one bin weight a frequency bin");
+    check(std::ranges::all_of(bin_weights,
+                              [](const double bin_weight) {
+                                return std::isfinite(bin_weight) && bin_weight >= 0.0;
+                              }),
+          "on the crystal route has a bin weight that is negative or not finite");
+    check(std::isfinite(spectral_density) && spectral_density > 0.0,
+          "on the crystal route has a spectral density that is not finite and "
+          "positive");
+  }
   check(windows.size() % 2 == 0, "has unpaired window edges");
   const std::size_t values = n_modes * n_pol * n_omega;
   weight_table.validate("power weight");
@@ -798,6 +917,8 @@ void Plan::validate() const {
 }
 
 std::size_t Plan::width(const Stat stat) const {
+  if (route == Route::crystal)
+    return crystal_width(*this, stat);
   const std::size_t columns = n_modes * n_pol;
   const std::size_t n_windows = windows.size() / 2;
   switch (stat) {
@@ -848,6 +969,11 @@ std::size_t Plan::packed_size() const {
 }
 
 std::vector<double> evaluate(GeneralState& state, const Plan& plan, const double z) {
+  if (plan.route == Route::crystal)
+    refuse<std::logic_error>(
+        "the crystal route's statistics are not evaluated by "
+        "the native plan: ",
+        plan.outputs.empty() ? "no statistic" : statistic_name(plan.outputs.front()));
   const Wanted wanted(plan.outputs);
   Results results;
   const double taper = plan.taper.present() ? plan.taper.scalar(z) : 1.0;
@@ -946,6 +1072,11 @@ double half_width(const double* t, const double* power, const std::size_t n,
   const double start = crossing(low_pair[0], low_pair[1]);
   const double end = crossing(high_pair[0], high_pair[1]);
   return end - start;
+}
+
+const char* statistic_name(const Stat stat) noexcept {
+  const auto id = static_cast<std::size_t>(stat);
+  return id < statistic_names.size() ? statistic_names[id] : "an unknown statistic";
 }
 
 double strict_probe(const double a, const double b, const double c) {

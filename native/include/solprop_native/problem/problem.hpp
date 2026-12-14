@@ -407,8 +407,18 @@ struct Problem {
       solprop's lowering, not read from the rates. `epsilon0` is in F/m and `chi3`, the
       isotropic Kerr term's coefficient, in m^2/V^2, zero for none. The transverse
       extents are `spatial.n_x` and `spatial.n_y` (1 and 1 on the plane wave): a
-      crystal problem has the transverse grid and no separable operator. Disabled,
-      every field is empty or zero. */
+      crystal problem has the transverse grid and no separable operator.
+
+      The statistics read four more of the tables (SEP 8 section 6.5), copied as they
+      are and never recomputed: `q`, each column's physical transverse wavevector
+      `(q_x, q_y)` in rad/m, `(n_modes, 2)`, columns x fastest, which the tables form
+      as `0.0 - k^(s)` of the stored wavevector, so that it holds no negative zero (a
+      q negated in a lowering would, and is refused) and is exactly zero on the plane
+      wave; `product_box` (n_modes), the columns inside the launch's product box;
+      `spectral_rate` (n_omega) and `transverse_rate` (n_modes), each a power rate in
+      1/m, which `D` carries as `-rate / 2`; and `evanescent_rate`, 1/m, a field
+      rate: `D` carries `-evanescent_rate` on the in-band samples off the mask, so the
+      power there decays at twice it. Disabled, every field is empty or zero. */
   struct Crystal {
     bool enabled{};
     double epsilon0{};
@@ -421,6 +431,11 @@ struct Problem {
     std::vector<double> column_weight;
     std::vector<double> node_rate;
     bool temporal_in_stage{};
+    std::vector<double> q;
+    std::vector<unsigned char> product_box;
+    std::vector<double> spectral_rate;
+    std::vector<double> transverse_rate;
+    double evanescent_rate{};
     Shapes shapes;
   };
 
@@ -746,7 +761,12 @@ struct Problem {
       fields::array("d_lab", &G::d_lab, E::fixed(3), E::fixed(6)),
       fields::array("column_weight", &G::column_weight, E::of("n_modes")),
       fields::array("node_rate", &G::node_rate, E::of("n_nodes")),
-      fields::value("temporal_in_stage", &G::temporal_in_stage));
+      fields::value("temporal_in_stage", &G::temporal_in_stage),
+      fields::array("q", &G::q, E::of("n_modes"), E::fixed(2)),
+      fields::array("product_box", &G::product_box, E::of("n_modes")),
+      fields::array("spectral_rate", &G::spectral_rate, E::of("n_omega")),
+      fields::array("transverse_rate", &G::transverse_rate, E::of("n_modes")),
+      fields::value("evanescent_rate", &G::evanescent_rate));
 }
 
 /** Whether `problem` runs on a compact CPU team (`CpuExecution::compact_threads`): one

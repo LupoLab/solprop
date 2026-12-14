@@ -84,7 +84,16 @@ void Problem::validate() const {
           std::tuple{"column_weight", std::vector<std::size_t>{modes},
                      "crystal column_weight must have shape (n_modes,)"},
           std::tuple{"node_rate", std::vector<std::size_t>{dims.n_nodes},
-                     "crystal node_rate must have shape (n_nodes,)"}})
+                     "crystal node_rate must have shape (n_nodes,)"},
+          // The statistics' tables: `q` per column, (q_x, q_y) with x fastest.
+          std::tuple{"q", std::vector<std::size_t>{modes, 2},
+                     "crystal q must have shape (n_modes, 2), (q_x, q_y) per column"},
+          std::tuple{"product_box", std::vector<std::size_t>{modes},
+                     "crystal product_box must have shape (n_modes,)"},
+          std::tuple{"spectral_rate", std::vector<std::size_t>{bins},
+                     "crystal spectral_rate must have shape (n_omega,)"},
+          std::tuple{"transverse_rate", std::vector<std::size_t>{modes},
+                     "crystal transverse_rate must have shape (n_modes,)"}})
       require(shaped(crystal.shapes, field, layout), message);
   }
   if (plasma.envelope) {

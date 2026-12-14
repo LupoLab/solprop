@@ -44,9 +44,11 @@ class GeneralState;
 
 namespace statistics {
 
-/** The route a plan reads: a modal or mode-averaged state, a spatial state, or a
-    general modal basis, whose statistics are functionals of `a.H W a`. */
-enum class Route : int { modal = 0, spatial = 1, general = 2 };
+/** The route a plan reads: a modal or mode-averaged state, a spatial state, a
+    general modal basis, whose statistics are functionals of `a.H W a`, or solprop SEP
+    8's crystal route, whose state holds two equal-flux branches per transverse column
+    and whose statistics are its own (`Plan::validate` refuses any other by name). */
+enum class Route : int { modal = 0, spatial = 1, general = 2, crystal = 3 };
 
 /** Each statistic a plan can emit, by its solprop catalogue name. The values are the
     Python adapter's (`solprop_native._statistics.STATISTIC_IDS`). */
@@ -92,10 +94,18 @@ enum class Stat : int {
   on_axis_species_electron_density = 38,
   on_axis_species_peak_ionisation_rate = 39,
   edge_energy = 40,
+  // The crystal route's own (solprop SEP 8 section 6.5).
+  branch_energy = 41,
+  branch_spectrum = 42,
+  absorbed_energy = 43,
+  product_margin_share = 44,
 };
 
 /** The number of `Stat` values. */
-inline constexpr int stat_count = 41;
+inline constexpr int stat_count = 45;
+
+/** A statistic's solprop catalogue name, the key `STATISTIC_IDS` gives its id. */
+[[nodiscard]] const char* statistic_name(Stat stat) noexcept;
 
 /** A piecewise Chebyshev table of z: on interval `k` of `edges`, `coefficients[(k *
     n_terms + i) * n_values + j]` is value `j`'s coefficient of degree `i`. A position
@@ -210,6 +220,17 @@ struct Plan {
   // prefactor, s^2.
   ComplexTable root;
   double spectral_prefactor = 0.0;
+  // The crystal route (solprop SEP 8 section 6.5): each stored bin's weight in a sum
+  // over frequency, s, `(n_omega)`, solprop's `fourier.energy_weights` lowered as it
+  // is (`dt / n_t` at bins 0 and `n_omega - 1`, `4 dt / n_t` at every other bin on a
+  // field grid), so that the end-bin rule has one source; and the spectral density's
+  // prefactor, s^2, one value that holds at every bin, the end bins included
+  // (`fourier.spectral_density`: `2 dt^2 / pi` on a field grid). The route reads the
+  // energy windows (`windows`) and the regions (`regions`: rows `x_lo, x_hi, y_lo,
+  // y_hi` on the tables' stored `q`, rad/m, each half-open `[lo, hi)` on both axes)
+  // above, and `intensity_factor` is its `K = epsilon_0 c / 2`.
+  std::vector<double> bin_weights;
+  double spectral_density = 0.0;
   // A general guide's channels over part of the band (solprop SEP 55): each mode's
   // edge band `[lo, hi)`, rad/s, pairs in mode order, which `edge_energy` reads on
   // the state itself, not whitened; `(inf, inf)` holds no bin. Empty otherwise.
@@ -233,7 +254,15 @@ struct Plan {
   [[nodiscard]] bool empty() const noexcept { return outputs.empty(); }
   /** Check every extent before anything is evaluated. */
   void validate() const;
-  /** The number of values `stat` packs. */
+  /** The number of values `stat` packs. On the crystal route, in solprop's shapes
+      (`stats.catalogue.CRYSTAL_SHAPES` or the catalogue's own): `energy`,
+      `analytic_flux` 1; `branch_energy` and `product_margin_share` 2, slow branch
+      first; `energy_window` `(n_windows, 2)`, window-major and branch-minor;
+      `beam_spectrum` and `spectral_flux` `n_omega`; `branch_spectrum` `(2, n_omega)`,
+      branch-major; `region_spectrum` `(n_regions, n_omega)`; `absorbed_power` 5, in
+      `solprop.spatial.ABSORBED_CHANNELS`' order (spectral, transverse, evanescent,
+      then two zeros); `absorbed_energy` 2, `ABSORBED_ENERGY_CHANNELS`' (node collar,
+      temporal). */
   [[nodiscard]] std::size_t width(Stat stat) const;
   /** The number of values an evaluation returns. */
   [[nodiscard]] std::size_t packed_size() const;

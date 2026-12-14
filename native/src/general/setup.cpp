@@ -2072,11 +2072,16 @@ std::map<std::string, std::size_t> GeneralWorkspace::base_memory_ledger() const 
                     problem_.plasma.channel_coefficients) +
            // solprop SEP 8: the crystal route's tables, released at upload (zero
            // here) but for the column weights (8 B a transverse column), which the
-           // workspace keeps; `crystal_tables` holds the source's Views alone.
+           // workspace keeps; `crystal_tables` holds the source's Views alone. The
+           // statistics' tables stay on the host: q (16 B a column), the product box
+           // (1 B a column), the spectral rate (8 B a bin) and the transverse rate
+           // (8 B a column).
            reserved(problem_.crystal.field_map, problem_.crystal.phi,
                     problem_.crystal.prefactor, problem_.crystal.admitted,
                     problem_.crystal.d_lab, problem_.crystal.column_weight,
                     problem_.crystal.node_rate) +
+           reserved(problem_.crystal.q, problem_.crystal.product_box,
+                    problem_.crystal.spectral_rate, problem_.crystal.transverse_rate) +
            reserved(problem_.raman.undamped, problem_.raman.tensor_weights,
                     problem_.raman.row_component, problem_.raman.component_fraction) +
            reserved(problem_.general.synthesis, problem_.general.projection,

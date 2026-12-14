@@ -15,6 +15,7 @@ tensor with its axes swapped although its size is right.
 
 import dataclasses
 import functools
+import math
 import re
 from collections.abc import Callable
 from typing import Any, Literal
@@ -23,7 +24,7 @@ import numpy as np
 import pytest
 
 import parity_ladder
-from backends import crystal_rows
+from backends import crystal_rows, crystal_statistics_rows
 from backends.crystal_cases import (
     BRANCH_AMPLITUDES,
     FRAME,
@@ -36,10 +37,11 @@ from backends.crystal_cases import (
 )
 from parity_ladder import Built, Row
 from sessions.runs import load_native, native_trial
+from solprop import fourier
 from solprop.backends.node_chunk import plan_node_chunk
 from solprop.backends.numpy_ref.crystal_pass import CrystalPass
 from solprop.boundaries import absorber
-from solprop.constants import EPS0
+from solprop.constants import EPS0, C
 from solprop.exceptions import BackendError
 from solprop.grid import EnvelopeGrid, LineGrid
 from solprop.monitor import BoundaryCheck, BoundaryMonitor
@@ -61,6 +63,9 @@ solprop_native = pytest.importorskip("solprop_native")
 from solprop_native import (  # noqa: E402 - after the importorskip  # pyright: ignore[reportMissingImports]
     NativeBackend,
     _core,  # pyright: ignore[reportMissingImports, reportMissingModuleSource]
+)
+from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImports]
+    _statistics as statistics,  # pyright: ignore[reportMissingImports]
 )
 from solprop_native._device import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     native_node_chunk,
@@ -720,6 +725,11 @@ DISABLED: dict[str, tuple[object, str]] = {
     "column_weight": (np.ones(2), "crystal.column_weight holds 2 values"),
     "node_rate": (np.zeros(3), "crystal.node_rate holds 3 values"),
     "temporal_in_stage": (True, "disabled: crystal.temporal_in_stage = true"),
+    "q": (np.zeros((1, 2)), "crystal.q holds 2 values"),
+    "product_box": (np.ones(1, dtype=bool), "crystal.product_box holds 1 values"),
+    "spectral_rate": (np.zeros(4), "crystal.spectral_rate holds 4 values"),
+    "transverse_rate": (np.zeros(2), "crystal.transverse_rate holds 2 values"),
+    "evanescent_rate": (200.0, "crystal.evanescent_rate = 200"),
 }
 
 
@@ -1085,3 +1095,302 @@ def test_a_transposed_field_map_or_tensor_is_refused_by_validate():
     _set(native, "crystal.d_lab", np.ascontiguousarray(d_lab.T))
     with pytest.raises(ValueError, match=r"d_lab must have shape \(3, 6\)"):
         native.validate()
+
+
+# -- the statistics' tables and plan ---------------------------------------------------
+
+
+def _plain(request: RunRequest) -> RunRequest:
+    """`request` without statistics or a monitor, which the lowering refuses today."""
+    request = _observation(request, stats=StatsSpec())
+    return dataclasses.replace(
+        request, boundary=dataclasses.replace(request.boundary, monitor=None)
+    )
+
+
+def _statistics_row(name: str) -> Row:
+    (row,) = [
+        one for one in crystal_statistics_rows.statistics_rows() if one.id == name
+    ]
+    return row
+
+
+def _bits(values: object) -> np.ndarray:
+    """`values` as float64 bit patterns, so that a zero's sign counts."""
+    return np.ascontiguousarray(values, dtype=np.float64).view(np.uint64)
+
+
+TABLE_SOURCES = (
+    *(pytest.param(kind, id=kind) for kind in ("plane_wave", "line", "cartesian")),
+    pytest.param("crystal line chi2 n_to/n_t 2", id="tilted line"),
+    pytest.param("crystal line Re D statistics", id="spectral rate"),
+    pytest.param("crystal line collar statistics", id="transverse rate"),
+    pytest.param(
+        "crystal cartesian 9x12 statistics", id="tilted plane", marks=pytest.mark.medium
+    ),
+)
+"""The three kinds' default problems; a tilted line; the line whose spectral rate and
+the line whose transverse rate are non-zero; a tilted Cartesian plane."""
+
+
+def _table_source(source: str) -> tuple[PropagationProblem, Any]:
+    if source in {"plane_wave", "line", "cartesian"}:
+        problem, _, native = _kind(source)
+        return problem, native
+    rows = {row.id: row for row in crystal_rows.base_rows()}
+    row = rows[source] if source in rows else _statistics_row(source)
+    built = row.build()
+    return built.problem, _lowered(built.problem, _plain(built.run_request), built)
+
+
+@pytest.mark.parametrize("source", TABLE_SOURCES)
+def test_the_lowering_carries_the_statistics_tables(source: str):
+    """Each of the five tables is the tables' field, bit for bit: ``q`` as stored,
+    ``(n_modes, 2)`` with x fastest, copied and never recomputed (``0.0 - k`` leaves
+    no negative zero; a negation would), the box, the two power rates and the cap's
+    field rate."""
+    problem, native = _table_source(source)
+    tables = _tables(problem)
+    crystal = native.crystal
+    n_modes = problem.shape[0]
+    assert np.array_equal(_bits(crystal.q), _bits(tables.q.reshape(-1)))
+    assert np.array_equal(crystal.product_box, tables.product_box)
+    assert crystal.product_box.dtype == np.bool_
+    assert np.array_equal(_bits(crystal.spectral_rate), _bits(tables.spectral_rate))
+    assert np.array_equal(_bits(crystal.transverse_rate), _bits(tables.transverse_rate))
+    assert _bits([crystal.evanescent_rate]) == _bits([tables.evanescent_rate])
+    q = np.asarray(crystal.q).reshape(n_modes, 2)
+    assert not np.any(np.signbit(q) & (q == 0.0))
+    # Premises: what each source shows.
+    if source == "plane_wave":
+        assert q.shape == (1, 2)
+        assert np.array_equal(_bits(q), _bits(np.zeros((1, 2))))
+    else:
+        assert np.any(q[:, 0] > 0.0)
+        assert np.any(q[:, 0] < 0.0)
+        assert not np.all(crystal.product_box)
+    if source == "crystal cartesian 9x12 statistics":
+        assert np.any(q[:, 1] > 0.0)
+        assert np.any(q[:, 1] < 0.0)
+    if source == "crystal line Re D statistics":
+        assert np.any(crystal.spectral_rate > 0.0)
+    if source == "crystal line collar statistics":
+        assert np.any(crystal.transverse_rate > 0.0)
+    assert crystal.evanescent_rate > 0.0
+    _admitted_by_the_checks(native)
+
+
+RATES = {
+    "crystal.spectral_rate": ("crystal.spectral_rate[5]", 5),
+    "crystal.transverse_rate": ("crystal.transverse_rate[3]", 3),
+    "crystal.evanescent_rate": ("crystal.evanescent_rate", None),
+}
+
+
+@pytest.mark.parametrize("path", RATES)
+@pytest.mark.parametrize(
+    ("value", "shown"), [(-1.0, "-1"), (np.inf, "inf"), (np.nan, "nan")]
+)
+def test_a_rate_that_is_negative_or_not_finite_is_refused_by_name(
+    path: str, value: float, shown: str
+):
+    """The two power rates and the cap's field rate of a lowered assembled line."""
+    _, _, native = _kind("line")
+    where, index = RATES[path]
+    if index is None:
+        _set(native, path, value)
+    else:
+        _written(native, path, index, value)
+    expected = f"{path} must be finite and not negative: {where} = {shown}"
+    with pytest.raises(ValueError, match=re.escape(expected)):
+        _core.Workspace(native)
+
+
+def test_a_table_of_the_wrong_size_is_refused_by_name():
+    """``q`` of ``n_modes`` entries and the box of ``n_omega``, each at a rank the
+    binding admits: the declared layout refuses them, naming the field."""
+    _, _, native = _kind("line")
+    n_modes, n_omega = native.dims.n_modes, native.dims.n_omega
+    _set(native, "crystal.q", np.zeros((n_modes // 2, 2)))
+    with pytest.raises(ValueError, match=re.escape("crystal q must have shape")):
+        _core.Workspace(native)
+    _, _, native = _kind("line")
+    _set(native, "crystal.product_box", np.ones(n_omega, dtype=bool))
+    with pytest.raises(
+        ValueError, match=re.escape("crystal product_box must have shape")
+    ):
+        _core.Workspace(native)
+
+
+def test_a_negated_wavevector_is_refused_by_name():
+    """A ``q`` negated rather than copied holds ``-0.0`` at its zero column."""
+    problem, _, native = _kind("line")
+    q = -np.asarray(_tables(problem).q)
+    # The first negative zero in the stored order, x fastest.
+    first = int(np.flatnonzero(np.signbit(q) & (q == 0.0))[0])
+    _set(native, "crystal.q", np.ascontiguousarray(q))
+    expected = (
+        "crystal.q must hold no negative zero (it is the tables' q, copied): "
+        f"crystal.q[{first // 2}, {first % 2}] = -0"
+    )
+    with pytest.raises(ValueError, match=re.escape(expected)):
+        _core.Workspace(native)
+
+
+def _crystal_lowering(kind: str, spec: StatsSpec | None = None):
+    problem, request = make_crystal_problem(kind)  # pyright: ignore[reportArgumentType]
+    held = request.observation.stats if spec is None else spec
+    return problem, statistics.lower(problem, held, (), grid=GRID, z_end=LENGTH)
+
+
+@pytest.mark.parametrize("kind", ["plane_wave", "line", "cartesian"])
+def test_a_crystal_plan_is_lowered_on_its_own_route(kind: str):
+    """Route 3 on every kind (a plane wave is not the modal route, nor a line or
+    plane the spatial one); the bin weights and the spectral density from the
+    reference's own functions, and as literals; the regions and windows as the spec
+    holds them."""
+    spec = StatsSpec(
+        energy_windows=np.asarray(crystal_statistics_rows.WINDOWS),
+        spectral_regions=np.asarray(crystal_statistics_rows.REGIONS),
+    )
+    problem, lowering = _crystal_lowering(kind, spec)
+    values = lowering.values
+    assert lowering.plan is None
+    assert values["route"] == 3
+    assert statistics._route(problem) == "crystal"  # pyright: ignore[reportPrivateUsage]
+    n_omega, n_t, dt = GRID.n_omega, GRID.n_t, GRID.dt
+    weights = np.asarray(values["bin_weights"])
+    assert weights.shape == (n_omega,)
+    assert np.array_equal(
+        _bits(weights), _bits(fourier.energy_weights(n_omega, dt, kind="field"))
+    )
+    assert weights[0] == weights[-1] == dt / n_t
+    assert np.all(weights[1:-1] == 4.0 * dt / n_t)
+    density = values["spectral_density"]
+    assert isinstance(density, float)
+    reference = fourier.spectral_density(np.ones(n_omega, complex), dt, kind="field")
+    assert np.all(reference == density)
+    assert density == 2.0 * dt**2 / math.pi
+    assert values["intensity_factor"] == 0.5 * EPS0 * C
+    assert np.array_equal(np.asarray(values["regions"]), spec.spectral_regions)
+    assert np.asarray(values["regions"]).shape == (2, 4)
+    assert np.array_equal(
+        np.asarray(values["windows"]), spec.energy_windows.reshape(-1)
+    )
+    assert (values["n_pol"], values["n_omega"]) == (2, n_omega)
+    # The lowered values build a plan of each statistic the route evaluates.
+    for name in crystal_statistics_rows.SET_3C:
+        plan = _core.StatisticsPlan(
+            dict(values, outputs=[statistics.STATISTIC_IDS[name]])
+        )
+        assert plan.packed_size > 0
+
+
+@pytest.mark.parametrize("kind", ["plane_wave", "line", "cartesian"])
+def test_each_crystal_statistic_packs_at_its_catalogued_shape(kind: str):
+    """The adapter's shape (``stats.catalogue``'s crystal shape) and the plan's width
+    agree for each of the eleven, with windows and regions not square."""
+    spec = StatsSpec(
+        energy_windows=np.asarray(crystal_statistics_rows.WINDOWS),
+        spectral_regions=np.asarray(crystal_statistics_rows.REGIONS),
+    )
+    problem, lowering = _crystal_lowering(kind, spec)
+    values = lowering.values
+    n_omega = GRID.n_omega
+    expected = {
+        "energy": (),
+        "branch_energy": (2,),
+        "energy_window": (3, 2),
+        "beam_spectrum": (n_omega,),
+        "spectral_flux": (n_omega,),
+        "branch_spectrum": (2, n_omega),
+        "region_spectrum": (2, n_omega),
+        "product_margin_share": (2,),
+        "absorbed_power": (5,),
+        "analytic_flux": (),
+        "absorbed_energy": (2,),
+    }
+    assert set(expected) == set(crystal_statistics_rows.SET_3C)
+    for name, shape in expected.items():
+        found = statistics._shape(problem, name, spec.n_windows, values)  # pyright: ignore[reportPrivateUsage]
+        assert found == shape, name
+        plan = _core.StatisticsPlan(
+            dict(values, outputs=[statistics.STATISTIC_IDS[name]])
+        )
+        assert plan.packed_size == math.prod(shape), name
+
+
+WAITING = (
+    "peak_power",
+    "peak_power_window",
+    "peak_power_total",
+    "peak_intensity",
+    "on_axis_intensity",
+    "on_axis_spectrum",
+    "fwhm_r",
+    "beam_radius",
+    "mask_shares",
+)
+"""The crystal route's statistics outside the eleven the plan evaluates."""
+
+
+@pytest.mark.parametrize("name", WAITING)
+def test_a_statistic_outside_the_crystal_set_is_refused_by_the_plan(name: str):
+    """Through ``Plan.validate`` on a crystal plan built from lowered values, by
+    name. ``mask_shares`` has no id at all: no plan can name it, and the adapter
+    leaves it uncovered."""
+    problem, lowering = _crystal_lowering("line")
+    if name not in statistics.STATISTIC_IDS:
+        assert name == "mask_shares"
+        assert statistics.uncovered(problem, (name,)) == (name,)
+        return
+    values = dict(lowering.values, outputs=[statistics.STATISTIC_IDS[name]])
+    expected = f"statistic `{name}` is not evaluated on the crystal route"
+    with pytest.raises(ValueError, match=re.escape(expected)):
+        _core.StatisticsPlan(values)
+
+
+def test_every_other_statistic_id_is_refused_by_its_name_on_the_crystal_route():
+    """Every id outside the eleven, by the name the adapter gives it: the native
+    names agree with ``STATISTIC_IDS``."""
+    _, lowering = _crystal_lowering("line")
+    others = [
+        name
+        for name in statistics.STATISTIC_IDS
+        if name not in crystal_statistics_rows.SET_3C
+    ]
+    assert len(others) == len(statistics.STATISTIC_IDS) - 11 == 34
+    for name in others:
+        values = dict(lowering.values, outputs=[statistics.STATISTIC_IDS[name]])
+        expected = f"statistic `{name}` is not evaluated on the crystal route"
+        with pytest.raises(ValueError, match=re.escape(expected)):
+            _core.StatisticsPlan(values)
+
+
+def test_the_new_ids_follow_the_other_routes_ids():
+    """The four the crystal route adds, after the 41 the other routes use, whose ids
+    are unchanged."""
+    ids = statistics.STATISTIC_IDS
+    assert len(ids) == 45
+    assert [ids[name] for name in ("omega0", "zdw", "edge_energy")] == [0, 35, 40]
+    assert [
+        ids[name]
+        for name in (
+            "branch_energy",
+            "branch_spectrum",
+            "absorbed_energy",
+            "product_margin_share",
+        )
+    ] == [41, 42, 43, 44]
+    assert "mask_shares" not in ids
+
+
+def test_periodic_statistics_stay_refused_on_the_crystal_route():
+    """The translation refuses a periodic statistic on the crystal route (nothing
+    routes the between-planes channel there), so the request is written into an
+    assembled one by ``dataclasses.replace``: the lowering still refuses it, by its
+    names."""
+    problem, request, _ = _kind("line")
+    spec = StatsSpec(names=("energy",), periodic=("energy",))
+    with pytest.raises(BackendError, match=re.escape("periodic ('energy',)")):
+        _lowered(problem, _observation(request, stats=spec))
