@@ -725,9 +725,13 @@ def test_a_weighted_controller_is_refused_in_the_user_s_terms():
 
 
 @pytest.mark.medium
-def test_a_user_s_split_step_absorber_is_built_and_runs():
+def test_a_user_s_split_step_absorber_is_built_and_runs(record_property):
     """Alone and beside a node collar: the split is built and its march is the
-    reference's, within ``field_bound(8)``, each on its eight steps."""
+    reference's, within ``field_bound(8)``, each on its eight steps.
+
+    Switching every absorber off moves the reference's end by more than a thousand of
+    that bound; beside the collar, so does switching the split alone off.
+    """
     from backends.test_native_crystal_seam import _assembled_with  # noqa: PLC0415
 
     split = _assembled_with(
@@ -740,14 +744,35 @@ def test_a_user_s_split_step_absorber_is_built_and_runs():
         absorber_scheme="split_step",
         spatial_absorber=SpatialAbsorber(),
     )
-    for problem, request in (split, collared):
+    for name, (problem, request) in (("plane wave", split), ("collar", collared)):
         # Premise: the split scheme with its crossing limit.
         assert crystal_rows.split_absorber(problem)
         assert problem.split_crossing is not None
         ours = final_field(NativeBackend(problem, request), problem, owns=True)
         theirs = final_field(NumpyRefBackend(problem, request), problem, owns=True)
         bound = crystal_rows.field_bound(8, Built(problem, request, GRID))
-        assert parity_ladder.peak_departure(ours, theirs) <= bound
+        switched = {"every absorber": crystal_rows.without_absorber(problem)}
+        if name == "collar":
+            responses = dataclasses.replace(
+                problem.responses, temporal_absorber=None, temporal_absorber_fine=None
+            )
+            # Premise: the collar stays when the split is switched off.
+            geometry = problem.transform.geometry
+            assert geometry is not None and np.any(geometry.absorber_rate)
+            switched["the split"] = dataclasses.replace(
+                problem, responses=responses, split_crossing=None
+            )
+        measured = parity_ladder.peak_departure(ours, theirs)
+        record_property(f"{name} measured", measured)
+        record_property(f"{name} bound", bound)
+        for what, off_problem in switched.items():
+            off = final_field(
+                NumpyRefBackend(off_problem, request), off_problem, owns=True
+            )
+            guard = parity_ladder.peak_departure(off, theirs) / bound
+            record_property(f"{name} guard, {what} off", guard)
+            assert guard > parity_ladder.DETECTION, (name, what, guard)
+        assert measured <= bound
 
 
 @pytest.mark.medium
@@ -757,7 +782,9 @@ def test_a_user_s_in_stage_absorbers_are_built_and_run(record_property):
     The temporal absorber's spectral collar makes ``Re D`` non-zero on M, where the
     in-stage term meets it: its march's end is the reference's within
     ``field_bound(40)``, and switching every absorber off moves the reference's end by
-    more than a thousand of that bound. The collar's march ends finite.
+    more than a thousand of that bound. The collar's march, on its eight steps, is
+    the reference's within ``field_bound(8)``, and switching the collar off moves the
+    reference's end by more than a thousand of that bound.
     """
     from backends.test_native_crystal_seam import _assembled_with  # noqa: PLC0415
 
@@ -789,8 +816,26 @@ def test_a_user_s_in_stage_absorbers_are_built_and_run(record_property):
         LineGrid(300e-6, 32, collar_fraction=1.5),
         spatial_absorber=SpatialAbsorber(),
     )
-    ended = final_field(NativeBackend(*collar), collar[0], owns=True)
-    assert np.all(np.isfinite(ended)) and np.any(ended != 0.0)
+    collar_problem, collar_request = collar
+    # Premise: a node collar in-stage, no temporal absorber.
+    assert crystal_rows.in_stage_absorber(collar_problem)
+    assert collar_problem.responses.temporal_absorber is None
+    ended = final_field(NativeBackend(*collar), collar_problem, owns=True)
+    reference_end = final_field(NumpyRefBackend(*collar), collar_problem, owns=True)
+    collar_bound = crystal_rows.field_bound(8, Built(*collar, GRID))
+    no_collar = crystal_rows.without_absorber(collar_problem)
+    collar_off = final_field(
+        NumpyRefBackend(no_collar, collar_request), no_collar, owns=True
+    )
+    collar_measured = parity_ladder.peak_departure(ended, reference_end)
+    collar_guard = (
+        parity_ladder.peak_departure(collar_off, reference_end) / collar_bound
+    )
+    record_property("collar measured", collar_measured)
+    record_property("collar bound", collar_bound)
+    record_property("collar guard", collar_guard)
+    assert collar_guard > parity_ladder.DETECTION
+    assert collar_measured <= collar_bound
 
 
 def _observation(request: RunRequest, **changes: object) -> RunRequest:
