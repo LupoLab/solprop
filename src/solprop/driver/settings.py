@@ -712,8 +712,10 @@ class SimulationSettings(Displayed):
         unnamed settings given the very name ``"auto"`` resolved to
         (``backend="native"`` where native is installed) still reads as unnamed: it
         cannot be told from a copy given nothing. Only the crystal route reads it,
-        which does not choose a backend by default; the record is outside the
-        comparison, the printed forms, the resume key and a recipe's settings.
+        to word a refusal of what native lacks for a backend left at ``"auto"``
+        (:func:`~solprop.driver.routes.crystal.resolved_backend`); the record is
+        outside the comparison, the printed forms, the resume key and a recipe's
+        settings.
         """
         return self._backend_auto is None or self.backend != self._backend_auto
 

@@ -137,6 +137,7 @@ __all__ = [
     "refuse_session_method",
     "refuse_settings",
     "representation",
+    "resolved_backend",
     "resolved_settings",
     "responses_text",
     "resumed_ledgers",
@@ -199,9 +200,9 @@ _NATIVE_PENDING: Final[tuple[str, ...]] = (
 )
 """The crystal statistics solprop-native does not run yet, one name a line.
 
-The time-domain statistics and the real-space statistics: each is refused by name on
-the native backend and runs on ``numpy_ref``. A name leaves this
-list when native runs it; :data:`NATIVE_STATISTICS` follows."""
+Each is refused by name on the native backend, whether named or reached by ``"auto"``
+(:func:`resolved_backend`), and runs on ``numpy_ref``. A name leaves this list when
+native runs it; :data:`NATIVE_STATISTICS` follows."""
 
 NATIVE_STATISTICS: Final[tuple[str, ...]] = tuple(
     name
@@ -210,14 +211,14 @@ NATIVE_STATISTICS: Final[tuple[str, ...]] = tuple(
 )
 """The crystal statistics solprop-native runs, in the catalogue's order.
 
-:data:`~solprop.stats.catalogue.CRYSTAL_STATISTICS` less those that wait: the
-whole-plane energies and spectra, the absorbed power and energy, and the analytic flux
-read from the boundary monitor. A native crystal run names its statistics among these
+:data:`~solprop.stats.catalogue.CRYSTAL_STATISTICS` less those that still wait. A
+native crystal run takes the default statistics or names its statistics among these
 (:func:`native_refusal`); the rest of the route's statistics run on ``numpy_ref``."""
 
 _NATIVE_RUNS = (
     "a FieldGrid with integrator=RungeKutta() under an unweighted controller, and "
-    f"statistics named among {', '.join(NATIVE_STATISTICS)}"
+    "the default statistics or statistics named among "
+    f"{', '.join(NATIVE_STATISTICS)}"
 )
 """What the native backend runs on the crystal route, as every refusal of it says."""
 
@@ -1961,9 +1962,9 @@ def refuse_settings(settings: SimulationSettings) -> None:
     ------
     DriverError
         Naming the setting: settings resolved for another route, a missing or
-        defaulted controller, a backend left at ``"auto"``
-        (:attr:`~solprop.driver.settings.SimulationSettings.backend_named`), a
-        multistep integrator, a boundary check that asks for a transverse edge
+        defaulted controller, a multistep integrator (the remedy naming the marches
+        the backend runs, and for a backend left at ``"auto"`` those ``numpy_ref``
+        adds), a boundary check that asks for a transverse edge
         (``transverse_budget``), or a setting the crystal route does not take away
         from its default.
     """
@@ -1983,17 +1984,9 @@ def refuse_settings(settings: SimulationSettings) -> None:
             f"{settings.controller.rtol!r}), carried by a copy; {_NO_TOLERANCE}"
         )
         raise DriverError(msg, parameter="controller")
-    if not settings.backend_named:
-        msg = (
-            "the crystal route does not choose a backend by default yet: name "
-            f"backend='numpy_ref', or backend='native' for a run on {_NATIVE_RUNS} "
-            "(settings copied from ones left at 'auto' read as unnamed whatever "
-            "backend they are given: build them afresh with the backend named)"
-        )
-        raise DriverError(msg, parameter="backend")
     if isinstance(settings.integrator, Multistep) and settings.integrator_named:
         # An integrator left unnamed resolves to the crystal row's Runge-Kutta.
-        _refuse_multistep(settings.backend)
+        _refuse_multistep(settings)
     if route is None and settings.auto_init and settings.dz_init is not None:
         # Adoption sets auto_init where dz_init was left None, and the crystal run
         # then starts at the default first step; asked for beside a dz_init, the
@@ -2025,20 +2018,21 @@ def refuse_settings(settings: SimulationSettings) -> None:
             raise DriverError(msg, parameter=name)
 
 
-def native_refusal(
-    settings: SimulationSettings, grid: object, mask_warning: object
-) -> str | None:
-    """Return why solprop-native does not run this crystal run, or None.
+def resolved_backend(settings: SimulationSettings, grid: object) -> str:
+    """Return the backend a crystal run uses, or refuse by name what native lacks.
 
-    Read where the grid, the statistics and the warning level are known together: by
-    :func:`from_crystal` on the settings as given, so that ``stats=None`` is still
-    the default statistics, and by :func:`adopted_settings` on settings assigned to a
-    crystal simulation. The native backend runs a field grid whose settings name
-    their statistics among :data:`NATIVE_STATISTICS`, with any warning level, no
-    weighted controller and no low-storage march. What the route refuses on every
-    backend (settings of another route, dense output, a step lattice, a transverse
-    edge, a multistep integrator) is left to :func:`refuse_settings`, which both
-    callers read first, as is a backend left at ``"auto"``.
+    The route's policy for its backend, in one place. :func:`refuse_settings` first,
+    so that what the route refuses on every backend (settings of another route, a
+    multistep integrator, a setting it does not take) is named as the route names it;
+    then :func:`native_refusal`. A named backend is the name, once the native backend,
+    when named, runs the run. A backend left at ``"auto"``, which
+    :class:`~solprop.driver.settings.SimulationSettings` resolves to ``"native"``
+    (:func:`~solprop.backends.registry.resolve_name`, which refuses where native is
+    not installed), is ``"native"`` when the native backend runs the run, and
+    otherwise a refusal naming what it lacks and ``backend='numpy_ref'`` as the
+    remedy: never a fallback to the reference. Read by :func:`from_crystal` on the
+    settings as given, so that ``stats=None`` is still the default statistics, and
+    by :func:`adopted_settings` on settings assigned to a crystal simulation.
 
     Parameters
     ----------
@@ -2046,16 +2040,62 @@ def native_refusal(
         The settings as given or assigned.
     grid : object
         The run's time grid.
-    mask_warning : object
-        The mask-share warning level, checked: a float, or ``None``. Native runs
-        every level, so none is refused.
+
+    Returns
+    -------
+    str
+        The backend's name, as the settings hold it.
+
+    Raises
+    ------
+    DriverError
+        As :func:`refuse_settings`; and with ``parameter="backend"``, the refusal
+        :func:`native_refusal` returns.
+
+    Examples
+    --------
+    >>> from solprop.driver import SimulationSettings
+    >>> from solprop.driver.routes.crystal import resolved_backend
+    >>> from solprop.stepper import PIController
+    >>> resolved_backend(
+    ...     SimulationSettings(
+    ...         backend="numpy_ref", controller=PIController(rtol=1e-6, atol=0.0)),
+    ...     None)
+    'numpy_ref'
+    """
+    refuse_settings(settings)
+    refusal = native_refusal(settings, grid)
+    if refusal is not None:
+        # A refusal under "auto" too, never a fallback: the remedy is named instead.
+        raise DriverError(refusal, parameter="backend")
+    return settings.backend
+
+
+def native_refusal(settings: SimulationSettings, grid: object) -> str | None:
+    """Return why solprop-native does not run this crystal run, or None.
+
+    The native backend runs a field grid under settings that take the default
+    statistics or name their statistics among :data:`NATIVE_STATISTICS`, with any
+    warning level, no weighted controller and no low-storage march. What the route
+    refuses on every backend (settings of another route, dense output, a step
+    lattice, a transverse edge, a multistep integrator) is left to
+    :func:`refuse_settings`, which :func:`resolved_backend` reads first. A device
+    build is refused by the native backend itself, at the run's start.
+
+    Parameters
+    ----------
+    settings : SimulationSettings
+        The settings as given or assigned.
+    grid : object
+        The run's time grid.
 
     Returns
     -------
     str or None
-        The refusal, naming what the native backend does not run, the statistics it
-        does and the remedy; ``None`` for another backend, a backend left at
-        ``"auto"``, or a run the native backend takes.
+        The refusal, naming what the native backend does not run and the remedy,
+        ``backend='numpy_ref'``: for a named backend, with what native runs; for one
+        left at ``"auto"``, saying that ``"auto"`` resolves to native. ``None`` for
+        another backend or a run the native backend takes.
 
     Examples
     --------
@@ -2067,18 +2107,19 @@ def native_refusal(
     >>> settings = SimulationSettings(
     ...     backend="native", controller=PIController(rtol=1e-6, atol=0.0),
     ...     stats=StatsSpec(names=("energy",)), integrator=LowStorageRungeKutta())
-    >>> native_refusal(settings, None, None)[:78]
+    >>> native_refusal(settings, None)[:78]
     "backend='native' does not yet run the crystal route with the low-storage march"
     """
-    if settings.backend != "native" or not settings.backend_named:
+    if settings.backend != "native":
         return None
-    # Native runs every warning level: the driver binds it before the session starts,
-    # whose plan then takes the mask diagnostic. The level stays a parameter, as its
-    # callers know it with the grid and the statistics.
-    del mask_warning
     what = _native_lacks(settings, grid)
     if what is None:
         return None
+    if not settings.backend_named:
+        return (
+            "backend='auto' resolves to native, which does not yet run the crystal "
+            f"route {what}; for this run, give SimulationSettings(backend='numpy_ref')"
+        )
     return (
         f"backend='native' does not yet run the crystal route {what}. The native "
         f"backend runs {_NATIVE_RUNS}; for this run, give "
@@ -2124,35 +2165,22 @@ def _native_statistics_lacking(stats: StatsSpec | None) -> str | None:
     return f"with statistics it lacks: {', '.join(lacking)} (settings.stats)"
 
 
-def _refuse_native(
-    settings: SimulationSettings, grid: object, mask_warning: object
-) -> None:
-    """Refuse settings the native backend cannot run, after the route's own refusals.
-
-    :func:`refuse_settings` first, so that what the route refuses on every backend
-    (settings of another route, a backend left at ``"auto"``, a setting it does not
-    take) is named as the route names it; then :func:`native_refusal`, naming the
-    backend. :func:`resolved_settings` reads :func:`refuse_settings` again, on the
-    same settings and on the resolved ones: the repeat is deliberate and cheap, each
-    caller standing on its own.
-    """
-    refuse_settings(settings)
-    refusal = native_refusal(settings, grid, mask_warning)
-    if refusal is not None:
-        raise DriverError(refusal, parameter="backend")
-
-
-def _refuse_multistep(backend: str) -> None:
+def _refuse_multistep(settings: SimulationSettings) -> None:
     """Refuse the multistep integrator, which no backend runs on a crystal.
 
-    The remedy names the marches `backend` runs: the native backend has no
-    low-storage march on this route.
+    The remedy names the marches the settings' backend runs: the native backend has
+    no low-storage march on this route, which ``numpy_ref`` runs, as a backend left
+    at ``"auto"`` is told.
     """
-    remedy = (
-        "RungeKutta()"
-        if backend == "native"
-        else ("RungeKutta() or LowStorageRungeKutta()")
-    )
+    if settings.backend != "native":
+        remedy = "RungeKutta() or LowStorageRungeKutta()"
+    elif settings.backend_named:
+        remedy = "RungeKutta()"
+    else:
+        remedy = (
+            "RungeKutta() (backend='auto' resolves to native; "
+            "backend='numpy_ref' also runs LowStorageRungeKutta())"
+        )
     msg = (
         "the crystal route does not run a multistep integrator on any backend: give "
         f"integrator={remedy}"
@@ -2583,14 +2611,14 @@ def adopted_settings(
     Raises
     ------
     DriverError
-        As :func:`native_refusal` and :func:`resolved_settings`; if the crystal's
+        As :func:`resolved_backend` and :func:`resolved_settings`; if the crystal's
         requested grid is not the one `grid` was moved from, naming both reference
         wavelengths; or if the settings' lower bound on held memory (their backend's
         and integrator's) exceeds the memory limit construction read, as
         construction refuses it.
     """
     _refuse_requested_grid(spec, grid)
-    _refuse_native(settings, grid, spec.mask_warning)
+    resolved_backend(settings, grid)
     settings = resolved_settings(settings, grid, spec.space)
     # The bound moves with the backend and the integrator: compared again with the
     # limit construction read, so that the report never prints a bound above it.
@@ -2653,13 +2681,15 @@ def from_crystal(  # noqa: PLR0917 - called positionally, as the constructor is
     thresholds : solprop.crystal.CrystalThresholds
         Every threshold of SEP 8 Appendix E.
     settings : SimulationSettings
-        Required: a stated ``controller`` (SEP 8 Q9) and a named backend, which the
-        route does not choose by default: ``backend="numpy_ref"``, or
-        ``backend="native"`` for a run on a field grid that names its statistics
-        among :data:`~solprop.driver.routes.crystal.NATIVE_STATISTICS`, with any
-        ``mask_warning``, no weighted controller and no low-storage march
-        (:func:`~solprop.driver.routes.crystal.native_refusal`); the settings the
-        route does not take left at their defaults.
+        Required: a stated ``controller`` (SEP 8 Q9); the settings the route does
+        not take left at their defaults. The backend left at ``"auto"`` resolves
+        to ``"native"``, as on every route, and ``backend="native"`` runs a field
+        grid with the default statistics or statistics named among
+        :data:`~solprop.driver.routes.crystal.NATIVE_STATISTICS`, with any
+        ``mask_warning``, no weighted controller and no low-storage march; native,
+        named or left at ``"auto"``, is refused by name for anything else, with
+        ``backend="numpy_ref"`` as the remedy and never a fallback
+        (:func:`~solprop.driver.routes.crystal.resolved_backend`).
     mask_warning : float or None
         Required (SEP 8 Appendix E, section 5.6): the in-band nonlinear
         polarisation's part off the mask over its part on it (``mask_shares[2]``)
@@ -2684,8 +2714,8 @@ def from_crystal(  # noqa: PLR0917 - called positionally, as the constructor is
     Raises
     ------
     DriverError
-        Before any table is built: a backend left at ``"auto"``, or the native
-        backend asked for what it does not run (named by
+        Before any table is built: the native backend, named or left at
+        ``"auto"``, asked for what it does not run (named by
         :func:`~solprop.driver.routes.crystal.native_refusal`), a missing or
         defaulted controller, settings resolved for another route, a
         multistep integrator, a setting the route does not take (the polarisation
@@ -2727,8 +2757,8 @@ def from_crystal(  # noqa: PLR0917 - called positionally, as the constructor is
     carrier exactly half-way between two bins goes to the even one), the grid
     everything after is built on; the refusals of the grids' rules, before any
     table is built; the route's refusals of the settings as given
-    (:func:`~solprop.driver.routes.crystal.refuse_settings`), then the native
-    backend's admission (:func:`~solprop.driver.routes.crystal.native_refusal`); the
+    (:func:`~solprop.driver.routes.crystal.refuse_settings`), then the backend
+    (:func:`~solprop.driver.routes.crystal.resolved_backend`); the
     settings as
     :func:`~solprop.driver.routes.crystal.resolved_settings` resolves them; the
     frame, defaulted to the launch's branch at the reference wavelength of the grid
@@ -2798,7 +2828,7 @@ def from_crystal(  # noqa: PLR0917 - called positionally, as the constructor is
     level = _checked_level(mask_warning)
     _check_budget(launch_budget)
     # On the settings as given, where stats=None still means the default statistics.
-    _refuse_native(settings, grid, level)
+    resolved_backend(settings, grid)
     settings = resolved_settings(
         settings,
         grid,

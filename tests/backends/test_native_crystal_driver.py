@@ -15,8 +15,10 @@ is bound, an invalid level.
 """
 
 import dataclasses
+import logging
 import math
 import warnings
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -25,29 +27,42 @@ import numpy as np
 import pytest
 
 import parity_ladder
+from backends import crystal_remaining_rows as remaining
 from backends import crystal_rows
 from backends import crystal_statistics_faults as faults
 from backends import crystal_statistics_rows as rows
 from backends.crystal_cases import (
     GRID,
     LENGTH,
+    MEDIUM,
+    ORIENTATION,
+    TEST_THRESHOLDS,
     make_crystal_problem,
     make_crystal_simulation,
+    temporal_absorber,
 )
 from bounds import gamma
 from driver.test_resume import CrashError, Interrupt
 from parity_ladder import DETECTION, Built, Row
 from sessions.runs import run
+from solprop.backends.crystal_statistics import warn_mask_share
 from solprop.backends.numpy_ref import NumpyRefBackend
+from solprop.boundaries import SpatialAbsorber
+from solprop.crystal import CrystalLaunch
+from solprop.driver import Simulation
 from solprop.exceptions import BackendError
+from solprop.grid import FieldGrid, LineGrid
 from solprop.monitor import BoundaryWarning
 from solprop.output import open_file
-from solprop.stats import StatsSpec
+from solprop.stats import StatsSpec, default_spec
 from solprop.translate.routes import CrystalKind
 
 solprop_native = pytest.importorskip("solprop_native")
 from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     NativeBackend,
+)
+from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImports]
+    session as native_session,
 )
 from solprop_native._device import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     _build_facts,
@@ -72,6 +87,9 @@ PLANES_OF = {CARTESIAN: [LENGTH / 2, LENGTH]}
 
 RECORD_KEYS = {"node_collar", "temporal", "mask_after_split", "start_powers"}
 """The reference's account record's numbers (``NumpyWorkspace.metadata``)."""
+
+WARNINGS = "solprop.backends.crystal_statistics"
+"""The logger the mask-share warning is logged through, on both backends."""
 
 
 def _case(row_id: str):
@@ -98,6 +116,19 @@ def _simulation(case: Any, backend: str, *, planes=None, stats=None) -> Any:
         assert spec is not None
         changes["stats"] = dataclasses.replace(spec, names=stats)
     simulation.settings = dataclasses.replace(simulation.settings, **changes)
+    return simulation
+
+
+def _unnamed(case: Any, backend: str = "auto", *, planes=None) -> Any:
+    """The variant's driver run with the default statistics (``stats=None``), on a
+    backend left at ``"auto"`` (a copy of named settings given ``"auto"`` reads as
+    unnamed) or on `backend` named."""
+    simulation = make_crystal_simulation(case)
+    changes: dict[str, Any] = {"backend": backend, "stats": None}
+    if planes is not None:
+        changes["save_planes"] = planes
+    simulation.settings = dataclasses.replace(simulation.settings, **changes)
+    assert simulation.settings.backend_named == (backend != "auto")
     return simulation
 
 
@@ -248,6 +279,102 @@ def test_a_named_statistics_run_is_the_reference_s_plane_by_plane(name: str):
             found = np.asarray(ours[f"stats/{stat}"])[plane]
             expected = np.asarray(theirs[f"stats/{stat}"])[plane]
             assert float(np.max(np.abs(found - expected))) <= bound, (position, stat)
+
+
+@pytest.mark.medium
+@pytest.mark.parametrize("name", [LINE, CARTESIAN])
+def test_an_unnamed_default_run_is_the_reference_s_plane_by_plane(name: str):
+    """``SimulationSettings()``'s backend and statistics on the row's driver run: the
+    backend left at ``"auto"`` with the default statistics, against the same run with
+    ``backend="numpy_ref"`` named (``mask_warning=None``, as the rows build them).
+    The run is native's (its metadata says so) and records the seven default
+    statistics; each plane's field within ``field_bound`` at that plane's step count,
+    relative to the plane's peak, and each statistic within ``remaining_rule``'s
+    bound at that field bound (its per-element bounds where it has them).
+
+    Medium: two driver runs of the 64-column line (about a second each), or of the
+    1554-column plane (about two seconds each)."""
+    case = _case(name)
+    defaults = default_spec("crystal").names
+    assert len(defaults) == 7
+    # The row's problem asking for the default statistics, which the rules read.
+    built = rows.driver_built(dataclasses.replace(case, stats=defaults))
+    planes = PLANES_OF.get(name, PLANES)
+    ours, theirs = (
+        _run(_unnamed(case, backend, planes=planes))
+        for backend in ("auto", "numpy_ref")
+    )
+    assert ours.metadata.backend is not None and theirs.metadata.backend is not None
+    assert ours.metadata.backend.name == "native"
+    assert theirs.metadata.backend.name == "numpy_ref"
+    assert set(ours.stat_names) == set(theirs.stat_names) == set(defaults)
+    z = np.asarray(theirs["z"])
+    assert z.tolist() == [0.0, *planes]
+    assert np.array_equal(np.asarray(ours["z"]), z)
+    fields = [np.asarray(handler.fields("optics")) for handler in (ours, theirs)]
+    for plane, position in enumerate(z):
+        field_bound = crystal_rows.field_bound(_steps_at(built, position), built)
+        peak = float(np.max(np.abs(fields[1][plane])))
+        moved = float(np.max(np.abs(fields[0][plane] - fields[1][plane])))
+        assert moved <= field_bound * peak, (position, moved / (field_bound * peak))
+        for stat in defaults:
+            rule = remaining.remaining_rule(built, stat, field_bound)
+            departure = parity_ladder.absolute_departure(
+                np.asarray(ours[f"stats/{stat}"])[plane],
+                np.asarray(theirs[f"stats/{stat}"])[plane],
+                rule.bounds,
+            )
+            assert departure <= rule.bound, (position, stat, departure / rule.bound)
+
+
+def test_an_unnamed_run_hands_its_level_to_native_and_is_silent_on_a_line(
+    caplog, monkeypatch
+):
+    """A line run built with the backend left at ``"auto"``, the default statistics
+    and a level: native is bound with the level before its session starts, the
+    session hands the diagnostic to the warning at every plane, and the line's share
+    off the mask is far below the level, so the run is silent. The warning itself is
+    fired at the backend level only: the driver builds no run with a share off the
+    mask near a level (``make_crystal_simulation`` refuses the cutoff
+    configuration)."""
+    from driver.test_crystal_simulation import (  # noqa: PLC0415
+        _settings,
+        _simulation,
+    )
+
+    bound: list[tuple[float | None, bool | None]] = []
+    seen: list[float] = []
+    original_bind = NativeBackend.bind_crystal_statistics
+
+    def bind(self: Any, *, mask_warning: float | None) -> None:
+        # No session runs at the bind: none has planned its statistics yet.
+        bound.append((mask_warning, self._crystal_mask_planned))
+        original_bind(self, mask_warning=mask_warning)
+
+    def warn(shares: np.ndarray, level: float | None, *, z: float) -> bool:
+        seen.append(float(shares[2]))
+        assert level == 1e-3
+        return warn_mask_share(shares, level, z=z)
+
+    monkeypatch.setattr(NativeBackend, "bind_crystal_statistics", bind)
+    monkeypatch.setattr(native_session, "warn_mask_share", warn)
+    simulation = _simulation(
+        "line", settings=_settings(backend="auto"), mask_warning=1e-3
+    )
+    assert simulation.settings.backend == "native"
+    assert not simulation.settings.backend_named
+    with caplog.at_level(logging.WARNING, logger=WARNINGS):
+        handler = _run(simulation)
+    assert handler.metadata.backend.name == "native"
+    assert "mask_shares" in handler.stat_names
+    assert bound == [(1e-3, None)]
+    assert len(seen) >= 2
+    assert all(share < 1e-3 for share in seen)
+    assert [
+        record
+        for record in caplog.records
+        if record.name == WARNINGS and record.levelno == logging.WARNING
+    ] == []
 
 
 @pytest.mark.medium
@@ -510,6 +637,135 @@ def test_a_resumed_native_run_with_the_account_is_refused_by_name(tmp_path: Path
     assert np.array_equal(_read(part, "z"), before)
 
 
+@pytest.mark.medium
+def test_an_unnamed_default_run_resumed_is_refused_by_name_with_the_backend_that_resumes_it(  # noqa: E501 - the test's name states its claim
+    tmp_path: Path,
+):
+    """The default statistics hold ``absorbed_energy``, and native restores no account:
+    a run with the backend left at ``"auto"`` and the default statistics, stopped
+    after its first plane and resumed as it was built, is refused before any step,
+    naming ``absorbed_energy``, the resume and ``backend='numpy_ref'``, never resumed
+    on the reference unasked; the file keeps its planes. Resumed with
+    ``backend='numpy_ref'`` named, the same file continues to the end.
+
+    Medium: two driver runs of the 64-column line."""
+    case = _case(SPLIT)
+    assert "absorbed_energy" in default_spec("crystal").names
+    part = tmp_path / "part.h5"
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", BoundaryWarning)
+        with pytest.raises(CrashError):
+            _unnamed(case, planes=PLANES).run(part, progress=Interrupt(1))
+    before = _read(part, "z")
+    assert before.tolist() == [0.0, PLANES[0]]
+    assert _file_execution(part)["absorbed_energy"]["interpolated"] is False
+    with pytest.raises(BackendError) as refused:
+        _run(_unnamed(case, planes=PLANES), part, resume=True)
+    text = str(refused.value)
+    for word in ("absorbed_energy", "resume", "backend='numpy_ref'"):
+        assert word in text, text
+    assert np.array_equal(_read(part, "z"), before)
+    _run(_unnamed(case, "numpy_ref", planes=PLANES), part, resume=True)
+    assert _read(part, "z").tolist() == [0.0, *PLANES]
+
+
+def _collar_line() -> Any:
+    """The 64-sample line inside a node collar (``collar_fraction`` 1.1, room for
+    it), built through ``Simulation.from_crystal`` with a ``SpatialAbsorber`` and the
+    driver's default temporal absorber and check."""
+    from driver.test_crystal_simulation import (  # noqa: PLC0415
+        BUDGET,
+        _beam,
+        _settings,
+    )
+
+    return Simulation.from_crystal(
+        GRID,
+        LineGrid(300e-6, 64, collar_fraction=1.1),
+        MEDIUM,
+        ORIENTATION,
+        CrystalLaunch.ordinary(_beam("line")),
+        thresholds=TEST_THRESHOLDS,
+        settings=_settings(spatial_absorber=SpatialAbsorber()),
+        mask_warning=None,
+        launch_budget=BUDGET,
+    )
+
+
+def _defaults(kind: str) -> Any:
+    """The kind's run of ``test_crystal_simulation``: the driver's default temporal
+    absorber, collar scheme and boundary check."""
+    from driver.test_crystal_simulation import _simulation  # noqa: PLC0415
+
+    return _simulation(kind, mask_warning=None)
+
+
+def _with_temporal(scheme: str) -> Callable[[], Any]:
+    def build() -> Any:
+        simulation = make_crystal_simulation(rows.fine_cartesian())
+        assert isinstance(simulation.grid, FieldGrid)
+        simulation.settings = dataclasses.replace(
+            simulation.settings,
+            absorber=temporal_absorber(simulation.grid),
+            absorber_scheme=scheme,
+        )
+        return simulation
+
+    return build
+
+
+_LINE_VARIANT = dataclasses.replace(
+    crystal_rows.variant("line", "chi2+kerr"), fine_line=True
+)
+
+DRIVER_BUILT: dict[str, Callable[[], Any]] = {
+    "plane_wave": lambda: make_crystal_simulation(
+        crystal_rows.variant("plane_wave", "chi2+kerr")
+    ),
+    "plane_wave temporal nonlinear": lambda: make_crystal_simulation(
+        crystal_rows.temporal_variant("plane_wave", scheme="nonlinear")
+    ),
+    "plane_wave temporal split_step": lambda: make_crystal_simulation(
+        crystal_rows.temporal_variant("plane_wave", scheme="split_step")
+    ),
+    "plane_wave driver defaults": lambda: _defaults("plane_wave"),
+    "line": lambda: make_crystal_simulation(_LINE_VARIANT),
+    "line temporal nonlinear": lambda: make_crystal_simulation(
+        crystal_rows.temporal_variant("line", scheme="nonlinear", fine_line=True)
+    ),
+    "line temporal split_step": lambda: make_crystal_simulation(
+        crystal_rows.temporal_variant("line", scheme="split_step", fine_line=True)
+    ),
+    "line driver defaults": lambda: _defaults("line"),
+    "line node collar": _collar_line,
+    "cartesian": lambda: make_crystal_simulation(rows.fine_cartesian()),
+    "cartesian temporal nonlinear": _with_temporal("nonlinear"),
+    "cartesian temporal split_step": _with_temporal("split_step"),
+}
+"""Each kind, absorber and scheme a driver builds: ``make_crystal_simulation``'s
+variants (no absorber, the temporal absorber under each scheme; the 37 x 42 plane
+given it through its settings), the driver's own defaults, and a node collar."""
+
+
+@pytest.mark.parametrize("which", DRIVER_BUILT)
+def test_every_driver_built_variant_constructs_and_takes_a_step_unnamed(which: str):
+    """Each run the driver builds, given the backend left at ``"auto"`` and the
+    default statistics, is admitted at construction and runs on native to its end:
+    no check of native's refuses a problem the driver built and admitted, so no
+    default run fails at its start or in its march for a reason the driver did not
+    name first."""
+    simulation = DRIVER_BUILT[which]()
+    simulation.settings = dataclasses.replace(
+        simulation.settings, backend="auto", stats=None
+    )
+    assert simulation.settings.backend == "native"
+    assert not simulation.settings.backend_named
+    handler = _run(simulation)
+    assert handler.metadata.backend.name == "native"
+    assert int(np.count_nonzero(handler["step_history/accepted"])) >= 1
+    assert set(handler.stat_names) == set(default_spec("crystal").names)
+
+
 # -- the metadata ------------------------------------------------------------------
 
 
@@ -563,6 +819,42 @@ def test_a_device_build_s_refusal_names_the_remedies_a_user_can_take(monkeypatch
     assert "backend='numpy_ref'" in flat
     simulation.settings = dataclasses.replace(simulation.settings, backend="numpy_ref")
     # The launch plane and the one saved plane, at the crystal's end.
+    assert _run(simulation).n_saved == 2
+
+
+def test_a_device_build_s_refusal_names_numpy_ref_for_an_unnamed_backend(monkeypatch):
+    """Any build taken for a device build (its device test answering so, and the
+    registry's): a default run with the backend left at ``"auto"`` is admitted at
+    construction, as the device's memory check counts it, and stops at its start
+    with native's refusal, which names ``backend='numpy_ref'`` whether or not the
+    backend was named; the copy given it runs."""
+    native_backend = pytest.importorskip("solprop_native.backend")
+    monkeypatch.setattr(native_backend, "_on_device", lambda: True)
+    monkeypatch.setattr(
+        "solprop.driver.routes.crystal._device_build", lambda name: name == "native"
+    )
+    _assert_device_refusal(_unnamed(_case(LINE)))
+
+
+@pytest.mark.gpu
+def test_a_device_build_refuses_an_unnamed_backend_by_name():
+    """On a device build, a default run with the backend left at ``"auto"`` stops at
+    its start with the refusal naming ``backend='numpy_ref'``; the copy given it
+    runs."""
+    if not _on_device():
+        pytest.skip("the installed solprop-native build has no accelerator backend")
+    _assert_device_refusal(_unnamed(_case(LINE)))
+
+
+def _assert_device_refusal(simulation: Any) -> None:
+    assert simulation.settings.backend == "native"
+    assert not simulation.settings.backend_named
+    with pytest.raises(BackendError, match="does not run a device build") as error:
+        _run(simulation)
+    flat = " ".join(str(error.value).split())
+    assert "a CPU build of solprop-native" in flat
+    assert "backend='numpy_ref'" in flat
+    simulation.settings = dataclasses.replace(simulation.settings, backend="numpy_ref")
     assert _run(simulation).n_saved == 2
 
 
