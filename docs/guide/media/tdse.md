@@ -311,14 +311,18 @@ presets are research records: a basis is unqualified whether it names a preset o
 not. The provider tested its first presets on five fields and they did not pass. It
 then moved them to a gauge radius of 16 bohr and split them by the largest angular
 momentum, 30 for the standard preset and 20 for the fast one. There the part of the
-current that the source keeps changes by at most 0.31% at each step of the numerical
-parameters:
+current that the source keeps, between 0.4 and 10.9 eV, behaves as follows:
 
-- for the standard preset on all five fields, the fifth being a 10 fs pulse at
-  2 × 10¹⁴ W/cm²;
-- for the fast preset on two compressed fields, a measured input pulse of 9 fs and
-  a weak 10 fs pulse, where it agrees with the standard one within 0.06%. On the
-  10 fs pulse at 2 × 10¹⁴ W/cm² it is 1.9% from the standard preset.
+- for the standard preset one step of a numerical parameter changes it by at most
+  0.31% on all five fields, the fifth being a 10 fs pulse at 2 × 10¹⁴ W/cm², and the
+  finest levels the provider ran are at most 0.36% away in each parameter;
+- the fast preset agrees with the standard one within 0.06% on two compressed
+  fields, a measured input pulse of 9 fs and a weak 10 fs pulse, and within 0.22%
+  in every part of the band;
+- on the 10 fs pulse at 2 × 10¹⁴ W/cm² the fast preset is 1.9% from the standard
+  one over the band and 8% to 57% above 3 eV, where that pulse's harmonics lie: do
+  not use it for a strong few-cycle pulse. The standard preset's own steps there are
+  1% to 3% above 6 eV.
 
 The provider has not declared either preset qualified, and other fields are not
 covered. Treat a result as a model study.

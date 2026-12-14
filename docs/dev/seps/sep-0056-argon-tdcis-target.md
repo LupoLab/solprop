@@ -2010,17 +2010,17 @@ acceptance. State on 2026-12-08:
   and not the assembled source, and checks 4 and 5 were not run for the cubic
   replacement: each is now a recorded deviation. The tests' copy of the
   provider's presets follows their move to a largest angular momentum of 30.
-- 2026-12-14: the provider's maintainer moved the argon presets to a gauge radius
-  of 16 bohr and split them by the largest angular momentum (30 standard, 20
-  fast), both with the cut of 125 hartree. The tests' copy of the presets, their
-  identities and the guide follow. Phase 2's runs used custom bases and the
-  earlier numerics, and were not made again.
 - 2026-12-12: the maintainer ruled on check 5 of Phase 2. The larger third
   harmonic with the complement is a result of the model and not a failure:
   the criterion asked for agreement with optmat's Kerr term over the whole
   band, which the design does not intend. The record keeps the number against
   the criterion as written, and a form of the check for the pump's band is
   carried to Phase 3.
+- 2026-12-14: the provider moved its argon presets, on its maintainer's
+  decision, to a gauge radius of 16 bohr and split them by the largest angular
+  momentum (30 standard, 20 fast). Both now have the cut of 125 hartree. The
+  tests' copy of the presets, their identities and the guide follow. Phase 2's
+  runs used custom bases and the earlier numerics, and were not made again.
 
 ### AI review — 2026-12-06 — Opus 5.5
 

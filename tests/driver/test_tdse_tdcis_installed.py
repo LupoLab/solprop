@@ -19,7 +19,12 @@ import sys
 
 import pytest
 from tests.driver.test_tdse_hacc_installed import _environment, _provider_installed
-from tests.hacc_cases import ARGON_PRESET_IDENTITIES
+from tests.hacc_cases import (
+    ARGON_GAUGE_SENSITIVITY,
+    ARGON_NUMERICS,
+    ARGON_PRESET_IDENTITIES,
+    ARGON_RECORDS,
+)
 
 pytestmark = pytest.mark.medium
 
@@ -137,9 +142,15 @@ def test_installed_provider_serves_argon_presets_and_both_policies_calls():
     for variant, record in presets.items():
         assert record["identity"] == ARGON_PRESET_IDENTITIES[variant]
         assert record["equal"] and record["qualified"] is False
-        assert record["step_margin"] == (0.62 if variant == "standard" else 0.9)
+        assert record["step_margin"] == ARGON_NUMERICS[2]
         assert record["window"] == 90e-15
-        assert all(0 < value < 0.1 for value in record["sensitivities"])
+        # The provider's own records against the copy the fake-provider tests use.
+        assert record["sensitivities"] == [
+            ARGON_RECORDS["accuracy"],
+            ARGON_RECORDS["remainder_accuracy"],
+            ARGON_RECORDS["box_sensitivity"],
+            ARGON_GAUGE_SENSITIVITY[variant],
+        ]
     assert presets["standard"]["label"] == "argon TDCIS"
     assert presets["fast"]["label"] == "argon TDCIS fast"
     for name, order in (("cubic", 3), ("complement", 1)):

@@ -53,8 +53,8 @@ FAST_DELTA = 1.5e-4
 PRESET_EDGES_BOHR = (0.0, 0.5, 1.0, 2.0, 4.0, *(4.0 * k for k in range(2, 21)))
 
 ARGON_PRESET_IDENTITIES = {
-    "standard": "tdcis-argon-v1-7bc19973abf75caf",
-    "fast": "tdcis-argon-fast-v1-df6f3ce6a5f13518",
+    "standard": "tdcis-argon-v1-d1183854202d0e0e",
+    "fast": "tdcis-argon-fast-v1-6743d5c46f54b2f6",
 }
 """The provider's version-1 argon TDCIS preset identities."""
 
@@ -75,9 +75,11 @@ ARGON_RECORDS = {
     "accuracy": 0.0128,
     "remainder_accuracy": 0.0046,
     "box_sensitivity": 0.0123,
-    "gauge_sensitivity": 6.9e-5,
 }
-"""The argon presets' recorded sensitivities, equal for the two variants."""
+"""The argon presets' recorded sensitivities that the two variants share."""
+
+ARGON_GAUGE_SENSITIVITY = {"standard": 6.9e-5, "fast": 7.1e-5}
+"""Each argon variant's recorded change across one rung of the gauge radius."""
 
 
 def tiny_basis(**changes: object) -> HaccBasis:
@@ -865,7 +867,7 @@ class FakeHacc:
             max_step_au=record.max_step_au,
             accuracy=ARGON_RECORDS["accuracy"],
             box_sensitivity=ARGON_RECORDS["box_sensitivity"],
-            gauge_sensitivity=ARGON_RECORDS["gauge_sensitivity"],
+            gauge_sensitivity=ARGON_GAUGE_SENSITIVITY[variant],
             max_peak_intensity=1.5e18,
             wavelength=800e-9,
             window=90e-15,

@@ -398,8 +398,8 @@ def test_a_preset_record_is_refused_by_a_provider_with_another_preset(fake):
     # A moved preset has a new identity: the refusal names it and the record's.
     fake.preset_changes = {"identity": ARGON_PRESET_IDENTITIES["standard"]}
     message = (
-        "argon TDCIS preset is 'tdcis-argon-v1-7bc19973abf75caf', not the "
-        "expected 'tdcis-argon-fast-v1-df6f3ce6a5f13518'"
+        "argon TDCIS preset is 'tdcis-argon-v1-d1183854202d0e0e', not the "
+        "expected 'tdcis-argon-fast-v1-6743d5c46f54b2f6'"
     )
     with pytest.raises(BackendError, match=message):
         _bind(_descriptor(argon_preset_basis("fast")))
@@ -448,7 +448,7 @@ def test_tdcis_preset_returns_si_records_of_a_research_preset(fake, variant):
     assert (preset.accuracy, preset.box_sensitivity, preset.gauge_sensitivity) == (
         0.0128,
         0.0123,
-        6.9e-5,
+        6.9e-5 if variant == "standard" else 7.1e-5,
     )
     assert preset.remainder_accuracy == 0.0046
     assert (preset.max_peak_intensity, preset.wavelength) == (1.5e18, 800e-9)

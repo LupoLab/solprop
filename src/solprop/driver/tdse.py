@@ -514,9 +514,10 @@ class TDCISPreset:
     gauge_sensitivity : float
         The same across one rung of Rg.
     max_peak_intensity : float
-        Peak intensity of the provider's field in W/m^2.
+        The envelope intensity the provider states as the preset's limit, in
+        W/m^2. The field of its records peaks a little above it.
     wavelength : float
-        Carrier wavelength of that field in m.
+        Carrier wavelength of the records' field in m.
     window : float
         Duration of that field in s.
     device_admissible : bool
