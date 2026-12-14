@@ -461,12 +461,63 @@ def _march(
     return result.joined[0], _final_field(result)
 
 
+STEP_TOLERANCE = 1e-9
+"""How far, relative, native's step may sit from the reference's on an adaptive march.
+
+Not a rounding bound: the steps are measured to agree within 2e-13 on these marches,
+and the records' guard positions, sums of these steps, are held to the same 1e-9."""
+
+DECISION_MARGIN = 2.0
+"""The factor by which each decision must clear what the tolerances can move."""
+
+
+def _assert_same_steps(reference: Any, native: Any) -> None:
+    """Assert native takes the reference's accepted and rejected trials, each step
+    within :data:`STEP_TOLERANCE` relative.
+
+    A trial is accepted when its error norm ``e`` is at most one. In the controller's
+    model ``e`` goes as ``dz^5`` (the estimator's order plus one), so a step within
+    the tolerance moves ``log e`` by at most ``5 STEP_TOLERANCE``; the norm's own
+    arithmetic is allowed as much again. Native's norms are asserted within that
+    allowance, ``10 STEP_TOLERANCE`` in the logarithm, and the premise on the
+    reference is that every trial's ``|log e|`` exceeds it :data:`DECISION_MARGIN`
+    times: then no decision sits near enough to its threshold for another build's
+    rounding to flip it, and the same acceptances follow from the norms.
+
+    A trial with no nonlinear response (the cutoff configuration) has every stage
+    exactly zero, so its norm is exactly zero on any build: ``log e`` is ``-inf``, its
+    decision infinitely clear, and native's norm must be zero too.
+    """
+    order = 5
+    norms = np.asarray(reference.error_norm, dtype=float)
+    native_norms = np.asarray(native.error_norm, dtype=float)
+    assert np.all(norms >= 0.0) and np.all(native_norms >= 0.0)
+    allowance = 2 * order * STEP_TOLERANCE
+    with np.errstate(divide="ignore"):
+        logs, native_logs = np.log(norms), np.log(native_norms)
+    clearance = float(np.min(np.abs(logs)))
+    assert clearance > DECISION_MARGIN * allowance, (
+        f"a decision is {clearance:.3g} from its threshold in log e"
+    )
+    accepted = np.asarray(reference.accepted)
+    dz = np.asarray(reference.dz)
+    native_dz = np.asarray(native.dz)
+    assert native_dz.shape == dz.shape and native_norms.shape == norms.shape
+    exact = native_norms == norms
+    assert np.all(exact | (norms > 0.0))
+    gaps = np.abs(native_logs[~exact] - logs[~exact])
+    assert np.all(gaps <= allowance), float(np.max(gaps))
+    assert np.array_equal(np.asarray(native.accepted), accepted)
+    assert np.max(np.abs(native_dz - dz) / dz) <= STEP_TOLERANCE
+
+
 def test_an_adaptive_march_under_the_split_with_a_monitor_takes_the_reference_s_steps():
     """An adaptive start at 3.5 launch limits on :func:`_clamp_fixture`: on the
     reference the longest accepted step is at most the limit with the monitor and
     longer without it (the control), so the monitor's cap shortened the proposals;
-    native takes the same accepted and rejected steps, each ``dz`` within 1e-9
-    relative, and ends within the row's field bound at its step count."""
+    native takes the same accepted and rejected steps, its norms and steps as
+    :func:`_assert_same_steps` holds them, every decision clear of its threshold on
+    the reference, and ends within the row's field bound at its step count."""
     case, raised, request, limit = _clamp_fixture()
     built = crystal_rows.built(case)
     stepper = dataclasses.replace(
@@ -485,10 +536,7 @@ def test_an_adaptive_march_under_the_split_with_a_monitor_takes_the_reference_s_
     assert float(np.max(dz[accepted])) <= limit
     assert float(np.max(np.asarray(control.dz)[np.asarray(control.accepted)])) > limit
     native, native_field = _march(NativeBackend, built, raised, adaptive)
-    assert np.array_equal(np.asarray(native.accepted), accepted)
-    native_dz = np.asarray(native.dz)
-    assert native_dz.shape == dz.shape
-    assert np.max(np.abs(native_dz - dz) / dz) <= 1e-9
+    _assert_same_steps(reference, native)
     bound = crystal_rows.field_bound(int(np.count_nonzero(accepted)), built)
     peak = float(np.max(np.abs(reference_field)))
     assert np.max(np.abs(native_field - reference_field)) <= bound * peak
@@ -529,12 +577,12 @@ def test_the_three_features_together_take_the_reference_s_adaptive_steps():
     first proposal of the crystal's length with the crossing scaled by
     :data:`CAP_SCALE`. Premises on the reference: a trial was rejected, and the
     monitor's cap shortened the first proposal (without the monitor the first trial is
-    the crystal's length). Native: the same accepted and rejected trials, each ``dz``
-    within 1e-9 relative; the final field within the row's field bound at the accepted
-    count; each statistic at the end, the account among them, within
-    ``statistic_rule`` at that bound; the monitor's whole record within its bounds.
-    The bounds read the reference's states along the accepted steps, replayed as a
-    fixed schedule on the scaled problem.
+    the crystal's length). Native: the same accepted and rejected trials, its norms
+    and steps as :func:`_assert_same_steps` holds them; the final field within the
+    row's field bound at the accepted count; each statistic at the end, the account
+    among them, within ``statistic_rule`` at that bound; the monitor's whole record
+    within its bounds. The bounds read the reference's states along the accepted
+    steps, replayed as a fixed schedule on the scaled problem.
     """
     built = _rows()["crystal line collar + temporal split statistics"].build()
     crossing = built.problem.split_crossing
@@ -571,10 +619,7 @@ def test_the_three_features_together_take_the_reference_s_adaptive_steps():
     native, native_field, found, native_record = _adaptive(
         NativeBackend, built, problem, adaptive
     )
-    assert np.array_equal(np.asarray(native.accepted), accepted)
-    native_dz = np.asarray(native.dz)
-    assert native_dz.shape == dz.shape
-    assert np.max(np.abs(native_dz - dz) / dz) <= 1e-9
+    _assert_same_steps(reference, native)
     replay = dataclasses.replace(
         built,
         problem=problem,
@@ -601,8 +646,10 @@ def test_the_three_features_together_take_the_reference_s_adaptive_steps():
     # Premise: the account holds something on both channels.
     account = expected["absorbed_energy"]
     assert np.all(account > 1000 * rows.account_bound(replay, field_bound))
-    # Where a guard peaked: a sum of steps, each within the controller's 1e-9.
-    _assert_records_agree(replay, reference_record, native_record, positions=1e-9)
+    # Where a guard peaked: a sum of steps, each within the step tolerance.
+    _assert_records_agree(
+        replay, reference_record, native_record, positions=STEP_TOLERANCE
+    )
 
 
 def test_a_fixed_schedule_the_crossing_would_shorten_is_refused_as_the_reference_refuses():  # noqa: E501
