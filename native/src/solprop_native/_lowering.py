@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import numpy.typing as npt
 from solprop import transverse_monitor
+from solprop.backends.crystal_statistics import crystal_monitor_refusal
 from solprop.backends.exponential import CarrierReference
 from solprop.backends.ledger import source_absent
 from solprop.backends.memory import (
@@ -600,13 +601,21 @@ def _crystal_monitor_refusal(
     request: RunRequest,
 ) -> str | None:
     """Return why the native crystal route refuses `request`'s boundary monitor, or
-    ``None``."""
-    if request.boundary.monitor is not None:
-        return (
-            "solprop-native's crystal route does not run a boundary monitor or "
-            "transverse edge (boundary.monitor is set)"
-        )
-    return None
+    ``None``.
+
+    The monitor the reference admits on the route, and nothing else: no transverse
+    edge, the tables' column weights exactly, the problem's grid kind
+    (``crystal_monitor_refusal``, whose reason is returned).
+    """
+    monitor = request.boundary.monitor
+    if monitor is None:
+        return None
+    reason = crystal_monitor_refusal(monitor, problem)
+    if reason is None:
+        return None
+    return (
+        f"solprop-native's crystal route does not run this boundary monitor: {reason}"
+    )
 
 
 # -- the crystal route's absorbed-energy account --------------------------------------

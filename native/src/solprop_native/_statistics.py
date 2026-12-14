@@ -262,7 +262,7 @@ _CRYSTAL_WHOLE_PLANE: tuple[str, ...] = (
 # The boundary monitor's statistic: analytic_flux, epsilon_0 c times the largest
 # cycle-averaged power of the state's analytic signal over the coarse samples, from the
 # monitor's power pass.
-_CRYSTAL_MONITOR: tuple[str, ...] = ()
+_CRYSTAL_MONITOR: tuple[str, ...] = ("analytic_flux",)
 
 
 # The absorbed-energy account: absorbed_energy, (node collar, temporal), the energy

@@ -296,17 +296,10 @@ void Workspace::refuse_crystal_monitor([[maybe_unused]] const RunStart* const st
                                        [[maybe_unused]] const bool occupancy) const {
   if (!crystal_)
     return;
-  if (occupancy)
-    refuse_on_crystal("a split collar's occupancy");
   if (start == nullptr)
     return;
-  if (start->records.monitor || start->monitor)
-    refuse_on_crystal("a boundary monitor");
   if (start->edge)
     refuse_on_crystal("a transverse edge");
-  for (const auto* plan : plans_of(*start))
-    if (asks(plan, statistics::Stat::analytic_flux))
-      refuse_on_crystal(statistic_feature(statistics::Stat::analytic_flux));
 }
 
 // ------------------------------------ the crystal route's absorbed-energy account
