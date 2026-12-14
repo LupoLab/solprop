@@ -239,8 +239,8 @@ zero-dispersion wavelength, and the energy each channel holds in its own edge ba
 
 # The crystal route's statistics (SEP 8 sections 6.5 and 6.6), in three groups: the
 # whole-plane sums, the boundary monitor's and the account's. The plan's own checks
-# know all eleven names (`Plan::validate` on route 3); these tuples say which the
-# adapter lowers.
+# read the route's names from native's one table of them
+# (`statistics::crystal_statistics`); these tuples say which the adapter lowers.
 
 
 # The whole-plane spectral sums of |a|^2 on the stored grid: energy, branch_energy,

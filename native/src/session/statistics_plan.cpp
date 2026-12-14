@@ -162,58 +162,54 @@ constexpr std::array<const char*, stat_count> statistic_names{
     "product_margin_share",
 };
 
-/** Whether the crystal route evaluates `stat` (solprop SEP 8 section 6.5): the
-    whole-plane spectral sums, the boundary monitor's analytic flux and the absorbed
-    energy. Every other statistic, whose bodies read another route's tables, is
-    refused by name. */
-bool crystal_statistic(const Stat stat) {
-  switch (stat) {
-  case Stat::energy:
-  case Stat::branch_energy:
-  case Stat::energy_window:
-  case Stat::beam_spectrum:
-  case Stat::spectral_flux:
-  case Stat::branch_spectrum:
-  case Stat::region_spectrum:
-  case Stat::product_margin_share:
-  case Stat::absorbed_power:
-  case Stat::analytic_flux:
-  case Stat::absorbed_energy:
-    return true;
-  default:
-    return false;
-  }
-}
-
-/** `Plan::width` on the crystal route: solprop's crystal shapes (statistics_plan.hpp).
- */
-std::size_t crystal_width(const Plan& plan, const Stat stat) {
+/** A crystal width rule as a count: `Plan::width` on the crystal route, in solprop's
+    crystal shapes (statistics_plan.hpp). Every rule has its case and the switch no
+    `default`, so that a rule added without one is a warning (`-Wswitch`); and every row
+    of the table is evaluated below as a constant, so that a row whose rule has no case
+    reaches the throw and fails to compile under any build's flags. */
+constexpr std::size_t crystal_width(const CrystalWidth width,
+                                    const std::size_t n_windows,
+                                    const std::size_t n_omega,
+                                    const std::size_t n_regions) {
   constexpr std::size_t branches = 2;
-  switch (stat) {
-  case Stat::branch_energy:
-  case Stat::product_margin_share:
-  case Stat::absorbed_energy:
+  switch (width) {
+  case CrystalWidth::one:
+    return 1;
+  case CrystalWidth::two:
     return branches;
-  case Stat::energy_window:
-    return plan.windows.size() / 2 * branches;
-  case Stat::beam_spectrum:
-  case Stat::spectral_flux:
-    return plan.n_omega;
-  case Stat::branch_spectrum:
-    return branches * plan.n_omega;
-  case Stat::region_spectrum:
-    return plan.n_regions * plan.n_omega;
-  case Stat::absorbed_power:
+  case CrystalWidth::per_window_pair:
+    return n_windows * branches;
+  case CrystalWidth::per_bin:
+    return n_omega;
+  case CrystalWidth::per_branch_bin:
+    return branches * n_omega;
+  case CrystalWidth::per_region_bin:
+    return n_regions * n_omega;
+  case CrystalWidth::channels5:
     // `solprop.spatial.ABSORBED_CHANNELS`: spectral, transverse, evanescent and the
     // two channels the crystal route does not have, zero.
     return 5;
-  case Stat::energy:
-  case Stat::analytic_flux:
-    return 1;
-  default:
-    refuse("statistic `", statistic_name(stat),
-           "` is not evaluated on the crystal route");
+  case CrystalWidth::shares4:
+    return 4;
   }
+  throw std::logic_error("a crystal statistic's width rule has no count");
+}
+
+static_assert(std::ranges::all_of(crystal_statistics,
+                                  [](const CrystalStatistic& row) {
+                                    return crystal_width(row.width, 1, 1, 1) > 0;
+                                  }),
+              "every row of the crystal statistics has a width rule with a count");
+
+/** `Plan::width` on the crystal route: the row's rule on the plan's extents; a
+    statistic outside the table is refused by its catalogue name. */
+std::size_t crystal_width(const Plan& plan, const Stat stat) {
+  for (const CrystalStatistic& row : crystal_statistics)
+    if (row.stat == stat)
+      return crystal_width(row.width, plan.windows.size() / 2, plan.n_omega,
+                           plan.n_regions);
+  refuse("statistic `", statistic_name(stat),
+         "` is not evaluated on the crystal route");
 }
 
 void put(Results& results, const Stat stat, std::vector<double> values) {

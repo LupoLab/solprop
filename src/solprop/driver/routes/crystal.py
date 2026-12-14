@@ -77,7 +77,12 @@ from solprop.grid import (
 )
 from solprop.monitor import DEFAULT_BOUNDARY_CHECK, BoundaryCheck
 from solprop.stats import StatsSpec, default_spec
-from solprop.stats.catalogue import CRYSTAL_ENVELOPE_REFUSED, crystal_refusal
+from solprop.stats.catalogue import (
+    CATALOGUE,
+    CRYSTAL_ENVELOPE_REFUSED,
+    CRYSTAL_STATISTICS,
+    crystal_refusal,
+)
 from solprop.stepper.controller import PIController
 from solprop.stepper.low_storage import LowStorageRungeKutta
 from solprop.stepper.multistep import Multistep
@@ -183,25 +188,34 @@ _UNTAKEN: Final[Mapping[str, tuple[object, str]]] = {
 Each must be left at its default, or :func:`from_crystal` refuses it by name
 rather than dropping it."""
 
-NATIVE_STATISTICS: Final[tuple[str, ...]] = (
-    "energy",
-    "energy_window",
-    "spectral_flux",
-    "analytic_flux",
-    "region_spectrum",
-    "beam_spectrum",
-    "absorbed_power",
-    "branch_energy",
-    "branch_spectrum",
-    "absorbed_energy",
-    "product_margin_share",
+_NATIVE_PENDING: Final[tuple[str, ...]] = (
+    "peak_power",
+    "peak_power_window",
+    "peak_power_total",
+    "peak_intensity",
+    "on_axis_intensity",
+    "on_axis_spectrum",
+    "fwhm_r",
+    "beam_radius",
+    "mask_shares",
+)
+"""The crystal statistics solprop-native does not run yet, one name a line.
+
+The time-domain statistics, the real-space statistics and the mask shares: each is
+refused by name on the native backend and runs on ``numpy_ref``. A name leaves this
+list when native runs it; :data:`NATIVE_STATISTICS` follows."""
+
+NATIVE_STATISTICS: Final[tuple[str, ...]] = tuple(
+    name
+    for name in CATALOGUE
+    if name in CRYSTAL_STATISTICS and name not in _NATIVE_PENDING
 )
 """The crystal statistics solprop-native runs, in the catalogue's order.
 
-The whole-plane energies and spectra, the absorbed power and energy, and the analytic
-flux read from the boundary monitor. A native crystal run names its statistics among
-these (:func:`native_refusal`); the rest of
-:data:`~solprop.stats.catalogue.CRYSTAL_STATISTICS` runs on ``numpy_ref``."""
+:data:`~solprop.stats.catalogue.CRYSTAL_STATISTICS` less those that wait: the
+whole-plane energies and spectra, the absorbed power and energy, and the analytic flux
+read from the boundary monitor. A native crystal run names its statistics among these
+(:func:`native_refusal`); the rest of the route's statistics run on ``numpy_ref``."""
 
 _NATIVE_RUNS = (
     "a FieldGrid with mask_warning=None, integrator=RungeKutta() under an unweighted "
@@ -2019,21 +2033,21 @@ def _native_lacks(
 
 
 def _native_statistics_lacking(stats: StatsSpec | None) -> str | None:
-    """Name the statistics outside :data:`NATIVE_STATISTICS`, or the default set's."""
+    """Name the statistics outside :data:`NATIVE_STATISTICS`, or the default set's.
+
+    ``None`` when every statistic asked, or every one of the default set, is among
+    them.
+    """
+    names = default_spec("crystal").names if stats is None else stats.names
+    lacking = [name for name in names if name not in NATIVE_STATISTICS]
+    if not lacking:
+        return None
     if stats is None:
-        lacking = [
-            name
-            for name in default_spec("crystal").names
-            if name not in NATIVE_STATISTICS
-        ]
         return (
             "with the default statistics (settings.stats = None), which include "
             f"{', '.join(lacking)}"
         )
-    lacking = [name for name in stats.names if name not in NATIVE_STATISTICS]
-    if lacking:
-        return f"with statistics it lacks: {', '.join(lacking)} (settings.stats)"
-    return None
+    return f"with statistics it lacks: {', '.join(lacking)} (settings.stats)"
 
 
 def _refuse_native(

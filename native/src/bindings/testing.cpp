@@ -1716,6 +1716,15 @@ void bind_testing(nb::module_& testing) {
       },
       "workspace"_a, "center_x"_a, "center_y"_a, "dx"_a, "dy"_a, "extent"_a,
       "spacing"_a, "n_radii"_a, "cosines"_a.noconvert(), "sines"_a.noconvert());
+  // The crystal route's table of statistics (`statistics::crystal_statistics`): each
+  // row's id, in the table's order.
+  testing.def("crystal_statistic_ids", [] {
+    std::vector<int> ids;
+    ids.reserve(native::statistics::crystal_statistics.size());
+    for (const auto& row : native::statistics::crystal_statistics)
+      ids.push_back(static_cast<int>(row.stat));
+    return ids;
+  });
   // The crystal route's statistics on the committed state (solprop SEP 8 section 6.5),
   // each after binding a plan's `K` and bin weights where it reads them.
   testing.def(

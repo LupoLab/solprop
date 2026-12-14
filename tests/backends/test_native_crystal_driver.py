@@ -39,7 +39,6 @@ from driver.test_resume import CrashError, Interrupt
 from parity_ladder import DETECTION, Built, Row
 from sessions.runs import run
 from solprop.backends.numpy_ref import NumpyRefBackend
-from solprop.driver.routes.crystal import NATIVE_STATISTICS
 from solprop.exceptions import BackendError
 from solprop.monitor import BoundaryWarning
 from solprop.output import open_file
@@ -53,9 +52,6 @@ from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImpor
 from solprop_native._device import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     _build_facts,
     _on_device,
-)
-from solprop_native._statistics import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    ADMITTED_CRYSTAL_STATISTICS,
 )
 
 DRIVER_ROWS = {
@@ -170,17 +166,6 @@ def _account_bound(built: Built) -> float:
     steps = len(rows.reference_states(built).steps)
     field_bound = crystal_rows.field_bound(steps, built)
     return rows.statistic_rule(built, "absorbed_energy", field_bound).bound
-
-
-# -- the two lists of statistics ----------------------------------------------------
-
-
-def test_the_driver_admits_exactly_the_statistics_native_runs():
-    """The driver's list and native's own name the same statistics, so that neither
-    admits a statistic the other refuses. The count is a tripwire: a statistic added
-    to both lists changes it here too, deliberately."""
-    assert set(NATIVE_STATISTICS) == set(ADMITTED_CRYSTAL_STATISTICS)
-    assert len(NATIVE_STATISTICS) == len(ADMITTED_CRYSTAL_STATISTICS) == 11
 
 
 # -- the driver's rows -------------------------------------------------------------

@@ -561,6 +561,48 @@ TEST(CrystalStatisticsPlan, EveryOtherStatisticIsRefusedByItsName) {
   }
 }
 
+// The route admits through its one table (`statistics::crystal_statistics`): every row
+// of it validates on the crystal route and packs its row's width, and a statistic of
+// another route is refused by its catalogue name when the plan is validated, when it
+// is given a width and when it is evaluated.
+TEST(CrystalChecks, TheTableIsTheOnlyAdmission) {
+  for (const auto& row : statistics::crystal_statistics) {
+    const std::string name = statistics::statistic_name(row.stat);
+    SCOPED_TRACE(name);
+    EXPECT_TRUE(statistics::crystal_statistic(row.stat));
+    const auto plan = crystal_plan({row.stat});
+    EXPECT_NO_THROW(plan.validate());
+    EXPECT_GT(plan.width(row.stat), 0U);
+    EXPECT_EQ(plan.packed_size(), plan.width(row.stat));
+  }
+  EXPECT_FALSE(statistics::crystal_statistic(Stat::fwhm_t));
+  const std::string refusal =
+      "statistic `fwhm_t` is not evaluated on the crystal route";
+  const auto plan = crystal_plan({Stat::energy, Stat::fwhm_t});
+  try {
+    plan.validate();
+    ADD_FAILURE() << "a crystal plan admitted fwhm_t";
+  } catch (const std::invalid_argument& error) {
+    EXPECT_EQ(std::string(error.what()), refusal);
+  }
+  try {
+    static_cast<void>(plan.width(Stat::fwhm_t));
+    ADD_FAILURE() << "a crystal plan gave fwhm_t a width";
+  } catch (const std::invalid_argument& error) {
+    EXPECT_EQ(std::string(error.what()), refusal);
+  }
+  native::GeneralState state(native::test::crystal_statistics_problem());
+  state.set_initial(std::vector<Complex>(6, Complex(1.0)), {});
+  try {
+    static_cast<void>(statistics::evaluate(
+        state, native::test::crystal_statistics_plan({Stat::energy, Stat::fwhm_t}),
+        0.0));
+    ADD_FAILURE() << "a crystal plan evaluated fwhm_t";
+  } catch (const std::invalid_argument& error) {
+    EXPECT_EQ(std::string(error.what()), refusal);
+  }
+}
+
 TEST(CrystalStatisticsPlan, ItsOwnTablesAreHeldToTheirExtents) {
   const std::vector<std::pair<std::function<void(statistics::Plan&)>, std::string>>
       cases{

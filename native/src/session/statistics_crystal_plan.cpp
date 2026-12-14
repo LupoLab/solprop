@@ -61,27 +61,6 @@ std::uint64_t sum_parts(const Plan& plan) {
   return parts;
 }
 
-/** Whether the crystal route evaluates `stat`: `Plan::validate`'s set, held again here
-    because a plan reaches `evaluate` unvalidated through the test seams. */
-bool evaluated(const Stat stat) {
-  switch (stat) {
-  case Stat::energy:
-  case Stat::analytic_flux:
-  case Stat::absorbed_energy:
-  case Stat::branch_energy:
-  case Stat::energy_window:
-  case Stat::beam_spectrum:
-  case Stat::spectral_flux:
-  case Stat::branch_spectrum:
-  case Stat::region_spectrum:
-  case Stat::product_margin_share:
-  case Stat::absorbed_power:
-    return true;
-  default:
-    return false;
-  }
-}
-
 /** `K density x` for each of `values`: a spectrum's bins, `K density` formed first
     (solprop's `conversion * density * row`, the density one value at every bin). */
 std::vector<double> spectrum(const double factor, const double density,
@@ -203,9 +182,11 @@ std::vector<double> evaluate_crystal(GeneralState& state, const Plan& plan) {
   if (!state.crystal())
     refuse<std::logic_error>("a crystal statistics plan is evaluated on a crystal "
                              "state only: this state does not take the crystal route");
-  // Every id first, so that a plan holding one the route does not know reads nothing.
+  // Every id first, against the route's table (`crystal_statistics`), so that a plan
+  // holding one the route does not know reads nothing: a plan reaches here
+  // unvalidated through the test seams.
   for (const Stat stat : plan.outputs)
-    if (!evaluated(stat))
+    if (!crystal_statistic(stat))
       refuse<std::invalid_argument>("statistic `", statistic_name(stat),
                                     "` is not evaluated on the crystal route");
   // The sums are finished over the plan's `n_omega`, which an unvalidated plan could

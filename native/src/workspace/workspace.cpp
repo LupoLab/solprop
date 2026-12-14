@@ -264,20 +264,16 @@ void Workspace::refuse_crystal_statistics(const RunStart& start) const {
   using statistics::Stat;
   if (!crystal_)
     return;
-  // The crystal route's statistics; the plan's own check refuses any other id as the
-  // plan is built, and a plan built otherwise is refused here.
-  constexpr std::array route_statistics{
-      Stat::energy,          Stat::branch_energy,        Stat::energy_window,
-      Stat::beam_spectrum,   Stat::spectral_flux,        Stat::branch_spectrum,
-      Stat::region_spectrum, Stat::product_margin_share, Stat::absorbed_power,
-      Stat::analytic_flux,   Stat::absorbed_energy};
+  // The crystal route's statistics (`statistics::crystal_statistics`); the plan's own
+  // check refuses any other id as the plan is built, and a plan built otherwise is
+  // refused here.
   for (const auto* plan : plans_of(start)) {
     if (plan == nullptr)
       continue;
     if (plan->route != statistics::Route::crystal)
       refuse_on_crystal("a statistics plan of another route");
-    for (const auto id : plan->outputs) {
-      if (std::ranges::find(route_statistics, id) == route_statistics.end())
+    for (const Stat id : plan->outputs) {
+      if (!statistics::crystal_statistic(id))
         refuse_on_crystal(statistic_feature(id));
     }
   }
