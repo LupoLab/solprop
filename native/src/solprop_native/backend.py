@@ -545,10 +545,10 @@ class NativeBackend:
                 flows=_resident_flows(settings.flows, stepper, device=_on_device()),
             )
         crossing = problem.split_crossing
-        if crossing is not None and not isinstance(problem.route, CrystalRoute):
+        if crossing is not None:
             # The split collar's walk-off bucket of each bin (solprop #440), bound by
-            # the first run whose monitor reads its crossing limit. The crystal route
-            # runs no monitor, so its crossing limit clamps no step: none is passed.
+            # the first run whose monitor reads its crossing limit: per (mode, bin) on
+            # every route, the crystal route's included.
             setup["occupancy"] = {
                 "buckets": np.ascontiguousarray(
                     crossing.buckets, dtype=np.uint8

@@ -878,8 +878,9 @@ RUN_FEATURES: dict[str, tuple[Any, str, str]] = {
                 monitor=BoundaryMonitor.build(GRID, None, BoundaryCheck()),
             ),
         ),
-        r"a boundary monitor or transverse edge",
-        f"a boundary monitor {NATIVE}",
+        r"this boundary monitor: a boundary monitor on the plane-wave crystal route "
+        r"reads the branch amplitudes with the tables' column weights",
+        "a boundary monitor on the crystal route reads the tables' column weights",
     ),
 }
 """A run's feature: the request that asks for it, the session's refusal, and
@@ -989,11 +990,6 @@ SETUP: dict[str, tuple[str, Any, str]] = {
         {"flows": 0, "separable": False, "origin": 0.0},
         "the low-storage march",
     ),
-    "occupancy": (
-        "occupancy",
-        {"buckets": np.zeros(4, dtype=np.uint8), "count": 2},
-        "a split collar's occupancy",
-    ),
 }
 """Each set-once record the route does not take: its field, a valid record, and the
 feature the workspace names."""
@@ -1037,19 +1033,6 @@ STATE_ENTRIES: dict[str, tuple[Any, str]] = {
     "hold_launch": (
         lambda workspace: _testing.hold_launch(workspace, 0.0),
         "a statistic",
-    ),
-    "bind_monitor": (
-        lambda workspace: _testing.bind_monitor(
-            workspace,
-            {"weights": np.zeros(4), "column_weights": np.ones(1), "split": False},
-            None,
-            None,
-        ),
-        "a boundary monitor",
-    ),
-    "monitor_reading": (
-        _testing.monitor_reading,
-        "a boundary monitor",
     ),
     "edge_reading": (
         lambda workspace: _testing.edge_reading(

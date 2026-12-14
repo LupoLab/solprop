@@ -352,7 +352,7 @@ REQUESTS: dict[str, tuple[Callable[[RunRequest], RunRequest], str]] = {
                 monitor=BoundaryMonitor.build(GRID, None, BoundaryCheck()),
             ),
         ),
-        r"a boundary monitor or transverse edge",
+        r"this boundary monitor: .* with the tables' column weights",
     ),
     "statistics": (
         lambda request: _observation(request, stats=StatsSpec(names=("peak_power",))),

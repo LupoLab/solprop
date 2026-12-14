@@ -35,9 +35,9 @@ the schedule's steps) in the case catalogue; here, one embedded step against the
 reference's finished end; the energy the split removes over a row's march; the trial
 state of an assembled split problem zero off M, and a state seeded off M masked before
 the split and after it; the step after a split evaluates its first stage again; the
-node collar beside the split stays in the stages; a monitor refused on a split
+node collar beside the split stays in the stages; a monitor admitted on a split
 problem; and an adaptive march, which rejects its first step, takes the reference's
-steps, with no occupancy passed for the split's crossing limit.
+steps, with the split's walk-off buckets passed for its crossing limit.
 """
 
 import dataclasses
@@ -55,12 +55,9 @@ from backends.test_native_crystal_seam import (
     _lowered,  # pyright: ignore[reportPrivateUsage]
 )
 from backends.test_native_crystal_stage import (
-    NATIVE,
-    SETUP,
     _first_dz,  # pyright: ignore[reportPrivateUsage]
     _native_trial,  # pyright: ignore[reportPrivateUsage]
     _reference_trial,  # pyright: ignore[reportPrivateUsage]
-    _refused_natively,  # pyright: ignore[reportPrivateUsage]
     check_embedded_step,
     embedded_norm_bound,
 )
@@ -90,9 +87,6 @@ solprop_native = pytest.importorskip("solprop_native")
 from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     NativeBackend,
     _core,  # pyright: ignore[reportMissingImports, reportMissingModuleSource]
-)
-from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    _lowering as lowering,
 )
 from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     session as native_session,
@@ -1314,14 +1308,12 @@ def test_another_adaptive_absorber_march_is_the_reference_s(name: str, record_pr
     check_adaptive_march(problem, request, record_property)
 
 
-def test_a_monitor_on_a_split_problem_is_refused_by_name(monkeypatch):
-    """A boundary monitor of the split's own kind, on a split problem, is refused.
+def test_a_monitor_on_a_split_problem_is_admitted():
+    """A boundary monitor of the split's own kind, on a split problem, is admitted.
 
-    Native admits a march under the split only without a monitor: the reference's
-    crossing limit clamps a step through a bound monitor alone. The line's split row
-    with a monitor built for its coarse rate, ``split=True``: the session names the
-    monitor; with the session's and the lowering's refusals bypassed, so does the
-    workspace at the run's start.
+    The line's split row with a monitor built for its coarse rate, ``split=True``:
+    neither the session nor the lowering refuses it, and the run's record holds a
+    reading at every step.
     """
     built = _split_row("line temporal split").build()
     problem, request = built.problem, built.run_request
@@ -1335,43 +1327,45 @@ def test_a_monitor_on_a_split_problem_is_refused_by_name(monkeypatch):
     monitor = BoundaryMonitor.build(
         built.grid,
         np.asarray(rate),
-        BoundaryCheck(),
+        BoundaryCheck(budget=1.0),
         columns=np.asarray(route.tables.column_weight),
         split=True,
     )
     asked = dataclasses.replace(
         request, boundary=dataclasses.replace(request.boundary, monitor=monitor)
     )
-    reason = native_session.refusal(problem, asked)
-    assert reason is not None
-    assert reason.startswith("solprop-native's crystal route does not run ")
-    assert "a boundary monitor or transverse edge" in reason
-    monkeypatch.setattr(native_session, "crystal_refusal", lambda *_: None)
-    monkeypatch.setattr(lowering, "crystal_refusal", lambda *_: None)
+    assert native_session.refusal(problem, asked) is None
     native = NativeBackend(problem, request, grid=built.grid, options=built.options)
+    record: dict[str, object] = {}
     try:
-        with _refused_natively(f"a boundary monitor {NATIVE}"):
-            run(native, problem, asked)
+        run(native, problem, asked, monitor=record)
     finally:
         native.close()
+    assert record["steps"] == len(np.asarray(request.stepper.schedule.steps))
 
 
-def test_an_adaptive_split_run_passes_no_occupancy():
-    """The split's crossing reaches native as no occupancy, which it still refuses.
+def test_an_adaptive_split_run_passes_the_occupancy_and_reads_it():
+    """The split's crossing reaches native as its walk-off buckets, which it reads.
 
     The backend is built on an adaptive split problem whose ``split_crossing`` is
-    set: its set-once data carries no occupancy, so the workspace's refusal of one is
-    not met. The same problem lowered with an occupancy is refused by name.
+    set: its set-once data carries the occupancy, a bucket per ``(mode, bin)``, and
+    the lowered problem with it builds a workspace.
     """
     problem, request = _split_adaptive()
-    assert problem.split_crossing is not None
+    crossing = problem.split_crossing
+    assert crossing is not None
     native = NativeBackend(problem, request)
     try:
-        assert native._setup()["occupancy"] is None  # pyright: ignore[reportPrivateUsage]
+        occupancy = native._setup()["occupancy"]  # pyright: ignore[reportPrivateUsage]
     finally:
         native.close()
+    assert occupancy is not None
+    n_modes, _, n_omega = problem.shape
+    assert occupancy["buckets"].size == n_modes * n_omega
+    assert np.array_equal(
+        occupancy["buckets"],
+        np.broadcast_to(np.asarray(crossing.buckets), (n_modes, n_omega)).reshape(-1),
+    )
     lowered = _lowered(problem, request)
-    field, value, feature = SETUP["occupancy"]
-    setattr(lowered, field, value)
-    with _refused_natively(f"{feature} {NATIVE}"):
-        _core.Workspace(lowered)
+    lowered.occupancy = occupancy
+    _core.Workspace(lowered)
