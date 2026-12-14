@@ -386,7 +386,7 @@ def test_the_split_sums_are_the_host_s_from_the_monitor_power():
     """Native's ``[taken, sum half, three found]`` are the host's formulas on native's
     own ``P`` of the same state, within ``gamma(n_t + 8) sum_t P``.
 
-    Structural, and the ruling check of the split sums: a split account read from the
+    Structural, and the deciding check of the split sums: a split account read from the
     real signal's power (the other routes' monitor) moves the parity comparison by only
     5.7 to 17 bounds for ``removed`` and 2.8 to 8.6 for ``found`` (on the fault
     table's row, 22 bounds for ``taken`` and 11 for ``found``, the band sums 2.0e7),

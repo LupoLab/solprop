@@ -320,13 +320,14 @@ def test_the_statistics_and_monitor_rows_hold_their_bytes_on_a_device(
 
 
 def _twice(row_id: str) -> tuple[Built, list[dict[str, np.ndarray]], list[np.ndarray]]:
-    """Each per-bin statistic and the monitor's ``P(t)`` evaluated twice, on one native
-    backend, on the reference's state at the end of the row's steps."""
+    """Two per-bin statistics, two whole-plane sums and the monitor's ``P(t)``
+    evaluated twice, on one native backend, on the reference's state at the end of the
+    row's steps."""
     built = _statistics_row(row_id).build()
     state = statistics_rows.reference_states(built).steps[-1].finished
     asked = built.run_request.observation.stats
     stats = StatsSpec(
-        names=("branch_spectrum", "region_spectrum"),
+        names=("branch_spectrum", "region_spectrum", "energy", "energy_window"),
         energy_windows=asked.energy_windows,
         spectral_regions=asked.spectral_regions,
     )
@@ -360,21 +361,32 @@ TWICE = "crystal cartesian 9x12 statistics"
 def test_a_statistic_evaluated_twice_on_a_device_agrees_to_its_rounding(
     crystal_on_device: None,
 ) -> None:
-    """``branch_spectrum``, ``region_spectrum`` and the monitor's ``P(t)``, evaluated
-    twice on one state with the same plans: each element within twice the rounding of
-    its own sum of non-negative terms, ``2 gamma(2 n_modes)`` of the larger of the two
-    (a bin of a branch sums ``n_modes`` terms, a region's bin and ``P`` at one time
-    sample at most ``2 n_modes``). A reduction whose order varies between launches
+    """``branch_spectrum``, ``region_spectrum``, ``energy``, ``energy_window`` and the
+    monitor's ``P(t)``, evaluated twice on one state with the same plans: each element
+    within twice the rounding of its own sum of non-negative terms, of the larger of
+    the two: ``2 gamma(2 n_modes)`` for the per-bin outputs (a bin of a branch sums
+    ``n_modes`` terms, a region's bin and ``P`` at one time sample at most
+    ``2 n_modes``), ``2 gamma(2 n_modes n_omega)`` for the whole-plane sums, reduced
+    across threads over every sample. A reduction whose order varies between launches
     stays inside; one that races, losing or doubling a term, moves an element by that
     term, far outside on every bin that holds light."""
     del crystal_on_device
     built, spectra, powers = _twice(TWICE)
-    n_modes = built.problem.shape[0]
-    rounding = 2.0 * gamma(2 * n_modes)
+    n_modes, n_omega = built.problem.shape[0], built.grid.n_omega
+    per_bin = 2.0 * gamma(2 * n_modes)
+    whole_plane = 2.0 * gamma(2 * n_modes * n_omega)
     worst = 0.0
-    pairs = [(spectra[0][name], spectra[1][name]) for name in spectra[0]]
-    pairs.append((powers[0], powers[1]))
-    for one, other in pairs:
+    pairs = [
+        (
+            spectra[0][name],
+            spectra[1][name],
+            whole_plane if name in {"energy", "energy_window"} else per_bin,
+        )
+        for name in spectra[0]
+    ]
+    assert {"energy", "energy_window"} <= set(spectra[0])
+    pairs.append((powers[0], powers[1], per_bin))
+    for one, other, rounding in pairs:
         first, second = np.asarray(one, float), np.asarray(other, float)
         # Premise: the output holds light.
         assert first.max() > 0.0
