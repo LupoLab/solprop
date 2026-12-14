@@ -292,6 +292,9 @@ def test_a_probe_before_the_run_changes_no_bit_of_the_account(monkeypatch):
         account = workspace.crystal_account()
         assert account["node_collar"] == account["temporal"] == 0.0
         assert account["mask_after_split"] == 0.0
+        # The run's session forgot the warning level at its close, as the reference's
+        # does: the next run states it again. The probe opens no session.
+        native.bind_crystal_statistics(mask_warning=None)
         second = _accounts(run(native, problem, request))
     finally:
         native.close()
@@ -479,8 +482,13 @@ LAUNCH_SCALE = 1e-2
 """The launch's scale in the closure of native's account on its own energy loss."""
 
 EXCHANGE_CUBED = 1.52e-16
-"""The stages' exchange on the line's split row per cube of the launch's scale, J/m:
-the limit of ``X / s^3`` as ``s`` falls, measured on the reference (below)."""
+"""The stages' change of the energy on the line's split row per cube of the launch's
+scale, J/m: the limit of ``X / s^3`` as ``s`` falls, measured on the reference
+(below)."""
+
+EXCHANGE_MARGIN = 2.0
+"""The margin on :data:`EXCHANGE_CUBED`, in the closure's premise and its bound
+alike."""
 
 
 def _line_split(scale: float = 1.0) -> Built:
@@ -533,36 +541,47 @@ def test_the_account_s_removal_is_native_s_own_energy_loss():
     channel is the energy native's own march lost, ``R = E(launch) - E(end)``.
 
     Exactly, the split's removals telescope: ``temporal - R = X``, the stages' own
-    change of ``K sum w_c w_b |a|^2``, ``X = sum_k E_M(before_k) - E(start_k)``. The
-    stages do not conserve that measure: ``X`` is the exchange of the chi(2) model's
-    energy, not integrator error. Measured on the reference (launch scale 1): ``X``
-    is 3.873e-17, 3.834e-17, 3.832e-17 J/m at 8, 16 and 32 steps (no ``dz^5``
-    fall), and ``X / s^3`` is 3.873e-17, 9.538e-17, 1.237e-16, 1.407e-16,
-    1.509e-16, 1.519e-16 J/m at ``s`` = 1, 0.5, 0.25, 0.1, 0.01, 0.001: cubic as
-    ``s`` falls (the exchange's leading term is trilinear in ``a``), its higher
-    orders lowering it, so that ``X <= c s^3`` with ``c = EXCHANGE_CUBED``, 1.52e-16
-    J/m. The removal ``R`` scales as ``s^2`` (6.68e-10 s^2 J/m), so at ``s = 1e-2``
-    the exchange is 2.3e-9 of the account.
+    change of ``K sum w_c w_b |a|^2``, ``X = sum_k E_M(before_k) - E(start_k)``.
+    For a Kleinman-symmetric tensor and the Kerr term the stages conserve that
+    measure (SEP 8 section 4.4); this row breaks it in two ways. Its source is the
+    time-windowed polarisation ``W(t) P``: with ``V3`` the cubic interaction-energy
+    density, trilinear in the field through the tensor ``d`` (``P_i = dV3/dE_i``),
+    the stages change the measure by ``-int dA dt (dW/dt) V3(E)`` per unit length,
+    non-zero only where the pulse overlaps the window's ramp (the row launches off
+    centre, to feed the temporal absorber) and trilinear in the amplitude; the Kerr
+    term gives the quartic analogue with ``V4``. And the fixtures' tensor is
+    deliberately not Kleinman-symmetric, which adds a second trilinear part (and,
+    acting on the generated light, a quartic one). ``X`` is neither integrator
+    error nor an exchange of the model's energy. Measured on the reference (launch
+    scale 1): ``X`` is 3.873e-17, 3.834e-17, 3.832e-17 J/m at 8, 16 and 32 steps
+    (no ``dz^5`` fall), and ``X / s^3`` is 3.873e-17, 9.538e-17, 1.237e-16,
+    1.407e-16, 1.509e-16, 1.519e-16 J/m at ``s`` = 1, 0.5, 0.25, 0.1, 0.01, 0.001:
+    cubic as ``s`` falls, the quartic parts lowering it, with the limit ``c =
+    EXCHANGE_CUBED``, 1.52e-16 J/m. ``c`` is a measurement of this row's cubic
+    prefactor, pinned, not derived: a change of the row's delay, window or tensor
+    moves it. The removal ``R`` scales as ``s^2`` (6.68e-10 s^2 J/m), so at ``s =
+    1e-2`` ``X`` is 2.3e-9 of the account.
 
-    Bound, fixed before native runs: the exchange's allowance ``2 c s^3`` (the
-    measured prefactor with a margin of two, for native's ``X`` against the
-    reference's and for a prefactor that moves) plus the rounding of the ``2 n_steps
-    + 2`` energies the two sides are formed from, each a sum of ``n`` non-negative
-    terms at most ``E(launch) + X``: ``gamma(n + n_steps) (2 n_steps + 2) (E(launch)
-    + X)``. Premise, asserted: the reference's ``X`` at this launch is positive and
-    at most ``c s^3``. The cycle-averaged substitute for the split's step (fault L7)
-    moves the account by 58 of this bound (3.27e-22 J/m) here, where native's
-    residual reads 0.46 of it.
+    Bound, fixed before native runs: the allowance ``m c s^3`` (``m =
+    EXCHANGE_MARGIN``, two, for native's ``X`` against the reference's and for a
+    prefactor that moves) plus the rounding of the ``2 n_steps + 2`` energies the
+    two sides are formed from, each a sum of ``n`` non-negative terms at most
+    ``E(launch) + X``: ``gamma(n + n_steps) (2 n_steps + 2) (E(launch) + X)``.
+    Premise, asserted with the same margin: the reference's ``X`` at this launch is
+    positive and at most ``m c s^3`` (it reads 0.99 ``c s^3``). The cycle-averaged
+    substitute for the split's step (fault L7) moves the account by 58 of this bound
+    (3.27e-22 J/m) here, where native's residual reads 0.46 of it.
     """
     built = _line_split(LAUNCH_SCALE)
     exchange = _exchange(built)
-    assert 0.0 < exchange <= EXCHANGE_CUBED * LAUNCH_SCALE**3
+    allowance = EXCHANGE_MARGIN * EXCHANGE_CUBED * LAUNCH_SCALE**3
+    assert 0.0 < exchange <= allowance
     states = rows.reference_states(built)
     steps = len(states.steps)
     launched = _energy(states.launch, built)
-    bound = 2.0 * EXCHANGE_CUBED * LAUNCH_SCALE**3 + gamma(
-        states.launch.size + steps
-    ) * (2 * steps + 2) * (launched + exchange)
+    bound = allowance + gamma(states.launch.size + steps) * (2 * steps + 2) * (
+        launched + exchange
+    )
     temporal, lost = _account_and_loss(_native, built)
     assert temporal > DETECTION * bound
     assert abs(temporal - lost) <= bound
@@ -571,7 +590,7 @@ def test_the_account_s_removal_is_native_s_own_energy_loss():
 def test_the_account_less_the_energy_lost_is_the_reference_s():
     """On the line's split row, at its own launch, the account's temporal channel
     less the energy the march lost, ``temporal - R`` with ``R = E(launch) -
-    E(end)``, is the stages' exchange of the energy (3.9e-17 J/m, 5.8e-8 of the
+    E(end)``, is the stages' change of the energy (3.9e-17 J/m, 5.8e-8 of the
     account: see ``test_the_account_s_removal_is_native_s_own_energy_loss``), the
     same on both backends, which take the same steps. It moves by the account's
     bound (``statistic_rule``) and ``R``'s (``split_removal_bound`` of the
@@ -638,6 +657,9 @@ def test_a_second_run_on_one_workspace_starts_its_account_at_zero():
     native = _native(built)
     try:
         first = _accounts(run(native, built.problem, built.run_request))
+        # The run's session forgot the warning level at its close, as the reference's
+        # does: the next run states it again.
+        native.bind_crystal_statistics(mask_warning=None)
         second = _accounts(run(native, built.problem, built.run_request))
     finally:
         native.close()
