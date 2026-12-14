@@ -355,10 +355,10 @@ the supported executor of any feature `native` does not run yet, of which there 
 since the TDSE response joined the native CPU build (SEP 49, ADR-078;
 [the list](../guide/performance/backends.md#features-that-run-on-the-reference-backend)),
 apart from part of the χ⁽²⁾ crystal route of SEP 8 while that proposal is built: the
-native CPU build runs a crystal run on a field grid that names its statistics among the
-eleven it evaluates, and an envelope grid, the other nine statistics, the route's
-default statistics, a mask-share warning level, a weighted controller, the low-storage
-march and a resume that keeps the absorbed-energy account run on `numpy_ref` alone (§9).
+native CPU build runs a crystal run on a field grid with every statistic of the route
+and a mask-share warning level, and an envelope grid, a weighted controller, the
+low-storage march and a resume that keeps the absorbed-energy account run on `numpy_ref`
+alone (§9).
 A new feature joins the list only as an accepted exception (§10).
 
 **The fused-pass route.** `backends/numpy_ref/passes/` holds one pure
@@ -2061,9 +2061,12 @@ modal stage.
   collar's occupancy record at setup, as on every route; the crossing limit clamps a
   step only through a bound monitor, on both backends.
 - *The statistics* (SEP 8 §6.5 and §6.6; `general/statistics_crystal.inc`,
-  `session/statistics_crystal_plan.cpp`). The plan of `Route::crystal` evaluates eleven
-  names at the saved planes (`ADMITTED_CRYSTAL_STATISTICS` in
-  `solprop_native/_statistics.py`): the whole-plane sums `energy`, `branch_energy`,
+  `session/statistics_crystal_plan.cpp`). The plan of `Route::crystal` evaluates the
+  route's twenty names at the saved planes (`ADMITTED_CRYSTAL_STATISTICS` in
+  `solprop_native/_statistics.py`; in C++ the one table `crystal_statistics` of
+  `session/statistics_plan.hpp`, which gives each name's id and width and which the
+  plan's validation, the packing and the evaluation all read). Eleven are finished from
+  whole-plane sums: `energy`, `branch_energy`,
   `energy_window`, `beam_spectrum`, `spectral_flux`, `branch_spectrum`,
   `region_spectrum`, `product_margin_share` and `absorbed_power`; `analytic_flux`; and
   `absorbed_energy`. Every sum is `K sum w_c w_b |a|^2` with `K = epsilon_0 c / 2` (the
@@ -2074,10 +2077,58 @@ modal stage.
   kernels form the branch sums per bin, one row per region (the half-open box on the
   stored `q`), the energy per column and the energy in band off the mask; the host
   finishes every statistic from one call of them an evaluation, and `energy` alone
-  takes its own reduction. A session refuses plane statistics until
-  `NativeBackend.bind_crystal_statistics(mask_warning=None)` was called, as the
-  reference does, and forgets the binding at its close; a level is refused by name
-  (invalid ones in the reference's words), since the warning reads `mask_shares`.
+  takes its own reduction. A state that holds a value that is not finite is refused
+  before any statistic reads it, as the reference refuses it; the carrier is the
+  energy, one reduction a reading when `energy` is not asked.
+- *The time-domain statistics* (`general/timedomain_crystal.inc`): `peak_power` (two
+  values, one a branch), `peak_power_window` (two a window, window-major) and
+  `peak_power_total`. Per chunk of columns a pass packs the analytic signals of a
+  transverse electric component and of the magnetic component it pairs with, of one
+  branch, of the branch-summed field or of a window's gated branch, on the `n_t`
+  coarse samples, transforms them with the monitor's plans and adds
+  `±(1/2) sum_c w_c Re(e conj(h))` to a power row: `(3 + 2 n_windows, n_t)` rows in
+  W, W/m or W/m² by kind, of which the host takes each row's maximum, a NaN
+  included. The magnetic map
+  (`CrystalMagneticMap`) reads the axial root `k_z = -Im D + beta1 omega` on the mask
+  and `inverse_mu0 / omega`, from the lowered `beta1` and `inverse_mu0`
+  ([kernel-contract.md §2](kernel-contract.md)). The peak is taken after the column
+  sum, and `peak_power_total` is the flux of the summed field, not the sum of the
+  branches' peaks. A plan with the total alone costs two transform passes a reading,
+  `peak_power` four, both six, and each window four more. A row no bind planned reads
+  NaN, and a later bind with other window edges is refused.
+- *The real-space statistics* (`general/realspace_crystal.inc`). `on_axis_intensity`
+  and `on_axis_spectrum` sum the columns with the lowered `on_axis` weights (the phase
+  of each column at `x = y = 0`, unconjugated; exactly 1 on the plane wave) into four
+  rows over frequency (`CrystalAxisRows`: `E_x`, `E_y` and the closure `Z0 H_y`,
+  `-Z0 H_x`, with `Z0` the lowered `impedance`), then two transforms to the coarse
+  time grid for the intensity, and the bins' weights over the frequency step for the
+  spectrum. `peak_intensity`,
+  `fwhm_r` and `beam_radius` synthesise the field at the laboratory nodes, a chunk at
+  a time, through a fourth component volume (`CrystalNodeSynthesis`), and reduce each
+  node's intensity over time to its peak and its fluence; the widths are then formed
+  on the host from the nodes' fluence by the free route's width rule, whose
+  requirements the bind enforces. `peak_intensity` is the largest peak over every
+  node, not the peak at the node of largest fluence. A plan
+  refuses `fwhm_r` and `beam_radius` on the plane wave, whose one column has no
+  transverse profile, as the reference does.
+- *The mask diagnostic* (`CrystalSource::mask_sums`, `response/crystal.cpp`; functors
+  `CrystalMaskFine` and `CrystalMaskColumns`). It is the reference's
+  `CrystalPass.mask_shares`: one evaluation of the nonlinear polarisation on the fine
+  frequency grid, summed below the band, above it, in band off the mask and on the
+  mask, in the pass's own buffers (no allocation, no ledger row), and
+  `mask_shares` is the four ratios `[below/on, above/on, off/on, on/total]`
+  (statistic id 45). It refuses a `column_weight` that is not uniform and a band that
+  is not one interval.
+- *The bind and the warning.* A session refuses plane statistics until
+  `NativeBackend.bind_crystal_statistics(mask_warning=...)` was called, as the
+  reference does. The level is `None` or a number: with a number the session takes the
+  diagnostic at every observed plane, the launch of a fresh run included, whether or
+  not `mask_shares` is planned, and warns once a run at the first plane whose off-mask
+  ratio exceeds it; a diagnostic that is not finite is a `BackendError`. The driver
+  binds before the session starts (`driver/run.py`, and the scan's launch statistics)
+  and calls `forget_crystal_statistics()`, public on both backends, when the start
+  fails, so that a refused run leaves no level behind; the session's close forgets it
+  too. A level bound while a session runs whose plan lacks `mask_shares` is refused.
 - *The boundary monitor* (`general/monitor_crystal.inc`). The power is the reference's
   `crystal_monitor_power`: per node chunk of modes, the one-sided spectrum of both
   branches on the mask, times `f_b / n_t` (`f_b` = 1 at bins 0 and `n_omega - 1`, 2
@@ -2187,7 +2238,7 @@ modal stage.
   controller. Where a request is lowered, `crystal_refusal` refuses an envelope grid, a
   multistep march, dense output and a lattice, then asks
   `_crystal_statistics_refusal` (periodic statistics, and each name outside
-  `ADMITTED_CRYSTAL_STATISTICS`, with the names it evaluates),
+  `ADMITTED_CRYSTAL_STATISTICS`, which is every name of the route),
   `_crystal_monitor_refusal` (above) and `_crystal_ledger_refusal`. The last refuses a
   start that resumes a run keeping `absorbed_energy`, at a session's start and at a
   timing probe, since a native start always loads and restores no account; its text
@@ -2196,21 +2247,32 @@ modal stage.
   the adapter (`Workspace::refuse_crystal_run`: a lattice, dense output,
   `refuse_crystal_statistics`, `refuse_crystal_monitor` for a transverse edge). The
   driver refuses earlier and in the user's terms (`driver.routes.crystal.native_refusal`,
-  §9); a test holds its list of statistics equal to the adapter's.
-- Fifty-six rows of the parity catalogue hold it to `numpy_ref`
+  §9), and it resolves a backend left at `"auto"` through the registry
+  (`resolved_backend`), so `"auto"` is native on this route with no fallback: the
+  refusal of a run native does not take says what `"auto"` resolved to. A test scans
+  the native sources and holds the route's names to the one table
+  (`tests/backends/test_native_crystal_names.py`).
+- Sixty-three rows of the parity catalogue hold it to `numpy_ref`
   (`tests/capability_routes.py`). Thirty-nine are field rows
   (`tests/backends/crystal_rows.py`): twenty at one linear application, one
   evaluation, one step and eight steps, and nineteen absorber rows that hold the
   in-stage term at one derivative, and both schemes at one step and over their
   schedules, with rows whose mask differs from the band and a row of unequal steps.
-  Seventeen are statistics rows (`tests/backends/crystal_statistics_rows.py`), each
+  Eighteen are statistics rows (`tests/backends/crystal_statistics_rows.py`), each
   asking all its statistics at once: they hold the whole-plane statistics, the analytic
   flux and the account to `numpy_ref` at the launch and after the steps, each statistic
-  within a bound derived from its rung's field bound. Two of the seventeen are built
-  through the driver and compared over a run and at its last plane as well, with the
-  driver's boundary monitor bound. The catalogue's march binds no monitor on the
-  other fifteen; the monitor's power, readings, split sums, occupancy and record are
-  held by the route's own tests (`tests/backends/test_native_crystal_monitor.py`), one
+  within a bound derived from its rung's field bound. Three of the eighteen are
+  compared over a run and at its last plane as well, with the
+  driver's boundary monitor bound. Six more rows
+  (`tests/backends/crystal_remaining_rows.py`) hold the time-domain statistics, the
+  real-space statistics and `mask_shares` in the same way, three of them over a run
+  too: a line, a 9 × 12 and a 37 × 42 Cartesian grid, a plane wave, a line under the
+  split scheme, and a line whose supplied state puts a share of the polarisation off
+  the mask, which the launched rows do not. Their bounds are per element where a
+  statistic's elements differ in scale, and each row carries a guard that a state
+  displaced by the bound moves the statistic by more than the bound. The catalogue's
+  march binds no monitor on the other rows; the monitor's power, readings, split
+  sums, occupancy and record are held by the route's own tests (`tests/backends/test_native_crystal_monitor.py`), one
   of which marches adaptively with the statistics, the account and a monitor whose
   crossing limit binds.
 
@@ -2468,10 +2530,37 @@ runs outside the stage (§2). Measured on the test builder's grids, the route's 
 arrays with the launch are 241 B per sample; the design-time model
 `crystal.crystal_memory` counts the operator as 96 B and has no prefactor or pass
 projection row, and SEP 8's Phase 1 report compares the two (with the model's earlier
-32 B operator). `crystal.construction_memory`, which construction checks against the
-machine's memory limit, counts the held arrays and the simulation's own launch state.
+32 B operator). `crystal_split_transient` is what the finish of an accepted step holds
+under the split scheme beside the masked state: on a line or a Cartesian grid the state
+in space and its transform back, 64 B per sample; on the plane wave the coarse time
+signal of each branch and its product with the absorber's factor, `2 * 2 n_t` values a
+column (8 B each on a field grid, 16 B on an envelope grid); 0 without a split step.
+The transforms' own temporaries, about as much again, are not counted.
 
-The native ledger (`memory_ledger()`) has nine crystal rows, zero on every other route.
+*The memory check has two halves.* `crystal.construction_memory(n_columns=, n_omega=,
+backend=, integrator=, device=, n_t=, n_to=)` is the host's half, which
+`Simulation.from_crystal` checks against the machine's memory limit before it builds a
+table, and again when settings are assigned to a built simulation. It is a lower bound
+of rows the run holds whole at one time: the translated rows (the held arrays above,
+the simulation's launch state and the problem's copy of it, 273 B per sample), and the
+resolved backend's march beside them. On `numpy_ref` that is the stepper's registers,
+`32 (s + 2)` B per sample for a pair of `s` stages (288 B for seven) or 64 B for the
+low-storage march, and the pass's scratch, 48 B: 609 and 385 B per sample. On a native
+CPU build it is the march, `32 (s + 8)` B per sample (480 B for seven), the scratch
+and the pass's field map, 48 B each, 849 B per sample, and one node of the pass's
+buffers and the monitor's rows, `3 ((n_to/2 + 1) 16 + 8 n_to) + 32 n_t` B. On a device
+build (`registry.device_build`) the march lies in the device's memory and the host's
+half is the 273 B alone. The device's half is native's own
+(`solprop_native/_memory.py`): `crystal_device_bytes` counts the march, the scratch
+and the tables, 576 B per sample under a seven-stage pair, and the node rows at the
+run's node chunk, and `crystal_device_refusal` compares it with
+`_core.device_free_bytes()` before the backend builds its workspace, on a device build
+only. Both leave out alignment, plans, statistics and transients, so neither refuses a
+run that would fit. Measured on a 64-column line and a 37 × 42 grid at 129 bins, a
+reference run's traced peak was 2.39 to 2.84 times its bound and a native run held
+1.43 to 2.00 times its bound at the first saved plane.
+
+The native ledger (`memory_ledger()`) has eleven crystal rows, zero on every other route.
 The workspace holds `crystal_operator`, 32 B per sample (`D` alone; the stage forms its
 exponentials at each stage), and `crystal_prefactor`, one row of 16 B per frequency.
 The node pass (`CrystalSource::memory_ledger()`) holds `crystal_scratch`, the three
@@ -2480,9 +2569,10 @@ chunk times `48 (n_to/2 + 1) + 24 n_to` B, 0.40 of the reference's field-grid fi
 `n_to` = 512 and 864; and `crystal_tables`, the field map (48 B per sample), the fine
 time window, the crop and gap indices, the absorbers' factors (`8 n_to` B for the
 in-stage temporal factor, `8 n_nodes` B for the collar's, `8 n_t` B each for the split's
-rate and factor), the pass's views alone. Five crystal arrays stay on the host after
-upload, the column weights and the four tables the statistics read there (`q`, the
-product box, the spectral rate and the transverse rate); they are counted with the
+rate and factor), the pass's views alone. Six crystal arrays stay on the host after
+upload, the column weights, the four tables the statistics read there (`q`, the
+product box, the spectral rate and the transverse rate) and the on-axis weights
+(16 B a column); they are counted with the
 problem's other host copies in `host_problem_arrays`. The mask is a row of `masks`.
 `crystal_absorber` is the two branch volumes the absorbers work on, 32 B per sample with
 the scratch's padding, allocated with a node collar, an in-stage temporal absorber or a
@@ -2495,7 +2585,16 @@ sums), `8 (4 n_modes + 3 n_omega)` B, so `40 (n_modes + n_omega)` B in all; a ru
 keeps the absorbed-energy account adds 56 B on the host. `crystal_monitor_rows` is the
 monitor's node rows and power, `32 chunk n_t + 8 n_t` B, allocated and planned at setup
 on every crystal problem (a run's plan reaches the workspace too late to plan a
-transform), and `32 n_t` B more for the monitor's weights from the first bind. The
+transform), and `32 n_t` B more for the monitor's weights from the first bind.
+`crystal_time_domain` is the time-domain statistics' rows, gates and frequencies,
+`8 n_t (3 + 2 n_windows) + n_windows n_omega + 8 n_omega` B once a bind plans one of
+them, the `8 n_omega` B of frequencies alone when only an on-axis statistic is
+planned, and 0 before any bind. `crystal_real_space` is the real-space statistics'
+views: for an on-axis statistic the four rows, the power and the weights,
+`64 n_omega + 8 n_t + 16 n_modes` B, and for a node statistic the fourth component
+volume and the chunk's intensity, `16 n_omega n_nodes + 8 chunk n_t` B. A node
+statistic also allocates the free route's `spatial_statistics_partials`, 24 B a node.
+The mask diagnostic holds nothing of its own. The
 workspace's own copies of the rates are in `absorber_rates`. Native has no
 `crystal_projection` row. On the route it allocates neither the workspace's temporal
 rows, nor the rows the other routes' statistics work in (`statistics_spectrum` and
@@ -2536,7 +2635,7 @@ that execution space.
 | field-free observation (a plane without its field, SEP 22), the runner, a transverse collar's rate and a set evanescent rate on the separable element | yes | yes (field-free observation needs no native change; the rate is one view in `SpatialCoefficients`) | compiles; not qualified |
 | materials from optmat: gas Raman leaves of many rows on gradients, rate tables, optmat walls, the silica bundles | yes | yes | not qualified |
 | coupling between runs (`field_plane`, `regrid`, `couple`, `Outcouple`, `transport`, `with_input`; SEP 31) | host-side: any source and receiving backend | host-side | receiving runs not qualified |
-| the χ⁽²⁾ crystal route (`CrystalRoute`, [SEP 8](seps/sep-0008-quadratic-crystal-optics.md)): plane wave, line and Cartesian, built by `Simulation.from_crystal` | yes: executes it with the Runge-Kutta and low-storage marches, the node collar and both temporal-absorber schemes, with the isotropic Kerr term when the medium states `chi3`, and collects the route's own statistics (§2); a multistep integrator and a periodic statistic are refused by name. The constructor takes no noise, and no default for the controller (the route has no qualified tolerance, SEP 8 Q9), the thresholds or the mask warning level (SEP 8 Appendix E); the launch budget defaults to the rounding share | field grids, below the driver: the Runge-Kutta march (fixed or adaptive), with the χ⁽²⁾ contraction and the isotropic Kerr term, a spectral-only absorber folded into `D`, the in-stage absorbers (the node collar, and the temporal absorber under the `"nonlinear"` scheme) and the split-step temporal absorber, after each accepted step at the laboratory nodes; eleven statistics at the saved planes (the nine whole-plane sums, `analytic_flux` and `absorbed_energy`), the boundary monitor of the time window's edges with its warning and stop and, under the split, the occupancy and the crossing limit, and the absorbed-energy account with its record in `metadata()`. Refused by name: an envelope grid, the multistep and low-storage marches, a weighted controller, dense output, a lattice, a transverse edge, periodic statistics, the other nine statistics (`peak_power`, `peak_power_window`, `peak_power_total`, `peak_intensity`, `on_axis_intensity`, `on_axis_spectrum`, `fwhm_r`, `beam_radius`, `mask_shares`), a mask-share warning level, and a resumed start that keeps the account (a file native wrote resumes on `numpy_ref`). `Simulation.from_crystal` admits `backend="native"` for a field-grid run that names its statistics among the eleven, with `mask_warning=None`, a Runge-Kutta integrator and an unweighted controller (`driver.routes.crystal.native_refusal` names anything else, with `backend='numpy_ref'` as the remedy), and refuses a backend left at `"auto"`: the route chooses none by default | refused by name until V-P2 has passed on a device (SEP 8 §6.9); the parity rows, with the refusal lifted by the test, run on an NVIDIA A40, not yet qualified |
+| the χ⁽²⁾ crystal route (`CrystalRoute`, [SEP 8](seps/sep-0008-quadratic-crystal-optics.md)): plane wave, line and Cartesian, built by `Simulation.from_crystal` | yes: executes it with the Runge-Kutta and low-storage marches, the node collar and both temporal-absorber schemes, with the isotropic Kerr term when the medium states `chi3`, and collects the route's own statistics (§2); a multistep integrator and a periodic statistic are refused by name. The constructor takes no noise, and no default for the controller (the route has no qualified tolerance, SEP 8 Q9), the thresholds or the mask warning level (SEP 8 Appendix E); the launch budget defaults to the rounding share | field grids, below the driver: the Runge-Kutta march (fixed or adaptive), with the χ⁽²⁾ contraction and the isotropic Kerr term, a spectral-only absorber folded into `D`, the in-stage absorbers (the node collar, and the temporal absorber under the `"nonlinear"` scheme) and the split-step temporal absorber, after each accepted step at the laboratory nodes; the route's twenty statistics at the saved planes (the whole-plane sums, `analytic_flux`, `absorbed_energy`, the time-domain peaks, the real-space statistics and `mask_shares`) and the mask-share warning at a stated level, the boundary monitor of the time window's edges with its warning and stop and, under the split, the occupancy and the crossing limit, and the absorbed-energy account with its record in `metadata()`. Refused by name: an envelope grid, the multistep and low-storage marches, a weighted controller, dense output, a lattice, a transverse edge, periodic statistics, and a resumed start that keeps the account (a file native wrote resumes on `numpy_ref`). `Simulation.from_crystal` resolves a backend left at `"auto"` to native, as every route does, and admits native for a field-grid run under a Runge-Kutta integrator and an unweighted controller, with any statistics of the route, the default set included, and any mask-share warning level (`driver.routes.crystal.native_refusal` names anything else, with `backend='numpy_ref'` as the remedy; nothing falls back to `numpy_ref`) | refused by name until V-P2 has passed on a device (SEP 8 §6.9); the parity rows, with the refusal lifted by the test, run on an NVIDIA A40, not yet qualified |
 
 **Materials from optmat** ([SEP 3](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0003-optmat-materials.md), a run under
 `MaterialSelection`) reach the backends as the arrays any other run carries: index and

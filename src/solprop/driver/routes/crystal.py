@@ -2656,7 +2656,10 @@ def from_crystal(  # noqa: PLR0917 - called positionally, as the constructor is
         weighted controller and no low-storage march; native, named or left at
         ``"auto"``, is refused by name for anything else, with
         ``backend="numpy_ref"`` as the remedy and never a fallback
-        (:func:`~solprop.driver.routes.crystal.resolved_backend`).
+        (:func:`~solprop.driver.routes.crystal.resolved_backend`). Two cases
+        native refuses later, when the run starts and before any step: a resumed
+        run that keeps ``absorbed_energy``, as the default statistics do, and a
+        GPU build.
     mask_warning : float or None
         Required (SEP 8 Appendix E, section 5.6): the in-band nonlinear
         polarisation's part off the mask over its part on it (``mask_shares[2]``)
@@ -2730,8 +2733,9 @@ def from_crystal(  # noqa: PLR0917 - called positionally, as the constructor is
     :func:`~solprop.driver.routes.crystal.resolved_settings` resolves them; the
     frame, defaulted to the launch's branch at the reference wavelength of the grid
     as given (before the move) for a launch of one labelled member; the memory
-    check, which refuses a run whose lower bound on held memory
-    (:func:`~solprop.crystal.memory.construction_memory`) exceeds the machine's limit,
+    check, which refuses a run whose lower bound on held memory, that of the
+    resolved backend and the settings' integrator
+    (:func:`~solprop.crystal.memory.construction_memory`), exceeds the machine's limit,
     and is skipped when the limit is unknown (the query fails or returns 0 B or
     less), the spec keeping the limit or the reason; the launch's
     realisation, a refusal of an optic axis inside the degeneracy cone re-raised with

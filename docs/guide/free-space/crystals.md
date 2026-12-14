@@ -6,8 +6,9 @@ A crystal run propagates light through a birefringent crystal with a second-orde
 and the cascaded phase, with walk-off, group-velocity mismatch and diffraction in one
 calculation. It is built with {py:meth}`Simulation.from_crystal
 <solprop.driver.simulation.Simulation.from_crystal>` on a plane wave, a line or a
-Cartesian grid, and runs on the reference backend, `numpy_ref`, or, for the runs
-[Backends](#backends) lists, on the native CPU backend. A medium may add an isotropic,
+Cartesian grid. On a field grid it runs on the native backend's CPU build, which the
+settings choose by default, and the reference backend, `numpy_ref`, runs everything this
+page describes ([Backends](#backends)). A medium may add an isotropic,
 instantaneous Kerr term beside the tensor ([below](#the-kerr-term)). The model and its
 derivations are
 [SEP 8](../../dev/seps/sep-0008-quadratic-crystal-optics.md); this page states how to set
@@ -79,9 +80,10 @@ A run needs a medium, an orientation, the grids, a launch and the thresholds:
 - **The launch**, {py:class}`~solprop.crystal.launch.CrystalLaunch`, below.
 - **The thresholds**, {py:class}`~solprop.crystal.thresholds.CrystalThresholds`, every field stated
   ([below](#thresholds-have-no-defaults)).
-- **The settings**: a named backend and a stated `controller`. The route does not choose
-  a backend: give `backend="numpy_ref"`, or `backend="native"` for a run the native
-  backend takes ([Backends](#backends)). The crystal row of
+- **The settings**: a stated `controller`. The backend may be left at its default,
+  `"auto"`, which is the native backend; what the native backend does not run on this
+  route is refused by name, and `backend="numpy_ref"` runs it
+  ([Backends](#backends)). The crystal row of
   the [route defaults](../numerics/choosing-a-stepper.md#the-defaults) holds no tolerance.
   `mask_warning` (a level, or `None` for never) is a required keyword; `launch_budget`
   is optional ([below](#the-launch)).
@@ -1060,29 +1062,54 @@ at 96 B per transverse column and frequency bin, as a run holds it.
 `simulation.estimate().memory` reports the backend's memory ledger, in bytes, before
 running; nothing refuses a run on it.
 
-Construction checks memory before it builds any table. It sums the arrays the run holds
-whole at one time, per transverse column and frequency bin
-({py:func}`~solprop.crystal.memory.construction_memory`): once translated, the field map
-(48 B), the sample mask (1 B), the operator (96 B), the prefactor (64 B), the launch state
-the simulation keeps and the problem's copy of it (32 B each), 273 B in all; while the
-launch is realised, the branch tables (65 B) and the launch state (32 B). The translated
-sum is always the larger. It refuses, by name, a run whose translated sum exceeds the
-machine's memory limit (the least of the physical memory, the control group's limit and
-the SLURM allocation), stating the sum, the limit, the number of samples and the two
-largest rows; a sum equal to the limit is admitted. The sum is a lower bound, so the
-check never refuses a run that would fit. It leaves out the stepper's registers (for
-DOPRI5, 11 state volumes beside the state, 352 B per column and bin), the nonlinear
-pass's scratch and node buffers, and the transients of the table build, measured below;
-these set the peak. An admitted run can therefore exceed the limit several times over:
-admitted with a limit just above its sum, a 32 × 32 Cartesian construction grew the
-process by 4.4 times that limit, and on the lines and Cartesian grids measured the peak
-resident memory of a run was 6.7–9.2 times the sum. Check the limit against the peak, not against the sum.
+Construction checks memory before it builds any table. It forms a lower bound on what
+the run holds at one time ({py:func}`~solprop.crystal.memory.construction_memory`), in
+two parts, each per transverse column and frequency bin (a sample). The first is what
+the run holds once it is translated, on either backend: the field map (48 B), the sample
+mask (1 B), the operator (96 B), the prefactor (64 B), the launch state the simulation
+keeps and the problem's copy of it (32 B each), 273 B in all. While the launch is
+realised the run holds less, the branch tables (65 B) and the launch state (32 B). The
+second is what the backend's march holds beside them, which depends on the backend and
+the integrator:
+
+| Backend and integrator | What the march holds | Bound |
+|---|---|---|
+| `numpy_ref`, a seven-stage Runge–Kutta pair (`RungeKutta()`, the route's default) | the stepper's registers, nine state volumes (288 B), and the nonlinear pass's scratch (48 B) | 609 B per sample |
+| `numpy_ref`, `LowStorageRungeKutta()` | two registers (64 B) and the scratch (48 B) | 385 B per sample |
+| `native` on a CPU build, a seven-stage pair | the march's fifteen state volumes (480 B), the scratch (48 B) and the pass's field map (48 B); and, once for the run, one node of the pass's buffers and of the monitor's rows, `3 ((n_to/2 + 1) 16 + 8 n_to) + 32 n_t` B | 849 B per sample and one node |
+
+A pair of `s` stages holds `32 (s + 2)` B per sample of registers on `numpy_ref` and
+`32 (s + 8)` B of march on native.
+
+Construction refuses, by name, a run whose bound exceeds the machine's memory limit (the
+least of the physical memory, the control group's limit and the SLURM allocation). The
+refusal states the backend, the bound, the limit, the number of samples, the two largest
+rows and the part held once translated; a bound equal to the limit is admitted. Settings
+assigned to a built simulation are checked again, against the limit construction read,
+since the bound moves with the backend and the integrator. Every row is an array the run
+holds whole at one moment, so the check never refuses a run that would fit. It leaves
+out the transients of the table build and of the steps, the transforms' plans, the
+statistics and the pass's node buffers (on native, those beyond one node); these set the
+peak, so an admitted run can still exceed the limit. Measured on a line of 64 columns
+and on a 37 × 42 Cartesian grid, each with 129 frequency bins: on `numpy_ref` the traced
+peak of a run was 2.39 to 2.48 times the bound under a seven-stage pair and 2.70 to 2.84
+times under the low-storage march; on native, what a run held at its first saved plane
+was 1.43 times the bound on the Cartesian grid and 2.00 times on the line. On the lines
+and Cartesian grids measured earlier on `numpy_ref`, the peak resident memory of a run
+was 6.7–9.2 times the translated 273 B per sample. Check the limit against the peak,
+not against the bound.
 When the memory query fails (the operating system refuses it, or an environment variable
 it reads is malformed) or returns no positive limit, the check is skipped and the
 construction report says that the limit is unknown, and why; otherwise the report prints
-the sum and the limit construction checked it against.
+the bound and the limit construction checked it against.
 
-A Kerr term adds no held array and does not change the sum: its cubic is formed in the
+On a GPU build of the native backend the march's rows lie in the device's memory.
+Construction then counts the 273 B per sample alone against the host's limit, and the
+backend compares what the device would hold (576 B per sample under a seven-stage pair,
+and the node rows above at the run's node chunk) with the device's free memory before it
+builds its workspace. A GPU build refuses the route for now ([Backends](#backends)).
+
+A Kerr term adds no held array and does not change the bound: its cubic is formed in the
 nonlinear pass's node buffers, whose peak the quadratic products already set. Its traced
 memory, held or peak, was unchanged on the lines and Cartesian grids measured (within
 0.14 B per column and bin), but the process's peak resident memory rose with it by 15 to
@@ -1105,40 +1132,28 @@ Cartesian run from a short run of its own.
 
 ### Backends
 
-The route does not choose a backend. `SimulationSettings` names one, and a backend left
-at `"auto"`, the default, is refused by name with both choices. Settings copied with
-`dataclasses.replace` from ones left at `"auto"` and given the backend `"auto"` resolved
-to still read as unnamed: build the settings afresh with the backend stated, as the
-refusal says.
+The settings' backend is `"auto"` by default, which resolves to the native backend, as
+on every route. Nothing falls back to the reference backend: a crystal run the native
+backend does not take is refused by name, whether the backend was named or left at
+`"auto"`, and the refusal gives `SimulationSettings(backend='numpy_ref')` as the remedy.
+Where solprop-native is not installed, settings left at `"auto"` are refused when they
+are built, as on every route, and name `backend="numpy_ref"`.
 
-**`backend="numpy_ref"`**, the reference backend, runs everything this page describes.
-
-**`backend="native"`** runs the route on the native backend's CPU build when all of
-these hold:
-
-- the time grid is a `FieldGrid` (on a plane wave, a line or a Cartesian grid);
-- the settings name their statistics (`stats=StatsSpec(names=...)`), each among the
-  eleven the native backend evaluates: `energy`, `energy_window`, `spectral_flux`,
-  `analytic_flux`, `region_spectrum`,
-  `beam_spectrum`, `absorbed_power`, `branch_energy`, `branch_spectrum`,
-  `absorbed_energy` and `product_margin_share`;
-- `mask_warning=None`;
-- the integrator is a Runge–Kutta tableau (`RungeKutta()`, the route's default) and the
-  controller carries no weights.
-
-Such a run differs from the reference one only in its settings:
+**The native backend's CPU build** runs a crystal run on a `FieldGrid` (a plane wave, a
+line or a Cartesian grid) under a Runge–Kutta integrator (`RungeKutta()`, the route's
+default) and a controller without weights. On such a run it evaluates every statistic
+of the route, the default set (`stats=None`) included, and takes a `mask_warning` level
+or `None`. Settings that state the controller alone are enough:
 
 ```text
 settings = SimulationSettings(
-    backend="native",
     controller=PIController(rtol=1e-6, atol=0.0),  # illustrative tolerance
-    stats=StatsSpec(names=("energy", "branch_energy", "absorbed_energy")),
 )
 Simulation.from_crystal(grid, space, medium, orientation, launch,
-                        thresholds=thresholds, settings=settings, mask_warning=None)
+                        thresholds=thresholds, settings=settings, mask_warning=1e-3)
 ```
 
-On such a run the native backend steps at a fixed schedule or under the controller, with
+The native backend steps at a fixed schedule or under the controller, with
 the Kerr term, the node collar and the temporal absorber under either scheme, as the
 reference does. It runs the boundary monitor of the time window's edges with the same
 record, warning and stop, and under the split-step scheme the monitor's crossing limit
@@ -1151,30 +1166,42 @@ the split steps), `start_powers` (the two in-stage absorbers' powers at the last
 committed state, in J/m³, J/m² or J/m) and `interpolated`, which is always `false` on
 the native backend.
 
-Everything else needs `backend="numpy_ref"`. With `backend="native"`, construction
-refuses each of these by name, lists what the native backend runs and gives
-`SimulationSettings(backend='numpy_ref')` as the remedy:
+The mask-share warning is the same on both backends. With a level, the run takes the
+mask diagnostic at every plane it observes, the launch plane of a fresh run included,
+whether or not `mask_shares` is among the statistics, and logs one warning at the first
+plane whose off-mask ratio (`mask_shares[2]`) exceeds the level. With
+`mask_warning=None` the diagnostic is taken only where `mask_shares` is asked. The
+diagnostic is one more evaluation of the nonlinear polarisation at each such plane.
 
-- the default statistics (`stats=None`), which include `peak_power_total` and
-  `mask_shares`;
-- the time-domain statistics `peak_power`, `peak_power_window` and `peak_power_total`,
-  the real-space statistics `peak_intensity`, `on_axis_intensity`, `on_axis_spectrum`,
-  `fwhm_r` and `beam_radius`, and `mask_shares`;
-- a mask-share warning level (`mask_warning` other than `None`), which reads
-  `mask_shares`: a native run gives no mask-share warning;
+**`backend="numpy_ref"`**, the reference backend, runs everything this page describes.
+These need it:
+
 - an `EnvelopeGrid`;
-- a weighted controller (`PIController(weights=...)`, [error control](#error-control))
-  and the low-storage march (`LowStorageRungeKutta()`).
+- a weighted controller (`PIController(weights=...)`, [error control](#error-control));
+- the low-storage march (`LowStorageRungeKutta()`);
+- resuming a run that keeps `absorbed_energy`, which the default statistics do.
 
-A refusal reads, for example, "backend='native' does not yet run the crystal route with
-statistics it lacks: peak_power (settings.stats)", followed by what the native backend
-runs and the remedy. A GPU build of the native backend refuses the route by name whatever the
-settings, and names the two remedies: a CPU build of solprop-native, or
-`backend='numpy_ref'`. On the native backend a resume of a run that keeps
-`absorbed_energy` is also refused by name: the native backend restores no account.
-The file resumes with `backend="numpy_ref"`, which continues the account the native
-run recorded
-([resuming](../results/resuming.md)).
+Construction refuses each of the first three on the native backend. For a backend left
+at `"auto"` the refusal reads, for example, "backend='auto' resolves to native, which
+does not yet run the crystal route with the low-storage march (settings.integrator =
+LowStorageRungeKutta()) (settings copied from ones left at 'auto' and given
+backend='native' read as left at 'auto'); for this run, give
+SimulationSettings(backend='numpy_ref')". For `backend="native"` it reads
+"backend='native' does not yet run the crystal route with the low-storage march
+(settings.integrator = LowStorageRungeKutta()). The native backend runs a FieldGrid with
+integrator=RungeKutta() under an unweighted controller, and every statistic of the
+route; for this run, give SimulationSettings(backend='numpy_ref')". As the first says,
+settings copied with `dataclasses.replace` from ones left at `"auto"` and given
+`backend="native"` still read as left at `"auto"`.
+
+The resume is refused when the run starts, before any step, and the file is left as it
+was: the native backend starts the account at zero and restores none. The file resumes
+with `backend="numpy_ref"`, which continues the account the native run recorded
+([resuming](../results/resuming.md)). Since the default statistics include
+`absorbed_energy`, this holds for every resumed run that left its statistics at the
+default. A GPU build of the native backend refuses the route by name whatever the
+settings, also when the run starts, and names the two remedies: a CPU build of
+solprop-native, or `backend='numpy_ref'`.
 
 On every backend, the multistep integrator, the polarisation taper and
 `Simulation.runner()`, `input_port`, `with_input` and `with_mixture` are refused by name
@@ -1268,8 +1295,8 @@ profiles that way.
 A crystal run resumes as other runs do, with what is particular to it in
 [resuming](../results/resuming.md): a fixed-step resume is exact, an adaptive one
 restarts the controller, the `absorbed_energy` account is carried across (by
-`numpy_ref`; the native backend refuses to resume a run that keeps it,
-[above](#backends)), and a different
+`numpy_ref`; the native backend refuses to resume a run that keeps it, as a run with
+the default statistics does, [above](#backends)), and a different
 mask-warning level is refused. A crystal run cannot start a new run from a saved plane.
 An envelope run rebuilt from its file states its frame
 ([above](#rebuilding-a-run-from-its-file)).

@@ -122,15 +122,15 @@ the two forward branches of each column, read through the route's tables. It car
 plane measure (`FluxPlan`): the equal-flux branches share the `epsilon_0 c/2` measure with
 the grid's own weights. `numpy_ref` executes the crystal route on field and envelope
 grids. The native CPU build executes it on field grids under the Runge–Kutta march, with
-the route's absorbers, eleven of its statistics
-(`solprop_native._statistics.ADMITTED_CRYSTAL_STATISTICS`: the whole-plane sums,
-`analytic_flux` and `absorbed_energy`), the boundary monitor of the time window's edges
+the route's absorbers, its twenty statistics
+(`solprop_native._statistics.ADMITTED_CRYSTAL_STATISTICS`), the mask-share warning,
+the boundary monitor of the time window's edges
 with a split collar's occupancy, and the absorbed-energy account. It refuses by name an
-envelope grid, a device build, the other nine statistics and every feature it does not
+envelope grid, a device build and every feature it does not
 yet run (SEP 8 §11; the list is in [backends.md §9](backends.md)).
-`Simulation.from_crystal` admits `backend="native"` for a field-grid run whose settings
-name their statistics among those eleven, with `mask_warning=None`, a Runge–Kutta
-integrator and an unweighted controller; it refuses a backend left at `"auto"`. On native, the route is lowered as
+`Simulation.from_crystal` admits native for a field-grid run under a Runge–Kutta
+integrator and an unweighted controller, and a backend left at `"auto"` resolves to
+native there as on every route, with no fallback. On native, the route is lowered as
 `Problem.Crystal`: the field map, the mask, the laboratory tensor, the Kerr coefficient,
 `D` held once, the prefactor as one row over frequency, the column weights, the node
 collar's rate per laboratory node and `temporal_in_stage`, which says that the temporal
@@ -138,6 +138,16 @@ absorber acts inside the stage. Five more fields are the tables the statistics r
 copied from `CrystalTables` and never recomputed: `q` (rad/m, `(q_x, q_y)` per column
 with x fastest; a negative zero is refused), `product_box`, `spectral_rate` and
 `transverse_rate` (power rates, 1/m) and `evanescent_rate` (a field rate, 1/m).
+Four more feed the time-domain and real-space statistics, each as solprop computed it
+and never recomputed: `beta1` (s/m, the tables' `beta1`, the frame's inverse velocity,
+which the axial root `k_z = -Im D + beta1 omega` on the mask adds back); `on_axis`
+(`(n_modes,) complex128`, each column's weight of the field at `x = y = 0`,
+`exp(-i (k_y y[0] + k_x x[0])) / n_columns`, exactly 1 on the plane wave; it stays on
+the host); `inverse_mu0` (m/H, `1 / mu0` as solprop's `EPS0 * C**2`); and `impedance`
+(ohm, `Z0 = 1 / (EPS0 * C)`). Each is checked finite, the two constants positive, and
+a problem on another route refuses each that is set, by name. The route's statistic
+`mask_shares` has id 45 in the native plan's enumeration (width four: below, above and
+off the mask over on, and on over the total), which makes 46 ids.
 
 **The crystal route's absorbers on native.** Every rate is a power rate in 1/m, finite
 and not negative, so an amplitude takes half of it. The absorbers act on the two branch

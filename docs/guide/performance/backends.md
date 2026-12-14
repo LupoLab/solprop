@@ -82,21 +82,19 @@ and what to use for scans are on [Performance tuning](tuning.md).
 feature native does not run yet. The list today is part of one route, the
 [χ⁽²⁾ crystal route](../free-space/crystals.md#backends) (SEP 8), which is still being
 brought to the native backend. The native CPU build runs a crystal run on a field grid
-that names its statistics among the eleven it evaluates, with `mask_warning=None`, a
-Runge–Kutta integrator and an unweighted controller. These need `numpy_ref`:
+under a Runge–Kutta integrator and an unweighted controller, with every statistic of the
+route and a mask-share warning level or none. These need `numpy_ref`:
 
 - a crystal run on an envelope grid;
-- a crystal run with the default statistics (`stats=None`), or one that names a
-  time-domain statistic (`peak_power`, `peak_power_window`, `peak_power_total`), a
-  real-space statistic (`peak_intensity`, `on_axis_intensity`, `on_axis_spectrum`,
-  `fwhm_r`, `beam_radius`) or `mask_shares`;
-- a crystal run with a mask-share warning level;
-- a crystal run under a weighted controller or the low-storage march;
-- resuming a crystal run that keeps the `absorbed_energy` account.
+- a crystal run under a weighted controller;
+- a crystal run with the low-storage march;
+- resuming a crystal run that keeps the `absorbed_energy` account, which the route's
+  default statistics do.
 
-The crystal route also takes no backend by default: `backend="auto"` is refused on it,
-and the settings name `numpy_ref` or `native`. Each case is refused by name on the
-native backend, with `backend="numpy_ref"` as the remedy. Nothing else is listed: the
+Each case is refused by name on the native backend, with `backend="numpy_ref"` as the
+remedy, and so it is for a backend left at `"auto"`, which resolves to native on this
+route as on every other: nothing falls back to the reference backend. Nothing else is
+listed: the
 [TDSE response](../media/tdse.md) runs on the native CPU build too (a native
 GPU build refuses it by name, as it refuses the crystal route). Running `numpy_ref` by
 name on an unsupported platform may keep working, without a support promise. The list is not
