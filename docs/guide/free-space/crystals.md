@@ -6,7 +6,8 @@ A crystal run propagates light through a birefringent crystal with a second-orde
 and the cascaded phase, with walk-off, group-velocity mismatch and diffraction in one
 calculation. It is built with {py:meth}`Simulation.from_crystal
 <solprop.driver.simulation.Simulation.from_crystal>` on a plane wave, a line or a
-Cartesian grid, and runs on the reference backend. A medium may add an isotropic,
+Cartesian grid, and runs on the reference backend, `numpy_ref`, or, for the runs
+[Backends](#backends) lists, on the native CPU backend. A medium may add an isotropic,
 instantaneous Kerr term beside the tensor ([below](#the-kerr-term)). The model and its
 derivations are
 [SEP 8](../../dev/seps/sep-0008-quadratic-crystal-optics.md); this page states how to set
@@ -78,7 +79,9 @@ A run needs a medium, an orientation, the grids, a launch and the thresholds:
 - **The launch**, {py:class}`~solprop.crystal.launch.CrystalLaunch`, below.
 - **The thresholds**, {py:class}`~solprop.crystal.thresholds.CrystalThresholds`, every field stated
   ([below](#thresholds-have-no-defaults)).
-- **The settings**: `backend="numpy_ref"` and a stated `controller`; the crystal row of
+- **The settings**: a named backend and a stated `controller`. The route does not choose
+  a backend: give `backend="numpy_ref"`, or `backend="native"` for a run the native
+  backend takes ([Backends](#backends)). The crystal row of
   the [route defaults](../numerics/choosing-a-stepper.md#the-defaults) holds no tolerance.
   `mask_warning` (a level, or `None` for never) is a required keyword; `launch_budget`
   is optional ([below](#the-launch)).
@@ -1100,11 +1103,78 @@ Cartesian grids of 16² to 88² columns:
 under some load from other work. These are measurements, not laws: size a large
 Cartesian run from a short run of its own.
 
-### Reference backend only
+### Backends
 
-The route runs on `numpy_ref`. `backend="native"`, and `"auto"` where it resolves to
-native, are refused by name before any table is built; SEP 8's Phase 3 brings the route
-to the native CPU backend. The multistep integrator, the polarisation taper and
+The route does not choose a backend. `SimulationSettings` names one, and a backend left
+at `"auto"`, the default, is refused by name with both choices. Settings copied with
+`dataclasses.replace` from ones left at `"auto"` and given the backend `"auto"` resolved
+to still read as unnamed: build the settings afresh with the backend stated.
+
+**`backend="numpy_ref"`**, the reference backend, runs everything this page describes.
+
+**`backend="native"`** runs the route on the native backend's CPU build when all of
+these hold:
+
+- the time grid is a `FieldGrid` (on a plane wave, a line or a Cartesian grid);
+- the settings name their statistics (`stats=StatsSpec(names=...)`), each among the
+  eleven the native backend evaluates
+  ({py:data}`~solprop.driver.routes.crystal.NATIVE_STATISTICS`): `energy`,
+  `energy_window`, `spectral_flux`, `analytic_flux`, `region_spectrum`,
+  `beam_spectrum`, `absorbed_power`, `branch_energy`, `branch_spectrum`,
+  `absorbed_energy` and `product_margin_share`;
+- `mask_warning=None`;
+- the integrator is a Runge–Kutta tableau (`RungeKutta()`, the route's default) and the
+  controller carries no weights.
+
+Such a run differs from the reference one only in its settings:
+
+```text
+settings = SimulationSettings(
+    backend="native",
+    controller=PIController(rtol=1e-6, atol=0.0),  # illustrative tolerance
+    stats=StatsSpec(names=("energy", "branch_energy", "absorbed_energy")),
+)
+Simulation.from_crystal(grid, space, medium, orientation, launch,
+                        thresholds=thresholds, settings=settings, mask_warning=None)
+```
+
+On such a run the native backend steps at a fixed schedule or under the controller, with
+the Kerr term, the node collar and the temporal absorber under either scheme, as the
+reference does. It runs the boundary monitor of the time window's edges with the same
+record, warning and stop, and under the split-step scheme the monitor's crossing limit
+shortens an adaptive step and refuses a fixed step beyond it. It keeps the
+`absorbed_energy` account when the statistic is asked, and writes it with the run's
+outcome in the reference's form: the `execution` record of `/meta/outcome` holds
+`absorbed_energy`, with `node_collar`, `temporal` and `mask_after_split` (energies in
+J/m², J/m or J by kind; the last is the part of `temporal` that the mask removed after
+the split steps), `start_powers` (the two in-stage absorbers' powers at the last
+committed state, in J/m³, J/m² or J/m) and `interpolated`, which is always `false` on
+the native backend.
+
+Everything else needs `backend="numpy_ref"`. With `backend="native"`, construction
+refuses each of these by name, lists what the native backend runs and gives
+`SimulationSettings(backend='numpy_ref')` as the remedy:
+
+- the default statistics (`stats=None`), which include `peak_power_total` and
+  `mask_shares`;
+- the time-domain statistics `peak_power`, `peak_power_window` and `peak_power_total`,
+  the real-space statistics `peak_intensity`, `on_axis_intensity`, `on_axis_spectrum`,
+  `fwhm_r` and `beam_radius`, and `mask_shares`;
+- a mask-share warning level (`mask_warning` other than `None`), which reads
+  `mask_shares`: a native run gives no mask-share warning;
+- an `EnvelopeGrid`;
+- a weighted controller (`PIController(weights=...)`, [error control](#error-control))
+  and the low-storage march (`LowStorageRungeKutta()`).
+
+A refusal reads, for example, "backend='native' does not yet run the crystal route with
+statistics it lacks: peak_power (settings.stats)", followed by what the native backend
+runs and the remedy. A GPU build of the native backend refuses the route by name whatever the
+settings. On the native backend a resume of a run that keeps `absorbed_energy` is also
+refused by name: the native backend restores no account. The file resumes with
+`backend="numpy_ref"`, which continues the account the native run recorded
+([resuming](../results/resuming.md)).
+
+On every backend, the multistep integrator, the polarisation taper and
 `Simulation.runner()`, `input_port`, `with_input` and `with_mixture` are refused by name
 on this route, and so is every setting the route does not take, such as
 `interpolate_planes`, `step_planes`, `stretch` and `interval_cap`, unless left at its
@@ -1182,7 +1252,9 @@ profiles that way.
 
 A crystal run resumes as other runs do, with what is particular to it in
 [resuming](../results/resuming.md): a fixed-step resume is exact, an adaptive one
-restarts the controller, the `absorbed_energy` account is carried across, and a different
+restarts the controller, the `absorbed_energy` account is carried across (by
+`numpy_ref`; the native backend refuses to resume a run that keeps it,
+[above](#backends)), and a different
 mask-warning level is refused. A crystal run cannot start a new run from a saved plane.
 An envelope run rebuilt from its file states its frame
 ([above](#rebuilding-a-run-from-its-file)).

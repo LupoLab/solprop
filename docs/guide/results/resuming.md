@@ -137,7 +137,10 @@ budget is recorded where it applies; the mask warning has no such per-plane reco
 
 A crystal run's `absorbed_energy` account is carried across a resume: the backend
 writes it with the run's outcome at each saved plane, and the resumed run continues it
-from there. A resume from a fixed schedule takes the same steps from the same state, so
+from there. `numpy_ref` continues it; the native backend writes the same record but
+restores none, so it refuses by name to resume a run that keeps the account, and the
+refusal names the remedy, `backend='numpy_ref'`. The backend is not part of the resume
+key, so a file the native backend wrote resumes on `numpy_ref` with its account. A resume from a fixed schedule takes the same steps from the same state, so
 its fields, statistics and account equal the unbroken run's to the bit. An adaptive
 resume restarts the controller's memory, as on every route (`reset` below), so its
 steps and its account differ from the unbroken run's by an amount of the order of the

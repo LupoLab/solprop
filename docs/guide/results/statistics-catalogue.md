@@ -445,9 +445,19 @@ The reference backend forms the whole-plane statistics: `energy`, `branch_energy
 a_j\rvert^2$ over the samples with the column weights and the temporal energy weights:
 energies in J/m², J/m or J (plane wave, line, Cartesian), spectra in J s/(rad m²),
 J s/(rad m) or J s/rad. A region collects the columns whose solved transverse
-wavevector lies in its half-open box. The reference backend asks the caller for the
-mask-share warning level, or `None` for no warning, before it collects any of them,
-since SEP 8 sets no default.
+wavevector lies in its half-open box. Either backend asks the caller for the
+mask-share warning level, or `None` for no warning, before it collects any statistic,
+since SEP 8 sets no default; the native backend takes `None` alone.
+
+The native backend evaluates eleven of the route's statistics, on a field grid
+({py:data}`~solprop.driver.routes.crystal.NATIVE_STATISTICS`): these whole-plane ones
+with `absorbed_power` and `product_margin_share`, and `analytic_flux` and
+`absorbed_energy`. The other nine run on the reference backend alone: the time-domain
+`peak_power`, `peak_power_window` and `peak_power_total`, the real-space
+`peak_intensity`, `on_axis_intensity`, `on_axis_spectrum`, `fwhm_r` and `beam_radius`,
+and `mask_shares`. A native run names its statistics, since the route's defaults include
+`peak_power_total` and `mask_shares`
+([backends](../free-space/crystals.md#backends)).
 
 It also forms the time-domain statistics from each column's analytic signals of the
 transverse electric and magnetic fields, $\mathbf E=F_Ea$ and $\mathbf H=F_Ha$, with
