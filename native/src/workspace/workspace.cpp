@@ -272,7 +272,7 @@ void Workspace::refuse_crystal_statistics(const RunStart& start) const {
       continue;
     if (plan->route != statistics::Route::crystal)
       refuse_on_crystal("a statistics plan of another route");
-    for (const Stat id : plan->outputs) {
+    for (const statistics::Stat id : plan->outputs) {
       if (!statistics::crystal_statistic(id))
         refuse_on_crystal(statistic_feature(id));
     }
