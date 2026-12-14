@@ -6543,7 +6543,9 @@ behaviour:
 - A run refused before its session left the stated warning level bound to the
   workspace, so a later run on the same backend warned at it. The level is now bound
   once the session exists, and the session's close forgets it; a test runs a refused
-  and a raising run and checks the next one warns at nothing.
+  and a raising run and checks the next one warns at nothing. As first built;
+  superseded in Phase 3 (*The remaining statistics, the default run and the memory check on field grids (CPU)*):
+  the level is bound before the session starts, and forgotten if the start fails.
 - `run_problem` bound any stated level beside a crystal record. It now refuses, by
   name and before the session, a level that is not the record's, and an unstated level
   beside a record that states one.
@@ -6787,7 +6789,10 @@ Part I is unchanged.
    here and its test are gone
    (`test_an_unnamed_backend_is_refused_on_the_crystal_route` and the
    `test_native_refuses_…` tests of `tests/driver/test_crystal_simulation.py` hold the
-   present ones).
+   present ones). Superseded again in Phase 3
+   (*The remaining statistics, the default run and the memory check on field grids (CPU)*):
+   a backend left at `"auto"` resolves to native on this route, and the first of those
+   tests is gone.
 6. **The launch's content off the mask or outside the box is zeroed up to a stated
    budget (§4.5, §5.5).** As first built; superseded on 2026-12-12 by the launch that
    matches the free route (*Amendments after the closing record*), so the description of the budget, the
@@ -8003,7 +8008,10 @@ numbers (§) and test identifiers are those of Part I as revised on 2026-12-11.
     unknown limit), so that the public dataclass can be built without the private one.
 - **The memory check.**
   - `solprop.crystal.ConstructionMemory` and `construction_memory(*, n_columns,
-    n_omega)`.
+    n_omega)`. As first built; in Phase 3 the function also takes the backend, the
+    integrator, whether the build runs on a device and the two time counts, and the
+    bound adds the backend's march
+    (*The remaining statistics, the default run and the memory check on field grids (CPU)*).
   - `crystal_memory` counts the operator at 96 B per sample.
   - `solprop.driver.executors.pool.memory_limit()` is public, with the body of the
     private function it was.
@@ -8176,7 +8184,10 @@ otherwise, the wording proposed for it is under *Proposed corrections to Part I*
    that the rule applies on every kind. Reason: the tables, the assembly and the driver
    apply one rule, and the margin is a stated, keyed threshold. Cost: a plane-wave Kerr
    run must state a margin below one half.
-3. **The bound counts the launch twice.** It is 273 B per sample after translation, where
+3. **The bound counts the launch twice.** (In Phase 3 the 273 B became the bound's
+   translated part, to which the backend's march is added:
+   *The remaining statistics, the default run and the memory check on field grids (CPU)*.)
+   It is 273 B per sample after translation, where
    decision 12's rows give 241. The problem's initial field is a copy of the launch state
    the simulation keeps, and both are held for the simulation's life. Reason: both are
    measured and held, so the bound stays a lower bound. Cost: 32 B per sample, which
@@ -8727,7 +8738,8 @@ the end of Phase 1.
   is unchanged (within 0.2 B per sample), and the run sets the process's peak on every
   grid.
 - *Against the bound.* The memory traced as held after translation is 1.005 to 1.038
-  times the bound's translated set (273 B per sample) on the lines and Cartesian grids
+  times the bound's translated set (273 B per sample; the whole bound until Phase 3
+  added the backend's march to it) on the lines and Cartesian grids
   (2.96 to 2.98 on the plane wave), and the construction report's figure equals the
   bound's total on every grid. The peak resident memory after a run is 6.7 to 9.2 times
   the bound's total on the lines and the Cartesian grids (6.7 at 104², 7.5 to 9.2 on
@@ -10030,24 +10042,28 @@ Raised by the build:
 Phase 3 brings the route to `solprop-native`, for the CPU build and the device builds, on
 field grids (§11). It is built in parts. Each part leaves the tree passing, refuses by
 name what it does not yet build, and is compared with `numpy_ref` through the parity
-catalogue. This report holds the first three parts, *The native stage on field grids
-(CPU)*, *The native absorbers on field grids (CPU)* and *The native statistics, monitor
-and account on field grids (CPU)*.
+catalogue. This report holds the first four parts, *The native stage on field grids
+(CPU)*, *The native absorbers on field grids (CPU)*, *The native statistics, monitor
+and account on field grids (CPU)* and *The remaining statistics, the default run and
+the memory check on field grids (CPU)*.
 
 **Phase 3 is not complete.** Still to come, and refused by name until then:
 
-- the time-domain statistics (`peak_power`, `peak_power_window`, `peak_power_total`),
-  the real-space ones (`peak_intensity`, `on_axis_intensity`, `on_axis_spectrum`,
-  `fwhm_r`, `beam_radius`), `mask_shares` and with it a mask-share warning level;
-- a native run with the route's default statistics, and a backend chosen by default
-  (`backend="auto"`), which the entry point refuses as unnamed;
-- a resume on native of a run that keeps the absorbed-energy account, and the account
-  at an interpolated plane;
-- dense output and the phase-plane lattice;
-- the low-storage march;
+- a resume on native of a run that keeps the absorbed-energy account, which the
+  route's default statistics do;
 - the weighted error controller (`PIController(weights=...)`), which `numpy_ref` runs;
-- the memory check at construction for native and device memory (Q8);
-- the device qualification run that lifts a device build's refusal (§6.9).
+- the low-storage march;
+- the phase-plane lattice;
+- the device qualification run that lifts a device build's refusal (§6.9), on a CUDA
+  device; a HIP build is compile-checked only (decided on 2026-12-14, in the fourth
+  part).
+
+Dense output on the route, and with it the absorbed-energy account at an interpolated
+plane, goes to an issue (decided on 2026-12-14, in the fourth part); the route refuses
+dense output on every backend. The list above was corrected on 2026-12-14, when the
+fourth part built the nine remaining statistics, the warning level, the default run
+with a backend left at `"auto"`, and the memory check for native and for device
+memory.
 
 Envelope grids on native are deferred beyond this proposal (§11).
 
@@ -11873,7 +11889,9 @@ grid). Fault identifiers (S1, P4, L7 and so on) are those of
   tableau and the controller is unweighted. Anything else is refused with
   `parameter="backend"`, naming what native lacks, what it runs and the remedy
   `SimulationSettings(backend='numpy_ref')`. The same check runs on settings assigned
-  to a built simulation.
+  to a built simulation. As first built; superseded in the next part, in which the
+  list of the eleven is gone, native admits every statistic of the route and any
+  level, and a backend left at `"auto"` resolves to native.
 - **A scan of crystal runs that keep statistics.** A pool's or a queue's memory probe
   loads its point at the launch plane and reads the run's statistics there. It now
   binds a crystal point's warning level as the run does (`_Work.probe` in
@@ -11899,11 +11917,14 @@ grid). Fault identifiers (S1, P4, L7 and so on) are those of
    for native, the statistics. A known limit: settings copied with
    `dataclasses.replace` from unnamed ones and given the very backend `"auto"` resolved
    to still read as unnamed. The refusal says so, and that the settings are to be
-   built afresh with the backend named.
+   built afresh with the backend named. Superseded by the next part, in which `"auto"`
+   resolves to native and native runs the default statistics; the known limit of the
+   copied settings stays, and the refusal still says so.
 2. **A mask-share warning level is refused on native**, not ignored: the warning reads
    `mask_shares`. Two tests hold the refusal, at the backend and at the entry point,
    and are to be removed only by the part that builds the diagnostic and takes it at
-   every plane under a level.
+   every plane under a level. Superseded by the next part, which builds it: native
+   takes a level, and the refusal is gone.
 3. **A resume that keeps the account is refused on native, by name, with the remedy.**
    A native start always loads, and the load starts the account at zero. The refusal is
    one text, in the adapter's lowering (`_crystal_ledger_refusal`), raised at a
@@ -12551,6 +12572,640 @@ parts' were. Whether the estimate is revised is a question below.
 3. Should Part I be corrected for the four departures above, as it was for the three
    of the part before?
 4. Is §6.10's estimate of the native code to be revised (*Measurements*)?
+
+#### The remaining statistics, the default run and the memory check on field grids (CPU)
+
+This part was drafted by Fable 5.2 (AI) from the commits, the code, the tests and the
+records of their runs and of independent checks. Every number is as reported when its
+test was written or last changed, unless it says otherwise; a number claimed as large
+is rounded down and one claimed as small is rounded up, and a worst ratio is given as
+measured, never rounded down. Where a later run measured a number again, both are
+given and the later one is named. It is for the author and the maintainers to check.
+Section numbers (§) and row identifiers are those of Part I as accepted on 2026-12-13.
+Symbols as in the part before: $M$ is the sample mask, "a bound" is the rounding bound
+a test fixes before the native result is read, $K=\varepsilon_0c/2$, $w_c$ is a
+column's weight and $w_b$ a bin's energy weight on the coarse time grid. A sample is
+one transverse column at one frequency bin. Faults are named by what they do.
+
+##### Scope
+
+- On the native CPU build, on field grids, on the plane wave, the line and the
+  Cartesian grid: the last nine of the route's twenty statistics. They are the
+  time-domain `peak_power`, `peak_power_window` and `peak_power_total`, the real-space
+  `peak_intensity`, `on_axis_intensity`, `on_axis_spectrum`, `fwhm_r` and
+  `beam_radius`, and `mask_shares` with the mask-share warning at a stated level.
+- A crystal run with the route's default statistics on native, and a backend left at
+  `"auto"`, which now resolves to native on this route as on every other.
+- The memory check at construction for the backend and the integrator the run uses,
+  and native's own check of a device's free memory (§6.8, Q8).
+- The comparisons of §6.9 for these, on seven new rows of the parity catalogue: a
+  statistics row on a finely sampled Cartesian plane, built through the driver, and
+  six rows for the nine statistics.
+- Device code written to the native device rules. A device build still refuses the
+  route (*Verification*, *On a device*).
+- Not in this part: a resume on native of a run that keeps the account; the weighted
+  controller; the low-storage march; dense output and the lattice; benchmarks; the
+  device qualification.
+- Implemented on 2026-12-14 by Opus 5.5 (AI) for Chris Brahms, the contributor
+  revising this SEP; two commits of comments and a type's qualification (b75c8434,
+  ed44059c) are by Fable 5.2 (AI).
+- Commits after f8b1bbf5 (the last commit of the part before), grouped by what their
+  messages say they do:
+  - the finely sampled Cartesian plane and its statistics row: 4af95d36, 673936bc;
+  - one native table of the route's statistics: 29d1d232, 0f599502;
+  - the six rows, their bounds, premises and faults on the reference: 67441fb7,
+    a0182000, 8c0ee1e0;
+  - the lowered fields, the ids, the ledger rows and the bindings the kernels stand
+    on: cb3cb42e, 85d09339, b75c8434;
+  - the time-domain statistics: 5550036e, 321ec164;
+  - the memory check: 0b549cb8, c71a3e43, f7d0dbda, d31bd79e, 49fd1293;
+  - `mask_shares`, the warning and the level bound before the session: 67ea1062,
+    7669b26d, 96e0e393, 55bd15d6;
+  - the backend left at `"auto"`: 0548ca89, f4ab7169;
+  - the on-axis statistics: 0b4bba10;
+  - the node statistics and the fluence widths: 03cafe07, ed44059c;
+  - the admission of every statistic and the rows' registration: 9a494746, dada4a0a;
+  - a plane's widths without an allocation, and the refusal of a state that is not
+    finite: 8abdce62, c06e4a62;
+  - tests alone, of all twenty statistics together and of readings repeated on a
+    device: 0c48212f, 21c1c89e.
+- Across f8b1bbf5..21c1c89e, `git diff --stat` gives 73 files, +13821 and −779 lines.
+  This record is of the tree at 21c1c89e, whose source is that of c06e4a62.
+
+##### Delivered
+
+- **The time-domain statistics** (`native/src/general/timedomain_crystal.inc`).
+  - The power rows are $(3+2n_{windows},\,n_t)$: one a branch, one of the
+    branch-summed field, and two a window. A pass packs, for a chunk of columns, the
+    analytic signals of a transverse electric component and of the magnetic component
+    it pairs with on the $n_t$ coarse samples, transforms them with the monitor's
+    plans and adds $\pm\tfrac12\sum_cw_c\,{\rm Re}(e\,\bar h)$ to a row. The host takes
+    each row's maximum.
+  - The magnetic map is computed from the field map, never tabulated:
+    $\mathbf h=\mathbf k\times\mathbf e/(\omega\mu_0)$ with $k_z=-{\rm Im}\,D+\beta_1
+    \omega$ on $M$ and zero off it. $\beta_1$ and $1/\mu_0$ are lowered from solprop.
+  - `peak_power_total` is the flux of the summed field, which holds the cross terms of
+    the two branches. It is neither the largest sum of the two branch rows nor the
+    analytic flux.
+  - A window's gate is half-open on the stored frequencies, $lo\le\omega<hi$.
+  - Passes over the state a reading: two for the total alone, four for `peak_power`,
+    six for both, and four more a window.
+  - A row no bind planned reads NaN, not zero. A bind of other window edges than the
+    first bind's is refused. A NaN in a row is its maximum.
+- **The on-axis statistics** (`native/src/general/realspace_crystal.inc`).
+  - Four rows over frequency, $E_x$, $E_y$, $Z_0H_y$ and $-Z_0H_x$ at $x=y=0$: the
+    columns contracted with the lowered on-axis weights,
+    $e^{-i(k_yy_0+k_xx_0)}/n_{columns}$, unconjugated. On an odd count of nodes the
+    axis lies between nodes, and the rows are the trigonometric interpolant there.
+  - `on_axis_intensity` is $K\max_t$ of the power of the two pairs, summed before the
+    maximum. `on_axis_spectrum` weighs each bin by $w_b/d\omega$, so the end bins by a
+    quarter of the interior ones.
+- **The node statistics and the widths** (the same file).
+  - The four components are synthesised at the laboratory nodes through the source's
+    three scratch volumes and a fourth of this part's, with the source's backward
+    transverse plan. Per node chunk a pass forms the intensity over time and reduces
+    it to three numbers a node: the signed fluence, the peak, and a sum of
+    magnitudes.
+  - `peak_intensity` is the largest peak over every node. `fwhm_r` and `beam_radius`
+    are formed on the host from the nodes' fluence by the free route's width code.
+  - On the plane wave the one node is the axis, and the widths are refused: by the
+    translation before any backend is built, and by the native plan.
+- **`mask_shares` and the warning** (`CrystalSource::mask_sums`,
+  `native/src/response/crystal.cpp`).
+  - One evaluation of the nonlinear polarisation on the fine frequency grid, summed
+    in four classes: below the band, above it up to the fine grid's top, in band off
+    $M$, and on $M$. The statistic is the four ratios below/on, above/on, off/on and
+    on/total. It works in the pass's own buffers: no allocation and no ledger row.
+  - With a level, the session takes the diagnostic at every plane it observes, the
+    launch plane of a fresh run included, whether or not `mask_shares` is asked, and
+    warns once a run, at the first plane whose off/on ratio exceeds the level. A
+    diagnostic that is not finite is a `BackendError`.
+  - The driver binds the level before the session starts, and forgets it if the start
+    fails (`forget_crystal_statistics()`, public on both backends). A level bound
+    while a session runs whose plan lacks `mask_shares` is refused.
+- **Admission.** Native admits every name of the route. The driver's list of the
+  eleven and its list of the nine that waited are removed, and the native sources
+  name the route's statistics in one table (`crystal_statistics` in
+  `session/statistics_plan.hpp`), which gives each its id and width and which the
+  plan's validation, the packing and the evaluation read. A test scans the native
+  sources for a second list.
+- **The backend left at `"auto"`.** The route resolves it through the registry, so it
+  is native wherever native is installed. A run native does not take is refused by
+  name with `SimulationSettings(backend='numpy_ref')` as the remedy, and the refusal
+  says what `"auto"` resolved to. Nothing falls back to `numpy_ref`.
+- **A state that is not finite** is refused by native for any of the twenty names
+  before a statistic reads it, as the reference refuses it. The carrier is the
+  energy: one more reduction a reading when `energy` is not asked.
+- **The memory check** (`solprop.crystal.construction_memory`; *Measurements*).
+  - The bound adds, to the 273 B per sample held once the run is translated, the rows
+    the resolved backend's march holds beside them: on `numpy_ref` 609 B per sample
+    under a seven-stage pair and 385 B under the low-storage march; on a native CPU
+    build 849 B per sample and one node of the pass's buffers and the monitor's rows.
+  - Settings assigned to a built simulation are checked again, against the limit
+    construction read.
+  - On a device build the host's bound is the 273 B alone, and native compares what
+    the device would hold with the device's free memory before it builds its
+    workspace: 576 B per sample under a seven-stage pair, and the node rows at the
+    run's node chunk.
+- **Four fields of the problem's crystal group**: `beta1` (s/m), `on_axis`
+  ($n_{modes}$ complex weights, kept on the host), `inverse_mu0` (m/H) and `impedance`
+  (ohm). Each is copied from solprop and checked finite, the two constants positive.
+  A problem of another route that sets one is refused by name.
+- **One statistic id**, 45 for `mask_shares`, which makes 46.
+- **Ledger rows.** Native: `crystal_time_domain` and `crystal_real_space`, zero on
+  other routes (*Measurements*). Reference: `crystal_split_transient`, the two arrays
+  an accepted step's finish holds under the split scheme.
+
+##### Choices and departures from Part I
+
+*Decided by Chris Brahms, the contributor revising this SEP, on 2026-12-14.*
+
+1. **Under `"auto"` the route resolves to native, with no fallback.** A run native
+   does not take is refused by name and the remedy is stated. Cost: a user whose run
+   needs `numpy_ref` states it, and a default run that resumes does too (choice 3
+   below).
+2. **For the device builds, CUDA is qualified on a device and HIP is compile-checked
+   only.** §6.9 and note 2 of §7 name both for the qualification run. No HIP device
+   was available to the build.
+3. **The weighted controller on native, and a resume on native of a run that keeps
+   the absorbed-energy account, are taken into the remainder of this phase.** Until
+   then native refuses both by name.
+4. **Dense output on the crystal route, with the account at an interpolated plane,
+   goes to an issue.** The route refuses dense output on every backend today.
+
+*Choices of the build*, each for the author and the maintainers to confirm.
+
+1. **The device's memory is checked by the backend, not at construction.**
+   Construction counts the host alone. Reason: the free memory of a device is a fact
+   of the moment the workspace is built, and construction reads the build's facts
+   only. Cost: a run too large for the device is refused when it starts, not when the
+   simulation is built.
+2. **A resumed run that keeps the account, and a device build, are refused when the
+   run starts**, not at construction, since construction cannot know that a run will
+   resume and does not ask the build. Both come before any step, and the file is left
+   as it was. Cost: the refusal comes later than the others.
+3. **The level is bound before the session starts**, on both backends, where it was
+   bound once the session existed. Native plans its statistics when its session is
+   built, so a level bound afterwards would reach its warning only where
+   `mask_shares` was also asked. Cost: a change to the shared run loop, and a second
+   call that forgets the binding when a start fails.
+4. **The plane wave's `peak_intensity` is the one-node pass**, not a copy of the
+   on-axis value. It agrees with `on_axis_intensity` and `peak_power_total` within the
+   sum of their bounds, not to the bit.
+5. **A row no bind planned reads NaN**, where a refusal would have needed an accessor
+   on the shared state. No start reaches such a row.
+6. **The comparison holds each element of `mask_shares`, and of any statistic whose
+   elements differ in scale, to its own bound.** The comparison's ladder takes bounds
+   per element where a rule gives them, and compares as before where it gives none.
+7. **The mask rows use a supplied state.** A launched state puts 2.66e-13 of the
+   polarisation off the mask at the launch and 1.27e-7 after eight steps, 0.11 of that
+   rung's bound, so no launched row can hold the off-mask class. The off-mask row's
+   state is white over the band, seeded, with shares of 0.2023 off/on at the launch
+   and 0.2126 after the steps.
+8. **The march is counted from the tableau's stage count** $s$: $32(s+2)$ B per
+   sample on the reference and $32(s+8)$ on native. With no integrator stated the
+   bound takes the least a backend's march can hold: two registers on the reference
+   and a two-stage pair on native.
+
+*Departures from Part I.* Each is a difference between Part I and the code. Part I is
+not corrected for them here; they are recorded as found.
+
+1. **The memory check for device memory is not at construction (§11, Q8).** Part I
+   extends "the memory check at construction" to native and to device memory. As
+   built, construction checks the host and native checks the device when its
+   workspace is about to be built (choice 1 of the build).
+2. **HIP is not qualified on a device (§6.9, §7 note 2)**, by the decision above.
+3. **`"auto"` is not refused (§11, Phase 1).** Part I's Phase 1 has a refusal by name
+   on native "including `backend="auto"`, which resolves to it". That held until this
+   part. §5.1's sketch names `backend="numpy_ref"`, which still runs.
+4. **The stepper's column of §6.8 against the bound.** Part I counts eleven state
+   volumes beside the state for `numpy_ref` and thirteen for native. The bound counts
+   nine for `numpy_ref`, the registers it holds whole while its last stage is
+   evaluated, since a lower bound may count only what is held together. For native it
+   counts fifteen, which are Part I's thirteen with the state and $D$. The two agree
+   for native; for `numpy_ref` the bound is the smaller, as a lower bound may be.
+
+##### Findings
+
+1. **A plan made for a chunk's rows cannot transform two.** The monitor's backward
+   plans are made on $2\,{\rm chunk}$ rows and on the tail's, and a plan executes on
+   its own extents only. The on-axis statistics transform one pair of rows, so the
+   monitor now makes a third plan on two rows where neither of the others has that
+   extent.
+2. **A plane's widths allocated on every reading on a device.** The free route's
+   function that brings a plane's fluence rings down made two host mirrors a call.
+   The crystal route reaches it newly, and a device run of the C++ tests at ed44059c
+   failed the test that a node evaluation allocates nothing
+   (`CrystalRealSpace.ANodeEvaluationAllocatesNothing`). The function now copies
+   through unmanaged host views over its own vectors (8abdce62). The free route runs
+   the same function: its widths, compared before and after, are byte-identical.
+3. **Native read a state that is not finite without a refusal**, for every name but
+   `mask_shares`, where the reference refuses it. Fixed at c06e4a62. Left: a state
+   that is finite and whose statistic overflows is not refused by name.
+4. **The level reached native's warning only with `mask_shares` asked**, as first
+   built (choice 3).
+5. **The launch rung on the finely sampled plane sits at 0.152 of its bound.** It is
+   `energy`: native's reduction and the reference's sum over 1554 × 2 × 129 samples
+   are taken in another order, and differ by 2.409e-14 of the energy against a bound
+   of 1.581e-13, which counts one evaluation and no sum of that length. The margin is
+   6.6. On the other rows the launch rung is at 3e-3 to 7.5e-3 of its bound. This is
+   the largest ratio of the part.
+6. **The launch refusal's estimate has no term for the window.** Where a window cuts
+   a Gaussian beam, the remedy of the launch's refusal quotes an estimate of the
+   share off the product box that falls with finer sampling, while the share removed
+   does not. Recorded for the author; not changed.
+7. **A fault that stops the above-band sum at the coarse grid's top** moves the
+   Cartesian rows by 31.6 to 424 bounds only, because the bound on a small class is
+   comparable to the class. The off-mask row and the plane wave carry it at 6.39e7
+   and 8.75e6 bounds, and a kernel test holds it (*Faults planted*).
+
+##### Verification and the validation record
+
+**The rows.** Seven rows join the catalogue, which holds 63 crystal rows: the 39 field
+rows, 18 statistics rows and six for the nine statistics
+(`tests/backends/crystal_remaining_rows.py`).
+
+| Row | Grid | Rungs | Asks |
+|---|---|---|---|
+| Cartesian 37 × 42 driver statistics | 1554 columns, 129 bins, built by the driver | launch, steps, run, last plane | the eleven whole-plane statistics |
+| line driver | a line, built by the driver | launch, steps, run, last plane | the nine, with energy windows |
+| Cartesian 9 × 12 | 108 columns | launch, steps | the nine, with energy windows |
+| Cartesian 37 × 42 driver | 1554 columns, built by the driver | launch, steps, run, last plane | the nine, with energy windows |
+| plane wave, fine grid four times the coarse | one column | launch, steps | the nine without the widths |
+| line, temporal split | a line, with the boundary monitor | launch, steps, run, last plane | the nine, with energy windows |
+| off-mask line | 16 columns, a supplied state | launch, steps | `energy` and `mask_shares` |
+
+Each row's bound is derived from its rung's field bound, per element where the
+elements differ in scale, and each carries a guard: with the quadratic term switched
+off (on the split row, the absorber), the statistics move by 9.3e8 to 4.1e10 bounds
+at the steps.
+
+**The finely sampled plane.** The fixture is a 37 × 42 grid of 205 µm by 230 µm with
+two tilted beams, a node chunk of 11 and two steps.
+
+- Its launch removes a share of 7.708252342609e-11 against a budget of
+  3.560991501672106e-10 ($8\cdot1554\cdot129$ rounding units), a margin of 4.620. A
+  test asserts the share under a third of the budget.
+- The beam radius is 4.51 and 4.57 node spacings on the two axes, and the least
+  distance from a beam's centre to the window's edge is 3.76 radii. These are
+  recorded, not criteria.
+- The on-axis intensity is 0.7598 of the peak intensity after two steps, so the row
+  separates the axis from the brightest node; a test asserts the two differ.
+- Through the driver, native against the reference plane by plane: `energy` at 4.1e-4
+  of its bound, the largest. In the catalogue's comparison every statistic is at most
+  3.8e-4 of its bound, and the field rungs are at 5.1e-5 at the steps, over the run
+  and at the last plane, and at 0.152 at the launch (*Findings*, 5).
+
+**Residuals of the nine statistics.** The worst ratio of the native value's departure
+from the reference's to its bound, over the rungs, with the rows as registered (each
+asks its nine at once). L is the launch, S the steps, R the run.
+
+| Statistic | line driver | 9 × 12 | 37 × 42 driver | plane wave | line split | off-mask | Worst |
+|---|---|---|---|---|---|---|---|
+| `peak_power` | 1.42e-5 L | 3.05e-5 L | 8.74e-6 L | 1.25e-4 L | 1.19e-5 L | – | 1.25e-4 |
+| `peak_power_window` | 2.91e-5 L | 3.40e-5 L | 1.55e-6 S | 1.51e-4 L | 1.34e-4 L | – | 1.51e-4 |
+| `peak_power_total` | 4.26e-7 R | 1.99e-5 L | 5.94e-6 L | 1.19e-4 L | 3.20e-5 L | – | 1.19e-4 |
+| `peak_intensity` | 3.50e-6 L | 5.22e-8 S | 1.81e-8 R | 9.96e-5 L | 1.03e-6 R | – | 9.96e-5 |
+| `on_axis_intensity` | 3.63e-6 L | 0 | 1.48e-7 L | 7.96e-5 L | 3.47e-6 L | – | 7.96e-5 |
+| `on_axis_spectrum` | 2.96e-8 S | 6.24e-7 S | 3.58e-8 S | 6.58e-4 L | 4.90e-5 L | – | 6.58e-4 |
+| `fwhm_r` | 5.02e-8 L | 8.66e-9 L | 3.77e-9 L | – | 1.26e-7 L | – | 1.26e-7 |
+| `beam_radius` | 1.70e-8 L | 8.31e-9 L | 9.27e-10 L | – | 1.73e-9 R | – | 1.70e-8 |
+| `mask_shares` | 9.77e-8 L | 2.96e-8 L | 2.01e-8 L | 3.53e-7 L | 6.75e-8 L | 1.31e-7 L | 3.53e-7 |
+
+- The worst of the nine is `on_axis_spectrum` on the plane wave at the launch,
+  6.58e-4 of its bound.
+- Earlier runs with the rows cut to one family gave larger figures on the plane wave
+  at the launch for the time-domain statistics: 1.4e-4 for `peak_power`, 1.8e-4 for
+  `peak_power_window` and 1.4e-4 for `peak_power_total`; and 4.26e-8 for
+  `beam_radius` on the split line. The table is the later run. Taking the larger of
+  the two for each, the worst of the time-domain statistics is 1.8e-4.
+- The off-mask row's `energy` is at 3.02e-4 of its bound.
+- The six rows' field rungs, worst over the rows: launch 9.4e-2 (the 37 × 42 row),
+  steps 2.2e-4, run 2.8e-4 and last plane 2.9e-4 (the split row).
+- No bound was approached or widened for a native result.
+
+**The reference against the formulae.** Before any native kernel existed, the
+reference's nine statistics were compared on the six rows with the formulae written
+out in the rows' module. The largest residual, when the rows were written, was 1.3e-4
+of the bound (`peak_power` on the plane wave), under the test's limit of 1e-3.
+
+**How tight the bounds are.** As first derived, each bound relative to its
+statistic's largest element was between 1.9e-13 and 1.4e-5 over the rows and rungs,
+the time-domain ones at most 6.1e-10 and the widths' at most 9.1e-6. The bounds of
+the mask's ratios and of the widths were derived again afterwards, each ratio to its
+own bound (choice 6); those figures were not tabulated again. The bound on a small
+class stays loose: at the launch the above-band class is 2e-7 to 7e-6 of the total,
+and its bound is comparable to it (*Findings*, 7).
+
+**The default run, unnamed.** A driver run with the default statistics and a backend
+left at `"auto"`, against the same run on the reference:
+
+| Grid | Field | `energy` | `branch_energy` | `peak_power_total` | `mask_shares` | `product_margin_share` |
+|---|---|---|---|---|---|---|
+| line | 6.7e-6 | 2.1e-4 | 3.2e-5 | 1.9e-5 | 7.7e-8 | 3.0e-8 |
+| Cartesian 37 × 42 | 7.6e-5 | 4.1e-4 | 2.3e-6 | 0 | 1.7e-8 | 1.9e-7 |
+
+Each is the worst departure over its bound; the absorbed power and energy differ by
+0 on both. A resumed default run is refused by name and its file is unchanged, and
+resumes with `numpy_ref` named. Twelve variants built by the driver construct and
+take a step without a named backend.
+
+**All twenty together.** The six rows ask their nine statistics, and the earlier
+rows their eleven. A further test cuts two rows to every statistic of the route at
+once, each held to its own bound: the line with a node collar, the split scheme, its
+monitor and the account, where the worst is `energy` at the launch, 3.3e-4 of its
+bound; and the 9 × 12 grid, where the worst is `energy` after the steps, 6.0e-5.
+
+**An adaptive march with all twenty.** On the line with a node collar and the split
+scheme, with the boundary monitor, every statistic and a warning level, both backends
+accept 16 steps and reject 2, and the decision of every trial is the same on both.
+
+**Structural guards.** Four faults move no row, because the rows cannot see them, and
+one moves nothing at all. Each of the four has a test that fails with the fault
+planted. The parity figure is what the fault moves the rows by, at most, in bounds.
+
+| Fault | Rows move by | Held by | Premise's margin |
+|---|---|---|---|
+| On-axis weights conjugated | the clean residual | `CrystalRealSpace.TheAxisWeightsAreNotConjugated` | – |
+| On-axis spectrum with the interior density at every bin | the clean residual | `CrystalRealSpace.TheOnAxisSpectrumWeighsTheEndBinsByTheBinWeights` | 4.2e14 roundings |
+| The fluence taken on the fine time step | 0 | a test that the fluence the widths read is $dt\sum_tI$ | 2.6e10 roundings |
+| The peak read at the node of largest fluence | 0 | `CrystalRealSpace.ThePeakIsTakenOverEveryNode` | 1.7e13 roundings |
+| The forward temporal transform | 1.8e-4, the clean residual | – | – |
+
+- No state of the route can show the first two: the on-axis weights of the rows'
+  grids are real, and the field map is zero at the end bins. The widths do not
+  depend on the fluence's scale. The flux is ${\rm Re}(e\,\bar h)$, which
+  conjugating both signals leaves.
+- Three more guards hold what the rows hold only on the off-mask row: the on and off
+  classes split by the band and not the mask (the white state's premise at 1.5e8
+  roundings), the in-band sums taken per node before the transverse transform
+  (1.2e8), and the temporal window left out (7.4e6). A Kerr plane wave with light at
+  its highest active bin holds that the bin is in band (3.3e10).
+- The widths' bound is derived for a fluence that crosses its level with a least
+  slope. A profile that breaks a premise raises by name, and a test raises each of
+  six premises on a synthetic profile.
+
+**Faults planted.** Each fault was planted in the native source, the build was made
+again, and the rows and the kernels' own tests were run; the sources were then
+restored and compared byte for byte, and every check was run again on the clean
+build. The figure is the largest movement over the rows, in bounds, with the row,
+rung and statistic. In brackets is the same fault emulated on the reference, measured
+when the rows were written.
+
+*The time-domain statistics: 16 killed, 1 moves nothing, 0 surviving.*
+
+| Fault | Native (reference) | Where |
+|---|---|---|
+| A real-signal product in the flux | 2.44e11 (2.4e11) | line split, launch, window |
+| The free-space closure for the magnetic map | 9.8e10 | line split, launch, window |
+| $k_z$ without $\beta_1\omega$ | 2.5e11 | line split, launch, window |
+| $\mathbf q$ negated in the magnetic map | 1.27e7 (1.2e7) | line split, launch, window |
+| Interior bins not doubled | 1.85e11 (1.8e11) | line split, launch, window |
+| The pack scaled by the fine count | 2.12e11 (2.1e11) | plane wave, launch, window |
+| A window closed at its upper edge | 1.45e11 (1.4e11) | line split, launch, window |
+| A window's gate shifted one bin | 1.43e11 (1.6e11) | plane wave, launch, window |
+| The branches swapped | 1.29e11 | line split, launch, `peak_power` |
+| The total as the peak of the sum of the branch rows | 5.41e5 (5.4e5) | 37 × 42, steps, total |
+| The peak over time taken before the column sum | 7.80e4 (7.7e4) | 37 × 42, steps, total |
+| The column weight taken as 1 | 1.44e24 (1.4e24) | 37 × 42, launch, window |
+| An $E_yH_x$ term added | 2.50e11 (2.5e11) | line split, launch, window |
+| An unconjugated product in the flux | 6.24e10 (5.2e10) | plane wave, launch, total |
+| $H_x$ and $H_y$ swapped | 2.46e11 | line split, launch, window |
+| The analytic flux for the total | 5.38e5 (5.3e5) | 37 × 42, steps, total |
+| The forward temporal transform | 1.8e-4, the clean residual | moves nothing |
+
+The total against the analytic flux, and against the peak of the branch sum, differ
+by 233 bounds on the 9 × 12 grid and 69 on the 37 × 42 at the launch, and by 1.9e4 and
+5.4e5 after the steps: the two rows carry these faults after the steps only.
+
+*The on-axis statistics: 8 killed, 2 structural, 0 surviving.* Per row: line, 9 × 12,
+37 × 42, plane wave, line split.
+
+| Fault | Native (reference) | Per row |
+|---|---|---|
+| The axis taken as node 0 | 2.6e11 (2.6e11) | 2.6e11, 1.9e11, 3.1e10, 6.6e-4, 2.6e11 |
+| The closure rows taken as the field rows | 2.0e12 (2e12) | 1.0e11, 7.4e10, 1.2e10, 2.0e12, 1.0e11 |
+| The maximum over time per pair, then summed | 8.7e7 (8.6e7) | 2.6e7, 2.8e6, 4.1e6, 8.7e7, 7.1e7 |
+| The axis taken as the nearest node | 1.0e10 (1e10) | 6.9e-5, 1.0e10, 3.5e9, 6.6e-4, 4.9e-5 |
+| A real-signal product on the axis | 4.9e10 (4.8e10) | 4.6e9, 3.4e9, 1.3e9, 4.9e10, 2.5e10 |
+| $k_z$ without $\beta_1\omega$ | 5.2e12 (5.1e12) | 2.6e11, 1.9e11, 3.1e10, 5.2e12, 2.6e11 |
+| $H_x$ and $H_y$ swapped | 5.9e12 (5.9e12) | 3.0e11, 2.2e11, 5.9e10, 5.9e12, 4.7e11 |
+| $\mathbf q$ negated in the magnetic map | 9.7e6 | 9.7e6, 1.0e6, 4.4e5, 6.6e-4, 9.7e6 |
+| The on-axis weights conjugated | clean residual | structural (above) |
+| The interior density at every bin | clean residual | structural (above) |
+
+The axis at node 0 does not move the plane wave, whose node is the axis; the axis at
+the nearest node moves the two Cartesian rows alone, since the lines have an even
+count of nodes. A kernel test holds the interpolant on an odd count.
+
+*The node statistics and the widths: 10 killed by rows, 3 structural, 0 surviving.*
+
+| Fault | Native | Where |
+|---|---|---|
+| No transverse transform | every line and Cartesian row fails | the plane wave passes: one node has no transform |
+| The forward transverse transform | 8.18e4 (`fwhm_r`), 2.18e4 (`beam_radius`) | 9 × 12, launch; the 37 × 42 widths move by 5 to 14 only, and the lines not at all |
+| The transverse scale as its square root | 2.34e12 | 37 × 42, launch, `peak_intensity` |
+| $n_x$ and $n_y$ swapped in the synthesis | both Cartesian rows fail | the lines pass |
+| The second moment about the window's centre | 3.42e6 | 9 × 12, launch, `beam_radius`; 7.33e5 on the line and 1.31e5 on the 37 × 42 |
+| The $1/e^2$ and half-maximum levels swapped | 2.85e8 | line split, launch, `fwhm_r` |
+| The second moment's factor dropped | 1.18e8 | line split, launch, `beam_radius` |
+| The peak over time per pair, then summed | 8.66e7 | plane wave, steps; the launch rows pass |
+| A real-signal product at the nodes | 2.66e10 | plane wave, launch, `peak_intensity` |
+| The free-space closure | 4.0e10 on the intensities; 3 to 1930 on the widths | plane wave; 37 × 42, launch, `fwhm_r` |
+| The fluence on the fine time step | 0 | structural (above) |
+| The fluence without $K$ | 0 | structural: the test of the fluence the widths read |
+| The peak read at the node of largest fluence | 0 | structural (above) |
+
+The forward transverse transform is carried by the 9 × 12 row and by two kernel tests
+of the direction, one on the fourth volume.
+
+*`mask_shares`: 9 killed, 0 surviving.*
+
+| Fault | Native (reference) | Where |
+|---|---|---|
+| Below and above weighted by the column weight | 2.83e8 (3.1e8; 2.8e8 re-measured) | off-mask, launch |
+| Interior fine bins weighted 1 | 4.38e8 (4.6e8; 4.3e8) | plane wave, launch |
+| The zero bin left out of below | 4.58e8 (4.8e8; 4.5e8) | plane wave, launch |
+| Above stopped at the coarse grid's top | 6.39e7 (7.0e7; 6.3e7) | off-mask; 8.75e6 on the plane wave; 60.2 and 98.3 on the 9 × 12; 31.6 and 424 on the 37 × 42 |
+| On and off split by the band, not the mask | 9.68e7 (9.6e7) | off-mask, launch; the other rows not at all |
+| The in-band sums per node, before the transverse transform | 7.79e7 (7.7e7) | off-mask, launch; the other rows not at all |
+| The temporal window left out | 3.68e6 (3.6e6) | line split, launch; and the off-mask row |
+| The ratios taken to the total | 1.05e9 (1.1e9) | plane wave, launch |
+| The highest active bin counted above | 3.72e6 (3.7e6) | line split, launch; and the off-mask row |
+
+Where two reference figures are given the second is the later measurement, after the
+mask's rounding was counted per transverse axis. A kernel test that compares the
+in-band sums under node and column weights fails under neither weight fault: the
+column-weight fault leaves those sums alone, and the rows and the test of the four
+class sums catch it.
+
+*On the reference, when the rows were written.* Forty-one faults were emulated on the
+reference before a native kernel existed: 36 killed, none marginal, 4 structural and
+1 that moves nothing, the classes above. They were measured again after each change
+to the bounds, with no change of class.
+
+**Other routes are unchanged, bit for bit.** The first part's check of 38 cases of the
+other routes passed after each piece that changed native code, and last on the build
+of c06e4a62: every case bit-identical and every earlier ledger row unchanged. The
+free route's widths on its comparison grids were byte-identical before and after the
+change to the function that brings a plane's fluence down (*Findings*, 2). The
+route's refusal texts for the twenty-one cases that existed before the one table
+were byte-identical after it.
+
+**Shared files touched.** The kernels are in files of their own
+(`timedomain_crystal.inc`, `realspace_crystal.inc`) and in the crystal source.
+
+| File | What changed | Why another route cannot move |
+|---|---|---|
+| `problem.hpp`, `_core.pyi` | Four fields of the crystal group with their table entries | Empty or zero on another route; `checks.cpp` refuses each supplied on a disabled group |
+| `general/checks.cpp` | The four fields' checks | On another route the only new lines refuse a crystal field that is set |
+| `session/statistics_plan.hpp`, `statistics_plan.cpp` | Id 45; the one table of the route's names and widths; the plan's crystal branch reads it; the widths refused on a one-node crystal | The id is appended, so no other id moves; each branch tests the plan's route |
+| `session/statistics_crystal_plan.cpp` | The evaluation of the nine and the refusal of a state that is not finite | The crystal route's own file |
+| `general/setup.cpp` | Two ledger rows; the on-axis weights kept on the host | The rows read 0 without a crystal source; the kept array is empty elsewhere |
+| `general/monitor_crystal.inc` | A third backward plan on two rows, and accessors for the plans | The crystal monitor's own file; the plan is made at setup beside the others |
+| `general/statistics.cpp` | The two fragments' includes; a plane's fluence trace copies through unmanaged host views; its refusal on the route only where no trace is held | The copy is the free route's too: the same values through another view type, and the widths are byte-identical |
+| `general/state.cpp`, `general_state.hpp`, `general_workspace.hpp` | New entries and declarations for the binds and the readings | New functions, each refusing off the crystal route |
+| `general/memory.cpp` | The device's free memory given to the bindings; two error texts reworded | The query is the one the plan-growth row already made |
+| `workspace/workspace.cpp` | The start binds each plan's time-domain and real-space parts; the route's list of names replaced by the table | Inside the crystal branch of the start |
+| `response/crystal.cpp`, `crystal.hpp` | The mask sums; accessors for the field map and the transverse plan with a direction | Insertions alone: no line of the stage is edited |
+| `bindings/` | The device's free bytes; test entries | — |
+| `_lowering.py`, `_statistics.py`, `backend.py`, `session.py`, `_memory.py` | The four fields; the admitted names; the level and its warning; the device's check | The check and the level are behind a test of the route |
+| `src/solprop/backends/registry.py` | `device_build` made public | A private function made public, with its docstring |
+| `src/solprop/backends/numpy_ref/backend.py`, `crystal_pass.py` | `forget_crystal_statistics()`; the ledger's new row | The row is zero off the route; the method is called for a crystal run alone |
+| `src/solprop/driver/run.py`, `_scan_run.py` | The level bound before the session starts and forgotten if the start fails | On another route there is nothing to bind |
+| `src/solprop/driver/settings.py` | A docstring | — |
+| `src/solprop/driver/routes/crystal.py`, `crystal/memory.py` | The backend's resolution, the admission and the memory bound | The route's own modules |
+| `tests/parity_ladder.py` | Bounds per element; a NaN on one side alone fails | A rule that gives no per-element bounds compares as before, and a test holds that |
+
+**Counts and checks.** All on the arm64 CPU build.
+
+- The parity catalogue collects 619 cases, 63 of them the crystal route's; the 63
+  passed at c06e4a62 and again at 21c1c89e. Before the part the counts were 600 and
+  56.
+- GoogleTest on the debug CPU build: 412 passed and 7 skipped. The crystal suites,
+  153 tests, also passed under the sanitiser build. Before the part: 355 passed and 7
+  skipped.
+- The native crystal modules, the driver's tests and the part of the device test that
+  runs on a CPU: 806 passed at c06e4a62.
+- Line and branch coverage of the changed Python is 100 %, and the type checker
+  reports no error with and without native installed.
+- The tiers: the two 37 × 42 rows took 15.4 s and 11.6 s on a quiet machine and are
+  in the medium tier.
+
+**On a device.** Every kernel of the part is written to the native device rules, and
+none allocates in an evaluation; the binds allocate, outside any step. A device build
+still refuses the route by name, and lifting the refusal is the device
+qualification's (§6.9). The device's memory check is tested with a supplied free
+figure and is reached on a device build only with that refusal lifted.
+
+**Row coverage of §7 after this part.**
+
+| Row | Where validated | Not covered, or the limit |
+|---|---|---|
+| V-P2 | On the CPU build: the earlier parts' rows; the statistics row on the finely sampled plane through the driver; six rows with the nine remaining statistics at the launch and after the steps, three of them over a run and at its last plane; the default run with a backend left at `"auto"` on a line and a Cartesian grid; one adaptive march with all twenty statistics, a warning level and a binding monitor | A resumed run on native; the weighted controller and the low-storage march; the qualification run on a device |
+
+##### Measurements
+
+**The memory check against what is held.** B per sample; the translated rows are the
+field map 48, the mask 1, the operator 96, the prefactor 64, the launch state 32 and
+the problem's copy of it 32, 273 in all.
+
+| Backend and march | March rows | Bound | Measured against the bound |
+|---|---|---|---|
+| `numpy_ref`, a seven-stage pair | registers 288 (nine state volumes), scratch 48 | 609 | line of 64 columns (8256 samples, 5 027 904 B): traced peak 12.19 to 12.48 MB, 2.42 to 2.48 times; 37 × 42 (200 466 samples, 122 083 794 B): 291.98 to 298.36 MB, 2.39 to 2.44 times |
+| `numpy_ref`, the low-storage march | registers 64, scratch 48 | 385 | line (3 178 560 B): 8.75 to 9.02 MB, 2.75 to 2.84 times; 37 × 42 (77 179 410 B): 208.6 to 214.8 MB, 2.70 to 2.78 times |
+| `numpy_ref`, a four-stage pair | registers 192, scratch 48 | 513 | by the model alone |
+| native CPU build, a seven-stage pair | march 480 (fifteen state volumes), scratch 48, field map 48; one node of buffers and of monitor rows, 24 624 B and 8 192 B at $n_{to}=512$, $n_t=256$ | 849 and 32 816 B | line (7 042 160 B): 14 088 539 B held, 2.00 times; 37 × 42 (170 228 450 B): 244 035 199 B held, 1.43 times |
+| native device build | none on the host | 273 on the host; 576 on the device and the node rows at the run's chunk | not run on a device |
+
+- The reference's figures are the traced peak of a driver run, reset after
+  translation, over both absorber schemes and fixed and adaptive schedules. Native's
+  are the traced Python bytes and the native ledger's rows at the first saved plane,
+  which are disjoint. A test holds native's bound under what a native run holds.
+- The ledgers hold the rows: on the reference the registers and the scratch are at
+  most their ledger rows; on native the nine march rows sum to the bound's march
+  exactly, for seven and four stages, on the three kinds and under each absorber
+  scheme.
+- The bound never exceeded what was held, so the check refused no run that fits. The
+  least margin is 1.43, on native's Cartesian grid.
+
+**Ledger rows.**
+
+| Row | Holds | Bytes |
+|---|---|---|
+| `crystal_time_domain` (native) | The power rows, the windows' gates and the frequencies on the device | $8n_t(3+2n_{windows})+n_{windows}n_\omega+8n_\omega$ once a bind plans a time-domain statistic; $8n_\omega$ when only an on-axis statistic is planned; 0 before any bind |
+| `crystal_real_space` (native) | On the axis: the four rows, the power and the weights. At the nodes: the fourth component volume and the chunk's intensity | $64n_\omega+8n_t+16n_{modes}$, and $16n_\omega n_{nodes}+8\,{\rm chunk}\,n_t$ |
+| `crystal_split_transient` (reference) | Under the split scheme, the two arrays an accepted step's finish holds beside the masked state | 64 B per sample on a line or a Cartesian grid; $2\cdot2n_t$ values a column on the plane wave; 0 otherwise |
+
+- On the 9 × 12 grid with three windows ($n_\omega=129$, $n_t=256$, a chunk of 7, 108
+  columns) the two native rows read 19 851 B and 249 280 B.
+- A node statistic also allocates the free route's node partials, 24 B a node, and
+  the on-axis weights add 16 B a column to the host's copies.
+- `crystal_split_transient` against the traced peak of a split finish: 15 832,
+  266 784 and 1 777 528 B traced against rows of 8 192, 132 096 and 891 648 B, so the
+  row is a lower bound by a factor near two (the transforms' own temporaries are not
+  counted); a test holds the peak under 2.25 times the row.
+- The mask diagnostic's pass took a median of 0.46 ms on a 64-column line and 7.9 ms
+  on the 37 × 42 grid, on a machine that was not quiet. Nothing else was timed in
+  this part.
+
+**Size against §6.10.** Across f8b1bbf5..21c1c89e, `git diff --stat` gives +2721 and
+−353 lines in 30 files under `src/solprop` and `native/src`, +337 and −13 in 4 files
+under `native/include`, and +10749 and −401 lines in 32 files under `tests` and
+`native/tests`. These count every line, comments and blank lines included, and are
+not §6.10's count of lines of code; no count of code lines was made for this part.
+
+##### Not done and not covered
+
+- **Refused by name, and until when:**
+  - a resume on native of a run that keeps `absorbed_energy`, which the default
+    statistics do, and the weighted controller: until the remainder of this phase
+    builds them. A file native wrote resumes on `numpy_ref`;
+  - the low-storage march and the phase-plane lattice on native: until a later part
+    of this phase;
+  - a device build: until V-P2 has passed on a device (§6.9);
+  - an envelope grid on native: deferred beyond this proposal (§11);
+  - dense output on the route, on every backend: until the issue of decision 4 is
+    built.
+- **Not covered by this part's evidence:**
+  - The device's memory check end to end on a device.
+  - A statistic that overflows from a finite state (*Findings*, 3).
+  - A column weight that is not uniform: the mask kernel refuses it, and the route's
+    validation admits none.
+  - The cost of the nine statistics a reading: counted in passes, not timed.
+  - Small errors, as in the earlier parts: the bounds are loose against the
+    residuals, most of all the above-band share on a Cartesian grid (*Findings*, 7).
+- **Known and left:**
+  - Two refusals of the mask kernel, of uneven column weights and of a band that is
+    not one interval, raise an argument error and not the backend's refusal.
+  - The frequency step of `on_axis_spectrum` is read from the grid's first two
+    frequencies; a test asserts the grid is uniform.
+  - The six rows are in the medium tier on timings taken on a quiet machine once.
+- **Not run:** Linux and Windows CPU builds and a HIP build of these commits, which
+  run on CI.
+
+##### What later parts inherit
+
+- *A resume on native.* Restoring the account at a load that resumes; with it the
+  default run resumes on native.
+- *The weighted controller on native.*
+- *The low-storage march*, with the account's hook in its finish and the memory
+  bound's 385 B per sample for the reference already in place.
+- *The device qualification.* The device test at the last commit, the device's
+  memory check on a device, and the lifting of the build's refusal.
+- *Dense output*, in its issue: the account at an interpolated plane, which the
+  reference's workspace already forms and no driver run reaches.
+
+##### Questions for the SEP's authors and the maintainers
+
+1. Should Part I be corrected for the departures above: the place of the device's
+   memory check (§11, Q8), HIP in the qualification (§6.9, §7) and the Phase 1 refusal
+   of `"auto"` (§11)?
+2. Is the launch rung's bound to count the length of the energy sum, so that the
+   finely sampled plane does not sit at 0.152 of it (*Findings*, 5)?
+3. Is the launch refusal's estimate to gain a term for the window (*Findings*, 6)?
+4. Is the timing of the two late refusals, at the run's start, accepted (choices 1
+   and 2 of the build)?
 
 ## Part III — History
 
