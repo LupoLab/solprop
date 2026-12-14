@@ -196,12 +196,11 @@ _NATIVE_PENDING: Final[tuple[str, ...]] = (
     "on_axis_spectrum",
     "fwhm_r",
     "beam_radius",
-    "mask_shares",
 )
 """The crystal statistics solprop-native does not run yet, one name a line.
 
-The time-domain statistics, the real-space statistics and the mask shares: each is
-refused by name on the native backend and runs on ``numpy_ref``. A name leaves this
+The time-domain statistics and the real-space statistics: each is refused by name on
+the native backend and runs on ``numpy_ref``. A name leaves this
 list when native runs it; :data:`NATIVE_STATISTICS` follows."""
 
 NATIVE_STATISTICS: Final[tuple[str, ...]] = tuple(
@@ -2092,10 +2091,15 @@ def _native_lacks(
     lacking = _native_statistics_lacking(settings.stats)
     if lacking is not None:
         return lacking
-    if mask_warning is not None:
+    stats = settings.stats
+    asked = default_spec("crystal").names if stats is None else stats.names
+    if mask_warning is not None and "mask_shares" not in asked:
+        # The level reaches the native session once the session has planned its
+        # statistics: its warning reads the mask diagnostic only where mask_shares is
+        # among them.
         return (
-            f"with a mask-share warning level (mask_warning = {mask_warning!r}), "
-            "which reads mask_shares"
+            f"with a mask-share warning level (mask_warning = {mask_warning!r}) and "
+            "statistics without mask_shares, which the warning reads"
         )
     controller = settings.controller
     if controller is not None and controller.weights is not None:

@@ -288,10 +288,10 @@ _CRYSTAL_TIME_DOMAIN: tuple[str, ...] = (
 _CRYSTAL_REAL_SPACE: tuple[str, ...] = ()
 
 
-# The mask's shares: mask_shares, the energy below and above the band and in band off
-# the mask, each over the energy on it, then on it over the total, from the mask's
-# four class sums. Not admitted while its evaluation is not built.
-_CRYSTAL_MASK: tuple[str, ...] = ()
+# The mask's shares: mask_shares, the polarisation's content below and above the band
+# and in band off the mask, each over its content on the mask, then that over the
+# total, from the mask's four class sums (one pass of the source per plane).
+_CRYSTAL_MASK: tuple[str, ...] = ("mask_shares",)
 
 
 ADMITTED_CRYSTAL_STATISTICS: tuple[str, ...] = (

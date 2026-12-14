@@ -195,20 +195,6 @@ def test_a_statistic_the_crystal_route_never_evaluates_is_refused_natively_by_na
         StatisticsPlan(values)
 
 
-def test_a_mask_warning_level_is_refused_by_name_on_native():
-    problem, request = make_crystal_problem("plane_wave")
-    native = NativeBackend(problem, request)
-    try:
-        with pytest.raises(BackendError) as refused:
-            native.bind_crystal_statistics(mask_warning=0.1)
-        text = str(refused.value)
-        assert "mask_warning = 0.1" in text
-        assert "mask_shares" in text
-        assert not native._crystal_statistics_bound  # pyright: ignore[reportPrivateUsage]
-    finally:
-        native.close()
-
-
 def test_binding_no_warning_is_accepted_and_the_session_s_close_forgets_it():
     problem, request = make_crystal_problem("plane_wave")
     native = NativeBackend(problem, request)

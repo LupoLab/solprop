@@ -84,6 +84,7 @@ import numpy as np
 import numpy.typing as npt
 from solprop._interrupts import committing, interruptible
 from solprop._ownership import hold
+from solprop.backends.crystal_statistics import warn_mask_share
 from solprop.backends.events import (
     Eligibility,
     EventBatch,
@@ -535,11 +536,30 @@ class NativeSession:
         self._row_names = tuple(spec.periodic)
         self._spec = spec
         self._row_shapes: dict[str, tuple[int, ...]] = {}
+        # A crystal route's mask diagnostic (solprop SEP 8 section 5.6), as the
+        # reference's workspace takes it (`NumpyWorkspace.stats`): at every observed
+        # plane where mask_shares is asked or a warning level is bound, the level read
+        # at each plane, one warning a run. A level bound before the session starts
+        # adds mask_shares to the plane plan for the warning alone, and the name is
+        # dropped before delivery; with no level and no name no pass runs. Never on
+        # another route, where no level can be bound.
+        self._mask_asked = "mask_shares" in spec.names
+        self._mask_route = crystal_tables_of(problem.route) is not None
+        level_bound = (
+            backend is not None
+            and self._mask_route
+            and backend._crystal_mask_warning is not None  # pyright: ignore[reportPrivateUsage] - the run's own binding
+        )
+        plane_names = tuple(spec.names)
+        if level_bound and not self._mask_asked:
+            plane_names = (*plane_names, "mask_shares")
+        self._mask_diagnosed = "mask_shares" in plane_names
+        self._mask_warned = False
         # The statistics are lowered once, before anything is allocated: plane and
         # periodic rows read the same native implementation of each.
         # The union of the plane and row statistics is lowered once; the rows' plan
         # reads the same lowered inputs.
-        union = tuple(dict.fromkeys((*spec.names, *self._row_names)))
+        union = tuple(dict.fromkeys((*plane_names, *self._row_names)))
         # One set of far-field tables, read by the plan and handed to the backend. A
         # crystal route has none: its regions are read from its own tables (solprop
         # SEP 8 section 6.5), as the reference's statistics read them.
@@ -556,7 +576,7 @@ class NativeSession:
         self._planes = self._records.planes.fixed_positions
         lowering = self._lower(union, grid, modes, profiles)
         self._statistics_tables = lowering.tables
-        self._plane_lowering = lowering.subset(spec.names)
+        self._plane_lowering = lowering.subset(plane_names)
         self._row_lowering = lowering.subset(self._row_names)
         # The attempts since the previous observation, for its summary alone.
         self._plane_norms: list[float] = []
@@ -851,6 +871,7 @@ class NativeSession:
             Across a pending batch, after the terminal event or once closed.
         """
         self._refuse_unbound_statistics()
+        self._refuse_unplanned_mask_level()
         self._announce()
         stop = self._stop
         if stop is not None and stop.is_set():
@@ -949,6 +970,27 @@ class NativeSession:
             "route need NativeBackend.bind_crystal_statistics(mask_warning=...) "
             "first: the crystal entry point states the mask-share warning level, or "
             "None for no warning; SEP 8 Appendix E sets no value"
+        )
+        raise BackendError(msg)
+
+    def _refuse_unplanned_mask_level(self) -> None:
+        """Refuse a mask-share warning level the plane plan cannot serve.
+
+        The plan is formed as the session starts; a level bound after that, on a run
+        whose plan does not hold mask_shares, would warn at no plane: refused by name.
+        Off the crystal route no level is ever bound.
+        """
+        backend = self._backend
+        if backend is None or not self._mask_route or self._mask_diagnosed:
+            return
+        level = backend._crystal_mask_warning  # pyright: ignore[reportPrivateUsage] - the run's own binding
+        if level is None:
+            return
+        msg = (
+            f"a mask-share warning level (mask_warning = {level!r}) bound after this "
+            "native session planned its statistics without mask_shares: the warning "
+            "reads the mask diagnostic at every plane, so bind the level before the "
+            "session starts, or ask for mask_shares"
         )
         raise BackendError(msg)
 
@@ -1627,11 +1669,28 @@ class NativeSession:
     def _plane_stats(self, batch: _core.SessionBatch) -> dict[str, np.ndarray]:
         """Return a batch's plane statistics by name.
 
+        On a crystal route that takes the mask diagnostic, its shares are handed to
+        the mask-share warning first and dropped when mask_shares was not asked.
+
         - Returns: the statistics, empty when the batch carries none.
         """
         if not batch.event.has_stats:
             return {}
-        return self._plane_lowering.unpack(batch.plane_stats[0])
+        values = self._plane_lowering.unpack(batch.plane_stats[0])
+        if self._mask_diagnosed:
+            self._warn_mask(values["mask_shares"], float(batch.event.z))
+            if not self._mask_asked:
+                del values["mask_shares"]
+        return values
+
+    def _warn_mask(self, shares: np.ndarray, z: float) -> None:
+        """Log the mask-share warning at the first plane above the bound level, once a
+        run, as the reference's workspace does; a share that is not finite raises
+        there (``warn_mask_share``), with or without a level, until it has warned."""
+        if self._mask_warned or self._backend is None:
+            return
+        level = self._backend._crystal_mask_warning  # pyright: ignore[reportPrivateUsage] - the run's own binding
+        self._mask_warned = warn_mask_share(shares, level, z=z)
 
     def _chunk_rows(self, batch: _core.SessionBatch) -> StepStats:
         """Return a batch's chunk of periodic rows, its steps indexing the chunk."""

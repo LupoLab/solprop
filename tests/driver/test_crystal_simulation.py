@@ -523,15 +523,6 @@ def test_native_refuses_a_statistic_that_waits_by_name(request):
 
 
 @pytest.mark.usefixtures("no_tables")
-def test_native_refuses_a_stated_mask_warning_level():
-    # Stated levels are read through mask_shares, which native does not compute yet:
-    # a run with a level would warn at no level, silently.
-    with pytest.raises(DriverError) as refused:
-        _simulation(settings=_native(), mask_warning=1e-3)
-    _assert_native_refusal(refused, "mask_warning = 0.001", "mask_shares")
-
-
-@pytest.mark.usefixtures("no_tables")
 def test_native_refuses_an_envelope_grid():
     grid = EnvelopeGrid.from_limits(LENGTH, WAVELENGTH, (5e-7, 2e-6), 1e-13, thg=True)
     with pytest.raises(DriverError) as refused:
@@ -750,7 +741,6 @@ _ONE_WAITS = "a statistic that waits"
         (_ENVELOPE, {"stats": _ONE_WAITS}, None, "on an EnvelopeGrid"),
         (GRID, {"stats": _DEFAULT_WAITS}, 1e-3, "with the default statistics"),
         (GRID, {"stats": _ONE_WAITS}, 1e-3, "statistics it lacks: {waiting}"),
-        (GRID, _WEIGHTED, 1e-3, "mask_warning = 0.001"),
         (
             GRID,
             {**_WEIGHTED, "integrator": LowStorageRungeKutta()},
@@ -763,7 +753,6 @@ _ONE_WAITS = "a statistic that waits"
         "envelope-named-statistic",
         "default-statistics-level",
         "named-statistic-level",
-        "level-weights",
         "weights-low-storage",
     ],
 )
@@ -848,10 +837,6 @@ def test_native_assigned_later_meets_the_same_checks():
         assert simulation.settings.backend == "native"
         simulation.settings = _settings(backend="native")
         assert simulation.settings.backend == "native"
-    stated = _simulation("line", settings=_native(backend="numpy_ref"))
-    with pytest.raises(DriverError) as refused:
-        stated.settings = _native()
-    _assert_native_refusal(refused, "mask_warning = 0.001")
     admitted = _simulation(
         "line", settings=_native(backend="numpy_ref"), mask_warning=None
     )

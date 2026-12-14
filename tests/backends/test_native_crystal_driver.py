@@ -618,15 +618,3 @@ def test_an_invalid_warning_level_is_refused_as_the_reference_refuses_it(level: 
         texts.append(str(refused.value))
     assert texts[0] == texts[1]
     assert "must be finite and positive" in texts[1]
-
-
-def test_a_valid_level_is_refused_by_name_on_native():
-    """A finite positive level is native's own refusal: it runs no mask-share
-    warning."""
-    problem, request = _line_request()
-    native = NativeBackend(problem, request)
-    try:
-        with pytest.raises(BackendError, match=r"mask_warning = 0\.001.*mask_shares"):
-            native.bind_crystal_statistics(mask_warning=1e-3)
-    finally:
-        native.close()
