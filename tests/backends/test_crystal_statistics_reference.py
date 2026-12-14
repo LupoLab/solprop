@@ -190,6 +190,85 @@ def test_every_rung_s_guard_holds_on_the_reference_or_is_declared(row: Row):
         assert guard > DETECTION, f"{rung}: the guard is {guard:.3g} bounds"
 
 
+def _cuts(row: Row) -> dict[str, Row]:
+    """The row uncut and in each cut a native build with one feature runs: the
+    whole-plane statistics without the monitor, ``analytic_flux`` with the row's
+    monitor, the account without the monitor (each the names the row asks for)."""
+    asked = rows.case_of(row).stats
+    return {
+        "uncut": row,
+        "whole plane": rows.cut(
+            row,
+            stats=tuple(name for name in asked if name in rows.WHOLE_PLANE),
+            monitor=False,
+        ),
+        "flux": rows.cut(
+            row, stats=tuple(name for name in asked if name == "analytic_flux")
+        ),
+        "account": rows.cut(
+            row,
+            stats=tuple(name for name in asked if name == "absorbed_energy"),
+            monitor=False,
+        ),
+    }
+
+
+def _checked():
+    return [
+        pytest.param(one, id=f"{row.id} {name}")
+        for row in STATISTICS_ROWS
+        for name, one in _cuts(row).items()
+    ]
+
+
+@pytest.mark.medium
+@pytest.mark.parametrize("row", _checked())
+def test_every_statistics_row_and_cut_passes_the_ladder_on_the_reference(row: Row):
+    """``parity_ladder.check`` with the reference on both sides, at every rung the
+    row or its cut declares: the guards, every statistic by its rule (those exactly
+    zero at the launch included, by their absolute bound) and every field.
+
+    Medium: each is a ladder run of its row, built afresh (0.13 to 1.6 s on the
+    fast rows, 3 to 7 s on the medium ones, measured serially)."""
+    readings = parity_ladder.check(NumpyRefBackend, row)
+    assert {reading.rung.split()[0] for reading in readings} >= set(row.rungs) - {
+        "launch"
+    }
+
+
+@pytest.mark.medium
+def test_a_statistic_zero_at_the_launch_is_still_compared():
+    """The account is exactly zero at the launch on the reference; a backend reading
+    twice its absolute bound there fails ``check`` at that statistic."""
+    (row,) = [
+        one for one in STATISTICS_ROWS if one.id == "crystal line collar statistics"
+    ]
+    account = rows.cut(row, stats=("absorbed_energy",), monitor=False)
+    built = account.build()
+    assert not np.any(
+        parity_ladder.reference(built, "launch", account)["absorbed_energy"]
+    )
+    bound = rows.statistic_rule(
+        built, "absorbed_energy", account.rungs["launch"](built)
+    ).bound
+    original = parity_ladder.RUNGS["launch"]
+
+    class Planted(NumpyRefBackend):
+        pass
+
+    def planted(backend_class, built, row):
+        found = dict(original(backend_class, built, row))
+        if backend_class is Planted:
+            found["absorbed_energy"] = np.array([2.0 * bound, 0.0])
+        return found
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setitem(parity_ladder.RUNGS, "launch", planted)
+        with pytest.raises(AssertionError, match="launch absorbed_energy"):
+            parity_ladder.check(Planted, account)
+        parity_ladder.check(NumpyRefBackend, account)
+
+
 def _asks(name: str):
     return lambda row, case: name in case.stats
 

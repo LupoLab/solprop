@@ -814,8 +814,10 @@ def _check(native_class: type, row: Row) -> list[Reading]:
                     "that dropped the term could pass"
                     + ("" if lowered is None else f" (lowered: {lowered.reason})")
                 )
-        measured = disagreement(_field(ours), _field(theirs), row.metric, scale)
-        readings.append(Reading(rung, measured, bound, guard))
+        # a statistic exactly zero at the launch is held by its absolute rule alone
+        if (compared := _launch_compared(row, built, rung, (ours, theirs))) is not None:
+            measured = disagreement(*compared, row.metric, scale)
+            readings.append(Reading(rung, measured, bound, guard))
     readings += _named_statistics(row, built, observed)
     readings += _every_statistic(row, built, observed, field_bounds)
     failures += [
@@ -843,6 +845,38 @@ def _named_statistics(
         assert expected > 0, f"{name}: the reference's statistic is not positive"
         readings.append(Reading(name, abs(found - expected), bound_of(built)))
     return readings
+
+
+def _launch_compared(
+    row: Row, built: Built, rung: str, pair: tuple[Any, Any]
+) -> tuple[Any, Any] | None:
+    """Return what a rung's field comparison reads: its two fields, as they are, but
+    at the ``launch`` rung of a row comparing every statistic.
+
+    There the rung's output is the launch's statistics. One that is exactly zero on
+    the reference and whose rule is absolute (an account before any step, a share
+    inside its box) is held by that rule alone, :func:`_every_statistic`, against a
+    positive bound, so native must still reproduce the zero within it; the field
+    comparison, which refuses a zero reference (:func:`disagreement`), leaves it out,
+    and ``None`` is returned when nothing is left. Anything else is compared exactly
+    as before: a comparison this changes is one that refused the row outright.
+    """
+    ours, theirs = (_field(one) for one in pair)
+    if rung != "launch" or row.every_statistic is None:
+        return ours, theirs
+    assert isinstance(ours, Mapping) and isinstance(theirs, Mapping)
+    held = {
+        name
+        for name, value in theirs.items()
+        if not np.any(np.asarray(value))
+        and row.every_statistic(built, name, row.rungs[rung](built)).absolute
+    }
+    if not held:
+        return ours, theirs
+    kept = [name for name in theirs if name not in held]
+    if not kept:
+        return None
+    return {name: ours[name] for name in kept}, {name: theirs[name] for name in kept}
 
 
 def _every_statistic(
