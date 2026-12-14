@@ -552,6 +552,24 @@ def test_a_device_build_refuses_the_route_for_a_user():
         _run(_simulation(_case(LINE), "native"))
 
 
+def test_a_device_build_s_refusal_names_the_remedies_a_user_can_take(monkeypatch):
+    """Any build taken for a device build (its device test answering so): a run
+    through the driver stops at its start with the refusal, which names the remedies
+    a user with that build alone can take: a CPU build of solprop-native, or
+    ``backend='numpy_ref'``, which then runs the same simulation."""
+    native_backend = pytest.importorskip("solprop_native.backend")
+    monkeypatch.setattr(native_backend, "_on_device", lambda: True)
+    simulation = _simulation(_case(LINE), "native")
+    with pytest.raises(BackendError, match="does not run a device build") as error:
+        _run(simulation)
+    flat = " ".join(str(error.value).split())
+    assert "a CPU build of solprop-native" in flat
+    assert "backend='numpy_ref'" in flat
+    simulation.settings = dataclasses.replace(simulation.settings, backend="numpy_ref")
+    # The launch plane and the one saved plane, at the crystal's end.
+    assert _run(simulation).n_saved == 2
+
+
 # -- the warning level, bound before the statistics ---------------------------------
 
 

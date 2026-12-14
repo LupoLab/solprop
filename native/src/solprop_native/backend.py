@@ -1288,9 +1288,11 @@ def _refuse_crystal_route(
 
     solprop SEP 8 section 11: a field grid's Runge-Kutta march on a CPU build, with the
     unweighted error norm; the absorbers (a SpatialAbsorber's collar, a
-    TemporalAbsorber under either scheme) run, a split's crossing limit passing no
-    occupancy (`_setup`). A request's dense output, lattice, monitor and statistics are
-    refused where it is lowered (`_lowering.crystal_refusal`) and by the session.
+    TemporalAbsorber under either scheme) run, a split's crossing limit with the split
+    collar's occupancy (`_setup`). What a request asks beyond that (dense output, a
+    lattice, a monitor the reference does not admit, statistics outside the admitted
+    set, a resumed account) is refused where it is lowered (`_lowering.crystal_refusal`)
+    and by the session.
     """
     integrator = stepper.integrator
     envelope, multistep = _crystal_shared_refusals(problem, integrator)
@@ -1299,8 +1301,8 @@ def _refuse_crystal_route(
         (
             _on_device() and not _CRYSTAL_ON_DEVICE,
             "a device build (this build is "
-            f"{str(_build_facts().info['device_backend']).upper()}): it runs on the "
-            "CPU build",
+            f"{str(_build_facts().info['device_backend']).upper()}): install a CPU "
+            "build of solprop-native, or give backend='numpy_ref'",
         ),
         multistep,
         (
