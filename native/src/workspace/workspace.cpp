@@ -273,11 +273,6 @@ void Workspace::refuse_crystal_statistics(const RunStart& start) const {
       Stat::beam_spectrum,   Stat::spectral_flux,        Stat::branch_spectrum,
       Stat::region_spectrum, Stat::product_margin_share, Stat::absorbed_power,
       Stat::analytic_flux,   Stat::absorbed_energy};
-  // The whole-plane statistics, not evaluated on the route.
-  constexpr std::array whole_plane{
-      Stat::energy,          Stat::branch_energy,        Stat::energy_window,
-      Stat::beam_spectrum,   Stat::spectral_flux,        Stat::branch_spectrum,
-      Stat::region_spectrum, Stat::product_margin_share, Stat::absorbed_power};
   for (const auto* plan : plans_of(start)) {
     if (plan == nullptr)
       continue;
@@ -285,8 +280,6 @@ void Workspace::refuse_crystal_statistics(const RunStart& start) const {
       refuse_on_crystal("a statistics plan of another route");
     for (const auto id : plan->outputs) {
       if (std::ranges::find(route_statistics, id) == route_statistics.end())
-        refuse_on_crystal(statistic_feature(id));
-      if (std::ranges::find(whole_plane, id) != whole_plane.end())
         refuse_on_crystal(statistic_feature(id));
     }
   }

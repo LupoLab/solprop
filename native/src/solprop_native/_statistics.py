@@ -246,7 +246,17 @@ zero-dispersion wavelength, and the energy each channel holds in its own edge ba
 # energy_window, beam_spectrum, spectral_flux, branch_spectrum, region_spectrum,
 # product_margin_share and absorbed_power, from the plan's bin weights, spectral
 # density, windows, regions and the problem's crystal tables.
-_CRYSTAL_WHOLE_PLANE: tuple[str, ...] = ()
+_CRYSTAL_WHOLE_PLANE: tuple[str, ...] = (
+    "energy",
+    "branch_energy",
+    "energy_window",
+    "beam_spectrum",
+    "spectral_flux",
+    "branch_spectrum",
+    "region_spectrum",
+    "product_margin_share",
+    "absorbed_power",
+)
 
 
 # The boundary monitor's statistic: analytic_flux, epsilon_0 c times the largest

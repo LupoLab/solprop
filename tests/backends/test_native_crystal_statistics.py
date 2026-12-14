@@ -10,27 +10,39 @@ with a row's launch, it is the reference's ``crystal_energy`` of the reference's
 both oversamplings: within the energy's movement under the load's field bound, widened
 by the rounding of a sum over every sample (``gamma(n_columns n_omega)``).
 
-**The refusals** (section 11). Each whole-plane statistic the route does not evaluate
-on native is refused by name where the request is lowered and, with those refusals
-bypassed, by the workspace at the run's start; a statistic outside the route's set is
-refused natively by the plan's own check. A mask-share warning level is refused by
-name (it needs ``mask_shares``); no level is bound, and a session's close forgets the
-binding. A crystal line forms no far-field tables: its regions are the route's own.
+**The whole-plane statistics** (section 6.5): ``branch_energy``, ``energy_window``,
+``beam_spectrum``, ``spectral_flux``, ``branch_spectrum``, ``region_spectrum``,
+``product_margin_share`` and ``absorbed_power``, finished on the host from the state's
+whole-plane sums, are the reference's on every statistics row at its launch and after
+its steps, within ``statistic_rule``'s bound; their shapes are the catalogue's; the
+energy alone takes no pass of the sums; the evanescent channel reads exactly zero on a
+masked state; a crystal line's region whose ``q_y`` interval excludes zero reads
+exactly zero, with no far-field tables formed.
+
+**The refusals** (section 11). A statistic of the route that native does not evaluate
+yet is refused by name where the request is lowered; a statistic outside the route's
+set is refused natively by the plan's own check. A mask-share warning level is refused
+by name (it needs ``mask_shares``); no level is bound, and a session's close forgets
+the binding.
 """
 
+import dataclasses
 import re
 from typing import Any
 
 import numpy as np
 import pytest
 
+import parity_ladder
 from backends import crystal_rows, crystal_statistics_rows
-from backends.crystal_cases import make_crystal_problem
+from backends.crystal_cases import GRID, make_crystal_problem
+from backends.crystal_statistics_rows import WHOLE_PLANE
 from backends.spatial_cases import make_problem
 from bounds import gamma
 from parity_ladder import Row
-from sessions.runs import load_native, run
+from sessions.runs import load_native, run, to_planes
 from solprop.backends.crystal_statistics import crystal_energy
+from solprop.backends.numpy_ref import NumpyRefBackend
 from solprop.backends.spatial import FarFieldTables
 from solprop.constants import EPS0, C
 from solprop.exceptions import BackendError, ProcessingError
@@ -39,6 +51,7 @@ from solprop.grid import FieldGrid, FreeGrid
 from solprop.pulses import GaussianPulse, SpatialPulse
 from solprop.spatial import SpatialMedium
 from solprop.stats import StatsSpec
+from solprop.stats.catalogue import CATALOGUE, CRYSTAL_SHAPES
 from solprop.translate.routes import crystal_tables_of
 
 solprop_native = pytest.importorskip("solprop_native")
@@ -138,24 +151,21 @@ def _asking(name: str) -> StatsSpec:
 
 
 @pytest.mark.parametrize("name", crystal_statistics_rows.WHOLE_PLANE)
-def test_the_whole_plane_statistics_are_refused_by_name_until_built(
-    name: str, monkeypatch
-):
+def test_each_whole_plane_statistic_is_lowered_and_run_by_name(name: str):
+    """Each whole-plane statistic passes the lowering's and the session's checks and
+    runs on native, its value read at every observed plane."""
     problem, request = make_crystal_problem("plane_wave")
     asked = request.for_run(stats=_asking(name))
-    reason = lowering.crystal_refusal(problem, asked)
-    assert reason is not None
-    assert reason.startswith(
-        f"solprop-native's crystal route does not run statistics ('{name}',)"
-    )
-    assert native_session.refusal(problem, asked) == reason
-    _bypassed(monkeypatch)
-    native = NativeBackend(problem, request)
+    assert lowering.crystal_refusal(problem, asked) is None
+    assert native_session.refusal(problem, asked) is None
+    native = NativeBackend(problem, asked)
     try:
-        with _refused_natively(re.escape(f"the statistic `{name}` {NATIVE}")):
-            run(native, problem, asked)
+        native.bind_crystal_statistics(mask_warning=None)
+        result = run(native, problem, asked)
     finally:
         native.close()
+    assert result.observations
+    assert all(name in one.stats for one in result.observations)
 
 
 def test_a_statistic_the_crystal_route_never_evaluates_is_refused_natively_by_name(
@@ -241,9 +251,11 @@ def test_a_crystal_line_forms_no_far_field_tables(monkeypatch):
 
     A region whose ``q_y`` interval excludes zero holds no column of a line, which the
     far-field tables refuse (``ProcessingError``); on the crystal route it is the
-    route's own region and selects nothing. Native forms no tables either: the backend
-    refuses the statistic by name, and with the refusals bypassed the run reaches the
-    workspace's own refusal of it, the plan lowered with no apertures.
+    route's own region and selects nothing. Native forms no tables either: the plan
+    is lowered with no apertures and the run's ``region_spectrum`` is exactly zero,
+    as the reference's. Exactly, on any platform: every column of a line stores
+    ``q_y = 0.0 - 0.0 = 0.0`` (asserted), which ``1 <= q_y`` excludes, so the region's
+    sum adds no term to its ``0.0`` and ``K density 0.0`` is ``0.0``.
     """
     problem, request = make_crystal_problem("line")
     spec = StatsSpec(
@@ -251,9 +263,13 @@ def test_a_crystal_line_forms_no_far_field_tables(monkeypatch):
         spectral_regions=np.array([[-np.inf, np.inf, 1.0, 2.0]]),
     )
     asked = request.for_run(stats=spec)
-    # Premise: the far-field tables refuse this region on this line.
+    # Premises: the far-field tables refuse this region on this line, and the line's
+    # every stored q_y is exactly zero.
     with pytest.raises(ProcessingError, match="excludes zero"):
         FarFieldTables(problem, spec)
+    tables = crystal_tables_of(problem.route)
+    assert tables is not None
+    assert np.all(np.asarray(tables.q)[:, 1] == 0.0)
     formed: list[object] = []
 
     def spy(*args: Any) -> FarFieldTables:
@@ -271,16 +287,11 @@ def test_a_crystal_line_forms_no_far_field_tables(monkeypatch):
         return lowering_
 
     monkeypatch.setattr(native_session, "lower", lower)
-    with pytest.raises(
-        BackendError, match=re.escape("statistics ('region_spectrum',)")
-    ):
-        NativeBackend(problem, asked)
-    _bypassed(monkeypatch)
     native = NativeBackend(problem, asked)
     try:
         assert native._far_field is None  # pyright: ignore[reportPrivateUsage]
-        with _refused_natively(re.escape(f"the statistic `region_spectrum` {NATIVE}")):
-            run(native, problem, asked)
+        native.bind_crystal_statistics(mask_warning=None)
+        ours = run(native, problem, asked)
     finally:
         native.close()
     assert formed == []
@@ -288,6 +299,20 @@ def test_a_crystal_line_forms_no_far_field_tables(monkeypatch):
     assert apertures is None
     assert np.asarray(values["apertures"]).size == 0
     np.testing.assert_array_equal(values["regions"], spec.spectral_regions)
+    reference = NumpyRefBackend(problem, asked, grid=GRID)
+    try:
+        reference.bind_crystal_statistics(mask_warning=None)
+        theirs = run(reference, problem, asked)
+    finally:
+        reference.close()
+    n_omega = problem.shape[-1]
+    assert len(ours.observations) == len(theirs.observations) >= 2
+    for mine, their in zip(ours.observations, theirs.observations, strict=True):
+        found = np.asarray(mine.stats["region_spectrum"])
+        expected = np.asarray(their.stats["region_spectrum"])
+        assert found.shape == expected.shape == (1, n_omega)
+        assert np.all(expected == 0.0)
+        assert np.all(found == 0.0)
 
 
 @pytest.mark.parametrize("kind", ["plane_wave", "line", "cartesian"])
@@ -302,3 +327,173 @@ def test_the_session_s_own_check_admits_every_statistic_of_the_route(kind: str):
         spectral_regions=np.asarray(crystal_statistics_rows.REGIONS),
     )
     assert native_session._statistics_refusal(problem, spec) is None  # pyright: ignore[reportPrivateUsage]
+
+
+# -- the whole-plane statistics against the reference ---------------------------------
+
+
+def _whole_plane_cuts() -> list[object]:
+    """Every statistics row cut to the whole-plane statistics it asks for, without its
+    monitor: the rows run on a build with these statistics alone."""
+    cuts = []
+    for row in crystal_statistics_rows.statistics_rows():
+        asked = crystal_statistics_rows.case_of(row).stats
+        cut = crystal_statistics_rows.cut(
+            row,
+            stats=tuple(name for name in asked if name in WHOLE_PLANE),
+            monitor=False,
+        )
+        cuts.append(pytest.param(cut, id=row.id))
+    return cuts
+
+
+@pytest.mark.medium
+@pytest.mark.parametrize("row", _whole_plane_cuts())
+def test_each_whole_plane_statistic_is_the_reference_s_at_the_launch_and_after_the_steps(  # noqa: E501 - the name is the claim
+    row: Row,
+):
+    """``parity_ladder.check`` of native against the reference on the row's ``launch``
+    and ``steps`` rungs: every whole-plane statistic it asks for within its rule's
+    bound (``statistic_rule``: the energy form on the statistic's samples under the
+    rung's field bound, plus the rounding of its sums), and the field rungs and the
+    guard as the row declares them.
+
+    Medium: a ladder run of the row on both backends (seconds on the 9 x 12 and 20 x
+    22 planes)."""
+    readings = parity_ladder.check(NativeBackend, row)
+    compared = {reading.rung for reading in readings}
+    asked = crystal_statistics_rows.case_of(row).stats
+    assert asked
+    assert {f"{rung} {name}" for rung in ("launch", "steps") for name in asked} <= (
+        compared
+    )
+
+
+def test_energy_alone_takes_the_energy_reduction_only():
+    """With ``energy`` alone the plan reads the state's energy reduction and no pass of
+    the whole-plane sums (the reference's own shortcut); with another whole-plane
+    statistic beside it, one pass a plane."""
+    problem, request = make_crystal_problem("line")
+    counts = []
+    for names in (("energy",), ("energy", "branch_energy")):
+        asked = request.for_run(stats=StatsSpec(names=names))
+        native = NativeBackend(problem, asked)
+        try:
+            native.bind_crystal_statistics(mask_warning=None)
+            result = run(native, problem, asked)
+            passes = _testing.crystal_counters(native._workspace)["sums"]  # pyright: ignore[reportPrivateUsage]
+        finally:
+            native.close()
+        counts.append((passes, len(result.observations)))
+    (alone, _), (beside, planes) = counts
+    assert planes >= 2
+    assert alone == 0
+    assert beside == planes
+
+
+def test_the_evanescent_channel_is_exactly_zero_at_every_plane():
+    """On the cutoff line, whose in-band samples off the sample mask hold no content:
+    the state is masked to the sample mask at its load and at every step's finish,
+    each capped sample is then exactly ``0``, so every term of the capped sum is
+    ``w_c w_b 0 = 0`` and ``K 2 alpha_E 0`` is ``0.0`` on any platform. Read at every
+    edge of the schedule."""
+    (row,) = [
+        one
+        for one in crystal_statistics_rows.statistics_rows()
+        if one.id == "crystal cutoff line temporal split statistics"
+    ]
+    built = crystal_statistics_rows.cut(
+        row, stats=("energy", "absorbed_power"), monitor=False
+    ).build()
+    tables = crystal_tables_of(built.problem.route)
+    assert tables is not None
+    capped = ~np.asarray(tables.admitted) & np.asarray(built.grid.active_mask)
+    assert np.count_nonzero(capped) > 0
+    schedule = built.run_request.stepper.schedule
+    assert schedule is not None
+    edges = [float(edge) for edge in schedule.edges[1:]]
+    every = to_planes(built.run_request, edges)
+    backend_ = parity_ladder._backend(  # pyright: ignore[reportPrivateUsage]
+        NativeBackend, dataclasses.replace(built, run_request=every), every
+    )
+    result = run(backend_, built.problem, every, owns=True)
+    channels = [float(one.stats["absorbed_power"][2]) for one in result.observations]
+    assert len(channels) == 1 + len(edges)
+    assert all(channel == 0.0 for channel in channels)
+
+
+WAITING = (
+    "peak_power",
+    "peak_power_window",
+    "peak_power_total",
+    "peak_intensity",
+    "on_axis_intensity",
+    "on_axis_spectrum",
+    "fwhm_r",
+    "beam_radius",
+    "mask_shares",
+)
+"""The crystal route's statistics native does not evaluate yet."""
+
+
+@pytest.mark.parametrize("name", WAITING)
+def test_a_statistic_that_waits_is_refused_by_name(name: str):
+    """In a plan otherwise of the whole-plane statistics, on the crystal line, the
+    statistic native does not evaluate is refused by name, alone: the lowering's
+    reason and the backend's error name it and none of the admitted ones."""
+    problem, request = make_crystal_problem("line")
+    spec = StatsSpec(
+        names=(*WHOLE_PLANE, name),
+        energy_windows=np.asarray(crystal_statistics_rows.WINDOWS),
+        spectral_regions=np.asarray(crystal_statistics_rows.REGIONS),
+    )
+    asked = request.for_run(stats=spec)
+    admitted = native_statistics.ADMITTED_CRYSTAL_STATISTICS
+    assert set(WHOLE_PLANE) <= set(admitted)
+    expected = (
+        f"solprop-native's crystal route does not run statistics ('{name}',) (it "
+        f"evaluates {admitted!r})"
+    )
+    assert lowering.crystal_refusal(problem, asked) == expected
+    with pytest.raises(BackendError) as refused:
+        NativeBackend(problem, asked)
+    assert expected in str(refused.value)
+
+
+def _shape(name: str, n_windows: int, n_omega: int, n_regions: int) -> tuple[int, ...]:
+    """The catalogue's shape of a crystal statistic, read from its text."""
+    text = CRYSTAL_SHAPES.get(name, CATALOGUE[name].shape)
+    sizes = {"n_windows": n_windows, "n_omega": n_omega, "n_regions": n_regions}
+    axes = [axis.strip() for axis in text.strip("()").split(",") if axis.strip()]
+    return tuple(sizes[axis] if axis in sizes else int(axis) for axis in axes)
+
+
+@pytest.mark.parametrize("count", [1, 2, 3])
+def test_the_shapes_are_the_catalogue_s(count: int):
+    """Each whole-plane statistic unpacks to ``CRYSTAL_SHAPES``' shape (the
+    catalogue's where the route keeps it), with one, two and three windows and
+    regions, and to the reference's at every plane."""
+    regions = (*crystal_statistics_rows.REGIONS, (-np.inf, np.inf, -np.inf, np.inf))
+    problem, request = make_crystal_problem("line")
+    spec = StatsSpec(
+        names=WHOLE_PLANE,
+        energy_windows=np.asarray(crystal_statistics_rows.WINDOWS[:count]),
+        spectral_regions=np.asarray(regions[:count]),
+    )
+    asked = request.for_run(stats=spec)
+    results = []
+    for backend_class in (NativeBackend, NumpyRefBackend):
+        one = backend_class(problem, asked, grid=GRID)
+        try:
+            one.bind_crystal_statistics(mask_warning=None)
+            results.append(run(one, problem, asked))
+        finally:
+            one.close()
+    ours, theirs = results
+    n_omega = problem.shape[-1]
+    assert len(ours.observations) == len(theirs.observations) >= 2
+    for mine, their in zip(ours.observations, theirs.observations, strict=True):
+        for name in WHOLE_PLANE:
+            shape = _shape(name, count, n_omega, count)
+            assert np.shape(mine.stats[name]) == shape, name
+            assert np.shape(their.stats[name]) == shape, name

@@ -16,6 +16,7 @@
 #include <array>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <vector>
 
@@ -28,6 +29,9 @@
 namespace solprop_native::statistics {
 
 namespace {
+
+/** The state's two branches a column, flat column `mode * 2 + branch`. */
+constexpr std::size_t kBranches = 2;
 
 /** The sums a plan's whole-plane statistics are finished from. */
 std::uint64_t sum_parts(const Plan& plan) {
@@ -78,14 +82,119 @@ bool evaluated(const Stat stat) {
   }
 }
 
-/** One of the eight whole-plane statistics finished from the state's sums, formed once
-    an evaluation. */
+/** `K density x` for each of `values`: a spectrum's bins, `K density` formed first
+    (solprop's `conversion * density * row`, the density one value at every bin). */
+std::vector<double> spectrum(const double factor, const double density,
+                             const std::span<const double> values) {
+  std::vector<double> scaled(values.size());
+  const double prefactor = factor * density;
+  for (std::size_t index = 0; index < values.size(); ++index)
+    scaled[index] = prefactor * values[index];
+  return scaled;
+}
+
+/** One of the eight whole-plane statistics, finished from the state's sums (formed
+    once an evaluation) in solprop's order of operations (`crystal_statistics.py`'s
+    `_whole_plane`, `_product_margin_share` and `_absorbed_power`). `branches` is `(2,
+    n_omega)` `sum_c w_c |a|^2`, `columns` `(n_modes, 2)` `w_c sum_b w_b |a|^2`, no
+    sum carrying `K`, which is applied here once. */
 std::vector<double> whole_plane(GeneralState& state, const Plan& plan, const Stat stat,
                                 std::optional<CrystalSums>& sums) {
   if (!sums)
     sums = state.crystal_sums(sum_parts(plan), plan.bin_weights, plan.regions);
-  refuse<std::logic_error>("the crystal route's statistic `", statistic_name(stat),
-                           "` is not finished from its sums");
+  const auto& branches = sums->branches;
+  const auto& columns = sums->columns;
+  const auto& weights = plan.bin_weights;
+  const double factor = plan.intensity_factor;
+  const std::size_t n_omega = plan.n_omega;
+  const std::size_t n_modes = columns.size() / kBranches;
+  // `sum_j branches[j, b]`, each bin's two branches.
+  const auto both = [&](const std::size_t bin) {
+    return branches[bin] + branches[n_omega + bin];
+  };
+  switch (stat) {
+  case Stat::branch_energy: {
+    // `K (branches @ w_b)`.
+    std::vector<double> values(kBranches);
+    for (std::size_t branch = 0; branch < kBranches; ++branch) {
+      double sum = 0.0;
+      for (std::size_t bin = 0; bin < n_omega; ++bin)
+        sum += branches[branch * n_omega + bin] * weights[bin];
+      values[branch] = factor * sum;
+    }
+    return values;
+  }
+  case Stat::energy_window: {
+    // `K sum_b branches[j, b] gate[k, b] w_b`, the gate half-open, `lo <= omega < hi`
+    // on the grid's stored frequencies; `(n_windows, 2)`, window-major.
+    const auto omega = state.crystal_tables().omega;
+    const std::size_t n_windows = plan.windows.size() / 2;
+    std::vector<double> values(n_windows * kBranches);
+    for (std::size_t window = 0; window < n_windows; ++window) {
+      const double lo = plan.windows[2 * window];
+      const double hi = plan.windows[2 * window + 1];
+      for (std::size_t branch = 0; branch < kBranches; ++branch) {
+        double sum = 0.0;
+        for (std::size_t bin = 0; bin < n_omega; ++bin)
+          if (omega[bin] >= lo && omega[bin] < hi)
+            sum += branches[branch * n_omega + bin] * weights[bin];
+        values[window * kBranches + branch] = factor * sum;
+      }
+    }
+    return values;
+  }
+  case Stat::beam_spectrum:
+  case Stat::spectral_flux: {
+    // `K density sum_j branches`; the flux is the same row.
+    std::vector<double> summed(n_omega);
+    for (std::size_t bin = 0; bin < n_omega; ++bin)
+      summed[bin] = both(bin);
+    return spectrum(factor, plan.spectral_density, summed);
+  }
+  case Stat::branch_spectrum:
+    return spectrum(factor, plan.spectral_density, branches);
+  case Stat::region_spectrum:
+    return spectrum(factor, plan.spectral_density, sums->regions);
+  case Stat::product_margin_share: {
+    // Each branch's energy outside the product box over its whole, the whole formed
+    // as the two parts' sum; 0 for a branch that holds none. `K` cancels.
+    const auto box = state.crystal_tables().product_box;
+    std::vector<double> values(kBranches);
+    for (std::size_t branch = 0; branch < kBranches; ++branch) {
+      double inside = 0.0;
+      double outside = 0.0;
+      for (std::size_t mode = 0; mode < n_modes; ++mode) {
+        const double energy = columns[mode * kBranches + branch];
+        if (box[mode] != 0U)
+          inside += energy;
+        else
+          outside += energy;
+      }
+      const double total = inside + outside;
+      values[branch] = total > 0.0 ? outside / total : 0.0;
+    }
+    return values;
+  }
+  case Stat::absorbed_power: {
+    // solprop.spatial.ABSORBED_CHANNELS: the spectral collar `K sum_b (sum_j
+    // branches) (alpha_S w_b)`, the transverse ramp `K sum_c alpha_T[c] sum_j
+    // columns[c, j]`, both power rates; the evanescent cap `K 2 alpha_E capped`, its
+    // field rate twice as a power rate; nothing for the crystal and a user's rate.
+    const auto tables = state.crystal_tables();
+    double spectral = 0.0;
+    for (std::size_t bin = 0; bin < n_omega; ++bin)
+      spectral += both(bin) * (tables.spectral_rate[bin] * weights[bin]);
+    double transverse = 0.0;
+    for (std::size_t mode = 0; mode < n_modes; ++mode)
+      transverse += tables.transverse_rate[mode] *
+                    (columns[mode * kBranches] + columns[mode * kBranches + 1]);
+    return {factor * spectral, factor * transverse,
+            factor * 2.0 * tables.evanescent_rate * sums->capped, 0.0, 0.0};
+  }
+  default:
+    refuse<std::logic_error>("the crystal route's statistic `", statistic_name(stat),
+                             "` is not finished from its sums");
+  }
 }
 
 } // namespace
