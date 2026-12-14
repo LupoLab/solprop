@@ -856,9 +856,15 @@ def test_all_twenty_statistics_and_a_level_take_the_reference_s_adaptive_steps(
     assert our_names == their_names == sorted(CRYSTAL_STATISTICS)
 
 
-TOGETHER_ROWS = (ADAPTIVE_ROW, "crystal cartesian 9x12 statistics")
+TOGETHER_ROWS = (
+    ADAPTIVE_ROW,
+    "crystal cartesian 9x12 statistics",
+    "crystal line driver statistics",
+)
 """The rows all twenty statistics are compared on together: the line with the collar,
-the split, its monitor and the account, and the 9 x 12 plane (two axes)."""
+the split, its monitor and the account, the 9 x 12 plane (two axes), and the line the
+driver builds, whose ``run`` and ``last_plane`` rungs take the twenty through the
+driver."""
 
 
 @pytest.mark.medium
@@ -876,8 +882,8 @@ def test_all_twenty_statistics_together_are_the_reference_s_on_native(
     monitor's rows, the mask sums' transforms), so a statistic that left scratch
     another reads would move a value only here.
 
-    Medium: the 64-column line or the 9 x 12 plane on both backends with every
-    statistic (seconds)."""
+    Medium: the 64-column lines or the 9 x 12 plane on both backends with every
+    statistic (measured 1.6 to 2.9 s a row on a laptop)."""
     row = _statistics_row(row_id)
     cut = rows.cut(row, stats=tuple(sorted(CRYSTAL_STATISTICS)), rungs=tuple(row.rungs))
     together = dataclasses.replace(
