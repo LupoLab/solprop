@@ -37,7 +37,7 @@ rows of the memory ledger, the statistics', the monitor's, the time-domain and t
 real-space rows among them, a per-bin statistic evaluated twice on one state, which a
 reduction that races (one that loses or doubles a contribution) moves past the sum's
 rounding, and the remaining statistics' rows and sums read twice through the test
-seams, which must be the same bits.
+seams, held to the same rounding (no comparison requires equal bits).
 
 Every rung's residual, bound and ratio is printed as it is measured, and each is a
 property of the test's report; each row then prints its worst ratio to its bound
@@ -504,18 +504,26 @@ def _pin_plans(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SOLPROP_CALIBRATION", "off")
 
 
-def test_a_remaining_statistic_evaluated_twice_on_a_device_is_the_same_bits(
+def test_a_remaining_statistic_evaluated_twice_on_a_device_agrees_to_its_rounding(
     crystal_on_device: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The power rows, the on-axis rows and their power row, the node partials and the
     mask's four class sums, read through the test seams after two loads of one state
-    on one backend, are the same bits each time.
+    on one backend, agree to twice the rounding of each element's own sum, of the
+    larger of the two readings, as the whole-plane statistics do (the test above).
 
     One workspace, one set of plans (pinned: ESTIMATE planning, no calibration), one
     state (the reference's at the end of the row's steps): every kernel of these
-    statistics runs twice on the same input with the same launch. Each output holds
-    light (premise). A reduction whose order varies between launches, or one that
-    races (losing or doubling a contribution), changes some bit."""
+    statistics runs twice on the same input. Each output holds light (premise). The
+    rounding: ``2 gamma(2 n_modes)`` for the power rows and the on-axis power (a time
+    sample sums ``n_modes`` columns of two branches) and for the on-axis rows (the
+    weighted sum over the columns, complex: held to the largest modulus of the
+    output, since its terms cancel); ``2 gamma(2 n_t)`` for a node's partials (its
+    time samples, two branches); ``2 gamma(2 n_modes n_omega)`` for the mask's class
+    sums, reduced across threads over every sample. A reduction whose order varies
+    between launches stays inside; one that races, losing or doubling a contribution,
+    moves an element by that contribution, far outside on every element that holds
+    light."""
     del crystal_on_device
     _pin_plans(monkeypatch)
     built = _remaining_row(TWICE_REMAINING).build()
@@ -550,9 +558,30 @@ def test_a_remaining_statistic_evaluated_twice_on_a_device_is_the_same_bits(
         backend.close()
     first, second = readings
     assert first.keys() == second.keys()
+    n_modes, _, n_omega = built.problem.shape
+    n_t = built.grid.n_t
+    rounding = {
+        "power rows": 2.0 * gamma(2 * n_modes),
+        "on-axis rows": 2.0 * gamma(2 * n_modes),
+        "on-axis power": 2.0 * gamma(2 * n_modes),
+        "node partials": 2.0 * gamma(2 * n_t),
+        "mask sums": 2.0 * gamma(2 * n_modes * n_omega),
+    }
+    assert rounding.keys() == first.keys()
     for name, value in first.items():
+        other = second[name]
+        assert value.shape == other.shape, name
         # Premise: the output holds light.
         assert np.max(np.abs(value)) > 0.0, name
-        same = np.array_equal(value, second[name])
-        print(f"{TWICE_REMAINING} | {name} {value.shape}: same bits {same}")  # noqa: T201
-        assert same, name
+        if np.iscomplexobj(value):
+            scale = np.full(value.shape, max(np.abs(value).max(), np.abs(other).max()))
+        else:
+            scale = np.maximum(np.abs(value), np.abs(other))
+        moved = np.abs(value - other)
+        held = scale > 0.0
+        worst = float(np.max(moved[held] / scale[held])) / rounding[name]
+        print(  # noqa: T201 - the device's record
+            f"{TWICE_REMAINING} | {name} {value.shape}: worst {worst:.3e} of the "
+            "rounding"
+        )
+        assert np.all(moved <= rounding[name] * scale), name

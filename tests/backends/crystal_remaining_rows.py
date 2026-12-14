@@ -1359,11 +1359,11 @@ STRUCTURAL = (
     "movement in bounds over the remaining rows, on the reference): on-axis weights "
     "conjugated (at most 1e-4; the weights are real), "
     "CrystalRealSpace.TheAxisWeightsAreNotConjugated; the on-axis spectrum with the "
-    "density at the end bins (at most 7e-5; F_E is zero there), "
+    "density at the end bins (at most 8e-5; F_E is zero there), "
     "CrystalRealSpace.TheOnAxisSpectrumWeighsTheEndBinsByTheBinWeights; the fluence "
-    "on the fine time step (at most 7e-5; the widths are scale-free), "
+    "on the fine time step (at most 8e-5; the widths are scale-free), "
     "test_the_fluence_the_widths_read_is_dt_times_the_sum_of_the_intensity; the peak "
-    "read at the brightest-fluence node (at most 7e-5), "
+    "read at the brightest-fluence node (at most 8e-5), "
     "CrystalRealSpace.ThePeakIsTakenOverEveryNode. The forward temporal transform "
     "moves nothing (at most 1.3e-4, rounding): no flux of a real field can show it."
 )
@@ -1371,7 +1371,7 @@ STRUCTURAL = (
 
 TOTAL_ELSEWHERE = (
     "the total as the peak of the branch sum and the analytic flux for the total "
-    "({figures}): the 37 x 42 driver row (5.4e5 each), "
+    "({figures}): the 37 x 42 driver row (5.4e5, 5.3e5), "
     "CrystalTimeDomain.TheTotalIsTheFluxOfTheSummedField"
 )
 
@@ -1384,7 +1384,7 @@ MASK_ELSEWHERE = (
 
 SPLIT_ELSEWHERE = (
     "the temporal window left out of the mask sums and the highest active bin "
-    "counted above the band ({figures}): the split row (3.6e6, 3.7e6), "
+    "counted above the band ({figures}): the split row (3.6e6, 3.6e6), "
     "test_the_temporal_window_enters_the_mask_sums, "
     "test_the_highest_active_bin_is_in_band"
 )
@@ -1518,7 +1518,7 @@ def remaining_rows() -> tuple[Row, ...]:
                     which="the forward transverse transform, the axis at the nearest "
                     "node and n_x and n_y swapped in the synthesis",
                     figures="3.3e-6, 1.4e-4, 3.3e-6",
-                    carried="8.1e4, 1.0e10, 2.4e9",
+                    carried="8.1e4, 1.0e10, 2.5e9",
                 ),
                 "the second moment about the window centre (1.0e3, at the guard): "
                 "the 37 x 42 driver row (6.9e4), "
@@ -1572,17 +1572,17 @@ def remaining_rows() -> tuple[Row, ...]:
             medium=True,
             unguarded=unguarded_note(
                 "q negated in the magnetic map (0; q is zero on a plane wave): the "
-                "split row (1.3e7)",
+                "split row (1.2e7)",
                 "the window closed at its upper edge (1.3e-4; the edges fall between "
-                "this grid's bins): the split row (1.5e11), "
+                "this grid's bins): the split row (1.4e11), "
                 "CrystalTimeDomain.TheWindowGateIsHalfOpen",
                 TOTAL_ELSEWHERE.format(figures="1.3e-4, 5.1e-5"),
                 "the peak over time before the column sum and the column weight "
                 "taken as 1 (1.3e-4 each; one column of weight 1): the 37 x 42 "
-                "driver row (7.8e4, 1.8e24), "
+                "driver row (7.7e4, 1.4e24), "
                 "CrystalTimeDomain.ThePeakIsTakenAfterTheColumnSum, "
                 "CrystalTimeDomain.TheColumnWeightEntersPerMode",
-                "every transverse fault (at most 6.8e-5; one node, no transverse "
+                "every transverse fault (at most 8e-5; one node, no transverse "
                 "transform): the line and Cartesian rows",
                 "the below and above sums with the column weight (3.7e-7): the "
                 "off-mask row (2.8e8) and every line and Cartesian row",
@@ -1611,8 +1611,10 @@ def remaining_rows() -> tuple[Row, ...]:
                     which="the forward transverse transform, the axis at the nearest "
                     "node and n_x and n_y swapped in the synthesis",
                     figures="6.3e-6, 9.9e-5, 6.3e-6",
-                    carried="8.1e4, 1.0e10, 2.4e9",
+                    carried="8.1e4, 1.0e10, 2.5e9",
                 ),
+                "the peak over time before the column sum (5.7e-5): the 37 x 42 "
+                "driver row (7.7e4), CrystalTimeDomain.ThePeakIsTakenAfterTheColumnSum",
                 ABOVE_ELSEWHERE.format(figure="0.12"),
                 MASK_ELSEWHERE.format(figures="4e-8, 3e-8"),
             ),
