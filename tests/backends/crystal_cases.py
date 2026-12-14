@@ -1065,14 +1065,20 @@ def make_crystal_simulation(case: CrystalVariant) -> Simulation:
     tilt, and no problem is assembled: the branches' energies are the assembled
     Gaussian launch's split, one envelope at :data:`BRANCH_AMPLITUDES`, so each holds
     its amplitude's square's share of the case's energy. An absorber's launch, of
-    other shape, is refused with them.
+    other shape, and the plane wave, which has no beam to place, are refused with
+    them.
     """
     beams = case.displacements is not None or case.tilts is not None
-    if case.cutoff or case.node_rate_peak or case.offset or (beams and case.absorbing):
+    if case.cutoff or case.node_rate_peak or case.offset:
         msg = (
             "make_crystal_simulation builds a beam the driver can launch: no cutoff "
-            "configuration, node_rate_peak or offset, and no absorber's launch with "
-            "the beams' own displacements or tilts"
+            "configuration, node_rate_peak or offset"
+        )
+        raise ValueError(msg)
+    if beams and (case.absorbing or case.kind == "plane_wave"):
+        msg = (
+            "the beams' own displacements or tilts need a Gaussian beam on a line or "
+            "a plane: no absorber's launch and no plane wave"
         )
         raise ValueError(msg)
     grid = case.grid

@@ -45,6 +45,7 @@ import numpy as np
 import parity_ladder
 from backends import crystal_rows
 from backends.crystal_cases import (
+    FINE_CARTESIAN,
     FINE_CARTESIAN_DISPLACEMENTS,
     FINE_CARTESIAN_TILTS,
     FINE_CARTESIAN_WAIST,
@@ -761,7 +762,8 @@ def driver_built(case: CrystalVariant) -> Built:
     driver's own boundary monitor when the variant asks for one (the monitor the
     driver builds at a run under the check ``monitor_check`` names,
     ``Simulation._boundary_monitor``), its
-    grid, the variant's node chunk of seven, and the simulation itself, which the
+    grid, the variant's node chunk (seven unless it states one), and the simulation
+    itself, which the
     ``run`` and ``last_plane`` rungs run. A fresh ``Built`` each call: its readings
     start empty.
     """
@@ -925,10 +927,12 @@ EVANESCENT = (
 
 
 FINE_LAUNCH = (
-    "The launch rung's comparison reads the launch's statistics: energy, summed over "
-    "1554 x 2 x 129 samples, differs by 2.4e-14 of itself there, 0.15 of the rung's "
-    "bound, which counts one evaluation and no sum of that length; every other "
-    "launch statistic is under 1.1e-2 of it, and the later field rungs under 1e-4."
+    "The launch rung compares the launch's statistics against the field bound at no "
+    "step (1.581e-13 relative), which counts one evaluation and no summation: native's "
+    "energy, a sum over 1554 x 2 x 129 samples in another order than the reference's, "
+    "differs from it by 2.409e-14 relative, 0.152 of that bound (a margin of 6.6). "
+    "Every other launch statistic is under 1.1e-2 of it, the later field rungs under "
+    "1e-4."
 )
 """What the 37 x 42 plane's launch rung reads, measured."""
 
@@ -963,20 +967,23 @@ def statistics_row(
     note: tuple[str, ...],
     driver: bool = False,
     medium: bool = False,
+    premises: Callable[[Built], bool] | None = None,
 ) -> Row:
     """Return a statistics row: the field rungs at ``field_bound``, every statistic.
 
     `note` is what the row's own bound note adds to :data:`BOUND_NOTE`: the figures
     measured on it and the faults it cannot see, with the tests that hold them.
+    `premises` replaces the crystal rows' predicate of the case's features
+    (``crystal_rows.premises``, or ``absorber_premises`` with an absorber).
     """
     steps = len(case.step_lengths)
     counts = {"launch": 0, "steps": steps, "run": steps, "last_plane": steps}
-    absorbing = case.absorbing
-    premises = (
-        crystal_rows.absorber_premises(case)
-        if absorbing
-        else crystal_rows.premises(case)
-    )
+    if premises is None:
+        premises = (
+            crystal_rows.absorber_premises(case)
+            if case.absorbing
+            else crystal_rows.premises(case)
+        )
     return Row(
         id=f"crystal {name}",
         why=why,
@@ -1047,7 +1054,12 @@ def fine_cartesian_premises(case: CrystalVariant) -> Callable[[Built], bool]:
     tilts, but the branches in phase (:func:`fine_cartesian`): the oversampling, a
     generic chi(2) tensor and the Kerr term, no ``Re D``, a node chunk that leaves a
     remainder; and the plane's own: ``n_x`` odd and ``n_x n_y`` not a power of two,
-    each beam displaced and tilted, the two apart in both.
+    each beam displaced and tilted, the two apart in both, and the built launch's
+    beams where the case puts them (:func:`fine_cartesian_beams`): each branch's
+    power-weighted mean stored ``q`` within 5 % of its ``-tilt`` on each axis (the
+    tables store ``q = -k``; measured 1.1 % inside on the fast branch) and its fluence
+    centroid at the nodes within a hundredth of a spacing of its displacement
+    (measured 1e-9 um).
     """
 
     def holds(row: Built) -> bool:
@@ -1072,10 +1084,67 @@ def fine_cartesian_premises(case: CrystalVariant) -> Callable[[Built], bool]:
             and all(any(one) for one in (*displacements, *tilts))
             and displacements[0] != displacements[1]
             and tilts[0] != tilts[1]
+            and not fine_cartesian_departures(row, case)
         )
 
     holds.__name__ = "the plane's premises hold"
     return holds
+
+
+def fine_cartesian_beams(
+    built: Built,
+) -> tuple[tuple[np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray]]:
+    """Return each branch's beam on the built 37 x 42 launch: ``(q, centroid)``.
+
+    ``q`` (rad/m) is the branch's power-weighted mean stored ``q``, ``(q_x, q_y)``,
+    over the columns, the power summed over the bins; the tables store ``q = -k``,
+    so a beam tilted to ``k`` has ``q`` near ``-k``. ``centroid`` (m) is the centroid
+    ``(x, y)`` of ``sum_b |a_j|^2`` at the nodes, the columns taken to the nodes by
+    numpy's inverse transform over both axes, ``x`` fastest, the first node at
+    ``(x[0], y[0])`` (the route's synthesis).
+    """
+    tables = crystal_tables_of(built.problem.route)
+    assert tables is not None
+    q = np.asarray(tables.q)
+    launch = np.asarray(built.problem.initial.field0)
+    x, y = np.asarray(FINE_CARTESIAN.x), np.asarray(FINE_CARTESIAN.y)
+    beams = []
+    for branch in (0, 1):
+        amplitudes = launch[:, branch]
+        power = np.sum(np.abs(amplitudes) ** 2, axis=-1)
+        centre = (power[:, None] * q).sum(axis=0) / power.sum()
+        nodes = np.fft.ifft2(amplitudes.reshape(y.size, x.size, -1), axes=(0, 1))
+        fluence = np.sum(np.abs(nodes) ** 2, axis=-1)
+        centroid = np.array(
+            [
+                (fluence * x[None, :]).sum() / fluence.sum(),
+                (fluence * y[:, None]).sum() / fluence.sum(),
+            ]
+        )
+        beams.append((centre, centroid))
+    return beams[0], beams[1]
+
+
+def fine_cartesian_departures(built: Built, case: CrystalVariant) -> list[str]:
+    """Return how the built 37 x 42 launch's beams depart from the case's, by name.
+
+    Empty when each branch's mean ``q`` is within 5 % of ``-tilt`` on each axis and
+    its centroid within a hundredth of a spacing of its displacement
+    (:func:`fine_cartesian_beams`).
+    """
+    assert case.tilts is not None and case.displacements is not None
+    x, y = np.asarray(FINE_CARTESIAN.x), np.asarray(FINE_CARTESIAN.y)
+    spacing = np.array([x[1] - x[0], y[1] - y[0]])
+    departures = []
+    beams = fine_cartesian_beams(built)
+    for branch, (centre, centroid) in enumerate(beams):
+        tilt = -np.asarray(case.tilts[branch])
+        if np.any(np.abs(centre - tilt) > 0.05 * np.abs(tilt)):
+            departures.append(f"branch {branch} mean q {centre} is not near {tilt}")
+        shift = np.asarray(case.displacements[branch])
+        if np.any(np.abs(centroid - shift) > 0.01 * spacing):
+            departures.append(f"branch {branch} centroid {centroid} is not {shift}")
+    return departures
 
 
 @functools.cache
@@ -1126,26 +1195,24 @@ def statistics_rows() -> tuple[Row, ...]:
             switch_off=quadratic,
             driver=True,
         ),
-        dataclasses.replace(
-            statistics_row(
-                _asked(fine_cartesian(), COMPARED_STATISTICS),
-                name="cartesian 37x42 driver statistics",
-                note=(
-                    measured("5e-4", "0.2", "4.1e10"),
-                    FINE_LAUNCH,
-                    END_BINS,
-                    FLUX_END_BIN,
-                ),
-                features="driver, chi(2) and Kerr, two displaced beams tilted apart, "
-                "37 x 42 columns in chunks of 11, two steps",
-                why="On a crystal plane of two transverse axes, sampled finely enough "
-                "for the driver's launch, every statistic is the reference's through "
-                "the driver, its run and its stored last plane.",
-                switch_off=quadratic,
-                driver=True,
-                medium=True,
+        statistics_row(
+            _asked(fine_cartesian(), COMPARED_STATISTICS),
+            name="cartesian 37x42 driver statistics",
+            note=(
+                measured("5e-4", "0.2", "4.1e10"),
+                FINE_LAUNCH,
+                END_BINS,
+                FLUX_END_BIN,
             ),
-            expect={"": fine_cartesian_premises(fine_cartesian())},
+            features="driver, chi(2) and Kerr, two displaced beams tilted apart, "
+            "37 x 42 columns in chunks of 11, two steps",
+            why="On a crystal plane of two transverse axes, sampled finely enough "
+            "for the driver's launch, every statistic is the reference's through "
+            "the driver, its run and its stored last plane.",
+            switch_off=quadratic,
+            driver=True,
+            medium=True,
+            premises=fine_cartesian_premises(fine_cartesian()),
         ),
         statistics_row(
             _asked(crystal_rows.variant("cartesian", "chi2+kerr"), COMPARED_STATISTICS),

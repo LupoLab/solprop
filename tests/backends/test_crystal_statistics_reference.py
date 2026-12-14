@@ -19,7 +19,6 @@ clamp's premises, and the reason the field bound is not read as an energy bound.
 
 import dataclasses
 import math
-import warnings
 
 import numpy as np
 import pytest
@@ -52,7 +51,6 @@ from solprop.exceptions import (
     TranslationError,
 )
 from solprop.fourier import energy_weights
-from solprop.monitor import BoundaryWarning
 from solprop.stats import StatsSpec
 from solprop.stepper import FixedSchedule
 from solprop.translate.routes import crystal_tables_of
@@ -300,10 +298,16 @@ def test_the_branch_energies_differ(row: Row):
 
 
 @pytest.mark.parametrize(
-    "row", _rows(lambda row, case: "region_spectrum" in case.stats and case.tilt[0])
+    "row",
+    _rows(
+        lambda row, case: (
+            "region_spectrum" in case.stats and bool(case.tilt[0] or case.tilts)
+        )
+    ),
 )
 def test_the_two_boxes_spectra_differ_on_a_tilted_row(row: Row):
-    """By more than 1000 bounds (measured: 1.0e10 to 3.8e10 bounds)."""
+    """By more than 1000 bounds (measured: 1.0e10 to 3.8e10 bounds). The rows tilted
+    as a whole and the 37 x 42 plane, whose beams are tilted each its own way."""
     built = _built(row)
     boxes = _statistics(built, row, "steps")["region_spectrum"]
     departure = float(np.max(np.abs(boxes[0] - boxes[1])))
@@ -330,19 +334,22 @@ def test_a_window_s_upper_edge_is_a_bin_that_holds_content():
 
 @pytest.mark.medium
 def test_a_box_s_upper_edge_is_a_stored_q_that_holds_content():
-    """The second box ends exactly on a column's stored ``q_x``, which holds content.
+    """A box ends exactly on a column's stored ``q_x``, which holds content.
 
-    Above 1e-3 of the peak column's power on the line rows and the 9 x 12 plane. Not
-    on the collar rows or the 37 x 42 plane, whose other transverse windows put their
-    columns elsewhere: there the box is an interval between stored ``q``.
+    Above 1e-3 of the peak column's power. The second box's upper edge on the line
+    rows and the 9 x 12 plane. On the 37 x 42 plane, whose other lattice puts the
+    second box's edges between stored ``q``, the first box's upper edge, ``q_x = 0``,
+    a stored ``q_x`` whose columns hold the peak (measured: 0.305 of the power). Not
+    on the collar rows, whose wider transverse windows put their columns elsewhere:
+    there the second box is an interval between stored ``q``.
     """
-    edge = rows.REGIONS[1][1]
     for row in STATISTICS_ROWS:
         case = rows.case_of(row)
-        if case.kind == "plane_wave" or case.collar or case.fine_cartesian:
+        if case.kind == "plane_wave" or case.collar:
             continue
         if "region_spectrum" not in case.stats:
             continue
+        edge = rows.REGIONS[0][1] if case.fine_cartesian else rows.REGIONS[1][1]
         built = _built(row)
         q_x = np.asarray(built.problem.route.tables.q)[:, 0]  # pyright: ignore[reportAttributeAccessIssue]
         at = q_x == edge
@@ -620,7 +627,7 @@ def test_the_fine_plane_s_launch_is_under_its_budget_with_a_margin():
     the product box, measured 7.708e-11, a margin of 4.6. Both are the launch's own
     check's figures, read from the construction report. The launch is refused above
     its budget, so a platform whose rounding moves the share by more than that margin
-    fails here first; the remedy is a ruling on the fixture, not a looser number.
+    fails here first; the remedy is a decision on the fixture, not a looser number.
 
     Medium: builds the plane through the driver (about a second).
     """
@@ -639,7 +646,11 @@ def test_the_fine_plane_s_sampling_and_clearance_are_recorded():
     ``(half-width - |displacement|) / w`` over the two beams and the two axes are
     4.51, 4.57 and 3.76 to three figures.
 
-    A record of what the launch's margin was measured at, not a condition. Fifteen
+    The axis lies between two nodes along x (the nearest at half a spacing) and on a
+    node along y, asserted here as the property the on-axis statistics need.
+
+    The figures are a record of what the launch's margin was measured at, not a
+    condition. Fifteen
     trial planes put the removed share under the budget only with ``w / dx`` of 4.5
     and a clearance of 3.8 or more; those thresholds are read off the trials, not
     derived, and this plane sits at 3.76 and is accepted on its measured share. The
@@ -662,6 +673,38 @@ def test_the_fine_plane_s_sampling_and_clearance_are_recorded():
     )
     recorded = (waist / spacings[0], waist / spacings[1], clearance)
     assert [f"{value:.3g}" for value in recorded] == ["4.51", "4.57", "3.76"]
+    assert math.isclose(float(np.min(np.abs(x))), spacings[0] / 2, rel_tol=1e-12)
+    assert 0.0 in y
+
+
+@pytest.mark.medium
+def test_the_fine_plane_s_beams_are_displaced_and_tilted_as_asked():
+    """On the built launch each branch's beam is where the case puts it: its
+    power-weighted mean stored ``q`` within 5 % of ``-tilt`` on each axis (the tables
+    store ``q = -k``; measured: slow ``(-1500, 1200)``, fast ``(989, -791)`` rad/m)
+    and its fluence centroid at the nodes within a hundredth of a spacing of its
+    displacement (measured: within 1e-9 um), so a driver launch that lost or shared
+    the beams' own tilts or displacements fails here by name.
+
+    Medium: builds the plane through the driver (about a second).
+    """
+    row, case = _fine()
+    built = _built(row)
+    assert rows.fine_cartesian_departures(built, case) == []
+    (slow_q, _), (fast_q, _) = rows.fine_cartesian_beams(built)
+    assert np.all(np.sign(slow_q) == -np.sign(FINE_CARTESIAN_TILTS[0]))
+    assert np.all(np.sign(fast_q) == -np.sign(FINE_CARTESIAN_TILTS[1]))
+
+
+def test_the_beams_own_placement_is_refused_where_it_cannot_be_built():
+    """The assembled launch is one centred beam, and the plane wave has no beam to
+    place: both refuse a variant with the beams' own displacements or tilts."""
+    _, case = _fine()
+    with pytest.raises(ValueError, match="make_crystal_simulation"):
+        make_crystal_variant(case)
+    plane = CrystalVariant("plane_wave", displacements=FINE_CARTESIAN_DISPLACEMENTS)
+    with pytest.raises(ValueError, match="no plane wave"):
+        make_crystal_simulation(plane)
 
 
 @pytest.mark.medium
@@ -685,9 +728,7 @@ def test_the_fine_plane_separates_the_axis_from_the_peak():
     named = dataclasses.replace(
         case, stats=("peak_intensity", "on_axis_intensity"), windows=(), regions=()
     )
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", BoundaryWarning)
-        handler = make_crystal_simulation(named).run(progress="none")
+    handler = make_crystal_simulation(named).run(progress="none")
     peak = float(np.asarray(handler["stats/peak_intensity"])[-1])
     axis = float(np.asarray(handler["stats/on_axis_intensity"])[-1])
     assert abs(axis / peak - 0.76) <= 0.02, axis / peak
@@ -708,6 +749,9 @@ def test_the_fine_plane_separates_the_axis_from_the_peak():
     )
     spacings = (float(x[1] - x[0]), float(y[1] - y[0]))
     assert math.hypot(*(c / d for c, d in zip(centroid, spacings, strict=True))) >= 1
+    # Signed, where the nodes' convention is written: the energy-weighted
+    # displacements put the centroid at +x, beyond a spacing (measured 12.49 um).
+    assert centroid[0] > spacings[0], centroid
 
 
 @pytest.mark.parametrize("row", _rows(_asks("analytic_flux")))
