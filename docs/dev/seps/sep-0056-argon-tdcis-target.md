@@ -1705,8 +1705,14 @@ acceptance. State on 2026-12-08:
     that run and passed on its own. That provider had the argon presets at a
     largest angular momentum of 20. The tests' copy of the presets has since
     followed the provider's moves (to 30, and then to a gauge radius of 16 bohr
-    with 30 and 20 for the two presets), and the installed-provider tests have
-    not been run against a provider with the moved presets. CI has no provider
+    with 30 and 20 for the two presets). On 14 December 2026 the same tests
+    were run again with a provider that has those presets (Intel Xeon Gold
+    6240): the installed-provider tests of argon and of helium haCC and the
+    argon tests of the declaration, the translation, the binding, the source
+    and the run pass together (223 tests). Until then the installed-provider
+    test of the presets expected the standard preset's earlier step margin and
+    would have failed, which a review of the provider's change found; it now
+    also compares the provider's records with the tests' copy. CI has no provider
     and skips the installed-provider tests: its result on this branch is in the
     pull request. Lint and the type check were run by CI, where the type check
     found one error in a test of this phase, since corrected.
@@ -2021,6 +2027,12 @@ acceptance. State on 2026-12-08:
   momentum (30 standard, 20 fast). Both now have the cut of 125 hartree. The
   tests' copy of the presets, their identities and the guide follow. Phase 2's
   runs used custom bases and the earlier numerics, and were not made again.
+- 2026-12-14: the provider's independent review of that change found the
+  installed-provider test of the presets stale, and its identities and one
+  record changed in answer to it. The tests' copy follows, the guide gives the
+  provider's steps as steps with the change band by band on the strong 10 fs
+  pulse, and the installed-provider tests pass with that provider (223 tests
+  with the argon tests, Phase 2's report).
 
 ### AI review — 2026-12-06 — Opus 5.5
 
