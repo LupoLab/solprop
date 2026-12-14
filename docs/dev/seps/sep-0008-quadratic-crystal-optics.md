@@ -10828,11 +10828,11 @@ $\gamma_k=k\varepsilon/(1-k\varepsilon)$, the tests' rounding bound for $k$ oper
     `"split_step"` scheme.
 - Adaptive stepping under both schemes, and the memory ledger's rows for what the
   absorbers allocate.
-- The comparisons of §6.9 that need no statistic, on sixteen new rows of the parity
+- The comparisons of §6.9 that need no statistic, on nineteen new rows of the parity
   catalogue.
-- Device code written to the native device rules and compiled for CUDA. A device build
-  still refuses the route, and no absorber row has run on a device (*Verification*, *On
-  a device*).
+- Device code written to the native device rules and compiled for CUDA, and run as a
+  parity comparison on one device for sixteen of the absorber rows (*Verification*, *On
+  a device*). A device build still refuses the route.
 - Not in this part: statistics, so the absorbed-energy account (§6.6) and the energy an
   absorber removes as a statistic; the boundary monitor, so the split's crossing clamp;
   dense output; the low-storage march; the weighted controller; the driver's admission;
@@ -10849,13 +10849,16 @@ $\gamma_k=k\varepsilon/(1-k\varepsilon)$, the tests' rounding bound for $k$ oper
   - a correction to a GoogleTest of the first part (*Findings*): fad33096;
   - the rows in the catalogue, the split's energy check and the device test: a7a8f5ea;
   - the column weights counted with the host copies: 813270fd;
+  - the adaptive marches' derived step tolerance, the guards of the user's absorbers,
+    the remaining admitted combinations, and a test of the phase-sum refusal on a
+    free-space grid: edf6e659, 6da7e427, d7a87a6b, 46650e46;
   - in the same range but not part of the absorbers: the assembly's refusal of a field
     grid with no active bin (b3cf0ac2, *Findings*), and Part I's corrections to §6.5 and
     §6.8 (6b3a5fc1, with its merge da450af2);
-  - this record: 28e87004, 5f80518a and the commit that completes it.
-- Changed across 1e25443d..5f80518a (`git diff --stat`): 15 files under `native/src`,
-  `native/include` and `src/solprop`, +935 and −115 lines; 12 files under `tests` and
-  `native/tests`, +4010 and −188 lines. Under `src/solprop` only two files changed: a
+  - this record: 28e87004, 5f80518a, c20f2efb and the commit that amends it.
+- Changed across 1e25443d..46650e46 (`git diff --stat`): 15 files under `native/src`,
+  `native/include` and `src/solprop`, +935 and −115 lines; 13 files under `tests` and
+  `native/tests`, +4665 and −207 lines. Under `src/solprop` only two files changed: a
   comment in `translate/crystal_tables.py` and the empty-band refusal in
   `translate/crystal_assembly.py`. *Measurements* counts the lines by kind.
 
@@ -11010,7 +11013,7 @@ half steps. The node collar is not applied in it. The mask is applied before and
     the collar's absence from the split, the monitor's refusal on a split problem, and
     the occupancy. The rows' rungs are not repeated there: the parity catalogue runs
     them.
-  - `tests/backends/crystal_rows.py` and `crystal_cases.py`: the sixteen rows, their
+  - `tests/backends/crystal_rows.py` and `crystal_cases.py`: the nineteen rows, their
     fixtures and bounds, registered in the catalogue through `crystal_rows.rows()`.
     `test_crystal_rows_reference.py` checks their premises on the reference.
   - `tests/backends/test_native_crystal_gpu.py`: the device test now takes the absorber
@@ -11072,11 +11075,15 @@ and the maintainers to confirm. Each has its reason and its cost if wrong.
    split at no more than 961.6 of the bound, on the cutoff line (emulated on the
    reference), under the detection threshold of 1000. That fault is held by the field
    rungs (6.3e8 bounds).
-9. **One row's sanity premise is looser.** The embedded-step test requires the bound
-   on the error norm to be below 1e-6 of the norm. On the Cartesian in-stage row it is
-   7.407e-6, because the temporal term raises the stages' peak about 500-fold (3.383e10
-   against 6.765e7) while the error estimate stays where it was. That row alone is
-   premised at 1e-5. No parity bound changed.
+9. **Two rows' sanity premise is looser.** The embedded-step test requires the bound
+   on the error norm to be below 1e-6 of the norm. On the Cartesian 9 × 12 in-stage
+   row it is 7.407e-6, because the temporal term raises the stages' peak about 500-fold
+   (3.383e10 against 6.765e7) while the error estimate stays where it was. On the
+   Cartesian 20 × 22 row with the temporal term beside the collar it is 1.262e-6,
+   against 3.245e-8 with the collar alone. Those two rows are premised at 1e-5. It is a
+   premise on what the norm comparison resolves, not a tolerance of the comparison,
+   and no parity bound changed. Cost: on those rows the norm comparison resolves 1e-5
+   of the norm, not 1e-6.
 10. **The line collar fixture is kept though its beam sits between the collar's
     sides.** Only 3.49e-3 of the launch energy is on collar nodes. Its guard still
     clears by 6.70e7 bounds. Cost: a collar fault that scales with the overlap is seen
@@ -11135,8 +11142,8 @@ The crystal route's does not.
 - **The phase-sum diagnostic is reachable on a crystal workspace** through the private
   test module. Its refusal said "a separable operator has no Phi terms"; it now names
   the transverse grid and `crystal.phi`. The refusal is one line for every problem with
-  a transverse grid, so its text changed on the free-space routes too. No test reads
-  the old text.
+  a transverse grid, so its text changed on the free-space routes too. No test read
+  the old text; a test now holds the new one on a free-space Cartesian grid.
 - **The in-stage rows' digests differ between a release build and the installed
   build.** They are equal between two release builds, of the commit before the split
   and of the split's. The difference was taken to be the build configuration and was
@@ -11160,13 +11167,15 @@ The crystal route's does not.
 
 ##### Verification and the validation record
 
-**The rows.** Sixteen rows beside the first part's twenty, each run on native and on
+**The rows.** Nineteen rows beside the first part's twenty, each run on native and on
 `numpy_ref` by the parity catalogue. An in-stage row runs `derivative`, `one_step` and
 `steps`; a split row runs `one_step` and `steps` (the split does not act in one
-derivative). At a7a8f5ea the catalogue's default lane has 580 cases where it had 564
-(592 with the 12 of the slow tier), and all 36 crystal rows pass. The three cutoff-line
-rows of 32 steps are in the medium tier. No earlier row changed its name or tier. The
-fixtures:
+derivative). At 46650e46 the catalogue's default lane has 583 cases where it had 564
+(595 with the 12 of the slow tier), and all 39 crystal rows pass, 15 of them in the
+medium tier. No earlier row changed its name, tier or rungs. Sixteen of the nineteen
+were built with the absorbers; three were added last, for combinations the backend
+admitted and no row ran: the Cartesian 20 × 22 collar with the temporal absorber under
+each scheme, and the split at $n_{to}/n_t=4$. The fixtures:
 
 - $n_t=256$, $n_{to}=512$, except one line row at $n_{to}/n_t=4$.
 - The line has 16 nodes and the Cartesian grid 9 × 12 (108 nodes), both with a node
@@ -11205,8 +11214,9 @@ samples off $M$; on the cutoff split rows, energy off $M$ after the first split 
 (more than 1e-8 of the launch).
 
 The table gives the measured residual divided by the bound, and the smallest guard of
-the row's rungs in bounds. It is the catalogue's run at a7a8f5ea on the arm64 CPU build
-(the native sources of da450af2). A dash is a rung the row does not run.
+the row's rungs in bounds. The first sixteen rows are the catalogue's run at a7a8f5ea
+on the arm64 CPU build (the native sources of da450af2), the last three its run at
+d7a87a6b. A dash is a rung the row does not run.
 
 | Row | derivative | one_step | steps | Smallest guard |
 |---|---|---|---|---|
@@ -11226,9 +11236,14 @@ the row's rungs in bounds. It is the catalogue's run at a7a8f5ea on the arm64 CP
 | cutoff Cartesian temporal split | — | 3.577e-4 | 2.353e-4 | 3.12e8 |
 | line temporal split, unequal steps | — | — | 2.610e-4 | 4.66e9 |
 | line collar and temporal split | — | 2.855e-4 | 1.842e-4 | 2.36e9 |
+| Cartesian 20 × 22 collar and temporal in-stage | 2.65e-3 | 5.77e-5 | 1.52e-5 | 1.96e9 |
+| Cartesian 20 × 22 collar and temporal split | — | 3.23e-4 | 1.74e-4 | 1.84e9 |
+| line temporal split, $n_{to}/n_t=4$ | — | 5.75e-4 | 1.99e-4 | 5.73e9 |
 
 - The worst case is the line collar's derivative, 7.487e-3 of its bound. No bound was
-  changed for this run.
+  changed for these runs.
+- On the two 20 × 22 rows, switching off the temporal absorber alone and keeping the
+  collar moves the reference's end by 1.89e9 and 1.77e9 bounds (not asserted).
 - The residuals depend on the build at this level. Measured earlier on other builds
   (the in-stage rows at ed3e30c1, the split rows on a release build of 70125dae), four
   cells were lower than here (the line in-stage `one_step` 5.229e-6, the plane wave
@@ -11238,8 +11253,8 @@ the row's rungs in bounds. It is the catalogue's run at a7a8f5ea on the arm64 CP
 - The in-stage bounds run from 1.95e-13 to 2.81e-13 for the derivative, 9.70e-13 to
   1.96e-12 for one step, and 7.76e-12 to 4.38e-11 for the steps (the last at 32 steps).
 - The split rows sit nearer their bounds on the marching rungs than the in-stage rows
-  do: 6 times or more on `one_step` (2.855e-4 or more against 4.235e-5 or less) and 11
-  times or more on `steps` (1.824e-4 or more against 1.644e-5 or less). What sets this
+  do: 4 times or more on `one_step` (2.855e-4 or more against 5.77e-5 or less) and 10
+  times or more on `steps` (1.74e-4 or more against 1.644e-5 or less). What sets this
   was not investigated.
 
 **The stage and the split against the reference**
@@ -11247,19 +11262,50 @@ the row's rungs in bounds. It is the catalogue's run at a7a8f5ea on the arm64 CP
 
 | Test | Case | Result |
 |---|---|---|
-| One embedded step, every in-stage row | Solution, error estimate and error norm | Solution within 4.3e-5 of the bound, error estimate within 7.1e-4, norm within 1.3e-6 of its own bound |
-| One embedded step, the five split rows that are not linear | The same, after the split | All within 1.6e-3 of the bound |
+| One embedded step, every in-stage row | Solution, error estimate and error norm | On the nine rows built first: solution within 4.3e-5 of the bound, error estimate within 7.1e-4, norm within 1.3e-6 of its own bound. On the 20 × 22 collar and temporal row: solution 1.13e-16 against 1.96e-12 |
+| One embedded step, the split rows that are not linear | The same, after the split | On the five built first: all within 1.6e-3 of the bound |
 | `test_the_term_is_zero_off_the_mask` | The two cutoff in-stage rows, every stage of one trial | Exactly zero off $M$ on both backends. Premise: before masking, the term off $M$ reaches 0.765 and 0.573 of its peak |
 | `test_a_long_step_leaves_no_nan_off_the_mask` | The cutoff row built with an evanescent cap of 1e8 1/m (${\rm Re}\,D=-10^8$ 1/m off $M$), one step of the length, 1e-4 m, so $e^{-\delta D}$ is $e^{2000}$ or more off $M$ from the first moving stage ($\delta=0.2$) and overflows | Every partial finite; every stage zero off $M$ and non-zero on it. Native only (choice 7) |
 | `test_a_zero_rate_takes_the_plain_stage` | A temporal absorber whose rate is zero | The plain stage, bit for bit |
+| `test_an_in_stage_flag_with_a_zero_rate_is_the_march_without_an_absorber` | The line in-stage row with `temporal_in_stage` set and both rates all zero (the flag, `absorber.in_stage` and the $n_{to}$ zero rates asserted) | The end is bit-identical to native's march without an absorber (bound 1.09e-11); guard, the row's own rate, 2.63e9 bounds |
+| `test_an_automatic_chunk_of_several_passes_is_one_chunk_s_march` | The CPU build's automatic node chunk, its budget set so that the host rule plans several chunks (6 of 16 nodes; 11 of 32), against the same row in one chunk | In-stage and collar: bit-identical. Under the split: not bit-identical, 7.2e-16 to 9.4e-16 between runs, against a bound of 6.4e-12. Guards 6.7e7 bounds or more |
 | `test_the_split_masks_a_trial_state_seeded_off_the_mask` | Cutoff line, a state seeded off $M$ through a private seam | 1.787e-3 of one split's budget on $M$ (1.539e-16 against 8.615e-14); exactly zero off $M$ |
 | `test_the_first_stage_after_a_split_is_evaluated_again` | Two rows, after two steps | No recycled stage held; seven evaluations in the next trial; stage 0 equal to one evaluated afresh |
 | `test_the_collar_is_not_applied_in_the_split` | Line collar and temporal split | 5.26e-16 against 3.12e-12 |
-| `test_an_adaptive_march_with_an_in_stage_absorber_is_the_reference_s` | Line, in-stage temporal absorber, first step the whole length | 263 attempts, 4 rejected, on both backends; accepted steps equal within 1.8e-10 relative; final state 1.586e-15 against 3.597e-10; guard 6.76e6 bounds |
-| `test_an_adaptive_march_under_the_split_is_the_reference_s` | Line temporal split | 43 attempts, 2 rejected, the same accept sequence on both; accepted steps equal within 7.6e-12 relative; final state 1.866e-4 of its bound |
-| A user's absorbers through the assembly (`test_native_crystal_stage.py`) | A `TemporalAbsorber` over 40 steps; a split over 8 | In-stage: 3.707e-16 against 3.880e-11, guard 6.27e7 bounds. The split is held to `field_bound(8)` |
+| `test_an_adaptive_march_with_an_in_stage_absorber_is_the_reference_s` | Line, in-stage temporal absorber, first step a thirtieth of the length | 261 attempts, 2 rejected, the same acceptances on both; step gap at most 1.9e-4 of its derived bound and norm gap 1.9e-4 of its own; least clearance 4.67; final state 1.19e-15 against 3.57e-10; guard 6.8e6 bounds |
+| `test_an_adaptive_march_under_the_split_is_the_reference_s` | Line temporal split, first step a twenty-fourth of the length | 43 attempts, 1 rejected, the same acceptances on both; step gap at most 2.2e-7 of its bound and norm gap 1.9e-7; least clearance 11.5; final state 5.71e-15 against 3.42e-11; guard 7.1e7 bounds |
+| `test_another_adaptive_absorber_march_is_the_reference_s` | The line collar alone (43 attempts, 2 rejected); a Cartesian 16 × 8 and a plane-wave in-stage march (261, 2 each); a plane-wave split march (44, 1) | The same acceptances; step gaps at most 5.4e-4 of their bounds; least clearance 3.64 (a landing, on the Cartesian march) |
+| A user's absorbers through the assembly (`test_native_crystal_stage.py`) | A `TemporalAbsorber` over 40 steps; a split over 8 on the plane wave; a collar with a split; a collar alone | In-stage: 3.707e-16 against 3.880e-11, guard 6.27e7 bounds. Plane-wave split: 9.67e-16 against 4.54e-12, guard 5.35e8. Collar and split: 1.97e-15 against 1.25e-11, guard 1.94e8. Collar: 8.19e-17 against 1.17e-11, guard 4.61e7. Every guard is asserted |
 | The ledger (`test_native_crystal_stage.py`, GoogleTest) | Twelve configurations in Python, eight in C++ | Each crystal row and `host_problem_arrays` exact against a formula written apart from the code; the total equal to the sum of the source's labelled allocations; planning allocates no view on the host; after upload the host keeps the column weights alone of the seven crystal arrays (`CrystalChecks.TheHostKeepsOnlyTheColumnWeightsAfterUpload`) |
 | Refusals | Each consistency refusal, each value refusal, the plane-wave collar, the growing operator, the occupancy | Fires on a lowered assembled problem with one value changed, with its message |
+
+**How an adaptive march is compared.** A rejected or accepted step is a decision, so
+the two backends are held to the same decisions and to step lengths within a derived
+tolerance, not to equal steps.
+
+- The reference's decisions are replayed through the controller's own functions, and
+  the replay must reproduce every step length exactly.
+- Each attempt has two sources of departure: the rounding bound of the error norm on
+  the reference's own trial, and a drift term, the largest change per metre of
+  $\log C=\log e-5\log dz$ over the three accepted steps around the attempt times the
+  departure in $z$. They are carried through the controller's update, linear in logs,
+  as coefficients over all sources, which gives a bound $\tau_k$ on the relative step
+  departure and $\nu_k$ on the norm's (at most 1.58e-2 and 8.24e-2 on the two rows).
+- Premises, asserted on the reference: every decision (acceptance, each factor against
+  its clips, each landing, the step ceiling) is clear of its threshold by more than
+  its bound, the "clearance" above being the least ratio; $\nu<0.1$; at least one
+  rejection; at least two distinct accepted steps.
+- Asserted on native: the same acceptances; each step within $e^{\tau_k}-1$ and each
+  norm within $e^{\nu_k}-1$ of the reference's; the end within the field bound of the
+  attempts; a guard above 1000 bounds.
+- The first step is no longer the whole length. From there the premise cannot hold:
+  the norm bound of the first two attempts is 3.4e36 times the norm or more.
+- Two limits. The derivation rests on the controller's own error model
+  ($e\propto dz^5$) and on a drift estimated by finite differences from the
+  reference's march, not on a proven bound. And the end-state bound assumes equal
+  steps on the two backends: the difference in truncation error from steps that differ
+  by up to $\tau$ is not rigorously below it. The measured departures of the end are
+  5.71e-15 at most on the two rows, against bounds of 3.4e-11 or more.
 
 **The energy a split removes**
 (`test_the_split_s_energy_removal_is_the_reference_s`; the cutoff row is in the medium
@@ -11385,7 +11431,7 @@ absorber, stage and seam modules, and the `Crystal` GoogleTests.
 | No mask after the split | cutoff line temporal split, `one_step` | 6.3e8 | 6.36e8 | the line split row's `one_step` moves too, by 3.9e6 |
 | A band mask for $M$ after the split | cutoff line temporal split, `one_step` | 6.3e8 | 6.36e8 | every rung of the five split rows whose mask is the band is bit-identical |
 | No mask before the split | no row moves: all 13 split rungs bit-identical | — | 0 | `test_the_split_masks_a_trial_state_seeded_off_the_mask` fails: 9.745e-4 against 8.615e-14, 1.1e10 bounds |
-| The factor from the first call's $dz$ | line temporal split, unequal steps, `steps` | 1.5e9 | 1.5e9 | the adaptive split test (accepted steps differ by 8.1e-3 against 1e-9); 1 GoogleTest; rows of equal steps: *Findings* |
+| The factor from the first call's $dz$ | line temporal split, unequal steps, `steps` | 1.5e9 | 1.5e9 | the adaptive split test as it then was (accepted steps differ by 8.1e-3 against a tolerance of 1e-9); 1 GoogleTest; rows of equal steps: *Findings* |
 | The recycled first stage kept across a split | line temporal split, `steps` | 1.5e4 | 5.5e4 | 5 Python tests |
 | The short last chunk skipped in the split | line temporal split, `one_step` | 1.6e9 | 1.601e9 | the energy check on both rows; 3 GoogleTests |
 | The collar applied in the split as well | line collar and temporal split, `one_step` | 6.3e7 | 6.3e7 | 1 GoogleTest |
@@ -11453,10 +11499,14 @@ All on the arm64 CPU build unless a line says otherwise.
 - Coverage of the two files changed under `src/solprop`: 100 % of statements and
   branches (205 and 64; 163 and 60) from the assembly, tables, problem and envelope
   tests, measured at b3cf0ac2 and again at a7a8f5ea.
+- On 46650e46, whose changes since 5f80518a are tests alone: the catalogue's 39
+  crystal rows pass, also under random order; the absorber, stage, seam and
+  reference-row modules, 481 passed.
 - The documentation build passes with this record.
 - Not run for this record: the whole default lane, the slow lane, `poe check-native`.
-  GCC has not compiled the commits after da450af2, which changed two C++ test files
-  and the ledger's two functions in `setup.cpp`; they were read for shadowed names.
+- GCC 14 compiled the library at 5f80518a, for the device run below. It has not
+  compiled the two C++ test files as changed after da450af2; they were read for
+  shadowed names.
 
 **On a device.** Built for CUDA 13 with GCC 14 on a cluster at five commits, and the
 C++ suite run on one NVIDIA A40.
@@ -11473,28 +11523,39 @@ C++ suite run on one NVIDIA A40.
   [#1016](https://github.com/LupoLab/solprop/issues/1016), which fail on `main` too. The
   record kept holds the totals and the failures only, so it does not say what the
   other eleven are.
-- At the time of this report the commits after da450af2 have not been built for a
-  device.
-- **No absorber row has run on a device.** The runs above are of the C++ tests, and a
-  device build still refuses the route.
-- The device test for the absorbers is written; not yet run on a device at the time
-  of this report (`tests/backends/test_native_crystal_gpu.py`). What it holds:
-  - the 36 catalogue rows, and two more with the node chunk left automatic (twins of
-    the 9 × 12 row at $n_{to}/n_t=4$ and of the 9 × 12 split row), which must report the
-    device's chunk rule;
-  - the ledger of twelve configurations with a device's figures. Read from the code, a
-    device differs from the CPU build in one row: under the split `absorber_rates` is
-    $8n_t$ B larger (4096 B against 2048 B; 8192 B against 6144 B with a collar), the
-    free route's factor (*Known and left*).
-- Run on the CPU build at a7a8f5ea with the skip bypassed, all 36 rows pass, and the
-  two automatic rows fail only on the chunk rule's name, `host` for `device`. So the
-  test is not vacuous, and its device figures are untested.
+- The C++ suite has not run on a device after da450af2.
+- **The absorber rows on a device.** At 5f80518a a fresh environment was built with
+  GCC 14 and CUDA 13 (`AMPERE86`), and the route's device test
+  (`tests/backends/test_native_crystal_gpu.py`) ran on one NVIDIA A40: 50 passed. The
+  test lifts the device build's refusal for itself and asserts that each row executes
+  on the CUDA build.
+  - The rows: the 36 catalogue rows of that commit, the sixteen absorber rows among
+    them, and two more with the node chunk left automatic (twins of the 9 × 12 row at
+    $n_{to}/n_t=4$ and of the 9 × 12 split row). 140 rung comparisons.
+  - The worst residual is 9.556e-4 of its bound (the line collar, derivative). The
+    least guard on an absorber row is 6.87e6 bounds (the line collar, `steps`).
+  - The two automatic rows report a node chunk of 108, every node, by the device's
+    rule. The rows with a stated chunk report it, 7, under the host rule's label; the
+    plane-wave rows report 1 by the device's rule.
+  - The ledger of twelve configurations holds its device figures exactly. A device
+    differs from the CPU build in one row: under the split `absorber_rates` is $8n_t$ B
+    larger, 4096 B on the 9 × 12 grid, the line and the plane wave against 2048 B, and
+    8192 B against 6144 B with a collar. It is the free route's factor (*Known and
+    left*). The plan-growth row read 0 B in all twelve.
+  - In the same job the repository's device lane passed: 373 passed and 1 skipped
+    under `tests/` (344 and 1 at the end of the first part), 31 passed and 1 skipped
+    under `native/`.
+- Not run on a device: the commits after 5f80518a, which change tests alone, and so
+  the three rows added last and the tests of the zero-rate flag and of the several
+  chunks.
+- **A device build still refuses the route** outside that test. Lifting the refusal
+  is the device qualification's (§6.9).
 
 **Row coverage of §7 after this part.**
 
 | Row | Where validated | Not covered, or the limit |
 |---|---|---|
-| V-P2 | On the CPU build: the first part's rows, and sixteen absorber rows at one derivative, one step and the steps of each schedule; adaptive marches under both schemes; the energy two split rows lose over their schedules | Each statistic and a short run; the absorbed-energy account; the absorber rows on a device; the qualification run |
+| V-P2 | On the CPU build: the first part's rows, and nineteen absorber rows at one derivative, one step and the steps of each schedule; adaptive marches under both schemes; the energy two split rows lose over their schedules. On one device (CUDA, A40), with the build's refusal lifted by the test: the first part's rows and sixteen of the absorber rows at the same rungs | Each statistic and a short run; the absorbed-energy account; the three absorber rows added last, on a device; the qualification run |
 
 ##### Measurements
 
@@ -11531,11 +11592,12 @@ Cartesian 9 × 12 (108 columns):
   more plan pairs, whose work areas the plan-growth rows see.
 - On the plane wave native's scratch and absorber volumes are 144 B and 96 B above
   the reference's (6336 against 6192; 4224 against 4128): the padding.
-- On a device each real row plan holds its own work rows. They are counted in the
-  plan-growth row, measured around planning, and in no crystal row. This was read
-  from the code and not measured.
+- On a device each real row plan holds its own work rows, in no crystal row. Read
+  from the code, they are counted in the plan-growth row, measured around planning.
+  In the device run that row read 0 B in all twelve configurations, so where those
+  work rows are counted is not established.
 
-**Size against the estimate.** Lines across 1e25443d..5f80518a, counted from the diff by
+**Size against the estimate.** Lines across 1e25443d..46650e46, counted from the diff by
 kind with a script outside the repository. A line is a comment if it begins with a
 comment marker; a Python docstring line counts as code, so the Python figures overstate
 code. "Net code" is the code lines added less the code lines removed; "Removed" counts
@@ -11547,19 +11609,19 @@ every removed line.
 | Native Python adapter | 45 | 2 | 6 | 49 | −3 | 4 |
 | `src/solprop` | 19 | 4 | 0 | 9 | 10 | 14 |
 | C++ tests | 1103 | 208 | 35 | 8 | 1100 | 1338 |
-| Python tests | 2292 | 52 | 320 | 180 | 2121 | 2484 |
+| Python tests | 2872 | 62 | 385 | 199 | 2682 | 3120 |
 
 - This part was estimated at 350 lines of code and 500 of tests when Phase 3 was
   divided, and at 540 and 790 when it was designed.
 - **It added 606 lines of code**, 820 counting every line: 256 lines and 1.74 times the
   first estimate, 1.13 times the second.
-- **It added 3221 lines of test code**, 3822 counting every line: 6.45 times the first
-  estimate and 4.08 times the second.
+- **It added 3782 lines of test code**, 4458 counting every line: 7.57 times the first
+  estimate and 4.79 times the second.
 - Why the code is over: the sibling stage kernels (choice 6); the checks of
   consistency, which the estimate did not have; refusals in the source for a problem
   built by hand; the ledger's rows.
 - Why the tests are over: the estimate counted the rows and a handful of tests. Built
-  were sixteen rows with asserted premises (1056 lines in their first commit against
+  were nineteen rows with asserted premises (1056 lines in their first commit against
   140 estimated), direct-sum references in C++ for the term and the split (610 lines
   against 90 for the term alone), a firing test for each refusal, and the ledger over
   twelve configurations.
@@ -11570,19 +11632,13 @@ every removed line.
 ##### Not done and not covered
 
 - **Not covered by this part's evidence:**
-  - Any absorber on a device as a parity comparison (above).
+  - On a device: the three absorber rows added last, and the C++ suite after da450af2
+    (above).
   - The energy removed by an absorber, as a number a user reads: no statistic runs on
     native yet. The energy check compares what two split rows lose over a march, from
     the states; it is not the absorbed-energy account.
-  - At 5f80518a, admitted combinations that no row or test runs end to end:
-    - a Cartesian collar with a temporal absorber, under either scheme (one GoogleTest
-      holds the collared term on the 9 × 12 grid);
-    - the split at $n_{to}/n_t=4$;
-    - an adaptive march with a collar, on the Cartesian grid or on the plane wave;
-    - `temporal_in_stage` with a fine rate that is all zero, the case choice 1 keeps
-      the flag for (a user's zero rate lowers to no absorber);
-    - the automatic node chunk with an absorber on a CPU build (the two automatic rows
-      are device-only).
+  - A rigorous bound on the end of an adaptive march, and a proven bound on its
+    step tolerance (*How an adaptive march is compared*, the two limits).
   - The split's crossing clamp, which needs the monitor (choice 2).
   - An error in the shared lowering of the rates. Both backends read the same lowered
     arrays; the reference's own rows (V-E3) cover the translation.
@@ -11596,13 +11652,13 @@ every removed line.
   - With the split's dispatch removed, the free route's pass would run on empty rows
     and crash instead of refusing. The tests catch it; a refusal inside that pass
     would edit a kernel other routes use.
-  - At 5f80518a the two adaptive tests require the reference's accept sequence
-    exactly and accepted steps within 1e-9 relative, a tolerance that is not derived
-    (measured: 1.8e-10 and 7.6e-12, on one machine). Another platform's rounding could
-    move an error norm across the accept threshold and fail them with nothing wrong.
-  - At 5f80518a the tests of a user's split-step absorber and of a user's collar in
-    `test_native_crystal_stage.py` assert no guard. Run apart on the reference, the
-    guards of the user-absorber tests that assert none are 4.61e7 bounds or more.
+  - Under the split, a march in several node chunks is not bit-identical to the march
+    in one (9.4e-16 at most, varying between runs), where the in-stage term is. Why
+    was not examined.
+  - No fault was planted natively against the tests added last (the three rows, the
+    zero-rate flag, the several chunks, the adaptive marches). They rest on their
+    asserted guards, and the adaptive comparison on perturbations made in Python: one
+    native step off by 1e-2 and one norm off by 20 % each fail it.
   - The plane wave is recognised in the checks as $n_x=n_y=1$, so a collar on a
     one-node grid of another kind would be refused as a plane wave's.
 - **Not run:** see *Counts and checks*; Linux and Windows CPU builds and a HIP build
@@ -11612,8 +11668,8 @@ every removed line.
 
 - *The statistics parts.* The absorbed-energy account and the split's removal; the
   monitor together with the occupancy and the crossing clamp.
-- *The device qualification.* The sixteen rows on a device, the long-step test's
-  select on a device, and the real inverse transform's treatment of complex zero and
+- *The device qualification.* The lifting of the device build's refusal, the three
+  rows added last on a device, the long-step test's select on a device, and the real inverse transform's treatment of complex zero and
   Nyquist bins there.
 - *The low-storage part and the benchmarks.* The term's and the split's pack and crop
   are plain launches; the duplicated sibling kernels and plan helpers.
@@ -11624,8 +11680,11 @@ every removed line.
    clamp while no monitor runs, accepted (choice 2)?
 2. Should the reference's ledger count the work arrays of its split step
    (*Measurements*)? §6.8's memory paragraph counts the in-stage volume and not these.
-3. This part is 1.74 times its estimate in code and 6.45 times in tests. Should the
+3. This part is 1.74 times its estimate in code and 7.57 times in tests. Should the
    remaining parts be re-estimated on these ratios?
+4. Is the comparison of an adaptive march by replayed decisions and a derived step
+   tolerance accepted, with its two limits (*Verification*)? The rigorous alternative
+   for the end state is an accuracy envelope.
 
 ## Part III — History
 

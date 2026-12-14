@@ -2052,9 +2052,9 @@ modal stage.
   not be positive off the mask, where `exp(+delta D)` would overflow.
 - The adapter (`_lower_crystal`, `crystal_refusal`, `_refuse_crystal_route`) refuses by
   name everything this build does not run (§9).
-- Thirty-six rows of the parity catalogue (`tests/backends/crystal_rows.py`) hold it to
+- Thirty-nine rows of the parity catalogue (`tests/backends/crystal_rows.py`) hold it to
   `numpy_ref`. Twenty are at one linear application, one evaluation, one step and
-  eight steps. Sixteen absorber rows hold the in-stage term at one derivative, and both
+  eight steps. Nineteen absorber rows hold the in-stage term at one derivative, and both
   schemes at one step and over their schedules, with rows whose mask differs from the
   band and a row of unequal steps.
 
