@@ -1898,7 +1898,9 @@ def refuse_settings(settings: SimulationSettings) -> None:
     if not settings.backend_named:
         msg = (
             "the crystal route does not choose a backend by default yet: name "
-            f"backend='numpy_ref', or backend='native' for a run on {_NATIVE_RUNS}"
+            f"backend='numpy_ref', or backend='native' for a run on {_NATIVE_RUNS} "
+            "(settings copied from ones left at 'auto' read as unnamed whatever "
+            "backend they are given: build them afresh with the backend named)"
         )
         raise DriverError(msg, parameter="backend")
     if isinstance(settings.integrator, Multistep) and settings.integrator_named:

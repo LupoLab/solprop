@@ -594,6 +594,12 @@ NATIVE_RUNS = (
 )
 """What every refusal of the native backend says it runs."""
 
+COPIED = (
+    "settings copied from ones left at 'auto' read as unnamed whatever backend they "
+    "are given: build them afresh with the backend named"
+)
+"""What the refusal of an unnamed backend says of copied settings."""
+
 
 @pytest.mark.usefixtures("no_tables", "auto_is_native")
 def test_an_unnamed_backend_is_refused_on_the_crystal_route():
@@ -603,12 +609,26 @@ def test_an_unnamed_backend_is_refused_on_the_crystal_route():
     assert refused.value.parameter == "backend"
     assert text == (
         "the crystal route does not choose a backend by default yet: name "
-        f"backend='numpy_ref', or backend='native' for a run on {NATIVE_RUNS}"
+        f"backend='numpy_ref', or backend='native' for a run on {NATIVE_RUNS} "
+        f"({COPIED})"
     )
     # Left at "auto" with the statistics native runs, it is still refused: the route
     # does not choose native by default.
     with pytest.raises(DriverError, match="does not choose a backend by default"):
         _simulation(settings=_native(backend="auto"), mask_warning=None)
+
+
+@pytest.mark.usefixtures("auto_is_native")
+def test_a_copy_of_unnamed_settings_given_native_is_refused_with_the_way_out():
+    # The known limit: "native", the name "auto" resolves to, given to a direct copy of
+    # settings left at "auto" reads as unnamed. The refusal says so and how to name it;
+    # settings built afresh with the name are taken.
+    copied = dataclasses.replace(_native(backend="auto"), backend="native")
+    with pytest.raises(DriverError) as refused:
+        _simulation(settings=copied, mask_warning=None)
+    assert refused.value.parameter == "backend"
+    assert str(refused.value).endswith(f"({COPIED})")
+    _simulation(settings=_native(backend="native"), mask_warning=None)
 
 
 @pytest.mark.usefixtures("auto_is_native")
