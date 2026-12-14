@@ -451,18 +451,27 @@ void CrystalSource::evaluate() {
     transverse(KokkosFFT::Direction::forward);
 }
 
-void CrystalSource::evaluate_absorber() {
+void CrystalSource::evaluate_absorber(const AbsorberChannel channel) {
   if (!planned_)
     throw std::logic_error("the crystal source has not been planned");
   if (!temporal_ && !collar_)
     throw std::logic_error(
         "the crystal source has no in-stage absorber: no collar and no in-stage "
         "temporal absorber");
+  // The parts the channel forms, of those the problem holds: both for the stage.
+  const bool collared = collar_ && channel != AbsorberChannel::temporal;
+  const bool timed = temporal_ && channel != AbsorberChannel::node_collar;
+  if (!collared && !timed)
+    throw std::logic_error(channel == AbsorberChannel::node_collar
+                               ? "the crystal source has no node collar: every "
+                                 "crystal.node_rate entry is zero"
+                               : "the crystal source has no in-stage temporal "
+                                 "absorber: crystal.temporal_in_stage is false");
   if (nodes_ > 1)
     absorber_transverse(KokkosFFT::Direction::backward);
-  if (temporal_) {
+  if (timed) {
     for (std::size_t first = 0; first < nodes_; first += chunk_)
-      absorber_chunk(first, std::min(chunk_, nodes_ - first));
+      absorber_chunk(first, std::min(chunk_, nodes_ - first), collared);
   } else {
     // A rate of the node alone needs no temporal pair.
     cartesian_for(
@@ -484,8 +493,9 @@ void CrystalSource::absorber_transverse(const KokkosFFT::Direction direction) {
 // One chunk of the temporal term: the pack at `1 / n_to` with the gaps zeroed (every
 // bin of the chunk's rows written, so nothing of the node pass or an earlier chunk
 // survives), the unnormalised pair around the rate, and the crop with the collar's
-// part. A short last chunk runs its own plans over its leading rows.
-void CrystalSource::absorber_chunk(const std::size_t first, const std::size_t count) {
+// part when `collared`. A short last chunk runs its own plans over its leading rows.
+void CrystalSource::absorber_chunk(const std::size_t first, const std::size_t count,
+                                   const bool collared) {
   const bool full = count == chunk_;
   const auto& spectrum = full ? absorber_spectrum_ : absorber_tail_spectrum_;
   const auto& time = full ? absorber_time_ : absorber_tail_time_;
@@ -513,7 +523,7 @@ void CrystalSource::absorber_chunk(const std::size_t first, const std::size_t co
                                             .collar = collar_factor_,
                                             .first = first,
                                             .count = count,
-                                            .collared = collar_});
+                                            .collared = collared});
 }
 
 void CrystalSource::apply_split(const double dz) {

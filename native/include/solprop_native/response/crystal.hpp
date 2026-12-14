@@ -48,11 +48,19 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <string>
 
 namespace solprop_native {
+
+/** Which parts of the in-stage absorbers' term `CrystalSource::evaluate_absorber`
+    forms: both (the stage's term, the sum formed as one pass), the node collar's
+    `-0.5 * node_rate(node) * a` alone, or the in-stage temporal absorber's
+    `-0.5 * fine(t) * a` alone. A choice among the existing parts made on the host; no
+    part's arithmetic changes with it. */
+enum class AbsorberChannel : std::uint8_t { both, node_collar, temporal };
 
 /** The laboratory components x, y, z. */
 inline constexpr std::size_t crystal_components = 3;
@@ -406,9 +414,11 @@ public:
   void evaluate();
   /** The in-stage absorbers' term, in place on the absorber volumes. In: both branches'
       laboratory amplitudes at the stored columns times `1 / (n_x n_y)`. Out: the term
-      at the stored columns, no scale left to apply, not yet masked. Needs a collar or
-      an in-stage temporal absorber. */
-  void evaluate_absorber();
+      at the stored columns, no scale left to apply, not yet masked. `channel` chooses
+      which absorbers' parts are formed (`AbsorberChannel`): the stage passes none, so
+      both; the absorbed-energy account asks for each alone. Needs the channel's
+      absorber: a collar or an in-stage temporal absorber, either for `both`. */
+  void evaluate_absorber(AbsorberChannel channel = AbsorberChannel::both);
 
   /** The split's factor on the absorber volumes, in place. In: both branches at the
       stored columns times `1 / (n_x n_y)`, zero off M. Out: the stored columns after
@@ -553,7 +563,7 @@ private:
                        const RealView2& time, std::unique_ptr<InversePlan>& inverse,
                        std::unique_ptr<ForwardPlan>& forward);
   void absorber_transverse(KokkosFFT::Direction direction);
-  void absorber_chunk(std::size_t first, std::size_t count);
+  void absorber_chunk(std::size_t first, std::size_t count, bool collared);
   void split_chunk(std::size_t first, std::size_t count);
 };
 

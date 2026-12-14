@@ -1274,6 +1274,94 @@ TEST(Crystal, CollarAndTemporalPartsAdd) {
             << " from the direct sums, bound " << bound << '\n';
 }
 
+// A channel of the term is its absorber's part alone: on a 9 x 12 grid in chunks of
+// seven with the collar and the temporal absorber, `node_collar` is the term of the
+// problem holding the collar alone and `temporal` that of the problem holding the
+// temporal absorber alone, and the two add to the whole (`both`). Premise: neither part
+// is zero. A channel the problem does not hold is refused as a logic error. Bound,
+// fixed before the run: absorber_bound relative to the peak, each side's, so twice it
+// for a channel against its problem, three times for the sum (as
+// CollarAndTemporalPartsAdd).
+TEST(Crystal, AChannelOfTheAbsorberTermIsItsPart) {
+  const Shape shape{.n_x = 9, .n_y = 12, .n_t = 16, .n_to = 32, .chunk = 7};
+  const std::size_t nodes = shape.n_x * shape.n_y;
+  std::vector<double> node_rate(nodes);
+  for (std::size_t n = 0; n < nodes; ++n)
+    node_rate[n] = 2.0 + fill(n + 3, 1.5);
+  const auto fine = varying_rate(shape.n_to, 0.8);
+  const auto both = absorbing_problem(shape, fine, true, node_rate);
+  const auto collar = absorbing_problem(shape, fine, false, node_rate);
+  const auto timed =
+      absorbing_problem(shape, fine, true, std::vector<double>(nodes, 0.0));
+  const auto lab = lab_fill(both);
+  native::CrystalSource source(both);
+  source.plan();
+  const auto channel_term = [&](const native::AbsorberChannel channel) {
+    write_absorber(source, both, lab);
+    source.evaluate_absorber(channel);
+    return read_absorber(source, both);
+  };
+  const auto whole = channel_term(native::AbsorberChannel::both);
+  const auto collar_part = channel_term(native::AbsorberChannel::node_collar);
+  const auto timed_part = channel_term(native::AbsorberChannel::temporal);
+  const double scale = peak(whole);
+  const double bound = absorber_bound(both);
+  ASSERT_GT(peak(collar_part), 1000.0 * bound * scale);
+  ASSERT_GT(peak(timed_part), 1000.0 * bound * scale);
+  const double as_collar = max_deviation(collar_part, absorber_term(collar, lab));
+  const double as_timed = max_deviation(timed_part, absorber_term(timed, lab));
+  EXPECT_LE(as_collar, 2.0 * bound * scale);
+  EXPECT_LE(as_timed, 2.0 * bound * scale);
+  std::vector<Value> sum(whole.size());
+  for (std::size_t index = 0; index < sum.size(); ++index)
+    sum[index] = collar_part[index] + timed_part[index];
+  const double parts = max_deviation(whole, sum);
+  EXPECT_LE(parts, 3.0 * bound * scale);
+  std::cout << "[ measured ] channels: collar " << as_collar / scale << ", temporal "
+            << as_timed / scale << ", sum " << parts / scale << " of the peak, bound "
+            << bound << '\n';
+  // A channel the problem does not hold.
+  native::CrystalSource collar_only(collar);
+  collar_only.plan();
+  EXPECT_THROW(collar_only.evaluate_absorber(native::AbsorberChannel::temporal),
+               std::logic_error);
+  native::CrystalSource timed_only(timed);
+  timed_only.plan();
+  EXPECT_THROW(timed_only.evaluate_absorber(native::AbsorberChannel::node_collar),
+               std::logic_error);
+}
+
+// The stage calls the term with no channel: the default is both, and the term it forms
+// is the explicit `both`'s bit for bit, on one source (one set of plans), with the
+// collar and the temporal absorber and with each alone.
+TEST(Crystal, TheStageSTermIsUnchangedByTheChannelArgument) {
+  const Shape shape{.n_x = 9, .n_y = 12, .n_t = 16, .n_to = 32, .chunk = 7};
+  const std::size_t nodes = shape.n_x * shape.n_y;
+  std::vector<double> node_rate(nodes);
+  for (std::size_t n = 0; n < nodes; ++n)
+    node_rate[n] = 1.0 + fill(n + 7, 1.2);
+  const auto fine = varying_rate(shape.n_to, 0.6);
+  for (const auto& [temporal, rates] :
+       {std::pair{true, node_rate}, std::pair{false, node_rate},
+        std::pair{true, std::vector<double>(nodes, 0.0)}}) {
+    const auto problem = absorbing_problem(shape, fine, temporal, rates);
+    const auto lab = lab_fill(problem);
+    native::CrystalSource source(problem);
+    source.plan();
+    write_absorber(source, problem, lab);
+    source.evaluate_absorber();
+    const auto stage = read_absorber(source, problem);
+    write_absorber(source, problem, lab);
+    source.evaluate_absorber(native::AbsorberChannel::both);
+    const auto explicit_both = read_absorber(source, problem);
+    ASSERT_GT(peak(stage), 0.0);
+    for (std::size_t index = 0; index < stage.size(); ++index) {
+      ASSERT_EQ(stage[index].real(), explicit_both[index].real()) << index;
+      ASSERT_EQ(stage[index].imag(), explicit_both[index].imag()) << index;
+    }
+  }
+}
+
 // The temporal product is taken at each node, not at each stored column: on a line of
 // 16 nodes with a k-asymmetric input and a time-dependent rate the term is the
 // per-node direct sums', and the per-column ones (a column's spectrum completed as a
