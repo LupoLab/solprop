@@ -8,6 +8,9 @@
 // monitor's analytic flux and the absorbed-energy account are the state's readings;
 // the eight other whole-plane statistics are finished here from the state's sums
 // (`CrystalSums`), in solprop's operation order, which is why this file is strict.
+// The time-domain statistics are the maxima of the power rows, the real-space ones
+// are finished from the on-axis rows and the nodes' partials (the widths by the free
+// route's host code), and `mask_shares` from the mask's class sums.
 
 #include "solprop_native/general/general_state.hpp"
 #include "solprop_native/response/crystal.hpp"
@@ -180,16 +183,6 @@ std::vector<double> whole_plane(GeneralState& state, const Plan& plan, const Sta
   }
 }
 
-/** The largest sample of a power row, NaN where any sample is NaN (NumPy's `max`):
-    comparisons alone, exact on any build. */
-double row_max(const std::span<const double> row) {
-  double best = row.front();
-  for (const double sample : row)
-    if (std::isnan(sample) || sample > best)
-      best = sample;
-  return best;
-}
-
 /** `on_axis_spectrum` from the four on-axis rows `(4, n_omega)` (`E_x, E_y, Z0 H_y,
     -Z0 H_x`, V/m per bin): `K (w_b / d_omega) sum_p Re(axis_p conj(closure_p))` at
     each bin, J s/m^2 per rad, in solprop's order (`(K (w_b / d_omega))` first, the x
@@ -279,10 +272,10 @@ std::array<double, 3> fluence_widths(GeneralState& state, const Plan& plan,
   return widths::of_block(plan, block);
 }
 
-/** The plan's statistics as solprop's refusal lists them: `['energy', 'fwhm_r']`. */
-std::string asked_names(const Plan& plan) {
+/** Statistics as solprop's refusal lists them: `['energy', 'fwhm_r']`. */
+std::string asked_names(const std::span<const Stat> asked) {
   std::string names = "[";
-  for (const Stat stat : plan.outputs) {
+  for (const Stat stat : asked) {
     if (names.size() > 1)
       names += ", ";
     names += '\'';
@@ -292,7 +285,26 @@ std::string asked_names(const Plan& plan) {
   return names + ']';
 }
 
+/** Whether `value` of statistic `stat` may be delivered: finite, or a fluence width's
+    NaN where the fluence defines none, or a mask share's `+inf` where nothing is on
+    the mask (solprop's `collect_crystal`). */
+bool deliverable(const Stat stat, const double value) {
+  if (std::isfinite(value))
+    return true;
+  if (stat == Stat::beam_radius || stat == Stat::fwhm_r)
+    return std::isnan(value);
+  return stat == Stat::mask_shares && value > 0.0;
+}
+
 } // namespace
+
+double crystal_row_max(const std::span<const double> row) {
+  double best = row.front();
+  for (const double sample : row)
+    if (std::isnan(sample) || sample > best)
+      best = sample;
+  return best;
+}
 
 std::vector<double> evaluate_crystal(GeneralState& state, const Plan& plan) {
   if (!state.crystal())
@@ -312,17 +324,28 @@ std::vector<double> evaluate_crystal(GeneralState& state, const Plan& plan) {
            plan.bin_weights.size(), " bin weights' count");
   // The state holds the weights to its own bins.
   state.crystal_weights(plan.intensity_factor, plan.bin_weights);
+  // The statistics asked: the outputs, less a `mask_shares` taken for the warning
+  // alone.
+  const auto asked = std::span<const Stat>(plan.outputs)
+                         .first(plan.outputs.size() - (plan.mask_for_warning ? 1 : 0));
   // A state holding a value that is not finite is refused before any statistic reads
-  // it, whatever the plan asks, as solprop refuses it (`BackendError`). The carrier is
-  // the energy, `K sum_c w_c sum_b w_b |a|^2` over every sample (finite weights; a
-  // zero weight times NaN or inf is NaN): not finite exactly where a sample is not,
-  // or where `|a|^2` overflows past 1e154. One reduction over the state, which
-  // `energy` then reads.
-  const double energy = state.crystal_energy();
-  if (!std::isfinite(energy))
-    refuse<BackendRefusal>("statistics ", asked_names(plan),
-                           " on the crystal route need a finite state, and this one "
-                           "holds a value that is not finite");
+  // it, whatever the plan asks, as solprop refuses it (`BackendError`), in its text:
+  // the statistics asked and the route's kind. With none asked, no check, as solprop
+  // makes none: the warning's mask diagnostic refuses such a state with its own text.
+  // The carrier is the energy, `K sum_c w_c sum_b w_b |a|^2` over every sample (finite
+  // weights; a zero weight times NaN or inf is NaN): not finite where a sample is not,
+  // and also where a finite state's `|a|^2` or weighted sum overflows (amplitudes past
+  // about 1e150), which solprop does not refuse as a state but by the values that
+  // overflow. One reduction over the state, which `energy` then reads.
+  std::optional<double> energy;
+  if (!asked.empty()) {
+    energy = state.crystal_energy();
+    if (!std::isfinite(*energy))
+      refuse<BackendRefusal>("statistics ", asked_names(asked), " on the ",
+                             state.crystal_route_name(),
+                             " route need a finite state, and this one holds a value "
+                             "that is not finite");
+  }
   std::vector<double> packed;
   std::optional<CrystalSums> sums;
   // Each part's reading, formed once a plan and read by each of its statistics.
@@ -337,7 +360,8 @@ std::vector<double> evaluate_crystal(GeneralState& state, const Plan& plan) {
     std::vector<double> values;
     switch (stat) {
     case Stat::energy:
-      values = {energy};
+      // Formed by the check above, which every plan that asks `energy` makes.
+      values = {energy ? *energy : state.crystal_energy()};
       break;
     case Stat::analytic_flux:
       values = {state.crystal_analytic_flux()};
@@ -369,7 +393,8 @@ std::vector<double> evaluate_crystal(GeneralState& state, const Plan& plan) {
         power_rows = state.crystal_power_rows();
       const std::size_t n_t = power_rows->values.size() / power_rows->rows;
       const std::span<const double> rows(power_rows->values);
-      values = {row_max(rows.subspan(0, n_t)), row_max(rows.subspan(n_t, n_t))};
+      values = {crystal_row_max(rows.subspan(0, n_t)),
+                crystal_row_max(rows.subspan(n_t, n_t))};
       break;
     }
     case Stat::peak_power_window: {
@@ -385,15 +410,15 @@ std::vector<double> evaluate_crystal(GeneralState& state, const Plan& plan) {
       const std::size_t n_t = power_rows->values.size() / power_rows->rows;
       const std::span<const double> rows(power_rows->values);
       for (std::size_t row = 3; row < power_rows->rows; ++row)
-        values.push_back(row_max(rows.subspan(row * n_t, n_t)));
+        values.push_back(crystal_row_max(rows.subspan(row * n_t, n_t)));
       break;
     }
     case Stat::peak_power_total: {
       if (!power_rows)
         power_rows = state.crystal_power_rows();
       const std::size_t n_t = power_rows->values.size() / power_rows->rows;
-      values = {
-          row_max(std::span<const double>(power_rows->values).subspan(2 * n_t, n_t))};
+      values = {crystal_row_max(
+          std::span<const double>(power_rows->values).subspan(2 * n_t, n_t))};
       break;
     }
     // The mask's shares, from its four class sums (`GeneralState::crystal_mask_sums`,
@@ -413,7 +438,7 @@ std::vector<double> evaluate_crystal(GeneralState& state, const Plan& plan) {
     case Stat::on_axis_intensity:
       if (!on_axis_power)
         on_axis_power = state.crystal_on_axis_power();
-      values = {plan.intensity_factor * row_max(*on_axis_power)};
+      values = {plan.intensity_factor * crystal_row_max(*on_axis_power)};
       break;
     case Stat::on_axis_spectrum:
       if (!on_axis_rows)
@@ -453,6 +478,18 @@ std::vector<double> evaluate_crystal(GeneralState& state, const Plan& plan) {
                                "` packed ", values.size(), " values, not ",
                                plan.width(stat));
     packed.insert(packed.end(), values.begin(), values.end());
+  }
+  // A value that is not finite from a finite state (an overflow) is refused by name,
+  // as solprop refuses it, but for a width's NaN and a mask share's `+inf`
+  // (`deliverable`): one host pass over the delivered values.
+  std::size_t offset = 0;
+  for (const Stat stat : plan.outputs) {
+    const auto width = plan.width(stat);
+    for (std::size_t index = offset; index < offset + width; ++index)
+      if (!deliverable(stat, packed[index]))
+        refuse<BackendRefusal>("the crystal statistic ", statistic_name(stat),
+                               " is not finite at this plane");
+    offset += width;
   }
   return packed;
 }

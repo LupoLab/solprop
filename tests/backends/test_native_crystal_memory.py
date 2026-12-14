@@ -8,7 +8,8 @@ On a host build the construction check counts native's views on the host
 (``solprop.crystal.construction_memory``, ``backend="native"``); each of its rows is
 held whole by a native run, which a native ledger and a traced driver run show. On a
 device build those views are the device's: the device's free memory crosses as
-``_core.device_free_bytes`` (zero on a host build), and ``NativeBackend`` asks
+``_core.available_device_memory`` (``None`` on a host build, read as zero), and
+``NativeBackend`` asks
 ``_memory.crystal_device_refusal`` about a crystal problem there, before its workspace
 is built, with that count. The device half is tested here with an injected count.
 """
@@ -61,17 +62,15 @@ def _on_device() -> bool:
 
 
 @pytest.mark.skipif(_on_device(), reason="a device build reports its free memory")
-def test_device_free_bytes_is_zero_on_a_host_build():
-    free = _core.device_free_bytes()
-    assert isinstance(free, int)
-    assert free == 0
+def test_available_device_memory_is_none_on_a_host_build():
+    assert _core.available_device_memory() is None
 
 
 @pytest.mark.gpu
-def test_device_free_bytes_is_positive_on_a_device():
+def test_available_device_memory_is_positive_on_a_device():
     if not _on_device():
         pytest.skip("the installed solprop-native build has no accelerator backend")
-    free = _core.device_free_bytes()
+    free = _core.available_device_memory()
     assert isinstance(free, int)
     assert free > 0
 
@@ -102,7 +101,8 @@ def test_a_crystal_problem_on_a_device_asks_the_budget_before_its_workspace(
     monkeypatch.setattr(backend, "_on_device", lambda: True)
     monkeypatch.setattr(backend, "crystal_device_refusal", refusal)
     monkeypatch.setattr(backend._core, "Workspace", no_workspace)  # pyright: ignore[reportPrivateUsage]
-    monkeypatch.setattr(backend._core, "device_free_bytes", lambda: 0)  # pyright: ignore[reportPrivateUsage]
+    # A device that reports no figure (None) is asked with zero free bytes.
+    monkeypatch.setattr(backend._core, "available_device_memory", lambda: None)  # pyright: ignore[reportPrivateUsage]
     with pytest.raises(BackendError, match="the crystal statistics do not fit"):
         backend.NativeBackend(problem, request)
     assert len(asked) == 1
@@ -348,7 +348,8 @@ def test_settings_assigned_later_are_checked_against_construction_s_limit(
     # limit equal to numpy_ref's seven-stage bound on the 64-column line, native's
     # (849 B per sample and a node) is refused by name, with nothing assigned, and
     # the low-storage march's (385 B) admitted; the report then prints the bound of
-    # the settings in force, never above the limit.
+    # the settings in force, never above the limit. The refusal names the assignment
+    # and its remedy of keeping the settings held.
     simulation = make_crystal_simulation(DRIVER_CASES["line"])
     spec = simulation.crystal
     assert spec is not None
@@ -366,9 +367,12 @@ def test_settings_assigned_later_are_checked_against_construction_s_limit(
         simulation.settings = native
     text = str(refused.value)
     for words in (
-        "the crystal run on backend='native' would hold at least 6.72 MiB",
+        "the settings assigned to this crystal simulation are refused: the run on "
+        "backend='native' would hold at least 6.72 MiB",
         f"memory limit of 4.79 MiB ({limit} B;",
         "the largest rows: march 480 B per sample",
+        "use fewer transverse columns or frequency bins, or keep the settings the "
+        "simulation holds",
     ):
         assert words in text, (words, text)
     assert simulation.settings is kept

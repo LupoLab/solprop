@@ -17,14 +17,17 @@
 #include "bounds.hpp"
 #include "crystal_problems.hpp"
 #include "solprop_native/general/general_state.hpp"
+#include "solprop_native/runtime/refuse.hpp"
 #include "solprop_native/session/statistics_plan.hpp"
 
 #include <Kokkos_Core.hpp>
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -111,6 +114,24 @@ native::CrystalRows<double> rows_of(native::GeneralState& state,
                                     const native::statistics::Plan& plan) {
   state.crystal_bind_time_domain(plan);
   return state.crystal_power_rows();
+}
+
+// The text of the `BackendRefusal` `call` raises (solprop's `BackendError`); empty,
+// and a failure, where it raises none. Another exception propagates.
+template <class Call> std::string refusal_of(const Call& call) {
+  try {
+    call();
+  } catch (const native::BackendRefusal& error) {
+    return error.what();
+  }
+  ADD_FAILURE() << "no BackendRefusal was raised";
+  return {};
+}
+
+// Whether every sample of `samples` is NaN.
+bool all_nan(const std::span<const double> samples) {
+  return std::ranges::all_of(samples,
+                             [](const double sample) { return std::isnan(sample); });
 }
 
 // The axial root and the map's rows at one sample, each expression formed once.
@@ -575,31 +596,74 @@ TEST(CrystalTimeDomain, AReadingCountsItsPasses) {
 }
 
 // After a bind of `peak_power_total` alone, the branch rows are not formed: they read
-// NaN, and so does `peak_power` evaluated without a bind that planned it (never a
-// plausible zero).
-TEST(CrystalTimeDomain, ARowNoBindPlannedReadsNaN) {
+// NaN (premise, read from the rows), so `peak_power` evaluated without a bind that
+// planned it is refused by name as a value that is not finite, never delivered as a
+// plausible zero.
+TEST(CrystalTimeDomain, ARowNoBindPlannedReadsNaNAndIsRefused) {
   native::GeneralState state(time_problem());
   state.set_initial(state_of(1, {{0, 1, Complex(1.0)}}), {});
-  state.crystal_bind_time_domain(time_plan({Stat::peak_power_total}));
-  const auto values =
-      native::statistics::evaluate(state, time_plan({Stat::peak_power}), 0.0);
-  ASSERT_EQ(values.size(), 2U);
-  EXPECT_TRUE(std::isnan(values[0]));
-  EXPECT_TRUE(std::isnan(values[1]));
+  const auto rows = rows_of(state, time_plan({Stat::peak_power_total}));
+  const std::span<const double> samples(rows.values);
+  ASSERT_EQ(samples.size(), 3 * kSamples);
+  ASSERT_TRUE(all_nan(samples.first(2 * kSamples)));
+  ASSERT_FALSE(std::isnan(samples[2 * kSamples]));
+  EXPECT_EQ(refusal_of([&] {
+              static_cast<void>(native::statistics::evaluate(
+                  state, time_plan({Stat::peak_power}), 0.0));
+            }),
+            "the crystal statistic peak_power is not finite at this plane");
 }
 
-// The windows' edges are fixed by the first bind that plans `peak_power_window`: a
-// later bind of the same edges is accepted, one of other edges (the same count) is
-// refused, so no plan reads another plan's windows.
-TEST(CrystalTimeDomain, ALaterBindOfOtherWindowsIsRefused) {
+// The windows' edges are fixed by the first bind of a start that plans
+// `peak_power_window`: a later bind of the same edges in that start is accepted, one of
+// other edges (the same count) is refused as a `BackendRefusal`, so no plan reads
+// another plan's windows. The next start forgets them (`crystal_unbind_statistics`):
+// its bind of other edges, and of another count, is accepted, and its rows hold that
+// count's windows.
+TEST(CrystalTimeDomain, AStartFixesItsWindowsAndTheNextStartBindsItsOwn) {
   native::GeneralState state(time_problem());
   state.set_initial(state_of(1, {}), {});
   state.crystal_bind_time_domain(time_plan({Stat::peak_power_window}, 1, {0.5, 1.5}));
   EXPECT_NO_THROW(state.crystal_bind_time_domain(
       time_plan({Stat::peak_power_window}, 1, {0.5, 1.5})));
-  EXPECT_THROW(state.crystal_bind_time_domain(
-                   time_plan({Stat::peak_power_window}, 1, {1.5, 2.5})),
-               std::invalid_argument);
+  EXPECT_EQ(refusal_of([&] {
+              state.crystal_bind_time_domain(
+                  time_plan({Stat::peak_power_window}, 1, {1.5, 2.5}));
+            }),
+            "the crystal route's energy windows are one set a run: two plans of this "
+            "run's start ask peak_power_window over different windows");
+  state.crystal_unbind_statistics();
+  EXPECT_NO_THROW(state.crystal_bind_time_domain(
+      time_plan({Stat::peak_power_window}, 1, {1.5, 2.5, 2.5, 3.5})));
+  EXPECT_EQ(state.crystal_power_rows().rows, 3U + 2U * 2U);
+}
+
+// A start forms the rows of its own plans alone. After a start that planned every
+// time-domain statistic on one window (`2 (2 + 1 + 2)` passes a reading, premise), a
+// start that plans `peak_power_total` alone makes 2 passes a reading and its branch
+// rows read NaN; a start that plans none reads every row NaN, the earlier windows'
+// included.
+TEST(CrystalTimeDomain, AStartFormsOnlyTheRowsItsPlansAskFor) {
+  native::GeneralState state(time_problem());
+  state.set_initial(state_of(1, {{0, 1, Complex(1.0)}}), {});
+  const auto every =
+      time_plan({Stat::peak_power, Stat::peak_power_total, Stat::peak_power_window}, 1,
+                {0.5, 1.5});
+  ASSERT_EQ(rows_of(state, every).rows, 5U);
+  ASSERT_EQ(state.crystal_passes().time_domain, 10U);
+  state.crystal_unbind_statistics();
+  const auto total = rows_of(state, time_plan({Stat::peak_power_total}));
+  EXPECT_EQ(state.crystal_passes().time_domain, 12U);
+  ASSERT_EQ(total.rows, 3U);
+  const std::span<const double> samples(total.values);
+  EXPECT_TRUE(all_nan(samples.first(2 * kSamples)));
+  EXPECT_FALSE(std::isnan(samples[2 * kSamples]));
+  state.crystal_unbind_statistics();
+  static_cast<void>(rows_of(state, every));
+  state.crystal_unbind_statistics();
+  const auto none = state.crystal_power_rows();
+  ASSERT_EQ(none.rows, 5U);
+  EXPECT_TRUE(all_nan(none.values));
 }
 
 // Two columns at bins 1 and 2 (`omega` 2 and 3), `k_z = 2`, whose powers peak at
@@ -660,12 +724,15 @@ TEST(CrystalTimeDomain, ThePeakIsTakenAfterTheColumnSum) {
   EXPECT_NEAR(values[0], expected, bound);
 }
 
-// A row holding a NaN after a finite sample has a NaN maximum, as NumPy's `max`. Two
-// columns of amplitude 1e152 overflow `e h`: column 0 (`k_z = 2`, bin 1) to `+Inf` at
-// every sample, column 1 (`k_z = -2`, bins 1 and 2 cancelling at sample 0) to `-Inf` at
-// samples 1 to 3 and 0 at sample 0, so the total row is `+Inf` at sample 0 and
-// `Inf - Inf` = NaN after it (premise, read from the rows).
-TEST(CrystalTimeDomain, ANaNInARowIsItsMaximum) {
+// A row holding a NaN after a finite sample has a NaN maximum, as NumPy's `max`, and
+// the evaluation refuses it by name, as solprop refuses a value that is not finite
+// from a finite state. Two columns of amplitude 1e152 overflow `e h`: column 0 (`k_z =
+// 2`, bin 1) to `+Inf` at every sample, column 1 (`k_z = -2`, bins 1 and 2 cancelling
+// at sample 0) to `-Inf` at samples 1 to 3 and 0 at sample 0, so the total row is
+// `+Inf` at sample 0 and `Inf - Inf` = NaN after it (premise, read from the rows). The
+// row's maximum is NaN, and so is that of a row whose NaN sits between finite samples,
+// which a maximum that skipped NaN would read as finite.
+TEST(CrystalTimeDomain, ANaNInARowIsItsMaximumAndIsRefused) {
   auto problem = time_problem(2, 1);
   for (std::size_t bin = 0; bin < kBins; ++bin)
     problem.crystal.phi[bin] = Complex(-1.0, -2.0);
@@ -685,9 +752,14 @@ TEST(CrystalTimeDomain, ANaNInARowIsItsMaximum) {
   ASSERT_FALSE(std::isnan(total[0]));
   ASSERT_TRUE(std::ranges::any_of(
       total, [](const double sample) { return std::isnan(sample); }));
-  const auto values = native::statistics::evaluate(state, plan, 0.0);
-  ASSERT_EQ(values.size(), 1U);
-  EXPECT_TRUE(std::isnan(values[0]));
+  EXPECT_TRUE(std::isnan(native::statistics::crystal_row_max(total)));
+  const std::array<double, 3> between{1.0, std::numeric_limits<double>::quiet_NaN(),
+                                      2.0};
+  EXPECT_TRUE(std::isnan(native::statistics::crystal_row_max(between)));
+  EXPECT_EQ(refusal_of([&] {
+              static_cast<void>(native::statistics::evaluate(state, plan, 0.0));
+            }),
+            "the crystal statistic peak_power_total is not finite at this plane");
 }
 
 } // namespace

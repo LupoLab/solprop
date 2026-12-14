@@ -29,7 +29,7 @@ from backends import crystal_remaining_rows as remaining
 from backends import crystal_statistics_rows as rows
 from backends.crystal_cases import GRID, LENGTH, make_crystal_problem
 from parity_ladder import Built, Row
-from sessions.runs import load_native, run, saved
+from sessions.runs import load_native, pin_plans, run, saved
 from solprop.backends.numpy_ref import NumpyRefBackend
 from solprop.stats import StatsSpec
 from solprop.stats.catalogue import CATALOGUE, CRYSTAL_SHAPES
@@ -40,9 +40,6 @@ from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImpor
 )
 from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     _statistics as statistics,
-)
-from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    _wisdom as wisdom,
 )
 from solprop_native._core import (  # noqa: E402  # pyright: ignore[reportMissingImports, reportMissingModuleSource]
     _testing,
@@ -78,6 +75,30 @@ def _asked(row: Row) -> tuple[str, ...]:
     return tuple(
         name for name in rows.case_of(_inner(row)).stats if name in TIME_DOMAIN
     )
+
+
+def _launch_departures(row_id: str, names: tuple[str, ...]) -> dict[str, float]:
+    """Native's launch statistics `names` on the row `row_id` against the reference's,
+    each in its ``remaining_rule`` bound at the launch rung: the largest departure in
+    bounds, by name. Premise: each value is not all zero, so a statistic read as zero
+    cannot pass."""
+    cut = _cut(_row(row_id), names)
+    built = cut.build()
+    ours = parity_ladder.RUNGS["launch"](NativeBackend, built, cut)
+    theirs = parity_ladder.reference(built, "launch", cut)
+    field_bound = cut.rungs["launch"](built)
+    departures = {}
+    for name in names:
+        found = np.asarray(ours[name], dtype=np.float64)
+        expected = np.asarray(theirs[name], dtype=np.float64)
+        bound = np.asarray(
+            remaining.remaining_rule(built, name, field_bound).bound, dtype=np.float64
+        )
+        assert found.shape == expected.shape, name
+        assert np.all(bound > 0.0), name
+        assert np.any(expected != 0.0), name
+        departures[name] = float(np.max(np.abs(found - expected) / bound))
+    return departures
 
 
 def _time_domain_cut(row: Row) -> Row:
@@ -234,6 +255,16 @@ def test_peak_power_total_is_not_the_analytic_flux_on_a_plane(name: str):
             assert abs(total - float(mine["analytic_flux"])) > 1000.0 * bound
 
 
+def test_the_plane_wave_s_launch_time_domain_statistics_are_the_reference_s():
+    """The fast hold on the group's values: on the plane wave, the smallest row, the
+    three time-domain statistics at the launch are the reference's within
+    ``remaining_rule``'s bound (the medium rows hold every row and the steps)."""
+    departures = _launch_departures(
+        "crystal plane wave remaining statistics n_to/n_t 4", TIME_DOMAIN
+    )
+    assert all(departure <= 1.0 for departure in departures.values()), departures
+
+
 # -- the passes, the field, the shapes and the bytes -----------------------------------
 
 
@@ -270,26 +301,12 @@ def test_the_default_set_s_statistic_takes_two_passes():
         native.close()
 
 
-def _pin_plans(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Pin the FFT plans of every workspace the test builds, or skip it by name:
-    ESTIMATE planning and no calibration (no stored plan file), both set before any
-    workspace is built, and no stored wisdom."""
-    monkeypatch.setenv("SOLPROP_FFTW_PLAN", "estimate")
-    monkeypatch.setenv("SOLPROP_CALIBRATION", "off")
-    stored = wisdom.wisdom_file()
-    if stored is not None:
-        pytest.skip(
-            f"stored FFTW plans could be loaded ({stored}): a bit comparison of two "
-            "workspaces needs SOLPROP_CALIBRATION=off and no SOLPROP_FFTW_WISDOM"
-        )
-
-
 def test_asking_for_the_time_domain_statistics_changes_no_field_bit(monkeypatch):
     """The power rows are formed in the monitor's rows, which no march reads before it
     rewrites them, and in views of their own: the crystal line's saved fields are the
     same bits with and without the three asked (the rows were formed: premise).
-    Premise for the bits of two workspaces: the same plans (``_pin_plans``)."""
-    _pin_plans(monkeypatch)
+    Premise for the bits of two workspaces: the same plans (``pin_plans``)."""
+    pin_plans(monkeypatch)
     fields = []
     passes = []
     for names in (("energy", *TIME_DOMAIN), ("energy",)):
@@ -307,6 +324,68 @@ def test_asking_for_the_time_domain_statistics_changes_no_field_bit(monkeypatch)
     assert len(fields[0]) == len(fields[1]) >= 1
     for ours, theirs in zip(*fields, strict=True):
         assert np.array_equal(ours.view(np.uint64), theirs.view(np.uint64))
+
+
+SUCCESSIVE = (
+    (("energy", "peak_power_window"), 1),
+    (("energy", "peak_power_window"), 2),
+    (("energy", "peak_power_total"), 0),
+)
+"""Three runs' statistics and window counts, one after another on one backend: one
+window, then two, then fewer time-domain statistics and no window."""
+
+
+def _readings(backend: Any, problem: Any, request: Any) -> tuple[list[Any], int]:
+    """A run's statistics at every plane, and on native its time-domain passes since
+    the run's load; the level bound first (each session's close forgets it)."""
+    backend.bind_crystal_statistics(mask_warning=None)
+    result = run(backend, problem, request)
+    passes = 0
+    if isinstance(backend, NativeBackend):
+        passes = _testing.crystal_pass_counts(backend._workspace)[0]  # pyright: ignore[reportPrivateUsage]
+    return [dict(event.stats) for event in result.observations], passes
+
+
+@pytest.mark.parametrize(
+    "backend_class", [NativeBackend, NumpyRefBackend], ids=["native", "numpy_ref"]
+)
+def test_a_later_run_on_one_backend_takes_its_own_windows_and_statistics(
+    backend_class: type, monkeypatch: pytest.MonkeyPatch
+):
+    """Three runs on one backend of the crystal line (``SUCCESSIVE``): each returns, at
+    every plane, the bits a backend built for that run alone returns, and on native
+    the same time-domain passes: no run reads an earlier run's windows or forms rows
+    only an earlier run asked for (a run's start forgets the last start's request),
+    as on the reference. Premise for the bits of two native workspaces: the same
+    plans (``pin_plans``)."""
+    pin_plans(monkeypatch)
+    cases = [_line(names, n_windows=count) for names, count in SUCCESSIVE]
+    problem = cases[0][0]
+    shared = backend_class(problem, cases[0][1], grid=GRID)
+    try:
+        later = [_readings(shared, problem, request) for _, request in cases]
+    finally:
+        shared.close()
+    for (names, count), (_, request), (planes, passes) in zip(
+        SUCCESSIVE, cases, later, strict=True
+    ):
+        alone = backend_class(problem, request, grid=GRID)
+        try:
+            own, own_passes = _readings(alone, problem, request)
+        finally:
+            alone.close()
+        assert passes == own_passes, names
+        assert len(planes) == len(own) >= 2
+        for found, expected in zip(planes, own, strict=True):
+            assert set(found) == set(expected) == set(names)
+            for name in names:
+                ours = np.asarray(found[name], dtype=np.float64)
+                theirs = np.asarray(expected[name], dtype=np.float64)
+                assert ours.shape == theirs.shape == _shape(name, count), name
+                assert np.array_equal(ours.view(np.uint64), theirs.view(np.uint64))
+    if backend_class is NativeBackend:
+        # Premise: the third run's reading forms the summed field's rows alone.
+        assert later[2][1] == 2 * len(later[2][0])
 
 
 def _shape(name: str, n_windows: int) -> tuple[int, ...]:

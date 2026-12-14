@@ -815,6 +815,10 @@ void Plan::validate() const {
           "on the crystal route has a spectral density that is not finite and "
           "positive");
   }
+  check(!mask_for_warning || (route == Route::crystal && !outputs.empty() &&
+                              outputs.back() == Stat::mask_shares),
+        "takes mask_shares for the warning alone only as the last output of a crystal "
+        "plan");
   check(windows.size() % 2 == 0, "has unpaired window edges");
   const std::size_t values = n_modes * n_pol * n_omega;
   weight_table.validate("power weight");

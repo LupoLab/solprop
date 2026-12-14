@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <initializer_list>
+#include <string_view>
 
 namespace solprop_native {
 
@@ -443,6 +444,16 @@ CrystalTablesView GeneralState::crystal_tables() const {
                              .column_weight = crystal.column_weight};
   });
 }
+std::string_view GeneralState::crystal_route_name() const {
+  return with_team([](const GeneralWorkspace& workspace) -> std::string_view {
+    if (!workspace.crystal_)
+      workspace.refuse_crystal_part("the crystal route's name");
+    const auto& spatial = workspace.problem_.spatial;
+    if (spatial.n_x == 1 && spatial.n_y == 1)
+      return "plane-wave crystal";
+    return spatial.n_y == 1 ? "line crystal" : "Cartesian crystal";
+  });
+}
 CrystalCounters GeneralState::crystal_counters() const noexcept {
   return workspace_ ? workspace_->crystal_counters_ : CrystalCounters{};
 }
@@ -455,7 +466,8 @@ bool asks_any(const statistics::Plan& plan,
   });
 }
 // A device view of rows into the returned vector's own storage: one copy on the
-// workspace's execution space, fenced, no Kokkos view allocated (as `row_to_host` does for one row).
+// workspace's execution space, fenced, no Kokkos view allocated (as `row_to_host` does
+// for one row).
 template <class Value, class DeviceView>
 CrystalRows<Value> rows_to_host(const ExecutionSpace& space, const DeviceView& rows) {
   CrystalRows<Value> host{.values = std::vector<Value>(rows.size()),
@@ -468,6 +480,10 @@ CrystalRows<Value> rows_to_host(const ExecutionSpace& space, const DeviceView& r
   return host;
 }
 } // namespace
+void GeneralState::crystal_unbind_statistics() {
+  with_team(
+      [](GeneralWorkspace& workspace) { workspace.crystal_unbind_time_domain(); });
+}
 void GeneralState::crystal_bind_time_domain(const statistics::Plan& plan) {
   using statistics::Stat;
   with_team([&](GeneralWorkspace& workspace) {

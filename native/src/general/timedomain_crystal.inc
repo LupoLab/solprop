@@ -44,12 +44,13 @@
 // `count`), transforms them once and reduces them into one power row. Per chunk:
 // `peak_power_total` alone 2 (one a pair, the branches summed in the pack),
 // `peak_power` 4 (pair by branch), both 6, each window 4 more. A reading forms the rows
-// of every plan bound since the workspace was built (a run's row statistics are a
-// subset of its plane statistics, so a run forms one set); a row no bound plan asks
-// for is NaN, so a statistic read without a bind that planned it reads NaN, never a
-// plausible zero. The windows' edges are fixed by the first bind that plans
-// `peak_power_window`: a later bind of other edges is refused, so no plan reads
-// another plan's windows.
+// of every plan bound since the run's start, which forgets the last start's
+// (`crystal_unbind_time_domain`; a run's row statistics are a subset of its plane
+// statistics, so a run forms one set); a row no bound plan asks for is NaN, so a
+// statistic read without a bind that planned it reads NaN, never a plausible zero. The
+// windows' edges are fixed by the first bind of a start that plans
+// `peak_power_window`: a later bind of other edges in the same start is refused, so
+// no plan reads another plan's windows, and the next start binds its own.
 // `crystal_passes_.time_domain` counts each reading's passes over the whole state, not
 // per chunk.
 //
@@ -58,7 +59,9 @@
 
 // The time-domain statistics' own state, made at the first bind that plans one of
 // them: the power rows `(3 + 2 n_windows, n_t)`, W (or W/m, W/m^2); the windows' gates
-// `(n_windows, n_omega)` flat, one byte a bin; and which rows a reading forms.
+// `(n_windows, n_omega)` flat, one byte a bin; and which rows a reading forms, with the
+// windows' edges, which a run's start forgets and its binds set again (the views stay,
+// made again only on a change of extent).
 struct CrystalTimeDomainPart {
   RealView2 rows;
   ByteView gates;
@@ -223,6 +226,17 @@ constexpr std::string_view crystal_time_domain_feature =
 
 } // namespace
 
+void GeneralWorkspace::crystal_unbind_time_domain() noexcept {
+  if (!crystal_time_domain_)
+    return;
+  auto& part = *crystal_time_domain_;
+  part.branches = false;
+  part.total = false;
+  part.windows = false;
+  part.window_edges.clear();
+  part.n_windows = 0;
+}
+
 void GeneralWorkspace::crystal_bind_time_domain(const statistics::Plan& plan) {
   using statistics::Stat;
   if (!crystal_)
@@ -246,12 +260,13 @@ void GeneralWorkspace::crystal_bind_time_domain(const statistics::Plan& plan) {
   part.total = part.total || total;
   part.windows = part.windows || windows;
   if (windows && !part.window_edges.empty() && plan.windows != part.window_edges)
-    refuse("the crystal route's energy windows are fixed by the first bind that plans "
-           "peak_power_window on this workspace, and a later plan's windows differ");
+    refuse<BackendRefusal>("the crystal route's energy windows are one set a run: "
+                           "two plans of this run's start ask peak_power_window over "
+                           "different windows");
   if (windows && part.window_edges.empty()) {
     if (plan.windows.size() % 2 != 0)
-      refuse("the crystal route's windows are pairs of edges, and ",
-             plan.windows.size(), " values do not fill them");
+      refuse<BackendRefusal>("the crystal route's windows are pairs of edges, and ",
+                             plan.windows.size(), " values do not fill them");
     // Each window's gate on the grid's stored frequencies, half-open: comparisons
     // alone, exact on any build.
     const auto n_windows = plan.windows.size() / 2;
@@ -343,6 +358,14 @@ const RealView2& GeneralWorkspace::crystal_power_rows(const ComplexView2& state)
   if (!part.total)
     graph::deep_copy(execution_space_, Kokkos::subview(part.rows, 2, Kokkos::ALL()),
                      unformed);
+  // A start that binds no window keeps an earlier start's window rows (the view is
+  // made again only on a change of extent): NaN too.
+  if (!part.windows && part.rows.extent(0) > 3)
+    graph::deep_copy(
+        execution_space_,
+        Kokkos::subview(part.rows, std::make_pair(std::size_t{3}, part.rows.extent(0)),
+                        Kokkos::ALL()),
+        unformed);
   for (std::size_t first = 0; first < n_modes; first += monitor.chunk) {
     const auto count = std::min(monitor.chunk, n_modes - first);
     const auto rows = crystal_branches * count;

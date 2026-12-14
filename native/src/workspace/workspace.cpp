@@ -773,15 +773,18 @@ std::unique_ptr<Run> Workspace::start(RunStart start) {
     march_state.lattice = march::Cursor{.plane = *plane, .opened = false};
   }
   if (crystal_) {
-    bind_crystal_account(start);
     // The time-domain and real-space statistics' parts, each bound to every plan of
-    // the start in turn: a plan that asks nothing of a part leaves it as it is.
+    // the start in turn, after the last start's request is forgotten: a plan that asks
+    // nothing of a part leaves it as it is. Then the account, which refuses nothing,
+    // so that a refused bind leaves the last start's account as it was.
+    state().crystal_unbind_statistics();
     for (const auto* plan : plans_of(start)) {
       if (plan == nullptr)
         continue;
       state().crystal_bind_time_domain(*plan);
       state().crystal_bind_real_space(*plan);
     }
+    bind_crystal_account(start);
   }
   // The load first: a history's rows are read from a loaded state. They are every one
   // checked before any is copied, so that a refused history leaves the rows as they

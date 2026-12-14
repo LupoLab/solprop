@@ -36,7 +36,7 @@ from backends import crystal_statistics_rows as rows
 from backends.crystal_cases import GRID, LENGTH, make_crystal_problem
 from bounds import gamma
 from parity_ladder import DETECTION, Built, Row
-from sessions.runs import launched, load_native, run, saved
+from sessions.runs import launched, load_native, pin_plans, run, saved
 from solprop.backends.numpy_ref import NumpyRefBackend
 from solprop.backends.spatial import fluence_budget, signed_fluence_widths
 from solprop.constants import EPS0, C
@@ -52,9 +52,6 @@ from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImpor
 from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     _statistics as statistics,
 )
-from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    _wisdom as wisdom,
-)
 from solprop_native._core import (  # noqa: E402  # pyright: ignore[reportMissingImports, reportMissingModuleSource]
     _testing,
 )
@@ -65,6 +62,9 @@ WIDTHS = remaining.WIDTHS
 
 PLANE_WAVE = "crystal plane wave remaining statistics n_to/n_t 4"
 """The row whose one column is the axis: its on-axis intensity is the total power."""
+
+LINE_ROW = "crystal line driver remaining statistics"
+"""The smallest row with a transverse profile, which the widths need."""
 
 Z0 = 1.0 / (EPS0 * C)
 """The vacuum impedance as solprop forms it, ohm."""
@@ -211,6 +211,47 @@ def test_the_axis_rows_are_the_reference_s(name: str):
             f"{label}: {float(np.max(departure / np.where(bounds > 0, bounds, 1))):.3g}"
             " bounds at worst"
         )
+
+
+def _launch_departures(row_id: str, names: tuple[str, ...]) -> dict[str, float]:
+    """Native's launch statistics `names` on the row `row_id` against the reference's,
+    each in its ``remaining_rule`` bound at the launch rung: the largest departure in
+    bounds, by name. Premise: each value is not all zero, so a statistic read as zero
+    cannot pass."""
+    cut = _cut(_row(row_id), names)
+    built = cut.build()
+    ours = parity_ladder.RUNGS["launch"](NativeBackend, built, cut)
+    theirs = parity_ladder.reference(built, "launch", cut)
+    field_bound = cut.rungs["launch"](built)
+    departures = {}
+    for name in names:
+        found = np.asarray(ours[name], dtype=np.float64)
+        expected = np.asarray(theirs[name], dtype=np.float64)
+        bound = np.asarray(
+            remaining.remaining_rule(built, name, field_bound).bound, dtype=np.float64
+        )
+        assert found.shape == expected.shape, name
+        assert np.all(bound > 0.0), name
+        assert np.any(expected != 0.0), name
+        departures[name] = float(np.max(np.abs(found - expected) / bound))
+    return departures
+
+
+@pytest.mark.parametrize(
+    ("row_id", "names"),
+    [(PLANE_WAVE, ON_AXIS), (PLANE_WAVE, ("peak_intensity",)), (LINE_ROW, WIDTHS)],
+    ids=["on-axis", "node peak", "widths"],
+)
+def test_the_launch_statistics_of_each_group_are_the_reference_s(
+    row_id: str, names: tuple[str, ...]
+):
+    """The fast hold on each group's values: on the smallest row that has the group
+    (the plane wave; the line for the node group's widths, which a plane wave has
+    not), its
+    statistics at the launch are the reference's within ``remaining_rule``'s bound
+    (the medium rows hold every row and the steps)."""
+    departures = _launch_departures(row_id, names)
+    assert all(departure <= 1.0 for departure in departures.values()), departures
 
 
 @pytest.mark.parametrize("rung", ["launch", "steps"])
@@ -666,27 +707,13 @@ def test_the_fourth_volume_is_held_only_when_planned(names: tuple[str, ...]):
         assert ledger["crystal_time_domain"] == (8 * n_omega if planned else 0)
 
 
-def _pin_plans(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Pin the FFT plans of every workspace the test builds, or skip it by name:
-    ESTIMATE planning and no calibration (no stored plan file), both set before any
-    workspace is built, and no stored wisdom."""
-    monkeypatch.setenv("SOLPROP_FFTW_PLAN", "estimate")
-    monkeypatch.setenv("SOLPROP_CALIBRATION", "off")
-    stored = wisdom.wisdom_file()
-    if stored is not None:
-        pytest.skip(
-            f"stored FFTW plans could be loaded ({stored}): a bit comparison of two "
-            "workspaces needs SOLPROP_CALIBRATION=off and no SOLPROP_FFTW_WISDOM"
-        )
-
-
 def test_asking_for_the_node_statistics_changes_no_field_bit(monkeypatch):
     """The node pass writes the source's scratch, which every stage rewrites before
     it reads it, the monitor's rows and views of its own: the crystal line's saved
     fields are the same bits with and without the node statistics asked (the widths
     were evaluated: premise). Premise for the bits of two workspaces: the same plans
-    (``_pin_plans``)."""
-    _pin_plans(monkeypatch)
+    (``pin_plans``)."""
+    pin_plans(monkeypatch)
     fields = []
     for names in (("energy", *NODES), ("energy",)):
         problem, asked = _line(names)
@@ -750,12 +777,16 @@ def test_a_state_that_is_not_finite_is_refused_for_any_statistic(
     backend, request = _bound(backend_class, built, (name,))
     try:
         with (
-            pytest.raises(BackendError, match=r"need a finite state, and this one"),
+            pytest.raises(BackendError) as refused,
             launched(backend, built.problem, request, field=state),
         ):
             pass
     finally:
         backend.close()
+    assert str(refused.value) == (
+        f"statistics [{name!r}] on the line crystal route need a finite state, and "
+        "this one holds a value that is not finite"
+    )
 
 
 def _two_node_state(built: Built) -> np.ndarray:

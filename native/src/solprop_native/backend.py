@@ -248,9 +248,10 @@ class NativeBackend:
         # run's session forgets both at its close.
         self._crystal_statistics_bound = False
         self._crystal_mask_warning: float | None = None
-        # Whether the running session's plan holds the mask diagnostic (its plane
-        # plan is formed as it starts); None while no crystal session runs.
-        self._crystal_mask_planned: bool | None = None
+        # The crystal session running on this backend, held weakly, and whether its
+        # plan holds the mask diagnostic (its plane plan is formed as it starts); None
+        # while none runs (`_crystal_mask_planned`).
+        self._crystal_session: tuple[weakref.ReferenceType[object], bool] | None = None
         # Whether the workspace keeps the crystal route's absorbed-energy account: set
         # by each run's session as it starts, from the statistics the run asks for.
         self._crystal_account_kept = False
@@ -318,12 +319,15 @@ class NativeBackend:
         # its march's views (its tableau's stages among them, read off the stepping
         # policy: `stepper.integrator` is None for Runge-Kutta), scratch, tables and
         # a chunk of node buffers would not fit in the device's free memory now
-        # (decided by the build's facts, never by a zero free count).
+        # (decided by the build's facts, never by a zero free count). The stage count
+        # is the policy's tableau's, exact for Runge-Kutta alone: the only march the
+        # route admits (`_refuse_crystal_route`); an Adams or low-storage march would
+        # need its own count here.
         if isinstance(problem.route, CrystalRoute) and _on_device():
             refused = crystal_device_refusal(
                 problem,
                 self._node_chunk,
-                _core.device_free_bytes(),
+                _core.available_device_memory() or 0,
                 integrator=stepper,
             )
             if refused is not None:
@@ -844,6 +848,18 @@ class NativeBackend:
                 )
         return self._workspace
 
+    @property
+    def _crystal_mask_planned(self) -> bool | None:
+        """Whether the crystal session running here plans the mask diagnostic.
+
+        ``None`` while none runs: none started, or it closed, or it was dropped
+        unclosed (held weakly, so that it never outlives its session).
+        """
+        if self._crystal_session is None:
+            return None
+        session, planned = self._crystal_session
+        return None if session() is None else planned
+
     def bind_crystal_statistics(self, *, mask_warning: float | None) -> None:
         """State the crystal statistics' mask-share warning level for the next run.
 
@@ -904,8 +920,12 @@ class NativeBackend:
         one run never serves another: the next run's crystal statistics are refused
         until a level is stated again. Binding ``None`` is not the same: it leaves the
         statistics bound. Harmless on a closed backend and off the crystal route, where
-        nothing is bound.
+        nothing is bound. While a crystal session runs on the backend, the binding is
+        that session's, and it forgets nothing: the session's close does, so that a
+        second session that fails to start beside it leaves the first's binding.
         """
+        if self._crystal_mask_planned is not None:
+            return
         self._crystal_statistics_bound = False
         self._crystal_mask_warning = None
 

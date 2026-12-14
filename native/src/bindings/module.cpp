@@ -41,17 +41,6 @@
 #include "transverse.hpp"
 
 #include <Kokkos_Core.hpp>
-
-// `available_device_memory` calls the vendor runtime directly. Kokkos pulls
-// these headers in transitively today; declaring them here is what makes the
-// probe's own dependency explicit rather than a property of a Kokkos version.
-// The guards resolve only after Kokkos_Core.hpp has defined them.
-#ifdef KOKKOS_ENABLE_CUDA
-#include <cuda_runtime.h>
-#elif defined(KOKKOS_ENABLE_HIP)
-#include <hip/hip_runtime.h>
-#endif
-
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/map.h>
@@ -490,6 +479,7 @@ BoundStatisticsPlan::BoundStatisticsPlan(const nb::dict values) {
     plan->spectral_prefactor = nb::cast<double>(values["spectral_prefactor"]);
     plan->bin_weights = real_vector(exact_array<RealInput>(values["bin_weights"]));
     plan->spectral_density = nb::cast<double>(values["spectral_density"]);
+    plan->mask_for_warning = nb::cast<bool>(values["mask_for_warning"]);
     plan->edges = real_vector(exact_array<RealInput>(values["edges"]));
     const auto widths = nb::cast<int>(values["widths"]);
     if (widths < 0 || widths > 4)
@@ -627,8 +617,8 @@ NB_MODULE(_core, module_) {
   const nb::exception<native::BackendRefusal> backend_refusal(module_,
                                                               "BackendRefusal");
   module_.doc() = "Private nanobind seam for solprop-native";
-  // The device's free memory, `None` on a host build: the one query
-  // (`free_device_bytes`, general/memory.cpp) behind this and `device_free_bytes`.
+  // The device's free memory, `None` on a host build: the workspace's own query
+  // (`free_device_bytes`, general/memory.cpp).
   module_.def(
       "available_device_memory",
       []() -> nb::object {
@@ -639,9 +629,6 @@ NB_MODULE(_core, module_) {
 #endif
       },
       nb::sig("def available_device_memory() -> int | None"));
-  // The device's free memory now, for the crystal route's device budget: zero on a
-  // host build (the workspace's own query, general/memory.cpp).
-  module_.def("device_free_bytes", [] { return native::free_device_bytes(); });
   // solprop issue #595: a captured plan's execution alone, against estimate's.
   module_.def(
       "time_fft_plan",

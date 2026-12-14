@@ -26,9 +26,11 @@ by name. The added plan entry and its hook are unreachable off the crystal route
 """
 
 import dataclasses
+import gc
 import logging
 import math
 import warnings
+from collections.abc import Callable
 from functools import partial
 from typing import Any
 
@@ -40,11 +42,11 @@ import parity_ladder
 from backends import crystal_remaining_rows as remaining
 from backends import crystal_rows
 from backends import crystal_statistics_rows as statistics_rows
-from backends.crystal_cases import MASK_LEVEL, flat_window
+from backends.crystal_cases import GRID, MASK_LEVEL, flat_window, make_crystal_problem
 from backends.spatial_cases import make_problem
 from bounds import gamma
 from parity_ladder import DETECTION, Built, Row
-from sessions.runs import launched, load_native, run
+from sessions.runs import launched, load_native, pin_plans, run
 from solprop.backends.crystal_statistics import (
     MaskShares,
     mask_share_ratios,
@@ -58,14 +60,11 @@ from solprop.monitor import BoundaryWarning
 from solprop.pulses import GaussianPulse, SpatialPulse
 from solprop.spatial import SpatialMedium
 from solprop.stats import StatsSpec
-from solprop.translate.routes import crystal_tables_of
+from solprop.translate.routes import CrystalKind, crystal_tables_of
 
 solprop_native = pytest.importorskip("solprop_native")
 from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     NativeBackend,
-)
-from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    _wisdom as wisdom,
 )
 from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     session as native_session,
@@ -356,7 +355,7 @@ def test_the_warning_alone_evaluates_the_diagnostic_and_delivers_no_statistic(
     bit those of the run without a level (native's under ESTIMATE plans and no stored
     wisdom); on native one mask pass a plane."""
     if backend_class is NativeBackend:
-        _pin_plans(monkeypatch)
+        pin_plans(monkeypatch)
     built, request = _off_mask(names)
     plain = run(
         _bound(backend_class, built, request, None), built.problem, request, owns=True
@@ -492,25 +491,92 @@ def test_a_level_bound_while_a_session_runs_warns_where_mask_shares_is_asked(
         native.close()
 
 
+NOT_FINITE = (
+    "statistics {names} on the line crystal route need a finite state, and this one "
+    "holds a value that is not finite"
+)
+"""The reference's refusal of a state that is not finite, by the statistics asked."""
+
+MASK_NOT_FINITE = (
+    "): the state carries NaN or Inf, so mask_shares and the mask-share warning "
+    "cannot be evaluated"
+)
+"""How the mask diagnostic's refusal of such a state ends, on both backends."""
+
+
 @pytest.mark.parametrize("backend_class", BACKENDS)
-def test_a_non_finite_state_raises_backend_error_on_both_backends(backend_class: type):
-    """A launch carrying NaN: the launch plane's ``mask_shares`` raises
-    ``BackendError`` on both backends, each refusing the state before its reductions,
-    with solprop's text."""
-    built, request = _off_mask(("mask_shares",))
+@pytest.mark.parametrize(
+    ("names", "level"),
+    [
+        (("mask_shares",), None),
+        (("energy", "mask_shares"), MASK_LEVEL),
+        (("energy",), MASK_LEVEL),
+        ((), MASK_LEVEL),
+    ],
+    ids=["mask_shares", "both with a level", "energy with a level", "level alone"],
+)
+def test_a_non_finite_state_raises_backend_error_on_both_backends(
+    backend_class: type, names: tuple[str, ...], level: float | None
+):
+    """A launch carrying NaN raises ``BackendError`` at the launch plane on both
+    backends, with the reference's text: the statistics asked and the route's kind,
+    never a ``mask_shares`` the session takes for a level alone. With a level and no
+    statistics asked nothing refuses the state as such: the mask diagnostic the
+    warning reads refuses it, in its own words (the four parts in each backend's
+    form)."""
+    built, request = _off_mask(names)
     state = np.array(remaining.off_mask_state())
     # At the state's largest sample, which is active and loaded as given.
     state.flat[int(np.argmax(np.abs(state)))] = complex(math.nan, 0.0)
-    backend = _bound(backend_class, built, request, None)
-    expected = "need a finite state"
+    backend = _bound(backend_class, built, request, level)
     try:
         with (
-            pytest.raises(BackendError, match=expected),
+            pytest.raises(BackendError) as refused,
             launched(backend, built.problem, request, field=state),
         ):
             pass
     finally:
         backend.close()
+    text = str(refused.value)
+    if names:
+        assert text == NOT_FINITE.format(names=list(names)), text
+    else:
+        assert text.startswith("the mask diagnostic is not finite ("), text
+        assert text.endswith(MASK_NOT_FINITE), text
+
+
+@pytest.mark.parametrize("backend_class", BACKENDS)
+@pytest.mark.parametrize(
+    ("kind", "route"),
+    [
+        ("plane_wave", "plane-wave crystal"),
+        ("line", "line crystal"),
+        ("cartesian", "Cartesian crystal"),
+    ],
+)
+def test_the_finite_state_refusal_names_the_route_s_kind(
+    backend_class: type, kind: CrystalKind, route: str
+):
+    """The refusal of a launch carrying NaN names the route as the reference names
+    its kind, on both backends."""
+    problem, request = make_crystal_problem(kind)
+    request = request.for_run(stats=StatsSpec(names=("energy",)))
+    state = np.array(problem.initial.field0)
+    state.flat[int(np.argmax(np.abs(state)))] = complex(math.nan, 0.0)
+    backend = backend_class(problem, request, grid=GRID)
+    backend.bind_crystal_statistics(mask_warning=None)
+    try:
+        with (
+            pytest.raises(BackendError) as refused,
+            launched(backend, problem, request, field=state),
+        ):
+            pass
+    finally:
+        backend.close()
+    assert str(refused.value) == (
+        f"statistics ['energy'] on the {route} route need a finite state, and this "
+        "one holds a value that is not finite"
+    )
 
 
 # --- through the driver ---------------------------------------------------------------
@@ -585,7 +651,7 @@ def test_a_driver_level_without_mask_shares_diagnoses_for_the_warning_alone(
     ``mask_shares``: one mask pass at every observed plane, no ``mask_shares`` in
     the file, and every other statistic bit for bit the run's without a level (both
     plan variables pinned: ESTIMATE plans, calibration off, no stored wisdom)."""
-    _pin_plans(monkeypatch)
+    pin_plans(monkeypatch)
     passes: list[int] = []
     original_close = NativeBackend.close
 
@@ -619,7 +685,7 @@ def test_the_scan_probe_binds_its_level_before_its_session(monkeypatch):
     from solprop.driver.routes import crystal as crystal_route  # noqa: PLC0415
     from solprop.driver.run import _crystal_binding  # noqa: PLC0415
 
-    _pin_plans(monkeypatch)
+    pin_plans(monkeypatch)
     launches = {}
     for level in (None, MASK_LEVEL):
         simulation = _driver_line(level)
@@ -660,12 +726,27 @@ def _session_fails(*_args: Any, **_kwargs: Any) -> Any:
     raise RuntimeError(msg)
 
 
-@pytest.mark.parametrize("level", [None, MASK_LEVEL], ids=["no level", "level"])
+def _interrupted_bind(native: Any, level: float) -> Callable[[], None]:
+    """A probe's binding that is interrupted once the level is bound."""
+
+    def bind() -> None:
+        native.bind_crystal_statistics(mask_warning=level)
+        raise KeyboardInterrupt
+
+    return bind
+
+
+@pytest.mark.parametrize(
+    ("level", "interrupted"),
+    [(None, False), (MASK_LEVEL, False), (MASK_LEVEL, True)],
+    ids=["no level", "level", "interrupted at the bind"],
+)
 def test_a_probe_whose_session_fails_to_start_leaves_no_level_bound(
-    level: float | None, monkeypatch: pytest.MonkeyPatch
+    level: float | None, interrupted: bool, monkeypatch: pytest.MonkeyPatch
 ):
     """The scan's probe binds before its session starts: a start that fails forgets
-    the binding, as the run does, and the failure is the start's own."""
+    the binding, as the run does, and the failure is the start's own; so does an
+    interrupt between the bind and the start."""
     from solprop.driver import _scan_run  # noqa: PLC0415
 
     built, request = _off_mask(("energy",))
@@ -675,12 +756,57 @@ def test_a_probe_whose_session_fails_to_start_leaves_no_level_bound(
     bind_level = None
     if level is not None:
         bind_level = partial(native.bind_crystal_statistics, mask_warning=level)
+    error, match = RuntimeError, "the session failed to start"
+    if interrupted:
+        assert level is not None
+        bind_level = _interrupted_bind(native, level)
+        error, match = KeyboardInterrupt, "^$"
     monkeypatch.setattr(_scan_run, "start_session", _session_fails)
     try:
-        with pytest.raises(RuntimeError, match="the session failed to start"):
+        with pytest.raises(error, match=match):
             _scan_run.launch_statistics(native, built.problem, bind_level)
         assert not native._crystal_statistics_bound
         assert native._crystal_mask_warning is None
+    finally:
+        native.close()
+
+
+def test_a_second_session_that_fails_to_start_leaves_the_first_s_binding():
+    """A direct caller's second session on a backend whose first still runs fails to
+    start (the workspace is leased) and leaves the first's binding: its statistics
+    stay bound, its plan without ``mask_shares`` is still known, so a level bound then
+    is refused, and the driver's forget after the failure forgets nothing. The record
+    of the running session is weak: once the first is dropped unclosed, no session
+    is known to run, and a level binds."""
+    from solprop.backends.session import Start  # noqa: PLC0415
+    from solprop.backends.sessions import start_session  # noqa: PLC0415
+    from solprop.driver.run import _forget_crystal_binding  # noqa: PLC0415
+
+    built, request = _off_mask(("energy",))
+    native: Any = _bound(NativeBackend, built, request, None)
+    try:
+        first = start_session(
+            native, built.problem, request, Start.entrance(built.problem), owns=False
+        )
+        assert native._crystal_mask_planned is False
+        with pytest.raises(RuntimeError, match="leased by an execution session"):
+            start_session(
+                native,
+                built.problem,
+                request,
+                Start.entrance(built.problem),
+                owns=False,
+            )
+        _forget_crystal_binding(native)
+        assert native._crystal_statistics_bound
+        assert native._crystal_mask_planned is False
+        with pytest.raises(BackendError, match="bound while a native session runs"):
+            native.bind_crystal_statistics(mask_warning=MASK_LEVEL)
+        del first
+        gc.collect()
+        assert native._crystal_mask_planned is None
+        native.bind_crystal_statistics(mask_warning=MASK_LEVEL)
+        assert native._crystal_mask_warning == MASK_LEVEL
     finally:
         native.close()
 
@@ -719,28 +845,12 @@ def test_native_takes_a_stated_level_through_the_driver():
 # --- the field ------------------------------------------------------------------------
 
 
-def _pin_plans(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Pin native's FFT plans (ESTIMATE, set before any workspace is built), or skip
-    by name where stored wisdom could be loaded: two native runs round alike only
-    under the same plans. Both plan variables are pinned here: ``SOLPROP_FFTW_PLAN``
-    and ``SOLPROP_CALIBRATION=off`` (the suite's conftest sets the latter only as a
-    default). No CI lane names ``SOLPROP_FFTW_WISDOM``, so the skip is local only."""
-    monkeypatch.setenv("SOLPROP_CALIBRATION", "off")
-    monkeypatch.setenv("SOLPROP_FFTW_PLAN", "estimate")
-    stored = wisdom.wisdom_file()
-    if stored is not None:
-        pytest.skip(
-            f"stored FFTW plans could be loaded ({stored}): a bit comparison of two "
-            "workspaces needs SOLPROP_CALIBRATION=off and no SOLPROP_FFTW_WISDOM"
-        )
-
-
 def test_asking_for_mask_shares_changes_no_field_bit(monkeypatch: pytest.MonkeyPatch):
     """The mask's pass reads the state and writes only the source's buffers, which
     every stage rewrites before reading: on the off-mask line, under ESTIMATE plans
     and no stored wisdom, every saved field is the same bits with ``mask_shares``
     asked (and a level bound) as with ``energy`` alone."""
-    _pin_plans(monkeypatch)
+    pin_plans(monkeypatch)
     fields = []
     for names, level in ((("energy",), None), (("energy", "mask_shares"), MASK_LEVEL)):
         built, request = _off_mask(names)

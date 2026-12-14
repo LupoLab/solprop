@@ -32,6 +32,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -498,6 +499,10 @@ public:
   void bind_occupancy(const std::vector<unsigned char>& buckets, std::size_t count);
   /** Whether the bound problem takes solprop SEP 8's crystal route. */
   [[nodiscard]] bool crystal() const noexcept;
+  /** The crystal route's name in a refusal, as solprop's `route_name` gives its kind:
+      "plane-wave crystal" (one column), "line crystal" (`n_y = 1`) or "Cartesian
+      crystal"; refused by name on another route. */
+  [[nodiscard]] std::string_view crystal_route_name() const;
   /**
    * The crystal route's statistics (solprop SEP 8 section 6.5). `crystal_weights`
    * binds a plan's `K = epsilon_0 c / 2` and its bin weights `(n_omega)`, s, as given
@@ -540,14 +545,19 @@ public:
    * The crystal route's time-domain, real-space and mask statistics (solprop SEP 8
    * section 6.5), each a host copy of the workspace's device views at the committed
    * state (rows with their count, `CrystalRows`), refused before a load and on
-   * another route, and by name while its kernel is not built. Each reading is one
-   * device-to-host copy into the returned vector's own storage, on the workspace's
-   * execution space, fenced: no Kokkos view is allocated (a statistics evaluation
-   * reads these). The binds take a run's plan (each of a start's plans in turn) and
-   * allocate what it asks of their part; a plan that asks nothing of a part leaves it
-   * as it is. A bind of a plan that asks one of its part's statistics first binds the
-   * plan's `K` and bin weights (`crystal_weights`), so that no reading waits for an
-   * evaluation to set them.
+   * another route. Each reading is one device-to-host copy into the returned
+   * vector's own storage, on the workspace's execution space, fenced: no Kokkos view
+   * is allocated (a statistics evaluation reads these). The binds take a run's plan
+   * (each of a start's plans in turn) and allocate what it asks of their part; a plan
+   * that asks nothing of a part leaves it as it is. A bind of a plan that asks one of
+   * its part's statistics first binds the plan's `K` and bin weights
+   * (`crystal_weights`), so that no reading waits for an evaluation to set them.
+   * `crystal_unbind_statistics`, at a run's start before its
+   * binds, forgets what the last start's plans asked of the time-domain part (which
+   * rows a reading forms, and the windows), so that a run neither reads an earlier
+   * run's windows nor forms rows no plan of its own asks for; the views stay. The
+   * real-space part holds views alone, which a reading fills for the plan that reads
+   * it, and the mask part nothing but its pass count: neither has more to forget.
    *
    * `crystal_power_rows`: the time-domain power rows `(2 + 1 + 2 n_windows, n_t)`
    * row-major, W/m^2 times the column weight's unit summed over the columns (so W,
@@ -559,17 +569,20 @@ public:
    * `crystal_node_partials`: `(n_nodes, 3)` row-major, the free route's slots: 0 the
    * signed fluence `dt sum_t K I`, J/m^2 (the clamped profile over its maximum once
    * the plane's moments have run), 1 `max_t K I`, W/m^2, 2 `K dt sum_t |E| |G|`,
-   * J/m^2. `crystal_node_field`: the complex node field the node pass forms, rows
-   * of its component volumes, each `(n_omega, n_y, n_x)` row-major and flattened (a
-   * column's field at node `(x, y)` is `exp(+i (q_x x + q_y y)) / (n_x n_y)` times
-   * its amplitude): for tests of the node field's phase and the transverse
-   * transform's direction. `crystal_mask_sums`: `[below, above, off, on]`, the class
-   * sums of the mask's pass, no ratio. `crystal_passes`: the passes since the last
-   * load. `plane_fluence_moments`: the plane's fluence moments over the node
-   * partials' slot 0, which it leaves scaled for `plane_fluence_trace` (the lowest
-   * value, its node, the bound on the largest magnitude, the largest value, the count
-   * of values that aren't finite, then the scaled sum and its x and y index moments).
+   * J/m^2. `crystal_node_field`: the complex node field the node pass forms, `(3,
+   * stride)` row-major, a row a component volume of the source's scratch: its first
+   * `n_omega n_y n_x` values the volume `(n_omega, n_y, n_x)` row-major and
+   * flattened, then the scratch's padding to its aligned stride (a column's field at
+   * node `(x, y)` is `exp(+i (q_x x + q_y y)) / (n_x n_y)` times its amplitude): for
+   * tests of the node field's phase and the transverse transform's direction.
+   * `crystal_mask_sums`: `[below, above, off, on]`, the class sums of the mask's pass,
+   * no ratio. `crystal_passes`: the passes since the last load.
+   * `plane_fluence_moments`: the plane's fluence moments over the node partials' slot
+   * 0, which it leaves scaled for `plane_fluence_trace` (the lowest value, its node,
+   * the bound on the largest magnitude, the largest value, the count of values that
+   * aren't finite, then the scaled sum and its x and y index moments).
    */
+  void crystal_unbind_statistics();
   void crystal_bind_time_domain(const statistics::Plan& plan);
   void crystal_bind_real_space(const statistics::Plan& plan);
   [[nodiscard]] CrystalRows<double> crystal_power_rows();

@@ -238,10 +238,11 @@ where the metric is constant on each of its intervals, the channels'
 zero-dispersion wavelength, and the energy each channel holds in its own edge band
 (SEP 55), which reads the state itself."""
 
-# The crystal route's statistics (SEP 8 sections 6.5 and 6.6), in three groups: the
-# whole-plane sums, the boundary monitor's and the account's. The plan's own checks
-# read the route's names from native's one table of them
-# (`statistics::crystal_statistics`); these tuples say which the adapter lowers.
+# The crystal route's statistics (SEP 8 sections 6.5 and 6.6), in six groups: the
+# whole-plane sums, the boundary monitor's, the account's, the time-domain, the
+# real-space and the mask's. The plan's own checks read the route's names from
+# native's one table of them (`statistics::crystal_statistics`); these tuples say
+# which the adapter lowers: all twenty.
 
 
 # The whole-plane spectral sums of |a|^2 on the stored grid: energy, branch_energy,
@@ -311,9 +312,10 @@ ADMITTED_CRYSTAL_STATISTICS: tuple[str, ...] = (
     *_CRYSTAL_MASK,
 )
 """The statistics the native plan evaluates on the crystal route (SEP 8 sections 6.5
-and 6.6), on a field grid: the whole-plane sums of the stored state, the boundary
-monitor's analytic flux and the absorbed-energy account; any other is refused by name,
-by the adapter here and by the plan's own checks."""
+and 6.6), on a field grid: every one of the route's twenty, the whole-plane sums of
+the stored state, the boundary monitor's analytic flux, the absorbed-energy account,
+the time-domain maxima, the real-space statistics and the mask's shares; any other is
+refused by name, by the adapter here and by the plan's own checks."""
 
 _ROUTES = {"modal": 0, "spatial": 1, "general": 2, "crystal": 3}
 _ADMITTED: dict[str, frozenset[str]] = {
@@ -451,10 +453,20 @@ class StatisticsLowering:
         default_factory=dict[str, dict[str, object]]
     )
 
-    def subset(self, names: Sequence[str]) -> StatisticsLowering:
-        """Return the plan of some of the names, from the same lowered inputs."""
+    def subset(
+        self, names: Sequence[str], *, mask_for_warning: bool = False
+    ) -> StatisticsLowering:
+        """Return the plan of some of the names, from the same lowered inputs.
+
+        ``mask_for_warning``: the last name is a crystal route's ``mask_shares`` taken
+        for the mask-share warning alone, which the plan's refusals do not name.
+        """
         names = tuple(names)
-        values = dict(self.values, outputs=[STATISTIC_IDS[name] for name in names])
+        values = dict(
+            self.values,
+            outputs=[STATISTIC_IDS[name] for name in names],
+            mask_for_warning=mask_for_warning,
+        )
         return StatisticsLowering(
             names,
             _core.StatisticsPlan(values) if names else None,
@@ -1262,6 +1274,7 @@ def lower(
         "spectral_prefactor": 0.0,
         "bin_weights": np.empty(0),
         "spectral_density": 0.0,
+        "mask_for_warning": False,
         "edges": np.empty(0),
         "profiles": [None, None, None],
         "widths": 0,

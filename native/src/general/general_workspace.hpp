@@ -521,7 +521,10 @@ public:
   // windows' gates and `crystal_omega_` when the plan asks for a time-domain
   // statistic, and does nothing otherwise), the committed or given state's power rows
   // on the device, the part's bytes (the `crystal_time_domain` row) and the backward
-  // transforms of the power rows since the load (`crystal_passes_.time_domain`).
+  // transforms of the power rows since the load (`crystal_passes_.time_domain`). The
+  // unbind, at a run's start before its binds, forgets which rows the last start's
+  // plans asked for and their windows, and keeps the views.
+  void crystal_unbind_time_domain() noexcept;
   void crystal_bind_time_domain(const statistics::Plan& plan);
   const RealView2& crystal_power_rows(const ComplexView2& state);
   std::size_t crystal_time_domain_bytes() const;
@@ -538,8 +541,9 @@ public:
   const ComplexView2& crystal_on_axis_rows(const ComplexView2& state);
   const RealView& crystal_on_axis_power(const ComplexView2& state);
   const RealView2& crystal_node_partials(const ComplexView2& state);
-  // The node field the node pass forms of `state`, a row a component volume `(n_omega
-  // n_y n_x)` flattened row-major: a test reader of the field's phase.
+  // The node field the node pass forms of `state`, `(3, stride)`: a row a component
+  // volume `(n_omega n_y n_x)` flattened row-major, padded to the scratch's aligned
+  // stride: a test reader of the field's phase.
   const ComplexView2& crystal_node_field(const ComplexView2& state);
   std::size_t crystal_real_space_bytes() const;
   // The mask's class sums of `state` (setup.cpp): `synthesise(state)` into the
@@ -548,9 +552,6 @@ public:
   // counted in `crystal_passes_.mask`. And the passes since the last load.
   std::array<double, 4> crystal_mask_sums(const ComplexView2& state);
   std::size_t crystal_mask_passes() const;
-  // A crystal part's entry that is not built yet, refused by `feature`'s name on a
-  // crystal problem (`refuse_on_crystal`) and as a logic error on another route.
-  [[noreturn]] void refuse_crystal_unbuilt(std::string_view feature) const;
   void seed_free_wisdom();
   void seed_modal_wisdom();
   void seed_stream_wisdom();

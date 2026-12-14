@@ -81,8 +81,9 @@ def crystal_device_refusal(
     node_chunk : int
         The nodes the workspace transforms at once, positive.
     free : int
-        The device's free memory now, in bytes (``_core.device_free_bytes``). A
-        device that reports none is refused, never passed.
+        The device's free memory now, in bytes (``_core.available_device_memory``,
+        0 for its ``None`` on a host build). A device that reports none is refused,
+        never passed.
     integrator : object or None, optional
         As :func:`crystal_device_bytes`.
 

@@ -37,6 +37,7 @@
 #include <complex>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <stdexcept>
 #include <vector>
 
@@ -145,9 +146,8 @@ struct CrystalStatistic {
     whole-plane spectral sums, the boundary monitor's analytic flux, the
     absorbed-energy account, the time-domain statistics (the power's maxima over the
     coarse samples), the real-space statistics (on the axis, at the nodes, and the
-    fluence widths) and the mask's shares, in id order. A statistic whose evaluation
-    is not built yet is refused by name at a run's start
-    (`Workspace::refuse_crystal_statistics`). */
+    fluence widths) and the mask's shares, in id order: all twenty are evaluated
+    (`evaluate_crystal`). */
 inline constexpr std::array crystal_statistics{
     CrystalStatistic{.stat = Stat::energy, .width = CrystalWidth::one},
     CrystalStatistic{.stat = Stat::energy_window,
@@ -306,6 +306,11 @@ struct Plan {
   // above, and `intensity_factor` is its `K = epsilon_0 c / 2`.
   std::vector<double> bin_weights;
   double spectral_density = 0.0;
+  // A crystal plan whose last output is a `mask_shares` the session takes for the
+  // mask-share warning alone, not asked (solprop's `NumpyWorkspace.stats`): a refusal
+  // names the outputs before it, and a plan with none before it checks no finite state
+  // (the mask diagnostic refuses one with its own text, as solprop's does).
+  bool mask_for_warning = false;
   // A general guide's channels over part of the band (solprop SEP 55): each mode's
   // edge band `[lo, hi)`, rad/s, pairs in mode order, which `edge_energy` reads on
   // the state itself, not whitened; `(inf, inf)` holds no bin. Empty otherwise.
@@ -346,6 +351,11 @@ struct Plan {
     of a crystal plan in order, on a crystal state alone. */
 [[nodiscard]] std::vector<double> evaluate_crystal(GeneralState& state,
                                                    const Plan& plan);
+
+/** The largest sample of a crystal power row, NaN where any sample is NaN (NumPy's
+    `max`): comparisons alone, exact on any build. The time-domain statistics' maximum
+    (statistics_crystal_plan.cpp); `row` holds one sample at least. */
+[[nodiscard]] double crystal_row_max(std::span<const double> row);
 
 /** solprop's half-maximum width of a power trace
     (`solprop.stats.definitions._half_max_range`): the outer or the central crossings,

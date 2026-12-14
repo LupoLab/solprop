@@ -77,6 +77,7 @@ import dataclasses
 import itertools
 import logging
 import math
+import weakref
 from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, cast
 
@@ -577,7 +578,9 @@ class NativeSession:
         self._planes = self._records.planes.fixed_positions
         lowering = self._lower(union, grid, modes, profiles)
         self._statistics_tables = lowering.tables
-        self._plane_lowering = lowering.subset(plane_names)
+        self._plane_lowering = lowering.subset(
+            plane_names, mask_for_warning=self._mask_diagnosed and not self._mask_asked
+        )
         self._row_lowering = lowering.subset(self._row_names)
         # The attempts since the previous observation, for its summary alone.
         self._plane_norms: list[float] = []
@@ -595,11 +598,6 @@ class NativeSession:
                 options=options,
             )
         self._backend: NativeBackend | None = backend
-        if self._mask_route:
-            # Whether this session's plan holds the mask diagnostic, for a level bound
-            # while it runs (`NativeBackend.bind_crystal_statistics` refuses one the
-            # plan cannot serve); cleared at the close.
-            backend._crystal_mask_planned = self._mask_diagnosed  # pyright: ignore[reportPrivateUsage] - the session's own run
         self._axis_scans = 0
         self._axis_scans_closed = 0
         # Whether this plane's quadrature alarm was given (`_check_quadrature`), and
@@ -642,12 +640,18 @@ class NativeSession:
                 and "absorbed_energy" in union
             )
         except BaseException:
-            # A failed start keeps no binding: a later run states its own level.
-            backend._crystal_mask_planned = None  # pyright: ignore[reportPrivateUsage] - the session's own run
+            # A failed start keeps no binding: a later run states its own level (one
+            # that failed beside a session still running on the backend leaves that
+            # session's binding to it: `forget_crystal_statistics`).
             backend.forget_crystal_statistics()
             if owned:
                 backend.close()
             raise
+        if self._mask_route:
+            # This session, and whether its plan holds the mask diagnostic, for a
+            # level bound while it runs (`NativeBackend.bind_crystal_statistics`
+            # refuses one the plan cannot serve); cleared at the close.
+            backend._crystal_session = (weakref.ref(self), self._mask_diagnosed)  # pyright: ignore[reportPrivateUsage] - the session's own run
         self._adams = kind == "adams"
         self._low_storage = kind == "low_storage"
         # The benchmark counters' name for the march, and the native march calls they
@@ -1607,7 +1611,7 @@ class NativeSession:
             self._axis_scans_closed = self._axis_scan_count()
             # The crystal statistics' binding is this run's: a later session on the
             # backend states its own, as the reference's session forgets it.
-            self._backend._crystal_mask_planned = None  # pyright: ignore[reportPrivateUsage] - the session's own run
+            self._backend._crystal_session = None  # pyright: ignore[reportPrivateUsage] - the session's own run
             self._backend.forget_crystal_statistics()
             if self._owns:
                 self._backend.close()
