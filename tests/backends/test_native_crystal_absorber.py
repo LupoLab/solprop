@@ -42,7 +42,7 @@ steps, with the split's walk-off buckets passed for its crossing limit.
 
 import dataclasses
 import math
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -1341,7 +1341,9 @@ def test_a_monitor_on_a_split_problem_is_admitted():
         run(native, problem, asked, monitor=record)
     finally:
         native.close()
-    assert record["steps"] == len(np.asarray(request.stepper.schedule.steps))
+    schedule = request.stepper.schedule
+    assert schedule is not None
+    assert record["steps"] == len(np.asarray(schedule.steps))
 
 
 def test_an_adaptive_split_run_passes_the_occupancy():
@@ -1357,14 +1359,17 @@ def test_an_adaptive_split_run_passes_the_occupancy():
     assert crossing is not None
     native = NativeBackend(problem, request)
     try:
-        occupancy = native._setup()["occupancy"]  # pyright: ignore[reportPrivateUsage]
+        setup = native._setup()  # pyright: ignore[reportPrivateUsage]
     finally:
         native.close()
-    assert occupancy is not None
+    occupancy = setup["occupancy"]
+    assert isinstance(occupancy, dict)
+    occupancy = cast("dict[str, Any]", occupancy)
+    buckets = np.asarray(occupancy["buckets"])
     n_modes, _, n_omega = problem.shape
-    assert occupancy["buckets"].size == n_modes * n_omega
+    assert buckets.size == n_modes * n_omega
     assert np.array_equal(
-        occupancy["buckets"],
+        buckets,
         np.broadcast_to(np.asarray(crossing.buckets), (n_modes, n_omega)).reshape(-1),
     )
     lowered = _lowered(problem, request)
