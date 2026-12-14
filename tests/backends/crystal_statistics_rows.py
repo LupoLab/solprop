@@ -879,6 +879,67 @@ BOUND_NOTE = (
     "peak) is held only to the largest element's bound."
 )
 
+END_BINS = (
+    "The zero and Nyquist bins hold exactly 0 at every state, so an end-bin energy "
+    "weight or spectral density applied wrongly moves no statistic here (0 bounds): "
+    "test_a_crystal_plan_is_lowered_on_its_own_route, "
+    "CrystalStatistics.TheEnergyAppliesTheBinWeightsItIsGiven and "
+    "CrystalStatistics.TheSpectralDensityIsAppliedAtEveryBin hold them."
+)
+"""What no statistics row can see of the end bins, and where it is held."""
+
+FLUX_END_BIN = (
+    "For the same reason a monitor power that doubles the last bin moves "
+    "analytic_flux by 0 bounds: CrystalMonitor.TheEndBinsAreNotDoubled holds it."
+)
+"""The analytic flux's end bin, for rows that ask for the flux."""
+
+MONITOR_UNREAD = (
+    "The row's boundary monitor is not compared here: the steps rung marches without "
+    "it, and the driver's runs, which bind it, keep none of its readings in their "
+    "output. Split sums formed from the real signal's power, not the cycle "
+    "average, move the split's band sums by 2.0e7 bounds on a direct call but what "
+    "it takes and finds by only 22 and 11; "
+    "test_the_monitor_record_is_the_reference_s_step_by_step, "
+    "test_the_split_sums_are_the_host_s_from_the_monitor_power and "
+    "CrystalMonitor.ThePowerIsTheCycleAverageNotTheRealSignal hold the monitor."
+)
+"""What a row with a monitor leaves to the monitor's own tests."""
+
+OFF_MASK = (
+    "An in-stage power summed over the samples off the mask moves the account by 0 "
+    "bounds (the state is exactly 0 off the mask at every read): "
+    "CrystalLedger.ThePowerIsSummedOnTheMaskOnly holds it."
+)
+"""What an in-stage account row cannot see, and where it is held."""
+
+EVANESCENT = (
+    "The evanescent channel of absorbed_power without its factor of 2 moves nothing "
+    "here (the in-band samples off the mask hold exact zeros, the mask's): "
+    "CrystalStatistics.TheEvanescentChannelCarriesTwiceTheRate holds it."
+)
+"""What the cutoff row cannot see of the evanescent channel."""
+
+
+def split_account(cycle_averaged: str, mask_left_out: str) -> str:
+    """Return the note on the split's two account faults, with the row's figures."""
+    return (
+        "Under the split, a removal formed from the cycle-averaged share instead of "
+        f"the energy difference moves absorbed_energy by {cycle_averaged} bounds, and "
+        f"the mask's removal after the split left out by {mask_left_out}: "
+        "test_the_split_s_step_is_native_s_own_energy_difference and "
+        "test_the_mask_s_removal_is_inside_the_temporal_channel hold them."
+    )
+
+
+def measured(statistic: str, field: str, guard: str) -> str:
+    """Return the note's measured figures: the worst statistic, field rung, guard."""
+    return (
+        f"Measured on a CPU build of native: every statistic under {statistic} of its "
+        f"bound, every field rung under {field}; switching the term off moves the "
+        f"steps rung by more than {guard} bounds."
+    )
+
 
 def statistics_row(
     case: CrystalVariant,
@@ -887,10 +948,15 @@ def statistics_row(
     features: str,
     why: str,
     switch_off: Callable[[PropagationProblem], PropagationProblem],
+    note: tuple[str, ...],
     driver: bool = False,
     medium: bool = False,
 ) -> Row:
-    """Return a statistics row: the field rungs at ``field_bound``, every statistic."""
+    """Return a statistics row: the field rungs at ``field_bound``, every statistic.
+
+    `note` is what the row's own bound note adds to :data:`BOUND_NOTE`: the figures
+    measured on it and the faults it cannot see, with the tests that hold them.
+    """
     steps = len(case.step_lengths)
     counts = {"launch": 0, "steps": steps, "run": steps, "last_plane": steps}
     absorbing = case.absorbing
@@ -914,7 +980,7 @@ def statistics_row(
             for rung in (DRIVER_RUNGS if driver else RUNGS)
         },
         switch_off=switch_off,
-        bound_note=BOUND_NOTE,
+        bound_note=" ".join((BOUND_NOTE, *note)),
         expect={"": premises},
         unguarded={"launch": LAUNCH_UNGUARDED}
         | ({"run": DRIVER_UNGUARDED, "last_plane": DRIVER_UNGUARDED} if driver else {}),
@@ -955,6 +1021,11 @@ def statistics_rows() -> tuple[Row, ...]:
         statistics_row(
             _asked(line, COMPARED_STATISTICS),
             name="line statistics",
+            note=(
+                measured("5e-4", "5e-3", "1.5e10"),
+                END_BINS,
+                FLUX_END_BIN,
+            ),
             features="chi(2) and Kerr, tilted beam, phased branches, node chunk 7",
             why="On the crystal line every whole-plane statistic, analytic_flux and "
             "the account are the reference's.",
@@ -967,6 +1038,12 @@ def statistics_rows() -> tuple[Row, ...]:
                 monitor=True,
             ),
             name="line driver statistics",
+            note=(
+                measured("5e-4", "1e-2", "1.4e10"),
+                END_BINS,
+                FLUX_END_BIN,
+                MONITOR_UNREAD,
+            ),
             features="driver, chi(2) and Kerr, tilted beam, 64 columns in chunks of 7",
             why="On the crystal line every statistic is the reference's through the "
             "driver, its monitor, its run and its stored last plane.",
@@ -976,6 +1053,11 @@ def statistics_rows() -> tuple[Row, ...]:
         statistics_row(
             _asked(crystal_rows.variant("cartesian", "chi2+kerr"), COMPARED_STATISTICS),
             name="cartesian 9x12 statistics",
+            note=(
+                measured("1e-4", "5e-3", "4.9e9"),
+                END_BINS,
+                FLUX_END_BIN,
+            ),
             features="n_x != n_y, tilted beam on both axes",
             why="On the crystal 9 x 12 plane every statistic is the reference's, the "
             "regions read on both axes.",
@@ -988,6 +1070,11 @@ def statistics_rows() -> tuple[Row, ...]:
                 COMPARED_STATISTICS,
             ),
             name="plane wave statistics n_to/n_t 4",
+            note=(
+                measured("2e-3", "1e-2", "2.6e10"),
+                END_BINS,
+                FLUX_END_BIN,
+            ),
             features="n_to/n_t = 4, one column of weight 1",
             why="On the crystal plane wave with n_to/n_t = 4 every statistic's "
             "weights take dt / n_t, not dt / n_to.",
@@ -999,6 +1086,11 @@ def statistics_rows() -> tuple[Row, ...]:
                 COMPARED_STATISTICS,
             ),
             name="line Re D statistics",
+            note=(
+                measured("5e-4", "5e-3", "1.4e10"),
+                END_BINS,
+                FLUX_END_BIN,
+            ),
             features="spectral power rate in D",
             why="On the crystal line the spectral channel of absorbed_power is the "
             "reference's.",
@@ -1007,6 +1099,12 @@ def statistics_rows() -> tuple[Row, ...]:
         statistics_row(
             _asked(collar("line"), COMPARED_STATISTICS),
             name="line collar statistics",
+            note=(
+                measured("5e-4", "5e-3", "6.7e7"),
+                END_BINS,
+                FLUX_END_BIN,
+                OFF_MASK,
+            ),
             features="node collar, transverse ramp",
             why="On the crystal line the transverse channel of absorbed_power and the "
             "node collar's account are the reference's.",
@@ -1015,6 +1113,12 @@ def statistics_rows() -> tuple[Row, ...]:
         statistics_row(
             _asked(collar("cartesian"), COMPARED_STATISTICS),
             name="cartesian 20x22 collar statistics",
+            note=(
+                measured("2e-4", "1e-2", "8.1e7"),
+                END_BINS,
+                FLUX_END_BIN,
+                OFF_MASK,
+            ),
             features="node collar on two axes, n_x != n_y",
             why="On the crystal 20 x 22 plane the transverse ramp on both axes and the "
             "node collar's account are the reference's.",
@@ -1024,6 +1128,12 @@ def statistics_rows() -> tuple[Row, ...]:
         statistics_row(
             _asked(temporal_line("line"), COMPARED_STATISTICS),
             name="line temporal in-stage statistics",
+            note=(
+                measured("5e-4", "5e-3", "2.7e9"),
+                END_BINS,
+                FLUX_END_BIN,
+                OFF_MASK,
+            ),
             features="temporal absorber in-stage",
             why="On the crystal line the in-stage temporal account is the reference's.",
             switch_off=absorbers,
@@ -1031,6 +1141,11 @@ def statistics_rows() -> tuple[Row, ...]:
         statistics_row(
             _asked(temporal_line("line", schedule=NONUNIFORM_STEPS), LEDGER),
             name="line temporal in-stage non-uniform statistics",
+            note=(
+                measured("5e-4", "5e-3", "2.7e9"),
+                END_BINS,
+                OFF_MASK,
+            ),
             features="temporal absorber in-stage, non-uniform schedule",
             why="On the crystal line each step of the in-stage temporal account takes "
             "its own length.",
@@ -1039,6 +1154,11 @@ def statistics_rows() -> tuple[Row, ...]:
         statistics_row(
             _asked(collar("line", schedule=NONUNIFORM_STEPS), LEDGER),
             name="line collar non-uniform statistics",
+            note=(
+                measured("5e-4", "5e-3", "6.7e7"),
+                END_BINS,
+                OFF_MASK,
+            ),
             features="node collar, non-uniform schedule",
             why="On the crystal line each step of the node collar's account takes its "
             "own length.",
@@ -1051,6 +1171,13 @@ def statistics_rows() -> tuple[Row, ...]:
                 monitor=True,
             ),
             name="line temporal split statistics",
+            note=(
+                measured("2e-4", "1e-2", "4.0e9"),
+                END_BINS,
+                FLUX_END_BIN,
+                MONITOR_UNREAD,
+                split_account("46", "0.09"),
+            ),
             features="driver, temporal absorber split, 64 columns in chunks of 7",
             why="On the crystal line the account under the split and every statistic "
             "are the reference's, through the driver and its split monitor.",
@@ -1064,6 +1191,13 @@ def statistics_rows() -> tuple[Row, ...]:
                 monitor=True,
             ),
             name="cartesian 9x12 temporal split statistics",
+            note=(
+                measured("2e-4", "5e-3", "3.6e9"),
+                END_BINS,
+                FLUX_END_BIN,
+                MONITOR_UNREAD,
+                split_account("30", "0.07"),
+            ),
             features="temporal absorber split, monitor, n_x != n_y",
             why="On the crystal 9 x 12 plane the account under the split and every "
             "statistic are the reference's, with a split monitor.",
@@ -1082,6 +1216,14 @@ def statistics_rows() -> tuple[Row, ...]:
                 monitor=True,
             ),
             name="line collar + temporal split statistics",
+            note=(
+                measured("5e-4", "5e-3", "2.3e9"),
+                END_BINS,
+                FLUX_END_BIN,
+                MONITOR_UNREAD,
+                OFF_MASK,
+                split_account("51", "0.06"),
+            ),
             features="node collar in-stage and temporal absorber split, monitor",
             why="On the crystal line the node collar's account reads its end power "
             "before the split and its start power after it, as the reference's does.",
@@ -1090,6 +1232,11 @@ def statistics_rows() -> tuple[Row, ...]:
         statistics_row(
             _asked(collar("line", absorber="temporal", delay=TEMPORAL_DELAY), LEDGER),
             name="line collar + temporal in-stage statistics",
+            note=(
+                measured("5e-4", "5e-3", "2.5e9"),
+                END_BINS,
+                OFF_MASK,
+            ),
             features="node collar and temporal absorber, both in-stage",
             why="On the crystal line each in-stage channel of the account reads its "
             "own absorber's term, not the two summed, as the reference's does.",
@@ -1106,6 +1253,12 @@ def statistics_rows() -> tuple[Row, ...]:
                 LEDGER,
             ),
             name="cartesian collar + temporal split statistics",
+            note=(
+                measured("2e-4", "1e-2", "1.8e9"),
+                END_BINS,
+                OFF_MASK,
+                split_account("28", "0.03"),
+            ),
             features="node collar in-stage and temporal absorber split, two axes",
             why="On the crystal 20 x 22 plane the node collar's account reads its "
             "powers on either side of the split, as the reference's does.",
@@ -1120,6 +1273,12 @@ def statistics_rows() -> tuple[Row, ...]:
                 ("energy", "absorbed_power", "absorbed_energy"),
             ),
             name="cutoff line temporal split statistics",
+            note=(
+                measured("1e-4", "2e-4", "3.6e8"),
+                END_BINS,
+                EVANESCENT,
+                split_account("915", "944"),
+            ),
             features="in-band samples off the mask, temporal absorber split",
             why="On the crystal cutoff line the evanescent channel reads nothing and "
             "the mask after the split is in the account, as the reference's.",
@@ -1134,6 +1293,11 @@ def statistics_rows() -> tuple[Row, ...]:
                 stats=("energy",),
             ),
             name="cutoff line temporal split many buckets statistics",
+            note=(
+                measured("5e-4", "1e-2", "1.5e6"),
+                END_BINS,
+                MONITOR_UNREAD,
+            ),
             features="in-band samples off the mask, a broad pulse in 19 walk-off "
             "buckets, temporal absorber split, monitor",
             why="On the crystal cutoff line a state across many walk-off buckets is "

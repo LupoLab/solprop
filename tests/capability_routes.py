@@ -77,8 +77,12 @@ on-axis plasma statistics at the launch (``backends/axis_plasma_rows.py``) and t
 vector Raman on the spatial geometries and the modal complete run
 (``backends/vector_raman_rows.py``). The crystal route joined with its source, first
 stage, operator, one step and fixed march on field grids (``backends/crystal_rows.py``,
-SEP 8 V-P2); ``tests/backends/test_native_crystal_gpu.py`` runs the same rows on a
-device build.
+SEP 8 V-P2), and then with its statistics (``backends/crystal_statistics_rows.py``):
+the launch's and the fixed march's whole-plane statistics, analytic flux and
+absorbed-energy account, every one asked at once, and on the rows built through the
+driver the complete run (``run``) and its stored last plane (``last_plane``) with the
+driver's boundary monitor; ``tests/backends/test_native_crystal_gpu.py`` runs the same
+rows on a device build.
 
 **What stays outside.** An adaptive march's comparisons (#809), and an adaptive march's
 periodic rows, which no rung marches; a source evaluation beside a coupled flow, whose
@@ -437,6 +441,7 @@ def catalogue() -> tuple[Row, ...]:
         axis_plasma_rows,
         column_rows,
         crystal_rows,
+        crystal_statistics_rows,
         dispersive_rows,
         driver_rows,
         flow_rows,
@@ -469,6 +474,7 @@ def catalogue() -> tuple[Row, ...]:
         *axis_plasma_rows.rows(),
         *vector_raman_rows.rows(),
         *crystal_rows.rows(),
+        *crystal_statistics_rows.statistics_rows(),
     )
     assert len({row.id for row in rows}) == len(rows)
     return rows
