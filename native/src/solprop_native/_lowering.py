@@ -544,7 +544,7 @@ def crystal_refusal(problem: PropagationProblem, request: RunRequest) -> str | N
         if refused:
             return f"solprop-native's crystal route does not run {what}"
     for reason in (
-        _crystal_statistics_refusal(problem, request),
+        _crystal_statistics_refusal(request),
         _crystal_monitor_refusal(problem, request),
         _crystal_ledger_refusal(problem, request, resume=False),
     ):
@@ -559,10 +559,7 @@ def crystal_refusal(problem: PropagationProblem, request: RunRequest) -> str | N
 # (`ADMITTED_CRYSTAL_STATISTICS`).
 
 
-def _crystal_statistics_refusal(
-    problem: PropagationProblem,
-    request: RunRequest,
-) -> str | None:
+def _crystal_statistics_refusal(request: RunRequest) -> str | None:
     """Return why the native crystal route refuses `request`'s statistics, or ``None``.
 
     Periodic statistics, and each named statistic outside
@@ -581,12 +578,9 @@ def _crystal_statistics_refusal(
     )
     if not refused:
         return None
-    evaluated = (
-        repr(ADMITTED_CRYSTAL_STATISTICS) if ADMITTED_CRYSTAL_STATISTICS else "none"
-    )
     return (
         f"solprop-native's crystal route does not run statistics {refused} (it "
-        f"evaluates {evaluated})"
+        f"evaluates {ADMITTED_CRYSTAL_STATISTICS!r})"
     )
 
 

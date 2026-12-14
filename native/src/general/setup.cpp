@@ -467,8 +467,8 @@ void GeneralWorkspace::allocate_statistics(const std::size_t columns,
                                       statistics_rows, problem_.dims.n_t);
   statistics_time_ = ComplexView2("solprop_native.statistics.time", statistics_rows,
                                   problem_.dims.n_t);
-  // The crystal route's columns carry their own weights, and it evaluates no statistic
-  // natively yet (solprop SEP 8 section 11).
+  // The crystal route's columns carry their own weights, which its own statistics read
+  // (solprop SEP 8 section 11): it takes no row here.
   statistics_power_weight_ = RealView2(
       "solprop_native.statistics.power_weight",
       problem_.spatial.spectral_weights.empty() && !problem_.crystal.enabled ? columns
@@ -1237,9 +1237,10 @@ void GeneralWorkspace::allocate_crystal() {
                               problem_.dims.n_omega);
   crystal_prefactor_ =
       ComplexView("solprop_native.crystal.prefactor", problem_.dims.n_omega);
-  // The statistics' shared weights (`crystal_weights`), and the statistics', the
-  // boundary monitor's and the account's own allocations: at setup, since a run's plan
-  // reaches the workspace only at its start, too late to allocate or plan.
+  // The statistics' shared weights (`crystal_weights`), and the statistics' and the
+  // boundary monitor's own allocations (the account has none: it sums into scalars):
+  // at setup, since a run's plan reaches the workspace only at its start, too late to
+  // allocate or plan.
   crystal_bin_weights_ =
       RealView("solprop_native.crystal.bin_weights", problem_.dims.n_omega);
   crystal_column_weights_ =
@@ -1247,7 +1248,6 @@ void GeneralWorkspace::allocate_crystal() {
   crystal_bin_weights_host_.assign(problem_.dims.n_omega, 0.0);
   allocate_crystal_statistics();
   allocate_crystal_monitor();
-  allocate_crystal_account();
 }
 
 // Bind a crystal statistics plan's `K` and bin weights for the energy, the monitor

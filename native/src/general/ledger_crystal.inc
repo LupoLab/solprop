@@ -143,8 +143,6 @@ double account_sum(const char* label, const ExecutionSpace& execution,
 
 } // namespace
 
-void GeneralWorkspace::allocate_crystal_account() {}
-
 void GeneralWorkspace::crystal_account_bind(const bool kept) {
   if (!kept) {
     crystal_account_.reset();

@@ -487,16 +487,16 @@ public:
   void crystal_monitor_split(double dz, const ComplexView2& state);
   double crystal_analytic_flux();
   std::size_t crystal_monitor_bytes() const;
-  // ledger_crystal.inc: the account's allocation at setup; the account kept or not
-  // (the hooks are called exactly when `crystal_account_` is non-null: the part's own
-  // choice, at setup or at the bind); its hooks, each on the finish's or the load's
-  // path, the finish being the accept (no rejected trial reaches it): the launch
-  // (`set_initial`, the state loaded and masked), a step's end (`finish`, on the state
-  // being finished before its mask and split), and under the split the state before
-  // it (NOT yet masked, before the volumes are filled), the absorber volumes after the
-  // factor and before the last mask, and the finished state. Then the two absorbers'
-  // powers of `state`, the account's reading and record, and its bytes.
-  void allocate_crystal_account();
+  // ledger_crystal.inc (the account allocates nothing: it sums into scalars): the
+  // account kept or not (the hooks are called exactly when `crystal_account_` is
+  // non-null: the part's own choice, at setup or at the bind); its hooks, each on the
+  // finish's or the load's path, the finish being the accept (no rejected trial reaches
+  // it): the launch (`set_initial`, the state loaded and masked), a step's end
+  // (`finish`, on the state being finished before its mask and split), and under the
+  // split the state before it (NOT yet masked, before the volumes are filled), the
+  // absorber volumes after the factor and before the last mask, and the finished state.
+  // Then the two absorbers' powers of `state`, the account's reading and record, and
+  // its bytes.
   void crystal_account_bind(bool kept);
   void crystal_account_launch();
   void crystal_account_end(double dz, const ComplexView2& state);
