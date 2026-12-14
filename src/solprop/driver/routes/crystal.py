@@ -189,9 +189,6 @@ Each must be left at its default, or :func:`from_crystal` refuses it by name
 rather than dropping it."""
 
 _NATIVE_PENDING: Final[tuple[str, ...]] = (
-    "peak_power",
-    "peak_power_window",
-    "peak_power_total",
     "peak_intensity",
     "on_axis_intensity",
     "on_axis_spectrum",

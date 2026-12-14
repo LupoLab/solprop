@@ -275,8 +275,11 @@ _CRYSTAL_LEDGER: tuple[str, ...] = ("absorbed_energy",)
 # The time-domain statistics: peak_power, peak_power_window and peak_power_total,
 # the maxima over the coarse samples of the power rows the field map and the magnetic
 # map form from the state, each branch's, each window's pair and the summed field's.
-# None is admitted while its evaluation is not built.
-_CRYSTAL_TIME_DOMAIN: tuple[str, ...] = ()
+_CRYSTAL_TIME_DOMAIN: tuple[str, ...] = (
+    "peak_power",
+    "peak_power_window",
+    "peak_power_total",
+)
 
 
 # The real-space statistics: on_axis_intensity and on_axis_spectrum from the four rows

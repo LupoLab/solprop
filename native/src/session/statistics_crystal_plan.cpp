@@ -13,6 +13,7 @@
 #include "solprop_native/runtime/refuse.hpp"
 #include "solprop_native/session/statistics_plan.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <optional>
@@ -238,15 +239,51 @@ std::vector<double> evaluate_crystal(GeneralState& state, const Plan& plan) {
       values = whole_plane(state, plan, stat, sums);
       break;
     // The time-domain statistics, the maxima of the power rows over the coarse
-    // samples (`GeneralState::crystal_power_rows`, timedomain_crystal.inc): each
-    // branch is laid and refused until its evaluation is built (one label a line: a
-    // statistic built takes its label out to a branch of its own).
-    case Stat::peak_power:
-    case Stat::peak_power_window:
-    case Stat::peak_power_total:
+    // samples (`GeneralState::crystal_power_rows`, timedomain_crystal.inc), rows `(3 +
+    // 2 n_windows, n_t)`: each branch's (`peak_power`), the summed field's
+    // (`peak_power_total`) and each window's two (`peak_power_window`, window-major).
+    // A maximum is a comparison, exact on any build.
+    case Stat::peak_power: {
       if (!power_rows)
         power_rows = state.crystal_power_rows();
-      unbuilt(stat);
+      if (power_rows->rows < 3)
+        refuse<std::logic_error>("the crystal route's power rows hold ",
+                                 power_rows->rows,
+                                 " rows, not the branches' and the total's three");
+      const std::size_t n_t = power_rows->values.size() / power_rows->rows;
+      const std::span<const double> rows(power_rows->values);
+      values = {std::ranges::max(rows.subspan(0, n_t)),
+                std::ranges::max(rows.subspan(n_t, n_t))};
+      break;
+    }
+    case Stat::peak_power_window: {
+      if (!power_rows)
+        power_rows = state.crystal_power_rows();
+      // The rows are the bound plan's: a plan of other windows than the bind's is
+      // refused where their count differs.
+      const std::size_t n_windows = plan.windows.size() / 2;
+      if (power_rows->rows != 3 + kBranches * n_windows)
+        refuse<std::logic_error>(
+            "the crystal route's power rows hold ", power_rows->rows, " rows, not the ",
+            3 + kBranches * n_windows, " of this plan's ", n_windows, " windows");
+      const std::size_t n_t = power_rows->values.size() / power_rows->rows;
+      const std::span<const double> rows(power_rows->values);
+      for (std::size_t row = 3; row < power_rows->rows; ++row)
+        values.push_back(std::ranges::max(rows.subspan(row * n_t, n_t)));
+      break;
+    }
+    case Stat::peak_power_total: {
+      if (!power_rows)
+        power_rows = state.crystal_power_rows();
+      if (power_rows->rows < 3)
+        refuse<std::logic_error>("the crystal route's power rows hold ",
+                                 power_rows->rows,
+                                 " rows, not the branches' and the total's three");
+      const std::size_t n_t = power_rows->values.size() / power_rows->rows;
+      values = {std::ranges::max(
+          std::span<const double>(power_rows->values).subspan(2 * n_t, n_t))};
+      break;
+    }
     // The mask's shares, from its four class sums (`GeneralState::crystal_mask_sums`,
     // `CrystalSource::mask_sums`): laid and refused until its evaluation is built.
     case Stat::mask_shares:

@@ -273,10 +273,6 @@ void Workspace::refuse_crystal_statistics(const RunStart& start) const {
   // refused by its catalogue name: an entry leaves this list as its evaluation is
   // built, and the list may end empty.
   const std::vector<Stat> unbuilt{
-      // The time-domain statistics: the power rows' maxima over the coarse samples.
-      Stat::peak_power,
-      Stat::peak_power_window,
-      Stat::peak_power_total,
       // The mask's shares: its four class sums.
       Stat::mask_shares,
       // The on-axis statistics: the four rows at x = y = 0.
