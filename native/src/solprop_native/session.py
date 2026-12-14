@@ -163,7 +163,7 @@ from ._statistics import (
     metric_refusal,
     translated,
 )
-from .backend import NativeBackend, crystal_resume_refusal
+from .backend import NativeBackend
 
 _LOG = logging.getLogger(__name__)
 # A march failure a host source raised (`march::Category::host`, solprop SEP 49).
@@ -606,12 +606,12 @@ class NativeSession:
             # The start binds the crystal route's absorbed-energy account where a plan
             # of the run holds absorbed_energy, and drops it otherwise: the backend's
             # record reads it only once a start has kept it.
-            driver._crystal_account_kept = False  # pyright: ignore[reportPrivateUsage] - the session's own run
+            driver._crystal_account_kept = False
             with _envelope_errors():
                 self._native = driver._take_workspace().start(
                     run, host_source=driver._host_source
                 )
-            driver._crystal_account_kept = (  # pyright: ignore[reportPrivateUsage] - the session's own run
+            driver._crystal_account_kept = (
                 crystal_tables_of(problem.route) is not None
                 and "absorbed_energy" in union
             )
@@ -682,7 +682,7 @@ class NativeSession:
             self._problem, self._request, resume=start.resume
         )
         if refused is not None:
-            raise BackendError(crystal_resume_refusal(refused))
+            raise BackendError(refused)
         # The load: the field, the noise and a fresh Adams record (`NativeBackend.
         # _load`); then a resume's ledgers and its method history, whose state replaces
         # the loaded one. The workspace puts the collar back in the stages.

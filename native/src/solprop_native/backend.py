@@ -898,7 +898,7 @@ class NativeBackend:
             self._problem, self._request, resume=start.resume
         )
         if refused is not None:
-            raise BackendError(crystal_resume_refusal(refused))
+            raise BackendError(refused)
         loaded = self._load(
             np.asarray(start.take_field()),
             start.noise,
@@ -920,6 +920,10 @@ class NativeBackend:
         The build record and the installed solprop version cannot change within a
         process (thread settings are read once, at import), so they are read once
         (:func:`_build_facts`); the native state's counters are read at every call.
+        On the crystal route ``absorbed_energy`` is the account as the reference
+        records it once a run's start keeps it (a plan of the run holds
+        ``absorbed_energy``); it is absent before a run's start, where the reference
+        reports zeros, and after a run that keeps none.
         """
         facts = _build_facts()
         # The workspace's fixed facts, read once it was built, and its live counters.
@@ -1133,27 +1137,6 @@ class NativeBackend:
             self._workspace.close()
             _host_blas.release()
         self._closed = True
-
-
-def crystal_resume_refusal(refused: str) -> str:
-    """Return the crystal account's resume refusal with the backend that resumes it.
-
-    Parameters
-    ----------
-    refused : str
-        Why native refuses the resumed start
-        (:func:`solprop_native._lowering._crystal_ledger_refusal`).
-
-    Returns
-    -------
-    str
-        The refusal, naming ``backend='numpy_ref'``, which restores the account a
-        resumed file records.
-    """
-    return (
-        f"{refused}; numpy_ref continues the account a resumed file records: resume "
-        "with backend='numpy_ref'"
-    )
 
 
 def _require_initial_array(field: object, shape: tuple[int, ...]) -> None:
