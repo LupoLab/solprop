@@ -267,7 +267,7 @@ _CRYSTAL_MONITOR: tuple[str, ...] = ("analytic_flux",)
 
 # The absorbed-energy account: absorbed_energy, (node collar, temporal), the energy
 # each finite-step absorber removed since the launch, read from the run's ledger.
-_CRYSTAL_LEDGER: tuple[str, ...] = ()
+_CRYSTAL_LEDGER: tuple[str, ...] = ("absorbed_energy",)
 
 
 ADMITTED_CRYSTAL_STATISTICS: tuple[str, ...] = (

@@ -312,9 +312,6 @@ void Workspace::refuse_crystal_monitor([[maybe_unused]] const RunStart* const st
 void Workspace::refuse_crystal_ledger([[maybe_unused]] const RunStart& start) const {
   if (!crystal_)
     return;
-  for (const auto* plan : plans_of(start))
-    if (asks(plan, statistics::Stat::absorbed_energy))
-      refuse_on_crystal(statistic_feature(statistics::Stat::absorbed_energy));
 }
 
 // The crystal route's absorbed-energy account is kept for a run whose plan holds

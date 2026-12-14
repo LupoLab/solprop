@@ -632,8 +632,21 @@ def _crystal_ledger_refusal(
     resume: bool,
 ) -> str | None:
     """Return why the native crystal route refuses `request`'s absorbed-energy
-    account at a start that resumes (`resume`) or not, or ``None``: nothing yet
-    beyond the statistic's own refusal."""
+    account at a start that resumes (`resume`) or not, or ``None``.
+
+    ``None`` on another route, which keeps no such account. On the crystal route a
+    resumed start of a run that asks for ``absorbed_energy``: the account is kept from
+    the run's launch (SEP 8 section 6.6), every native start loads and starts it at
+    zero, and native restores no account a resumed file records.
+    """
+    if not isinstance(problem.route, CrystalRoute):
+        return None
+    if resume and "absorbed_energy" in request.observation.stats.names:
+        return (
+            "solprop-native's crystal route does not resume a run that keeps "
+            "absorbed_energy (resume = True): the account is kept from the run's "
+            "launch, and native restores none"
+        )
     return None
 
 
