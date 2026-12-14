@@ -18,6 +18,7 @@ import numpy as np
 import numpy.typing as npt
 from solprop._process import acquire_host_blas, thread_budget
 from solprop.backends import tdse_source
+from solprop.backends.crystal_statistics import check_mask_warning
 from solprop.backends.exponential import (
     FLOW_MAX_SQUARINGS,
     FLOW_TAYLOR_SCALE,
@@ -244,6 +245,9 @@ class NativeBackend:
         # Whether a crystal run's statistics were bound without a mask-share warning
         # (`bind_crystal_statistics`); the run's session forgets it at its close.
         self._crystal_statistics_bound = False
+        # Whether the workspace keeps the crystal route's absorbed-energy account: set
+        # by each run's session as it starts, from the statistics the run asks for.
+        self._crystal_account_kept = False
         # solprop SEP 47 section 6.5: this backend's lowering of the host plan, and
         # the general route's own chunk at the plan's budget.
         self._node_chunk = native_node_chunk(
@@ -838,7 +842,8 @@ class NativeBackend:
         ------
         BackendError
             If the backend is closed, the problem is not a crystal problem, or a level
-            is given.
+            is given: an invalid one (not finite and positive) in the reference's
+            words.
         """
         if self._closed:
             raise BackendError("this backend is closed; its buffers were released")
@@ -848,7 +853,9 @@ class NativeBackend:
                 f"level, and the {route_name(self._problem.route)} route has none"
             )
             raise BackendError(msg)
-        if mask_warning is not None:
+        # An invalid level is refused as the reference refuses it, before the refusal
+        # of a level this backend does not run.
+        if check_mask_warning(mask_warning) is not None:
             msg = (
                 "solprop-native's crystal route does not run a mask-share warning "
                 f"(mask_warning = {mask_warning!r}): it needs mask_shares, which "
@@ -891,7 +898,7 @@ class NativeBackend:
             self._problem, self._request, resume=start.resume
         )
         if refused is not None:
-            raise BackendError(refused)
+            raise BackendError(crystal_resume_refusal(refused))
         loaded = self._load(
             np.asarray(start.take_field()),
             start.noise,
@@ -949,6 +956,8 @@ class NativeBackend:
         work["node_chunk_rule"] = (
             "device" if _on_device() and self.chunk_plan.automatic else "host"
         )
+        if self._crystal_account_kept:
+            work["absorbed_energy"] = self._crystal_account_record()
         if self._tdse_binding is not None and self._host_source is not None:
             # As the reference records them (solprop SEP 49 section 5.1).
             work["atomic_calls"] = dataclasses.asdict(self._tdse_binding.ledger)
@@ -1000,8 +1009,7 @@ class NativeBackend:
             "raman_kernel_transforms": native["raman_kernel_transforms"],
             "fsal_ready": native["fsal_ready"],
             "dispersive_path": dict(native["dispersive_path"]) or None,
-            "synthesis_provider": native["synthesis_provider"],
-            "projection_provider": native["projection_provider"],
+            **self._node_transform_providers(native),
             "gemm_shape_policy": native["gemm_shape_policy"],
             "device_team_size": native["response_team_size"],
             "device_team_size_limit": facts.device_team_size,
@@ -1011,6 +1019,44 @@ class NativeBackend:
                 else "fixed configured team width"
             ),
             "device_reduction_size": facts.device_reduction_size,
+        }
+
+    def _crystal_account_record(self) -> dict[str, object]:
+        """Return the crystal route's absorbed-energy account as the reference records
+        it (``NumpyWorkspace.metadata``), for a resumed run to continue.
+
+        The workspace's numbers as JSON floats, which round-trip exactly, and
+        ``interpolated``, always ``False``: the native crystal route interpolates no
+        plane (dense output is refused on it), so the account is the one the last
+        accepted step committed. Read before a timing probe reloads the workspace,
+        which starts the account again.
+        """
+        account = self._workspace.crystal_account()
+        powers = cast("tuple[float, float]", account["start_powers"])
+        return {
+            "node_collar": float(account["node_collar"]),
+            "temporal": float(account["temporal"]),
+            "mask_after_split": float(account["mask_after_split"]),
+            "start_powers": [float(powers[0]), float(powers[1])],
+            "interpolated": False,
+        }
+
+    def _node_transform_providers(self, native: Mapping[str, Any]) -> dict[str, object]:
+        """Return the providers of the transforms between the columns and the nodes.
+
+        On the crystal route the transverse transforms are the crystal source's own
+        Kokkos-FFT plans, which a grid with columns runs and the plane wave's one node
+        does not: there neither key is reported, rather than one naming a transform
+        that is not taken. Every other route reports the workspace's.
+        """
+        if (
+            crystal_tables_of(self._problem.route) is not None
+            and self._problem.transform.n_nodes == 1
+        ):
+            return {}
+        return {
+            "synthesis_provider": native["synthesis_provider"],
+            "projection_provider": native["projection_provider"],
         }
 
     @property
@@ -1087,6 +1133,27 @@ class NativeBackend:
             self._workspace.close()
             _host_blas.release()
         self._closed = True
+
+
+def crystal_resume_refusal(refused: str) -> str:
+    """Return the crystal account's resume refusal with the backend that resumes it.
+
+    Parameters
+    ----------
+    refused : str
+        Why native refuses the resumed start
+        (:func:`solprop_native._lowering._crystal_ledger_refusal`).
+
+    Returns
+    -------
+    str
+        The refusal, naming ``backend='numpy_ref'``, which restores the account a
+        resumed file records.
+    """
+    return (
+        f"{refused}; numpy_ref continues the account a resumed file records: resume "
+        "with backend='numpy_ref'"
+    )
 
 
 def _require_initial_array(field: object, shape: tuple[int, ...]) -> None:

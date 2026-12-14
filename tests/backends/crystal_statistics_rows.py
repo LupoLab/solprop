@@ -784,6 +784,18 @@ RUNGS = ("launch", "steps")
 DRIVER_RUNGS = ("launch", "steps", "run", "last_plane")
 """The rungs a row built through the driver runs."""
 
+NATIVE_METADATA = {
+    "synthesis_provider": "kokkos-fft",
+    "projection_provider": "kokkos-fft",
+    "rk_march": "native",
+}
+"""What the native backend's ``metadata()`` reports on a driver's row
+(``Row.metadata``): on a grid with columns the crystal route's transverse transforms
+are Kokkos-FFT plans, and native's Runge-Kutta march steps the run. Not set on the rows
+themselves: the reference-only ladder check reads ``numpy_ref``'s metadata, which has
+none of these keys; native's check of a driver's row states it
+(``dataclasses.replace(row, metadata=NATIVE_METADATA)``)."""
+
 
 def case_of(row: Row) -> CrystalVariant:
     """Return the variant a statistics row builds, assembled or through the driver."""

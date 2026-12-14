@@ -140,7 +140,7 @@ from solprop.stepper.low_storage import LOW_STORAGE_REAL_INTERVAL, LowStorageRun
 from solprop.stepper.multistep import Multistep
 from solprop.translate.linop import power_weight_at
 from solprop.translate.modal import QUADRATURE_ALARM, warn_quadrature
-from solprop.translate.routes import crystal_tables_of
+from solprop.translate.routes import crystal_tables_of, route_name
 
 from . import _core, _counters, _transverse, _watch
 from ._load import Loaded, lattice_record
@@ -163,7 +163,7 @@ from ._statistics import (
     metric_refusal,
     translated,
 )
-from .backend import NativeBackend
+from .backend import NativeBackend, crystal_resume_refusal
 
 _LOG = logging.getLogger(__name__)
 # A march failure a host source raised (`march::Category::host`, solprop SEP 49).
@@ -603,10 +603,18 @@ class NativeSession:
             # The on-axis row scans this session's statistics make: the workspace's
             # count, less what earlier runs on the backend made (SEP 19).
             self._axis_scans = int(driver._workspace.counters()["axis_scans"])
+            # The start binds the crystal route's absorbed-energy account where a plan
+            # of the run holds absorbed_energy, and drops it otherwise: the backend's
+            # record reads it only once a start has kept it.
+            driver._crystal_account_kept = False  # pyright: ignore[reportPrivateUsage] - the session's own run
             with _envelope_errors():
                 self._native = driver._take_workspace().start(
                     run, host_source=driver._host_source
                 )
+            driver._crystal_account_kept = (  # pyright: ignore[reportPrivateUsage] - the session's own run
+                crystal_tables_of(problem.route) is not None
+                and "absorbed_energy" in union
+            )
         except BaseException:
             if owned:
                 backend.close()
@@ -674,7 +682,7 @@ class NativeSession:
             self._problem, self._request, resume=start.resume
         )
         if refused is not None:
-            raise BackendError(refused)
+            raise BackendError(crystal_resume_refusal(refused))
         # The load: the field, the noise and a fresh Adams record (`NativeBackend.
         # _load`); then a resume's ledgers and its method history, whose state replaces
         # the loaded one. The workspace puts the collar back in the stages.
@@ -842,6 +850,7 @@ class NativeSession:
         solprop.backends.session.SessionError
             Across a pending batch, after the terminal event or once closed.
         """
+        self._refuse_unbound_statistics()
         self._announce()
         stop = self._stop
         if stop is not None and stop.is_set():
@@ -911,6 +920,37 @@ class NativeSession:
                 self._listener(end, dz, bool(accepted))
         self._held = None
         return EventBatch(receipt, (event,))
+
+    def _refuse_unbound_statistics(self) -> None:
+        """Refuse a crystal run's statistics until their warning level is bound.
+
+        As the reference refuses them (``NumpyWorkspace.stats``): SEP 8 Appendix E
+        sets no mask-share warning level, so the crystal entry point states one, or
+        ``None``, with :meth:`NativeBackend.bind_crystal_statistics` before a plane's
+        statistics are delivered; the run's session forgets it at its close. A run
+        that asks for no plane statistic needs none.
+
+        Raises
+        ------
+        BackendError
+            Naming the statistics, if they were not bound.
+        """
+        backend = self._backend
+        names = self._spec.names
+        if (
+            backend is None
+            or not names
+            or crystal_tables_of(self._problem.route) is None
+            or backend._crystal_statistics_bound  # pyright: ignore[reportPrivateUsage] - the session's own run
+        ):
+            return
+        msg = (
+            f"statistics {list(names)!r} on the {route_name(self._problem.route)} "
+            "route need NativeBackend.bind_crystal_statistics(mask_warning=...) "
+            "first: the crystal entry point states the mask-share warning level, or "
+            "None for no warning; SEP 8 Appendix E sets no value"
+        )
+        raise BackendError(msg)
 
     def _check_quadrature(self, event: Event) -> None:
         """Warn once a plane if a step's transverse quadrature score passed the alarm.
