@@ -19,6 +19,7 @@ clamp's premises, and the reason the field bound is not read as an energy bound.
 
 import dataclasses
 import math
+import warnings
 
 import numpy as np
 import pytest
@@ -27,14 +28,19 @@ import parity_ladder
 from backends import crystal_rows
 from backends import crystal_statistics_rows as rows
 from backends.crystal_cases import (
+    FINE_CARTESIAN,
+    FINE_CARTESIAN_DISPLACEMENTS,
+    FINE_CARTESIAN_TILTS,
+    FINE_CARTESIAN_WAIST,
     GRID,
     LENGTH,
     CrystalVariant,
+    make_crystal_simulation,
     make_crystal_variant,
     with_launch_limit,
     with_tables,
 )
-from bounds import gamma
+from bounds import EPS, gamma
 from parity_ladder import DETECTION, Built, Row
 from sessions.runs import run, to_planes
 from solprop.backends.numpy_ref import NumpyRefBackend
@@ -45,8 +51,11 @@ from solprop.exceptions import (
     DriverError,
     TranslationError,
 )
+from solprop.fourier import energy_weights
+from solprop.monitor import BoundaryWarning
 from solprop.stats import StatsSpec
 from solprop.stepper import FixedSchedule
+from solprop.translate.routes import crystal_tables_of
 from solprop.translate.run_request import describe_run
 from solprop.translate.validation import _refuse_split_crossing, validate_run
 
@@ -324,13 +333,13 @@ def test_a_box_s_upper_edge_is_a_stored_q_that_holds_content():
     """The second box ends exactly on a column's stored ``q_x``, which holds content.
 
     Above 1e-3 of the peak column's power on the line rows and the 9 x 12 plane. Not
-    on the collar rows, whose wider transverse windows put their columns elsewhere:
-    there the box is an interval between stored ``q``.
+    on the collar rows or the 37 x 42 plane, whose other transverse windows put their
+    columns elsewhere: there the box is an interval between stored ``q``.
     """
     edge = rows.REGIONS[1][1]
     for row in STATISTICS_ROWS:
         case = rows.case_of(row)
-        if case.kind == "plane_wave" or case.collar:
+        if case.kind == "plane_wave" or case.collar or case.fine_cartesian:
             continue
         if "region_spectrum" not in case.stats:
             continue
@@ -566,20 +575,139 @@ def test_a_cut_row_asks_only_for_what_it_is_cut_to():
 def test_the_existing_variants_are_unchanged():
     """The existing crystal rows' variants take the new fields' defaults, and a
     variant's statistics, windows, regions and monitor leave its problem the same
-    object."""
+    object. Every statistics row but the 37 x 42 plane's takes the defaults of the
+    fields that place and shape its beams."""
     existing = (
         *crystal_rows.base_rows(),
         *crystal_rows.in_stage_rows(),
         *crystal_rows.split_rows(),
     )
+    beams = (False, None, None, None)
     for row in existing:
         case = crystal_rows.case_of(row)
         assert (case.stats, case.windows, case.regions) == ((), (), ())
         assert (case.cutoff_launch, case.fine_line) == ("edge", False)
+        assert _beams(case) == beams
         asked = dataclasses.replace(
             case, stats=("energy",), windows=rows.WINDOWS, regions=rows.REGIONS
         )
         assert make_crystal_variant(asked).problem is make_crystal_variant(case).problem
+    for row in STATISTICS_ROWS:
+        if row.id != FINE:
+            assert _beams(rows.case_of(row)) == beams, row.id
+
+
+def _beams(case: CrystalVariant) -> tuple[object, ...]:
+    return (case.fine_cartesian, case.waist, case.displacements, case.tilts)
+
+
+FINE = "crystal cartesian 37x42 driver statistics"
+"""The driver's row on ``FINE_CARTESIAN``: two displaced beams, tilted apart."""
+
+
+def _fine() -> tuple[Row, CrystalVariant]:
+    (row,) = [one for one in STATISTICS_ROWS if one.id == FINE]
+    return row, rows.case_of(row)
+
+
+@pytest.mark.medium
+def test_the_fine_plane_s_launch_is_under_its_budget_with_a_margin():
+    """The driver's launch on the 37 x 42 plane removes under a third of its budget.
+
+    The budget in force is the default, the rounding share ``8 n_columns n_omega
+    eps`` (3.561e-10 at 1554 columns and 129 bins); the removed share is the larger
+    of the two beams' shares of the band's norm left off the sample mask and outside
+    the product box, measured 7.708e-11, a margin of 4.6. Both are the launch's own
+    check's figures, read from the construction report. The launch is refused above
+    its budget, so a platform whose rounding moves the share by more than that margin
+    fails here first; the remedy is a ruling on the fixture, not a looser number.
+
+    Medium: builds the plane through the driver (about a second).
+    """
+    row, case = _fine()
+    built = _built(row)
+    assert (case.space.n_columns, built.grid.n_omega) == (1554, 129)
+    assert built.simulation is not None
+    report = built.simulation.crystal_report()
+    assert report is not None
+    assert report.launch_budget == 8 * 1554 * 129 * EPS
+    assert report.launch_removed_share < report.launch_budget / 3
+
+
+def test_the_fine_plane_s_sampling_and_clearance_are_recorded():
+    """The 37 x 42 plane's beams: ``w / dx``, ``w / dy`` and the least
+    ``(half-width - |displacement|) / w`` over the two beams and the two axes are
+    4.51, 4.57 and 3.76 to three figures.
+
+    A record of what the launch's margin was measured at, not a condition. Fifteen
+    trial planes put the removed share under the budget only with ``w / dx`` of 4.5
+    and a clearance of 3.8 or more; those thresholds are read off the trials, not
+    derived, and this plane sits at 3.76 and is accepted on its measured share. The
+    binding premise is the budget's
+    (``test_the_fine_plane_s_launch_is_under_its_budget_with_a_margin``).
+    """
+    _, case = _fine()
+    assert case.space is FINE_CARTESIAN
+    assert case.waist == FINE_CARTESIAN_WAIST
+    assert case.displacements == FINE_CARTESIAN_DISPLACEMENTS
+    assert case.tilts == FINE_CARTESIAN_TILTS
+    waist = FINE_CARTESIAN_WAIST
+    x, y = np.asarray(FINE_CARTESIAN.x), np.asarray(FINE_CARTESIAN.y)
+    spacings = (float(x[1] - x[0]), float(y[1] - y[0]))
+    half_widths = (-float(x[0]), -float(y[0]))
+    clearance = min(
+        (half_widths[axis] - abs(centre[axis])) / waist
+        for centre in FINE_CARTESIAN_DISPLACEMENTS
+        for axis in (0, 1)
+    )
+    recorded = (waist / spacings[0], waist / spacings[1], clearance)
+    assert [f"{value:.3g}" for value in recorded] == ["4.51", "4.57", "3.76"]
+
+
+@pytest.mark.medium
+def test_the_fine_plane_separates_the_axis_from_the_peak():
+    """At the last plane the on-axis intensity is ``0.76 +- 0.02`` of the peak over
+    the nodes (measured: 0.7598 at the row's two steps, 0.7609 at eight), and the
+    fluence's centroid lies at least one spacing from the window's centre,
+    ``x = y = 0``, in units of each axis's spacing (measured: 1.22, at x = 12.5 um and
+    y = -5.0 um; 1.10 at the launch, the beams' energy-weighted displacement).
+
+    So an on-axis statistic read at the nearest node, or at the peak, differs from
+    the reference's on this row, which a centred beam does not show. The centroid is
+    that of ``|E_x|^2 + |E_y|^2`` at the nodes, summed over the bins with their
+    energy weights: the reference's synthesis (the tables' field map, then numpy's
+    inverse transform over both axes, ``x`` fastest).
+
+    Medium: a reference run of the plane through the driver with the two real-space
+    statistics, which the row does not ask for (about two seconds).
+    """
+    row, case = _fine()
+    named = dataclasses.replace(
+        case, stats=("peak_intensity", "on_axis_intensity"), windows=(), regions=()
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", BoundaryWarning)
+        handler = make_crystal_simulation(named).run(progress="none")
+    peak = float(np.asarray(handler["stats/peak_intensity"])[-1])
+    axis = float(np.asarray(handler["stats/on_axis_intensity"])[-1])
+    assert abs(axis / peak - 0.76) <= 0.02, axis / peak
+    built = _built(row)
+    tables = crystal_tables_of(built.problem.route)
+    assert tables is not None
+    state = rows.reference_states(built).steps[-1].finished
+    field = np.einsum("ckjb,cjb->ckb", np.asarray(tables.field_map)[:, :2], state)
+    space = FINE_CARTESIAN
+    x, y = np.asarray(space.x), np.asarray(space.y)
+    nodes = np.fft.ifft2(field.reshape(y.size, x.size, 2, -1), axes=(0, 1))
+    weights = energy_weights(built.grid.n_omega, built.grid.dt, kind="field")
+    fluence = np.einsum("yxkb,b->yx", np.abs(nodes) ** 2, weights)
+    total = math.fsum(fluence.ravel())
+    centroid = (
+        math.fsum((fluence * x[None, :]).ravel()) / total,
+        math.fsum((fluence * y[:, None]).ravel()) / total,
+    )
+    spacings = (float(x[1] - x[0]), float(y[1] - y[0]))
+    assert math.hypot(*(c / d for c, d in zip(centroid, spacings, strict=True))) >= 1
 
 
 @pytest.mark.parametrize("row", _rows(_asks("analytic_flux")))

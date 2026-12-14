@@ -45,6 +45,9 @@ import numpy as np
 import parity_ladder
 from backends import crystal_rows
 from backends.crystal_cases import (
+    FINE_CARTESIAN_DISPLACEMENTS,
+    FINE_CARTESIAN_TILTS,
+    FINE_CARTESIAN_WAIST,
     FINE_LINE,
     GRID,
     NONUNIFORM_STEPS,
@@ -921,6 +924,15 @@ EVANESCENT = (
 """What the cutoff row cannot see of the evanescent channel."""
 
 
+FINE_LAUNCH = (
+    "The launch rung's comparison reads the launch's statistics: energy, summed over "
+    "1554 x 2 x 129 samples, differs by 2.4e-14 of itself there, 0.15 of the rung's "
+    "bound, which counts one evaluation and no sum of that length; every other "
+    "launch statistic is under 1.1e-2 of it, and the later field rungs under 1e-4."
+)
+"""What the 37 x 42 plane's launch rung reads, measured."""
+
+
 def split_account(cycle_averaged: str, mask_left_out: str) -> str:
     """Return the note on the split's two account faults, with the row's figures."""
     return (
@@ -1001,6 +1013,70 @@ def _asked(case: CrystalVariant, stats: tuple[str, ...], **changes) -> CrystalVa
 LEDGER = ("energy", "absorbed_energy")
 """The statistics of the account's rows that carry nothing else."""
 
+FINE_CHUNK = 11
+"""The node chunk of the 37 x 42 plane: its 1554 columns leave a remainder of 3 (the
+other rows' chunk of seven divides them)."""
+
+
+def fine_cartesian() -> CrystalVariant:
+    """Return the 37 x 42 plane's variant: both terms, two steps.
+
+    On ``FINE_CARTESIAN``, two beams of ``FINE_CARTESIAN_WAIST`` displaced by
+    ``FINE_CARTESIAN_DISPLACEMENTS`` and tilted by ``FINE_CARTESIAN_TILTS`` (no
+    common ``tilt``), in chunks of :data:`FINE_CHUNK`. The branches are in phase, as
+    the launch the plane was chosen on: the other rows' phases (0.3 and -1.1 rad)
+    move the on-axis intensity from 0.760 to 0.725 of the peak (measured).
+    """
+    return dataclasses.replace(
+        crystal_rows.variant("cartesian", "chi2+kerr"),
+        phases=(0.0, 0.0),
+        tilt=(0.0, 0.0),
+        fine_cartesian=True,
+        waist=FINE_CARTESIAN_WAIST,
+        displacements=FINE_CARTESIAN_DISPLACEMENTS,
+        tilts=FINE_CARTESIAN_TILTS,
+        steps=2,
+        node_chunk=FINE_CHUNK,
+    )
+
+
+def fine_cartesian_premises(case: CrystalVariant) -> Callable[[Built], bool]:
+    """Return the predicate that the 37 x 42 plane's built row has its claimed features.
+
+    ``crystal_rows.premises``'s claims with the case's own chunk and its beams' own
+    tilts, but the branches in phase (:func:`fine_cartesian`): the oversampling, a
+    generic chi(2) tensor and the Kerr term, no ``Re D``, a node chunk that leaves a
+    remainder; and the plane's own: ``n_x`` odd and ``n_x n_y`` not a power of two,
+    each beam displaced and tilted, the two apart in both.
+    """
+
+    def holds(row: Built) -> bool:
+        problem = row.problem
+        tables = crystal_tables_of(problem.route)
+        n_x, n_y = crystal_rows.transverse_shape(problem)
+        columns = n_x * n_y
+        chunk = None if row.options is None else row.options.node_chunk
+        displacements, tilts = case.displacements, case.tilts
+        return bool(
+            tables is not None
+            and displacements is not None
+            and tilts is not None
+            and row.grid.n_to == case.oversampling * row.grid.n_t
+            and crystal_rows.generic_tensor(tables.d_lab)
+            and tables.chi3 != 0.0
+            and not np.any(np.real(np.asarray(problem.linear.phi_constant)))
+            and chunk is not None
+            and columns % int(chunk) != 0
+            and n_x % 2 == 1
+            and columns & (columns - 1) != 0
+            and all(any(one) for one in (*displacements, *tilts))
+            and displacements[0] != displacements[1]
+            and tilts[0] != tilts[1]
+        )
+
+    holds.__name__ = "the plane's premises hold"
+    return holds
+
 
 @functools.cache
 def statistics_rows() -> tuple[Row, ...]:
@@ -1049,6 +1125,27 @@ def statistics_rows() -> tuple[Row, ...]:
             "driver, its monitor, its run and its stored last plane.",
             switch_off=quadratic,
             driver=True,
+        ),
+        dataclasses.replace(
+            statistics_row(
+                _asked(fine_cartesian(), COMPARED_STATISTICS),
+                name="cartesian 37x42 driver statistics",
+                note=(
+                    measured("5e-4", "0.2", "4.1e10"),
+                    FINE_LAUNCH,
+                    END_BINS,
+                    FLUX_END_BIN,
+                ),
+                features="driver, chi(2) and Kerr, two displaced beams tilted apart, "
+                "37 x 42 columns in chunks of 11, two steps",
+                why="On a crystal plane of two transverse axes, sampled finely enough "
+                "for the driver's launch, every statistic is the reference's through "
+                "the driver, its run and its stored last plane.",
+                switch_off=quadratic,
+                driver=True,
+                medium=True,
+            ),
+            expect={"": fine_cartesian_premises(fine_cartesian())},
         ),
         statistics_row(
             _asked(crystal_rows.variant("cartesian", "chi2+kerr"), COMPARED_STATISTICS),

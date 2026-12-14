@@ -463,6 +463,27 @@ the variants' 75 um beam, tilted. On :func:`crystal_space`'s 16 samples the prod
 box cuts that beam's transverse spectrum, which the assembly zeroes silently and the
 driver's launch refuses (its field then rings to the window's edge)."""
 
+FINE_CARTESIAN = FreeGrid(205e-6, 37, 230e-6, 42)
+"""A 37 x 42 plane at half-widths of 205 and 230 um: 1554 columns, neither count a
+power of two, spacing 11.08 um in x and 10.95 um in y. ``n_x`` is odd, so the axis
+lies between two nodes along x (and on a node along y). The driver launches
+:data:`FINE_CARTESIAN_WAIST`'s two displaced, tilted beams on it within the default
+launch budget: a removed share of 7.7e-11 of the band's norm (measured) under the
+rounding share ``8 n_columns n_omega eps``, 3.56e-10."""
+
+FINE_CARTESIAN_WAIST = 50e-6
+"""The 1/e field radius of both beams on :data:`FINE_CARTESIAN`, m: 4.5 spacings."""
+
+FINE_CARTESIAN_DISPLACEMENTS = ((17e-6, -14e-6), (-5e-6, 20e-6))
+"""The centres ``(x, y)`` of the beams on :data:`FINE_CARTESIAN`, m, slow then fast:
+more than a spacing from the axis on at least one axis, so that the field on the axis
+is not the peak's."""
+
+FINE_CARTESIAN_TILTS = ((1.5e3, -1.2e3), (-1e3, 0.8e3))
+"""The centres ``(k_x, k_y)`` of the beams' transverse spectra on
+:data:`FINE_CARTESIAN`, rad/m, slow then fast: a tenth of a column spacing
+(``2 pi / 410 um`` and ``2 pi / 460 um``) at most, and apart on the two beams."""
+
 VARIANT_WAIST: dict[CrystalKind, float] = {
     "plane_wave": WAIST,
     "line": WAIST,
@@ -542,7 +563,15 @@ class CrystalVariant:
     the cutoff configuration with :func:`absorber_launch`'s pulse on every admitted
     sample of the box in place of :func:`edge_launch`'s few bins, so that its light
     walks at many rates. ``fine_line`` puts a line variant on :data:`FINE_LINE`,
-    where the driver can launch its beam (:func:`make_crystal_simulation`).
+    where the driver can launch its beam (:func:`make_crystal_simulation`), and
+    ``fine_cartesian`` a Cartesian one on :data:`FINE_CARTESIAN`. ``waist`` is the
+    beams' 1/e field radius, m (``None``: :data:`VARIANT_WAIST`'s, or
+    :data:`WAIST` on a collar grid). ``displacements`` and ``tilts`` are the driver's
+    two beams' own centres ``(x, y)`` (m) and transverse spectral centres
+    ``(k_x, k_y)`` (rad/m), slow then fast (``None``: both centred, and both at
+    ``tilt``); the assembled launch is one centred beam, so
+    :func:`make_crystal_variant` refuses them and :func:`make_crystal_simulation`
+    alone builds them.
 
     The request's fields, which leave the problem as it is (the variant without them
     builds the same problem object): ``stats`` the statistics the request names, with
@@ -572,6 +601,10 @@ class CrystalVariant:
     node_chunk: int | None = None
     cutoff_launch: Literal["edge", "pulse"] = "edge"
     fine_line: bool = False
+    fine_cartesian: bool = False
+    waist: float | None = None
+    displacements: tuple[tuple[float, float], tuple[float, float]] | None = None
+    tilts: tuple[tuple[float, float], tuple[float, float]] | None = None
     stats: tuple[str, ...] = ()
     windows: tuple[tuple[float, float], ...] = ()
     regions: tuple[tuple[float, float, float, float], ...] = ()
@@ -587,8 +620,17 @@ class CrystalVariant:
         """The transverse grid.
 
         The cutoff configuration's, a collar grid, the plane wave,
-        :func:`crystal_space`'s line or :data:`FINE_LINE`, or the 9 x 12 plane.
+        :func:`crystal_space`'s line or :data:`FINE_LINE`, or the 9 x 12 plane or
+        :data:`FINE_CARTESIAN`.
         """
+        if self.fine_cartesian and (
+            self.kind != "cartesian" or self.cutoff or self.collar
+        ):
+            msg = (
+                "fine_cartesian chooses the plane's sampling: it needs kind "
+                "'cartesian', no cutoff and no collar"
+            )
+            raise ValueError(msg)
         if self.cutoff:
             return crystal_case(self.kind, off_mask=True).space
         if self.collar:
@@ -597,7 +639,7 @@ class CrystalVariant:
                 raise ValueError(msg)
             return COLLAR_LINE if self.kind == "line" else COLLAR_CARTESIAN
         if self.kind == "cartesian":
-            return VARIANT_CARTESIAN
+            return FINE_CARTESIAN if self.fine_cartesian else VARIANT_CARTESIAN
         if self.fine_line:
             if self.kind != "line":
                 msg = "fine_line chooses the line's sampling: it needs kind 'line'"
@@ -810,7 +852,10 @@ def _variant_case(variant: CrystalVariant) -> CrystalCase:
             raise ValueError(msg)
         off_mask = crystal_case(variant.kind, off_mask=True)
         return dataclasses.replace(off_mask, medium=uniaxial_medium(1.6, 1.5))
-    waist = WAIST if variant.collar else VARIANT_WAIST[variant.kind]
+    if variant.waist is not None:
+        waist = variant.waist
+    else:
+        waist = WAIST if variant.collar else VARIANT_WAIST[variant.kind]
     return CrystalCase(
         variant.space,
         generic_medium(variant.chi3 or None, quadratic=variant.quadratic),
@@ -869,6 +914,12 @@ def make_crystal_variant(variant: CrystalVariant) -> Translation:
     bare = dataclasses.replace(variant, stats=(), windows=(), regions=(), monitor=False)
     if bare != variant:
         return _observed(variant, make_crystal_variant(bare))
+    if variant.displacements is not None or variant.tilts is not None:
+        msg = (
+            "the assembled launch is one centred beam at one tilt: a variant with its "
+            "beams' own displacements or tilts is built by make_crystal_simulation"
+        )
+        raise ValueError(msg)
     if variant.cutoff_launch != "edge" and not variant.cutoff:
         msg = "cutoff_launch chooses the cutoff configuration's launch: it needs cutoff"
         raise ValueError(msg)
@@ -1009,31 +1060,43 @@ def make_crystal_simulation(case: CrystalVariant) -> Simulation:
     budget (the 64-sample line's launch loses 7.9e-16 of the band's norm to the
     mask, measured; the 16-sample line's loses 4.8e-2, which the driver refuses).
     The cutoff configuration, a hand-built node rate and a beam offset are refused.
+
+    With ``displacements`` or ``tilts`` each beam takes its own centre and its own
+    tilt, and no problem is assembled: the branches' energies are the assembled
+    Gaussian launch's split, one envelope at :data:`BRANCH_AMPLITUDES`, so each holds
+    its amplitude's square's share of the case's energy. An absorber's launch, of
+    other shape, is refused with them.
     """
-    if case.cutoff or case.node_rate_peak or case.offset:
+    beams = case.displacements is not None or case.tilts is not None
+    if case.cutoff or case.node_rate_peak or case.offset or (beams and case.absorbing):
         msg = (
             "make_crystal_simulation builds a beam the driver can launch: no cutoff "
-            "configuration, node_rate_peak or offset"
+            "configuration, node_rate_peak or offset, and no absorber's launch with "
+            "the beams' own displacements or tilts"
         )
         raise ValueError(msg)
-    problem = make_crystal_variant(case).problem
     grid = case.grid
     medium_case = _variant_case(case)
-    launch = np.asarray(problem.initial.field0)
-    weights = np.asarray(case.space.spectral_weights)[:, None] * energy_weights(
-        grid.n_omega, grid.dt, kind="field"
-    )
-    energies = [
-        0.5 * EPS0 * C * math.fsum((weights * np.abs(launch[:, j]) ** 2).ravel())
-        for j in (0, 1)
-    ]
+    if beams:
+        squares = [abs(amplitude) ** 2 for amplitude in BRANCH_AMPLITUDES]
+        energies = [medium_case.energy * one / math.fsum(squares) for one in squares]
+    else:
+        launch = np.asarray(make_crystal_variant(case).problem.initial.field0)
+        weights = np.asarray(case.space.spectral_weights)[:, None] * energy_weights(
+            grid.n_omega, grid.dt, kind="field"
+        )
+        energies = [
+            0.5 * EPS0 * C * math.fsum((weights * np.abs(launch[:, j]) ** 2).ravel())
+            for j in (0, 1)
+        ]
     if case.absorbing:
         fwhm, delay, phases = 10e-15, case.delay, (0.0, 0.4)
     else:
         fwhm = 2.0 * math.sqrt(2.0 * math.log(2.0)) / SPECTRAL_WIDTH
         delay, phases = 0.0, case.phases
     centre = 2.0 * math.pi * MEDIUM_INDEX_ORDINARY / WAVELENGTH
-    tilt = (math.atan(-case.tilt[0] / centre), math.atan(-case.tilt[1] / centre))
+    tilts = (case.tilt, case.tilt) if case.tilts is None else case.tilts
+    centres = ((0.0, 0.0),) * 2 if case.displacements is None else case.displacements
     members = []
     for branch, label in enumerate(("slow", "fast")):
         pulse = GaussianPulse(
@@ -1043,10 +1106,16 @@ def make_crystal_simulation(case: CrystalVariant) -> Simulation:
             t0=delay,
             phases=(phases[branch],),
         )
+        tilt = (
+            math.atan(-tilts[branch][0] / centre),
+            math.atan(-tilts[branch][1] / centre),
+        )
         beam = (
             pulse
             if case.kind == "plane_wave"
-            else SpatialPulse(pulse, medium_case.waist, tilt=tilt)
+            else SpatialPulse(
+                pulse, medium_case.waist, tilt=tilt, displacement=centres[branch]
+            )
         )
         members.append(CrystalLaunch.branch(label, beam))
     absorber = variant_absorber(case)

@@ -65,9 +65,14 @@ DRIVER_ROWS = {
 
 SPLIT = "crystal line temporal split statistics"
 LINE = "crystal line driver statistics"
+CARTESIAN = "crystal cartesian 37x42 driver statistics"
 
 PLANES = [LENGTH / 4, LENGTH / 2, 3 * LENGTH / 4, LENGTH]
-"""Save planes on the rows' uniform schedules' edges (eight steps of LENGTH / 8)."""
+"""Save planes on the line rows' uniform schedules' edges (eight steps of LENGTH /
+8)."""
+
+PLANES_OF = {CARTESIAN: [LENGTH / 2, LENGTH]}
+"""Save planes of the rows on other schedules: the 37 x 42 plane's two steps."""
 
 RECORD_KEYS = {"node_collar", "temporal", "mask_after_split", "start_powers"}
 """The reference's account record's numbers (``NumpyWorkspace.metadata``)."""
@@ -184,12 +189,15 @@ def test_the_driver_admits_exactly_the_statistics_native_runs():
 @pytest.mark.medium
 @pytest.mark.parametrize("row", DRIVER_ROWS.values(), ids=DRIVER_ROWS.keys())
 def test_each_driver_row_is_the_reference_s_on_native_at_every_rung(row: Row):
-    """``parity_ladder.check`` of native on the driver's rows at ``launch``,
-    ``steps``, ``run`` and ``last_plane``: every field within ``field_bound`` at the
-    row's step count, every statistic within ``statistic_rule``, the guards as the row
-    declares them, and native's metadata as :data:`rows.NATIVE_METADATA` states it.
+    """``parity_ladder.check`` of native on the driver's rows (the two lines and the
+    37 x 42 plane) at ``launch``, ``steps``, ``run`` and ``last_plane``: every field
+    within ``field_bound`` at the row's step count, every statistic within
+    ``statistic_rule``, the guards as the row declares them, and native's metadata as
+    :data:`rows.NATIVE_METADATA` states it.
 
-    Medium: four rungs of the 64-column line on both backends (seconds)."""
+    Medium: four rungs of the 64-column line or the 1554-column plane on both
+    backends (seconds)."""
+    assert set(DRIVER_ROWS) == {LINE, SPLIT, CARTESIAN}
     assert row.metadata == rows.NATIVE_METADATA
     readings = parity_ladder.check(NativeBackend, row)
     asked = rows.case_of(row).stats
@@ -219,19 +227,21 @@ def test_a_driver_row_s_metadata_is_checked_on_native_alone():
 
 
 @pytest.mark.medium
-@pytest.mark.parametrize("name", [LINE, SPLIT])
+@pytest.mark.parametrize("name", [LINE, SPLIT, CARTESIAN])
 def test_a_named_statistics_run_is_the_reference_s_plane_by_plane(name: str):
-    """The row's driver run on native and on ``numpy_ref`` with four save planes on
-    the schedule's edges: each plane's field within ``field_bound`` at that plane's
-    step count, relative to the plane's peak, and each statistic within
-    ``statistic_rule`` at that bound (the largest over the reference's states, so it
-    holds at any of them).
+    """The row's driver run on native and on ``numpy_ref`` with save planes on the
+    schedule's edges (four on the lines, two on the plane): each plane's field within
+    ``field_bound`` at that plane's step count, relative to the plane's peak, and each
+    statistic within ``statistic_rule`` at that bound (the largest over the
+    reference's states, so it holds at any of them).
 
-    Medium: two driver runs of the 64-column line (about a second each)."""
+    Medium: two driver runs of the 64-column line (about a second each), or of the
+    1554-column plane (about two seconds each)."""
     case = _case(name)
     built = DRIVER_ROWS[name].build()
+    planes = PLANES_OF.get(name, PLANES)
     handlers = [
-        _run(_simulation(case, backend, planes=PLANES))
+        _run(_simulation(case, backend, planes=planes))
         for backend in (
             "native",
             "numpy_ref",
@@ -239,7 +249,7 @@ def test_a_named_statistics_run_is_the_reference_s_plane_by_plane(name: str):
     ]
     ours, theirs = handlers
     z = np.asarray(theirs["z"])
-    assert z.tolist() == [0.0, *PLANES]
+    assert z.tolist() == [0.0, *planes]
     assert np.array_equal(np.asarray(ours["z"]), z)
     fields = [np.asarray(handler.fields("optics")) for handler in handlers]
     assert set(ours.stat_names) == set(theirs.stat_names) == set(case.stats)
