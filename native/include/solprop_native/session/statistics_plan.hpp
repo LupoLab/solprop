@@ -273,6 +273,11 @@ struct Plan {
 [[nodiscard]] std::vector<double> evaluate(GeneralState& state, const Plan& plan,
                                            double z);
 
+/** `evaluate` on `Route::crystal` (statistics_crystal_plan.cpp, strict): each output
+    of a crystal plan in order, on a crystal state alone. */
+[[nodiscard]] std::vector<double> evaluate_crystal(GeneralState& state,
+                                                   const Plan& plan);
+
 /** solprop's half-maximum width of a power trace
     (`solprop.stats.definitions._half_max_range`): the outer or the central crossings,
     NaN when undefined. Strict, as solprop's NumPy rounds it. */

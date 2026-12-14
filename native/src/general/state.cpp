@@ -364,6 +364,57 @@ void GeneralState::bind_occupancy(const std::vector<unsigned char>& buckets,
                                   const std::size_t count) {
   with_team(&GeneralWorkspace::bind_occupancy, buckets, count);
 }
+bool GeneralState::crystal() const noexcept {
+  return workspace_ && workspace_->problem_.crystal.enabled;
+}
+void GeneralState::crystal_weights(const double intensity_factor,
+                                   const std::span<const double> bin_weights) {
+  with_team(&GeneralWorkspace::crystal_weights, intensity_factor, bin_weights);
+}
+// The crystal route's readings of the committed state, refused before a load.
+double GeneralState::crystal_energy() {
+  return with_team([](GeneralWorkspace& workspace) {
+    workspace.require_loaded();
+    return workspace.crystal_energy(workspace.current_);
+  });
+}
+CrystalSums GeneralState::crystal_sums(const std::uint64_t parts,
+                                       const std::span<const double> bin_weights,
+                                       const std::span<const double> regions) {
+  return with_team([&](GeneralWorkspace& workspace) {
+    workspace.require_loaded();
+    return workspace.crystal_sums(parts, bin_weights, regions);
+  });
+}
+std::vector<double> GeneralState::crystal_monitor_power() {
+  return with_team([](GeneralWorkspace& workspace) {
+    workspace.require_loaded();
+    const auto power = workspace.crystal_monitor_power(workspace.current_);
+    const auto host = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace{}, power);
+    return std::vector<double>(host.data(), host.data() + host.size());
+  });
+}
+double GeneralState::crystal_analytic_flux() {
+  return with_team(&GeneralWorkspace::crystal_analytic_flux);
+}
+void GeneralState::crystal_account_bind(const bool kept) {
+  with_team(&GeneralWorkspace::crystal_account_bind, kept);
+}
+std::array<double, 2> GeneralState::crystal_absorber_powers() {
+  return with_team([](GeneralWorkspace& workspace) {
+    workspace.require_loaded();
+    return workspace.crystal_absorber_powers(workspace.current_);
+  });
+}
+std::array<double, 2> GeneralState::crystal_absorbed_energy() const {
+  return with_team(&GeneralWorkspace::crystal_absorbed_energy);
+}
+CrystalAccount GeneralState::crystal_account() const {
+  return with_team(&GeneralWorkspace::crystal_account);
+}
+CrystalCounters GeneralState::crystal_counters() const noexcept {
+  return workspace_ ? workspace_->crystal_counters_ : CrystalCounters{};
+}
 void GeneralState::phase_plane(const int kind, const double delta,
                                const std::span<const double> taper,
                                const std::uint64_t interval) {

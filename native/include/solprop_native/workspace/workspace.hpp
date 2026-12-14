@@ -256,6 +256,7 @@ private:
   /** Refuse a crystal run's start that asks for what the route does not run: a lattice
       of phase planes, dense output, a boundary monitor or a statistic. */
   void refuse_crystal_run(const RunStart& start) const;
+  void bind_crystal_account(const RunStart& start);
   void bind_run_monitor(const MonitorBinding& monitor,
                         const std::optional<EdgeBinding>& edge);
   /** The march a session runs: from the run's policy and schedule and the stage tables,

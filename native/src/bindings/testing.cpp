@@ -1716,6 +1716,85 @@ void bind_testing(nb::module_& testing) {
       },
       "workspace"_a, "center_x"_a, "center_y"_a, "dx"_a, "dy"_a, "extent"_a,
       "spacing"_a, "n_radii"_a, "cosines"_a.noconvert(), "sines"_a.noconvert());
+  // The crystal route's statistics on the committed state (solprop SEP 8 section 6.5),
+  // each after binding a plan's `K` and bin weights where it reads them.
+  testing.def(
+      "crystal_energy",
+      [](BoundWorkspace& owner, const double intensity_factor,
+         const RealInput bin_weights) {
+        auto& state = owner.workspace().state();
+        const auto weights = real_vector(bin_weights);
+        const nb::gil_scoped_release release;
+        state.crystal_weights(intensity_factor, weights);
+        return state.crystal_energy();
+      },
+      "workspace"_a, "intensity_factor"_a, "bin_weights"_a.noconvert());
+  testing.def(
+      "crystal_sums",
+      [](BoundWorkspace& owner, const std::uint64_t parts, const RealInput bin_weights,
+         const RealInput regions) {
+        auto& state = owner.workspace().state();
+        const auto weights = real_vector(bin_weights);
+        const auto boxes = real_vector(regions);
+        native::CrystalSums sums;
+        {
+          const nb::gil_scoped_release release;
+          sums = state.crystal_sums(parts, weights, boxes);
+        }
+        nb::dict out;
+        out["branches"] = real_output(std::move(sums.branches), 1);
+        out["regions"] = real_output(std::move(sums.regions), 1);
+        out["columns"] = real_output(std::move(sums.columns), 1);
+        out["capped"] = sums.capped;
+        return out;
+      },
+      "workspace"_a, "parts"_a, "bin_weights"_a.noconvert(), "regions"_a.noconvert());
+  testing.def(
+      "crystal_monitor_power",
+      [](BoundWorkspace& owner) {
+        auto& state = owner.workspace().state();
+        std::vector<double> values;
+        {
+          const nb::gil_scoped_release release;
+          values = state.crystal_monitor_power();
+        }
+        return real_output(std::move(values), 1);
+      },
+      "workspace"_a);
+  testing.def(
+      "crystal_bind_account",
+      [](BoundWorkspace& owner, const bool kept, const double intensity_factor,
+         const RealInput bin_weights) {
+        auto& state = owner.workspace().state();
+        const auto weights = real_vector(bin_weights);
+        const nb::gil_scoped_release release;
+        state.crystal_weights(intensity_factor, weights);
+        state.crystal_account_bind(kept);
+      },
+      "workspace"_a, "kept"_a, "intensity_factor"_a, "bin_weights"_a.noconvert());
+  testing.def(
+      "crystal_absorber_powers",
+      [](BoundWorkspace& owner) {
+        auto& state = owner.workspace().state();
+        std::array<double, 2> powers{};
+        {
+          const nb::gil_scoped_release release;
+          powers = state.crystal_absorber_powers();
+        }
+        return std::pair{powers[0], powers[1]};
+      },
+      "workspace"_a);
+  testing.def(
+      "crystal_counters",
+      [](BoundWorkspace& owner) {
+        const auto counters = owner.workspace().built().crystal_counters();
+        nb::dict out;
+        out["sums"] = counters.sums;
+        out["monitor_powers"] = counters.monitor_powers;
+        out["account_terms"] = counters.account_terms;
+        return out;
+      },
+      "workspace"_a);
   testing.def(
       "monitor_reading",
       [](BoundWorkspace& owner) {

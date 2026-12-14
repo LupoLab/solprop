@@ -513,6 +513,10 @@ void GeneralWorkspace::set_initial(const std::span<const Complex> field,
   if (profile_interval_)
     reset_remainder();
   clear_fsal();
+  // The crystal route's absorbed-energy account starts again at every load, from the
+  // loaded state's powers (ledger_crystal.inc).
+  if (crystal_account_)
+    crystal_account_launch();
 }
 
 // Point the per-stage scalar views at a slot of the packed buffer.

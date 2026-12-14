@@ -203,10 +203,21 @@ struct CrystalSplitOutput {
 // every laboratory node (`CrystalSource::apply_split`), and back masked by M. At the
 // nodes, not at the stored columns: a column's spectrum is not a real signal's, so a
 // product in time taken per column would pair (omega, k) with (-omega, k).
+//
+// The boundary monitor's and the absorbed-energy account's hooks (monitor_crystal.inc,
+// ledger_crystal.inc) run on the host between the kernels, each behind one test: the
+// monitor's split sums and the account's energy before the split on the state as the
+// step left it, before the volumes are filled (each applies M itself); the account's
+// off-mask energy on the volumes after the factor, before the mask that ends the
+// split; and its energy after on the finished state.
 void GeneralWorkspace::crystal_split_step(const double dz, const ComplexView2& state) {
   const auto nodes = problem_.spatial.n_x * problem_.spatial.n_y;
   const auto cells = crystal_->absorber_cells();
   const auto admitted = column_mask();
+  if (monitoring_split())
+    crystal_monitor_split(dz, state);
+  if (crystal_account_)
+    crystal_account_split_before(state);
   general::cartesian_for("solprop_native.crystal.split_input", execution_space_, nodes,
                          problem_.dims.n_omega,
                          CrystalSplitInput{.state = state,
@@ -214,10 +225,14 @@ void GeneralWorkspace::crystal_split_step(const double dz, const ComplexView2& s
                                            .cells = cells,
                                            .scale = crystal_->inverse_area_count()});
   crystal_->apply_split(dz);
+  if (crystal_account_)
+    crystal_account_split_off_mask();
   general::cartesian_for(
       "solprop_native.crystal.split_output", execution_space_, nodes,
       problem_.dims.n_omega,
       CrystalSplitOutput{.state = state, .admitted = admitted, .cells = cells});
+  if (crystal_account_)
+    crystal_account_split_after(state);
 }
 
 // `crystal_stage_input`, and both branches times `1 / (n_x n_y)` into the absorber

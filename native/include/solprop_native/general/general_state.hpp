@@ -134,6 +134,60 @@ struct TrialScalars {
   std::vector<double> dispersive_densities;
 };
 
+/**
+ * The crystal route's whole-plane sums (solprop SEP 8 section 6.5), host copies of a
+ * few small rows from which its statistics are finished on the host: the state is
+ * `(n_modes * 2, n_omega)`, flat column `mode * 2 + branch`, `w_c` the column weight
+ * of the mode (`Problem::Crystal::column_weight`) and `w_b` the bin weights given.
+ * None carries `K = epsilon_0 c / 2`.
+ *
+ * - `branches`, `(2, n_omega)` branch-major: `sum_c w_c |a[c, j, b]|^2`, no `w_b`;
+ * - `regions`, `(n_regions, n_omega)`: the same over each region's columns, both
+ *   branches;
+ * - `columns`, `(n_modes, 2)`: `w_c sum_b w_b |a[c, j, b]|^2`;
+ * - `capped`: `sum w_c w_b |a|^2` over the samples off the sample mask and in the
+ *   active band.
+ *
+ * Which of them a call forms is its `parts`, `crystal_sum_*` flags; the others are
+ * left empty (zero).
+ */
+struct CrystalSums {
+  std::vector<double> branches;
+  std::vector<double> regions;
+  std::vector<double> columns;
+  double capped = 0.0;
+};
+
+/** `GeneralState::crystal_sums`' parts. */
+inline constexpr std::uint64_t crystal_sum_branches = 1U;
+inline constexpr std::uint64_t crystal_sum_regions = 2U;
+inline constexpr std::uint64_t crystal_sum_columns = 4U;
+inline constexpr std::uint64_t crystal_sum_capped = 8U;
+
+/**
+ * The crystal route's absorbed-energy account (solprop SEP 8 section 6.5), the
+ * numbers of solprop's `absorbed_energy` record: what the node collar and the temporal
+ * absorber took since the launch, energy units (J, J/m or J/m^2); of the temporal
+ * part, what the mask that ends each split took (inside `temporal`, kept beside it
+ * for the record); and the two absorbers' powers at the last committed state, energy
+ * units per metre, node collar first.
+ */
+struct CrystalAccount {
+  double node_collar = 0.0;
+  double temporal = 0.0;
+  double mask_after_split = 0.0;
+  std::array<double, 2> start_powers{};
+};
+
+/** Counts of the crystal route's passes since the state was built, for tests that
+    hold a pass to running only when it is asked for: the whole-plane sums, the
+    monitor's power and the account's absorber terms. */
+struct CrystalCounters {
+  std::size_t sums = 0;
+  std::size_t monitor_powers = 0;
+  std::size_t account_terms = 0;
+};
+
 /** Which general z table a call names (solprop SEP 29 G1). */
 enum class TableKind { phi, prefactor, rate, flux };
 
@@ -375,6 +429,42 @@ public:
    * `monitor_reading` also returns the state's energy per bucket, the fastest first.
    */
   void bind_occupancy(const std::vector<unsigned char>& buckets, std::size_t count);
+  /** Whether the bound problem takes solprop SEP 8's crystal route. */
+  [[nodiscard]] bool crystal() const noexcept;
+  /**
+   * The crystal route's statistics (solprop SEP 8 section 6.5). `crystal_weights`
+   * binds a plan's `K = epsilon_0 c / 2` and its bin weights `(n_omega)`, s, as given
+   * (solprop's `fourier.energy_weights`: never re-derived here), which the energy, the
+   * monitor and the account read from then on; a call with the weights already bound
+   * copies nothing. Each reading below is of the committed state.
+   * `crystal_energy`: `K sum w_c w_b |a|^2` over every sample. `crystal_sums`: the
+   * `parts` of `CrystalSums` at the given bin weights and regions (rows `x_lo, x_hi,
+   * y_lo, y_hi` on the tables' `q`). `crystal_monitor_power`: the boundary monitor's
+   * cycle-averaged power `P(t)`, `(n_t)`, with no `epsilon_0 c`.
+   * `crystal_analytic_flux`: `epsilon_0 c max_t P`. Each refuses where the route's
+   * pass is not built.
+   */
+  void crystal_weights(double intensity_factor, std::span<const double> bin_weights);
+  [[nodiscard]] double crystal_energy();
+  [[nodiscard]] CrystalSums crystal_sums(std::uint64_t parts,
+                                         std::span<const double> bin_weights,
+                                         std::span<const double> regions);
+  [[nodiscard]] std::vector<double> crystal_monitor_power();
+  [[nodiscard]] double crystal_analytic_flux();
+  /**
+   * The crystal route's absorbed-energy account (solprop SEP 8 section 6.5):
+   * `crystal_account_bind` keeps it (`kept`, the plan holds `absorbed_energy`) or not
+   * for the next load, which starts it at zero; `crystal_absorber_powers` is the two
+   * absorbers' powers at the committed state, node collar first;
+   * `crystal_absorbed_energy` the account's `[node_collar, temporal]` and
+   * `crystal_account` its record's numbers.
+   */
+  void crystal_account_bind(bool kept);
+  [[nodiscard]] std::array<double, 2> crystal_absorber_powers();
+  [[nodiscard]] std::array<double, 2> crystal_absorbed_energy() const;
+  [[nodiscard]] CrystalAccount crystal_account() const;
+  /** The crystal route's pass counts (`CrystalCounters`), zero on another route. */
+  [[nodiscard]] CrystalCounters crystal_counters() const noexcept;
   [[nodiscard]] double quadrature_error() const;
   [[nodiscard]] double quadrature_peak();
   /** Keep the last low-storage step's stiffness indicator, started at `z` over `dz`, if

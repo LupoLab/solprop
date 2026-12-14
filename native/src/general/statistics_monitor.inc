@@ -15,7 +15,11 @@
 // allocated at the first bind and kept; the split's accumulator starts at zero.
 void GeneralWorkspace::bind_monitor(const std::vector<double>& weights,
                                     const std::vector<double>& column_weights) {
-  refuse_on_crystal("a boundary monitor");
+  // The crystal route's monitor is its own (monitor_crystal.inc).
+  if (crystal_) {
+    crystal_bind_monitor(weights, column_weights);
+    return;
+  }
   const auto n_t = problem_.dims.n_t;
   const auto columns = problem_.n_columns();
   require_extent(weights.size(), 4 * n_t, "monitor weights");
@@ -538,6 +542,8 @@ EdgeNumbers GeneralWorkspace::edge_reading(const bool faces, const bool whole,
 std::optional<std::array<double, 5>> GeneralWorkspace::split_sums() {
   if (!monitoring_split())
     return std::nullopt;
+  if (crystal_)
+    return crystal_split_sums();
   // The last step's split adds its chunks' sums here, the removal first (`split_step`):
   // read where they are kept, nothing drained.
   execution_space_.fence("solprop_native split sums");
@@ -548,7 +554,8 @@ std::optional<std::array<double, 5>> GeneralWorkspace::split_sums() {
 }
 
 std::vector<double> GeneralWorkspace::monitor_reading() {
-  refuse_on_crystal("a boundary monitor");
+  if (crystal_)
+    return crystal_monitor_reading();
   if (!initialized_)
     throw std::logic_error("no initial field has been loaded");
   if (!monitor_bound_)

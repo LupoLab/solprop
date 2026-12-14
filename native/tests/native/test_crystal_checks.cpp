@@ -14,6 +14,7 @@
 // The crystal route's statistics plan: its statistics and their widths, and every
 // other statistic refused by name.
 
+#include "crystal_problems.hpp"
 #include "general_problems.hpp"
 #include "solprop_native/general/general_state.hpp"
 #include "solprop_native/problem/problem.hpp"
@@ -202,10 +203,11 @@ TEST(CrystalChecks, AGrowingOperatorOffTheMaskIsRefusedByName) {
     auto problem = crystal_problem();
     spoil(problem);
     const auto found = refusal(std::move(problem));
-    if (message == "built")
+    if (message == "built") {
       EXPECT_EQ(found, "built");
-    else
+    } else {
       EXPECT_NE(found.find(message), std::string::npos) << found;
+    }
   }
 }
 
@@ -236,10 +238,11 @@ TEST(CrystalChecks, TheNodeRateIsHeldToItsSizeSignAndFiniteness) {
     auto problem = crystal_problem();
     problem.crystal.node_rate = rate;
     const auto found = refusal(std::move(problem));
-    if (message == "built")
+    if (message == "built") {
       EXPECT_EQ(found, "built");
-    else
+    } else {
       EXPECT_NE(found.find(message), std::string::npos) << found;
+    }
   }
 }
 
@@ -306,10 +309,11 @@ TEST(CrystalChecks, TheStatisticsTablesAreHeldToTheirSizesSignsAndFiniteness) {
     auto problem = crystal_problem();
     spoil(problem);
     const auto found = refusal(std::move(problem));
-    if (message == "built")
+    if (message == "built") {
       EXPECT_EQ(found, "built");
-    else
+    } else {
       EXPECT_NE(found.find(message), std::string::npos) << found;
+    }
   }
   // A disabled group: each of the five, by name.
   const std::vector<
@@ -616,19 +620,117 @@ TEST(CrystalStatisticsPlan, AnotherRouteRefusesTheNewIdsAtEvaluation) {
   }
 }
 
-// Below the workspace, which refuses any statistics plan on a crystal run, the plan's
-// evaluation refuses the crystal route by name until its passes exist.
-TEST(CrystalStatisticsPlan, EvaluationRefusesTheCrystalRouteByName) {
-  native::GeneralState state(crystal_problem());
-  const auto plan = crystal_plan({Stat::absorbed_energy});
+// A crystal plan is evaluated by the crystal route's own dispatch: the energy is the
+// state's reduction, exactly; each output in the plan's order at its width.
+TEST(CrystalStatisticsPlan, EvaluationDispatchesTheCrystalRouteToItsOwnPlan) {
+  native::GeneralState state(native::test::crystal_statistics_problem());
+  state.set_initial(std::vector<Complex>{Complex(1.0), Complex(2.0), Complex(0.0, 1.0),
+                                         Complex(), Complex(0.0, 3.0), Complex(1.0)},
+                    {});
+  const auto plan = native::test::crystal_statistics_plan({Stat::energy});
   plan.validate();
+  const auto values = statistics::evaluate(state, plan, 0.0);
+  // 0.5 (0.0625 * 1 + 0.25 * (4 + 9) + 0.0625 * (1 + 1)).
+  ASSERT_EQ(values.size(), 1U);
+  EXPECT_EQ(values[0], 0.5 * (0.0625 + 0.25 * 13.0 + 0.0625 * 2.0));
+  EXPECT_EQ(values[0], state.crystal_energy());
+}
+
+// A plan reaches the evaluation unvalidated through the test seams: an id the crystal
+// route does not know is refused by its catalogue name before any statistic is read,
+// and is never given a width.
+TEST(CrystalStatisticsPlan, EvaluationRefusesAnIdTheCrystalRouteDoesNotKnow) {
+  native::GeneralState state(native::test::crystal_statistics_problem());
+  state.set_initial(std::vector<Complex>(6, Complex(1.0)), {});
+  for (const Stat stat : {Stat::peak_power, Stat::omega0, Stat::beam_radius}) {
+    const auto name = std::string(statistics::statistic_name(stat));
+    SCOPED_TRACE(name);
+    const auto plan = native::test::crystal_statistics_plan({Stat::energy, stat});
+    try {
+      static_cast<void>(statistics::evaluate(state, plan, 0.0));
+      ADD_FAILURE() << "a crystal plan evaluated " << name;
+    } catch (const std::invalid_argument& error) {
+      EXPECT_EQ(std::string(error.what()),
+                "statistic `" + name + "` is not evaluated on the crystal route");
+    }
+    try {
+      static_cast<void>(plan.width(stat));
+      ADD_FAILURE() << "a crystal plan gave " << name << " a width";
+    } catch (const std::invalid_argument& error) {
+      EXPECT_EQ(std::string(error.what()),
+                "statistic `" + name + "` is not evaluated on the crystal route");
+    }
+  }
+}
+
+// A crystal plan is evaluated on a crystal state only, and a crystal state evaluates
+// no other route's plan, even an empty one.
+TEST(CrystalStatisticsPlan, EvaluationHoldsThePlanToTheStatesRoute) {
+  native::GeneralState other(
+      native::test::general_problem(native::FieldFamily::field_real));
   try {
-    static_cast<void>(statistics::evaluate(state, plan, 0.0));
-    ADD_FAILURE() << "a crystal plan was evaluated";
+    static_cast<void>(statistics::evaluate(
+        other, native::test::crystal_statistics_plan({Stat::energy}), 0.0));
+    ADD_FAILURE() << "a crystal plan was evaluated on another route's state";
   } catch (const std::logic_error& error) {
-    EXPECT_NE(std::string(error.what()).find("crystal route"), std::string::npos)
+    EXPECT_NE(std::string(error.what()).find("on a crystal state only"),
+              std::string::npos)
         << error.what();
   }
+  native::GeneralState crystal(native::test::crystal_statistics_problem());
+  crystal.set_initial(std::vector<Complex>(6, Complex(1.0)), {});
+  for (const auto route : {statistics::Route::modal, statistics::Route::general}) {
+    SCOPED_TRACE(static_cast<int>(route));
+    statistics::Plan plan;
+    plan.route = route;
+    try {
+      static_cast<void>(statistics::evaluate(crystal, plan, 0.0));
+      ADD_FAILURE() << "another route's plan was evaluated on a crystal state";
+    } catch (const std::logic_error& error) {
+      EXPECT_NE(std::string(error.what()).find("is not evaluated on a crystal state"),
+                std::string::npos)
+          << error.what();
+    }
+  }
+}
+
+// The parts not built yet are refused by name through the dispatch: the whole-plane
+// statistics, the monitor's analytic flux and the absorbed-energy account.
+TEST(CrystalStatisticsPlan, EvaluationRefusesThePartsNotBuiltByName) {
+  native::GeneralState state(native::test::crystal_statistics_problem());
+  state.set_initial(std::vector<Complex>(6, Complex(1.0)), {});
+  const std::vector<std::pair<Stat, std::string>> cases{
+      {Stat::branch_energy, "the crystal route's whole-plane statistics"},
+      {Stat::absorbed_power, "the crystal route's whole-plane statistics"},
+      {Stat::analytic_flux, "a boundary monitor"},
+      {Stat::absorbed_energy, "the crystal route's absorbed-energy account"},
+  };
+  for (const auto& [stat, feature] : cases) {
+    SCOPED_TRACE(feature);
+    try {
+      static_cast<void>(statistics::evaluate(
+          state, native::test::crystal_statistics_plan({stat}), 0.0));
+      ADD_FAILURE() << "a part not built was evaluated";
+    } catch (const std::invalid_argument& error) {
+      EXPECT_EQ(std::string(error.what()),
+                feature + " is not run on the crystal route by solprop-native (solprop "
+                          "SEP 8 section 11): it is refused on this crystal problem");
+    }
+  }
+}
+
+// The statistics' shared weights are counted in `crystal_statistics` on a crystal
+// problem (the bin weights on the device and as given, the column weights on the
+// device; the parts' own bytes besides), and the two rows are zero on another route.
+TEST(CrystalChecks, TheStatisticsRowsAreCountedOnTheCrystalRouteOnly) {
+  const native::GeneralState crystal(native::test::crystal_statistics_problem());
+  const auto ledger = crystal.memory_ledger();
+  EXPECT_GE(ledger.at("crystal_statistics"), 8U * (1U + 3U + 3U));
+  const native::GeneralState other(
+      native::test::general_problem(native::FieldFamily::field_real));
+  const auto plain = other.memory_ledger();
+  EXPECT_EQ(plain.at("crystal_statistics"), 0U);
+  EXPECT_EQ(plain.at("crystal_monitor_rows"), 0U);
 }
 
 } // namespace

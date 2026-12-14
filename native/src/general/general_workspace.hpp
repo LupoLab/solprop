@@ -27,11 +27,19 @@
 #include "solprop_native/runtime/host_source.hpp"
 
 #include <array>
+#include <optional>
+#include <span>
 
 namespace solprop_native {
 
 // Refuse a problem the workspace cannot run, before it allocates (checks.cpp).
 void require_general_problem(const Problem& problem);
+
+// The crystal route's statistics', monitor's and account's own state, each defined in
+// its file (statistics_crystal.inc, monitor_crystal.inc, ledger_crystal.inc).
+struct CrystalStatisticsPart;
+struct CrystalMonitorPart;
+struct CrystalAccountPart;
 
 class GeneralWorkspace {
 public:
@@ -437,6 +445,67 @@ public:
   void crystal_split_step(double dz, const ComplexView2& state);
   // Refuse, naming `feature`, what the crystal route does not run (SEP 8 section 11).
   void refuse_on_crystal(std::string_view feature) const;
+  // solprop SEP 8 section 6.5: the crystal route's statistics, boundary monitor and
+  // absorbed-energy account, each in a file of its own included by statistics.cpp
+  // (statistics_crystal.inc, monitor_crystal.inc, ledger_crystal.inc), each with its
+  // own state behind one pointer (`CrystalStatisticsPart`, `CrystalMonitorPart`,
+  // `CrystalAccountPart`, complete only in its file). A `state` argument is a state
+  // `(n_modes * 2, n_omega)`, flat column `mode * 2 + branch`.
+  //
+  // The weights the three share (setup.cpp): `K` and the bin weights a plan gives
+  // (`crystal_weights`), and the column weights by mode, on the device.
+  void crystal_weights(double intensity_factor, std::span<const double> bin_weights);
+  void require_crystal_weights() const;
+  // Refuse `feature`, one of the three parts' entries: by `refuse_on_crystal`'s text
+  // on a crystal problem (a part not built), and on another as a logic error.
+  [[noreturn]] void refuse_crystal_part(std::string_view feature) const;
+  // Refuse a reading of the committed state before a load.
+  void require_loaded() const {
+    if (!initialized_)
+      throw std::logic_error("no initial field has been loaded");
+  }
+  // statistics_crystal.inc: `K sum w_c w_b |a|^2` over `state`; the committed state's
+  // whole-plane sums; the part's allocation at setup and its bytes.
+  double crystal_energy(const ComplexView2& state);
+  CrystalSums crystal_sums(std::uint64_t parts, std::span<const double> bin_weights,
+                           std::span<const double> regions);
+  void allocate_crystal_statistics();
+  std::size_t crystal_statistics_bytes() const;
+  // monitor_crystal.inc: the monitor's rows, allocated at setup on every crystal
+  // problem and planned in the workspace's planning scope (`plan`); its bind, power
+  // `P(t)` of `state` on the device, reading, split sums, analytic flux and bytes.
+  // `crystal_monitor_split` is the split's hook (`crystal_split_step`): `state` is the
+  // state as the step left it, NOT yet masked, before the volumes are filled.
+  void allocate_crystal_monitor();
+  void plan_crystal_monitor();
+  void crystal_bind_monitor(const std::vector<double>& weights,
+                            const std::vector<double>& column_weights);
+  RealView crystal_monitor_power(const ComplexView2& state);
+  std::vector<double> crystal_monitor_reading();
+  std::optional<std::array<double, 5>> crystal_split_sums();
+  void crystal_monitor_split(double dz, const ComplexView2& state);
+  double crystal_analytic_flux();
+  std::size_t crystal_monitor_bytes() const;
+  // ledger_crystal.inc: the account's allocation at setup; the account kept or not
+  // (the hooks are called exactly when `crystal_account_` is non-null: the part's own
+  // choice, at setup or at the bind); its hooks, each on the finish's or the load's
+  // path, the finish being the accept (no rejected trial reaches it): the launch
+  // (`set_initial`, the state loaded and masked), a step's end (`finish`, on the state
+  // being finished before its mask and split), and under the split the state before
+  // it (NOT yet masked, before the volumes are filled), the absorber volumes after the
+  // factor and before the last mask, and the finished state. Then the two absorbers'
+  // powers of `state`, the account's reading and record, and its bytes.
+  void allocate_crystal_account();
+  void crystal_account_bind(bool kept);
+  void crystal_account_launch();
+  void crystal_account_end(double dz, const ComplexView2& state);
+  void crystal_account_split_before(const ComplexView2& state);
+  void crystal_account_split_off_mask();
+  void crystal_account_split_after(const ComplexView2& state);
+  std::array<double, 2> crystal_absorber_powers(const ComplexView2& state);
+  std::array<double, 2> crystal_absorbed_energy() const;
+  CrystalAccount crystal_account() const;
+  std::size_t crystal_account_bytes() const;
   void seed_free_wisdom();
   void seed_modal_wisdom();
   void seed_stream_wisdom();
@@ -1119,6 +1188,19 @@ public:
   std::unique_ptr<CrystalSource> crystal_;
   ComplexView2 crystal_phi_;
   ComplexView crystal_prefactor_;
+  // The crystal route's statistics' shared weights (`crystal_weights`): `K`, W/(V/m)^2,
+  // and the bin weights, s, `(n_omega)`, on the device and as given on the host; each
+  // mode's column weight `(n_modes)` on the device. Empty on every other route.
+  double crystal_intensity_factor_ = 0.0;
+  bool crystal_weights_bound_ = false;
+  RealView crystal_bin_weights_, crystal_column_weights_;
+  std::vector<double> crystal_bin_weights_host_;
+  CrystalCounters crystal_counters_;
+  // The three parts' own state, complete in their files only (null where a part keeps
+  // none): released with the workspace, before the views declared above them.
+  std::shared_ptr<CrystalStatisticsPart> crystal_statistics_;
+  std::shared_ptr<CrystalMonitorPart> crystal_monitor_;
+  std::shared_ptr<CrystalAccountPart> crystal_account_;
   bool absorber_quiet_ = false;
   // solprop's boundary monitor (SEP 21, ADR-057), bound for a run that watches its
   // window: its four time weights `(4, n_t)` (low guard, high guard, the collar's

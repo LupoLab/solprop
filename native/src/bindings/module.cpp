@@ -866,6 +866,7 @@ NB_MODULE(_core, module_) {
                    "host_source: object | None = None) -> Probe"))
       .def("diagnostics", &BoundWorkspace::diagnostics)
       .def("counters", &BoundWorkspace::counters)
+      .def("crystal_account", &BoundWorkspace::crystal_account)
       .def_prop_ro("closed", &BoundWorkspace::closed)
       .def("close", &BoundWorkspace::close_from_python);
   module_.def("configure_runtime", &configure_runtime, "record"_a,

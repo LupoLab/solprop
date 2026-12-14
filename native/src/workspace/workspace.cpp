@@ -245,6 +245,21 @@ void Workspace::refuse_crystal_run(const RunStart& start) const {
       refuse_on_crystal("a statistic");
 }
 
+// The crystal route's absorbed-energy account is kept for a run whose plan holds
+// `absorbed_energy` (solprop SEP 8 section 6.5), from that plan's weights; the load
+// that follows starts it at zero.
+void Workspace::bind_crystal_account(const RunStart& start) {
+  const statistics::Plan* kept = nullptr;
+  for (const auto* plan : {start.plane_statistics.get(), start.row_statistics.get()})
+    if (plan != nullptr &&
+        std::ranges::find(plan->outputs, statistics::Stat::absorbed_energy) !=
+            plan->outputs.end())
+      kept = plan;
+  if (kept != nullptr)
+    state().crystal_weights(kept->intensity_factor, kept->bin_weights);
+  state().crystal_account_bind(kept != nullptr);
+}
+
 void Workspace::require_built() const {
   if (closed())
     throw std::logic_error("native state is closed");
@@ -713,6 +728,8 @@ std::unique_ptr<Run> Workspace::start(RunStart start) {
           "starts and resumes at a unit boundary only");
     march_state.lattice = march::Cursor{.plane = *plane, .opened = false};
   }
+  if (crystal_)
+    bind_crystal_account(start);
   // The load first: a history's rows are read from a loaded state. They are every one
   // checked before any is copied, so that a refused history leaves the rows as they
   // were and starts no run.

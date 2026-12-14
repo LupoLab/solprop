@@ -12,7 +12,9 @@
 // (separable_time_statistics, separable_fluence, plane_fluence_moments,
 // plane_fluence_trace); the on-axis populations (statistics_modal_time,
 // axis_populations, solprop SEP 19); spatial_statistics, the transverse plane's; and
-// aperture_statistics, the far-field pass's (solprop SEP 23).
+// aperture_statistics, the far-field pass's (solprop SEP 23). The crystal route's
+// statistics, monitor and absorbed-energy account are in statistics_crystal.inc,
+// monitor_crystal.inc and ledger_crystal.inc (included at the end, solprop SEP 8).
 
 #include "general_workspace.hpp"
 #include "memory.hpp"
@@ -1809,5 +1811,10 @@ std::vector<double> GeneralWorkspace::spatial_statistics(const std::uint64_t fla
   return result;
 }
 
+// clang-format off: the fragments keep the unit's order.
 #include "statistics_monitor.inc"
+#include "statistics_crystal.inc"
+#include "monitor_crystal.inc"
+#include "ledger_crystal.inc"
+// clang-format on
 } // namespace solprop_native

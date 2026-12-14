@@ -1237,6 +1237,51 @@ void GeneralWorkspace::allocate_crystal() {
                               problem_.dims.n_omega);
   crystal_prefactor_ =
       ComplexView("solprop_native.crystal.prefactor", problem_.dims.n_omega);
+  // The statistics' shared weights (`crystal_weights`), and the statistics', the
+  // boundary monitor's and the account's own allocations: at setup, since a run's plan
+  // reaches the workspace only at its start, too late to allocate or plan.
+  crystal_bin_weights_ =
+      RealView("solprop_native.crystal.bin_weights", problem_.dims.n_omega);
+  crystal_column_weights_ =
+      RealView("solprop_native.crystal.column_weights", problem_.dims.n_modes);
+  crystal_bin_weights_host_.assign(problem_.dims.n_omega, 0.0);
+  allocate_crystal_statistics();
+  allocate_crystal_monitor();
+  allocate_crystal_account();
+}
+
+// Bind a crystal statistics plan's `K` and bin weights for the energy, the monitor
+// and the account: copied to the device only when they differ from those bound, so
+// that a plane's evaluation moves nothing.
+void GeneralWorkspace::crystal_weights(const double intensity_factor,
+                                       const std::span<const double> bin_weights) {
+  if (!crystal_)
+    refuse_crystal_part("the crystal route's statistics weights");
+  if (bin_weights.size() != problem_.dims.n_omega)
+    refuse("the crystal route's bin weights hold ", bin_weights.size(),
+           " values, not n_omega = ", problem_.dims.n_omega);
+  if (!std::isfinite(intensity_factor) || !(intensity_factor > 0.0))
+    refuse("the crystal route's intensity factor must be finite and positive, got ",
+           intensity_factor);
+  crystal_intensity_factor_ = intensity_factor;
+  if (crystal_weights_bound_ &&
+      std::ranges::equal(bin_weights, crystal_bin_weights_host_))
+    return;
+  std::ranges::copy(bin_weights, crystal_bin_weights_host_.begin());
+  copy_vector(execution_space_, crystal_bin_weights_, crystal_bin_weights_host_);
+  execution_space_.fence("solprop_native crystal weights");
+  crystal_weights_bound_ = true;
+}
+
+void GeneralWorkspace::require_crystal_weights() const {
+  if (!crystal_weights_bound_)
+    throw std::logic_error("the crystal route's statistics weights are not bound");
+}
+
+void GeneralWorkspace::refuse_crystal_part(const std::string_view feature) const {
+  refuse_on_crystal(feature);
+  refuse<std::logic_error>(feature, " is the crystal route's: this problem does not "
+                                    "take the crystal route");
 }
 
 // D and the prefactor, and the sample mask M as a row per column, column c taking its
@@ -1256,6 +1301,7 @@ void GeneralWorkspace::upload_crystal() {
       rows[column * n + index] = static_cast<unsigned char>(
           crystal.admitted[column / n_pol * n + index] != 0U);
   copy_vector(execution_space_, column_mask_, rows);
+  copy_vector(execution_space_, crystal_column_weights_, crystal.column_weight);
   execution_space_.fence("solprop_native crystal upload");
   std::vector<double>().swap(crystal.field_map);
   std::vector<Complex>().swap(crystal.phi);
@@ -1532,8 +1578,10 @@ void GeneralWorkspace::plan() {
     general_->plan();
   // Inside the workspace's planning scope and its measurement of the plans' heap and
   // device growth, which counts a device's transverse work area the pass makes here.
-  if (crystal_)
+  if (crystal_) {
     crystal_->plan();
+    plan_crystal_monitor();
+  }
   if (dispersive_)
     dispersive_->plan(fft_pool_);
   if (separable_dispersive_)
@@ -1947,6 +1995,16 @@ std::map<std::string, std::size_t> GeneralWorkspace::memory_ledger() const {
   // `crystal_operator` and `crystal_prefactor`); its sample mask is a row of `masks`.
   ledger.emplace("crystal_operator", bytes(crystal_phi_));
   ledger.emplace("crystal_prefactor", bytes(crystal_prefactor_));
+  // The crystal route's statistics: their shared weights (the bin weights on the
+  // device and as given, the column weights on the device), the whole-plane sums'
+  // views and the account's; and the boundary monitor's rows, allocated at setup on
+  // every crystal problem. Zero on every other route.
+  ledger.emplace("crystal_statistics",
+                 crystal_ ? bytes(crystal_bin_weights_, crystal_column_weights_) +
+                                reserved(crystal_bin_weights_host_) +
+                                crystal_statistics_bytes() + crystal_account_bytes()
+                          : 0);
+  ledger.emplace("crystal_monitor_rows", crystal_ ? crystal_monitor_bytes() : 0);
   ledger.merge(base_memory_ledger());
   if (host_source_)
     // solprop SEP 49: the host's field and source rows and the source's view.

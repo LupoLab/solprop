@@ -659,6 +659,8 @@ def test_the_crystal_rows_are_zero_on_another_route(capillary_problem, field_gri
         "crystal_split_rows",
         "crystal_operator",
         "crystal_prefactor",
+        "crystal_statistics",
+        "crystal_monitor_rows",
     )
     assert {name: ledger[name] for name in rows} == dict.fromkeys(rows, 0)
 

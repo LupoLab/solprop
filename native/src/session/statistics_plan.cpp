@@ -207,8 +207,12 @@ std::size_t crystal_width(const Plan& plan, const Stat stat) {
     // `solprop.spatial.ABSORBED_CHANNELS`: spectral, transverse, evanescent and the
     // two channels the crystal route does not have, zero.
     return 5;
-  default:
+  case Stat::energy:
+  case Stat::analytic_flux:
     return 1;
+  default:
+    refuse("statistic `", statistic_name(stat),
+           "` is not evaluated on the crystal route");
   }
 }
 
@@ -970,10 +974,12 @@ std::size_t Plan::packed_size() const {
 
 std::vector<double> evaluate(GeneralState& state, const Plan& plan, const double z) {
   if (plan.route == Route::crystal)
-    refuse<std::logic_error>(
-        "the crystal route's statistics are not evaluated by "
-        "the native plan: ",
-        plan.outputs.empty() ? "no statistic" : statistic_name(plan.outputs.front()));
+    return evaluate_crystal(state, plan);
+  if (state.crystal())
+    refuse<std::logic_error>("a statistics plan on route ",
+                             static_cast<int>(plan.route),
+                             " is not evaluated on a crystal state: the crystal "
+                             "route's statistics are its own plan's");
   const Wanted wanted(plan.outputs);
   Results results;
   const double taper = plan.taper.present() ? plan.taper.scalar(z) : 1.0;
