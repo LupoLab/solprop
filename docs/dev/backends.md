@@ -2161,8 +2161,11 @@ modal stage.
   scale `s` it is 3.87e-17 J/m at `s` = 1 and rises to 1.519e-16 J/m at `s` = 1e-3, a
   cubic leading term with higher orders of the opposite sign; at `s` = 1e-2, without
   the Kerr term, 1.25e-16 of 1.51e-16 J/m remains when the tensor is replaced by its
-  symmetric part; with the pulse off the ramp the cubic part is absent, the
-  non-symmetric tensor's included, and a quartic one remains; with χ⁽²⁾ and the Kerr term off it is zero to rounding. At the row's own
+  symmetric part; with the delay removed, so that the pulse is off the ramp, no cubic
+  part was found on this row, the non-symmetric tensor's share included, and a quartic
+  one remained (that is the row's result, not a rule: the non-symmetric term is not a
+  derivative of the window, and nothing above makes it vanish for a pulse clear of the
+  ramp); with χ⁽²⁾ and the Kerr term off it is zero to rounding. At the row's own
   launch it is 5.8e-8 of the account. The split of the cubic part between
   the window and the tensor is read from that one substitution, not evaluated term by
   term. So a test closes the account against `E(launch) - E(end)` only with an

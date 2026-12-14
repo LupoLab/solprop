@@ -315,7 +315,8 @@ across the seam to reconstruct them.
        with its absorber. It integrates these two only: the spectral collar's and
        the transverse ramp's removal appear in ``absorbed_power`` as rates at a plane
        and are not integrated, so the launch energy equals the final energy plus the
-       sum of ``absorbed_energy`` only when those two are off (SEP 8 §6.6).
+       sum of ``absorbed_energy`` only when those two are off (SEP 8 §6.6), and then
+       only up to the energy the nonlinear stages themselves exchange (below).
    * - ``mask_shares``
      - ``(4,)``
      - dimensionless
@@ -508,7 +509,10 @@ at the step's start plus a trapezoid to the plane with the interpolated state's 
 The run keeps the account only when the statistic is asked. It is written with the
 run's outcome at each saved plane and a resumed run continues it from there
 ([resuming](resuming.md)); a file written before the account was recorded is refused
-by name.
+by name. The account and the fall in `energy` differ by more than the absorbers the
+account leaves out: the nonlinear stages exchange a little energy with a pulse on the
+ramp of the time window, through aliased products and through what asymmetry the
+tensor keeps ([reading the output](../free-space/crystals.md#reading-the-output)).
 
 The two readings are dimensionless and have the same shape on every kind.
 `mask_shares` (shape `(4,)`) reads the mask diagnostic of the state at the plane, one

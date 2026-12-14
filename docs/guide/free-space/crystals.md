@@ -1108,7 +1108,8 @@ Cartesian run from a short run of its own.
 The route does not choose a backend. `SimulationSettings` names one, and a backend left
 at `"auto"`, the default, is refused by name with both choices. Settings copied with
 `dataclasses.replace` from ones left at `"auto"` and given the backend `"auto"` resolved
-to still read as unnamed: build the settings afresh with the backend stated.
+to still read as unnamed: build the settings afresh with the backend stated, as the
+refusal says.
 
 **`backend="numpy_ref"`**, the reference backend, runs everything this page describes.
 
@@ -1169,9 +1170,11 @@ refuses each of these by name, lists what the native backend runs and gives
 A refusal reads, for example, "backend='native' does not yet run the crystal route with
 statistics it lacks: peak_power (settings.stats)", followed by what the native backend
 runs and the remedy. A GPU build of the native backend refuses the route by name whatever the
-settings. On the native backend a resume of a run that keeps `absorbed_energy` is also
-refused by name: the native backend restores no account. The file resumes with
-`backend="numpy_ref"`, which continues the account the native run recorded
+settings, and names the two remedies: a CPU build of solprop-native, or
+`backend='numpy_ref'`. On the native backend a resume of a run that keeps
+`absorbed_energy` is also refused by name: the native backend restores no account.
+The file resumes with `backend="numpy_ref"`, which continues the account the native
+run recorded
 ([resuming](../results/resuming.md)).
 
 On every backend, the multistep integrator, the polarisation taper and
@@ -1243,12 +1246,16 @@ cycle-averaged power, which has no edge in node space. It does not run on an env
 grid. What a live view of a running
 crystal run reads is in [a crystal run's record](../results/output.md#a-crystal-runs-record).
 
-`absorbed_energy` and the fall in `energy` over a run need not agree exactly, on either
-backend: beside the error of the account's integration, a pulse that reaches the edge
-of the time window exchanges a little energy with the windowed nonlinear polarisation,
-at third order in the field. On the run where this was measured, a line with a
-split-step temporal absorber and its pulse launched onto the window's ramp, the
-difference is 5.8e-8 of the account
+`absorbed_energy` and the fall in `energy` over a run are not an exact balance, on
+either backend. The account integrates the node collar and the temporal absorber only,
+with the error of its rule. Beside that, the nonlinear stages themselves change the
+energy a little: a pulse that reaches the ramp of the time window exchanges energy with
+the windowed nonlinear polarisation, at third order in the field; a tensor within
+`symmetry_tolerance` of full symmetry keeps what it has of its asymmetry, which need
+not conserve energy; and products the grids do not resolve alias. On the run where the
+difference was measured, a line with a split-step temporal absorber, its pulse launched
+onto the window's ramp and a test tensor that is deliberately not symmetric, it is
+5.8e-8 of the account
 ([backend design](../../dev/backends.md#4-native-the-compiled-cpu-and-gpu-backend-a-second-distribution),
 *The account is not an energy balance of the stages*).
 
