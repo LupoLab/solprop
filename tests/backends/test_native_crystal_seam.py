@@ -1672,7 +1672,7 @@ def _runs_each_admitted(names: list[str]) -> None:
     """Run each of `names` alone on the crystal line through the backend, as a user
     would: the windows and regions it reads in the spec, the statistics' level bound
     before each run (a session's close forgets it); its value is read at every
-    observed plane, at the width its catalogued shape gives."""
+    observed plane and must be there and finite."""
     problem, request = make_crystal_problem("line")
     native = NativeBackend(problem, request)
     try:

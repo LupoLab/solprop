@@ -455,7 +455,7 @@ bool asks_any(const statistics::Plan& plan,
   });
 }
 // A device view of rows into the returned vector's own storage: one copy on the
-// workspace's execution space, fenced, no Kokkos view allocated (3c's `row_to_host`).
+// workspace's execution space, fenced, no Kokkos view allocated (as `row_to_host` does for one row).
 template <class Value, class DeviceView>
 CrystalRows<Value> rows_to_host(const ExecutionSpace& space, const DeviceView& rows) {
   CrystalRows<Value> host{.values = std::vector<Value>(rows.size()),
