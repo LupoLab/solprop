@@ -400,9 +400,11 @@ def test_the_split_s_step_is_native_s_own_energy_difference(name: str):
     masked state exists only inside the finish): the temporal increment equals
     ``crystal_energy`` of ``S`` less that of the finished state, within ``gamma(n)``
     of the two energies (``n`` the samples: two sums of non-negative terms); and it
-    differs from the cycle-averaged ``taken``, ``eps0 c dt sum_t P(t) (1 - exp(-rate
-    dz))`` with ``P`` the reference's ``crystal_monitor_power`` of ``S``, by more than
-    a thousand of that bound (premise), on the two cutoff rows. On the other split
+    differs from the substitute, the cycle-averaged ``taken``, ``eps0 c dt sum_t P(t)
+    (1 - exp(-rate dz))`` with ``P`` the reference's ``crystal_monitor_power`` of
+    ``S``, with the mask's part kept beside it (``mask_after_split``, so that the
+    premise measures the substitute alone), by more than a thousand of that bound
+    (premise), on the two cutoff rows. On the other split
     rows the substitute differs by 97 to 620 of that bound at the first split (line
     207, 9 x 12 97, line collar + split 620), under the premise, so they are not
     parametrised. The parity rows guard the substitute only weakly: it moves the
@@ -424,7 +426,8 @@ def test_the_split_s_step_is_native_s_own_energy_difference(name: str):
         state, np.asarray(tables.column_weight), problem.grids.n_t
     )
     taken = EPS0 * C * float(problem.grids.dt) * float(power @ -np.expm1(-rate * dz))
-    assert abs(taken - removal) > DETECTION * rounding
+    substitute = taken + account["mask_after_split"]
+    assert abs(substitute - removal) > DETECTION * rounding
 
 
 @pytest.mark.parametrize("name", MASK_ROWS)
@@ -592,7 +595,12 @@ FIELD_ROWS = (
     "line temporal in-stage",
     "line temporal split",
     "line collar + temporal split",
+    "line collar + temporal in-stage",
+    "cartesian collar + temporal split",
 )
+"""The rows whose final field bits are compared: each absorber alone and the two
+together, in-stage (two terms a finish) and beside the split, and a plane, whose
+node chunks of seven leave a short last chunk (the absorber's tail scratch)."""
 
 
 @pytest.mark.parametrize("name", FIELD_ROWS)

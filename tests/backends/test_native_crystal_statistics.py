@@ -35,7 +35,7 @@ import pytest
 
 import parity_ladder
 from backends import crystal_rows, crystal_statistics_rows
-from backends.crystal_cases import GRID, make_crystal_problem
+from backends.crystal_cases import GRID, KINDS, make_crystal_problem
 from backends.crystal_statistics_rows import WHOLE_PLANE
 from backends.spatial_cases import make_problem
 from bounds import gamma
@@ -52,7 +52,7 @@ from solprop.pulses import GaussianPulse, SpatialPulse
 from solprop.spatial import SpatialMedium
 from solprop.stats import StatsSpec
 from solprop.stats.catalogue import CATALOGUE, CRYSTAL_SHAPES
-from solprop.translate.routes import crystal_tables_of
+from solprop.translate.routes import CrystalKind, crystal_tables_of
 
 solprop_native = pytest.importorskip("solprop_native")
 from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImports]
@@ -315,12 +315,12 @@ def test_a_crystal_line_forms_no_far_field_tables(monkeypatch):
         assert np.all(found == 0.0)
 
 
-@pytest.mark.parametrize("kind", ["plane_wave", "line", "cartesian"])
-def test_the_session_s_own_check_admits_every_statistic_of_the_route(kind: str):
+@pytest.mark.parametrize("kind", KINDS)
+def test_the_session_s_own_check_admits_every_statistic_of_the_route(kind: CrystalKind):
     """Past the crystal route's refusals, the session's check of the names declares
     the crystal route's statistics, as the reference's admission does: a plane wave
     reads as no modal run and a line as no spatial one."""
-    problem, _ = make_crystal_problem(kind)  # pyright: ignore[reportArgumentType]
+    problem, _ = make_crystal_problem(kind)
     spec = StatsSpec(
         names=crystal_statistics_rows.SET_3C,
         energy_windows=np.asarray(crystal_statistics_rows.WINDOWS),
@@ -349,7 +349,7 @@ def _whole_plane_cuts() -> list[object]:
 
 @pytest.mark.medium
 @pytest.mark.parametrize("row", _whole_plane_cuts())
-def test_each_whole_plane_statistic_is_the_reference_s_at_the_launch_and_after_the_steps(  # noqa: E501 - the name is the claim
+def test_each_whole_plane_statistic_is_the_reference_s_at_launch_and_after_the_steps(
     row: Row,
 ):
     """``parity_ladder.check`` of native against the reference on the row's ``launch``
