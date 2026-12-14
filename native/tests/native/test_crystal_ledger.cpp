@@ -8,8 +8,8 @@
 // wave and a 9 x 12 grid; the power summed on the sample mask only; a step's trapezoid
 // with its own length; the launch's reset; the end power read from the state being
 // finished; the split's step as the energy difference with the mask's part inside it;
-// a channel the problem lacks; no allocation in a finish; and the account through the
-// crystal plan.
+// the energy statistic read after the split's mask; a channel the problem lacks; no
+// allocation in a finish; and the account through the crystal plan.
 //
 // Every state is put in through the load (`set_initial`, which masks it) or through
 // `adopt`, which writes the state to be finished unmasked and finishes it: the
@@ -392,6 +392,39 @@ TEST(CrystalLedger, TheSplitSStepIsTheEnergyDifference) {
   EXPECT_EQ(account.start_powers[0], 0.0);
   EXPECT_EQ(account.start_powers[1], 0.0);
   EXPECT_EQ(state.crystal_counters().account_terms, 0U);
+}
+
+// The energy statistic reads the state after the split's mask: on the plane wave with
+// bins 0 and 2 off M and a coarse rate that leaves one time sample of four, the split's
+// factor spreads bin 1 over every bin, and the mask that ends the split removes a
+// share of the energy (the account's `mask_after_split`) comparable to the share it
+// keeps, not a rounding of it (premise asserted). Through the crystal plan the
+// statistic is the finished state's energy, read back and summed by hand; read before
+// the mask it would carry the removed energy as well, more than a million bounds
+// (premise). Bound, fixed before the run: gamma(16) of the energy.
+TEST(CrystalLedger, TheEnergyStatisticReadsTheStateAfterTheSplitSMask) {
+  auto problem = plane_wave(8);
+  split_temporal(problem, {0.0, 400.0, 400.0, 400.0});
+  off_mask(problem, 0);
+  off_mask(problem, 2);
+  native::GeneralState state(problem);
+  keep(state);
+  state.set_initial(state_of(problem, 1.0), {});
+  state.adopt(state_of(problem, 1.5), 0.05);
+  const auto finished = state.field_to_host();
+  const double kept = hand_energy(problem, finished);
+  const double bound = gamma(16) * kept;
+  const double removed = state.crystal_account().mask_after_split;
+  ASSERT_EQ(hand_energy(problem, finished, false), 0.0);
+  ASSERT_GT(kept, 0.0);
+  ASSERT_GT(removed, 0.25 * kept);
+  ASSERT_GT(removed, 1e6 * bound);
+  auto plan = native::test::crystal_statistics_plan({native::statistics::Stat::energy});
+  plan.n_modes = problem.dims.n_modes;
+  plan.n_nodes = problem.dims.n_nodes;
+  const auto values = native::statistics::evaluate(state, plan, 0.0);
+  ASSERT_EQ(values.size(), 1U);
+  EXPECT_LE(std::abs(values[0] - kept), bound) << values[0] << " against " << kept;
 }
 
 // A channel the problem does not hold reads exactly 0.0 (assigned, never evaluated)
