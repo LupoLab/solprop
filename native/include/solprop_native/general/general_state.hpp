@@ -188,6 +188,30 @@ struct CrystalCounters {
   std::size_t account_terms = 0;
 };
 
+/**
+ * The crystal route's tables its statistics read (solprop SEP 8 section 6.5), as the
+ * workspace keeps them on the host after its upload: views onto the bound problem's
+ * own arrays, copied nothing, valid while the state is built. `omega`, `(n_omega)`,
+ * rad/s, the grid's angular frequencies in stored (FFT) order; `q`, `(n_modes, 2)`
+ * row-major, rad/m, column `c`'s `(q_x, q_y)` with x fastest (the tables' `0.0 - k`);
+ * `product_box`, `(n_modes)`, 1 inside the launch's product box; `spectral_rate`,
+ * `(n_omega)`, and `transverse_rate`, `(n_modes)`, power rates, 1/m;
+ * `evanescent_rate`, a field rate, 1/m (its power channel is twice it);
+ * `column_weight`, `(n_modes)`, by transverse mode. None of these spans is on the
+ * device: a kernel reads the workspace's device copies instead (the angular
+ * frequencies, the column weights, the sample mask per flat column and the active
+ * band), and a table without one is copied there by the part that needs it.
+ */
+struct CrystalTablesView {
+  std::span<const double> omega;
+  std::span<const double> q;
+  std::span<const unsigned char> product_box;
+  std::span<const double> spectral_rate;
+  std::span<const double> transverse_rate;
+  double evanescent_rate = 0.0;
+  std::span<const double> column_weight;
+};
+
 /** Which general z table a call names (solprop SEP 29 G1). */
 enum class TableKind { phi, prefactor, rate, flux };
 
@@ -463,6 +487,9 @@ public:
   [[nodiscard]] std::array<double, 2> crystal_absorber_powers();
   [[nodiscard]] std::array<double, 2> crystal_absorbed_energy() const;
   [[nodiscard]] CrystalAccount crystal_account() const;
+  /** The crystal route's tables (`CrystalTablesView`), read on the host; refused by
+      name on another route. */
+  [[nodiscard]] CrystalTablesView crystal_tables() const;
   /** The crystal route's pass counts (`CrystalCounters`), zero on another route. */
   [[nodiscard]] CrystalCounters crystal_counters() const noexcept;
   [[nodiscard]] double quadrature_error() const;

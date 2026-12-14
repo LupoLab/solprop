@@ -395,7 +395,10 @@ std::vector<double> GeneralState::crystal_monitor_power() {
   });
 }
 double GeneralState::crystal_analytic_flux() {
-  return with_team(&GeneralWorkspace::crystal_analytic_flux);
+  return with_team([](GeneralWorkspace& workspace) {
+    workspace.require_loaded();
+    return workspace.crystal_analytic_flux();
+  });
 }
 void GeneralState::crystal_account_bind(const bool kept) {
   with_team(&GeneralWorkspace::crystal_account_bind, kept);
@@ -411,6 +414,21 @@ std::array<double, 2> GeneralState::crystal_absorbed_energy() const {
 }
 CrystalAccount GeneralState::crystal_account() const {
   return with_team(&GeneralWorkspace::crystal_account);
+}
+CrystalTablesView GeneralState::crystal_tables() const {
+  return with_team([](GeneralWorkspace& workspace) {
+    const auto& problem = workspace.problem_;
+    if (!problem.crystal.enabled)
+      workspace.refuse_crystal_part("the crystal route's tables");
+    const auto& crystal = problem.crystal;
+    return CrystalTablesView{.omega = problem.grid.omega,
+                             .q = crystal.q,
+                             .product_box = crystal.product_box,
+                             .spectral_rate = crystal.spectral_rate,
+                             .transverse_rate = crystal.transverse_rate,
+                             .evanescent_rate = crystal.evanescent_rate,
+                             .column_weight = crystal.column_weight};
+  });
 }
 CrystalCounters GeneralState::crystal_counters() const noexcept {
   return workspace_ ? workspace_->crystal_counters_ : CrystalCounters{};

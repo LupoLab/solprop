@@ -266,6 +266,11 @@ private:
   /** Refuse the absorbed-energy account of a crystal run's start the route does not
       keep: `absorbed_energy`. */
   void refuse_crystal_ledger(const RunStart& start) const;
+  /** Keep the crystal route's absorbed-energy account for this run or not: kept, from
+      the plan's weights, when a statistics plan of `start` holds `absorbed_energy`.
+      Called by `start` after the refusals and before the load, whose launch starts the
+      account at zero. Not a refusal: no account is kept while `refuse_crystal_ledger`
+      refuses `absorbed_energy`. */
   void bind_crystal_account(const RunStart& start);
   void bind_run_monitor(const MonitorBinding& monitor,
                         const std::optional<EdgeBinding>& edge);

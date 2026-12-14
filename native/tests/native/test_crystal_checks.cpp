@@ -708,4 +708,46 @@ TEST(CrystalChecks, TheStatisticsRowsAreCountedOnTheCrystalRouteOnly) {
   EXPECT_EQ(plain.at("crystal_monitor_rows"), 0U);
 }
 
+// The statistics' tables, read through the state after its upload: the bound
+// problem's own arrays, no copy (the same storage at a second call, no ledger row
+// moved), and refused by name on another route.
+TEST(CrystalChecks, TheStatisticsTablesAreReadAsTheProblemHoldsThem) {
+  auto problem = native::test::crystal_statistics_problem(0.75);
+  problem.crystal.spectral_rate = {1.5, 2.5, 3.5};
+  problem.crystal.transverse_rate = {4.5};
+  problem.crystal.product_box = {1U};
+  problem.crystal.evanescent_rate = 200.0;
+  const auto lowered = problem;
+  const native::GeneralState state(std::move(problem));
+  const auto before = state.memory_ledger();
+  const auto tables = state.crystal_tables();
+  const auto equal = [](const auto found, const auto& expected) {
+    return std::ranges::equal(found, expected);
+  };
+  EXPECT_EQ(tables.omega.size(), 3U);
+  EXPECT_TRUE(equal(tables.omega, lowered.grid.omega));
+  EXPECT_EQ(tables.q.size(), 2U);
+  EXPECT_TRUE(equal(tables.q, lowered.crystal.q));
+  EXPECT_TRUE(equal(tables.product_box, lowered.crystal.product_box));
+  EXPECT_TRUE(equal(tables.spectral_rate, lowered.crystal.spectral_rate));
+  EXPECT_TRUE(equal(tables.transverse_rate, lowered.crystal.transverse_rate));
+  EXPECT_EQ(tables.evanescent_rate, 200.0);
+  ASSERT_EQ(tables.column_weight.size(), 1U);
+  EXPECT_EQ(tables.column_weight[0], 0.75);
+  const auto again = state.crystal_tables();
+  EXPECT_EQ(again.omega.data(), tables.omega.data());
+  EXPECT_EQ(again.spectral_rate.data(), tables.spectral_rate.data());
+  EXPECT_EQ(state.memory_ledger(), before);
+  const native::GeneralState other(
+      native::test::general_problem(native::FieldFamily::field_real));
+  try {
+    static_cast<void>(other.crystal_tables());
+    ADD_FAILURE() << "another route's state gave crystal tables";
+  } catch (const std::logic_error& error) {
+    EXPECT_NE(std::string(error.what()).find("the crystal route's tables"),
+              std::string::npos)
+        << error.what();
+  }
+}
+
 } // namespace
