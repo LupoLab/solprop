@@ -2034,12 +2034,14 @@ modal stage.
 - *The split step* (the temporal absorber under `"split_step"`). `split_step`
   dispatches a crystal workspace to `crystal_split_step` before the free route's
   per-column pass, which this route never takes. After an accepted step of length `dz`,
-  `CrystalSource::apply_split` masks the state and scales it by `1 / (n_x n_y)`, applies
-  the backward transverse transform, per node chunk packs at `1 / n_t`, applies a real
+  the workspace's `CrystalSplitInput` writes the state, masked and scaled by
+  `1 / (n_x n_y)`, into the absorber volumes. `CrystalSource::apply_split` applies the
+  backward transverse transform, per node chunk packs at `1 / n_t`, applies a real
   inverse transform of length `n_t`, multiplies by `exp(-0.5 * absorber.coarse * dz)`
   (so the energy at a time sample falls by `exp(-rate * dz)`), applies a real forward
-  transform, then the forward transverse transform and the mask. The factor is formed
-  at each call from that step's `dz`. The collar is not applied in the split.
+  transform, then the forward transverse transform. The workspace's
+  `CrystalSplitOutput` stores the result on the mask and zero off it. The factor is
+  formed at each call from that step's `dz`. The collar is not applied in the split.
 - Both schemes run under a controller. Under the split the adapter passes no occupancy
   on this route: `numpy_ref` clamps a step by the split's crossing limit only through a
   bound monitor, and native refuses a monitor on the route.
@@ -2050,9 +2052,9 @@ modal stage.
   not be positive off the mask, where `exp(+delta D)` would overflow.
 - The adapter (`_lower_crystal`, `crystal_refusal`, `_refuse_crystal_route`) refuses by
   name everything this build does not run (§9).
-- Twenty rows of the parity catalogue hold it to `numpy_ref` at one linear application,
-  one evaluation, one step and eight steps. Sixteen absorber rows
-  (`tests/backends/crystal_rows.py`) hold the in-stage term at one derivative, and both
+- Thirty-six rows of the parity catalogue (`tests/backends/crystal_rows.py`) hold it to
+  `numpy_ref`. Twenty are at one linear application, one evaluation, one step and
+  eight steps. Sixteen absorber rows hold the in-stage term at one derivative, and both
   schemes at one step and over their schedules, with rows whose mask differs from the
   band and a row of unequal steps.
 
