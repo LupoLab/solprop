@@ -1368,8 +1368,11 @@ FAULTS: tuple[Fault, ...] = (
         COLLAR,
         "steps absorbed_power",
         317054,
-        "cartesian 20x22 collar: 19795; the collar's columns hold at most 1e-12 of "
-        "the energy on both rows",
+        "CrystalStatistics.TheTransverseRateIsReadPerColumn (the reference's side is "
+        "transverse_column: on the line collar, column 15 and its mirror 16 at 3.24 "
+        "times its rate, the reversed index 29844059730417 rounding bounds off); the "
+        "row's figure is secondary, the collar's columns holding at most 1e-12 of "
+        "the energy on both rows (cartesian 20x22 collar: 19795)",
     ),
     Fault(
         "P3",
@@ -1816,6 +1819,80 @@ def direct(fault: str, built: Built) -> Direct:
     return Direct(
         "reading", observed, (), tuple(expected), _READING, monitor_bound(built)
     )
+
+
+TRANSVERSE_COLUMN_FIGURE = 29844059730417
+"""The reversed ``transverse_rate`` index on the line collar's :func:`transverse_column`
+state, in rounding bounds, floored: what ``P2``'s structural test must kill."""
+
+
+class ColumnRead(NamedTuple):
+    """The reference's side of the transverse rate's per-column read: a state with
+    content in one collar `column` alone, whose `mirror` (``n - 1 - column``) has a
+    different rate; ``absorbed_power[1]`` by hand, by the reference and with the
+    rate's index reversed; the rounding bound between hand and reference."""
+
+    state: np.ndarray
+    column: int
+    mirror: int
+    hand: float
+    reference: float
+    reversed: float
+    bound: float
+
+    def figure(self) -> int:
+        """The reversed index's departure from the reference, in bounds, floored."""
+        return int(abs(self.reversed - self.reference) // self.bound)
+
+
+def transverse_column(built: Built) -> ColumnRead:
+    """Return the reference's ``absorbed_power[1]`` on a state with content in one
+    collar column, and what a reversed ``transverse_rate`` index reads there.
+
+    The column is the first whose rate is positive and whose mirror's is positive
+    and different (the premise is asserted), so that a reversal moves the reading
+    by the two rates' ratio, not to zero. The state is closed-form, so another
+    implementation builds it exactly: ``a[column, j, b] = (j + 1)(1 + i)(b + 1) /
+    n_omega`` on both polarisations ``j`` and every bin ``b``, zero elsewhere. By
+    hand, ``(eps0 c / 2) rate[column] w_column sum_jb w_b |a|^2``, with ``w_b`` the
+    bins' energy weights. Hand and reference each sum non-negative terms: ``|a|^2``
+    (three roundings), the polarisations (one), the column weight (one), the bins
+    (``n_omega``), the columns (``n_columns``), the conversion (three), so each is
+    within ``gamma(n_omega + n_columns + 8)`` of the exact value, relatively, and the
+    two within twice that of each other: the bound.
+    """
+    tables = tables_of(built)
+    grid = built.grid
+    rate = np.asarray(tables.transverse_rate)
+    n = len(rate)
+    column = next(
+        c
+        for c in range(n)
+        if rate[c] > 0 and rate[n - 1 - c] > 0 and rate[n - 1 - c] != rate[c]
+    )
+    mirror = n - 1 - column
+    assert rate[column] > 0 and rate[mirror] > 0 and rate[mirror] != rate[column]
+    bins = np.arange(1, grid.n_omega + 1) / grid.n_omega
+    state = np.zeros((n, 2, grid.n_omega), dtype=complex)
+    state[column] = np.outer([1.0, 2.0], (1.0 + 1.0j) * bins)
+    weights = fourier.energy_weights(grid.n_omega, grid.dt, kind=grid.kind)
+    hand = (
+        0.5
+        * EPS0
+        * C
+        * rate[column]
+        * float(np.asarray(tables.column_weight)[column])
+        * float(np.sum(weights * 10.0 * bins**2))
+    )
+    chunk = _chunk(built)
+    reference = float(_ABSORBED_POWER(state, grid, tables, chunk)[1])
+    reversed_ = float(
+        _ABSORBED_POWER(
+            state, grid, _with_fields(tables, transverse_rate=rate[::-1]), chunk
+        )[1]
+    )
+    bound = 2.0 * gamma(grid.n_omega + n + 8) * hand
+    return ColumnRead(state, column, mirror, hand, reference, reversed_, bound)
 
 
 def prepare(built: Built) -> Built:

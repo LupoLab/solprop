@@ -14,8 +14,9 @@ act. A fault on the ``driver_rung`` path moves the driver row's ``run`` and
 <backends.crystal_statistics_faults.direct>`) is the reference's own monitor. They
 also hold what the emulation stands on: the ports of the monitor's power, split sums
 and occupancy are the reference's, the native design's ``analytic_flux`` is the
-reference's within a thousandth of its bound, and a second run on one reference
-workspace repeats its first's account bit for bit.
+reference's within a thousandth of its bound, the transverse rate is read per
+column (the reference's side of ``P2``'s structural test), and a second run on one
+reference workspace repeats its first's account bit for bit.
 
 Each row is built, and its unfaulted readings measured, once per module in the
 ``built`` fixture's setup, so that no test's call carries a row's build.
@@ -174,6 +175,23 @@ def test_a_direct_fault_s_reference_side_is_the_reference_s_monitor(
             )
             again = np.array([power.sum(), *(monitor.weights @ power)])
         np.testing.assert_array_equal(expected, again)
+
+
+@pytest.mark.parametrize("built", [_param(faults.COLLAR)], indirect=True)
+def test_the_transverse_rate_is_read_per_column_on_the_reference(built: Built):
+    """``P2``'s structural test, the reference's side: on a state with content in one
+    collar column alone, whose mirror's rate differs, the transverse channel is the
+    hand value within the rounding bound, and the reversed index moves it by the
+    table's floored figure, far more than a thousand bounds."""
+    read = faults.transverse_column(built)
+    rate = faults.tables_of(built).transverse_rate
+    assert (read.column, read.mirror) == (15, 16)
+    assert rate[read.column] > 0 and rate[read.mirror] > 0
+    assert rate[read.mirror] != rate[read.column]
+    assert np.count_nonzero(np.any(read.state, axis=(1, 2))) == 1
+    assert abs(read.reference - read.hand) <= read.bound
+    assert read.figure() == pytest.approx(faults.TRANSVERSE_COLUMN_FIGURE, rel=1e-6)
+    assert read.figure() > DETECTION
 
 
 @pytest.mark.parametrize("built", _monitored(split=False), indirect=True)
