@@ -1238,13 +1238,17 @@ std::vector<double> GeneralWorkspace::plane_fluence_trace(
   const auto n_x = problem_.spatial.n_x;
   const auto n_y = problem_.spatial.n_y;
   const auto first_ring = n_radii + 1;
-  if (n_angles != 0) {
-    std::vector<double> rings(cosines);
-    rings.insert(rings.end(), sines.begin(), sines.end());
-    copy_vector(execution_space_,
-                Kokkos::subview(packed, std::make_pair(first_ring, packed_size)),
-                rings);
-  }
+  // The rings go up from, and the trace comes down into, unmanaged host views over
+  // this call's own vectors: no mirror is allocated on a device build. The vectors
+  // outlive the fence at the end.
+  using HostRealView =
+      Kokkos::View<double*, Kokkos::HostSpace, Kokkos::MemoryTraits<Kokkos::Unmanaged>>;
+  std::vector<double> rings(cosines);
+  rings.insert(rings.end(), sines.begin(), sines.end());
+  if (n_angles != 0)
+    graph::deep_copy(execution_space_,
+                     Kokkos::subview(packed, std::make_pair(first_ring, packed_size)),
+                     HostRealView(rings.data(), rings.size()));
   double second = 0.0;
   launch::parallel_reduce(
       "solprop_native.free.plane_fluence_second",
@@ -1291,13 +1295,10 @@ std::vector<double> GeneralWorkspace::plane_fluence_trace(
       });
   const auto trace =
       Kokkos::subview(packed, std::make_pair(std::size_t{1}, first_ring));
-  auto host = Kokkos::create_mirror_view(trace);
-  graph::deep_copy(execution_space_, host, trace);
-  execution_space_.fence("solprop_native fluence trace boundary");
   std::vector<double> result(first_ring);
+  graph::deep_copy(execution_space_, HostRealView(result.data() + 1, n_radii), trace);
+  execution_space_.fence("solprop_native fluence trace boundary");
   result[0] = second;
-  for (std::size_t ring = 0; ring < n_radii; ++ring)
-    result[1 + ring] = host(ring);
   return result;
 }
 
