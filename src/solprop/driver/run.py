@@ -481,7 +481,9 @@ def run_problem(
     """
     prepared = backend.request
     spec = prepared.observation.stats if stats_spec is None else stats_spec
-    bind_level = _crystal_binding(problem, backend, spec, mask_warning, metadata)
+    bind_level = _crystal_binding(
+        problem, backend, spec, metadata, mask_warning=mask_warning
+    )
     planes = np.asarray(prepared.observation.save_planes, dtype=np.float64)
     start_plane = start.plane_index
     _refuse_unrunnable(
@@ -573,8 +575,9 @@ def _crystal_binding(
     problem: PropagationProblem,
     backend: Backend,
     spec: StatsSpec,
-    mask_warning: float | Literal[_Unstated.UNSTATED] | None,
     metadata: RunMetadata,
+    *,
+    mask_warning: float | Literal[_Unstated.UNSTATED] | None = _UNSTATED,
 ) -> Callable[[], None] | None:
     """Check a crystal run's mask-share warning level; return the call that binds it.
 
@@ -583,7 +586,8 @@ def _crystal_binding(
     before anything of the run starts; the returned call hands the level to the
     backend's ``bind_crystal_statistics``, and the caller makes it once the run's
     session exists, whose close forgets it. ``None`` when there is nothing to bind: a
-    problem of another route, or a crystal run that states no level.
+    problem of another route, or a crystal run that states no level. A scan's memory
+    probe binds through it too, so that its launch reads the run's statistics.
     """
     route = route_name(problem.route)
     if crystal_tables_of(problem.route) is None:

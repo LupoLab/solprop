@@ -49,6 +49,8 @@ from solprop.driver.executors._request import ScanRequest
 from solprop.driver.executors.pool import PlaneScalars, peak_rss
 from solprop.driver.executors.queue import Queue, collect
 from solprop.driver.executors.slurm import Slurm
+from solprop.driver.routes import crystal as crystal_route
+from solprop.driver.run import _crystal_binding
 from solprop.driver.runner import SimulationRunner
 from solprop.driver.simulation import Simulation
 from solprop.exceptions import DriverError, ExecutorError, OutputError, StopRequested
@@ -106,7 +108,9 @@ class _Job:
 
 
 def launch_statistics(
-    backend: Backend, problem: PropagationProblem
+    backend: Backend,
+    problem: PropagationProblem,
+    bind_level: Callable[[], None] | None = None,
 ) -> Mapping[str, np.ndarray]:
     """Load a probed backend at its problem's entrance and return the launch statistics.
 
@@ -116,12 +120,17 @@ def launch_statistics(
     assembled with: the builders' own is in true sqrt(W), while ``initial.noise0``
     is already divided by the entrance weight.
 
+    - ``bind_level``: the run's binding of a crystal run's mask-share warning level
+      (``solprop.driver.run._crystal_binding``), made once the session exists as the
+      run makes it; ``None`` for nothing to bind.
     - Returns: the launch plane's statistics.
     """
     session = start_session(
         backend, problem, backend.request, Start.entrance(problem), owns=False
     )
     try:
+        if bind_level is not None:
+            bind_level()
         launch = session.advance().events[-1]
     finally:
         session.close()
@@ -578,9 +587,10 @@ class _Work:
         """
         baseline = peak_rss()
         simulation = self.simulation(job)
+        problem = simulation.translate()
         backend = select(
             simulation.settings.backend,
-            simulation.translate(),
+            problem,
             simulation.run_request(),
             grid=simulation.grid,
             modes=simulation.modes,
@@ -588,7 +598,20 @@ class _Work:
             options=simulation.settings.execution_options(),
         )
         try:
-            statistics = launch_statistics(backend, simulation.translate())
+            # The crystal route's statistics read the run's warning level, bound as the
+            # run binds it; another route's probe is unchanged.
+            bind_level = (
+                None
+                if simulation.crystal is None
+                else _crystal_binding(
+                    problem,
+                    backend,
+                    backend.request.observation.stats,
+                    simulation.metadata(),
+                    **crystal_route.run_options(simulation.crystal),
+                )
+            )
+            statistics = launch_statistics(backend, problem, bind_level)
             return {
                 "baseline_rss": baseline,
                 "rss": peak_rss(),
