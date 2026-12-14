@@ -1987,11 +1987,14 @@ def native_refusal(
     --------
     >>> from solprop.driver import SimulationSettings
     >>> from solprop.driver.routes.crystal import native_refusal
+    >>> from solprop.stats import StatsSpec
     >>> from solprop.stepper import PIController
+    >>> from solprop.stepper.low_storage import LowStorageRungeKutta
     >>> settings = SimulationSettings(
-    ...     backend="native", controller=PIController(rtol=1e-6, atol=0.0))
-    >>> native_refusal(settings, None, None)[:63]
-    "backend='native' does not yet run the crystal route with the de"
+    ...     backend="native", controller=PIController(rtol=1e-6, atol=0.0),
+    ...     stats=StatsSpec(names=("energy",)), integrator=LowStorageRungeKutta())
+    >>> native_refusal(settings, None, None)[:78]
+    "backend='native' does not yet run the crystal route with the low-storage march"
     """
     if settings.backend != "native" or not settings.backend_named:
         return None

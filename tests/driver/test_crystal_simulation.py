@@ -490,7 +490,9 @@ def test_native_refuses_the_default_statistics_exactly_while_one_is_pending(requ
     waiting = _default_pending()
     if not waiting:
         # Native runs the whole default set: the default run is built on it.
-        simulation = _simulation(settings=_settings(backend="native"))
+        simulation = _simulation(
+            settings=_settings(backend="native"), mask_warning=None
+        )
         assert simulation.settings.backend == "native"
         return
     request.getfixturevalue("no_tables")

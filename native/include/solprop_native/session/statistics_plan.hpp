@@ -116,9 +116,10 @@ inline constexpr int stat_count = 45;
     stored frequency bin, `n_omega`; `(2, n_omega)`, branch-major; `(n_regions,
     n_omega)`, region-major; five, in `solprop.spatial.ABSORBED_CHANNELS`' order
     (spectral, transverse, evanescent, then two zeros); four shares. `Plan::width` turns
-    the rule into a count (statistics_plan.cpp). */
+    the rule into a count (statistics_plan.cpp). The rules start at 1, so that a row
+    written without one holds 0, which no rule takes, and fails to compile. */
 enum class CrystalWidth : int {
-  one,
+  one = 1,
   two,
   per_window_pair,
   per_bin,
