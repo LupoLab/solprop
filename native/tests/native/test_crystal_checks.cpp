@@ -9,11 +9,13 @@
 // every check and builds; the arrays of a group the route does not run, and a march
 // that elides its stage register, are refused by name; so are an operator that grows
 // off the sample mask and a node collar's rate that is negative, not finite or on the
-// plane wave, each value printed by name on every platform.
+// plane wave, each value printed by name on every platform. After upload the host
+// keeps the column weights alone of the group's arrays.
 
 #include "general_problems.hpp"
 #include "solprop_native/general/general_state.hpp"
 #include "solprop_native/problem/problem.hpp"
+#include "solprop_native/response/crystal.hpp"
 
 #include <gtest/gtest.h>
 
@@ -21,6 +23,7 @@
 #include <cstddef>
 #include <functional>
 #include <limits>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -225,6 +228,84 @@ TEST(CrystalChecks, TheNodeRateIsHeldToItsSizeSignAndFiniteness) {
       EXPECT_EQ(found, "built");
     else
       EXPECT_NE(found.find(message), std::string::npos) << found;
+  }
+}
+
+// The bytes `values` gains when `spare` more values than it holds are reserved.
+template <typename Value>
+std::size_t reserve_spare(std::vector<Value>& values, const std::size_t spare) {
+  const auto before = values.capacity();
+  values.reserve(values.size() + spare);
+  return (values.capacity() - before) * sizeof(Value);
+}
+
+// Of the crystal group's host arrays the workspace keeps the column weights alone
+// after upload, and counts them with the problem's other host copies
+// (`host_problem_arrays`); the crystal tables' row holds the source's Views only.
+// Spare capacity reserved on an array before construction moves into the workspace
+// with it: it shows in `host_problem_arrays` for the column weights and in no row for
+// an array released at upload. A build that kept the node collar's rates or the
+// laboratory tensor would count their capacity there.
+TEST(CrystalChecks, TheHostKeepsOnlyTheColumnWeightsAfterUpload) {
+  constexpr std::size_t spare = 1000;
+  const auto ledger_of = [](native::Problem built) {
+    const native::GeneralState state(std::move(built));
+    return state.memory_ledger();
+  };
+  const auto plain = ledger_of(crystal_problem());
+  // The crystal tables' row is the source's own.
+  EXPECT_EQ(
+      plain.at("crystal_tables"),
+      native::CrystalSource(crystal_problem()).memory_ledger().at("crystal_tables"));
+  struct Case {
+    const char* name;
+    std::function<std::size_t(native::Problem&)> reserve;
+    bool kept;
+  };
+  const std::vector<Case> cases{
+      {.name = "column_weight",
+       .reserve =
+           [](native::Problem& p) {
+             return reserve_spare(p.crystal.column_weight, spare);
+           },
+       .kept = true},
+      {.name = "node_rate",
+       .reserve =
+           [](native::Problem& p) { return reserve_spare(p.crystal.node_rate, spare); },
+       .kept = false},
+      {.name = "d_lab",
+       .reserve =
+           [](native::Problem& p) { return reserve_spare(p.crystal.d_lab, spare); },
+       .kept = false},
+      {.name = "field_map",
+       .reserve =
+           [](native::Problem& p) { return reserve_spare(p.crystal.field_map, spare); },
+       .kept = false},
+      {.name = "phi",
+       .reserve =
+           [](native::Problem& p) { return reserve_spare(p.crystal.phi, spare); },
+       .kept = false},
+      {.name = "prefactor",
+       .reserve =
+           [](native::Problem& p) { return reserve_spare(p.crystal.prefactor, spare); },
+       .kept = false},
+      {.name = "admitted",
+       .reserve =
+           [](native::Problem& p) { return reserve_spare(p.crystal.admitted, spare); },
+       .kept = false},
+  };
+  for (const auto& [name, reserve, kept] : cases) {
+    SCOPED_TRACE(name);
+    auto problem = crystal_problem();
+    const auto added = reserve(problem);
+    // Premise: the reservation grew the array's storage.
+    ASSERT_GT(added, 0U);
+    const auto ledger = ledger_of(std::move(problem));
+    EXPECT_EQ(ledger.at("host_problem_arrays"),
+              plain.at("host_problem_arrays") + (kept ? added : 0U));
+    for (const auto& [row, bytes] : plain)
+      if (row != "host_problem_arrays" && !row.starts_with("fft_plan"))
+        EXPECT_EQ(ledger.at(row), bytes) << row;
   }
 }
 

@@ -41,7 +41,7 @@ from backends.crystal_cases import CrystalVariant
 from backends.test_native_crystal_stage import (
     LEDGER_CASES,
     _row,  # pyright: ignore[reportPrivateUsage]
-    crystal_ledger,
+    native_crystal_rows,
 )
 from bounds import device_backend
 from parity_ladder import Built, Reading, Row
@@ -181,7 +181,7 @@ def test_the_ledger_holds_the_absorber_s_allocations_on_a_device(
         assert chunk == 1
     else:
         assert chunk == crystal_rows.NODE_CHUNK
-    expected = crystal_ledger(built, chunk, device=True)
+    expected = native_crystal_rows(built, chunk, device=True)
     print(  # noqa: T201 - the device's record
         f"{row_id} | crystal ledger {expected}, plan device growth "
         f"{ledger['fft_plan_device_growth']} B"

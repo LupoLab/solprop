@@ -439,14 +439,16 @@ def _row(row_id: str) -> Row:
     return row
 
 
-def crystal_ledger(built: Built, chunk: int, *, device: bool = False) -> dict[str, int]:
+def native_crystal_rows(
+    built: Built, chunk: int, *, device: bool = False
+) -> dict[str, int]:
     """The crystal route's rows of native's ledger, bytes, from the problem's extents.
 
     Written from the allocations the route makes, not read from native: the three
     padded component volumes (``stride``: the samples rounded up to four complex
     values, 64 B); the node pass's rows, ``3 chunk`` of ``n_to / 2 + 1`` complex and
-    ``n_to`` real values; the tables (the field map, the fine window, the crop and the
-    fine bins outside it as 8-byte indices, the host's column weights), with the
+    ``n_to`` real values; the tables, the source's views alone (the field map, the
+    fine window, the crop and the fine bins outside it as 8-byte indices), with the
     in-stage temporal factor (``n_to``), the collar's (``n_nodes``) and the split's
     rate and factor (``n_t`` each), each when it acts; the two branch volumes under an
     in-stage absorber or the split; the split's own rows, ``2 chunk`` of
@@ -456,6 +458,14 @@ def crystal_ledger(built: Built, chunk: int, *, device: bool = False) -> dict[st
     a device build holds its own split factor (``n_t``) as well. There is no
     projection row (the reference holds 32 B a sample in ``crystal_projection``): the
     projection is formed in the stage's finish.
+
+    The problem's host copies (``host_problem_arrays``) are the grid's (the crop as
+    8-byte indices, the two byte masks, the frequency window and the frequencies,
+    ``n_omega`` each; the fine time window and the carrier, ``n_to`` real and complex),
+    the tableau's (``s^2 + 3 s`` values of ``s`` stages), the two temporal rates where
+    they are lowered, and the column weights (``n_modes``), the one crystal array kept
+    after upload: the field map, D, the prefactor row, the sample mask, the
+    laboratory tensor and the collar's rates are released there.
     """
     problem = built.problem
     route = problem.route
@@ -471,10 +481,19 @@ def crystal_ledger(built: Built, chunk: int, *, device: bool = False) -> dict[st
     stride = -(-n_modes * n_omega // 4) * 4
     gaps = n_to // 2 + 1 - n_omega
     tables = (
-        8 * (route.tables.field_map.size + n_to + n_omega + gaps + n_modes)
+        8 * (route.tables.field_map.size + n_to + n_omega + gaps)
         + (8 * n_to if in_stage else 0)
         + (8 * n_modes if collar else 0)
         + (16 * n_t if split else 0)
+    )
+    stages = built.run_request.stepper.tableau.n_stages
+    rates = (8 * n_to if collar or in_stage else 0) + (8 * n_t if temporal else 0)
+    host = (
+        (8 + 2 + 16) * n_omega
+        + (8 + 16) * n_to
+        + 8 * (stages * stages + 3 * stages)
+        + rates
+        + 8 * n_modes
     )
     return {
         "crystal_scratch": 3 * stride * 16,
@@ -486,11 +505,10 @@ def crystal_ledger(built: Built, chunk: int, *, device: bool = False) -> dict[st
         ),
         "crystal_operator": n_modes * n_pol * n_omega * 16,
         "crystal_prefactor": n_omega * 16,
-        "absorber_rates": (8 * n_to if collar or in_stage else 0)
-        + (8 * n_t if temporal else 0)
-        + (8 * n_t if split and device else 0),
+        "absorber_rates": rates + (8 * n_t if split and device else 0),
         # The separable stage's gaps are not allocated: the node pass holds its own.
         "fine_gaps": 0,
+        "host_problem_arrays": host,
     }
 
 
@@ -513,23 +531,26 @@ one, on the line otherwise and beside it, and on the plane wave under both schem
 
 
 def _ledger_param(name: str):
-    marks = [pytest.mark.medium] if name.startswith("9x12") else []
+    marks = [pytest.mark.medium] if _row(LEDGER_CASES[name]).medium else []
     return pytest.param(LEDGER_CASES[name], id=name, marks=marks)
 
 
 LEDGER_PARAMS = [_ledger_param(name) for name in LEDGER_CASES]
-"""The ledger's configurations, the 9 x 12 plane's medium as its rows are."""
+"""The ledger's configurations, each medium as its row is."""
 
 
 @pytest.mark.parametrize("row_id", LEDGER_PARAMS)
 def test_the_ledger_holds_the_absorber_s_allocations(row_id: str):
-    """Every crystal row at its bytes, by configuration, and the rates the workspace
-    still holds (:func:`crystal_ledger`).
+    """Every crystal row at its bytes, by configuration, the rates the workspace
+    still holds and the problem's host copies (:func:`native_crystal_rows`).
 
     The collar's factor is a table row of its own only when a rate is not zero; the
     split's rows and its rate and factor only under ``"split_step"``; the branch
     volumes under either. The node pass's rows are the same with every absorber:
-    the in-stage temporal pair runs on their leading rows.
+    the in-stage temporal pair runs on their leading rows. The column weights are
+    host copies, with the problem's others; the host keeps no other crystal array,
+    so a build that kept the collar's rates (``8 n_nodes``) or the laboratory tensor
+    (144 B) after upload fails here.
     """
     built = _row(row_id).build()
     problem = built.problem
@@ -548,28 +569,28 @@ def test_the_ledger_holds_the_absorber_s_allocations(row_id: str):
     else:
         assert chunk == crystal_rows.NODE_CHUNK and n_modes % chunk != 0
     assert problem.grids.n_to // 2 + 1 > n_omega
-    expected = crystal_ledger(built, chunk)
+    # The host copies' premises: the grid's arrays at their extents and a tableau
+    # with an error row, as lowered.
+    grids = problem.grids
+    assert grids.crop_index.size == grids.omega.size == n_omega
+    assert grids.t_window_fine.size == grids.n_to
+    tableau = built.run_request.stepper.tableau
+    assert tableau.matrix.size == tableau.n_stages**2
+    assert tableau.error_weights is not None
+    expected = native_crystal_rows(built, chunk)
     assert {name: ledger[name] for name in expected} == expected
 
 
 def test_the_ledger_holds_the_route_s_allocations():
-    """The node pass's rows, D and the prefactor, at the bytes the views hold; the
-    workspace's own buffers the route does not read are not allocated."""
+    """The workspace's own buffers the route does not read are not allocated: the
+    node pass holds its own. The route's rows are asserted by configuration in
+    :func:`test_the_ledger_holds_the_absorber_s_allocations`, this row among them."""
     built = _row("crystal cartesian 9x12 chi2 n_to/n_t 2").build()
-    problem = built.problem
     native = _native(built)
     try:
         ledger = native.memory_ledger()
     finally:
         native.close()
-    n_modes, _, n_omega = problem.shape
-    n_to = problem.grids.n_to
-    chunk = crystal_rows.NODE_CHUNK
-    # Premise: a chunk that leaves a remainder, and a grid whose fine spectrum is wider
-    # than the stored one, whose gaps the separable stage would hold.
-    assert n_modes % chunk != 0 and n_to // 2 + 1 > n_omega
-    expected = crystal_ledger(built, chunk)
-    assert {name: ledger[name] for name in expected} == expected
     # The two-branch scratch and the statistics weight are not allocated, nor the
     # workspace's own chunk-sized temporal rows and spectra: the node pass holds its
     # own (``crystal_node_buffers``).
