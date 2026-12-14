@@ -161,7 +161,8 @@ STRICT_SOURCES = (
 The Adams march's decisions, the boundary watch's predictions, the Runge-Kutta march's
 arithmetic, the low-storage replay's keys, the native session's scheduling, its
 statistics plan's finishing, the crystal route's part of that plan and the fluence
-widths, the transverse edge's judgement and the dense-output weights. Written out, as the helper list is, so that dropping a file fails.
+widths, the transverse edge's judgement and the dense-output weights. Written out, as
+the helper list is, so that dropping a file fails.
 """
 
 
