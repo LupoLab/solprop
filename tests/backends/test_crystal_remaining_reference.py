@@ -17,6 +17,7 @@ the native statistics have the margins their docstrings quote.
 import dataclasses
 import math
 from typing import cast
+from unittest import mock
 
 import numpy as np
 import pytest
@@ -26,11 +27,14 @@ from backends import crystal_remaining_rows as remaining
 from backends import crystal_rows
 from backends import crystal_statistics_faults as faults
 from backends import crystal_statistics_rows as rows
-from backends.crystal_cases import MASK_LEVEL, flat_window
+from backends.crystal_cases import GRID, MASK_LEVEL, flat_window, make_crystal_problem
 from bounds import gamma
 from parity_ladder import DETECTION, LEAST_DETECTION, Built, Statistic
 from solprop import fourier
-from solprop.backends import crystal_statistics
+from solprop.backends import crystal_statistics, spatial
+from solprop.backends.crystal_statistics import MaskShares, mask_share_ratios
+from solprop.backends.spatial import fluence_budget, signed_fluence_widths
+from solprop.exceptions import BackendError
 
 ROWS = {row.id: row for row in remaining.remaining_rows()}
 OFF_MASK = "crystal off-mask line mask statistics"
@@ -73,10 +77,24 @@ def _states(built: Built) -> dict[faults.Rung, np.ndarray]:
 
 def _names(built: Built) -> tuple[str, ...]:
     asked = built.run_request.observation.stats.names
-    return tuple(name for name in asked if name in remaining.SET_3D)
+    return tuple(name for name in asked if name in remaining.REMAINING)
 
 
 # --- the ladder's comparison ----------------------------------------------------------
+
+
+def _compared(rule: Statistic, native, reference) -> parity_ladder.Reading:
+    """One statistic through the ladder's own comparison of every statistic."""
+    row = dataclasses.replace(remaining.off_mask_row(), every_statistic=lambda *_: rule)
+    observed = {"launch": ({"s": np.array(native)}, {"s": np.array(reference)})}
+    built = cast("Built", None)  # the rule reads no row
+    [reading] = parity_ladder._every_statistic(row, built, observed, {"launch": 1.0})
+    return reading
+
+
+def _fails(reading: parity_ladder.Reading) -> bool:
+    """The ladder's own test of a reading (``not measured < bound``)."""
+    return not reading.measured < reading.bound
 
 
 @pytest.mark.parametrize(
@@ -86,18 +104,58 @@ def _names(built: Built) -> tuple[str, ...]:
         pytest.param([2.0, 1.0], [math.nan, 1.0], True, id="nan on the reference's"),
         pytest.param([math.nan, 1.0], [math.nan, 1.0], False, id="nan on both"),
         pytest.param([math.nan, 3.0], [math.nan, 1.0], True, id="nan on both, moved"),
+        pytest.param([math.inf, 1.0], [math.inf, 1.0], True, id="inf on both"),
+        pytest.param([math.inf, 1.0], [2.0, 1.0], True, id="inf on native's side"),
     ],
 )
 def test_a_nan_on_one_side_only_fails_the_comparison(native, reference, fails):
     # A width is NaN where the profile defines none; an absolute rule must pass a NaN
-    # on both sides (the same undefined width) and fail one on one side only, through
-    # the ladder's own comparison of every statistic.
+    # on both sides (the same undefined width) and fail one on one side only. An
+    # infinity fails even against itself (inf - inf is NaN).
+    reading = _compared(Statistic(1.0, absolute=True), native, reference)
+    assert _fails(reading) is fails
+
+
+def test_each_element_is_held_to_its_own_bound():
+    # Per-element bounds (1, 1e-3): a departure of 1e-2 in the second element is
+    # inside the largest bound but ten times its own, and fails; the same departure in
+    # the first passes. A NaN on both sides still counts as none.
+    rule = Statistic(1.0, absolute=True, bounds=np.array([1.0, 1e-3]))
+    assert _fails(_compared(rule, [0.0, 1.01e0], [0.0, 1.0]))
+    assert not _fails(_compared(rule, [0.01, 1.0], [0.0, 1.0]))
+    assert not _fails(_compared(rule, [math.nan, 1.0], [math.nan, 1.0]))
+    assert _fails(_compared(rule, [math.nan, 1.0], [0.0, 1.0]))
+    # Stacked planes on a leading axis share the bounds.
+    assert _fails(_compared(rule, [[0.0, 1.0], [0.0, 1.01]], [[0.0, 1.0], [0.0, 1.0]]))
+
+
+def test_per_element_bounds_of_another_shape_are_refused():
+    rule = Statistic(1.0, absolute=True, bounds=np.array([1.0, 1e-3]))
+    with pytest.raises(AssertionError, match="per-element bounds"):
+        _compared(rule, [0.0, 1.0, 2.0], [0.0, 1.0, 2.0])
+    with pytest.raises(AssertionError, match="per-element bounds"):
+        _compared(rule, 1.0, 1.0)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        pytest.param({"absolute": False}, id="not absolute"),
+        pytest.param({"bound": 2.0}, id="not the largest"),
+        pytest.param({"bounds": np.array([1.0, 0.0])}, id="a zero bound"),
+    ],
+)
+def test_inconsistent_per_element_bounds_are_refused(changes):
+    arguments = {"bound": 1.0, "absolute": True, "bounds": np.array([1.0, 1e-3])}
+    with pytest.raises(AssertionError):
+        Statistic(**(arguments | changes))
+
+
+def test_a_rule_without_per_element_bounds_compares_as_before():
+    # bounds=None: every element against the one bound, the largest departure read.
     rule = Statistic(1.0, absolute=True)
-    row = dataclasses.replace(remaining.off_mask_row(), every_statistic=lambda *_: rule)
-    observed = {"launch": ({"width": np.array(native)}, {"width": np.array(reference)})}
-    built = cast("Built", None)  # the rule reads no row
-    [reading] = parity_ladder._every_statistic(row, built, observed, {"launch": 1.0})
-    assert (not reading.measured <= reading.bound) is fails
+    reading = _compared(rule, [0.5, 1.75], [0.0, 1.0])
+    assert reading.measured == 0.75
 
 
 # --- the reference against the written-out formulas -----------------------------------
@@ -114,9 +172,15 @@ def test_the_reference_is_the_written_out_formulas(row_id):
         expected = faults.remaining_collect(built, state)
         written = remaining.written(built, state, names)
         for name in names:
-            bound = faults.remaining_bound(built, name, rung)
-            departure = parity_ladder.absolute_departure(written[name], expected[name])
-            assert departure <= bound / DETECTION, (rung, name, departure / bound)
+            rule = faults.remaining_statistic(built, name, rung)
+            departure = parity_ladder.absolute_departure(
+                written[name], expected[name], rule.bounds
+            )
+            assert departure <= rule.bound / DETECTION, (
+                rung,
+                name,
+                departure / rule.bound,
+            )
 
 
 def _analytic_flux(built: Built, state: np.ndarray) -> float:
@@ -255,8 +319,9 @@ def test_only_the_off_mask_row_has_a_share_off_the_mask(row_id):
     for rung, state in _states(built).items():
         share = float(faults.remaining_collect(built, state)["mask_shares"][2])
         if row_id == OFF_MASK:
-            bound = faults.remaining_bound(built, "mask_shares", rung)
-            assert share > DETECTION * bound, rung
+            bounds = faults.remaining_statistic(built, "mask_shares", rung).bounds
+            assert bounds is not None
+            assert share > DETECTION * float(bounds[2]), rung
             assert share > MASK_LEVEL, rung
         else:
             assert share == 0.0, rung
@@ -340,42 +405,53 @@ def _uncarried():
 @pytest.mark.parametrize(("fault", "row_id"), _uncarried())
 def test_an_uncarried_fault_moves_no_row(fault, row_id):
     # Under 100 bounds on every row for a structural fault (its test is named in the
-    # table), under one for the time reversal; measured: rounding, at most 1.2e-4.
+    # table), under one for the time reversal. Measured on this platform: rounding of
+    # 2 to 4 units in the last place, at most 1.2e-4 bounds (the table's figure, a
+    # record, not asserted: another platform's rounding differs).
     built = _built(row_id)
     measured = faults.measure_remaining(fault.name, built)
     limit = 1.0 if fault.kind == "moves nothing" else LEAST_DETECTION
     assert max(measured.factors.values()) < limit
-    assert max(measured.factors.values()) <= fault.figure * (1.0 + PIN)
 
 
 # --- the structural premises ----------------------------------------------------------
 
 
+@pytest.mark.medium
 def test_the_fluence_on_the_fine_step_is_another_fluence():
-    # The fluence of the brightest node, dt sum_t I, against the same sum on the
-    # fine step dt_fine = dt / 2 (n_to = 2 n_t on the line), each against the
-    # rounding of the sum, gamma(n_t + 8) dt sum_t |I|: measured 8.5e12 roundings
-    # apart. A width normalises the fluence, so no row sees the step.
+    # The fluence the reference hands to the widths (captured at
+    # signed_fluence_widths) is dt sum_t I on the coarse step, to the rule's fluence
+    # bound with no field movement; on the fine step dt_fine = dt / 2 (n_to = 2 n_t on
+    # the line) it is another fluence, more than 1000 of that bound away at the
+    # brightest node (measured: 2.6e10). A width normalises the fluence, so no row
+    # sees the step.
     built = _built(LINES[0])
     state = _states(built)["launch"]
-    real = remaining.real_space(built, state)
-    intensity, fluence = real["_intensity"], real["_fluence"]
-    node = int(np.argmax(fluence))
-    coarse = built.grid.dt * float(np.sum(intensity[node]))
-    fine = built.grid.dt_fine * float(np.sum(intensity[node]))
+    captured: list[np.ndarray] = []
+
+    def capture(geometry, fluence, budget, axis_fluence):
+        captured.append(np.array(fluence))
+        return signed_fluence_widths(geometry, fluence, budget, axis_fluence)
+
+    with mock.patch.object(spatial, "signed_fluence_widths", capture):
+        faults.remaining_collect(built, state)
+    [fluence] = captured
+    intensity = remaining.real_space(built, state)["_intensity"]
+    rounding = remaining.real_bounds(built, state, 0.0).moved
     assert built.grid.dt_fine != built.grid.dt
-    rounding = (
-        gamma(built.grid.n_t + 8) * built.grid.dt * np.sum(np.abs(intensity[node]))
-    )
-    assert coarse == pytest.approx(float(fluence[node]), rel=4 * gamma(built.grid.n_t))
-    assert abs(coarse - fine) > DETECTION * rounding
+    coarse = built.grid.dt * np.sum(intensity, axis=-1)
+    assert float(np.max(np.abs(np.maximum(fluence, 0.0) - coarse))) <= rounding
+    node = int(np.argmax(fluence))
+    fine = built.grid.dt_fine * float(np.sum(intensity[node]))
+    assert abs(float(fluence[node]) - fine) > DETECTION * rounding
 
 
 def test_the_end_bins_weigh_otherwise_than_the_density():
     # Unit amplitude at bin n_omega - 1: the on-axis spectrum's weight there is
     # w_b / d_omega = dt^2 / (2 pi), a quarter of the density 2 dt^2 / pi that every
-    # interior bin carries; measured 4.2e14 roundings (gamma(8)) apart.
-    grid = _built(LINES[0]).grid
+    # interior bin carries; measured 4.2e14 roundings (gamma(8)) apart, on the
+    # crystal grid every row shares.
+    grid = GRID
     weights = fourier.energy_weights(grid.n_omega, grid.dt, kind="field")
     d_omega = 2.0 * math.pi / (grid.n_t * grid.dt)
     end, density = weights[-1] / d_omega, 2.0 * grid.dt**2 / math.pi
@@ -386,7 +462,7 @@ def test_the_end_bins_weigh_otherwise_than_the_density():
 def test_the_peak_is_not_the_brightest_fluence_node_s():
     # Two nodes: the peak over every node is 1, at the brightest-fluence node 0.25;
     # 0.75 apart against a rounding of gamma(n_t) (measured: 1.7e13 of it).
-    n_t = _built(LINES[0]).grid.n_t
+    n_t = GRID.n_t
     intensity = remaining.two_node_intensity(n_t)
     fluence = np.sum(intensity, axis=-1)
     brightest = float(np.max(intensity[int(np.argmax(fluence))]))
@@ -409,8 +485,8 @@ def _rounding(built: Built, state: np.ndarray) -> remaining.MaskBounds:
 )
 def test_the_white_state_s_share_off_the_mask_is_far_above_rounding(switch):
     # The off-mask row's white state: its ratios split by the band and not the mask
-    # (measured: 2.2e10 roundings away), or summed per node before the transverse
-    # transform (1.8e10), against the mask bound with no field movement.
+    # (measured: 2.5e8 roundings away), or summed per node before the transverse
+    # transform (2.0e8), against the mask bound with no field movement.
     built = _built(OFF_MASK)
     state = remaining.off_mask_state()
     bounds = _rounding(built, state)
@@ -421,7 +497,7 @@ def test_the_white_state_s_share_off_the_mask_is_far_above_rounding(switch):
 
 def test_the_temporal_window_moves_the_white_state_s_shares():
     # The white state's polarisation fills the window to its edges: the ratios with
-    # the fine window and under flat_window differ by 1.1e9 roundings (measured).
+    # the fine window and under flat_window differ by 1.3e7 roundings (measured).
     built = _built(OFF_MASK)
     state = remaining.off_mask_state()
     bounds = _rounding(built, state)
@@ -436,7 +512,7 @@ def test_the_temporal_window_moves_the_white_state_s_shares():
 def test_the_highest_active_bin_is_in_band_on_a_kerr_plane_wave():
     # Unit amplitude at the highest active bin of a Kerr-only plane wave: its
     # polarisation there is in band and on the mask (0.85 of the total, measured);
-    # counted above, the ratios move by 2.7e11 roundings.
+    # counted above, the ratios move by 1.7e10 roundings.
     built = crystal_rows.built(crystal_rows.variant("plane_wave", "kerr"))
     state = remaining.highest_bin_state(built)
     bounds = _rounding(built, state)
@@ -446,3 +522,105 @@ def test_the_highest_active_bin_is_in_band_on_a_kerr_plane_wave():
     )
     moved = float(np.max(np.abs(faulted - bounds.values)))
     assert moved > DETECTION * float(np.max(bounds.ratios))
+
+
+@pytest.mark.parametrize("row_id", _params(ROWS))
+def test_each_mask_ratio_is_held_to_its_own_bound(row_id):
+    # Each ratio's own bound, at each rung's own state, is under NON_VACUOUS of the
+    # ratio wherever its class sum is not zero (measured: at most 9.7e-5, the 37 x 42
+    # above-band ratio at the launch; 9.4e-9 to 4.6e-7 off the mask on the off-mask
+    # row).
+    built = _built(row_id)
+    for rung, state in _states(built).items():
+        bounds = faults.remaining_statistic(built, "mask_shares", rung).bounds
+        assert bounds is not None
+        sums = remaining.mask_sums(built, state)
+        values = remaining.mask_ratios(sums)
+        parts = (*sums[:3], sums.on_mask)
+        for index, (part, value, bound) in enumerate(
+            zip(parts, values, bounds, strict=True)
+        ):
+            if part > 0.0:
+                assert bound < remaining.NON_VACUOUS * value, (
+                    rung,
+                    index,
+                    bound / value,
+                )
+
+
+# --- the premises of the faults no row carries -------------------------------------
+
+
+def test_nothing_on_the_mask_gives_inf_and_zero():
+    # With nothing on the mask, each of the first three ratios is inf where its part
+    # is not zero and 0 where it is, and the share on the mask is 0: on sums given
+    # directly, and on a zero state of the off-mask problem through the reference's
+    # pass (every sum exactly 0, every ratio 0).
+    ratios = mask_share_ratios(
+        MaskShares(below=1.0, above=0.0, off_mask=2.0, on_mask=0.0)
+    )
+    assert ratios.tolist() == [math.inf, 0.0, math.inf, 0.0]
+    built = _built(OFF_MASK)
+    zero = np.zeros(built.problem.shape, complex)
+    shares = remaining.crystal_pass(built).mask_shares(zero)
+    assert (shares.below, shares.above, shares.off_mask, shares.on_mask) == (0, 0, 0, 0)
+    assert mask_share_ratios(shares).tolist() == [0.0, 0.0, 0.0, 0.0]
+
+
+def _line_geometry():
+    geometry = make_crystal_problem("line", off_mask=True).problem.transform.geometry
+    assert geometry is not None
+    return geometry
+
+
+def test_a_fluence_negative_beyond_its_budget_has_no_width():
+    # A Gaussian fluence on the off-mask line's 16 nodes with one wing node set to
+    # minus twice its budget is refused (BackendError); at minus half the budget it
+    # is rounding, read as zero, and the widths are those of the clamped profile.
+    geometry = _line_geometry()
+    x = np.asarray(geometry.axes[0], float)
+    fluence = np.exp(-2.0 * (x / (0.25 * (x[-1] - x[0]))) ** 2)
+    budget = fluence_budget(fluence, 2 * GRID.n_t + 1)
+    axis = float(np.interp(0.0, x, fluence))
+    refused = fluence.copy()
+    refused[0] = -2.0 * budget[0]
+    with pytest.raises(BackendError, match="fluence"):
+        signed_fluence_widths(geometry, refused, budget, axis)
+    rounded = fluence.copy()
+    rounded[0] = -0.5 * budget[0]
+    clamped = fluence.copy()
+    clamped[0] = 0.0
+    assert signed_fluence_widths(geometry, rounded, budget, axis) == (
+        signed_fluence_widths(geometry, clamped, budget, axis)
+    )
+
+
+@pytest.mark.medium
+@pytest.mark.parametrize(
+    "fault", [fault for fault in faults.REMAINING_FAULTS if fault.refuses_widths]
+)
+def test_a_fault_marked_refusing_makes_the_reference_refuse_the_widths(fault):
+    # The line driver row at the launch: the reference refuses the widths under the
+    # fault (its fluence negative beyond the budget).
+    built = _built(LINES[0])
+    fired = faults.Fired()
+    replacements = faults._remaining_faults()[fault.name](built, fired)
+    with faults.remaining_patched(replacements), pytest.raises(BackendError):
+        faults.remaining_collect(built, _states(built)["launch"])
+
+
+@pytest.mark.medium
+@pytest.mark.parametrize(
+    "name", ["no transverse transform", "n_x and n_y swapped in the synthesis"]
+)
+def test_a_width_fault_not_marked_refusing_gives_a_nan(name):
+    # On 9 x 12 these move a width to NaN on one side (an infinite movement by the
+    # ladder's reading) without a refusal.
+    assert not BY_NAME[name].refuses_widths
+    built = _built(PLANES[0])
+    fired = faults.Fired()
+    replacements = faults._remaining_faults()[name](built, fired)
+    with faults.remaining_patched(replacements):
+        found = faults.remaining_collect(built, _states(built)["launch"])
+    widths = np.concatenate([np.ravel(found[w]) for w in remaining.WIDTHS])
+    assert np.any(np.isnan(widths))

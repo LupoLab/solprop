@@ -54,7 +54,6 @@ Each entry of :data:`FAULTS` names the paths that catch it (:data:`Path`), and
 import contextlib
 import copy
 import dataclasses
-import importlib
 import math
 from collections.abc import Callable, Iterator, Mapping
 from typing import Any, Literal, NamedTuple
@@ -63,10 +62,10 @@ from unittest import mock
 import numpy as np
 
 import parity_ladder
-from backends import crystal_rows
+from backends import crystal_remaining_rows, crystal_rows
 from backends import crystal_statistics_rows as rows
 from bounds import gamma
-from parity_ladder import Built
+from parity_ladder import Built, Statistic
 from sessions.runs import run as session_run
 from solprop import fourier
 from solprop.backends import crystal_statistics
@@ -1999,9 +1998,9 @@ _MAGNETIC = crystal_statistics.magnetic_field_map
 
 
 def _remaining() -> Any:
-    """``backends.crystal_remaining_rows``, imported late: it imports this module's
-    rows' module, and this module is imported by the 3c fault tests alone."""
-    return importlib.import_module("backends.crystal_remaining_rows")
+    """The remaining statistics' rows module, whose written-out formulas the
+    remaining faults switch."""
+    return crystal_remaining_rows
 
 
 def _magnetic_with(
@@ -2292,7 +2291,9 @@ def remaining_collect(
     remaining = _remaining()
     spec = built.run_request.observation.stats
     names = tuple(
-        name for name in spec.names if name in remaining.SET_3D and name not in without
+        name
+        for name in spec.names
+        if name in remaining.REMAINING and name not in without
     )
     shares = (
         remaining.crystal_pass(built).mask_shares(state)
@@ -2314,18 +2315,25 @@ def remaining_collect(
     )
 
 
-def remaining_bound(built: Built, name: str, rung: Rung) -> float:
-    """Return ``remaining_rule``'s bound of `name` at `rung` (launch or steps)."""
+def remaining_statistic(built: Built, name: str, rung: Rung) -> Statistic:
+    """Return ``remaining_rule``'s comparison of `name` at `rung` (launch or steps)."""
     states = rows.reference_states(built)
     count = 0 if rung == "launch" else len(states.steps)
     bound = crystal_rows.field_bound(count, built)
-    return _remaining().remaining_rule(built, name, bound).bound
+    return _remaining().remaining_rule(built, name, bound)
+
+
+def remaining_bound(built: Built, name: str, rung: Rung) -> float:
+    """Return ``remaining_rule``'s bound of `name` at `rung`: the largest element's,
+    for a statistic with per-element bounds."""
+    return remaining_statistic(built, name, rung).bound
 
 
 def measure_remaining(fault: str, built: Built) -> Measured:
     """Measure a remaining fault on a row: each statistic's movement in bounds at the
-    launch and the end of the steps, ``inf`` for a NaN on one side only (the ladder's
-    reading) or a width the reference refuses under the fault."""
+    launch and the end of the steps, as the ladder reads it (each element of
+    ``mask_shares`` against its own bound; ``inf`` for a NaN on one side only), and
+    ``inf`` for a width the reference refuses under the fault."""
     fired = Fired()
     replacements = _remaining_faults()[fault](built, fired)
     factors: dict[str, float] = {}
@@ -2351,8 +2359,9 @@ def measure_remaining(fault: str, built: Built) -> Measured:
         for name, value in expected.items():
             if name in refused:
                 continue
-            moved = parity_ladder.absolute_departure(found[name], value)
-            factors[f"{rung} {name}"] = moved / remaining_bound(built, name, rung)
+            rule = remaining_statistic(built, name, rung)
+            moved = parity_ladder.absolute_departure(found[name], value, rule.bounds)
+            factors[f"{rung} {name}"] = moved / rule.bound
     return Measured(factors, fired.calls)
 
 
@@ -2368,12 +2377,14 @@ class RemainingFault(NamedTuple):
     under one bound on every row, recorded so); `row` and `key` (``"<rung>
     <statistic>"``) are where the largest finite movement is, and `figure` that
     movement in bounds, floored to two digits (for ``structural`` and ``moves
-    nothing`` the largest movement over every row, which is rounding, rounded up to
-    two digits). `paths` are the
-    reference's sites patched where native would act. `refuses_widths`: the fault
-    drives some node's fluence negative beyond its budget on some row, so the
-    reference refuses the widths there (counted as an infinite movement); the figure is
-    the largest movement of the other statistics.
+    nothing`` the largest movement over every row, which is rounding of a few units in
+    the last place, rounded up to two digits: a record of this platform's figure, not
+    asserted). `sites` are the reference's functions patched where native would act.
+    `refuses_widths`: the fault drives some node's fluence negative beyond its budget
+    on some row, so the reference refuses the widths there (``BackendError``, counted
+    as an infinite movement), and the figure is the largest movement of the other
+    statistics; a width that turns NaN on one side only is not a refusal (its
+    movement is also infinite, by the ladder's reading).
     """
 
     name: str
@@ -2382,7 +2393,7 @@ class RemainingFault(NamedTuple):
     key: str
     figure: float
     test: str = ""
-    paths: tuple[str, ...] = ()
+    sites: tuple[str, ...] = ()
     refuses_widths: bool = False
 
 
@@ -2393,25 +2404,24 @@ REMAINING_FAULTS: tuple[RemainingFault, ...] = (
         "crystal line temporal split remaining statistics",
         "launch peak_power_window",
         2.4e11,
-        paths=("_time_domain",),
-        refuses_widths=False,
+        sites=("_time_domain",),
     ),
+    # The time-domain statistics alone move by at most 9.8e10 bounds.
     RemainingFault(
         "free-space closure for F_H",
         "killed",
         "crystal plane wave remaining statistics n_to/n_t 4",
         "launch on_axis_spectrum",
         2e12,
-        paths=("magnetic_field_map",),
-        refuses_widths=False,
+        sites=("magnetic_field_map",),
     ),
     RemainingFault(
         "k_z without the frame's beta1 omega",
         "killed",
         "crystal plane wave remaining statistics n_to/n_t 4",
         "launch on_axis_spectrum",
-        5.2e12,
-        paths=("magnetic_field_map",),
+        5.1e12,
+        sites=("magnetic_field_map",),
         refuses_widths=True,
     ),
     RemainingFault(
@@ -2420,8 +2430,7 @@ REMAINING_FAULTS: tuple[RemainingFault, ...] = (
         "crystal line temporal split remaining statistics",
         "launch peak_power_window",
         1.2e07,
-        paths=("magnetic_field_map",),
-        refuses_widths=False,
+        sites=("magnetic_field_map",),
     ),
     RemainingFault(
         "interior bins not doubled",
@@ -2429,8 +2438,7 @@ REMAINING_FAULTS: tuple[RemainingFault, ...] = (
         "crystal line temporal split remaining statistics",
         "launch peak_power_window",
         1.8e11,
-        paths=("_time_domain",),
-        refuses_widths=False,
+        sites=("_time_domain",),
     ),
     RemainingFault(
         "pack at 1/n_to",
@@ -2438,8 +2446,7 @@ REMAINING_FAULTS: tuple[RemainingFault, ...] = (
         "crystal plane wave remaining statistics n_to/n_t 4",
         "launch peak_power_window",
         2.1e11,
-        paths=("_time_domain",),
-        refuses_widths=False,
+        sites=("_time_domain",),
     ),
     RemainingFault(
         "window closed at its upper edge",
@@ -2447,8 +2454,7 @@ REMAINING_FAULTS: tuple[RemainingFault, ...] = (
         "crystal line temporal split remaining statistics",
         "launch peak_power_window",
         1.4e11,
-        paths=("_time_domain",),
-        refuses_widths=False,
+        sites=("_time_domain",),
     ),
     RemainingFault(
         "window gate shifted one bin",
@@ -2456,17 +2462,15 @@ REMAINING_FAULTS: tuple[RemainingFault, ...] = (
         "crystal plane wave remaining statistics n_to/n_t 4",
         "launch peak_power_window",
         1.6e11,
-        paths=("_time_domain",),
-        refuses_widths=False,
+        sites=("_time_domain",),
     ),
     RemainingFault(
         "branches swapped",
         "killed",
         "crystal line temporal split remaining statistics",
         "launch peak_power_window",
-        1.6e11,
-        paths=("_time_domain",),
-        refuses_widths=False,
+        1.5e11,
+        sites=("_time_domain",),
     ),
     RemainingFault(
         "total as the peak of the branch sum",
@@ -2474,26 +2478,23 @@ REMAINING_FAULTS: tuple[RemainingFault, ...] = (
         "crystal cartesian 37x42 driver remaining statistics",
         "steps peak_power_total",
         5.4e05,
-        paths=("_time_domain",),
-        refuses_widths=False,
+        sites=("_time_domain",),
     ),
     RemainingFault(
         "peak over time before the column sum",
         "killed",
         "crystal cartesian 37x42 driver remaining statistics",
         "steps peak_power_total",
-        7.8e04,
-        paths=("_time_domain",),
-        refuses_widths=False,
+        7.7e04,
+        sites=("_time_domain",),
     ),
     RemainingFault(
         "column weight taken as 1",
         "killed",
         "crystal cartesian 37x42 driver remaining statistics",
         "launch peak_power_window",
-        1.8e24,
-        paths=("_time_domain",),
-        refuses_widths=False,
+        1.4e24,
+        sites=("_time_domain",),
     ),
     RemainingFault(
         "E_y H_x term added",
@@ -2501,17 +2502,15 @@ REMAINING_FAULTS: tuple[RemainingFault, ...] = (
         "crystal line temporal split remaining statistics",
         "launch peak_power_window",
         2.5e11,
-        paths=("_time_domain",),
-        refuses_widths=False,
+        sites=("_time_domain",),
     ),
     RemainingFault(
         "unconjugated product in the flux",
         "killed",
-        "crystal cartesian 37x42 driver remaining statistics",
-        "launch peak_power_window",
-        4.6e10,
-        paths=("_time_domain",),
-        refuses_widths=False,
+        "crystal plane wave remaining statistics n_to/n_t 4",
+        "launch peak_power_total",
+        4.9e10,
+        sites=("_time_domain",),
     ),
     RemainingFault(
         "forward temporal transform",
@@ -2528,7 +2527,7 @@ REMAINING_FAULTS: tuple[RemainingFault, ...] = (
         "crystal plane wave remaining statistics n_to/n_t 4",
         "launch on_axis_spectrum",
         5.9e12,
-        paths=("magnetic_field_map",),
+        sites=("magnetic_field_map",),
         refuses_widths=True,
     ),
     RemainingFault(
@@ -2536,36 +2535,32 @@ REMAINING_FAULTS: tuple[RemainingFault, ...] = (
         "killed",
         "crystal cartesian 37x42 driver remaining statistics",
         "steps peak_power_total",
-        5.4e05,
-        paths=("_time_domain",),
-        refuses_widths=False,
+        5.3e05,
+        sites=("_time_domain",),
     ),
     RemainingFault(
         "no transverse transform",
         "killed",
         "crystal cartesian 37x42 driver remaining statistics",
         "launch peak_intensity",
-        6.6e12,
-        paths=("_real_space",),
-        refuses_widths=True,
+        7.7e12,
+        sites=("_real_space",),
     ),
     RemainingFault(
         "forward transverse transform",
         "killed",
         "crystal cartesian 9x12 remaining statistics",
         "launch fwhm_r",
-        8.1e04,
-        paths=("_real_space",),
-        refuses_widths=False,
+        8.2e04,
+        sites=("_real_space",),
     ),
     RemainingFault(
         "transverse scale as its square root",
         "killed",
         "crystal cartesian 37x42 driver remaining statistics",
         "launch peak_intensity",
-        2e12,
-        paths=("_real_space",),
-        refuses_widths=False,
+        2.3e12,
+        sites=("_real_space",),
     ),
     RemainingFault(
         "axis at the nearest node",
@@ -2573,8 +2568,7 @@ REMAINING_FAULTS: tuple[RemainingFault, ...] = (
         "crystal cartesian 9x12 remaining statistics",
         "launch on_axis_spectrum",
         1e10,
-        paths=("_real_space",),
-        refuses_widths=False,
+        sites=("_real_space",),
     ),
     RemainingFault(
         "on-axis weights conjugated",
@@ -2590,16 +2584,15 @@ REMAINING_FAULTS: tuple[RemainingFault, ...] = (
         "killed",
         "crystal cartesian 9x12 remaining statistics",
         "launch peak_intensity",
-        2.4e09,
-        paths=("_real_space",),
-        refuses_widths=True,
+        2.5e09,
+        sites=("_real_space",),
     ),
     RemainingFault(
         "fluence on the fine time step",
         "structural",
         "crystal plane wave remaining statistics n_to/n_t 4",
         "launch on_axis_intensity",
-        6.8e-05,
+        7.5e-05,
         "test_the_fluence_the_widths_read_is_dt_times_the_sum_of_the_intensity",
         ("_real_space",),
     ),
@@ -2608,9 +2601,8 @@ REMAINING_FAULTS: tuple[RemainingFault, ...] = (
         "killed",
         "crystal cartesian 37x42 driver remaining statistics",
         "launch beam_radius",
-        6.8e04,
-        paths=("_real_space",),
-        refuses_widths=False,
+        7.1e04,
+        sites=("_real_space",),
     ),
     RemainingFault(
         "1/e^2 and half-maximum levels swapped",
@@ -2618,8 +2610,7 @@ REMAINING_FAULTS: tuple[RemainingFault, ...] = (
         "crystal line temporal split remaining statistics",
         "launch fwhm_r",
         2.8e08,
-        paths=("_real_space",),
-        refuses_widths=False,
+        sites=("_real_space",),
     ),
     RemainingFault(
         "second-moment factor dropped",
@@ -2627,15 +2618,14 @@ REMAINING_FAULTS: tuple[RemainingFault, ...] = (
         "crystal line temporal split remaining statistics",
         "launch beam_radius",
         1.1e08,
-        paths=("_real_space",),
-        refuses_widths=False,
+        sites=("_real_space",),
     ),
     RemainingFault(
         "on-axis spectrum with the density at every bin",
         "structural",
         "crystal plane wave remaining statistics n_to/n_t 4",
         "launch on_axis_intensity",
-        6.8e-05,
+        7.5e-05,
         "CrystalRealSpace.TheOnAxisSpectrumWeighsTheEndBinsByTheBinWeights",
         ("_real_space",),
     ),
@@ -2644,9 +2634,8 @@ REMAINING_FAULTS: tuple[RemainingFault, ...] = (
         "killed",
         "crystal cartesian 37x42 driver remaining statistics",
         "launch peak_intensity",
-        2.8e08,
-        paths=("_real_space",),
-        refuses_widths=False,
+        3.3e08,
+        sites=("_real_space",),
     ),
     RemainingFault(
         "axis at node 0",
@@ -2654,24 +2643,22 @@ REMAINING_FAULTS: tuple[RemainingFault, ...] = (
         "crystal line driver remaining statistics",
         "launch on_axis_spectrum",
         2.6e11,
-        paths=("_real_space",),
-        refuses_widths=False,
+        sites=("_real_space",),
     ),
     RemainingFault(
         "real-signal product at the nodes",
         "killed",
         "crystal plane wave remaining statistics n_to/n_t 4",
         "launch on_axis_intensity",
-        4.1e10,
-        paths=("_real_space",),
-        refuses_widths=False,
+        4.5e10,
+        sites=("_real_space",),
     ),
     RemainingFault(
         "peak read at the brightest-fluence node",
         "structural",
         "crystal plane wave remaining statistics n_to/n_t 4",
         "launch on_axis_intensity",
-        6.8e-05,
+        7.5e-05,
         "CrystalRealSpace.ThePeakIsTakenOverEveryNode",
         ("_real_space",),
     ),
@@ -2680,18 +2667,16 @@ REMAINING_FAULTS: tuple[RemainingFault, ...] = (
         "killed",
         "crystal off-mask line mask statistics",
         "launch mask_shares",
-        2e08,
-        paths=("CrystalPass.mask_shares",),
-        refuses_widths=False,
+        3e08,
+        sites=("CrystalPass.mask_shares",),
     ),
     RemainingFault(
         "interior fine bins weighted 1",
         "killed",
         "crystal plane wave remaining statistics n_to/n_t 4",
         "launch mask_shares",
-        4.7e08,
-        paths=("CrystalPass.mask_shares",),
-        refuses_widths=False,
+        4.5e08,
+        sites=("CrystalPass.mask_shares",),
     ),
     RemainingFault(
         "zero frequency left out of below",
@@ -2699,62 +2684,56 @@ REMAINING_FAULTS: tuple[RemainingFault, ...] = (
         "crystal plane wave remaining statistics n_to/n_t 4",
         "launch mask_shares",
         4.7e08,
-        paths=("CrystalPass.mask_shares",),
-        refuses_widths=False,
+        sites=("CrystalPass.mask_shares",),
     ),
+    # On the Cartesian rows alone 98 (9 x 12) and 420 (37 x 42) bounds, at the steps.
     RemainingFault(
         "above stopped at the coarse grid's top",
         "killed",
         "crystal off-mask line mask statistics",
         "launch mask_shares",
-        4e07,
-        paths=("CrystalPass.mask_shares",),
-        refuses_widths=False,
+        6.9e07,
+        sites=("CrystalPass.mask_shares",),
     ),
     RemainingFault(
         "on and off split by the band, not the mask",
         "killed",
         "crystal off-mask line mask statistics",
         "launch mask_shares",
-        3.6e07,
-        paths=("CrystalPass.mask_shares",),
-        refuses_widths=False,
+        1e08,
+        sites=("CrystalPass.mask_shares",),
     ),
     RemainingFault(
         "in-band sums per node, before the transverse transform",
         "killed",
         "crystal off-mask line mask statistics",
         "launch mask_shares",
-        2.9e07,
-        paths=("CrystalPass.mask_shares",),
-        refuses_widths=False,
+        8.5e07,
+        sites=("CrystalPass.mask_shares",),
     ),
     RemainingFault(
         "temporal window left out",
         "killed",
-        "crystal off-mask line mask statistics",
+        "crystal line temporal split remaining statistics",
         "launch mask_shares",
-        1.8e06,
-        paths=("CrystalPass.mask_shares",),
-        refuses_widths=False,
+        3.7e06,
+        sites=("CrystalPass.mask_shares",),
     ),
     RemainingFault(
         "ratios to the total",
         "killed",
         "crystal plane wave remaining statistics n_to/n_t 4",
         "launch mask_shares",
-        1.1e09,
-        paths=("_mask_ratios",),
-        refuses_widths=False,
+        1e09,
+        sites=("_mask_ratios",),
     ),
     RemainingFault(
         "highest active bin counted in above",
         "killed",
-        "crystal off-mask line mask statistics",
+        "crystal line temporal split remaining statistics",
         "launch mask_shares",
-        1.4e06,
-        paths=("CrystalPass.mask_shares",),
-        refuses_widths=False,
+        3.6e06,
+        sites=("CrystalPass.mask_shares",),
     ),
 )
 """The faults of the time-domain, real-space and mask statistics, measured on

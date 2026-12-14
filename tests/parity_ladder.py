@@ -128,6 +128,11 @@ class Statistic:
     ``nan`` requires it to be NaN everywhere, a statistic that measures nothing on the
     row, which native must report as nothing too (compared peak-normalised, a NaN on
     one side only is an infinite departure).
+
+    ``bounds``, for an ``absolute`` statistic only: one bound per element, in the
+    statistic's own shape, each element held to its own (:func:`absolute_departure`);
+    ``bound`` is then their largest. ``None``, the default, holds every element to
+    ``bound``, as before.
     """
 
     bound: float
@@ -135,6 +140,20 @@ class Statistic:
     elementwise: bool = False
     positive: bool = False
     nan: bool = False
+    bounds: np.ndarray | None = None
+
+    def __post_init__(self) -> None:
+        if self.bounds is None:
+            return
+        bounds = np.asarray(self.bounds, dtype=float)
+        assert self.absolute, "per-element bounds are for an absolute statistic"
+        assert bounds.size > 0 and np.all(bounds > 0.0), (
+            "a per-element bound is not positive"
+        )
+        assert np.all(np.isfinite(bounds)), "a per-element bound is not finite"
+        assert self.bound == float(np.max(bounds)), (
+            "the bound of a statistic with per-element bounds is their largest"
+        )
 
 
 StatisticRule = Callable[[Built, str, float], Statistic]
@@ -656,19 +675,38 @@ def peak_departure(got, expected) -> float:
     return float(np.max(np.abs(np.where(missing, 0.0, got - expected))) / scale)
 
 
-def absolute_departure(got, expected) -> float:
-    """Return ``max |got - expected|`` over the elements, NaN where both are NaN.
+def absolute_departure(got, expected, bounds=None) -> float:
+    """Return ``max |got - expected|`` over the elements, an element NaN on both sides
+    counting as none.
 
     A NaN on one side only is an infinite departure; an element NaN on both sides is
     none (a width the profile defines on neither side). Anything else as the plain
-    difference: an infinity against itself is still NaN, a failure.
+    difference: an infinity against itself is still NaN, a failure. With per-element
+    `bounds` (:attr:`Statistic.bounds`), each element's departure is scaled by the
+    largest bound over its own, ``max_i |d_i| max(b) / b_i``, so that the result is
+    under the largest bound exactly when every element is under its own; `got` and
+    `expected` must have one shape, whose trailing axes are `bounds`' (a statistic
+    read at several planes stacks them on a leading axis).
     """
     got, expected = np.asarray(got, dtype=float), np.asarray(expected, dtype=float)
+    if bounds is not None:
+        bounds = np.asarray(bounds, dtype=float)
+        assert got.shape == expected.shape, (
+            f"a statistic of shape {got.shape} against one of {expected.shape}"
+        )
+        assert bounds.ndim <= got.ndim and got.shape[got.ndim - bounds.ndim :] == (
+            bounds.shape
+        ), f"per-element bounds of shape {bounds.shape} for a statistic of {got.shape}"
     missing = np.isnan(expected)
     if np.any(np.isnan(got) != missing):
         return math.inf
-    difference = np.abs(np.where(missing, 0.0, got) - np.where(missing, 0.0, expected))
-    return float(np.max(difference, initial=0.0))
+    with np.errstate(invalid="ignore"):  # inf - inf is NaN: a failure, read below
+        difference = np.abs(
+            np.where(missing, 0.0, got) - np.where(missing, 0.0, expected)
+        )
+    if bounds is not None:
+        difference = difference * (float(np.max(bounds)) / bounds)
+    return float(np.max(difference))
 
 
 def elementwise_departure(got, expected) -> float:
@@ -928,7 +966,7 @@ def _every_statistic(
             )
             found = ours[name]
             if rule.absolute:
-                measured = absolute_departure(found, expected)
+                measured = absolute_departure(found, expected, rule.bounds)
             elif rule.elementwise:
                 measured = elementwise_departure(found, expected)
             else:

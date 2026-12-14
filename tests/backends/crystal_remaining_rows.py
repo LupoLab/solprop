@@ -16,18 +16,22 @@ are never part of ``statistics_rows()`` or ``crystal_rows.rows()``.
 :func:`mask_sums` recompute each statistic from the tables, the state and the grid,
 independently of the reference's collector: the magnetic field map from ``F_E``,
 ``q``, ``Im D``, ``beta1`` and ``omega`` (:func:`magnetic_map`), the analytic signal as
-one backward DFT (:func:`analytic`), the node synthesis as ``numpy.fft.ifft2``. Each
+one backward DFT (:func:`analytic`), the node synthesis as ``numpy.fft.ifft2``. The
+mask's (:func:`mask_sums`) is independent of the pass for the class split and the
+weights only: it takes the pass's own synthesis, windowed node polarisation and
+transverse transform (``_synthesise``, ``_node_polarisation``, ``_to_columns``). Each
 takes keyword switches that change one line, which the fault table of
 ``backends.crystal_statistics_faults`` plants; without a switch each equals the
 reference to rounding (``test_crystal_remaining_reference.py``).
 
 **The rules** (:func:`remaining_rule`): every statistic absolutely, the largest over
 the states the reference's march reads, each form derived in its function's
-docstring.
+docstring; ``mask_shares`` with one bound per ratio.
 
 **The off-mask row** (:func:`off_mask_built`) is the existing off-mask line problem
-(``crystal_cases.make_crystal_problem("line", off_mask=True)``): no driver builds it,
-so it is compared at the backend's own level, on the ``launch`` and ``steps`` rungs.
+(``crystal_cases.make_crystal_problem("line", off_mask=True)``) launched from a white
+state on the mask (:func:`off_mask_state`): no driver builds it, so it is compared at
+the backend's own level, on the ``launch`` and ``steps`` rungs.
 """
 
 import dataclasses
@@ -64,7 +68,7 @@ NODES = ("peak_intensity", "fwhm_r", "beam_radius")
 MASK = ("mask_shares",)
 """The mask diagnostic."""
 
-SET_3D = (*TIME_DOMAIN, *ON_AXIS, *NODES, *MASK)
+REMAINING = (*TIME_DOMAIN, *ON_AXIS, *NODES, *MASK)
 """Every remaining statistic, in catalogue order of their families."""
 
 WIDTHS = ("fwhm_r", "beam_radius")
@@ -602,8 +606,10 @@ def time_bounds(
     most ``(1/2) sum_c w_c (|e| dh + |h| de + de dh)`` summed over both pairs, and
     ``|max_t S' - max_t S| <= max_t |S' - S|``. ``peak_power_total`` takes the
     branch-summed signals with the summed movements. ``S(t)``'s own sums (``4
-    n_columns`` products and their sums) add ``gamma(4 n_columns + 6)`` times ``max_t
-    (1/2) sum_pairs sum_c w_c |e| |h|``, the largest over the branches and their sum.
+    n_columns`` products and their sums) add ``gamma(2 (4 n_columns + 6))`` times
+    ``max_t (1/2) sum_pairs sum_c w_c |e| |h|``, the largest over the branches and
+    their sum: ``gamma(k)`` for one evaluation, doubled in its argument for the two
+    compared (each side errs by ``gamma(k)``, and ``2 gamma(k) <= gamma(2 k)``).
     """
     tables = tables_of(built)
     grid = built.grid
@@ -618,7 +624,7 @@ def time_bounds(
     native_map = gamma(8) * largest
     factor = doubling(grid.n_omega)
     windows = [None, *gates(built)]
-    rounding = gamma(4 * len(state) + 6)
+    rounding = gamma(2 * (4 * len(state) + 6))
     branch_bounds = np.zeros((len(windows), 2))
     total_bound = 0.0
     for row, inside in enumerate(windows):
@@ -701,7 +707,8 @@ def real_bounds(  # noqa: PLR0915 - the derivation's terms in its order
     counted on every level; the transverse transform's error is bounded in norm over
     the nodes at each bin, so at one node it adds ``tau (1/n_t) sum_b f_b ||X_b|| /
     sqrt(N)``, ``||X_b||`` the pair's 2-norm over the columns (Parseval with numpy's
-    ``1/N``). The on-axis contraction (a sum of ``N`` products) adds ``gamma(N + 4)
+    ``1/N``). The on-axis contraction (a sum of ``N`` products) adds ``gamma(2 (N +
+    4))`` (both evaluations, as every rounding count here)
     (1/n_t) sum_b f_b sum_c |on_axis_c| |X_cb|`` in place of the transverse term.
     Then ``I = K sum_p Re(E_p G_p*)`` moves by at most ``K sum_p (|E_p| dG_p + |G_p|
     dE_p + dE_p dG_p)``, plus its own rounding ``gamma(8) K sum_p |E_p| |G_p|``; the
@@ -710,13 +717,14 @@ def real_bounds(  # noqa: PLR0915 - the derivation's terms in its order
 
     ``on_axis_spectrum``: per bin ``K (w_b / d_omega) sum_p (|axis_p| sG_p + |closure_p|
     sE_p + sE_p sG_p)`` with ``sE_p = (e / N) sum_c sum_j |T_cjb|`` (``sG`` likewise,
-    with native's ``F_H`` term), plus ``2 gamma(N + 4) K (w_b / d_omega) sum_p A_p
-    C_p``, ``A_p = sum_c |on_axis_c| |X_cpb|`` and ``C_p`` the closure's: the two
-    contractions' rounding (each within ``gamma(N + 4)`` of ``A`` or ``C``) and the
-    product's; the largest over the bins.
+    with native's ``F_H`` term), plus ``2 gamma(2 (N + 4)) K (w_b / d_omega) sum_p
+    A_p C_p``, ``A_p = sum_c |on_axis_c| |X_cpb|`` and ``C_p`` the closure's: the two
+    contractions' rounding on both backends (each within ``gamma(2 (N + 4))`` of ``A``
+    or ``C``) and the product's; the largest over the bins.
 
     The fluence ``F = max(dt sum_t I, 0)`` moves at a node by at most ``dt sum_t`` of
-    the intensity's movement there, plus the time sum's rounding ``gamma(n_t + 8) K dt
+    the intensity's movement there, plus the time sum's rounding ``gamma(2 (n_t + 8)) K
+    dt
     sum_t sum_p |E_p| |G_p|``; the largest over the nodes is what
     :func:`width_bounds` reads. On the plane wave the one column is the axis and the
     peak intensity is ``peak_power_total`` on the reference: its bound is the larger of
@@ -756,7 +764,7 @@ def real_bounds(  # noqa: PLR0915 - the derivation's terms in its order
     axis_g = np.einsum("r,rpw->pw", weights, closure)
     held_e = np.einsum("r,rpw->pw", np.abs(weights), np.abs(field))
     held_g = np.einsum("r,rpw->pw", np.abs(weights), np.abs(closure))
-    contraction = gamma(n + 4)
+    contraction = gamma(2 * (n + 4))
     za, zc = analytic(grid, axis_e), analytic(grid, axis_g)
     d_ae = [
         point_e[p] + contraction * float(held_e[p] @ factor) / n_t + tau * _norm(za[p])
@@ -817,7 +825,7 @@ def real_bounds(  # noqa: PLR0915 - the derivation's terms in its order
     fluence_moved = float(
         np.max(
             grid.dt * np.sum(moved, axis=-1)
-            + gamma(n_t + 8) * grid.dt * np.sum(magnitude, axis=-1)
+            + gamma(2 * (n_t + 8)) * grid.dt * np.sum(magnitude, axis=-1)
         )
     )
     return RealSpaceBounds(bounds, fluence, fluence_moved)
@@ -838,9 +846,10 @@ def width_bounds(  # noqa: PLR0915 - the derivation's terms in its order
     ``d sum |r - c'|^2``; the moved centroid minimises the moved ``M2``, and the
     unmoved one the unmoved, so ``M2'(c') / M2(c)`` lies within ``1 -/+ A``, ``A = d sum
     (|r - c| + delta)^2 / M2`` with ``delta`` the centroid's movement (below). Hence
-    ``w' / w`` lies within ``sqrt((1 -/+ A) / (1 +/- B))``, ``B = d N / M0``, and
-    ``|dw| / w <= (A + B) / (2 (1 - B))`` (``sqrt(1 + x) - 1 <= x / 2`` with ``x = (A +
-    B) / (1 - B)``). The centroid ``c = sum s r / M0`` moves by at most ``delta = d sum
+    ``w' / w`` lies within ``sqrt((1 -/+ A) / (1 +/- B))``, ``B = d N / M0``, so
+    ``|dw| / w <= max(sqrt((1 + A) / (1 - B)) - 1, 1 - sqrt((1 - A) / (1 + B)))``, both
+    sides taken (the lower exceeds ``(A + B) / (2 (1 - B))`` when ``A > 7 B``). The
+    centroid ``c = sum s r / M0`` moves by at most ``delta = d sum
     |r
     - c| / (M0 - d N)``.
 
@@ -862,10 +871,18 @@ def width_bounds(  # noqa: PLR0915 - the derivation's terms in its order
     at most ``h m / sigma``, provided that is under ``h`` (it stays within the
     neighbours) and every ring before ``i - 1`` lies more than ``m`` above the level
     (no earlier crossing appears; the interpolant's least value between rings is at a
-    ring). Both premises and a positive ``sigma`` are asserted
-    (:class:`WidthPremiseError`, naming the row). ``fwhm_r`` is twice the half-maximum
-    radius; ``beam_radius`` holds the second moment and the 1/e^2 radius, its bound the
-    larger.
+    ring). At the ends: the axis value (ring 0) lies more than ``m`` above the level
+    (else the moved axis may fall below it, and the reference returns NaN), and a
+    crossing in the last interval needs the last ring more than ``m`` below the level
+    (no neighbour beyond it holds the moved crossing); the ring count, ``floor(limit /
+    h) + 1`` with ``limit`` the centroid's least distance to an edge, is the same at
+    ``limit -/+ delta``, or else the far end, where a ring may be added or dropped,
+    lies below the level with room (every node within a cell diagonal of the last
+    ring but one, or beyond it, more than ``m`` below the level), so that neither the
+    first crossing nor the peak can change. These premises and a positive ``sigma``
+    are asserted (:class:`WidthPremiseError`, naming the row). ``fwhm_r`` is twice
+    the half-maximum radius; ``beam_radius`` holds the second moment and the 1/e^2
+    radius, its bound the larger.
     """
     geometry = built.problem.transform.geometry
     assert geometry is not None
@@ -886,7 +903,10 @@ def width_bounds(  # noqa: PLR0915 - the derivation's terms in its order
     b = d * count / total
     assert b < 1.0, f"{where}: the fluence's movement reaches its sum"
     second, radius, width = cartesian_fluence_widths(x, y, fluence)
-    second_bound = second * (a + b) / (2.0 * (1.0 - b))
+    assert a < 1.0, f"{where}: the fluence's movement reaches its second moment"
+    second_bound = second * max(
+        math.sqrt((1.0 + a) / (1.0 - b)) - 1.0, 1.0 - math.sqrt((1.0 - a) / (1.0 + b))
+    )
     spacing = (x[1] - x[0]) / 2 if line else min(x[1] - x[0], y[1] - y[0]) / 2
     limit = (
         min(cx - x[0], x[-1] - cx)
@@ -894,6 +914,15 @@ def width_bounds(  # noqa: PLR0915 - the derivation's terms in its order
         else min(cx - x[0], x[-1] - cx, cy - y[0], y[-1] - cy)
     )
     radii = spacing * np.arange(math.floor(limit / spacing) + 1)
+    if math.floor((limit - shift) / spacing) != math.floor((limit + shift) / spacing):
+        # A ring may be added or dropped at the far end: every interpolated point
+        # beyond the last ring but one lies in cells whose nodes are at least one cell
+        # diagonal nearer, so their largest value bounds any such ring.
+        cell = math.hypot(x[1] - x[0], 0.0 if line else y[1] - y[0])
+        far = distance >= radii[-1] - spacing - cell
+        outer = float(s[far].max()) if np.any(far) else 0.0
+    else:
+        outer = None
     if line:
         profile = 0.5 * (
             np.interp(cx - radii, x, s[0]) + np.interp(cx + radii, x, s[0])
@@ -928,12 +957,22 @@ def width_bounds(  # noqa: PLR0915 - the derivation's terms in its order
     crossing = {}
     for name, fraction in (("1/e^2", math.exp(-2)), ("half maximum", 0.5)):
         level = fraction * peak
+        if outer is not None and not outer + (1.0 + fraction) * ring_moved < level:
+            raise WidthPremiseError(
+                f"{where}: the centroid's movement may change the number of rings, and "
+                f"the far rings do not clear the {name} level"
+            )
         below = np.flatnonzero(profile < level)
         if profile[0] < level or below.size == 0:
             raise WidthPremiseError(f"{where}: no {name} crossing on the ring profile")
         index = int(below[0])
         margin = (1.0 + fraction) * ring_moved
-        if np.any(profile[: max(index - 1, 0)] - level <= margin):
+        if level - profile[-1] <= margin and index == profile.size - 1:
+            raise WidthPremiseError(
+                f"{where}: the {name} crossing is in the last interval and the last "
+                "ring lies within the bound's movement of the level"
+            )
+        if np.any(profile[: max(index - 1, 1)] - level <= margin):
             raise WidthPremiseError(
                 f"{where}: a ring before the {name} crossing lies within the bound's "
                 "movement of the level, so an earlier crossing could appear"
@@ -1009,20 +1048,29 @@ def mask_bounds(built: Built, state: np.ndarray, field_bound: float) -> MaskBoun
     one-sided weights, across the columns ``w_c = w_node / N``), so ``|S' - S| <= 2
     sqrt(S) ||dP|| + ||dP||^2``. A sup bound in time does not say which bins a
     perturbation reaches, so every class takes the whole volume's ``||dP||^2 <= D =
-    n_to^2 3 (sum_nodes w_node) dP_sup^2``. The pass's own transforms (the synthesis,
-    the fine inverse and forward transforms and the transverse forward transform, on
-    both backends) err in norm: ``||dP_round|| <= tau sqrt(T)``, ``T`` the four sums
-    together, ``tau = 3 x 2 x 32 eps (2 ceil log2 n_to + 2 ceil log2 N)`` (the 3 for the
-    contraction's growth of a relative field error into the polarisation), added to
-    ``sqrt(D)``. Each sum, a sum of non-negative terms, adds ``gamma(4 (ceil log2 n_to
-    + ceil log2 N) + 8) S``.
+    n_to^2 3 (sum_nodes w_node) dP_sup^2``.
+
+    **Rounding.** The pass's transforms err in norm, on each backend, by at most ``32
+    eps`` per level relative to the norm transformed (``tau = 2 x 32 eps (ceil log2
+    n_to + ceil log2 N)`` for one synthesis and its inverse on both backends). Into the
+    polarisation: the synthesised field errs by ``||dE|| <= tau ||E||``, and pointwise
+    ``|dP| <= (2 c2 E + 9 c3 E^2) |dE|`` to first order (``c2``, ``c3`` as above; the
+    cubic's gradient ``eps0 |chi3| (2 E E^T + E.E)`` has a row sum of at most ``3
+    sqrt(3) eps0 |chi3| E^2 <= c3 E^2 sqrt(3)`` per component, taken as ``9 c3 E^2``,
+    a conservative form), so ``||dP_in|| <= G tau ||E||`` with ``G = 2 c2
+    E + 9 c3 E^2`` and ``||E|| <= n_to sqrt(3 sum w_node) E`` (the volume norm of a
+    field bounded by ``E``). Out of it: the fine forward and transverse forward
+    transforms err by ``tau sqrt(T)``, ``T`` the four sums together (``||P||^2 = T``).
+    Both are added to ``sqrt(D)``. Each class sum is a reduction of at most ``m = 3 N
+    (n_to / 2 + 1)`` non-negative terms, accumulated serially at worst, so it adds
+    ``gamma(2 m) S`` (both evaluations).
 
     **The ratios.** ``r = num / den`` moves by at most ``(dN + r dD) / (den - dD) + 3
     gamma r`` (``crystal_statistics_rows._share_bound``'s form): the first three over
     the part on M, the fourth the part on M over the total (``dT`` the sum of the four
-    movements). The bound is the largest over the four; the rule asserts each ratio's
-    bound is under ``1e-3`` of the ratio wherever its class sum is not zero
-    (:func:`remaining_bounds`).
+    movements). Each ratio is held to its own bound (``ratios``; the rule's
+    per-element bounds), ``bound`` being the largest; the reference tests assert each
+    is under :data:`NON_VACUOUS` of its ratio wherever its class sum is not zero.
     """
     tables = tables_of(built)
     grid = built.grid
@@ -1046,12 +1094,14 @@ def mask_bounds(built: Built, state: np.ndarray, field_bound: float) -> MaskBoun
     node_sum = float(np.sum(node_weights)) * (n if node_weights.size == 1 else 1)
     volume = p._n_to**2 * 3 * node_sum * pointwise**2
     sums = mask_sums(built, state, source=p)
-    levels = 2 * math.ceil(math.log2(p._n_to)) + 2 * math.ceil(math.log2(max(n, 2)))
-    tau = 3 * 2 * 32 * EPS * levels
-    perturbation = math.sqrt(volume) + tau * math.sqrt(sums.total)
-    reduction = gamma(
-        4 * (math.ceil(math.log2(p._n_to)) + math.ceil(math.log2(max(n, 2)))) + 8
+    levels = math.ceil(math.log2(p._n_to)) + math.ceil(math.log2(max(n, 2)))
+    tau = 2 * 32 * EPS * levels
+    gradient = 2 * c2 * largest + 9 * c3 * largest**2
+    field_norm = p._n_to * math.sqrt(3 * node_sum) * largest
+    perturbation = (
+        math.sqrt(volume) + gradient * tau * field_norm + tau * math.sqrt(sums.total)
     )
+    reduction = gamma(2 * 3 * n * (p._n_to // 2 + 1))
 
     def class_moved(value: float) -> float:
         return (
@@ -1077,16 +1127,9 @@ def mask_bounds(built: Built, state: np.ndarray, field_bound: float) -> MaskBoun
 
 
 NON_VACUOUS = 1e-3
-"""A mask ratio's bound over the ratio, at most, for every ratio the rule carries."""
-
-CARRIED = 1e-3
-"""The least ratio, relative to the largest of the four, whose bound must be under
-:data:`NON_VACUOUS` of it. The statistic is compared as one number against the
-largest ratio's bound, so a ratio far below the largest is held only to that; and a
-class sum ``S`` far below the total has a bound ``2 sqrt(S D)`` relative ``2
-sqrt(D / S)``, which no sup form makes small for every ``S`` (measured: the 9 x 12
-plane's above-band ratio of 1.06e-6 at the launch, 2.8e-3 of it under the steps'
-field bound)."""
+"""A mask ratio's own bound over the ratio, at most, wherever its class sum is not
+zero: asserted at each rung's own state by the reference tests (not by the rule, so
+that a larger field bound fails a test by name rather than every rule of the row)."""
 
 
 def _row_name(built: Built) -> str:
@@ -1105,31 +1148,52 @@ def _observed(built: Built) -> tuple[tuple[str, np.ndarray], ...]:
     )
 
 
-def remaining_bounds(  # noqa: PLR0912 - one branch per statistic family and premise
-    built: Built, field_bound: float
-) -> dict[str, float]:
+def remaining_bounds(built: Built, field_bound: float) -> dict[str, float]:
     """Return every remaining statistic's bound the row asks for, under `field_bound`.
 
     The largest over the states the reference's statistics read (the launch and each
     step's finished state, :func:`crystal_statistics_rows.reference_states`), so that
-    it holds at the launch, the end of the steps and every saved plane. Measured once
+    it holds at the end of the steps and every saved plane; under the launch rung's
+    field bound (no step), which only the launch is compared under, the launch state's
+    alone. Measured once
     per field bound and kept in ``built.readings``. On the plane wave the one column
     is the axis and ``peak_intensity`` is ``peak_power_total`` on the reference: the
-    three take the largest of their forms. The mask's non-vacuity is asserted here,
-    naming the row.
+    three take the largest of their forms. ``mask_shares``'s per-ratio bounds, the
+    largest over the states ratio by ratio, are :func:`remaining_element_bounds`.
+
+    The cache is keyed by the field bound alone: the states are the row's own
+    reference states, themselves cached on `built`, so a key cannot meet other states.
     """
+    return _remaining_bounds(built, field_bound)[0]
+
+
+def remaining_element_bounds(built: Built, field_bound: float) -> dict[str, np.ndarray]:
+    """Return the per-element bounds of the statistics that have them: each of
+    ``mask_shares``'s four ratios held to its own (:func:`mask_bounds`), the largest
+    over the states the reference reads."""
+    return _remaining_bounds(built, field_bound)[1]
+
+
+def _remaining_bounds(  # noqa: PLR0912 - one branch per statistic family and premise
+    built: Built, field_bound: float
+) -> tuple[dict[str, float], dict[str, np.ndarray]]:
     key = f"remaining rows: bounds at {field_bound!r}"
     if key in built.readings:
         return built.readings[key]
     names = set(built.run_request.observation.stats.names)
     where = _row_name(built)
     found: dict[str, float] = {}
+    elements: dict[str, np.ndarray] = {}
 
     def keep(name: str, value: float) -> None:
         if name in names:
             found[name] = max(found.get(name, 0.0), value)
 
-    for label, state in _observed(built):
+    observed = _observed(built)
+    if field_bound == crystal_rows.field_bound(0, built):
+        # The launch rung's field bound: only the launch state is compared under it.
+        observed = observed[:1]
+    for label, state in observed:
         if names & set(TIME_DOMAIN) or "peak_intensity" in names:
             for name, value in time_bounds(built, state, field_bound).items():
                 keep(name, value)
@@ -1158,19 +1222,12 @@ def remaining_bounds(  # noqa: PLR0912 - one branch per statistic family and pre
                     keep(name, value)
         if "mask_shares" in names:
             mask = mask_bounds(built, state, field_bound)
-            parts = (*mask.sums[:3], mask.sums.on_mask)
-            for index, (part, value, bound) in enumerate(
-                zip(parts, mask.values, mask.ratios, strict=True)
-            ):
-                carried = part > 0.0 and value >= CARRIED * float(mask.values.max())
-                assert not carried or bound < NON_VACUOUS * value, (
-                    f"{where}, {label}: mask_shares[{index}]'s bound {bound:.3e} is "
-                    f"not under {NON_VACUOUS:g} of the ratio {value:.3e}: the rule is "
-                    "vacuous"
-                )
+            elements["mask_shares"] = np.maximum(
+                elements.get("mask_shares", mask.ratios), mask.ratios
+            )
             keep("mask_shares", mask.bound)
-    built.readings[key] = found
-    return found
+    built.readings[key] = (found, elements)
+    return found, elements
 
 
 def remaining_rule(built: Built, name: str, field_bound: float) -> Statistic:
@@ -1180,11 +1237,15 @@ def remaining_rule(built: Built, name: str, field_bound: float) -> Statistic:
     :func:`time_bounds`, :func:`real_bounds`, :func:`width_bounds` and
     :func:`mask_bounds`), every other by ``crystal_statistics_rows.statistic_rule``.
     """
-    if name not in SET_3D:
+    if name not in REMAINING:
         return rows.statistic_rule(built, name, field_bound)
     bound = remaining_bounds(built, field_bound)[name]
     assert bound > 0.0, f"{name}: the bound is {bound}, not positive"
-    return Statistic(bound, absolute=True)
+    return Statistic(
+        bound,
+        absolute=True,
+        bounds=remaining_element_bounds(built, field_bound).get(name),
+    )
 
 
 # --- the rows -------------------------------------------------------------------------
@@ -1360,19 +1421,20 @@ def off_mask_row() -> Row:
 def remaining_rows() -> tuple[Row, ...]:
     """Return every remaining statistics row; never part of ``statistics_rows()``."""
     line = crystal_rows.variant("line", "chi2+kerr")
-    plane_wave = tuple(name for name in SET_3D if name not in WIDTHS)
+    plane_wave = tuple(name for name in REMAINING if name not in WIDTHS)
     return (
         _row(
-            rows._asked(dataclasses.replace(line, fine_line=True), SET_3D),
+            rows._asked(dataclasses.replace(line, fine_line=True), REMAINING),
             name="line driver remaining statistics",
             features="driver, chi(2) and Kerr, tilted beam, 64 columns in chunks of 7",
             why="On the crystal line the time-domain, real-space and mask statistics "
             "are the reference's through the driver, its run and its stored last "
             "plane.",
             driver=True,
+            medium=True,
         ),
         _row(
-            rows._asked(crystal_rows.variant("cartesian", "chi2+kerr"), SET_3D),
+            rows._asked(crystal_rows.variant("cartesian", "chi2+kerr"), REMAINING),
             name="cartesian 9x12 remaining statistics",
             features="n_x odd, n_x != n_y, tilted beam on both axes",
             why="On the crystal 9 x 12 plane the remaining statistics are the "
@@ -1380,7 +1442,7 @@ def remaining_rows() -> tuple[Row, ...]:
             medium=True,
         ),
         _row(
-            rows._asked(rows.fine_cartesian(), SET_3D),
+            rows._asked(rows.fine_cartesian(), REMAINING),
             name="cartesian 37x42 driver remaining statistics",
             features="driver, two displaced beams tilted apart, 37 x 42 columns in "
             "chunks of 11, two steps",
@@ -1406,7 +1468,7 @@ def remaining_rows() -> tuple[Row, ...]:
                 crystal_rows.temporal_variant(
                     "line", scheme="split_step", fine_line=True
                 ),
-                SET_3D,
+                REMAINING,
                 monitor=True,
             ),
             name="line temporal split remaining statistics",
@@ -1415,6 +1477,7 @@ def remaining_rows() -> tuple[Row, ...]:
             "statistics are the reference's through the driver.",
             driver=True,
             switch_off=crystal_rows.without_absorber,
+            medium=True,
         ),
         off_mask_row(),
     )
