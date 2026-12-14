@@ -276,6 +276,16 @@ def rung_bound(built: Built, name: str, rung: Rung) -> float:
     return _cached(built, f"bound of {name} at {rung}", make)
 
 
+def invisible(built: Built, name: str) -> float:
+    """Return how far rounding alone may move statistic `name` at the end of the
+    steps, in bounds: the rule's bound with no field movement (its rounding and
+    transform-chain terms, :func:`rows.statistic_rule` at a field bound of 0) over its
+    bound at the steps. A fault invisible only to rounding on a row moves it by less.
+    """
+    zero = rows.statistic_rule(built, name, 0.0).bound
+    return zero / rung_bound(built, name, "steps")
+
+
 def monitor_bound(built: Built) -> float:
     """Return ``monitor_bound`` under the field bound at the end of the steps."""
     return _cached(
@@ -1192,9 +1202,13 @@ class Fault:
     ``structural`` (exactly 0 on every row: `test` must catch it), ``not measurable``
     (no reference emulation; `test` must exist). `paths` are where it shows
     (:data:`Path`); `zero_on` names rows where it is exactly invisible, its patch
-    acting. A fault whose `key` is a statistic but which also has the ``direct``
-    path names the monitor row, reading and floored figure of that path in
-    `direct_on`.
+    acting, and `zero_why` why that zero holds by construction on any platform (the
+    changed quantity multiplies an exact zero, or the change reads the same
+    numbers); `rounding_on` names rows where it is invisible only to rounding (an
+    arithmetic path mathematically unchanged), within :func:`invisible`, and
+    `rounding_why` why. A fault whose `key` is a statistic but which also has the
+    ``direct`` path names the monitor row, reading and floored figure of that path
+    in `direct_on`.
     """
 
     name: str
@@ -1207,6 +1221,9 @@ class Fault:
     paths: tuple[Path, ...] = ("rung",)
     zero_on: tuple[str, ...] = ()
     direct_on: tuple[str, str, int] | None = None
+    zero_why: str = ""
+    rounding_on: tuple[str, ...] = ()
+    rounding_why: str = ""
 
     def direct_reading(self) -> tuple[str, str, int]:
         """Return the row, reading and figure of the fault's ``direct`` path."""
@@ -1244,6 +1261,7 @@ FAULTS: tuple[Fault, ...] = (
         "CrystalStatistics.TheColumnWeightIsReadPerModeNotPerFlatColumn (0 on the "
         "plane wave, w_c = 1 there)",
         zero_on=(PLANE_WAVE,),
+        zero_why="the plane wave's one column weight is exactly 1: the same array",
     ),
     Fault(
         "S2",
@@ -1256,6 +1274,10 @@ FAULTS: tuple[Fault, ...] = (
         "CrystalStatistics.TheEnergyAppliesTheBinWeightsItIsGiven",
         (),
         zero_on=(LINE, PLANE_WAVE),
+        zero_why=(
+            "the zero and Nyquist bins hold exactly 0 at every state of both rows, so "
+            "their weight multiplies an exact zero"
+        ),
     ),
     Fault("S3", "weight 2 dt/n_t", "killed", LINE, "steps energy", 19093767480, ""),
     Fault(
@@ -1333,6 +1355,10 @@ FAULTS: tuple[Fault, ...] = (
         "CrystalStatistics.TheSpectralDensityIsAppliedAtEveryBin",
         (),
         zero_on=(LINE, PLANE_WAVE),
+        zero_why=(
+            "the zero and Nyquist bins hold exactly 0 at every state of both rows, so "
+            "their density multiplies an exact zero"
+        ),
     ),
     Fault(
         "S12",
@@ -1393,6 +1419,11 @@ FAULTS: tuple[Fault, ...] = (
         "CrystalStatistics.TheEvanescentChannelCarriesTwiceTheRate",
         (),
         zero_on=(CUTOFF, LINE),
+        zero_why=(
+            "no in-band sample off M holds content: the cutoff row's 275 capped "
+            "samples hold exact zeros (the mask's), the line has none, so the "
+            "channel's sum is exactly 0 and halving it changes nothing"
+        ),
     ),
     Fault(
         "M1",
@@ -1416,6 +1447,10 @@ FAULTS: tuple[Fault, ...] = (
         "CrystalMonitor.TheEndBinsAreNotDoubled",
         (),
         zero_on=(SPLIT, LINE),
+        zero_why=(
+            "the last bin holds exactly 0 at every state of both rows, so doubling "
+            "it doubles an exact zero"
+        ),
     ),
     Fault(
         "M3",
@@ -1532,6 +1567,10 @@ FAULTS: tuple[Fault, ...] = (
         "the two different",
         (),
         zero_on=(SPLIT, _row("cutoff line temporal split many buckets")),
+        zero_why=(
+            "on both rows the problem's coarse rate is the monitor's, element for "
+            "element, so the share reads the same numbers"
+        ),
     ),
     Fault(
         "Q5",
@@ -1593,6 +1632,10 @@ FAULTS: tuple[Fault, ...] = (
         8707,
         "not claimed on the line collar + temporal split (331)",
         zero_on=(COLLAR,),
+        zero_why=(
+            "no split, and the state holds exact zeros off M, so the mask returns it "
+            "unchanged and the end power reads the same numbers"
+        ),
     ),
     Fault(
         "L2",
@@ -1668,7 +1711,14 @@ FAULTS: tuple[Fault, ...] = (
         525491333,
         "line collar non-uniform 1476040; "
         "CrystalLedger.TwoStepsOfDifferentLengthUseTheirOwn",
-        zero_on=(IN_STAGE,),
+        rounding_on=(IN_STAGE,),
+        rounding_why=(
+            "the uniform schedule's steps are differences of linspace edges, equal "
+            "to rounding only (up to 8.5e-21 m apart, 6.8e-16 relative), so the "
+            "first step's length moves each trapezoid by a rounding: exactly 0 "
+            "under NumPy 2.5.2, the account's sums absorbing it; 2.33e-7 bounds "
+            "under the oldest supported NumPy, and with the launch moved by 1e-15"
+        ),
     ),
     Fault(
         "L10",
@@ -1680,6 +1730,10 @@ FAULTS: tuple[Fault, ...] = (
         "CrystalLedger.ThePowerIsSummedOnTheMaskOnly",
         (),
         zero_on=(IN_STAGE, CUTOFF),
+        zero_why=(
+            "the state holds exact zeros off M on both rows, so the term's part "
+            "there multiplies exact zeros"
+        ),
     ),
     Fault(
         "L11",
@@ -1691,6 +1745,10 @@ FAULTS: tuple[Fault, ...] = (
         "0 where one channel acts in-stage alone; "
         "Crystal.AChannelOfTheAbsorberTermIsItsPart",
         zero_on=(_row("line collar + temporal split"), COLLAR, IN_STAGE),
+        zero_why=(
+            "one channel acts in-stage alone on each row, so the summed term is that "
+            "channel's own"
+        ),
     ),
     Fault(
         "N1",

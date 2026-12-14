@@ -22,8 +22,6 @@ Each row is built, and its unfaulted readings measured, once per module in the
 ``built`` fixture's setup, so that no test's call carries a row's build.
 """
 
-import math
-
 import numpy as np
 import pytest
 
@@ -33,6 +31,21 @@ from bounds import gamma
 from parity_ladder import DETECTION, LEAST_DETECTION, Built, Row
 
 ROWS = {row.id: row for row in rows.statistics_rows()}
+
+PIN = 1e-6
+"""How far a pinned figure may move relatively across library versions. Measured
+with the launch moved by 1e-15 (two seeds): every pinned figure moves by at most
+6.5e-14 relatively, but ``L7`` (915 bounds, a difference of near-equal energies) by
+3.1e-10; ``PIN`` is more than 3000 times that."""
+
+
+def _pinned(found: float, figure: int) -> bool:
+    """Whether `found` is the floored `figure`, within :data:`PIN` either side: an
+    interval, not ``floor``, so that a value a rounding away from an integer cannot
+    flip its floor."""
+    return figure * (1.0 - PIN) <= found < (figure + 1) * (1.0 + PIN)
+
+
 BUILT: dict[str, Built] = {}
 
 
@@ -66,6 +79,14 @@ def _zeros():
         _param(row_id, entry, name=entry.name)
         for entry in faults.FAULTS
         for row_id in entry.zero_on
+    ]
+
+
+def _roundings():
+    return [
+        _param(row_id, entry, name=entry.name)
+        for entry in faults.FAULTS
+        for row_id in entry.rounding_on
     ]
 
 
@@ -103,6 +124,8 @@ def test_the_table_holds_every_fault_once_with_a_class_its_figure_supports():
             # a reading of the monitor's is direct alone; a statistic's is on a rung
             direct = entry.key.startswith("monitor")
             assert direct == (entry.paths == ("direct",)), entry.name
+        assert bool(entry.zero_on) == bool(entry.zero_why), entry.name
+        assert bool(entry.rounding_on) == bool(entry.rounding_why), entry.name
         if "direct" in entry.paths:
             row_id, key, figure = entry.direct_reading()
             assert row_id in ROWS and key.startswith("monitor"), entry.name
@@ -118,7 +141,7 @@ def test_a_fault_moves_its_row_by_the_table_s_figure(entry: faults.Fault, built:
     measured = faults.measure(entry.name, built)
     assert measured.calls > 0
     found = measured.factors[entry.key]
-    assert math.floor(found) == pytest.approx(entry.figure, rel=1e-6), found
+    assert _pinned(found, entry.figure), found
     if entry.kind == "killed":
         assert found > DETECTION
 
@@ -127,6 +150,9 @@ def test_a_fault_moves_its_row_by_the_table_s_figure(entry: faults.Fault, built:
 def test_a_fault_a_row_cannot_see_is_exactly_invisible_there(
     entry: faults.Fault, built: Built
 ):
+    """Bit for bit, on any platform: the fault's change multiplies an exact zero or
+    reads the same numbers there (the entry's ``zero_why``), its patch shown to act.
+    Each held with the launch moved by 1e-15 too (three seeds, measured)."""
     measured = faults.measure(entry.name, built)
     assert measured.calls > 0, "the patch did not act"
     assert measured.factors
@@ -142,6 +168,24 @@ def test_a_fault_a_row_cannot_see_is_exactly_invisible_there(
     assert not moved
 
 
+@pytest.mark.parametrize(("entry", "built"), _roundings(), indirect=["built"])
+def test_a_fault_a_row_sees_only_to_rounding_stays_within_it(
+    entry: faults.Fault, built: Built
+):
+    """A fault whose patch takes another arithmetic path to the same value on a row
+    moves its statistic there by less than rounding alone may
+    (:func:`faults.invisible`), its patch shown to act. ``L9`` on the uniform
+    in-stage row: 0 under NumPy 2.5.2, 2.33e-7 bounds under the oldest supported
+    NumPy and here with the launch moved by 1e-15; the threshold is 0.029 bounds."""
+    measured = faults.measure(entry.name, built)
+    assert measured.calls > 0, "the patch did not act"
+    threshold = faults.invisible(built, entry.key.removeprefix("steps "))
+    # rounding alone sits inside the bound, far under the structural line
+    assert threshold < 1.0
+    moved = {key: value for key, value in measured.factors.items() if value != 0.0}
+    assert all(value < threshold for value in moved.values()), (moved, threshold)
+
+
 @pytest.mark.parametrize(("entry", "built"), _direct(), indirect=["built"])
 def test_a_direct_fault_s_reference_side_is_the_reference_s_monitor(
     entry: faults.Fault, built: Built
@@ -151,7 +195,7 @@ def test_a_direct_fault_s_reference_side_is_the_reference_s_monitor(
     the figure (pinned)."""
     _, key, figure = entry.direct_reading()
     found = faults.measure(entry.name, built).factors[key]
-    assert math.floor(found) == pytest.approx(figure, rel=1e-6), found
+    assert _pinned(found, figure), found
     assert found > DETECTION
     side = faults.direct(entry.name, built)
     monitor = built.run_request.boundary.monitor
@@ -190,7 +234,8 @@ def test_the_transverse_rate_is_read_per_column_on_the_reference(built: Built):
     assert rate[read.mirror] != rate[read.column]
     assert np.count_nonzero(np.any(read.state, axis=(1, 2))) == 1
     assert abs(read.reference - read.hand) <= read.bound
-    assert read.figure() == pytest.approx(faults.TRANSVERSE_COLUMN_FIGURE, rel=1e-6)
+    moved = abs(read.reversed - read.reference) / read.bound
+    assert _pinned(moved, faults.TRANSVERSE_COLUMN_FIGURE), moved
     assert read.figure() > DETECTION
 
 
