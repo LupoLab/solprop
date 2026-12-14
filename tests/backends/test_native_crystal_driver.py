@@ -132,6 +132,35 @@ def _steps_at(built: Built, z: float) -> int:
     return int(index)
 
 
+def _assert_start_powers(
+    built: Built, ours: list[float], theirs: list[float] | tuple[float, ...]
+) -> tuple[float, float]:
+    """Assert the record's start powers, the last finished state's, are the
+    reference's: each within ``K r (2 ||a|| ||d|| + ||d||^2 + tau (||a|| + ||d||)^2)
+    + 2 gamma(n) r K ||a||^2`` (``r`` the channel's in-stage rate, ``||d||`` the
+    state's movement under the steps' field bound); a channel that does not act
+    in-stage is assigned 0.0 on both sides. Returns the rates."""
+    steps = len(rows.reference_states(built).steps)
+    field_bound = crystal_rows.field_bound(steps, built)
+    last = rows.reference_states(built).steps[-1].finished
+    norm, spread = rows._norms(last, field_bound, built)  # pyright: ignore[reportPrivateUsage]
+    tau = crystal_rows.absorber_evaluation(built)
+    rates = rows.in_stage_rates(built.problem)
+    assert len(ours) == 2
+    for channel, rate in enumerate(rates):
+        if rate == 0.0:
+            assert ours[channel] == 0.0 == theirs[channel]
+            continue
+        moved = (
+            rows.K
+            * rate
+            * (2.0 * norm * spread + spread**2 + tau * (norm + spread) ** 2)
+            + 2.0 * gamma(last.size) * rate * rows.K * norm**2
+        )
+        assert abs(ours[channel] - theirs[channel]) <= moved, channel
+    return rates
+
+
 def _account_bound(built: Built) -> float:
     steps = len(rows.reference_states(built).steps)
     field_bound = crystal_rows.field_bound(steps, built)
@@ -143,7 +172,8 @@ def _account_bound(built: Built) -> float:
 
 def test_the_driver_admits_exactly_the_statistics_native_runs():
     """The driver's list and native's own name the same statistics, so that neither
-    admits a statistic the other refuses."""
+    admits a statistic the other refuses. The count is a tripwire: a statistic added
+    to both lists changes it here too, deliberately."""
     assert set(NATIVE_STATISTICS) == set(ADMITTED_CRYSTAL_STATISTICS)
     assert len(NATIVE_STATISTICS) == len(ADMITTED_CRYSTAL_STATISTICS) == 11
 
@@ -160,8 +190,8 @@ def test_each_driver_row_is_the_reference_s_on_native_at_every_rung(row: Row):
     declares them, and native's metadata as :data:`rows.NATIVE_METADATA` states it.
 
     Medium: four rungs of the 64-column line on both backends (seconds)."""
-    checked = dataclasses.replace(row, metadata=rows.NATIVE_METADATA)
-    readings = parity_ladder.check(NativeBackend, checked)
+    assert row.metadata == rows.NATIVE_METADATA
+    readings = parity_ladder.check(NativeBackend, row)
     asked = rows.case_of(row).stats
     compared = {reading.rung for reading in readings}
     for rung in ("run", "last_plane"):
@@ -171,6 +201,21 @@ def test_each_driver_row_is_the_reference_s_on_native_at_every_rung(row: Row):
     built = row.build()
     steps = len(rows.reference_states(built).steps)
     assert row.rungs["run"](built) == crystal_rows.field_bound(steps, built)
+
+
+@pytest.mark.medium
+def test_a_driver_row_s_metadata_is_checked_on_native_alone():
+    """A driver row whose stated metadata native does not report fails native's
+    check by the key, before any rung; the reference's check of the same row reads
+    no metadata and passes.
+
+    Medium: the reference's check runs the launch and steps rungs (about a second)."""
+    row = rows.cut(DRIVER_ROWS[LINE], stats=("energy",), monitor=False)
+    assert row.metadata == rows.NATIVE_METADATA
+    altered = dataclasses.replace(row, metadata={**row.metadata, "rk_march": "other"})
+    with pytest.raises(AssertionError, match="native metadata rk_march"):
+        parity_ladder.check(NativeBackend, altered)
+    parity_ladder.check(NumpyRefBackend, altered)
 
 
 @pytest.mark.medium
@@ -298,28 +343,7 @@ def test_the_account_s_record_is_the_reference_s(which: str):
         assert isinstance(ours[name], float)
         assert abs(ours[name] - theirs[name]) <= bound, name
     assert ours["temporal"] > DETECTION * bound
-    steps = len(rows.reference_states(built).steps)
-    field_bound = crystal_rows.field_bound(steps, built)
-    last = rows.reference_states(built).steps[-1].finished
-    norm, spread = rows._norms(last, field_bound, built)  # pyright: ignore[reportPrivateUsage]
-    tau = crystal_rows.absorber_evaluation(built)
-    rates = rows.in_stage_rates(built.problem)
-    assert len(ours["start_powers"]) == 2
-    for channel, rate in enumerate(rates):
-        if rate == 0.0:
-            assert (
-                ours["start_powers"][channel] == 0.0 == theirs["start_powers"][channel]
-            )
-            continue
-        moved = (
-            rows.K
-            * rate
-            * (2.0 * norm * spread + spread**2 + tau * (norm + spread) ** 2)
-            + 2.0 * gamma(last.size) * rate * rows.K * norm**2
-        )
-        assert abs(ours["start_powers"][channel] - theirs["start_powers"][channel]) <= (
-            moved
-        )
+    rates = _assert_start_powers(built, ours["start_powers"], theirs["start_powers"])
     assert (which == "in-stage") == any(rate > 0.0 for rate in rates)
     without = tuple(name for name in case.stats if name != "absorbed_energy")
     assert without
@@ -327,17 +351,29 @@ def test_the_account_s_record_is_the_reference_s(which: str):
     assert "absorbed_energy" not in execution
 
 
-def test_the_record_is_the_workspace_s_account_after_each_run_that_keeps_it():
+@pytest.mark.medium
+@pytest.mark.parametrize(
+    ("name", "claimed"),
+    [
+        ("cutoff line temporal split", "mask_after_split"),
+        ("line collar + temporal split", "node_collar"),
+    ],
+)
+def test_the_record_is_the_workspace_s_account_after_each_run_that_keeps_it(
+    name: str, claimed: str
+):
     """On a backend built directly: no record before a run; after a run that keeps
-    the account, the workspace's numbers exactly, each under its own key, the mask's
-    part beside the temporal channel the reference's within the account bound and
-    more than 100 bounds (the cutoff line's off-mask removal, where the rows' driver
-    split leaves it under one bound); after a run on the same backend that does not
-    ask for the account, no record."""
+    the account, the workspace's numbers exactly, each under its own key, and the
+    reference's ledger: each energy within the account bound, the start powers
+    within their bound (:func:`_assert_start_powers`); after a run on the same
+    backend that does not ask for the account, no record. Each row claims one entry
+    the driver's rows leave at zero or under one bound, more than 100 bounds here:
+    the cutoff line's off-mask removal (``mask_after_split``), and the node collar's
+    channel and in-stage start power beside the split.
+
+    Medium: two runs on each backend (about a second)."""
     (row,) = (
-        one
-        for one in rows.statistics_rows()
-        if one.id == "crystal cutoff line temporal split statistics"
+        one for one in rows.statistics_rows() if one.id == f"crystal {name} statistics"
     )
     built = rows.cut(row, stats=rows.LEDGER, monitor=False).build()
     problem = built.problem
@@ -348,8 +384,8 @@ def test_the_record_is_the_workspace_s_account_after_each_run_that_keeps_it():
         run(native, problem, request)
         record = native.metadata()["absorbed_energy"]
         account = native._workspace.crystal_account()  # pyright: ignore[reportPrivateUsage]
-        for name in ("node_collar", "temporal", "mask_after_split"):
-            assert record[name] == account[name], name
+        for entry in ("node_collar", "temporal", "mask_after_split"):
+            assert record[entry] == account[entry], entry
         assert record["start_powers"] == list(account["start_powers"])
         assert record["interpolated"] is False
         native.bind_crystal_statistics(mask_warning=None)
@@ -365,10 +401,11 @@ def test_the_record_is_the_workspace_s_account_after_each_run_that_keeps_it():
         reference.close()
     assert ledger is not None
     bound = _account_bound(built)
-    assert abs(record["mask_after_split"] - ledger.mask_after_split) <= bound
-    assert record["mask_after_split"] > 100.0 * bound, (
-        record["mask_after_split"] / bound
-    )
+    for entry in ("node_collar", "temporal", "mask_after_split"):
+        assert abs(record[entry] - getattr(ledger, entry)) <= bound, entry
+    assert record[claimed] > 100.0 * bound, record[claimed] / bound
+    rates = _assert_start_powers(built, record["start_powers"], ledger.start_powers)
+    assert (claimed == "node_collar") == (rates[0] > 0.0)
 
 
 def _native_record(case: Any) -> dict[str, Any]:

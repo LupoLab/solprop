@@ -159,7 +159,8 @@ class Row:
     is known to disagree by more than the row's own budget). ``source_z`` is where the
     source is evaluated, m.
     ``metadata`` is what the native backend's ``metadata()`` must report (a callable
-    value is a predicate on it); ``expect`` maps a dotted path into the built row
+    value is a predicate on it; not read when the class under check is the
+    reference); ``expect`` maps a dotted path into the built row
     (``"problem.transform.n_nodes"``; a method is called, ``""`` is the row itself) to
     what it must be; ``quiet`` holds the warning filters the row's run needs.
     ``slow`` puts a row in the slow tier by cost (``docs/dev/testing.md`` section 2):
@@ -762,7 +763,9 @@ def _check(native_class: type, row: Row) -> list[Reading]:
     _matches(
         {path: _resolve(built, path) for path in row.expect}, row.expect, "built row"
     )
-    if row.metadata:
+    # The expectation is native's: the reference reports none of its keys, and a
+    # check of the reference against itself has no native metadata to compare.
+    if row.metadata and not issubclass(native_class, NumpyRefBackend):
         backend = _backend(native_class, built)
         try:
             metadata = backend.metadata()

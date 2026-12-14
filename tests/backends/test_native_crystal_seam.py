@@ -1101,7 +1101,7 @@ def test_a_transposed_field_map_or_tensor_is_refused_by_validate():
 
 
 def _plain(request: RunRequest) -> RunRequest:
-    """`request` without statistics or a monitor, which the lowering refuses today."""
+    """`request` without statistics or a monitor."""
     request = _observation(request, stats=StatsSpec())
     return dataclasses.replace(
         request, boundary=dataclasses.replace(request.boundary, monitor=None)
@@ -1279,7 +1279,7 @@ def test_a_crystal_plan_is_lowered_on_its_own_route(kind: str):
     )
     assert (values["n_pol"], values["n_omega"]) == (2, n_omega)
     # The lowered values build a plan of each statistic the route evaluates.
-    for name in crystal_statistics_rows.SET_3C:
+    for name in crystal_statistics_rows.COMPARED_STATISTICS:
         plan = _core.StatisticsPlan(
             dict(values, outputs=[statistics.STATISTIC_IDS[name]])
         )
@@ -1310,7 +1310,7 @@ def test_each_crystal_statistic_packs_at_its_catalogued_shape(kind: str):
         "analytic_flux": (),
         "absorbed_energy": (2,),
     }
-    assert set(expected) == set(crystal_statistics_rows.SET_3C)
+    assert set(expected) == set(crystal_statistics_rows.COMPARED_STATISTICS)
     for name, shape in expected.items():
         found = statistics._shape(problem, name, spec.n_windows, values)  # pyright: ignore[reportPrivateUsage]
         assert found == shape, name
@@ -1368,7 +1368,7 @@ def test_every_other_statistic_id_is_refused_by_its_name_on_the_crystal_route():
     others = [
         name
         for name in statistics.STATISTIC_IDS
-        if name not in crystal_statistics_rows.SET_3C
+        if name not in crystal_statistics_rows.COMPARED_STATISTICS
     ]
     assert len(others) == len(statistics.STATISTIC_IDS) - 11 == 34
     for name in others:

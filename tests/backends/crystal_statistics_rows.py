@@ -14,7 +14,7 @@ keeps its switch-off and its field bound (``crystal_rows.field_bound`` at the
 row's own step count), and adds a request. They are not part of
 ``crystal_rows.rows()``, so that no test parametrised over the field rows sees them.
 
-**The statistics** (:data:`SET_3C`): the whole-plane spectral sums
+**The statistics** (:data:`COMPARED_STATISTICS`): the whole-plane spectral sums
 (:data:`WHOLE_PLANE`), ``analytic_flux`` and ``absorbed_energy``. Each is compared
 absolutely, with the bound :func:`statistic_rule` derives from the rung's field
 bound before any run; its derivation is in that function's docstring.
@@ -80,7 +80,7 @@ WHOLE_PLANE = (
 )
 """The whole-plane statistics: spectral sums of ``|a|^2`` on the stored grid."""
 
-SET_3C = (*WHOLE_PLANE, "analytic_flux", "absorbed_energy")
+COMPARED_STATISTICS = (*WHOLE_PLANE, "analytic_flux", "absorbed_energy")
 """Every statistic the rows compare."""
 
 
@@ -791,10 +791,9 @@ NATIVE_METADATA = {
 }
 """What the native backend's ``metadata()`` reports on a driver's row
 (``Row.metadata``): on a grid with columns the crystal route's transverse transforms
-are Kokkos-FFT plans, and native's Runge-Kutta march steps the run. Not set on the rows
-themselves: the reference-only ladder check reads ``numpy_ref``'s metadata, which has
-none of these keys; native's check of a driver's row states it
-(``dataclasses.replace(row, metadata=NATIVE_METADATA)``)."""
+are Kokkos-FFT plans, and native's Runge-Kutta march steps the run. The ladder reads
+it for native alone (``parity_ladder.check`` of the reference against itself skips
+it)."""
 
 
 def case_of(row: Row) -> CrystalVariant:
@@ -919,6 +918,7 @@ def statistics_row(
         expect={"": premises},
         unguarded={"launch": LAUNCH_UNGUARDED}
         | ({"run": DRIVER_UNGUARDED, "last_plane": DRIVER_UNGUARDED} if driver else {}),
+        metadata=NATIVE_METADATA if driver else {},
         metric="peak",
         medium=medium,
         every_statistic=statistic_rule,
@@ -953,7 +953,7 @@ def statistics_rows() -> tuple[Row, ...]:
     quadratic, absorbers = crystal_rows.without_quadratic, crystal_rows.without_absorber
     return (
         statistics_row(
-            _asked(line, SET_3C),
+            _asked(line, COMPARED_STATISTICS),
             name="line statistics",
             features="chi(2) and Kerr, tilted beam, phased branches, node chunk 7",
             why="On the crystal line every whole-plane statistic, analytic_flux and "
@@ -961,7 +961,11 @@ def statistics_rows() -> tuple[Row, ...]:
             switch_off=quadratic,
         ),
         statistics_row(
-            _asked(dataclasses.replace(line, fine_line=True), SET_3C, monitor=True),
+            _asked(
+                dataclasses.replace(line, fine_line=True),
+                COMPARED_STATISTICS,
+                monitor=True,
+            ),
             name="line driver statistics",
             features="driver, chi(2) and Kerr, tilted beam, 64 columns in chunks of 7",
             why="On the crystal line every statistic is the reference's through the "
@@ -970,7 +974,7 @@ def statistics_rows() -> tuple[Row, ...]:
             driver=True,
         ),
         statistics_row(
-            _asked(crystal_rows.variant("cartesian", "chi2+kerr"), SET_3C),
+            _asked(crystal_rows.variant("cartesian", "chi2+kerr"), COMPARED_STATISTICS),
             name="cartesian 9x12 statistics",
             features="n_x != n_y, tilted beam on both axes",
             why="On the crystal 9 x 12 plane every statistic is the reference's, the "
@@ -980,7 +984,8 @@ def statistics_rows() -> tuple[Row, ...]:
         ),
         statistics_row(
             _asked(
-                crystal_rows.variant("plane_wave", "chi2+kerr", oversampling=4), SET_3C
+                crystal_rows.variant("plane_wave", "chi2+kerr", oversampling=4),
+                COMPARED_STATISTICS,
             ),
             name="plane wave statistics n_to/n_t 4",
             features="n_to/n_t = 4, one column of weight 1",
@@ -990,7 +995,8 @@ def statistics_rows() -> tuple[Row, ...]:
         ),
         statistics_row(
             _asked(
-                crystal_rows.variant("line", "chi2", loss=crystal_rows.LOSS), SET_3C
+                crystal_rows.variant("line", "chi2", loss=crystal_rows.LOSS),
+                COMPARED_STATISTICS,
             ),
             name="line Re D statistics",
             features="spectral power rate in D",
@@ -999,7 +1005,7 @@ def statistics_rows() -> tuple[Row, ...]:
             switch_off=quadratic,
         ),
         statistics_row(
-            _asked(collar("line"), SET_3C),
+            _asked(collar("line"), COMPARED_STATISTICS),
             name="line collar statistics",
             features="node collar, transverse ramp",
             why="On the crystal line the transverse channel of absorbed_power and the "
@@ -1007,7 +1013,7 @@ def statistics_rows() -> tuple[Row, ...]:
             switch_off=absorbers,
         ),
         statistics_row(
-            _asked(collar("cartesian"), SET_3C),
+            _asked(collar("cartesian"), COMPARED_STATISTICS),
             name="cartesian 20x22 collar statistics",
             features="node collar on two axes, n_x != n_y",
             why="On the crystal 20 x 22 plane the transverse ramp on both axes and the "
@@ -1016,7 +1022,7 @@ def statistics_rows() -> tuple[Row, ...]:
             medium=True,
         ),
         statistics_row(
-            _asked(temporal_line("line"), SET_3C),
+            _asked(temporal_line("line"), COMPARED_STATISTICS),
             name="line temporal in-stage statistics",
             features="temporal absorber in-stage",
             why="On the crystal line the in-stage temporal account is the reference's.",
@@ -1041,7 +1047,7 @@ def statistics_rows() -> tuple[Row, ...]:
         statistics_row(
             _asked(
                 temporal_line("line", scheme="split_step", fine_line=True),
-                SET_3C,
+                COMPARED_STATISTICS,
                 monitor=True,
             ),
             name="line temporal split statistics",
@@ -1053,7 +1059,9 @@ def statistics_rows() -> tuple[Row, ...]:
         ),
         statistics_row(
             _asked(
-                temporal_line("cartesian", scheme="split_step"), SET_3C, monitor=True
+                temporal_line("cartesian", scheme="split_step"),
+                COMPARED_STATISTICS,
+                monitor=True,
             ),
             name="cartesian 9x12 temporal split statistics",
             features="temporal absorber split, monitor, n_x != n_y",
@@ -1070,7 +1078,7 @@ def statistics_rows() -> tuple[Row, ...]:
                     delay=TEMPORAL_DELAY,
                     scheme="split_step",
                 ),
-                SET_3C,
+                COMPARED_STATISTICS,
                 monitor=True,
             ),
             name="line collar + temporal split statistics",

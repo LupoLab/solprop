@@ -322,7 +322,7 @@ def test_the_session_s_own_check_admits_every_statistic_of_the_route(kind: Cryst
     reads as no modal run and a line as no spatial one."""
     problem, _ = make_crystal_problem(kind)
     spec = StatsSpec(
-        names=crystal_statistics_rows.SET_3C,
+        names=crystal_statistics_rows.COMPARED_STATISTICS,
         energy_windows=np.asarray(crystal_statistics_rows.WINDOWS),
         spectral_regions=np.asarray(crystal_statistics_rows.REGIONS),
     )
