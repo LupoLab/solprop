@@ -543,11 +543,12 @@ def test_the_metadata_names_the_transform_provider_it_used(kind: CrystalKind):
         )
 
 
+@pytest.mark.gpu
 def test_a_device_build_refuses_the_route_for_a_user():
     """A device build refuses the crystal route by name, in the user's terms, before
     anything is allocated; a CPU build runs it (every other test here)."""
     if not _on_device():
-        pytest.skip("a CPU build runs the crystal route")
+        pytest.skip("the installed solprop-native build has no accelerator backend")
     with pytest.raises(BackendError, match="does not run a device build"):
         _run(_simulation(_case(LINE), "native"))
 
