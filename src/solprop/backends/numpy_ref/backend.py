@@ -486,6 +486,19 @@ class NumpyRefBackend:
         self._check_open()
         self._workspace.bind_crystal_statistics(mask_warning=mask_warning)
 
+    def forget_crystal_statistics(self) -> None:
+        """Forget the crystal statistics' binding and its level.
+
+        As before :meth:`bind_crystal_statistics`:
+        :meth:`NumpyWorkspace.forget_crystal_statistics
+        <solprop.backends.numpy_ref.workspace.NumpyWorkspace.forget_crystal_statistics>`
+        on this backend's workspace, which a session also calls at its close:
+        :func:`solprop.driver.run.run_problem` calls it when a session fails to start,
+        so that a level bound for that run never serves another. Binding ``None`` is
+        not the same: it leaves the statistics bound. Harmless on a closed backend.
+        """
+        self._workspace.forget_crystal_statistics()
+
     def timing_probe(self, start: Start) -> TimingProbe:
         """Load a start and return single trials of this run's march from it.
 

@@ -32,6 +32,7 @@ import warnings
 from functools import partial
 from typing import Any
 
+import h5py
 import numpy as np
 import pytest
 
@@ -43,13 +44,14 @@ from backends.crystal_cases import MASK_LEVEL, flat_window
 from backends.spatial_cases import make_problem
 from bounds import gamma
 from parity_ladder import DETECTION, Built, Row
-from sessions.runs import load_native, run
+from sessions.runs import launched, load_native, run
 from solprop.backends.crystal_statistics import (
     MaskShares,
     mask_share_ratios,
     warn_mask_share,
 )
 from solprop.backends.numpy_ref import NumpyRefBackend
+from solprop.backends.numpy_ref.crystal_pass import CrystalPass
 from solprop.exceptions import BackendError, DriverError
 from solprop.grid import FieldGrid, FreeGrid
 from solprop.monitor import BoundaryWarning
@@ -353,7 +355,8 @@ def test_the_warning_alone_evaluates_the_diagnostic_and_delivers_no_statistic(
     warning, ``mask_shares`` in no plane's statistics, the other statistics bit for
     bit those of the run without a level (native's under ESTIMATE plans and no stored
     wisdom); on native one mask pass a plane."""
-    _pin_plans(monkeypatch)
+    if backend_class is NativeBackend:
+        _pin_plans(monkeypatch)
     built, request = _off_mask(names)
     plain = run(
         _bound(backend_class, built, request, None), built.problem, request, owns=True
@@ -400,7 +403,19 @@ def test_a_level_and_no_statistic_at_all_still_diagnoses(
 
 
 @pytest.mark.parametrize("backend_class", BACKENDS)
-def test_no_level_and_no_name_runs_no_mask_pass(backend_class: type):
+def test_no_level_and_no_name_runs_no_mask_pass(
+    backend_class: type, monkeypatch: pytest.MonkeyPatch
+):
+    """No level and no ``mask_shares``: the reference's pass is never called, and
+    native's mask count stays 0."""
+    calls: list[int] = []
+    original = CrystalPass.mask_shares
+
+    def spy(self: CrystalPass, lab: np.ndarray) -> Any:
+        calls.append(1)
+        return original(self, lab)
+
+    monkeypatch.setattr(CrystalPass, "mask_shares", spy)
     built, request = _off_mask(("energy",))
     backend = _bound(backend_class, built, request, None)
     try:
@@ -408,6 +423,8 @@ def test_no_level_and_no_name_runs_no_mask_pass(backend_class: type):
         assert len(result.observations) >= 2
         if backend_class is NativeBackend:
             assert _testing.crystal_pass_counts(backend._workspace) == (0, 0)  # pyright: ignore[reportPrivateUsage]
+        else:
+            assert calls == []
     finally:
         backend.close()
 
@@ -431,30 +448,35 @@ def test_a_second_run_on_one_backend_warns_again(
         backend.close()
 
 
-def test_a_level_bound_after_the_session_starts_is_refused_by_name():
-    """Native plans its statistics as its session starts: a level bound after that,
-    with ``mask_shares`` not asked, would warn at no plane, and is refused by name at
-    the session's first advance."""
+def test_a_level_bound_while_a_session_runs_without_mask_shares_is_refused():
+    """Native plans its statistics as its session starts: a level bound while it
+    runs, its plan holding no ``mask_shares``, would warn at no plane, and the bind
+    refuses it by name. The driver binds before the session starts."""
     built, request = _off_mask(("energy",))
     native = _bound(NativeBackend, built, request, None)
+    refusals: list[str] = []
 
     def bind_late(session: Any, batch: Any) -> None:
         del session, batch
-        native.bind_crystal_statistics(mask_warning=MASK_LEVEL)
+        with pytest.raises(BackendError, match=r"mask_warning = 0\.1063") as refused:
+            native.bind_crystal_statistics(mask_warning=MASK_LEVEL)
+        refusals.append(str(refused.value))
 
     try:
-        with pytest.raises(BackendError, match=r"mask_warning = 0\.1063"):
-            run(native, built.problem, request, between=bind_late)
+        run(native, built.problem, request, between=bind_late)
+        assert refusals
+        assert all("bind it before the session starts" in one for one in refusals)
+        # The refused bind left the run's own binding (no level) as it was.
+        assert native._crystal_mask_warning is None  # pyright: ignore[reportPrivateUsage]
     finally:
         native.close()
 
 
-def test_a_level_bound_after_the_session_starts_warns_where_mask_shares_is_asked(
+def test_a_level_bound_while_a_session_runs_warns_where_mask_shares_is_asked(
     caplog: pytest.LogCaptureFixture,
 ):
-    """The driver's order: the session first, then the level. With ``mask_shares``
-    asked the plan already holds the diagnostic, and the level is read at each
-    plane."""
+    """With ``mask_shares`` asked the plan already holds the diagnostic: a level bound
+    while the session runs is read at each later plane."""
     built, request = _off_mask(("energy", "mask_shares"))
     native = _bound(NativeBackend, built, request, None)
 
@@ -470,23 +492,77 @@ def test_a_level_bound_after_the_session_starts_warns_where_mask_shares_is_asked
         native.close()
 
 
-@pytest.mark.parametrize("backend", ["native", "numpy_ref"])
-def test_the_driver_hands_its_level_to_native(backend, tmp_path, caplog, monkeypatch):
-    """Through ``Simulation.from_crystal`` on the plane wave: native is bound with the
-    stated level and its session hands the diagnostic to the warning at every plane.
-    ``make_crystal_simulation`` refuses the cutoff configuration, so no driver-built
-    run has polarisation off the mask; here every in-band sample of the one column
-    is on the mask, so the in-band sum off it adds no term and the share off the mask
-    is exactly 0, and the run is silent on both backends."""
-    from driver.test_crystal_simulation import _native, _simulation  # noqa: PLC0415
+@pytest.mark.parametrize("backend_class", BACKENDS)
+def test_a_non_finite_state_raises_backend_error_on_both_backends(backend_class: type):
+    """A launch carrying NaN: the launch plane's ``mask_shares`` raises
+    ``BackendError`` on both backends, the reference refusing the state before its
+    reductions, native its class sums, which are not finite."""
+    built, request = _off_mask(("mask_shares",))
+    state = np.array(remaining.off_mask_state())
+    # At the state's largest sample, which is active and loaded as given.
+    state.flat[int(np.argmax(np.abs(state)))] = complex(math.nan, 0.0)
+    backend = _bound(backend_class, built, request, None)
+    expected = (
+        "mask diagnostic is not finite"
+        if backend_class is NativeBackend
+        else "need a finite state"
+    )
+    try:
+        with (
+            pytest.raises(BackendError, match=expected),
+            launched(backend, built.problem, request, field=state),
+        ):
+            pass
+    finally:
+        backend.close()
 
-    bound: list[float | None] = []
+
+# --- through the driver ---------------------------------------------------------------
+
+LINE_STATISTICS = ("energy", "branch_energy", "energy_window")
+"""A driver line run's statistics without ``mask_shares``."""
+
+
+def _driver_line(level: float | None, names: tuple[str, ...] = LINE_STATISTICS):
+    """A native line run built through ``Simulation.from_crystal``."""
+    from driver.test_crystal_simulation import (  # noqa: PLC0415
+        _native,
+        _native_stats,
+        _simulation,
+    )
+
+    return _simulation(
+        "line", settings=_native(stats=_native_stats(*names)), mask_warning=level
+    )
+
+
+def _quiet_run(simulation: Any, path: Any) -> None:
+    with warnings.catch_warnings():
+        # The line's launch loses to the temporal collar what its run reports.
+        warnings.simplefilter("ignore", BoundaryWarning)
+        simulation.run(path, progress="none")
+
+
+def _file_statistics(path: Any) -> dict[str, np.ndarray]:
+    with h5py.File(path, "r") as file:
+        group: Any = file["stats"]
+        return {name: np.asarray(group[name][()]) for name in group}
+
+
+def test_the_driver_hands_its_level_to_native(tmp_path, caplog, monkeypatch):
+    """Through ``Simulation.from_crystal`` on a line: native is bound with the stated
+    level, before its session starts, and the session hands the diagnostic to the
+    warning at every plane. ``make_crystal_simulation`` refuses the cutoff
+    configuration, so no driver-built run has a share off the mask near a level: the
+    line's is far below 1e-3, and the run is silent."""
+    bound: list[tuple[float | None, bool | None]] = []
     seen: list[float] = []
     original_bind = NativeBackend.bind_crystal_statistics
     original_warn = warn_mask_share
 
     def bind(self: Any, *, mask_warning: float | None) -> None:
-        bound.append(mask_warning)
+        # No session runs at the bind: none has planned its statistics yet.
+        bound.append((mask_warning, self._crystal_mask_planned))
         original_bind(self, mask_warning=mask_warning)
 
     def warn(shares: np.ndarray, level: float | None, *, z: float) -> bool:
@@ -496,34 +572,152 @@ def test_the_driver_hands_its_level_to_native(backend, tmp_path, caplog, monkeyp
 
     monkeypatch.setattr(NativeBackend, "bind_crystal_statistics", bind)
     monkeypatch.setattr(native_session, "warn_mask_share", warn)
-    simulation = _simulation(settings=_native(backend=backend), mask_warning=1e-3)
-    with caplog.at_level(logging.WARNING, logger=WARNINGS), warnings.catch_warnings():
-        # The plane wave's launch loses to the temporal collar what its run reports.
-        warnings.simplefilter("ignore", BoundaryWarning)
-        simulation.run(tmp_path / "run.h5", progress="none")
+    with caplog.at_level(logging.WARNING, logger=WARNINGS):
+        _quiet_run(
+            _driver_line(1e-3, (*LINE_STATISTICS, "mask_shares")), tmp_path / "a.h5"
+        )
+    assert bound == [(1e-3, None)]
+    assert len(seen) >= 2
+    assert all(share < 1e-3 for share in seen)
     assert _warnings(caplog) == []
-    if backend == "native":
-        assert bound == [1e-3]
-        assert len(seen) >= 2
-        assert all(share == 0.0 for share in seen)
 
 
-def test_the_driver_refuses_a_level_native_cannot_plan():
-    """The driver binds the level once native's session has planned its statistics:
-    with ``mask_shares`` not among them the level would reach no plane, so the
-    constructor refuses it by name, before any table is built."""
+def test_a_driver_level_without_mask_shares_diagnoses_for_the_warning_alone(
+    tmp_path, monkeypatch
+):
+    """A driver-built native line run with a level and statistics without
+    ``mask_shares``: one mask pass at every observed plane, no ``mask_shares`` in
+    the file, and every other statistic bit for bit the run's without a level (both
+    plan variables pinned: ESTIMATE plans, calibration off, no stored wisdom)."""
+    _pin_plans(monkeypatch)
+    passes: list[int] = []
+    original_close = NativeBackend.close
+
+    def close(self: Any) -> None:
+        if not self._closed:
+            passes.append(_testing.crystal_pass_counts(self._workspace)[1])
+        original_close(self)
+
+    monkeypatch.setattr(NativeBackend, "close", close)
+    files = {}
+    for level in (None, MASK_LEVEL):
+        path = tmp_path / f"{level}.h5"
+        _quiet_run(_driver_line(level), path)
+        files[level] = _file_statistics(path)
+    plain, warned = files[None], files[MASK_LEVEL]
+    assert set(plain) == set(warned) == set(LINE_STATISTICS)
+    for name in LINE_STATISTICS:
+        assert np.array_equal(plain[name], warned[name]), name
+    planes = len(plain["energy"])
+    assert planes >= 2
+    assert passes == [0, planes]
+
+
+def test_the_scan_probe_binds_its_level_before_its_session(monkeypatch):
+    """The scan's memory probe binds as the run does: its native session plans the
+    diagnostic for the level, takes one pass at the launch plane, delivers no
+    ``mask_shares``, and its other launch statistics are bit for bit the probe's
+    without a level (both plan variables pinned)."""
+    from solprop.backends.registry import select  # noqa: PLC0415
+    from solprop.driver import _scan_run  # noqa: PLC0415
+    from solprop.driver.routes import crystal as crystal_route  # noqa: PLC0415
+    from solprop.driver.run import _crystal_binding  # noqa: PLC0415
+
+    _pin_plans(monkeypatch)
+    launches = {}
+    for level in (None, MASK_LEVEL):
+        simulation = _driver_line(level)
+        problem = simulation.translate()
+        backend: Any = select(
+            "native",
+            problem,
+            simulation.run_request(),
+            grid=simulation.grid,
+            modes=simulation.modes,
+            profiles=simulation.profiles,
+            options=simulation.settings.execution_options(),
+        )
+        try:
+            assert simulation.crystal is not None
+            bind_level = _crystal_binding(
+                problem,
+                backend,
+                backend.request.observation.stats,
+                simulation.metadata(),
+                **crystal_route.run_options(simulation.crystal),
+            )
+            launches[level] = _scan_run.launch_statistics(backend, problem, bind_level)
+            assert _testing.crystal_pass_counts(backend._workspace)[1] == (  # pyright: ignore[reportPrivateUsage]
+                0 if level is None else 1
+            )
+            assert not backend._crystal_statistics_bound  # pyright: ignore[reportPrivateUsage]
+        finally:
+            backend.close()
+    plain, warned = launches[None], launches[MASK_LEVEL]
+    assert set(plain) == set(warned) == set(LINE_STATISTICS)
+    for name in LINE_STATISTICS:
+        assert np.array_equal(plain[name], warned[name]), name
+
+
+def _session_fails(*_args: Any, **_kwargs: Any) -> Any:
+    msg = "the session failed to start"
+    raise RuntimeError(msg)
+
+
+@pytest.mark.parametrize("level", [None, MASK_LEVEL], ids=["no level", "level"])
+def test_a_probe_whose_session_fails_to_start_leaves_no_level_bound(
+    level: float | None, monkeypatch: pytest.MonkeyPatch
+):
+    """The scan's probe binds before its session starts: a start that fails forgets
+    the binding, as the run does, and the failure is the start's own."""
+    from solprop.driver import _scan_run  # noqa: PLC0415
+
+    built, request = _off_mask(("energy",))
+    native: Any = NativeBackend(
+        built.problem, request, grid=built.grid, options=built.options
+    )
+    bind_level = None
+    if level is not None:
+        bind_level = partial(native.bind_crystal_statistics, mask_warning=level)
+    monkeypatch.setattr(_scan_run, "start_session", _session_fails)
+    try:
+        with pytest.raises(RuntimeError, match="the session failed to start"):
+            _scan_run.launch_statistics(native, built.problem, bind_level)
+        assert not native._crystal_statistics_bound
+        assert native._crystal_mask_warning is None
+    finally:
+        native.close()
+
+
+def test_native_takes_a_stated_level_through_the_driver():
+    """Native takes a level: its backend binds a finite level outside a session; the
+    constructor admits a level with the native statistics and with statistics without
+    ``mask_shares``; a level beside a weighted controller is refused for the weights
+    alone; and native settings assigned to a simulation that states a level are
+    admitted."""
     from driver.test_crystal_simulation import (  # noqa: PLC0415
-        _assert_native_refusal,
+        _WEIGHTED,
         _native,
         _native_stats,
         _simulation,
     )
 
+    built, request = _off_mask(("energy",))
+    native = _bound(NativeBackend, built, request, 1e-3)
+    try:
+        assert native._crystal_mask_warning == 1e-3  # pyright: ignore[reportPrivateUsage]
+    finally:
+        native.close()
+    for settings in (_native(), _native(stats=_native_stats("energy"))):
+        simulation = _simulation(settings=settings, mask_warning=1e-3)
+        assert simulation.settings.backend == "native"
     with pytest.raises(DriverError) as refused:
-        _simulation(settings=_native(stats=_native_stats("energy")), mask_warning=1e-3)
-    _assert_native_refusal(
-        refused, "mask_warning = 0.001", "statistics without mask_shares"
-    )
+        _simulation(settings=_native(**_WEIGHTED), mask_warning=1e-3)
+    assert "weight" in str(refused.value)
+    assert "mask_warning" not in str(refused.value)
+    stated = _simulation("line", settings=_native(backend="numpy_ref"))
+    stated.settings = _native()
+    assert stated.settings.backend == "native"
 
 
 # --- the field ------------------------------------------------------------------------
@@ -532,7 +726,10 @@ def test_the_driver_refuses_a_level_native_cannot_plan():
 def _pin_plans(monkeypatch: pytest.MonkeyPatch) -> None:
     """Pin native's FFT plans (ESTIMATE, set before any workspace is built), or skip
     by name where stored wisdom could be loaded: two native runs round alike only
-    under the same plans. The suite's conftest sets ``SOLPROP_CALIBRATION=off``."""
+    under the same plans. Both plan variables are pinned here: ``SOLPROP_FFTW_PLAN``
+    and ``SOLPROP_CALIBRATION=off`` (the suite's conftest sets the latter only as a
+    default). No CI lane names ``SOLPROP_FFTW_WISDOM``, so the skip is local only."""
+    monkeypatch.setenv("SOLPROP_CALIBRATION", "off")
     monkeypatch.setenv("SOLPROP_FFTW_PLAN", "estimate")
     stored = wisdom.wisdom_file()
     if stored is not None:

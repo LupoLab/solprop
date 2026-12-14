@@ -21,9 +21,9 @@ exactly zero, with no far-field tables formed.
 
 **The refusals** (section 11). A statistic of the route that native does not evaluate
 yet is refused by name where the request is lowered; a statistic outside the route's
-set is refused natively by the plan's own check. A mask-share warning level is refused
-by name (it needs ``mask_shares``); no level is bound, and a session's close forgets
-the binding.
+set is refused natively by the plan's own check. Binding no level is accepted, and a
+session's close forgets the binding; a binding is refused on another route and on a
+closed backend. The mask-share warning level is test_native_crystal_mask's.
 """
 
 import dataclasses
@@ -205,8 +205,14 @@ def test_binding_no_warning_is_accepted_and_the_session_s_close_forgets_it():
         # A run's session, closed at its end, forgets it, as the reference's does.
         run(native, problem, request)
         assert not native._crystal_statistics_bound  # pyright: ignore[reportPrivateUsage]
+        # Forgetting by hand does the same, and binding None is not forgetting.
+        native.bind_crystal_statistics(mask_warning=None)
+        native.forget_crystal_statistics()
+        assert not native._crystal_statistics_bound  # pyright: ignore[reportPrivateUsage]
     finally:
         native.close()
+    # Harmless on a closed backend.
+    native.forget_crystal_statistics()
 
 
 def test_binding_is_refused_on_another_route_and_on_a_closed_backend():

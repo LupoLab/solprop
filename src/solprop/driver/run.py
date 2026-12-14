@@ -425,15 +425,15 @@ def run_problem(
         level must be the one the record states (``None`` for ``None``; left out,
         only beside a record that states none), so that the file never records a
         level the run did not use. It is checked before anything of the run starts,
-        reaches the backend's ``bind_crystal_statistics`` once the session exists,
-        and is forgotten when the session closes, whether the run ends, stops or
-        raises. A stated level takes the mask diagnostic at every saved
-        plane, whether or not ``mask_shares`` is among the statistics: one more pass
-        of the quadratic source on the fine grid per plane, about 30 times the cost
-        of ``energy`` (measured 2.6 ms against 0.09 ms per plane on 16 x 8 columns
-        with 256 time samples); ``None`` takes it only for ``mask_shares``. On the
-        plane wave the off-mask ratio is identically 0 (its one column admits the
-        whole active band), so the warning cannot fire there.
+        reaches the backend's ``bind_crystal_statistics`` just before the session
+        starts, and is forgotten when the session closes, whether the run ends, stops or
+        raises, or when the session fails to start. A stated level takes the mask
+        diagnostic at every saved plane, whether or not ``mask_shares`` is among the
+        statistics: one more pass of the quadratic source on the fine grid per plane,
+        about 30 times the cost of ``energy`` (measured 2.6 ms against 0.09 ms per plane
+        on 16 x 8 columns with 256 time samples); ``None`` takes it only for
+        ``mask_shares``. On the plane wave the off-mask ratio is identically 0 (its one
+        column admits the whole active band), so the warning cannot fire there.
 
     Raises
     ------
@@ -531,20 +531,26 @@ def run_problem(
         len(spec.names),
     )
     march = start.march
-    session = start_session(
-        backend,
-        problem,
-        request,
-        start,
-        started=reporter.started,
-        stop=stop,
-        owns=False,
-    )
+    # Bound just before the session starts, which plans its statistics from it; the
+    # session's close forgets it, and a start that fails forgets it here: a refusal
+    # above, or a failure to start, leaves no level for a later run to inherit.
+    if bind_level is not None:
+        bind_level()
     try:
-        # Bound only once the session exists, whose close forgets it: a refusal
-        # above, or a failure to start, leaves no level for a later run to inherit.
+        session = start_session(
+            backend,
+            problem,
+            request,
+            start,
+            started=reporter.started,
+            stop=stop,
+            owns=False,
+        )
+    except BaseException:
         if bind_level is not None:
-            bind_level()
+            _forget_crystal_binding(backend)
+        raise
+    try:
         if march is not None and restoration is not None:
             restoration = _restored(march, restoration, session.march_refusal)
         serve(
@@ -584,8 +590,9 @@ def _crystal_binding(
     The level travels beside the boundary monitor's path, not in the run's request,
     whose sections every route's record shares. Every refusal is raised here, by name,
     before anything of the run starts; the returned call hands the level to the
-    backend's ``bind_crystal_statistics``, and the caller makes it once the run's
-    session exists, whose close forgets it. ``None`` when there is nothing to bind: a
+    backend's ``bind_crystal_statistics``, and the caller makes it just before the
+    run's session starts, whose close forgets it (:func:`_forget_crystal_binding`
+    where the start fails). ``None`` when there is nothing to bind: a
     problem of another route, or a crystal run that states no level. A scan's memory
     probe binds through it too, so that its launch reads the run's statistics.
     """
@@ -611,7 +618,7 @@ def _crystal_binding(
             raise DriverError(msg)
     else:
         bind = getattr(backend, "bind_crystal_statistics", None)
-        if bind is None:
+        if bind is None or not hasattr(backend, "forget_crystal_statistics"):
             msg = (
                 f"the {backend.name} backend takes no mask_warning, which the {route} "
                 "route's statistics need"
@@ -620,6 +627,16 @@ def _crystal_binding(
         level = check_mask_warning(mask_warning)
     _refuse_another_recorded_level(metadata, mask_warning, level)
     return None if bind is None else functools.partial(bind, mask_warning=level)
+
+
+def _forget_crystal_binding(backend: Backend) -> None:
+    """Forget a crystal run's bound warning level on `backend`.
+
+    As a session's close does: for a session that failed to start after
+    :func:`_crystal_binding`'s call was made. A backend that binds a level
+    (``bind_crystal_statistics``) forgets it with ``forget_crystal_statistics``.
+    """
+    getattr(backend, "forget_crystal_statistics")()  # noqa: B009 - not on Backend
 
 
 def _refuse_another_recorded_level(

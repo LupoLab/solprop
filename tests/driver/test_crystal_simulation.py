@@ -591,8 +591,8 @@ def test_native_leaves_another_route_s_settings_to_the_route_s_refusal():
 
 
 NATIVE_RUNS = (
-    "a FieldGrid with mask_warning=None, integrator=RungeKutta() under an unweighted "
-    "controller, and statistics named among "
+    "a FieldGrid with integrator=RungeKutta() under an unweighted controller, and "
+    "statistics named among "
     f"{', '.join(crystal_route.NATIVE_STATISTICS)}"
 )
 """What every refusal of the native backend says it runs."""

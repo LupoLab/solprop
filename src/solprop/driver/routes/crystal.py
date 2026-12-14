@@ -216,8 +216,8 @@ read from the boundary monitor. A native crystal run names its statistics among 
 (:func:`native_refusal`); the rest of the route's statistics run on ``numpy_ref``."""
 
 _NATIVE_RUNS = (
-    "a FieldGrid with mask_warning=None, integrator=RungeKutta() under an unweighted "
-    f"controller, and statistics named among {', '.join(NATIVE_STATISTICS)}"
+    "a FieldGrid with integrator=RungeKutta() under an unweighted controller, and "
+    f"statistics named among {', '.join(NATIVE_STATISTICS)}"
 )
 """What the native backend runs on the crystal route, as every refusal of it says."""
 
@@ -2034,12 +2034,11 @@ def native_refusal(
     :func:`from_crystal` on the settings as given, so that ``stats=None`` is still
     the default statistics, and by :func:`adopted_settings` on settings assigned to a
     crystal simulation. The native backend runs a field grid whose settings name
-    their statistics among :data:`NATIVE_STATISTICS`, with ``mask_warning=None``
-    (the warning reads ``mask_shares``, which it does not compute), no weighted
-    controller and no low-storage march. What the route refuses on every backend
-    (settings of another route, dense output, a step lattice, a transverse edge, a
-    multistep integrator) is left to :func:`refuse_settings`, which both callers
-    read first, as is a backend left at ``"auto"``.
+    their statistics among :data:`NATIVE_STATISTICS`, with any warning level, no
+    weighted controller and no low-storage march. What the route refuses on every
+    backend (settings of another route, dense output, a step lattice, a transverse
+    edge, a multistep integrator) is left to :func:`refuse_settings`, which both
+    callers read first, as is a backend left at ``"auto"``.
 
     Parameters
     ----------
@@ -2048,7 +2047,8 @@ def native_refusal(
     grid : object
         The run's time grid.
     mask_warning : object
-        The mask-share warning level, checked: a float, or ``None``.
+        The mask-share warning level, checked: a float, or ``None``. Native runs
+        every level, so none is refused.
 
     Returns
     -------
@@ -2072,7 +2072,11 @@ def native_refusal(
     """
     if settings.backend != "native" or not settings.backend_named:
         return None
-    what = _native_lacks(settings, grid, mask_warning)
+    # Native runs every warning level: the driver binds it before the session starts,
+    # whose plan then takes the mask diagnostic. The level stays a parameter, as its
+    # callers know it with the grid and the statistics.
+    del mask_warning
+    what = _native_lacks(settings, grid)
     if what is None:
         return None
     return (
@@ -2082,25 +2086,13 @@ def native_refusal(
     )
 
 
-def _native_lacks(
-    settings: SimulationSettings, grid: object, mask_warning: object
-) -> str | None:
+def _native_lacks(settings: SimulationSettings, grid: object) -> str | None:
     """Name the first thing the native backend does not run, in the refusal's order."""
     if isinstance(grid, EnvelopeGrid):
         return "on an EnvelopeGrid"
     lacking = _native_statistics_lacking(settings.stats)
     if lacking is not None:
         return lacking
-    stats = settings.stats
-    asked = default_spec("crystal").names if stats is None else stats.names
-    if mask_warning is not None and "mask_shares" not in asked:
-        # The level reaches the native session once the session has planned its
-        # statistics: its warning reads the mask diagnostic only where mask_shares is
-        # among them.
-        return (
-            f"with a mask-share warning level (mask_warning = {mask_warning!r}) and "
-            "statistics without mask_shares, which the warning reads"
-        )
     controller = settings.controller
     if controller is not None and controller.weights is not None:
         return (
@@ -2664,8 +2656,8 @@ def from_crystal(  # noqa: PLR0917 - called positionally, as the constructor is
         Required: a stated ``controller`` (SEP 8 Q9) and a named backend, which the
         route does not choose by default: ``backend="numpy_ref"``, or
         ``backend="native"`` for a run on a field grid that names its statistics
-        among :data:`~solprop.driver.routes.crystal.NATIVE_STATISTICS`, with
-        ``mask_warning=None``, no weighted controller and no low-storage march
+        among :data:`~solprop.driver.routes.crystal.NATIVE_STATISTICS`, with any
+        ``mask_warning``, no weighted controller and no low-storage march
         (:func:`~solprop.driver.routes.crystal.native_refusal`); the settings the
         route does not take left at their defaults.
     mask_warning : float or None

@@ -763,14 +763,21 @@ class _FailingOutput(MemoryOutput):
         return super().save(plane, *args, **kwargs)
 
 
-@pytest.mark.parametrize("path", ["refused", "raised"])
-def test_no_path_leaves_a_stated_level_bound(path, caplog, monkeypatch):
+def _session_fails(*_args: Any, **_kwargs: Any) -> Any:
+    msg = "the session failed to start"
+    raise RuntimeError(msg)
+
+
+@pytest.mark.parametrize("backend_name", ["numpy_ref", "native"])
+@pytest.mark.parametrize("path", ["refused", "start fails", "raised"])
+def test_no_path_leaves_a_stated_level_bound(path, backend_name, caplog, monkeypatch):
     # A run that states a level and is refused before its session starts (a start
-    # plane outside the run), or raises inside its session, leaves no level bound: a
-    # later run on the same backend that states none and asks no statistics neither
-    # warns nor takes the diagnostic, and statistics asked directly meet the
-    # unbound-level refusal. The level, 1e-30, is below the off-mask ratio of the
-    # cutoff line's launch (2.7e-13), so a level left bound would warn. The normal
+    # plane outside the run), whose session fails to start (the level is bound just
+    # before it), or that raises inside its session, leaves no level bound: a later
+    # run on the same backend that states none and asks no statistics neither warns
+    # nor takes the diagnostic, and statistics asked directly meet the unbound-level
+    # refusal. The level, 1e-30, is below the off-mask ratio of the cutoff line's
+    # launch (2.7e-13), so a level left bound would warn. On both backends. The normal
     # end is test_a_stated_level_is_forgotten_when_the_session_ends.
     problem, request = make_crystal_problem("line", off_mask=True)
     tables = _tables(problem)
@@ -780,12 +787,20 @@ def test_no_path_leaves_a_stated_level_bound(path, caplog, monkeypatch):
         )
         for level in (1e-30, None)
     )
-    backend = NumpyRefBackend(problem, request, grid=GRID)
+    backend: Any
+    if backend_name == "native":
+        native = pytest.importorskip("solprop_native")
+        backend = native.NativeBackend(problem, request, grid=GRID)
+    else:
+        backend = NumpyRefBackend(problem, request, grid=GRID)
     start = Start.entrance(problem)
     output = MemoryOutput()
     if path == "refused":
         start.plane_index = 99
         error, match = DriverError, "start_plane must be a save plane"
+    elif path == "start fails":
+        monkeypatch.setattr("solprop.backends.sessions.start_session", _session_fails)
+        error, match = RuntimeError, "the session failed to start"
     else:
         output = _FailingOutput()
         error, match = RuntimeError, "a failure inside the run"
@@ -798,6 +813,7 @@ def test_no_path_leaves_a_stated_level_bound(path, caplog, monkeypatch):
             metadata=metadata_for(problem, request, GRID, crystal=stated),
             mask_warning=1e-30,
         )
+    monkeypatch.undo()
     calls: list[int] = []
     original = CrystalPass.mask_shares
 
@@ -815,10 +831,21 @@ def test_no_path_leaves_a_stated_level_bound(path, caplog, monkeypatch):
             start=Start.entrance(problem),
             metadata=metadata_for(problem, request, GRID, crystal=unstated),
         )
-    assert calls == []
     assert not _warning_records(caplog)
-    with pytest.raises(BackendError, match="bind_crystal_statistics"):
-        backend.workspace.stats(StatsSpec(names=("energy",)), 0.0)
+    if backend_name == "native":
+        from solprop_native._core import (  # noqa: PLC0415  # pyright: ignore[reportMissingImports, reportMissingModuleSource]
+            _testing,
+        )
+
+        # The session's close forgot the earlier level: no mask pass, and nothing
+        # bound for statistics asked outside a run.
+        assert _testing.crystal_pass_counts(backend._workspace)[1] == 0  # pyright: ignore[reportPrivateUsage]
+        assert not backend._crystal_statistics_bound  # pyright: ignore[reportPrivateUsage]
+        assert backend._crystal_mask_warning is None  # pyright: ignore[reportPrivateUsage]
+    else:
+        assert calls == []
+        with pytest.raises(BackendError, match="bind_crystal_statistics"):
+            backend.workspace.stats(StatsSpec(names=("energy",)), 0.0)
     backend.close()
 
 

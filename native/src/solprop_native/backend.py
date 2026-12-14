@@ -248,6 +248,9 @@ class NativeBackend:
         # run's session forgets both at its close.
         self._crystal_statistics_bound = False
         self._crystal_mask_warning: float | None = None
+        # Whether the running session's plan holds the mask diagnostic (its plane
+        # plan is formed as it starts); None while no crystal session runs.
+        self._crystal_mask_planned: bool | None = None
         # Whether the workspace keeps the crystal route's absorbed-energy account: set
         # by each run's session as it starts, from the statistics the run asks for.
         self._crystal_account_kept = False
@@ -846,16 +849,17 @@ class NativeBackend:
 
         As the reference binds it (``NumpyWorkspace.bind_crystal_statistics``): until
         it is called, a crystal run's statistics are refused, since SEP 8 Appendix E
-        sets no level. With a level, the run's session takes the mask diagnostic
-        (``mask_shares``) at every plane it observes, whether or not ``mask_shares`` is
-        asked, and logs one warning at the first plane whose off-mask share
-        (``mask_shares[2]``) exceeds it
+        sets no level. :func:`solprop.driver.run.run_problem` calls it with its
+        ``mask_warning`` just before the run's session starts. With a level, the
+        session takes the mask diagnostic (``mask_shares``) at every plane it
+        observes, whether or not ``mask_shares`` is asked, and logs one warning at the
+        first plane whose off-mask share (``mask_shares[2]``) exceeds it
         (:func:`~solprop.backends.crystal_statistics.warn_mask_share`); ``None`` takes
         the diagnostic only where ``mask_shares`` is asked. The session plans its
-        statistics when it starts: a level bound once the session exists, as
-        :func:`solprop.driver.run.run_problem` binds it, reaches its warning only where
-        ``mask_shares`` is asked, and is refused by name at the session's first advance
-        otherwise. The run's session forgets the binding at its close.
+        statistics when it starts, so a level bound while a session runs whose plan
+        holds no ``mask_shares`` would warn at no plane, and is refused here. The run's
+        session forgets the binding at its close
+        (:meth:`forget_crystal_statistics`).
 
         Parameters
         ----------
@@ -867,8 +871,10 @@ class NativeBackend:
         Raises
         ------
         BackendError
-            If the backend is closed, the problem is not a crystal problem, or the
-            level is invalid (not finite and positive), in the reference's words.
+            If the backend is closed, the problem is not a crystal problem, the
+            level is invalid (not finite and positive), in the reference's words, or
+            a level is bound while a session runs whose plan holds no
+            ``mask_shares``.
         """
         if self._closed:
             raise BackendError("this backend is closed; its buffers were released")
@@ -878,12 +884,28 @@ class NativeBackend:
                 f"level, and the {route_name(self._problem.route)} route has none"
             )
             raise BackendError(msg)
-        self._crystal_mask_warning = check_mask_warning(mask_warning)
+        level = check_mask_warning(mask_warning)
+        if level is not None and self._crystal_mask_planned is False:
+            msg = (
+                f"a mask-share warning level (mask_warning = {level!r}) bound while a "
+                "native session runs whose statistics hold no mask_shares: the session "
+                "planned its statistics as it started, so the level would warn at no "
+                "plane; bind it before the session starts, or ask for mask_shares"
+            )
+            raise BackendError(msg)
+        self._crystal_mask_warning = level
         self._crystal_statistics_bound = True
 
-    def _forget_crystal_statistics(self) -> None:
-        """Forget the crystal statistics' binding and its level, as before
-        :meth:`bind_crystal_statistics`: a run's session calls it at its close."""
+    def forget_crystal_statistics(self) -> None:
+        """Forget the crystal statistics' binding and its level.
+
+        As before :meth:`bind_crystal_statistics`. A run's session calls it at its
+        close, and the driver when a session fails to start, so that a level bound for
+        one run never serves another: the next run's crystal statistics are refused
+        until a level is stated again. Binding ``None`` is not the same: it leaves the
+        statistics bound. Harmless on a closed backend and off the crystal route, where
+        nothing is bound.
+        """
         self._crystal_statistics_bound = False
         self._crystal_mask_warning = None
 

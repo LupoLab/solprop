@@ -541,8 +541,9 @@ class NativeSession:
         # plane where mask_shares is asked or a warning level is bound, the level read
         # at each plane, one warning a run. A level bound before the session starts
         # adds mask_shares to the plane plan for the warning alone, and the name is
-        # dropped before delivery; with no level and no name no pass runs. Never on
-        # another route, where no level can be bound.
+        # dropped before delivery; with no level and no name no pass runs. A level
+        # bound while the session runs is refused at the bind where this plan holds
+        # no mask_shares. Never on another route, where no level can be bound.
         self._mask_asked = "mask_shares" in spec.names
         self._mask_route = crystal_tables_of(problem.route) is not None
         level_bound = (
@@ -594,6 +595,11 @@ class NativeSession:
                 options=options,
             )
         self._backend: NativeBackend | None = backend
+        if self._mask_route:
+            # Whether this session's plan holds the mask diagnostic, for a level bound
+            # while it runs (`NativeBackend.bind_crystal_statistics` refuses one the
+            # plan cannot serve); cleared at the close.
+            backend._crystal_mask_planned = self._mask_diagnosed  # pyright: ignore[reportPrivateUsage] - the session's own run
         self._axis_scans = 0
         self._axis_scans_closed = 0
         # Whether this plane's quadrature alarm was given (`_check_quadrature`), and
@@ -636,6 +642,9 @@ class NativeSession:
                 and "absorbed_energy" in union
             )
         except BaseException:
+            # A failed start keeps no binding: a later run states its own level.
+            backend._crystal_mask_planned = None  # pyright: ignore[reportPrivateUsage] - the session's own run
+            backend.forget_crystal_statistics()
             if owned:
                 backend.close()
             raise
@@ -871,7 +880,6 @@ class NativeSession:
             Across a pending batch, after the terminal event or once closed.
         """
         self._refuse_unbound_statistics()
-        self._refuse_unplanned_mask_level()
         self._announce()
         stop = self._stop
         if stop is not None and stop.is_set():
@@ -970,27 +978,6 @@ class NativeSession:
             "route need NativeBackend.bind_crystal_statistics(mask_warning=...) "
             "first: the crystal entry point states the mask-share warning level, or "
             "None for no warning; SEP 8 Appendix E sets no value"
-        )
-        raise BackendError(msg)
-
-    def _refuse_unplanned_mask_level(self) -> None:
-        """Refuse a mask-share warning level the plane plan cannot serve.
-
-        The plan is formed as the session starts; a level bound after that, on a run
-        whose plan does not hold mask_shares, would warn at no plane: refused by name.
-        Off the crystal route no level is ever bound.
-        """
-        backend = self._backend
-        if backend is None or not self._mask_route or self._mask_diagnosed:
-            return
-        level = backend._crystal_mask_warning  # pyright: ignore[reportPrivateUsage] - the run's own binding
-        if level is None:
-            return
-        msg = (
-            f"a mask-share warning level (mask_warning = {level!r}) bound after this "
-            "native session planned its statistics without mask_shares: the warning "
-            "reads the mask diagnostic at every plane, so bind the level before the "
-            "session starts, or ask for mask_shares"
         )
         raise BackendError(msg)
 
@@ -1620,7 +1607,8 @@ class NativeSession:
             self._axis_scans_closed = self._axis_scan_count()
             # The crystal statistics' binding is this run's: a later session on the
             # backend states its own, as the reference's session forgets it.
-            self._backend._forget_crystal_statistics()  # pyright: ignore[reportPrivateUsage] - the session's own run
+            self._backend._crystal_mask_planned = None  # pyright: ignore[reportPrivateUsage] - the session's own run
+            self._backend.forget_crystal_statistics()
             if self._owns:
                 self._backend.close()
             self._backend = None

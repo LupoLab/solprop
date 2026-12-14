@@ -121,16 +121,24 @@ def launch_statistics(
     is already divided by the entrance weight.
 
     - ``bind_level``: the run's binding of a crystal run's mask-share warning level
-      (``solprop.driver.run._crystal_binding``), made once the session exists as the
-      run makes it; ``None`` for nothing to bind.
+      (``solprop.driver.run._crystal_binding``), made just before the session starts
+      as the run makes it, and forgotten if the start fails; ``None`` for nothing to
+      bind.
     - Returns: the launch plane's statistics.
     """
-    session = start_session(
-        backend, problem, backend.request, Start.entrance(problem), owns=False
-    )
+    from solprop.driver.run import _forget_crystal_binding  # noqa: PLC0415
+
+    if bind_level is not None:
+        bind_level()
     try:
+        session = start_session(
+            backend, problem, backend.request, Start.entrance(problem), owns=False
+        )
+    except BaseException:
         if bind_level is not None:
-            bind_level()
+            _forget_crystal_binding(backend)
+        raise
+    try:
         launch = session.advance().events[-1]
     finally:
         session.close()
