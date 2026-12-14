@@ -591,9 +591,10 @@ def _crystal_statistics_refusal(
 
 
 # -- the crystal route's boundary monitor ---------------------------------------------
-# What solprop-native refuses of the boundary monitor a crystal request binds: the
-# monitor and a transverse edge. Its analytic flux is a statistic, refused with the
-# statistics while `ADMITTED_CRYSTAL_STATISTICS` does not hold it.
+# What solprop-native refuses of the boundary monitor a crystal request binds: a
+# monitor the reference does not admit on the route (a transverse edge, column weights
+# other than the tables', another grid kind), with the reference's reason. Its
+# analytic flux is a statistic the route evaluates (`ADMITTED_CRYSTAL_STATISTICS`).
 
 
 def _crystal_monitor_refusal(
@@ -620,9 +621,9 @@ def _crystal_monitor_refusal(
 
 # -- the crystal route's absorbed-energy account --------------------------------------
 # What solprop-native refuses of the absorbed-energy account at a run's start, which a
-# session's start and a timing probe ask with their start's resume flag. The statistic
-# itself is refused with the statistics while `ADMITTED_CRYSTAL_STATISTICS` does not
-# hold it.
+# session's start and a timing probe ask with their start's resume flag: a resumed
+# start that keeps it. The statistic itself, `absorbed_energy`, is one the route
+# evaluates (`ADMITTED_CRYSTAL_STATISTICS`).
 
 
 def _crystal_ledger_refusal(

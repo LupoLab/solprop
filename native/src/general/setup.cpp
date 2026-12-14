@@ -1279,7 +1279,6 @@ void GeneralWorkspace::require_crystal_weights() const {
 }
 
 void GeneralWorkspace::refuse_crystal_part(const std::string_view feature) const {
-  refuse_on_crystal(feature);
   refuse<std::logic_error>(feature, " is the crystal route's: this problem does not "
                                     "take the crystal route");
 }
@@ -1287,8 +1286,10 @@ void GeneralWorkspace::refuse_crystal_part(const std::string_view feature) const
 // D and the prefactor, and the sample mask M as a row per column, column c taking its
 // transverse column's row c / 2 (both branches together, solprop's
 // `apply_sample_mask`). The node pass holds its own copies of the tables and factors,
-// so the host's arrays that nothing reads again are released: all but the column
-// weights, kept for the route's statistics (counted in `crystal_tables`).
+// so the host's arrays that nothing reads again are released: the field map, `phi`,
+// the prefactor, the sample mask, `d_lab` and the node rate. The column weights, `q`,
+// the product box and the spectral and transverse rates stay, read on the host by the
+// route's statistics (`crystal_tables()`) and counted with the problem's host arrays.
 void GeneralWorkspace::upload_crystal() {
   auto& crystal = problem_.crystal;
   copy_vector(execution_space_, crystal_phi_, crystal.phi);

@@ -456,8 +456,8 @@ public:
   // (`crystal_weights`), and the column weights by mode, on the device.
   void crystal_weights(double intensity_factor, std::span<const double> bin_weights);
   void require_crystal_weights() const;
-  // Refuse `feature`, one of the three parts' entries: by `refuse_on_crystal`'s text
-  // on a crystal problem (a part not built), and on another as a logic error.
+  // Refuse `feature`, one of the three parts' entries, on a problem that does not take
+  // the crystal route, as a logic error (every part is built on the route).
   [[noreturn]] void refuse_crystal_part(std::string_view feature) const;
   // Refuse a reading of the committed state before a load.
   void require_loaded() const {

@@ -465,8 +465,8 @@ public:
    * `parts` of `CrystalSums` at the given bin weights and regions (rows `x_lo, x_hi,
    * y_lo, y_hi` on the tables' `q`). `crystal_monitor_power`: the boundary monitor's
    * cycle-averaged power `P(t)`, `(n_t)`, with no `epsilon_0 c`.
-   * `crystal_analytic_flux`: `epsilon_0 c max_t P`. Each refuses where the route's
-   * pass is not built.
+   * `crystal_analytic_flux`: `epsilon_0 c max_t P`. Each is refused by name on
+   * another route.
    */
   void crystal_weights(double intensity_factor, std::span<const double> bin_weights);
   [[nodiscard]] double crystal_energy();
@@ -476,7 +476,7 @@ public:
   [[nodiscard]] std::vector<double> crystal_monitor_power();
   [[nodiscard]] double crystal_analytic_flux();
   /**
-   * The crystal route's absorbed-energy account (solprop SEP 8 section 6.5):
+   * The crystal route's absorbed-energy account (solprop SEP 8 section 6.6):
    * `crystal_account_bind` keeps it (`kept`, the plan holds `absorbed_energy`) or not
    * for the next load, which starts it at zero; `crystal_absorber_powers` is the two
    * absorbers' powers at the committed state, node collar first;

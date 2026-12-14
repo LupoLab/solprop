@@ -237,9 +237,10 @@ where the metric is constant on each of its intervals, the channels'
 zero-dispersion wavelength, and the energy each channel holds in its own edge band
 (SEP 55), which reads the state itself."""
 
-# The crystal route's statistics (SEP 8 section 6.5), in three groups, each admitted
-# when its native pass is built. The plan's own checks know all eleven names
-# (`Plan::validate` on route 3); these tuples say which the adapter lowers.
+# The crystal route's statistics (SEP 8 sections 6.5 and 6.6), in three groups: the
+# whole-plane sums, the boundary monitor's and the account's. The plan's own checks
+# know all eleven names (`Plan::validate` on route 3); these tuples say which the
+# adapter lowers.
 
 
 # The whole-plane spectral sums of |a|^2 on the stored grid: energy, branch_energy,
@@ -275,9 +276,10 @@ ADMITTED_CRYSTAL_STATISTICS: tuple[str, ...] = (
     *_CRYSTAL_MONITOR,
     *_CRYSTAL_LEDGER,
 )
-"""The statistics the native plan evaluates on the crystal route (SEP 8 section 6.5),
-on a field grid: none until their passes are built; any other is refused by name, by
-the adapter here and by the plan's own checks."""
+"""The statistics the native plan evaluates on the crystal route (SEP 8 sections 6.5
+and 6.6), on a field grid: the whole-plane sums of the stored state, the boundary
+monitor's analytic flux and the absorbed-energy account; any other is refused by name,
+by the adapter here and by the plan's own checks."""
 
 _ROUTES = {"modal": 0, "spatial": 1, "general": 2, "crystal": 3}
 _ADMITTED: dict[str, frozenset[str]] = {

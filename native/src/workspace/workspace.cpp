@@ -253,14 +253,12 @@ void Workspace::refuse_crystal_run(const RunStart& start) const {
   if (start.records.planes.dense)
     refuse_on_crystal("dense output");
   refuse_crystal_statistics(start);
-  refuse_crystal_monitor(&start, false);
-  refuse_crystal_ledger(start);
+  refuse_crystal_monitor(start);
 }
 
 // ------------------------------------------------- the crystal route's statistics
 // What a crystal run's start may not ask of its statistics (solprop SEP 8 section
-// 6.5): a plan of another route, a statistic outside the route's set, and the
-// whole-plane statistics solprop-native does not evaluate on the route.
+// 6.5): a plan of another route, and a statistic outside the route's set.
 
 void Workspace::refuse_crystal_statistics(const RunStart& start) const {
   using statistics::Stat;
@@ -286,37 +284,22 @@ void Workspace::refuse_crystal_statistics(const RunStart& start) const {
 }
 
 // ------------------------------------------- the crystal route's boundary monitor
-// What a crystal run may not ask of the boundary monitor: the monitor, a transverse
-// edge and the analytic flux at a run's start, and a split collar's occupancy at
-// setup.
-
-// `occupancy` and `start` are marked as possibly unused: a refusal lifted from this
-// body leaves its signature as it is.
-void Workspace::refuse_crystal_monitor([[maybe_unused]] const RunStart* const start,
-                                       [[maybe_unused]] const bool occupancy) const {
+// What a crystal run's start may not ask of the boundary monitor: a transverse edge.
+// The monitor the route admits, its analytic flux and a split collar's occupancy at
+// setup are run (solprop SEP 8 section 6.5).
+void Workspace::refuse_crystal_monitor(const RunStart& start) const {
   if (!crystal_)
     return;
-  if (start == nullptr)
-    return;
-  if (start->edge)
+  if (start.edge)
     refuse_on_crystal("a transverse edge");
 }
 
 // ------------------------------------ the crystal route's absorbed-energy account
-// What a crystal run's start may not ask of the absorbed-energy account: the
-// `absorbed_energy` statistic, which keeps it. A start carries no resume of its own:
-// every start loads, and the account starts at zero there.
-
-// `start` is marked as possibly unused: a refusal lifted from this body leaves its
-// signature as it is.
-void Workspace::refuse_crystal_ledger([[maybe_unused]] const RunStart& start) const {
-  if (!crystal_)
-    return;
-}
-
-// The crystal route's absorbed-energy account is kept for a run whose plan holds
-// `absorbed_energy` (solprop SEP 8 section 6.5), from that plan's weights; the load
-// that follows starts it at zero.
+// A crystal run's start asks nothing of the absorbed-energy account that the route
+// refuses: a start whose plan holds `absorbed_energy` keeps it (solprop SEP 8 section
+// 6.6), from that plan's weights. A start carries no resume of its own: every start
+// loads, and the load starts the account at zero; a resumed start that keeps the
+// account is refused on the Python side before it reaches here.
 void Workspace::bind_crystal_account(const RunStart& start) {
   const statistics::Plan* kept = nullptr;
   for (const auto* plan : plans_of(start))
@@ -459,7 +442,6 @@ void Workspace::set_occupancy(std::optional<Occupancy> occupancy) {
   require_open();
   if (occupancy && (occupancy->buckets.empty() || occupancy->count == 0))
     refuse("a split collar's occupancy needs its buckets and their count");
-  refuse_crystal_monitor(nullptr, occupancy.has_value());
   occupancy_ = std::move(occupancy);
   occupancy_bound_ = false;
 }

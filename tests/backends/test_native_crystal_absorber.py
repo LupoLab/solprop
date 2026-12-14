@@ -1344,12 +1344,13 @@ def test_a_monitor_on_a_split_problem_is_admitted():
     assert record["steps"] == len(np.asarray(request.stepper.schedule.steps))
 
 
-def test_an_adaptive_split_run_passes_the_occupancy_and_reads_it():
-    """The split's crossing reaches native as its walk-off buckets, which it reads.
+def test_an_adaptive_split_run_passes_the_occupancy():
+    """The split's crossing reaches native as its walk-off buckets.
 
     The backend is built on an adaptive split problem whose ``split_crossing`` is
     set: its set-once data carries the occupancy, a bucket per ``(mode, bin)``, and
-    the lowered problem with it builds a workspace.
+    the lowered problem with it builds a workspace. Nothing is read here: the bound
+    monitor's reading of the buckets is held by the monitor's own tests.
     """
     problem, request = _split_adaptive()
     crossing = problem.split_crossing

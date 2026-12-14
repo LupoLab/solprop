@@ -254,23 +254,20 @@ private:
   /** Refuse `feature` on a crystal problem (solprop SEP 8 section 11), by name. */
   void refuse_on_crystal(std::string_view feature) const;
   /** Refuse a crystal run's start that asks for what the route does not run: a lattice
-      of phase planes, dense output, then what each of the three below refuses. */
+      of phase planes, dense output, then what each of the two below refuses. The
+      absorbed-energy account refuses nothing here: `bind_crystal_account`. */
   void refuse_crystal_run(const RunStart& start) const;
   /** Refuse the statistics of a crystal run's start the route does not evaluate: a
-      plan of another route, an id outside the route's set, a whole-plane statistic. */
+      plan of another route, an id outside the route's set. */
   void refuse_crystal_statistics(const RunStart& start) const;
-  /** Refuse the boundary monitor of a crystal run's start (`start`, null at setup) the
-      route does not run: the monitor, a transverse edge, the analytic flux; and a
-      split collar's occupancy given at setup (`occupancy`). */
-  void refuse_crystal_monitor(const RunStart* start, bool occupancy) const;
-  /** Refuse the absorbed-energy account of a crystal run's start the route does not
-      keep: `absorbed_energy`. */
-  void refuse_crystal_ledger(const RunStart& start) const;
+  /** Refuse the boundary monitor of a crystal run's start the route does not run: a
+      transverse edge. */
+  void refuse_crystal_monitor(const RunStart& start) const;
   /** Keep the crystal route's absorbed-energy account for this run or not: kept, from
-      the plan's weights, when a statistics plan of `start` holds `absorbed_energy`.
-      Called by `start` after the refusals and before the load, whose launch starts the
-      account at zero. Not a refusal: no account is kept while `refuse_crystal_ledger`
-      refuses `absorbed_energy`. */
+      the plan's weights, when a statistics plan of `start` holds `absorbed_energy`;
+      dropped otherwise, when its hooks do nothing and it holds no bytes. Called by
+      `start` after the refusals and before the load, whose launch starts the account
+      at zero from the loaded state's powers. */
   void bind_crystal_account(const RunStart& start);
   void bind_run_monitor(const MonitorBinding& monitor,
                         const std::optional<EdgeBinding>& edge);
