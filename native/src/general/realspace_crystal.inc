@@ -32,6 +32,9 @@ constexpr std::string_view crystal_node_feature =
 
 } // namespace
 
+// The bind is where a plan that asks for a fluence width without its width rule is
+// refused by name (`Plan::validate` admits the widths with or without one on the
+// crystal route); while the node statistics are not built, it refuses them all.
 void GeneralWorkspace::crystal_bind_real_space(const statistics::Plan& plan) {
   using statistics::Stat;
   if (!crystal_)
@@ -56,6 +59,11 @@ const RealView& GeneralWorkspace::crystal_on_axis_power(const ComplexView2& /*st
 
 const RealView2&
 GeneralWorkspace::crystal_node_partials(const ComplexView2& /*state*/) {
+  refuse_crystal_unbuilt(crystal_node_feature);
+}
+
+const ComplexView2&
+GeneralWorkspace::crystal_node_field(const ComplexView2& /*state*/) {
   refuse_crystal_unbuilt(crystal_node_feature);
 }
 

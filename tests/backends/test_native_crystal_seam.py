@@ -1337,7 +1337,9 @@ def test_a_beta1_that_is_not_finite_is_refused_by_name(value: float, shown: str)
 def test_the_host_problem_arrays_count_the_on_axis_weights():
     """The weights stay on the host after upload (the real-space bind copies them to
     the device), 16 bytes a column, in ``host_problem_arrays``: the row is the stage's
-    formula with them, and the formula without them is ``16 n_modes`` short."""
+    formula (``native_crystal_rows``), whose ``16 n_modes`` term they are. The term's
+    exact bytes alone are held by the C++ ``on_axis`` case of
+    ``CrystalChecks.TheStatisticsTablesAreCountedWithTheProblemsHostArrays``."""
     from backends.test_native_crystal_stage import (  # noqa: PLC0415
         _native,  # pyright: ignore[reportPrivateUsage]
         _row,  # pyright: ignore[reportPrivateUsage]
@@ -1351,10 +1353,8 @@ def test_the_host_problem_arrays_count_the_on_axis_weights():
         chunk = native.metadata()["node_chunk"]
     finally:
         native.close()
-    n_modes = built.problem.shape[0]
     host = native_crystal_rows(built, chunk)["host_problem_arrays"]
     assert ledger["host_problem_arrays"] == host
-    assert host - 16 * n_modes != ledger["host_problem_arrays"]
 
 
 def test_the_field_map_accessor_is_the_lowered_table():
@@ -1387,6 +1387,30 @@ def test_the_pass_counts_are_zero_before_any_statistic():
     finally:
         workspace.close()
     del problem, request
+
+
+def test_the_statistics_bind_binds_without_a_run_and_refuses_what_is_not_built():
+    """``_testing.crystal_bind_statistics`` binds a plan's time-domain and real-space
+    parts as a run's start does, with its ``K`` and bin weights: a plan that asks
+    neither binds nothing; one that asks a statistic not built yet is refused by its
+    part's name (the node field's reader is held by the C++ stub test)."""
+    _, lowering = _crystal_lowering("line")
+    _, _, native = _kind("line")
+    workspace = _core.Workspace(native)
+    try:
+        energy = _core.StatisticsPlan(
+            dict(lowering.values, outputs=[statistics.STATISTIC_IDS["energy"]])
+        )
+        _core._testing.crystal_bind_statistics(workspace, energy)  # pyright: ignore[reportPrivateUsage]
+        waiting = set(CRYSTAL_STATISTICS) - set(statistics.ADMITTED_CRYSTAL_STATISTICS)
+        for name in sorted(waiting - {"mask_shares"}):
+            plan = _core.StatisticsPlan(
+                dict(lowering.values, outputs=[statistics.STATISTIC_IDS[name]])
+            )
+            with pytest.raises(ValueError, match="is not run on the crystal route"):
+                _core._testing.crystal_bind_statistics(workspace, plan)  # pyright: ignore[reportPrivateUsage]
+    finally:
+        workspace.close()
 
 
 @pytest.mark.parametrize(
@@ -1593,10 +1617,12 @@ REMAINING_WIDTHS = {
 
 
 @pytest.mark.parametrize("n_windows", [1, 3])
-def test_each_remaining_statistic_has_its_width_on_the_crystal_route(n_windows: int):
-    """The packed width of each of the nine, on the line: the catalogue's crystal
-    shape's size (``peak_power`` per branch, the window statistic window-major with
-    its two branches, ``mask_shares`` four)."""
+def test_each_remaining_statistic_is_admitted_by_the_plan_at_its_width(n_windows: int):
+    """``Plan.validate``'s part only: the plan admits each of the nine on the line and
+    packs it at the catalogue's crystal shape's size (``peak_power`` per branch, the
+    window statistic window-major with its two branches, ``mask_shares`` four). The
+    fluence widths are admitted here without a width rule: that a width needs its rule
+    is the real-space bind's to refuse, not the plan's."""
     windows = np.array([[float(k), k + 0.5] for k in range(n_windows)])
     spec = StatsSpec(energy_windows=windows)
     _, lowering = _crystal_lowering("line", spec)
@@ -1613,7 +1639,8 @@ def test_each_remaining_statistic_is_refused_by_name_until_built(monkeypatch):
     """Each crystal statistic native does not evaluate yet (the catalogue's set less
     the adapter's) is refused by name: by the Python refusal on an assembled problem,
     and, that bypassed, by the run's start (``refuse_crystal_statistics``). Each of the
-    nine the adapter admits evaluates through a plan of it."""
+    nine the adapter admits runs through the backend, unbypassed
+    (:func:`_runs_each_admitted`)."""
     admitted = set(statistics.ADMITTED_CRYSTAL_STATISTICS)
     waiting = set(CRYSTAL_STATISTICS) - admitted
     problem, request = make_crystal_problem("line")
@@ -1635,10 +1662,34 @@ def test_each_remaining_statistic_is_refused_by_name_until_built(monkeypatch):
             )
             with pytest.raises((ValueError, BackendError), match=re.escape(expected)):
                 run(native, problem, asked)
-        for name in sorted(admitted & set(REMAINING_WIDTHS)):
-            asked = _observation(request, stats=StatsSpec(names=(name,)))
+    finally:
+        native.close()
+    monkeypatch.undo()
+    _runs_each_admitted(sorted(admitted & set(REMAINING_WIDTHS)))
+
+
+def _runs_each_admitted(names: list[str]) -> None:
+    """Run each of `names` alone on the crystal line through the backend, as a user
+    would: the windows and regions it reads in the spec, the statistics' level bound
+    before each run (a session's close forgets it); its value is read at every
+    observed plane, at the width its catalogued shape gives."""
+    problem, request = make_crystal_problem("line")
+    native = NativeBackend(problem, request)
+    try:
+        for name in names:
+            spec = StatsSpec(
+                names=(name,),
+                energy_windows=np.asarray(crystal_statistics_rows.WINDOWS),
+                spectral_regions=np.asarray(crystal_statistics_rows.REGIONS),
+            )
+            asked = request.for_run(stats=spec)
+            native.bind_crystal_statistics(mask_warning=None)
             result = run(native, problem, asked)
-            assert all(name in one.stats for one in result.observations), name
+            assert result.observations, name
+            for one in result.observations:
+                value = np.asarray(one.stats[name])
+                assert value.size > 0, name
+                assert np.all(np.isfinite(value)), name
     finally:
         native.close()
 

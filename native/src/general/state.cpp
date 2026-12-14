@@ -12,6 +12,12 @@
 // and close and closed.
 
 #include "general_workspace.hpp"
+#include "solprop_native/runtime/graph.hpp"
+#include "solprop_native/runtime/refuse.hpp"
+#include "solprop_native/session/statistics_plan.hpp"
+
+#include <algorithm>
+#include <initializer_list>
 
 namespace solprop_native {
 
@@ -440,57 +446,108 @@ CrystalTablesView GeneralState::crystal_tables() const {
 CrystalCounters GeneralState::crystal_counters() const noexcept {
   return workspace_ ? workspace_->crystal_counters_ : CrystalCounters{};
 }
+namespace {
+// Whether `plan` asks for any of `stats`.
+bool asks_any(const statistics::Plan& plan,
+              std::initializer_list<statistics::Stat> stats) {
+  return std::ranges::any_of(plan.outputs, [&](const statistics::Stat stat) {
+    return std::ranges::find(stats, stat) != stats.end();
+  });
+}
+// A device view of rows into the returned vector's own storage: one copy on the
+// workspace's execution space, fenced, no Kokkos view allocated (3c's `row_to_host`).
+template <class Value, class DeviceView>
+CrystalRows<Value> rows_to_host(const ExecutionSpace& space, const DeviceView& rows) {
+  CrystalRows<Value> host{.values = std::vector<Value>(rows.size()),
+                          .rows = rows.extent(0)};
+  const Kokkos::View<Value**, Layout, Kokkos::HostSpace,
+                     Kokkos::MemoryTraits<Kokkos::Unmanaged>>
+      destination(host.values.data(), rows.extent(0), rows.extent(1));
+  graph::deep_copy(space, destination, rows);
+  space.fence("solprop_native crystal rows to host");
+  return host;
+}
+} // namespace
 void GeneralState::crystal_bind_time_domain(const statistics::Plan& plan) {
-  with_team(&GeneralWorkspace::crystal_bind_time_domain, plan);
+  using statistics::Stat;
+  with_team([&](GeneralWorkspace& workspace) {
+    if (asks_any(plan,
+                 {Stat::peak_power, Stat::peak_power_window, Stat::peak_power_total}))
+      workspace.crystal_weights(plan.intensity_factor, plan.bin_weights);
+    workspace.crystal_bind_time_domain(plan);
+  });
 }
 void GeneralState::crystal_bind_real_space(const statistics::Plan& plan) {
-  with_team(&GeneralWorkspace::crystal_bind_real_space, plan);
+  using statistics::Stat;
+  with_team([&](GeneralWorkspace& workspace) {
+    if (asks_any(plan, {Stat::on_axis_intensity, Stat::on_axis_spectrum,
+                        Stat::peak_intensity, Stat::beam_radius, Stat::fwhm_r}))
+      workspace.crystal_weights(plan.intensity_factor, plan.bin_weights);
+    workspace.crystal_bind_real_space(plan);
+  });
 }
 // The crystal route's time-domain, real-space and mask readings of the committed
-// state, each the device's own views copied to the host, refused before a load.
+// state, refused before a load: each one copy into the result's own storage.
 CrystalRows<double> GeneralState::crystal_power_rows() {
   return with_team([](GeneralWorkspace& workspace) {
     workspace.require_loaded();
-    const auto rows = workspace.crystal_power_rows(workspace.current_);
-    const auto host = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace{}, rows);
-    return CrystalRows<double>{
-        .values = std::vector<double>(host.data(), host.data() + host.size()),
-        .rows = host.extent(0)};
+    return rows_to_host<double>(workspace.execution_space_,
+                                workspace.crystal_power_rows(workspace.current_));
   });
 }
 CrystalRows<Complex> GeneralState::crystal_on_axis_rows() {
   return with_team([](GeneralWorkspace& workspace) {
     workspace.require_loaded();
-    const auto rows = workspace.crystal_on_axis_rows(workspace.current_);
-    const auto host = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace{}, rows);
-    return CrystalRows<Complex>{
-        .values = std::vector<Complex>(host.data(), host.data() + host.size()),
-        .rows = host.extent(0)};
+    return rows_to_host<Complex>(workspace.execution_space_,
+                                 workspace.crystal_on_axis_rows(workspace.current_));
   });
 }
 std::vector<double> GeneralState::crystal_on_axis_power() {
   return with_team([](GeneralWorkspace& workspace) {
     workspace.require_loaded();
-    const auto power = workspace.crystal_on_axis_power(workspace.current_);
-    const auto host = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace{}, power);
-    return std::vector<double>(host.data(), host.data() + host.size());
+    const auto& power = workspace.crystal_on_axis_power(workspace.current_);
+    std::vector<double> host(power.extent(0));
+    const Kokkos::View<double*, Kokkos::HostSpace,
+                       Kokkos::MemoryTraits<Kokkos::Unmanaged>>
+        destination(host.data(), power.extent(0));
+    graph::deep_copy(workspace.execution_space_, destination, power);
+    workspace.execution_space_.fence("solprop_native crystal on-axis power to host");
+    return host;
   });
 }
 CrystalRows<double> GeneralState::crystal_node_partials() {
   return with_team([](GeneralWorkspace& workspace) {
     workspace.require_loaded();
-    const auto partials = workspace.crystal_node_partials(workspace.current_);
-    const auto host =
-        Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace{}, partials);
-    return CrystalRows<double>{
-        .values = std::vector<double>(host.data(), host.data() + host.size()),
-        .rows = host.extent(0)};
+    return rows_to_host<double>(workspace.execution_space_,
+                                workspace.crystal_node_partials(workspace.current_));
+  });
+}
+CrystalRows<Complex> GeneralState::crystal_node_field() {
+  return with_team([](GeneralWorkspace& workspace) {
+    workspace.require_loaded();
+    return rows_to_host<Complex>(workspace.execution_space_,
+                                 workspace.crystal_node_field(workspace.current_));
   });
 }
 std::array<double, 4> GeneralState::crystal_mask_sums() {
   return with_team([](GeneralWorkspace& workspace) {
     workspace.require_loaded();
     return workspace.crystal_mask_sums(workspace.current_);
+  });
+}
+std::array<double, plane_moment_slots> GeneralState::plane_fluence_moments() {
+  return with_team([](GeneralWorkspace& workspace) {
+    // The moments read the node partials a node statistic's bind allocates.
+    if (workspace.spatial_statistics_partials_.extent(0) !=
+        workspace.problem_.dims.n_nodes)
+      refuse("the plane's fluence moments need the node partials, which no bind has "
+             "allocated on this problem");
+    // NOLINTNEXTLINE(*-avoid-c-arrays): the workspace's own signature
+    double moments[plane_moment_slots]{};
+    workspace.plane_fluence_moments(moments);
+    std::array<double, plane_moment_slots> held{};
+    std::copy_n(moments, plane_moment_slots, held.begin());
+    return held;
   });
 }
 CrystalPasses GeneralState::crystal_passes() const {

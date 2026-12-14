@@ -540,9 +540,14 @@ public:
    * The crystal route's time-domain, real-space and mask statistics (solprop SEP 8
    * section 6.5), each a host copy of the workspace's device views at the committed
    * state (rows with their count, `CrystalRows`), refused before a load and on
-   * another route, and by name while its kernel is not built. The binds take a run's
-   * plan (each of a start's plans in turn) and allocate what it asks of their part; a
-   * plan that asks nothing of a part leaves it as it is.
+   * another route, and by name while its kernel is not built. Each reading is one
+   * device-to-host copy into the returned vector's own storage, on the workspace's
+   * execution space, fenced: no Kokkos view is allocated (a statistics evaluation
+   * reads these). The binds take a run's plan (each of a start's plans in turn) and
+   * allocate what it asks of their part; a plan that asks nothing of a part leaves it
+   * as it is. A bind of a plan that asks one of its part's statistics first binds the
+   * plan's `K` and bin weights (`crystal_weights`), so that no reading waits for an
+   * evaluation to set them.
    *
    * `crystal_power_rows`: the time-domain power rows `(2 + 1 + 2 n_windows, n_t)`
    * row-major, W/m^2 times the column weight's unit summed over the columns (so W,
@@ -554,8 +559,16 @@ public:
    * `crystal_node_partials`: `(n_nodes, 3)` row-major, the free route's slots: 0 the
    * signed fluence `dt sum_t K I`, J/m^2 (the clamped profile over its maximum once
    * the plane's moments have run), 1 `max_t K I`, W/m^2, 2 `K dt sum_t |E| |G|`,
-   * J/m^2. `crystal_mask_sums`: `[below, above, off, on]`, the class sums of the
-   * mask's pass, no ratio. `crystal_passes`: the passes since the last load.
+   * J/m^2. `crystal_node_field`: the complex node field the node pass forms, rows
+   * of its component volumes, each `(n_omega, n_y, n_x)` row-major and flattened (a
+   * column's field at node `(x, y)` is `exp(+i (q_x x + q_y y)) / (n_x n_y)` times
+   * its amplitude): for tests of the node field's phase and the transverse
+   * transform's direction. `crystal_mask_sums`: `[below, above, off, on]`, the class
+   * sums of the mask's pass, no ratio. `crystal_passes`: the passes since the last
+   * load. `plane_fluence_moments`: the plane's fluence moments over the node
+   * partials' slot 0, which it leaves scaled for `plane_fluence_trace` (the lowest
+   * value, its node, the bound on the largest magnitude, the largest value, the count
+   * of values that aren't finite, then the scaled sum and its x and y index moments).
    */
   void crystal_bind_time_domain(const statistics::Plan& plan);
   void crystal_bind_real_space(const statistics::Plan& plan);
@@ -563,7 +576,9 @@ public:
   [[nodiscard]] CrystalRows<Complex> crystal_on_axis_rows();
   [[nodiscard]] std::vector<double> crystal_on_axis_power();
   [[nodiscard]] CrystalRows<double> crystal_node_partials();
+  [[nodiscard]] CrystalRows<Complex> crystal_node_field();
   [[nodiscard]] std::array<double, 4> crystal_mask_sums();
+  [[nodiscard]] std::array<double, plane_moment_slots> plane_fluence_moments();
   [[nodiscard]] CrystalPasses crystal_passes() const;
   /** The crystal route's field map `F_E` as the source holds it on the device, copied
       to the host: `(n_modes, 3, 2, n_omega)` row-major, index `((column * 3 +

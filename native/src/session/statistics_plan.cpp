@@ -803,12 +803,6 @@ void Plan::validate() const {
               std::string("statistic `") + statistic_name(stat) +
               "` is not evaluated on the crystal route's plane wave: its one column "
               "has no transverse profile");
-    // The crystal route takes no fluence width rule yet.
-    if (widths != Widths::none)
-      throw std::invalid_argument(
-          "a fluence width rule is not run on the crystal route by solprop-native: "
-          "widths = " +
-          std::to_string(static_cast<int>(widths)));
     check(n_pol == 2, "on the crystal route reads two branches per column");
     check(bin_weights.size() == n_omega,
           "on the crystal route has one bin weight a frequency bin");
@@ -895,8 +889,9 @@ void Plan::validate() const {
                                                                 table.n_values == 1;
                                                        }),
           "lacks a mode's zero-dispersion wavelength table");
-  // The crystal route's fluence widths are held in its own branch above: it takes no
-  // width rule yet, and a run's start refuses the two by name until it does.
+  // On the crystal route `validate` admits the fluence widths with or without a width
+  // rule (its own branch above refuses only a plane wave's): that a width needs its
+  // rule is the real-space bind's to refuse by name (`crystal_bind_real_space`).
   if (route != Route::crystal && wanted.any({Stat::beam_radius, Stat::fwhm_r})) {
     check(route == Route::spatial && widths != Widths::none,
           "asks for fluence widths without their rule");

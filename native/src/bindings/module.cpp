@@ -627,21 +627,13 @@ NB_MODULE(_core, module_) {
   const nb::exception<native::BackendRefusal> backend_refusal(module_,
                                                               "BackendRefusal");
   module_.doc() = "Private nanobind seam for solprop-native";
+  // The device's free memory, `None` on a host build: the one query
+  // (`free_device_bytes`, general/memory.cpp) behind this and `device_free_bytes`.
   module_.def(
       "available_device_memory",
       []() -> nb::object {
-#ifdef KOKKOS_ENABLE_CUDA
-        std::size_t free_bytes = 0;
-        std::size_t total_bytes = 0;
-        if (cudaMemGetInfo(&free_bytes, &total_bytes) != cudaSuccess)
-          throw std::runtime_error("cannot query CUDA free memory");
-        return nb::int_(free_bytes);
-#elif defined(KOKKOS_ENABLE_HIP)
-        std::size_t free_bytes = 0;
-        std::size_t total_bytes = 0;
-        if (hipMemGetInfo(&free_bytes, &total_bytes) != hipSuccess)
-          throw std::runtime_error("cannot query HIP free memory");
-        return nb::int_(free_bytes);
+#if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
+        return nb::int_(native::free_device_bytes());
 #else
         return nb::none();
 #endif

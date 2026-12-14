@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""The crystal route's device memory budget on native (SEP 8 section 6.5).
+"""The crystal route's device memory budget on native (SEP 8 section 6.8).
 
 The device's free memory crosses as ``_core.device_free_bytes`` (zero on a host
 build); ``NativeBackend`` asks ``_memory.crystal_device_refusal`` about a crystal

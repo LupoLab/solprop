@@ -424,8 +424,11 @@ struct Problem {
       recomputed: `beta1`, s/m, the frame's inverse velocity, which the axial root
       `k_z = -Im D + beta1 omega` on the mask adds back (solprop's `tables.beta1`);
       `on_axis` (n_modes), each column's complex weight of the field at `x = y = 0`,
-      `exp(-i (k_y y[0] + k_x x[0])) / n_columns` as solprop's geometry stores it
-      (columns x fastest; the one entry of the plane wave exactly 1); `inverse_mu0`,
+      `exp(-i (k_y y[0] + k_x x[0])) / n_columns` as solprop's geometry stores it,
+      where `k_x`, `k_y` are the transverse grid's own FFT wavenumbers in unshifted
+      order (`geometry.k_x`, `k_y`, rad/m), not the tables' `k^(s)` and not `q`, and
+      `x[0]`, `y[0]` its first samples (columns x fastest; the one entry of the plane
+      wave exactly 1); `inverse_mu0`,
       `1 / mu0` in m/H, and `impedance`, `Z0 = 1 / (eps0 c)` in ohm, each as solprop
       forms it (`EPS0 C^2` and `1 / (EPS0 C)`): native holds neither constant of its
       own. Disabled, every field is empty or zero. */

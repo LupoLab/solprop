@@ -1853,6 +1853,32 @@ void bind_testing(nb::module_& testing) {
       },
       "workspace"_a);
   testing.def(
+      "crystal_node_field",
+      [](BoundWorkspace& owner) {
+        auto& state = owner.workspace().state();
+        native::CrystalRows<native::Complex> rows;
+        {
+          const nb::gil_scoped_release release;
+          rows = state.crystal_node_field();
+        }
+        const auto width = rows.rows == 0 ? 0 : rows.values.size() / rows.rows;
+        return complex_output(rows.values, {rows.rows, width});
+      },
+      "workspace"_a);
+  // Bind a crystal plan's time-domain and real-space parts as a run's start does,
+  // with the plan's `K` and bin weights, without starting a run.
+  testing.def(
+      "crystal_bind_statistics",
+      [](BoundWorkspace& owner, const BoundStatisticsPlan& plan) {
+        auto& state = owner.workspace().state();
+        const auto& held = plan.plan();
+        const nb::gil_scoped_release release;
+        state.crystal_weights(held->intensity_factor, held->bin_weights);
+        state.crystal_bind_time_domain(*held);
+        state.crystal_bind_real_space(*held);
+      },
+      "workspace"_a, "plan"_a);
+  testing.def(
       "crystal_mask_sums",
       [](BoundWorkspace& owner) {
         auto& state = owner.workspace().state();

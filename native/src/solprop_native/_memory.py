@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""The crystal route's device memory budget (solprop SEP 8 section 6.5).
+"""The crystal route's device memory budget (solprop SEP 8 section 6.8).
 
 Before a crystal problem's workspace is built on a device, ``NativeBackend`` asks
 ``crystal_device_refusal`` whether the memory its statistics would take fits in what

@@ -4,9 +4,9 @@
 
 // The crystal route's real-space statistics (solprop SEP 8 section 6.5): the on-axis
 // rows (on_axis_intensity, on_axis_spectrum) and the nodes' partials (peak_intensity,
-// beam_radius, fwhm_r). Laid and not built: the rows, the partials and a bind of a
-// plan that asks for one of the five are refused by name, and a crystal plan takes no
-// fluence width rule.
+// beam_radius, fwhm_r). Laid and not built: the rows, the partials, the node field and
+// a bind of a plan that asks for one of the five are refused by name; `validate`
+// admits a crystal plan with a width rule.
 
 #include "crystal_problems.hpp"
 #include "solprop_native/general/general_state.hpp"
@@ -48,6 +48,10 @@ TEST(CrystalRealSpace, TheRowsAndPartialsAreRefusedByNameUntilBuilt) {
   refused([&] { static_cast<void>(state.crystal_on_axis_rows()); }, on_axis);
   refused([&] { static_cast<void>(state.crystal_on_axis_power()); }, on_axis);
   refused([&] { static_cast<void>(state.crystal_node_partials()); }, nodes);
+  refused([&] { static_cast<void>(state.crystal_node_field()); }, nodes);
+  refused([&] { static_cast<void>(state.plane_fluence_moments()); },
+          "the plane's fluence moments need the node partials, which no bind has "
+          "allocated on this problem");
   refused(
       [&] {
         state.crystal_bind_real_space(
@@ -63,12 +67,11 @@ TEST(CrystalRealSpace, TheRowsAndPartialsAreRefusedByNameUntilBuilt) {
   EXPECT_NO_THROW(state.crystal_bind_real_space(
       native::test::crystal_statistics_plan({Stat::energy})));
   EXPECT_EQ(state.memory_ledger().at("crystal_real_space"), 0U);
-  // No fluence width rule is taken on the crystal route yet.
+  // `validate`'s part only: a crystal plan is admitted with a width rule; whether a
+  // fluence width needs one is the bind's to refuse.
   auto plan = native::test::crystal_statistics_plan({Stat::energy});
   plan.widths = native::statistics::Widths::plane;
-  refused([&] { plan.validate(); },
-          "a fluence width rule is not run on the crystal route by solprop-native: "
-          "widths = 4");
+  EXPECT_NO_THROW(plan.validate());
 }
 
 } // namespace

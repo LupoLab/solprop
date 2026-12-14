@@ -556,10 +556,11 @@ TEST(CrystalStatisticsPlan, TheCrystalRouteAdmitsItsStatisticsAtTheirWidths) {
   EXPECT_STREQ(statistics::statistic_name(Stat::analytic_flux), "analytic_flux");
 }
 
-// The nine of the table whose evaluation is laid and not built: each validates and
-// packs its width on one window and on three (`n_windows` pairs of edges), the window
-// statistic window-major.
-TEST(CrystalStatisticsPlan, TheRemainingStatisticsHaveTheirWidths) {
+// `validate`'s part only, for the nine of the table whose evaluation is laid and not
+// built: each is admitted (the fluence widths without a width rule too: requiring one
+// is the real-space bind's) and packs its width, on one window and on three
+// (`n_windows` pairs of edges), the window statistic window-major.
+TEST(CrystalStatisticsPlan, ValidateAdmitsTheRemainingStatisticsAtTheirWidths) {
   const std::vector<std::pair<Stat, std::size_t>> widths{
       {Stat::peak_power, 2},       {Stat::peak_power_total, 1},
       {Stat::peak_intensity, 1},   {Stat::on_axis_intensity, 1},
@@ -585,8 +586,8 @@ TEST(CrystalStatisticsPlan, TheRemainingStatisticsHaveTheirWidths) {
   }
 }
 
-// The plane wave's one column has no fluence width, and no crystal plan takes a width
-// rule's fluence widths yet: refused by name.
+// `validate`'s part: the plane wave's one column has no fluence width, refused by
+// name.
 TEST(CrystalStatisticsPlan, ThePlaneWaveRefusesTheFluenceWidthsByName) {
   for (const Stat stat : {Stat::beam_radius, Stat::fwhm_r}) {
     const std::string name = statistics::statistic_name(stat);

@@ -538,6 +538,9 @@ public:
   const ComplexView2& crystal_on_axis_rows(const ComplexView2& state);
   const RealView& crystal_on_axis_power(const ComplexView2& state);
   const RealView2& crystal_node_partials(const ComplexView2& state);
+  // The node field the node pass forms of `state`, a row a component volume `(n_omega
+  // n_y n_x)` flattened row-major: a test reader of the field's phase.
+  const ComplexView2& crystal_node_field(const ComplexView2& state);
   std::size_t crystal_real_space_bytes() const;
   // The mask's class sums of `state` (setup.cpp): `synthesise(state)` into the
   // source's scratch, then the source's sums with the sample mask (`column_mask()`)

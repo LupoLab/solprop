@@ -207,6 +207,12 @@ std::vector<double> evaluate_crystal(GeneralState& state, const Plan& plan) {
   state.crystal_weights(plan.intensity_factor, plan.bin_weights);
   std::vector<double> packed;
   std::optional<CrystalSums> sums;
+  // Each part's reading, formed once a plan and read by each of its statistics.
+  std::optional<CrystalRows<double>> power_rows;
+  std::optional<CrystalRows<Complex>> on_axis_rows;
+  std::optional<std::vector<double>> on_axis_power;
+  std::optional<CrystalRows<double>> node_partials;
+  std::optional<std::array<double, 4>> mask_sums;
   for (const Stat stat : plan.outputs) {
     std::vector<double> values;
     switch (stat) {
@@ -238,22 +244,26 @@ std::vector<double> evaluate_crystal(GeneralState& state, const Plan& plan) {
     case Stat::peak_power:
     case Stat::peak_power_window:
     case Stat::peak_power_total:
-      static_cast<void>(state.crystal_power_rows());
+      if (!power_rows)
+        power_rows = state.crystal_power_rows();
       unbuilt(stat);
     // The mask's shares, from its four class sums (`GeneralState::crystal_mask_sums`,
     // `CrystalSource::mask_sums`): laid and refused until its evaluation is built.
     case Stat::mask_shares:
-      static_cast<void>(state.crystal_mask_sums());
+      if (!mask_sums)
+        mask_sums = state.crystal_mask_sums();
       unbuilt(stat);
     // The on-axis statistics, from the four rows at x = y = 0 and their power over
     // the coarse samples (`GeneralState::crystal_on_axis_rows`,
     // `GeneralState::crystal_on_axis_power`, realspace_crystal.inc): laid and refused
     // until their evaluation is built.
     case Stat::on_axis_intensity:
-      static_cast<void>(state.crystal_on_axis_power());
+      if (!on_axis_power)
+        on_axis_power = state.crystal_on_axis_power();
       unbuilt(stat);
     case Stat::on_axis_spectrum:
-      static_cast<void>(state.crystal_on_axis_rows());
+      if (!on_axis_rows)
+        on_axis_rows = state.crystal_on_axis_rows();
       unbuilt(stat);
     // The node statistics and the fluence widths, from the nodes' partials
     // (`GeneralState::crystal_node_partials`, realspace_crystal.inc): laid and refused
@@ -261,7 +271,8 @@ std::vector<double> evaluate_crystal(GeneralState& state, const Plan& plan) {
     case Stat::peak_intensity:
     case Stat::beam_radius:
     case Stat::fwhm_r:
-      static_cast<void>(state.crystal_node_partials());
+      if (!node_partials)
+        node_partials = state.crystal_node_partials();
       unbuilt(stat);
     default:
       refuse<std::logic_error>("statistic `", statistic_name(stat),
