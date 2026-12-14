@@ -343,8 +343,9 @@ TEST(CrystalMask, TheNodeWeightAndTheColumnWeightDifferByTheColumnCount) {
               sum_bound(2.0 * pass_error(shape.n_to, 0), outside, outside_terms));
 }
 
-// Column weights that differ between columns are refused by name: the node weight of
-// the sums below and above the band is n_columns times one column's weight.
+// Column weights that differ between columns are refused by name, as a
+// `BackendRefusal` (solprop's `BackendError`): the node weight of the sums below and
+// above the band is n_columns times one column's weight.
 TEST(CrystalMask, ColumnWeightsThatAreNotUniformAreRefusedByName) {
   const Shape shape{.n_x = 3, .n_y = 4, .n_t = 16, .n_to = 32, .chunk = 5};
   auto problem = mask_problem(shape, false);
@@ -357,7 +358,7 @@ TEST(CrystalMask, ColumnWeightsThatAreNotUniformAreRefusedByName) {
   try {
     static_cast<void>(source.mask_sums(all, upload_weights(problem, 0.25)));
     ADD_FAILURE() << "uneven column weights were summed";
-  } catch (const std::invalid_argument& error) {
+  } catch (const native::BackendRefusal& error) {
     EXPECT_NE(std::string(error.what()).find("crystal.column_weight is not uniform"),
               std::string::npos)
         << error.what();
@@ -457,8 +458,9 @@ TEST(CrystalMask, AnEvaluationAllocatesNothing) {
   EXPECT_GT(again[3], 0.0);
 }
 
-// An active band with a hole, or none, is refused by name: the classes are one
-// interval of bins (solprop's field grid), and the stage reads no band.
+// An active band with a hole, or none, is refused by name, as a `BackendRefusal`
+// (solprop's `BackendError`): the classes are one interval of bins (solprop's field
+// grid), and the stage reads no band.
 TEST(CrystalMask, ABandThatIsNotOneIntervalIsRefusedByName) {
   const Shape shape{.n_t = 16, .n_to = 32, .lowest = 1, .highest = 6};
   for (const bool empty : {false, true}) {
@@ -474,7 +476,7 @@ TEST(CrystalMask, ABandThatIsNotOneIntervalIsRefusedByName) {
     try {
       static_cast<void>(source.mask_sums(all, upload_weights(problem, 1.0)));
       ADD_FAILURE() << "a band that is not one interval was summed";
-    } catch (const std::invalid_argument& error) {
+    } catch (const native::BackendRefusal& error) {
       EXPECT_EQ(std::string(error.what()),
                 "the mask's class sums of the statistic `mask_shares` need the active "
                 "band as one interval of bins: grid.active_mask is not one on this "

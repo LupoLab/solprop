@@ -76,6 +76,10 @@ inline constexpr std::size_t crystal_voigt = 6;
 /** Complex values a component volume's start is aligned to (64 bytes), so that one
     transverse plan runs on each of the three volumes with the same alignment. */
 inline constexpr std::size_t crystal_component_alignment = 4;
+/** The same alignment in bytes: a volume outside the scratch that a transverse plan
+    runs on starts at the scratch's offset modulo it. */
+inline constexpr std::size_t crystal_component_alignment_bytes =
+    crystal_component_alignment * sizeof(Complex);
 
 /**
  * Refuse a crystal problem this pass cannot execute, naming the field and its value.

@@ -622,7 +622,7 @@ void CrystalSource::transverse(const ComplexView3& volume,
            "n_x) = (",
            n_omega_, ", ", n_y_, ", ", n_x_, "), not (", volume.extent(0), ", ",
            volume.extent(1), ", ", volume.extent(2), ")");
-  constexpr std::uintptr_t alignment = crystal_component_alignment * sizeof(Complex);
+  constexpr std::uintptr_t alignment = crystal_component_alignment_bytes;
   if (reinterpret_cast<std::uintptr_t>(volume.data()) % alignment !=
       reinterpret_cast<std::uintptr_t>(components_[0].data()) % alignment)
     refuse("the crystal source's transverse transform takes a volume aligned as its "
@@ -650,12 +650,14 @@ std::array<double, 4> CrystalSource::mask_sums(const ConstMaskView& admitted,
   if (!planned_)
     throw std::logic_error("the crystal source has not been planned");
   if (!band_)
-    refuse("the mask's class sums of the statistic `mask_shares` need the active band "
-           "as one interval of bins: grid.active_mask is not one on this problem");
+    refuse<BackendRefusal>(
+        "the mask's class sums of the statistic `mask_shares` need the active band "
+        "as one interval of bins: grid.active_mask is not one on this problem");
   if (uneven_columns_)
-    refuse("the mask's class sums of the statistic `mask_shares` weigh each node by "
-           "n_columns times the column weight, which needs uniform column weights: "
-           "crystal.column_weight is not uniform on this problem");
+    refuse<BackendRefusal>(
+        "the mask's class sums of the statistic `mask_shares` weigh each node by "
+        "n_columns times the column weight, which needs uniform column weights: "
+        "crystal.column_weight is not uniform on this problem");
   if (admitted.extent(0) != nodes_ * crystal_branches * n_omega_ ||
       column_weight.extent(0) != nodes_)
     throw std::invalid_argument("the mask's class sums read the sample mask (n_modes * "

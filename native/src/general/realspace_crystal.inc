@@ -354,7 +354,7 @@ void GeneralWorkspace::crystal_bind_real_space(const statistics::Plan& plan) {
     // The source's transverse plans run on the fourth volume only at its scratch's
     // alignment (`CrystalSource::transverse`): checked here, at the bind, not at the
     // first reading.
-    constexpr std::uintptr_t alignment = 64;
+    constexpr std::uintptr_t alignment = crystal_component_alignment_bytes;
     if (reinterpret_cast<std::uintptr_t>(part.fourth.data()) % alignment !=
         reinterpret_cast<std::uintptr_t>(cells.values.data()) % alignment)
       refuse<std::logic_error>("the crystal route's fourth component volume is not "
