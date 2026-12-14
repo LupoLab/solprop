@@ -10,6 +10,7 @@
 // (`CrystalSums`), in solprop's operation order, which is why this file is strict.
 
 #include "solprop_native/general/general_state.hpp"
+#include "solprop_native/response/crystal.hpp"
 #include "solprop_native/runtime/refuse.hpp"
 #include "solprop_native/session/statistics_plan.hpp"
 
@@ -288,11 +289,15 @@ std::vector<double> evaluate_crystal(GeneralState& state, const Plan& plan) {
       break;
     }
     // The mask's shares, from its four class sums (`GeneralState::crystal_mask_sums`,
-    // `CrystalSource::mask_sums`): laid and refused until its evaluation is built.
-    case Stat::mask_shares:
+    // `CrystalSource::mask_sums`): `[below / on, above / on, off / on, on / total]`,
+    // solprop's rule for nothing on the mask (`crystal_mask_shares`), formed here.
+    case Stat::mask_shares: {
       if (!mask_sums)
         mask_sums = state.crystal_mask_sums();
-      unbuilt(stat);
+      const auto shares = crystal_mask_shares(*mask_sums);
+      values.assign(shares.begin(), shares.end());
+      break;
+    }
     // The on-axis statistics, from the four rows at x = y = 0 and their power over
     // the coarse samples (`GeneralState::crystal_on_axis_rows`,
     // `GeneralState::crystal_on_axis_power`, realspace_crystal.inc): laid and refused

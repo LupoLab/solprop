@@ -47,10 +47,13 @@
 #include <Kokkos_Core.hpp>
 
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <memory>
+#include <stdexcept>
 #include <string>
 
 namespace solprop_native {
@@ -354,6 +357,101 @@ struct CrystalSplitApply {
   }
 };
 
+/** The one-sided weight of fine bin `bin` of a real signal's raw forward transform
+    over `n_to` samples (`n_to` even): 1 at the zero bin and at the fine Nyquist bin
+    `nyquist = n_to / 2`, which have no partner, and 2 at every other bin, which stands
+    for itself and its negative frequency (Parseval: `n_to sum_t P(t)^2 = sum_m g_m
+    |X_m|^2` over `0 <= m <= n_to / 2`). */
+KOKKOS_INLINE_FUNCTION double one_sided_weight(const std::size_t bin,
+                                               const std::size_t nyquist) {
+  return bin == 0 || bin == nyquist ? 1.0 : 2.0;
+}
+
+/**
+ * The mask's sum over a run of fine bins of a chunk's spectra (`CrystalSource::
+ * mask_sums`, before the crop): `sum_row sum_m w_node g_m |X[row, m]|^2` over the
+ * chunk's `rows` rows (three components a node) and the fine bins `first <= m < first
+ * + bins`, `g_m` the one-sided weight (`one_sided_weight`), in (C/m^2)^2 times the
+ * transverse measure. The node weight `w_node` is the cell area, `n_columns` times a
+ * column's weight (the column weights are uniform: the cell area over the column
+ * count; 1 on the plane wave).
+ */
+struct CrystalMaskFine {
+  Kokkos::View<Complex**, Layout, MemorySpace> spectrum;
+  ConstRealView column_weight;
+  std::size_t first{}, bins{}, nyquist{};
+  double columns{};
+
+  KOKKOS_INLINE_FUNCTION void operator()(const std::size_t index, double& sum) const {
+    const std::size_t row = index / bins;
+    const std::size_t bin = first + (index - row * bins);
+    const Complex value = spectrum(row, bin);
+    const double power = value.real() * value.real() + value.imag() * value.imag();
+    sum += columns * column_weight(0) * one_sided_weight(bin, nyquist) * power;
+  }
+};
+
+/**
+ * The mask's in-band sum at the stored columns (`CrystalSource::mask_sums`, after the
+ * forward transverse transform): `sum_k sum_c sum_b w_c g_b |P[k, b, c]|^2` over the
+ * three components, every column and the active band `lowest <= b < lowest + bins`,
+ * restricted to the samples on the sample mask (`on`) or off it (`!on`). `g_b` is the
+ * one-sided weight of the fine bin the coarse bin `b` is packed into, which on a field
+ * grid is `b` itself (`require_crystal_source`); never the coarse energy weight.
+ * `admitted` is the sample mask a row per state column, `(2 n_modes, n_omega)` bytes,
+ * both branches of a mode holding the mode's row: column `c` reads row `2 c`.
+ */
+struct CrystalMaskColumns {
+  CrystalCells cells;
+  Kokkos::View<const unsigned char*, Layout, MemorySpace> admitted;
+  ConstRealView column_weight;
+  std::size_t lowest{}, bins{}, plane{}, n_omega{}, nyquist{};
+  bool on{};
+
+  KOKKOS_INLINE_FUNCTION void operator()(const std::size_t index, double& sum) const {
+    const std::size_t samples = bins * plane;
+    const std::size_t component = index / samples;
+    const std::size_t rest = index - component * samples;
+    const std::size_t omega = lowest + rest / plane;
+    const std::size_t column = rest % plane;
+    const bool kept = admitted(column * crystal_branches * n_omega + omega) != 0U;
+    if (kept != on)
+      return;
+    const Complex value = cells(component, omega, column);
+    const double power = value.real() * value.real() + value.imag() * value.imag();
+    sum += column_weight(column) * one_sided_weight(omega, nyquist) * power;
+  }
+};
+
+/**
+ * The statistic `mask_shares` from the mask's class sums `[below, above, off, on]`
+ * (`CrystalSource::mask_sums`), solprop's `mask_share_ratios`: `[below / on, above /
+ * on, off / on, on / total]` with `total = below + above + off + on`; with nothing on
+ * the mask (`on == 0`) each of the first three is `inf` where its sum is not zero and 0
+ * where it is, and the fourth is 0. Dimensionless. Only additions and divisions, so no
+ * contraction can move a bit; it is formed where it is called, in the crystal plan's
+ * strict unit. Refuses, as the reference does, sums that are not finite.
+ */
+[[nodiscard]] inline std::array<double, 4>
+crystal_mask_shares(const std::array<double, 4>& sums) {
+  const auto [below, above, off, on] = sums;
+  if (!std::isfinite(below) || !std::isfinite(above) || !std::isfinite(off) ||
+      !std::isfinite(on))
+    throw std::invalid_argument(
+        "the mask diagnostic is not finite (below = " + std::to_string(below) +
+        ", above = " + std::to_string(above) + ", off = " + std::to_string(off) +
+        ", on = " + std::to_string(on) +
+        "): the state carries NaN or Inf, so mask_shares cannot be evaluated");
+  if (on > 0.0) {
+    const double total = below + above + off + on;
+    return {below / on, above / on, off / on, on / total};
+  }
+  const auto part = [](const double value) {
+    return value > 0.0 ? std::numeric_limits<double>::infinity() : 0.0;
+  };
+  return {part(below), part(above), part(off), 0.0};
+}
+
 /**
  * The crystal route's node pass on one stage's field.
  *
@@ -452,11 +550,22 @@ public:
       `((column * 3 + component) * 2 + branch) * n_omega + bin`: the lowered table's
       own values, for the statistics' kernels (the host copy is released at upload). */
   [[nodiscard]] ConstRealView field_map() const noexcept { return field_map_; }
-  /** The mask's class sums (solprop SEP 8 section 6.5) of the state in the scratch, as
-      `synthesise` left it: `[below, above, off, on]`, no ratio. `admitted` is the
-      sample mask, `(2 n_modes, n_omega)` bytes, a row per state column `mode * 2 +
-      branch` (both branches hold the mode's row); `column_weight` each mode's column
-      weight `(n_modes)`. Both on the device, the workspace's. Not built: refused. */
+  /** The mask's class sums (solprop SEP 8 section 6.5, solprop's
+      `CrystalPass.mask_shares`) of the state in the scratch, as `synthesise` left it:
+      `[below, above, off, on]`, no ratio, in (C/m^2)^2 times the transverse measure
+      (m^2, m or 1). `evaluate`'s pass with four reductions added: per chunk, after the
+      forward temporal transform and before the crop, `below` over the fine bins under
+      the lowest active bin (the zero bin included) and `above` over those past the
+      highest, to the fine Nyquist bin, with the node weight (`CrystalMaskFine`); after
+      the forward transverse transform, `on` and `off` over the active band split by the
+      sample mask, with the column weight (`CrystalMaskColumns`). The two transverse
+      weights agree by Parseval (the transforms are unnormalised: `sum_nodes w_node
+      |x|^2 = sum_c w_c |X|^2`). `admitted` is the sample mask, `(2 n_modes, n_omega)`
+      bytes, a row per state column `mode * 2 + branch` (both branches hold the mode's
+      row); `column_weight` each mode's column weight `(n_modes)`. Both on the device,
+      the workspace's. Leaves the scratch and the node buffers as `evaluate` does, which
+      a stage rewrites before it reads them; writes no stage. Allocates nothing. Needs
+      `plan` and an active band that is one interval of bins, else refused by name. */
   [[nodiscard]] std::array<double, 4> mask_sums(const ConstMaskView& admitted,
                                                 const ConstRealView& column_weight);
   /** The scratch's addressing. */
@@ -527,6 +636,12 @@ private:
 
   std::size_t n_omega_{}, n_t_{}, n_to_{}, n_x_{}, n_y_{}, nodes_{}, chunk_{};
   std::size_t plane_{}, stride_{};
+  // The active band's lowest and highest bins (coarse, which on a field grid are the
+  // fine bins they are packed into), read from `grid.active_mask` at construction for
+  // the mask's sums; `band_` is false when that mask is not one non-empty interval of
+  // `n_omega` bins, which the sums then refuse.
+  std::size_t lowest_{}, highest_{};
+  bool band_{};
   double inverse_area_{}, pack_scale_{};
   bool cubic_{}, planned_{}, absorbing_{}, temporal_{}, collar_{}, split_{};
   QuadraticContraction quadratic_;

@@ -273,8 +273,6 @@ void Workspace::refuse_crystal_statistics(const RunStart& start) const {
   // refused by its catalogue name: an entry leaves this list as its evaluation is
   // built, and the list may end empty.
   const std::vector<Stat> unbuilt{
-      // The mask's shares: its four class sums.
-      Stat::mask_shares,
       // The on-axis statistics: the four rows at x = y = 0.
       Stat::on_axis_intensity,
       Stat::on_axis_spectrum,

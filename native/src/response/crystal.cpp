@@ -190,6 +190,21 @@ CrystalSource::CrystalSource(const Problem& problem)
             crystal_component_alignment;
   inverse_area_ = 1.0 / static_cast<double>(plane_);
   pack_scale_ = 1.0 / static_cast<double>(n_t_);
+  // The active band for the mask's sums: one interval of bins, as a field grid's
+  // `TimeGrid.active_mask` is (an open interval of increasing omega); anything else is
+  // left for `mask_sums` to refuse, since no stage reads it.
+  if (const auto& active = problem.grid.active_mask; active.size() == n_omega_) {
+    std::size_t count = 0;
+    for (std::size_t bin = 0; bin < n_omega_; ++bin) {
+      if (active[bin] == 0U)
+        continue;
+      if (count == 0)
+        lowest_ = bin;
+      highest_ = bin;
+      ++count;
+    }
+    band_ = count != 0 && count == highest_ - lowest_ + 1;
+  }
   const auto& crystal = problem.crystal;
   absorbing_ = problem.absorber.in_stage || problem.absorber.split_step;
   split_ = problem.absorber.split_step;
@@ -592,11 +607,93 @@ void CrystalSource::transverse(const ComplexView3& /*volume*/,
          "is not run by solprop-native yet");
 }
 
-// The mask's class sums: laid for `mask_shares`, refused until they are built.
-std::array<double, 4> CrystalSource::mask_sums(const ConstMaskView& /*admitted*/,
-                                               const ConstRealView& /*column_weight*/) {
-  refuse("the mask's class sums of the statistic `mask_shares` are not run on the "
-         "crystal route by solprop-native yet");
+// The mask's class sums: `evaluate`'s steps on the synthesised scratch, the fine sums
+// taken from each chunk's un-cropped one-sided spectrum before the crop (so content
+// past the coarse grid's top, up to the fine Nyquist bin, is counted above the band),
+// the in-band sums at the columns once the forward transverse transform has run. The
+// node weight is the cell area (`n_columns w_c`) and the column weight `w_c`: with
+// unnormalised transverse transforms both measure `n_to sum_nodes w_node sum_t P^2`
+// (Parseval). The crop is the identity on a field grid (`require_crystal_source`), so
+// coarse bin b is fine bin b: `g_b` is the fine weight of b. Each reduction is the
+// device's order, not NumPy's: compared to the reference within a rounding bound.
+std::array<double, 4> CrystalSource::mask_sums(const ConstMaskView& admitted,
+                                               const ConstRealView& column_weight) {
+  if (!planned_)
+    throw std::logic_error("the crystal source has not been planned");
+  if (!band_)
+    refuse("the mask's class sums of the statistic `mask_shares` need the active band "
+           "as one interval of bins: grid.active_mask is not one on this problem");
+  if (admitted.extent(0) != nodes_ * crystal_branches * n_omega_ ||
+      column_weight.extent(0) != nodes_)
+    throw std::invalid_argument("the mask's class sums read the sample mask (n_modes * "
+                                "2, n_omega) and the column weights (n_modes)");
+  const auto nyquist = n_to_ / 2;
+  const auto columns = static_cast<double>(plane_);
+  // The fine bins below the band, `[0, lowest)`, and above it, `(highest, n_to / 2]`.
+  const auto above_first = highest_ + 1;
+  const auto above_bins = nyquist + 1 - above_first;
+  double below = 0.0;
+  double above = 0.0;
+  if (nodes_ > 1)
+    transverse(KokkosFFT::Direction::backward);
+  for (std::size_t first = 0; first < nodes_; first += chunk_) {
+    const auto count = std::min(chunk_, nodes_ - first);
+    pack(first, count);
+    to_time(count);
+    contract(count);
+    to_frequency(count);
+    const auto rows = count * crystal_components;
+    const CrystalMaskFine fine{.spectrum = spectrum_,
+                               .column_weight = column_weight,
+                               .first = 0,
+                               .bins = lowest_,
+                               .nyquist = nyquist,
+                               .columns = columns};
+    double chunk_below = 0.0;
+    double chunk_above = 0.0;
+    if (lowest_ != 0)
+      launch::parallel_reduce(
+          "solprop_native.crystal.mask_fine",
+          Kokkos::RangePolicy<ExecutionSpace>(kernels_, 0, rows * lowest_), fine,
+          chunk_below);
+    if (above_bins != 0) {
+      auto upper = fine;
+      upper.first = above_first;
+      upper.bins = above_bins;
+      launch::parallel_reduce(
+          "solprop_native.crystal.mask_fine",
+          Kokkos::RangePolicy<ExecutionSpace>(kernels_, 0, rows * above_bins), upper,
+          chunk_above);
+    }
+    below += chunk_below;
+    above += chunk_above;
+    crop(first, count);
+  }
+  if (nodes_ > 1)
+    transverse(KokkosFFT::Direction::forward);
+  const auto band = highest_ - lowest_ + 1;
+  const CrystalMaskColumns on_mask{.cells = cells(),
+                                   .admitted = admitted,
+                                   .column_weight = column_weight,
+                                   .lowest = lowest_,
+                                   .bins = band,
+                                   .plane = plane_,
+                                   .n_omega = n_omega_,
+                                   .nyquist = nyquist,
+                                   .on = true};
+  auto off_mask = on_mask;
+  off_mask.on = false;
+  const auto samples = crystal_components * band * plane_;
+  double on = 0.0;
+  double off = 0.0;
+  launch::parallel_reduce("solprop_native.crystal.mask_columns",
+                          Kokkos::RangePolicy<ExecutionSpace>(kernels_, 0, samples),
+                          on_mask, on);
+  launch::parallel_reduce("solprop_native.crystal.mask_columns",
+                          Kokkos::RangePolicy<ExecutionSpace>(kernels_, 0, samples),
+                          off_mask, off);
+  kernels_.fence("solprop_native crystal mask sums");
+  return {below, above, off, on};
 }
 
 // The chunk's fine spectra from the scratch at its nodes: row `k * count + node` takes
