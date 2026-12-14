@@ -532,8 +532,13 @@ def test_memory_check_counts_the_envelope_buffers(monkeypatch):
     monkeypatch.setattr(crystal_route, "_memory_limit", lambda: expected - 1)
     with pytest.raises(DriverError, match=rf"\({expected} B\)") as refused:
         _envelope()
-    assert f"n_to = {moved.n_to}" in str(refused.value)
-    assert "a smaller ffac, as far as the temporal rules admit" in str(refused.value)
+    text = str(refused.value)
+    assert f"n_to = {moved.n_to}" in text
+    assert "a smaller ffac, as far as the temporal rules admit" in text
+    # One node of the pass is counted here, so the bound leaves out those beyond it.
+    assert "the rest by the backend's march and the pass." in text
+    assert "the node buffers beyond one node" in text
+    assert "the pass's node buffers" not in text
     monkeypatch.setattr(crystal_route, "_memory_limit", lambda: expected)
     simulation = _envelope()
     spec = simulation.crystal

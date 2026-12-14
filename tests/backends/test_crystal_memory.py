@@ -62,7 +62,6 @@ from solprop.nonlinear.gnlse import problem_from
 from solprop.pulses import SechPulse
 from solprop.stepper import (
     DOPRI5,
-    TSIT5,
     LowStorageRungeKutta,
     PIController,
     RungeKutta,
@@ -619,29 +618,31 @@ SCHEMES = ("nonlinear", "split_step")
 """The temporal absorber's two schemes: in each stage, or after each accepted step."""
 
 MARCHES = (
-    pytest.param(RungeKutta(tableau=DOPRI5), True, id="dopri5-fixed"),
-    pytest.param(RungeKutta(tableau=DOPRI5), False, id="dopri5-adaptive"),
-    pytest.param(RungeKutta(tableau=TSIT5), True, id="tsit5-fixed"),
-    pytest.param(RungeKutta(tableau=TSIT5), False, id="tsit5-adaptive"),
-    pytest.param(LowStorageRungeKutta(), True, id="low-storage-fixed"),
+    pytest.param(RungeKutta(tableau=DOPRI5), id="dopri5"),
+    pytest.param(LowStorageRungeKutta(), id="low-storage"),
 )
-"""The marches numpy_ref runs on the route, each with whether its schedule is fixed:
-two seven-stage pairs, fixed and adaptive, and the low-storage march, which replays a
-prescribed schedule (the settings refuse it without one)."""
+"""The marches pinned, each on the variant's fixed schedule (the low-storage march
+replays a prescribed one; the settings refuse it without): a seven-stage pair, whose
+bound is the other's, and the low-storage march. The bound reads no schedule."""
 
-ADAPTIVE = PIController(rtol=1e-6, atol=1e-14)
-"""An adaptive run's tolerance (a test value): its steps change nothing the bound
-counts, so a loose one keeps the run short."""
+PIN_CASES = [
+    pytest.param(kind, scheme, *march.values, id=f"{kind}-{scheme}-{march.id}")
+    for kind in ("line", "cartesian")
+    for scheme in SCHEMES
+    for march in MARCHES
+]
+"""The pinned runs: each march on the 64-column line and the 37 x 42 plane under
+each scheme, each a driver run (medium)."""
 
 
 def _driver_run(
-    kind: str, scheme: Literal["nonlinear", "split_step"], integrator, *, fixed: bool
+    kind: str, scheme: Literal["nonlinear", "split_step"], integrator
 ) -> Simulation:
     """A driver-built numpy_ref run under a temporal absorber of `scheme`.
 
     The 64-column line's absorber variant, or the 37 x 42 plane (its launch is not
     the absorber's, so the absorber is given through the settings); `integrator`, on
-    the variant's fixed schedule or adaptive.
+    the variant's fixed schedule.
     """
     if kind == "line":
         case = CrystalVariant(
@@ -657,17 +658,17 @@ def _driver_run(
             "absorber_scheme": scheme,
         }
     changes["integrator"] = integrator
-    if not fixed:
-        changes.update(schedule=None, controller=ADAPTIVE)
     simulation.settings = dataclasses.replace(simulation.settings, **changes)
     return simulation
 
 
 def _traced_run_peak(simulation: Simulation) -> int:
-    """The traced peak of a run, bytes, from after its translation to its end.
+    """The traced peak of an untranslated simulation's run, bytes, from after its
+    translation to its end.
 
-    Traced from before the translation, so that what it holds is in the figure; the
-    peak is reset once it is translated, so that the table build's tiles are not.
+    Traced from before the translation, so that the arrays it makes and keeps (the
+    translated rows) are in the figure; the peak is reset once it is translated, so
+    that the table build's tiles are not.
     """
     gc.collect()
     tracemalloc.start()
@@ -682,18 +683,14 @@ def _traced_run_peak(simulation: Simulation) -> int:
         tracemalloc.stop()
 
 
-@pytest.mark.parametrize(("integrator", "fixed"), MARCHES)
-@pytest.mark.parametrize("scheme", SCHEMES)
-@pytest.mark.parametrize(
-    "kind", ["line", pytest.param("cartesian", marks=pytest.mark.medium)]
-)
-def test_the_check_s_bound_is_under_what_a_run_holds(kind, scheme, integrator, fixed):
+@pytest.mark.medium
+@pytest.mark.parametrize(("kind", "scheme", "integrator"), PIN_CASES)
+def test_the_check_s_bound_is_under_what_a_run_holds(kind, scheme, integrator):
     # The check must never refuse a run that would fit (SEP 8 section 6.8). Each row
     # of its numpy_ref run is at most the ledger rows it stands for, and its bound,
     # the translated rows and the march's, at most what a driver run holds at its
-    # peak, traced after translation. Measured when written: 2.39 to 2.84 times the
-    # bound (the 37 x 42 plane 2.39, the line 2.42), the low-storage march's highest.
-    simulation = _driver_run(kind, scheme, integrator, fixed=fixed)
+    # peak, traced from before its translation (the table build's tiles left out).
+    simulation = _driver_run(kind, scheme, integrator)
     spec = simulation.crystal
     assert spec is not None
     memory = crystal_route._construction_memory(  # pyright: ignore[reportPrivateUsage]
@@ -701,6 +698,8 @@ def test_the_check_s_bound_is_under_what_a_run_holds(kind, scheme, integrator, f
     )
     samples = memory.samples
     run = dict(memory.run)
+    peak = _traced_run_peak(simulation)
+    assert memory.bound <= peak, (memory.bound, peak)
     ledger = _ledger(simulation.translate(), simulation.run_request())
     if isinstance(integrator, LowStorageRungeKutta):
         held = ledger["register_accumulator"] + ledger["register_stage"]
@@ -711,10 +710,9 @@ def test_the_check_s_bound_is_under_what_a_run_holds(kind, scheme, integrator, f
         assert run["stepper registers"] == 32 * 9 * samples <= held
     assert run["scratch"] == 48 * samples <= ledger["crystal_scratch"]
     assert memory.total == 273 * samples
-    peak = _traced_run_peak(simulation)
-    assert memory.bound <= peak, (memory.bound, peak)
 
 
+@pytest.mark.medium
 @pytest.mark.parametrize("kind", KINDS)
 def test_the_split_s_transient_volumes_are_in_the_reference_s_ledger(kind):
     # SEP 8 section 6.8: under the split scheme the finish of each accepted step
@@ -722,8 +720,10 @@ def test_the_split_s_transient_volumes_are_in_the_reference_s_ledger(kind):
     # a line or a plane (two complex volumes, 64 B per sample), and on the plane wave
     # each branch's coarse time signal and its product with the absorber's factor
     # (2 x 2 x n_t float64 per column on this field grid). Each is at most the
-    # split's traced peak (measured when written: the row is 0.50 to 0.52 of it);
-    # the row is 0 in-stage and without an absorber.
+    # split's traced peak, and the peak at most 2.25 times the row: the rest is the
+    # transforms' own temporaries, about as much again (measured when written: the
+    # row is 0.50 to 0.52 of the peak), so a third volume of the row's half held in
+    # the split fails. The row is 0 in-stage and without an absorber.
     split, request = make_crystal_variant(
         CrystalVariant(kind, absorber="temporal", scheme="split_step")
     )
@@ -753,7 +753,7 @@ def test_the_split_s_transient_volumes_are_in_the_reference_s_ledger(kind):
             tracemalloc.stop()
     finally:
         backend.close()
-    assert row <= peak, (row, peak)
+    assert row <= peak <= 2 * row + row // 4, (row, peak)
     for scheme in ("nonlinear", None):
         variant = (
             CrystalVariant(kind)

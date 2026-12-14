@@ -15,6 +15,7 @@ is built, with that count. The device half is tested here with an injected count
 
 import dataclasses
 import gc
+import itertools
 import tracemalloc
 import warnings
 import weakref
@@ -34,10 +35,10 @@ from solprop.backends.registry import available
 from solprop.backends.session import ExecutionOptions
 from solprop.crystal import construction_memory
 from solprop.driver.routes import crystal as crystal_route
-from solprop.exceptions import BackendError
+from solprop.exceptions import BackendError, DriverError
 from solprop.monitor import BoundaryWarning
 from solprop.output.memory import MemoryOutput
-from solprop.stepper import DOPRI5, TSIT5, RungeKutta
+from solprop.stepper import DOPRI5, TSIT5, LowStorageRungeKutta, RungeKutta
 from solprop.stepper.tableau import Tableau
 from solprop.translate.problem import PropagationProblem
 
@@ -85,10 +86,12 @@ def test_a_crystal_problem_on_a_device_asks_the_budget_before_its_workspace(
     and the device's free count, and its refusal is raised by name before any
     workspace is built; the count is read whatever it is (a zero does not decide)."""
     problem, request = make_crystal_problem("line")
-    asked: list[tuple[object, int, int]] = []
+    asked: list[tuple[object, int, int, object]] = []
 
-    def refusal(problem: object, node_chunk: int, free: int) -> str:
-        asked.append((problem, node_chunk, free))
+    def refusal(
+        problem: object, node_chunk: int, free: int, *, integrator: object
+    ) -> str:
+        asked.append((problem, node_chunk, free, integrator))
         return "the crystal statistics do not fit"
 
     def no_workspace(*_: object) -> None:
@@ -103,11 +106,17 @@ def test_a_crystal_problem_on_a_device_asks_the_budget_before_its_workspace(
     with pytest.raises(BackendError, match="the crystal statistics do not fit"):
         backend.NativeBackend(problem, request)
     assert len(asked) == 1
-    held, chunk, free = asked[0]
+    held, chunk, free, integrator = asked[0]
     assert held is problem
     assert isinstance(chunk, int)
     assert chunk >= 1
     assert free == 0
+    # The run's stepping policy, whose tableau sets the stages the device count takes
+    # (its `integrator` is None for Runge-Kutta, which would count the fewest).
+    assert integrator == request.stepper
+    assert memory.crystal_device_bytes(
+        problem, chunk, integrator=integrator
+    ) == memory.crystal_device_bytes(problem, chunk, integrator=RungeKutta())
 
 
 FOUR_STAGE = Tableau(
@@ -181,11 +190,30 @@ def _check(problem, tableau: Tableau):
     )
 
 
-@pytest.mark.parametrize(
-    "tableau", [DOPRI5, TSIT5, FOUR_STAGE], ids=["dopri5", "tsit5", "four"]
-)
-@pytest.mark.parametrize("scheme", [None, "nonlinear", "split_step"])
-@pytest.mark.parametrize("kind", KINDS)
+NATIVE_LEDGER_CASES = [
+    pytest.param(
+        kind,
+        scheme,
+        tableau,
+        id=f"{kind}-{scheme}-{name}",
+        marks=[pytest.mark.medium] if kind == "cartesian" or scheme else [],
+    )
+    for kind in KINDS
+    for scheme, tableau, name in (
+        (None, DOPRI5, "dopri5"),
+        ("nonlinear", DOPRI5, "dopri5"),
+        ("split_step", DOPRI5, "dopri5"),
+        (None, TSIT5, "tsit5"),
+        (None, FOUR_STAGE, "four"),
+    )
+]
+"""Each kind under each absorber scheme at seven stages, and with no absorber under
+the other seven-stage pair and the four-stage one: the march rows read the tableau,
+not the scheme. Medium where an absorber's variant is assembled cold (1.4 to 1.7 s
+the first time) or on the 37 x 42 plane."""
+
+
+@pytest.mark.parametrize(("kind", "scheme", "tableau"), NATIVE_LEDGER_CASES)
 def test_the_check_s_native_rows_are_under_the_native_ledger(kind, scheme, tableau):
     # Each row the check counts for native is at most the ledger rows it stands for,
     # whatever the absorber's scheme: the march's views exactly, 32 (s + 8) B per
@@ -223,23 +251,30 @@ DRIVER_CASES = {
 
 
 def _translated_arrays(simulation) -> dict[str, weakref.ReferenceType]:
-    """Weak references to the arrays the check's translated rows stand for."""
+    """Weak references to the arrays the check's translated rows stand for.
+
+    Each its own buffer: no two share memory, so that no row is counted twice.
+    """
     problem = simulation.translate()
     tables = problem.route.tables
     prefactor = problem.responses.prefactor
-    return {
-        name: weakref.ref(array)
-        for name, array in (
-            ("field map", tables.field_map),
-            ("sample mask", tables.admitted),
-            ("operator", problem.linear.phi_constant),
-            ("operator coefficients", problem.linear.phi_coefficients),
-            ("prefactor", prefactor.coefficients),
-            ("prefactor constant", problem.responses.prefactor_constant),
-            ("launch state", simulation.crystal.launch_state.state),
-            ("initial field", problem.initial.field0),
-        )
+    arrays = {
+        "field map": tables.field_map,
+        "sample mask": tables.admitted,
+        "operator": problem.linear.phi_constant,
+        "operator coefficients": problem.linear.phi_coefficients,
+        "prefactor": prefactor.coefficients,
+        "prefactor constant": problem.responses.prefactor_constant,
+        "launch state": simulation.crystal.launch_state.state,
+        "initial field": problem.initial.field0,
     }
+    shared = {
+        (first, second)
+        for first, second in itertools.combinations(arrays, 2)
+        if np.shares_memory(arrays[first], arrays[second])
+    }
+    assert shared == set()
+    return {name: weakref.ref(array) for name, array in arrays.items()}
 
 
 @pytest.mark.medium
@@ -302,6 +337,47 @@ def test_native_s_bound_is_under_what_a_native_run_holds(monkeypatch, kind):
         assert ledger["crystal_monitor_rows"] >= run["one node of monitor rows"]
         held = traced + sum(ledger[name] for name in DEVICE_ROWS)
         assert memory.bound <= held, (memory.bound, held)
+
+
+@pytest.mark.medium
+def test_settings_assigned_later_are_checked_against_construction_s_limit(
+    monkeypatch,
+):
+    # The bound moves with the backend and the integrator, so settings assigned
+    # after construction are compared with the limit construction read: under a
+    # limit equal to numpy_ref's seven-stage bound on the 64-column line, native's
+    # (849 B per sample and a node) is refused by name, with nothing assigned, and
+    # the low-storage march's (385 B) admitted; the report then prints the bound of
+    # the settings in force, never above the limit.
+    simulation = make_crystal_simulation(DRIVER_CASES["line"])
+    spec = simulation.crystal
+    assert spec is not None
+    limit = crystal_route._held_memory(spec.space, simulation.grid, simulation.settings)  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setattr(crystal_route, "_memory_limit", lambda: limit)
+    simulation = make_crystal_simulation(DRIVER_CASES["line"])
+    spec = simulation.crystal
+    assert spec is not None
+    assert spec.memory_limit == limit
+    samples = spec.space.n_columns * simulation.grid.n_omega
+    assert limit == 609 * samples
+    kept = simulation.settings
+    native = dataclasses.replace(kept, backend="native")
+    with pytest.raises(DriverError) as refused:
+        simulation.settings = native
+    text = str(refused.value)
+    for words in (
+        "the crystal run on backend='native' would hold at least 6.72 MiB",
+        f"memory limit of 4.79 MiB ({limit} B;",
+        "the largest rows: march 480 B per sample",
+    ):
+        assert words in text, (words, text)
+    assert simulation.settings is kept
+    simulation.settings = dataclasses.replace(
+        simulation.settings, integrator=LowStorageRungeKutta()
+    )
+    report = simulation.crystal_report()
+    assert report.memory == 385 * samples <= limit
+    assert report.memory_limit == limit
 
 
 @pytest.mark.parametrize("chunk", [7, None], ids=["chunk-7", "automatic"])

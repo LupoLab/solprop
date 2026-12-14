@@ -35,7 +35,7 @@ import numpy as np
 
 from solprop._display import Displayed, engineering, line
 from solprop.backends.node_chunk import crystal_node_bytes
-from solprop.backends.registry import _device_build
+from solprop.backends.registry import device_build as _device_build
 from solprop.boundaries import MIN_COLLAR_SAMPLES, Absorber, SpatialAbsorber
 from solprop.boundaries import absorber as default_absorber
 from solprop.constants import C
@@ -1014,8 +1014,9 @@ class CrystalReport(Displayed):
         and the grid's rounding share.
     memory : int
         The lower bound on what the run holds at one time, bytes
-        (:func:`~solprop.crystal.memory.construction_memory`), which construction
-        checked against `memory_limit`.
+        (:func:`~solprop.crystal.memory.construction_memory`), for the simulation's
+        present settings: construction checked it against `memory_limit`, and so
+        does every assignment of settings after it.
     memory_limit : int or None
         The machine's memory limit construction read and checked against, bytes
         (:func:`~solprop.driver.executors.pool.memory_limit`), not read again for
@@ -1449,17 +1450,37 @@ def _check_memory(
     ``None`` and why it was unknown (:func:`_read_limit`), when the check was
     skipped.
     """
+    limit, unknown = _read_limit()
+    if limit is not None:
+        _refuse_memory(space, grid, settings, limit)
+    return limit, unknown
+
+
+def _refuse_memory(
+    space: PlaneWaveGrid | FreeGrid,
+    grid: TimeGrid,
+    settings: SimulationSettings,
+    limit: int,
+) -> None:
+    """Raise :class:`DriverError` where the settings' bound exceeds `limit`, bytes.
+
+    What :func:`_check_memory` compares, against a limit already read: construction's,
+    or the one it read again for settings assigned later (:func:`adopted_settings`).
+    The message names the backend, the bound, the two largest rows, the part held
+    once translated and what the bound leaves out.
+    """
     memory = _construction_memory(space, grid, settings)
     bound = _held_memory(space, grid, settings)
-    limit, unknown = _read_limit()
-    if limit is None or bound <= limit:
-        return limit, unknown
+    if bound <= limit:
+        return
     largest = sorted((*memory.translated, *memory.run), key=lambda row: -row[1])
     rows = ", ".join(
         _row_text(name, size, memory.samples) for name, size in largest[:2]
     )
     fine = _envelope_bytes(grid)
     remedy = "use fewer transverse columns or frequency bins"
+    held_by = "the backend's march"
+    left_out = _LEFT_OUT[settings.backend if memory.run else "device"]
     if fine:
         rows += (
             f"; on the envelope grid one node of the pass and the carrier, "
@@ -1469,8 +1490,11 @@ def _check_memory(
             ", or, on the envelope grid, fewer fine samples (a smaller ffac, as far "
             "as the temporal rules admit)"
         )
-    left_out = _LEFT_OUT[settings.backend if memory.run else "device"]
-    march = " and the rest by the backend's march" if memory.run else ""
+        held_by = "the backend's march and the pass"
+        left_out = left_out.replace(
+            "the pass's node buffers", "the node buffers beyond one node"
+        )
+    march = f" and the rest by {held_by}" if memory.run else ""
     msg = (
         f"the crystal run on backend={settings.backend!r} would hold at least "
         f"{_bytes_text(bound)} ({bound} B) on {_columns_text(space.n_columns)} x "
@@ -2563,13 +2587,19 @@ def adopted_settings(
     Raises
     ------
     DriverError
-        As :func:`native_refusal` and :func:`resolved_settings`; or if the crystal's
+        As :func:`native_refusal` and :func:`resolved_settings`; if the crystal's
         requested grid is not the one `grid` was moved from, naming both reference
-        wavelengths.
+        wavelengths; or if the settings' lower bound on held memory (their backend's
+        and integrator's) exceeds the memory limit construction read, as
+        construction refuses it.
     """
     _refuse_requested_grid(spec, grid)
     _refuse_native(settings, grid, spec.mask_warning)
     settings = resolved_settings(settings, grid, spec.space)
+    # The bound moves with the backend and the integrator: compared again with the
+    # limit construction read, so that the report never prints a bound above it.
+    if spec.memory_limit is not None:
+        _refuse_memory(spec.space, grid, settings, spec.memory_limit)
     boundary = _transverse_boundary(spec.space, settings)
     if _same_setting(spec.spatial_absorber, boundary):
         return settings, spec

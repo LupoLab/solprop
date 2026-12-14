@@ -814,14 +814,15 @@ def crystal_ledger(
       hold no component volume.
     - ``crystal_absorber``: the in-stage absorber term (32 B per sample), formed
       before the source pass and held beside it, when `absorbing`; else 0.
-    - ``crystal_split_transient``: what the finish of an accepted step holds at once
-      under the split scheme (a temporal absorber whose ``absorber_scheme`` is
-      ``"split_step"``), beside the masked state it is given; else 0. On a line or
-      a Cartesian grid the state in space and its transform back, two complex
-      volumes (64 B per sample); on the plane wave the coarse time signal of each
-      branch and its product with the absorber's factor, ``2 * 2 * n_t`` values of
-      the grid's kind per column (8 B each on a field grid, 16 B on an envelope
-      grid).
+    - ``crystal_split_transient``: the two arrays the finish of an accepted step
+      holds together under the split scheme (a temporal absorber whose
+      ``absorber_scheme`` is ``"split_step"``), beside the masked state it is
+      given; else 0. On a line or a Cartesian grid the state in space and its
+      transform back, two complex volumes (64 B per sample); on the plane wave the
+      coarse time signal of each branch and its product with the absorber's
+      factor, ``2 * 2 * n_t`` values of the grid's kind per column (8 B each on a
+      field grid, 16 B on an envelope grid). The transforms' own temporaries, about
+      as much again, are not counted.
     - ``crystal_tables``: the route's tables, every array of
       :class:`~solprop.translate.crystal_tables.CrystalTables`: the field map
       (48 B per sample), the mask (1 B per sample), the per-column and

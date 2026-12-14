@@ -237,13 +237,13 @@ class ConstructionMemory:
         The rows the backend's march holds on the host beside `translated` at one
         moment of every run, each ``(name, bytes)``; empty for native on a device
         build, whose march holds them in the device's memory
-        (:func:`construction_memory`).
+        (:func:`construction_memory`). Empty by default, where `bound` is `total`.
     """
 
     samples: int
     construction: tuple[tuple[str, int], ...]
     translated: tuple[tuple[str, int], ...]
-    run: tuple[tuple[str, int], ...]
+    run: tuple[tuple[str, int], ...] = ()
 
     @property
     def held(self) -> tuple[tuple[str, int], ...]:  # numpydoc ignore=RT01
