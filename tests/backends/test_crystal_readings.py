@@ -380,7 +380,7 @@ def test_crystal_statistics_need_the_warning_level():
     with pytest.raises(DriverError, match="stub backend takes no mask_warning"):
         # Past the runtime check of the annotations, as production calls it.
         unchecked(driver_run._crystal_binding)(
-            problem, stub, request.observation.stats, LEVEL, metadata
+            problem, stub, request.observation.stats, metadata, mask_warning=LEVEL
         )
     # An invalid level is refused by the backend, by name.
     with pytest.raises(BackendError, match="mask-share warning level"):
