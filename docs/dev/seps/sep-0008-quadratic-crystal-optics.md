@@ -6780,7 +6780,14 @@ Part I is unchanged.
    SimulationSettings(backend='numpy_ref')" (`test_from_crystal_refuses_auto_resolved_to_native`).
    Mapping `"auto"` to numpy_ref was not done: the package's backend resolution has no
    fallback. Part I's rule needs no change; its wording in §11 and §5.1's sketch do
-   (items 15 and 2 below).
+   (items 15 and 2 below). As first built; superseded in Phase 3 (*The native
+   statistics, monitor and account on field grids (CPU)*): the settings now record
+   whether the backend was named, the entry point refuses one left at `"auto"` as
+   unnamed and admits `"native"` for the runs that part lists, and the refusal quoted
+   here and its test are gone
+   (`test_an_unnamed_backend_is_refused_on_the_crystal_route` and the
+   `test_native_refuses_…` tests of `tests/driver/test_crystal_simulation.py` hold the
+   present ones).
 6. **The launch's content off the mask or outside the box is zeroed up to a stated
    budget (§4.5, §5.5).** As first built; superseded on 2026-12-12 by the launch that
    matches the free route (*Amendments after the closing record*), so the description of the budget, the
@@ -10023,18 +10030,22 @@ Raised by the build:
 Phase 3 brings the route to `solprop-native`, for the CPU build and the device builds, on
 field grids (§11). It is built in parts. Each part leaves the tree passing, refuses by
 name what it does not yet build, and is compared with `numpy_ref` through the parity
-catalogue. This report holds the first two parts, *The native stage on field grids (CPU)*
-and *The native absorbers on field grids (CPU)*.
+catalogue. This report holds the first three parts, *The native stage on field grids
+(CPU)*, *The native absorbers on field grids (CPU)* and *The native statistics, monitor
+and account on field grids (CPU)*.
 
 **Phase 3 is not complete.** Still to come, and refused by name until then:
 
-- every statistic, the boundary monitor and the absorbed-energy account;
+- the time-domain statistics (`peak_power`, `peak_power_window`, `peak_power_total`),
+  the real-space ones (`peak_intensity`, `on_axis_intensity`, `on_axis_spectrum`,
+  `fwhm_r`, `beam_radius`), `mask_shares` and with it a mask-share warning level;
+- a native run with the route's default statistics, and a backend chosen by default
+  (`backend="auto"`), which the entry point refuses as unnamed;
+- a resume on native of a run that keeps the absorbed-energy account, and the account
+  at an interpolated plane;
 - dense output and the phase-plane lattice;
 - the low-storage march;
 - the weighted error controller (`PIController(weights=...)`), which `numpy_ref` runs;
-  no part is assigned to it yet (question 1 below);
-- `Simulation.from_crystal`'s admission of `backend="native"` (and of `"auto"` where it
-  resolves to native);
 - the memory check at construction for native and device memory (Q8);
 - the device qualification run that lifts a device build's refusal (§6.9).
 
@@ -10983,7 +10994,8 @@ half steps. The node collar is not applied in it. The mask is applied before and
   the pass seven times, not six.
 - **Adaptive stepping.** Both schemes run with a controller. Under the split the
   backend passes no occupancy record on this route, and the native `set_occupancy`
-  still refuses a crystal workspace (*Choices*, 2).
+  still refuses a crystal workspace (*Choices*, 2). As built in this part: the next
+  part passes the occupancy and admits the monitor.
 - **Refusals in the source's own checks** (`require_crystal_source`), which guard a
   `CrystalSource` built directly from a `Problem`: the absorber volumes and the split's
   rows too large for `size_t`, each by name; a node rate, a fine rate or a coarse rate of
@@ -11058,6 +11070,9 @@ and the maintainers to confirm. Each has its reason and its cost if wrong.
      together in a later part. Until then a test holds the monitor's refusal on a split
      problem, in the session and at the workspace's run start
      (`test_a_monitor_on_a_split_problem_is_refused_by_name`).
+   - Superseded by the next part, in which the three arrived together: native runs the
+     monitor with the occupancy and the clamp, and the test is now
+     `test_a_monitor_on_a_split_problem_is_admitted`.
 3. **The node collar is built in this part**, with the temporal term, because the
    reference forms both in one pass and the collar is in-stage under both schemes.
 4. **The collar multiplies the untransformed node spectrum and is added**, as the
@@ -11747,6 +11762,236 @@ every removed line.
 4. Is the comparison of an adaptive march by replayed decisions and an estimated step
    tolerance with a margin of 2 accepted, with its two limits (*Verification*)? The
    rigorous alternative for the end state is an accuracy envelope.
+
+#### The native statistics, monitor and account on field grids (CPU)
+
+This part was drafted by Fable 5.2 (AI) from the code, the tests and the records of
+their runs and of independent checks. Every number is as reported when its test was
+written or last changed; a number claimed as large is rounded down and one claimed as
+small is rounded up. Where an independent run measured a number again, both are given.
+It is for the author and the maintainers to check. Section numbers (§) and row
+identifiers are those of Part I as accepted on 2026-12-13. Symbols as in the part
+before: $M$ is the sample mask, and "a bound" is the rounding bound a test fixes before
+the native result is read. $K=\varepsilon_0c/2$; $w_c$ is a column's weight (m², m or
+1 by kind) and $w_b$ a bin's energy weight on the coarse time grid ($dt/n_t$ at bins 0
+and $n_\omega-1$, $4\,dt/n_t$ between, on a field grid).
+
+This record is not the part's whole report. The counts of the parity catalogue with
+this part's rows, the faults planted against the finished part, its size against the
+estimate and the runs on a device are not recorded here yet.
+
+##### Scope
+
+- On the native CPU build, on field grids, on the plane wave, the line and the
+  Cartesian grid: eleven of the route's twenty statistics, the boundary monitor of the
+  time window's edges with a split collar's occupancy and crossing limit, and the
+  absorbed-energy account of §6.6 with its record.
+- The entry point's admission of `backend="native"` for the runs native can serve.
+  With it a user reaches the native route for the first time.
+
+##### Delivered
+
+- **The whole-plane statistics**: `energy`, `branch_energy`, `energy_window`,
+  `beam_spectrum`, `spectral_flux`, `branch_spectrum`, `region_spectrum`,
+  `product_margin_share` and `absorbed_power`. Each is a sum of $K\,w_cw_b|a_j|^2$ over
+  the stored samples. Device kernels form the branch sums per bin, a row per region,
+  the energy per column and the energy in band off $M$; the host finishes the
+  statistics from one such pass an evaluation. Statistics are taken at the saved planes
+  only: periodic ones are refused, as on the reference.
+- **The boundary monitor.** Its power is the cycle-averaged one of the reference,
+  $P(t)=\tfrac12\sum_cw_c\sum_j|z_{jc}(t)|^2$, $z$ the analytic signal of each stored
+  column on the coarse time samples, with no $\varepsilon_0c$. The reading has the
+  other routes' layout and goes through their watch unchanged, so the record, the
+  warning, the stop and the crossing limit are theirs. Under the split scheme the
+  split's sums are formed from the masked state before the factor, and the occupancy
+  per walk-off bucket is read with each reading.
+- **`analytic_flux`**, $\varepsilon_0c\max_tP$, from the monitor's power pass, with or
+  without a bound monitor.
+- **The absorbed-energy account**: the node collar and an in-stage temporal absorber
+  by a trapezoid of their powers over each accepted step, with that step's own length;
+  the split temporal absorber by the energy before the split less the energy after it
+  and its mask, the mask's part kept beside it (`mask_after_split`). A power is
+  $-\varepsilon_0c\sum w_cw_b\,{\rm Re}(a^*T)$ on $M$, with $T$ the absorber's term,
+  which carries half the rate. Native's finish is its accept, so the account commits
+  there and holds nothing pending; every load starts it again.
+- **The account's record.** `NativeBackend.metadata()` gives it in the reference's keys
+  (`node_collar`, `temporal`, `mask_after_split`, `start_powers`, `interpolated`), with
+  `interpolated` always false, exactly when the last started run kept the account. The
+  driver writes it with each outcome, as it does the reference's.
+- **The entry point.** `SimulationSettings` records whether its backend was named
+  (a hidden field, outside the resume key, the comparison and a recipe). The route
+  refuses a backend left at `"auto"` and admits `"native"` on a field grid when the
+  statistics are named among the eleven
+  (`solprop.driver.routes.crystal.NATIVE_STATISTICS`, held equal to the native
+  adapter's list by a test), `mask_warning` is `None`, the integrator is a Runge–Kutta
+  tableau and the controller is unweighted. Anything else is refused with
+  `parameter="backend"`, naming what native lacks, what it runs and the remedy
+  `SimulationSettings(backend='numpy_ref')`. The same check runs on settings assigned
+  to a built simulation.
+- **Memory.** Two rows of the native ledger, zero on other routes: `crystal_statistics`,
+  $40(n_{modes}+n_\omega)$ B and 56 B more while the account is kept, and
+  `crystal_monitor_rows`, $32\,{\rm chunk}\,n_t+8n_t$ B from setup and $32n_t$ B more
+  from the first bind. Both are held by every field-grid crystal problem, asked or not.
+
+##### Choices and departures from Part I
+
+*Choices of the build*, each for the author and the maintainers to confirm.
+
+1. **`backend="auto"` chooses no backend on this route**, and a run with the default
+   statistics is refused on native, because the defaults include `peak_power_total` and
+   `mask_shares`, which native does not evaluate. A silent fall back to `numpy_ref`
+   was not built: nothing falls back silently. Cost: a user states the backend and,
+   for native, the statistics. A known limit: settings copied with
+   `dataclasses.replace` from unnamed ones and given the very backend `"auto"` resolved
+   to still read as unnamed.
+2. **A mask-share warning level is refused on native**, not ignored: the warning reads
+   `mask_shares`. Two tests hold the refusal, at the backend and at the entry point,
+   and are to be removed only by the part that builds the diagnostic and takes it at
+   every plane under a level.
+3. **A resume that keeps the account is refused on native, by name, with the remedy.**
+   A native start always loads, and the load starts the account at zero. The record
+   native writes is the reference's, and the resume key leaves the backend out, so a
+   file native wrote resumes on `numpy_ref`.
+4. **The monitor's rows are allocated and planned at setup on every field-grid crystal
+   problem**, because a run's plan reaches the workspace too late to plan a transform.
+   Cost: the `crystal_monitor_rows` bytes on runs that bind no monitor.
+5. **The account's removal under the split is the real signal's energy difference; the
+   monitor's is the cycle-averaged share.** They are two numbers on the reference too,
+   and are not merged.
+6. **Statistics are refused until the warning level is bound**, on native as on the
+   reference, and the binding is forgotten when the run's session closes. A second run
+   on one backend binds again.
+
+*Differences between Part I and the code*, recorded as found. Part I is not changed
+here.
+
+1. §6.5's statistics table lists `energy_window` with the time-domain statistics. Both
+   backends form it as a whole-plane spectral sum over half-open frequency windows.
+2. The same table gives `analytic_flux` as a time-domain synthesis of the laboratory
+   fields. Both backends form it from the branch amplitudes' cycle-averaged power, the
+   branch-diagonal flux (Phase 1, *The statistics and output*).
+3. §6.5's monitor row reads $\tfrac{\varepsilon_0c}2|a_j|^2$ in the edge cells. The
+   monitor's power carries no $\varepsilon_0c$ on either backend; its budgets are
+   ratios, so no reading changes.
+4. §4.4 names two departures from exact conservation, aliasing and the absorbers. The
+   time window on the polarisation is a third (*Findings*, 1; Phase 1 recorded that
+   "§4.4 could say so").
+
+##### Findings
+
+1. **The stages change the summed spectral energy at third order where the pulse
+   overlaps the polarisation's time window.** The check of the account against the
+   energy the march lost failed by 12 bounds on the line row with a split temporal
+   absorber (3.9e-17 J/m against 3.2e-18), and the cause is not integrator error.
+   - With $U=K\sum w_cw_b|a|^2$, §4.4 gives $dU/dz=-\int dA\,dt\,\mathbf E\cdot
+     \partial_t\mathbf P$. The pass multiplies $\mathbf P$ by the fine time window
+     $W(t)$. For a fully symmetric tensor $P_i=\partial V_3/\partial E_i$ with $V_3$
+     cubic in the field, so $\mathbf E\cdot\mathbf P=3V_3$ and
+     $\mathbf E\cdot\partial_t\mathbf P=2\,\partial_tV_3$, and one integration by parts
+     over the periodic window gives
+     $$\frac{dU}{dz}=-\int dA\,dt\,\frac{dW}{dt}\,V_3(\mathbf E).$$
+     It vanishes for a field that is zero where $W<1$, which is the case §4.4's
+     invariant covers. The Kerr term gives the same form with its quartic $V_4$. A
+     tensor that is not Kleinman-symmetric has no $V_3$ and adds a second trilinear
+     term.
+   - The row's launch is delayed by 60 fs in a window of 71 fs half-width, so that it
+     feeds the temporal absorber, and so sits on the ramp. The test tensor of the
+     parity rows is deliberately not Kleinman-symmetric.
+   - Measured on the reference, with $X$ the stages' change of $U$ over the run and
+     $s$ a scale on the launch's amplitude: $X$ is 3.873e-17, 3.834e-17 and 3.832e-17
+     J/m at 8, 16 and 32 steps; $X/s^3$ is 3.873e-17, 9.538e-17, 1.237e-16, 1.407e-16,
+     1.509e-16 and 1.519e-16 J/m at $s$ = 1, 0.5, 0.25, 0.1, 0.01 and 0.001. An
+     independent run reproduced these and separated the parts, at $s$ = 1e-2 without
+     the Kerr term: 1.508e-16 J/m as built; 1.254e-16 with the tensor replaced by its
+     symmetric part; no cubic part with the delay removed (a quartic one remains); zero
+     to rounding with χ⁽²⁾ off as well. The Kerr term alone is quartic, 7.9e-18 $s^4$
+     J/m. The division of the cubic part between the window and the tensor is read
+     from that one substitution, not evaluated term by term.
+   - The removal itself scales as $s^2$, so the closure is tested at $s$ = 1e-2, where
+     $X$ is 2.3e-9 of the account: native's temporal channel equals native's own
+     $E({\rm launch})-E({\rm end})$ within an allowance $2cs^3$, $c$ = 1.52e-16 J/m
+     measured on this row and asserted as a premise on the reference, plus the rounding
+     of the energies. The bound is 3.27e-22 J/m and native's residual 0.46 of it. The
+     allowance is measured, not derived.
+   - Consequence for a user: `absorbed_energy` and the loss of `energy` agree only to
+     this exchange when a pulse reaches the time window's ramp.
+2. **Estimate planning does not fix a run's transforms.** A run without a monitor
+   differed between two builds by 8.2e-16 of the peak (10 620 of 16 512 samples) under
+   `SOLPROP_FFTW_PLAN=estimate`. Each build had loaded its own stored FFTW wisdom,
+   which FFTW uses under estimate planning too. With no wisdom loaded
+   (`SOLPROP_CALIBRATION=off`, or `SOLPROP_FFTW_WISDOM` at a new path) the two builds
+   agreed bit for bit on three rows. The tests that compare bits between runs set
+   estimate planning and skip where a wisdom file is in use.
+3. **Faults the parity rows cannot see are held by structural tests.** The evanescent
+   channel of `absorbed_power`, the end-bin rules and the power summed off $M$ are zero
+   or unmoved on every row, because a marched state is on $M$ and the rows' end bins
+   are empty. The mask's part of a split's removal moves the account by 944.5 bounds on
+   the cutoff line row and by under 0.1 on the others. Each has a named test on a state
+   built for it.
+
+##### Verification
+
+Seventeen statistics rows (`tests/backends/crystal_statistics_rows.py`), each compared
+on native and the reference at the launch and after its steps; every statistic's bound
+is derived from the field bound of its rung. Worst residual over bound:
+
+| What | Rows | Worst | Where |
+|---|---|---|---|
+| The nine whole-plane statistics | 17, without a monitor | 1.08e-3 | `beam_spectrum` and `spectral_flux`, the plane-wave row, launch |
+| The same runs, field rungs included | 17 | 8.2e-3 | a launch field rung |
+| The monitor's power | 17 | 1.00e-5 | the plane-wave row |
+| $\varepsilon_0c\,dt\sum_tP$ against the energy | the same | 3.38e-3 | the plane-wave row |
+| `analytic_flux` | the same | 5.28e-5 | the plane-wave row; exactly 0 on four rows |
+| A direct reading, the split sums, the occupancy | line, split | 9.0e-4, 2.9e-6, 1.39e-4 | — |
+| `absorbed_energy` after the steps | the absorber rows | 2.18e-5 | Cartesian 9 × 12, split; exactly 0 at every launch |
+| The account's record, entry by entry | 15 | 2.3e-5 | `temporal`; `node_collar` 6.9e-8, `mask_after_split` 2.7e-11 (an independent run) |
+
+Two rows are built through the driver and compared at four rungs, the run and its last
+plane among them:
+
+| Row | Launch, field | Launch, statistics | Steps, field | Steps, statistics | Run, field | Run, statistics | Last plane, field | Last plane, statistics |
+|---|---|---|---|---|---|---|---|---|
+| line, through the driver | 7.5e-3 | 2.0e-4 | 6.7e-6 | 7.9e-5 | 5.6e-6 | 7.9e-5 | 5.6e-6 | 7.9e-5 |
+| line, split temporal absorber | 5.4e-3 | 1.2e-4 | 2.8e-4 (3.0e-4 in an independent run) | 1.3e-4 | 2.8e-4 | 1.3e-4 | 2.9e-4 | 1.3e-4 |
+
+- **Through the driver.** The default boundary check's monitor runs on native and its
+  record is the reference's within the monitor's bounds. A run saved by native and
+  stopped after its first quarter resumes on `numpy_ref`: its account is within 4.3e-6
+  of a bound, and its final field within 8.7e-5 of one, of an unbroken reference run
+  (stopped inside a plane interval in an independent run: 2.0e-6). The same resume on
+  native is refused by name and leaves the file unchanged.
+- **The monitor's behaviour.** An adaptive march under the split with a monitor takes
+  the reference's steps; a fixed schedule the crossing limit would shorten is refused
+  in the reference's words; the warning and the stop have the reference's texts.
+- **Independent models.** The monitor's power, reading, split sums and occupancy were
+  computed again in NumPy with an explicit transform matrix and no shared code, on the
+  line split row: native within 5.1e-15 relative for $P(t)$ and 1.4e-15 of $\sum P$
+  for the split sums on a state seeded off $M$.
+- **Faults planted** in the native code of each piece as it was built: against the
+  whole-plane sums 14 killed by a row or a named test and 3 held by structural tests
+  alone; against the monitor every one killed, 2 of them by structural tests alone;
+  against the account 14 killed, 2 of them by structural or kernel-level tests alone,
+  and one (the cycle-averaged share taken as the account's removal) not planted, since
+  native has no such number to substitute, and held by a structural test on the two
+  cutoff rows. None survived.
+- **Other routes.** The check of 38 cases of the other routes passed bit for bit after
+  each piece, and their ledger rows are unchanged.
+
+##### Not done and not covered
+
+- The items this record leaves out (above).
+- A device: the kernels are written to the device rules; no result on a device is
+  recorded here. On a device each accepted split step pays one host round trip for the
+  monitor's sums, and the account several synchronisations a step; neither was timed.
+- The cost of the monitor's rows and of the account per step on the CPU: not timed.
+- A monitor cadence that skips steps on this route; the account with a monitor under a
+  rejected step on a Cartesian grid (the line carries it).
+- A column weight that is not uniform reaches no row, because the route's validation
+  admits none; a kernel-level test with supplied weights holds the layout.
+- A scanned crystal run: the scan's memory probe starts a session without binding the
+  warning level, so a scan that asks for crystal statistics would be refused there on
+  both backends. Read from the code, not run.
+- The low-storage finish has no account hook; the march is refused on the route.
 
 ## Part III — History
 

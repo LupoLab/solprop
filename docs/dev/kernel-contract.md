@@ -121,14 +121,25 @@ resource, the atomic binding, is the driver's and crosses explicitly (§6).
 the two forward branches of each column, read through the route's tables. It carries no
 plane measure (`FluxPlan`): the equal-flux branches share the `epsilon_0 c/2` measure with
 the grid's own weights. `numpy_ref` executes the crystal route on field and envelope
-grids. The native CPU build executes its Runge–Kutta stage on field grids, with the
-route's absorbers and without statistics, and refuses by name an envelope grid, a device
-build and every feature it does not yet run (SEP 8 §11, Phase 3);
-`Simulation.from_crystal` still refuses
-`backend="native"`. On native, the route is lowered as `Problem.Crystal`: the field map,
-the mask, the laboratory tensor, the Kerr coefficient, `D` held once, the prefactor
-as one row over frequency, the node collar's rate per laboratory node and
-`temporal_in_stage`, which says that the temporal absorber acts inside the stage.
+grids. The native CPU build executes it on field grids under the Runge–Kutta march, with
+the route's absorbers, eleven of its statistics
+(`solprop_native._statistics.ADMITTED_CRYSTAL_STATISTICS`: the whole-plane sums,
+`analytic_flux` and `absorbed_energy`), the boundary monitor of the time window's edges
+with a split collar's occupancy, and the absorbed-energy account. It refuses by name an
+envelope grid, a device build, the other nine statistics and every feature it does not
+yet run (SEP 8 §11; the list is in [backends.md §9](backends.md)).
+`Simulation.from_crystal` admits `backend="native"` for a field-grid run whose settings
+name their statistics among those eleven
+(`solprop.driver.routes.crystal.NATIVE_STATISTICS`, held equal to the native list by a
+test), with `mask_warning=None`, a Runge–Kutta integrator and an unweighted controller;
+it refuses a backend left at `"auto"`. On native, the route is lowered as
+`Problem.Crystal`: the field map, the mask, the laboratory tensor, the Kerr coefficient,
+`D` held once, the prefactor as one row over frequency, the column weights, the node
+collar's rate per laboratory node and `temporal_in_stage`, which says that the temporal
+absorber acts inside the stage. Five more fields are the tables the statistics read,
+copied from `CrystalTables` and never recomputed: `q` (rad/m, `(q_x, q_y)` per column
+with x fastest; a negative zero is refused), `product_box`, `spectral_rate` and
+`transverse_rate` (power rates, 1/m) and `evanescent_rate` (a field rate, 1/m).
 
 **The crystal route's absorbers on native.** Every rate is a power rate in 1/m, finite
 and not negative, so an amplitude takes half of it. The absorbers act on the two branch
@@ -161,8 +172,10 @@ their callers must supply:
   `absorber.coarse` on the coarse grid (`n_t`): one whole factor from that step's own
   `dz`, so the energy at a time sample falls by `exp(-coarse dz)`. The node collar is
   not applied in it. A step under the split keeps no first-same-as-last stage, so it
-  has seven evaluations. Without a bound monitor the split's crossing limit clamps no
-  step; native refuses a monitor on the route and takes no occupancy record.
+  has seven evaluations. The split's crossing limit clamps a step only through a bound
+  monitor, on both backends: the adapter passes the split collar's occupancy record at
+  setup, and a bound monitor reads the state's energy per walk-off bucket with each
+  reading.
 - *Consistency* (`require_crystal_absorbers`). `temporal_in_stage` needs
   `absorber.in_stage` and an `absorber.fine` of `n_to` entries and excludes
   `absorber.split_step`; a split needs an `absorber.coarse` of `n_t` entries; a non-zero
