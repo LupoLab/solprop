@@ -2,18 +2,44 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""The crystal route's device memory budget on native (SEP 8 section 6.8).
+"""The crystal route's memory check on native (SEP 8 section 6.8).
 
-The device's free memory crosses as ``_core.device_free_bytes`` (zero on a host
-build); ``NativeBackend`` asks ``_memory.crystal_device_refusal`` about a crystal
-problem on a device build, before its workspace is built, with that count.
+On a host build the construction check counts native's views on the host
+(``solprop.crystal.construction_memory``, ``backend="native"``); each of its rows is
+held whole by a native run, which a native ledger and a traced driver run show. On a
+device build those views are the device's: the device's free memory crosses as
+``_core.device_free_bytes`` (zero on a host build), and ``NativeBackend`` asks
+``_memory.crystal_device_refusal`` about a crystal problem there, before its workspace
+is built, with that count. The device half is tested here with an injected count.
 """
 
+import dataclasses
+import gc
+import tracemalloc
+import warnings
+import weakref
+
+import numpy as np
 import pytest
 
-from backends.crystal_cases import make_crystal_problem
+from backends import crystal_rows, crystal_statistics_rows
+from backends.crystal_cases import (
+    KINDS,
+    CrystalVariant,
+    make_crystal_problem,
+    make_crystal_simulation,
+    make_crystal_variant,
+)
 from solprop.backends.registry import available
+from solprop.backends.session import ExecutionOptions
+from solprop.crystal import construction_memory
+from solprop.driver.routes import crystal as crystal_route
 from solprop.exceptions import BackendError
+from solprop.monitor import BoundaryWarning
+from solprop.output.memory import MemoryOutput
+from solprop.stepper import DOPRI5, TSIT5, RungeKutta
+from solprop.stepper.tableau import Tableau
+from solprop.translate.problem import PropagationProblem
 
 solprop_native = pytest.importorskip("solprop_native")
 
@@ -49,12 +75,6 @@ def test_device_free_bytes_is_positive_on_a_device():
     assert free > 0
 
 
-def test_the_budget_refuses_nothing_yet():
-    problem, _ = make_crystal_problem("line")
-    assert memory.crystal_device_refusal(problem, 7, 0) is None
-    assert memory.crystal_device_refusal(problem, 7, 2**40) is None
-
-
 def test_a_crystal_problem_on_a_device_asks_the_budget_before_its_workspace(
     monkeypatch,
 ):
@@ -88,3 +108,276 @@ def test_a_crystal_problem_on_a_device_asks_the_budget_before_its_workspace(
     assert isinstance(chunk, int)
     assert chunk >= 1
     assert free == 0
+
+
+FOUR_STAGE = Tableau(
+    name="Bogacki-Shampine 3(2)",
+    nodes=np.array([0.0, 1 / 2, 3 / 4, 1.0]),
+    matrix=np.array(
+        [
+            [0.0, 0.0, 0.0, 0.0],
+            [1 / 2, 0.0, 0.0, 0.0],
+            [0.0, 3 / 4, 0.0, 0.0],
+            [2 / 9, 1 / 3, 4 / 9, 0.0],
+        ]
+    ),
+    solution_weights=np.array([2 / 9, 1 / 3, 4 / 9, 0.0]),
+    error_weights=np.array([2 / 9 - 7 / 24, 1 / 3 - 1 / 4, 4 / 9 - 1 / 3, -1 / 8]),
+    order=3,
+    embedded_order=2,
+    first_same_as_last=True,
+)
+"""A pair of four stages (Bogacki and Shampine 1989, doi:10.1016/0893-9659(89)90079-7),
+fewer than DOPRI5's and TSIT5's seven: native's stage storage follows the tableau."""
+
+MARCH_ROWS = (
+    "stages",
+    "state",
+    "accumulator_solution",
+    "accumulator_error",
+    "advanced",
+    "crystal_operator",
+    "propagators",
+    "recycled_stage",
+    "weighted_residual",
+)
+"""Native's Runge-Kutta march's views on a crystal problem, each held from setup."""
+
+DEVICE_ROWS = (
+    *MARCH_ROWS,
+    "crystal_scratch",
+    "crystal_tables",
+    "crystal_node_buffers",
+    "crystal_monitor_rows",
+)
+"""The ledger rows the device check stands for."""
+
+
+def _with_tableau(request, tableau: Tableau):
+    """The request with its Runge-Kutta pair replaced by `tableau`."""
+    integration = dataclasses.replace(request.integration, tableau=tableau)
+    return dataclasses.replace(request, integration=integration)
+
+
+def _native_ledger(problem, request, options=None) -> tuple[dict[str, int], int]:
+    """A native backend's ledger on the problem and its node chunk."""
+    native = backend.NativeBackend(problem, request, options=options)
+    try:
+        return native.memory_ledger(), native._node_chunk  # pyright: ignore[reportPrivateUsage]
+    finally:
+        native.close()
+
+
+def _check(problem, tableau: Tableau):
+    """The construction check's rows for native on a host build, for the problem."""
+    n_modes, _, n_omega = problem.shape
+    return construction_memory(
+        n_columns=n_modes,
+        n_omega=n_omega,
+        backend="native",
+        integrator=RungeKutta(tableau=tableau),
+        n_t=problem.grids.n_t,
+        n_to=problem.grids.n_to,
+    )
+
+
+@pytest.mark.parametrize(
+    "tableau", [DOPRI5, TSIT5, FOUR_STAGE], ids=["dopri5", "tsit5", "four"]
+)
+@pytest.mark.parametrize("scheme", [None, "nonlinear", "split_step"])
+@pytest.mark.parametrize("kind", KINDS)
+def test_the_check_s_native_rows_are_under_the_native_ledger(kind, scheme, tableau):
+    # Each row the check counts for native is at most the ledger rows it stands for,
+    # whatever the absorber's scheme: the march's views exactly, 32 (s + 8) B per
+    # sample, its stages following the tableau (32 s B); the scratch and the tables
+    # at least 48 B per sample (the scratch is padded per volume, the tables add the
+    # window, crop and gaps); the node rows at least one node's.
+    variant = (
+        CrystalVariant(kind)
+        if scheme is None
+        else CrystalVariant(kind, absorber="temporal", scheme=scheme)
+    )
+    problem, request = make_crystal_variant(variant)
+    ledger, _ = _native_ledger(problem, _with_tableau(request, tableau))
+    run = dict(_check(problem, tableau).run)
+    n_modes, _, n_omega = problem.shape
+    samples = n_modes * n_omega
+    stages = tableau.n_stages
+    assert ledger["stages"] == 32 * stages * samples
+    assert sum(ledger[name] for name in MARCH_ROWS) == run["march"]
+    assert run["march"] == 32 * (stages + 8) * samples
+    assert run["scratch"] == 48 * samples <= ledger["crystal_scratch"]
+    assert run["tables"] == 48 * samples <= ledger["crystal_tables"]
+    assert run["one node of buffers"] <= ledger["crystal_node_buffers"]
+    assert run["one node of monitor rows"] <= ledger["crystal_monitor_rows"]
+
+
+DRIVER_CASES = {
+    "line": dataclasses.replace(
+        crystal_rows.variant("line", "chi2+kerr"),
+        fine_line=True,
+    ),
+    "cartesian": crystal_statistics_rows.fine_cartesian(),
+}
+"""The driver-built rows: the 64-column line and the 37 x 42 plane."""
+
+
+def _translated_arrays(simulation) -> dict[str, weakref.ReferenceType]:
+    """Weak references to the arrays the check's translated rows stand for."""
+    problem = simulation.translate()
+    tables = problem.route.tables
+    prefactor = problem.responses.prefactor
+    return {
+        name: weakref.ref(array)
+        for name, array in (
+            ("field map", tables.field_map),
+            ("sample mask", tables.admitted),
+            ("operator", problem.linear.phi_constant),
+            ("operator coefficients", problem.linear.phi_coefficients),
+            ("prefactor", prefactor.coefficients),
+            ("prefactor constant", problem.responses.prefactor_constant),
+            ("launch state", simulation.crystal.launch_state.state),
+            ("initial field", problem.initial.field0),
+        )
+    }
+
+
+@pytest.mark.medium
+@pytest.mark.parametrize("kind", ["line", "cartesian"])
+def test_native_s_bound_is_under_what_a_native_run_holds(monkeypatch, kind):
+    # In a native driver run, at each saved plane: every array the check's
+    # translated rows stand for is alive (a weak reference to it is: the simulation
+    # keeps the problem and native copies it, so both copies exist) and the traced
+    # bytes are at least those rows; native's ledger is at least the check's run
+    # rows; so the bound the check compared is at most the two together. Should a
+    # host copy be released after lowering, its weak reference dies and this fails.
+    # Measured when written: traced 3.44 (line) and 1.42 (plane) times the rows.
+    built: list[object] = []
+    original = backend.NativeBackend.__init__
+
+    def recording(self, *arguments, **keywords):
+        original(self, *arguments, **keywords)
+        built.append(self)
+
+    monkeypatch.setattr(backend.NativeBackend, "__init__", recording)
+    readings: list[tuple[int, dict[str, int], set[str]]] = []
+    arrays: dict[str, weakref.ReferenceType] = {}
+
+    class Reading(MemoryOutput):
+        def save(self, plane):
+            super().save(plane)
+            gc.collect()
+            dead = {name for name, alive in arrays.items() if alive() is None}
+            readings.append(
+                (tracemalloc.get_traced_memory()[0], built[-1].memory_ledger(), dead)  # pyright: ignore[reportAttributeAccessIssue]
+            )
+
+    gc.collect()
+    tracemalloc.start()
+    try:
+        simulation = make_crystal_simulation(DRIVER_CASES[kind])
+        simulation.settings = dataclasses.replace(simulation.settings, backend="native")
+        arrays.update(_translated_arrays(simulation))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", BoundaryWarning)
+            simulation.run(Reading(), progress="none")
+    finally:
+        tracemalloc.stop()
+    spec = simulation.crystal
+    assert spec is not None
+    memory = crystal_route._construction_memory(  # pyright: ignore[reportPrivateUsage]
+        spec.space, simulation.grid, simulation.settings
+    )
+    run = dict(memory.run)
+    assert len(built) == 1
+    assert len(readings) == 2
+    assert len(arrays) == 8
+    for traced, ledger, dead in readings:
+        assert dead == set()
+        assert traced >= memory.total
+        assert sum(ledger[name] for name in MARCH_ROWS) >= run["march"]
+        assert ledger["crystal_scratch"] >= run["scratch"]
+        assert ledger["crystal_tables"] >= run["tables"]
+        assert ledger["crystal_node_buffers"] >= run["one node of buffers"]
+        assert ledger["crystal_monitor_rows"] >= run["one node of monitor rows"]
+        held = traced + sum(ledger[name] for name in DEVICE_ROWS)
+        assert memory.bound <= held, (memory.bound, held)
+
+
+@pytest.mark.parametrize("chunk", [7, None], ids=["chunk-7", "automatic"])
+@pytest.mark.parametrize("kind", KINDS)
+def test_the_device_bytes_are_a_lower_bound_of_the_ledger_s_rows_at_the_chosen_chunk(
+    kind, chunk
+):
+    # On a host build, whose views are the device's on a device build: the device
+    # check's bytes at the backend's chunk are at most the ledger's rows and within
+    # what they leave out of them, each term listed: the scratch's alignment padding
+    # (three volumes, each to a multiple of four complex values: at most 3 x 3 x 16),
+    # the tables' window (8 n_to), crop and gaps (at most 16 (n_omega + n_to)), and
+    # the monitor's power and, once a monitor is bound, its weights (40 n_t).
+    # Measured when written: 8200 to 8344 B below the rows.
+    problem, request = make_crystal_problem(kind)
+    options = None if chunk is None else ExecutionOptions(node_chunk=chunk)
+    ledger, used = _native_ledger(problem, request, options)
+    if chunk is not None:
+        assert used == min(chunk, problem.shape[0])
+    rows = sum(ledger[name] for name in DEVICE_ROWS)
+    needed = memory.crystal_device_bytes(problem, used, integrator=RungeKutta())
+    _, _, n_omega = problem.shape
+    n_t, n_to = problem.grids.n_t, problem.grids.n_to
+    left_out = 3 * 3 * 16 + 8 * n_to + 16 * (n_omega + n_to) + 40 * n_t
+    assert needed <= rows <= needed + left_out, (needed, rows)
+    # Without the integrator, the fewest stages a pair has, two.
+    samples = problem.shape[0] * n_omega
+    assert memory.crystal_device_bytes(problem, used) == needed - 32 * 5 * samples
+
+
+def _needed() -> tuple[PropagationProblem, int]:
+    """The line problem and its device bytes at a chunk of seven, DOPRI5."""
+    problem, _ = make_crystal_problem("line")
+    return problem, memory.crystal_device_bytes(problem, 7, integrator=RungeKutta())
+
+
+def test_a_device_with_too_little_free_memory_refuses_by_name():
+    problem, needed = _needed()
+    refusal = memory.crystal_device_refusal(
+        problem, 7, needed - 1, integrator=RungeKutta()
+    )
+    assert refusal is not None
+    for words in (
+        f"at least {needed} B",
+        f"more than the {needed - 1} B",
+        "on the device",
+        "a chunk of 7 nodes",
+        "backend='numpy_ref'",
+    ):
+        assert words in refusal, (words, refusal)
+
+
+def test_a_device_with_enough_free_memory_is_not_refused():
+    problem, needed = _needed()
+    assert (
+        memory.crystal_device_refusal(problem, 7, needed, integrator=RungeKutta())
+        is None
+    )
+
+
+def test_a_device_reporting_no_free_memory_is_refused():
+    problem, _ = _needed()
+    refusal = memory.crystal_device_refusal(problem, 7, 0)
+    assert refusal is not None
+    assert "more than the 0 B (0.00 MiB) it has free now" in refusal
+
+
+@pytest.mark.skipif(_on_device(), reason="a device build reports its free memory")
+def test_a_host_build_never_asks_the_device(monkeypatch):
+    # The device check's call site is reached on a device build alone: a host build
+    # of a crystal problem builds its workspace without asking.
+    def refusal(*_: object, **__: object) -> str:
+        msg = "the device check was asked on a host build"
+        raise AssertionError(msg)
+
+    monkeypatch.setattr(backend, "crystal_device_refusal", refusal)
+    problem, request = make_crystal_problem("line")
+    native = backend.NativeBackend(problem, request)
+    native.close()

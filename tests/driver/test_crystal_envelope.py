@@ -78,7 +78,7 @@ from solprop.processing.crystal import requested_frame_wavelength
 from solprop.pulses import GaussianPulse, SpatialPulse
 from solprop.stats import StatsSpec, default_spec
 from solprop.stats.catalogue import CRYSTAL_ENVELOPE_REFUSED, crystal_refusal
-from solprop.stepper import FixedSchedule, PIController
+from solprop.stepper import FixedSchedule, PIController, RungeKutta
 from solprop.translate.crystal_assembly import assemble_crystal
 from solprop.translate.crystal_envelope import (
     KERR_HARMONIC_GROUPS,
@@ -518,11 +518,14 @@ def test_assigned_settings_on_an_envelope_grid():
 
 
 def test_memory_check_counts_the_envelope_buffers(monkeypatch):
-    # The bound on an envelope grid is the field formula's rows plus one node of the
-    # pass's chunk of its kind and the n_to complex carrier: refused one byte below
-    # it, admitted at it; the report prints the same figure.
+    # The bound on an envelope grid is the field formula's rows, numpy_ref's
+    # seven-stage march among them, plus one node of the pass's chunk of its kind and
+    # the n_to complex carrier: refused one byte below it, admitted at it; the report
+    # prints the same figure.
     moved = moved_grid(REQUESTED)
-    rows = construction_memory(n_columns=1, n_omega=moved.n_omega).total
+    rows = construction_memory(
+        n_columns=1, n_omega=moved.n_omega, integrator=RungeKutta()
+    ).bound
     extra = crystal_node_bytes(moved.n_to, "envelope") + 16 * moved.n_to
     assert extra > crystal_node_bytes(moved.n_to) > 0
     expected = rows + extra
@@ -555,15 +558,18 @@ def test_field_grid_construction_unchanged(monkeypatch):
     assert stats is not None and stats.names == default_spec("crystal").names
     assert simulation.settings.boundary_check == DEFAULT_BOUNDARY_CHECK
     assert simulation._boundary_monitor() is not None  # pyright: ignore[reportPrivateUsage]
-    rows = construction_memory(n_columns=1, n_omega=FIELD.n_omega).total
+    rows = construction_memory(
+        n_columns=1, n_omega=FIELD.n_omega, integrator=RungeKutta()
+    ).bound
     monkeypatch.setattr(crystal_route, "_memory_limit", lambda: rows)
     assert _envelope(grid=FIELD).crystal is not None
     monkeypatch.setattr(crystal_route, "_memory_limit", lambda: rows - 1)
     with pytest.raises(DriverError, match=rf"\({rows} B\)") as refused:
         _envelope(grid=FIELD)
     assert str(refused.value).endswith(
-        "lower bound (no stepper, scratch or transient): use fewer transverse "
-        "columns or frequency bins"
+        "lower bound (it leaves out the transients, the pass's node buffers, the "
+        "transforms' plans and the statistics): use fewer transverse columns or "
+        "frequency bins"
     )
 
 

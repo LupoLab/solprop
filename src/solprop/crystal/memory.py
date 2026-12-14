@@ -27,8 +27,9 @@ Python objects).
 :func:`construction_memory` is what ``Simulation.from_crystal`` checks against the
 machine's memory limit before it realises the launch: a lower bound on what the run
 holds at one time, from the arrays held between construction and the run (the branch
-tables and the launch, then the translated problem), without the stepper, the scratch
-or any transient.
+tables and the launch, then the translated problem) and the rows the backend's march
+holds beside them on the host (its registers, the pass's scratch and, on native, its
+tables and one node of its buffers), without any transient.
 """
 
 import numbers
@@ -68,6 +69,31 @@ two complex128."""
 
 _FIELD_COMPONENT_BYTES = 16
 """Bytes of one electric-field component per coarse-grid node, complex128."""
+
+_SCRATCH_BYTES = 48
+"""Bytes of the nonlinear pass's scratch per sample: the three electric components,
+complex128, unpadded (native pads each volume to a multiple of four values, which is
+not counted)."""
+
+_FEWEST_STAGES = 2
+"""The fewest stages an embedded Runge-Kutta pair has: its error weights sum to zero
+and are not all zero, which one stage cannot give."""
+
+_NATIVE_MARCH_VOLUMES = 8
+"""State volumes native's Runge-Kutta march holds beside its stages, each allocated
+whole at setup: the state, the advanced state, the two accumulators (solution and
+error), the weighted residual, the recycled stage, the whole-step propagator and the
+dense operator ``D`` (32 B per sample)."""
+
+_LOW_STORAGE_REGISTERS = 2
+"""The reference's low-storage march's registers beside the state: its accumulator
+and its stage."""
+
+_RUNGE_KUTTA_REGISTERS = 2
+"""State volumes the reference's Runge-Kutta trial holds beyond its stage count while
+it evaluates its last stage: the stages before it (``n_stages - 1``), the solution and
+the error accumulators and the stage input's combination, ``n_stages + 2`` in all,
+beside the pass's scratch (``numpy_ref/engines.py``, ``NumpyRungeKutta.trial``)."""
 
 
 @dataclass(frozen=True)
@@ -187,11 +213,11 @@ def crystal_memory(
 
 @dataclass(frozen=True)
 class ConstructionMemory:
-    """What a crystal run holds at one time between construction and the run, in bytes.
+    """What a crystal run holds at one time, in bytes, by row.
 
     A lower bound, itemised: each row is an array held whole at that time, at its
-    exact size, and nothing else is counted (no stepper, scratch, transient, grid
-    vector or Python object). Built by :func:`construction_memory`.
+    exact size, and nothing else is counted (no transient, grid vector or Python
+    object). Built by :func:`construction_memory`.
 
     Attributes
     ----------
@@ -206,12 +232,18 @@ class ConstructionMemory:
         the sample mask (1 B), which are the launch's own tables, the operator
         (96 B), the prefactor (64 B), the launch state the simulation keeps (32 B)
         and the problem's copy of it, its initial field (32 B); the axial wavenumbers
-        are freed.
+        are freed. They stay held while the run steps.
+    run : tuple of tuple of (str, int)
+        The rows the backend's march holds on the host beside `translated` at one
+        moment of every run, each ``(name, bytes)``; empty for native on a device
+        build, whose march holds them in the device's memory
+        (:func:`construction_memory`).
     """
 
     samples: int
     construction: tuple[tuple[str, int], ...]
     translated: tuple[tuple[str, int], ...]
+    run: tuple[tuple[str, int], ...]
 
     @property
     def held(self) -> tuple[tuple[str, int], ...]:  # numpydoc ignore=RT01
@@ -224,8 +256,16 @@ class ConstructionMemory:
 
     @property
     def total(self) -> int:  # numpydoc ignore=RT01
-        """The sum of `translated`, 273 B per sample, in bytes: the lower bound."""
+        """The sum of `translated`, 273 B per sample, in bytes: held once translated.
+
+        Before any run and on every backend; it leaves `run` out.
+        """
         return _sum(self.translated)
+
+    @property
+    def bound(self) -> int:  # numpydoc ignore=RT01
+        """`total` plus the sum of `run`, in bytes: the bound the check compares."""
+        return self.total + _sum(self.run)
 
 
 def _sum(rows: tuple[tuple[str, int], ...]) -> int:
@@ -233,14 +273,43 @@ def _sum(rows: tuple[tuple[str, int], ...]) -> int:
     return sum(size for _, size in rows)
 
 
-def construction_memory(*, n_columns: int, n_omega: int) -> ConstructionMemory:
+def construction_memory(
+    *,
+    n_columns: int,
+    n_omega: int,
+    backend: str = "numpy_ref",
+    integrator: object | None = None,
+    device: bool = False,
+    n_t: int | None = None,
+    n_to: int | None = None,
+) -> ConstructionMemory:
     """Return a lower bound on what a crystal run holds, by row (SEP 8 section 6.8).
 
     Arithmetic on the counts alone: nothing the size of the grid is allocated.
-    ``Simulation.from_crystal`` refuses a run whose :attr:`ConstructionMemory.total`
-    exceeds the machine's memory limit before it builds any table. As a lower bound
-    it never refuses a run that would fit; the run needs more, chiefly the stepper's
-    registers, the pass's scratch and the transients of the table build.
+    ``Simulation.from_crystal`` refuses a run whose :attr:`ConstructionMemory.bound`
+    exceeds the machine's memory limit before it builds any table. Every row is an
+    array the run holds whole at one moment, beside every other row, so the bound
+    never refuses a run that would fit; the run needs more, chiefly its transients,
+    the transforms' plans, the statistics and the table build's tiles.
+
+    The rows of the backend's march (:attr:`ConstructionMemory.run`), with
+    ``samples = n_columns * n_omega``:
+
+    - ``numpy_ref`` under a Runge-Kutta method of ``s`` stages: ``stepper
+      registers``, ``32 (s + 2)`` B per sample, held while its last stage is
+      evaluated (the stages before it, the two accumulators and the stage's input);
+      under the low-storage march, two registers, ``64`` B per sample (its
+      accumulator and its stage). Then ``scratch``, the pass's three field
+      components, 48 B per sample, held beside them.
+    - ``native`` on a host build, its views allocated whole at setup: ``march``,
+      ``32 (s + 8)`` B per sample (the stages, the state, the advanced state, two
+      accumulators, the weighted residual, the recycled stage, the whole-step
+      propagator and the operator ``D``); ``scratch`` (48 B per sample, unpadded);
+      ``tables`` (the field map, 48 B per sample); and at one node, the least chunk
+      a run takes, ``one node of buffers``, ``3 ((n_to // 2 + 1) 16 + 8 n_to)`` B,
+      and ``one node of monitor rows``, ``32 n_t`` B. Native on a device build holds
+      them in the device's memory: `run` is then empty, and the device's own check
+      counts them against its free memory.
 
     Parameters
     ----------
@@ -249,6 +318,21 @@ def construction_memory(*, n_columns: int, n_omega: int) -> ConstructionMemory:
         ``n_x * n_y`` on a Cartesian grid.
     n_omega : int
         Frequency samples of the field grid, positive.
+    backend : {'numpy_ref', 'native'}, optional
+        The backend that runs it.
+    integrator : object or None, optional
+        The run's integrator. A Runge-Kutta method is read by its ``tableau``'s
+        ``n_stages``; one without a tableau is the low-storage march, two registers
+        on ``numpy_ref`` (native does not run it on this route, and counts the
+        fewest stages of a tableau, two). ``None`` counts the fewest registers a
+        march the backend runs holds: two on ``numpy_ref``, native's march at two
+        stages; so a caller that does not know the integrator never over-counts.
+    device : bool, optional
+        Whether the backend runs on an accelerator, from the installed build's facts
+        (never from a free-memory figure); ``numpy_ref`` never does.
+    n_t, n_to : int or None, optional
+        The coarse and fine time samples, positive; native's node rows need both on
+        a host build, and they are unused otherwise.
 
     Returns
     -------
@@ -258,16 +342,23 @@ def construction_memory(*, n_columns: int, n_omega: int) -> ConstructionMemory:
     Raises
     ------
     CrystalError
-        If a count is not a positive integer (a bool or a float included).
+        If a count is not a positive integer (a bool or a float included), the
+        backend is not one of the two, `device` is not a bool or is set for
+        ``numpy_ref``, or native on a host build is not given `n_t` and `n_to`.
 
     Examples
     --------
     >>> from solprop.crystal import construction_memory
-    >>> memory = construction_memory(n_columns=64, n_omega=129)
+    >>> from solprop.stepper import RungeKutta
+    >>> memory = construction_memory(
+    ...     n_columns=64, n_omega=129, integrator=RungeKutta()
+    ... )
     >>> memory.total // memory.samples  # bytes per sample, once translated
     273
     >>> memory.held[:2]
     (('operator', 792576), ('prefactor', 528384))
+    >>> memory.run[0][0], memory.bound // memory.samples  # seven stages of DOPRI5
+    ('stepper registers', 609)
     """
     samples = _count(n_columns, "n_columns") * _count(n_omega, "n_omega")
     launch = ("launch state", _STATE_BYTES * samples)
@@ -282,4 +373,76 @@ def construction_memory(*, n_columns: int, n_omega: int) -> ConstructionMemory:
             launch,
             ("initial field", _STATE_BYTES * samples),
         ),
+        run=_run_rows(
+            samples,
+            backend=backend,
+            stages=_stage_count(integrator),
+            device=device,
+            n_t=n_t,
+            n_to=n_to,
+        ),
     )
+
+
+def _stage_count(integrator: object | None) -> int | None:
+    """Return a Runge-Kutta method's stage count, or ``None`` without a tableau.
+
+    Read by its attributes: the stepper's classes lie in a layer this module may not
+    import.
+    """
+    tableau = getattr(integrator, "tableau", None)
+    stages = getattr(tableau, "n_stages", None)
+    return None if stages is None else _count(stages, "the tableau's n_stages")
+
+
+def _run_rows(
+    samples: int,
+    *,
+    backend: object,
+    stages: int | None,
+    device: object,
+    n_t: object,
+    n_to: object,
+) -> tuple[tuple[str, int], ...]:
+    """Return the host rows of `backend`'s march (:func:`construction_memory`)."""
+    if not isinstance(device, bool):
+        msg = f"device must be True or False, got {device!r}"
+        raise CrystalError(msg)
+    coarse = None if n_t is None else _count(n_t, "n_t")
+    fine = None if n_to is None else _count(n_to, "n_to")
+    scratch = ("scratch", _SCRATCH_BYTES * samples)
+    if backend == "numpy_ref":
+        if device:
+            msg = "device must be False for backend 'numpy_ref', which runs on the host"
+            raise CrystalError(msg)
+        registers = (
+            _LOW_STORAGE_REGISTERS
+            if stages is None
+            else stages + _RUNGE_KUTTA_REGISTERS
+        )
+        return (("stepper registers", _STATE_BYTES * registers * samples), scratch)
+    if backend != "native":
+        msg = f"backend must be 'numpy_ref' or 'native', got {backend!r}"
+        raise CrystalError(msg)
+    if device:
+        return ()
+    if coarse is None or fine is None:
+        msg = "native's rows on a host build need n_t and n_to, the time samples"
+        raise CrystalError(msg)
+    volumes = (_FEWEST_STAGES if stages is None else stages) + _NATIVE_MARCH_VOLUMES
+    return (
+        ("march", _STATE_BYTES * volumes * samples),
+        scratch,
+        ("tables", _TABLE_BYTES * samples),
+        ("one node of buffers", _node_buffer_bytes(fine)),
+        ("one node of monitor rows", 2 * _FIELD_COMPONENT_BYTES * coarse),
+    )
+
+
+def _node_buffer_bytes(n_to: int) -> int:
+    """Return one node of native's pass buffers, bytes.
+
+    The three components' one-sided fine spectra, ``n_to // 2 + 1`` complex128 each,
+    and their fine time signals, ``n_to`` float64 each.
+    """
+    return 3 * ((n_to // 2 + 1) * _FIELD_COMPONENT_BYTES + 8 * n_to)

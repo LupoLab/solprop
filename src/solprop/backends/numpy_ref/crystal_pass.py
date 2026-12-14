@@ -82,6 +82,7 @@ CRYSTAL_LEDGER_ROWS = (
     "crystal_node_buffers",
     "crystal_projection",
     "crystal_absorber",
+    "crystal_split_transient",
     "crystal_tables",
     "crystal_operator",
     "crystal_prefactor",
@@ -91,8 +92,10 @@ CRYSTAL_LEDGER_ROWS = (
 Grouped by lifetime (:func:`crystal_ledger`): first the buffers a stage allocates and
 frees, the source pass's in the order it holds them (the scratch, the node buffers,
 the projection), then the in-stage absorber term, which is formed before them and held
-beside them, and exists only when an absorber acts in-stage; then the arrays the route
-holds for the whole run (its tables, operator and prefactor)."""
+beside them, and exists only when an absorber acts in-stage; then the split step's
+transient, which an accepted step's finish allocates and frees under the split scheme;
+then the arrays the route holds for the whole run (its tables, operator and
+prefactor)."""
 
 
 class CrystalPass:
@@ -811,6 +814,14 @@ def crystal_ledger(
       hold no component volume.
     - ``crystal_absorber``: the in-stage absorber term (32 B per sample), formed
       before the source pass and held beside it, when `absorbing`; else 0.
+    - ``crystal_split_transient``: what the finish of an accepted step holds at once
+      under the split scheme (a temporal absorber whose ``absorber_scheme`` is
+      ``"split_step"``), beside the masked state it is given; else 0. On a line or
+      a Cartesian grid the state in space and its transform back, two complex
+      volumes (64 B per sample); on the plane wave the coarse time signal of each
+      branch and its product with the absorber's factor, ``2 * 2 * n_t`` values of
+      the grid's kind per column (8 B each on a field grid, 16 B on an envelope
+      grid).
     - ``crystal_tables``: the route's tables, every array of
       :class:`~solprop.translate.crystal_tables.CrystalTables`: the field map
       (48 B per sample), the mask (1 B per sample), the per-column and
@@ -872,6 +883,7 @@ def crystal_ledger(
         * crystal_node_bytes(problem.grids.n_to, problem.grid_kind),
         "crystal_projection": 32 * samples,
         "crystal_absorber": 32 * samples if absorbing else 0,
+        "crystal_split_transient": _split_transient(problem),
         "crystal_tables": _held(
             tables.field_map,
             tables.admitted,
@@ -891,6 +903,27 @@ def crystal_ledger(
             responses.prefactor_constant,
         ),
     }
+
+
+def _split_transient(problem: PropagationProblem) -> int:
+    """Return the bytes the split step's finish holds at once (:func:`crystal_ledger`).
+
+    Zero unless a temporal absorber acts after each step. The finish
+    (``NumpyWorkspace._split``) takes a line or a Cartesian state to space and back,
+    holding both complex volumes; on the plane wave it applies
+    :func:`~solprop.backends.numpy_ref.passes.stepping.apply_temporal_rate`, holding
+    the inverse transform's time signal and its product with the factor, two branches
+    of ``n_t`` samples each per column, real on a field grid.
+    """
+    responses = problem.responses
+    if responses.temporal_absorber is None or responses.absorber_scheme != "split_step":
+        return 0
+    n_modes, n_pol, n_omega = problem.shape
+    geometry = problem.transform.geometry
+    if geometry is not None and geometry.kind == "free":
+        return 2 * 16 * n_pol * n_modes * n_omega
+    value = 8 if problem.grid_kind == "field" else 16
+    return 2 * n_pol * problem.grids.n_t * value * n_modes
 
 
 def _weighted_power(

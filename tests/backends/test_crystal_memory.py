@@ -12,18 +12,27 @@ per-node buffers, and agrees with the design-time model
 
 import dataclasses
 import functools
+import gc
 import math
 import tracemalloc
+import warnings
+from typing import Literal
 
 import numpy as np
 import pytest
 
+from backends import crystal_statistics_rows
 from backends.crystal_cases import (
+    FINE_LINE,
     GRID,
     KINDS,
+    CrystalVariant,
     kerr_tables,
     make_crystal_problem,
+    make_crystal_simulation,
+    make_crystal_variant,
     make_envelope_crystal_problem,
+    temporal_absorber,
 )
 from envelope_grids import twin_envelope_grid
 from runtime_types import unchecked
@@ -44,11 +53,21 @@ from solprop.backends.numpy_ref.passes.transforms import to_frequency
 from solprop.backends.session import ExecutionOptions
 from solprop.boundaries import absorber
 from solprop.crystal import crystal_memory
-from solprop.exceptions import BackendError, CrystalError
-from solprop.grid import EnvelopeGrid, FieldGrid
+from solprop.driver import Simulation, SimulationSettings
+from solprop.driver.routes import crystal as crystal_route
+from solprop.exceptions import BackendError, CrystalError, DriverError
+from solprop.grid import EnvelopeGrid, FieldGrid, PlaneWaveGrid
+from solprop.monitor import BoundaryWarning
 from solprop.nonlinear.gnlse import problem_from
 from solprop.pulses import SechPulse
-from solprop.stepper import PIController
+from solprop.stepper import (
+    DOPRI5,
+    TSIT5,
+    LowStorageRungeKutta,
+    PIController,
+    RungeKutta,
+)
+from solprop.stepper.schedule import FixedSchedule
 from solprop.translate.assembly import assemble
 from solprop.translate.routes import crystal_tables_of
 
@@ -180,6 +199,7 @@ def test_crystal_ledger_counts_what_is_allocated(kind):
         problem.grids.n_to
     )
     assert ledger["crystal_absorber"] == 0
+    assert ledger["crystal_split_transient"] == 0
     # The crystal pass allocates none of the generic pass's buffers.
     assert all(ledger[name] == 0 for name in GENERIC_PASS_ROWS)
     assert ledger["state"] == 32 * samples
@@ -593,3 +613,250 @@ def test_envelope_ledger_and_chunk_take_the_grid_kind():
             ExecutionOptions(node_budget=crystal_node_bytes(_ENVELOPE_N_TO) + 1),
         )
     assert _ledger(problem, request, chunk=4)["crystal_node_buffers"] == 4 * per_node
+
+
+SCHEMES = ("nonlinear", "split_step")
+"""The temporal absorber's two schemes: in each stage, or after each accepted step."""
+
+MARCHES = (
+    pytest.param(RungeKutta(tableau=DOPRI5), True, id="dopri5-fixed"),
+    pytest.param(RungeKutta(tableau=DOPRI5), False, id="dopri5-adaptive"),
+    pytest.param(RungeKutta(tableau=TSIT5), True, id="tsit5-fixed"),
+    pytest.param(RungeKutta(tableau=TSIT5), False, id="tsit5-adaptive"),
+    pytest.param(LowStorageRungeKutta(), True, id="low-storage-fixed"),
+)
+"""The marches numpy_ref runs on the route, each with whether its schedule is fixed:
+two seven-stage pairs, fixed and adaptive, and the low-storage march, which replays a
+prescribed schedule (the settings refuse it without one)."""
+
+ADAPTIVE = PIController(rtol=1e-6, atol=1e-14)
+"""An adaptive run's tolerance (a test value): its steps change nothing the bound
+counts, so a loose one keeps the run short."""
+
+
+def _driver_run(
+    kind: str, scheme: Literal["nonlinear", "split_step"], integrator, *, fixed: bool
+) -> Simulation:
+    """A driver-built numpy_ref run under a temporal absorber of `scheme`.
+
+    The 64-column line's absorber variant, or the 37 x 42 plane (its launch is not
+    the absorber's, so the absorber is given through the settings); `integrator`, on
+    the variant's fixed schedule or adaptive.
+    """
+    if kind == "line":
+        case = CrystalVariant(
+            "line", absorber="temporal", scheme=scheme, fine_line=True
+        )
+        simulation = make_crystal_simulation(case)
+        changes: dict[str, object] = {}
+    else:
+        simulation = make_crystal_simulation(crystal_statistics_rows.fine_cartesian())
+        assert isinstance(simulation.grid, FieldGrid)
+        changes = {
+            "absorber": temporal_absorber(simulation.grid),
+            "absorber_scheme": scheme,
+        }
+    changes["integrator"] = integrator
+    if not fixed:
+        changes.update(schedule=None, controller=ADAPTIVE)
+    simulation.settings = dataclasses.replace(simulation.settings, **changes)
+    return simulation
+
+
+def _traced_run_peak(simulation: Simulation) -> int:
+    """The traced peak of a run, bytes, from after its translation to its end.
+
+    Traced from before the translation, so that what it holds is in the figure; the
+    peak is reset once it is translated, so that the table build's tiles are not.
+    """
+    gc.collect()
+    tracemalloc.start()
+    try:
+        simulation.translate()
+        tracemalloc.reset_peak()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", BoundaryWarning)
+            simulation.run(progress="none")
+        return tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+
+@pytest.mark.parametrize(("integrator", "fixed"), MARCHES)
+@pytest.mark.parametrize("scheme", SCHEMES)
+@pytest.mark.parametrize(
+    "kind", ["line", pytest.param("cartesian", marks=pytest.mark.medium)]
+)
+def test_the_check_s_bound_is_under_what_a_run_holds(kind, scheme, integrator, fixed):
+    # The check must never refuse a run that would fit (SEP 8 section 6.8). Each row
+    # of its numpy_ref run is at most the ledger rows it stands for, and its bound,
+    # the translated rows and the march's, at most what a driver run holds at its
+    # peak, traced after translation. Measured when written: 2.39 to 2.84 times the
+    # bound (the 37 x 42 plane 2.39, the line 2.42), the low-storage march's highest.
+    simulation = _driver_run(kind, scheme, integrator, fixed=fixed)
+    spec = simulation.crystal
+    assert spec is not None
+    memory = crystal_route._construction_memory(  # pyright: ignore[reportPrivateUsage]
+        spec.space, simulation.grid, simulation.settings
+    )
+    samples = memory.samples
+    run = dict(memory.run)
+    ledger = _ledger(simulation.translate(), simulation.run_request())
+    if isinstance(integrator, LowStorageRungeKutta):
+        held = ledger["register_accumulator"] + ledger["register_stage"]
+        assert run["stepper registers"] == 64 * samples <= held
+    else:
+        held = ledger["stages"] + ledger["accumulator_solution"]
+        held += ledger["accumulator_error"] + ledger["state"]
+        assert run["stepper registers"] == 32 * 9 * samples <= held
+    assert run["scratch"] == 48 * samples <= ledger["crystal_scratch"]
+    assert memory.total == 273 * samples
+    peak = _traced_run_peak(simulation)
+    assert memory.bound <= peak, (memory.bound, peak)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_the_split_s_transient_volumes_are_in_the_reference_s_ledger(kind):
+    # SEP 8 section 6.8: under the split scheme the finish of each accepted step
+    # holds, beside the masked state, the state in space and its transform back on
+    # a line or a plane (two complex volumes, 64 B per sample), and on the plane wave
+    # each branch's coarse time signal and its product with the absorber's factor
+    # (2 x 2 x n_t float64 per column on this field grid). Each is at most the
+    # split's traced peak (measured when written: the row is 0.50 to 0.52 of it);
+    # the row is 0 in-stage and without an absorber.
+    split, request = make_crystal_variant(
+        CrystalVariant(kind, absorber="temporal", scheme="split_step")
+    )
+    n_modes, _, n_omega = split.shape
+    samples = n_modes * n_omega
+    expected = (
+        2 * 2 * split.grids.n_t * 8 * n_modes if kind == "plane_wave" else 64 * samples
+    )
+    row = crystal_ledger(split, node_chunk=1, absorbing=False)[
+        "crystal_split_transient"
+    ]
+    assert row == expected
+    backend = NumpyRefBackend(split, request)
+    try:
+        assert backend.memory_ledger()["crystal_split_transient"] == expected
+        workspace = backend._workspace  # pyright: ignore[reportPrivateUsage]
+        masked = workspace.mask(np.array(split.initial.field0))
+        rate = split.responses.temporal_absorber
+        assert rate is not None
+        workspace._split(masked, rate, 1e-6)  # pyright: ignore[reportPrivateUsage]  # warm-up
+        tracemalloc.start()
+        try:
+            base = tracemalloc.get_traced_memory()[0]
+            workspace._split(masked, rate, 1e-6)  # pyright: ignore[reportPrivateUsage]
+            peak = tracemalloc.get_traced_memory()[1] - base
+        finally:
+            tracemalloc.stop()
+    finally:
+        backend.close()
+    assert row <= peak, (row, peak)
+    for scheme in ("nonlinear", None):
+        variant = (
+            CrystalVariant(kind)
+            if scheme is None
+            else CrystalVariant(kind, absorber="temporal", scheme=scheme)
+        )
+        problem, _ = make_crystal_variant(variant)
+        ledger = crystal_ledger(problem, node_chunk=1, absorbing=False)
+        assert ledger["crystal_split_transient"] == 0
+
+
+def _check_settings(backend: str, integrator) -> SimulationSettings:
+    """Settings the check reads, their backend and integrator named (test values)."""
+    return SimulationSettings(
+        backend=backend,
+        controller=PIController(rtol=1e-6, atol=0.0),
+        integrator=integrator,
+        schedule=FixedSchedule.uniform(0.0, 1e-4, 1e-5),
+    )
+
+
+def test_the_check_refuses_by_the_backend_s_own_bound(monkeypatch):
+    # On the 64-column line at 129 bins: numpy_ref's bound is 385 B per sample under
+    # the low-storage march and 609 B under a seven-stage pair, native's 849 B and
+    # one node. A limit between two bounds refuses the larger, by name, with its
+    # backend, its two largest rows and the part held once translated, and admits the
+    # smaller; the limit is the host's.
+    space, grid = FINE_LINE, GRID
+    samples = space.n_columns * grid.n_omega
+    settings = {
+        "low-storage": _check_settings("numpy_ref", LowStorageRungeKutta()),
+        "numpy_ref": _check_settings("numpy_ref", RungeKutta()),
+        "native": _check_settings("native", RungeKutta()),
+    }
+    bounds = {
+        name: crystal_route._held_memory(space, grid, given)  # pyright: ignore[reportPrivateUsage]
+        for name, given in settings.items()
+    }
+    node = 3 * ((grid.n_to // 2 + 1) * 16 + 8 * grid.n_to) + 32 * grid.n_t
+    assert bounds == {
+        "low-storage": 385 * samples,
+        "numpy_ref": 609 * samples,
+        "native": 849 * samples + node,
+    }
+
+    def check(name: str, limit: int) -> tuple[int | None, str]:
+        monkeypatch.setattr(crystal_route, "_memory_limit", lambda: limit)
+        return crystal_route._check_memory(space, grid, settings=settings[name])  # pyright: ignore[reportPrivateUsage]
+
+    between = bounds["numpy_ref"]
+    assert check("numpy_ref", between) == (between, "")
+    with pytest.raises(DriverError) as refused:
+        check("native", between)
+    text = str(refused.value)
+    for words in (
+        f"the crystal run on backend='native' would hold at least 6.72 MiB "
+        f"({bounds['native']} B)",
+        f"64 columns x 129 frequency bins = {samples} samples",
+        f"memory limit of 4.79 MiB ({between} B;",
+        "the largest rows: march 480 B per sample (3.78 MiB), operator 96 B per "
+        "sample (774 KiB)",
+        f"Of it, 2.15 MiB ({273 * samples} B) is held once the run is translated",
+        "it leaves out the transients, the node buffers beyond one node",
+    ):
+        assert words in text, (words, text)
+    between = bounds["low-storage"]
+    assert check("low-storage", between) == (between, "")
+    with pytest.raises(DriverError) as refused:
+        check("numpy_ref", between)
+    text = str(refused.value)
+    for words in (
+        f"backend='numpy_ref' would hold at least 4.79 MiB ({bounds['numpy_ref']} B)",
+        "stepper registers 288 B per sample (2.27 MiB), operator 96 B per sample",
+        "it leaves out the transients, the pass's node buffers",
+    ):
+        assert words in text, (words, text)
+
+
+def test_a_node_s_row_is_named_whole_in_the_refusal(monkeypatch):
+    # On the plane wave (one column, 129 samples) native's one node of buffers,
+    # 24624 B, is the second largest row after the march (480 x 129 B): it is named
+    # by its size, not per sample.
+    space = PlaneWaveGrid()
+    settings = _check_settings("native", RungeKutta())
+    monkeypatch.setattr(crystal_route, "_memory_limit", lambda: 1)
+    with pytest.raises(DriverError) as refused:
+        crystal_route._check_memory(space, GRID, settings=settings)  # pyright: ignore[reportPrivateUsage]
+    assert (
+        "the largest rows: march 480 B per sample (60.5 KiB), one node of buffers "
+        "(24 KiB)"
+    ) in str(refused.value)
+
+
+def test_a_device_build_s_check_counts_the_host_s_part_alone(monkeypatch):
+    # On a device build native's march is in the device's memory: the host's bound
+    # is the translated rows alone, compared with the host's limit alone, and the
+    # refusal says the device's own check counts the rest.
+    monkeypatch.setattr(crystal_route, "_device_build", lambda name: name == "native")
+    space, grid = FINE_LINE, GRID
+    settings = _check_settings("native", RungeKutta())
+    held = crystal_route._held_memory(space, grid, settings)  # pyright: ignore[reportPrivateUsage]
+    assert held == 273 * space.n_columns * grid.n_omega
+    monkeypatch.setattr(crystal_route, "_memory_limit", lambda: held - 1)
+    with pytest.raises(DriverError, match="counts the host's part alone") as refused:
+        crystal_route._check_memory(space, grid, settings=settings)  # pyright: ignore[reportPrivateUsage]
+    assert f"({held} B)" in str(refused.value)

@@ -73,7 +73,7 @@ from solprop.exceptions import (
 from solprop.grid import FieldGrid, FreeGrid, LineGrid, PlaneWaveGrid
 from solprop.physdata import OptmatGlass
 from solprop.pulses import GaussianPulse, SpatialPulse
-from solprop.stepper import FixedSchedule, PIController
+from solprop.stepper import FixedSchedule, PIController, RungeKutta
 from solprop.translate.crystal import degeneracy_cone
 from solprop.translate.masks import build_masks
 from solprop.translate.routes import crystal_tables_of
@@ -1077,20 +1077,22 @@ def test_report_is_a_frozen_dataclass():
 
 
 def test_report_states_the_memory_bound_and_the_limit(monkeypatch):
-    # One row: the lower bound on what the run holds (construction_memory's total,
-    # 2.15 MiB on the 64-sample line) and the machine's limit, patched to a value of
+    # One row: the lower bound on what the run holds (construction_memory's bound
+    # for the run's backend and integrator, numpy_ref under DOPRI5: 609 B per sample,
+    # 4.79 MiB on the 64-sample line) and the machine's limit, patched to a value of
     # the test (3 GiB + 5 MiB, so that it prints as "3 GiB" and not as the bound).
     given = 3 * 2**30 + 5 * 2**20
     monkeypatch.setattr(crystal_route, "_memory_limit", lambda: given)
     report = _line().crystal_report()
-    assert (
-        report.memory == construction_memory(n_columns=64, n_omega=GRID.n_omega).total
+    memory = construction_memory(
+        n_columns=64, n_omega=GRID.n_omega, integrator=RungeKutta()
     )
+    assert report.memory == memory.bound == 609 * 64 * GRID.n_omega
     assert report.memory_limit == given
     text = " ".join(str(report).split())
     row = re.search(r"memory: holds at least (\S+ \S+) \(limit (\S+ \S+)\)", text)
     assert row is not None, text
-    assert row.group(1) == "2.15 MiB"
+    assert row.group(1) == "4.79 MiB"
     assert row.group(2) == memory_size(given) == "3 GiB"
 
 

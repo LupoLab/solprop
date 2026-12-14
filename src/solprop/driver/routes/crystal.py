@@ -35,10 +35,12 @@ import numpy as np
 
 from solprop._display import Displayed, engineering, line
 from solprop.backends.node_chunk import crystal_node_bytes
+from solprop.backends.registry import _device_build
 from solprop.boundaries import MIN_COLLAR_SAMPLES, Absorber, SpatialAbsorber
 from solprop.boundaries import absorber as default_absorber
 from solprop.constants import C
 from solprop.crystal import (
+    ConstructionMemory,
     CrystalFrame,
     CrystalMedium,
     CrystalOrientation,
@@ -1379,33 +1381,82 @@ def _envelope_bytes(grid: TimeGrid) -> int:
     return crystal_node_bytes(grid.n_to, "envelope") + 16 * grid.n_to
 
 
-def _held_memory(space: PlaneWaveGrid | FreeGrid, grid: TimeGrid) -> int:
+def _construction_memory(
+    space: PlaneWaveGrid | FreeGrid, grid: TimeGrid, settings: SimulationSettings
+) -> ConstructionMemory:
+    """Return :func:`~solprop.crystal.memory.construction_memory` for a run's settings.
+
+    Its backend and integrator, and whether that backend runs on an accelerator in
+    this installation, from the build's facts (never from a free-memory figure).
+    """
+    return construction_memory(
+        n_columns=space.n_columns,
+        n_omega=grid.n_omega,
+        backend=settings.backend,
+        integrator=settings.integrator,
+        device=_device_build(settings.backend),
+        n_t=grid.n_t,
+        n_to=grid.n_to,
+    )
+
+
+def _held_memory(
+    space: PlaneWaveGrid | FreeGrid, grid: TimeGrid, settings: SimulationSettings
+) -> int:
     """Return the lower bound on what a crystal run holds, bytes (SEP 8 section 6.8).
 
-    :func:`~solprop.crystal.memory.construction_memory`'s total, plus on an envelope
-    grid :func:`_envelope_bytes`: the one the memory check compares and the report
-    prints.
+    :func:`_construction_memory`'s bound for the settings' backend and integrator,
+    plus on an envelope grid :func:`_envelope_bytes`: the one the memory check
+    compares and the report prints.
     """
-    memory = construction_memory(n_columns=space.n_columns, n_omega=grid.n_omega)
-    return memory.total + _envelope_bytes(grid)
+    return _construction_memory(space, grid, settings).bound + _envelope_bytes(grid)
+
+
+_LEFT_OUT: Final[Mapping[str, str]] = {
+    "numpy_ref": (
+        "it leaves out the transients, the pass's node buffers, the transforms' "
+        "plans and the statistics"
+    ),
+    "native": (
+        "it leaves out the transients, the node buffers beyond one node, the "
+        "transforms' plans and the statistics"
+    ),
+    "device": (
+        "on this device build it counts the host's part alone, and leaves out the "
+        "transients: the backend's own check counts what the device holds against "
+        "its free memory"
+    ),
+}
+"""What the memory refusal says its bound leaves out, by backend and on a device."""
+
+
+def _row_text(name: str, size: int, samples: int) -> str:
+    """Return a row of the memory refusal: per sample, or whole for a node's row."""
+    if name.startswith("one node"):
+        return f"{name} ({_bytes_text(size)})"
+    return f"{name} {size // samples} B per sample ({_bytes_text(size)})"
 
 
 def _check_memory(
-    space: PlaneWaveGrid | FreeGrid, grid: TimeGrid
+    space: PlaneWaveGrid | FreeGrid, grid: TimeGrid, *, settings: SimulationSettings
 ) -> tuple[int | None, str]:
     """Refuse a run whose lower bound on held memory exceeds the machine's limit.
 
-    Returns the limit checked against and ``""``, or ``None`` and why it was
-    unknown (:func:`_read_limit`), when the check was skipped.
+    The bound is the host's (:func:`_held_memory`), for the resolved settings'
+    backend and integrator, compared with the host's limit alone: on a device build
+    native's march is in the device's memory, which the backend's own check compares
+    with the device's free memory. Returns the limit checked against and ``""``, or
+    ``None`` and why it was unknown (:func:`_read_limit`), when the check was
+    skipped.
     """
-    memory = construction_memory(n_columns=space.n_columns, n_omega=grid.n_omega)
-    total = _held_memory(space, grid)
+    memory = _construction_memory(space, grid, settings)
+    bound = _held_memory(space, grid, settings)
     limit, unknown = _read_limit()
-    if limit is None or total <= limit:
+    if limit is None or bound <= limit:
         return limit, unknown
+    largest = sorted((*memory.translated, *memory.run), key=lambda row: -row[1])
     rows = ", ".join(
-        f"{name} {size // memory.samples} B per sample ({_bytes_text(size)})"
-        for name, size in memory.held[:2]
+        _row_text(name, size, memory.samples) for name, size in largest[:2]
     )
     fine = _envelope_bytes(grid)
     remedy = "use fewer transverse columns or frequency bins"
@@ -1418,14 +1469,17 @@ def _check_memory(
             ", or, on the envelope grid, fewer fine samples (a smaller ffac, as far "
             "as the temporal rules admit)"
         )
+    left_out = _LEFT_OUT[settings.backend if memory.run else "device"]
     msg = (
-        f"the crystal run would hold at least {_bytes_text(total)} "
-        f"({total} B) on {_columns_text(space.n_columns)} x {grid.n_omega} "
-        f"frequency bins = {memory.samples} samples, more than this machine's memory "
-        "limit of "
+        f"the crystal run on backend={settings.backend!r} would hold at least "
+        f"{_bytes_text(bound)} ({bound} B) on {_columns_text(space.n_columns)} x "
+        f"{grid.n_omega} frequency bins = {memory.samples} samples, more than this "
+        "machine's memory limit of "
         f"{_bytes_text(limit)} ({limit} B; the least of the physical memory, the "
         f"control group's limit and the SLURM allocation); the largest rows: {rows}. "
-        f"The figure is a lower bound (no stepper, scratch or transient): {remedy}"
+        f"Of it, {_bytes_text(memory.total)} ({memory.total} B) is held once the run "
+        f"is translated and the rest by the backend's march. The figure is a lower "
+        f"bound ({left_out}): {remedy}"
     )
     raise DriverError(msg)
 
@@ -1665,7 +1719,7 @@ def crystal_report(
         kind=crystal_kind_name(spec.space),
         thresholds=spec.thresholds,
         launch_budget=spec.launch_budget,
-        memory=_held_memory(spec.space, grid),
+        memory=_held_memory(spec.space, grid, simulation.settings),
         memory_limit=spec.memory_limit,
         memory_unknown=spec.memory_unknown,
         kerr_chi3=chi3,
@@ -2732,7 +2786,7 @@ def from_crystal(  # noqa: PLR0917 - called positionally, as the constructor is
         # At the physical carrier, the requested one: a frame at the moved carrier
         # would delay every output by beta2 times the shift times the length.
         frame = _default_frame(launch, grid if requested is None else requested)
-    memory_limit, memory_unknown = _check_memory(space, grid)
+    memory_limit, memory_unknown = _check_memory(space, grid, settings=settings)
     try:
         realised, tables = crystal_launch_state(
             launch,

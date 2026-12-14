@@ -11,6 +11,8 @@ the same arithmetic on the arrays held between construction and the run; it is c
 against built simulations in ``tests/driver/test_crystal_simulation.py``.
 """
 
+from typing import Any
+
 import numpy as np
 import pytest
 
@@ -23,6 +25,8 @@ from solprop.crystal import (
     crystal_memory,
 )
 from solprop.exceptions import CrystalError
+from solprop.stepper import DOPRI5, TSIT5, LowStorageRungeKutta, RungeKutta
+from solprop.stepper.tableau import Tableau
 from solprop.translate.problem import _walk_arrays
 
 _MIB = 2**20
@@ -214,6 +218,8 @@ def test_construction_memory_rows_are_exact_per_sample_arithmetic():
     # roots 16) with the launch state (32); once translated, the field map and mask,
     # the operator (96), the prefactor (64), the launch state and the problem's copy of
     # it (32 each). The bound is the larger sum: 273 B per sample once translated.
+    # With no integrator named, numpy_ref counts its fewest registers, the low-storage
+    # march's two (64 B per sample), and the pass's scratch (48 B).
     n_columns, n_omega = 3, 7
     samples = n_columns * n_omega
     memory = construction_memory(n_columns=n_columns, n_omega=n_omega)
@@ -228,6 +234,7 @@ def test_construction_memory_rows_are_exact_per_sample_arithmetic():
             ("launch state", 32 * samples),
             ("initial field", 32 * samples),
         ),
+        run=(("stepper registers", 64 * samples), ("scratch", 48 * samples)),
     )
     assert memory.total == 273 * samples
     assert type(memory.total) is int
@@ -243,3 +250,195 @@ def test_construction_memory_refuses_a_count_that_is_not_a_positive_integer(
     arguments = {"n_columns": 4, "n_omega": 5, argument: value}
     with pytest.raises(CrystalError, match=rf"^{argument} must be a positive integer"):
         unchecked(construction_memory)(**arguments)
+
+
+BOGACKI_SHAMPINE = Tableau(
+    name="Bogacki-Shampine 3(2)",
+    nodes=np.array([0.0, 1 / 2, 3 / 4, 1.0]),
+    matrix=np.array(
+        [
+            [0.0, 0.0, 0.0, 0.0],
+            [1 / 2, 0.0, 0.0, 0.0],
+            [0.0, 3 / 4, 0.0, 0.0],
+            [2 / 9, 1 / 3, 4 / 9, 0.0],
+        ]
+    ),
+    solution_weights=np.array([2 / 9, 1 / 3, 4 / 9, 0.0]),
+    error_weights=np.array([2 / 9 - 7 / 24, 1 / 3 - 1 / 4, 4 / 9 - 1 / 3, -1 / 8]),
+    order=3,
+    embedded_order=2,
+    first_same_as_last=True,
+)
+"""A pair of four stages (Bogacki and Shampine 1989, doi:10.1016/0893-9659(89)90079-7):
+fewer than DOPRI5's and TSIT5's seven."""
+
+LINE_COLUMNS = 64
+"""The 64-column line of the driver's tests."""
+
+PLANE_COLUMNS = 37 * 42
+"""The 37 x 42 plane of the native driver's fixture."""
+
+N_OMEGA, N_T, N_TO = 129, 256, 512
+"""The tests' field grid: its bins and its coarse and fine time samples."""
+
+
+def _memory(n_columns: int = LINE_COLUMNS, **keywords: Any) -> ConstructionMemory:
+    """:func:`construction_memory` at the tests' bins, with native's time samples."""
+    times = {"n_t": N_T, "n_to": N_TO} if keywords.get("backend") == "native" else {}
+    return construction_memory(
+        n_columns=n_columns, n_omega=N_OMEGA, **times, **keywords
+    )
+
+
+@pytest.mark.parametrize("tableau", [DOPRI5, TSIT5])
+def test_the_reference_s_bound_is_609_bytes_a_sample_at_seven_stages(tableau):
+    # numpy_ref's Runge-Kutta trial, at its last stage's evaluation, holds the six
+    # stages before it, the two accumulators and the stage input's combination, nine
+    # state volumes of 32 B, beside the pass's scratch (48 B): 273 + 288 + 48.
+    for columns in (LINE_COLUMNS, PLANE_COLUMNS):
+        memory = _memory(columns, integrator=RungeKutta(tableau=tableau))
+        samples = memory.samples
+        assert memory.run == (
+            ("stepper registers", 9 * 32 * samples),
+            ("scratch", 48 * samples),
+        )
+        assert memory.bound == 609 * samples == memory.total + 336 * samples
+
+
+def test_the_reference_s_bound_under_the_low_storage_march_is_385_bytes_a_sample():
+    # Its accumulator and its stage register (64 B) and the scratch (48 B) over 273.
+    for columns in (LINE_COLUMNS, PLANE_COLUMNS):
+        memory = _memory(columns, integrator=LowStorageRungeKutta())
+        samples = memory.samples
+        assert memory.run == (
+            ("stepper registers", 64 * samples),
+            ("scratch", 48 * samples),
+        )
+        assert memory.bound == 385 * samples
+
+
+def test_the_bound_takes_the_tableau_s_stage_count():
+    # Four stages: 32 (4 + 2) + 48 = 240 B over 273 on numpy_ref; on native the
+    # march's views, 32 (4 + 8) = 384 B, with its scratch and tables.
+    assert BOGACKI_SHAMPINE.n_stages == 4
+    method = RungeKutta(tableau=BOGACKI_SHAMPINE)
+    reference = _memory(integrator=method)
+    samples = reference.samples
+    assert dict(reference.run) == {
+        "stepper registers": 32 * 6 * samples,
+        "scratch": 48 * samples,
+    }
+    assert reference.bound == (273 + 32 * 6 + 48) * samples
+    native = _memory(backend="native", integrator=method)
+    assert dict(native.run)["march"] == 32 * 12 * samples
+
+
+def _node_terms(n_t: int, n_to: int) -> int:
+    """One node of native's pass buffers and monitor rows, bytes: the three
+    components' one-sided fine spectra (complex128) and fine signals (float64), and
+    the two branches' coarse complex rows."""
+    return 3 * ((n_to // 2 + 1) * 16 + 8 * n_to) + 2 * 16 * n_t
+
+
+@pytest.mark.parametrize("tableau", [DOPRI5, TSIT5])
+def test_native_s_bound_is_849_bytes_a_sample_and_one_node(tableau):
+    # Native's views, held whole from setup: the march (seven stages and eight state
+    # volumes: the state, the advanced state, two accumulators, the weighted
+    # residual, the recycled stage, the whole-step propagator and D), 480 B; the
+    # scratch, 48 B; the field map, 48 B; and one node of buffers and monitor rows.
+    for columns in (LINE_COLUMNS, PLANE_COLUMNS):
+        memory = _memory(
+            columns, backend="native", integrator=RungeKutta(tableau=tableau)
+        )
+        samples = memory.samples
+        assert memory.run == (
+            ("march", 480 * samples),
+            ("scratch", 48 * samples),
+            ("tables", 48 * samples),
+            ("one node of buffers", 3 * (257 * 16 + 8 * 512)),
+            ("one node of monitor rows", 32 * 256),
+        )
+        assert memory.bound == 849 * samples + _node_terms(256, 512)
+    # The line's and the plane's figures, as printed in the report.
+    line = _memory(backend="native", integrator=RungeKutta())
+    assert line.bound == 849 * 8256 + 24624 + 8192 == 7_042_160
+
+
+def test_no_integrator_counts_the_fewest_registers_a_backend_runs():
+    # numpy_ref: the low-storage march's two registers. Native, which runs no
+    # low-storage march on the route: the fewest stages of a tableau, two, so its
+    # march is ten state volumes. A method without a tableau counts the same.
+    reference = _memory()
+    assert dict(reference.run)["stepper registers"] == 64 * reference.samples
+    for integrator in (None, LowStorageRungeKutta()):
+        native = _memory(backend="native", integrator=integrator)
+        assert dict(native.run)["march"] == 32 * 10 * native.samples
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {},
+        {"integrator": RungeKutta()},
+        {"integrator": LowStorageRungeKutta()},
+        {"backend": "native", "integrator": RungeKutta(tableau=TSIT5)},
+        {"backend": "native", "device": True},
+    ],
+)
+def test_total_is_what_is_held_once_translated(arguments):
+    # total, held, construction and translated keep their 273 B per sample whatever
+    # the backend and its march: the march's rows are in run alone.
+    for columns in (LINE_COLUMNS, PLANE_COLUMNS):
+        memory = _memory(columns, **arguments)
+        bare = _memory(columns)
+        assert memory.total == 273 * memory.samples
+        assert (memory.held, memory.construction, memory.translated) == (
+            bare.held,
+            bare.construction,
+            bare.translated,
+        )
+        assert memory.bound == memory.total + sum(size for _, size in memory.run)
+
+
+def test_a_device_build_s_host_bound_is_the_translated_rows_alone():
+    # On a device native's march is in the device's memory, which its own check
+    # counts: the host's rows are the translated ones, and no time counts are needed.
+    memory = construction_memory(
+        n_columns=PLANE_COLUMNS,
+        n_omega=N_OMEGA,
+        backend="native",
+        device=True,
+        integrator=RungeKutta(),
+    )
+    assert memory.run == ()
+    assert memory.bound == memory.total == 273 * memory.samples
+
+
+@pytest.mark.parametrize(
+    ("arguments", "refusal"),
+    [
+        ({"backend": "auto"}, "backend must be 'numpy_ref' or 'native', got 'auto'"),
+        ({"device": True}, "device must be False for backend 'numpy_ref'"),
+        ({"device": 1}, "device must be True or False, got 1"),
+        ({"backend": "native"}, "native's rows on a host build need n_t and n_to"),
+        ({"backend": "native", "n_t": 256}, "native's rows on a host build need"),
+        ({"n_t": 0}, "n_t must be a positive integer"),
+        ({"n_to": 2.0}, "n_to must be a positive integer"),
+    ],
+)
+def test_construction_memory_refuses_what_it_cannot_count(arguments, refusal):
+    with pytest.raises(CrystalError, match=f"^{refusal}"):
+        unchecked(construction_memory)(n_columns=64, n_omega=N_OMEGA, **arguments)
+
+
+def test_a_tableau_s_stage_count_is_read_as_a_count():
+    # Read by attribute: a method whose tableau's count is not a positive integer is
+    # refused, not counted.
+    class _Tableau:
+        n_stages = 0
+
+    class _Method:
+        tableau = _Tableau()
+
+    with pytest.raises(CrystalError, match=r"^the tableau's n_stages must be"):
+        construction_memory(n_columns=64, n_omega=N_OMEGA, integrator=_Method())

@@ -2320,6 +2320,14 @@ def _no_launch(builds: list[int]) -> None:
     assert builds == [], "the launch was realised before the memory check"
 
 
+def _checked(n_columns: int):
+    """The rows the check counts for these tests' settings: numpy_ref, under the
+    crystal row's Runge-Kutta pair (DOPRI5, seven stages), 609 B per sample."""
+    return construction_memory(
+        n_columns=n_columns, n_omega=GRID.n_omega, integrator=RungeKutta()
+    )
+
+
 @pytest.fixture
 def limit(monkeypatch) -> list[int]:
     """Set the limit the route reads, in bytes; the true one until a value is given."""
@@ -2336,32 +2344,36 @@ def test_the_memory_refusal_comes_before_any_table_on_every_kind(builds, limit, 
     # One byte below the bound, construction is refused on each kind, naming its
     # samples, before the launch is realised; the check reads only the counts.
     space = _space(kind)
-    memory = construction_memory(n_columns=space.n_columns, n_omega=GRID.n_omega)
-    limit.append(memory.total - 1)
+    memory = _checked(space.n_columns)
+    limit.append(memory.bound - 1)
     with pytest.raises(DriverError) as refused:
         _simulation(kind)
     _no_launch(builds)
     samples = space.n_columns * GRID.n_omega
     assert f"= {samples} samples" in str(refused.value)
-    assert f"({memory.total} B)" in str(refused.value)
+    assert f"({memory.bound} B)" in str(refused.value)
 
 
 def test_from_crystal_refuses_a_problem_larger_than_the_memory_limit(builds, limit):
-    # The 64-sample line holds at least 273 B x 64 x 129 = 2.15 MiB once translated:
-    # with a limit of 1 MB it is refused before any table is built, by name, with the
-    # bound, the limit, the sample count and the two largest rows. The plane wave
-    # (35 kB) still builds under that limit; with the machine's limit both build.
+    # The 64-sample line holds at least 273 B x 64 x 129 = 2.15 MiB once translated,
+    # and numpy_ref's seven-stage march 336 B more per sample, 4.79 MiB in all: with
+    # a limit of 1 MB it is refused before any table is built, by name, with the
+    # backend, the bound, the limit, the sample count and the two largest rows. The
+    # plane wave (79 kB) still builds under that limit; with the machine's limit both
+    # build.
     limit.append(10**6)
-    memory = construction_memory(n_columns=64, n_omega=GRID.n_omega)
+    memory = _checked(64)
     with pytest.raises(DriverError) as refused:
         _simulation("line")
     _no_launch(builds)
     text = str(refused.value)
     for words in (
-        f"at least 2.15 MiB ({memory.total} B)",
+        f"on backend='numpy_ref' would hold at least 4.79 MiB ({memory.bound} B)",
         "memory limit of 977 KiB (1000000 B;",
         f"64 columns x {GRID.n_omega} frequency bins = {64 * GRID.n_omega} samples",
-        "operator 96 B per sample (774 KiB), prefactor 64 B per sample (516 KiB)",
+        "stepper registers 288 B per sample (2.27 MiB), operator 96 B per sample "
+        "(774 KiB)",
+        f"Of it, 2.15 MiB ({memory.total} B) is held once the run is translated",
         "lower bound",
     ):
         assert words in text, words
@@ -2375,18 +2387,18 @@ def test_from_crystal_refuses_a_problem_larger_than_the_memory_limit(builds, lim
 def test_the_memory_check_admits_a_bound_equal_to_the_limit(builds, limit):
     # The threshold, pinned: a limit one byte below the 64-sample line's bound is
     # refused, a limit equal to it builds (no slack factor, no strict inequality).
-    memory = construction_memory(n_columns=64, n_omega=GRID.n_omega)
-    limit.append(memory.total - 1)
+    memory = _checked(64)
+    limit.append(memory.bound - 1)
     with pytest.raises(
-        DriverError, match=f"memory limit of .* \\({memory.total - 1} B;"
+        DriverError, match=f"memory limit of .* \\({memory.bound - 1} B;"
     ):
         _simulation("line")
     _no_launch(builds)
-    limit.append(memory.total)
+    limit.append(memory.bound)
     simulation = _simulation("line")
     assert len(builds) == 1
     assert simulation.crystal is not None
-    assert simulation.crystal.memory_limit == memory.total
+    assert simulation.crystal.memory_limit == memory.bound
 
 
 def test_the_memory_refusal_counts_one_column_in_the_singular(limit):
@@ -2399,12 +2411,12 @@ def test_the_memory_refusal_counts_one_column_in_the_singular(limit):
 def test_the_report_prints_the_limit_construction_checked(limit):
     # The limit is read once, at construction, and kept: a limit that changes
     # afterwards is not the one the report prints.
-    memory = construction_memory(n_columns=64, n_omega=GRID.n_omega)
-    limit.append(memory.total + 2**20)
+    memory = _checked(64)
+    limit.append(memory.bound + 2**20)
     simulation = _simulation("line")
     limit.append(2**40)
     report = simulation.crystal_report()
-    assert report.memory_limit == memory.total + 2**20
+    assert report.memory_limit == memory.bound + 2**20
     assert report.memory_unknown == ""
 
 
@@ -2458,16 +2470,14 @@ def test_from_crystal_skips_the_check_when_the_limit_is_unknown(monkeypatch, bui
     assert len(builds) == 1
     report = simulation.crystal_report()
     assert report.memory_limit is None
-    assert (
-        report.memory == construction_memory(n_columns=64, n_omega=GRID.n_omega).total
-    )
+    assert report.memory == _checked(64).bound
     flat = " ".join(str(report).split())
     assert report.memory_unknown == (
         "the memory query failed (the operating system refused the physical memory "
         "query)"
     )
     assert (
-        "memory: holds at least 2.15 MiB (limit unknown: the memory query failed (the "
+        "memory: holds at least 4.79 MiB (limit unknown: the memory query failed (the "
         "operating system refused the physical memory query), and construction did "
         "not check it)" in flat
     )
