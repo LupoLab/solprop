@@ -656,6 +656,21 @@ def peak_departure(got, expected) -> float:
     return float(np.max(np.abs(np.where(missing, 0.0, got - expected))) / scale)
 
 
+def absolute_departure(got, expected) -> float:
+    """Return ``max |got - expected|`` over the elements, NaN where both are NaN.
+
+    A NaN on one side only is an infinite departure; an element NaN on both sides is
+    none (a width the profile defines on neither side). Anything else as the plain
+    difference: an infinity against itself is still NaN, a failure.
+    """
+    got, expected = np.asarray(got, dtype=float), np.asarray(expected, dtype=float)
+    missing = np.isnan(expected)
+    if np.any(np.isnan(got) != missing):
+        return math.inf
+    difference = np.abs(np.where(missing, 0.0, got) - np.where(missing, 0.0, expected))
+    return float(np.max(difference, initial=0.0))
+
+
 def elementwise_departure(got, expected) -> float:
     """Return the largest ``|got - expected| / |expected|`` over the elements.
 
@@ -913,7 +928,7 @@ def _every_statistic(
             )
             found = ours[name]
             if rule.absolute:
-                measured = float(np.max(np.abs(found - expected)))
+                measured = absolute_departure(found, expected)
             elif rule.elementwise:
                 measured = elementwise_departure(found, expected)
             else:

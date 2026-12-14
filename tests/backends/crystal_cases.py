@@ -206,6 +206,16 @@ CUTOFF_MEDIUM = uniaxial_medium(1.6, 1.5, _kleinman_d())
 CUTOFF_ORIENTATION = CrystalOrientation.from_wave_normal(math.pi / 2, 0.0)
 """The optic axis along laboratory x: 90 degrees from z, clear of the cone."""
 
+MASK_LEVEL: float = 0.1063  # measured mask_shares[2] = 0.21255 at the last plane
+"""A ``mask_warning`` level between zero and the off-mask row's share off the mask.
+
+Half the reference's ``mask_shares[2]`` (the in-band share off the mask over the share
+on it) at the last plane of the off-mask line launched from the white state on the
+mask (``crystal_remaining_rows.off_mask_state``), after its eight steps: 0.21255 of
+the part on the mask, measured; 0.2023 at its launch. The off-mask line's own launch
+holds almost nothing off the mask (1.3e-7 at the last plane), so the white state is
+the fixture of the warning."""
+
 CUTOFF_LAUNCH_ENERGY: dict[CrystalKind, float] = {
     "line": 1e-6,  # J/m
     "cartesian": 1e-12,  # J

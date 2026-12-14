@@ -54,6 +54,8 @@ Each entry of :data:`FAULTS` names the paths that catch it (:data:`Path`), and
 import contextlib
 import copy
 import dataclasses
+import importlib
+import math
 from collections.abc import Callable, Iterator, Mapping
 from typing import Any, Literal, NamedTuple
 from unittest import mock
@@ -71,6 +73,7 @@ from solprop.backends import crystal_statistics
 from solprop.backends.numpy_ref import NumpyRefBackend
 from solprop.boundaries import SPLIT_RATE_BUCKETS
 from solprop.constants import EPS0, C
+from solprop.exceptions import BackendError
 from solprop.stats import StatsSpec
 
 # --- the reference's functions, before any patch --------------------------------------
@@ -1977,3 +1980,785 @@ def prepare(built: Built) -> Built:
                 lambda: occupancy_bound(built, _steps_bound(built)),
             )
     return built
+
+
+# --- the remaining statistics' faults -------------------------------------------------
+#
+# Faults a native build of the time-domain, real-space and mask statistics could hold,
+# planted where the native fault would act: the reference's magnetic map
+# (``magnetic_field_map``), its time-domain and real-space passes (``_time_domain``,
+# ``_real_space``, replaced by the written-out formulas of
+# ``backends.crystal_remaining_rows`` with one switch), the mask diagnostic
+# (``CrystalPass.mask_shares``, likewise) and the ratios (``_mask_ratios``). Without a
+# switch each written-out formula is the reference's to well under a thousandth of
+# its rule's bound (``test_crystal_remaining_reference.py``), so a fault's movement is
+# the switch's alone. Measured on ``crystal_remaining_rows.remaining_rows()`` against
+# ``remaining_rule``.
+
+_MAGNETIC = crystal_statistics.magnetic_field_map
+
+
+def _remaining() -> Any:
+    """``backends.crystal_remaining_rows``, imported late: it imports this module's
+    rows' module, and this module is imported by the 3c fault tests alone."""
+    return importlib.import_module("backends.crystal_remaining_rows")
+
+
+def _magnetic_with(
+    fired: Fired,
+    *,
+    tables: Callable[[Any], Any] | None = None,
+    out: Callable[[np.ndarray, Any, slice], np.ndarray] | None = None,
+) -> Replacements:
+    """The reference's magnetic map with its tables or its output changed."""
+
+    def magnetic_field_map(tables_, operator, omega, *, columns=slice(None)):
+        fired()
+        changed = tables_ if tables is None else tables(tables_)
+        value = _MAGNETIC(changed, operator, omega, columns=columns)
+        return value if out is None else out(value, tables_, columns)
+
+    return {"magnetic_field_map": magnetic_field_map}
+
+
+def _free_closure(value: np.ndarray, tables: Any, columns: slice) -> np.ndarray:
+    """``H := eps0 c z x E``: ``(-E_y, E_x, 0) / Z0`` from ``F_E``, the free routes'."""
+    electric = np.asarray(tables.field_map)[columns]
+    impedance = 1.0 / (EPS0 * C)
+    return np.stack(
+        [-electric[:, 1] / impedance, electric[:, 0] / impedance, 0.0 * electric[:, 2]],
+        axis=1,
+    )
+
+
+def _time_with(built: Built, fired: Fired, **switches: Any) -> Replacements:
+    """``_time_domain`` with the time-domain statistics from the written-out formula."""
+    remaining = _remaining()
+
+    def time_domain(names, energy_windows, state, **keywords):
+        fired()
+        values = _TIME_DOMAIN(names, energy_windows, state, **keywords)
+        mine = remaining.time_domain(built, state, **switches)
+        return {name: mine.get(name, value) for name, value in values.items()}
+
+    return {"_time_domain": time_domain}
+
+
+def _flux_for_total(built: Built, fired: Fired) -> Replacements:
+    """``peak_power_total`` read as ``analytic_flux``, the branch-diagonal peak."""
+    del built
+
+    def time_domain(names, energy_windows, state, **keywords):
+        fired()
+        values = _TIME_DOMAIN(
+            names | {"analytic_flux"}, energy_windows, state, **keywords
+        )
+        if "peak_power_total" in values:
+            values["peak_power_total"] = values["analytic_flux"]
+        return {name: values[name] for name in names & set(values)}
+
+    return {"_time_domain": time_domain}
+
+
+def _real_with(built: Built, fired: Fired, **switches: Any) -> Replacements:
+    """``_real_space`` with the real-space statistics from the written-out formula."""
+    remaining = _remaining()
+
+    def real_space(names, state, **keywords):
+        fired()
+        wanted = names & set(remaining.ON_AXIS + remaining.NODES)
+        if keywords["problem"].transform.geometry is None:
+            wanted -= {"peak_intensity"}
+        if not wanted:
+            return {}
+        mine = remaining.real_space(built, state, **switches)
+        return {name: mine[name] for name in wanted}
+
+    return {"_real_space": real_space}
+
+
+def _mask_with(built: Built, fired: Fired, **switches: Any) -> Replacements:
+    """``CrystalPass.mask_shares`` from the written-out sums with one switch."""
+    remaining = _remaining()
+
+    def mask_shares(self, lab):
+        fired()
+        sums = remaining.mask_sums(built, lab, source=self, **switches)
+        return crystal_statistics.MaskShares(*sums)
+
+    return {"CrystalPass.mask_shares": mask_shares}
+
+
+def _ratios_to_total(built: Built, fired: Fired) -> Replacements:
+    del built
+    remaining = _remaining()
+
+    def mask_ratios(readings, route):
+        fired()
+        shares = readings.mask_shares
+        sums = remaining.Sums(
+            shares.below, shares.above, shares.off_mask, shares.on_mask
+        )
+        return remaining.mask_ratios(sums, to_total=True)
+
+    return {"_mask_ratios": mask_ratios}
+
+
+def _about_origin(x: np.ndarray, y: np.ndarray, fluence: np.ndarray):
+    """The widths with the second moment about the window centre, not the centroid."""
+    from solprop.spatial import cartesian_fluence_widths  # noqa: PLC0415
+
+    found = cartesian_fluence_widths(x, y, fluence)
+    s = fluence.reshape(y.size, x.size)
+    if y.size == 1:
+        second = 2.0 * float(np.sqrt(np.sum(s[0] * x**2) / np.sum(s)))
+    else:
+        r2 = x[None, :] ** 2 + y[:, None] ** 2
+        second = float(np.sqrt(2.0 * np.sum(s * r2) / np.sum(s)))
+    return second, found[1], found[2]
+
+
+def _levels_swapped(x: np.ndarray, y: np.ndarray, fluence: np.ndarray):
+    """The 1/e^2 radius and the half-maximum width each read at the other's level."""
+    from solprop.spatial import cartesian_fluence_widths  # noqa: PLC0415
+
+    second, radius, width = cartesian_fluence_widths(x, y, fluence)
+    return second, width / 2.0, 2.0 * radius
+
+
+def _moment_factor_dropped(x: np.ndarray, y: np.ndarray, fluence: np.ndarray):
+    """The second moment without its sqrt 2 (plane) or 2 (line)."""
+    from solprop.spatial import cartesian_fluence_widths  # noqa: PLC0415
+
+    second, radius, width = cartesian_fluence_widths(x, y, fluence)
+    return second / (math.sqrt(2.0) if y.size > 1 else 2.0), radius, width
+
+
+def _windows_closed(built: Built) -> np.ndarray:
+    omega = np.asarray(built.grid.omega)
+    windows = np.asarray(built.run_request.observation.stats.energy_windows)
+    return (omega >= windows[:, :1]) & (omega <= windows[:, 1:])
+
+
+def _windows_shifted(built: Built) -> np.ndarray:
+    return np.roll(_remaining().gates(built), 1, axis=1)
+
+
+def _node_zero(built: Built) -> np.ndarray:
+    weights = _remaining().on_axis_weights(built)
+    return np.full(weights.shape, 1.0 / weights.size, complex)
+
+
+def _column_weight_for_node(built: Built) -> np.ndarray:
+    columns = np.asarray(tables_of(built).column_weight)
+    return np.full(columns.shape, float(columns[0]))
+
+
+def _remaining_faults() -> dict[str, Callable[[Built, Fired], Replacements]]:
+    """Each remaining fault's replacements of the reference, by a name saying what it
+    does."""
+    r = _remaining
+
+    def time(**switches: Any) -> Callable[[Built, Fired], Replacements]:
+        return lambda built, fired: _time_with(built, fired, **switches)
+
+    def real(**switches: Any) -> Callable[[Built, Fired], Replacements]:
+        return lambda built, fired: _real_with(built, fired, **switches)
+
+    def mask(**switches: Any) -> Callable[[Built, Fired], Replacements]:
+        return lambda built, fired: _mask_with(built, fired, **switches)
+
+    def with_built(
+        maker: Callable[[Built], Any], name: str, family: Callable[..., Any]
+    ) -> Callable[[Built, Fired], Replacements]:
+        return lambda built, fired: family(**{name: maker(built)})(built, fired)
+
+    unit = np.ones
+    return {
+        "real-signal product in the flux": time(product="real"),
+        "free-space closure for F_H": lambda built, fired: _magnetic_with(
+            fired, out=_free_closure
+        ),
+        "k_z without the frame's beta1 omega": lambda built, fired: _magnetic_with(
+            fired, tables=lambda t: _with_fields(t, beta1=0.0)
+        ),
+        "q negated in F_H": lambda built, fired: _magnetic_with(
+            fired, tables=lambda t: _with_fields(t, q=-np.asarray(t.q))
+        ),
+        "interior bins not doubled": lambda built, fired: time(
+            signal=lambda spectrum: r().analytic(
+                built.grid, spectrum, factors=unit(spectrum.shape[-1])
+            )
+        )(built, fired),
+        "pack at 1/n_to": lambda built, fired: time(
+            signal=lambda spectrum: r().analytic(
+                built.grid, spectrum, count=built.problem.grids.n_to
+            )
+        )(built, fired),
+        "window closed at its upper edge": with_built(_windows_closed, "gate", time),
+        "window gate shifted one bin": with_built(_windows_shifted, "gate", time),
+        "branches swapped": _branches_swapped,
+        "total as the peak of the branch sum": time(total="branches"),
+        "peak over time before the column sum": time(total="columns"),
+        "column weight taken as 1": lambda built, fired: time(
+            weights=unit(len(tables_of(built).column_weight))
+        )(built, fired),
+        "E_y H_x term added": time(second=0.5),
+        "unconjugated product in the flux": time(product="unconjugated"),
+        "forward temporal transform": lambda built, fired: time(
+            signal=lambda spectrum: r().analytic(built.grid, spectrum, forward=True)
+        )(built, fired),
+        "H_x and H_y swapped": lambda built, fired: _magnetic_with(
+            fired, out=lambda value, tables, columns: value[:, [1, 0, 2]]
+        ),
+        "analytic flux for the total": _flux_for_total,
+        "no transverse transform": real(transform="none"),
+        "forward transverse transform": real(transform="forward"),
+        "transverse scale as its square root": real(transform="root"),
+        "axis at the nearest node": real(nearest=True),
+        "on-axis weights conjugated": lambda built, fired: real(
+            axis_weights=np.conj(r().on_axis_weights(built))
+        )(built, fired),
+        "n_x and n_y swapped in the synthesis": real(transform="swapped"),
+        "fluence on the fine time step": lambda built, fired: real(
+            dt=built.grid.dt_fine
+        )(built, fired),
+        "second moment about the window centre": real(widths=_about_origin),
+        "1/e^2 and half-maximum levels swapped": real(widths=_levels_swapped),
+        "second-moment factor dropped": real(widths=_moment_factor_dropped),
+        "on-axis spectrum with the density at every bin": lambda built, fired: real(
+            spectral=np.full(built.grid.n_omega, 2.0 * built.grid.dt**2 / np.pi)
+        )(built, fired),
+        "peak over time per pair, then summed": real(per_pair=True),
+        "axis at node 0": with_built(_node_zero, "axis_weights", real),
+        "real-signal product at the nodes": real(product="real"),
+        "peak read at the brightest-fluence node": real(brightest=True),
+        "below and above with the column weight": with_built(
+            _column_weight_for_node, "node_weight", mask
+        ),
+        "interior fine bins weighted 1": mask(interior=1.0),
+        "zero frequency left out of below": mask(zero=False),
+        "above stopped at the coarse grid's top": mask(above_to_fine_top=False),
+        "on and off split by the band, not the mask": mask(by_mask=False),
+        "in-band sums per node, before the transverse transform": mask(
+            after_transform=False
+        ),
+        "temporal window left out": mask(window=False),
+        "ratios to the total": _ratios_to_total,
+        "highest active bin counted in above": mask(band_top_above=True),
+    }
+
+
+def _branches_swapped(built: Built, fired: Fired) -> Replacements:
+    """The branches' rows read in each other's place."""
+    remaining = _remaining()
+
+    def time_domain(names, energy_windows, state, **keywords):
+        fired()
+        values = _TIME_DOMAIN(names, energy_windows, state, **keywords)
+        mine = remaining.time_domain(built, state)
+        swapped = {
+            "peak_power": mine["peak_power"][::-1],
+            "peak_power_window": mine["peak_power_window"][:, ::-1],
+        }
+        return {name: swapped.get(name, value) for name, value in values.items()}
+
+    return {"_time_domain": time_domain}
+
+
+@contextlib.contextmanager
+def remaining_patched(replacements: Replacements) -> Iterator[None]:
+    """Replace attributes of the reference for a while: ``crystal_statistics``'s, and
+    ``CrystalPass.mask_shares`` under that key."""
+    from solprop.backends.numpy_ref.crystal_pass import CrystalPass  # noqa: PLC0415
+
+    with contextlib.ExitStack() as stack:
+        for name, value in replacements.items():
+            if name == "CrystalPass.mask_shares":
+                stack.enter_context(
+                    mock.patch.object(CrystalPass, "mask_shares", value)
+                )
+            else:
+                stack.enter_context(mock.patch.object(crystal_statistics, name, value))
+        yield
+
+
+def remaining_collect(
+    built: Built, state: np.ndarray, *, without: tuple[str, ...] = ()
+) -> dict[str, np.ndarray]:
+    """Return the reference's remaining statistics of `state` but those `without`, as
+    its workspace reads them: the mask diagnostic by the row's crystal pass, then the
+    collector."""
+    remaining = _remaining()
+    spec = built.run_request.observation.stats
+    names = tuple(
+        name for name in spec.names if name in remaining.SET_3D and name not in without
+    )
+    shares = (
+        remaining.crystal_pass(built).mask_shares(state)
+        if "mask_shares" in names
+        else None
+    )
+    return crystal_statistics.collect_crystal(
+        dataclasses.replace(spec, names=names),
+        state,
+        0.0,
+        grid=built.grid,
+        problem=built.problem,
+        tables=tables_of(built),
+        node_chunk=_chunk(built),
+        mask_warning=None,
+        readings=crystal_statistics.CrystalReadings(
+            absorbed_energy=None, mask_shares=shares
+        ),
+    )
+
+
+def remaining_bound(built: Built, name: str, rung: Rung) -> float:
+    """Return ``remaining_rule``'s bound of `name` at `rung` (launch or steps)."""
+    states = rows.reference_states(built)
+    count = 0 if rung == "launch" else len(states.steps)
+    bound = crystal_rows.field_bound(count, built)
+    return _remaining().remaining_rule(built, name, bound).bound
+
+
+def measure_remaining(fault: str, built: Built) -> Measured:
+    """Measure a remaining fault on a row: each statistic's movement in bounds at the
+    launch and the end of the steps, ``inf`` for a NaN on one side only (the ladder's
+    reading) or a width the reference refuses under the fault."""
+    fired = Fired()
+    replacements = _remaining_faults()[fault](built, fired)
+    factors: dict[str, float] = {}
+    for rung, state in _rung_states(built).items():
+        key = f"faults: remaining reference at {rung}"
+        if key not in built.readings:
+            built.readings[key] = remaining_collect(built, state)
+        expected = built.readings[key]
+        refused: tuple[str, ...] = ()
+        try:
+            with remaining_patched(replacements):
+                found = remaining_collect(built, state)
+        except BackendError:
+            # A fault that drives the fluence negative makes the reference refuse the
+            # widths: they count as an infinite movement (native refusing them is a
+            # failure of the row too), and the rest is measured without them.
+            refused = _remaining().WIDTHS
+            with remaining_patched(replacements):
+                found = remaining_collect(built, state, without=refused)
+        for name in refused:
+            if name in expected:
+                factors[f"{rung} {name}"] = math.inf
+        for name, value in expected.items():
+            if name in refused:
+                continue
+            moved = parity_ladder.absolute_departure(found[name], value)
+            factors[f"{rung} {name}"] = moved / remaining_bound(built, name, rung)
+    return Measured(factors, fired.calls)
+
+
+class RemainingFault(NamedTuple):
+    """One fault of a native build of the remaining statistics, emulated on the
+    reference (:func:`measure_remaining`).
+
+    `name` says what the fault does and keys :func:`measure_remaining`; `kind` is
+    ``killed`` (its largest movement over ``remaining_rows()`` is 1000 bounds or
+    more), ``marginal`` (100 to 1000: the row declares a ``Detection``),
+    ``structural`` (under 100 on every row: `test`, a test of the native statistics,
+    must catch it) or ``moves nothing`` (a time reversal, which leaves every maximum:
+    under one bound on every row, recorded so); `row` and `key` (``"<rung>
+    <statistic>"``) are where the largest finite movement is, and `figure` that
+    movement in bounds, floored to two digits (for ``structural`` and ``moves
+    nothing`` the largest movement over every row, which is rounding, rounded up to
+    two digits). `paths` are the
+    reference's sites patched where native would act. `refuses_widths`: the fault
+    drives some node's fluence negative beyond its budget on some row, so the
+    reference refuses the widths there (counted as an infinite movement); the figure is
+    the largest movement of the other statistics.
+    """
+
+    name: str
+    kind: Literal["killed", "marginal", "structural", "moves nothing"]
+    row: str
+    key: str
+    figure: float
+    test: str = ""
+    paths: tuple[str, ...] = ()
+    refuses_widths: bool = False
+
+
+REMAINING_FAULTS: tuple[RemainingFault, ...] = (
+    RemainingFault(
+        "real-signal product in the flux",
+        "killed",
+        "crystal line temporal split remaining statistics",
+        "launch peak_power_window",
+        2.4e11,
+        paths=("_time_domain",),
+        refuses_widths=False,
+    ),
+    RemainingFault(
+        "free-space closure for F_H",
+        "killed",
+        "crystal plane wave remaining statistics n_to/n_t 4",
+        "launch on_axis_spectrum",
+        2e12,
+        paths=("magnetic_field_map",),
+        refuses_widths=False,
+    ),
+    RemainingFault(
+        "k_z without the frame's beta1 omega",
+        "killed",
+        "crystal plane wave remaining statistics n_to/n_t 4",
+        "launch on_axis_spectrum",
+        5.2e12,
+        paths=("magnetic_field_map",),
+        refuses_widths=True,
+    ),
+    RemainingFault(
+        "q negated in F_H",
+        "killed",
+        "crystal line temporal split remaining statistics",
+        "launch peak_power_window",
+        1.2e07,
+        paths=("magnetic_field_map",),
+        refuses_widths=False,
+    ),
+    RemainingFault(
+        "interior bins not doubled",
+        "killed",
+        "crystal line temporal split remaining statistics",
+        "launch peak_power_window",
+        1.8e11,
+        paths=("_time_domain",),
+        refuses_widths=False,
+    ),
+    RemainingFault(
+        "pack at 1/n_to",
+        "killed",
+        "crystal plane wave remaining statistics n_to/n_t 4",
+        "launch peak_power_window",
+        2.1e11,
+        paths=("_time_domain",),
+        refuses_widths=False,
+    ),
+    RemainingFault(
+        "window closed at its upper edge",
+        "killed",
+        "crystal line temporal split remaining statistics",
+        "launch peak_power_window",
+        1.4e11,
+        paths=("_time_domain",),
+        refuses_widths=False,
+    ),
+    RemainingFault(
+        "window gate shifted one bin",
+        "killed",
+        "crystal plane wave remaining statistics n_to/n_t 4",
+        "launch peak_power_window",
+        1.6e11,
+        paths=("_time_domain",),
+        refuses_widths=False,
+    ),
+    RemainingFault(
+        "branches swapped",
+        "killed",
+        "crystal line temporal split remaining statistics",
+        "launch peak_power_window",
+        1.6e11,
+        paths=("_time_domain",),
+        refuses_widths=False,
+    ),
+    RemainingFault(
+        "total as the peak of the branch sum",
+        "killed",
+        "crystal cartesian 37x42 driver remaining statistics",
+        "steps peak_power_total",
+        5.4e05,
+        paths=("_time_domain",),
+        refuses_widths=False,
+    ),
+    RemainingFault(
+        "peak over time before the column sum",
+        "killed",
+        "crystal cartesian 37x42 driver remaining statistics",
+        "steps peak_power_total",
+        7.8e04,
+        paths=("_time_domain",),
+        refuses_widths=False,
+    ),
+    RemainingFault(
+        "column weight taken as 1",
+        "killed",
+        "crystal cartesian 37x42 driver remaining statistics",
+        "launch peak_power_window",
+        1.8e24,
+        paths=("_time_domain",),
+        refuses_widths=False,
+    ),
+    RemainingFault(
+        "E_y H_x term added",
+        "killed",
+        "crystal line temporal split remaining statistics",
+        "launch peak_power_window",
+        2.5e11,
+        paths=("_time_domain",),
+        refuses_widths=False,
+    ),
+    RemainingFault(
+        "unconjugated product in the flux",
+        "killed",
+        "crystal cartesian 37x42 driver remaining statistics",
+        "launch peak_power_window",
+        4.6e10,
+        paths=("_time_domain",),
+        refuses_widths=False,
+    ),
+    RemainingFault(
+        "forward temporal transform",
+        "moves nothing",
+        "crystal plane wave remaining statistics n_to/n_t 4",
+        "launch peak_power_window",
+        1.3e-04,
+        "",
+        ("_time_domain",),
+    ),
+    RemainingFault(
+        "H_x and H_y swapped",
+        "killed",
+        "crystal plane wave remaining statistics n_to/n_t 4",
+        "launch on_axis_spectrum",
+        5.9e12,
+        paths=("magnetic_field_map",),
+        refuses_widths=True,
+    ),
+    RemainingFault(
+        "analytic flux for the total",
+        "killed",
+        "crystal cartesian 37x42 driver remaining statistics",
+        "steps peak_power_total",
+        5.4e05,
+        paths=("_time_domain",),
+        refuses_widths=False,
+    ),
+    RemainingFault(
+        "no transverse transform",
+        "killed",
+        "crystal cartesian 37x42 driver remaining statistics",
+        "launch peak_intensity",
+        6.6e12,
+        paths=("_real_space",),
+        refuses_widths=True,
+    ),
+    RemainingFault(
+        "forward transverse transform",
+        "killed",
+        "crystal cartesian 9x12 remaining statistics",
+        "launch fwhm_r",
+        8.1e04,
+        paths=("_real_space",),
+        refuses_widths=False,
+    ),
+    RemainingFault(
+        "transverse scale as its square root",
+        "killed",
+        "crystal cartesian 37x42 driver remaining statistics",
+        "launch peak_intensity",
+        2e12,
+        paths=("_real_space",),
+        refuses_widths=False,
+    ),
+    RemainingFault(
+        "axis at the nearest node",
+        "killed",
+        "crystal cartesian 9x12 remaining statistics",
+        "launch on_axis_spectrum",
+        1e10,
+        paths=("_real_space",),
+        refuses_widths=False,
+    ),
+    RemainingFault(
+        "on-axis weights conjugated",
+        "structural",
+        "crystal line temporal split remaining statistics",
+        "launch on_axis_spectrum",
+        9.9e-05,
+        "CrystalRealSpace.TheAxisWeightsAreNotConjugated",
+        ("_real_space",),
+    ),
+    RemainingFault(
+        "n_x and n_y swapped in the synthesis",
+        "killed",
+        "crystal cartesian 9x12 remaining statistics",
+        "launch peak_intensity",
+        2.4e09,
+        paths=("_real_space",),
+        refuses_widths=True,
+    ),
+    RemainingFault(
+        "fluence on the fine time step",
+        "structural",
+        "crystal plane wave remaining statistics n_to/n_t 4",
+        "launch on_axis_intensity",
+        6.8e-05,
+        "test_the_fluence_the_widths_read_is_dt_times_the_sum_of_the_intensity",
+        ("_real_space",),
+    ),
+    RemainingFault(
+        "second moment about the window centre",
+        "killed",
+        "crystal cartesian 37x42 driver remaining statistics",
+        "launch beam_radius",
+        6.8e04,
+        paths=("_real_space",),
+        refuses_widths=False,
+    ),
+    RemainingFault(
+        "1/e^2 and half-maximum levels swapped",
+        "killed",
+        "crystal line temporal split remaining statistics",
+        "launch fwhm_r",
+        2.8e08,
+        paths=("_real_space",),
+        refuses_widths=False,
+    ),
+    RemainingFault(
+        "second-moment factor dropped",
+        "killed",
+        "crystal line temporal split remaining statistics",
+        "launch beam_radius",
+        1.1e08,
+        paths=("_real_space",),
+        refuses_widths=False,
+    ),
+    RemainingFault(
+        "on-axis spectrum with the density at every bin",
+        "structural",
+        "crystal plane wave remaining statistics n_to/n_t 4",
+        "launch on_axis_intensity",
+        6.8e-05,
+        "CrystalRealSpace.TheOnAxisSpectrumWeighsTheEndBinsByTheBinWeights",
+        ("_real_space",),
+    ),
+    RemainingFault(
+        "peak over time per pair, then summed",
+        "killed",
+        "crystal cartesian 37x42 driver remaining statistics",
+        "launch peak_intensity",
+        2.8e08,
+        paths=("_real_space",),
+        refuses_widths=False,
+    ),
+    RemainingFault(
+        "axis at node 0",
+        "killed",
+        "crystal line driver remaining statistics",
+        "launch on_axis_spectrum",
+        2.6e11,
+        paths=("_real_space",),
+        refuses_widths=False,
+    ),
+    RemainingFault(
+        "real-signal product at the nodes",
+        "killed",
+        "crystal plane wave remaining statistics n_to/n_t 4",
+        "launch on_axis_intensity",
+        4.1e10,
+        paths=("_real_space",),
+        refuses_widths=False,
+    ),
+    RemainingFault(
+        "peak read at the brightest-fluence node",
+        "structural",
+        "crystal plane wave remaining statistics n_to/n_t 4",
+        "launch on_axis_intensity",
+        6.8e-05,
+        "CrystalRealSpace.ThePeakIsTakenOverEveryNode",
+        ("_real_space",),
+    ),
+    RemainingFault(
+        "below and above with the column weight",
+        "killed",
+        "crystal off-mask line mask statistics",
+        "launch mask_shares",
+        2e08,
+        paths=("CrystalPass.mask_shares",),
+        refuses_widths=False,
+    ),
+    RemainingFault(
+        "interior fine bins weighted 1",
+        "killed",
+        "crystal plane wave remaining statistics n_to/n_t 4",
+        "launch mask_shares",
+        4.7e08,
+        paths=("CrystalPass.mask_shares",),
+        refuses_widths=False,
+    ),
+    RemainingFault(
+        "zero frequency left out of below",
+        "killed",
+        "crystal plane wave remaining statistics n_to/n_t 4",
+        "launch mask_shares",
+        4.7e08,
+        paths=("CrystalPass.mask_shares",),
+        refuses_widths=False,
+    ),
+    RemainingFault(
+        "above stopped at the coarse grid's top",
+        "killed",
+        "crystal off-mask line mask statistics",
+        "launch mask_shares",
+        4e07,
+        paths=("CrystalPass.mask_shares",),
+        refuses_widths=False,
+    ),
+    RemainingFault(
+        "on and off split by the band, not the mask",
+        "killed",
+        "crystal off-mask line mask statistics",
+        "launch mask_shares",
+        3.6e07,
+        paths=("CrystalPass.mask_shares",),
+        refuses_widths=False,
+    ),
+    RemainingFault(
+        "in-band sums per node, before the transverse transform",
+        "killed",
+        "crystal off-mask line mask statistics",
+        "launch mask_shares",
+        2.9e07,
+        paths=("CrystalPass.mask_shares",),
+        refuses_widths=False,
+    ),
+    RemainingFault(
+        "temporal window left out",
+        "killed",
+        "crystal off-mask line mask statistics",
+        "launch mask_shares",
+        1.8e06,
+        paths=("CrystalPass.mask_shares",),
+        refuses_widths=False,
+    ),
+    RemainingFault(
+        "ratios to the total",
+        "killed",
+        "crystal plane wave remaining statistics n_to/n_t 4",
+        "launch mask_shares",
+        1.1e09,
+        paths=("_mask_ratios",),
+        refuses_widths=False,
+    ),
+    RemainingFault(
+        "highest active bin counted in above",
+        "killed",
+        "crystal off-mask line mask statistics",
+        "launch mask_shares",
+        1.4e06,
+        paths=("CrystalPass.mask_shares",),
+        refuses_widths=False,
+    ),
+)
+"""The faults of the time-domain, real-space and mask statistics, measured on
+``crystal_remaining_rows.remaining_rows()`` through ``remaining_rule`` at the launch
+and after the steps: seventeen time-domain faults (the free-space closure also
+standing for the real-space intensities' closure), fifteen more real-space ones and
+nine of the mask diagnostic."""
