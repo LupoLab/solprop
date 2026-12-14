@@ -297,8 +297,10 @@ void Workspace::refuse_crystal_statistics(const RunStart& start) const {
 // edge and the analytic flux at a run's start, and a split collar's occupancy at
 // setup.
 
-void Workspace::refuse_crystal_monitor(const RunStart* const start,
-                                       const bool occupancy) const {
+// `occupancy` and `start` are marked as possibly unused: a refusal lifted from this
+// body leaves its signature as it is.
+void Workspace::refuse_crystal_monitor([[maybe_unused]] const RunStart* const start,
+                                       [[maybe_unused]] const bool occupancy) const {
   if (!crystal_)
     return;
   if (occupancy)
@@ -319,7 +321,9 @@ void Workspace::refuse_crystal_monitor(const RunStart* const start,
 // `absorbed_energy` statistic, which keeps it. A start carries no resume of its own:
 // every start loads, and the account starts at zero there.
 
-void Workspace::refuse_crystal_ledger(const RunStart& start) const {
+// `start` is marked as possibly unused: a refusal lifted from this body leaves its
+// signature as it is.
+void Workspace::refuse_crystal_ledger([[maybe_unused]] const RunStart& start) const {
   if (!crystal_)
     return;
   for (const auto* plan : plans_of(start))
