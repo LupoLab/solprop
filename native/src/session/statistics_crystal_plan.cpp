@@ -188,6 +188,42 @@ double row_max(const std::span<const double> row) {
   return best;
 }
 
+/** `on_axis_spectrum` from the four on-axis rows `(4, n_omega)` (`E_x, E_y, Z0 H_y,
+    -Z0 H_x`, V/m per bin): `K (w_b / d_omega) sum_p Re(axis_p conj(closure_p))` at
+    each bin, J s/m^2 per rad, in solprop's order (`(K (w_b / d_omega))` first, the x
+    pair's product then the y pair's added). `w_b` the plan's bin weights (s: `dt /
+    n_t` at bins 0 and `n_omega - 1`, `4 dt / n_t` between), never the density `2
+    dt^2 / pi` at every bin; `d_omega` the spacing `omega[1] - omega[0]` of the grid's
+    stored frequencies (rad/s), which solprop builds as `k d_omega` (so the spacing is
+    its `d_omega`'s bits). */
+std::vector<double> on_axis_spectrum(const Plan& plan,
+                                     const std::span<const double> omega,
+                                     const CrystalRows<Complex>& rows) {
+  const std::size_t n_omega = plan.n_omega;
+  if (rows.rows != 4 || rows.values.size() != 4 * n_omega)
+    refuse<std::logic_error>("the crystal route's on-axis rows hold ",
+                             rows.values.size(), " values in ", rows.rows,
+                             " rows, not four rows of the plan's ", n_omega, " bins");
+  if (omega.size() != n_omega || n_omega < 2)
+    refuse<std::logic_error>("the crystal route's on-axis spectrum needs the grid's ",
+                             n_omega, " frequencies, two at least, and holds ",
+                             omega.size());
+  const double spacing = omega[1] - omega[0];
+  const std::span<const Complex> values(rows.values);
+  std::vector<double> spectrum(n_omega);
+  for (std::size_t bin = 0; bin < n_omega; ++bin) {
+    const double factor = plan.intensity_factor * (plan.bin_weights[bin] / spacing);
+    double sum = 0.0;
+    for (std::size_t pair = 0; pair < kBranches; ++pair) {
+      const Complex axis = values[pair * n_omega + bin];
+      const Complex closure = values[(2 + pair) * n_omega + bin];
+      sum += axis.real() * closure.real() + axis.imag() * closure.imag();
+    }
+    spectrum[bin] = factor * sum;
+  }
+  return spectrum;
+}
+
 /** A statistic of the route's table whose evaluation is laid and not built: refused by
     its catalogue name, after the state's reading it needs (which refuses first while
     its kernel is a stub). */
@@ -300,16 +336,18 @@ std::vector<double> evaluate_crystal(GeneralState& state, const Plan& plan) {
     }
     // The on-axis statistics, from the four rows at x = y = 0 and their power over
     // the coarse samples (`GeneralState::crystal_on_axis_rows`,
-    // `GeneralState::crystal_on_axis_power`, realspace_crystal.inc): laid and refused
-    // until their evaluation is built.
+    // `GeneralState::crystal_on_axis_power`, realspace_crystal.inc): `K max_t P`, the
+    // power's maximum (NaN where a sample is), and the spectrum of the rows.
     case Stat::on_axis_intensity:
       if (!on_axis_power)
         on_axis_power = state.crystal_on_axis_power();
-      unbuilt(stat);
+      values = {plan.intensity_factor * row_max(*on_axis_power)};
+      break;
     case Stat::on_axis_spectrum:
       if (!on_axis_rows)
         on_axis_rows = state.crystal_on_axis_rows();
-      unbuilt(stat);
+      values = on_axis_spectrum(plan, state.crystal_tables().omega, *on_axis_rows);
+      break;
     // The node statistics and the fluence widths, from the nodes' partials
     // (`GeneralState::crystal_node_partials`, realspace_crystal.inc): laid and refused
     // until their evaluation is built (one label a line, as above).

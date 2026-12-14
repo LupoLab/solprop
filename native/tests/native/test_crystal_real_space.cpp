@@ -2,21 +2,37 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The crystal route's real-space statistics (solprop SEP 8 section 6.5): the on-axis
-// rows (on_axis_intensity, on_axis_spectrum) and the nodes' partials (peak_intensity,
-// beam_radius, fwhm_r). Laid and not built: the rows, the partials, the node field and
-// a bind of a plan that asks for one of the five are refused by name; `validate`
-// admits a crystal plan with a width rule.
+// The crystal route's real-space statistics (solprop SEP 8 section 6.5). The on-axis
+// rows (on_axis_intensity, on_axis_spectrum) on states built in C++ against hand
+// values: the rows are `sum_c on_axis_c T_c a_c` with the weights as given (never
+// conjugated) and the closure `Z0 H_y`, `-Z0 H_x` from the magnetic map `h = k x e /
+// (omega mu0)`; the axis is the interpolant the weights give at x = 0, which on an odd
+// count no node holds; the spectrum weighs each bin by `w_b / d_omega`, the end bins
+// included; the two pairs' power is summed before its maximum. Each test moves one
+// ingredient where a wrong reading of it lands more than 1000 rounding bounds away.
+// And the bind's views counted, nothing allocated at an evaluation, every pair plan of
+// the monitor giving one power, and the readings refused before a bind that plans
+// them. The node partials (peak_intensity, beam_radius, fwhm_r) are laid and not
+// built: refused by name.
 
+#include "bounds.hpp"
 #include "crystal_problems.hpp"
 #include "solprop_native/general/general_state.hpp"
 #include "solprop_native/session/statistics_plan.hpp"
 
+#include <Kokkos_Core.hpp>
 #include <gtest/gtest.h>
 
-#include <complex>
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <numbers>
 #include <stdexcept>
 #include <string>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -25,28 +41,617 @@ namespace native = solprop_native;
 using native::Complex;
 using native::statistics::Stat;
 
-TEST(CrystalRealSpace, TheRowsAndPartialsAreRefusedByNameUntilBuilt) {
+// The plane wave's three bins (omega 1, 2, 3 rad/s: the spacing 1 rad/s), four coarse
+// samples, bin weights `(1, 4, 1) / 16` s (`crystal_bin_weights`).
+constexpr std::size_t kBins = 3;
+constexpr std::size_t kSamples = 4;
+
+// One branch's three laboratory components of `F_E` at one sample.
+struct Electric {
+  double x, y, z;
+};
+
+// A crystal problem of `n_x` by `n_y` modes on the plane wave's bins, every sample on
+// the sample mask, each column of weight 1, `q = 0`, `D = -1 + 2i` (so `k_z = -2`), no
+// frame velocity, `F_E` zero, the on-axis weights `1 / n_modes` (each test writes its
+// own).
+native::Problem axis_problem(const std::size_t n_x = 1, const std::size_t n_y = 1) {
+  auto problem = native::test::crystal_statistics_problem();
+  const auto modes = n_x * n_y;
+  problem.spatial.n_x = n_x;
+  problem.spatial.n_y = n_y;
+  problem.dims.n_modes = modes;
+  problem.dims.n_nodes = modes;
+  auto& crystal = problem.crystal;
+  crystal.field_map.assign(modes * 3 * 2 * kBins, 0.0);
+  crystal.phi.assign(modes * 2 * kBins, Complex(-1.0, 2.0));
+  crystal.admitted.assign(modes * kBins, 1U);
+  crystal.column_weight.assign(modes, 1.0);
+  crystal.node_rate.assign(modes, 0.0);
+  crystal.q.assign(2 * modes, 0.0);
+  crystal.product_box.assign(modes, 1U);
+  crystal.transverse_rate.assign(modes, 0.0);
+  crystal.on_axis.assign(modes, Complex(1.0 / static_cast<double>(modes), 0.0));
+  return problem;
+}
+
+// Writes branch `branch`'s components at mode `mode`, bin `bin` of the field map
+// `(n_modes, 3, 2, n_omega)`.
+void set_electric(native::Problem& problem, const std::size_t mode,
+                  const std::size_t branch, const std::size_t bin, const Electric e) {
+  auto& map = problem.crystal.field_map;
+  const auto at = [&](const std::size_t component) {
+    return ((mode * 3 + component) * 2 + branch) * kBins + bin;
+  };
+  map[at(0)] = e.x;
+  map[at(1)] = e.y;
+  map[at(2)] = e.z;
+}
+
+// A state of `modes` modes, flat column `mode * 2 + branch`, zero but for each `(flat
+// column, bin, value)`.
+using Placed = std::tuple<std::size_t, std::size_t, Complex>;
+
+std::vector<Complex> state_of(const std::size_t modes,
+                              const std::vector<Placed>& samples) {
+  std::vector<Complex> state(modes * 2 * kBins);
+  for (const auto& [column, bin, value] : samples)
+    state[column * kBins + bin] = value;
+  return state;
+}
+
+// The crystal plan of `outputs` on `modes` modes (`K = 0.5`, the density 0.25 s^2,
+// the interior bin's weight over the spacing).
+native::statistics::Plan axis_plan(std::vector<Stat> outputs,
+                                   const std::size_t modes = 1) {
+  auto plan = native::test::crystal_statistics_plan(std::move(outputs));
+  plan.n_modes = modes;
+  plan.n_nodes = modes;
+  return plan;
+}
+
+// The on-axis rows of the loaded state after a bind of `plan`.
+native::CrystalRows<Complex> rows_of(native::GeneralState& state,
+                                     const native::statistics::Plan& plan) {
+  state.crystal_bind_real_space(plan);
+  return state.crystal_on_axis_rows();
+}
+
+// The value of on-axis row `row` at bin `bin`.
+Complex row_at(const native::CrystalRows<Complex>& rows, const std::size_t row,
+               const std::size_t bin) {
+  return rows.values.at(row * kBins + bin);
+}
+
+// The evaluation of `plan` after the binds of both parts.
+std::vector<double> evaluated(native::GeneralState& state,
+                              const native::statistics::Plan& plan) {
+  state.crystal_bind_time_domain(plan);
+  state.crystal_bind_real_space(plan);
+  return native::statistics::evaluate(state, plan, 0.0);
+}
+
+// The magnetic map's rows at one sample and their magnitudes, each expression formed
+// once: `h_x = (q_y e_z - k_z e_y) s`, `h_y = (k_z e_x - q_x e_z) s`.
+struct Magnetic {
+  double x, y, x_size, y_size;
+};
+
+Magnetic magnetic_of(const Electric e, const double q_x, const double q_y,
+                     const double k_z, const double scale) {
+  return {.x = (q_y * e.z - k_z * e.y) * scale,
+          .y = (k_z * e.x - q_x * e.z) * scale,
+          .x_size = (Kokkos::abs(q_y * e.z) + Kokkos::abs(k_z * e.y)) * scale,
+          .y_size = (Kokkos::abs(k_z * e.x) + Kokkos::abs(q_x * e.z)) * scale};
+}
+
+double inverse_mu0() {
+  return native::test::crystal_statistics_problem().crystal.inverse_mu0;
+}
+
+double impedance() {
+  return native::test::crystal_statistics_problem().crystal.impedance;
+}
+
+// The bound of an on-axis row or a spectrum against its hand value: `gamma(32 + 2
+// count)` of its magnitude, the map (seven roundings), the impedance, the branches'
+// and the columns' sums over `count` columns and the products counted generously.
+double row_bound(const double magnitude, const std::size_t count = 1) {
+  return native::test::gamma(32 + 2 * count) * magnitude;
+}
+
+// `Re(x conj(y))`.
+double real_product(const Complex x, const Complex y) {
+  return x.real() * y.real() + x.imag() * y.imag();
+}
+
+// The analytic signal of a one-sided spectrum of `kBins` bins on the `kSamples` coarse
+// samples, written out: `z(n) = sum_b (f_b / n_t) X_b exp(2 pi i b n / n_t)`, `f_b` 1
+// at both end bins and 2 between.
+std::array<Complex, kSamples> analytic(const std::array<Complex, kBins>& spectrum) {
+  std::array<Complex, kSamples> signal{};
+  for (std::size_t sample = 0; sample < kSamples; ++sample)
+    for (std::size_t bin = 0; bin < kBins; ++bin) {
+      const double factor = bin == 0 || bin + 1 == kBins ? 1.0 : 2.0;
+      const double phase = 2.0 * std::numbers::pi * static_cast<double>(bin * sample) /
+                           static_cast<double>(kSamples);
+      signal.at(sample) += factor / static_cast<double>(kSamples) * spectrum.at(bin) *
+                           Kokkos::polar(1.0, phase);
+    }
+  return signal;
+}
+
+// `sum_b (f_b / n_t) |X_b|`, the analytic signal's bound at every sample.
+double reach(const std::array<Complex, kBins>& spectrum) {
+  double sum = 0.0;
+  for (std::size_t bin = 0; bin < kBins; ++bin) {
+    const double factor = bin == 0 || bin + 1 == kBins ? 1.0 : 2.0;
+    sum += factor / static_cast<double>(kSamples) * Kokkos::abs(spectrum.at(bin));
+  }
+  return sum;
+}
+
+// One column (mode 40 of a 9 x 12 plane, `q = (1.5, -0.7)`) holds both branches at bin
+// 1 with all three components of `F_E`; the on-axis weights are supplied with a phase
+// at every mode. The four rows at bin 1 are the column's weight times `sum_j F_E[p, j]
+// a_j`, `Z0 sum_j h_y a_j`, `-Z0 sum_j h_x a_j` (the magnetic map at `omega = 2`,
+// `k_z = -2`), and lie more than 1000 bounds from the same with the weight
+// conjugated; the other bins hold exactly nothing (each term there has a zero factor:
+// the state and the map are zero).
+TEST(CrystalRealSpace, TheAxisRowsOfOneColumnAreTheHandValues) {
+  constexpr std::size_t n_x = 9;
+  constexpr std::size_t n_y = 12;
+  constexpr std::size_t modes = n_x * n_y;
+  constexpr std::size_t mode = 40;
+  const double q_x = 1.5;
+  const double q_y = -0.7;
+  const Electric e0{.x = 0.6, .y = -0.3, .z = 0.45};
+  const Electric e1{.x = -0.2, .y = 0.8, .z = 0.1};
+  const Complex a0(3.0, 4.0);
+  const Complex a1(-1.0, 2.0);
+  auto problem = axis_problem(n_x, n_y);
+  for (std::size_t index = 0; index < modes; ++index)
+    problem.crystal.on_axis[index] = Kokkos::polar(
+        1.0 / static_cast<double>(modes), -0.37 * static_cast<double>(index + 1));
+  const Complex weight = problem.crystal.on_axis[mode];
+  set_electric(problem, mode, 0, 1, e0);
+  set_electric(problem, mode, 1, 1, e1);
+  problem.crystal.q[2 * mode] = q_x;
+  problem.crystal.q[2 * mode + 1] = q_y;
+  native::GeneralState state(std::move(problem));
+  state.set_initial(state_of(modes, {{2 * mode, 1, a0}, {2 * mode + 1, 1, a1}}), {});
+  const auto rows = rows_of(state, axis_plan({Stat::on_axis_spectrum}, modes));
+  ASSERT_EQ(rows.rows, 4U);
+  ASSERT_EQ(rows.values.size(), 4 * kBins);
+  const double scale = inverse_mu0() / 2.0;
+  const double k_z = -2.0;
+  const auto h0 = magnetic_of(e0, q_x, q_y, k_z, scale);
+  const auto h1 = magnetic_of(e1, q_x, q_y, k_z, scale);
+  const double z0 = impedance();
+  const std::array<Complex, 4> column{e0.x * a0 + e1.x * a1, e0.y * a0 + e1.y * a1,
+                                      z0 * (h0.y * a0 + h1.y * a1),
+                                      -z0 * (h0.x * a0 + h1.x * a1)};
+  const std::array<double, 4> magnitude{
+      Kokkos::abs(e0.x) * Kokkos::abs(a0) + Kokkos::abs(e1.x) * Kokkos::abs(a1),
+      Kokkos::abs(e0.y) * Kokkos::abs(a0) + Kokkos::abs(e1.y) * Kokkos::abs(a1),
+      z0 * (h0.y_size * Kokkos::abs(a0) + h1.y_size * Kokkos::abs(a1)),
+      z0 * (h0.x_size * Kokkos::abs(a0) + h1.x_size * Kokkos::abs(a1))};
+  for (std::size_t row = 0; row < 4; ++row) {
+    const Complex expected = weight * column.at(row);
+    const double bound = row_bound(Kokkos::abs(weight) * magnitude.at(row));
+    // Premise: the conjugated weight reads otherwise.
+    ASSERT_GT(Kokkos::abs(Kokkos::conj(weight) * column.at(row) - expected),
+              1000.0 * bound)
+        << "row " << row;
+    EXPECT_LT(Kokkos::abs(row_at(rows, row, 1) - expected), bound) << "row " << row;
+    for (const std::size_t bin : {std::size_t{0}, std::size_t{2}}) {
+      EXPECT_EQ(row_at(rows, row, bin), Complex{}) << "row " << row << ", bin " << bin;
+    }
+  }
+}
+
+// Two columns of the 9 x 12 plane polarised along x (`q = 0`, so `Z0 H_y = Z0 k_z e_x
+// / (omega mu0)` and the closure is the field times one real factor), with weights of
+// different phase: `on_axis_spectrum` at bin 1 is `K (w_1 / d_omega) Re(A conj(G))`
+// of the contracted pair, which the weights' conjugates move by `4 Im(w_0 conj w_1)
+// Im(x_0 conj x_1)` times that factor, more than 1000 bounds here.
+TEST(CrystalRealSpace, TheAxisWeightsAreNotConjugated) {
+  constexpr std::size_t n_x = 9;
+  constexpr std::size_t n_y = 12;
+  constexpr std::size_t modes = n_x * n_y;
+  constexpr std::array<std::size_t, 2> columns{5, 40};
+  const std::array<double, 2> e_x{0.7, -1.1};
+  const std::array<Complex, 2> a{Complex(1.0, 0.5), Complex(-0.4, 1.3)};
+  auto problem = axis_problem(n_x, n_y);
+  const std::array<Complex, 2> weights{
+      Kokkos::polar(1.0 / static_cast<double>(modes), 0.4),
+      Kokkos::polar(1.0 / static_cast<double>(modes), -1.2)};
+  std::vector<Placed> placed;
+  for (std::size_t index = 0; index < 2; ++index) {
+    const auto mode = columns.at(index);
+    problem.crystal.on_axis[mode] = weights.at(index);
+    set_electric(problem, mode, 0, 1, {.x = e_x.at(index), .y = 0.0, .z = 0.0});
+    placed.emplace_back(2 * mode, 1, a.at(index));
+  }
+  native::GeneralState state(std::move(problem));
+  state.set_initial(state_of(modes, placed), {});
+  const auto plan = axis_plan({Stat::on_axis_spectrum}, modes);
+  const auto values = evaluated(state, plan);
+  ASSERT_EQ(values.size(), kBins);
+  const double closure = impedance() * (-2.0 * (inverse_mu0() / 2.0));
+  const double factor = plan.intensity_factor * (plan.bin_weights[1] / 1.0);
+  const auto spectrum = [&](const bool conjugated) {
+    Complex field{};
+    for (std::size_t index = 0; index < 2; ++index) {
+      const Complex w =
+          conjugated ? Kokkos::conj(weights.at(index)) : weights.at(index);
+      field += w * (e_x.at(index) * a.at(index));
+    }
+    return factor * real_product(field, closure * field);
+  };
+  const double expected = spectrum(false);
+  double held = 0.0;
+  for (std::size_t index = 0; index < 2; ++index)
+    held += Kokkos::abs(weights.at(index)) * Kokkos::abs(e_x.at(index)) *
+            Kokkos::abs(a.at(index));
+  const double bound = row_bound(factor * Kokkos::abs(closure) * held * held, modes);
+  // Premise: the conjugated weights read otherwise.
+  ASSERT_GT(Kokkos::abs(spectrum(true) - expected), 1000.0 * bound);
+  EXPECT_NEAR(values[1], expected, bound);
+  EXPECT_EQ(values[0], 0.0);
+  EXPECT_EQ(values[2], 0.0);
+}
+
+// A line of nine nodes at `x = -4.5 + n` (unit spacing; an odd count, so no node at x =
+// 0), its columns at `k_c = 2 pi c / 9`, the weights solprop's `exp(-i k_c x[0]) / 9`:
+// columns 0 and 1 polarised along x give at bin 1 `A = w_0 X_0 + w_1 X_1`, the
+// interpolant at x = 0, and `on_axis_spectrum` there `K (w_1 / d_omega) Re(A conj(G))`,
+// `G` the closure, `A` times one real factor. Every node's value `(1/9) (X_0 + X_1
+// exp(i k_1 (x_n - x[0])))` (the nearest two at x = -0.5 and 0.5 among them) gives a
+// spectrum more than 1000 bounds away.
+TEST(CrystalRealSpace, TheAxisIsTheInterpolantNotTheNearestNode) {
+  constexpr std::size_t n_x = 9;
+  const double x0 = -4.5;
+  const double k1 = 2.0 * std::numbers::pi / static_cast<double>(n_x);
+  const std::array<Complex, 2> x{Complex(1.0, 0.0), Complex(0.8, 0.3)};
+  auto problem = axis_problem(n_x, 1);
+  for (std::size_t mode = 0; mode < n_x; ++mode) {
+    const auto signed_index =
+        mode <= n_x / 2 ? static_cast<double>(mode)
+                        : static_cast<double>(mode) - static_cast<double>(n_x);
+    problem.crystal.on_axis[mode] =
+        Kokkos::polar(1.0 / static_cast<double>(n_x), -(signed_index * k1) * x0);
+  }
+  const std::array<Complex, 2> weights{problem.crystal.on_axis[0],
+                                       problem.crystal.on_axis[1]};
+  for (std::size_t mode = 0; mode < 2; ++mode) {
+    set_electric(problem, mode, 0, 1, {.x = 1.0, .y = 0.0, .z = 0.0});
+    problem.crystal.q[2 * mode] = 0.0 - static_cast<double>(mode) * k1;
+  }
+  native::GeneralState state(std::move(problem));
+  state.set_initial(state_of(n_x, {{0, 1, x[0]}, {2, 1, x[1]}}), {});
+  const auto plan = axis_plan({Stat::on_axis_spectrum}, n_x);
+  const auto values = evaluated(state, plan);
+  ASSERT_EQ(values.size(), kBins);
+  const double closure = impedance() * (-2.0 * (inverse_mu0() / 2.0));
+  const double factor = plan.intensity_factor * (plan.bin_weights[1] / 1.0);
+  const auto spectrum = [&](const Complex field) {
+    return factor * real_product(field, closure * field);
+  };
+  const double expected = spectrum(weights[0] * x[0] + weights[1] * x[1]);
+  const double held = Kokkos::abs(weights[0]) * Kokkos::abs(x[0]) +
+                      Kokkos::abs(weights[1]) * Kokkos::abs(x[1]);
+  const double bound = row_bound(factor * Kokkos::abs(closure) * held * held, n_x);
+  for (std::size_t node = 0; node < n_x; ++node) {
+    const auto offset = static_cast<double>(node);
+    const Complex value =
+        (x[0] + x[1] * Kokkos::polar(1.0, k1 * offset)) / static_cast<double>(n_x);
+    // Premise: no node holds the axis's value.
+    ASSERT_GT(Kokkos::abs(spectrum(value) - expected), 1000.0 * bound)
+        << "node " << node;
+  }
+  EXPECT_NEAR(values[1], expected, bound);
+}
+
+// One column (mode 0 of two, its weight 1; the second holds nothing: a plane wave's one
+// column is at q = 0) holds both branches at bin 1, `q = (1.5, -0.7)`, `Im D = -2.5`,
+// `beta1 = 0.8` (so `k_z = 2.5 + 1.6`): rows 2 and 3 are `Z0 sum_j h_y a_j` and `-Z0
+// sum_j h_x a_j`, more than 1000 bounds from the components swapped, from the signs
+// dropped and from the free-space closure (the field rows).
+TEST(CrystalRealSpace, TheClosureIsZ0TimesTheMagneticRowsWithItsSigns) {
+  const double q_x = 1.5;
+  const double q_y = -0.7;
+  const double beta1 = 0.8;
+  const double im_d = -2.5;
+  const Electric e0{.x = 0.6, .y = -0.3, .z = 0.45};
+  const Electric e1{.x = -0.2, .y = 0.8, .z = 0.1};
+  const Complex a0(1.5, -0.5);
+  const Complex a1(0.25, 2.0);
+  auto problem = axis_problem(2, 1);
+  set_electric(problem, 0, 0, 1, e0);
+  set_electric(problem, 0, 1, 1, e1);
+  problem.crystal.q = {q_x, q_y, 0.0, 0.0};
+  problem.crystal.on_axis = {Complex(1.0, 0.0), Complex(0.5, 0.0)};
+  problem.crystal.phi[1] = Complex(-1.0, im_d);
+  problem.crystal.phi[kBins + 1] = Complex(-1.0, im_d);
+  problem.crystal.beta1 = beta1;
+  native::GeneralState state(std::move(problem));
+  state.set_initial(state_of(2, {{0, 1, a0}, {1, 1, a1}}), {});
+  const auto rows = rows_of(state, axis_plan({Stat::on_axis_intensity}, 2));
+  const double scale = inverse_mu0() / 2.0;
+  const double k_z = -im_d + beta1 * 2.0;
+  const auto h0 = magnetic_of(e0, q_x, q_y, k_z, scale);
+  const auto h1 = magnetic_of(e1, q_x, q_y, k_z, scale);
+  const double z0 = impedance();
+  const Complex hx = h0.x * a0 + h1.x * a1;
+  const Complex hy = h0.y * a0 + h1.y * a1;
+  const std::array<Complex, 2> expected{z0 * hy, -z0 * hx};
+  const double bound = row_bound(z0 * ((h0.x_size + h0.y_size) * Kokkos::abs(a0) +
+                                       (h1.x_size + h1.y_size) * Kokkos::abs(a1)));
+  const std::array<Complex, 2> swapped{z0 * hx, -z0 * hy};
+  const std::array<Complex, 2> unsigned_rows{z0 * hy, z0 * hx};
+  const std::array<Complex, 2> free_space{e0.x * a0 + e1.x * a1, e0.y * a0 + e1.y * a1};
+  for (std::size_t pair = 0; pair < 2; ++pair) {
+    // Premise: each wrong closure reads otherwise.
+    ASSERT_GT(Kokkos::abs(swapped.at(pair) - expected.at(pair)), 1000.0 * bound)
+        << pair;
+    ASSERT_GT(Kokkos::abs(free_space.at(pair) - expected.at(pair)), 1000.0 * bound)
+        << pair;
+    EXPECT_LT(Kokkos::abs(row_at(rows, 2 + pair, 1) - expected.at(pair)), bound)
+        << pair;
+  }
+  ASSERT_GT(Kokkos::abs(unsigned_rows[1] - expected[1]), 1000.0 * bound);
+}
+
+// Unit amplitude at an end bin (0 or `n_omega - 1`, both on the mask) of the plane
+// wave, polarised along x: `on_axis_spectrum` there is `K (w_b / d_omega) E_x Z0 H_y`,
+// the end bin's weight `dt / n_t = 1/16` s over the spacing 1 rad/s, a quarter of the
+// density `2 dt^2 / pi` (0.25 s^2 here, the interior bins' value), which lies more than
+// 1000 bounds away; the other bins hold exactly nothing.
+TEST(CrystalRealSpace, TheOnAxisSpectrumWeighsTheEndBinsByTheBinWeights) {
+  for (const std::size_t bin : {std::size_t{0}, kBins - 1}) {
+    auto problem = axis_problem();
+    set_electric(problem, 0, 0, bin, {.x = 0.9, .y = 0.0, .z = 0.0});
+    native::GeneralState state(std::move(problem));
+    state.set_initial(state_of(1, {{0, bin, Complex(1.0, 0.0)}}), {});
+    const auto plan = axis_plan({Stat::on_axis_spectrum});
+    const auto values = evaluated(state, plan);
+    ASSERT_EQ(values.size(), kBins);
+    const double scale = inverse_mu0() / static_cast<double>(bin + 1);
+    const double product = 0.9 * (impedance() * ((-2.0 * 0.9) * scale));
+    const double expected = plan.intensity_factor * (0.0625 / 1.0) * product;
+    const double bound = row_bound(Kokkos::abs(expected));
+    // Premise: the density at the end bin reads otherwise.
+    ASSERT_GT(
+        Kokkos::abs(plan.intensity_factor * plan.spectral_density * product - expected),
+        1000.0 * bound);
+    for (std::size_t other = 0; other < kBins; ++other) {
+      if (other == bin) {
+        EXPECT_NEAR(values[other], expected, bound) << bin;
+      } else {
+        EXPECT_EQ(values[other], 0.0) << bin << " " << other;
+      }
+    }
+  }
+}
+
+// The plane wave's branch 0 polarised along x and branch 1 along y, each at bins 1 and
+// 2 (`q = 0`): each pair's power `Re(z(A_p) conj(z(G_p)))` oscillates over the four
+// samples, the x pair's peaking where the y pair's dips (their bins' relative phases
+// opposite). `on_axis_intensity` is `K max_t` of the two summed, the hand value from
+// the written-out analytic signals, more than 1000 bounds below `K` times the sum of
+// each pair's maximum.
+TEST(CrystalRealSpace, ThePairsAreSummedBeforeTheMaximum) {
+  auto problem = axis_problem();
+  for (const std::size_t bin : {std::size_t{1}, std::size_t{2}}) {
+    set_electric(problem, 0, 0, bin, {.x = 1.0, .y = 0.0, .z = 0.0});
+    set_electric(problem, 0, 1, bin, {.x = 0.0, .y = 1.0, .z = 0.0});
+  }
+  const std::array<Complex, kBins> a0{Complex{}, Complex(1.0, 0.0), Complex(1.0, 0.0)};
+  const std::array<Complex, kBins> a1{Complex{}, Complex(1.0, 0.0), Complex(-1.0, 0.0)};
+  native::GeneralState state(std::move(problem));
+  state.set_initial(
+      state_of(1, {{0, 1, a0[1]}, {0, 2, a0[2]}, {1, 1, a1[1]}, {1, 2, a1[2]}}), {});
+  const auto plan = axis_plan({Stat::on_axis_intensity});
+  const auto values = evaluated(state, plan);
+  ASSERT_EQ(values.size(), 1U);
+  // `G_x = Z0 h_y a_0 = Z0 k_z s_b a_0`, `G_y = -Z0 h_x a_1 = Z0 k_z s_b a_1`, `k_z =
+  // -2`, `s_b = 1 / (omega_b mu0)`.
+  std::array<Complex, kBins> g0{};
+  std::array<Complex, kBins> g1{};
+  for (std::size_t bin = 1; bin < kBins; ++bin) {
+    const double closure =
+        impedance() * (-2.0 * (inverse_mu0() / static_cast<double>(bin + 1)));
+    g0.at(bin) = closure * a0.at(bin);
+    g1.at(bin) = closure * a1.at(bin);
+  }
+  const auto z_x = analytic(a0);
+  const auto z_gx = analytic(g0);
+  const auto z_y = analytic(a1);
+  const auto z_gy = analytic(g1);
+  double summed = -std::numeric_limits<double>::infinity();
+  double peak_x = summed;
+  double peak_y = summed;
+  for (std::size_t sample = 0; sample < kSamples; ++sample) {
+    const double p_x = real_product(z_x.at(sample), z_gx.at(sample));
+    const double p_y = real_product(z_y.at(sample), z_gy.at(sample));
+    summed = std::max(summed, p_x + p_y);
+    peak_x = std::max(peak_x, p_x);
+    peak_y = std::max(peak_y, p_y);
+  }
+  const double expected = plan.intensity_factor * summed;
+  const double bound = row_bound(plan.intensity_factor *
+                                 (reach(a0) * reach(g0) + reach(a1) * reach(g1)));
+  // Premise: the pairs' maxima summed read otherwise.
+  ASSERT_GT(plan.intensity_factor * (peak_x + peak_y) - expected, 1000.0 * bound);
+  EXPECT_NEAR(values[0], expected, bound);
+}
+
+// The plane wave's one node is a one-by-one grid, its one weight 1: one interior bin
+// `(e_x, e_y) = (0.6, 0.8)`, `q = 0`, gives the constant power `(1/4) a^2 Z0 k_z
+// (e_x^2 + e_y^2) / (omega mu0)`; `on_axis_intensity` is `K` times it, and with `K =
+// eps0 c / 2` (so `K Z0 = 1/2`) the column of weight 1's `peak_power_total` within
+// both bounds; `on_axis_spectrum` at bin 1 is `K (w_1 / d_omega)` times four times it.
+TEST(CrystalRealSpace, OneNodeIsAOneByOneGrid) {
+  auto problem = axis_problem();
+  set_electric(problem, 0, 0, 1, {.x = 0.6, .y = 0.8, .z = 0.0});
+  const double epsilon0 = problem.crystal.epsilon0;
+  native::GeneralState state(std::move(problem));
+  state.set_initial(state_of(1, {{0, 1, Complex(2.0, 0.0)}}), {});
+  auto plan = axis_plan(
+      {Stat::on_axis_intensity, Stat::on_axis_spectrum, Stat::peak_power_total});
+  plan.intensity_factor = 0.5 * epsilon0 * 299792458.0;
+  const auto values = evaluated(state, plan);
+  ASSERT_EQ(values.size(), 2 + kBins);
+  const double power =
+      0.25 * 4.0 *
+      (impedance() * ((-2.0 * (0.6 * 0.6 + 0.8 * 0.8)) * (inverse_mu0() / 2.0)));
+  const double intensity = plan.intensity_factor * power;
+  const double bound = row_bound(Kokkos::abs(intensity));
+  EXPECT_NEAR(values[0], intensity, bound);
+  const double spectrum = plan.intensity_factor * (0.25 / 1.0) * (4.0 * power);
+  EXPECT_NEAR(values[2], spectrum, row_bound(Kokkos::abs(spectrum)));
+  EXPECT_EQ(values[1], 0.0);
+  EXPECT_EQ(values[3], 0.0);
+  EXPECT_NEAR(values[0], values[4], 2.0 * bound);
+}
+
+native::Problem filled_problem(const std::size_t n_x, const std::size_t n_y,
+                               const std::size_t chunk) {
+  auto problem = axis_problem(n_x, n_y);
+  const auto modes = n_x * n_y;
+  problem.dims.node_chunk = chunk;
+  for (std::size_t mode = 0; mode < modes; ++mode) {
+    const auto m = static_cast<double>(mode);
+    problem.crystal.q[2 * mode] = std::sin(1.3 * m + 0.2);
+    problem.crystal.q[2 * mode + 1] = std::cos(0.7 * m - 0.4);
+    problem.crystal.on_axis[mode] =
+        Kokkos::polar(1.0 / static_cast<double>(modes), 0.9 * m - 0.3);
+    for (std::size_t branch = 0; branch < 2; ++branch)
+      for (std::size_t bin = 0; bin < kBins; ++bin) {
+        const auto s =
+            m + 0.5 * static_cast<double>(branch) + 0.25 * static_cast<double>(bin);
+        set_electric(problem, mode, branch, bin,
+                     {.x = std::cos(s),
+                      .y = 0.5 * std::sin(2.0 * s),
+                      .z = 0.3 * std::cos(3.0 * s)});
+      }
+  }
+  return problem;
+}
+
+std::vector<Complex> filled_state(const std::size_t modes) {
+  std::vector<Complex> state(modes * 2 * kBins);
+  for (std::size_t index = 0; index < state.size(); ++index) {
+    const auto s = static_cast<double>(index);
+    state[index] = Complex(std::cos(0.37 * s), std::sin(0.91 * s + 0.3));
+  }
+  return state;
+}
+
+// The power is transformed by the monitor's two-row plan, whichever it is: a chunk of
+// 1 (its full plan), a chunk of 5 on 16 modes (a tail of one, its tail plan), and
+// chunks of 7 and 16 (its pair plan) give one power row, within the transforms'
+// rounding (`gamma(16)` of each sample's `sum_p |z(A_p)| |z(G_p)|`, bounded by the
+// rows' reach).
+TEST(CrystalRealSpace, EveryPairPlanGivesOnePower) {
+  constexpr std::size_t modes = 16;
+  const auto plan = axis_plan({Stat::on_axis_intensity}, modes);
+  std::vector<std::vector<double>> found;
+  double magnitude = 0.0;
+  for (const std::size_t chunk :
+       {std::size_t{1}, std::size_t{5}, std::size_t{7}, std::size_t{16}}) {
+    native::GeneralState state(filled_problem(4, 4, chunk));
+    state.set_initial(filled_state(modes), {});
+    const auto rows = rows_of(state, plan);
+    std::array<std::array<Complex, kBins>, 4> spectra{};
+    for (std::size_t row = 0; row < 4; ++row)
+      for (std::size_t bin = 0; bin < kBins; ++bin)
+        spectra.at(row).at(bin) = row_at(rows, row, bin);
+    magnitude =
+        reach(spectra[0]) * reach(spectra[2]) + reach(spectra[1]) * reach(spectra[3]);
+    found.push_back(state.crystal_on_axis_power());
+  }
+  // Premise: the row carries power.
+  ASSERT_GT(magnitude, 0.0);
+  const double bound = native::test::gamma(16) * magnitude;
+  for (std::size_t chunk = 0; chunk + 1 < found.size(); ++chunk) {
+    ASSERT_EQ(found[chunk].size(), kSamples);
+    for (std::size_t sample = 0; sample < kSamples; ++sample) {
+      EXPECT_NEAR(found[chunk][sample], found.back()[sample], bound) << chunk;
+    }
+  }
+}
+
+std::vector<std::uint64_t> allocated_bytes;
+
+// An evaluation after the bind allocates nothing on the device or the host's Kokkos
+// spaces (the first evaluation done before counting) and gives the same values.
+TEST(CrystalRealSpace, AnEvaluationAllocatesNothing) {
+  native::GeneralState state(filled_problem(4, 4, 7));
+  state.set_initial(filled_state(16), {});
+  const auto plan = axis_plan({Stat::on_axis_intensity, Stat::on_axis_spectrum}, 16);
+  const auto first = evaluated(state, plan);
+  const auto previous = Kokkos::Tools::Experimental::get_callbacks();
+  allocated_bytes.clear();
+  Kokkos::Tools::Experimental::set_allocate_data_callback(
+      [](Kokkos::Profiling::SpaceHandle /*space*/, const char* /*label*/,
+         const void* /*pointer*/, const std::uint64_t size) {
+        if (size > 0)
+          allocated_bytes.push_back(size);
+      });
+  const auto again = native::statistics::evaluate(state, plan, 0.0);
+  Kokkos::Tools::Experimental::set_callbacks(previous);
+  EXPECT_EQ(again.size(), plan.packed_size());
+  EXPECT_EQ(again, first);
+  EXPECT_TRUE(allocated_bytes.empty()) << allocated_bytes.size() << " allocations";
+}
+
+// The bind's views: `4 16 n_omega` B of on-axis rows, `8 n_t` B of their power and `16
+// n_modes` B of device on-axis weights in the `crystal_real_space` row, and the device
+// frequencies' `8 n_omega` B in `crystal_time_domain`; both zero after a bind that
+// plans neither on-axis statistic.
+TEST(CrystalRealSpace, TheBindsViewsAreCountedInItsRow) {
+  constexpr std::size_t modes = 16;
+  native::GeneralState state(axis_problem(4, 4));
+  state.set_initial(state_of(modes, {}), {});
+  state.crystal_bind_real_space(axis_plan({Stat::energy}, modes));
+  EXPECT_EQ(state.memory_ledger().at("crystal_real_space"), 0U);
+  EXPECT_EQ(state.memory_ledger().at("crystal_time_domain"), 0U);
+  state.crystal_bind_real_space(axis_plan({Stat::on_axis_spectrum}, modes));
+  EXPECT_EQ(state.memory_ledger().at("crystal_real_space"),
+            std::size_t{4} * 16 * kBins + 8 * kSamples + 16 * modes);
+  EXPECT_EQ(state.memory_ledger().at("crystal_time_domain"), 8 * kBins);
+}
+
+// Before a bind that plans one of them the on-axis rows and their power are refused
+// by name; the node partials, the node field, the plane's moments and a bind that
+// plans a node statistic are refused by name while they are not built. A bind of
+// neither refuses nothing and allocates nothing; `validate` admits a crystal plan with
+// a width rule (whether a fluence width needs one is the bind's to refuse).
+TEST(CrystalRealSpace, TheReadingsAreRefusedBeforeABindAndTheNodesUntilBuilt) {
   native::GeneralState state(native::test::crystal_statistics_problem());
   state.set_initial(std::vector<Complex>(6, Complex(1.0)), {});
-  const std::string tail = " is not run on the crystal route by solprop-native "
-                           "(solprop SEP 8 section 11): it is refused on this crystal "
-                           "problem";
-  const std::string on_axis = "the on-axis rows of the real-space statistics "
-                              "(on_axis_intensity, on_axis_spectrum)" +
-                              tail;
   const std::string nodes = "the node partials of the real-space statistics "
-                            "(peak_intensity, beam_radius, fwhm_r)" +
-                            tail;
+                            "(peak_intensity, beam_radius, fwhm_r) is not run on the "
+                            "crystal route by solprop-native (solprop SEP 8 section "
+                            "11): it is refused on this crystal problem";
   const auto refused = [](const auto& call, const std::string& expected) {
     try {
       call();
       ADD_FAILURE() << "ran: " << expected;
     } catch (const std::invalid_argument& error) {
-      EXPECT_EQ(std::string(error.what()), expected);
+      EXPECT_NE(std::string(error.what()).find(expected), std::string::npos)
+          << error.what();
     }
   };
-  refused([&] { static_cast<void>(state.crystal_on_axis_rows()); }, on_axis);
-  refused([&] { static_cast<void>(state.crystal_on_axis_power()); }, on_axis);
+  EXPECT_NO_THROW(state.crystal_bind_real_space(
+      native::test::crystal_statistics_plan({Stat::energy})));
+  const std::string unbound = "the on-axis rows of the real-space statistics "
+                              "(on_axis_intensity, on_axis_spectrum) are read after a "
+                              "bind that plans one of them";
+  refused([&] { static_cast<void>(state.crystal_on_axis_rows()); }, unbound);
+  refused([&] { static_cast<void>(state.crystal_on_axis_power()); }, unbound);
   refused([&] { static_cast<void>(state.crystal_node_partials()); }, nodes);
   refused([&] { static_cast<void>(state.crystal_node_field()); }, nodes);
   refused([&] { static_cast<void>(state.plane_fluence_moments()); },
@@ -55,20 +660,10 @@ TEST(CrystalRealSpace, TheRowsAndPartialsAreRefusedByNameUntilBuilt) {
   refused(
       [&] {
         state.crystal_bind_real_space(
-            native::test::crystal_statistics_plan({Stat::on_axis_spectrum}));
-      },
-      on_axis);
-  refused(
-      [&] {
-        state.crystal_bind_real_space(
             native::test::crystal_statistics_plan({Stat::peak_intensity}));
       },
       nodes);
-  EXPECT_NO_THROW(state.crystal_bind_real_space(
-      native::test::crystal_statistics_plan({Stat::energy})));
   EXPECT_EQ(state.memory_ledger().at("crystal_real_space"), 0U);
-  // `validate`'s part only: a crystal plan is admitted with a width rule; whether a
-  // fluence width needs one is the bind's to refuse.
   auto plan = native::test::crystal_statistics_plan({Stat::energy});
   plan.widths = native::statistics::Widths::plane;
   EXPECT_NO_THROW(plan.validate());

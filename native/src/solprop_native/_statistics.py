@@ -283,9 +283,13 @@ _CRYSTAL_TIME_DOMAIN: tuple[str, ...] = (
 
 
 # The real-space statistics: on_axis_intensity and on_axis_spectrum from the four rows
-# at x = y = 0, and peak_intensity, beam_radius and fwhm_r from the nodes' partials and
-# the plane's fluence. None is admitted while its evaluation is not built.
-_CRYSTAL_REAL_SPACE: tuple[str, ...] = ()
+# at x = y = 0, the columns contracted with the on-axis weights. The node statistics,
+# from the nodes' partials and the plane's fluence, are not admitted while their
+# evaluation is not built.
+_CRYSTAL_REAL_SPACE: tuple[str, ...] = (
+    "on_axis_intensity",
+    "on_axis_spectrum",
+)
 
 
 # The mask's shares: mask_shares, the polarisation's content below and above the band

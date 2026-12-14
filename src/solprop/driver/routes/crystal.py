@@ -193,8 +193,6 @@ rather than dropping it."""
 
 _NATIVE_PENDING: Final[tuple[str, ...]] = (
     "peak_intensity",
-    "on_axis_intensity",
-    "on_axis_spectrum",
     "fwhm_r",
     "beam_radius",
 )
