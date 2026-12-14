@@ -175,8 +175,8 @@ double GeneralWorkspace::crystal_energy(const ComplexView2& state) {
 
 // The committed state's sums named by `parts`, at the bin weights the plan bound
 // (`crystal_weights`; `bin_weights` must be those) and the regions given, rows `x_lo,
-// x_hi, y_lo, y_hi`. Each is a pass of its own over the state; the rows come back to
-// the host into the result's own vectors.
+// x_hi, y_lo, y_hi`. One call an evaluation, each part a kernel of its own (a region a
+// launch); the rows come back to the host into the result's own vectors.
 CrystalSums GeneralWorkspace::crystal_sums(const std::uint64_t parts,
                                            const std::span<const double> bin_weights,
                                            const std::span<const double> regions) {

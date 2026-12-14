@@ -122,7 +122,7 @@ public:
     out["fsal_ready"] = state.fsal_ready();
     return out;
   }
-  // The crystal route's absorbed-energy account's numbers (solprop SEP 8 section 6.5),
+  // The crystal route's absorbed-energy account's numbers (solprop SEP 8 section 6.6),
   // energy units, the powers energy units per metre; refused where it is not kept.
   [[nodiscard]] nb::dict crystal_account() const {
     const auto account = workspace_->built().crystal_account();

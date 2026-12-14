@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The crystal route's absorbed-energy account (solprop SEP 8 section 6.5) on states
+// The crystal route's absorbed-energy account (solprop SEP 8 section 6.6) on states
 // built in C++: an absorber's power against its hand value under a constant rate (the
 // factor eps0 c, the half the term carries and the single 1 / (n_x n_y)), on the plane
 // wave and a 9 x 12 grid; the power summed on the sample mask only; a step's trapezoid

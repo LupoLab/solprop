@@ -497,6 +497,7 @@ TEST(CrystalStatistics, ASumEvaluationAllocatesNothing) {
       });
   const auto again = native::statistics::evaluate(state, plan, 0.0);
   Kokkos::Tools::Experimental::set_callbacks(previous);
+  // Bit for bit: the same state, workspace and partition, and no transform plan enters.
   EXPECT_EQ(again, first);
   EXPECT_EQ(again.size(), plan.packed_size());
   EXPECT_TRUE(allocated_bytes.empty()) << allocated_bytes.size() << " allocations";
@@ -550,7 +551,8 @@ TEST(CrystalStatistics, EvaluationTakesOnePassForTheWholePlaneStatistics) {
   EXPECT_EQ(state.crystal_counters().sums, 1U);
   ASSERT_EQ(packed.size(), plan.packed_size());
   ASSERT_EQ(packed.size(), 5U + 1U + 2U + 2U + 3U + 3U + 6U + 3U + 2U);
-  // The energy after the five channels, then branch_energy.
+  // The energy after the five channels, then branch_energy; bit for bit, as the same
+  // reduction of the same state (no transform plan enters).
   EXPECT_EQ(packed[5], energy[0]);
   EXPECT_EQ(packed[6], 0.5 * (1.0 * 0.25));
   EXPECT_EQ(packed[7], 0.5 * (4.0 * 0.25));
@@ -560,7 +562,8 @@ TEST(CrystalStatistics, EvaluationTakesOnePassForTheWholePlaneStatistics) {
 // given, the column weights on the device: `8 (n_modes + 2 n_omega)` bytes) and the
 // sums' views on the device: the stored `q` `(n_modes, 2)`, the branch sums `(2,
 // n_omega)`, one region's row `(n_omega)` and the column sums `(n_modes, 2)`, `8 (4
-// n_modes + 3 n_omega)` bytes. Zero on another route.
+// n_modes + 3 n_omega)` bytes, and the absorbed-energy account's own numbers while a
+// run keeps one (none here: no account is bound). Zero on another route.
 TEST(CrystalStatistics, TheSumsViewsAreCountedInTheStatisticsRow) {
   const auto row = [](const std::size_t modes, const std::size_t n_omega) {
     return 8U * (modes + 2U * n_omega) + 8U * (4U * modes + 3U * n_omega);

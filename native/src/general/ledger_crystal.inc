@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The crystal route's absorbed-energy account (solprop SEP 8 section 6.5), the twin of
+// The crystal route's absorbed-energy account (solprop SEP 8 section 6.6), the twin of
 // the reference's `NumpyWorkspace` account (`_absorber_powers`, `finish`,
 // `_hold_account`): the node collar's and the in-stage temporal absorber's powers of a
 // state, their trapezoid over each accepted step and, under the split, the energy the
@@ -15,7 +15,15 @@
 // mask that ends it, and the finished state's energy and powers (the three split
 // hooks). The launch's hook (`set_initial`) starts the account again at every load,
 // from the loaded state's powers: a probe's read-back, undone by its reload, and an
-// earlier run on the workspace leave nothing in it.
+// earlier run on the workspace leave nothing in it. So any later load, a probe's
+// included, starts the account again: its record is read before one.
+//
+// Cost on a device, per accepted step while the account is kept: each power is the
+// state's load into the absorber volumes (fenced), the channel's term and a reduction
+// into a host value (a synchronisation); the step's end takes one a channel held
+// in-stage, and under the split three host-synchronised energies follow (before it,
+// off M, after it) and the finished state's powers again. Nothing runs while the
+// account is not kept.
 //
 // Units and weights: a power is `-eps0 c sum_{c, j, b} w_c w_b Re(conj(a) T)` over the
 // samples on the sample mask M, energy units per metre; `T` is the channel's term

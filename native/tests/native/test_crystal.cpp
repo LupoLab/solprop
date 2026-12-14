@@ -1333,8 +1333,11 @@ TEST(Crystal, AChannelOfTheAbsorberTermIsItsPart) {
 
 // The stage calls the term with no channel: the default is both, and the term it forms
 // is the explicit `both`'s bit for bit, on one source (one set of plans), with the
-// collar and the temporal absorber and with each alone.
-TEST(Crystal, TheStageSTermIsUnchangedByTheChannelArgument) {
+// collar and the temporal absorber and with each alone. This holds the default alone:
+// both calls take one path, so it cannot see the stage's term move from what it was
+// before the channel argument; that rests on the `both` path passing the former
+// arguments, and on the crystal parity rows and the other routes' digests.
+TEST(Crystal, TheStageCallsTheTermWithBothChannels) {
   const Shape shape{.n_x = 9, .n_y = 12, .n_t = 16, .n_to = 32, .chunk = 7};
   const std::size_t nodes = shape.n_x * shape.n_y;
   std::vector<double> node_rate(nodes);

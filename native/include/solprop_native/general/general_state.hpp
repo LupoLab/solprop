@@ -165,7 +165,7 @@ inline constexpr std::uint64_t crystal_sum_columns = 4U;
 inline constexpr std::uint64_t crystal_sum_capped = 8U;
 
 /**
- * The crystal route's absorbed-energy account (solprop SEP 8 section 6.5), the
+ * The crystal route's absorbed-energy account (solprop SEP 8 section 6.6), the
  * numbers of solprop's `absorbed_energy` record: what the node collar and the temporal
  * absorber took since the launch, energy units (J, J/m or J/m^2); of the temporal
  * part, what the mask that ends each split took (inside `temporal`, kept beside it
@@ -486,7 +486,8 @@ public:
    * for the next load, which starts it at zero; `crystal_absorber_powers` is the two
    * absorbers' powers at the committed state, node collar first;
    * `crystal_absorbed_energy` the account's `[node_collar, temporal]` and
-   * `crystal_account` its record's numbers.
+   * `crystal_account` its record's numbers, which any later load (a probe's included)
+   * starts again: a record is read before one.
    */
   void crystal_account_bind(bool kept);
   [[nodiscard]] std::array<double, 2> crystal_absorber_powers();
