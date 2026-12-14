@@ -1354,13 +1354,71 @@ BOUND_NOTE = (
 )
 
 
-def _remaining_row(row: Row) -> Row:
+STRUCTURAL = (
+    "Faults no row moves, carried by structural tests (figures: the fault's largest "
+    "movement in bounds over the remaining rows, on the reference): on-axis weights "
+    "conjugated (at most 1e-4; the weights are real), "
+    "CrystalRealSpace.TheAxisWeightsAreNotConjugated; the on-axis spectrum with the "
+    "density at the end bins (at most 7e-5; F_E is zero there), "
+    "CrystalRealSpace.TheOnAxisSpectrumWeighsTheEndBinsByTheBinWeights; the fluence "
+    "on the fine time step (at most 7e-5; the widths are scale-free), "
+    "test_the_fluence_the_widths_read_is_dt_times_the_sum_of_the_intensity; the peak "
+    "read at the brightest-fluence node (at most 7e-5), "
+    "CrystalRealSpace.ThePeakIsTakenOverEveryNode. The forward temporal transform "
+    "moves nothing (at most 1.3e-4, rounding): no flux of a real field can show it."
+)
+"""What no remaining row carries, and the tests that do (each row's note)."""
+
+TOTAL_ELSEWHERE = (
+    "the total as the peak of the branch sum and the analytic flux for the total "
+    "({figures}): the 37 x 42 driver row (5.4e5 each), "
+    "CrystalTimeDomain.TheTotalIsTheFluxOfTheSummedField"
+)
+
+MASK_ELSEWHERE = (
+    "the mask split on and off by the band and the in-band sums taken per node "
+    "({figures}): the off-mask row (9.6e7, 7.7e7), "
+    "test_an_off_mask_sample_is_counted_off_the_mask, "
+    "test_the_in_band_sums_are_taken_after_the_transverse_transform"
+)
+
+SPLIT_ELSEWHERE = (
+    "the temporal window left out of the mask sums and the highest active bin "
+    "counted above the band ({figures}): the split row (3.6e6, 3.7e6), "
+    "test_the_temporal_window_enters_the_mask_sums, "
+    "test_the_highest_active_bin_is_in_band"
+)
+
+ABOVE_ELSEWHERE = (
+    "the above-band sum stopped at the coarse grid's top ({figure}): the off-mask row "
+    "(6.3e7) and the plane wave (8.8e6), CrystalMask.AboveRunsToTheFineGridSTop"
+)
+
+TRANSVERSE_ELSEWHERE = (
+    "{which} ({figures}): the 9 x 12 row ({carried}), "
+    "CrystalRealSpace.TheTransverseTransformRunsBackward, "
+    "CrystalRealSpace.TheAxisIsTheInterpolantNotTheNearestNode, "
+    "CrystalRealSpace.TheGridIsXFastest"
+)
+
+
+def unguarded_note(*elsewhere: str) -> str:
+    """Return a row's note on the faults it does not guard: :data:`STRUCTURAL`, then
+    each fault under a thousand bounds on the row with the row or test carrying it."""
+    if not elsewhere:
+        return STRUCTURAL
+    return f"{STRUCTURAL} Under a thousand bounds here, carried elsewhere: " + (
+        "; ".join(elsewhere) + "."
+    )
+
+
+def _remaining_row(row: Row, note: str) -> Row:
     """Return a statistics row compared by :func:`remaining_rule`, its build named."""
     return dataclasses.replace(
         row,
         build=partial(named, row.build, row.id),
         every_statistic=remaining_rule,
-        bound_note=BOUND_NOTE,
+        bound_note=f"{BOUND_NOTE} {note}",
     )
 
 
@@ -1374,6 +1432,7 @@ def _row(
     medium: bool = False,
     switch_off: Callable[[Any], Any] = crystal_rows.without_quadratic,
     premises: Callable[[Built], bool] | None = None,
+    unguarded: str,
 ) -> Row:
     row = rows.statistics_row(
         case,
@@ -1386,7 +1445,7 @@ def _row(
         medium=medium,
         premises=premises,
     )
-    return _remaining_row(row)
+    return _remaining_row(row, unguarded)
 
 
 def off_mask_premises(built: Built) -> bool:
@@ -1400,6 +1459,14 @@ def off_mask_premises(built: Built) -> bool:
         and tables.chi3 == 0.0
         and np.array_equal(built.problem.initial.field0, off_mask_state())
     )
+
+
+OFF_MASK_NOTE = (
+    "Asks energy and mask_shares alone: every time-domain and real-space fault is "
+    "the other rows' (their notes). Every mask fault moves this row by at least "
+    "2.5e6 bounds."
+)
+"""The off-mask row's note on the faults it does not guard."""
 
 
 def off_mask_row() -> Row:
@@ -1421,11 +1488,12 @@ def off_mask_row() -> Row:
             for rung, count in (("launch", 0), ("steps", 8))
         },
         switch_off=crystal_rows.without_quadratic,
-        bound_note=BOUND_NOTE,
+        bound_note=f"{BOUND_NOTE} {OFF_MASK_NOTE}",
         expect={"": off_mask_premises},
         unguarded={"launch": rows.LAUNCH_UNGUARDED},
         metric="peak",
         every_statistic=remaining_rule,
+        medium=True,
     )
 
 
@@ -1444,6 +1512,21 @@ def remaining_rows() -> tuple[Row, ...]:
             "plane.",
             driver=True,
             medium=True,
+            unguarded=unguarded_note(
+                TOTAL_ELSEWHERE.format(figures="1.2e-4, 7.6e-4"),
+                TRANSVERSE_ELSEWHERE.format(
+                    which="the forward transverse transform, the axis at the nearest "
+                    "node and n_x and n_y swapped in the synthesis",
+                    figures="3.3e-6, 1.4e-4, 3.3e-6",
+                    carried="8.1e4, 1.0e10, 2.4e9",
+                ),
+                "the second moment about the window centre (1.0e3, at the guard): "
+                "the 37 x 42 driver row (6.9e4), "
+                "test_the_second_moment_is_taken_about_the_centroid",
+                ABOVE_ELSEWHERE.format(figure="660"),
+                MASK_ELSEWHERE.format(figures="5e-8, 7e-8"),
+                SPLIT_ELSEWHERE.format(figures="7.8e-3, 7.5e-4"),
+            ),
         ),
         _row(
             rows._asked(crystal_rows.variant("cartesian", "chi2+kerr"), REMAINING),
@@ -1452,6 +1535,11 @@ def remaining_rows() -> tuple[Row, ...]:
             why="On the crystal 9 x 12 plane the remaining statistics are the "
             "reference's, the axis between nodes along x.",
             medium=True,
+            unguarded=unguarded_note(
+                ABOVE_ELSEWHERE.format(figure="98"),
+                MASK_ELSEWHERE.format(figures="4e-8, 4e-9"),
+                SPLIT_ELSEWHERE.format(figures="0.010, 1.0e-3"),
+            ),
         ),
         _row(
             rows._asked(rows.fine_cartesian(), REMAINING),
@@ -1464,6 +1552,13 @@ def remaining_rows() -> tuple[Row, ...]:
             driver=True,
             medium=True,
             premises=rows.fine_cartesian_premises(rows.fine_cartesian()),
+            unguarded=unguarded_note(
+                "the forward transverse transform (13): the 9 x 12 row (8.1e4), "
+                "CrystalRealSpace.TheTransverseTransformRunsBackward",
+                ABOVE_ELSEWHERE.format(figure="420"),
+                MASK_ELSEWHERE.format(figures="2e-9, 9e-10"),
+                SPLIT_ELSEWHERE.format(figures="2.9e-4, 2.8e-5"),
+            ),
         ),
         _row(
             rows._asked(
@@ -1474,6 +1569,26 @@ def remaining_rows() -> tuple[Row, ...]:
             features="n_to/n_t = 4, one column of weight 1",
             why="On the crystal plane wave with n_to/n_t = 4 every signal is packed "
             "at 1/n_t and the three peaks are one.",
+            medium=True,
+            unguarded=unguarded_note(
+                "q negated in the magnetic map (0; q is zero on a plane wave): the "
+                "split row (1.3e7)",
+                "the window closed at its upper edge (1.3e-4; the edges fall between "
+                "this grid's bins): the split row (1.5e11), "
+                "CrystalTimeDomain.TheWindowGateIsHalfOpen",
+                TOTAL_ELSEWHERE.format(figures="1.3e-4, 5.1e-5"),
+                "the peak over time before the column sum and the column weight "
+                "taken as 1 (1.3e-4 each; one column of weight 1): the 37 x 42 "
+                "driver row (7.8e4, 1.8e24), "
+                "CrystalTimeDomain.ThePeakIsTakenAfterTheColumnSum, "
+                "CrystalTimeDomain.TheColumnWeightEntersPerMode",
+                "every transverse fault (at most 6.8e-5; one node, no transverse "
+                "transform): the line and Cartesian rows",
+                "the below and above sums with the column weight (3.7e-7): the "
+                "off-mask row (2.8e8) and every line and Cartesian row",
+                MASK_ELSEWHERE.format(figures="4e-7, 4e-7"),
+                SPLIT_ELSEWHERE.format(figures="1.6, 0.010"),
+            ),
         ),
         _row(
             rows._asked(
@@ -1490,6 +1605,17 @@ def remaining_rows() -> tuple[Row, ...]:
             driver=True,
             switch_off=crystal_rows.without_absorber,
             medium=True,
+            unguarded=unguarded_note(
+                TOTAL_ELSEWHERE.format(figures="5.7e-5, 0.017"),
+                TRANSVERSE_ELSEWHERE.format(
+                    which="the forward transverse transform, the axis at the nearest "
+                    "node and n_x and n_y swapped in the synthesis",
+                    figures="6.3e-6, 9.9e-5, 6.3e-6",
+                    carried="8.1e4, 1.0e10, 2.4e9",
+                ),
+                ABOVE_ELSEWHERE.format(figure="0.12"),
+                MASK_ELSEWHERE.format(figures="4e-8, 3e-8"),
+            ),
         ),
         off_mask_row(),
     )

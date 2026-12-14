@@ -82,7 +82,14 @@ the launch's and the fixed march's whole-plane statistics, analytic flux and
 absorbed-energy account, every one asked at once, and on the rows built through the
 driver the complete run (``run``) and its stored last plane (``last_plane``) with the
 driver's boundary monitor; ``tests/backends/test_native_crystal_gpu.py`` runs the same
-rows on a device build.
+rows on a device build. The last nine statistics of the route joined beside them
+(``backends/crystal_remaining_rows.py``): the time-domain peaks (``peak_power``,
+``peak_power_window``, ``peak_power_total``), the real-space ones (``peak_intensity``,
+``on_axis_intensity``, ``on_axis_spectrum``, ``fwhm_r``, ``beam_radius``) and the mask
+diagnostic (``mask_shares``), at the launch and after the steps on the line, the 9 x 12
+and the 37 x 42 Cartesian grids and the plane wave (which has no widths), through the
+driver on the line and the 37 x 42 plane, and under the split with its monitor; and
+``mask_shares`` on the off-mask line, the one row with in-band light off the mask.
 
 **What stays outside.** An adaptive march's comparisons (#809), and an adaptive march's
 periodic rows, which no rung marches; a source evaluation beside a coupled flow, whose
@@ -440,6 +447,7 @@ def catalogue() -> tuple[Row, ...]:
     from backends import (  # noqa: PLC0415
         axis_plasma_rows,
         column_rows,
+        crystal_remaining_rows,
         crystal_rows,
         crystal_statistics_rows,
         dispersive_rows,
@@ -475,6 +483,7 @@ def catalogue() -> tuple[Row, ...]:
         *vector_raman_rows.rows(),
         *crystal_rows.rows(),
         *crystal_statistics_rows.statistics_rows(),
+        *crystal_remaining_rows.remaining_rows(),
     )
     assert len({row.id for row in rows}) == len(rows)
     return rows
