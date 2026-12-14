@@ -532,11 +532,12 @@ def run_problem(
     )
     march = start.march
     # Bound just before the session starts, which plans its statistics from it; the
-    # session's close forgets it, and a start that fails forgets it here: a refusal
-    # above, or a failure to start, leaves no level for a later run to inherit.
-    if bind_level is not None:
-        bind_level()
+    # session's close forgets it, and a bind or start that fails forgets it here (an
+    # interrupt between the two included): a refusal above, or a failure to start,
+    # leaves no level for a later run to inherit.
     try:
+        if bind_level is not None:
+            bind_level()
         session = start_session(
             backend,
             problem,

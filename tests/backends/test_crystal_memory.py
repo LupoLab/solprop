@@ -832,6 +832,39 @@ def test_the_check_refuses_by_the_backend_s_own_bound(monkeypatch):
         assert words in text, (words, text)
 
 
+def test_the_check_names_a_backend_left_at_auto_and_the_reference_s_bound(monkeypatch):
+    # Left at "auto" (resolved to native, forced here), the refusal names the
+    # backend as given, what it resolves to, and as a remedy the reference with its
+    # own bound (609 B per sample on the 64-column line), which a user who named no
+    # backend can choose; native's bound is the one compared.
+    monkeypatch.setattr(
+        "solprop.driver.settings.resolve_name",
+        lambda name="auto": "native" if name == "auto" else name,
+    )
+    space, grid = FINE_LINE, GRID
+    samples = space.n_columns * grid.n_omega
+    auto = _check_settings("auto", RungeKutta())
+    assert auto.backend == "native"
+    assert not auto.backend_named
+    native = crystal_route._held_memory(space, grid, auto)  # pyright: ignore[reportPrivateUsage]
+    assert native == crystal_route._held_memory(  # pyright: ignore[reportPrivateUsage]
+        space, grid, _check_settings("native", RungeKutta())
+    )
+    limit = 609 * samples
+    monkeypatch.setattr(crystal_route, "_memory_limit", lambda: limit)
+    with pytest.raises(DriverError) as refused:
+        crystal_route._check_memory(space, grid, settings=auto)  # pyright: ignore[reportPrivateUsage]
+    text = str(refused.value)
+    assert text.startswith(
+        "the crystal run on backend='auto', which resolves to native, would hold at "
+        f"least 6.72 MiB ({native} B)"
+    ), text
+    assert text.endswith(
+        "use fewer transverse columns or frequency bins; or give "
+        f"SimulationSettings(backend='numpy_ref'), whose bound is 4.79 MiB ({limit} B)"
+    ), text
+
+
 def test_a_node_s_row_is_named_whole_in_the_refusal(monkeypatch):
     # On the plane wave (one column, 129 samples) native's one node of buffers,
     # 24624 B, is the second largest row after the march (480 x 129 B): it is named

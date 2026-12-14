@@ -1430,13 +1430,17 @@ def _refuse_memory(
     grid: TimeGrid,
     settings: SimulationSettings,
     limit: int,
+    *,
+    assigned: bool = False,
 ) -> None:
     """Raise :class:`DriverError` where the settings' bound exceeds `limit`, bytes.
 
     What :func:`_check_memory` compares, against a limit already read: construction's,
-    or the one it read again for settings assigned later (:func:`adopted_settings`).
-    The message names the backend, the bound, the two largest rows, the part held
-    once translated and what the bound leaves out.
+    for settings given there or `assigned` later (:func:`adopted_settings`). The
+    message names the backend (a backend left at ``"auto"`` as that, with the
+    reference's bound beside it), the bound, the two largest rows, the part held once
+    translated and what the bound leaves out; for assigned settings, that the
+    assignment is refused and the simulation keeps its settings.
     """
     memory = _construction_memory(space, grid, settings)
     bound = _held_memory(space, grid, settings)
@@ -1464,8 +1468,25 @@ def _refuse_memory(
             "the pass's node buffers", "the node buffers beyond one node"
         )
     march = f" and the rest by {held_by}" if memory.run else ""
+    backend = f"backend={settings.backend!r}"
+    if not settings.backend_named:
+        # Left at "auto": named as given, and the reference's bound, which its march
+        # keeps lower, beside the remedy.
+        backend = f"backend='auto', which resolves to {settings.backend},"
+        reference = dataclasses.replace(settings, backend="numpy_ref")
+        held = _held_memory(space, grid, reference)
+        remedy += (
+            f"; or give SimulationSettings(backend='numpy_ref'), whose bound is "
+            f"{_bytes_text(held)} ({held} B)"
+        )
+    subject = "the crystal run"
+    if assigned:
+        subject = (
+            "the settings assigned to this crystal simulation are refused: the run"
+        )
+        remedy += ", or keep the settings the simulation holds"
     msg = (
-        f"the crystal run on backend={settings.backend!r} would hold at least "
+        f"{subject} on {backend} would hold at least "
         f"{_bytes_text(bound)} ({bound} B) on {_columns_text(space.n_columns)} x "
         f"{grid.n_omega} frequency bins = {memory.samples} samples, more than this "
         "machine's memory limit of "
@@ -2591,7 +2612,7 @@ def adopted_settings(
     # The bound moves with the backend and the integrator: compared again with the
     # limit construction read, so that the report never prints a bound above it.
     if spec.memory_limit is not None:
-        _refuse_memory(spec.space, grid, settings, spec.memory_limit)
+        _refuse_memory(spec.space, grid, settings, spec.memory_limit, assigned=True)
     boundary = _transverse_boundary(spec.space, settings)
     if _same_setting(spec.spatial_absorber, boundary):
         return settings, spec
@@ -2705,6 +2726,10 @@ def from_crystal(  # noqa: PLR0917 - called positionally, as the constructor is
         (:func:`~solprop.driver.routes.crystal.resolved_settings`); a run whose
         lower bound on held memory exceeds the machine's memory limit, naming both
         and the sample count; then an optic axis inside the cone.
+    BackendError
+        As :func:`~solprop.backends.registry.device_build`: the memory check reads
+        whether the installed native build runs on a device, so a native package that
+        does not load is refused here, with the remedy.
     GridError
         As :func:`~solprop.translate.crystal_envelope.moved_grid`: an envelope grid
         whose carrier lies nearer lattice bin 0 than bin 1.

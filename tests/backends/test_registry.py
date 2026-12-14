@@ -219,6 +219,33 @@ def test_a_native_configuration_error_at_import_is_a_backend_error(
     assert raised.value.__cause__ is error
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        ValueError("SOLPROP_THREADS must be a positive thread count, got 'x'"),
+        RuntimeError("SOLPROP_THREADS must be a positive thread count, got 'x'"),
+        ImportError("the extension was built from other sources"),
+    ],
+    ids=["value", "runtime", "import"],
+)
+def test_a_native_package_that_does_not_load_is_a_backend_error_of_device_build(
+    monkeypatch, error
+):
+    """``device_build`` imports the native package to read its build: a package that
+    fails to load is the registry's ``BackendError``, with its error and the remedy,
+    never the raw error (``Simulation.from_crystal``'s memory check reads it)."""
+    monkeypatch.setattr(registry, "_native_installed", lambda: True)
+    monkeypatch.setitem(sys.modules, "solprop_native", _Unconfigurable(error))
+    with pytest.raises(BackendError) as raised:
+        registry.device_build("native")
+    assert str(raised.value) == (
+        f"solprop-native did not load: {error}. Reinstall it (pip install solprop, "
+        'or uv sync in a checkout), or name the reference, backend="numpy_ref"'
+    )
+    assert raised.value.__cause__ is error
+    assert registry.device_build("numpy_ref") is False
+
+
 def test_there_are_exactly_two_backends():
     """ADR-077: the reference and native; numba_cpu and mlx are gone."""
     assert BACKEND_NAMES == ("numpy_ref", "native")

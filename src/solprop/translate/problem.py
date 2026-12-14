@@ -2654,8 +2654,9 @@ def _refuse_crystal_statistics(
             raise TranslationError(msg)
     if stats.periodic:
         msg = (
-            "periodic statistics on the crystal route are not built in SEP 8 Phase 1; "
-            f"got periodic {stats.periodic!r}"
+            "the crystal route takes no periodic statistics (StatsSpec.periodic): "
+            "its statistics are taken at the planes alone, so give them in "
+            f"StatsSpec.names; got periodic {stats.periodic!r}"
         )
         raise TranslationError(msg)
 

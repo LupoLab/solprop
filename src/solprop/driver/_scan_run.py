@@ -50,7 +50,7 @@ from solprop.driver.executors.pool import PlaneScalars, peak_rss
 from solprop.driver.executors.queue import Queue, collect
 from solprop.driver.executors.slurm import Slurm
 from solprop.driver.routes import crystal as crystal_route
-from solprop.driver.run import _crystal_binding
+from solprop.driver.run import _crystal_binding, _forget_crystal_binding
 from solprop.driver.runner import SimulationRunner
 from solprop.driver.simulation import Simulation
 from solprop.exceptions import DriverError, ExecutorError, OutputError, StopRequested
@@ -126,11 +126,9 @@ def launch_statistics(
       bind.
     - Returns: the launch plane's statistics.
     """
-    from solprop.driver.run import _forget_crystal_binding  # noqa: PLC0415
-
-    if bind_level is not None:
-        bind_level()
     try:
+        if bind_level is not None:
+            bind_level()
         session = start_session(
             backend, problem, backend.request, Start.entrance(problem), owns=False
         )

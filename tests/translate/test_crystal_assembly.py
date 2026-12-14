@@ -1052,8 +1052,9 @@ def test_check_crystal_refuses_periodic_statistics(kind):
     with pytest.raises(
         TranslationError,
         match=re.escape(
-            "periodic statistics on the crystal route are not built in SEP 8 "
-            "Phase 1; got periodic ('energy',)"
+            "the crystal route takes no periodic statistics (StatsSpec.periodic): "
+            "its statistics are taken at the planes alone, so give them in "
+            "StatsSpec.names; got periodic ('energy',)"
         ),
     ):
         _assemble(kind, stats_spec=spec)

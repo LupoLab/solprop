@@ -769,10 +769,13 @@ def _session_fails(*_args: Any, **_kwargs: Any) -> Any:
 
 
 @pytest.mark.parametrize("backend_name", ["numpy_ref", "native"])
-@pytest.mark.parametrize("path", ["refused", "start fails", "raised"])
+@pytest.mark.parametrize(
+    "path", ["refused", "interrupted at the bind", "start fails", "raised"]
+)
 def test_no_path_leaves_a_stated_level_bound(path, backend_name, caplog, monkeypatch):
     # A run that states a level and is refused before its session starts (a start
-    # plane outside the run), whose session fails to start (the level is bound just
+    # plane outside the run), that is interrupted once its level is bound and before
+    # its session starts, whose session fails to start (the level is bound just
     # before it), or that raises inside its session, leaves no level bound: a later
     # run on the same backend that states none and asks no statistics neither warns
     # nor takes the diagnostic, and statistics asked directly meet the unbound-level
@@ -798,6 +801,15 @@ def test_no_path_leaves_a_stated_level_bound(path, backend_name, caplog, monkeyp
     if path == "refused":
         start.plane_index = 99
         error, match = DriverError, "start_plane must be a save plane"
+    elif path == "interrupted at the bind":
+        bind = backend.bind_crystal_statistics
+
+        def interrupted(*, mask_warning: float | None) -> None:
+            bind(mask_warning=mask_warning)
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(backend, "bind_crystal_statistics", interrupted)
+        error, match = KeyboardInterrupt, "^$"
     elif path == "start fails":
         monkeypatch.setattr("solprop.backends.sessions.start_session", _session_fails)
         error, match = RuntimeError, "the session failed to start"
