@@ -770,6 +770,15 @@ def in_stage_rows() -> tuple[Row, ...]:
             "absorber add as the reference's do.",
         ),
         absorber_row(
+            collar_variant("cartesian", absorber="temporal", delay=TEMPORAL_DELAY),
+            name="cartesian 20x22 collar + temporal in-stage",
+            features=f"node collar and {_IN_STAGE}, n_x != n_y, beam on the corner "
+            "node",
+            why="On the crystal 20 x 22 plane the node collar and the in-stage "
+            "temporal absorber add as the reference's do, in its node order.",
+            medium=True,
+        ),
+        absorber_row(
             cutoff_variant("line", absorber="temporal"),
             name="cutoff line temporal in-stage",
             features=f"{_IN_STAGE}, {_OFF_MASK}",
@@ -847,6 +856,28 @@ def split_rows() -> tuple[Row, ...]:
             features=f"node collar in-stage and {_SPLIT}",
             why="On the crystal line the node collar stays in-stage beside the split "
             "temporal absorber, as the reference's does.",
+        ),
+        split_row(
+            collar_variant(
+                "cartesian",
+                absorber="temporal",
+                delay=TEMPORAL_DELAY,
+                scheme="split_step",
+            ),
+            name="cartesian 20x22 collar + temporal split",
+            features=f"node collar in-stage and {_SPLIT}, n_x != n_y, beam on the "
+            "corner node",
+            why="On the crystal 20 x 22 plane the node collar stays in-stage beside "
+            "the split temporal absorber, which acts at each laboratory node in the "
+            "reference's node order.",
+            medium=True,
+        ),
+        split_row(
+            temporal_variant("line", oversampling=4, scheme="split_step"),
+            name="line temporal split n_to/n_t 4",
+            features=f"{_SPLIT}, n_to/n_t = 4",
+            why="On the crystal line with n_to/n_t = 4 the split's coarse grid and its "
+            "transform scale are the reference's.",
         ),
     )
 

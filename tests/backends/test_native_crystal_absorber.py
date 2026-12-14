@@ -49,7 +49,7 @@ import pytest
 
 import parity_ladder
 from backends import crystal_rows
-from backends.crystal_cases import GRID, LENGTH, make_crystal_variant
+from backends.crystal_cases import COLLAR_LINE, GRID, LENGTH, make_crystal_variant
 from backends.test_native_crystal_seam import (
     _assembled_with,  # pyright: ignore[reportPrivateUsage]
     _lowered,  # pyright: ignore[reportPrivateUsage]
@@ -68,12 +68,14 @@ from bounds import ladder_bound
 from builders import load_reference
 from parity_ladder import DETECTION, Built, Row
 from sessions.runs import final_field, load_native, native_trial, run
-from solprop.backends import rk_core
+from solprop.backends import node_chunk, rk_core
+from solprop.backends.node_chunk import crystal_node_bytes, plan_node_chunk
 from solprop.backends.numpy_ref import NumpyRefBackend
 from solprop.backends.numpy_ref.crystal_pass import CrystalPass
 from solprop.backends.numpy_ref.engines import NumpyRungeKutta
 from solprop.backends.records import runge_kutta_policy
-from solprop.boundaries import absorber
+from solprop.backends.session import ExecutionOptions
+from solprop.boundaries import SpatialAbsorber, absorber
 from solprop.constants import EPS0, C
 from solprop.fourier import energy_weights
 from solprop.monitor import BoundaryCheck, BoundaryMonitor
@@ -124,13 +126,18 @@ its peak on M, on the cutoff rows' launch (measured: 0.765 with the temporal rat
 0.573 with the node rate)."""
 
 
-NORM_RESOLUTION = {"crystal cartesian 9x12 temporal in-stage": 1e-5}
+NORM_RESOLUTION = {
+    "crystal cartesian 9x12 temporal in-stage": 1e-5,
+    "crystal cartesian 20x22 collar + temporal in-stage": 1e-5,
+}
 """The embedded step's norm bound, at most this share of the norm, on the rows that
 need more than the helper's ``1e-6``. On the 9 x 12 plane's in-stage row the bound is
 7.407e-6 of the norm: the temporal term raises the stages' peak K to 3.383e10 from
 6.765e7 without it while the error estimate and the norm stay where they were, and
-the bound's dominant term grows with K. Every other row keeps ``1e-6``; the closest,
-``line temporal in-stage n_to/n_t 4``, sits at 9.712e-7."""
+the bound's dominant term grows with K. On the 20 x 22 plane with the temporal term
+beside the collar the bound is 1.262e-6 of the norm, against 3.245e-8 with the
+collar alone. Every other row keeps ``1e-6``; the closest, ``line temporal in-stage
+n_to/n_t 4``, sits at 9.712e-7."""
 
 
 # -- parity ---------------------------------------------------------------------------
@@ -143,7 +150,7 @@ def test_one_embedded_step_of_each_in_stage_row_is_the_reference_s(
     """One trial's solution, error estimate and norm, each stage carrying the term.
 
     The norm's bound is premised below ``1e-6`` of the norm, as on the rows without an
-    absorber, but on the row :data:`NORM_RESOLUTION` names.
+    absorber, but on the rows :data:`NORM_RESOLUTION` names.
     """
     if row.id in NORM_RESOLUTION:
         check_embedded_step(row, record_property, resolution=NORM_RESOLUTION[row.id])
@@ -322,6 +329,152 @@ def test_a_zero_rate_takes_the_plain_stage():
     bits = _trial_bits(zero, request)
     assert bits == _trial_bits(plain, request)
     assert bits[1:] != _trial_bits(rated, rated_request)[1:]
+
+
+def _row_named(name: str) -> Row:
+    """The absorber row `name`, without its ``crystal`` prefix."""
+    (row,) = [
+        one
+        for one in (*crystal_rows.in_stage_rows(), *crystal_rows.split_rows())
+        if one.id == f"crystal {name}"
+    ]
+    return row
+
+
+def _native_end(
+    built: Built, problem: PropagationProblem, **options: Any
+) -> np.ndarray:
+    """Native's end of the row's schedule on `problem`, its options `options`."""
+    execution = built.options if not options else ExecutionOptions(**options)
+    native = NativeBackend(
+        problem, built.run_request, grid=built.grid, options=execution
+    )
+    return np.asarray(final_field(native, problem, built.run_request, owns=True))
+
+
+def test_an_in_stage_flag_with_a_zero_rate_is_the_march_without_an_absorber(
+    record_property,
+):
+    """The in-stage term switched on with a rate of zero everywhere changes nothing.
+
+    The row ``line temporal in-stage`` with its coarse and fine rates replaced by
+    zeros: lowered, the flag ``crystal.temporal_in_stage`` is set, ``absorber.in_stage``
+    too, and the fine rate is ``n_to`` zeros, so every stage takes the in-stage
+    term's path and adds ``-0.5 * 0 * E``. Its march's end is native's end without an
+    absorber (``crystal_rows.without_absorber``) within ``field_bound(8)`` of the row
+    (measured: the same bits). The row's own rate moves native's end by more than a
+    thousand of that bound, so the path is live.
+    """
+    built = _row_named("line temporal in-stage").build()
+    problem = built.problem
+    responses = problem.responses
+    assert responses.temporal_absorber is not None
+    assert responses.temporal_absorber_fine is not None
+    zeros = {
+        name: np.zeros_like(np.asarray(getattr(responses, name)))
+        for name in ("temporal_absorber", "temporal_absorber_fine")
+    }
+    for array in zeros.values():
+        array.setflags(write=False)
+    zero = dataclasses.replace(
+        problem, responses=dataclasses.replace(responses, **zeros)
+    )
+    lowered = _lowered(zero, built.run_request)
+    # Premises: the flag and the in-stage path, on a rate that is zero everywhere.
+    assert lowered.crystal.temporal_in_stage and lowered.absorber.in_stage
+    assert lowered.absorber.fine.size == built.grid.n_to
+    assert not np.any(lowered.absorber.fine)
+    assert not np.any(lowered.crystal.node_rate)
+    plain = crystal_rows.without_absorber(problem)
+    ours = _native_end(built, zero)
+    without = _native_end(built, plain)
+    rated = _native_end(built, problem)
+    bound = crystal_rows.field_bound(8, Built(zero, built.run_request, built.grid))
+    measured = parity_ladder.peak_departure(ours, without)
+    guard = parity_ladder.peak_departure(rated, without) / bound
+    record_property("measured", measured)
+    record_property("bound", bound)
+    record_property("guard", guard)
+    record_property("bit-identical", bool(np.array_equal(ours, without)))
+    assert guard > DETECTION
+    assert math.isfinite(measured) and measured <= bound
+
+
+# -- the node chunk -------------------------------------------------------------------
+
+
+CHUNK_ROWS = ["line temporal in-stage", "line temporal split", "line collar"]
+"""The rows run in several automatic chunks: the in-stage temporal term on the line's
+16 nodes, the split on them, and the collar on the collar line's 32."""
+
+CHUNKS = 3
+"""The chunks the automatic rule is given room for, at least: a budget of the node
+count over three, rounded up, nodes."""
+
+
+@pytest.mark.parametrize("name", CHUNK_ROWS)
+def test_an_automatic_chunk_of_several_passes_is_one_chunk_s_march(
+    name: str, monkeypatch, record_property
+):
+    """The host rule's own chunk, smaller than the node count, on a CPU build.
+
+    With no chunk and no budget given, the host rule plans within the route's default
+    node budget: one chunk of every node on these grids. That default lowered to
+    ``ceil(n_nodes / 3)`` nodes' bytes (``node_chunk.crystal_node_bytes``) makes the
+    same rule plan more than one chunk, still from the default (``node_chunk_source``
+    ``"default"``, ``node_chunk_rule`` ``"host"``). The row's schedule in those
+    chunks ends within ``field_bound(steps)`` of the one-chunk march (measured: the
+    same bits in-stage and with the collar; under the split 7.2e-16 to 9.4e-16 of
+    the peak, varying between runs); switching every absorber off moves the
+    reference's end by more than a thousand of that bound.
+    """
+    built = dataclasses.replace(_row_named(name).build(), options=None)
+    problem, request = built.problem, built.run_request
+    nodes = problem.transform.n_nodes
+    one = plan_node_chunk(problem)
+    # Premise: the default plans one chunk of every node.
+    assert one.automatic and one.chunk == nodes
+    one_record: dict[str, object] = {}
+    whole = final_field(
+        NativeBackend(problem, request, grid=built.grid),
+        problem,
+        request,
+        owns=True,
+        record=one_record,
+    )
+    per_node = crystal_node_bytes(built.grid.n_to, problem.grid_kind)
+    monkeypatch.setattr(
+        node_chunk, "DEFAULT_SPATIAL_NODE_BUDGET", -(-nodes // CHUNKS) * per_node
+    )
+    plan = plan_node_chunk(problem)
+    # Premises: the rule's own chunk, from the default, in more than one pass.
+    assert plan.automatic and 1 < plan.chunk < nodes
+    record: dict[str, object] = {}
+    chunked = final_field(
+        NativeBackend(problem, request, grid=built.grid),
+        problem,
+        request,
+        owns=True,
+        record=record,
+    )
+    assert one_record["node_chunk"] == nodes
+    assert record["node_chunk"] == plan.chunk
+    assert record["node_chunk_source"] == "default"
+    assert record["node_chunk_rule"] == "host"
+    steps = len(crystal_rows.case_of(_row_named(name)).step_lengths)
+    bound = crystal_rows.field_bound(steps, built)
+    plain = crystal_rows.without_absorber(problem)
+    off = final_field(NumpyRefBackend(plain, request), plain, request, owns=True)
+    theirs = final_field(NumpyRefBackend(problem, request), problem, request, owns=True)
+    measured = parity_ladder.peak_departure(np.asarray(chunked), np.asarray(whole))
+    guard = parity_ladder.peak_departure(np.asarray(off), np.asarray(theirs)) / bound
+    record_property("chunk", plan.chunk)
+    record_property("measured", measured)
+    record_property("bound", bound)
+    record_property("guard", guard)
+    record_property("bit-identical", bool(np.array_equal(chunked, whole)))
+    assert guard > DETECTION
+    assert math.isfinite(measured) and measured <= bound
 
 
 # -- an adaptive march ----------------------------------------------------------------
@@ -1035,6 +1188,77 @@ def test_an_adaptive_march_under_the_split_is_the_reference_s(record_property):
     assert crystal_rows.split_absorber(problem)
     assert problem.split_crossing is not None
     assert _lowered(problem, request).absorber.split_step
+    check_adaptive_march(problem, request, record_property)
+
+
+def _other_adaptive(name: str) -> tuple[PropagationProblem, RunRequest]:
+    """One of :data:`OTHER_ADAPTIVE`'s marches, assembled with its first step."""
+    temporal = {"absorber": absorber(GRID)}
+    kind, space, start, changes = {
+        "line collar": (
+            "line",
+            COLLAR_LINE,
+            1,
+            {"spatial_absorber": SpatialAbsorber()},
+        ),
+        "cartesian temporal in-stage": ("cartesian", None, IN_STAGE_START, temporal),
+        "plane wave temporal in-stage": ("plane_wave", None, IN_STAGE_START, temporal),
+        "plane wave temporal split": (
+            "plane_wave",
+            None,
+            SPLIT_START,
+            temporal | {"absorber_scheme": "split_step"},
+        ),
+    }[name]
+    return _assembled_with(kind, space, steps=start, schedule=None, **changes)
+
+
+OTHER_ADAPTIVE = [
+    pytest.param("line collar", id="line collar", marks=pytest.mark.medium),
+    pytest.param(
+        "cartesian temporal in-stage",
+        id="cartesian temporal in-stage",
+        marks=pytest.mark.medium,
+    ),
+    pytest.param(
+        "plane wave temporal in-stage",
+        id="plane wave temporal in-stage",
+        marks=pytest.mark.medium,
+    ),
+    pytest.param("plane wave temporal split", id="plane wave temporal split"),
+]
+"""The adaptive marches beside the line's temporal ones: the node collar alone on
+:data:`~backends.crystal_cases.COLLAR_LINE` from ``L`` (two steps rejected); the
+temporal absorber in-stage on the 16 x 8 plane and on the plane wave from ``L / 30``
+(two rejected each; from ``L`` the plane wave's first norm bound is 1.2e249 of its
+norm); and split on the plane wave from ``L / 24`` (one rejected; from ``L`` its first
+norm bound is 2.4e244 of its norm, from ``L / 30`` none is rejected). Each test,
+assembly included, took 1.3 s (the collar), 9.4 s (the plane), 1.6 s and 0.8 s (the
+plane wave's) on one process: all but the last are medium."""
+
+
+@pytest.mark.parametrize("name", OTHER_ADAPTIVE)
+def test_another_adaptive_absorber_march_is_the_reference_s(name: str, record_property):
+    """A node collar, a plane and the plane wave, each on an adaptive march.
+
+    Each march's first steps are rejected; :func:`check_adaptive_march` holds it.
+    """
+    problem, request = _other_adaptive(name)
+    lowered = _lowered(problem, request)
+    # Premises: the absorber the march names, under its scheme.
+    split = name.endswith("split")
+    temporal = name != "line collar"
+    assert crystal_rows.split_absorber(problem) is split
+    assert crystal_rows.in_stage_absorber(problem) is not split
+    assert lowered.crystal.temporal_in_stage is (temporal and not split)
+    assert (problem.responses.temporal_absorber is not None) is temporal
+    assert (
+        lowered.crystal.node_rate.size > 0 and bool(np.any(lowered.crystal.node_rate))
+    ) is (name == "line collar")
+    assert crystal_rows.transverse_shape(problem) == {
+        "line collar": (32, 1),
+        "cartesian temporal in-stage": (16, 8),
+    }.get(name, (1, 1))
     check_adaptive_march(problem, request, record_property)
 
 
