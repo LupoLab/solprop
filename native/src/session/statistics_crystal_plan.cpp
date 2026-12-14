@@ -21,6 +21,7 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 // solprop's NumPy's rounding: no contraction (CMake), and GCC kept from inlining this
@@ -229,10 +230,13 @@ std::vector<double> on_axis_spectrum(const Plan& plan,
     node's slot 1 (`max_t K I`, W/m^2), NaN where any is (NumPy's `max`), over every
     node, never the brightest-fluence node's alone. */
 double node_peak(const CrystalRows<double>& partials) {
-  std::vector<double> peaks(partials.rows);
-  for (std::size_t node = 0; node < partials.rows; ++node)
-    peaks[node] = partials.values[3 * node + 1];
-  return row_max(peaks);
+  double best = partials.values.at(1);
+  for (std::size_t node = 0; node < partials.rows; ++node) {
+    const double peak = partials.values[3 * node + 1];
+    if (std::isnan(peak) || peak > best)
+      best = peak;
+  }
+  return best;
 }
 
 /** `beam_radius`' and `fwhm_r`'s three widths (second moment, 1/e^2, FWHM; m) from the
@@ -247,6 +251,13 @@ double node_peak(const CrystalRows<double>& partials) {
 std::array<double, 3> fluence_widths(GeneralState& state, const Plan& plan,
                                      const CrystalRows<double>& partials) {
   const std::size_t n_nodes = plan.n_nodes;
+  // A plan reaches here unvalidated through the test seams: the rule's kind and axes
+  // checked before the host code reads them.
+  if ((plan.widths != Widths::line && plan.widths != Widths::plane) ||
+      plan.width_x.size() < 2 ||
+      (plan.widths == Widths::plane && plan.width_y.size() < 2))
+    refuse("the fluence widths (beam_radius, fwhm_r) on the crystal route take a line "
+           "or a plane rule with two samples on each axis at least");
   if (partials.rows != n_nodes || partials.values.size() != 3 * n_nodes)
     refuse<std::logic_error>("the crystal route's node partials hold ", partials.rows,
                              " rows, not the plan's ", n_nodes, " nodes");
@@ -266,6 +277,19 @@ std::array<double, 3> fluence_widths(GeneralState& state, const Plan& plan,
   block[n_nodes] = std::numeric_limits<double>::quiet_NaN();
   block[n_nodes + 1] = size;
   return widths::of_block(plan, block);
+}
+
+/** The plan's statistics as solprop's refusal lists them: `['energy', 'fwhm_r']`. */
+std::string asked_names(const Plan& plan) {
+  std::string names = "[";
+  for (const Stat stat : plan.outputs) {
+    if (names.size() > 1)
+      names += ", ";
+    names += '\'';
+    names += statistic_name(stat);
+    names += '\'';
+  }
+  return names + ']';
 }
 
 } // namespace
@@ -288,6 +312,17 @@ std::vector<double> evaluate_crystal(GeneralState& state, const Plan& plan) {
            plan.bin_weights.size(), " bin weights' count");
   // The state holds the weights to its own bins.
   state.crystal_weights(plan.intensity_factor, plan.bin_weights);
+  // A state holding a value that is not finite is refused before any statistic reads
+  // it, whatever the plan asks, as solprop refuses it (`BackendError`). The carrier is
+  // the energy, `K sum_c w_c sum_b w_b |a|^2` over every sample (finite weights; a
+  // zero weight times NaN or inf is NaN): not finite exactly where a sample is not,
+  // or where `|a|^2` overflows past 1e154. One reduction over the state, which
+  // `energy` then reads.
+  const double energy = state.crystal_energy();
+  if (!std::isfinite(energy))
+    refuse<BackendRefusal>("statistics ", asked_names(plan),
+                           " on the crystal route need a finite state, and this one "
+                           "holds a value that is not finite");
   std::vector<double> packed;
   std::optional<CrystalSums> sums;
   // Each part's reading, formed once a plan and read by each of its statistics.
@@ -302,7 +337,7 @@ std::vector<double> evaluate_crystal(GeneralState& state, const Plan& plan) {
     std::vector<double> values;
     switch (stat) {
     case Stat::energy:
-      values = {state.crystal_energy()};
+      values = {energy};
       break;
     case Stat::analytic_flux:
       values = {state.crystal_analytic_flux()};

@@ -495,18 +495,14 @@ def test_a_level_bound_while_a_session_runs_warns_where_mask_shares_is_asked(
 @pytest.mark.parametrize("backend_class", BACKENDS)
 def test_a_non_finite_state_raises_backend_error_on_both_backends(backend_class: type):
     """A launch carrying NaN: the launch plane's ``mask_shares`` raises
-    ``BackendError`` on both backends, the reference refusing the state before its
-    reductions, native its class sums, which are not finite."""
+    ``BackendError`` on both backends, each refusing the state before its reductions,
+    with solprop's text."""
     built, request = _off_mask(("mask_shares",))
     state = np.array(remaining.off_mask_state())
     # At the state's largest sample, which is active and loaded as given.
     state.flat[int(np.argmax(np.abs(state)))] = complex(math.nan, 0.0)
     backend = _bound(backend_class, built, request, None)
-    expected = (
-        "mask diagnostic is not finite"
-        if backend_class is NativeBackend
-        else "need a finite state"
-    )
+    expected = "need a finite state"
     try:
         with (
             pytest.raises(BackendError, match=expected),

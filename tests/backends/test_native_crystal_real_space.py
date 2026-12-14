@@ -36,7 +36,7 @@ from backends import crystal_statistics_rows as rows
 from backends.crystal_cases import GRID, LENGTH, make_crystal_problem
 from bounds import gamma
 from parity_ladder import DETECTION, Built, Row
-from sessions.runs import load_native, run, saved
+from sessions.runs import launched, load_native, run, saved
 from solprop.backends.numpy_ref import NumpyRefBackend
 from solprop.backends.spatial import fluence_budget, signed_fluence_widths
 from solprop.constants import EPS0, C
@@ -502,13 +502,42 @@ def _wrapped_state(built: Built) -> np.ndarray:
     return launch * shift[:, None, None]
 
 
+def _second_moment_bound(built: Built, fluence: np.ndarray, moved: float) -> float:
+    """The second moment's bound alone, m: the first part of
+    ``crystal_remaining_rows.width_bounds``, term for term (that function also bounds
+    the threshold radii, and refuses a profile with no crossing, which a state whose
+    widths are NaN has)."""
+    geometry = built.problem.transform.geometry
+    assert geometry is not None
+    x, y = (np.asarray(axis, float) for axis in geometry.axes)
+    maximum = float(fluence.max())
+    assert maximum > 0.0
+    d = moved / maximum
+    s = (fluence / maximum).reshape(y.size, x.size)
+    total = float(s.sum())
+    line = y.size == 1
+    cx = float(np.sum(s.sum(axis=0) * x) / total)
+    cy = float(y[0]) if line else float(np.sum(s.sum(axis=1) * y) / total)
+    distance = np.hypot(x[None, :] - cx, 0.0 if line else y[:, None] - cy)
+    shift = d * float(np.sum(distance)) / (total - d * s.size)
+    m2 = float(np.sum(s * distance**2))
+    a = d * float(np.sum((distance + shift) ** 2)) / m2
+    b = d * s.size / total
+    assert a < 1.0
+    assert b < 1.0
+    second = float(cartesian_fluence_widths(x, y, fluence)[0])
+    return second * max(
+        math.sqrt((1.0 + a) / (1.0 - b)) - 1.0, 1.0 - math.sqrt((1.0 - a) / (1.0 + b))
+    )
+
+
 @pytest.mark.medium
 def test_a_width_that_is_nan_on_the_reference_is_nan_on_native():
     """Where the reference's widths are NaN, native's are, entry by entry: on the line,
     a beam wrapped round the window's edges (``_wrapped_state``: ``(second, nan,
-    nan)``, premise asserted on the reference; ``width_bounds`` takes no state
-    without a crossing, so the finite entry's value is the rows' to hold); and a
-    zero state (no fluence: three NaN)."""
+    nan)``, premise asserted on the reference), its finite second moment within the
+    second moment's own bound (``_second_moment_bound``); and a zero state (no
+    fluence: three NaN)."""
     built = _built_nodes(LINE)
     state = _wrapped_state(built)
     reference = remaining.real_space(built, state)
@@ -518,6 +547,11 @@ def test_a_width_that_is_nan_on_the_reference_is_nan_on_native():
     found, _ = _native_nodes(built, state, WIDTHS)
     ours = np.concatenate([found["beam_radius"], found["fwhm_r"]])
     assert np.array_equal(np.isnan(ours), np.isnan(expected))
+    real = remaining.real_bounds(built, state, 0.0)
+    assert real.fluence is not None
+    bound = _second_moment_bound(built, real.fluence, real.moved)
+    assert bound < 1e-6 * expected[0]
+    assert abs(ours[0] - expected[0]) <= bound
     zero = np.zeros_like(state)
     found, _ = _native_nodes(built, zero, WIDTHS)
     zero_reference = remaining.real_space(built, zero)
@@ -621,7 +655,7 @@ def test_the_fourth_volume_is_held_only_when_planned(names: tuple[str, ...]):
             native.bind_crystal_statistics(mask_warning=None)
             run(native, problem, asked)
             ledger = native._workspace.diagnostics()["memory_ledger"]
-            chunk = _testing.crystal_monitor_plans(native._workspace)["chunk"] // 2
+            chunk = min(native.node_chunk, n_nodes)
         finally:
             native.close()
         real_space = 16 * n_omega * n_nodes + 8 * chunk * n_t if planned else 0
@@ -671,3 +705,89 @@ def test_asking_for_the_node_statistics_changes_no_field_bit(monkeypatch):
     assert len(fields[0]) == len(fields[1]) >= 1
     for ours, theirs in zip(*fields, strict=True):
         assert np.array_equal(ours.view(np.uint64), theirs.view(np.uint64))
+
+
+# -- refusals in a run -----------------------------------------------------------------
+
+FINITE_GROUPS = (
+    "energy",
+    "peak_power_total",
+    "on_axis_intensity",
+    "peak_intensity",
+    "beam_radius",
+    "mask_shares",
+)
+"""One statistic of each group: the whole plane, the time domain, the axis, the nodes,
+the widths and the mask."""
+
+BACKENDS = [
+    pytest.param(NumpyRefBackend, id="numpy_ref"),
+    pytest.param(NativeBackend, id="native"),
+]
+
+
+def _bound(backend_class: type, built: Built, names: tuple[str, ...]) -> Any:
+    """`backend_class` on `built`'s problem asking for `names`, its mask level bound."""
+    request = built.run_request.for_run(stats=StatsSpec(names=names))
+    backend = backend_class(
+        built.problem, request, grid=built.grid, options=built.options
+    )
+    backend.bind_crystal_statistics(mask_warning=None)
+    return backend, request
+
+
+@pytest.mark.parametrize("backend_class", BACKENDS)
+@pytest.mark.parametrize("name", FINITE_GROUPS)
+def test_a_state_that_is_not_finite_is_refused_for_any_statistic(
+    backend_class: type, name: str
+):
+    """A launch carrying NaN at its largest sample (active, loaded as given): the
+    launch plane's statistic raises ``BackendError`` with solprop's text on both
+    backends, before any reduction meets the NaN, for one statistic of each group."""
+    built = remaining.off_mask_built()
+    state = np.array(remaining.off_mask_state())
+    state.flat[int(np.argmax(np.abs(state)))] = complex(math.nan, 0.0)
+    backend, request = _bound(backend_class, built, (name,))
+    try:
+        with (
+            pytest.raises(BackendError, match=r"need a finite state, and this one"),
+            launched(backend, built.problem, request, field=state),
+        ):
+            pass
+    finally:
+        backend.close()
+
+
+def _two_node_state(built: Built) -> np.ndarray:
+    """The launch's brightest column spectrum at the line's nodes 0 and 1 alone, taken
+    to the columns (the forward transform of the node field) and kept on the sample
+    mask: each node's closure is no longer its field's, and the signed fluence is
+    negative beyond its budget at a node (the reference refuses it: premise of the
+    test that reads it)."""
+    launch = rows.reference_states(built).launch
+    spectrum = launch[int(np.argmax(np.sum(np.abs(launch) ** 2, axis=(1, 2))))]
+    nodes = np.zeros_like(launch)
+    nodes[0] = spectrum
+    nodes[1] = spectrum
+    admitted = np.asarray(remaining.tables_of(built).admitted)
+    return np.fft.fft(nodes, axis=0) * admitted[:, None, :]
+
+
+@pytest.mark.medium
+@pytest.mark.parametrize("backend_class", BACKENDS)
+def test_a_fluence_negative_beyond_its_budget_is_refused_in_a_run(backend_class: type):
+    """On the crystal line, a state whose signed fluence lies below minus its budget at
+    a node: the launch plane's ``beam_radius`` raises ``BackendError`` ("nonnegative
+    fluence profile") on both backends, native through its own crystal evaluation
+    (the block it packs, the budget from the largest magnitude)."""
+    built = _built_nodes(LINE)
+    state = _two_node_state(built)
+    backend, request = _bound(backend_class, built, ("beam_radius",))
+    try:
+        with (
+            pytest.raises(BackendError, match="nonnegative fluence profile"),
+            launched(backend, built.problem, request, field=state),
+        ):
+            pass
+    finally:
+        backend.close()
