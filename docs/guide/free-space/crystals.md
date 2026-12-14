@@ -1243,6 +1243,15 @@ cycle-averaged power, which has no edge in node space. It does not run on an env
 grid. What a live view of a running
 crystal run reads is in [a crystal run's record](../results/output.md#a-crystal-runs-record).
 
+`absorbed_energy` and the fall in `energy` over a run need not agree exactly, on either
+backend: beside the error of the account's integration, a pulse that reaches the edge
+of the time window exchanges a little energy with the windowed nonlinear polarisation,
+at third order in the field. On the run where this was measured, a line with a
+split-step temporal absorber and its pulse launched onto the window's ramp, the
+difference is 5.8e-8 of the account
+([backend design](../../dev/backends.md#4-native-the-compiled-cpu-and-gpu-backend-a-second-distribution),
+*The account is not an energy balance of the stages*).
+
 No reader forms the real-space field $E(x, y, t)$ of a crystal file:
 `laboratory_field` returns $\mathbf E_c=F_E\,a_c$ per transverse column, and the
 record's synthesis recipe ([a crystal run's record](../results/output.md#a-crystal-runs-record))

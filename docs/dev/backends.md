@@ -2109,8 +2109,14 @@ modal stage.
   `NativeBackend.metadata()` reports the account as `absorbed_energy` in the
   reference's keys (`node_collar`, `temporal`, `mask_after_split`, `start_powers`,
   `interpolated`), with `interpolated` always `False`, exactly when the last started
-  run kept it; the reference also reports zeros before any run. A timing probe's
-  reload starts the account again, so the record is read before one.
+  run kept it. Before any run native reports no such record, where the reference
+  reports zeros; the driver strips the key from a run's opening record on both. A
+  timing probe's reload starts the account again, so the record is read before one.
+- *The transform providers in `metadata()`.* On the line and the Cartesian grid
+  `synthesis_provider` and `projection_provider` read `"kokkos-fft"`, the crystal
+  source's own transverse plans. The plane wave's one node plans no transverse
+  transform, and there native reports neither key
+  (`NativeBackend._node_transform_providers`); every other route reports both.
 - *Where the hooks sit in a step.* All run on the host between kernels, each behind one
   test, and none runs for a rejected trial: the finish is the accept on native.
   1. The load (`set_initial`) starts the account at zero from the loaded state's
@@ -2159,11 +2165,13 @@ modal stage.
   non-symmetric tensor's included, and a quartic one remains; with χ⁽²⁾ and the Kerr term off it is zero to rounding. At the row's own
   launch it is 5.8e-8 of the account. The split of the cubic part between
   the window and the tensor is read from that one substitution, not evaluated term by
-  term. So a test closes the account against `E(launch) - E(end)` only with this
-  allowance, measured on its row and asserted as a premise
-  (`test_the_account_s_removal_is_native_s_own_energy_loss`), and a run's
-  `absorbed_energy` is not expected to equal its loss of `energy` more closely than
-  that.
+  term. So a test closes the account against `E(launch) - E(end)` only with an
+  allowance (`test_the_account_s_removal_is_native_s_own_energy_loss`, at `s` = 1e-2):
+  a margin of two times the cubic coefficient measured on its row, 1.52e-16 J/m, times
+  `s^3`, plus the rounding of the energies. Its premise, asserted on the reference
+  with the same margin, is that the reference's own change at that launch is positive
+  and at most the allowance. A run's `absorbed_energy` is not expected to equal its
+  loss of `energy` more closely than this change.
 - The checks (`require_crystal`, `require_crystal_features`) are an allow-list that
   names each refused field and its value. `require_crystal_absorbers` holds the node
   rate and the temporal rates finite and not negative, refuses a collar on the plane
@@ -2186,15 +2194,22 @@ modal stage.
   `refuse_crystal_statistics`, `refuse_crystal_monitor` for a transverse edge). The
   driver refuses earlier and in the user's terms (`driver.routes.crystal.native_refusal`,
   §9); a test holds its list of statistics equal to the adapter's.
-- Thirty-nine rows of the parity catalogue (`tests/backends/crystal_rows.py`) hold it to
-  `numpy_ref`. Twenty are at one linear application, one evaluation, one step and
-  eight steps. Nineteen absorber rows hold the in-stage term at one derivative, and both
-  schemes at one step and over their schedules, with rows whose mask differs from the
-  band and a row of unequal steps. Seventeen statistics rows
-  (`tests/backends/crystal_statistics_rows.py`) hold the statistics, the monitor and the
-  account to `numpy_ref` at the launch and after the steps, each statistic within a
-  bound derived from its rung's field bound; two of them are built through the driver
-  and compared over a run and at its last plane as well.
+- Fifty-six rows of the parity catalogue hold it to `numpy_ref`
+  (`tests/capability_routes.py`). Thirty-nine are field rows
+  (`tests/backends/crystal_rows.py`): twenty at one linear application, one
+  evaluation, one step and eight steps, and nineteen absorber rows that hold the
+  in-stage term at one derivative, and both schemes at one step and over their
+  schedules, with rows whose mask differs from the band and a row of unequal steps.
+  Seventeen are statistics rows (`tests/backends/crystal_statistics_rows.py`), each
+  asking all its statistics at once: they hold the whole-plane statistics, the analytic
+  flux and the account to `numpy_ref` at the launch and after the steps, each statistic
+  within a bound derived from its rung's field bound. Two of the seventeen are built
+  through the driver and compared over a run and at its last plane as well, with the
+  driver's boundary monitor bound. The catalogue's march binds no monitor on the
+  other fifteen; the monitor's power, readings, split sums, occupancy and record are
+  held by the route's own tests (`tests/backends/test_native_crystal_monitor.py`), one
+  of which marches adaptively with the statistics, the account and a monitor whose
+  crossing limit binds.
 
 **The dispersive electronic response** (`src/response/dispersive.cpp`, `DispersiveResponse`;
 [SEP 6](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0006-dispersive-nonlinearity.md)) runs on every route
@@ -2462,9 +2477,10 @@ chunk times `48 (n_to/2 + 1) + 24 n_to` B, 0.40 of the reference's field-grid fi
 `n_to` = 512 and 864; and `crystal_tables`, the field map (48 B per sample), the fine
 time window, the crop and gap indices, the absorbers' factors (`8 n_to` B for the
 in-stage temporal factor, `8 n_nodes` B for the collar's, `8 n_t` B each for the split's
-rate and factor), the pass's views alone. The host copy of the column weights, the one
-crystal array kept after upload, is counted with the problem's other host copies in
-`host_problem_arrays`. The mask is a row of `masks`.
+rate and factor), the pass's views alone. Five crystal arrays stay on the host after
+upload, the column weights and the four tables the statistics read there (`q`, the
+product box, the spectral rate and the transverse rate); they are counted with the
+problem's other host copies in `host_problem_arrays`. The mask is a row of `masks`.
 `crystal_absorber` is the two branch volumes the absorbers work on, 32 B per sample with
 the scratch's padding, allocated with a node collar, an in-stage temporal absorber or a
 split step; `crystal_split_rows` is the split's node rows, `2 chunk (16 (n_t/2 + 1) +
@@ -2478,8 +2494,10 @@ monitor's node rows and power, `32 chunk n_t + 8 n_t` B, allocated and planned a
 on every crystal problem (a run's plan reaches the workspace too late to plan a
 transform), and `32 n_t` B more for the monitor's weights from the first bind. The
 workspace's own copies of the rates are in `absorber_rates`. Native has no
-`crystal_projection` row, and it allocates neither the workspace's
-temporal rows nor its statistics rows nor the free route's gap index on the route. The
+`crystal_projection` row. On the route it allocates neither the workspace's temporal
+rows, nor the rows the other routes' statistics work in (`statistics_spectrum` and
+`statistics_time` read 0 B; the route's own statistics and monitor hold the two rows
+above), nor the free route's gap index. The
 node chunk is still planned by
 `crystal_node_bytes`, so on native it is conservative. On a device each real row plan of
 the pass holds about `96 n_to` B per node more, which only the plan-growth row sees.
