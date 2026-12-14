@@ -6261,7 +6261,11 @@ the wording. Part I is unchanged.
    a general modal reader name gets its own reason.
 8. **Periodic statistics are refused (§6.5).** Nothing routes the between-planes channel
    to the crystal collector; translation refuses a periodic request by name. Wording:
-   "periodic statistics on the crystal route: a later phase".
+   "periodic statistics on the crystal route: a later phase". (Superseded in Phase 3,
+   *The remaining statistics, the default run and the memory check on field grids (CPU)*:
+   the refusal reads "the crystal route takes no periodic statistics
+   (StatsSpec.periodic): its statistics are taken at the planes alone, so give them in
+   StatsSpec.names", followed by the request.)
 9. **A windowed statistic without a window is refused at translation.** The other
    routes refuse it as they collect it; the crystal collector is its own, so the
    refusal sits in the route's statistics check, which assembly and `validate_run` both
@@ -6545,7 +6549,8 @@ behaviour:
   once the session exists, and the session's close forgets it; a test runs a refused
   and a raising run and checks the next one warns at nothing. As first built;
   superseded in Phase 3 (*The remaining statistics, the default run and the memory check on field grids (CPU)*):
-  the level is bound before the session starts, and forgotten if the start fails.
+  the level is bound at the head of the guarded start, before the session is built,
+  and forgotten if the bind or the start fails.
 - `run_problem` bound any stated level beside a crystal record. It now refuses, by
   name and before the session, a level that is not the record's, and an unstated level
   beside a record that states one.
@@ -12630,8 +12635,11 @@ one transverse column at one frequency bin. Faults are named by what they do.
     finite: 8abdce62, c06e4a62;
   - tests alone, of all twenty statistics together and of readings repeated on a
     device: 0c48212f, 21c1c89e.
+  - corrections after the record was first written (*Corrections after this part was first recorded*):
+    ad0c4ed9, 97b400f3, 2923acb4, 85372ae3, 48cc3229, 953283cb.
 - Across f8b1bbf5..21c1c89e, `git diff --stat` gives 73 files, +13821 and −779 lines.
-  This record is of the tree at 21c1c89e, whose source is that of c06e4a62.
+  This record is of the tree at 21c1c89e, whose source is that of c06e4a62, but
+  where a statement is marked as of the corrections, whose tree is 953283cb.
 
 ##### Delivered
 
@@ -12651,8 +12659,11 @@ one transverse column at one frequency bin. Faults are named by what they do.
   - A window's gate is half-open on the stored frequencies, $lo\le\omega<hi$.
   - Passes over the state a reading: two for the total alone, four for `peak_power`,
     six for both, and four more a window.
-  - A row no bind planned reads NaN, not zero. A bind of other window edges than the
-    first bind's is refused. A NaN in a row is its maximum.
+  - A row no bind planned reads NaN, not zero. A NaN in a row is its maximum. As
+    first built, a bind of other window edges than the workspace's first was
+    refused; since the corrections a run's start forgets the windows and the rows of
+    the start before, and only two plans of one start that ask other windows are
+    refused (*Corrections after this part was first recorded*).
 - **The on-axis statistics** (`native/src/general/realspace_crystal.inc`).
   - Four rows over frequency, $E_x$, $E_y$, $Z_0H_y$ and $-Z_0H_x$ at $x=y=0$: the
     columns contracted with the lowered on-axis weights,
@@ -12682,7 +12693,9 @@ one transverse column at one frequency bin. Faults are named by what they do.
     warns once a run, at the first plane whose off/on ratio exceeds the level. A
     diagnostic that is not finite is a `BackendError`.
   - The driver binds the level before the session starts, and forgets it if the start
-    fails (`forget_crystal_statistics()`, public on both backends). A level bound
+    fails (`forget_crystal_statistics()`, public on both backends); since the
+    corrections the bind is the first statement of the guarded start, so a bind that
+    fails is forgotten too. A level bound
     while a session runs whose plan lacks `mask_shares` is refused.
 - **Admission.** Native admits every name of the route. The driver's list of the
   eleven and its list of the nine that waited are removed, and the native sources
@@ -12761,7 +12774,8 @@ yet confirmed, and is to be re-worked if required.
    on-axis value. It agrees with `on_axis_intensity` and `peak_power_total` within the
    sum of their bounds, not to the bit.
 5. **A row no bind planned reads NaN**, where a refusal would have needed an accessor
-   on the shared state. No start reaches such a row.
+   on the shared state. No start reaches such a row; since the corrections a NaN that
+   were delivered from one is refused as a value that is not finite.
 6. **The comparison holds each element of `mask_shares`, and of any statistic whose
    elements differ in scale, to its own bound.** The comparison's ladder takes bounds
    per element where a rule gives them, and compares as before where it gives none.
@@ -12809,8 +12823,10 @@ not corrected for them here; they are recorded as found.
    the C++ tests with the fix, on an NVIDIA A40, passed that test. The free route runs
    the same function: its widths, compared before and after, are byte-identical.
 3. **Native read a state that is not finite without a refusal**, for every name but
-   `mask_shares`, where the reference refuses it. Fixed at c06e4a62. Left: a state
-   that is finite and whose statistic overflows is not refused by name.
+   `mask_shares`, where the reference refuses it. Fixed at c06e4a62. Left then: a
+   state that is finite and whose statistic overflows was not refused by name. Since
+   the corrections it is, with the reference's text, and the refusal of the state
+   carries the reference's text too (*Corrections after this part was first recorded*).
 4. **The level reached native's warning only with `mask_shares` asked**, as first
    built (choice 3).
 5. **The launch rung on the finely sampled plane sits at 0.152 of its bound.** It is
@@ -13215,6 +13231,13 @@ reference at the statistic the planting moves.
 | The scratch not rewritten by the next stage after a node pass | `test_asking_for_the_node_statistics_changes_no_field_bit` |
 | The route falling back to `numpy_ref` for a backend left at `"auto"` | the three cases of `test_an_unnamed_backend_is_refused_by_name_for_what_native_lacks` for a backend left at `"auto"` |
 
+The tests are named as they stood when the faults were planted. The corrections
+renamed the first two, `ANaNInARowIsItsMaximumAndIsRefused` and
+`ARowNoBindPlannedReadsNaNAndIsRefused`, and replaced the third by
+`AStartFixesItsWindowsAndTheNextStartBindsItsOwn`, since a later start's other
+windows are now accepted and only another plan's of the same start refused. No fault
+was planted again on the corrected tree.
+
 The last six are the further faults. One of them, the scratch not rewritten by the
 next stage, is the campaign's own reading of what to plant: no buffer the node pass
 writes is read by a stage before the stage rewrites it, so the planting makes the
@@ -13227,7 +13250,9 @@ of c06e4a62: every case bit-identical and every earlier ledger row unchanged. Th
 free route's widths on its comparison grids were byte-identical before and after the
 change to the function that brings a plane's fluence down (*Findings*, 2). The
 route's refusal texts for the twenty-one cases that existed before the one table
-were byte-identical after it.
+were byte-identical after it. On the tree of the corrections the 38 cases were again
+bit-identical with every earlier ledger row unchanged, and the free route's widths
+identical.
 
 **Shared files touched.** The kernels are in files of their own
 (`timedomain_crystal.inc`, `realspace_crystal.inc`) and in the crystal source.
@@ -13266,6 +13291,14 @@ were byte-identical after it.
   the branch of the last source changes, whose native sources are those of c06e4a62;
   no GoogleTest run is recorded at the last commit itself. Before the part: 355
   passed and 7 skipped.
+- On the tree of the corrections: GoogleTest on the debug CPU build, 413 passed and
+  7 skipped; the crystal suites under the sanitiser build, 154 passed with no
+  report; the catalogue's 63 crystal rows passed; the native crystal modules, the
+  driver's tests, the memory check's, the registry's and the route's translation
+  tests, 4256 passed and 6 skipped once ten failures were run again and passed
+  (eight after a rebuild, the build's source check having refused a header whose
+  comment was re-flowed after the build; two thread-count tests without coverage
+  tracing).
 - The native crystal modules, the driver's tests and the part of the device test that
   runs on a CPU: 806 passed at c06e4a62.
 - Line and branch coverage of the changed lines under `src/solprop` was 100 % in each
@@ -13319,7 +13352,7 @@ the problem's copy of it 32, 273 in all.
 
 | Row | Holds | Bytes |
 |---|---|---|
-| `crystal_time_domain` (native) | The power rows, the windows' gates and the frequencies on the device | $8n_t(3+2n_{windows})+n_{windows}n_\omega+8n_\omega$ once a bind plans a time-domain statistic, $n_{windows}$ counting the windows of a planned `peak_power_window`; $8n_\omega$ when only a real-space statistic is planned; 0 before any bind |
+| `crystal_time_domain` (native) | The power rows, the windows' gates and the frequencies on the device | $8n_t(3+2n_{windows})+n_{windows}n_\omega+8n_\omega$ once a bind plans a time-domain statistic, $n_{windows}$ counting the windows of a planned `peak_power_window`; $8n_\omega$ when only a real-space statistic is planned; 0 before any bind. Since the corrections, a start that plans no window after one that planned some keeps the earlier gates in the row |
 | `crystal_real_space` (native) | On the axis: the four rows, the power and the weights. At the nodes: the fourth component volume and the chunk's intensity | $64n_\omega+8n_t+16n_{modes}$, and $16n_\omega n_{nodes}+8\,{\rm chunk}\,n_t$ |
 | `crystal_split_transient` (reference) | Under the split scheme, the two arrays an accepted step's finish holds beside the masked state | 64 B per sample on a line or a Cartesian grid; $2\cdot2n_t$ values a column on the plane wave; 0 otherwise |
 
@@ -13340,6 +13373,9 @@ the problem's copy of it 32, 273 in all.
 under `native/include`, and +10749 and −401 lines in 32 files under `tests` and
 `native/tests`. These count every line, comments and blank lines included, and are
 not §6.10's count of lines of code; no count of code lines was made for this part.
+With the corrections, across f8b1bbf5..953283cb: +2897 and −376 lines in 31 files
+under `src/solprop` and `native/src`, +364 and −13 in 4 files under `native/include`,
+and +11154 and −432 lines in 36 files under `tests` and `native/tests`.
 
 ##### Not done and not covered
 
@@ -13359,20 +13395,36 @@ not §6.10's count of lines of code; no count of code lines was made for this pa
     with the two pairs' maxima taken from different nodes, has not been planted on
     native. The form planted takes both maxima at one node and is a smaller fault
     (*Mutants on the finished part*).
-  - A statistic that overflows from a finite state (*Findings*, 3).
+  - Where the two backends still differ on a value that is not finite, all at
+    amplitudes no run reaches or with two faults at once: with two statistics
+    overflowing, the name refused can differ; on the plane wave with
+    `peak_intensity` asked and `peak_power_total` not, the reference can name the
+    total it computed for itself; and a finite state whose energy sum overflows is
+    refused by native as a state, by the reference as a value.
+  - No fault was planted on the tree of the corrections, and the times of its
+    unmarked tests on CI were not measured.
   - A column weight that is not uniform: the mask kernel refuses it, and the route's
     validation admits none.
   - The cost of the nine statistics a reading: counted in passes, not timed.
   - Small errors, as in the earlier parts: the bounds are loose against the
     residuals, most of all the above-band share on a Cartesian grid (*Findings*, 7).
 - **Known and left:**
-  - Two refusals of the mask kernel, of uneven column weights and of a band that is
-    not one interval, raise an argument error and not the backend's refusal.
+  - The comparison's ladder passes a NaN against a NaN, on every route. It is as it
+    was before the part, and the corrections did not change it.
+  - A session is recorded on its backend before the stop signal is attached to it.
+    A failure between the two leaves the record, so the driver's call forgets
+    nothing and the level stays bound to the backend.
+  - `device_build`'s remedy, to reinstall the package, is also printed where the
+    package refused a setting as it loaded.
+  - Two bit comparisons of the earlier absorber tests pin one of the two plan
+    variables, not both through the shared helper.
   - The frequency step of `on_axis_spectrum` is read from the grid's first two
     frequencies; a test asserts the grid is uniform.
   - The six rows are in the medium tier on timings taken on a quiet machine once.
 - **Not run:** Linux and Windows CPU builds and a HIP build of these commits, which
-  run on CI.
+  run on CI. As of this record, the corrections have not been compiled with GCC or
+  for CUDA, and the device test of repeated readings, whose bound on the on-axis
+  power the corrections changed, has not run on a device with that bound.
 
 ##### What later parts inherit
 
@@ -13397,6 +13449,69 @@ not §6.10's count of lines of code; no count of code lines was made for this pa
 4. Is the timing of the two late refusals, at the run's start, accepted (choices 1
    and 2 of the build)? The device build's could be made at construction.
 5. Is `"auto"` resolving to native with no fallback on this route confirmed?
+
+##### Corrections after this part was first recorded
+
+A reading of the whole part after its record found defects of state handling, of
+error texts and classes, of leftovers and of test strength. Six commits correct
+them (ad0c4ed9 to 953283cb), by Opus 5.5 (AI), each with its test where it changes
+behaviour. No value of a statistic changed. A second reading, of those commits, read
+the code and ran one probe; it built nothing, so the test results here are the
+corrections' own (*Counts and checks*).
+
+- **A later run on one native backend takes its own windows and statistics.** The
+  time-domain part kept the first bind's windows and rows for the workspace's life,
+  so a second run with other energy windows was refused and one with fewer
+  statistics formed rows it did not need. A run's start now forgets them and its
+  binds set its own; the reference already behaved so. Two plans of one start that
+  ask `peak_power_window` over different windows are refused, as the backend's
+  error. A test runs three runs in turn on one backend, on each backend, and holds
+  each to a fresh backend's bits and, on native, to its own count of passes. The
+  other parts needed nothing: they hold views and a counter, and form a reading only
+  for a statistic the plan in hand asks.
+- **A state that is not finite is refused on native with the reference's text and
+  class**: "statistics [the names asked] on the plane-wave crystal (or line crystal,
+  or Cartesian crystal) route need a finite state, and this one holds a value that
+  is not finite". It names only the statistics asked, not the `mask_shares` a
+  warning level adds. With no name asked no such check is made on either backend,
+  and the mask diagnostic refuses with its own text.
+- **A delivered value that is not finite is refused on native by name**, "the
+  crystal statistic {name} is not finite at this plane", as the reference refuses
+  it: one host pass over the delivered values a reading. A NaN of `beam_radius` or
+  `fwhm_r` where the fluence defines no width, and a `+inf` of `mask_shares` where
+  nothing is on the mask, remain delivered values on both backends: a zero state on
+  the line gives the widths as NaN on both, through a session, with no refusal.
+- **The mask kernel's refusals of uneven column weights and of a band that is not
+  one interval raise the backend's error**, where they raised an argument error. Its
+  check of the grid's extents stays an argument error: no request reaches it.
+- **The level is bound inside the guarded start**, in the run loop and the scan's
+  launch statistics, so that a bind that fails, or an interrupt between the bind and
+  the start, leaves no level behind. While a session runs on a backend,
+  `forget_crystal_statistics()` forgets nothing: a second session that fails to
+  start beside it leaves the first's binding, and the session's close forgets it.
+- **An installed native package that does not load is reported by the registry**:
+  `device_build` raises `BackendError`, "solprop-native did not load: …", with the
+  remedy and the first error as its cause, where the import's own error escaped
+  from the memory check. Where native is not installed nothing changed.
+- **The memory refusal says more.** With the backend left at `"auto"` it says that
+  `"auto"` resolves to native and gives the reference's bound beside the remedy; for
+  settings assigned to a built simulation it says that the assigned settings are
+  refused and that the simulation can keep those it holds. The refusal of periodic
+  statistics now says where to give them (`StatsSpec.names`).
+- **Removed:** the helper that refused a statistic whose kernel was not yet built,
+  with its wording, since every kernel is built; and one of two bindings of the
+  device's free memory, `_core.device_free_bytes`, `_core.available_device_memory`
+  being the one that stays. The tests' copies of the helper that pins the transform
+  plans for a bit comparison became one.
+- **Tests added besides those above.** One fast, unmarked test a group (time
+  domain, on axis, node peak, widths) that holds the launch value to the
+  reference's within the row's bound, with the bound positive and the expected
+  value not all zero: until then eight of the nine statistics were compared with
+  the reference in the medium tier alone. The widths' case takes 1.1 to 1.2 s under pytest. The line
+  driver's statistics row joins the test of all twenty together, which now compares
+  them through a run and at its last plane as well.
+- The absorbed-energy account is now bound after the time-domain and real-space
+  parts at a start; no value depends on the order.
 
 ## Part III — History
 
@@ -13777,6 +13892,7 @@ not §6.10's count of lines of code; no count of code lines was made for this pa
   backend left at `"auto"`, and the memory check for the backend's march and for
   device memory. A resume on native with the account, the weighted controller, the
   low-storage march, the lattice and the device qualification are still to come.
+  The fourth part's record carries the corrections made after it was first written.
   Part I is not changed. Recorded by Claude (Fable 5.2), an AI.
 
 ### AI review — 2026-12-01
