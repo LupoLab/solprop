@@ -6,12 +6,12 @@
 
 Native admits a crystal statistic through one table, ``statistics::crystal_statistics``
 (``statistics_plan.hpp``), which its plan's checks, its widths, its evaluation and a
-run's start all read. The adapter lowers the names of its three tuples
+run's start all read. The adapter lowers the names of its six tuples
 (``ADMITTED_CRYSTAL_STATISTICS``), and the driver admits the catalogue's set
 (``CRYSTAL_STATISTICS``), all of which native runs. The table and the two sets name the
 same statistics. In the sources, no other group of brackets holds three names that
-only a list of the route's statistics would hold together: one of each of the
-adapter's three groups, or one each of the time-domain, real-space and mask
+only a list of the route's statistics would hold together: one of each of three of
+the adapter's groups, or one each of the time-domain, real-space and mask
 statistics.
 """
 
@@ -32,9 +32,9 @@ SUFFIXES = frozenset({".py", ".pyi", ".cpp", ".hpp", ".h", ".inc"})
 """The source files read."""
 
 MARKERS = ("branch_spectrum", "analytic_flux", "absorbed_energy")
-"""One name of each of the adapter's three groups (the whole-plane sums, the boundary
-monitor's, the account's): a group of brackets holding all three is a list of the
-route's statistics, and no tuple of the adapter's partition holds more than one."""
+"""One name of each of three of the adapter's groups (the whole-plane sums, the
+boundary monitor's, the account's): a group of brackets holding all three is a list of
+the route's statistics, and no tuple of the adapter's partition holds more than one."""
 
 EXPECTED = Counter(
     {
@@ -58,16 +58,16 @@ EXPECTED = Counter(
 name the group is enclosed in, with why it may: listed once each, so that a copy added
 beside one of them, or a second group within one of them, is seen."""
 
-WAITING_MARKERS = ("peak_power_total", "on_axis_spectrum", "mask_shares")
+TIME_SPACE_MASK_MARKERS = ("peak_power_total", "on_axis_spectrum", "mask_shares")
 """One name each of the time-domain, real-space and mask statistics: a group holding
 all three lists them."""
 
-WAITING_EXPECTED = Counter(
+TIME_SPACE_MASK_EXPECTED = Counter(
     {
         # The catalogue's set and the catalogue itself.
         ("src/solprop/stats/catalogue.py", "CRYSTAL_STATISTICS"),
         ("src/solprop/stats/catalogue.py", "_catalogue"),
-        # Native's one table, which holds every statistic of the route, built or not.
+        # Native's one table, which holds every statistic of the route.
         (
             "native/include/solprop_native/session/statistics_plan.hpp",
             "crystal_statistics",
@@ -84,7 +84,9 @@ WAITING_EXPECTED = Counter(
 The start's refusal of the statistics outside the route's set
 (``refuse_crystal_statistics``) may hold them too, and is not required."""
 
-PENDING = (("native/src/workspace/workspace.cpp", "refuse_crystal_statistics"),)
+OPTIONAL_HOLDERS = (
+    ("native/src/workspace/workspace.cpp", "refuse_crystal_statistics"),
+)
 """The start's refusal, as the scan names it."""
 
 
@@ -162,10 +164,10 @@ def test_the_plan_s_table_is_the_catalogue_s_set_and_the_two_lists_are_what_is_b
 
 def test_no_second_copy_of_the_set_exists_in_the_sources():
     assert copies(ROOT) == EXPECTED
-    second = copies(ROOT, WAITING_MARKERS)
-    for allowed in PENDING:
+    second = copies(ROOT, TIME_SPACE_MASK_MARKERS)
+    for allowed in OPTIONAL_HOLDERS:
         second.pop(allowed, None)
-    assert second == WAITING_EXPECTED
+    assert second == TIME_SPACE_MASK_EXPECTED
 
 
 def test_a_planted_copy_of_the_set_is_found(tmp_path):
@@ -207,6 +209,6 @@ def test_a_planted_copy_of_the_set_is_found(tmp_path):
             ("native/src/session/planted.cpp", "admitted"): 2,
         }
     )
-    assert copies(tmp_path, WAITING_MARKERS) == Counter(
+    assert copies(tmp_path, TIME_SPACE_MASK_MARKERS) == Counter(
         {("src/solprop/planted.py", "LATER"): 1}
     )

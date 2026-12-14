@@ -1386,11 +1386,11 @@ def test_the_pass_counts_are_zero_before_any_statistic():
     del problem, request
 
 
-def test_the_statistics_bind_binds_without_a_run_and_refuses_what_is_not_built():
+def test_the_statistics_bind_binds_without_a_run_and_refuses_a_width_without_its_rule():
     """``_testing.crystal_bind_statistics`` binds a plan's time-domain and real-space
     parts as a run's start does, with its ``K`` and bin weights: a plan that asks
-    neither binds nothing; one that asks a statistic not built yet is refused by its
-    part's name (the node field's reader is held by the C++ stub test)."""
+    neither binds nothing (no part's bytes in the ledger); one that asks a fluence
+    width without its width rule is refused by name at the bind."""
     _, lowering = _crystal_lowering("line")
     _, _, native = _kind("line")
     workspace = _core.Workspace(native)
@@ -1399,13 +1399,22 @@ def test_the_statistics_bind_binds_without_a_run_and_refuses_what_is_not_built()
             dict(lowering.values, outputs=[statistics.STATISTIC_IDS["energy"]])
         )
         _core._testing.crystal_bind_statistics(workspace, energy)  # pyright: ignore[reportPrivateUsage]
-        waiting = set(CRYSTAL_STATISTICS) - set(statistics.ADMITTED_CRYSTAL_STATISTICS)
-        for name in sorted(waiting - {"mask_shares"}):
-            plan = _core.StatisticsPlan(
-                dict(lowering.values, outputs=[statistics.STATISTIC_IDS[name]])
+        ledger = workspace.diagnostics()["memory_ledger"]
+        assert ledger["crystal_time_domain"] == 0
+        assert ledger["crystal_real_space"] == 0
+        ruleless = _core.StatisticsPlan(
+            dict(
+                lowering.values, outputs=[statistics.STATISTIC_IDS["fwhm_r"]], widths=0
             )
-            with pytest.raises(ValueError, match="is not run on the crystal route"):
-                _core._testing.crystal_bind_statistics(workspace, plan)  # pyright: ignore[reportPrivateUsage]
+        )
+        with pytest.raises(
+            ValueError,
+            match=re.escape(
+                "the fluence widths (beam_radius, fwhm_r) on the crystal route need "
+                "the plan's width rule, and this plan has none"
+            ),
+        ):
+            _core._testing.crystal_bind_statistics(workspace, ruleless)  # pyright: ignore[reportPrivateUsage]
     finally:
         workspace.close()
 

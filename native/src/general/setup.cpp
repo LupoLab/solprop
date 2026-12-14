@@ -1283,11 +1283,6 @@ void GeneralWorkspace::refuse_crystal_part(const std::string_view feature) const
                                     "take the crystal route");
 }
 
-void GeneralWorkspace::refuse_crystal_unbuilt(const std::string_view feature) const {
-  refuse_on_crystal(feature);
-  refuse_crystal_part(feature);
-}
-
 // The mask's pass (solprop SEP 8 section 6.5): the state synthesised into the source's
 // scratch, then the source's class sums with what the workspace holds on the device and
 // the source does not, the sample mask (a row per flat column, both branches the

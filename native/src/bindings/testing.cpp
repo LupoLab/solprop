@@ -1794,8 +1794,7 @@ void bind_testing(nb::module_& testing) {
       },
       "workspace"_a);
   // The crystal route's time-domain, real-space and mask readings of the committed
-  // state (solprop SEP 8 section 6.5), each read from the device's views; refused by
-  // name while their kernels are not built.
+  // state (solprop SEP 8 section 6.5), each read from the device's views.
   testing.def(
       "crystal_pass_counts",
       [](BoundWorkspace& owner) {

@@ -476,10 +476,9 @@ TEST(CrystalChecks, TheStatisticsTablesAreCountedWithTheProblemsHostArrays) {
 }
 
 // The crystal route's statistics plan (solprop SEP 8 section 6.5): the eleven
-// statistics it evaluates, each at its width, the nine of its table whose evaluation is
-// laid and not built, each at its width, and every statistic outside the table refused
-// by its catalogue name, so that no statistic body of another route reads a crystal
-// state.
+// whole-plane statistics, each at its width, the nine time-domain, real-space and mask
+// statistics, each at its width, and every statistic outside the table refused by its
+// catalogue name, so that no statistic body of another route reads a crystal state.
 namespace statistics = native::statistics;
 using statistics::Stat;
 
@@ -556,10 +555,10 @@ TEST(CrystalStatisticsPlan, TheCrystalRouteAdmitsItsStatisticsAtTheirWidths) {
   EXPECT_STREQ(statistics::statistic_name(Stat::analytic_flux), "analytic_flux");
 }
 
-// `validate`'s part only, for the nine of the table whose evaluation is laid and not
-// built: each is admitted (the fluence widths without a width rule too: requiring one
-// is the real-space bind's) and packs its width, on one window and on three
-// (`n_windows` pairs of edges), the window statistic window-major.
+// `validate`'s part only, for the nine time-domain, real-space and mask statistics:
+// each is admitted (the fluence widths without a width rule too: requiring one is the
+// real-space bind's) and packs its width, on one window and on three (`n_windows`
+// pairs of edges), the window statistic window-major.
 TEST(CrystalStatisticsPlan, ValidateAdmitsTheRemainingStatisticsAtTheirWidths) {
   const std::vector<std::pair<Stat, std::size_t>> widths{
       {Stat::peak_power, 2},       {Stat::peak_power_total, 1},

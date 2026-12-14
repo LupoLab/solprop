@@ -919,9 +919,7 @@ def test_the_workspace_refuses_a_run_s_feature_by_name(name: str, monkeypatch):
     plan reaches native. The statistics' entry is not run here: the catalogue refuses
     ``fwhm_t`` before native on every backend, and the adapter lowers no output for
     it; the native plan's check of it is held by the seam's
-    ``test_a_statistic_outside_the_crystal_set_is_refused_by_the_plan`` and a run's
-    start's refusal of a statistic not built by its
-    ``test_each_remaining_statistic_is_refused_by_name_until_built``.
+    ``test_a_statistic_outside_the_crystal_set_is_refused_by_the_plan``.
     """
     problem, request = _plane_wave()
     change, _, native_message = RUN_FEATURES[name]
