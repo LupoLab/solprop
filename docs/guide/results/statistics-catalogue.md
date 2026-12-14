@@ -455,7 +455,9 @@ The native backend evaluates every statistic of the route on a field grid, the r
 default set among them, and each is compared with the reference backend's in the
 backends' parity tests. A crystal run on an envelope grid runs on the reference backend
 alone ([backends](../free-space/crystals.md#backends)). Either backend refuses, by name,
-the route's statistics of a state that holds a value that is not finite.
+the route's statistics of a state that holds a value that is not finite, and a value
+that overflows from a finite state; a width that the fluence does not define is
+delivered as NaN.
 
 It also forms the time-domain statistics from each column's analytic signals of the
 transverse electric and magnetic fields, $\mathbf E=F_Ea$ and $\mathbf H=F_Ha$, with

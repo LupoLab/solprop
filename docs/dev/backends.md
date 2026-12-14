@@ -2078,8 +2078,16 @@ modal stage.
   stored `q`), the energy per column and the energy in band off the mask; the host
   finishes every statistic from one call of them an evaluation, and `energy` alone
   takes its own reduction. A state that holds a value that is not finite is refused
-  before any statistic reads it, as the reference refuses it; the carrier is the
-  energy, one reduction a reading when `energy` is not asked.
+  before any statistic reads it, with the reference's text and class: it lists the
+  names asked and the route's kind (plane-wave, line or Cartesian crystal). The
+  carrier is the energy, one reduction a reading when `energy` is not asked. With no
+  name asked (a warning level alone) no such check is made, and the mask diagnostic
+  refuses the state with its own text. A delivered value that is not finite is refused
+  by name too, "the crystal statistic {name} is not finite at this plane", as the
+  reference refuses it; a width's NaN where the fluence defines none and a mask
+  share's `+inf` where nothing is on the mask are delivered on both backends. A
+  finite state whose energy sum overflows is refused by native as a state, where the
+  reference refuses the values that overflow.
 - *The time-domain statistics* (`general/timedomain_crystal.inc`): `peak_power` (two
   values, one a branch), `peak_power_window` (two a window, window-major) and
   `peak_power_total`. Per chunk of columns a pass packs the analytic signals of a
@@ -2088,14 +2096,18 @@ modal stage.
   coarse samples, transforms them with the monitor's plans and adds
   `±(1/2) sum_c w_c Re(e conj(h))` to a power row: `(3 + 2 n_windows, n_t)` rows in
   W, W/m or W/m² by kind, of which the host takes each row's maximum, a NaN
-  included. The magnetic map
+  included, which is then refused by name as a value that is not finite. The magnetic
+  map
   (`CrystalMagneticMap`) reads the axial root `k_z = -Im D + beta1 omega` on the mask
   and `inverse_mu0 / omega`, from the lowered `beta1` and `inverse_mu0`
   ([kernel-contract.md §2](kernel-contract.md)). The peak is taken after the column
   sum, and `peak_power_total` is the flux of the summed field, not the sum of the
   branches' peaks. A plan with the total alone costs two transform passes a reading,
-  `peak_power` four, both six, and each window four more. A row no bind planned reads
-  NaN, and a later bind with other window edges is refused.
+  `peak_power` four, both six, and each window four more. A run's start
+  forgets the rows and the windows of the start before, and its binds set its own, so
+  a later run on one backend takes other windows or fewer statistics as the reference
+  does; two plans of one start that ask `peak_power_window` over different windows
+  are refused. A row no bind of the start planned reads NaN.
 - *The real-space statistics* (`general/realspace_crystal.inc`). `on_axis_intensity`
   and `on_axis_spectrum` sum the columns with the lowered `on_axis` weights (the phase
   of each column at `x = y = 0`, unconjugated; exactly 1 on the plane wave) into four
@@ -2125,10 +2137,12 @@ modal stage.
   diagnostic at every observed plane, the launch of a fresh run included, whether or
   not `mask_shares` is planned, and warns once a run at the first plane whose off-mask
   ratio exceeds it; a diagnostic that is not finite is a `BackendError`. The driver
-  binds before the session starts (`driver/run.py`, and the scan's launch statistics)
-  and calls `forget_crystal_statistics()`, public on both backends, when the start
+  binds at the head of the guarded start, before the session is built
+  (`driver/run.py`, and the scan's launch statistics), and calls
+  `forget_crystal_statistics()`, public on both backends, when the bind or the start
   fails, so that a refused run leaves no level behind; the session's close forgets it
-  too. A level bound while a session runs whose plan lacks `mask_shares` is refused.
+  too. While a session runs on the backend the binding is that session's, and the
+  call forgets nothing. A level bound while a session runs whose plan lacks `mask_shares` is refused.
 - *The boundary monitor* (`general/monitor_crystal.inc`). The power is the reference's
   `crystal_monitor_power`: per node chunk of modes, the one-sided spectrum of both
   branches on the mask, times `f_b / n_t` (`f_b` = 1 at bins 0 and `n_omega - 1`, 2
@@ -2554,7 +2568,7 @@ half is the 273 B alone. The device's half is native's own
 (`solprop_native/_memory.py`): `crystal_device_bytes` counts the march, the scratch
 and the tables, 576 B per sample under a seven-stage pair, and the node rows at the
 run's node chunk, and `crystal_device_refusal` compares it with
-`_core.device_free_bytes()` before the backend builds its workspace, on a device build
+`_core.available_device_memory()` (no figure read as zero) before the backend builds its workspace, on a device build
 only. Both leave out alignment, plans, statistics and transients, so neither refuses a
 run that would fit. Measured on a 64-column line and a 37 × 42 grid at 129 bins, a
 reference run's traced peak was 2.39 to 2.84 times its bound and a native run held
@@ -2590,7 +2604,9 @@ transform), and `32 n_t` B more for the monitor's weights from the first bind.
 `8 n_t (3 + 2 n_windows) + n_windows n_omega + 8 n_omega` B once a bind plans one of
 them (`n_windows` counts the windows of a planned `peak_power_window`), the
 `8 n_omega` B of frequencies alone when only a real-space statistic is planned, and 0
-before any bind. `crystal_real_space` is the real-space statistics'
+before any bind. The gates are made again only when their size changes, so a start
+that plans no window after one that planned some keeps the earlier gates in the row.
+`crystal_real_space` is the real-space statistics'
 views: for an on-axis statistic the four rows, the power and the weights,
 `64 n_omega + 8 n_t + 16 n_modes` B, and for a node statistic the fourth component
 volume and the chunk's intensity, `16 n_omega n_nodes + 8 chunk n_t` B. A node

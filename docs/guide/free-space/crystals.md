@@ -1084,9 +1084,12 @@ A pair of `s` stages holds `32 (s + 2)` B per sample of registers on `numpy_ref`
 Construction refuses, by name, a run whose bound exceeds the machine's memory limit (the
 least of the physical memory, the control group's limit and the SLURM allocation). The
 refusal states the backend, the bound, the limit, the number of samples, the two largest
-rows and the part held once translated; a bound equal to the limit is admitted. Settings
+rows and the part held once translated; a bound equal to the limit is admitted. Where
+the backend was left at `"auto"`, it says that `"auto"` resolves to native and gives the
+reference backend's bound beside the remedy of naming `backend="numpy_ref"`. Settings
 assigned to a built simulation are checked again, against the limit construction read,
-since the bound moves with the backend and the integrator. Every row is an array the run
+since the bound moves with the backend and the integrator; that refusal says that the
+assigned settings are refused, and that the simulation can keep the settings it holds. Every row is an array the run
 holds whole at one moment, so the check never refuses a run that would fit. It leaves
 out the transients of the table build and of the steps, the transforms' plans, the
 statistics and the pass's node buffers (on native, those beyond one node); these set the
