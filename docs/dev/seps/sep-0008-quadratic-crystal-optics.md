@@ -781,10 +781,43 @@ Kleinman-symmetric χ⁽²⁾ (§4.1) and for the isotropic Kerr term (§4.10). 
 $\mathbf P$ to be evaluated on the same field $\mathbf E=F_Ea$ that appears in the
 identity.
 
+**The temporal collar on the polarisation.** On a grid with a temporal collar the route
+does not project $\mathbf P$ as it stands. It multiplies the polarisation in time by the
+collar's profile $W(t)$, which is one inside the time window and falls to zero across the
+collar at each end. The identity above holds per sample for whatever polarisation is
+projected, so it holds with $W\mathbf P$ in place of $\mathbf P$. Its sum does not vanish,
+because the premise of the last paragraph fails inside the collar. By Poynting's theorem
+(§4.1, step 3) the energy changes as
+$dU/dz=-\int dA\,dt\,\mathbf E\cdot\partial_t(W\mathbf P)$. With
+$\mathbf E\cdot\mathbf P^{(2)}=3V_3$ and
+$\mathbf E\cdot\partial_t\mathbf P^{(2)}=2\,\partial_tV_3$ (§4.1), the integrand is
+$3\,\tfrac{dW}{dt}V_3+2W\,\partial_tV_3$, and one integration by parts over the time grid,
+which is periodic, leaves
+
+$$
+\frac{dU}{dz}=-\int dA\,dt\,\frac{dW}{dt}\,V_3(\mathbf E).
+$$
+
+The Kerr term gives the same form with its quartic density: from
+$\mathbf E\cdot\mathbf P^{(3)}=4V_4$ and
+$\mathbf E\cdot\partial_t\mathbf P^{(3)}=3\,\partial_tV_4$ (§4.10), $V_4$ stands in place
+of $V_3$. The change is not zero only where the field overlaps the collar, where
+$dW/dt\ne0$. It is of third order in the field for χ⁽²⁾ and of fourth order for the
+Kerr term, and its sign is not fixed. It vanishes on a periodic window, which has no temporal
+collar ($W\equiv1$). Where it acts, the temporal absorber is already removing energy, at
+second order in the field. Part II records its measurement.
+
+The premise of Kleinman symmetry is held to the medium's `symmetry_tolerance` (§4.1,
+Appendix E). A tensor admitted with a defect within a tolerance that is not zero is used as
+given, and for it the pulse integral of $\mathbf E\cdot\partial_t\mathbf P$ does not
+vanish, in proportion to the tensor's non-symmetric part.
+
 Energy conservation is therefore exact for the forward model with $\mathbf P$ evaluated on
-$F_Ea$, with the mask, up to two named departures: aliasing of the products (§6.7,
-resolution) and the absorbers (§6.5). The identity is a test row in §7 (*Energy
-identity*, V-M6), per sample and in total.
+$F_Ea$, with the mask, up to three named departures: aliasing of the products (§6.7,
+resolution), the absorbers (§6.5), and the temporal collar's profile on the polarisation
+(above). The identity is a test row in §7 (*Energy identity*, V-M6), per sample and in
+total; the total vanishes for a field that is clear of the temporal collar, or with
+$W\equiv1$.
 
 #### 4.5 The sample mask, the domain and degeneracy
 
@@ -2058,8 +2091,9 @@ monitor act on $a_j$ across samples, so they depend on the gauge and labelling r
 
 | Statistic | On the crystal route | Status |
 |---|---|---|
-| `energy`, `spectral_flux`, `beam_spectrum`, `region_spectrum` (boxes of transverse wavevector); new per-branch energy and spectrum | $\tfrac{\varepsilon_0c}2\sum\lvert a_j\rvert^2$ with Parseval weights, per sample | Exact (equal flux) |
-| `energy_window`, `peak_power`, `peak_power_window`, `peak_power_total`, `analytic_flux` | Time-domain synthesis per transverse column (note 1) | Exact for the analytic fields |
+| `energy`, `energy_window`, `spectral_flux`, `beam_spectrum`, `region_spectrum` (boxes of transverse wavevector); new per-branch energy and spectrum | $\tfrac{\varepsilon_0c}2\sum\lvert a_j\rvert^2$ with Parseval weights, per sample. `energy_window` is this sum per branch over the frequencies of each window, $\omega_{\rm lo}\le\omega<\omega_{\rm hi}$, and over the transverse columns; nothing is synthesised in time | Exact (equal flux) |
+| `peak_power`, `peak_power_window`, `peak_power_total` | Time-domain synthesis per transverse column (note 1) | Exact for the analytic fields |
+| `analytic_flux` | $\varepsilon_0c$ times the largest cycle-averaged power of the state's analytic signal (note 4). It is diagonal in the branches | Exact for the equal-flux measure in time; not the peak of $S_z$ |
 | `aperture_spectrum`, `aperture_on_axis_spectrum` | Refused by name (note 2) | Refused |
 | `peak_intensity`, `on_axis_intensity`, `on_axis_spectrum`, `fwhm_r`, `beam_radius` | Real-space synthesis (note 3) | Exact for the analytic fields |
 | `absorbed_power`; new `absorbed_energy` | §6.6 | Exact (equal flux) |
@@ -2076,6 +2110,12 @@ Notes to the table:
 3. Synthesise $\boldsymbol{\mathcal E}$ and $\boldsymbol{\mathcal H}$ in real space. The
    intensity is the local $S_z$, not $\varepsilon_0cn|E|^2/2$. "Axis" is the laboratory
    $z$ axis through the window centre.
+4. With $z_{j,c}(t)$ the analytic signal in time of branch $j$'s amplitude in transverse
+   column $c$, and $w_c$ the column's weight, `analytic_flux` is
+   $\max_t\tfrac{\varepsilon_0c}2\sum_cw_c\sum_j\lvert z_{j,c}(t)\rvert^2$. No field is
+   synthesised through $F_E$ and $F_H$, and no product of the two branches enters. It
+   differs from `peak_power_total` by the flux of the cross-branch and cross-frequency
+   terms, which integrate to zero over the pulse (§4.4) but not at one time.
 
 $F_H$ is the map from the amplitudes to the magnetic field, with matrix columns
 $\mathbf h_j$ (§4.3). It is never tabulated: it is formed from $F_E$ and $k_{z,j}$ where a
@@ -2118,7 +2158,7 @@ The absorbers (defined in Appendix B) are treated in three groups.
 
 | Consumer | On the crystal route | Status |
 |---|---|---|
-| Boundary monitor, on a field grid: the time window's edges | Reads $\tfrac{\varepsilon_0c}2\lvert a_j\rvert^2$ in the time window's edge cells, summed over the transverse columns with their weights, against the boundary check's `budget`. It watches no transverse edge, since that sum over transverse wavevectors has none in node space: a check that sets `transverse_budget` is refused by name. On an envelope grid no boundary monitor runs (below) | A guard, not a statistic |
+| Boundary monitor, on a field grid: the time window's edges | Reads the cycle-averaged power of the analytic signal of each branch amplitude in time, $P(t)=\tfrac12\sum_cw_c\sum_j\lvert z_{j,c}(t)\rvert^2$ (the symbols of note 4 above), in the time window's edge cells, against the boundary check's `budget`. It is not the square of the real signal, which the other routes' monitor reads. $P$ carries no factor $\varepsilon_0c$: the budgets are ratios of such sums, so the factor would change no reading. It watches no transverse edge, since that sum over transverse wavevectors has none in node space: a check that sets `transverse_budget` is refused by name. On an envelope grid no boundary monitor runs (below) | A guard, not a statistic |
 | Mask diagnostic (§5.6) | Recorded share of $\widetilde{\mathbf P}$ landing below the band, above it, and beyond the cutoff in $\mathbf q$ | A diagnostic; no stop |
 | Noise, dense observation | Noise refused (Q6). Dense observation admitted with the conversion of the next row | — |
 | `Observation` and saved fields | Branch amplitudes are the raw output. Laboratory fields are formed on the host by the output layer through $F_E$ (§5.6) | Exact |
@@ -2256,7 +2296,12 @@ volumes on a line and on a Cartesian grid. A node collar, or a temporal absorber
 in-stage scheme, adds one state volume to this: the two branch amplitudes on the coarse
 grid, held while the absorber acts on them at the nodes (row `crystal_absorber` of the
 memory ledger, 32 B per sample). The table's last column is for a run without them; with
-them it is two and a half state volumes.
+them it is two and a half state volumes. Under the split-step temporal absorber, on a
+line and on a Cartesian grid, the split works on the amplitudes at the nodes. Native
+holds one state volume for this from construction and counts it in the same row.
+`numpy_ref` forms two state-sized arrays for the length of each split, the amplitudes at
+the nodes and their transform back to the columns, and its memory ledger does not count
+them.
 
 | Grid (transverse columns × frequencies) | State | Tables | $D$ (3 states) | Stepper (11 states, `numpy_ref`) | Nonlinear scratch (1.5 states) |
 |---|---|---|---|---|---|
@@ -2393,7 +2438,7 @@ envelope" is the stepper's accuracy envelope of `testing.md`.
 | V-M3 | Scalar limit | The scalar equation of §4.3, in two set-ups (note 3) | The source prefactor $i\omega/(2\varepsilon_0cn)$ and $\lvert\mathbf e\rvert^2=1/n$, together | Exact to rounding | — |
 | V-M4 | Real maps | Random rotated biaxial samples at oblique $\mathbf q$ | The imaginary part of $F_E$, which must be zero | Rounding | — |
 | V-M5 | Source identity | $\tfrac{\omega}{2\varepsilon_0c}F_E^T$ for a random rotated biaxial $\boldsymbol\varepsilon$ at oblique $\mathbf q$ (§4.4); the directly projected Maxwell system | The forward rows of $L_+C$ after the equal-flux normalisation; one complex source evaluation in both conventions (note 2) | Rounding times condition number, for the flux-orthonormal forward pair of §6.1 (rule 4); backward error times condition number does not bound it for a general eigensolver | 0, 1 |
-| V-M6 | Energy identity | $-\tfrac\omega2{\rm Im}(\widetilde{\mathbf E}^*\cdot\widetilde{\mathbf P})$ per sample, for one evaluation (§4.4) | $\partial_z\tfrac{\varepsilon_0c}2\sum\lvert a_j\rvert^2$, per sample and in total | Rounding | 0, 1, 2 |
+| V-M6 | Energy identity | $-\tfrac\omega2{\rm Im}(\widetilde{\mathbf E}^*\cdot\widetilde{\mathbf P})$ per sample, for one evaluation (§4.4) | $\partial_z\tfrac{\varepsilon_0c}2\sum\lvert a_j\rvert^2$, per sample and in total; the total for a field clear of the temporal collar, or with the temporal collar's profile on the polarisation set to one (§4.4) | Rounding | 0, 1, 2 |
 
 Notes:
 
@@ -3850,6 +3895,19 @@ decides whether a root is real, are internal constants and are not listed here.
   inside the stage holds one more state volume, which the memory paragraph now counts
   (§6.8). Found while designing the native absorbers. Drafted by Claude (Fable 5.2), an
   AI.
+- 2026-12-14: Part I brought into line with the implementation in five places, with no
+  change of design: the temporal collar's profile on the polarisation is a third named
+  departure from exact energy conservation, with its form; a tensor admitted within a
+  `symmetry_tolerance` that is not zero keeps its defect; and V-M6's total is for a
+  field clear of the temporal collar (§4.4, §7); `energy_window` is a whole-plane
+  spectral sum over half-open frequency windows, not a synthesis in time (§6.5,
+  statistics); `analytic_flux` is the branch-diagonal cycle-averaged power of the
+  analytic signal, with its own row and note (§6.5, statistics); the boundary monitor
+  reads that power, without $\varepsilon_0c$, not
+  $\tfrac{\varepsilon_0c}2\lvert a_j\rvert^2$ (§6.5, monitors); and the split-step
+  temporal absorber's work volumes are stated, one on native and two transient on
+  `numpy_ref`, which its memory ledger does not count (§6.8). Part II records the
+  evidence. Drafted by Claude (Fable 5.2), an AI.
 
 ### AI review — 2026-12-01
 
