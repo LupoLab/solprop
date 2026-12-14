@@ -124,10 +124,18 @@ def test_a_statistics_row_builds_a_valid_problem_asking_for_its_statistics(row: 
 def test_the_reference_s_statistics_are_its_state_s_recomputation(row: Row):
     """At the launch and at the end of the steps, within the rule's bound / 1000.
 
-    Recomputed from the reference's own states (``rows.recompute``); the account
+    Recomputed from the reference's own states (``rows.recompute``, the definitions
+    written independently, summed in another order); the account
     (``absorbed_energy``) is a sum over the march, not a function of one state, and is
-    held by its premises below. Measured: at most 5.2e-4 of the bound (the plane
-    wave's energy at the launch), 2.1e-4 on every other row.
+    held by its premises below.
+
+    The 1/1000 is :data:`DETECTION`, a borrowed constant, not derived from the two
+    evaluations' rounding. Measured: at most 5.15e-4 of the bound, on the plane
+    wave's energy at the launch, where the departure is exactly one ulp of the
+    energy and the bound about 1943 ulps, so the threshold allows about two; at
+    most 2.01e-4 on every other row. It is safe in one direction only: the two sides
+    differ by rounding alone, so a change in NumPy's summation that moved the plane
+    wave's launch energy by two ulps would fail this test, not let a fault pass.
     """
     built = _built(row)
     states = rows.reference_states(built)
@@ -149,6 +157,7 @@ def test_the_reference_s_statistics_are_its_state_s_recomputation(row: Row):
 DRIVER_ROWS = _rows(lambda row, case: "driver" in row.axes["features"])
 
 
+@pytest.mark.medium
 @pytest.mark.parametrize("row", DRIVER_ROWS)
 def test_a_driver_row_s_run_and_last_plane_run_on_the_reference(row: Row):
     """The run's saved planes and the stored last plane: the catalogue's shapes, and
@@ -292,6 +301,7 @@ def test_the_two_boxes_spectra_differ_on_a_tilted_row(row: Row):
     assert departure > DETECTION * _bound(built, "region_spectrum")
 
 
+@pytest.mark.medium
 def test_a_window_s_upper_edge_is_a_bin_that_holds_content():
     """The first window ends exactly on ``omega[41]``, where the launch holds content.
 
@@ -656,9 +666,11 @@ def test_the_crossing_clamp_binds_on_a_raised_launch_limit():
     four times (:func:`~backends.crystal_cases.with_launch_limit`): an adaptive run
     started at 3.5 limits takes no step longer than the limit, the cap the monitor
     reads at each check (measured: the cap equals the launch limit at every check
-    of every split row's adaptive run); a fixed schedule of steps twice the limit
-    passes the raised limit's assembly check and stops on the reference with the
-    crossing limit's ``BoundaryError``.
+    of every split row's adaptive run; its longest step is exactly 1.0 limit), and
+    the same run without the monitor, the control, takes longer ones (measured:
+    5.64 limits), so the cap is what holds them; a fixed schedule of steps twice
+    the limit passes the raised limit's assembly check and stops on the reference
+    with the crossing limit's ``BoundaryError``.
     """
     case = crystal_rows.cutoff_variant(
         "line", absorber="temporal", scheme="split_step", monitor=True
@@ -672,15 +684,17 @@ def test_the_crossing_clamp_binds_on_a_raised_launch_limit():
     stepper = dataclasses.replace(
         request.stepper, schedule=None, dz_init=3.5 * limit, dz_max=LENGTH
     )
-    adaptive = describe_run(
-        stepper, stats=StatsSpec(), monitor=request.boundary.monitor
-    )
-    validate_run(raised, adaptive)
-    marching = dataclasses.replace(built, problem=raised, run_request=adaptive)
-    backend = parity_ladder._backend(NumpyRefBackend, marching, adaptive)
-    history = run(backend, raised, adaptive, owns=True).joined[0]
-    steps = np.asarray(history.dz)[np.asarray(history.accepted, dtype=bool)]
-    assert steps.max() <= limit
+
+    def longest(monitor) -> float:
+        adaptive = describe_run(stepper, stats=StatsSpec(), monitor=monitor)
+        validate_run(raised, adaptive)
+        marching = dataclasses.replace(built, problem=raised, run_request=adaptive)
+        backend = parity_ladder._backend(NumpyRefBackend, marching, adaptive)
+        history = run(backend, raised, adaptive, owns=True).joined[0]
+        return float(np.max(np.asarray(history.dz)[np.asarray(history.accepted)]))
+
+    assert longest(request.boundary.monitor) <= limit
+    assert longest(None) > limit
     count = math.ceil(LENGTH / (2 * limit))
     schedule = FixedSchedule.uniform(0.0, LENGTH, LENGTH / count)
     with pytest.raises(TranslationError):

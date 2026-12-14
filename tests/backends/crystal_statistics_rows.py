@@ -493,10 +493,13 @@ def _share_bound(
     n_omega)`` relative, and one division adds ``eps``, so the computed share is
     ``s (1 + t_N)(1 + d) / (1 + t_D)`` with ``|t| <= gamma``, ``|d| <= eps``: within
     ``(2 gamma + eps + O(gamma^2)) s <= 3 gamma s`` of ``s``, relative to the share,
-    not absolute. Per branch ``(eN + s eD) / (D - eD) + 3 gamma s``, the larger
-    branch's. A branch with no energy reads 0 on both sides and adds nothing; where
-    every term is 0 (a share exactly 0 at the launch's field bound of 0: the plane
-    wave, whose one column is in the box), ``3 gamma`` keeps the bound positive.
+    not absolute. That holds for ``N`` summed directly over the terms outside the
+    box, as the reference does; ``N`` formed as ``D`` minus the terms inside would
+    carry ``gamma D`` absolutely, which the relative term does not cover. Per branch
+    ``(eN + s eD) / (D - eD) + 3 gamma s``, the larger branch's. A branch with no
+    energy reads 0 on both sides and adds nothing; where every term is 0 (the plane
+    wave, whose one column is in the box: its share is exactly 0, with nothing
+    outside the box to move it), ``3 gamma`` keeps the bound positive.
     """
     tables = _tables(built)
     box = np.asarray(tables.product_box, dtype=bool)
@@ -574,10 +577,14 @@ def flux_bound(built: Built, field_bound: float) -> float:
     field_bound max |a|`` at every sample (the rows' peak metric) moves ``z`` at every
     time sample by ``|dz(t)| <= (1/n_t) sum_b f_b |d_b| <= r e``, ``r = sum_b f_b /
     n_t``, which is 1 when ``n_omega = n_t / 2 + 1`` and less with fewer bins. The
-    transform's own rounding moves ``z_{c, j}`` by at most ``tau ||z_{c, j}||`` in the
-    2-norm over the time samples and so at any one sample (``tau = 32 eps
-    ceil(log2 n_t)``, the crystal rows' budget per transform level, as in
-    :func:`monitor_bound`). With ``e_z = r e + tau ||z_{c, j}||`` per ``(c, j)``,
+    transforms' own rounding moves ``z_{c, j}`` by at most ``tau ||z_{c, j}||`` in the
+    2-norm over the time samples and so at any one sample, ``tau = 4 x 32 eps
+    ceil(log2 n_t)``: the crystal rows' budget per transform level, as in
+    :func:`monitor_bound`, for the reference's three levels of length ``n_t``
+    (``analytic_field``'s ``irfft``, then ``analytic_signal``'s ``fft`` and
+    ``ifft``) and the native design's one (the monitor's inverse transform). A
+    native whose path took more levels would need them counted here. With ``e_z = r
+    e + tau ||z_{c, j}||`` per ``(c, j)``,
     ``||z + dz|^2 - |z|^2| <= 2 |z| e_z + e_z^2``, so ``P(t)`` moves by at most
     ``(1/2) sum_c w_c sum_j (2 |z(t)| e_z + e_z^2)``; and ``|max_t P' - max_t P| <=
     max_t |P'(t) - P(t)|``. ``P(t)``'s own rounding, a sum of ``2 n_columns`` non-
@@ -596,7 +603,8 @@ def flux_bound(built: Built, field_bound: float) -> float:
     grid = built.grid
     n_t = grid.n_t
     column = np.asarray(_tables(built).column_weight, dtype=float)
-    transform = 32 * EPS * math.ceil(math.log2(n_t))
+    levels = 3 + 1  # the reference's analytic signal, the native design's monitor
+    transform = levels * 32 * EPS * math.ceil(math.log2(n_t))
     rounding = gamma(2 * built.problem.shape[0] + 6)
     worst = 0.0
     for state in states.observed():
@@ -707,8 +715,8 @@ def statistic_rule(built: Built, name: str, field_bound: float) -> Statistic:
       branch, or region's columns), the largest over the bins: the ``Statistic``
       holds one number, so the bound is the per-bin maximum. Plus ``gamma`` times
       the beam spectrum's peak.
-    - ``product_margin_share``: ``(eN + s eD) / (D - eD)`` per branch, the larger,
-      plus ``3 gamma`` (:func:`_share_bound`).
+    - ``product_margin_share``: ``(eN + s eD) / (D - eD) + 3 gamma s`` per branch,
+      the larger, and ``3 gamma`` where every term is 0 (:func:`_share_bound`).
     - ``absorbed_power``: each channel's rate times the energy form on its samples
       (spectral ``alpha_S`` per bin, transverse ``alpha_T`` per column, evanescent
       ``2 alpha_E`` on the in-band samples off ``M``) plus ``gamma`` times the
