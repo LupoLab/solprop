@@ -336,10 +336,8 @@ void Workspace::refuse_crystal_ledger([[maybe_unused]] const RunStart& start) co
 // that follows starts it at zero.
 void Workspace::bind_crystal_account(const RunStart& start) {
   const statistics::Plan* kept = nullptr;
-  for (const auto* plan : {start.plane_statistics.get(), start.row_statistics.get()})
-    if (plan != nullptr &&
-        std::ranges::find(plan->outputs, statistics::Stat::absorbed_energy) !=
-            plan->outputs.end())
+  for (const auto* plan : plans_of(start))
+    if (asks(plan, statistics::Stat::absorbed_energy))
       kept = plan;
   if (kept != nullptr)
     state().crystal_weights(kept->intensity_factor, kept->bin_weights);
