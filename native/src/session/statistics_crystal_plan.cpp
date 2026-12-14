@@ -13,8 +13,8 @@
 #include "solprop_native/runtime/refuse.hpp"
 #include "solprop_native/session/statistics_plan.hpp"
 
-#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -177,6 +177,16 @@ std::vector<double> whole_plane(GeneralState& state, const Plan& plan, const Sta
   }
 }
 
+/** The largest sample of a power row, NaN where any sample is NaN (NumPy's `max`):
+    comparisons alone, exact on any build. */
+double row_max(const std::span<const double> row) {
+  double best = row.front();
+  for (const double sample : row)
+    if (std::isnan(sample) || sample > best)
+      best = sample;
+  return best;
+}
+
 /** A statistic of the route's table whose evaluation is laid and not built: refused by
     its catalogue name, after the state's reading it needs (which refuses first while
     its kernel is a stub). */
@@ -242,25 +252,22 @@ std::vector<double> evaluate_crystal(GeneralState& state, const Plan& plan) {
     // samples (`GeneralState::crystal_power_rows`, timedomain_crystal.inc), rows `(3 +
     // 2 n_windows, n_t)`: each branch's (`peak_power`), the summed field's
     // (`peak_power_total`) and each window's two (`peak_power_window`, window-major).
-    // A maximum is a comparison, exact on any build.
+    // A maximum is a comparison, exact on any build, and NaN where a sample is (a row
+    // no bound plan asks for is NaN: the bind is the guard). The rows always hold the
+    // three of the branches and the total.
     case Stat::peak_power: {
       if (!power_rows)
         power_rows = state.crystal_power_rows();
-      if (power_rows->rows < 3)
-        refuse<std::logic_error>("the crystal route's power rows hold ",
-                                 power_rows->rows,
-                                 " rows, not the branches' and the total's three");
       const std::size_t n_t = power_rows->values.size() / power_rows->rows;
       const std::span<const double> rows(power_rows->values);
-      values = {std::ranges::max(rows.subspan(0, n_t)),
-                std::ranges::max(rows.subspan(n_t, n_t))};
+      values = {row_max(rows.subspan(0, n_t)), row_max(rows.subspan(n_t, n_t))};
       break;
     }
     case Stat::peak_power_window: {
       if (!power_rows)
         power_rows = state.crystal_power_rows();
-      // The rows are the bound plan's: a plan of other windows than the bind's is
-      // refused where their count differs.
+      // The rows are the bound plan's windows (a later bind of other edges is
+      // refused): a plan of another count is refused here.
       const std::size_t n_windows = plan.windows.size() / 2;
       if (power_rows->rows != 3 + kBranches * n_windows)
         refuse<std::logic_error>(
@@ -269,19 +276,15 @@ std::vector<double> evaluate_crystal(GeneralState& state, const Plan& plan) {
       const std::size_t n_t = power_rows->values.size() / power_rows->rows;
       const std::span<const double> rows(power_rows->values);
       for (std::size_t row = 3; row < power_rows->rows; ++row)
-        values.push_back(std::ranges::max(rows.subspan(row * n_t, n_t)));
+        values.push_back(row_max(rows.subspan(row * n_t, n_t)));
       break;
     }
     case Stat::peak_power_total: {
       if (!power_rows)
         power_rows = state.crystal_power_rows();
-      if (power_rows->rows < 3)
-        refuse<std::logic_error>("the crystal route's power rows hold ",
-                                 power_rows->rows,
-                                 " rows, not the branches' and the total's three");
       const std::size_t n_t = power_rows->values.size() / power_rows->rows;
-      values = {std::ranges::max(
-          std::span<const double>(power_rows->values).subspan(2 * n_t, n_t))};
+      values = {
+          row_max(std::span<const double>(power_rows->values).subspan(2 * n_t, n_t))};
       break;
     }
     // The mask's shares, from its four class sums (`GeneralState::crystal_mask_sums`,

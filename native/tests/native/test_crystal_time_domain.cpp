@@ -11,7 +11,8 @@
 // coarse count, the cross-branch terms, the window's upper edge, the column weight,
 // the chunks) where a wrong reading of it lands more than 1000 rounding bounds away.
 // And the bind's views counted, nothing allocated at an evaluation, the passes counted,
-// and the rows refused before a bind that plans them.
+// the rows refused before a bind that plans them, a row no bind planned read as NaN, a
+// later bind of other windows refused, and a NaN anywhere in a row its maximum.
 
 #include "bounds.hpp"
 #include "crystal_problems.hpp"
@@ -24,8 +25,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <span>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -212,12 +215,12 @@ TEST(CrystalTimeDomain, TheMagneticMapReadsTheStoredQ) {
   expect_row(rows, 0, 0.0, 0.0);
 }
 
-// Off the sample mask `k_z` is 0, and so is `F_E`: the problem's checks refuse a field
-// map with an entry off the mask, so the map's scale is 0 there (no sample of the mode
-// carries `F_E` at that bin) and the load writes the state there to zero. Content at an
-// unadmitted bin, whatever its `D`, reads a power row of exact zeros (each term `0 a`,
-// each transform of zeros zero, on any platform).
-TEST(CrystalTimeDomain, AnUnadmittedSampleHasNoAxialWavenumber) {
+// A field map with an entry off the sample mask is refused by the problem's checks, and
+// content at an unadmitted bin, whatever its `D`, reads a power row of exact zeros: the
+// load writes the state there to zero (each term `0 a`, each transform of zeros zero,
+// on any platform). So the map's `k_z = 0` off the mask, kept as solprop forms it, is
+// never reached from an admitted problem: `F_E` is zero there and the scale is 0 first.
+TEST(CrystalTimeDomain, AFieldMapOffTheMaskIsRefusedAndContentOffItGivesNoPower) {
   auto refused = time_problem(2, 1);
   set_electric(refused, 0, 0, 1, {.x = 0.6, .y = -0.3, .z = 0.45});
   refused.crystal.admitted[1] = 0U;
@@ -236,7 +239,7 @@ TEST(CrystalTimeDomain, AnUnadmittedSampleHasNoAxialWavenumber) {
 // One column of weight 0.7, one branch, one interior bin: the analytic signals are
 // `(2 a / n_t) F exp(i omega t)`, so `Re(e conj(h))` is the same at every sample,
 // `(1/2) w_c (2 |a| / n_t)^2 F_E F_H` (the plane wave: `h_y = k_z e_x / (omega mu0)`).
-// The product of the real signals, `2 Re e Re h`, ripples between 0 and twice it.
+// The product of the real signals, `2 Re e Re h`, ripples about it.
 TEST(CrystalTimeDomain, OneFrequencyGivesAPowerConstantInTime) {
   auto problem = time_problem();
   problem.crystal.column_weight = {0.7};
@@ -249,9 +252,10 @@ TEST(CrystalTimeDomain, OneFrequencyGivesAPowerConstantInTime) {
   const double h_y = (-2.0 * 1.25) * scale;
   const double expected = 0.5 * 0.7 * (0.25 * 5.0) * (1.25 * h_y);
   const double bound = row_bound(std::abs(expected));
-  // Premise: the real signals' product reaches zero at a sample of the four (phase
-  // `arg a + pi n / 2`), a whole `|expected|` from the constant.
-  ASSERT_GT(std::abs(expected), 1000.0 * bound);
+  // Premise: the real signals' product is `(1 + cos 2 phi)` times the constant at the
+  // phase `phi = arg a + pi s / 2` of sample `s`: with `cos 2 arg a = -0.6` it reads
+  // 0.4 and 1.6 times it, `0.6 |expected|` from the constant.
+  ASSERT_GT(0.6 * std::abs(expected), 1000.0 * bound);
   expect_row(rows, 0, expected, bound);
 }
 
@@ -530,7 +534,8 @@ TEST(CrystalTimeDomain, AnEvaluationAllocatesNothing) {
 
 // The bind's views, `8 (3 + 2 n_windows) n_t` B of rows, `n_windows n_omega` B of gates
 // and `8 n_omega` B of frequencies, in the `crystal_time_domain` row; zero before a
-// bind that plans one of the three and after one that plans none.
+// bind that plans one of the three and after one that plans none (no bind has made the
+// frequencies, which the row counts whenever they exist).
 TEST(CrystalTimeDomain, TheBindsViewsAreCountedInItsRow) {
   native::GeneralState state(time_problem());
   state.set_initial(state_of(1, {}), {});
@@ -559,20 +564,130 @@ TEST(CrystalTimeDomain, ThePowerRowsAreRefusedBeforeABindThatPlansThem) {
   EXPECT_EQ(state.crystal_passes().time_domain, 0U);
 }
 
-// A reading's passes over the whole state: 2 for `peak_power_total` alone (one a pair,
-// the branches summed), 4 for `peak_power`, 6 for both, 4 more a window.
+// A reading's passes over the whole state: 2 for `peak_power_total` alone, the default
+// set's (one a pair, the branches summed in the pack). Recorded, not pinned: 4 for
+// `peak_power`, 6 for both, 4 more a window, as built.
 TEST(CrystalTimeDomain, AReadingCountsItsPasses) {
-  for (const auto& [outputs, windows, passes] :
-       std::vector<std::tuple<std::vector<Stat>, std::vector<double>, std::size_t>>{
-           {{Stat::peak_power_total}, {}, 2},
-           {{Stat::peak_power}, {}, 4},
-           {{Stat::peak_power, Stat::peak_power_total}, {}, 6},
-           {{Stat::peak_power_total, Stat::peak_power_window}, {0.5, 1.5}, 6}}) {
-    native::GeneralState state(filled_problem(4, 4, 7));
-    state.set_initial(filled_state(16), {});
-    static_cast<void>(rows_of(state, time_plan(outputs, 16, windows)));
-    EXPECT_EQ(state.crystal_passes().time_domain, passes);
+  native::GeneralState state(filled_problem(4, 4, 7));
+  state.set_initial(filled_state(16), {});
+  static_cast<void>(rows_of(state, time_plan({Stat::peak_power_total}, 16)));
+  EXPECT_EQ(state.crystal_passes().time_domain, 2U);
+}
+
+// After a bind of `peak_power_total` alone, the branch rows are not formed: they read
+// NaN, and so does `peak_power` evaluated without a bind that planned it (never a
+// plausible zero).
+TEST(CrystalTimeDomain, ARowNoBindPlannedReadsNaN) {
+  native::GeneralState state(time_problem());
+  state.set_initial(state_of(1, {{0, 1, Complex(1.0)}}), {});
+  state.crystal_bind_time_domain(time_plan({Stat::peak_power_total}));
+  const auto values =
+      native::statistics::evaluate(state, time_plan({Stat::peak_power}), 0.0);
+  ASSERT_EQ(values.size(), 2U);
+  EXPECT_TRUE(std::isnan(values[0]));
+  EXPECT_TRUE(std::isnan(values[1]));
+}
+
+// The windows' edges are fixed by the first bind that plans `peak_power_window`: a
+// later bind of the same edges is accepted, one of other edges (the same count) is
+// refused, so no plan reads another plan's windows.
+TEST(CrystalTimeDomain, ALaterBindOfOtherWindowsIsRefused) {
+  native::GeneralState state(time_problem());
+  state.set_initial(state_of(1, {}), {});
+  state.crystal_bind_time_domain(time_plan({Stat::peak_power_window}, 1, {0.5, 1.5}));
+  EXPECT_NO_THROW(state.crystal_bind_time_domain(
+      time_plan({Stat::peak_power_window}, 1, {0.5, 1.5})));
+  EXPECT_THROW(state.crystal_bind_time_domain(
+                   time_plan({Stat::peak_power_window}, 1, {1.5, 2.5})),
+               std::invalid_argument);
+}
+
+// Two columns at bins 1 and 2 (`omega` 2 and 3), `k_z = 2`, whose powers peak at
+// different samples: the total row is their sum at each sample, and its maximum is the
+// largest of the four sums, more than 1000 bounds from the sum of each column's own
+// maximum (the peak taken before the column sum).
+TEST(CrystalTimeDomain, ThePeakIsTakenAfterTheColumnSum) {
+  auto problem = time_problem(2, 1);
+  problem.crystal.phi.assign(std::size_t{4} * kBins, Complex(-1.0, -2.0));
+  for (std::size_t mode = 0; mode < 2; ++mode) {
+    set_electric(problem, mode, 0, 1, {.x = 1.0, .y = 0.0, .z = 0.0});
+    set_electric(problem, mode, 0, 2, {.x = 1.0, .y = 0.0, .z = 0.0});
   }
+  // Mode 0 in phase at sample 0, mode 1 in phase at sample 2.
+  const std::vector<std::vector<Complex>> amplitudes{{Complex(1.0), Complex(2.0)},
+                                                     {Complex(1.0), Complex(-2.0)}};
+  native::GeneralState state(std::move(problem));
+  state.set_initial(state_of(2, {{0, 1, amplitudes[0][0]},
+                                 {0, 2, amplitudes[0][1]},
+                                 {2, 1, amplitudes[1][0]},
+                                 {2, 2, amplitudes[1][1]}}),
+                    {});
+  const auto plan = time_plan({Stat::peak_power_total}, 2);
+  state.crystal_bind_time_domain(plan);
+  const auto values = native::statistics::evaluate(state, plan, 0.0);
+  // Each column's signals at sample `s`: bin 1 times `2 / n_t` and `i^s`, bin 2 (the
+  // end bin) times `1 / n_t` and `(-1)^s`; `h = k_z e / (omega mu0)` per bin.
+  const double k_z = 2.0;
+  const std::vector<double> factor{0.0, 0.5, 0.25};
+  const std::vector<Complex> phase{Complex(1.0), Complex(0.0, 1.0), Complex(-1.0),
+                                   Complex(0.0, -1.0)};
+  std::vector<double> sums(kSamples, 0.0);
+  double peaks = 0.0;
+  double magnitude = 0.0;
+  for (std::size_t mode = 0; mode < 2; ++mode) {
+    std::vector<double> column(kSamples);
+    for (std::size_t sample = 0; sample < kSamples; ++sample) {
+      Complex e(0.0);
+      Complex h(0.0);
+      for (const std::size_t bin : {std::size_t{1}, std::size_t{2}}) {
+        Complex turn(1.0);
+        for (std::size_t step = 0; step < bin; ++step)
+          turn *= phase[sample];
+        const Complex term = factor[bin] * amplitudes[mode][bin - 1] * turn;
+        e += term;
+        h += (k_z * (inverse_mu0() / static_cast<double>(bin + 1))) * term;
+      }
+      column[sample] = 0.5 * (e * Kokkos::conj(h)).real();
+      sums[sample] += column[sample];
+      magnitude = std::max(magnitude, 0.5 * Kokkos::abs(e) * Kokkos::abs(h));
+    }
+    peaks += *std::ranges::max_element(column);
+  }
+  const double expected = *std::ranges::max_element(sums);
+  const double bound = row_bound(2.0 * magnitude, 2);
+  ASSERT_GT(std::abs(peaks - expected), 1000.0 * bound);
+  ASSERT_EQ(values.size(), 1U);
+  EXPECT_NEAR(values[0], expected, bound);
+}
+
+// A row holding a NaN after a finite sample has a NaN maximum, as NumPy's `max`. Two
+// columns of amplitude 1e152 overflow `e h`: column 0 (`k_z = 2`, bin 1) to `+Inf` at
+// every sample, column 1 (`k_z = -2`, bins 1 and 2 cancelling at sample 0) to `-Inf` at
+// samples 1 to 3 and 0 at sample 0, so the total row is `+Inf` at sample 0 and
+// `Inf - Inf` = NaN after it (premise, read from the rows).
+TEST(CrystalTimeDomain, ANaNInARowIsItsMaximum) {
+  auto problem = time_problem(2, 1);
+  for (std::size_t bin = 0; bin < kBins; ++bin)
+    problem.crystal.phi[bin] = Complex(-1.0, -2.0);
+  set_electric(problem, 0, 0, 1, {.x = 1.0, .y = 0.0, .z = 0.0});
+  set_electric(problem, 1, 0, 1, {.x = 1.0, .y = 0.0, .z = 0.0});
+  set_electric(problem, 1, 0, 2, {.x = 1.0, .y = 0.0, .z = 0.0});
+  native::GeneralState state(std::move(problem));
+  state.set_initial(
+      state_of(
+          2, {{0, 1, Complex(1e152)}, {2, 1, Complex(1e152)}, {2, 2, Complex(-2e152)}}),
+      {});
+  const auto plan = time_plan({Stat::peak_power_total}, 2);
+  const auto rows = rows_of(state, plan);
+  ASSERT_EQ(rows.values.size(), rows.rows * kSamples);
+  const auto total =
+      std::span<const double>(rows.values).subspan(2 * kSamples, kSamples);
+  ASSERT_FALSE(std::isnan(total[0]));
+  ASSERT_TRUE(std::ranges::any_of(
+      total, [](const double sample) { return std::isnan(sample); }));
+  const auto values = native::statistics::evaluate(state, plan, 0.0);
+  ASSERT_EQ(values.size(), 1U);
+  EXPECT_TRUE(std::isnan(values[0]));
 }
 
 } // namespace

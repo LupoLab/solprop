@@ -23,10 +23,10 @@
 //
 // **The power rows** (solprop's `_time_domain`). For each pair `(e, h, half)` of `((x,
 // y, +1/2), (y, x, -1/2))` a column's signals are the analytic signals of `F_E[e] a`
-// and `F_H[h] a` on the `n_t` coarse samples: the one-sided spectrum at bins `0 ...
-// n_omega
-// - 1` of a complex row of `n_t`, times `f_b / n_t` (`f_b` 1 at bins 0 and `n_omega -
-// 1`, 2 between; `n_t` the coarse count, never `n_to`), inverted by the monitor's
+// and `F_H[h] a` on the `n_t` coarse samples: the one-sided spectrum at bins 0 to
+// `n_omega - 1` of a complex row of `n_t`, times `f_b / n_t` (`f_b` 1 at bins 0 and
+// `n_omega - 1`, 2 between; `n_t` the coarse count, never `n_to`), inverted by the
+// monitor's
 // backward plans (`exp(+i omega t)`; `Normalization::none`, so the `1 / n_t` is the
 // pack's). Then `S(t) += half sum_c w_c Re(e conj(h))`, `w_c` the column weight of the
 // mode, time the outer index and a chunk's columns summed in order, each chunk's sum
@@ -45,7 +45,11 @@
 // `peak_power_total` alone 2 (one a pair, the branches summed in the pack),
 // `peak_power` 4 (pair by branch), both 6, each window 4 more. A reading forms the rows
 // of every plan bound since the workspace was built (a run's row statistics are a
-// subset of its plane statistics, so a run forms one set).
+// subset of its plane statistics, so a run forms one set); a row no bound plan asks
+// for is NaN, so a statistic read without a bind that planned it reads NaN, never a
+// plausible zero. The windows' edges are fixed by the first bind that plans
+// `peak_power_window`: a later bind of other edges is refused, so no plan reads
+// another plan's windows.
 // `crystal_passes_.time_domain` counts each reading's passes over the whole state, not
 // per chunk.
 //
@@ -58,6 +62,7 @@
 struct CrystalTimeDomainPart {
   RealView2 rows;
   ByteView gates;
+  std::vector<double> window_edges;
   std::size_t n_windows = 0;
   bool branches = false, total = false, windows = false;
 };
@@ -72,6 +77,19 @@ crystal_axial_root(const double operator_imag, const double beta1, const double 
   SOLPROP_NATIVE_STRICT_BLOCK
   const double frame = beta1 * omega;
   return -operator_imag + frame;
+}
+
+// The grid's frequencies on the device, `omega` `(n_omega)`, rad/s: made and copied
+// once, when `omega` does not yet hold `grid_omega`'s extent. The magnetic map reads
+// them, so every bind of a statistic that forms `F_H` calls this; the bytes are
+// counted in the `crystal_time_domain` row whenever the view exists, whichever bind
+// made it.
+void crystal_device_omega(RealView& omega, const std::vector<double>& grid_omega,
+                          const ExecutionSpace& space) {
+  if (omega.extent(0) == grid_omega.size())
+    return;
+  omega = RealView("solprop_native.crystal.omega", grid_omega.size());
+  copy_vector(space, omega, grid_omega);
 }
 
 // The magnetic map's x and y rows at one sample of mode `mode`, branch `branch`, bin
@@ -227,7 +245,10 @@ void GeneralWorkspace::crystal_bind_time_domain(const statistics::Plan& plan) {
   part.branches = part.branches || branches;
   part.total = part.total || total;
   part.windows = part.windows || windows;
-  if (windows) {
+  if (windows && !part.window_edges.empty() && plan.windows != part.window_edges)
+    refuse("the crystal route's energy windows are fixed by the first bind that plans "
+           "peak_power_window on this workspace, and a later plan's windows differ");
+  if (windows && part.window_edges.empty()) {
     if (plan.windows.size() % 2 != 0)
       refuse("the crystal route's windows are pairs of edges, and ",
              plan.windows.size(), " values do not fill them");
@@ -246,14 +267,12 @@ void GeneralWorkspace::crystal_bind_time_domain(const statistics::Plan& plan) {
       part.gates = ByteView("solprop_native.crystal.window_gates", gates.size());
     copy_vector(execution_space_, part.gates, gates);
     part.n_windows = n_windows;
+    part.window_edges = plan.windows;
   }
   const auto rows = 3 + crystal_branches * part.n_windows;
   if (part.rows.extent(0) != rows || part.rows.extent(1) != n_t)
     part.rows = RealView2("solprop_native.crystal.power_rows", rows, n_t);
-  if (crystal_omega_.extent(0) != n_omega) {
-    crystal_omega_ = RealView("solprop_native.crystal.omega", n_omega);
-    copy_vector(execution_space_, crystal_omega_, problem_.grid.omega);
-  }
+  crystal_device_omega(crystal_omega_, problem_.grid.omega, execution_space_);
   execution_space_.fence("solprop_native crystal time-domain bind");
 }
 
@@ -313,6 +332,17 @@ const RealView2& GeneralWorkspace::crystal_power_rows(const ComplexView2& state)
                                     .inverse_mu0 = problem_.crystal.inverse_mu0,
                                     .n_omega = n_omega};
   graph::deep_copy(execution_space_, part.rows, 0.0);
+  // The rows no bound plan asks for: NaN, never read as a power.
+  constexpr double unformed = std::numeric_limits<double>::quiet_NaN();
+  if (!part.branches)
+    graph::deep_copy(execution_space_,
+                     Kokkos::subview(part.rows,
+                                     std::make_pair(std::size_t{0}, crystal_branches),
+                                     Kokkos::ALL()),
+                     unformed);
+  if (!part.total)
+    graph::deep_copy(execution_space_, Kokkos::subview(part.rows, 2, Kokkos::ALL()),
+                     unformed);
   for (std::size_t first = 0; first < n_modes; first += monitor.chunk) {
     const auto count = std::min(monitor.chunk, n_modes - first);
     const auto rows = crystal_branches * count;
@@ -369,15 +399,17 @@ const RealView2& GeneralWorkspace::crystal_power_rows(const ComplexView2& state)
   return part.rows;
 }
 
-// The power rows' `8 (3 + 2 n_windows) n_t` B, the gates' `n_windows n_omega` B and the
-// device frequencies' `8 n_omega` B, from the first bind that plans a time-domain
-// statistic; 0 before it.
+// The device frequencies' `8 n_omega` B whenever a bind has made them (this part's or
+// another that forms `F_H`), and the power rows' `8 (3 + 2 n_windows) n_t` B and the
+// gates' `n_windows n_omega` B from the first bind that plans a time-domain statistic;
+// 0 before any of them.
 std::size_t GeneralWorkspace::crystal_time_domain_bytes() const {
+  const std::size_t omega = crystal_omega_.span() * sizeof(double);
   if (!crystal_time_domain_)
-    return 0;
+    return omega;
   const auto& part = *crystal_time_domain_;
-  return part.rows.span() * sizeof(double) + part.gates.span() * sizeof(unsigned char) +
-         crystal_omega_.span() * sizeof(double);
+  return omega + part.rows.span() * sizeof(double) +
+         part.gates.span() * sizeof(unsigned char);
 }
 
 std::size_t GeneralWorkspace::crystal_time_domain_passes() const {
