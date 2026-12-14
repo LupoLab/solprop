@@ -1334,6 +1334,17 @@ WAITING = (
 """The crystal route's statistics outside the eleven the plan evaluates."""
 
 
+@pytest.mark.parametrize("name", ["peak_power", "mask_shares"])
+def test_the_adapter_refuses_a_statistic_outside_the_crystal_set_by_name(name: str):
+    """``lower`` itself, on a crystal problem: a statistic the route never evaluates
+    (one with an id, one without) raises ``BackendError`` naming it."""
+    problem, request = make_crystal_problem("line")
+    with pytest.raises(BackendError, match=re.escape(repr((name,)))):
+        statistics.lower(
+            problem, request.observation.stats, (name,), grid=GRID, z_end=LENGTH
+        )
+
+
 @pytest.mark.parametrize("name", WAITING)
 def test_a_statistic_outside_the_crystal_set_is_refused_by_the_plan(name: str):
     """Through ``Plan.validate`` on a crystal plan built from lowered values, by
