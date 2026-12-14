@@ -307,17 +307,25 @@ necessarily bit for bit (Pyroraptor's haCC guide, "Caching the setup").
 :class: warning
 
 Argon TDCIS is at an earlier stage than the helium models. The provider's argon
-presets are research records and qualify nothing: a basis is unqualified whether it
-names a preset or not. The provider tested the presets on five fields and they did
-not pass. It then moved them to a largest angular momentum of 30. There the part of
-the current that the source keeps changes by less than 0.5% at each step of the
-numerical parameters for two compressed fields, a measured input pulse of 9 fs and a
-weak 10 fs pulse, and still by up to 2.4% for a 10 fs pulse at
-2 × 10¹⁴ W/cm². Treat a result as a model study.
+presets are research records: a basis is unqualified whether it names a preset or
+not. The provider tested its first presets on five fields and they did not pass. It
+then moved them to a gauge radius of 16 bohr and split them by the largest angular
+momentum, 30 for the standard preset and 20 for the fast one. There the part of the
+current that the source keeps changes by at most 0.31% at each step of the numerical
+parameters:
+
+- for the standard preset on all five fields, the fifth being a 10 fs pulse at
+  2 × 10¹⁴ W/cm²;
+- for the fast preset on two compressed fields, a measured input pulse of 9 fs and
+  a weak 10 fs pulse, where it agrees with the standard one within 0.06%. On the
+  10 fs pulse at 2 × 10¹⁴ W/cm² it is 1.9% from the standard preset.
+
+The provider has not declared either preset qualified, and other fields are not
+covered. Treat a result as a model study.
 
 The route needs a Pyroraptor that has those presets and reports its closure as
 `total_current_closed`. No release has them yet: the provider is built from source,
-at or after the change that moved the presets. A provider from before the flag had
+at or after the change that split the presets. A provider from before the flag had
 that name is refused with a message that names it, for helium haCC runs as well.
 ```
 
@@ -434,7 +442,8 @@ The response goes to the capillary entry point as for helium, with an argon fill
 window and the resume rules are those of haCC.
 
 With the provider installed, {func}`~solprop.driver.tdse.tdcis_preset` returns one of
-the provider's two argon presets, `tdcis_preset()` or `tdcis_preset("fast")`, as a
+the provider's two argon presets, `tdcis_preset()` or `tdcis_preset("fast")` (a
+lower angular limit, about 1.3 times cheaper per call), as a
 `TDCISBasis` that carries the preset's identity, with its atomic step and the
 provider's recorded sensitivities. A run with such a basis compares the identity and
 every numerical field with the installed provider's preset and refuses a difference,

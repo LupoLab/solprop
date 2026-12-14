@@ -80,7 +80,7 @@ _PRESET_IDENTITY = re.compile(
     r"hacc-helium-([15])(?:-(fast))?-v([1-9][0-9]*)-([0-9a-f]{16})"
 )
 # The provider's argon presets: ``tdcis-argon-v<n>-<digest>`` and
-# ``tdcis-argon-fast-v<n>-<digest>``, with the same two numerics variants.
+# ``tdcis-argon-fast-v<n>-<digest>``; the fast one has a lower angular limit.
 _TDCIS_PRESET_IDENTITY = re.compile(
     r"tdcis-argon(?:-(fast))?-v([1-9][0-9]*)-([0-9a-f]{16})"
 )
@@ -533,8 +533,8 @@ class TDCISBasis:
         Provenance: the preset's evidence, or the user's reasons for a custom basis.
     preset : str or None
         The provider's argon preset identity, ``tdcis-argon-v<version>-<16 hex>`` for
-        the standard numerics and ``tdcis-argon-fast-v<version>-<16 hex>`` for the
-        fast variant, or ``None`` for a custom basis. The binding refuses a record
+        the standard variant and ``tdcis-argon-fast-v<version>-<16 hex>`` for the
+        fast one, or ``None`` for a custom basis. The binding refuses a record
         whose identity or numerical fields the installed provider's preset does not
         reproduce. Build one with :func:`solprop.driver.tdse.tdcis_preset`.
 
@@ -615,7 +615,7 @@ class TDCISBasis:
 
     @property
     def variant(self) -> Literal["standard", "fast"] | None:  # numpydoc ignore=RT01
-        """The preset's numerics variant, read from its identity.
+        """The preset's variant, read from its identity.
 
         ``'fast'`` for a ``tdcis-argon-fast-...`` identity, ``'standard'`` for any
         other preset, ``None`` for a custom basis.

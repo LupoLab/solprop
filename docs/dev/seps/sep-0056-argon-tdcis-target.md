@@ -1704,7 +1704,8 @@ acceptance. State on 2026-12-08:
     tests). The installed-provider test of the complement's call was added after
     that run and passed on its own. That provider had the argon presets at a
     largest angular momentum of 20. The tests' copy of the presets has since
-    followed the provider's move to 30, and the installed-provider tests have
+    followed the provider's moves (to 30, and then to a gauge radius of 16 bohr
+    with 30 and 20 for the two presets), and the installed-provider tests have
     not been run against a provider with the moved presets. CI has no provider
     and skips the installed-provider tests: its result on this branch is in the
     pull request. Lint and the type check were run by CI, where the type check
@@ -1870,6 +1871,12 @@ acceptance. State on 2026-12-08:
     identities follows the move, so the installed-provider tests of the presets
     need a provider that has it. The controls ran on the small basis and do not
     depend on it.
+  - On 14 December 2026 the provider moved the presets again, to a gauge radius
+    of 16 bohr with a largest angular momentum of 30 (standard) and 20 (fast),
+    both with the cut of 125 hartree. About them its ladders change the source's
+    current by at most 0.31% a step, on all five fields for the standard preset
+    and on four for the fast one; it has not declared either qualified. The
+    tests' copy follows this move too.
   - The controls are one case each, on the small basis, on one backend.
   - With the complement the third harmonic of an 800 nm pulse is 16% larger in
     field than optmat's Kerr term gives (check 5). Section 4.7 compares the
@@ -2003,6 +2010,11 @@ acceptance. State on 2026-12-08:
   and not the assembled source, and checks 4 and 5 were not run for the cubic
   replacement: each is now a recorded deviation. The tests' copy of the
   provider's presets follows their move to a largest angular momentum of 30.
+- 2026-12-14: the provider's maintainer moved the argon presets to a gauge radius
+  of 16 bohr and split them by the largest angular momentum (30 standard, 20
+  fast), both with the cut of 125 hartree. The tests' copy of the presets, their
+  identities and the guide follow. Phase 2's runs used custom bases and the
+  earlier numerics, and were not made again.
 - 2026-12-12: the maintainer ruled on check 5 of Phase 2. The larger third
   harmonic with the complement is a result of the model and not a failure:
   the criterion asked for agreement with optmat's Kerr term over the whole

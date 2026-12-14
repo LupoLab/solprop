@@ -494,9 +494,9 @@ class TDCISPreset:
     basis : TDCISBasis
         Frozen copy of the preset's model and basis, with its provider identity.
     variant : {'standard', 'fast'}
-        The provider's numerics variant: ``'standard'`` (cut 200 hartree, RK4 step
-        at most 0.0088 au) or ``'fast'`` (cut 125 hartree, step at most 0.02045 au,
-        about 2.3 times fewer RK4 steps per call), each with its own identity.
+        The provider's variant, each with its own identity: ``'standard'`` or
+        ``'fast'``, which has a lower angular limit on the same axis, gauge, cut
+        and step and costs less per call.
     step_margin : float
         The step ceiling over the RK4 stability limit at the preset's cut.
     max_atomic_step : float
@@ -549,9 +549,8 @@ def tdcis_preset(variant: _HaccVariant = "standard") -> TDCISPreset:
     Parameters
     ----------
     variant : {'standard', 'fast'}, optional
-        The provider's numerics variant (``hacc.argon_preset(variant)``). ``'fast'``
-        lowers the cut to 125 hartree and raises the RK4 step ceiling to 0.02045 au
-        on the same axis, absorber and gauge.
+        The provider's variant (``hacc.argon_preset(variant)``). ``'fast'`` has a
+        lower angular limit on the same axis, absorber, gauge, cut and step.
 
     Returns
     -------

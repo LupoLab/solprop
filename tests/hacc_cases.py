@@ -53,10 +53,16 @@ FAST_DELTA = 1.5e-4
 PRESET_EDGES_BOHR = (0.0, 0.5, 1.0, 2.0, 4.0, *(4.0 * k for k in range(2, 21)))
 
 ARGON_PRESET_IDENTITIES = {
-    "standard": "tdcis-argon-v1-5d06e330aab0ccc6",
-    "fast": "tdcis-argon-fast-v1-8fd815f769f7b151",
+    "standard": "tdcis-argon-v1-7bc19973abf75caf",
+    "fast": "tdcis-argon-fast-v1-df6f3ce6a5f13518",
 }
 """The provider's version-1 argon TDCIS preset identities."""
+
+ARGON_ANGULAR_ORDER = {"standard": 30, "fast": 20}
+"""Each argon variant's largest angular momentum, the one field they differ in."""
+
+ARGON_NUMERICS = (125.0, 0.02045, 0.9)
+"""Both argon variants' cut (hartree), RK4 step ceiling (au) and step margin."""
 
 ARGON_EDGES_BOHR = (
     0.0,
@@ -65,8 +71,13 @@ ARGON_EDGES_BOHR = (
 )
 """The argon presets' axis: eight short elements at the core, then 4 bohr each."""
 
-ARGON_FAST_DELTA = 2.7e-6
-"""The fast argon variant's addition to the standard records."""
+ARGON_RECORDS = {
+    "accuracy": 0.0128,
+    "remainder_accuracy": 0.0046,
+    "box_sensitivity": 0.0123,
+    "gauge_sensitivity": 6.9e-5,
+}
+"""The argon presets' recorded sensitivities, equal for the two variants."""
 
 
 def tiny_basis(**changes: object) -> HaccBasis:
@@ -154,14 +165,14 @@ def argon_preset_basis(variant: str = "standard") -> TDCISBasis:
         "experimental_holes",
         tuple(x * A0 for x in ARGON_EDGES_BOHR),
         (6,) * 8 + (10,) * (len(ARGON_EDGES_BOHR) - 9),
-        30,
+        ARGON_ANGULAR_ORDER[variant],
         80.0 * A0,
         0.15,
         16,
         1.0 / A0,
-        20.0 * A0,
-        PRESET_NUMERICS[variant][0] * AU_ENERGY,
-        PRESET_NUMERICS[variant][1],
+        16.0 * A0,
+        ARGON_NUMERICS[0] * AU_ENERGY,
+        ARGON_NUMERICS[1],
         source="provider preset evidence (contract test copy)",
         preset=ARGON_PRESET_IDENTITIES[variant],
     )
@@ -842,20 +853,19 @@ class FakeHacc:
         self.fake.variant_requests.append(variant)
         record = argon_preset_basis(variant)
         atom, native, gauge = fake_objects(record)
-        delta = 0.0 if variant == "standard" else ARGON_FAST_DELTA
         preset = FakePreset(
             name="argon TDCIS",
             variant=variant,
-            step_margin=PRESET_NUMERICS[variant][2],
+            step_margin=ARGON_NUMERICS[2],
             identity=ARGON_PRESET_IDENTITIES[variant],
             atom=atom,
             basis=native,
             gauge=gauge,
             cut_energy=record.cut_energy,
             max_step_au=record.max_step_au,
-            accuracy=0.0115 + delta,
-            box_sensitivity=0.0108 + delta,
-            gauge_sensitivity=0.00033 + delta,
+            accuracy=ARGON_RECORDS["accuracy"],
+            box_sensitivity=ARGON_RECORDS["box_sensitivity"],
+            gauge_sensitivity=ARGON_RECORDS["gauge_sensitivity"],
             max_peak_intensity=1.5e18,
             wavelength=800e-9,
             window=90e-15,
@@ -863,7 +873,7 @@ class FakeHacc:
             device_admissible=self.fake.device_admissible,
             source="synthetic argon preset evidence",
             fake=self.fake,
-            remainder_accuracy=0.0029,
+            remainder_accuracy=ARGON_RECORDS["remainder_accuracy"],
         )
         for name, value in self.fake.preset_changes.items():
             setattr(preset, name, value)

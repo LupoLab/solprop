@@ -390,9 +390,7 @@ def test_a_preset_is_verified_against_the_provider_and_warns_as_research(fake, v
     assert record["preset_record"]["identity"] == ARGON_PRESET_IDENTITIES[variant]
     assert record["preset_record"]["window"] == 90e-15
     # The remainder's sensitivity belongs to the cubic replacement's record.
-    assert record["preset_record"]["remainder_accuracy"] == pytest.approx(
-        0.0029 + (1.0e-7 if variant == "fast" else 0.0), abs=1e-6
-    )
+    assert record["preset_record"]["remainder_accuracy"] == 0.0046
     binding.close()
 
 
@@ -400,8 +398,8 @@ def test_a_preset_record_is_refused_by_a_provider_with_another_preset(fake):
     # A moved preset has a new identity: the refusal names it and the record's.
     fake.preset_changes = {"identity": ARGON_PRESET_IDENTITIES["standard"]}
     message = (
-        "argon TDCIS preset is 'tdcis-argon-v1-5d06e330aab0ccc6', not the "
-        "expected 'tdcis-argon-fast-v1-8fd815f769f7b151'"
+        "argon TDCIS preset is 'tdcis-argon-v1-7bc19973abf75caf', not the "
+        "expected 'tdcis-argon-fast-v1-df6f3ce6a5f13518'"
     )
     with pytest.raises(BackendError, match=message):
         _bind(_descriptor(argon_preset_basis("fast")))
@@ -443,15 +441,16 @@ def test_tdcis_preset_returns_si_records_of_a_research_preset(fake, variant):
     assert preset.basis.source.startswith(f"pyroraptor@{fake.build.source_revision}: ")
     assert preset.source == preset.basis.source
     assert preset.variant == preset.basis.variant == variant
-    assert preset.step_margin == (0.62 if variant == "standard" else 0.9)
+    # The variants differ in the angular limit alone.
+    assert preset.basis.angular_order == (30 if variant == "standard" else 20)
+    assert (preset.step_margin, preset.basis.max_step_au) == (0.9, 0.02045)
     assert preset.max_atomic_step == expected.max_step_au * hacc_cases.AU_TIME
-    delta = 0.0 if variant == "standard" else hacc_cases.ARGON_FAST_DELTA
     assert (preset.accuracy, preset.box_sensitivity, preset.gauge_sensitivity) == (
-        0.0115 + delta,
-        0.0108 + delta,
-        0.00033 + delta,
+        0.0128,
+        0.0123,
+        6.9e-5,
     )
-    assert preset.remainder_accuracy == 0.0029
+    assert preset.remainder_accuracy == 0.0046
     assert (preset.max_peak_intensity, preset.wavelength) == (1.5e18, 800e-9)
     assert preset.window == 90e-15 and preset.device_admissible is True
     assert fake.prepared == []
