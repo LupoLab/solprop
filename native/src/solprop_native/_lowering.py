@@ -61,6 +61,7 @@ import solprop_native as _package
 from . import _core
 from ._device import _low_storage_flows, _on_device, native_node_chunk
 from ._execution import ExecutionRecord
+from ._statistics import ADMITTED_CRYSTAL_STATISTICS
 
 if TYPE_CHECKING:
     from .backend import (
@@ -71,6 +72,7 @@ __all__ = [
     "_LowerPlan",
     "_ZTables",
     "_chord_tables",
+    "_crystal_ledger_refusal",
     "_crystal_shared_refusals",
     "_edge_lines",
     "_flux_tables",
@@ -524,31 +526,105 @@ def _crystal_shared_refusals(
 def crystal_refusal(problem: PropagationProblem, request: RunRequest) -> str | None:
     """Return why the native crystal route refuses `request` on `problem`, or ``None``.
 
-    An envelope grid, a multistep march, dense output, a phase-plane lattice, a
-    boundary monitor or any statistic, each by name (solprop SEP 8 section 11);
-    ``None`` on another route.
+    An envelope grid, a multistep march, dense output, a phase-plane lattice, then
+    the statistics, the boundary monitor and the absorbed-energy account, each by
+    name and each from its own refusal (solprop SEP 8 section 11); ``None`` on another
+    route.
     """
     if not isinstance(problem.route, CrystalRoute):
         return None
     observation = request.observation
-    stats = observation.stats
     refusals = (
         *_crystal_shared_refusals(problem, request.integration.method),
         (observation.dense, f"dense output (observation.dense = {observation.dense})"),
         (request.lattice is not None, "a phase-plane lattice (lattice is set)"),
-        (
-            request.boundary.monitor is not None,
-            "a boundary monitor or transverse edge (boundary.monitor is set)",
-        ),
-        (
-            bool(stats.names or stats.periodic),
-            f"statistics (names {tuple(stats.names)}, periodic "
-            f"{tuple(stats.periodic)})",
-        ),
     )
     for refused, what in refusals:
         if refused:
             return f"solprop-native's crystal route does not run {what}"
+    for reason in (
+        _crystal_statistics_refusal(problem, request),
+        _crystal_monitor_refusal(problem, request),
+        _crystal_ledger_refusal(problem, request, resume=False),
+    ):
+        if reason is not None:
+            return reason
+    return None
+
+
+# -- the crystal route's statistics ---------------------------------------------------
+# What solprop-native refuses of the statistics a crystal request names: the periodic
+# ones, and every name outside the statistics it evaluates on the route
+# (`ADMITTED_CRYSTAL_STATISTICS`).
+
+
+def _crystal_statistics_refusal(
+    problem: PropagationProblem,
+    request: RunRequest,
+) -> str | None:
+    """Return why the native crystal route refuses `request`'s statistics, or ``None``.
+
+    Periodic statistics, and each named statistic outside
+    ``ADMITTED_CRYSTAL_STATISTICS``, by name, with the statistics the route does
+    evaluate.
+    """
+    stats = request.observation.stats
+    if stats.periodic:
+        return (
+            "solprop-native's crystal route does not run periodic statistics "
+            f"(periodic {tuple(stats.periodic)}): it takes its statistics at the "
+            "saved planes"
+        )
+    refused = tuple(
+        name for name in stats.names if name not in ADMITTED_CRYSTAL_STATISTICS
+    )
+    if not refused:
+        return None
+    evaluated = (
+        repr(ADMITTED_CRYSTAL_STATISTICS) if ADMITTED_CRYSTAL_STATISTICS else "none"
+    )
+    return (
+        f"solprop-native's crystal route does not run statistics {refused} (it "
+        f"evaluates {evaluated})"
+    )
+
+
+# -- the crystal route's boundary monitor ---------------------------------------------
+# What solprop-native refuses of the boundary monitor a crystal request binds: the
+# monitor and a transverse edge. Its analytic flux is a statistic, refused with the
+# statistics while `ADMITTED_CRYSTAL_STATISTICS` does not hold it.
+
+
+def _crystal_monitor_refusal(
+    problem: PropagationProblem,
+    request: RunRequest,
+) -> str | None:
+    """Return why the native crystal route refuses `request`'s boundary monitor, or
+    ``None``."""
+    if request.boundary.monitor is not None:
+        return (
+            "solprop-native's crystal route does not run a boundary monitor or "
+            "transverse edge (boundary.monitor is set)"
+        )
+    return None
+
+
+# -- the crystal route's absorbed-energy account --------------------------------------
+# What solprop-native refuses of the absorbed-energy account at a run's start, which a
+# session's start and a timing probe ask with their start's resume flag. The statistic
+# itself is refused with the statistics while `ADMITTED_CRYSTAL_STATISTICS` does not
+# hold it.
+
+
+def _crystal_ledger_refusal(
+    problem: PropagationProblem,
+    request: RunRequest,
+    *,
+    resume: bool,
+) -> str | None:
+    """Return why the native crystal route refuses `request`'s absorbed-energy
+    account at a start that resumes (`resume`) or not, or ``None``: nothing yet
+    beyond the statistic's own refusal."""
     return None
 
 

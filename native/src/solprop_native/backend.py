@@ -72,6 +72,8 @@ from solprop.translate.routes import (
     GeneralRoute,
     ModalRoute,
     SpatialRoute,
+    crystal_tables_of,
+    route_name,
     tdse_descriptor,
     transverse_of,
 )
@@ -110,6 +112,7 @@ from ._host_source import TDSEHostSource
 from ._load import Loaded, StageCache, load, propagator_mode
 from ._lowering import (
     _chord_tables,
+    _crystal_ledger_refusal,
     _crystal_shared_refusals,
     _edge_lines,
     _flux_tables,
@@ -238,6 +241,9 @@ class NativeBackend:
         self._modes = modes
         self._profiles = profiles
         self._closed = False
+        # Whether a crystal run's statistics were bound without a mask-share warning
+        # (`bind_crystal_statistics`); the run's session forgets it at its close.
+        self._crystal_statistics_bound = False
         # solprop SEP 47 section 6.5: this backend's lowering of the host plan, and
         # the general route's own chunk at the plan's budget.
         self._node_chunk = native_node_chunk(
@@ -253,9 +259,13 @@ class NativeBackend:
         tables = problem.transform.modal_tables
         self._moving_maps = tables is not None and tables.moves
         # solprop SEP 23: the far-field tables are formed once, which refuses a
-        # geometry the far-field statistics do not admit before anything is built.
-        self._far_field = (
-            FarFieldTables(problem, request.observation.stats)
+        # geometry the far-field statistics do not admit before anything is built. A
+        # crystal route has none: its regions are read from its own tables (solprop
+        # SEP 8 section 6.5), as the reference's statistics read them.
+        self._far_field: FarFieldTables | None = (
+            None
+            if crystal_tables_of(problem.route) is not None
+            else FarFieldTables(problem, request.observation.stats)
             if far_field is None
             else far_field
         )
@@ -810,6 +820,48 @@ class NativeBackend:
                 )
         return self._workspace
 
+    def bind_crystal_statistics(self, *, mask_warning: float | None) -> None:
+        """State the crystal statistics' mask-share warning level for the next run.
+
+        :func:`solprop.driver.run.run_problem` calls it with its ``mask_warning`` once
+        the run's session exists, whose close forgets it. solprop-native's crystal
+        route runs no mask-share warning: ``None`` is bound, and a level is refused by
+        name.
+
+        Parameters
+        ----------
+        mask_warning : float or None
+            The level of the off-mask share of the polarisation relative to its part
+            on the mask (``mask_shares[2]``); ``None`` for no warning.
+
+        Raises
+        ------
+        BackendError
+            If the backend is closed, the problem is not a crystal problem, or a level
+            is given.
+        """
+        if self._closed:
+            raise BackendError("this backend is closed; its buffers were released")
+        if crystal_tables_of(self._problem.route) is None:
+            msg = (
+                "bind_crystal_statistics states the crystal statistics' warning "
+                f"level, and the {route_name(self._problem.route)} route has none"
+            )
+            raise BackendError(msg)
+        if mask_warning is not None:
+            msg = (
+                "solprop-native's crystal route does not run a mask-share warning "
+                f"(mask_warning = {mask_warning!r}): it needs mask_shares, which "
+                "numpy_ref evaluates"
+            )
+            raise BackendError(msg)
+        self._crystal_statistics_bound = True
+
+    def _forget_crystal_statistics(self) -> None:
+        """Forget the crystal statistics' binding, as before
+        :meth:`bind_crystal_statistics`: a run's session calls it at its close."""
+        self._crystal_statistics_bound = False
+
     def timing_probe(self, start: Start) -> TimingProbe:
         """Load a start and return single trials of this run's march from it.
 
@@ -829,7 +881,17 @@ class NativeBackend:
         -------
         solprop.backends.protocol.TimingProbe
             The probe (:class:`solprop_native._probe.NativeProbe`).
+
+        Raises
+        ------
+        solprop.exceptions.BackendError
+            If the crystal route's absorbed-energy account refuses the start.
         """
+        refused = _crystal_ledger_refusal(
+            self._problem, self._request, resume=start.resume
+        )
+        if refused is not None:
+            raise BackendError(refused)
         loaded = self._load(
             np.asarray(start.take_field()),
             start.noise,

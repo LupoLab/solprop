@@ -853,18 +853,22 @@ def _observation(request: RunRequest, **changes: object) -> RunRequest:
     )
 
 
+NATIVE = "is not run on the crystal route by solprop-native"
+"""The native workspace's refusal, after the feature's name."""
+
+
 RUN_FEATURES: dict[str, tuple[Any, str, str]] = {
     "statistics": (
-        lambda request: request.for_run(stats=StatsSpec(names=("energy",))),
-        r"statistics \(names \('energy',\)",
-        "a statistic",
+        lambda request: request.for_run(stats=StatsSpec(names=("peak_power",))),
+        r"statistics \('peak_power',\)",
+        r"statistic `peak_power` is not evaluated on the crystal route",
     ),
     "lattice": (
         lambda request: dataclasses.replace(
             request, lattice=layout_lattice(0.0, LENGTH, spacing=LENGTH / 4)
         ),
         r"a phase-plane lattice",
-        "a lattice of phase planes",
+        f"a lattice of phase planes {NATIVE}",
     ),
     "monitor": (
         lambda request: dataclasses.replace(
@@ -875,11 +879,12 @@ RUN_FEATURES: dict[str, tuple[Any, str, str]] = {
             ),
         ),
         r"a boundary monitor or transverse edge",
-        "a boundary monitor",
+        f"a boundary monitor {NATIVE}",
     ),
 }
-"""A run's feature: the request that asks for it, the session's refusal, and the
-native workspace's own."""
+"""A run's feature: the request that asks for it, the session's refusal, and
+native's own: the workspace's at the run's start, and for a statistic the route never
+evaluates the native plan's, as it is built."""
 
 
 @pytest.mark.parametrize("name", RUN_FEATURES)
@@ -899,25 +904,21 @@ def _refused_natively(message: str) -> Any:
     return pytest.raises((ValueError, BackendError), match=message)
 
 
-NATIVE = "is not run on the crystal route by solprop-native"
-"""The native workspace's refusal, after the feature's name."""
-
-
 @pytest.mark.parametrize("name", RUN_FEATURES)
 def test_the_workspace_refuses_a_run_s_feature_by_name(name: str, monkeypatch):
-    """With the session's and the lowering's refusals bypassed, the start refuses.
+    """With the session's and the lowering's refusals bypassed, native refuses.
 
-    The adapter's statistics lowering, which evaluates no statistic on the crystal
-    route yet, is bypassed too, so that the plan reaches the start.
+    The adapter's own check of the statistics' names is bypassed too, so that the
+    plan reaches native.
     """
     problem, request = _plane_wave()
-    change, _, feature = RUN_FEATURES[name]
+    change, _, native_message = RUN_FEATURES[name]
     monkeypatch.setattr(native_session, "crystal_refusal", lambda *_: None)
     monkeypatch.setattr(lowering, "crystal_refusal", lambda *_: None)
     monkeypatch.setattr(native_statistics, "uncovered", lambda *_: ())
     native = NativeBackend(problem, request)
     try:
-        with _refused_natively(f"{feature} {NATIVE}"):
+        with _refused_natively(native_message):
             run(native, problem, change(request))
     finally:
         native.close()

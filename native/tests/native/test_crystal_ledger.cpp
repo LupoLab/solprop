@@ -4,10 +4,12 @@
 
 // The crystal route's absorbed-energy account (solprop SEP 8 section 6.5) on a
 // plane-wave state built in C++: not built yet, so it cannot be kept and its readings
-// are refused by name; an account not kept leaves the load and the finish as they were.
+// are refused by name, through the crystal plan too; an account not kept leaves the
+// load and the finish as they were.
 
 #include "crystal_problems.hpp"
 #include "solprop_native/general/general_state.hpp"
+#include "solprop_native/session/statistics_plan.hpp"
 
 #include <gtest/gtest.h>
 
@@ -48,6 +50,26 @@ TEST(CrystalLedger, TheAccountIsRefusedByNameUntilBuilt) {
     }
   }
   EXPECT_EQ(state.crystal_counters().account_terms, 0U);
+}
+
+// Evaluated through the crystal plan, the absorbed energy is refused by the account's
+// name until the account is built.
+TEST(CrystalLedger, EvaluationRefusesTheAbsorbedEnergyByName) {
+  native::GeneralState state(native::test::crystal_statistics_problem());
+  state.set_initial(std::vector<native::Complex>(6, native::Complex(1.0)), {});
+  try {
+    static_cast<void>(
+        native::statistics::evaluate(state,
+                                     native::test::crystal_statistics_plan(
+                                         {native::statistics::Stat::absorbed_energy}),
+                                     0.0));
+    ADD_FAILURE() << "the absorbed energy was evaluated";
+  } catch (const std::invalid_argument& error) {
+    EXPECT_EQ(std::string(error.what()),
+              "the crystal route's absorbed-energy account is not run on the crystal "
+              "route by solprop-native (solprop SEP 8 section 11): it is refused on "
+              "this crystal problem");
+  }
 }
 
 } // namespace

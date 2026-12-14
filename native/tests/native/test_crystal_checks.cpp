@@ -694,31 +694,6 @@ TEST(CrystalStatisticsPlan, EvaluationHoldsThePlanToTheStatesRoute) {
   }
 }
 
-// The parts not built yet are refused by name through the dispatch: the whole-plane
-// statistics, the monitor's analytic flux and the absorbed-energy account.
-TEST(CrystalStatisticsPlan, EvaluationRefusesThePartsNotBuiltByName) {
-  native::GeneralState state(native::test::crystal_statistics_problem());
-  state.set_initial(std::vector<Complex>(6, Complex(1.0)), {});
-  const std::vector<std::pair<Stat, std::string>> cases{
-      {Stat::branch_energy, "the crystal route's whole-plane statistics"},
-      {Stat::absorbed_power, "the crystal route's whole-plane statistics"},
-      {Stat::analytic_flux, "a boundary monitor"},
-      {Stat::absorbed_energy, "the crystal route's absorbed-energy account"},
-  };
-  for (const auto& [stat, feature] : cases) {
-    SCOPED_TRACE(feature);
-    try {
-      static_cast<void>(statistics::evaluate(
-          state, native::test::crystal_statistics_plan({stat}), 0.0));
-      ADD_FAILURE() << "a part not built was evaluated";
-    } catch (const std::invalid_argument& error) {
-      EXPECT_EQ(std::string(error.what()),
-                feature + " is not run on the crystal route by solprop-native (solprop "
-                          "SEP 8 section 11): it is refused on this crystal problem");
-    }
-  }
-}
-
 // The statistics' shared weights are counted in `crystal_statistics` on a crystal
 // problem (the bin weights on the device and as given, the column weights on the
 // device; the parts' own bytes besides), and the two rows are zero on another route.

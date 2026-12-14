@@ -355,8 +355,8 @@ REQUESTS: dict[str, tuple[Callable[[RunRequest], RunRequest], str]] = {
         r"a boundary monitor or transverse edge",
     ),
     "statistics": (
-        lambda request: _observation(request, stats=StatsSpec(names=("energy",))),
-        r"statistics \(names \('energy',\)",
+        lambda request: _observation(request, stats=StatsSpec(names=("peak_power",))),
+        r"statistics \('peak_power',\)",
     ),
 }
 

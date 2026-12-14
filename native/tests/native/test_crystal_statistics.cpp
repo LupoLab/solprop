@@ -6,19 +6,26 @@
 // plane-wave state built in C++: the energy `K sum w_c w_b |a|^2` against hand values,
 // applying the bin weights it is given (an end bin counts a quarter of an interior
 // bin on the field grid) and the mode's column weight, and allocating nothing at an
-// evaluation; the whole-plane sums refused by name until they are built.
+// evaluation; the whole-plane sums refused by name until they are built, through the
+// state and through the crystal plan; and a run's start refusing by name a plan of a
+// statistic outside the route's set or of another route.
 
 #include "crystal_problems.hpp"
 #include "solprop_native/general/general_state.hpp"
+#include "solprop_native/session/statistics_plan.hpp"
+#include "solprop_native/workspace/run_records.hpp"
+#include "solprop_native/workspace/workspace.hpp"
 
 #include <Kokkos_Core.hpp>
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -150,6 +157,65 @@ TEST(CrystalStatistics, TheSumsAreRefusedByNameUntilBuilt) {
         << error.what();
   }
   EXPECT_EQ(state.crystal_counters().sums, 0U);
+}
+
+// Evaluated through the crystal plan, the whole-plane statistics are refused by the
+// same name until they are built.
+TEST(CrystalStatistics, EvaluationRefusesTheWholePlaneStatisticsByName) {
+  using native::statistics::Stat;
+  native::GeneralState state(native::test::crystal_statistics_problem());
+  state.set_initial(std::vector<Complex>(6, Complex(1.0)), {});
+  for (const auto stat : {Stat::branch_energy, Stat::absorbed_power}) {
+    SCOPED_TRACE(native::statistics::statistic_name(stat));
+    try {
+      static_cast<void>(native::statistics::evaluate(
+          state, native::test::crystal_statistics_plan({stat}), 0.0));
+      ADD_FAILURE() << "a whole-plane statistic was evaluated";
+    } catch (const std::invalid_argument& error) {
+      EXPECT_EQ(std::string(error.what()),
+                "the crystal route's whole-plane statistics is not run on the crystal "
+                "route by solprop-native (solprop SEP 8 section 11): it is refused on "
+                "this crystal problem");
+    }
+  }
+}
+
+// A run's start refuses by name, before anything is loaded, a plan of a statistic
+// outside the crystal route's set and a plan of another route, in either of its two
+// plans. A plan built from solprop's values is checked as it is built, which refuses
+// the first already; a plan built here reaches the start.
+TEST(CrystalStatistics, AStartRefusesAPlanOutsideTheRoutesSet) {
+  using native::statistics::Plan;
+  using native::statistics::Stat;
+  native::Workspace workspace(native::test::crystal_statistics_problem());
+  auto outside = native::test::crystal_statistics_plan({Stat::peak_power});
+  auto other = native::test::crystal_statistics_plan({Stat::energy});
+  other.route = native::statistics::Route::modal;
+  const std::string tail =
+      " is not run on the crystal route by solprop-native (solprop "
+      "SEP 8 section 11): it is refused on this crystal problem";
+  const std::vector<std::pair<Plan, std::string>> cases{
+      {outside, "the statistic `peak_power`" + tail},
+      {other, "a statistics plan of another route" + tail},
+  };
+  for (const auto& [plan, expected] : cases) {
+    for (const bool rows : {false, true}) {
+      SCOPED_TRACE(expected + (rows ? " (rows)" : " (planes)"));
+      native::RunStart start;
+      auto held = std::make_shared<const Plan>(plan);
+      if (rows) {
+        start.row_statistics = std::move(held);
+      } else {
+        start.plane_statistics = std::move(held);
+      }
+      try {
+        static_cast<void>(workspace.start(std::move(start)));
+        ADD_FAILURE() << "the start ran";
+      } catch (const std::invalid_argument& error) {
+        EXPECT_EQ(std::string(error.what()), expected);
+      }
+    }
+  }
 }
 
 } // namespace

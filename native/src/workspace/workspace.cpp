@@ -35,6 +35,21 @@ std::string py_g(const double value, const int precision) {
   return buffer.data();
 }
 
+/** A run's start's statistics plans, the planes' and the rows', either null. */
+std::array<const statistics::Plan*, 2> plans_of(const RunStart& start) {
+  return {start.plane_statistics.get(), start.row_statistics.get()};
+}
+
+/** Whether `plan` (null for none) asks for `id`. */
+bool asks(const statistics::Plan* plan, const statistics::Stat id) {
+  return plan != nullptr && std::ranges::find(plan->outputs, id) != plan->outputs.end();
+}
+
+/** A statistic as the crystal route's refusals name it. */
+std::string statistic_feature(const statistics::Stat id) {
+  return std::string("the statistic `") + statistics::statistic_name(id) + "`";
+}
+
 } // namespace
 
 // ------------------------------------------------------------------------ the run
@@ -233,16 +248,83 @@ void Workspace::refuse_on_crystal(const std::string_view feature) const {
 void Workspace::refuse_crystal_run(const RunStart& start) const {
   if (!crystal_)
     return;
-  const auto& records = start.records;
   if (start.lattice)
     refuse_on_crystal("a lattice of phase planes");
-  if (records.planes.dense)
+  if (start.records.planes.dense)
     refuse_on_crystal("dense output");
-  if (records.monitor || start.monitor || start.edge)
+  refuse_crystal_statistics(start);
+  refuse_crystal_monitor(&start, false);
+  refuse_crystal_ledger(start);
+}
+
+// ------------------------------------------------------- the crystal route's
+// statistics What a crystal run's start may not ask of its statistics (solprop SEP 8
+// section 6.5): a plan of another route, a statistic outside the route's set, and the
+// whole-plane statistics solprop-native does not evaluate on the route.
+
+void Workspace::refuse_crystal_statistics(const RunStart& start) const {
+  using statistics::Stat;
+  if (!crystal_)
+    return;
+  // The crystal route's statistics; the plan's own check refuses any other id as the
+  // plan is built, and a plan built otherwise is refused here.
+  constexpr std::array route_statistics{
+      Stat::energy,          Stat::branch_energy,        Stat::energy_window,
+      Stat::beam_spectrum,   Stat::spectral_flux,        Stat::branch_spectrum,
+      Stat::region_spectrum, Stat::product_margin_share, Stat::absorbed_power,
+      Stat::analytic_flux,   Stat::absorbed_energy};
+  // The whole-plane statistics, not evaluated on the route.
+  constexpr std::array whole_plane{
+      Stat::energy,          Stat::branch_energy,        Stat::energy_window,
+      Stat::beam_spectrum,   Stat::spectral_flux,        Stat::branch_spectrum,
+      Stat::region_spectrum, Stat::product_margin_share, Stat::absorbed_power};
+  for (const auto* plan : plans_of(start)) {
+    if (plan == nullptr)
+      continue;
+    if (plan->route != statistics::Route::crystal)
+      refuse_on_crystal("a statistics plan of another route");
+    for (const auto id : plan->outputs) {
+      if (std::ranges::find(route_statistics, id) == route_statistics.end())
+        refuse_on_crystal(statistic_feature(id));
+      if (std::ranges::find(whole_plane, id) != whole_plane.end())
+        refuse_on_crystal(statistic_feature(id));
+    }
+  }
+}
+
+// ------------------------------------------------- the crystal route's boundary
+// monitor What a crystal run may not ask of the boundary monitor: the monitor, a
+// transverse edge and the analytic flux at a run's start, and a split collar's
+// occupancy at setup.
+
+void Workspace::refuse_crystal_monitor(const RunStart* const start,
+                                       const bool occupancy) const {
+  if (!crystal_)
+    return;
+  if (occupancy)
+    refuse_on_crystal("a split collar's occupancy");
+  if (start == nullptr)
+    return;
+  if (start->records.monitor || start->monitor)
     refuse_on_crystal("a boundary monitor");
-  for (const auto* plan : {start.plane_statistics.get(), start.row_statistics.get()})
-    if (plan != nullptr && !plan->outputs.empty())
-      refuse_on_crystal("a statistic");
+  if (start->edge)
+    refuse_on_crystal("a transverse edge");
+  for (const auto* plan : plans_of(*start))
+    if (asks(plan, statistics::Stat::analytic_flux))
+      refuse_on_crystal(statistic_feature(statistics::Stat::analytic_flux));
+}
+
+// ------------------------------------------- the crystal route's absorbed-energy
+// account What a crystal run's start may not ask of the absorbed-energy account: the
+// `absorbed_energy` statistic, which keeps it. A start carries no resume of its own:
+// every start loads, and the account starts at zero there.
+
+void Workspace::refuse_crystal_ledger(const RunStart& start) const {
+  if (!crystal_)
+    return;
+  for (const auto* plan : plans_of(start))
+    if (asks(plan, statistics::Stat::absorbed_energy))
+      refuse_on_crystal(statistic_feature(statistics::Stat::absorbed_energy));
 }
 
 // The crystal route's absorbed-energy account is kept for a run whose plan holds
@@ -392,8 +474,7 @@ void Workspace::set_occupancy(std::optional<Occupancy> occupancy) {
   require_open();
   if (occupancy && (occupancy->buckets.empty() || occupancy->count == 0))
     refuse("a split collar's occupancy needs its buckets and their count");
-  if (occupancy)
-    refuse_on_crystal("a split collar's occupancy");
+  refuse_crystal_monitor(nullptr, occupancy.has_value());
   occupancy_ = std::move(occupancy);
   occupancy_bound_ = false;
 }

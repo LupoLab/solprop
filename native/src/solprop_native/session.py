@@ -144,7 +144,7 @@ from solprop.translate.routes import crystal_tables_of
 
 from . import _core, _counters, _transverse, _watch
 from ._load import Loaded, lattice_record
-from ._lowering import crystal_refusal
+from ._lowering import _crystal_ledger_refusal, crystal_refusal
 from ._march import (
     _BUDGET,
     _DIVERGED,
@@ -347,6 +347,9 @@ def _statistics_refusal(problem: PropagationProblem, spec: StatsSpec) -> str | N
         declared_capability(
             general_modal=general_modal,
             spatial=problem.transform.geometry is not None,
+            # A crystal problem declares the crystal route's statistics, as the
+            # reference's admission does: its plane wave would read as modal.
+            crystal=crystal_tables_of(problem.route) is not None,
         ),
         names,
         withheld=withheld_accessors(
@@ -537,9 +540,15 @@ class NativeSession:
         # The union of the plane and row statistics is lowered once; the rows' plan
         # reads the same lowered inputs.
         union = tuple(dict.fromkeys((*spec.names, *self._row_names)))
-        # One set of far-field tables, read by the plan and handed to the backend.
-        self._far_field = (
-            FarFieldTables(problem, spec) if backend is None else backend._far_field  # pyright: ignore[reportPrivateUsage] - the tables it was built with
+        # One set of far-field tables, read by the plan and handed to the backend. A
+        # crystal route has none: its regions are read from its own tables (solprop
+        # SEP 8 section 6.5), as the reference's statistics read them.
+        self._far_field: FarFieldTables | None = (
+            None
+            if crystal_tables_of(problem.route) is not None
+            else FarFieldTables(problem, spec)
+            if backend is None
+            else backend._far_field  # pyright: ignore[reportPrivateUsage] - the tables it was built with
         )
         self._owns = owned or owns
         # Every position a plane statistic is taken at, where the request fixes them
@@ -626,7 +635,7 @@ class NativeSession:
     ) -> StatisticsLowering:
         """Lower statistics for the native plan, with their far-field tables."""
         apertures = None
-        if self._spatial and names:
+        if self._spatial and names and self._far_field is not None:
             tables = self._far_field.for_spec(self._spec)
             apertures = _aperture_payload(tables, int(self._problem.shape[-1]))
         try:
@@ -661,6 +670,11 @@ class NativeSession:
                 "its launch"
             )
             raise BackendError(msg)
+        refused = _crystal_ledger_refusal(
+            self._problem, self._request, resume=start.resume
+        )
+        if refused is not None:
+            raise BackendError(refused)
         # The load: the field, the noise and a fresh Adams record (`NativeBackend.
         # _load`); then a resume's ledgers and its method history, whose state replaces
         # the loaded one. The workspace puts the collar back in the stages.
@@ -1522,6 +1536,9 @@ class NativeSession:
         self._exports.clear()
         if self._backend is not None:
             self._axis_scans_closed = self._axis_scan_count()
+            # The crystal statistics' binding is this run's: a later session on the
+            # backend states its own, as the reference's session forgets it.
+            self._backend._forget_crystal_statistics()  # pyright: ignore[reportPrivateUsage] - the session's own run
             if self._owns:
                 self._backend.close()
             self._backend = None

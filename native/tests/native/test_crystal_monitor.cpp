@@ -4,10 +4,12 @@
 
 // The crystal route's boundary monitor (solprop SEP 8 section 6.5) on a plane-wave
 // state built in C++: not built yet, so a bind, a reading, the power and the analytic
-// flux are each refused by the workspace's wording for a monitor on a crystal problem.
+// flux are each refused by the workspace's wording for a monitor on a crystal problem,
+// the analytic flux through the crystal plan too.
 
 #include "crystal_problems.hpp"
 #include "solprop_native/general/general_state.hpp"
+#include "solprop_native/session/statistics_plan.hpp"
 
 #include <gtest/gtest.h>
 
@@ -44,6 +46,25 @@ TEST(CrystalMonitor, TheMonitorIsRefusedByNameUntilBuilt) {
     }
   }
   EXPECT_EQ(state.crystal_counters().monitor_powers, 0U);
+}
+
+// Evaluated through the crystal plan, the analytic flux is refused by the monitor's
+// name until the monitor is built.
+TEST(CrystalMonitor, EvaluationRefusesTheAnalyticFluxByName) {
+  native::GeneralState state(native::test::crystal_statistics_problem());
+  state.set_initial(std::vector<native::Complex>(6, native::Complex(1.0)), {});
+  try {
+    static_cast<void>(
+        native::statistics::evaluate(state,
+                                     native::test::crystal_statistics_plan(
+                                         {native::statistics::Stat::analytic_flux}),
+                                     0.0));
+    ADD_FAILURE() << "the analytic flux was evaluated";
+  } catch (const std::invalid_argument& error) {
+    EXPECT_EQ(std::string(error.what()),
+              "a boundary monitor is not run on the crystal route by solprop-native "
+              "(solprop SEP 8 section 11): it is refused on this crystal problem");
+  }
 }
 
 } // namespace
