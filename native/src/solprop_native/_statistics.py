@@ -260,7 +260,7 @@ _CRYSTAL_MONITOR: tuple[str, ...] = ()
 _CRYSTAL_LEDGER: tuple[str, ...] = ()
 
 
-ADMITTED_CRYSTAL_STATISTICS = (
+ADMITTED_CRYSTAL_STATISTICS: tuple[str, ...] = (
     *_CRYSTAL_WHOLE_PLANE,
     *_CRYSTAL_MONITOR,
     *_CRYSTAL_LEDGER,
