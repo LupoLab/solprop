@@ -15,7 +15,7 @@
 | **Requires** | SEP 3 (optmat materials and identities) |
 | **Supersedes** | — |
 | **Superseded-by** | — |
-| **Implementation** | Chris Brahms with Opus 5.5 and Fable 5.2 (AI), on `feature/sep-0008-quadratic-crystal-optics`, pull request [#1014](https://github.com/LupoLab/solprop/pull/1014); Phases 0 to 2 and the first four parts of Phase 3 (on the native CPU build on field grids: the stage, the absorbers, the statistics with the monitor and the account, and the remaining statistics with the default run and the memory check) reported in Part II; the rest of Phase 3 (a resume on native with the account, the weighted controller, the low-storage march, the lattice and the device qualification) next |
+| **Implementation** | Chris Brahms with Opus 5.5 and Fable 5.2 (AI), on `feature/sep-0008-quadratic-crystal-optics`, pull request [#1014](https://github.com/LupoLab/solprop/pull/1014); Phases 0 to 2 and the five parts of Phase 3 (native on field grids: the stage, the absorbers, the statistics with the monitor and the account, the remaining statistics with the default run and the memory check, and the low-storage march, the weighted controller, a resumed start and the CUDA device build, qualified on one NVIDIA A40; a HIP build is compile-checked only and refuses the route) reported in Part II; outstanding from Phase 3 are the CPU benchmark rows, the sweep of the node chunk and the comparison that decides the vectorised propagators; Phase 4 next |
 | **Manual pages** | — |
 
 ## Part I — Proposal
@@ -7928,6 +7928,16 @@ also counted spectrum outside the band.
   cascade leg checks the mixing back, not the backward solution; the slab tests are the
   independent check of that. The test comments say so.
 
+*2026-12-15.* *Findings* above says "Fixed-step resume is bit-identical on every
+crystal kind, both absorber schemes, after stops at planes 1 to 3, a stop flag, a
+step-hook exception, a second interrupt and a process killed mid-step." That was
+measured under a Runge–Kutta pair on `numpy_ref`, the only backend of the route then,
+and it holds there. It does not hold for the reference under the low-storage march
+resumed through the driver, nor for native under a pair with a collar or an in-stage
+temporal absorber: each differs from the unbroken run at rounding, by at most 1.1e-15
+of the peak field where measured. The table and its limits are in Phase 3's last
+record (*Findings*, 4 and 5).
+
 ### Phase 2 report
 
 Phase 2 builds the envelope grids and the isotropic Kerr term (§11). The SEP's author
@@ -10047,28 +10057,39 @@ Raised by the build:
 Phase 3 brings the route to `solprop-native`, for the CPU build and the device builds, on
 field grids (§11). It is built in parts. Each part leaves the tree passing, refuses by
 name what it does not yet build, and is compared with `numpy_ref` through the parity
-catalogue. This report holds the first four parts, *The native stage on field grids
+catalogue. This report holds its five parts, *The native stage on field grids
 (CPU)*, *The native absorbers on field grids (CPU)*, *The native statistics, monitor
-and account on field grids (CPU)* and *The remaining statistics, the default run and
-the memory check on field grids (CPU)*.
+and account on field grids (CPU)*, *The remaining statistics, the default run and
+the memory check on field grids (CPU)* and *The low-storage march, the weighted
+controller, a resumed start and the CUDA device build on field grids*.
 
-**Phase 3 is not complete.** Still to come, and refused by name until then:
+**Phase 3 is complete in what it builds, and not in what it measures.** On field
+grids native runs the route under a Runge–Kutta pair and under the low-storage march,
+with both absorber schemes, the monitor, the account, the twenty statistics, the
+weighted controller and a resumed start, on a CPU build and on a CUDA device build.
+The device comparison was run on one NVIDIA A40 and is narrower than the CPU
+comparison; the last record says what it leaves out. Outstanding:
 
-- a resume on native of a run that keeps the absorbed-energy account, which the
-  route's default statistics do;
-- the weighted error controller (`PIController(weights=...)`), which `numpy_ref` runs;
-- the low-storage march;
-- the phase-plane lattice;
-- the device qualification run that lifts a device build's refusal (§6.9), on a CUDA
-  device; a HIP build is compile-checked only (decided on 2026-12-14, in the fourth
-  part).
+- the CPU benchmark rows, the sweep of the node chunk, and the comparison that
+  decides whether the vectorised propagators of the pair's stage are merged: all
+  three wait for an exclusive node of the cluster, and the change they decide is not
+  on the branch;
+- a HIP build on a device: it is compile-checked only (decided on 2026-12-14), has
+  never run on a device, and refuses the route by name;
+- CI's run of the last part's commits, the device tests at the final head, and the
+  medium test tier's budget with the new tests.
 
 Dense output on the route, and with it the absorbed-energy account at an interpolated
 plane, goes to an issue (decided on 2026-12-14, in the fourth part); the route refuses
-dense output on every backend. The list above was corrected on 2026-12-14, when the
-fourth part built the nine remaining statistics, the warning level, the default run
-with a backend left at `"auto"`, and the memory check for native and for device
-memory.
+dense output on every backend.
+
+This opening was corrected on 2026-12-14, with the fourth part, and rewritten on
+2026-12-15, with the last. Until then it listed what was still to come: a resume on
+native with the account, the weighted controller, the low-storage march and the
+device qualification, which the last part built, and the phase-plane lattice, which
+was listed in error (Part I asks for none on this route, and no part builds one).
+Each earlier record stands as written, with what later parts changed under its
+*Corrections after this part was first recorded*.
 
 Envelope grids on native are deferred beyond this proposal (§11).
 
@@ -10837,6 +10858,28 @@ Each gives the section, the present text, the proposed text and the evidence.
 5. The bit-identity check of other routes lives outside the repository. Should a form of
    it (estimated plans, one thread, calibration off) join the repository's tests, so
    that later parts and other contributors can run it?
+
+##### Corrections after this part was first recorded
+
+*2026-12-15, after the phase's last part.* The statements below were true when this
+record was written and are left as written. The record *The low-storage march, the
+weighted controller, a resumed start and the CUDA device build on field grids* changes
+them.
+
+- **A device build.** *Scope*, decision 8, *Findings* and *Verification* say that a
+  device build refuses the route until the qualification run. A CUDA build now runs
+  it; a HIP build refuses it by name. `_CRYSTAL_ON_DEVICE` is retired, as *What later
+  parts inherit* asked; in its place the backend lists the device backends the route
+  was qualified on.
+- **Speed.** The laptop timings under *Measurements* (1.98 ms against 19.2 ms and the
+  ratio of 9.7; 1.89, 1.71 and 0.80 ms and the shares drawn from them) are void as
+  measurements, by a decision of 2026-12-14 that every timing is taken on the cluster.
+  The cost of "about 10 % of a step" in decision 3 rests on them. No cluster figure
+  repeats them.
+- **Decision 3.** Tabulation came with the low-storage march and for it alone: under
+  a pair the exponentials are still formed at each stage.
+- **Decision 7.** The benchmarks on a host, and with them the sweep of the node
+  chunk, have not run; the chunk is still the reference's plan.
 
 #### The native absorbers on field grids (CPU)
 
@@ -11784,6 +11827,18 @@ every removed line.
    tolerance with a margin of 2 accepted, with its two limits (*Verification*)? The
    rigorous alternative for the end state is an accuracy envelope.
 
+##### Corrections after this part was first recorded
+
+*2026-12-15, after the phase's last part.* The statements below were true when this
+record was written and are left as written. The record *The low-storage march, the
+weighted controller, a resumed start and the CUDA device build on field grids* changes
+them.
+
+- **A device build.** *Scope* and *Verification* say that a device build still
+  refuses the route. A CUDA build now runs it; a HIP build refuses it by name.
+- **On a device.** The three absorber rows added last are among the catalogue's rows
+  that passed on an NVIDIA A40.
+
 #### The native statistics, monitor and account on field grids (CPU)
 
 This part was drafted by Fable 5.2 (AI) from the commits, the code, the tests and the
@@ -12577,6 +12632,21 @@ parts' were. Whether the estimate is revised is a question below.
 3. Should Part I be corrected for the four departures above, as it was for the three
    of the part before?
 4. Is §6.10's estimate of the native code to be revised (*Measurements*)?
+
+##### Corrections after this part was first recorded
+
+*2026-12-15, after the phase's last part.* The statements below were true when this
+record was written and are left as written. The record *The low-storage march, the
+weighted controller, a resumed start and the CUDA device build on field grids* changes
+them.
+
+- **A device build.** *Scope* and *On a device* say that a device build still refuses
+  the route. A CUDA build now runs it; a HIP build refuses it by name.
+- **The lattice.** *Scope* lists the lattice beside dense output as not in this part.
+  Part I asks for no phase-plane lattice on this route and no part builds one.
+- **Known and left.** "The low-storage finish has no account hook; the march is
+  refused on the route": the finish now takes the account's end of step and the march
+  runs. A resume on native of a run that keeps the account is built.
 
 #### The remaining statistics, the default run and the memory check on field grids (CPU)
 
@@ -13544,6 +13614,1091 @@ corrections' own (*Counts and checks*).
   them through a run and at its last plane as well.
 - The absorbed-energy account is now bound after the time-domain and real-space
   parts at a start; no value depends on the order.
+
+*2026-12-15, after the part that followed.* The statements below were true when this
+record was written and are left as written. The next record, *The low-storage march,
+the weighted controller, a resumed start and the CUDA device build on field grids*,
+changes them.
+
+- **A device build.** *Scope*, *On a device*, *Not done and not covered* and *What
+  later parts inherit* say that a device build refuses the route until V-P2 has passed
+  on a device. A CUDA build now runs the route; a HIP build refuses it by name. The
+  switch the device tests set is gone.
+- **The device's memory.** The memory table's "not run on a device" and "the device's
+  memory check end to end on a device" under *Not done and not covered*: the check now
+  refuses and admits at the exact byte on a device with a supplied free figure, and
+  the next record's *Measurements* has two runs refused and two admitted on an NVIDIA
+  A40 by the device's own free figure.
+- **Refused by name.** A resume on native of a run that keeps the account, the
+  weighted controller and the low-storage march are built. **The phase-plane lattice
+  was listed in error** as coming in a later part of this phase, here and in the two
+  records before: Part I asks for none on this route, no part builds one, and the
+  route refuses a request that carries one on every backend.
+- **Timings.** By a decision of 2026-12-14 every timing is taken on the cluster, and
+  the laptop timings of the earlier parts are void as measurements. Here those are
+  the mask diagnostic's pass (0.46 ms and 7.9 ms) and the test timings used to place
+  tests in tiers. No cluster figure repeats them; the cluster's figures are the next
+  record's.
+- **The device lane's standing skip** in solprop's tests is a test that skips because
+  the translation refuses dense output beside the modified noise. The skip for a
+  device's transforms keeping no FFTW wisdom is the native package's, the 1 skipped
+  beside its 31 passed.
+
+#### The low-storage march, the weighted controller, a resumed start and the CUDA device build on field grids
+
+This part was drafted by Fable 5.2 (AI) from the commits, the code, the tests and the
+records of their runs, of the cluster runs and of independent checks. Every number is
+as its record gives it, to the digits the record gives, and is not sharpened here.
+Where two records disagree the later or the more primary one is taken and the
+difference is said. Where a statement could not be checked from the tree or from a
+record it says so. It is for the author and the maintainers to check. Section numbers
+(§) and row identifiers are those of Part I as accepted on 2026-12-13. Symbols as in
+the parts before: $M$ is the sample mask and "a bound" is the rounding bound a test
+fixes before the native result is read. A sample is one transverse column at one
+frequency bin, with both branches: 32 B of state. The low-storage march is
+`LowStorageRungeKutta()`, the fourth-order Runge–Kutta method in the interaction
+picture (RK4IP) held in two registers; "a pair" is an embedded Runge–Kutta pair
+(`RungeKutta()`, DOPRI5 by default, seven stages). Faults are named by what they do.
+GiB is $2^{30}$ B and MiB $2^{20}$ B.
+
+##### Scope
+
+- On native, on field grids, on the plane wave, the line and the Cartesian grid, with
+  everything the four parts before built under it (both absorber schemes, the monitor,
+  the account, the twenty statistics, the default run):
+  - the low-storage march on a fixed schedule, under `propagator_mode` `"auto"`,
+    `"tabulate"` or `"recompute"`;
+  - the weighted error controller, `PIController(weights=...)`, under a pair;
+  - a resumed start of a run that keeps the absorbed-energy account, from a file either
+    backend wrote, so that a default run resumes on native and with the backend left at
+    `"auto"`;
+  - the memory check's count of the low-storage march, for the host and for a device.
+- The route on a CUDA device build for a user. The device comparison of §6.9 was run on
+  one NVIDIA A40 and the build's refusal was lifted for CUDA. A HIP build is
+  compile-checked only, was never run on a device, and still refuses the route by name
+  (*Choices and departures from Part I*).
+- The comparisons of §6.9 for these: 81 low-storage rows in the parity catalogue and
+  ten control rows beside it (three weighted, seven resumed).
+- Seventeen benchmark cases for §6.8, and the measurements of §11 that could be taken:
+  the ten-step rows on the A40, and where the memory check's limit falls on a host and
+  on the A40 (*Measurements*). The CPU benchmark rows were not taken (*Not done and not
+  covered*).
+- Not in this part: an envelope grid on native (§11); dense output on the route (an
+  issue, decided on 2026-12-14); a multistep integrator, which no backend runs on the
+  route.
+- Implemented on 2026-12-15 by Opus 5.5 (AI) for Chris Brahms, the contributor revising
+  this SEP; the documents and release notes (45b4e0cb, fd74bb8e, 16405bd5, c3b0ee19,
+  9b10119a, 1cbf9bd9) and one test's compile fix (39f36582) are by Fable 5.2 (AI).
+- Commits after b6480d03 (the fourth part's closing record), grouped by what their
+  messages say they do:
+  - the reference's side of the weighted and resumed rows: 2c84cece, 78a1ea8e,
+    aeff2b46, 3d55f8b3;
+  - the reference's side of the low-storage rows, with a written-out march and its
+    faults: 632757f5, 33dddcaa, ff555931;
+  - the native seat of the low-storage march and one function a refusal: 4253692d,
+    d168b9fc;
+  - a test file of the part before that CI's CUDA 12.8 and GCC builds refused:
+    39f36582 (*Findings*, 14);
+  - the benchmark cases: 9d283187, fdc9e21e, 8ba5ab2d;
+  - the weighted controller: 241c7419, e3499c47;
+  - the memory check under the low-storage march: 168b5d7a;
+  - the resumed start: 7e8c977d, 6a349123;
+  - the low-storage march: 457259f5, 5bd6a66d, 5ac719a5;
+  - what was left once native ran both marches and the weights: c8741286, f563d28c;
+  - the manual, the design pages and the release notes: 45b4e0cb, fd74bb8e;
+  - the rows in the catalogue and on a device: 3f8fe6ce, b4092c4e, d1289b60;
+  - the CUDA build admitted: 37a44923;
+  - a test of the account under the low-storage march with the split: 1e5b1dd9,
+    d880541e;
+  - the documents for the CUDA build and what the comparisons cover: 16405bd5,
+    c3b0ee19, 9b10119a, 1cbf9bd9.
+- Across 2321af63..1cbf9bd9 (2321af63 is the last commit before the part; the range
+  holds b6480d03 too), `git diff --stat` gives 67 files, +9373 and −788 lines. This
+  record is of the tree at 1cbf9bd9. The device runs are of d1289b60 and d880541e, and
+  the host run on x86-64 Linux of c3b0ee19; what changed after each is said where the
+  run is reported.
+
+##### Delivered
+
+The manual and the design pages describe each of these as built, and are not repeated
+here: `docs/guide/free-space/crystals.md` (*Error control*, *Memory*, *Backends*),
+`docs/guide/results/resuming.md`, `docs/guide/numerics/choosing-a-stepper.md`,
+`docs/dev/backends.md` (§4, the native crystal section with its *On a device* item; §8;
+§9; §11), `docs/dev/kernel-contract.md` and `docs/dev/benchmarking.md` (*SEP 8's crystal
+cases*).
+
+- **The low-storage march** (`native/src/general/trial_low_storage_crystal.inc`, new;
+  one line in the low-storage branch of `trial_finish.inc`).
+  - Four passes a step with the weights $h/6$, $h/3$, $h/3$, $h/6$, the interaction
+    picture anchored at the step's midpoint. The pass's source is the prefactor times
+    the window times the projection, plus the in-stage absorber's term, on $M$ and
+    exactly zero off it. The node collar and the in-stage temporal absorber act inside
+    each pass; the split and the mask act once, at the step's finish.
+  - Only the forward propagator $e^{+\delta D}$ is formed, as in the pair's stage.
+  - The march holds the state and two registers. The stage register is held on this
+    route: the stiffness indicator needs it, and the statistics overwrite the source's
+    scratch between steps.
+  - The account's end of step is taken in the low-storage finish on the state before
+    the split and the mask, as the pair's finish takes it. Without it the in-stage
+    channels of the account read zero.
+  - The stiffness indicator is formed on the route from the registers, as on the modal
+    routes.
+- **The propagator modes.**
+  - Under `"tabulate"`, and under `"auto"` on a host build, the march holds one table,
+    $e^{hD/2}$ for the schedule's step, 32 B per sample. It is rebuilt when the
+    schedule's step changes and after every load, so a second run, a resumed start and
+    a timing probe each build their own.
+  - Under `"recompute"`, and under `"auto"` on a device build, each pass forms its flow
+    from $D$ and no table is held.
+  - On a host build with vector maths the table is filled in blocks through the
+    vectorised exponential; on a device, and on a host without vector maths, element by
+    element.
+  - Under a pair nothing changed: no table is built, and `"tabulate"` under a pair is
+    refused at translation on either backend, as before this part.
+- **The weighted controller.** Native's weighted error norm does not depend on the
+  route; this part lifted the refusals and changed no native arithmetic for it
+  (*Findings*, 1). Under the low-storage march a controller's weights are accepted and
+  ignored, as on the reference: that march forms no error norm.
+- **A resumed start with the account** (`native/src/general/ledger_crystal.inc`,
+  `native/include/solprop_native/workspace/run_records.hpp`, `_lowering.py`,
+  `session.py`).
+  - The account's record rides in the start: the run's start record gains an optional
+    account (three energies and two start powers). The workspace binds the account,
+    restores the record and loads, in one call.
+  - The launch of that load installs the record once, start powers included, and
+    consumes it. A later launch (a probe's reload, the next run's) starts from zero.
+  - A timing probe carries no record. A resumed run that keeps no account ignores the
+    file's record.
+  - One function validates the record for both backends
+    (`solprop.backends.records.absorbed_energy_record`), with the reference's texts:
+    a record interpolated inside a step, an incomplete one, one that is not finite. A
+    resumed run that keeps the account from a file that holds no record is refused with
+    one text on both backends (`NO_ABSORBED_ENERGY_RECORD`).
+- **The memory check under the low-storage march** (`solprop.crystal.construction_memory`,
+  `solprop_native._memory`; figures under *Measurements*). The check is told the march
+  and the propagator volumes the march holds. On a device the backend's own check now
+  counts a low-storage run as one: as first built it would have counted the pair's
+  576 B per sample for a run that holds 224.
+- **`CrystalReport.memory_device_march`**, a new public field: on a device build
+  running native, the march the device holds, named as the device check names it;
+  `None` on a host build.
+- **A backend left at `"auto"`** resolves to native for every run of this part, as the
+  fourth part built it. The driver's only native-specific refusal left is the envelope
+  grid.
+- **The CUDA device build** (`native/src/solprop_native/backend.py`). The private
+  switch the device tests set is gone. In its place is the list of device backends the
+  route was qualified on, `_CRYSTAL_DEVICES = ("cuda",)`; a device build on any other
+  backend is refused by name. No test reads or sets the list.
+- **The benchmark cases** (`benchmarks/registry.py`, `benchmarks/builders.py`): a set
+  `sep8` of seventeen runs of ten equal fixed steps over 0.1 mm. Sixteen are the line
+  (256 nodes × 2049 bins) and the Cartesian grid (64 × 64 nodes × 1025 bins), each
+  bare, default, with a plane at every step, and with every statistic, under a pair
+  and under the low-storage march. The seventeenth is the line's default case on an
+  envelope grid, for `numpy_ref` alone. The benchmark worker now passes the crystal
+  warning level for crystal problems only; before, it could run no crystal case.
+- **The rows** (`tests/backends/crystal_low_storage_rows.py`,
+  `crystal_low_storage_faults.py`, `crystal_control_rows.py`, new; `tests/capability_routes.py`).
+  The catalogue holds 699 rows, 144 of them the crystal route's: the 63 of the part
+  before and 81 low-storage rows (29 under `"auto"` with every rung, three of them
+  statistics rows, and 26 each under `"tabulate"` and `"recompute"` with one step and
+  the steps). Ten control rows stand beside the catalogue, because its rungs march
+  neither an adaptive run nor a start from a saved plane.
+- **Tests**: `tests/backends/test_native_crystal_low_storage.py`,
+  `test_native_crystal_resume.py`, `test_native_crystal_weights.py`,
+  `test_crystal_low_storage_rows.py` and `test_crystal_control_rows.py`, new; the
+  device test, the memory, seam, stage, ledger and driver tests of the route, and
+  `tests/test_benchmark_cases.py`, extended.
+- **Release notes**: `changelog.d/sep-0008-native-crystal-marches.added.md` and
+  `sep-0008-crystal-cuda.added.md`, new; five earlier notes of the route corrected so
+  that the notes agree on what native runs.
+
+**Still refused by name**, each checked against the code at 1cbf9bd9:
+
+| What | Where it is refused | Remedy named |
+|---|---|---|
+| An envelope grid on native | `Simulation.from_crystal` (`native_refusal`); the native backend (`_refuse_crystal_route`) | `backend='numpy_ref'` |
+| A device build that is not CUDA (today a HIP build) | the native backend when it is built, at the run's start (`_refuse_crystal_device`) | a CPU or CUDA build of solprop-native, or `backend='numpy_ref'` |
+| A multistep integrator, on every backend | `Simulation.from_crystal` (`_refuse_multistep`); the native backend | `RungeKutta()` or `LowStorageRungeKutta()` |
+| More than one low-storage flow volume (`stepper.low_storage_flows` above 1), and a low-storage march without its stage register | the native checks (`require_crystal_features`) | none: no setting of a run reaches either |
+| A resumed run that keeps the account, from a file with no record of it, or with a record that is interpolated, incomplete or not finite | the session's start, with one text on both backends | rerun from the launch |
+| Dense output, and a request that carries a phase-plane lattice | `Simulation.from_crystal`; native's lowering | none on this route |
+
+##### Choices and departures from Part I
+
+*Decided by Chris Brahms, the contributor revising this SEP, on 2026-12-14.* Decisions
+1 to 3 of the part before stand (CUDA qualified on a device and HIP compile-checked
+only; the weighted controller and the resumed start taken into this phase; dense
+output to an issue). Two more were made before this part was built.
+
+4. **The device refusal is lifted for CUDA as soon as V-P2 has passed on the A40,
+   without a further decision.** What "passed" means was fixed before the run
+   (*Verification*, *The device qualification*).
+5. **Every timing and benchmark is taken on the cluster**, on one CPU node and one A40,
+   and none on a laptop. The laptop timings of the earlier parts are void as
+   measurements and are marked so in their records.
+
+*Taken forward for this build, and still to be confirmed.* Each was built so without
+a decision of Chris Brahms, the contributor revising this SEP, and is to be re-worked
+if required. They are listed again under *Questions*.
+
+- **`"auto"` resolves to native with no fallback**, as in the part before. A run native
+  does not take (an envelope grid) is refused by name with the remedy.
+- **Settings assigned to a built simulation are checked again** against the memory
+  limit construction read, as in the part before, now with the march and the table
+  counted.
+- **The benchmark cases are registered in the repository's harness** as a set of their
+  own, `sep8`, outside the tracking set. Cost if unwanted: one commit removes the
+  seventeen cases, their builder and their tests.
+- **The production width of the CPU measurements is 8 threads**, meant as one memory
+  domain of the cluster's AMD EPYC 7513. It is a setting of the runs, not of the tree.
+- **`CrystalReport.memory_device_march` is a new public field.**
+- **With no integrator given, the memory bound counts the least march the backend
+  runs**, the low-storage one with no table: 497 B per sample on a native host build,
+  where the part before counted 689 B. The driver always passes the resolved
+  integrator, so this is for direct callers of `construction_memory`.
+
+*Choices of the build*, each with its reason and its cost.
+
+1. **The low-storage pass holds its stage register** on this route. Reason: the
+   stiffness indicator and the statistics between steps (*Delivered*). Cost: 32 B per
+   sample of the march's 128 to 160.
+2. **`"auto"` tabulates on a host and recomputes on a device**, as on the other routes.
+3. **Under a pair no table is built.** Seven stages would hold fourteen volumes.
+4. **The record rides in the start**, and is consumed at the launch, in the
+   reference's shape. Reason: the bind and the load are one native call, so nothing
+   handed over before the load could survive the bind.
+5. **One validator for the record**, moved out of the reference's workspace; the
+   reference's texts and behaviour are unchanged.
+6. **Weights under the low-storage march are accepted and ignored**, as on the
+   reference. The manual says so. Cost: a user may believe the weights act.
+7. **The device's transform plans stay outside the device check.** The rule was fixed
+   beforehand: they join it only if their growth exceeds a tenth of the device bound at
+   the largest admitted grid. It was 6 291 456 B, 0.014 to 0.016 % (*Measurements*).
+8. **The node chunk stays the reference's plan.** The sweep that would test it has not
+   run.
+9. **Qualify, lift, run again, then measure.** The device comparison ran at d1289b60
+   with the refusal in force and the tests lifting it for themselves. The commit that
+   admits CUDA (37a44923) is Python and tests only. The device tests then ran again
+   with nothing patched, at d880541e. The device benchmarks and the device memory rows
+   came after and are no part of "passed". A later commit that touches native code,
+   the device refusal or the device memory check is to be followed by the device tests
+   again (*Not done and not covered*).
+10. **The device qualification did not wait for the comparison that decides the
+    vectorised propagators** (below). Reason: that change is host-only code, and a
+    device build compiles the same kernels with or without it; the cluster built and
+    ran the C++ tests of both. Cost: if the change is merged, one more CUDA build and
+    device run.
+11. **On a device a premise is evaluated at the device's bound**, and a row whose
+    premise fails there is left out by name with its figures. Two resumed rows are
+    (*Verification*, *What the device comparison leaves out*).
+12. **On a device a weighted row compares one error norm**, that of the reference's
+    second attempt, with the reference's within a derived bound, and not the march's
+    decisions. Reason: at the device's rounding envelope the premises of the adaptive
+    comparison fail on all three rows. The second attempt was taken for all rows by
+    one rule after the first attempt's premise failed on two; the bound and the margin
+    of 10 were not changed.
+13. **"Passed" on the device means no test skipped and the exact count of tests**, not
+    a clean audit of the skips.
+14. **The comparison of an adaptive march gives a final forced landing its own
+    premises and tolerance.** The last attempt of a run is the remainder of the
+    length. Under weights its error norm is small and dominated by rounding, so the
+    premises of the comparison failed there on every weighted row (*Findings*, 2). The
+    tolerance is derived from the exact relation between the two backends' last steps.
+    It applies to every row the comparison holds, and the seven earlier users pass
+    under it with clearances of 27.2 to 264.
+15. **The rounding bound of an error norm under per-bin weights** is the norm's own
+    form, the step times $\sqrt{\sum_i 1/s_i^2}$ over the masked samples, where it was
+    the smallest scale. It is smaller, which makes the comparison stricter and its
+    premises easier. With a uniform scale it is the earlier bound.
+16. **The length of the weighted row with an in-stage absorber was chosen by a rule
+    fixed before the scan**: the longest of 100 to 20 µm at which every clearance is
+    at least 3.0, and at least 2.5 with the bound 5 % larger and smaller and with the
+    length 0.5 µm longer and shorter. It is 47 µm. The row passes only in a window of
+    about −0.14 to +0.1 µm about it (*Not done and not covered*).
+17. **One premise was changed after a run, and is recorded as such.** A guard on the
+    size of the account on the weighted split row was lowered from 1000 to 100 bounds
+    after 827 was measured. It guards against two zero accounts agreeing and is no
+    claim of detection.
+18. **The reference's low-storage step was not patched** (*Findings*, 5): it is shared
+    by every route, and the stored digests of other routes would move.
+19. **The vectorised propagators of the pair's stage are decided by a comparison
+    defined before any measurement.** The change fills the stage's exponentials in
+    blocks on a host with vector maths; all 57 crystal digests under a pair move with
+    it at rounding. It is merged if, on four cases at the production width, the
+    geometric mean of the time ratio is below 0.95 and the mean of the ratio with two
+    median absolute deviations against it is below 1; otherwise it is recorded as
+    measured and declined. The comparison has not run and the change is not on this
+    branch (*Not done and not covered*).
+20. **Two measurements were not built for**: a Parseval form of the account's power
+    and a second pair of time-domain rows. Their cost was to be read from the CPU
+    measurements, which have not run.
+
+*Departures from Part I.* Each is a difference between Part I and the code, recorded
+as found.
+
+1. **HIP is not qualified on a device** (§6.9, §7 note 2, §11), by decision 1. The CI
+   job `device-compile (HIP, ROCm 7.2)` (`device-compile-hip` in
+   `.github/workflows/ci.yml`) compiles the HIP configuration, tests included, on a
+   hosted runner with no device, for every push to the pull request that changes a
+   file under `native/` or the workflow itself. **The run of that job on the push of
+   this part, and the commit it compiled, are still to be entered here: run [to be
+   entered], commit [to be entered].** Nothing recorded for this part compiled its
+   commits for HIP.
+2. **§6.4, item 3: under `"auto"` the route does not always recompute.** Under the
+   low-storage march `"auto"` tabulates on the reference, as it has since Phase 1, and
+   now on a native host build. Under a pair, and under the low-storage march on a
+   device, it recomputes.
+3. **The benchmarks of §6.8 on an envelope grid are the reference's alone**, since
+   native refuses an envelope grid. That case has not been run on the cluster.
+4. **The measurements of §11 are partly taken**: the A40 rows and the memory limits
+   are; the CPU rows are not.
+5. **The device comparison is not the whole of the CPU comparison** (*What the device
+   comparison leaves out*). §6.9 and §11 say that V-P2 passes on a device.
+6. The departures of the part before stand: the device's memory is checked by the
+   backend at the run's start and not at construction; `"auto"` is not refused.
+
+##### Findings
+
+1. **Native's weighted error norm is blind to the route.** With the refusals lifted
+   and no native change, native took the reference's weighted march on the three
+   rows: the same attempts and the same rejections (118 attempts and 2 rejected on
+   the in-stage line at 47 µm; 80 and 3 on the 20 × 22 collar; 107 and 1 on the split
+   line with the account), every step within the comparison's tolerance. Two wrong
+   natives, one that drops the weights and one that applies their mean, fail the
+   comparison on the acceptances.
+2. **The adaptive comparison's premises failed under weights at the last attempt**, on
+   all three rows as first built (choice 14). On the in-stage row a second near-tie of
+   the landing decision remained at every length from 80 to 120 µm, which is why the
+   row was shortened (choice 16).
+3. **Weights of one are not the unweighted run to the bit on native**: 6.0e-16
+   relative on an adaptive line run. The weighted norm is other arithmetic. The tests
+   compare the two at the comparison's tolerance.
+4. **A resumed fixed-step run is the unbroken run to rounding everywhere, and to the
+   bit only in part.** Measured on the arm64 CPU build, on line rows, resumed at each
+   saved plane; "rel" is the largest field difference over the largest field.
+
+   | Backend | March | Arrangement | As a backend session, plans pinned | Through the driver, from the file |
+   |---|---|---|---|---|
+   | `numpy_ref` | a pair | every one tried | bit-equal | bit-equal |
+   | `numpy_ref` | low-storage | every one tried | bit-equal | not bit-equal: rel 2.7e-16 to 1.1e-15 |
+   | native | a pair | collar, or temporal in-stage | not bit-equal: rel 1.1e-19 and 2.9e-17 | not bit-equal: rel 4.6e-17 to 9.8e-16 |
+   | native | a pair | temporal split, with or without a collar | bit-equal | bit-equal |
+   | native | low-storage | every one tried | bit-equal | bit-equal, with plans pinned or not |
+
+   - The arrangements tried: a collar, a temporal absorber in-stage, a temporal split
+     with a cutoff, and through the driver also a collar with each temporal scheme.
+   - Native under a pair: the unbroken run recycles the first-same-as-last stage, and a
+     load clears it, so the resumed run's first step evaluates that stage afresh. With
+     the recycling switched off in a copy of the tableau all three arrangements are
+     bit-equal. Why the split arrangements are bit-equal with it on was not traced.
+   - The largest difference of the account is 1.1e-15 of the run's energy. Under the
+     split the temporal column is a difference of two energies, so a last-bit change of
+     the field shows as about 1e-8 of the account itself: a tolerance on the account
+     belongs on the energy's scale.
+   - Not measured: Cartesian rows, x86-64, any device.
+   - Native's low-storage resume was expected not to be bit-equal, the table being
+     keyed by the schedule; it is, because the key is the step at the position in the
+     whole schedule. A test now holds it to the bit on a host build.
+   - The Phase 1 record's sentence that a fixed-step resume is bit-identical on every
+     crystal kind holds as measured then, for the reference under a pair, and is
+     annotated there.
+5. **The reference's low-storage step multiplies in an order that depends on whether
+   an observation holds the state.** `NumpyLowStorage._step`
+   (`src/solprop/backends/numpy_ref/engines.py`) forms `state * flow` in place when
+   the state is writeable and `flow * state` when it is read-only. NumPy's complex
+   product does not commute to the bit on the machine it was measured on (3351 of
+   10 000 random products differ, by up to 2.2e-16 relative). So the reference's bits
+   under that march depend on which steps follow a saved plane, and a resume through
+   the driver differs from the unbroken run by an ulp a sample. With the read-only
+   branch's operands swapped in an experiment, every such resume is bit-equal. It
+   predates this part, is shared by every route, and is left unpatched (choice 18);
+   an issue is to be opened.
+6. **On a device the one-step rung does not tell the propagator modes apart.** Its
+   residual is the same to every printed digit under the three modes on all 26
+   variants. At the first step the table's interval and the recomputed ones are
+   bitwise equal ($z=0$, so $(z+h/2)-z=h/2$), and on a device both call the same
+   scalar exponential. From the second step they differ by rounding, and the rung of
+   the steps differs between `"tabulate"` and `"recompute"` on 26 of 26. `"auto"` and
+   `"tabulate"` share a reference that is bit-identical, and their residuals differ on
+   24 of 26, so native's field depends on the table's values. **No test asserts that
+   the fold reads the table**: a fold that recomputed while a table was held would
+   pass every test, on a host and on a device.
+7. **The host's peak memory exceeds the memory check's host bound**, by about 131 B
+   per sample on a host build and by 139 to 148 B per sample on a device build
+   (*Measurements*). The bound is a lower bound by design and refused no run that
+   fits. A job given 1.5 times the bound was killed.
+8. **The device's peak exceeds the device bound** by 492 and 656 MiB at the card on
+   the two rows that ran, of which 266 MiB is held by the process from its start and
+   6 MiB is the transform plans' growth; the rest is not attributed.
+9. **A device build runs one host thread**, whatever is asked: its host execution
+   space is serial. The device jobs asked for 16.
+10. **A low-storage row sits well above its twin under a pair on the device**, though
+    far under its bound: the off-mask line's field after the steps is at 5.55e-4 of
+    its bound against 1.50e-5. On the arm64 CPU build the same row is at 5.27e-4.
+11. **The printed record of the device run's passing tests was not kept.** The run's
+    figures exist as properties of the JUnit file: every rung's residual, bound and
+    guard, each test's worst ratio, the weighted and resumed premises and the
+    low-storage device bytes. Not kept as figures: each row's line naming the build
+    and the chunk, the table's build counts, the mode `"auto"` resolved to, and the
+    byte figure of the pair's memory test. Each was an assertion of a test that
+    passed.
+12. **The benchmark harness on native.** Its count of source evaluations is wrong on
+    native, on `main` too, and no figure here uses it: the step counts are each run's
+    own record. Its timed window opens when the load returns, which on native is
+    before the workspace starts (the upload, the mask, the low-storage table), so the
+    start is inside native's window. Its warm-up was shorter than one timed run in
+    every case, where `docs/dev/benchmarking.md` says it is a whole run for the bare
+    and default cases. None is changed here; an issue is to be opened for the count.
+13. **A fault found no test: the account's end of step taken after the split, under
+    the low-storage march.** On the catalogue's row it moved the account by 884
+    bounds, under the 1000 a planted fault must reach. A test was added on a row with
+    the node rate eight times larger, chosen by the premise alone, where the fault
+    moves the account by 1.69e4 bounds on both backends (*Faults planted*).
+14. **CI refused a test file of the part before** on its push: CUDA 12.8's compiler
+    and GCC's `-Werror=range-loop-construct` both reject a range-for with structured
+    bindings over a braced list of pairs. Neither the local compiler nor the
+    cluster's CUDA 13 build had. Fixed at 39f36582; the fix has not yet been pushed.
+15. **A launch phase reads with the opposite sign in a row built by the driver and in
+    a row assembled for a test.** The driver takes phases in the optics convention and
+    conjugates once into the kernel state (`docs/dev/conventions.md` §2); the assembled
+    rows write $e^{+i\varphi}$ into the kernel state directly. It is a difference
+    between fixtures and no fault, but a test that asserts a branch's phase by value on
+    a driver-built row must expect the other sign.
+16. **The element-by-element table kernel first ran on the A40.** The development
+    machine and the cluster's x86-64 host both have vector maths, so the host runs the
+    block kernel.
+17. **`memory_device_march` names a march on a HIP build too**, which then refuses the
+    run: the report is built at construction and the refusal comes at the run's start.
+
+##### Verification and the validation record
+
+**The rows.**
+
+| Family | Rows | Rungs | Bound |
+|---|---|---|---|
+| Low-storage, `"auto"` | 26 variants (plane wave, line, Cartesian 9 × 12 and 20 × 22; $n_{to}/n_t$ of 2 and 4; no absorber, temporal in-stage, temporal split, collar, collar with the split, a lossy $D$, two runs of different steps, a cutoff) and three statistics rows (the two built by the driver, with all twenty statistics between them, and the off-mask line) | one step, the steps, the run | the field bound of the rows under a pair with four evaluations a step in place of seven |
+| Low-storage, `"tabulate"` and `"recompute"` | the 26 variants under each | one step, the steps | the same |
+| Weighted (control) | line with a temporal absorber in-stage; Cartesian 20 × 22 with a collar; line with the temporal split and the account | the adaptive march, attempt for attempt | the adaptive comparison's derived tolerances |
+| Resumed (control) | line and 20 × 22 with a collar; line and 9 × 12 with a temporal absorber in-stage; cutoff line and cutoff Cartesian with the split; line with a collar under the low-storage march | the reference's record resumed on native at the third of five planes, against the reference's unbroken run | the steps' field bound; the account's bound; a bound on the start powers |
+
+- The low-storage rows keep the catalogue's variants (phases 0.3 and −1.1, a node
+  chunk of 7, nodes that are not powers of two), and a test asserts each by value.
+- The steps are compared at a rounding bound, not at a truncation tolerance, so a
+  wrong weight of the method is a fault of 1e9 bounds and not a change of order.
+- Each resumed row's premise: every channel of the account the row has exceeds 1000
+  of its bounds at the resume plane, and the mask's removal exceeds 100 on a split
+  row. Each weighted row's: at least one step is rejected, and the accepted steps
+  differ from the unweighted run's and from a uniformly scaled run's by more than ten
+  times the tolerance at a recorded attempt (measured ratios 110 to 1.2e6).
+
+**Residuals on the arm64 CPU build**, as each was recorded when its tests were
+written. Ratios of native's departure from the reference to the bound.
+
+- *Low-storage.* The worst of the 26 variants under the three modes and of the three
+  statistics rows is 9.20e-4: Cartesian 9 × 12, $n_{to}/n_t=2$, temporal split, one
+  step, under each mode. The rows without the split are at most 3.58e-4.
+- *Resumed.* Native's resume of its own record against its own unbroken run: at most
+  9.5e-6, and bit-equal on the two split rows. A record of either backend resumed on
+  the other, against the writer's unbroken run: at most 1.29e-4 (the cutoff Cartesian
+  split row, the field), the account at most 9.3e-7 and the start powers at most
+  4.4e-6. Later, with the reference's record resumed on native as the catalogue's
+  control rows run it, the worst is 9.28e-5.
+- *Weighted.* Step departure over tolerance at most 1.8e-5 and norm departure at most
+  1.8e-5 over the three rows; the last attempt's norm at most 1.2e-7 of its own
+  tolerance; the end field at most 2.0e-4 of the field bound (the split row). The
+  split row's account departs by 3.47e-18 against a bound of 4.13e-11.
+- *The account under the low-storage march*, on the collar row, the in-stage row and
+  the strong-collar split row: each channel within the account's bound; on the last,
+  `node_collar` at 2.5e-9, `temporal` at 3.0e-6 and `mask_after_split` at 5.1e-13.
+- No bound was approached or widened for a native result.
+
+**Structural tests**, which hold what parity cannot see.
+
+- *The whole propagator.* One low-storage step of the lossy row with both nonlinear
+  terms off equals $e^{hD}u$ at the linear rung's bound, under `"tabulate"` and
+  `"recompute"`. Premise: dropping the real part of $D$ moves the state by more than
+  1000 bounds.
+- *Zero off the mask.* On the cutoff line with an in-stage temporal absorber, native's
+  state after the passes and before the finish is exactly 0.0 off $M$. Premise: the
+  absorber's term before its mask is 7.06e8 bounds off $M$.
+- *The table.* On the two-run row the table is built twice under `"tabulate"` and
+  `"auto"`; on a uniform schedule once, and never under `"recompute"`.
+- *Evaluations.* A low-storage run reports four source evaluations a step and no
+  rejected step, on both backends, on a first and on a repeated run.
+- *The stiffness indicator* on the collar row is the reference's within 1e-6
+  relative. A run that is nearly linear, where the indicator could read rounding, was
+  not tried.
+- *The memory ledger.* The registers and the operator at 32 B per sample each; the
+  table's row 32 B per sample when held and 0 when not; no row of a pair's march.
+- *A collar beyond the low-storage method's stability interval* is refused at
+  translation with the reference's text on both backends.
+- *The record.* A probe before a resumed start leaves the account the record's, to
+  the bit. A probe after a resumed run finds the record consumed. A fresh run after a
+  resumed one starts its account at zero. A resumed run that keeps no account ignores
+  the record, and its fields are bit-equal to the account-keeping resume's.
+- *Weights under the low-storage march* change no bit of a run, on each backend,
+  as a backend session and through the driver.
+- *Through the driver*: a file `numpy_ref` wrote resumes on native and a file native
+  wrote on `numpy_ref`, under a pair; an unnamed default run, adaptive, resumes on
+  native with its account within bounds of a `numpy_ref` resume of a copy of the file.
+
+**Faults planted.** Two campaigns, as in the parts before.
+
+*On the reference's side, when the rows were written.* Twelve faults of the march
+are switches of a written-out NumPy low-storage march in the tests
+(`crystal_low_storage_faults.py`), each measured against the reference at the rung
+the rows hold: all move a row by more than 5e7 bounds (one diverges). Six faults of a
+resumed record are planted on two rows: eight of the twelve cases act and move the
+row by 2.7e6 to 1.55e9 bounds (the mask's removal dropped: 471, on a premise of 100),
+and four cannot act on their row and move it by exactly zero. The unfaulted
+written-out march agrees with the reference within 3e-9 bounds.
+
+*In the native source, on the tree at d1289b60.* Twenty-four faults were planted one
+at a time in a separate copy of the tree, the build made again for each fault in the
+C++, the named test run and then the route's whole native test set where the named
+test passed, and the tree restored and checked clean after each. Twenty-four were
+detected and none survived. "Bounds" is the departure of native's reading over its
+bound, rounded down to three figures.
+
+| Fault | Detected by | Native (reference) |
+|---|---|---|
+| The weights $h/6$ and $h/3$ swapped | line, one step | 6.40e9 (6.4e9) |
+| The stage without its second flow | line, one step | 1.87e9 (1.88e9) |
+| The slope without its first flow | line, one step | 3.35e9 (3.35e9) |
+| The state where the accumulator belongs | line, one step | 2.04e10 (2.04e10) |
+| The stage formed from the accumulator | line, one step | 5.34e7 (5.34e7) |
+| The inverse flow in the table | lossy line, one step | 2.91e12 (2.91e12) |
+| The first run's step as the key of every run | two runs, the steps | 3.59e11 (3.6e11) |
+| The in-stage term multiplied by the prefactor | temporal in-stage, one step | the state is not finite at the first step (the reference diverges too) |
+| The in-stage term left out of the third pass | collar, the steps | 3.88e7 (3.89e7) |
+| The split applied to the stage register, not the state | temporal split, the steps | 7.54e9 (7.54e9) |
+| No mask after the split | cutoff line with the split, one step | 1.02e9 (1.03e9) |
+| No end powers in the low-storage finish | collar, the run's account | 6.93e6 (6.94e6) |
+| The account's end of step taken after the split | the strong-collar split row's account | 1.69e4 (1.69e4) |
+| The table built once and never again | the count of builds on two runs | exact |
+| The record kept after the launch installs it | the probe after a resumed run | exact |
+| The start powers recomputed at the restore | a doubled record must move the account | exact |
+| The mask's removal not restored | the two split rows' records | exact |
+| A record handed to a run that keeps no account | that run | the planted refusal |
+| The weights not handed to the engine, loudly and silently | the weighted march | an error; then native's weighted march equal to its unweighted |
+| The weights applied as their mean | the weighted march | the acceptances differ |
+| The device's bytes without the table under `"tabulate"` | the exact device figures | exact |
+| The pair's count for a low-storage run on a device | the device call's arguments | exact |
+| The device refusal at equality | the refusal at the exact figure | exact |
+
+- The table has 23 lines for 24 faults: the weights not handed over were planted in
+  two forms.
+- Three faults passed the test first named for them and were detected by another
+  test that already existed: the record kept after the launch, the device's bytes
+  without the table, and the refusal at equality.
+- One fault was not planted: the recomputed flow used while a table is held. No test
+  can see it (*Findings*, 6).
+- The account's end after the split is the smallest detection, at 1.69e4 bounds. A
+  weaker form of it, with only the end powers read late, moves the same test by
+  2.35e3 bounds and has no premise of its own.
+- No fault was planted on a device, and none on the tree after d1289b60 but the last
+  line's, against the test of 1e5b1dd9.
+
+**The device qualification.** On one NVIDIA A40 (46 068 MiB, CUDA build under GCC
+14.4, architecture `AMPERE86`, cuFFT, one host thread, no fast-math), on the
+university cluster, on 2026-12-15, at d1289b60. Six conditions were fixed before the
+run, and each held:
+
+1. the device's rows are the catalogue's crystal rows and the control rows, less the
+   rows excluded by name with a reason: a test compares the two sets;
+2. every rung of every row passes under the device's rounding envelope, with no bound
+   of a row that existed before the part changed (*Bounds changed in this part*);
+3. no test is skipped, and the build reports CUDA and its architecture;
+4. of the C++ tests on the device, only the two that fail on `main` on a device build
+   fail (issue [#1016](https://github.com/LupoLab/solprop/issues/1016); the issue was
+   not read for this record, the two names, lines and values match its earlier
+   record): 412 ran, 399 passed, 11 skipped, none of them a crystal test;
+5. the repository's device lane passes with counts not below the part before's plus
+   this part's tests: 513 passed and 1 skipped under `tests/`, which is the 417 of
+   the part before and 96 new; 31 passed and 1 skipped under `native/`;
+6. the device memory check end to end: a run is refused one byte short of the device
+   bytes and runs at the exact figure, under a pair and under the low-storage march
+   with and without a table. The free figure is injected.
+
+*The device's rounding envelope.* On a device build a rung's bound is the larger of
+the CPU bound and the number of temporal round trips times $512\,\varepsilon\lceil
+\log_2 n_{to}\rceil$, with $\varepsilon$ the rounding unit (`bounds.ladder_bound`).
+It counts the temporal transform's depth only. At $n_{to}=512$ it is about 1.0e-12
+for one evaluation, 7.8 to 14 times the CPU bounds.
+
+*Counts.* 188 tests of the route passed, none failed and none was skipped: 184 of
+the device test (148 rows, the set test, three weighted, five resumed, two of the
+table, one of weights through the driver, and the 28 ledger, monitor, byte and
+repeated-reading tests of the parts before) and four of the memory test. The lane ran
+them a second time in random order.
+
+*Residuals.* 1752 rung readings over the 148 rows; the worst is 3.42e-3 of its
+bound.
+
+| Family | Worst ratio | Where |
+|---|---|---|
+| The 39 field rows of the parts before | 9.56e-4 | line with a collar, the derivative |
+| The 18 and 6 statistics rows of the parts before | 3.20e-3 | line with the split and the remaining statistics, the launch |
+| The four rows on an automatic node chunk | 3.42e-3 | the same row, the launch |
+| Low-storage `"auto"` (29) | 5.57e-4 | off-mask line, the run's field; the other 26 at most 7.39e-5 |
+| Low-storage `"tabulate"` (26) | 7.75e-5 | Cartesian 9 × 12, $n_{to}/n_t=2$, temporal split, one step |
+| Low-storage `"recompute"` (26) | 7.75e-5 | the same |
+| Weighted, the norm of the second attempt (3) | 6.57e-6 | line, temporal in-stage |
+| Resumed (5): field, account, start powers | 5.23e-6, 6.90e-8, 6.33e-7 | line with a collar under the low-storage march; Cartesian 20 × 22 with a collar (the last two) |
+| The table on two runs (2) | 2.34e-5 | the same number under `"tabulate"` and `"auto"` |
+| Weights through the driver under the low-storage march | 0 | two device runs, plane by plane |
+
+- The three largest are launch readings of statistics rows, which have no guard. The
+  least guard on the low-storage rows is 1.09e7 bounds.
+- The weighted rows' premises on the device are 22.3 to 1.14e8 against the margin of
+  10; the thinnest is the split row against a uniform scale, 22.348. The resumed
+  rows' least premise is 2.63e5 against 1000. Both repeat, to three figures, what the
+  arm64 CPU build gave with the device's envelope substituted.
+- The C++ tests ran in a second build tree of the same commit on the same kind of
+  node, not in the environment the Python tests ran in.
+
+*The lift and the run after it.* 37a44923 admits a CUDA build; it changes Python and
+tests only. At d880541e (that commit and two that change tests alone) the device
+tests ran again on an A40 with nothing patched, on the extension built at d1289b60:
+227 passed, none failed, none skipped (the 188, three tests that run the route as a
+user does on a CUDA build, and 36 of the free route's widths); the device lane, 514
+passed and 1 skipped under `tests/`, 31 and 1 under `native/`. The ratios of this
+second run were not tabulated. **The last commit a device test ran on is d880541e.**
+After it come three commits of documents and one of docstrings (1cbf9bd9), which
+touches the native adapter's `backend.py` in a docstring alone.
+
+**What the device comparison leaves out.** Compared on host builds only:
+
+- *An adaptive march*, weighted or not: no acceptance, rejection, end field,
+  statistic, account or monitor record of an adaptive run is compared on a device.
+  The weighted check compares one error norm of one attempt a row. The only adaptive
+  runs on a device are two runs through the driver that are checked to finish.
+- *A resumed start under the split temporal absorber.* The two resumed rows under the
+  split are excluded on a device: at the device's envelope the mask's removal at the
+  resume plane is about 46 and about 32 account bounds, under the 100 their premise
+  asks. The record's restore is host code, which the rows hold on a CPU build.
+- *A record that a device build wrote, resumed anywhere*; a resume through a file or
+  the driver on a device; a probe before a resume there.
+- *A real exhaustion of device memory by the check's own test*: the free figure is
+  injected. The memory rows below refuse two real runs on the A40.
+- *A run, or a run through the driver, under a named `"tabulate"`*; `"tabulate"`
+  against `"recompute"` directly; and that the fold reads the table (*Findings*, 6).
+- *The structural tests above* are host tests: zero off the mask, the whole
+  propagator, the account and the monitor under the low-storage march, the stiffness
+  indicator, the weighted split row's account.
+- *Bits*: no two device results are compared to the bit.
+- *HIP on a device*; a second device or driver (one A40 model, driver 595.71.05).
+
+**Bounds changed in this part.** No bound of a row that existed before the part
+differs at its head. What changed or is new:
+
+- `crystal_rows.field_bound` gains a parameter `evaluations`, by default the seven of
+  a pair, which gives the earlier expression. The low-storage rows' bound passes
+  four. Reason: the bound counts rounding per source evaluation.
+- `PART_BYTES` in the ledger test, the account's own bytes, from $7\times8$ to
+  $13\times8$: the account's part now holds an optional record (five numbers and its
+  flag, padded). It is an exact byte count, not a tolerance.
+- One exact figure of a memory test, from $32\times5$ to $32\times11$ B per sample:
+  the difference between the device bytes of a seven-stage pair and of a call that
+  names no integrator, which is now the low-storage march (four volumes against
+  fifteen) and was a two-stage pair.
+- The bound of a weighted norm and the final landing's tolerance (choices 14 and 15);
+  the one premise lowered after a run (choice 17).
+- New with the new rows: the weighted norm's device check and its margin of 10, the
+  resumed rows' bounds, and the two device exclusions.
+- The skip audit of the native package accepts the reason a device test gives on a
+  host build (choice 13 is why the qualification does not rest on it).
+
+**On x86-64 Linux.** The route's host tests ran once on an AMD EPYC 7513 under a
+build with AVX2 vector maths, at c3b0ee19: 2608 passed, none failed, none skipped
+(the route's native tests, the parity catalogue's default-lane rows, 698, and
+`tests/crystal`). The weighted row with the narrow window (choice 16) passes there.
+After c3b0ee19 only documents and docstrings changed.
+
+**Other routes are unchanged, bit for bit.** The check of 38 cases of the other
+routes, some of them low-storage, passed after each group of commits joined the
+branch, last at d1289b60: every case bit-identical and every earlier ledger row
+unchanged. The free route's widths were identical and the stored digests of the
+crystal rows of the parts before unchanged.
+
+**Shared files touched.**
+
+| File | What changed | Why another route cannot move |
+|---|---|---|
+| `general/trial_low_storage.inc` | The crystal's refusal removed; a dispatch to the crystal pass and table ahead of the separable and modal ones | The dispatch tests the crystal's pointer, null elsewhere |
+| `general/trial_finish.inc` | The account's end in the low-storage branch | Behind the account's pointer, made on a crystal problem alone |
+| `workspace/workspace.cpp`, `run_records.hpp` | The start hands an optional account record to the state; the low-storage configuration no longer refuses the route | A start that omits the field is unchanged; a record on another route is refused |
+| `general/checks.cpp` | Three refusals of the route lifted | The crystal's own function |
+| `general/ledger_crystal.inc`, `trial_low_storage_crystal.inc` | The restore and the launch; the pass and the table | The route's own files |
+| the weighted norm (`trial_finish.inc`, the pair's engine) | No change; reached by the route now | — |
+| `src/solprop/backends/records.py`, `numpy_ref/workspace.py` | The record's validator moved to the shared module | The reference's texts are unchanged to the character |
+| `benchmarks/worker.py`, `runner.py`, `ab.py` | A crystal problem's warning level; a case's backends | Behind a test of the route or of the case's declaration |
+| `tests/backends/test_native_crystal_absorber.py` (the adaptive comparison) | The final landing's premises and tolerance | Applies to every row it holds; the seven earlier users pass |
+
+**Counts and checks.** On the arm64 CPU build unless it says otherwise; each figure
+names its tree.
+
+- The parity catalogue: 699 rows and 710 tests (the rows, one guard and the ten
+  control rows), as counted when the rows joined (3f8fe6ce); before the part 618
+  rows.
+- At c8741286, where native first ran both marches, the weights and the resume
+  together: 2772 tests of the route and its neighbours passed; the 38 cases passed.
+- At d1289b60: 870 passed. At d880541e: 1455 passed.
+- GoogleTest on the debug CPU build: 415 passed and 7 skipped, as recorded when the
+  resumed start was built (7e8c977d).
+- Line and branch coverage of the changed lines under `src/solprop` was 100 % in each
+  piece's run; the type checker reported no error; the documentation build, the
+  spelling and the release-note checks passed at 1cbf9bd9.
+- **No run of the whole default lane, the slow lane or the coverage lane is recorded
+  at the head**, and none of the native package's gate. CI runs them on the push.
+
+**Row coverage of §7 after this part.**
+
+| Row | Where validated | Not covered, or the limit |
+|---|---|---|
+| V-P2 | On the CPU build: every row of the parts before, and under the low-storage march in its three modes, with the weighted controller attempt for attempt, and from a resumed start. On a CUDA build on one A40: the catalogue's rows, one weighted norm a row and five resumed rows | On a device: *What the device comparison leaves out*. HIP on a device. An envelope grid on native |
+
+##### Measurements
+
+Every figure is from the cluster, taken on 2026-12-15: an AMD EPYC 7513 host for the
+host build and an NVIDIA A40 on an AMD EPYC 7543 host for the device build. No node
+was exclusive, and no bundle can verify that a node was otherwise idle. Every run is
+ten fixed steps over 0.1 mm; nothing is extrapolated beyond them.
+
+**The memory check, per sample**, as the code has it
+(`src/solprop/crystal/memory.py`, `native/src/solprop_native/_memory.py`). The
+translated rows are 273 B per sample, as in the part before.
+
+| Backend and march | March rows, B per sample | Bound, B per sample |
+|---|---|---|
+| `numpy_ref`, a seven-stage pair | registers 288, scratch 48 | 609 |
+| `numpy_ref`, low-storage | registers 64, scratch 48 | 385 |
+| native host, a pair of $s$ stages | march $32(s+8)$: 480 at seven stages; scratch 48; field map 48 | 849 at seven stages, and one node |
+| native host, low-storage | march $32(4+p)$, with $p$ the propagator volumes held: 128, or 160 with the table; scratch 48; field map 48 | 497, or 529 with the table, and one node |
+| native device, on the host | none | 273 |
+| native device, on the device | the same march, scratch and field map | 576 under a seven-stage pair; 224 under low-storage, 256 with the table; and the node rows at the run's chunk |
+
+- One node of rows is $3((n_{to}/2+1)\,16+8n_{to})+32n_t$ B: 32 816 B at
+  $n_{to}=512$, $n_t=256$.
+- On the two test grids the march's rows equal the ledger's to the byte under
+  `"recompute"` and `"tabulate"`, and the bound is at most the ledger's total.
+- The field map is 48 B per sample: 5.7 % of the host bound under a pair and 9.1 to
+  9.7 % under the low-storage march; 4.9 % and 7.3 % of the host peaks measured below
+  at 256 × 256 × 1025. These shares are arithmetic on the rows and the peaks, for
+  Q8.
+
+**Where the limit falls on a host** (the Cartesian bare case at 256 × 256 nodes, 8
+threads, a job limit of 64 GiB, which is the limit the check read).
+
+| Row | Samples | Bound | Check | Peak resident | Peak less bound |
+|---|---|---|---|---|---|
+| low-storage, 1025 bins | 67 174 400 | 33.10 GiB | admitted; ran ten steps | 41.29 GiB | +8.20 GiB, 131.1 B per sample, 1.248 times |
+| a pair, 1025 bins | 67 174 400 | 53.11 GiB | admitted; ran ten steps | 61.33 GiB | +8.22 GiB, 131.4 B per sample, 1.155 times |
+| low-storage, 2049 bins | 134 283 264 | 66.16 GiB | refused in 0.014 s | 0.13 GiB | — |
+| a pair, 2049 bins | 134 283 264 | 106.18 GiB | refused in 0.006 s | 0.13 GiB | — |
+
+- The four verdicts and the bounds, to the byte, are as predicted before the runs.
+- The excess is the same for the two marches though their bounds differ by 20 GiB.
+  It appears when the backend is built (+6.40 GiB over the bound for both) and grows
+  by 1.8 GiB during the run. One size was run, so whether it is proportional to the
+  samples is not resolved on the host build.
+- The admitted pair ended 2.67 GiB under the job's limit.
+
+**Where the limit falls on the A40** (free memory read by the check: 47 412 215 808 B,
+44.16 GiB).
+
+| Row | Samples | Device bound | Device check | Card's peak | Host bound | Host peak |
+|---|---|---|---|---|---|---|
+| low-storage, 384 × 384 × 1025 | 151 142 400 | 36.67 GiB | admitted; ran ten steps | 37.32 GiB | 38.43 GiB | 57.97 GiB |
+| a pair, 256 × 256 × 1025 | 67 174 400 | 41.37 GiB | admitted; ran ten steps | 41.85 GiB | 17.08 GiB | 26.32 GiB |
+| a pair, 256 × 256 × 1025, with a host limit of 26 GiB | 67 174 400 | 41.37 GiB | not reached | 38.46 GiB at the kill | 17.08 GiB | killed for host memory at 26.08 GiB |
+| a pair, 256 × 256 × 2049 | 134 283 264 | 77.37 GiB | refused | 0.27 GiB | 34.14 GiB | 43.56 GiB |
+| low-storage, 512 × 512 × 1025 | 268 697 600 | 61.87 GiB | refused | 0.27 GiB | 68.32 GiB | 86.34 GiB |
+
+- The verdicts, the device bytes and the node chunks are as predicted before the
+  runs, to the byte. A refused run left the device's free figure unchanged, and the
+  process held 266 MiB on the device throughout, which it holds from its start.
+- *The device's excess over its bound*, the two admitted rows: 656 and 492 MiB at the
+  card, 645 and 481 MiB for the process, 381 and 218 MiB by the drop of the free
+  figure. The transform plans' growth is 6 291 456 B in both. Two rows that differ in
+  march and in size cannot separate a constant from a proportional part.
+- The tight row, the pair at 256 × 256 × 1025, fitted with 2.57 GiB of the free
+  figure left after its run.
+- *The host's excess over the host bound on a device build.* The device's check comes
+  after the translation, so a run the device refuses has already held its translated
+  arrays on the host.
+
+  | Row | After translation, less the bound | Building the backend adds | Peak less bound | Peak over bound |
+  |---|---|---|---|---|
+  | a pair, 256 × 256 × 1025 | 82.1 B per sample | 65.1 B per sample | 147.6 B per sample | 1.541 |
+  | the same, killed | 81.8 | not recorded | at least 143.8 | at least 1.527 |
+  | low-storage, 384 × 384 × 1025 | 73.8 | 65.0 | 138.8 | 1.508 |
+  | a pair, 256 × 256 × 2049, refused | 75.3 | no backend built | 75.3 | 1.276 |
+  | low-storage, 512 × 512 × 1025, refused | 72.0 | no backend built | 72.0 | 1.264 |
+
+  - The translation's part is proportional to the samples, not constant and not set
+    by the columns: 72 to 82 B per sample over a fourfold range of samples, falling
+    slightly with size. The backend's part is about 65 B per sample on two rows,
+    which agree with proportionality and cannot test it.
+  - **A job given 1.5 times the host bound was killed** by its own memory limit while
+    the backend was being built or later: the pair at 256 × 256 × 1025 under 26 GiB
+    needs 26.32 GiB. The same row under 48 GiB ran. The low-storage row at 384 × 384
+    ended 33.5 MiB under its limit of 58 GiB.
+  - An earlier note of these runs gave the excess as about 131 to 139 B per sample on
+    host and device builds alike. The records give the figures above, in two groups,
+    and the mechanism differs between the builds: on a host build the peak after
+    translation is under the bound, which there counts the march.
+
+**The A40 benchmarks.** The sixteen native cases, three repeats each after a warm-up,
+one job, cases one after another, standard calibration, one host thread. Timed from
+the return of the load to the end of the run (*Findings*, 12). Every repeat took ten
+accepted steps and none rejected. Device memory is the drop of the device's free
+figure from before construction to after the warm-up.
+
+| Case | Repeats, s | Median, s | Device memory, GiB |
+|---|---|---|---|
+| line, bare, a pair | 0.2334 / 0.2306 / 0.2306 | 0.2306 | 0.576 |
+| line, bare, low-storage | 0.1458 / 0.1444 / 0.1434 | 0.1444 | 0.395 |
+| line, default, a pair | 0.3180 / 0.3117 / 0.3115 | 0.3117 | 0.629 |
+| line, default, low-storage | 0.2035 / 0.1970 / 0.1967 | 0.1970 | 0.447 |
+| line, planes, a pair | 0.3737 / 0.3674 / 0.3667 | 0.3674 | 0.629 |
+| line, planes, low-storage | 0.2583 / 0.2539 / 0.2523 | 0.2539 | 0.447 |
+| line, all, a pair | 0.6729 / 0.6670 / 0.6682 | 0.6682 | 0.648 |
+| line, all, low-storage | 0.5596 / 0.5533 / 0.5546 | 0.5546 | 0.467 |
+| Cartesian, bare, a pair | 2.0467 / 2.0442 / 2.0433 | 2.0442 | 3.334 |
+| Cartesian, bare, low-storage | 1.2751 / 1.2732 / 1.2727 | 1.2732 | 1.949 |
+| Cartesian, default, a pair | 2.6376 / 2.6272 / 2.6271 | 2.6272 | 3.717 |
+| Cartesian, default, low-storage | 1.6163 / 1.6076 / 1.6073 | 1.6076 | 2.332 |
+| Cartesian, planes, a pair | 3.0308 / 3.0186 / 3.0180 | 3.0186 | 3.717 |
+| Cartesian, planes, low-storage | 2.0049 / 1.9944 / 1.9945 | 1.9945 | 2.332 |
+| Cartesian, all, a pair | 4.5337 / 4.5249 / 4.5242 | 4.5249 | 3.846 |
+| Cartesian, all, low-storage | 3.5168 / 3.5079 / 3.5066 | 3.5079 | 2.461 |
+
+- The first repeat is the slowest in all sixteen cases; the second and third differ
+  by at most 0.70 % of the median.
+- Construction and translation, outside the timed window: 3.4 to 3.5 s on the line
+  and 28 to 30 s on the Cartesian grid; building the backend 0.13 s and 0.5 s.
+- Each step from bare to default to planes to all exceeds the spread of the repeats,
+  in all twelve differences. The spread is of three repeats in one job on one shared
+  node; the variation from job to job and from node to node was not measured.
+- The two marches are different integrators that took the same ten fixed steps. The
+  ratio of their times is a ratio of cost at ten fixed steps and not a speed-up at
+  equal accuracy; the accuracy of the two was not compared in these runs.
+
+**The CPU figures that exist** are of one run made to size the jobs: one repeat a
+row, at c8741286, on 8 cores of a shared AMD EPYC 7513 node, which were scattered
+over four memory domains and not the one domain the production width was meant to
+be.
+
+| Case | Threads | Timed run, s (one repeat) | Peak resident, GiB |
+|---|---|---|---|
+| line, bare, a pair | 1 | 6.1283 | 0.746 |
+| line, bare, a pair | 8 | 1.4711 | 0.744 |
+| Cartesian, bare, a pair | 1 | 66.0519 | 4.416 |
+| Cartesian, bare, a pair | 8 | 15.5346 | 4.553 |
+
+They are not benchmark rows, and **no ratio of them to the A40 rows is a measured
+speed-up**: the CPU model, the commit, the build and the number of repeats differ,
+and neither node was exclusive.
+
+**Size against §6.10.** Across 2321af63..1cbf9bd9, `git diff --stat` gives +753 and
+−250 lines in 19 files under `src/solprop` and `native/src`, +32 and −5 in 2 files
+under `native/include`, +7595 and −409 lines in 25 files under `tests`, +580 and −13
+in 5 files under `benchmarks`, and +410 and −111 in 15 files under `docs` and
+`changelog.d` (52 of them the fourth part's closing record in this file). These
+count every line. No count of code lines was made for this part, and the phase's
+total against §6.10 is not formed here; it is owed to the SEP's closing report.
+
+##### Proposed corrections to Part I
+
+Part I is frozen and is not edited. Each item gives the place at this head, the
+present text and what the code and the records now say.
+
+1. **§6.4, item 3** (lines 1965 to 1973): "On this route `"auto"` resolves to
+   `"recompute"`". Proposed: under a pair `"auto"` recomputes; under the low-storage
+   march it tabulates the one flow on `numpy_ref` and on a native host build, and
+   recomputes on a device build (departure 2).
+2. **Six conditional statements on the device builds.** Each says a device build is
+   supported, or stops refusing the route, once V-P2 has passed on a device, and
+   names CUDA and HIP as one. None is false. The condition is now met for CUDA on one
+   A40, with the limits of *What the device comparison leaves out*, and not for HIP,
+   which is compile-checked only and refuses the route.
+   - §1, lines 48 to 49: "on the native device builds once qualified on a device".
+   - §2.3, lines 111 to 112: "the native device builds (CUDA, HIP), supported once
+     that parity has passed on a device".
+   - §6.9, lines 2334 to 2339: "until the parity matrix (V-P2) has passed on a
+     device, a device build refuses the crystal route by name. That qualification run
+     is made on a cluster and recorded in Part II."
+   - §7, note 2, lines 2562 to 2564: "On a device build (CUDA, HIP) it runs in a
+     qualification run on a cluster, recorded in Part II; until it has passed there,
+     a device build refuses the crystal route by name".
+   - §11, Phase 3, *Builds*, lines 2786 to 2792: "for CPU and for the device builds
+     (CUDA, HIP) … A device build refuses the crystal route by name until V-P2 has
+     passed on a device."
+   - §11, Phase 3, *Tests*, lines 2795 to 2796: "on a device, in a qualification run
+     made on a cluster and recorded in Part II".
+3. **§6.8, the memory check** (lines 2277 to 2282): add that the bound is a lower
+   bound that the host's peak exceeded by 131 to 148 B per sample where a backend was
+   built, so a job sized at the bound, or at 1.5 times it on a device build, can be
+   killed (*Measurements*); and that on a device build the device's check comes after
+   the translation.
+4. **§6.8, the benchmarks** (lines 2323 to 2324): "field and envelope grids" is met
+   for native on field grids alone (departure 3).
+5. The corrections proposed by the parts before stand, among them the place of the
+   device's memory check (§11, Q8).
+
+##### Not done and not covered
+
+- **Not done, and waiting for an exclusive node of the cluster.** Each is a timing,
+  and the measurement was defined for an exclusive node; that was not relaxed.
+  - The CPU benchmark rows: the sixteen cases on a host build with repeats, and the
+    reference's envelope case.
+  - The sweep of the node chunk on the Cartesian bare case (choice 8).
+  - The comparison that decides whether the vectorised propagators of the pair's
+    stage are merged, with its control of the baseline against itself (choice 19).
+    The change is not on this branch.
+- **Not done, other.**
+  - **The device tests at the head.** They last ran at d880541e. By choice 9 the
+    docstring commit 1cbf9bd9, which touches the native adapter, is to be followed by
+    the device tests once more; that run has not been made.
+  - **A HIP compile of this part's commits** (departure 1).
+  - **The medium test tier's budget.** The part adds about 190 medium tests. The
+    tier's budget is 3500 s, set with about 200 s to spare, and the tier has not been
+    timed with them. CI's tier report judges it; changing the budget is for the
+    maintainers.
+  - **The whole gate at the head** (*Counts and checks*).
+  - Dense output on the route, with the account at an interpolated plane: an issue
+    (decided on 2026-12-14).
+  - An envelope grid on native: deferred beyond this proposal (§11).
+  - Two issues to be opened: the reference's operand order (*Findings*, 5) and the
+    benchmark worker's count of evaluations on native (*Findings*, 12).
+- **Not covered by this part's evidence.**
+  - On a device: *What the device comparison leaves out*.
+  - That the fold reads the table (*Findings*, 6).
+  - Through the driver: a run under the low-storage march with `"tabulate"` or
+    `"recompute"` named (only its memory figure passes through the driver); a
+    low-storage resume from a file, on either backend; a low-storage record native
+    wrote resumed on the reference; a native resume of a file with no record (the
+    text is held at the session); a weighted controller with the backend left at
+    `"auto"`.
+  - The weighted row with the narrow window on platforms other than arm64 macOS and
+    x86-64 Linux with AVX2. A premise that fails there is a failing test, not a
+    silent pass.
+  - A resume's bits on Cartesian rows, on x86-64 and on a device (*Findings*, 4).
+  - The stiffness indicator on a nearly linear run.
+  - The device memory check with `"recompute"` named (the count is `"auto"`'s on a
+    device).
+  - The accuracy of the low-storage march against a pair at equal cost, and any run
+    longer than ten steps or adaptive, in the benchmarks.
+  - The host's excess over its bound at more than one size on a host build, and the
+    device's excess as a function of size.
+  - A fault planted on a device, or on the tree after d1289b60.
+- **Known and left**, from a reading of the whole part after it was built, in three
+  halves (the native C++; the Python source; the tests and documents). It found no
+  wrong result, crash or loss of data. Its findings of text were corrected (9b10119a,
+  1cbf9bd9). What is left:
+  - *Native.*
+    - A test switch for element-by-element propagators is set and never read, and
+      its test cannot fail; it belongs with the vectorised propagators.
+    - The header's comment on binding the account still says every launch starts it
+      at zero.
+    - A record on a start of another route is refused late and as a logic error;
+      only a direct caller reaches it.
+    - A record handed to the state survives a start whose load fails, until the next
+      bind.
+    - The native restore takes the record's numbers unchecked; the Python side
+      validates them.
+    - The weighted norm allocates a host mirror at each weighted trial on a device.
+      It is shared code that predates the part, against the rule that a trial step
+      allocates nothing, and the route now reaches it on a CUDA build.
+    - The march's and the state's counts of propagator volumes are resolved
+      separately in Python and not cross-checked; a disagreement is a loud error.
+  - *The Python source.*
+    - On a HIP build a run passes construction, tables and launch built, and is
+      refused when its backend is built. The driver reads the build's facts for the
+      memory check and could refuse earlier.
+    - The device refusal's text ("compile-checked only and never run on a device")
+      would be printed for any device backend that is not CUDA; only HIP exists.
+    - The record's validator accepts strings, booleans, negative energies and a
+      third start power; a record without its `interpolated` key is refused as
+      interpolated; a record that is not a mapping raises an attribute error. Only a
+      hand-edited file or a hand-built start reaches these. Off the route the
+      reference validates a record and native ignores it.
+    - The text for a file with no record states one cause as fact.
+    - The memory refusals do not name the low-storage march or `"recompute"` as the
+      leaner remedy.
+    - A device that reports no free memory is refused as having 0 B free.
+    - Predating the part: `"tabulate"` under a pair is refused at translation and
+      not at construction; a scheduler memory request of zero skips the whole memory
+      check though the physical memory is known.
+    - A crystal benchmark case ignores the harness's noise and transform-size
+      overrides while its record carries them.
+  - *The tests and documents.*
+    - The skip audit now accepts a device lane that skips every device test on a
+      host build. No CI lane selects the device tests.
+    - The test that the device's rows are the catalogue's needs no device but is in
+      the device lane, so CI never runs it.
+    - On a HIP device the lane would fail about 190 tests with the refusal, not skip
+      them.
+    - Some test texts say more or less than the tests hold: "never to the bit" of
+      resumed runs that are bit-equal on the reference and under the split; a
+      faults module that says the native tests plant its faults; two docstrings that
+      tell history; one test whose body asserts less than its docstring.
+    - One release note is a single paragraph of about 500 words.
+  - `AGENTS.md` says native implements every feature; on this route it runs no
+    envelope grid.
+- **Not run:** Windows and aarch64 Linux CPU builds and a HIP build of these commits,
+  which run on CI; the slow lane.
+
+##### What the parts before asked of this one
+
+- *The device qualification* (all four): done for CUDA, with the per-rung record kept
+  as a JUnit file; the private switch is retired. The three absorber rows added last
+  in the second part and the sums evaluated twice of the third are among the device
+  tests that passed. Still open from the second and third parts: an adaptive march with a monitor on
+  a device, the cost of the host round trips, and the two device points of the
+  second part's long-step test, which this record cannot show were run.
+- *A resume on native*, *the weighted controller on native*, *the low-storage march
+  with the account's hook* (the third and fourth): built.
+- *Tabulated propagators* (the first): built for the low-storage march; under a pair
+  none is tabulated (choice 3).
+- *The node chunk measured against the reference's plan*, and the traversal of the
+  frequency-major scratch (the first): not done.
+- *Dense output* (the fourth): in its issue.
+
+##### What the closing phase inherits
+
+- The three measurements that wait for an exclusive node, and with the comparison's
+  verdict either the merge of the vectorised propagators, followed by a CUDA build
+  and the device tests again, or its record as measured and declined.
+- The device tests at the final head, and the HIP compile's run and commit
+  (departure 1).
+- CI's first run of these commits: the medium tier, the other platforms, the gate.
+- The phase's size against §6.10.
+- The two issues to open, and the issue for dense output.
+
+##### Questions for the SEP's authors and the maintainers
+
+1. Are the defaults taken without a decision confirmed: `"auto"` resolving to native
+   with no fallback; settings checked again when assigned; the benchmark set `sep8`
+   in the repository's `benchmarks/`; a production width of 8 threads; the new public
+   field `CrystalReport.memory_device_march`; and the least march as the bound when
+   no integrator is given?
+2. Is the device qualification accepted with what it leaves out, above all that no
+   adaptive march is compared on a device, when a user's default run is adaptive?
+3. Should the memory check's refusal, or the manual, say by how much a run's peak
+   exceeds the bound (*Findings*, 7), and should the device check come before the
+   translation, so that a run the device refuses does not first hold tens of GiB on
+   the host?
+4. Is the reference's low-storage step to be made independent of whether an
+   observation holds the state (*Findings*, 5), accepting that stored digests of
+   other routes move?
+5. Is a test that the fold reads the table worth a test entry of its own
+   (*Findings*, 6)?
+6. Should a HIP build be refused at construction, where the others are
+   (question 4 of the part before, now for HIP alone)?
+7. Should Part I be corrected as proposed above?
+8. Is the medium tier's budget to be raised if CI's report shows it exceeded?
 
 ## Part III — History
 
