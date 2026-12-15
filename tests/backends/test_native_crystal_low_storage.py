@@ -304,7 +304,10 @@ def test_a_uniform_schedule_builds_its_table_once(mode: str):
 
 
 WIDE_LANDING_ULPS = 2**30
-"""A landing slack wide enough to join steps a few parts in 1e8 apart into one run."""
+"""A landing slack wide enough to join steps a few parts in 1e8 apart into one run.
+
+Just under the limit of the native ``int`` that holds the policy's ``landing_ulps``
+(``2**31 - 1``)."""
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -319,8 +322,8 @@ def test_the_fold_reads_the_table_not_its_own_step(mode: str):
     (``landing_ulps``, the one input of the native key beside the schedule) so that
     the schedule is one run whose key is still ``h``. Under a table the first step is
     then ``exp(h D) u`` and not ``exp(h_1 D) u``; under ``"recompute"`` it is the
-    other way round. Premise: the two differ by more than a thousand of the
-    ``linear`` rung's one-step bounds (``epsilon |D|``).
+    other way round. Premise: the two fields differ, by about ``epsilon |D|``
+    relative, by more than a thousand of the ``linear`` rung's one-step bounds.
 
     What this shows: the field depends on the table's interval, so the fold reads the
     table and not flows of its own. It does not compare the table's elements with
@@ -370,6 +373,8 @@ def test_the_fold_reads_the_table_not_its_own_step(mode: str):
     expected, other = (keyed, formed) if mode in TABULATED else (formed, keyed)
     assert parity_ladder.peak_departure(ours, expected) < bound
     assert parity_ladder.peak_departure(ours, other) > parity_ladder.DETECTION * bound
+    # One step is taken, so one build holds whether or not the steps were joined: only
+    # the field above shows the join.
     assert builds == (1 if mode in TABULATED else 0)
 
 
