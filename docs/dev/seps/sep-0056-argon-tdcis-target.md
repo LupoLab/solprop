@@ -2041,8 +2041,9 @@ acceptance. State on 2026-12-08:
   change. The tests' copy of the limits and the guide follow. This package
   still records every argon run as unqualified: carrying the provider's status
   needs the rule for the drive band and the checks in a propagation, which are
-  Phases 3 and 4. The installed-provider tests were not run again with this
-  provider.
+  Phases 3 and 4. The installed-provider tests, which now compare the limits
+  too, pass with a provider at that ruling (223 tests with the argon tests, on
+  an Intel Xeon Gold 6240).
 
 ### AI review — 2026-12-06 — Opus 5.5
 
