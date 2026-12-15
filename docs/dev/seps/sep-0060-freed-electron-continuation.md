@@ -15,7 +15,7 @@
 | **Requires** | [SEP 20](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0020-hacc-helium-tdse.md) (the coupled-channel provider route, the atomic window and its check L5); [SEP 26](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0026-edge-free-tdse-source.md) (the held, edge-free gated source); [SEP 12](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0012-tdse-nonlinear-response.md) (the single-active-electron response and its completed current); [SEP 56](sep-0056-argon-tdcis-target.md) (the argon target and the Kerr complement) |
 | **Supersedes** | — |
 | **Superseded-by** | — |
-| **Implementation** | Fable 5.2 (AI) for John Travers, on `feature/sep-0060-freed-electron-continuation`, which starts from the branch of SEP 56's pull request [#986](https://github.com/LupoLab/solprop/pull/986); started 2026-12-15. Phase 1 implemented; phases 2 and 3 not started |
+| **Implementation** | Fable 5.2 (AI) for John Travers, on `feature/sep-0060-freed-electron-continuation`, which starts from the branch of SEP 56's pull request [#986](https://github.com/LupoLab/solprop/pull/986); started 2026-12-15. Phase 1 in pull request [#1029](https://github.com/LupoLab/solprop/pull/1029); phases 2 and 3 not started |
 | **Manual pages** | — |
 
 ## Part I — Proposal
