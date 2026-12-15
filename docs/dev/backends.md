@@ -2720,7 +2720,7 @@ That one plane is counted on a resumed run too, whose planes left may keep none:
 construction cannot know that a run will be resumed. A scan's point is the exception: its
 builder must keep `fields="all"`, but the scan runs it keeping the fields `run_scan`
 asks for (none by default), so a simulation built inside the scan's builder
-(`driver.routes.crystal.scan_point_build`, a context the scan sets around it; the spec's
+(`driver.routes.crystal._scan_point_build`, a context the scan sets around it; the spec's
 `scan_point`) counts no plane at construction, nor when its settings are assigned
 later, and its run counts the scan's fields. At the run,
 `driver.routes.crystal.check_output_memory`, which `Simulation._execute` calls before

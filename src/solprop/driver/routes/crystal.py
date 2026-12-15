@@ -318,7 +318,7 @@ class CrystalSpec:
         bins goes to the even one (NumPy's ``rint``). The default frame was resolved
         at its reference wavelength. ``None`` (the default) on a field grid.
     scan_point : bool
-        Whether a scan's point builder built it (:func:`scan_point_build`): the
+        Whether a scan's point builder built it (``_scan_point_build``): the
         scan, not the settings, decides which fields its run keeps, so construction
         and settings assigned later count no output plane, and the run counts the
         scan's own. False by default.
@@ -1610,11 +1610,11 @@ def _check_memory(
 _SCAN_POINT: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "crystal_scan_point", default=False
 )
-"""Whether a scan's point builder runs in this context (:func:`scan_point_build`)."""
+"""Whether a scan's point builder runs in this context (``_scan_point_build``)."""
 
 
 @contextmanager
-def scan_point_build() -> Iterator[None]:
+def _scan_point_build() -> Iterator[None]:
     """Mark the crystal simulations built in this block as a scan's points.
 
     The scan runs a point keeping the fields ``run_scan`` asks for, not those of
