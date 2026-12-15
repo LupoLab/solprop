@@ -1651,9 +1651,13 @@ acceptance. State on 2026-12-08:
   - *The minimum provider version has no number* (Q10): no provider release
     carries phase 6. The guide says the route needs a provider built from source,
     at or after the change that moved its argon presets (since 15 December 2026,
-    the change that left one argon preset). A provider from just before that is
-    not refused: it serves its standard preset under its own identity, which the
-    record names; a test with a fake provider covers it. The renamed flag is read
+    the change that left one argon preset). No earlier provider is supported:
+    the maintainer keeps no compatibility with one (15 December 2026). The
+    package does not hold the provider's preset identity, so it cannot tell a
+    provider from the commits between the split of the argon presets and the
+    removal of the fast one, which answers with its standard preset under that
+    preset's earlier identity; those commits are inside the provider's pull
+    request 84 and its main branch never had them. The renamed flag is read
     for helium haCC as well as for argon, so a helium run with a mixed gauge needs
     the same provider. The review of this phase found that an older provider
     failed there with an attribute error; it is now refused by a message that
@@ -2090,6 +2094,12 @@ acceptance. State on 2026-12-08:
   the domain warning to the envelope's intensity where the test is of the
   largest field; and smaller wording. It could not run the installed-provider
   tests.
+- 2026-12-15: the maintainer, on reading that answer, said that no
+  compatibility with an older provider is to be kept. The package had no
+  code for one: it takes the installed provider's preset and records the
+  identity that provider gives. The guide's sentence that such a provider is
+  accepted and the test that fixed it were removed, so nothing states it as
+  supported; the deviation of Phase 2 says what is left.
 
 ### AI review — 2026-12-06 — Opus 5.5
 

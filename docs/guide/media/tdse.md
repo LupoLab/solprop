@@ -330,10 +330,9 @@ route in a propagation are not complete. Treat a result as a model study.
 
 The route needs a Pyroraptor that has that preset and reports its closure as
 `total_current_closed`. No release has them yet: the provider is built from source,
-at or after the change that left one argon preset. A provider from just before that
-change is not refused: it serves its own standard preset under its own identity,
-which the record then names. A provider from before the flag had
-that name is refused with a message that names it, for helium haCC runs as well.
+at or after the change that left one argon preset. No earlier provider is
+supported. A provider from before the flag had that name is refused with a message
+that names it, for helium haCC runs as well.
 ```
 
 `model="tdcis"` with `target="argon"` and a `TDCISBasis` drives argon atoms with
