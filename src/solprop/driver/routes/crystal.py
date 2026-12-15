@@ -1031,7 +1031,8 @@ class CrystalReport(Displayed):
         `kept_planes` times `memory_plane`, to the end of the run (0 where the run
         refuses the settings' field retention). The start of the run counts the
         output it is given, beside `memory`, before the backend is selected;
-        construction does not count it.
+        construction does not count it. A scan's point is counted by the fields the
+        scan keeps, not by the builder's settings, which keep every field.
     kerr_chi3 : float or None
         The coefficient of the medium's isotropic, instantaneous Kerr term
         ``P = eps0 chi3 (E.E) E``, m^2/V^2, either sign; ``None`` when the run has no
@@ -1745,7 +1746,8 @@ def _refuse_memory(
     Then, at the start of a run (:func:`check_output_memory`), the output's fields,
     `hold`: a run whose bound fits but not with them is refused as such, with the
     bound, the fields' figure and what holds them. Construction and assigned
-    settings give no `hold`: the output is not known before the run.
+    settings give no `hold`, and `assigned` applies to the bound's refusal alone:
+    the output is not known before the run.
     """
     memory = _construction_memory(space, grid, settings, hold.planes if hold else 0)
     bound = memory.bound
@@ -1757,11 +1759,6 @@ def _refuse_memory(
     backend = f"backend={settings.backend!r}"
     if not settings.backend_named:
         backend = f"backend='auto', which resolves to {settings.backend},"
-    subject = "the crystal run"
-    if assigned:
-        subject = (
-            "the settings assigned to this crystal simulation are refused: the run"
-        )
     samples = (
         f"{_columns_text(space.n_columns)} x {grid.n_omega} frequency bins = "
         f"{memory.samples} samples"
@@ -1773,16 +1770,13 @@ def _refuse_memory(
     left_out = _LEFT_OUT[settings.backend if memory.run else "device"]
     fields = total - bound
     per_sample = fields // memory.samples
-    remedy = hold.remedy
-    if assigned:
-        remedy += ", or keep the settings the simulation holds"
     msg = (
-        f"{subject} on {backend} would exceed {machine} with the fields its output "
+        f"the crystal run on {backend} would exceed {machine} with the fields its output "
         f"holds; its arrays fit: at least {_bytes_text(bound)} ({bound} B) on "
         f"{samples}, but its output does not: {hold.what}, {per_sample} B per "
         f"sample, {_bytes_text(fields)} ({fields} B), {_bytes_text(total)} "
         f"({total} B) in all. The arrays' figure is a lower bound ({left_out}): "
-        f"{remedy}"
+        f"{hold.remedy}"
     )
     raise DriverError(msg)
 

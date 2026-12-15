@@ -30,8 +30,9 @@ holds at one time, from the arrays held between construction and the run (the br
 tables and the launch, then the translated problem) and the rows the backend's march
 holds beside them on the host (its registers, the pass's scratch and, on native, its
 tables, column mask and its node chunk's buffers), and the run record's axial
-wavenumbers, without any transient; and, apart from that bound, the fields the run's
-output holds.
+wavenumbers, without any transient. Apart from that bound it can count the fields the
+run's output holds, which ``Simulation.run`` checks when the run starts, where the
+output is known; construction does not count them.
 """
 
 import numbers
