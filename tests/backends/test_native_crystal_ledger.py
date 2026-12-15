@@ -686,16 +686,18 @@ def test_the_account_s_refusal_passes_every_other_route(capillary_problem):
     problem, request = capillary_problem()
     asked = request.for_run(stats=StatsSpec(names=ACCOUNT))
     assert crystal_tables_of(problem.route) is None
-    assert lowering._crystal_ledger_refusal(problem, asked, resume=True) is None  # pyright: ignore[reportPrivateUsage]
+    resumed = dataclasses.replace(Start.entrance(problem), resume=True)
+    assert lowering._refuse_crystal_resume(problem, asked, resumed) is None  # pyright: ignore[reportPrivateUsage]
     built = _built("line temporal in-stage")
-    refused = lowering._crystal_ledger_refusal(
-        built.problem, built.run_request, resume=True
-    )  # pyright: ignore[reportPrivateUsage]
+    refused = lowering._refuse_crystal_resume(  # pyright: ignore[reportPrivateUsage]
+        built.problem, built.run_request, _resumed(built)
+    )
     assert refused is not None
+    fresh = Start.entrance(built.problem)
     assert (
-        lowering._crystal_ledger_refusal(built.problem, built.run_request, resume=False)
+        lowering._refuse_crystal_resume(built.problem, built.run_request, fresh)  # pyright: ignore[reportPrivateUsage]
         is None
-    )  # pyright: ignore[reportPrivateUsage]
+    )
 
 
 def test_the_account_is_not_kept_unasked():
@@ -727,12 +729,12 @@ def test_a_start_asks_the_account_s_refusal_with_its_resume_flag(monkeypatch):
     problem = built.problem
     asked: list[bool] = []
 
-    def refusal(_problem: object, _request: object, resume: bool) -> str:
-        asked.append(resume)
+    def refusal(_problem: object, _request: object, start: Start) -> str:
+        asked.append(start.resume)
         return "the account's refusal"
 
-    monkeypatch.setattr(native_session, "_crystal_ledger_refusal", refusal)
-    monkeypatch.setattr(backend, "_crystal_ledger_refusal", refusal)
+    monkeypatch.setattr(native_session, "_refuse_crystal_resume", refusal)
+    monkeypatch.setattr(backend, "_refuse_crystal_resume", refusal)
     native = _native(built)
     try:
         with pytest.raises(BackendError, match="the account's refusal"):

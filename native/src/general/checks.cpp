@@ -670,13 +670,7 @@ void require_crystal_features(const Problem& problem) {
         std::tuple{problem.flux.closure, "the magnetic flux closure", "flux.closure"},
         std::tuple{problem.flux.table, "a non-separable plane measure", "flux.table"},
         std::tuple{problem.stepper.modified_noise, "modified noise",
-                   "stepper.modified_noise"},
-        std::tuple{problem.stepper.weighted_controller, "the weighted error controller",
-                   "stepper.weighted_controller"},
-        std::tuple{problem.stepper.low_storage, "the low-storage march",
-                   "stepper.low_storage"},
-        std::tuple{problem.stepper.low_storage_tiled_input, "the low-storage march",
-                   "stepper.low_storage_tiled_input"}})
+                   "stepper.modified_noise"}})
     if (set)
       refuse_feature(feature, field, "true");
   for (const auto& [value, field] :
@@ -686,7 +680,10 @@ void require_crystal_features(const Problem& problem) {
         std::pair{problem.kerr.harmonic_factor, "kerr.harmonic_factor"}})
     if (value != 0.0)
       refuse_feature("the Kerr response of the modal routes", field, shown(value));
-  if (problem.stepper.low_storage_flows != 0)
+  // The low-storage march, its weighted controller and its tiled input are admitted:
+  // the crystal pass keeps its own layout and ignores the tiled input. A constant
+  // operator holds one flow at most.
+  if (problem.stepper.low_storage_flows > 1)
     refuse_feature("the low-storage march", "stepper.low_storage_flows",
                    std::to_string(problem.stepper.low_storage_flows));
   for (const auto& [size, feature, field] :

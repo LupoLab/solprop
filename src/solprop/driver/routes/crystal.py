@@ -185,11 +185,10 @@ _UNTAKEN: Final[Mapping[str, tuple[object, str]]] = {
 Each must be left at its default, or :func:`from_crystal` refuses it by name
 rather than dropping it."""
 
-_NATIVE_RUNS = (
-    "a FieldGrid with integrator=RungeKutta() under an unweighted controller, and "
-    "every statistic of the route"
-)
-"""What the native backend runs on the crystal route, as every refusal of it says."""
+_NATIVE_MARCHES = "integrator=RungeKutta()"
+"""The marches the native backend runs on the crystal route, as its refusals say."""
+_NATIVE_CONTROLLERS = "an unweighted controller"
+"""The controllers the native backend runs on the crystal route, as its refusals say."""
 
 _NO_TOLERANCE = (
     "the crystal route has no qualified tolerance yet (SEP 8 Q9): give "
@@ -2109,14 +2108,13 @@ def native_refusal(settings: SimulationSettings, grid: object) -> str | None:
     --------
     >>> from solprop.driver import SimulationSettings
     >>> from solprop.driver.routes.crystal import native_refusal
-    >>> from solprop.stats import StatsSpec
+    >>> from solprop.grid import EnvelopeGrid
     >>> from solprop.stepper import PIController
-    >>> from solprop.stepper.low_storage import LowStorageRungeKutta
+    >>> grid = EnvelopeGrid.from_limits(1.0, 835e-9, (400e-9, 2e-6), 20e-12)
     >>> settings = SimulationSettings(
-    ...     backend="native", controller=PIController(rtol=1e-6, atol=0.0),
-    ...     stats=StatsSpec(names=("energy",)), integrator=LowStorageRungeKutta())
-    >>> native_refusal(settings, None)[:78]
-    "backend='native' does not yet run the crystal route with the low-storage march"
+    ...     backend="native", controller=PIController(rtol=1e-6, atol=0.0))
+    >>> native_refusal(settings, grid).split(". ")[0]
+    "backend='native' does not yet run the crystal route on an EnvelopeGrid"
     """
     if settings.backend != "native":
         return None
@@ -2132,7 +2130,8 @@ def native_refusal(settings: SimulationSettings, grid: object) -> str | None:
         )
     return (
         f"backend='native' does not yet run the crystal route {what}. The native "
-        f"backend runs {_NATIVE_RUNS}; for this run, give "
+        f"backend runs a FieldGrid with {_NATIVE_MARCHES} under "
+        f"{_NATIVE_CONTROLLERS}, and every statistic of the route; for this run, give "
         "SimulationSettings(backend='numpy_ref')"
     )
 
@@ -2141,12 +2140,26 @@ def _native_lacks(settings: SimulationSettings, grid: object) -> str | None:
     """Name the first thing the native backend does not run, in the refusal's order."""
     if isinstance(grid, EnvelopeGrid):
         return "on an EnvelopeGrid"
+    for lacks in (_native_lacks_weights, _native_lacks_low_storage):
+        what = lacks(settings)
+        if what is not None:
+            return what
+    return None
+
+
+def _native_lacks_weights(settings: SimulationSettings) -> str | None:
+    """Name a weighted controller, which the native backend does not run yet."""
     controller = settings.controller
     if controller is not None and controller.weights is not None:
         return (
             "under a weighted controller (settings.controller = "
             "PIController(weights=...))"
         )
+    return None
+
+
+def _native_lacks_low_storage(settings: SimulationSettings) -> str | None:
+    """Name the low-storage march, which the native backend does not run yet."""
     if isinstance(settings.integrator, LowStorageRungeKutta):
         return (
             "with the low-storage march (settings.integrator = LowStorageRungeKutta())"

@@ -29,6 +29,7 @@ from solprop.backends.memory import (
     z_table_slots,
 )
 from solprop.backends.node_chunk import general_planned_chunk, plan_node_chunk
+from solprop.backends.session import Start
 from solprop.backends.spatial import (
     far_field_partials,
     holds_launch,
@@ -73,12 +74,12 @@ __all__ = [
     "_LowerPlan",
     "_ZTables",
     "_chord_tables",
-    "_crystal_ledger_refusal",
     "_crystal_shared_refusals",
     "_edge_lines",
     "_flux_tables",
     "_lower",
     "_lower_crystal",
+    "_refuse_crystal_resume",
     "_section_tables",
 ]
 
@@ -546,7 +547,6 @@ def crystal_refusal(problem: PropagationProblem, request: RunRequest) -> str | N
     for reason in (
         _crystal_statistics_refusal(request),
         _crystal_monitor_refusal(problem, request),
-        _crystal_ledger_refusal(problem, request, resume=False),
     ):
         if reason is not None:
             return reason
@@ -620,24 +620,21 @@ def _crystal_monitor_refusal(
 # evaluates (`ADMITTED_CRYSTAL_STATISTICS`).
 
 
-def _crystal_ledger_refusal(
-    problem: PropagationProblem,
-    request: RunRequest,
-    *,
-    resume: bool,
+def _refuse_crystal_resume(
+    problem: PropagationProblem, request: RunRequest, start: Start
 ) -> str | None:
     """Return why the native crystal route refuses `request`'s absorbed-energy
-    account at a start that resumes (`resume`) or not, or ``None``.
+    account at `start`, or ``None``.
 
     ``None`` on another route, which keeps no such account. On the crystal route a
-    resumed start of a run that asks for ``absorbed_energy``: the account is kept from
-    the run's launch (SEP 8 section 6.6), every native start loads and starts it at
-    zero, and native restores no account a resumed file records; the text names
-    the backend that does.
+    resumed start (``start.resume``) of a run that asks for ``absorbed_energy``: the
+    account is kept from the run's launch (SEP 8 section 6.6), every native start
+    loads and starts it at zero, and native restores no account a resumed file
+    records; the text names the backend that does.
     """
     if not isinstance(problem.route, CrystalRoute):
         return None
-    if resume and "absorbed_energy" in request.observation.stats.names:
+    if start.resume and "absorbed_energy" in request.observation.stats.names:
         return (
             "solprop-native's crystal route does not resume a run that keeps "
             "absorbed_energy (resume = True): the account is kept from the run's "

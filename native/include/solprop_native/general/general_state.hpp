@@ -182,11 +182,13 @@ struct CrystalAccount {
 
 /** Counts of the crystal route's passes since the state was built, for tests that
     hold a pass to running only when it is asked for: the whole-plane sums, the
-    monitor's power and the account's absorber terms. */
+    monitor's power, the account's absorber terms and the low-storage table's builds. */
 struct CrystalCounters {
   std::size_t sums = 0;
   std::size_t monitor_powers = 0;
   std::size_t account_terms = 0;
+  /** Builds of the low-storage march's table `exp(h_t D / 2)`. */
+  std::size_t low_storage_table_builds = 0;
 };
 
 /** Counts of the crystal route's statistics passes since the last load (every load
@@ -533,6 +535,9 @@ public:
    * starts again: a record is read before one.
    */
   void crystal_account_bind(bool kept);
+  /** Keep a resumed start's account record for the next load to continue
+      (`Workspace::start`, between the bind and the load). */
+  void crystal_account_restore(const CrystalAccount& account);
   [[nodiscard]] std::array<double, 2> crystal_absorber_powers();
   [[nodiscard]] std::array<double, 2> crystal_absorbed_energy() const;
   [[nodiscard]] CrystalAccount crystal_account() const;
@@ -541,6 +546,9 @@ public:
   [[nodiscard]] CrystalTablesView crystal_tables() const;
   /** The crystal route's pass counts (`CrystalCounters`), zero on another route. */
   [[nodiscard]] CrystalCounters crystal_counters() const noexcept;
+  /** Form the crystal route's propagators element by element (`on`) or as the build
+      forms them, for a test that compares the two forms on one host build. */
+  void crystal_scalar_propagators(bool on);
   /**
    * The crystal route's time-domain, real-space and mask statistics (solprop SEP 8
    * section 6.5), each a host copy of the workspace's device views at the committed

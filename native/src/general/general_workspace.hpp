@@ -78,6 +78,12 @@ public:
   void low_storage_separable_fold(std::size_t pass, int mode, int term, double dz);
   void low_storage_modal_pass(std::size_t pass, double dz);
   void low_storage_modal_input(std::size_t pass);
+  // solprop SEP 8's crystal route under the low-storage march
+  // (trial_low_storage_crystal.inc): one pass of the step, from its input to the fold
+  // of its source into the registers, and the step's held flow, a constant operator's
+  // table rebuilt when `rebuild` is set.
+  void crystal_low_storage_pass(std::size_t pass, double dz);
+  void crystal_low_storage_flows(bool rebuild);
   void adams_allocate(std::size_t slots, bool compensated, bool interpolate);
   void adams_compensation_start(std::size_t slot, const std::vector<double>& rate);
   void adams_start(std::size_t slot, const TrialScalars& scalars);
@@ -503,6 +509,9 @@ public:
   // its bytes.
   void crystal_account_bind(bool kept);
   void crystal_account_launch();
+  // Keep `account` for the next launch to continue: a resumed start's record
+  // (`Workspace::start`, between the bind and the load).
+  void crystal_account_restore(const CrystalAccount& account);
   void crystal_account_end(double dz, const ComplexView2& state);
   void crystal_account_split_before(const ComplexView2& state);
   void crystal_account_split_off_mask();
@@ -1242,6 +1251,12 @@ public:
   RealView crystal_bin_weights_, crystal_column_weights_;
   std::vector<double> crystal_bin_weights_host_;
   CrystalCounters crystal_counters_;
+  // Whether the crystal route forms its propagators element by element on a host
+  // whose vector maths could form them in blocks
+  // (`_testing.crystal_scalar_propagators`), so that a test compares the two forms on
+  // one build. Nothing reads it yet: every crystal kernel forms its propagators element
+  // by element.
+  bool crystal_scalar_propagators_ = false;
   // The three parts' own state, complete in their files only (null where a part keeps
   // none): released with the workspace, before the views declared above them.
   std::shared_ptr<CrystalStatisticsPart> crystal_statistics_;

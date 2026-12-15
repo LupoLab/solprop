@@ -994,11 +994,6 @@ SETUP: dict[str, tuple[str, Any, str]] = {
         },
         "the Adams march",
     ),
-    "low_storage": (
-        "low_storage",
-        {"flows": 0, "separable": False, "origin": 0.0},
-        "the low-storage march",
-    ),
 }
 """Each set-once record the route does not take: its field, a valid record, and the
 feature the workspace names."""

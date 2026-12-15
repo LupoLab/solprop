@@ -163,6 +163,13 @@ void GeneralWorkspace::crystal_account_launch() {
   part.account.start_powers = crystal_absorber_powers(current_);
 }
 
+// A resumed start's record, which the next launch would continue in place of zero
+// (solprop SEP 8 section 6.6): not built, and refused by name rather than dropped.
+void GeneralWorkspace::crystal_account_restore(const CrystalAccount& /*account*/) {
+  throw std::logic_error("the restore of the crystal's absorbed-energy account is not "
+                         "built");
+}
+
 void GeneralWorkspace::crystal_account_end(const double dz, const ComplexView2& state) {
   auto& account = crystal_account_->account;
   const auto end = crystal_absorber_powers(state);

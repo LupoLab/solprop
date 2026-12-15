@@ -175,7 +175,6 @@ void register_traversal(const char* label, const ExecutionSpace& execution,
 
 double GeneralWorkspace::low_storage_step(const double dz, const TrialScalars& scalars,
                                           const bool rebuild_table) {
-  refuse_on_crystal("the low-storage march");
   if (!initialized_)
     throw std::logic_error("no initial field has been loaded");
   if (!problem_.stepper.low_storage)
@@ -206,7 +205,9 @@ double GeneralWorkspace::low_storage_step(const double dz, const TrialScalars& s
           problem_.raman.n_components > 1
               ? scalars.raman_densities.data() + row * problem_.raman.n_components
               : nullptr);
-    if (problem_.has_separable_operator())
+    if (crystal_)
+      crystal_low_storage_pass(pass, dz);
+    else if (problem_.has_separable_operator())
       low_storage_separable_pass(pass, dz);
     else
       low_storage_modal_pass(pass, dz);
@@ -265,7 +266,12 @@ double GeneralWorkspace::partials_total(const std::size_t row) {
 // table's interval (scalar row 2 of `phi_delta`) when the caller's key changed, or a
 // varying operator's `P` and `Q` from rows 0 and 1, every step. Recomputed flows are
 // formed in the finishes that apply them and hold nothing.
+// A crystal problem's are its own (`crystal_low_storage_flows`).
 void GeneralWorkspace::low_storage_flows_formed(const bool rebuild_table) {
+  if (crystal_) {
+    crystal_low_storage_flows(rebuild_table);
+    return;
+  }
   const auto flows = low_storage_flows_;
   const auto count = problem_.stepper.low_storage_flows;
   if (count == 0 || (count == 1 && !rebuild_table))

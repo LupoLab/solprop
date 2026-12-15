@@ -13,12 +13,15 @@ refused by name, in the lowering or in the native checks, and so is a field map 
 tensor with its axes swapped although its size is right.
 """
 
+import contextlib
 import dataclasses
 import functools
 import math
 import re
 from collections.abc import Callable
+from types import SimpleNamespace
 from typing import Any, Literal
+from unittest import mock
 
 import numpy as np
 import pytest
@@ -36,12 +39,16 @@ from backends.crystal_cases import (
     make_envelope_crystal_problem,
 )
 from parity_ladder import Built, Row
-from sessions.runs import load_native, native_trial, run
+from sessions.runs import load_native, native_trial, pin_plans, run
 from solprop import fourier
 from solprop.backends.node_chunk import plan_node_chunk
 from solprop.backends.numpy_ref.crystal_pass import CrystalPass
+from solprop.backends.records import run_records
+from solprop.backends.session import Start
 from solprop.boundaries import absorber
 from solprop.constants import EPS0, C
+from solprop.driver import SimulationSettings
+from solprop.driver.routes import crystal as crystal_routes
 from solprop.exceptions import BackendError
 from solprop.grid import EnvelopeGrid, LineGrid
 from solprop.monitor import BoundaryCheck, BoundaryMonitor
@@ -50,6 +57,7 @@ from solprop.stats import StatsSpec
 from solprop.stats.catalogue import CRYSTAL_STATISTICS
 from solprop.stepper import PIController
 from solprop.stepper.lattice import layout_lattice
+from solprop.stepper.low_storage import LowStorageRungeKutta
 from solprop.stepper.multistep import Multistep
 from solprop.stepper.schedule import FixedSchedule
 from solprop.translate.crystal_assembly import assemble_crystal
@@ -64,12 +72,16 @@ solprop_native = pytest.importorskip("solprop_native")
 from solprop_native import (  # noqa: E402 - after the importorskip  # pyright: ignore[reportMissingImports]
     NativeBackend,
     _core,  # pyright: ignore[reportMissingImports, reportMissingModuleSource]
+    backend,
 )
 from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     _lowering as lowering,  # pyright: ignore[reportMissingImports]
 )
 from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     _statistics as statistics,  # pyright: ignore[reportMissingImports]
+)
+from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImports]
+    session as native_session,
 )
 from solprop_native._device import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     native_node_chunk,
@@ -580,9 +592,6 @@ FEATURES: dict[str, Spoil] = {
     "flux.kperp_sq": _filled("flux.kperp_sq", 16, float),
     "flux.kperp_sq_low": _filled("flux.kperp_sq_low", 16, float),
     "stepper.modified_noise": _flag("stepper.modified_noise"),
-    "stepper.weighted_controller": _flag("stepper.weighted_controller"),
-    "stepper.low_storage": _flag("stepper.low_storage"),
-    "stepper.low_storage_tiled_input": _flag("stepper.low_storage_tiled_input"),
     "stepper.low_storage_flows": _value("stepper.low_storage_flows", 2, "2"),
     # The absorber group's fields, one at a time on a line without absorbers: each
     # meets the group's consistency checks before the stage's own refusal.
@@ -1698,3 +1707,242 @@ def test_periodic_statistics_stay_refused_on_the_crystal_route():
     spec = StatsSpec(names=("energy",), periodic=("energy",))
     with pytest.raises(BackendError, match=re.escape("periodic ('energy',)")):
         _lowered(problem, _observation(request, stats=spec))
+
+
+# -- one refusal a feature ------------------------------------------------------------
+# Each feature the crystal route does not run yet is refused by a function of its own,
+# called where the route's combined refusal stood, so that the change that builds the
+# feature deletes that function and its call alone. Each test holds one function to
+# its text, character for character, and to its admission of what it does not refuse.
+
+_ROUTE = "solprop-native's crystal route (CrystalRoute) does not run "
+"""The backend's refusals' common head."""
+
+
+# The backend: the low-storage march.
+def test_each_refusal_is_one_function_refuse_crystal_low_storage():
+    with pytest.raises(BackendError) as refused:
+        backend._refuse_crystal_low_storage(LowStorageRungeKutta())  # pyright: ignore[reportPrivateUsage]
+    assert str(refused.value) == _ROUTE + "the low-storage march (LowStorageRungeKutta)"
+    backend._refuse_crystal_low_storage(None)  # pyright: ignore[reportPrivateUsage]
+
+
+# The backend: a weighted controller.
+def test_each_refusal_is_one_function_refuse_crystal_weights():
+    problem, request, _ = _kind("line")
+    stepper = request.stepper
+    controller = stepper.controller
+    weighted = dataclasses.replace(
+        stepper,
+        controller=PIController(
+            rtol=controller.rtol,
+            atol=controller.atol,
+            weights=np.ones(problem.shape[-1]),
+        ),
+    )
+    with pytest.raises(BackendError) as refused:
+        backend._refuse_crystal_weights(weighted)  # pyright: ignore[reportPrivateUsage]
+    assert str(refused.value) == _ROUTE + (
+        "a weighted error controller (PIController(weights=...)): solprop-native "
+        "does not yet build it for this route; numpy_ref runs it"
+    )
+    backend._refuse_crystal_weights(stepper)  # pyright: ignore[reportPrivateUsage]
+
+
+# The backend: a device build.
+def test_each_refusal_is_one_function_refuse_crystal_device(monkeypatch):
+    backend._refuse_crystal_device()  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setattr(backend, "_on_device", lambda: True)
+    facts = SimpleNamespace(info={"device_backend": "cuda"})
+    monkeypatch.setattr(backend, "_build_facts", lambda: facts)
+    with pytest.raises(BackendError) as refused:
+        backend._refuse_crystal_device()  # pyright: ignore[reportPrivateUsage]
+    assert str(refused.value) == _ROUTE + (
+        "a device build (this build is CUDA): install a CPU build of "
+        "solprop-native, or give backend='numpy_ref'"
+    )
+
+
+# The driver: the low-storage march.
+def test_each_refusal_is_one_function_native_lacks_low_storage():
+    asked = SimulationSettings(backend="native", integrator=LowStorageRungeKutta())
+    assert crystal_routes._native_lacks_low_storage(asked) == (  # pyright: ignore[reportPrivateUsage]
+        "with the low-storage march (settings.integrator = LowStorageRungeKutta())"
+    )
+    assert crystal_routes._native_lacks_low_storage(SimulationSettings()) is None  # pyright: ignore[reportPrivateUsage]
+
+
+# The driver: a weighted controller.
+def test_each_refusal_is_one_function_native_lacks_weights():
+    weighted = PIController(rtol=1e-6, atol=0.0, weights=np.ones(GRID.n_omega))
+    asked = SimulationSettings(backend="native", controller=weighted)
+    assert crystal_routes._native_lacks_weights(asked) == (  # pyright: ignore[reportPrivateUsage]
+        "under a weighted controller (settings.controller = PIController(weights=...))"
+    )
+    plain = SimulationSettings(controller=PIController(rtol=1e-6, atol=0.0))
+    assert crystal_routes._native_lacks_weights(plain) is None  # pyright: ignore[reportPrivateUsage]
+
+
+# The session and the timing probe: a resumed start that keeps the account.
+def test_each_refusal_is_one_function_refuse_crystal_resume():
+    problem, request, _ = _kind("line")
+    asked = _observation(request, stats=StatsSpec(names=("absorbed_energy",)))
+    fresh = Start.entrance(problem)
+    resumed = dataclasses.replace(Start.entrance(problem), resume=True)
+    assert lowering._refuse_crystal_resume(problem, asked, resumed) == (  # pyright: ignore[reportPrivateUsage]
+        "solprop-native's crystal route does not resume a run that keeps "
+        "absorbed_energy (resume = True): the account is kept from the run's "
+        "launch, and native restores none; numpy_ref continues the account a "
+        "resumed file records: resume with backend='numpy_ref'"
+    )
+    assert lowering._refuse_crystal_resume(problem, asked, fresh) is None  # pyright: ignore[reportPrivateUsage]
+    assert lowering._refuse_crystal_resume(problem, request, resumed) is None  # pyright: ignore[reportPrivateUsage]
+
+
+# -- below the refusals ---------------------------------------------------------------
+
+
+def built_below_the_refusals(
+    problem: PropagationProblem, request: RunRequest, **options: Any
+) -> NativeBackend:
+    """Build a native backend for a crystal run that the adapter still refuses.
+
+    The backend's own refusals of the low-storage march and of a weighted controller
+    are passed over for the construction alone, so that what lies below them (the
+    native checks, the workspace's views and its ledger) is reached as a user's run
+    would reach it once the refusal is lifted; every other refusal stands. A refusal
+    that no longer exists is not passed over.
+    """
+    passed = [
+        name
+        for name in ("_refuse_crystal_low_storage", "_refuse_crystal_weights")
+        if hasattr(backend, name)
+    ]
+    with contextlib.ExitStack() as stack:
+        for name in passed:
+            stack.enter_context(mock.patch.object(backend, name, lambda *_: None))
+        return NativeBackend(problem, request, **options)
+
+
+def test_a_low_storage_crystal_workspace_is_built_and_refuses_to_step():
+    """Under the low-storage march the native checks admit a crystal problem and the
+    workspace holds the march's two registers beside the operator, 32 B a sample each
+    (a sample is one node and bin with both branches); a step reaches the crystal's
+    low-storage pass, which is not built and refuses by name, having built no table."""
+    problem, request = _assembled_with("line", integrator=LowStorageRungeKutta())
+    # Premise: the adapter refuses the run itself.
+    with pytest.raises(BackendError, match="the low-storage march"):
+        NativeBackend(problem, request)
+    native = built_below_the_refusals(problem, request)
+    try:
+        samples = problem.shape[0] * problem.shape[-1]
+        ledger = native.memory_ledger()
+        for row in ("register_accumulator", "register_stage", "crystal_operator"):
+            assert ledger[row] == 32 * samples, (row, ledger[row])
+        workspace = load_native(native, parity_ladder.masked_launch(problem))
+        _core._testing.configure_march(  # pyright: ignore[reportPrivateUsage]
+            workspace, run_records(problem, request, Start.entrance(problem))
+        )
+        edges = [float(z) for z in np.asarray(request.stepper.schedule.edges)[:2]]  # pyright: ignore[reportOptionalMemberAccess]
+        with pytest.raises(
+            RuntimeError, match=r"^the crystal's low-storage pass is not built$"
+        ):
+            _core._testing.low_storage_norms(workspace, edges)  # pyright: ignore[reportPrivateUsage]
+        assert _core._testing.crystal_low_storage_table_builds(workspace) == 0  # pyright: ignore[reportPrivateUsage]
+    finally:
+        native.close()
+
+
+def test_a_weighted_crystal_workspace_is_built_below_the_refusals():
+    """A weighted controller passes the native checks on the crystal route."""
+    problem, request = _assembled_with("line")
+    controller = request.error_control.controller
+    weighted = PIController(
+        rtol=controller.rtol,
+        atol=controller.atol,
+        weights=np.ones(problem.shape[-1]),
+    )
+    asked = dataclasses.replace(
+        request,
+        error_control=dataclasses.replace(request.error_control, controller=weighted),
+    )
+    # Premise: the request asks for the weighted norm, which the adapter refuses.
+    assert asked.stepper.controller.weights is not None
+    with pytest.raises(BackendError, match="a weighted error controller"):
+        NativeBackend(problem, asked)
+    built_below_the_refusals(problem, asked).close()
+
+
+def test_the_scalar_propagators_are_chosen_on_a_crystal_workspace(monkeypatch):
+    """The choice of the element-by-element propagators is taken, and a run after it
+    is the run before it to the bit (one workspace, its plans pinned): nothing reads
+    the choice yet."""
+    pin_plans(monkeypatch)
+    problem, request = make_crystal_problem("line")
+    native = NativeBackend(problem, request)
+    try:
+        before = run(native, problem, request).all_planes()[-1].field
+        _core._testing.crystal_scalar_propagators(native._workspace, True)  # pyright: ignore[reportPrivateUsage]
+        after = run(native, problem, request).all_planes()[-1].field
+        _core._testing.crystal_scalar_propagators(native._workspace, False)  # pyright: ignore[reportPrivateUsage]
+    finally:
+        native.close()
+    np.testing.assert_array_equal(after, before)
+
+
+# -- the resumed account in the start -------------------------------------------------
+
+_RECORD = {
+    "node_collar": 1.0,
+    "temporal": 2.0,
+    "mask_after_split": 0.5,
+    "start_powers": [3.0, 4.0],
+}
+"""An account record as a resumed start carries it (``RunStart.crystal_account``)."""
+
+
+def test_the_start_s_account_record_crosses_by_its_table():
+    table = {one["name"]: one for one in _core.schemas()["RunStart"]["fields"]}
+    assert table["crystal_account"]["kind"] == "optional"
+    back = _core._testing.round_trip("CrystalAccount", _RECORD)  # pyright: ignore[reportPrivateUsage]
+    assert back == _RECORD
+
+
+def test_a_start_without_a_record_restores_nothing():
+    """A start that keeps the account and carries no record never reaches the
+    restore, which is not built and would refuse: the run completes."""
+    problem, request = make_crystal_problem("line")
+    asked = request.for_run(stats=StatsSpec(names=("absorbed_energy",)))
+    native = NativeBackend(problem, asked)
+    try:
+        native.bind_crystal_statistics(mask_warning=None)
+        result = run(native, problem, asked)
+    finally:
+        native.close()
+    assert result.observations
+    for one in result.observations:
+        assert np.all(np.isfinite(np.asarray(one.stats["absorbed_energy"])))
+
+
+def test_a_start_with_a_record_reaches_the_restore(monkeypatch):
+    """A start that carries a record hands it to the state between the account's bind
+    and the load, where the restore, not built, refuses by name."""
+    problem, request = make_crystal_problem("line")
+    asked = request.for_run(stats=StatsSpec(names=("absorbed_energy",)))
+    prepare = native_session.NativeSession._prepare  # pyright: ignore[reportPrivateUsage]
+
+    def carrying(self: Any, driver: Any, start: Start) -> dict[str, object]:
+        return {**prepare(self, driver, start), "crystal_account": _RECORD}
+
+    monkeypatch.setattr(native_session.NativeSession, "_prepare", carrying)
+    native = NativeBackend(problem, asked)
+    try:
+        native.bind_crystal_statistics(mask_warning=None)
+        with pytest.raises(
+            RuntimeError,
+            match=r"^the restore of the crystal's absorbed-energy account is not "
+            r"built$",
+        ):
+            run(native, problem, asked)
+    finally:
+        native.close()

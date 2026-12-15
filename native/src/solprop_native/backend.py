@@ -113,12 +113,12 @@ from ._host_source import TDSEHostSource
 from ._load import Loaded, StageCache, load, propagator_mode
 from ._lowering import (
     _chord_tables,
-    _crystal_ledger_refusal,
     _crystal_shared_refusals,
     _edge_lines,
     _flux_tables,
     _lower,
     _LowerPlan,
+    _refuse_crystal_resume,
     _section_tables,
     _ZTables,
 )
@@ -954,9 +954,7 @@ class NativeBackend:
         solprop.exceptions.BackendError
             If the crystal route's absorbed-energy account refuses the start.
         """
-        refused = _crystal_ledger_refusal(
-            self._problem, self._request, resume=start.resume
-        )
+        refused = _refuse_crystal_resume(self._problem, self._request, start)
         if refused is not None:
             raise BackendError(refused)
         loaded = self._load(
@@ -1349,36 +1347,54 @@ def _refuse_crystal_route(
     solprop SEP 8 section 11: a field grid's Runge-Kutta march on a CPU build, with the
     unweighted error norm; the absorbers (a SpatialAbsorber's collar, a
     TemporalAbsorber under either scheme) run, a split's crossing limit with the split
-    collar's occupancy (`_setup`). What a request asks beyond that (dense output, a
-    lattice, a monitor the reference does not admit, statistics outside the admitted
-    set, a resumed account) is refused where it is lowered (`_lowering.crystal_refusal`)
-    and by the session.
+    collar's occupancy (`_setup`). One refusal a feature, in this order: an envelope
+    grid, a device build, a multistep march, the low-storage march, a weighted
+    controller. What a request asks beyond that (dense output, a lattice, a monitor
+    the reference does not admit, statistics outside the admitted set, a resumed
+    account) is refused where it is lowered (`_lowering.crystal_refusal`) and by the
+    session.
     """
     integrator = stepper.integrator
-    envelope, multistep = _crystal_shared_refusals(problem, integrator)
-    refusals = (
-        envelope,
-        (
-            _on_device() and not _CRYSTAL_ON_DEVICE,
-            "a device build (this build is "
-            f"{str(_build_facts().info['device_backend']).upper()}): install a CPU "
-            "build of solprop-native, or give backend='numpy_ref'",
-        ),
-        multistep,
-        (
-            isinstance(integrator, LowStorageRungeKutta),
-            f"the low-storage march ({type(integrator).__name__})",
-        ),
-        (
-            stepper.controller.weights is not None,
-            "a weighted error controller (PIController(weights=...)): solprop-native "
-            "does not yet build it for this route; numpy_ref runs it",
-        ),
+    (envelope, grid), (multistep, march) = _crystal_shared_refusals(problem, integrator)
+    if envelope:
+        raise _crystal_refused(grid)
+    _refuse_crystal_device()
+    if multistep:
+        raise _crystal_refused(march)
+    _refuse_crystal_low_storage(integrator)
+    _refuse_crystal_weights(stepper)
+
+
+def _crystal_refused(what: str) -> BackendError:
+    """Return the route's refusal of `what`, in the one wording each refusal prints."""
+    return BackendError(
+        f"solprop-native's crystal route (CrystalRoute) does not run {what}"
     )
-    for refused, what in refusals:
-        if refused:
-            msg = f"solprop-native's crystal route (CrystalRoute) does not run {what}"
-            raise BackendError(msg)
+
+
+def _refuse_crystal_device() -> None:
+    """Refuse a device build, which the crystal route does not run yet."""
+    if _on_device() and not _CRYSTAL_ON_DEVICE:
+        space = str(_build_facts().info["device_backend"]).upper()
+        raise _crystal_refused(
+            f"a device build (this build is {space}): install a CPU build of "
+            "solprop-native, or give backend='numpy_ref'"
+        )
+
+
+def _refuse_crystal_low_storage(integrator: object) -> None:
+    """Refuse the low-storage march, which the crystal route does not run yet."""
+    if isinstance(integrator, LowStorageRungeKutta):
+        raise _crystal_refused(f"the low-storage march ({type(integrator).__name__})")
+
+
+def _refuse_crystal_weights(stepper: StepperSettings) -> None:
+    """Refuse a weighted error controller, which the crystal route does not run yet."""
+    if stepper.controller.weights is not None:
+        raise _crystal_refused(
+            "a weighted error controller (PIController(weights=...)): solprop-native "
+            "does not yet build it for this route; numpy_ref runs it"
+        )
 
 
 def _refuse_unsupported(problem: PropagationProblem, stepper: StepperSettings) -> None:

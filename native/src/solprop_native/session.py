@@ -146,7 +146,7 @@ from solprop.translate.routes import crystal_tables_of, route_name
 
 from . import _core, _counters, _transverse, _watch
 from ._load import Loaded, lattice_record
-from ._lowering import _crystal_ledger_refusal, crystal_refusal
+from ._lowering import _refuse_crystal_resume, crystal_refusal
 from ._march import (
     _BUDGET,
     _DIVERGED,
@@ -711,9 +711,7 @@ class NativeSession:
                 "its launch"
             )
             raise BackendError(msg)
-        refused = _crystal_ledger_refusal(
-            self._problem, self._request, resume=start.resume
-        )
+        refused = _refuse_crystal_resume(self._problem, self._request, start)
         if refused is not None:
             raise BackendError(refused)
         # The load: the field, the noise and a fresh Adams record (`NativeBackend.

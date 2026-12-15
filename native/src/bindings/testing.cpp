@@ -330,6 +330,7 @@ nb::dict round_trip(const std::string& name, const nb::handle value) {
   SOLPROP_NATIVE_TRIP(native::FlowGuard)
   SOLPROP_NATIVE_TRIP(native::MonitorBinding)
   SOLPROP_NATIVE_TRIP(native::EdgeBinding)
+  SOLPROP_NATIVE_TRIP(native::CrystalAccount)
   SOLPROP_NATIVE_TRIP(native::Problem::Raman)
   SOLPROP_NATIVE_TRIP(native::Problem::Plasma)
   SOLPROP_NATIVE_TRIP(native::Setup)
@@ -1934,6 +1935,23 @@ void bind_testing(nb::module_& testing) {
         return out;
       },
       "workspace"_a);
+  // The crystal route's low-storage table builds since the state was built (solprop
+  // SEP 8 section 11), and the choice of its propagators' element-by-element form on a
+  // host whose vector maths could form them in blocks.
+  testing.def(
+      "crystal_low_storage_table_builds",
+      [](BoundWorkspace& owner) {
+        return owner.workspace().built().crystal_counters().low_storage_table_builds;
+      },
+      "workspace"_a);
+  testing.def(
+      "crystal_scalar_propagators",
+      [](BoundWorkspace& owner, const bool on) {
+        auto& state = owner.workspace().state();
+        const nb::gil_scoped_release release;
+        state.crystal_scalar_propagators(on);
+      },
+      "workspace"_a, "on"_a);
   testing.def(
       "monitor_reading",
       [](BoundWorkspace& owner) {

@@ -15,6 +15,8 @@
 //   trial_separable.inc    the separable geometries' stage path
 //   trial_crystal.inc      the crystal route's stage, its in-stage absorbers' input
 //                          and finish, and its split step (solprop SEP 8)
+//   trial_low_storage_crystal.inc
+//                          the crystal route's low-storage pass and table
 //   trial_stage.inc        the stage's orchestration and the synthesis
 //   trial_response.inc     response dispatch, band plasma, Raman, envelope plasma
 //   trial_finish.inc       transforms, projection, absorber, finishes, quadrature, mask
@@ -896,6 +898,7 @@ void GeneralWorkspace::adopt(const std::vector<Complex>& field, const double dz)
 #include "trial_adams.inc"
 #include "trial_separable.inc"
 #include "trial_crystal.inc"
+#include "trial_low_storage_crystal.inc"
 #include "trial_stage.inc"
 #include "trial_response.inc"
 #include "trial_finish.inc"

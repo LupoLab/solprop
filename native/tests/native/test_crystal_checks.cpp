@@ -6,8 +6,9 @@
 // that Python cannot reach, because `Problem::validate` refuses a bound array of the
 // wrong shape first: each crystal array's extent and the counts that size them, on a
 // problem built in C++, which records no shapes. A whole plane-wave problem passes
-// every check and builds; the arrays of a group the route does not run, and a march
-// that elides its stage register, are refused by name; so are an operator that grows
+// every check and builds, under the low-storage march or a weighted controller too; the
+// arrays of a group the route does not run, a march that elides its stage register and
+// a second low-storage flow are refused by name; so are an operator that grows
 // off the sample mask and a node collar's rate that is negative, not finite or on the
 // plane wave, each value printed by name on every platform. After upload the host
 // keeps the column weights and the statistics' tables alone of the group's arrays.
@@ -133,6 +134,29 @@ TEST(CrystalChecks, ADisabledGroupsArraysAndAnElidedRegisterAreRefusedByName) {
         << found;
     EXPECT_NE(found.find(message), std::string::npos) << found;
   }
+}
+
+// The low-storage march with its table and its tiled input (which the crystal pass
+// ignores) builds; a second flow, which a constant operator never holds, is refused by
+// name.
+TEST(CrystalChecks, AdmitsTheLowStorageMarch) {
+  auto problem = crystal_problem();
+  problem.stepper.low_storage = true;
+  problem.stepper.low_storage_tiled_input = true;
+  problem.stepper.low_storage_flows = 1;
+  EXPECT_EQ(refusal(problem), "built");
+  problem.stepper.low_storage_flows = 2;
+  const auto found = refusal(std::move(problem));
+  EXPECT_NE(found.find("the native crystal route does not run the low-storage march "
+                       "(stepper.low_storage_flows = 2)"),
+            std::string::npos)
+      << found;
+}
+
+TEST(CrystalChecks, AdmitsAWeightedController) {
+  auto problem = crystal_problem();
+  problem.stepper.weighted_controller = true;
+  EXPECT_EQ(refusal(std::move(problem)), "built");
 }
 
 // The state's own dense extension, below the workspace's refusals of dense output: a

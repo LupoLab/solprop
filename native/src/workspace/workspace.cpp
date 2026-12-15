@@ -293,9 +293,9 @@ void Workspace::refuse_crystal_monitor(const RunStart& start) const {
 // ------------------------------------ the crystal route's absorbed-energy account
 // A crystal run's start asks nothing of the absorbed-energy account that the route
 // refuses: a start whose plan holds `absorbed_energy` keeps it (solprop SEP 8 section
-// 6.6), from that plan's weights. A start carries no resume of its own: every start
-// loads, and the load starts the account at zero; a resumed start that keeps the
-// account is refused on the Python side before it reaches here.
+// 6.6), from that plan's weights. Every start loads, and the load starts the account
+// at zero unless the start carries a resumed record (`RunStart::crystal_account`),
+// which `start` hands to the state between this bind and the load.
 void Workspace::bind_crystal_account(const RunStart& start) {
   const statistics::Plan* kept = nullptr;
   for (const auto* plan : plans_of(start))
@@ -428,7 +428,6 @@ void Workspace::configure_adams(const AdamsConfig& config) {
 
 void Workspace::configure_low_storage(const rk::low_storage::Config config) {
   require_open();
-  refuse_on_crystal("the low-storage march");
   if (config.flows > 2)
     throw std::invalid_argument("the low-storage march holds at most two flows");
   low_storage_ = config;
@@ -786,6 +785,10 @@ std::unique_ptr<Run> Workspace::start(RunStart start) {
     }
     bind_crystal_account(start);
   }
+  // A resumed crystal run's account record, after the bind that would clear it and
+  // before the load whose launch continues it; the state refuses it on another route.
+  if (start.crystal_account)
+    state().crystal_account_restore(*start.crystal_account);
   // The load first: a history's rows are read from a loaded state. They are every one
   // checked before any is copied, so that a refused history leaves the rows as they
   // were and starts no run.

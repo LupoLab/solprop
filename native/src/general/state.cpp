@@ -417,6 +417,9 @@ double GeneralState::crystal_analytic_flux() {
 void GeneralState::crystal_account_bind(const bool kept) {
   with_team(&GeneralWorkspace::crystal_account_bind, kept);
 }
+void GeneralState::crystal_account_restore(const CrystalAccount& account) {
+  with_team(&GeneralWorkspace::crystal_account_restore, account);
+}
 std::array<double, 2> GeneralState::crystal_absorber_powers() {
   return with_team([](GeneralWorkspace& workspace) {
     workspace.require_loaded();
@@ -456,6 +459,11 @@ std::string_view GeneralState::crystal_route_name() const {
 }
 CrystalCounters GeneralState::crystal_counters() const noexcept {
   return workspace_ ? workspace_->crystal_counters_ : CrystalCounters{};
+}
+void GeneralState::crystal_scalar_propagators(const bool on) {
+  with_team([on](GeneralWorkspace& workspace) {
+    workspace.crystal_scalar_propagators_ = on;
+  });
 }
 namespace {
 // Whether `plan` asks for any of `stats`.
