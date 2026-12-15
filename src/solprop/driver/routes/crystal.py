@@ -2140,10 +2140,11 @@ def _native_lacks(settings: SimulationSettings, grid: object) -> str | None:
     """Name the first thing the native backend does not run, in the refusal's order."""
     if isinstance(grid, EnvelopeGrid):
         return "on an EnvelopeGrid"
-    for lacks in (_native_lacks_weights, _native_lacks_low_storage):
-        what = lacks(settings)
-        if what is not None:
-            return what
+    # One feature a statement: each goes with its refusal, and what remains is whole.
+    if (what := _native_lacks_weights(settings)) is not None:
+        return what
+    if (what := _native_lacks_low_storage(settings)) is not None:
+        return what
     return None
 
 

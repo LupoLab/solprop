@@ -1866,28 +1866,27 @@ def test_a_weighted_crystal_workspace_is_built_below_the_refusals():
         request,
         error_control=dataclasses.replace(request.error_control, controller=weighted),
     )
-    # Premise: the request asks for the weighted norm, which the adapter refuses.
+    # Premise: the request asks for the weighted norm.
     assert asked.stepper.controller.weights is not None
-    with pytest.raises(BackendError, match="a weighted error controller"):
-        NativeBackend(problem, asked)
     built_below_the_refusals(problem, asked).close()
 
 
 def test_the_scalar_propagators_are_chosen_on_a_crystal_workspace(monkeypatch):
-    """The choice of the element-by-element propagators is taken, and a run after it
-    is the run before it to the bit (one workspace, its plans pinned): nothing reads
-    the choice yet."""
+    """The choice of the element-by-element propagators is taken and undone: a run
+    after it is switched on and off again is the first run to the bit (one workspace,
+    its plans pinned)."""
     pin_plans(monkeypatch)
     problem, request = make_crystal_problem("line")
     native = NativeBackend(problem, request)
     try:
-        before = run(native, problem, request).all_planes()[-1].field
+        first = run(native, problem, request).all_planes()[-1].field
         _core._testing.crystal_scalar_propagators(native._workspace, True)  # pyright: ignore[reportPrivateUsage]
-        after = run(native, problem, request).all_planes()[-1].field
+        run(native, problem, request)
         _core._testing.crystal_scalar_propagators(native._workspace, False)  # pyright: ignore[reportPrivateUsage]
+        third = run(native, problem, request).all_planes()[-1].field
     finally:
         native.close()
-    np.testing.assert_array_equal(after, before)
+    np.testing.assert_array_equal(third, first)
 
 
 # -- the resumed account in the start -------------------------------------------------

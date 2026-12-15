@@ -458,9 +458,15 @@ def _native(**overrides) -> SimulationSettings:
     return _settings(**{"backend": "native", "stats": _native_stats(), **overrides})
 
 
+NATIVE_MARCHES = "integrator=RungeKutta()"
+"""The marches native runs on the route, as its refusals name them."""
+
+NATIVE_CONTROLLERS = "an unweighted controller"
+"""The controllers native runs on the route, as its refusals name them."""
+
 NATIVE_RUNS = (
-    "The native backend runs a FieldGrid with integrator=RungeKutta() under an "
-    "unweighted controller, and every statistic of the route; for this run, give "
+    f"The native backend runs a FieldGrid with {NATIVE_MARCHES} under "
+    f"{NATIVE_CONTROLLERS}, and every statistic of the route; for this run, give "
     f"{NUMPY_REF_REMEDY}"
 )
 """How every refusal of a backend named native ends."""
@@ -631,7 +637,14 @@ def _lacking(which: str) -> tuple[FieldGrid | EnvelopeGrid, dict[str, object], s
 
 @pytest.mark.usefixtures("no_tables", "auto_is_native")
 @pytest.mark.parametrize("backend", ["auto", "native"])
-@pytest.mark.parametrize("which", ["envelope", "weighted", "low-storage"])
+@pytest.mark.parametrize(
+    "which",
+    [
+        "envelope",
+        "weighted",
+        "low-storage",
+    ],
+)
 def test_an_unnamed_backend_is_refused_by_name_for_what_native_lacks(backend, which):
     # Under "auto" a refusal, never a fallback to the reference: the message names
     # what native lacks and the backend that runs it. Named, the refusal keeps its
@@ -843,39 +856,61 @@ _WEIGHTED = {
 
 
 @pytest.mark.usefixtures("no_tables")
-@pytest.mark.parametrize(
-    ("grid", "overrides", "level", "first"),
-    [
-        (_ENVELOPE, _WEIGHTED, 1e-3, "on an EnvelopeGrid"),
-        (
-            GRID,
-            {**_WEIGHTED, "integrator": LowStorageRungeKutta()},
-            None,
-            "a weighted controller",
-        ),
-    ],
-    ids=[
-        "envelope-weights",
-        "weights-low-storage",
-    ],
-)
-def test_native_names_the_earlier_of_two_adjacent_refusals(
-    grid, overrides, level, first
-):
-    # Each run breaks two adjacent rules of the refusal order: the envelope grid, the
-    # weighted controller, the low-storage march.
+def test_native_names_the_envelope_grid_before_a_weighted_controller():
+    # The run breaks the first two rules of the refusal order: the envelope grid, the
+    # weighted controller.
     with pytest.raises(DriverError) as refused:
         Simulation.from_crystal(
-            grid,
+            _ENVELOPE,
             PlaneWaveGrid(),
             MEDIUM,
             ORIENTATION,
             CrystalLaunch.ordinary(_beam("plane_wave")),
             thresholds=TEST_THRESHOLDS,
-            settings=_native(**overrides),
-            mask_warning=level,
+            settings=_native(**_WEIGHTED),
+            mask_warning=1e-3,
             launch_budget=BUDGET,
         )
+    _assert_native_refusal(refused, "on an EnvelopeGrid")
+
+
+def _weights_then_low_storage() -> str | None:
+    """What native refuses first of a weighted low-storage run, or None.
+
+    Read from what native runs (:data:`NATIVE_CONTROLLERS`, :data:`NATIVE_MARCHES`),
+    so that the case holds before either feature is built, after one and after both.
+    """
+    if "unweighted" in NATIVE_CONTROLLERS:
+        return "a weighted controller"
+    if "LowStorageRungeKutta" not in NATIVE_MARCHES:
+        return "the low-storage march"
+    return None
+
+
+@pytest.mark.usefixtures("no_tables")
+def test_native_names_a_weighted_controller_before_the_low_storage_march():
+    # The run breaks the last two rules of the refusal order while native lacks both:
+    # the weighted controller, the low-storage march; then whichever it still lacks.
+    first = _weights_then_low_storage()
+
+    def build() -> Simulation:
+        return Simulation.from_crystal(
+            GRID,
+            PlaneWaveGrid(),
+            MEDIUM,
+            ORIENTATION,
+            CrystalLaunch.ordinary(_beam("plane_wave")),
+            thresholds=TEST_THRESHOLDS,
+            settings=_native(**_WEIGHTED, integrator=LowStorageRungeKutta()),
+            mask_warning=None,
+            launch_budget=BUDGET,
+        )
+
+    if first is None:
+        assert build().settings.backend == "native"
+        return
+    with pytest.raises(DriverError) as refused:
+        build()
     _assert_native_refusal(refused, first)
 
 

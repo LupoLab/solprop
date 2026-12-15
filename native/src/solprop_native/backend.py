@@ -1344,15 +1344,10 @@ def _refuse_crystal_route(
 ) -> None:
     """Refuse by name, in the user's terms, what the native crystal route does not run.
 
-    solprop SEP 8 section 11: a field grid's Runge-Kutta march on a CPU build, with the
-    unweighted error norm; the absorbers (a SpatialAbsorber's collar, a
-    TemporalAbsorber under either scheme) run, a split's crossing limit with the split
-    collar's occupancy (`_setup`). One refusal a feature, in this order: an envelope
-    grid, a device build, a multistep march, the low-storage march, a weighted
-    controller. What a request asks beyond that (dense output, a lattice, a monitor
-    the reference does not admit, statistics outside the admitted set, a resumed
-    account) is refused where it is lowered (`_lowering.crystal_refusal`) and by the
-    session.
+    solprop SEP 8 section 11. Each feature of the stepper or the build that the route
+    does not run is refused by a check or a function of its own, called here in the
+    order the refusals have always had. What a request asks beyond that is refused
+    where it is lowered (`_lowering.crystal_refusal`) and by the session.
     """
     integrator = stepper.integrator
     (envelope, grid), (multistep, march) = _crystal_shared_refusals(problem, integrator)
