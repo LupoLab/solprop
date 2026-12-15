@@ -7,8 +7,8 @@
 | **Author** | John Travers |
 | **Drafting agent** | Fable 5.2 (2026-12-15) |
 | **Status** | Draft |
-| **Review status** | Not reviewed |
-| **Reviewers** | — |
+| **Review status** | In review |
+| **Reviewers** | Opus 5.5 (AI) |
 | **Type** | Change |
 | **Created** | 2026-12-15 |
 | **Resolution** | — |
@@ -26,16 +26,17 @@ With an atomic window the TDSE response drives the atom over part of the optical
 and holds its nonlinear current constant afterwards (SEP 26). The electrons that the
 pulse has freed are then no longer accelerated by the field that follows the window, so
 the trailing part of the pulse sees no plasma. For an 800 nm pulse in argon the source
-of one evaluation therefore depends on the window: between a 60 fs and an 80 fs window
-it differs by 6.3% over the band and by 16% in 650 to 950 nm (section 2). This SEP adds
-one term to the gated source: after the window, the current of the escaped electrons
-goes on being driven by the field, with the escaped norm that the atomic provider
-reports at the window's end as its coefficient. The term is zero when no electron has
-escaped, needs no atomic step, and is opt-in until it is qualified. Success is judged by
-the window check that SEP 20 set and the held source did not pass (sources from two
-windows agree within 1% over the active band and 2% in the ultraviolet), for helium and
-for argon, and by propagated spectra that depend on the window no more than they do
-today.
+of one evaluation therefore depends on the window: on axis, between a 60 fs and an 80 fs
+window, it differs by 7.4% over the band (section 2). This SEP adds one term to the
+gated source: after the window, the current of the escaped electrons goes on being
+driven by the field, with the escaped norm that the atomic provider reports at the
+window's end as its coefficient. The term is zero when no electron has escaped, needs
+no atomic step, and is opt-in until it is qualified. Success is judged in three ways,
+each with its tolerance fixed here: against a reference window that covers the whole
+of a short pulse, the source of the default window agrees within the tolerances SEP 20
+set for its window check (1% over the active band, 2% in the ultraviolet); sources
+from two windows of stored fields agree within the same tolerances; and propagated
+spectra depend on the window no more than they do today.
 
 ### 2. Motivation and scope
 
@@ -60,9 +61,10 @@ result to the atomic window, one argon propagation was repeated with windows of 
 and 80 fs. The drafting agent compared the sources of the first evaluation of the
 three runs, which start from the same field: an 800 nm pulse at the entrance of a
 capillary segment, on six radial nodes, with $7\times10^{-4}$ of the on-axis atoms
-ionised. The basis is that of SEP 56's earlier runs (particle $l\le14$, gauge radius
-20 bohr), not its qualified preset. The measure is L5's: the relative norm, over all
-nodes, of the difference between two windows' edge-free sources in a band. The share
+ionised. The basis is that of SEP 56's first runs (particle $l\le14$, gauge radius
+20 bohr), not the provider's argon preset. The measure is L5's: on the on-axis row,
+the relative norm of the difference between two windows' edge-free sources in a band.
+L5's ultraviolet band, 90 to 200 nm, is cut at 125 nm, where this grid ends. The share
 of the on-axis field's energy that lies after the window's last sample is 7.6%, 6.2%
 and 5.5% for the three windows.
 
@@ -70,37 +72,47 @@ Under the hold, as the source is today:
 
 | Windows | 125–200 nm | 200–400 nm | 400–900 nm | 900–4000 nm | 125–4000 nm |
 |---|---|---|---|---|---|
-| 40 fs against 60 fs | 1.96% | 0.13% | 10.9% | 24.9% | 6.9% |
-| 40 fs against 80 fs | 2.44% | 0.17% | 18.4% | 22.5% | 9.4% |
-| 60 fs against 80 fs | 1.63% | 0.11% | 11.6% | 18.1% | 6.3% |
+| 40 fs against 60 fs | 2.02% | 0.13% | 13.4% | 27.2% | 8.1% |
+| 40 fs against 80 fs | 2.61% | 0.16% | 22.6% | 24.6% | 10.9% |
+| 60 fs against 80 fs | 1.70% | 0.11% | 14.3% | 19.8% | 7.4% |
 
-The difference is in the infrared (16% in 650 to 950 nm alone, for 60 fs against
-80 fs) and does not fall as the windows lengthen. Removing the model's instantaneous
-cubic response from both windows leaves it unchanged (16.0% becomes 16.1% in 650 to
-950 nm), so it is not the Kerr share.
+The difference is in the infrared and does not fall as the windows lengthen. Over all
+six nodes it is 6.9%, 9.4% and 6.3% of the band. Removing the model's instantaneous
+cubic response from both windows leaves it unchanged (over all nodes, 60 fs against
+80 fs in 650 to 950 nm: 16.0% becomes 16.1%), so it is not the Kerr share.
 
 With the term of this proposal on both windows:
 
 | Windows | 125–200 nm | 200–400 nm | 400–900 nm | 900–4000 nm | 125–4000 nm |
 |---|---|---|---|---|---|
-| 40 fs against 60 fs | 1.96% | 0.12% | 0.54% | 1.60% | 0.84% |
-| 40 fs against 80 fs | 2.44% | 0.16% | 1.02% | 2.38% | 1.13% |
-| 60 fs against 80 fs | 1.63% | 0.11% | 0.69% | 1.58% | 0.76% |
+| 40 fs against 60 fs | 2.02% | 0.11% | 0.66% | 1.71% | 0.91% |
+| 40 fs against 80 fs | 2.61% | 0.15% | 1.24% | 2.56% | 1.27% |
+| 60 fs against 80 fs | 1.70% | 0.10% | 0.84% | 1.73% | 0.84% |
 
-The coefficient is the norm beyond the provider's closure sphere (section 4.4), with
-nothing fitted. It was read by repeating the three atomic calls on the stored drives
-with the same basis; the repeats reproduce the stored currents to $7\times10^{-8}$ of
-their peak. The term is not small: for the 80 fs window it is 35% of the held source
-in 650 to 950 nm and 12.5% over the band. Against L5's tolerances (1% over the band,
-2% in the ultraviolet) the 60 fs window now agrees with the 80 fs one, and the 40 fs
-window does not quite (1.13%, and 2.44% in the ultraviolet, which the term does not
-touch).
+Over all nodes the band figures are 0.84%, 1.13% and 0.76%. The coefficient is the
+norm beyond the provider's closure sphere (section 4.4), with nothing fitted. It was
+read by repeating the three atomic calls on the stored drives with the same basis; the
+repeats reproduce the stored currents to $7\times10^{-8}$ of their peak. The term is
+not small: over all nodes, for the 80 fs window, it is 35% of the held source in 650
+to 950 nm and 12.5% over the band. Against L5's tolerances the 60 fs window now agrees
+with the 80 fs one. The 40 fs window does not: 1.27% over the band, and 2.02% and
+2.61% in the ultraviolet, which the term does not touch.
 
-What this does not show: it is one plane and one field; the longest window, 80 fs, is
-itself short of the field's end, so the windows are shown to agree, not to be right;
-and nothing is propagated. The fields belong to an unpublished study and are not in
-the repository. Phase 2 repeats the measurement on fields that are, on the qualified
-preset and against a reference that covers the field (section 7.3).
+What this does not show:
+
+- It is one plane and one field, on a basis that is not the preset's, and nothing is
+  propagated.
+- The windows are shown to agree, not to be right. The longest, 80 fs, ends before the
+  field does. The escaped norm is the same at the three windows' ends (section 4.4),
+  so beyond 80 fs the three continued sources are nearly the same by construction.
+  The comparison tests the term only over the stretch between two windows' ends.
+- The margin is small. The coefficient that best reproduces the longer window is 4 to
+  6% above the norm used (section 4.4). On a term that is 12.5% of the band's source
+  that is 0.5 to 0.75% of the band, most of the 0.76% that remains.
+- The fields belong to an unpublished study and are not in the repository.
+
+Phase 2 therefore measures the term against a reference that covers its field, on
+fields anyone can make, with the provider's preset (section 7.3).
 
 **In scope.**
 
@@ -113,8 +125,8 @@ preset and against a reference that covers the field (section 7.3).
 **Out of scope.**
 
 - Ionisation after the window. The atom is not marched there, so electrons the
-  trailing field would free are still missing. A diagnostic reports how fast the
-  escaped norm is rising when the window ends (section 4.5).
+  trailing field would free are still missing. Diagnostics report how strong the
+  field after the window is and whether the escaped norm had settled (section 4.5).
 - The memory of the bound electrons after the window: the ringing of the model's
   lines, which the measurement above shows at 125 to 150 nm. The term does not change
   it.
@@ -122,8 +134,8 @@ preset and against a reference that covers the field (section 7.3).
   the whole field optmat's Kerr term; `tdse_native` gives the field outside the window
   none. Neither changes.
 - Collisions and recombination.
-- The single-active-electron model, which has no escaped norm. It is refused with the
-  term.
+- The single-active-electron model. Its provider has no closure sphere and reports no
+  escaped norm, so the term is refused for it.
 - The rate-model plasma routes and the default window duration.
 
 ### 3. Context
@@ -243,9 +255,9 @@ $(e^2/m_e)\,n(t_w)\,E_d(t)$. Write $\bar n(t)$ for $n(t)$ inside the window and
 $n(t_w)$ after it. The complete rate of the escaped electrons is
 $(e^2/m_e)\,\bar n\,E_d$. The window keeps it with weight $g$ on a drive $gE_d$, that
 is with weight $g^2$, because the gate multiplies both the drive and the source. The
-missing weight is $1-g^2$. Let $g_L$ be the gate of a response on the whole lattice,
-the grid's temporal collar, which is one wherever the window is not zero (section 5).
-The continuation is:
+missing weight is $1-g^2$. Let $g_L$ be the gate of a response on the whole lattice:
+the grid's fine temporal collar, which every descriptor records. Section 5 requires
+the window to lie inside its plateau, so $g_L=1$ wherever $g>0$. The continuation is:
 
 $$
 \boxed{\;\hat S_{\rm c}(\omega)=\hat S_{\rm ef}(\omega)
@@ -253,13 +265,18 @@ $$
 c(t)=g_L(t)\,\bigl(1-g(t)^2\bigr)\,\Theta(t-t_m)\;}
 $$
 
-with $t_m$ any time on the window's plateau. The step $\Theta$ removes the leading side,
-where $1-g^2$ is not zero but the atom is in its ground state and $n=0$. On the plateau
-$c=0$; through the trailing taper it rises as $g$ falls, so the escaped electrons' rate
-keeps its full weight there; after the window $c=g_L$, so the lattice's own collar ends
-the term and the current is then held, as SEP 26 holds every current on the lattice. The
-macroscopic term carries the density and the remainder scale once, exactly as the
-current does.
+with $t_m$ any time on the window's plateau. The step $\Theta$ removes the leading
+side, where $1-g^2$ is not zero but the atom is in its ground state and $n=0$. On
+the plateau $c=0$; through the trailing taper it rises as $g$ falls, so the escaped
+electrons' rate keeps its full weight there; after the window $c=g_L$, so the
+lattice's own collar ends the term and the current is then held, as SEP 26 holds
+every current on the lattice. The macroscopic term carries the density and the
+remainder scale once, exactly as the current does.
+
+The field in the term is $E_d$, the field after the drive band, and not the whole
+field. Inside the window the escaped electrons are driven by $gE_d$; only the same
+field in the term makes the two weights add to one through the taper. With the whole
+field, a run with a drive band would depend on its window even for free charges.
 
 Properties that follow, each a test of section 7.1:
 
@@ -267,25 +284,28 @@ Properties that follow, each a test of section 7.1:
 - **P2.** For an atom whose only response is the escaped current of a norm that is
   constant after a time inside the plateau, $S'=(e^2/m_e)\,n_0\,\Theta(t-t_0)\,gE_d$,
   the source is $(e^2/m_e)\,n_0\,\mathcal F[g_L\,\Theta(t-t_0)E_d]/(i\omega)$ for
-  every window whose plateau contains $t_0$: it does not depend on the window. A
-  numerical check by the drafting agent, with windows of 40, 60 and 80 fs on an
-  8192-sample lattice and a norm that settles during the pulse, gave agreement with
-  the whole-lattice source to $10^{-6}$, $10^{-9}$ and $10^{-12}$ of its norm, limited
-  by how constant the norm is at the window's end; under the hold alone the same
-  sources differ from it by 30 to 47%.
+  every window whose plateau contains $t_0$: it does not depend on the window, and it
+  is the source the same atom gives without a window. A numerical check by the
+  drafting agent, with windows of 40, 60 and 80 fs on an 8192-sample lattice and a
+  norm that settles during the pulse, gave agreement with the whole-lattice source to
+  $10^{-6}$, $10^{-9}$ and $10^{-12}$ of its norm, limited by how constant the norm
+  is at the window's end; under the hold alone the same sources differ from it by 30
+  to 47%. When the norm is still rising in the trailing taper the property fails in
+  proportion: that is A1.
 - **P3.** The term is linear in $\bar n$ and in $E_d$.
-- **P4.** The term is the current of free charges with no restoring force. On an
-  interval where $c\,\bar n$ is constant the field's work on it,
-  $\int J_{\rm c}E_d\,dt$, is the change of $J_{\rm c}^2/(2\kappa)$ with
-  $\kappa=(e^2/m_e)\,c\,\bar n$, the charges' kinetic energy: the term returns to the
-  field no more energy than the charges hold.
+- **P4.** The term is the current of free charges with no restoring force. For a
+  field $E_0\cos\omega_0t$ after the window and a constant norm its current is
+  $(e^2/m_e)\,n\,E_0\sin\omega_0t/\omega_0$, a quarter cycle behind the field: the
+  polarisation it stands for is $-\varepsilon_0(\omega_p^2/\omega_0^2)E$ with
+  $\omega_p^2=\rho\,n\,e^2/(\varepsilon_0m_e)$, the plasma susceptibility of the
+  primer, with no gain or loss at the fundamental.
 
 #### 4.4 The coefficient
 
 Three definitions of the coefficient were compared on the argon measurement of
 section 2. The figures are the on-axis coefficient at the ends of the 40, 60 and 80 fs
-windows, and the difference over 125 to 4000 nm for the three pairs of windows in the
-order of the tables there.
+windows, and the difference over 125 to 4000 nm, over all nodes, for the three pairs
+of windows in the order of the tables there.
 
 - **The norm beyond the closure sphere at the window's last sample (recommended).**
   It is the coefficient of the same term inside the window (section 4.2), so the
@@ -299,33 +319,47 @@ order of the tables there.
   coefficient times $\int E\,dt$. $7.3$ and $7.1\times10^{-4}$ for the 40 and 60 fs
   windows, and 6.8 to $7.8\times10^{-4}$ as the span goes from 6 to 15 fs; on the
   40 fs window a 15 fs span reaches the ionising part of the pulse and the fit fails.
-  In an earlier form of the comparison (the term added to the shorter window only, up
-  to the longer window's end) it gave 0.85%, 1.15% and 0.84%.
+  The fit was tested in a different comparison: the term was added to the shorter
+  window only, from its end to the longer window's end, and the longer window's held
+  source was the reference. There it gave 0.85%, 1.15% and 0.84%.
 
-The coefficient that best reproduces the longer window in that earlier form is 7.5
-to $7.7\times10^{-4}$, 4 to 6% above the norm beyond the closure sphere. Section 4.5
-lists what could account for it; which does is not established.
+In that second comparison the coefficient that reproduces the longer window best is
+7.5 to $7.7\times10^{-4}$, 4 to 6% above the norm beyond the closure sphere. What
+accounts for the gap is not established; section 4.5 gives the candidates, and the
+reference check of section 7.3 measures it.
 
-The first definition needs the provider to return a norm it already computes. On the
-qualified argon preset the closure sphere is at 12 bohr, so the figures above do not
-carry over; Phase 2 measures them there and for helium (Q1).
+The first definition needs the provider to return a norm it already computes. The
+closure sphere lies at the largest element edge below the gauge radius (the guide's
+[argon section](../../guide/media/tdse.md)), so it moves with the basis and the
+figures above do not carry over to another one; Phase 2 measures them on the
+provider's presets for argon and helium (Q1).
 
 #### 4.5 What the term leaves out
 
-- **Escape after the window (A1).** The norm is frozen at $t_w$. Electrons that are
-  free but have not yet reached $R_c$, and electrons the trailing field frees, are not
-  counted. The diagnostic is the rate $\dot n(t_w)$ and the product
-  $\dot n(t_w)\,\tau$, with $\tau$ the time for which the field outside the window
-  holds half of its energy there; it estimates the relative error of the coefficient.
+- **Ionisation by the field after the window (A1).** The largest omission when the
+  window ends inside the pulse. The norm at $t_w$ cannot show it, because the drive
+  has been tapered to zero there. The diagnostic is the field itself: $D_2$, the
+  largest $|E_d|$ after the plateau's end over the largest inside the plateau, and
+  $D_3$, the share of $\int E_d^2\,dt$ that lies after $t_w$.
+- **Electrons on their way out (A1).** Electrons already free at $t_w$ that have not
+  reached $R_c$. The diagnostic is $D_1=[n(t_w)-n(o_+)]/n(t_w)$, the growth of the
+  norm through the trailing taper, $o_+$ being the plateau's end.
 - **Loosely bound electrons.** Population left in high Rydberg states by the pulse
   [5] responds to an infrared field almost as free charge does, and lies partly
   inside and partly outside $R_c$. The part inside is not counted.
 - **Return (A1).** Electrons that recross $R_c$ after the window.
-- **The ion's pull (A2)**, as in the closure.
+- **The ion's pull (A2).** On an electron just beyond a 16 bohr sphere it is
+  $3.9\times10^{-3}$ atomic units, comparable with a trailing field at a few per
+  cent of a peak intensity of $10^{14}$ W/cm² (about $10^{-2}$ atomic units). It falls as
+  the electron recedes and varies slowly, so its weight at optical frequencies is
+  smaller than that comparison suggests, but this SEP does not bound it. The
+  provider's own estimate of what its closure neglects, which the guide puts at about
+  a tenth of the peak current on the strongest row of the first argon runs, is
+  recorded at $t_w$ beside the term.
 - **Bound memory (A3).** The ringing of the model's lines after the window.
 
-None of these is new: each is part of what the held source already drops. The term
-removes the largest part and leaves these.
+Each is part of what the held source already drops; the term removes the largest
+part and leaves these. Their sum is what the reference check of section 7.3 measures.
 
 #### 4.6 The discrete definition and rounding
 
@@ -334,10 +368,19 @@ division by $i\omega$ of the edge term (SEP 26 section 4.4): the array
 $\rho\,s\,(e^2/m_e)\,c\,\bar n\,E_d$ on the fine lattice, shape `(n_nodes, 1, n_to)`,
 is projected and transformed as the edge array is, multiplied by the same
 $1/(i\omega)$ and added. $c$ is formed from the two analytic gates on the lattice
-times and is never differentiated. Its bandwidth is that of $g^2$; SEP 26's admission
-and certificate for $g$ are extended to $g^2$ in Phase 1 or shown to cover it. The
-rounding budget of SEP 26 section 4.5 gains one operand of the same form as the edge
-transform's, and the floor and the per-band diagnostics include it.
+times and is never differentiated.
+
+- **Rounding.** The budget of SEP 26 section 4.5 gains one operand of the same form
+  as the edge transform's, and the floor and the per-band diagnostics include it.
+- **Alias.** SEP 26's certificate tests the identity of a gate with its own
+  derivative. The term has no derivative, so that certificate says nothing about it.
+  Its discrete error is the alias of the product $c\,\bar n\,E_d$: the tapers of $g^2$
+  and $g_L$, the field's bandwidth, and the kink of $\bar n$ at $t_w$, where its slope
+  drops to zero. Phase 1 defines the term's own diagnostic: the term's spectrum on the
+  active bins from the fine lattice against the same from a lattice refined twofold,
+  with the field resampled by zero-padding its spectrum, the gates evaluated
+  analytically and $\bar n$ interpolated linearly. Their relative difference by band
+  is recorded with the per-band diagnostics.
 
 ### 5. Proposed interface
 
@@ -347,20 +390,38 @@ One field on the window, recorded in every configuration:
 TDSEAtomicWindow(duration=60e-15, taper=5e-15, continuation="escaped_electrons")
 ```
 
-- `continuation`: `"none"` (the held source of SEP 26) or `"escaped_electrons"` (this
-  SEP). The default is `"none"` until Phase 3 decides it (Q2).
+- `continuation`: `"none"` (the held source of SEP 26), `"escaped_electrons"` (this
+  SEP) or `None`, the default, which is resolved from the model when the response is
+  declared, as `duration=None` is resolved from `trange`. It resolves to `"none"` for
+  every model until Phase 3 decides the whole-atom models' default (Q2); the
+  single-active-electron model always resolves to `"none"`. The resolved value is
+  what is recorded.
 - It composes with `tdse_native`, `optmat_cubic` and `optmat_complement`, with or
   without a drive band, on `numpy_ref` and the native CPU build.
-- Refused, by name: `"escaped_electrons"` with a single-active-electron model; with a
-  basis whose gauge gives the provider no closure; with a provider that does not
-  report the escaped norm; and with a window that does not lie inside the plateau of
-  the lattice's temporal collar, on which section 4.3 relies.
-- Each evaluation's record gains the escaped norm on the window's samples, per node.
-  The TDSE archive stores it beside the gate and the currents, and stores per node
-  $n(t_w)$, $\dot n(t_w)$ and the estimate of section 4.5. The per-band source
-  diagnostics gain the continuation's norm beside the edge term's.
-- A run warns once when the estimate of section 4.5 exceeds a threshold that Phase 2
-  sets (Q4).
+- Refused, by name:
+  - when the response is declared (`MaterialError`): `"escaped_electrons"` with a
+    single-active-electron model, or with the velocity gauge;
+  - at translation (`TranslationError`): a window that does not lie inside the
+    plateau of the lattice's fine temporal collar (`lattice.time_collar` of the
+    descriptor). This rule is new. Today only the order of the collar's breakpoints
+    is checked, and section 4.3 relies on it;
+  - when the propagation plans are built (`BackendError`): a mixed gauge too small
+    for the provider's closure, as today for the cubic replacement, and a provider
+    that does not report the escaped norm.
+- **The provider's contract.** With each evaluation the provider returns, per row
+  and on the samples of the current, the norm at the first sample less the norm
+  inside the sphere of its total-current closure, so that absorbed norm counts as
+  escaped, and the sphere's radius. The binding checks the array's shape, that it
+  is finite, and that it lies between $-\delta$ and the number of active electrons
+  plus $\delta$, with $\delta$ the provider's stated norm rounding. Values are not
+  clipped: the term is linear in them.
+- **Records.** The configuration records `continuation`, and with it the
+  coefficient's definition (Q1), so both enter the identity. The result record of
+  one evaluation gains the escaped norm. The TDSE archive stores it beside the gate
+  and the currents, with the closure radius, and per node $n(t_w)$, $D_1$, $D_2$,
+  $D_3$ and the provider's neglected-current estimate at $t_w$. The per-band source
+  diagnostics gain the term's norm and its alias diagnostic beside the edge term's.
+- A run warns once when $D_1$ or $D_2$ exceeds the threshold that Phase 2 sets (Q4).
 
 ### 6. Implementation strategies
 
@@ -393,41 +454,53 @@ Effects of A:
   the TDSE archive gain an array, with a schema version.
 - **Backends.** The source is assembled on the host on both. GPU builds use the same
   host assembly; device qualification follows the standing policy.
-- **Provider.** The compact response must carry the escaped norm. The minimum
-  provider version rises to the first release that does; no earlier one is supported.
-- **Cost.** One more real transform per node and evaluation, against an atomic march
-  of 10⁵ steps; one more `(n_nodes, n_to)` array.
-- **Size.** About 150 lines of code, 120 of docstrings and 400 of tests.
+- **Provider.** The compact response must carry the escaped norm under the contract
+  of section 5. No provider release does yet. That release is the precondition of
+  Phase 2, and the minimum provider version rises to it; no earlier one is supported.
+- **Cost.** One more real transform per node and evaluation, and one of twice the
+  length for the alias diagnostic, against an atomic march of 10⁵ steps. One more
+  `(n_nodes, n_to)` array on the host, and one more history per row in the driver's
+  memory estimate of a provider call.
+- **Size.** About 200 lines of code, 150 of docstrings and 500 of tests.
 - **Dependencies.** None new.
 
 ### 7. Verification and validation
 
-Every tolerance below is fixed before the run that tests it and recorded in the
-phase report.
+Every tolerance is fixed here. A phase report records the measured value beside it
+and changes none.
 
 #### 7.1 Analytic and unit tests (default suite)
 
 - T1 (P1): with a zero norm the projected source is bitwise that of `"none"`.
 - T2 (P2): a manufactured atom whose remainder is the escaped current of a norm that
-  rises inside the plateau and is then constant. Sources from windows of different
-  duration agree. The tolerance is the sum of the rounding bound of section 4.6 and
-  the alias bound of the gate's certificate.
+  rises inside the plateau and is constant before the trailing taper. Sources from
+  windows of different duration agree with each other and with the source of the
+  same atom without a window. The tolerance is the sum of the rounding bound and of
+  the alias diagnostic of section 4.6, both evaluated on the same case.
 - T3: $g^2+c=g_L$ on the trailing side and $c=0$ on the leading side and the
   plateau, to rounding, on every admitted lattice of SEP 26's tests.
 - T4 (P3): linearity in the norm and the field; density and remainder scale enter
   once.
-- T5 (P4): with $c\,\bar n$ constant from before the field begins, the field's work
-  on the term's current over the lattice equals $J_{\rm c}^2/(2\kappa)$ at its end,
-  within the quadrature error of the comparison, and is not negative.
-- T6: against oracle C. The Drude current of a frozen fraction from
-  `passes.plasma_current`, held as SEP 26 section 4.7 holds a current, equals the
-  continuation's current within the quadrature error of that pass.
-- T7: the rounding diagnostics bound the term on the cases of SEP 26's budget tests.
+- T5 (P4): a manufactured atom with no response inside the window but a constant
+  norm, and a field $E_0\cos\omega_0t$ on the lattice. After projection, through
+  the same `current_numerator` as every current, the source at $\omega_0$ is that
+  of the polarisation $-\varepsilon_0(\omega_p^2/\omega_0^2)E$: sign and magnitude,
+  within the rounding bound and the alias diagnostic.
+- T6: against option C of section 6. The Drude current of a frozen fraction from
+  `passes.plasma_current`, held as SEP 26 section 4.7 holds a current and projected,
+  equals the projected term within the quadrature error of that pass.
+- T7: the rounding diagnostics bound the term on the cases of SEP 26's budget tests,
+  and the alias diagnostic falls at the order of the taper's smoothness when the
+  lattice is refined.
+- T8 (A1): a manufactured atom whose norm still rises through the trailing taper.
+  The departure from the windowless source equals the transform of the missing rate,
+  $(e^2/m_e)\,c\,(n-\bar n)\,E_d$, and $D_1$ reports the rise.
 
 #### 7.2 Binding, record and parity tests (default suite)
 
-- The binding returns the provider's norm unchanged and refuses the cases of
-  section 5.
+- The binding returns the provider's norm unchanged, applies the checks of
+  section 5 and refuses each case there with the error named.
+- `continuation=None` resolves as section 5 says for each model.
 - The archive round-trips the new arrays; a snapshot resumes; identities differ
   between the two settings and are stable.
 - `numpy_ref` and the native CPU build agree on a manufactured windowed run within
@@ -435,33 +508,70 @@ phase report.
 
 #### 7.3 The window replay (single planes, atomic calls only)
 
-The quantity is L5's: the relative norm of the difference of two windows' sources by
-band, over all nodes. The tolerances are L5's, which SEP 20 set and this SEP adopts
-unchanged: 1% over the active band and 2% over the ultraviolet band (90 to 200 nm for
-helium, 125 to 200 nm for argon, whose grid ends at 125 nm). The band above 900 nm is
-reported beside them, as SEP 26 reported it, and is not gated: whether its
-single-plane difference matters is what section 7.4 measures.
+The quantity is L5's: on the on-axis row, the relative norm of the difference of two
+sources in a band. The tolerances are L5's, which SEP 20 set: 1% over the active
+band and 2% over the ultraviolet band. One departure: for argon the ultraviolet band
+is 125 to 200 nm, because its grid ends at 125 nm. The band above 900 nm and the
+figures over all nodes are reported beside them and are not gated.
 
-- **Helium.** SEP 20's two L5 planes, 60 fs against 100 fs, haCC(1), with the term.
-- **Argon.** The qualified preset on a 30 fs, 800 nm pulse at 1.0×10¹⁴ and
-  2.0×10¹⁴ W/cm² and on the first plane of SEP 56's demonstration segment, with
-  windows of 40, 60 and 80 fs.
-- **A reference.** For each field, one window long enough that the field's energy
-  after it is below 10⁻⁴ of the whole. Each shorter window is compared with it, with
-  and without the term. This is the comparison that says whether the term reproduces
-  the truth of the model, where the first two only say that windows agree.
-- **The coefficient.** The three definitions of section 4.4 on the same calls (Q1).
+**Against a reference (the check that the term is right).** The field is a Gaussian
+pulse at 800 nm of 25 fs full width at half maximum of the intensity, at two peak
+intensities: for argon $1.0\times10^{14}$ and $2.0\times10^{14}$ W/cm², for helium
+$4\times10^{14}$ and $8\times10^{14}$ W/cm². The reference is a 90 fs window with a
+5 fs taper. After its last sample the pulse holds $1.1\times10^{-5}$ of its energy,
+so what the reference itself drops is far below the tolerance. It lies inside the
+90 fs march to which SEP 56 limits the provider's argon validity, and the lattice is
+chosen so that its collar's plateau holds it. The helium intensities end at the limit
+the guide gives for the helium presets. The provider's preset is used for each atom.
+
+- *Criterion.* The 60 fs window with the term agrees with the reference within the
+  tolerances above, for both atoms and both intensities. After its last sample the
+  pulse holds 0.24% of its energy.
+- *Reported, not gated.* Windows of 40 and 30 fs (3.0% and 7.9% of the energy after
+  them), with and without the term, each with $D_1$, $D_2$ and $D_3$. They show where
+  A1 fails and set the warning threshold (Q4).
+- *The assumptions, in the time domain.* From the reference call: the escaped norm
+  after each shorter window's end over its value there (A1); the shorter window's
+  $n(t_w)$ over the reference's norm at the same time (the taper's effect); and the
+  coefficient that reproduces the reference's source best in 400 to 4000 nm over
+  $n(t_w)$, which measures A2 and the loosely bound electrons together.
+- *The coefficient (Q1).* The three definitions of section 4.4 on the same calls.
+
+**Between windows (stored fields).** These fields do not end inside any window that
+can be marched, so no reference exists for them and the comparison shows agreement
+only.
+
+- Helium: SEP 20's two L5 planes, 60 fs against 100 fs, haCC(1), with the term.
+  *Criterion:* L5's tolerances, which the hold fails at 1.23% and 1.44% of the band.
+- Argon: the first plane of SEP 56's demonstration segment with the provider's
+  preset, 60 fs against 80 fs. *Criterion:* the same tolerances. A 40 fs window is
+  reported.
 
 #### 7.4 Propagated checks
 
-- **Helium.** SEP 26's L6 segment with windows of 60 and 100 fs. The propagated
-  window sensitivity, 0.091% of the band and 0.131% above 0.9 µm under the hold, must
-  not rise with the term.
-- **Argon.** SEP 56's Phase 4 window comparison (40, 60 and 80 fs) with the term on,
-  against its criterion for that comparison.
+The quantity is SEP 26's for its segment L6: the relative difference of the exit
+spectra of two runs that differ only in the window, over the band, over the
+ultraviolet band and above 900 nm. Its noise floor is measured first: the same
+quantity between two runs of one window that differ only in the step controller's
+tolerance, halved in the second.
+
+- **Helium.** SEP 26's L6 segment with windows of 60 and 100 fs. *Criterion:* in
+  each of the three bands the window sensitivity with the term is not above its
+  value under the hold (0.091% of the band, 0.087% at 90 to 200 nm, 0.131% above
+  0.9 µm) by more than the noise floor.
+- **Argon.** SEP 56's Phase 4 segment with windows of 40, 60 and 80 fs, term off and
+  on. *Criterion:* for 60 fs against 80 fs, in each of the three bands, the
+  sensitivity with the term is not above its value without, by more than the noise
+  floor. SEP 56's own criterion for its check 10 is not used: its denominator
+  vanishes, and its repair is that SEP's.
 - **Source work.** SEP 56's check 7, the work the source does on the field per
   evaluation and summed over the segment, is reported with the term off and on. As
   there, the sign is reported and is not a criterion.
+
+These criteria say that the term does not make a propagated result more dependent on
+its window. Whether it makes it less so is reported as the ratio of the two
+sensitivities; section 2's single-plane figures lead one to expect a large fall in
+the infrared for argon, and no fixed factor is promised.
 
 #### 7.5 Benchmarks
 
@@ -493,7 +603,8 @@ on a manufactured result with six nodes on an 8192-sample lattice, measured as
 ### 10. Alternatives considered
 
 - **A longer window.** The cost is proportional to the duration, and in the argon
-  measurement 5.6% of the field's energy still lies after an 80 fs window's plateau.
+  measurement 5.5% of the field's energy still lies after an 80 fs window's last
+  sample.
   A window that covered the field would cost several times today's atomic steps.
 - **Fitting the coefficient from the window's last femtoseconds.** Measured in
   section 4.4. It does about as well as the provider's norm on that field but is
@@ -516,14 +627,16 @@ on a manufactured result with six nodes on an 8192-sample lattice, measured as
 Each phase is reported in Part II. `numpy_ref` and the native CPU build share the
 host module, so every phase covers both.
 
-- **Phase 1, the term (opt-in).** The field, the descriptor's $c$, the continuation
-  array, the projection, the rounding budget and diagnostics, the record and archive,
-  the refusals, and tests T1 to T7 and section 7.2 with a manufactured provider. It
-  verifies P1 to P4 and backend parity.
-- **Phase 2, the provider's norm and the replay.** The binding returns the escaped
-  norm from the provider release that reports it. The window replay of section 7.3
-  on helium and argon, the choice of coefficient (Q1), and the warning threshold
-  (Q4). It verifies L5's tolerances or reports by how much they fail.
+- **Phase 1, the term (opt-in).** The field and its resolution, the descriptor's
+  $c$ and the new refusal, the continuation array, the projection, the rounding
+  budget, the alias diagnostic and $D_1$ to $D_3$, the record and archive, and tests
+  T1 to T8 and section 7.2 with a manufactured provider. It verifies P1 to P4 and
+  backend parity.
+- **Phase 2, the provider's norm and the replay.** Precondition: a provider release
+  that returns the escaped norm under the contract of section 5. The binding, the
+  window replay of section 7.3 on helium and argon, the choice of coefficient (Q1)
+  and the warning threshold (Q4). It verifies the criteria of section 7.3 or reports
+  by how much they fail.
 - **Phase 3, propagation and the default.** The propagated checks of section 7.4,
   the benchmark, the manual, and the decision on the default (Q2). The commit that
   sets Final records it.
@@ -531,26 +644,28 @@ host module, so every phase covers both.
 ### 12. Open questions
 
 - **Q1. Which norm is the coefficient?** Recommended: the norm beyond the closure
-  sphere at the window's last sample (section 4.4). Decided in Phase 2 by the replay:
-  the recommended definition stands unless it fails the tolerance where another
-  passes.
-- **Q2. Is the term the default?** Recommended: yes for whole-atom models, if
-  sections 7.3 and 7.4 pass; the maintainer decides in Phase 3.
-- **Q3. Which field drives the continuation?** Recommended: $E_d$, the field after
-  the drive band, since it is what drives the same electrons inside the window. The
-  whole field is the alternative; the two differ only above the band's stop
-  frequency, where the plasma response is weakest. Decided before acceptance.
-- **Q4. The warning threshold** for escape at the window's end. Phase 2 sets it from
-  the replay: the largest estimate at which the window tolerance still held.
+  sphere at the window's last sample (section 4.4). Decided in Phase 2 on the
+  reference check of section 7.3: the recommended definition stands unless the 60 fs
+  window fails the criterion with it and passes with another. The comparison between
+  windows is not used for the choice, because a fitted coefficient is favoured there.
+- **Q2. Is the term the default for whole-atom models?** Recommended: yes, if the
+  criteria of sections 7.3 and 7.4 pass; the maintainer decides in Phase 3.
+- **Q3. Which field drives the continuation?** Decided in this proposal: $E_d$, the
+  field after the drive band (section 4.3), because the property P2 needs the same
+  field inside the taper and after it.
+- **Q4. The warning thresholds** on $D_1$ and $D_2$. Phase 2 sets each to the largest
+  value among the windows of section 7.3 that met the criterion, and records the
+  windows that did not.
 - **Q5. Order with SEP 56.** Recommended: this SEP's branch starts on SEP 56's open
   pull request, as SEP 0 allows; Phases 1 and 2 come before SEP 56's long runs; and
   SEP 56's window comparison is run once with the term off and once with it on, from
   the same build, each reported in its own SEP. Decided before acceptance.
-- **Q6. A shorter default window.** Not decided here. If the replay shows a 40 fs
+- **Q6. A shorter default window.** Not decided here. If the replay shows a shorter
   window with the term to be as good as today's 60 fs one, the proposal goes to
   [#247](https://github.com/LupoLab/solprop/issues/247) with the figures.
-- **Q7. The single-active-electron model.** Refused. Whether its window can take the
-  term from its own outside norm goes to an issue if a use appears.
+- **Q7. The single-active-electron model.** Refused. Its provider would first have to
+  report a norm beyond a sphere outside which its current is that of free charges;
+  that goes to an issue if a use appears.
 
 ### 13. References
 
@@ -578,4 +693,117 @@ No phase has started.
 
 - 2026-12-15: Drafted, after the window comparison of SEP 56 showed the infrared
   source to depend on the window and an offline test of the term on its first
-  evaluation. Tracking issue: TRACKING_ISSUE.
+  evaluation. Tracking issue: [#1025](https://github.com/LupoLab/solprop/issues/1025).
+- 2026-12-15: Independent AI review of Part I by Opus 5.5 (R1 to R12, below), and
+  the drafting agent's response with the revisions to Part I.
+
+### AI review — 2026-12-15
+
+Reviewer: Opus 5.5 (AI), in a context of its own, reading the draft, SEP 0, SEP 20,
+SEP 26, SEP 56, the guide and the modules named in section 3. It changed nothing.
+What it verified: the signs and units of section 4.2 by its own derivation; the
+weight $g^2$ in the code (the drive is gated in `solprop.driver.tdse`, the source in
+`solprop.backends.tdse_source`, both with the descriptor's `source_gate()`); P2 by
+derivation and numerically (windows of 40, 60 and 80 fs against the whole-lattice
+source: $3\times10^{-5}$, $10^{-8}$ and $2\times10^{-12}$), with the counterexample
+of a 30 fs window whose norm still rises in the taper (8%), which is A1; P3 and P4
+by derivation; and the statements about code, earlier SEPs, the guide and issues,
+all found accurate except those of R3 and R4. Its points, condensed, each with its
+priority (P1 before acceptance, P2 should be fixed, P3 minor):
+
+- **R1 (§7.3, Q1), P1.** The comparison with a reference is the only check that can
+  show the term wrong and not merely consistent between windows. It had no pass
+  criterion, and its feasibility was not shown: 5.5% of the argon field's energy lies
+  after 80 fs, SEP 56 limits the provider's argon validity to a 90 fs march, and the
+  window must fit the lattice and the collar. Q1 did not say which comparison decides
+  it. Recommended: name the reference for each field and show that it fits, fix its
+  tolerances, base Q1 on it, and add a time-domain check of A1 and A2.
+- **R2 (§4.5, §5, Q4), P2.** At $t_w$ the drive is tapered to zero, so $\dot n(t_w)$
+  cannot see ionisation by the trailing field; the estimate was not a relative error
+  and $\tau$ was not defined. Recommended: the norm at the plateau's end against
+  $n(t_w)$, and a measure of the trailing field.
+- **R3 (§2, §7.3), P2.** L5 is defined on the on-axis row; the draft used all nodes
+  and called the tolerances adopted "unchanged" while changing the ultraviolet band.
+- **R4 (§2, §4.4, §7.3), P2.** solprop has no "qualified argon preset" (SEP 56: "an
+  argon preset does not make the record qualified"), and the closure radius of the
+  preset is in no solprop document.
+- **R5 (§4.3, §4.4, §4.5), P2.** The ion's pull is probably understated: about
+  $1/R_c^2$ on an electron just past the sphere, comparable with a trailing field of
+  a few per cent of the energy. The unexplained 4 to 6% of the coefficient is 0.5 to
+  0.75 points of the 1% tolerance. Recommended: record the provider's
+  neglected-current estimate at $t_w$, estimate the pull, and state the margin.
+- **R6 (§5, Q2, Q7), P2.** `TDSEAtomicWindow` is shared with the single-active-electron
+  model, so the term cannot become the window's default. Recommended: a value
+  resolved by model. Reconcile "no escaped norm" with Q7; say where each refusal
+  fires; record the coefficient's definition and $R_c$.
+- **R7 (§4.6, T2), P2.** SEP 26's certificate tests a gate with its derivative; the
+  term has none, so "extended to $g^2$" meant nothing, and T2's tolerance cited a
+  bound that does not bound it. Recommended: a diagnostic of the term itself.
+- **R8 (§7.4), P2.** The propagated tolerances were not fixed: no allowance for
+  integration noise for helium, and SEP 56's criterion for argon has a vanishing
+  denominator.
+- **R9 (§4.3, T5, T6), P3.** P4 and T5 covered a case that never occurs, and the
+  sign was untested after projection. Recommended: a continuous-wave field after the
+  window, which must give the plasma susceptibility through `current_numerator`.
+- **R10 (Q3), P3.** Q3 can be decided now: P2 needs the same field in the taper and
+  in the term.
+- **R11 (§3, §5, §6), P3.** Missing details: the driver's memory estimate, the
+  validation of the new array, that $g_L$ is the recorded fine collar and the
+  window-inside-plateau rule is new, and the provider release as Phase 2's
+  precondition with the norm's contract.
+- **R12 (§1, §2, §4.4, §10), P3.** Once the norm is steady much of the agreement
+  between windows follows by construction, and the part after 80 fs cancels; the
+  abstract's criterion should name the reference check. Unclear: "an earlier form of
+  the comparison", and 5.5% in one place against 5.6% in another.
+
+Overall: the theory is sound; Part I is not ready to accept until R1 is answered,
+and is ready for a human reviewer once the P1 and P2 points are.
+
+### Response to review — 2026-12-15
+
+By the drafting agent (Fable 5.2). Every point is taken.
+
+- **R1.** Section 7.3 now has a reference that can be run: a 25 fs pulse, for which
+  a 90 fs window leaves $1.1\times10^{-5}$ of the energy after it, inside the 90 fs
+  validity of SEP 56 and inside the collar of a lattice of 200 fs or more. Its
+  criterion is fixed (the 60 fs window within L5's tolerances, both atoms, two
+  intensities each); shorter windows are reported and set Q4. The time-domain
+  measures of A1 and A2 are added. Q1 is decided on the reference alone. The stored
+  fields, for which no reference can be marched, are kept as a separate comparison
+  between windows and labelled as that. The abstract names the three criteria.
+- **R2.** The rate diagnostic is withdrawn. Section 4.5 defines $D_1$ (growth of the
+  norm through the taper), $D_2$ (trailing field over the field in the plateau) and
+  $D_3$ (energy share after the window); section 5 records them and Q4 sets the
+  thresholds on $D_1$ and $D_2$.
+- **R3.** The measure is now the on-axis row in sections 2 and 7.3. The tables of
+  section 2 were recomputed on that row from the same calls, with the all-node band
+  figures beside them: the 60 fs against 80 fs figure with the term is 0.84% on axis
+  (0.76% over all nodes) and the 40 fs comparisons are slightly worse than the first
+  draft showed (0.91% and 1.27%, with 2.02% and 2.61% in the ultraviolet). The cut
+  of the ultraviolet band at 125 nm is stated as a departure.
+- **R4.** The text says "the provider's argon preset". The preset's closure radius
+  is removed; section 4.4 gives the rule by which the sphere follows the basis, from
+  the guide.
+- **R5.** Section 4.5 estimates the pull and says it is not bounded here; the
+  provider's neglected-current estimate at $t_w$ is recorded (section 5); section 2
+  states the margin.
+- **R6.** `continuation=None` is resolved by model when the response is declared
+  (section 5, with a test in 7.2). The scope and Q7 now say the same thing about the
+  single-active-electron model. Each refusal has its place and error. The
+  configuration records the coefficient's definition and the archive the closure
+  radius, which only the provider knows.
+- **R7.** Section 4.6 withdraws the appeal to SEP 26's certificate and defines the
+  term's alias diagnostic by twofold refinement. T2 and T5 take their tolerance from
+  it and the rounding bound on the same case; T7 tests that it converges.
+- **R8.** Section 7.4 defines the quantity, the noise floor and the criterion for
+  each atom, and does not use SEP 56's criterion for its check 10.
+- **R9.** P4 is now the plasma susceptibility for a continuous-wave field, and T5
+  tests its sign and magnitude after projection. T6 compares projected sources.
+- **R10.** Q3 is decided in the proposal, with the reason, in section 4.3.
+- **R11.** Sections 4.3, 5 and 6 carry the four details; T8 is added for A1.
+- **R12.** Section 2 lists what the measurement does not show, the two comparisons
+  of section 4.4 are described, and the energy share is 5.5% after the last sample
+  throughout.
+
+One thing the reviewer did not raise was changed with these: the size estimate of
+section 6 rose with the added diagnostics.
