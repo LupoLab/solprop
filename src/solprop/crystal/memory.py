@@ -315,6 +315,14 @@ class ConstructionMemory:
         return self.total + _sum(self.run) + _sum(self.record)
 
     @property
+    def plane(self) -> int:  # numpydoc ignore=RT01
+        """One saved plane's field as an output holds it, in bytes: 32 B per sample.
+
+        The unit of `output`.
+        """
+        return _PLANE_BYTES * self.samples
+
+    @property
     def with_output(self) -> int:  # numpydoc ignore=RT01
         """`bound` plus the sum of `output`, in bytes: the run and its output's fields.
 

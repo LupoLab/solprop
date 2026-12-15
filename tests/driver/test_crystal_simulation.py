@@ -51,7 +51,11 @@ from builders import biaxial_medium, uniaxial_medium
 from driver.test_resume import CrashError, Interrupt
 from runtime_types import unchecked
 from solprop import fourier
-from solprop.backends.node_chunk import crystal_planned_chunk
+from solprop.backends.node_chunk import (
+    crystal_node_bytes,
+    crystal_planned_chunk,
+    plan_node_chunk,
+)
 from solprop.boundaries import SpatialAbsorber, absorber, no_absorber
 from solprop.constants import EPS0, C
 from solprop.crystal import (
@@ -63,6 +67,7 @@ from solprop.crystal import (
     frame_group_delay,
 )
 from solprop.driver import Simulation, SimulationSettings
+from solprop.driver._scan_model import ScanPoint
 from solprop.driver.defaults import default_step
 from solprop.driver.executors import pool
 from solprop.driver.routes import crystal as crystal_route
@@ -74,6 +79,7 @@ from solprop.driver.routes.crystal import (
     cutoff_fraction_for_angle,
     describe,
 )
+from solprop.driver.scan import Scan, run_scan
 from solprop.driver.settings import keyword_settings
 from solprop.driver.summary import run_summary
 from solprop.exceptions import (
@@ -2586,7 +2592,8 @@ def test_construction_counts_one_kept_plane_beside_the_bound(
             f"its arrays fit: at least 7.92 MiB ({bound} B) on 64 columns x "
             f"{GRID.n_omega} frequency bins",
             "its output does not",
-            f"32 B per sample, 258 KiB ({32 * 64 * GRID.n_omega} B)",
+            f"32 B per sample, 258 KiB ({32 * 64 * GRID.n_omega} B), 8.17 MiB "
+            f"({_with_output(64, 1)} B) in all",
             "keep no field (fields='none')",
         ):
             assert words in text, words
@@ -2632,7 +2639,8 @@ def test_the_run_refuses_an_in_memory_output_and_admits_a_file(
         "its output does not",
         "9 of 9 saved planes keep their field",
         "the in-memory output (MemoryOutput) holds every one to the end of the run",
-        f"288 B per sample, 2.27 MiB ({9 * plane} B)",
+        f"288 B per sample, 2.27 MiB ({9 * plane} B), 10.2 MiB "
+        f"({bound + 9 * plane} B) in all",
         f"memory limit of 8.93 MiB ({limit[-1]} B;",
         "keep fewer fields (fields='planes' or 'none')",
         "or write to a file",
@@ -2642,6 +2650,20 @@ def test_the_run_refuses_an_in_memory_output_and_admits_a_file(
         warnings.simplefilter("ignore", BoundaryWarning)
         output = simulation.run(tmp_path / "run.h5")
     assert output.n_saved == STEPS + 1
+
+
+def _count_holds(monkeypatch) -> list[int]:
+    """Record the planes of field the run stage counts for each run's output."""
+    counted: list[int] = []
+    hold = crystal_route._run_hold  # pyright: ignore[reportPrivateUsage]
+
+    def counting(*arguments, **keywords):
+        held = hold(*arguments, **keywords)
+        counted.append(held.planes)
+        return held
+
+    monkeypatch.setattr(crystal_route, "_run_hold", counting)
+    return counted
 
 
 class _OptedOut(MemoryOutput):
@@ -2665,14 +2687,7 @@ def test_a_store_that_takes_no_exports_is_counted_by_what_it_holds(monkeypatch, 
     # is what it certainly holds.
     limit.append(_with_output(64, 9) + 16 * 64 * GRID.n_omega)
     simulation = _many_planes()
-    counted: list[int] = []
-    check = crystal_route.check_output_memory
-
-    def counting(*arguments, **keywords):
-        counted.append(check(*arguments, **keywords))
-        return counted[-1]
-
-    monkeypatch.setattr(crystal_route, "check_output_memory", counting)
+    counted = _count_holds(monkeypatch)
     _no_backend(monkeypatch)
     plane = 32 * 64 * GRID.n_omega
     assert _OptedOut().takes_exports is False
@@ -2682,11 +2697,104 @@ def test_a_store_that_takes_no_exports_is_counted_by_what_it_holds(monkeypatch, 
     assert "_OptedOut, a MemoryOutput that does not take exported fields" in text
     assert "and the plane being written" in text
     assert f"320 B per sample, 2.52 MiB ({10 * plane} B)" in text
-    assert counted == []
+    assert counted == [10]
     for admitted, planes in ((MemoryOutput(), 9), (_OwnSave(), 1)):
         with pytest.raises(AssertionError, match="a backend was selected"):
             simulation.run(admitted)
-        assert counted[-1] == planes * plane
+        assert counted[-1] == planes
+
+
+def test_assigned_settings_that_keep_fields_are_refused_by_the_output_s_plane(limit):
+    # Built keeping no field at a limit equal to its bound, the simulation refuses
+    # settings assigned later that keep fields: its arrays fit, the output's plane
+    # does not, and the remedy keeps the settings it holds.
+    memory = _checked(64)
+    limit.append(memory.bound)
+    simulation = _simulation("line", settings=_settings(fields="none"))
+    held = simulation.settings
+    with pytest.raises(DriverError) as refused:
+        simulation.settings = dataclasses.replace(held, fields="all")
+    text = " ".join(str(refused.value).split())
+    for words in (
+        "the settings assigned to this crystal simulation are refused: the run on "
+        "backend='numpy_ref'",
+        f"its arrays fit: at least 7.92 MiB ({memory.bound} B)",
+        f"8.17 MiB ({_with_output(64, 1)} B) in all",
+        "keep no field (fields='none'), or use fewer transverse columns or frequency "
+        "bins, or keep the settings the simulation holds",
+    ):
+        assert words in text, words
+    assert simulation.settings is held
+
+
+@pytest.mark.parametrize("backend", ["numpy_ref", "native"])
+@pytest.mark.parametrize("nodes", [1, 3, 10])
+def test_the_node_rows_follow_the_settings_node_budget(backend, nodes):
+    # Under a node budget of a few nodes' bytes, the route counts the node rows at
+    # the chunk the backend plans from the translated problem, not at every node.
+    simulation = _simulation("line")
+    simulation.settings = dataclasses.replace(
+        simulation.settings,
+        backend=backend,
+        node_budget=nodes * crystal_node_bytes(GRID.n_to),
+    )
+    memory = crystal_route._construction_memory(  # pyright: ignore[reportPrivateUsage]
+        LINE, GRID, simulation.settings
+    )
+    plan = plan_node_chunk(
+        simulation.translate(), simulation.settings.execution_options()
+    )
+    assert plan.chunk == nodes
+    count = "1 node" if nodes == 1 else f"{nodes} nodes"
+    named = [name for name, _ in memory.run if name.startswith("node")]
+    assert named and all(name.endswith(f"({count})") for name in named), named
+
+
+def _scan_point(point: ScanPoint) -> Simulation:
+    """The 64-column line as a scan's builder returns it, keeping every field."""
+    return _simulation("line")
+
+
+# Two scans of the line: propagation tests, about 2 s.
+@pytest.mark.medium
+def test_a_scan_point_is_counted_by_the_scan_s_own_retention(limit, tmp_path):
+    # A scan's builder keeps fields='all', but the scan keeps the fields run_scan
+    # asks for: none by default. At a limit between the bound and the bound and one
+    # plane, the builder alone is refused at construction; inside the scan its
+    # construction counts no plane, a statistics-only scan completes, and a scan
+    # that keeps fields is refused when the point runs, with a remedy the scan
+    # admits.
+    memory = _checked(64)
+    limit.append(memory.bound + 16 * memory.samples)
+    with pytest.raises(DriverError, match="its output does not"):
+        _scan_point(Scan("crystal", phase=[0.0]).point(0))
+    scan = Scan("crystal", phase=[0.0])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", BoundaryWarning)
+        quiet = run_scan(
+            scan, _scan_point, output=tmp_path / "none.h5", progress="none"
+        )
+        kept = run_scan(
+            scan,
+            _scan_point,
+            output=tmp_path / "all.h5",
+            fields="all",
+            progress="none",
+        )
+    assert quiet.status.tolist() == ["done"]
+    assert kept.status.tolist() == ["failed"]
+    text = " ".join(str(kept.point(0)["error"]).split())
+    for words in (
+        f"its arrays fit: at least 7.92 MiB ({memory.bound} B)",
+        "2 of 2 saved planes keep their field and the scan's capture keeps a copy of "
+        "each and holds the plane being written",
+        "keep fewer fields in the scan (run_scan's fields='planes' with fewer "
+        "field_planes, or fields='none'), or use fewer transverse columns or "
+        "frequency bins",
+    ):
+        assert words in text, words
+    for forbidden in ("write to a file", "SimulationSettings", "keep no field"):
+        assert forbidden not in text, forbidden
 
 
 # A run, a crash and a resume of the plane wave: a propagation test.
@@ -2695,14 +2803,7 @@ def test_a_resumed_run_counts_the_planes_it_has_left(monkeypatch, tmp_path):
     # The run keeps the field of saved plane 1 of 0, 1, 2. Fresh, the file is
     # counted with one plane; resumed after plane 1, no plane left keeps its field
     # and the file is counted with none.
-    counted: list[int] = []
-    check = crystal_route.check_output_memory
-
-    def counting(*arguments, **keywords):
-        counted.append(check(*arguments, **keywords))
-        return counted[-1]
-
-    monkeypatch.setattr(crystal_route, "check_output_memory", counting)
+    counted = _count_holds(monkeypatch)
     settings = _settings(n_save=3, fields="planes", field_planes=(1,))
     path = tmp_path / "stopped.h5"
     with warnings.catch_warnings():
@@ -2710,7 +2811,7 @@ def test_a_resumed_run_counts_the_planes_it_has_left(monkeypatch, tmp_path):
         with pytest.raises(CrashError):
             _simulation(settings=settings).run(path, progress=Interrupt(2))
         _simulation(settings=settings).run(path, resume=True)
-    assert counted == [32 * GRID.n_omega, 0]
+    assert counted == [1, 0]
 
 
 def test_a_plane_wave_run_with_a_kerr_term_completes():

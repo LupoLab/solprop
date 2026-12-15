@@ -732,6 +732,17 @@ def test_the_check_s_bound_is_under_what_a_run_holds(kind, scheme, integrator):
     run = dict(memory.run)
     peak = _traced_run_peak(simulation)
     assert memory.bound <= peak, (memory.bound, peak)
+    # The run writes to a plain MemoryOutput, whose block holds every kept plane from
+    # the first to the end, beside the march: the bound and those planes are under
+    # the peak too. (A file holds its plane while it is written, between steps, when
+    # this backend's registers need not be held: not asserted for a file.)
+    kept = crystal_route._construction_memory(  # pyright: ignore[reportPrivateUsage]
+        spec.space,
+        simulation.grid,
+        simulation.settings,
+        simulation.run_request().observation.save_planes.size + 1,
+    )
+    assert kept.with_output <= peak, (kept.with_output, peak)
     ledger = _ledger(simulation.translate(), simulation.run_request())
     if isinstance(integrator, LowStorageRungeKutta):
         held = ledger["register_accumulator"] + ledger["register_stage"]
@@ -876,26 +887,28 @@ def test_the_check_refuses_by_the_backend_s_own_bound(monkeypatch):
         assert words in text, (words, text)
 
 
-def test_a_run_at_the_old_limit_is_refused_with_the_new_figure(monkeypatch):
-    # Native's former bound on the 64-column line, 849 B per sample and one node,
-    # left out the column mask, the record's axial wavenumbers and the chunk's nodes
-    # beyond the first. A limit at that figure now refuses the run by name with the
-    # bound that counts them, 867 B per sample and the node rows of all 64 nodes.
+def test_native_s_bound_counts_the_mask_the_record_and_every_node_of_the_chunk(
+    monkeypatch,
+):
+    # On the 64-column line native's bound is 867 B per sample and the node rows of
+    # all 64 nodes, with the column mask (2 B) and the record's axial wavenumbers
+    # (16 B). A limit at 849 B per sample and one node's rows, the bound without
+    # them, refuses the run by name with the bound that counts them.
     space, grid = FINE_LINE, GRID
     samples = space.n_columns * grid.n_omega
     node = 3 * ((grid.n_to // 2 + 1) * 16 + 8 * grid.n_to) + 32 * grid.n_t
-    old = 849 * samples + node
-    new = 867 * samples + 64 * node
+    without = 849 * samples + node
+    bound = 867 * samples + 64 * node
     settings = _check_settings("native", RungeKutta())
-    assert crystal_route._held_memory(space, grid, settings) == new  # pyright: ignore[reportPrivateUsage]
-    monkeypatch.setattr(crystal_route, "_memory_limit", lambda: old)
+    assert crystal_route._held_memory(space, grid, settings) == bound  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setattr(crystal_route, "_memory_limit", lambda: without)
     with pytest.raises(DriverError) as refused:
         crystal_route._check_memory(space, grid, settings=settings)  # pyright: ignore[reportPrivateUsage]
     text = str(refused.value)
     assert text.startswith(
-        f"the crystal run on backend='native' would hold at least 8.83 MiB ({new} B)"
+        f"the crystal run on backend='native' would hold at least 8.83 MiB ({bound} B)"
     ), text
-    assert f"memory limit of 6.72 MiB ({old} B;" in text
+    assert f"memory limit of 6.72 MiB ({without} B;" in text
 
 
 def test_the_check_names_a_backend_left_at_auto_and_the_reference_s_bound(monkeypatch):

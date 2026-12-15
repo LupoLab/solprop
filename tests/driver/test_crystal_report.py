@@ -1151,9 +1151,26 @@ def test_report_states_the_fields_the_output_holds(change, line):
     planes = kept["n_save"]
     held = {"all": planes, "planes": 1, "none": 0}[kept["fields"]]
     assert (report.saved_planes, report.kept_planes) == (planes, held)
-    assert report.memory_output == (plane if held else 0)
+    assert report.memory_output_counted == (plane if held else 0)
     text = " ".join(str(report).split())
     assert line in text, text
+
+
+def test_report_states_a_field_retention_the_run_will_refuse():
+    # A field plane outside the run is admitted at construction and refused when the
+    # run starts, by the driver's rule; the report does not raise, and says so.
+    simulation = _line()
+    simulation.settings = dataclasses.replace(
+        simulation.settings, fields="planes", field_planes=(7,)
+    )
+    report = simulation.crystal_report()
+    assert report.saved_planes == 2
+    assert report.kept_planes is None
+    text = " ".join(str(report).split())
+    refusal = "field plane 7 is outside a run of 2 saved planes"
+    assert f"output: 2 saved planes; the run refuses its fields: {refusal}" in text
+    with pytest.raises(DriverError, match=refusal):
+        simulation.run()
 
 
 def test_on_a_host_build_a_native_report_names_no_device_march(monkeypatch):

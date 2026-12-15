@@ -645,6 +645,12 @@ def test_native_s_bound_is_under_what_a_native_run_holds(
         spec.space, simulation.grid, simulation.settings
     )
     run = dict(memory.run)
+    kept = crystal_route._construction_memory(  # pyright: ignore[reportPrivateUsage]
+        spec.space,
+        simulation.grid,
+        simulation.settings,
+        simulation.run_request().observation.save_planes.size + 1,
+    )
     # The route's chunk, planned before translation, is the backend's.
     chunk = built[-1].node_chunk  # pyright: ignore[reportAttributeAccessIssue]
     assert f"node buffers ({chunk} nodes)" in run
@@ -669,6 +675,9 @@ def test_native_s_bound_is_under_what_a_native_run_holds(
         rows = (*march_rows, *PASS_ROWS, "masks")
         held = traced + sum(ledger.get(name, 0) for name in rows)
         assert memory.bound <= held, (memory.bound, held)
+        # The store's block holds every kept plane from the first: the bound and the
+        # planes a plain MemoryOutput is counted with are held too.
+        assert kept.with_output <= held, (kept.with_output, held)
 
 
 @pytest.mark.medium

@@ -540,7 +540,9 @@ class _Work:
         run; noise the builder seeded must have used ``point.seed``. The draw goes on
         a copy: a builder may return one object for every point.
         """
-        simulation = self.build(job.point)
+        # A crystal point counts the fields the scan keeps, not its builder's.
+        with crystal_route.scan_point_build():
+            simulation = self.build(job.point)
         if not isinstance(simulation, Simulation):
             raise DriverError("scan builder must return a Simulation")
         point = job.point
