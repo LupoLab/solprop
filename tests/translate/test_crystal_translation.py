@@ -767,25 +767,28 @@ def test_beside_takes_seventeen_figures_where_sixteen_tie():
 def _tables_peak(space: FreeGrid) -> int:
     """Return tracemalloc's peak, in bytes, over one build of the branch tables.
 
-    tracemalloc traces the whole process, not the build alone: a block another thread
-    allocates while the build runs, a container made before the window that grows
-    inside it (its new storage is traced whole), or a finalizer of an earlier test's
-    garbage run by a collection inside the window all add to the peak. Garbage is
-    collected first and the collector is off inside the window, which removes the
-    last; the build itself leaves no cyclic garbage, so its peak is the same with the
-    collector off.
+    tracemalloc traces the whole process, not the build alone: a container made
+    before the window that grows inside it is traced whole. The package's registry of
+    held arrays (``solprop._ownership._HELD``), a dict, is one: the build enters 26
+    arrays in it and leaves none, and when its entry slots run out the dict
+    allocates a new table inside the window (see the test below). As a guard,
+    garbage is collected first and the collector is off inside the window, so that a
+    collection there cannot run a finalizer of an earlier test's garbage; the build
+    leaves no cyclic garbage, so its own peak is the same with the collector off.
     """
     enabled = gc.isenabled()
     gc.collect()
-    gc.disable()
     tracemalloc.start()
     try:
+        gc.disable()
         _tables(_BIAXIAL, _TILTED, space)
         return tracemalloc.get_traced_memory()[1]
     finally:
-        tracemalloc.stop()
-        if enabled:
-            gc.enable()
+        try:
+            tracemalloc.stop()
+        finally:
+            if enabled:
+                gc.enable()
 
 
 def test_one_tile_holds_a_bounded_memory_per_sample(monkeypatch):
@@ -799,15 +802,21 @@ def test_one_tile_holds_a_bounded_memory_per_sample(monkeypatch):
     # sample alive adds 1.46 MB and fails. Both peaks are measured here, so the bound
     # holds whatever a platform's bytes per sample are.
     #
-    # Each peak is the least of three builds. What else the process allocates inside
-    # a window (_tables_peak) only adds to its peak, and a one-off (a thread's block,
-    # a container's growth) reaches one window, not three: single builds on Windows
-    # runners have read 0.15 MB over the one-tile peak in one run and 0.29 MB over the
-    # two-tile peak in another, while the other peak of each run agreed with the
-    # measuring machine's to 2 kB. The build's own peak varies by under 8 kB between
-    # builds, collector settings and the tests run before it, so the least of three
-    # is the build's. The slack, 2 % of the one-tile peak (0.13 MB), is well above
-    # that spread and well below the 1.46 MB of a tile kept alive.
+    # Each peak is the least of two builds, alternated. The registry of held arrays
+    # (_tables_peak) rebuilds its table when its entry slots run out, at a time set by
+    # the arrays earlier tests entered, and a rebuild inside a window adds the whole
+    # new table to that peak: 0.15 MB at 8 192 slots and 0.29 MB at 16 384, the
+    # excesses of the one-tile peak on one Windows runner and of the two-tile peak on
+    # another, while the other peak of each run agreed with the measuring machine's
+    # to 2 kB. Measured on CPython 3.14, with a fixed number of live entries and
+    # entries entered and dropped as a build does: rebuilds come at least as many
+    # insertions apart as there are live entries (50 to 20 000 tried), and with 156
+    # or fewer live entries the table is under 10 kB. The four builds make 104
+    # insertions, so with more live entries than that at most one window holds a
+    # rebuild, and with fewer a rebuild adds under 10 kB; each grid's lesser peak is
+    # then the build's own, which varies by under 8 kB between builds, collector
+    # settings and the tests run before it. The slack, 2 % of the one-tile peak
+    # (0.13 MB), is well above that and well below the 1.46 MB of a tile kept alive.
     columns = 64
     monkeypatch.setattr(crystal, "TILE_SAMPLES", columns * _ACTIVE.size)
     one_tile = FreeGrid(3e-4, 16, 1.5e-4, 4)
@@ -820,9 +829,7 @@ def test_one_tile_holds_a_bounded_memory_per_sample(monkeypatch):
     # agree with a warm-up on each grid to within 0.2 kB).
     monkeypatch.setattr(crystal, "check_no_degeneracy", lambda *_, **__: None)
     _tables(_BIAXIAL, _TILTED, PlaneWaveGrid())
-    # Alternated: an outside allocation that lasts over several windows then reaches
-    # builds of both grids, not every build of one.
-    peaks = [(_tables_peak(one_tile), _tables_peak(_SPACE)) for _ in range(3)]
+    peaks = [(_tables_peak(one_tile), _tables_peak(_SPACE)) for _ in range(2)]
     one, two = (min(grid) for grid in zip(*peaks, strict=True))
     assert two <= one + further_tables + 0.02 * one, peaks
     # The bound is not loose: the second tile's tables are there.
