@@ -7938,6 +7938,13 @@ temporal absorber: each differs from the unbroken run at rounding, by at most 1.
 of the peak field where measured. The table and its limits are in Phase 3's last
 record (*Findings*, 4 and 5).
 
+*2026-12-15.* *What later phases inherit* lists `with_input` and an interior launch,
+and no later phase of this proposal took them. Chaining a crystal run with other
+stages was surveyed and filed as issue
+[#1018](https://github.com/LupoLab/solprop/issues/1018), to be designed with the
+crystal's faces ([#955](https://github.com/LupoLab/solprop/issues/955)) in a new
+proposal after this one.
+
 ### Phase 2 report
 
 Phase 2 builds the envelope grids and the isotropic Kerr term (§11). The SEP's author
@@ -10077,15 +10084,19 @@ comparison; the last record says what it leaves out. Outstanding:
   on the branch;
 - a HIP build on a device: it is compile-checked only (decided on 2026-12-14), has
   never run on a device, and refuses the route by name;
-- CI's run of the last part's commits, and the medium test tier's time with the new
-  tests, which has not been measured.
+- counting in the memory bound the terms it leaves out, a measurement of the host's
+  memory on a device build, and a HIP compile of the last commits (the last record's
+  *Corrections after this part was first recorded*);
+- CI's run of the last commits, and the medium test tier's time with the new tests,
+  which has not been measured.
 
 Dense output on the route, and with it the absorbed-energy account at an interpolated
 plane, goes to an issue (decided on 2026-12-14, in the fourth part); the route refuses
 dense output on every backend.
 
 This opening was corrected on 2026-12-14, with the fourth part, and rewritten on
-2026-12-15, with the last. Until then it listed what was still to come: a resume on
+2026-12-15, with the last, and its list of what is outstanding again that day with
+the last record's corrections. Until the rewriting it listed what was still to come: a resume on
 native with the account, the weighted controller, the low-storage march and the
 device qualification, which the last part built, and the phase-plane lattice, which
 was listed in error (Part I asks for none on this route, and no part builds one).
@@ -14037,7 +14048,9 @@ as found.
 7. **The host's peak memory exceeds the memory check's host bound**, by about 131 B
    per sample on a host build and by 139 to 148 B per sample on a device build
    (*Measurements*). The bound is a lower bound by design and refused no run that
-   fits. A job given 1.5 times the bound was killed.
+   fits. A job given 1.5 times the bound was killed. (As measured at the commits of
+   those runs. The excess was traced afterwards to transient copies and output and
+   is smaller at 55fe98a0: *Corrections after this part was first recorded*.)
 8. **The device's peak exceeds the device bound** by 492 and 656 MiB at the card on
    the two rows that ran, of which 266 MiB is held by the process from its start and
    6 MiB is the transform plans' growth; the rest is not attributed.
@@ -14284,7 +14297,8 @@ C++ changed after d1289b60. The route's device tests ran a third time on an A40 
 1cbf9bd9, on the same CUDA build: 227 passed, none failed and none skipped. The
 repository's device lane there: 514 passed and 1 skipped under `tests/`, 31 and 1
 under `native/`, as at d880541e. **The last commit a device test ran on is 1cbf9bd9, the head this
-record is of.**
+record is of.** (The device tests ran again at 55fe98a0, after the changes under
+*Corrections after this part was first recorded*.)
 
 **What the device comparison leaves out.** Compared on host builds only:
 
@@ -14489,6 +14503,8 @@ threads, a job limit of 64 GiB, which is the limit the check read).
   - The excess falls in two groups, and the mechanism differs between the builds: on
     a host build the peak after translation is under the bound, which there counts
     the march.
+  - (The two columns are peaks at two moments, not memory held: *Corrections after
+    this part was first recorded*.)
 
 **The A40 benchmarks.** The sixteen native cases, three repeats each after a warm-up,
 one job, cases one after another, standard calibration, one host thread. Timed from
@@ -14580,10 +14596,14 @@ present text and what the code and the records now say.
    - §11, Phase 3, *Tests*, lines 2795 to 2796: "on a device, in a qualification run
      made on a cluster and recorded in Part II".
 3. **§6.8, the memory check** (lines 2277 to 2282): add that the bound is a lower
-   bound that the host's peak exceeded by 131 to 148 B per sample where a backend was
-   built, so a job sized at the bound, or at 1.5 times it on a device build, can be
-   killed (*Measurements*); and that on a device build the device's check comes after
-   the translation.
+   bound which leaves out transients and a few held terms (the column mask, the
+   record's axial wavenumbers, the node buffers beyond one node, and the copies of
+   each saved plane), so that a run's peak can exceed it: by about 93 B per sample
+   on a CPU build at 55fe98a0, and by 131 to 148 B per sample as measured on the
+   cluster before the changes under *Corrections after this part was first
+   recorded*, where a job given 1.5 times the bound on a device build was killed;
+   and that on a device build the device's check comes after the translation.
+   (Reworded on 2026-12-15; as first recorded it gave the cluster's figures alone.)
 4. **§6.8, the benchmarks** (lines 2323 to 2324): "field and envelope grids" is met
    for native on field grids alone (departure 3).
 5. The corrections proposed by the parts before stand, among them the place of the
@@ -14632,7 +14652,9 @@ present text and what the code and the records now say.
   - The accuracy of the low-storage march against a pair at equal cost, and any run
     longer than ten steps or adaptive, in the benchmarks.
   - The host's excess over its bound at more than one size on a host build, and the
-    device's excess as a function of size.
+    device's excess as a function of size. (The host's was since measured at three
+    sizes on an arm64 CPU build, not on the cluster: *Corrections after this part
+    was first recorded*.)
   - A fault planted on a device, or on the tree after d1289b60.
 - **Known and left**, from a reading of the whole part after it was built, in three
   parts (the native C++; the Python source; the tests and documents). It found no
@@ -14714,6 +14736,9 @@ present text and what the code and the records now say.
   and the device tests again, or its record as measured and declined.
 - The HIP compile's run and commit (departure 1).
 - CI's first run of these commits: the medium tier, the other platforms, the gate.
+- Counting in the memory bound the terms it still leaves out, and a measurement of
+  the host's memory on a device build (*Corrections after this part was first
+  recorded*).
 - The phase's size against §6.10.
 - The two issues to open, and the issue for dense output.
 
@@ -14726,8 +14751,8 @@ present text and what the code and the records now say.
    no integrator is given?
 2. Is the device qualification accepted with what it leaves out, above all that no
    adaptive march is compared on a device, when a user's default run is adaptive?
-3. Should the memory check's refusal, or the manual, say by how much a run's peak
-   exceeds the bound (*Findings*, 7), and should the device check come before the
+3. Should the memory check's refusal say by how much a run's peak exceeds the bound
+   (*Findings*, 7; the manual now does), and should the device check come before the
    translation, so that a run the device refuses does not first hold tens of GiB on
    the host?
 4. Is the reference's low-storage step to be made independent of whether an
@@ -14740,6 +14765,119 @@ present text and what the code and the records now say.
 7. Should Part I be corrected as proposed above?
 8. If CI's report shows the medium tier over its budget, which of the part's medium
    tests are moved to the slow tier?
+
+##### Corrections after this part was first recorded
+
+*2026-12-15.* After this record was written, Chris Brahms, the contributor revising
+this SEP, asked for the host memory that the check does not count (*Findings*, 7) to
+be traced and, where it could be, avoided. Seven commits follow (dfa2b972 to
+55fe98a0), by Opus 5.5 (AI), with one test of an earlier part (d7c4fd40). The
+statements of the record that they change are marked where they stand. The cluster's
+figures under *Measurements* stay as a true record of the commits they ran at, and
+none was taken again. `docs/dev/backends.md` (the memory check) and
+`docs/guide/free-space/crystals.md` (*Memory*) describe the result.
+
+- **What was found.** Measured on an arm64 macOS CPU build (four threads, the
+  allocator's cache of freed large blocks off) on the Cartesian bare case at
+  64 × 64 nodes and 1025 bins, with the node chunk set to 132 nodes so that it is the
+  share of the nodes it was on the cluster, in B per sample above the process's
+  memory after its imports. Two more sizes agree within 2 B per sample.
+  - **Nothing large and uncounted is held through the march.** Once the workspace
+    was built the process held the bound plus about 12 B, flat over the ten steps
+    but for 16 B of the run record's axial wavenumbers.
+  - The excess was transient copies and output, at three moments. During
+    translation: temporaries of the validation, up to 66 B above the 273 B
+    translated, for about 0.1 s. While the workspace was built: the lowered
+    problem's host copies of the field map (48 B), the operator (32 B) and the
+    sample mask (1 B), with a 2 B temporary, which were released only after every
+    view of the march had been allocated; the peak was the bound plus 96 B. At the
+    end of the run: the session's exported copy and the output's stored copy of the
+    saved plane (32 B each), and then the benchmark's read of that plane, which
+    made two more copies; the peak was the bound plus 126 B, the highest of the
+    process.
+  - These reproduce the cluster's host rows to 4 to 5 B per sample (there 131 B at
+    the end and 102 B once the backend was built), which is not attributed.
+- **What was wrong in this record.**
+  - *Measurements* reads the host's excess as two parts, one of the translation and
+    one of building the backend, each proportional to the samples, and *Findings*, 7
+    gives the excess as one figure a build. The figures are right as peaks. They
+    are not memory a run holds: each is a transient of its moment, and on a host
+    build the excess of 131 B per sample was set at the end of the run by output
+    and by the measuring script's own read, not by the march.
+  - On a device build the host's "after translation" excess is the validation's
+    temporaries, and the 65 B that building the backend added agree with the 81 B
+    of lowered copies and a 48 B host mirror of the field map less those
+    temporaries. That is from reading the code and two rows; it was not measured on
+    a device.
+  - The excess at the card (*Findings*, 8) was not examined and stays unattributed.
+- **What was changed.** No bound, ledger row or refusal changed.
+  - The workspace uploads and releases the lowered tables before it allocates the
+    march's views, and on a device build copies the field map and the operator from
+    the host's storage without a host mirror (dfa2b972, b5f7fff9). The construction
+    peak fell from the bound plus 96 B to the bound plus 12.4 B, under both marches.
+    The saving on a device build is by reading only.
+  - Converting a stored spectrum to the internal form makes one allocation where it
+    made two (0e0da320, 203ef23f; `solprop.fourier.spectrum_to_internal`, which
+    every route uses). The end of the run fell from the bound plus 126 B to the
+    bound plus 93 B, which is now the run's highest.
+  - Validation no longer compares a prefactor's constant with the table value it
+    was taken from (f91316da; shared by every route whose prefactor is a translated
+    constant table). The translation peak fell from 66 to 50 B above the 273 B
+    translated. A new test on the three crystal kinds holds that a constant which
+    is not its table's value is still refused.
+- **What the bound still leaves out**, by a decision of Chris Brahms of 2026-12-15
+  that counting them is the closing phase's: the workspace's column mask (2 B); the
+  run record's axial wavenumbers (16 B); the node buffers and monitor rows beyond
+  one node (8 B at that chunk, 128 B under the automatic chunk of that grid); and
+  for each saved plane that keeps its field a stored copy in a `MemoryOutput` and the
+  session's exported copy until it closes (32 B each). The transients of the
+  translation and, on a device build, of the lowered copies are left out too. So an
+  admitted run can still exceed its bound, on a host build by about 93 B per sample
+  on that grid where it was 126 B.
+- **That no result changed.**
+  - The check of the other routes: 38 cases bit-identical, every earlier ledger row
+    unchanged.
+  - Eleven crystal runs, before and after the native change, with one thread and
+    pinned plans: the SHA-256 digests of every saved field, the statistics, the
+    account, the monitor record, the step count and the ledger rows are identical.
+    The eleven: a pair on the line with the in-stage temporal absorber at two node
+    chunks, with a collar, and with a collar, statistics, the monitor and the
+    account; a pair on the Cartesian grid with the split and with a collar and the
+    monitor; the low-storage march on the line with a collar and on the Cartesian
+    grid with the split, each under `"tabulate"` and `"recompute"`; and a run under
+    a pair resumed at its second plane.
+  - 1076 tests of the route passed on the arm64 CPU build after the native change.
+- **On a device, at 55fe98a0.** The CUDA build was made again, the first compile of
+  the copy without a mirror, and on an NVIDIA A40 the route's device tests passed:
+  227, none skipped or failed. The device lane: 514 passed and 1 skipped under
+  `tests/`, 31 and 1 under `native/`. The C++ tests: 412 ran and 399 passed, with
+  the two failures of issue [#1016](https://github.com/LupoLab/solprop/issues/1016)
+  as before. **The last commit a device test ran on is 55fe98a0.** No memory was
+  measured on the device, and no HIP compile of these commits is recorded: CI's HIP
+  job last passed on 9fca457c, before them.
+- **The repository's checks at 55fe98a0**, on the arm64 development machine: lint,
+  format, docstrings, spelling, licence, release-note and size checks and the
+  documentation build pass, and the type checker reports no error. The coverage
+  lane: 26 763 passed, 1 failed, 59 skipped and 5 expected failures. The failure is
+  `tests/test_grid.py::test_every_grid_satisfies_its_invariants`, on a randomly
+  drawn envelope grid whose ratio of time steps is one rounding unit from 3; the
+  grid is valid, the failure is reproduced on `main`, and it is issue
+  [#1019](https://github.com/LupoLab/solprop/issues/1019), not of this branch.
+  Three lines and two branches are uncovered, in three files these parts did not
+  change.
+- **CI on the push of 9fca457c**, which holds this record and none of the seven
+  commits: the coverage shards and the three device compile jobs passed. One
+  Windows shard failed on
+  `tests/translate/test_crystal_translation.py::test_one_tile_holds_a_bounded_memory_per_sample`,
+  a test of an earlier phase, whose two-tile peak was 0.2 % outside its slack of
+  2 %; it had passed on the push before, and its cause is not established. The size
+  workflow's growth job failed too and was not examined for this record.
+- **Not done.** No memory was measured again on the cluster, on x86-64 or on a
+  device. A second build of the workspace, where the record is refined, was not
+  exercised. Left from a reading of the changes: which error is raised when a later
+  refusal follows the early upload. The initial field's second copy (32 B), the
+  operator's coefficients (64 B) and the prefactor's two broadcast arrays (64 B) are
+  counted and held, and could be saved by a change of design.
 
 ## Part III — History
 
@@ -15130,6 +15268,12 @@ present text and what the code and the records now say.
   comparison that decides the vectorised propagators. The phase-plane lattice named
   in the entry of 2026-12-14 was listed as still to come in error: Part I asks for
   none on this route. Part I is not changed. Recorded by Claude (Fable 5.2), an AI.
+- 2026-12-15: Part II's last Phase 3 record gains its corrections: the host memory
+  that the memory check does not count was traced to transient copies and output, and
+  three of them were made smaller with results unchanged to the bit; the terms the
+  bound still leaves out go to the closing phase; the device tests passed again on an
+  NVIDIA A40 at 55fe98a0. Chaining crystal runs with other stages is issue #1018.
+  Part I is not changed. Recorded by Claude (Fable 5.2), an AI.
 
 ### AI review — 2026-12-01
 
