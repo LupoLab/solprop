@@ -1398,8 +1398,9 @@ def _construction_memory(
 def _native_flows(settings: SimulationSettings, *, device: bool) -> int:
     """Return the propagator volumes native's low-storage march holds on this route.
 
-    The mode resolved as the native backend resolves it (SEP 24 section 4.3): the
-    crystal's operator is constant, so ``"auto"`` tabulates its one flow,
+    The mode resolved as the native backend resolves it (SEP 24 section 4.3), less
+    its test of a constant operator (``problem.flags.constant_linop``), which every
+    crystal problem passes: ``"auto"`` tabulates the one flow,
     ``exp(h D / 2)``, on a host build and recomputes on a device, and
     ``"tabulate"`` holds it on either. Another backend or march holds none here.
     """
@@ -2143,11 +2144,10 @@ def native_refusal(settings: SimulationSettings, grid: object) -> str | None:
     The native backend runs a field grid with any statistics of the route
     (:data:`~solprop.stats.catalogue.CRYSTAL_STATISTICS`) and any warning level,
     under ``RungeKutta()`` or ``LowStorageRungeKutta()`` and any controller,
-    weighted or not. What the route
-    refuses on every backend (settings of another route, dense output, a step
-    lattice, a transverse edge, a multistep integrator) is left to
-    :func:`refuse_settings`, which :func:`resolved_backend` reads first. A device
-    build is refused by the native backend itself, at the run's start.
+    weighted or not. What the route refuses on every backend (settings of another
+    route, dense output, a step lattice, a transverse edge, a multistep integrator)
+    is left to :func:`refuse_settings`, which :func:`resolved_backend` reads first.
+    A device build is refused by the native backend itself, at the run's start.
 
     Parameters
     ----------

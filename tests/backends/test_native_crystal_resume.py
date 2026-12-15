@@ -14,8 +14,11 @@ of zero, its start powers as recorded, and consumes it. Held on the resumed rows
 
 - a native run resumed at ``RESUME_PLANE`` from the field and the record its unbroken
   run saved there is that run at every later plane, the field within the steps' bound
-  and the account within its own bound, never compared to the bit (a resumed march
-  evaluates again the stage the unbroken one recycles);
+  and the account within its own bound; under a Runge-Kutta pair not to the bit (a
+  resumed march evaluates again the stage the unbroken one recycles), under the
+  low-storage march to the bit on a host build, plans pinned (its table is keyed by
+  the step's position in the whole schedule, which a resumed request keeps, and it
+  recycles no stage);
 - a record either backend wrote resumes on the other at the same bounds;
 - a record with a planted fault lands outside the bounds where the row can see the
   fault and moves nothing where it cannot;
@@ -73,6 +76,9 @@ from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImpor
 )
 from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     session as native_session,
+)
+from solprop_native._device import (  # noqa: E402  # pyright: ignore[reportMissingImports]
+    _on_device,
 )
 
 ROWS = {row.name: row for row in control.resumed_rows()}
@@ -192,16 +198,19 @@ def test_a_resumed_native_run_is_the_unbroken_native_run(row, record_property):
 
 @pytest.mark.medium
 @pytest.mark.parametrize("row", LOW_STORAGE)
-def test_a_resumed_low_storage_run_is_the_unbroken_one_within_bounds(
-    row, record_property
-):
-    """Under the low-storage march a resumed run forms its propagators for the
-    shorter run it is given, so it is not the unbroken run to the bit even on one
-    backend: it is compared at the steps' bound on the field and the account's bound
-    on the record, as the Runge-Kutta rows are.
+def test_a_resumed_low_storage_run_is_the_unbroken_one_to_the_bit(row, record_property):
+    """Under the low-storage march a resumed run is compared at the bounds the
+    Runge-Kutta rows are, and on a host build, plans pinned, it is the unbroken run to
+    the bit: every later field, the account and its start powers. Its propagator
+    table is keyed by the step's position in the whole schedule, which a resumed
+    request keeps, so it rebuilds the unbroken run's table; and the march recycles no
+    stage, so each step is a function of the state, z, dz and the table alone. Two
+    device results are never compared to the bit.
 
     Medium: as the Runge-Kutta rows."""
-    _check_resumed(row, record_property)
+    _, whole, resumed = _check_resumed(row, record_property)
+    if not _on_device():
+        assert _bit_equal(resumed, _unbroken_tail(whole))
 
 
 @pytest.mark.medium

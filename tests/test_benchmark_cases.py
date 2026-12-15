@@ -717,6 +717,9 @@ def test_a_crystal_case_s_warm_up_accepts_a_step(name, backend, monkeypatch):
         ),
     )
     configured = CASES[name].configuration("default", 1, backend)
+    *_, settings = crystal_inputs(name, SMALL_COPY, backend=backend)
+    # Premise: an _ls case runs the low-storage march, on native as on the reference.
+    assert name.endswith("_ls") == isinstance(settings.integrator, LowStorageRungeKutta)
     record = measure(configured, 1, None)
     warm = closed[0]
     assert warm.attempts - warm.rejected >= 1

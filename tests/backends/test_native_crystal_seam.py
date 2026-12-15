@@ -13,7 +13,6 @@ refused by name, in the lowering or in the native checks, and so is a field map 
 tensor with its axes swapped although its size is right.
 """
 
-import contextlib
 import dataclasses
 import functools
 import math
@@ -21,7 +20,6 @@ import re
 from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any, Literal
-from unittest import mock
 
 import numpy as np
 import pytest
@@ -1755,29 +1753,19 @@ def test_each_refusal_is_one_function_refuse_crystal_resume():
     assert lowering._refuse_crystal_resume(problem, asked, carried) is None  # pyright: ignore[reportPrivateUsage]
 
 
-# -- below the refusals ---------------------------------------------------------------
+# -- the workspaces the route builds ------------------------------------------------
 
 
 def built_below_the_refusals(
     problem: PropagationProblem, request: RunRequest, **options: Any
 ) -> NativeBackend:
-    """Build a native backend for a crystal run that the adapter still refuses.
+    """Build a native backend for a crystal run, as any caller would.
 
-    The backend's own refusals of the low-storage march and of a weighted controller
-    are passed over for the construction alone, so that what lies below them (the
-    native checks, the workspace's views and its ledger) is reached as a user's run
-    would reach it once the refusal is lifted; every other refusal stands. A refusal
-    that no longer exists is not passed over.
+    The name is kept for the tests of other modules that call it: it once passed over
+    the backend's refusals of the low-storage march and of a weighted controller,
+    which the route now runs, and passes over nothing now.
     """
-    passed = [
-        name
-        for name in ("_refuse_crystal_low_storage", "_refuse_crystal_weights")
-        if hasattr(backend, name)
-    ]
-    with contextlib.ExitStack() as stack:
-        for name in passed:
-            stack.enter_context(mock.patch.object(backend, name, lambda *_: None))
-        return NativeBackend(problem, request, **options)
+    return NativeBackend(problem, request, **options)
 
 
 def test_a_low_storage_crystal_workspace_is_built_and_steps():
@@ -1804,7 +1792,7 @@ def test_a_low_storage_crystal_workspace_is_built_and_steps():
         native.close()
 
 
-def test_a_weighted_crystal_workspace_is_built_below_the_refusals():
+def test_a_weighted_crystal_workspace_is_built():
     """A weighted controller passes the native checks on the crystal route."""
     problem, request = _assembled_with("line")
     controller = request.error_control.controller
@@ -1819,7 +1807,7 @@ def test_a_weighted_crystal_workspace_is_built_below_the_refusals():
     )
     # Premise: the request asks for the weighted norm.
     assert asked.stepper.controller.weights is not None
-    built_below_the_refusals(problem, asked).close()
+    NativeBackend(problem, asked).close()
 
 
 def test_the_scalar_propagators_are_chosen_on_a_crystal_workspace(monkeypatch):

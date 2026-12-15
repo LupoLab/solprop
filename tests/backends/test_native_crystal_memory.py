@@ -248,9 +248,9 @@ LOW_STORAGE_MARCH_ROWS = (
 )
 @pytest.mark.parametrize(("mode", "propagators"), [("recompute", 0), ("tabulate", 1)])
 def test_the_low_storage_bound_never_exceeds_the_ledger(plane, mode, propagators):
-    # A low-storage crystal workspace built below the refusals, no step taken: with
-    # the resident count the backend lowers passed, the check's march is the ledger's
-    # five march rows to the byte; its run rows (the march, scratch, tables and one
+    # A low-storage crystal workspace built, no step taken: with the resident count
+    # the backend lowers passed, the check's march is the ledger's five march rows
+    # to the byte; its run rows (the march, scratch, tables and one
     # node), and its device bytes at the backend's chunk, are at most the ledger's
     # total; the check without the count is lower by the table. The translated rows
     # are the host's Python arrays, outside the native ledger (a traced driver run

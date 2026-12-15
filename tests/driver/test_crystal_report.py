@@ -1102,6 +1102,13 @@ def test_report_states_the_memory_bound_and_the_limit(monkeypatch):
     assert report.memory_device_march is None
 
 
+def test_on_a_host_build_a_native_report_names_no_device_march(monkeypatch):
+    simulation = _line()
+    monkeypatch.setattr(crystal_route, "_device_build", lambda name: False)
+    simulation.settings = dataclasses.replace(simulation.settings, backend="native")
+    assert simulation.crystal_report().memory_device_march is None
+
+
 _LOW_STORAGE = "low-storage march"
 """The device check's name of the low-storage march."""
 

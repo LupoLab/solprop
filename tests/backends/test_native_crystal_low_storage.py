@@ -24,8 +24,9 @@ operator that decays (a fold that kept ``exp(-delta D)`` or flowed twice); the f
 mask on a state whose source is not zero off M; the table rebuilt at a change of key
 and built once on a uniform schedule; four evaluations a step; the stiffness
 indicator; the account's in-stage channels; the monitor under the split; the
-statistics between steps; the collar beyond RK4's stability interval; the ledger; the
-driver; and a controller's weights, which the march takes no norm to use.
+statistics between steps; the collar beyond RK4's stability interval; the ledger; and
+the driver. That a controller's weights, which the march takes no norm to use, change
+no bit is held in ``test_native_crystal_weights.py``.
 """
 
 import dataclasses
@@ -49,7 +50,6 @@ from backends.test_crystal_low_storage_rows import (
 from backends.test_native_crystal_monitor import (
     _assert_records_agree,  # pyright: ignore[reportPrivateUsage]
 )
-from backends.test_native_crystal_seam import built_below_the_refusals
 from parity_ladder import Built, Row
 from sessions.runs import pin_plans, run
 from solprop.backends.numpy_ref import NumpyRefBackend
@@ -657,48 +657,3 @@ def test_a_low_storage_crystal_run_through_the_driver_is_the_reference_s(row_id:
         assert dict(output.outcome.execution)["backend"] == "native"
         ours = np.asarray(output.fields("optics"))[-1]
         assert float(np.max(np.abs(ours - theirs))) <= bound * peak, backend
-
-
-def _weighted(request: RunRequest, weights: np.ndarray) -> RunRequest:
-    controller = request.error_control.controller
-    weighted = PIController(rtol=controller.rtol, atol=controller.atol, weights=weights)
-    return dataclasses.replace(
-        request,
-        error_control=dataclasses.replace(request.error_control, controller=weighted),
-    )
-
-
-def test_weights_under_the_low_storage_march_are_ignored_on_both_backends(monkeypatch):
-    """A controller's weights under the low-storage march, which takes no error norm,
-    change no bit of the run on either backend (plans pinned on native): each backend
-    with and without them, against itself. On native the weights' own refusal is
-    passed over at construction (``built_below_the_refusals``)."""
-    pin_plans(monkeypatch)
-    built = _built(LINE)
-    weights = np.linspace(0.1, 2.0, built.problem.shape[-1])
-    asked = _weighted(built.run_request, weights)
-    assert asked.stepper.controller.weights is not None
-    for make in (
-        partial(_reference_backend, built),
-        partial(_native_below, built),
-    ):
-        fields = []
-        for request in (built.run_request, asked):
-            backend = make(request)
-            try:
-                fields.append(_final(backend, built, request))
-            finally:
-                backend.close()
-        assert np.array_equal(fields[0], fields[1])
-
-
-def _reference_backend(built: Built, request: RunRequest) -> Any:
-    return _reference(built, request)
-
-
-def _native_below(built: Built, request: RunRequest) -> Any:
-    native = built_below_the_refusals(
-        built.problem, request, grid=built.grid, options=built.options
-    )
-    native.bind_crystal_statistics(mask_warning=None)
-    return native

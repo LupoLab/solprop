@@ -211,8 +211,9 @@ attempts, two rejected; least clearances the final landing's acceptance 6.68 and
 landing decision 6.99; at 46.5 and 47.5 um the least are 4.12 and 2.63. Those two
 points are no margin: between them the clearances swing with the length, and the row
 clears its premises' threshold of 2 only over about -0.14 um to +0.1 um around 47 um.
-The length is an exact constant, and that window is six orders of magnitude above the
-platform's rounding of it."""
+The length is an exact constant, which no platform moves; what the narrow window
+rests on is that the clearances themselves come out alike on every platform the row
+runs on."""
 
 
 @functools.cache
