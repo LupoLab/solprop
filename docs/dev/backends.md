@@ -1807,7 +1807,10 @@ transposing pack and crop and their temporal transforms. On a device the stage h
 scratch as `(y, x, omega)`, the state's own order, so the transform keeps frequency
 contiguous and the stage's input and fold stream beside the registers. Every other pass
 over the scratch forms its own input in `(omega, y, x)`, and an in-stage absorber keeps
-that order for the stage too. The state crosses the seam once
+that order for the stage too. The rank-3 plans share one work area with the planes'
+plans, of the whole state's size; solprop hands the engine the bytes the device has left
+for it (`transform_work_limit`, issue #991), and where the rank-3 plans need more they
+are not held and the stage takes the chunks' path. The state crosses the seam once
 at a load and once at an observation, straight between the memory space and the NumPy
 buffer.
 
@@ -2031,6 +2034,10 @@ an estimate.
 ## 8. Memory ledger
 
 Every backend reports `memory_ledger()`: buffer name → bytes, including transform work areas.
+On a device the transverse and rank-3 plans' shared work area is the row `transform_work`,
+and `fft_plan_device_growth` is what the device lost across planning besides it. The
+in-stage absorber's chunk rows (`absorber_spectrum`, `absorber_time`) are held only with
+an in-stage absorber.
 A test asserts which entries are field-sized, that everything is named even when empty, and
 that the total is within the documented budget for the standard cases.
 

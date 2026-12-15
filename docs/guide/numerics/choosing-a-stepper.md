@@ -256,7 +256,9 @@ march, against 79 or 84 GiB for the Runge–Kutta march and 232 GiB for Adams on
 run doesn't fit in memory under the default, `RungeKutta()` keeps no history and
 `LowStorageRungeKutta()` holds the least. solprop doesn't check this for you: a run that
 doesn't fit fails with an out-of-memory error
-([execution resources](../performance/resources.md#memory)).
+([execution resources](../performance/resources.md#memory)). On a device the buffers of
+a node chunk and the transforms' work area come on top of these copies, sized from the
+memory the copies leave (the same page).
 
 ## The low-storage march
 

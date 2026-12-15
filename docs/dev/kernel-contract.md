@@ -638,7 +638,12 @@ which is authoritative, or the automatic choice
 and keeps it out of every identity and resume key. The native backend lowers the plan
 further (`solprop_native._device.native_node_chunk`: whole y rows on the planar kind, and
 `device_node_chunk` for a device build's automatic plan: the host rule at a quarter of the
-accelerator's free bytes, never fewer nodes than the host plan, solprop issue #361).
+accelerator's free bytes less the run's own state-sized arrays
+(`device_resident_bytes`), a rank-3 transform's work area where one may apply and fits,
+and a fiftieth as headroom; never fewer nodes than the host plan; solprop issues #361
+and #991). With the chunk it lowers `transform_work_limit`
+(`native_transform_limit`), the bytes the device has left for the transforms' shared
+work area: the engine holds free space's rank-3 plan only within it.
 
 For radial geometry, `synthesis` is the inverse raw QDHT times the temporal pad
 scale, `projection` is the forward QDHT, and `projection_coarse` equals

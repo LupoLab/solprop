@@ -94,6 +94,32 @@ problem = Simulation.from_free(
 print(problem.initial.field0.strides[1])  # 0: one column held, not a state
 ```
 
+Building a Cartesian `SpatialPulse` launch takes about 1.8 states at its peak, on the
+host: the field, the squared norms of its columns (half a state) and the admittance of
+its distinct transverse wave numbers (an eighth). A device run holds no other state on
+the host.
+
+**On an accelerator.** A GPU run holds the march's own arrays (the table in
+[choosing a stepper](../numerics/choosing-a-stepper.md#large-problems-memory)), the
+buffers of one node chunk and the transforms' work areas. The last two are sized when
+the run is built, from the device's free memory:
+
+- An automatic node chunk takes a quarter of what will be left once the state, the
+  march's registers and the transverse scratch exist, since fewer and larger chunks run
+  faster. `SimulationSettings.node_budget` sets the budget explicitly, and a small one
+  saves memory at some speed.
+- An envelope run on a Cartesian grid whose only response is the Kerr term evaluates
+  each stage through one three-dimensional transform of the whole state, which needs a
+  work area of one more state. It is held where that fits beside the rest. Where it
+  does not, the stage takes the planes' two-dimensional transforms and the time
+  transforms of a node chunk instead, which need no such area and give the same result
+  to rounding.
+
+The backend's ledger names the work area (`transform_work`) and whatever else the
+transform plans took from the device (`fft_plan_device_growth`), so
+{py:meth}`~solprop.driver.simulation.Simulation.estimate` on the device shows the
+layout a run will have. A state of more than 2³¹ elements runs on a device as on a CPU.
+
 **The output.** A run kept in memory (`output=None` or a
 {py:class}`~solprop.output.memory.MemoryOutput`) holds every plane it saves: the field,
 the noise phase and the statistics of each. 201 saved planes of a large grid is not
