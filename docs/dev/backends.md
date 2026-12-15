@@ -2689,25 +2689,31 @@ run that would fit. Measured on a 64-column line and a 37 × 42 grid at 129 bins
 reference run's traced peak was 2.39 to 2.84 times its bound and a native run under a
 seven-stage pair held 1.43 to 2.00 times its bound at the first saved plane.
 
-*What the host's bound leaves out on native*, measured on a CPU build (macOS, four
-threads, its allocator's cache of freed large blocks off, `MallocLargeCache=0`) on a 64 × 64 Cartesian grid
-at 1025 bins under a seven-stage pair, the node chunk set to 132 nodes, in B per
-sample above the process's memory after its imports:
+*What the host's bound leaves out on native*, measured on an arm64 macOS CPU build
+(Apple M5 Max, 64 GB, four threads, the allocator's cache of freed large blocks off,
+`MallocLargeCache=0`) on a 64 × 64 Cartesian grid at 1025 bins under a seven-stage pair
+(the construction peak also under the low-storage march), the node chunk set to 132 nodes, in B per sample above
+the process's memory after its imports:
 
 - while the workspace is built, the lowered problem's host copies of the field map
-  (48 B), the operator (32 B) and the sample mask (1 B) and a 2 B mask temporary, 83 B,
-  released only once every view of the march is allocated: the construction peak was
-  the bound plus 96 B, the run's highest;
-- for the whole run, the ledger's column mask (`masks`, 2 B), the node buffers beyond
-  one node (`(chunk - 1) (3 ((n_to/2 + 1) 16 + 8 n_to) + 32 n_t)` B, 8 B at that chunk
-  and 128 B under the automatic chunk of that grid) and the run record's axial
-  wavenumbers `k_z` (16 B), formed when the run's metadata is first asked for;
-- at each saved plane that keeps its field, the output's stored copy (32 B, held as
-  the output) and the session's exported copy (32 B, until the session closes): the
-  end of the run held the bound plus 93 B;
+  (48 B), the operator (32 B) and the sample mask (1 B), 81 B, which the workspace
+  uploads and releases before it allocates the march's views: on a host build they
+  stand beside the 273 B translated alone, below the bound, and the construction peak
+  was the bound plus 12 B, what the run then holds (the column mask, the node buffers
+  and monitor rows beyond one node and small objects);
+- for the whole run, the ledger's column mask (`masks`, 2 B), the node buffers and
+  monitor rows beyond one node (`(chunk - 1) (3 ((n_to/2 + 1) 16 + 8 n_to) + 32 n_t)` B,
+  8 B at that chunk and 128 B under the automatic chunk of that grid) and the run
+  record's axial wavenumbers `k_z` (16 B), formed when the run's metadata is first
+  asked for;
+- at each saved plane that keeps its field, a `MemoryOutput`'s stored copy (32 B, held
+  as the output; an `HDF5Output` writes the plane to its file) and the session's
+  exported copy (32 B, until the session closes): the end of the run held the bound
+  plus 93 B, the run's highest;
 - during translation, the temporaries of the response compilation and the validation,
-  up to 50 B above the 273 B translated, below the bound on a host build and the host's
-  peak on a device build, whose host bound is the 273 B alone.
+  up to 50 B above the 273 B translated: below the bound on a host build. On a device
+  build, whose host bound is the 273 B alone, they exceed it, and so do the 81 B of
+  lowered copies while the workspace is built; neither has been measured on a device.
 
 The native ledger (`memory_ledger()`) has eleven crystal rows, zero on every other route.
 The workspace holds `crystal_operator`, 32 B per sample (`D` alone; the stage forms its

@@ -1104,12 +1104,14 @@ holds whole at one moment, so the check never refuses a run that would fit. It l
 out the transients of the table build and of the steps, the transforms' plans, the
 statistics and the pass's node buffers (on native, those beyond one node); these set the
 peak, so an admitted run can still exceed the limit. It also leaves out the run
-record's axial wavenumbers (16 B per sample) and the output's copy of each saved plane
-that keeps its field (32 B); on native, the workspace's column mask (2 B), the session's
-exported copy of each such plane until the session closes (32 B) and the host copies of
-the tables while the workspace is built (83 B). Measured on a CPU build on a 64 × 64 grid
-at 1025 bins with a node chunk of 132 nodes, a native run held at most its bound plus
-96 B per sample, while its workspace was built. Measured on a line of 64 columns
+record's axial wavenumbers (16 B per sample) and, in a `MemoryOutput`, the copy of each
+saved plane that keeps its field (32 B); on native, the workspace's column mask (2 B)
+and the session's exported copy of each such plane until the session closes (32 B);
+and, on a GPU build, the host copies of the tables while the workspace is built (81 B,
+not measured on a device). Measured on an arm64 macOS CPU build on a 64 × 64 grid at
+1025 bins with a node chunk of 132 nodes, a native run held at most its bound plus 93 B
+per sample above its memory after imports, at its last saved plane, and its bound plus
+12 B once its workspace was built. Measured on a line of 64 columns
 and on a 37 × 42 Cartesian grid, each with 129 frequency bins: on `numpy_ref` the traced
 peak of a run was 2.39 to 2.48 times the bound under a seven-stage pair and 2.70 to 2.84
 times under the low-storage march; on native under a seven-stage pair, what a run held
