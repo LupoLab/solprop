@@ -2716,7 +2716,7 @@ which stays the figure of the run's arrays; `with_output` is `bound` and that ro
 Construction, and the re-check of settings assigned later and before translation, do not
 know the output and compare the bound alone, for every kind of simulation: they count
 no output row. The start of the run is the only place a run is refused for its output:
-`driver.routes.crystal.check_output_memory`, which `Simulation._execute` calls before
+`driver.routes.crystal._check_output_memory`, which `Simulation._execute` calls before
 the backend is selected or built, counts the output it is given against the limit
 construction read, for the saved planes the run has left (on a resume, those after the
 file's next plane): a `MemoryOutput` holds every kept plane in its field block to the

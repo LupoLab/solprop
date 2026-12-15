@@ -1261,10 +1261,10 @@ One thing needs it: an `EnvelopeGrid`.
 
 Construction refuses an envelope grid on the native backend. For a backend left
 at `"auto"` the refusal reads "backend='auto' resolves to native, which
-does not yet run the crystal route on an EnvelopeGrid (settings copied from ones left
+does not run the crystal route on an EnvelopeGrid (settings copied from ones left
 at 'auto' and given backend='native' read as left at 'auto'); for this run, give
 SimulationSettings(backend='numpy_ref')". For `backend="native"` it reads
-"backend='native' does not yet run the crystal route on an EnvelopeGrid. The native
+"backend='native' does not run the crystal route on an EnvelopeGrid. The native
 backend runs a FieldGrid with integrator=RungeKutta() or LowStorageRungeKutta() under a
 controller with or without weights, and every statistic of the route; for this run,
 give SimulationSettings(backend='numpy_ref')". As the first says,
