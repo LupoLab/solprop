@@ -44,7 +44,8 @@ from solprop.backends.memory import (
     low_storage_flows,
     low_storage_stage_register,
 )
-from solprop.backends.session import Start
+from solprop.backends.node_chunk import FREE_COLUMN_BUFFERS, plan_node_chunk
+from solprop.backends.session import ExecutionOptions, Start
 from solprop.backends.sessions import start_session
 from solprop.grid import EnvelopeGrid, FreeGrid
 from solprop.noise import spatial_noise
@@ -59,6 +60,7 @@ pytestmark = pytest.mark.filterwarnings("ignore::solprop.exceptions.BoundaryWarn
 solprop_native = pytest.importorskip("solprop_native")
 NativeBackend = solprop_native.NativeBackend
 _testing = pytest.importorskip("solprop_native._core")._testing
+native_device = pytest.importorskip("solprop_native._device")
 
 MARCH_ROWS = (
     "state",
@@ -123,11 +125,100 @@ def test_the_native_state_holds_the_registers_and_no_runge_kutta_view(mode, coll
     assert sum(volumes.values()) == field * (3 + int(collar) + (mode == "tabulate"))
     for row in (*RUNGE_KUTTA_ROWS, "noise", "adams_history"):
         assert ledger[row] == 0, row
+    # The in-stage absorber's chunk rows are held with one alone (solprop issue #991).
+    for row in ("absorber_spectrum", "absorber_time"):
+        assert (ledger[row] != 0) == collar, row
+    # The transforms' shared work area has its own row; a host build shares none.
+    device = solprop_native.build_info().device_backend != "none"
+    assert (ledger["transform_work"] != 0) == device
     schedule = run_request.stepper.schedule
     assert schedule is not None
     assert record["propagator_mode"] == mode
     assert record["source_evaluations"] == 4 * schedule.n_steps
     backend.close()
+
+
+@pytest.mark.parametrize("collar", [False, True], ids=["no collar", "in-stage collar"])
+@pytest.mark.parametrize("mode", ["tabulate", "recompute", "auto"])
+def test_a_device_s_reservation_is_the_march_s_own_volumes(mode, collar):
+    """What the node chunk's rule counts before it takes its share (issue #991).
+
+    The ledger's field-sized rows of the test above, as a device holds them: under
+    ``"auto"`` a device recomputes the flow and holds no table.
+    """
+    problem, run_request, _, _ = cartesian_march(mode, collar=collar)
+    field = 16 * math.prod(problem.shape)
+    resident = native_device.device_resident_bytes
+    volumes = 3 + int(collar) + (mode == "tabulate")
+    assert resident(problem, run_request.stepper) == volumes * field
+    # Without a stepper: the state and the transverse scratch.
+    assert resident(problem, None) == 2 * field
+
+
+def test_a_device_s_reservation_counts_the_noise():
+    grid = EnvelopeGrid.from_limits(1e-3, 800e-9, (600e-9, 1.2e-6), 150e-15, thg=False)
+    noise = spatial_noise(
+        SpatialFlux.resolve(
+            grid, FreeGrid(3e-4, 9, 4e-4, 12, collar_fraction=0), SpatialMedium()
+        ),
+        np.random.default_rng(7),
+        model="modified",
+    )
+    quiet, request, _, _ = cartesian_march("recompute")
+    noisy, _, _, _ = cartesian_march("recompute", noise=noise)
+    field = 16 * math.prod(quiet.shape)
+    resident = native_device.device_resident_bytes
+    assert resident(noisy, request.stepper) - resident(quiet, request.stepper) == field
+    assert resident(noisy, None) - resident(quiet, None) == field
+
+
+def test_the_rank_3_transform_s_work_area_is_reserved_before_the_chunk():
+    """The chunk's share is of what the march and the work area leave (issue #991).
+
+    An envelope Kerr problem on a Cartesian grid may take the rank-3 transform, whose
+    work area is one state: the automatic chunk leaves room for it where the host
+    plan's chunk fits beside it, and the limit lowered with the chunk is what remains
+    for that work area.
+    """
+    problem, run_request, _, _ = cartesian_march("recompute")
+    n_nodes = problem.transform.n_nodes
+    state = 16 * math.prod(problem.shape)
+    resident = native_device.device_resident_bytes(problem, run_request.stepper)
+    share = native_device.DEVICE_BUDGET_SHARE
+    column = FREE_COLUMN_BUFFERS * 16 * problem.shape[1] * problem.grids.n_to
+    rule = native_device.device_node_chunk
+    limit = native_device.device_transform_limit
+
+    def free_for(left):
+        # Free bytes that leave `left` once the arrays and the headroom are counted.
+        free = resident + left
+        return free + math.ceil(free / (native_device.DEVICE_HEADROOM_SHARE - 1))
+
+    def planned(budget):
+        return plan_node_chunk(problem, ExecutionOptions(node_budget=budget)).chunk
+
+    # Room for the work area and more: the chunk is the share of what both leave,
+    # smaller than the share of what the march alone leaves, and the work area fits
+    # within its limit.
+    beside = share * 6 * column - share
+    assert state >= share
+    roomy = free_for(state + beside)
+    chunk = rule(problem, 1, roomy, resident=resident)
+    assert chunk == planned(beside // share) < planned((state + beside) // share)
+    assert limit(problem, chunk, roomy, resident=resident) >= state
+    # No room for the work area beside the host plan's chunk: nothing is reserved
+    # (the share of what is left holds no column here, so the host plan's chunk
+    # stands), and the limit refuses the rank-3 plan.
+    tight = free_for(state + column - 2)
+    assert rule(problem, 1, tight, resident=resident) == 1
+    assert limit(problem, 1, tight, resident=resident) < state
+    # Everything resident and more: the host plan's chunk, and no work area at all.
+    assert rule(problem, 3, resident // 2, resident=resident) == 3
+    assert limit(problem, 3, resident // 2, resident=resident) == 0
+    # A host build knows no free bytes and has no limit.
+    assert limit(problem, n_nodes, None, resident=resident) is None
+    lowered = native_device.native_transform_limit
+    assert lowered(problem, n_nodes, device=False, stepper=run_request.stepper) is None
 
 
 def test_a_varying_operator_holds_its_pair_tabulated_and_none_recomputed():
