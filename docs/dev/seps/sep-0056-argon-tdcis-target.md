@@ -2041,21 +2041,44 @@ acceptance. State on 2026-12-08:
     40 fs and 60 fs windows give the same numbers within 1% beyond the sphere.
     At the outer three nodes the model's count is below its own drift of about
     $10^{-8}$. No tolerance applies (section 7).
+  - *Check 13 on the provider's preset (2026-12-15).* The same drives at the
+    three inner nodes with the provider's present preset ($l\le30$, a closure
+    sphere of 12 bohr), one call for the 80 fs window on eight cores of a
+    cluster node (773 s), with the provider's main branch before its pull
+    request 87. At
+    the window's end the model has $7.324\times10^{-4}$, $1.421\times10^{-4}$
+    and $4.49\times10^{-6}$ beyond the sphere (1.25, 1.27 and 1.33 times the
+    rate's) and $6.482\times10^{-4}$, $1.166\times10^{-4}$ and
+    $3.06\times10^{-6}$ beyond the box (1.11, 1.04 and 0.91 times). The preset
+    and the smaller basis agree within 2.5% beyond the sphere, where the
+    spheres differ, and within 2.1% beyond the box. Ten femtoseconds before
+    the window's end both counts are within 0.5% of their final values; 24 fs
+    before it the count beyond the box is 10% lower and the count beyond the
+    sphere 2% lower.
+  - *Check 17 on the provider's preset (2026-12-15).* `check_consistency` of a
+    complement response on the preset at 800 nm, on 16 cores of a shared
+    cluster node, with the code of this phase before its review. The measured
+    ratio is 0.468179 (588.833 over 1257.711 atomic units) with a residual of
+    $7.03\times10^{-3}$, so the tolerance is $3.29\times10^{-3}$; the
+    declared 0.4682 differs by $2\times10^{-5}$ and passes. The Kerr
+    call took 73 s. The whole check took 1,012 s the first time, most of it the
+    linear diagnostic call and the model's preparation, and 55 s from the cache
+    with no provider call.
   - *What ran.* The test files of the changed modules ran on the laptop with
     the changed driver modules at 100% line and branch coverage; ruff,
     basedpyright (0 errors), codespell, the release-note check, the size check
     and numpydoc lint pass. The whole suite and the documentation build were
     left to CI.
-- **Not yet run:**
-  - The installed-provider test of the Kerr call
-    (`tests/driver/test_tdse_tdcis_installed.py`), which needs a provider with
-    `hacc.kerr_coefficient`.
-  - The cost of the call on the provider's preset, estimated in section 7 at one
-    to three minutes on 16 cores.
-- **Not yet done:** check 13 on the provider's present preset, check 12 as a
-  script in the provider's repository, check 8 with an installed provider,
-  check 14 for the complement, and check 5 in a form for the pump's band, whose
-  tolerance is to be agreed before it is run.
+  - *The installed-provider tests* (`tests/driver/test_tdse_tdcis_installed.py`,
+    with the Kerr call through the binding against the provider's own, and the
+    haCC one) pass on a two-socket Xeon Gold 6240 workstation with the provider
+    at its merge of pull request 87 and solprop at the head of SEP 60's branch,
+    which holds this phase's code as reviewed. An earlier run on the cluster
+    failed for a reason of the job: the test's subprocess imported an older
+    installed solprop.
+- **Not yet done:** check 12 run from the provider's repository (its script
+  is in the provider's pull request 88), check 8 with an installed provider,
+  check 14 for the complement, and the run of check 5 at the pump (below).
 - **A criterion agreed before its run (check 5 at the pump).** The maintainer
   ruled on 12 December 2026 that the complement's larger third harmonic is a
   result, and that the part of check 5 the design intends is the agreement at
