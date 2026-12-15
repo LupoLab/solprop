@@ -31,6 +31,7 @@ from benchmarks.registry import (
     select,
 )
 
+from selected_backend import selected_backend
 from solprop.driver import Simulation
 from solprop.driver.defaults import CAPILLARY_RTOL, DEFAULT_RTOL
 from solprop.exceptions import MaterialRangeWarning, SolpropWarning
@@ -645,14 +646,19 @@ def _watched_worker(monkeypatch):
     return runs, starts, closed
 
 
+# Medium: it runs the worker on the smoke case, about a second (testing.md section 2).
+@pytest.mark.medium
 def test_a_run_of_another_route_reaches_the_worker_s_calls_unchanged(monkeypatch):
     """The crystal level is passed and bound only on a crystal problem: on the smoke
     fibre the worker's ``run_problem`` and session-start calls take exactly the
     arguments they took before the crystal route, and no ``mask_warning``."""
-    from benchmarks.worker import measure  # noqa: PLC0415
+    from benchmarks.worker import _run_options, measure  # noqa: PLC0415
 
     runs, starts, _ = _watched_worker(monkeypatch)
     measure(CASES["smoke"].configuration("default", 1, "numpy_ref"), 1, None)
+    # Structurally: a problem off the crystal route has no run options to pass.
+    simulation = build(CASES["smoke"].configuration("default", 1, "numpy_ref"))
+    assert _run_options(simulation) == {}
     assert [sorted(keywords) for keywords in runs] == [
         sorted(
             (
@@ -673,10 +679,22 @@ def test_a_run_of_another_route_reaches_the_worker_s_calls_unchanged(monkeypatch
     assert all("mask_warning" not in keywords for _, keywords in starts)
 
 
+WORKER_BACKENDS = tuple(sorted({"numpy_ref", selected_backend()}))
+"""The reference and the lane's selected backend (testing.md, tiers and backends)."""
+
+CRYSTAL_RUNS = tuple(
+    (name, backend)
+    for name in CRYSTAL_CASES
+    for backend in WORKER_BACKENDS
+    if CASES[name].runs_on(backend)
+)
+"""Each crystal case on each worker backend it declares it runs on."""
+
+
 @pytest.mark.slow
-@pytest.mark.parametrize("name", CRYSTAL_CASES)
+@pytest.mark.parametrize(("name", "backend"), CRYSTAL_RUNS)
 @pytest.mark.filterwarnings("ignore:the temporal collar removed:Warning")
-def test_a_crystal_case_s_warm_up_accepts_a_step(name, monkeypatch):
+def test_a_crystal_case_s_warm_up_accepts_a_step(name, backend, monkeypatch):
     """The worker's warm-up of a case's small copy accepts at least one step, so the
     timed repeats carry no planning, and its timed run is not refused: the case's
     level reaches ``run_problem`` and the run takes its ten steps.
@@ -684,10 +702,13 @@ def test_a_crystal_case_s_warm_up_accepts_a_step(name, monkeypatch):
     The warm-up runs to the session's first yield at or past 2 % of the length: a
     whole step whatever the fraction (one step with a plane at every step, the whole
     run with planes at the ends). Through ``worker.measure``, the builder's copy in
-    place of the case.
+    place of the case, on the reference and on the lane's backend.
 
     Slow: it propagates a copy of a registered benchmark case (testing.md)."""
     from benchmarks.worker import measure  # noqa: PLC0415
+
+    from solprop.driver.routes.crystal import native_refusal  # noqa: PLC0415
+    from solprop.exceptions import DriverError  # noqa: PLC0415
 
     runs, _, closed = _watched_worker(monkeypatch)
     copy = builders.crystal
@@ -698,7 +719,21 @@ def test_a_crystal_case_s_warm_up_accepts_a_step(name, monkeypatch):
             case, SMALL_COPY, node_chunk, backend=backend
         ),
     )
-    record = measure(configuration(name), 1, None)
+    configured = CASES[name].configuration("default", 1, backend)
+    grid, *_, settings = crystal_inputs(name, SMALL_COPY, backend=backend)
+    refusal = native_refusal(settings, grid)
+    # Native refuses the low-storage march on the crystal route by name; when it runs
+    # it, the refusal is None here and the case runs below. Delete this block then.
+    if refusal is not None:
+        assert name.endswith("_ls")
+        assert refusal.startswith(
+            "backend='native' does not yet run the crystal route with the "
+            "low-storage march"
+        )
+        with pytest.raises(DriverError, match="does not yet run the crystal route"):
+            measure(configured, 1, None)
+        return
+    record = measure(configured, 1, None)
     warm = closed[0]
     assert warm.attempts - warm.rejected >= 1
     level = crystal_boundaries(name)["mask_warning"]
@@ -726,10 +761,13 @@ def test_a_native_plan_of_the_crystal_set_leaves_the_envelope_case_out():
     ]
     reference, none = plan_rows(cases, ("default",), "1", 1, backend="numpy_ref")
     assert (len(reference), none) == (17, [])
-    mixed, _ = plan_rows(
-        cases, ("default",), "1", 1, backend="numpy_ref", arms=("native",)
-    )
+    mixed, _ = plan_rows(cases, ("default",), "1", 1, arms=("numpy_ref", "native"))
     assert len(mixed) == 16
+    # Both arms overridden to the reference: --backend, native by default, is no arm.
+    overridden, none = plan_rows(
+        cases, ("default",), "1", 1, arms=("numpy_ref", "numpy_ref")
+    )
+    assert (len(overridden), none) == (17, [])
     assert [name for name, case in CASES.items() if case.backends is not None] == [
         "crystal_line_envelope_rk"
     ]

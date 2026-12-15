@@ -399,8 +399,8 @@ Each case is built whole for the backend `--backend` names; `ab --length` is ref
 since construction builds the branch tables for the whole length. The envelope case
 declares `numpy_ref` as its only backend (`Case.backends`), since native builds no
 envelope grid: a native plan of the set leaves it out and lists it as "not run on the
-native backend", without a failed row, and so does an A/B with a native arm. The
-reference runs it:
+native backend", without a failed row, and so does an A/B with an arm on native
+(after `--baseline-backend` and `--candidate-backend`). The reference runs it:
 
 ```sh
 uv run python -m benchmarks track --set sep8 --threads 1,production --production 16 \
@@ -408,11 +408,24 @@ uv run python -m benchmarks track --set sep8 --threads 1,production --production
 uv run python -m benchmarks track --case crystal_line_envelope_rk --backend numpy_ref
 ```
 
+`track` calibrates first at its default level, `thorough`, unless `--calibrate` names
+another; `ab` at `standard`. Keep the level the same across rows that are compared.
+`ab --out` names a directory, which must be new or empty.
+
+What a row times follows from the cases' planes. The worker's untimed warm-up runs to
+the session's first yield at or past 2 % of the length: for the `bare` and `default`
+cases (and the envelope case), whose only planes are the launch and the end, that is
+one whole run; for the `planes` and `all` cases, one step. On a host, a low-storage
+row's timed run includes one build of its propagator table: the ten equal steps share
+one table, and each repeat restarts the backend and builds it again.
+
 `benchmarks.builders.crystal_inputs(name, size, node_chunk)` returns a case's grids,
 medium, launch and settings without building a table. `size=(nodes, bins)` builds a
 copy at another size (the plane's nodes a square; the bins one more than a power of
 two), with a launch budget for the few nodes of a small copy, and `node_chunk` forces
-the backend's node chunk through the execution options, for a measurement's sweep.
+the backend's node chunk through the execution options, for a measurement's sweep. A
+sweep of the registered case passes `node_chunk` without `size`: any `size`, even the
+registered one, takes the copy's launch budget, and the run is then not the case's.
 The registered sizes are never built by a test: `tests/test_benchmark_cases.py` reads
 their inputs, and its small copies have nine nodes and 65 bins.
 

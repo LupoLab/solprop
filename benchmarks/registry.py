@@ -5,9 +5,10 @@
 """Declare immutable benchmark workloads without importing their builders.
 
 Every case is a complete guide run with its interface's default integrator and
-tolerances (SEP 37), a fixed noise seed (the N = 3 soliton runs noiseless) and the
-native backend unless asked otherwise (SEP 38). The ``tracking`` set is what
-``python -m benchmarks track`` times by default; every other case runs only when named.
+tolerances (SEP 37; the ``sep8`` crystal cases fix theirs), a fixed noise seed (the
+N = 3 soliton runs noiseless) and the native backend unless asked otherwise (SEP 38).
+The ``tracking`` set is what ``python -m benchmarks track`` times by default; every
+other case runs only when named.
 The ``sep47`` set is SEP 47 section 7.2's matrix of short windows: each case holds the
 events it measures (periodic rows, snapshots, repeated inputs, saved or field-free
 planes, a wide coupled flow) and finishes in seconds. The ``sep8`` set is SEP 8

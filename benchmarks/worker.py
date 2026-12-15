@@ -373,7 +373,7 @@ def _run_options(simulation: Any) -> dict[str, Any]:
     A crystal run's mask-share warning level (SEP 8 section 5.6); empty on any other
     route, and on a build from before the crystal route.
     """
-    crystal = getattr(simulation, "_crystal", None)
+    crystal = getattr(simulation, "crystal", None)
     if crystal is None:
         return {}
     from solprop.driver.routes.crystal import run_options  # noqa: PLC0415

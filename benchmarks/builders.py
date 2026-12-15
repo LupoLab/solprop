@@ -5,8 +5,9 @@
 """Build declared cases after the worker has configured its scientific runtimes.
 
 Each case is the interface call a user would write: no tolerance or integrator is
-passed where the interface has a default (SEP 37), and every noisy launch fixes
-:data:`~benchmarks.registry.SEED`. No gallery or test module executes here, and
+passed where the interface has a default (SEP 37), except in SEP 8's crystal cases,
+which fix their schedule and integrator to time one march each; every noisy launch
+fixes :data:`~benchmarks.registry.SEED`. No gallery or test module executes here, and
 no warning filter hides model warnings.
 """
 
