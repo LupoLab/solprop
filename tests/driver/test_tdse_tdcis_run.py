@@ -24,7 +24,7 @@ from tests.bounds import departure
 from tests.hacc_cases import alpha_law, argon_response, cubic_current, install, plain
 from tests.march_bounds import ENVELOPE_FACTOR, TIGHTER, assert_in_envelope
 
-from solprop.constants import EPS0
+from solprop.constants import E_CHARGE, EPS0, HBAR, C
 from solprop.driver import Simulation
 from solprop.exceptions import (
     DriverError,
@@ -149,6 +149,14 @@ def test_an_argon_run_warns_at_the_tdcis_polarisability_and_propagates(fake, pol
     source = plain(output.metadata.backend.settings)["tdse_source"]
     assert source["gated"] is True
     assert source["steady_current_certificate"] <= source["certificate_limit"]
+    # The band rule's record: no drive band, so the atom is driven to the top of
+    # the frequency window, 1.1 times the frequency of the 400 nm limit (3.41 eV).
+    rule = source["band_rule"]
+    assert rule["reach_of"] == "frequency_window" and rule["kept"] is True
+    assert rule["first_line"] == 11.94 * E_CHARGE and rule["margin"] == E_CHARGE
+    assert rule["drive_reach"] == pytest.approx(
+        1.1 * 2 * np.pi * HBAR * C / 400e-9, rel=1e-12
+    )
     fields = output.fields(convention="fft")
     assert np.all(np.isfinite(fields)) and output.n_saved > 1
 

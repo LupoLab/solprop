@@ -512,6 +512,8 @@ def test_t7_a_resolved_taper_is_certified_in_the_metadata():
         backend.close()
     certificate = record["steady_current_certificate"]
     assert certificate <= STEADY_CURRENT_CERTIFICATE_LIMIT
+    # The band rule is argon TDCIS's alone: no other model records it.
+    assert "band_rule" not in record
     # It never enters the descriptor or its identity.
     assert "certificate" not in case.descriptor.configuration_json
     assert "certificate" not in json.dumps(

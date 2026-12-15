@@ -165,7 +165,7 @@ frozen and carries a stable identity digest of its resolved fields.
 | `TDSECalibration` | the evidence: identity, matching basis identity, wavelength domain, source, and `status="research"` with its limitations or `"qualified"` with an uncertainty |
 | `TDSESampling` | a power-of-two refinement of the fine time lattice for the atomic drive |
 | `TDSEAtomicWindow` | the driven interval and its taper |
-| `TDSEConsistency` | the haCC check's bounds and its `enforce` switch |
+| `TDSEConsistency` | the haCC check's bounds, its `enforce` switch and argon's `band_rule` switch |
 | `TDSEExecution` | the atomic resources: `device` (`"cpu"`, `"cuda"` or `"hip"`, matching the installed build, with no fallback), `memory_limit`, `max_batch_rows`, `max_atomic_calls`, `complement` and, for haCC, the setup cache directory `hacc_cache` |
 
 Execution resources are not part of the scientific identity. With the provider installed,
@@ -467,6 +467,19 @@ Give an argon TDCIS run a [drive band](#the-drive-band) that stops below the mod
 first line and a short-wavelength limit of 125 nm or longer. Without a drive band, use
 a limit of 137 nm or longer; a 125 nm limit runs, with steps about half as long.
 
+solprop enforces part of this, the band rule: the atom must not be driven within 1 eV
+of the model's first line. The line is at 11.94 eV with the measured hole energies
+(`thresholds="experimental_holes"`) and at 12.21 eV with the Hartree-Fock ones
+(`TDCIS_FIRST_LINE`). The atom is driven up to the stop of the drive band, or, without
+a band, up to the top of the grid's frequency window, 1.1 times the highest frequency
+of the grid. A run that breaks the rule is refused when it is set up, with a
+`TranslationError` that names both energies and a drive band that keeps the rule. So
+without a band the short-wavelength limit must be 124.7 nm or longer (125 nm in round
+numbers), and with a band its stop wavelength must be 113.4 nm or longer. The rule
+holds for every Kerr policy. `TDSEConsistency(band_rule=False)` admits such a run with
+a `TDSEConsistencyWarning`, for a study of the line; it does not change the run's
+identity.
+
 TDCIS argon has its first bound line at 11.94 eV (the 4s ¹P level; argon's is at
 11.83 eV), and the remainder rings there for as long as the atomic window lasts.
 With the cubic replacement, field content near that line puts the model's third
@@ -764,7 +777,8 @@ against an exact solution.
   polarisability 18% above argon's. With the cubic
   replacement its source is not the model's response for drive content within about
   1 eV of the model's first line: use a drive band and a short-wavelength limit of
-  125 nm or longer ([above](#argon-tdcis)).
+  125 nm or longer ([above](#argon-tdcis)). A run that drives the atom closer to the
+  line is refused for every policy unless `TDSEConsistency(band_rule=False)`.
 - **Scope.** Helium, and argon at research status, one scalar HE₁₁ mode on the uncoupled modal capillary route,
   `numpy_ref` and the native CPU build (a native GPU build refuses it by name). Double ionisation, ionic
   channels beyond $n=2$, ion motion, collisions, recombination and space charge are

@@ -77,6 +77,7 @@ __all__ = [
     "TDSEDescriptor",
     "TDSEPurpose",
     "TDSEResult",
+    "band_rule_record",
     "drive_band_weight",
     "lattice_times",
     "refine_response_grid",
@@ -931,30 +932,71 @@ def _tenth_above(wavelength: float) -> float:
     return math.ceil(wavelength * 1e10) / 1e10
 
 
+def band_rule_record(
+    response: TDSEGasResponse, window_foot: float
+) -> dict[str, object] | None:
+    """Return how an argon TDCIS response stands against the band rule (SEP 56).
+
+    The atom is driven up to the stop of the drive band, or up to the foot of the
+    frequency window when the response has no band. The rule asks that this photon
+    energy lie at least ``TDCIS_LINE_MARGIN`` below the model's first line.
+
+    Parameters
+    ----------
+    response : TDSEGasResponse
+        A validated response.
+    window_foot : float
+        The upper edge of the grid's apodised frequency window in rad/s, where the
+        spectral collar reaches zero.
+
+    Returns
+    -------
+    dict or None
+        ``first_line``, ``margin`` and ``drive_reach`` in J, ``reach_of``
+        (``"drive_band"`` or ``"frequency_window"``) and ``kept``; None for a model
+        the rule does not apply to.
+    """
+    basis = response.basis
+    if not isinstance(basis, TDCISBasis):
+        return None
+    band = response.drive_band
+    if band is None:
+        reach, reach_of = HBAR * window_foot, "frequency_window"
+    else:
+        reach = 2 * math.pi * HBAR * C / band.stop_wavelength
+        reach_of = "drive_band"
+    return {
+        "first_line": basis.first_line,
+        "margin": TDCIS_LINE_MARGIN,
+        "drive_reach": reach,
+        "reach_of": reach_of,
+        "kept": reach <= basis.first_line - TDCIS_LINE_MARGIN,
+    }
+
+
 def _check_band_rule(response: TDSEGasResponse, window_foot: float) -> None:
     """Keep the drive of an argon TDCIS atom below the model's first line (SEP 56).
 
-    The atom is driven up to the stop of the drive band, or up to the foot of the
-    frequency window when the response has no band. That photon energy must lie at
-    least ``TDCIS_LINE_MARGIN`` below the model's first line, for every Kerr policy.
-    A response that breaks the rule is refused; with
-    ``TDSEConsistency(band_rule=False)`` it is admitted with a warning.
+    The rule of :func:`band_rule_record`, for every Kerr policy. A response that
+    breaks it is refused; with ``TDSEConsistency(band_rule=False)`` it is admitted
+    with a warning.
 
     - ``window_foot``: the upper edge of the grid's apodised frequency window in
       rad/s, where the spectral collar reaches zero.
     """
+    record = band_rule_record(response, window_foot)
+    if record is None or record["kept"]:
+        return
     basis = response.basis
-    if not isinstance(basis, TDCISBasis):
-        return
-    band = response.drive_band
-    if band is None:
-        reach, what = HBAR * window_foot, "the foot of the frequency window"
-    else:
-        reach = 2 * math.pi * HBAR * C / band.stop_wavelength
-        what = "the stop of the drive band"
+    assert isinstance(basis, TDCISBasis)
+    reach = record["drive_reach"]
+    assert isinstance(reach, float)
+    what = (
+        "the stop of the drive band"
+        if record["reach_of"] == "drive_band"
+        else "the foot of the frequency window"
+    )
     limit = basis.first_line - TDCIS_LINE_MARGIN
-    if reach <= limit:
-        return
     # Wavelengths rounded up to a tenth of a nanometre, so that the band the message
     # names keeps the rule as printed. The roll-off is 0.9 eV wide, as in the runs
     # of SEP 56.

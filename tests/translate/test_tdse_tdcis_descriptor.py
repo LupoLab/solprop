@@ -7,6 +7,7 @@
 import dataclasses
 import hashlib
 import json
+import math
 import warnings
 
 import numpy as np
@@ -14,7 +15,7 @@ import pytest
 from tests.hacc_cases import argon_response, hacc_response, tiny_argon_basis
 
 from solprop.capabilities import RULES
-from solprop.constants import E_CHARGE, EPS0, C
+from solprop.constants import E_CHARGE, EPS0, HBAR, C
 from solprop.driver import Simulation
 from solprop.exceptions import (
     MaterialRangeWarning,
@@ -36,6 +37,7 @@ from solprop.translate.routes import tdse_descriptor
 from solprop.translate.tdse import (
     DESCRIPTOR_SCHEMA,
     TDSEDescriptor,
+    band_rule_record,
     drive_band_weight,
 )
 
@@ -408,3 +410,37 @@ def test_the_band_rule_uses_the_line_of_the_thresholds_option():
 
 def test_the_band_rule_is_argons_alone():
     TDSEDescriptor.from_response(hacc_response(), _reaching(100e-9))
+    assert band_rule_record(hacc_response(), _reaching(100e-9).omega_max_window) is None
+
+
+def test_the_band_rule_s_record_gives_both_energies_and_the_outcome():
+    line, margin = TDCIS_FIRST_LINE["experimental_holes"], TDCIS_LINE_MARGIN
+    # Without a band the atom is driven to the top of the frequency window, 1.1
+    # times the grid's highest frequency: 10.91 eV for 125 nm, 11.37 eV for 120 nm.
+    for short, kept in ((125e-9, True), (120e-9, False)):
+        grid = _reaching(short)
+        record = band_rule_record(argon_response(), grid.omega_max_window)
+        assert record is not None
+        assert record == {
+            "first_line": line,
+            "margin": margin,
+            "drive_reach": HBAR * grid.omega_max_window,
+            "reach_of": "frequency_window",
+            "kept": kept,
+        }
+        assert record["drive_reach"] == pytest.approx(
+            1.1 * 2 * math.pi * HBAR * C / short, rel=1e-12
+        )
+    # With a band the grid no longer matters: the reach is the band's stop.
+    band = TDSEDriveBand(137e-9, 124.5e-9)
+    banded = band_rule_record(
+        argon_response(drive_band=band), _reaching(100e-9).omega_max_window
+    )
+    assert banded is not None
+    assert banded["reach_of"] == "drive_band" and banded["kept"] is True
+    assert banded["drive_reach"] == 2 * math.pi * HBAR * C / 124.5e-9
+    # The override does not enter the record: a rule not kept says it was used.
+    study = argon_response(consistency=TDSEConsistency(band_rule=False))
+    assert band_rule_record(study, _reaching(120e-9).omega_max_window) == (
+        band_rule_record(argon_response(), _reaching(120e-9).omega_max_window)
+    )
