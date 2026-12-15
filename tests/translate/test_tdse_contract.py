@@ -212,6 +212,17 @@ def test_results_own_every_array_and_keep_unscaled_sources():
     assert native.third_order_current is None
     compact = _result(third_order_dipole=None)
     assert compact.third_order_dipole is None
+    # The escaped norm is optional and owned like the currents (SEP 60).
+    assert result.escaped_norm is None
+    norm = np.linspace(-1e-13, 1e-3, 12).reshape(3, 4)
+    escaped = _result(escaped_norm=norm)
+    norm[:] = -99
+    assert escaped.escaped_norm is not None
+    assert_array_equal(
+        escaped.escaped_norm, np.linspace(-1e-13, 1e-3, 12).reshape(3, 4)
+    )
+    assert escaped.escaped_norm.flags.owndata
+    assert not escaped.escaped_norm.flags.writeable
 
 
 def test_result_refuses_invalid_rows_shapes_missing_orders_and_nonfinite_values():
@@ -229,6 +240,10 @@ def test_result_refuses_invalid_rows_shapes_missing_orders_and_nonfinite_values(
         _result(shadow_orders=(1,), third_order_current=None)
     with pytest.raises(BackendError, match="nonfinite"):
         _result(total_current=np.full((3, 4), np.nan))
+    with pytest.raises(BackendError, match="escaped_norm must be float64 with shape"):
+        _result(escaped_norm=np.zeros((3, 3)))
+    with pytest.raises(BackendError, match="escaped_norm contains nonfinite"):
+        _result(escaped_norm=np.full((3, 4), np.inf))
     with pytest.raises(BackendError, match="identities"):
         _result(input_identity="")
 

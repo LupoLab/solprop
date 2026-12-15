@@ -24,6 +24,7 @@ from solprop.grid import FieldGrid
 from solprop.nonlinear.tdse import TDSEAtomicWindow
 from solprop.translate.tdse import (
     CONTINUATION_RECORD,
+    CONTINUATION_WEIGHT_ERROR,
     TDSEDescriptor,
     lattice_times,
     resolve_atomic_window,
@@ -202,6 +203,18 @@ def test_continuation_weight_completes_the_squared_gate(duration, taper):
     assert_array_equal(weight[after], collar[after])
     # The weight rises monotonically through the trailing taper.
     assert np.all(np.diff(weight[inside]) >= 0)
+    # On the lattice refined twofold the even samples are the fine lattice's.
+    refined = descriptor.continuation_weight(2)
+    assert refined is not None and refined.shape == (2 * _GRID.n_to,)
+    assert not refined.flags.writeable
+    assert_array_equal(refined[0::2], weight)
+    assert np.all((refined >= 0) & (refined <= 1))
+    # Its rounding bound covers the samples after the plateau and no others.
+    bound = descriptor.continuation_weight_error()
+    assert bound is not None and not bound.flags.writeable
+    late = times > descriptor.atomic_window.gate[2]
+    assert np.all(bound[late] == CONTINUATION_WEIGHT_ERROR)
+    assert np.all(bound[~late] == 0) and np.all(weight[~late] == 0)
 
 
 def test_the_continuation_is_recorded_and_enters_the_identity():
@@ -221,6 +234,7 @@ def test_the_continuation_is_recorded_and_enters_the_identity():
     )
     for one in (held, full):
         assert one.continuation == "none" and one.continuation_weight() is None
+        assert one.continuation_weight_error() is None
     # The identity is stable: the same declaration resolves to the same descriptor.
     assert TDSEDescriptor.from_response(_continued(), _GRID).identity == (
         continued.identity

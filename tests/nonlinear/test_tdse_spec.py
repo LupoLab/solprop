@@ -629,8 +629,13 @@ def test_atomic_window_defaults_and_normalisation():
 
 @pytest.mark.parametrize("value", ["hold", "", 1, True, b"none"])
 def test_atomic_window_refuses_an_unknown_continuation(value):
-    with pytest.raises((MaterialError, TypeCheckError), match="continuation"):
+    with pytest.raises(TypeCheckError):
         TDSEAtomicWindow(60e-15, continuation=value)
+    # The record's own check, for a caller without runtime type checking.
+    record = TDSEAtomicWindow(60e-15)
+    object.__setattr__(record, "continuation", value)
+    with pytest.raises(MaterialError, match="continuation must be"):
+        record.__post_init__()
 
 
 def test_the_continuation_resolves_to_the_held_source_for_every_model(response):
