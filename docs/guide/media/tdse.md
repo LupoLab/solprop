@@ -132,6 +132,62 @@ the run's execution metadata, and the last-evaluation diagnostic
 (`metadata()["tdse_last_evaluation"]`) reports the norms of the truncating source, the
 edge term and the corrected source, with their rounding floors.
 
+### Continuing the freed-electron current
+
+The held source keeps the current constant after the window. Electrons that left the
+atom inside the window are still in the field after it, and the field goes on
+accelerating them: with $n$ the escaped norm per atom, their current changes at the
+rate $(e^2/m_e)\,n\,E$. The held source drops that.
+`TDSEAtomicWindow(..., continuation="escaped_electrons")` adds it:
+
+$$
+\hat S_{\rm c}(\omega)=\hat S_{\rm ef}(\omega)
++\frac{e^2}{m_e}\,\frac{\mathcal F[\,c\,\bar n\,E_d\,](\omega)}{i\omega},\qquad
+c(t)=g_L(t)\,\bigl(1-g(t)^2\bigr)\,\Theta(t-t_m).
+$$
+
+- $E_d$ is the field that drove the atom, inside the drive band when one is set and
+  before the window's gate.
+- $\bar n$ is the escaped norm the provider returns with its current: the norm beyond
+  the sphere outside which its total current treats the electrons as free (the closure
+  sphere of haCC and TDCIS, the box of the SAE model). After the window's last sample
+  it is held at its value there. It is used as returned, never clipped or rescaled.
+- $g$ is the window's gate and $g_L$ the grid's temporal collar; $t_m$ is the centre of
+  the window's plateau. The atom is driven by $gE_d$ and its current is gated by $g$, so
+  the gated current carries the share $g^2$ of this acceleration and the term carries
+  the rest: nothing on the plateau, a rising share through the trailing taper, all of
+  it after the window, until the grid's own collar ends it.
+
+The term is the current of free charges, the plasma response of the
+[primer](../../primer/ionisation.md) with the atom's own escaped norm in place of a
+rate model's ionised fraction. It rests on three assumptions: no electron escapes or
+returns after the window; the ion's pull on the escaped electrons is neglected, as it
+is by the provider beyond its closure sphere; and the bound electrons after the window
+respond as the Kerr policy and the linear index say. With no escaped norm the source is
+the held source exactly, and for an atom whose only response is the escaped current of
+a norm that has settled before the plateau ends, the source no longer depends on the
+window.
+
+The setting is recorded with every windowed response. `continuation=None`, the default,
+resolves when the response is declared, to `"none"` (the held source) for every model
+at present. The continued source is opt-in and unqualified: it has been checked against
+manufactured responses only, on both backends, and against no atomic calculation yet.
+It needs a provider that returns the escaped norm, which no released provider does; a
+run with another provider stops at its first evaluation with a `BackendError`. It is
+refused by name for a coupled-channel model in the velocity gauge or with a gauge
+radius too small for the provider's closure, and for a window that does not lie inside
+the plateau of the grid's temporal collar.
+
+The last-evaluation diagnostic gains a `continuation` entry beside `edge`. By band it
+holds the term's norm with its rounding floor, its size relative to the whole source,
+and an alias diagnostic: the term from the lattice against the term from a lattice
+refined twofold. Per node it holds what the assumptions rest on: the escaped norm at
+the window's last sample; `norm_rise`, the share of that norm that arrived through the
+trailing taper, when the electrons were still leaving; `late_field_peak`, the largest
+field after the plateau over the largest on it; and `late_field_energy`, the share of
+the field's energy after the window. A large value of any of the three says that the
+window ends too early for the term to be trusted.
+
 ### The weak-field consistency check
 
 Because nothing rescales the haCC current, every haCC configuration is checked against
@@ -164,7 +220,7 @@ frozen and carries a stable identity digest of its resolved fields.
 | `TDCISBasis` | the argon TDCIS hole energies, radial axis, angular limit of the active electron, exterior scaling, gauge radius, spectral cut and RK4 step ceiling |
 | `TDSECalibration` | the evidence: identity, matching basis identity, wavelength domain, source, and `status="research"` with its limitations or `"qualified"` with an uncertainty |
 | `TDSESampling` | a power-of-two refinement of the fine time lattice for the atomic drive |
-| `TDSEAtomicWindow` | the driven interval and its taper |
+| `TDSEAtomicWindow` | the driven interval, its taper and the `continuation` of the source after it |
 | `TDSEConsistency` | the haCC check's bounds and its `enforce` switch |
 | `TDSEExecution` | the atomic resources: `device` (`"cpu"`, `"cuda"` or `"hip"`, matching the installed build, with no fallback), `memory_limit`, `max_batch_rows`, `max_atomic_calls`, `complement` and, for haCC, the setup cache directory `hacc_cache` |
 
@@ -703,10 +759,17 @@ accounting. Its layout (schema `TDSE_ARCHIVE_SCHEMA`):
     chunk_NNN/                          one provider call
       drive                             the exact float64 field passed, V/m
       raw                               the returned record, through a versioned serializer
+                                        (with the escaped norm and its radius for a
+                                        continued source)
     exception/                          when the evaluation raised
   trials/trial_NNNNNNNNN                whether an optical trial was accepted or rejected,
                                         appended when the stepper decides
 ```
+
+An evaluation of a [continued source](#continuing-the-freed-electron-current) also
+stores, per node, the escaped norm at the window's last sample, the three diagnostics
+of the term and the provider's bound on its neglected current there
+(`ArchivedEvaluation.continuation`).
 
 Groups are flushed as they complete, so a crash leaves every earlier evaluation
 readable: an evaluation without its `outcome`, or missing a chunk or a dataset, is
@@ -754,7 +817,9 @@ against an exact solution.
   60 fs, the separately driven source differs from a 100 fs one by about 1.2% over the
   band, 3–4.5% above 900 nm and 0.4% over 90–200 nm; use
   `TDSEAtomicWindow(duration=100e-15)` where the near infrared matters. The SAE
-  record's history sensitivity is larger (above).
+  record's history sensitivity is larger (above). The
+  [continued source](#continuing-the-freed-electron-current) addresses this loss and
+  is not yet qualified.
 - **The SAE scale** is empirical and sampled at three wavelengths; the ultraviolet
   references and the higher-order scaling are extrapolated, and the radial lattice and
   exterior scaling are unqualified.

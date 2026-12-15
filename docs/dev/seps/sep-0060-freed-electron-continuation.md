@@ -728,7 +728,128 @@ host module, so every phase covers both.
 
 ## Part II — Implementation record
 
-No phase has started.
+### Phase 1 — The term (opt-in)
+
+- **Scope:** phase 1 of §11, 2026-12-15. Implemented by Claude Fable 5.2 for
+  John Travers on the branch `feature/sep-0060-freed-electron-continuation`, which
+  starts from the branch of SEP 56's pull request
+  ([#986](https://github.com/LupoLab/solprop/pull/986)) as Q5 decided.
+- **Delivered:**
+  - Declaration: `src/solprop/nonlinear/tdse.py` (`TDSEAtomicWindow.continuation`,
+    its resolution per model when the response is declared, and the refusal of a
+    coupled-channel model in the velocity gauge).
+  - Translation: `src/solprop/translate/tdse.py` (descriptor schema version 7, the
+    recorded definition of the term `CONTINUATION_RECORD`, the refusal of a window
+    outside the collar's plateau, `TDSEDescriptor.continuation_weight` on the
+    lattice and on the lattice refined twofold, its rounding bound
+    `CONTINUATION_WEIGHT_ERROR`, and `TDSEResult.escaped_norm`);
+    `src/solprop/translate/tdse_source.py` (`continuation_node_record`: $n(t_w)$ and
+    $D_1$ to $D_3$).
+  - Source: `src/solprop/backends/tdse_source.py` (`atomic_continuation_source`, the
+    third array of the projection, its rounding bound, the alias diagnostic and the
+    `continuation` entry of the last-evaluation record), with its two callers,
+    `src/solprop/backends/numpy_ref/source.py` and
+    `native/src/solprop_native/_host_source.py`. No native code changed.
+  - Binding: `src/solprop/driver/tdse.py` (the escaped norm read from each record,
+    its checks, the refusal of a basis without the closure, one more history in the
+    memory estimate, and the bound at $t_w$ in the call's record).
+  - Archive: `src/solprop/output/tdse_archive.py` (version 2 of each record
+    serializer, with `escaped_norm` and `escaped_radius`, used for a continued
+    source; the per-node record of each evaluation and
+    `ArchivedEvaluation.continuation`).
+  - Tests: `tests/backends/test_tdse_continuation.py` (T1, T2 and T4 to T8) and
+    `tests/driver/test_tdse_continuation_binding.py` (new);
+    `tests/translate/test_tdse_window.py` (T3, the record and the refusals);
+    `tests/nonlinear/test_tdse_spec.py`; `tests/backends/test_tdse_native.py`
+    (parity); `tests/driver/test_tdse_gated_derivative_run.py` (record, resume and
+    identity); `tests/output/test_tdse_archive.py`; the fake providers; and the
+    tests that pin identities or name the schema version.
+  - Pages: `docs/guide/media/tdse.md` (the subsection "Continuing the freed-electron
+    current", the record table, the archive and the limitations item),
+    `docs/guide/results/resuming.md`, `docs/guide/results/output.md`,
+    `docs/dev/kernel-contract.md`, and two changelog fragments.
+- **Deviations from the proposal:**
+  - *The collar rule applies to a continued source only.* Section 5 words the new
+    `TranslationError` for every window. As implemented a window of a held source
+    is admitted as before, because the rule exists for the term (section 4.3) and
+    applying it to the hold would refuse configurations that run today.
+  - *A provider without the norm is refused at its first evaluation.* Section 5
+    places that refusal where the plans are built. The manufactured providers of
+    this phase declare no capability, so the binding finds the missing field when it
+    reads the first record, and the call is charged as a contract failure. Phase 2
+    raises the minimum provider version, which moves the refusal to preparation. The
+    refusal of a gauge too small for the closure is made where the plans are built,
+    as proposed.
+  - *The norm's allowance is a constant.* Section 5 bounds the norm by "the number
+    of active electrons plus $\delta$, with $\delta$ the provider's stated norm
+    rounding". The provider states no such figure, and each of the three models has
+    one active electron. The binding admits $[-10^{-9},\,1+10^{-9}]$
+    (`ESCAPED_NORM_ROUNDING`), four orders above the rounding seen on the provider's
+    models (a few $10^{-13}$ at the first sample) and five below the norms the term
+    is used with. The radius must be a positive finite length.
+  - *The archive's file schema does not rise.* Section 9 says it does. The new
+    fields are in version 2 of each record serializer, which a file names per
+    record, and that version is written only for a continued source, so the files
+    of every other run are unchanged and the tag `solprop.tdse-archive.v1` stays.
+    The single-active-electron model's full record stores the norm and its radius
+    already (`outside` and the plasma's `radius`), keeps its serializer, and is read
+    from there.
+  - *The tolerance of T2 is twice the rounding budget plus the alias diagnostic.*
+    Section 7.1 names the rounding budget. The manufactured current is itself the
+    result of a discrete antiderivative and a transform, so the comparison carries
+    two budgets, and the two sources sample the gates differently, which the alias
+    diagnostic measures. The measured differences are five orders below that
+    tolerance (below).
+  - *Documentation.* Section 8 lists the primer's sentence and the limitation's
+    measured figures; section 11 assigns the manual to Phase 3, and both wait for
+    the measurements of Phase 2.
+  - *Size.* About 890 lines in the package with their docstrings and 1,500 of
+    tests, against the 350 and 500 estimated in section 6. The archive, the binding's
+    checks and the diagnostics account for the difference.
+- **Corrections to Part I**, which stands as accepted:
+  - Section 4.3 says that A2 neglects the ion's pull "as in the provider's closure".
+    The provider's closure keeps the Coulomb force on the norm between its closure
+    sphere and the box radius and neglects the nuclear force only beyond the box
+    radius. After the window the term neglects it on all of the norm beyond the
+    closure sphere. A2 is therefore the stronger assumption; section 4.5 already
+    lists the ion's pull as an omission.
+- **Verification** (on an Apple M-series laptop; `numpy_ref` and the native CPU
+  build):
+  - *P1 (T1).* With a zero norm the source is bitwise the held source and the term's
+    arrays are exact zeros.
+  - *P2 (T2).* For windows of 30, 40 and 50 fs the continued source of a settled
+    norm agrees with the windowless source to $1.9\times10^{-16}$,
+    $1.8\times10^{-16}$ and $2.1\times10^{-16}$ of its norm, where the tolerance is
+    about $10^{-12}$. The term is 0.84, 0.75 and 0.66 of that source, and the held
+    source alone differs from it by those fractions.
+  - *T3.* The weight is zero to the plateau's end, $1-g^2$ through the trailing
+    taper and the collar after the window, for four windows.
+  - *P3 (T4).* Linear in the norm and in the field within the summed budgets; the
+    density and the remainder scale enter once.
+  - *P4 (T5, T6).* A constant norm gives the plasma susceptibility at the carrier
+    within the budget, a quarter cycle behind the field; the term agrees with the
+    rate route's held Drude current of a frozen fraction within the budget and that
+    route's quadrature error.
+  - *Rounding and alias (T7).* The weight's error against extended precision is
+    under one unit of machine epsilon, against the bound of eight. The budget bounds
+    the term at every checked bin for both transform sizes. With a 1 fs taper the
+    alias diagnostic is $1.7\times10^{-6}$, $2.7\times10^{-8}$ and
+    $5.9\times10^{-11}$ of the term at refinements of two, four and eight: faster
+    than fourth order.
+  - *A1 (T8).* A norm still rising at the window's end leaves the missing rate and
+    nothing else, within the budget, and $D_1$ to $D_3$ report it.
+  - *Binding and archive (section 7.2).* The norm reaches the source unchanged for
+    the coupled-channel and single-active-electron records, compact and full; eleven
+    malformed or missing cases are refused and charged; rounding outside $[0,1]$ is
+    kept as returned; the archive round-trips the norm, its radius and the per-node
+    record; a run saves, resumes and refuses to resume under the other setting; the
+    identities of the two settings differ.
+  - *Parity (section 7.2).* The startup source of a continued, windowed run is
+    bitwise the same on both backends. Over eight steps their fields agree within
+    the summation bound of the held run's test ($128\,\varepsilon$), and the term
+    moves that field by $5.9\times10^{-8}$, two million times the bound.
+  - *Not verified in this phase:* anything against an atomic calculation. Every
+    norm above is manufactured. The criteria of section 7.3 are Phase 2's.
 
 ## Part III — History
 
