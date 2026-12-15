@@ -75,8 +75,9 @@ from backends.crystal_cases import (
     crystal_case,
 )
 from bounds import EPS, gamma
+from builders import load_reference
 from parity_ladder import Built
-from sessions.runs import Records, run, to_planes
+from sessions.runs import Records, load_native, native_trial, run, to_planes
 from solprop.backends import rk_core
 from solprop.backends.numpy_ref import NumpyRefBackend
 from solprop.backends.numpy_ref.engines import NumpyRungeKutta
@@ -1107,6 +1108,128 @@ every attempt, the witness among them, so it separates the weights from both
 alternatives by more than :data:`WEIGHT_MARGIN` there. On the split row the first
 differing attempt alone would not: there (attempt 1) the departure from the uniform
 march is 2.67e-3 against a tolerance of 9.10e-4."""
+
+
+# -- the weighted norm of one attempt --------------------------------------------------
+#
+# The adaptive march's comparison above carries its premises at the bound of the build
+# it runs on; at a device's rounding envelope they fail on the weighted rows (the step
+# and norm estimates leave first order, the landing's clearance falls under two), so a
+# device build compares less: the weighted error norm of one attempt from the entrance,
+# over the row's first step, without any decision of the controller. The norm separates
+# the weights from the unweighted and the uniform controller, on the same attempt, by
+# more than ``WEIGHT_MARGIN`` times the two norms' bounds together, a premise checked at
+# the bound of the build.
+
+
+def first_attempt(built: Built) -> Trial:
+    """Return the reference's first attempt of the row, scored by its own controller.
+
+    One trial from the masked launch at the entrance over the stepper's first step
+    ``dz_init``, as the march's first attempt takes it; the state, the end and the
+    stages kept for the norm's bound (:func:`weighted_norm_bound`).
+    """
+    problem, request = built.problem, built.run_request
+    launch = parity_ladder.masked_launch(problem)
+    z, dz = float(problem.initial.z), float(request.stepper.dz_init)
+    backend = parity_ladder._backend(NumpyRefBackend, built)  # pyright: ignore[reportPrivateUsage]
+    try:
+        load_reference(backend, launch)
+        engine = backend._runge_kutta(backend.workspace)  # pyright: ignore[reportPrivateUsage]
+        norm = float(engine.trial(z, dz))
+        stages = [np.array(stage) for stage in engine.stages]
+        return Trial(
+            z, dz, norm, np.array(launch), np.array(engine.trial_state), stages
+        )
+    finally:
+        backend.close()
+
+
+def native_first_norm(native_class: type, built: Built) -> float:
+    """Return native's weighted error norm of the row's first attempt.
+
+    Native's trial from the masked launch over ``dz_init`` (``sessions.runs.
+    native_trial``), its scale ``rtol w_b max(|y|, |y'|) + atol`` from the trial's
+    own partials (the controller's ``scale``, as native's march forms it), and the
+    norm over the masked samples reduced by native's weighted error kernel
+    (``_testing.weighted_error``): on a device build, by the device.
+    """
+    from solprop_native._core import (  # noqa: PLC0415  # pyright: ignore[reportMissingImports, reportMissingModuleSource]
+        _testing,
+    )
+
+    problem, request = built.problem, built.run_request
+    controller = request.stepper.controller
+    assert controller.weights is not None
+    native = native_class(problem, request, grid=built.grid, options=built.options)
+    try:
+        load_native(native, parity_ladder.masked_launch(problem))
+        partials = native_trial(
+            native, float(problem.initial.z), float(request.stepper.dz_init)
+        )
+        old = math.sqrt(float(np.sum(partials[0])))
+        new = math.sqrt(float(np.sum(partials[1])))
+        scale = np.ascontiguousarray(controller.scale(old, new), dtype=np.float64)
+        squares = _testing.weighted_error(native._workspace, scale)  # pyright: ignore[reportPrivateUsage]
+        return math.sqrt(float(np.sum(squares)))
+    finally:
+        native.close()
+
+
+def first_norm_premises(built: Built) -> dict[str, float]:
+    """Return how far the first attempt's weighted norm is from each alternative's.
+
+    For the unweighted and the uniform controller (:func:`unweighted_controller`,
+    :func:`uniform_controller`), the reference's norm of the same attempt, and the
+    ratio of the two norms' gap to their bounds together (:func:`weighted_norm_bound`
+    of each at ``field_bound(1)``, the build's): a backend that ignored the weights,
+    or made them uniform, would score within its own bound of the other norm, so
+    farther than the weighted norm's bound from the reference's when the ratio is
+    over one. The premise asks more than :data:`WEIGHT_MARGIN`.
+    """
+    bound = crystal_rows.field_bound(1, built)
+    weighted = first_attempt(built)
+    weighted_bound = weighted_norm_bound(built, weighted, bound)
+    found: dict[str, float] = {}
+    for name, controller in (
+        ("unweighted", unweighted_controller()),
+        ("uniform", uniform_controller()),
+    ):
+        other_built = with_controller(built, controller)
+        other = first_attempt(other_built)
+        other_bound = weighted_norm_bound(other_built, other, bound)
+        found[name] = _ratio(
+            abs(weighted.norm - other.norm), weighted_bound + other_bound
+        )
+    return found
+
+
+def check_first_norm(
+    row: WeightedRow, native_class: type, record_property: Callable[[str, Any], None]
+) -> float:
+    """Assert native's weighted norm of the row's first attempt is the reference's.
+
+    Within :func:`weighted_norm_bound` at ``field_bound(1)`` of the build (on a device
+    build, the device's envelope), premised on :func:`first_norm_premises` over
+    :data:`WEIGHT_MARGIN` for both alternatives. Records the premises, the norms'
+    gap and bound, and ``worst ratio``; returns the ratio.
+    """
+    built = row.build()
+    assert built.run_request.stepper.controller.weights is not None
+    premises = first_norm_premises(built)
+    for name, value in premises.items():
+        record_property(f"{name} gap in bounds", value)
+    assert all(value > WEIGHT_MARGIN for value in premises.values()), premises
+    reference = first_attempt(built)
+    bound = weighted_norm_bound(built, reference, crystal_rows.field_bound(1, built))
+    ours = native_first_norm(native_class, built)
+    departure = abs(ours - reference.norm)
+    ratio = _ratio(departure, bound)
+    record_property("norm measured", departure / reference.norm)
+    record_property("norm bound", bound / reference.norm)
+    record_property("worst ratio", ratio)
+    assert math.isfinite(ours) and departure <= bound, (ours, reference.norm, bound)
+    return ratio
 
 
 def recomputed_start_powers(built: Built, whole: PlaneRun) -> tuple[float, float]:

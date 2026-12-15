@@ -40,6 +40,8 @@ from backends import test_native_crystal_absorber as absorber
 from backends.crystal_cases import GRID, LENGTH, make_crystal_simulation
 from backends.crystal_low_storage_rows import low_storage_of
 from backends.test_native_crystal_absorber import check_adaptive_march
+from backends.test_native_crystal_gpu import device_control_rows
+from capability_routes import control_id
 from parity_ladder import Built
 from sessions.runs import load_native, native_trial, pin_plans, run
 from solprop.backends.numpy_ref import NumpyRefBackend
@@ -95,6 +97,24 @@ def _witness_ratio(
 
 # Each weighted row's march against the reference's is a control row of the parity
 # catalogue (tests/backends/test_parity_catalogue.py).
+
+
+@pytest.mark.medium
+@pytest.mark.parametrize(
+    "row",
+    [
+        pytest.param(row, id=control_id(row))
+        for row in device_control_rows()
+        if isinstance(row, control.WeightedRow)
+    ],
+)
+def test_the_weighted_norm_of_a_first_attempt_is_the_reference_s(row, record_property):
+    """The device's comparison of a weighted row, on this build: native's error norm
+    of one attempt from the entrance over the first step, reduced by its weighted
+    error kernel, is the reference's within the norm's bound, premised on its distance
+    from the unweighted and the uniform controller's norms
+    (``crystal_control_rows.check_first_norm``), on the rows a device runs it on."""
+    control.check_first_norm(row, NativeBackend, record_property)
 
 
 @pytest.mark.medium

@@ -39,11 +39,14 @@ through ``solprop_native._device.device_node_chunk``, as native's metadata must 
 (the plane wave has one node, so its rows' automatic chunk is that node). The fixture
 asserts that the build is a device one and sees a device.
 
-The control rows (``capability_routes.control_rows``) run too: each weighted row's
-adaptive march, attempt for attempt within the march check's tolerances (the weighted
-norm's reduction on the device), and each resumed row continued on the device from
-the reference's saved field and account record. The set of rows run here is the
-catalogue's crystal rows and control rows exactly
+The control rows (``capability_routes.control_rows``) run too, each premise evaluated
+at the device's bound: each resumed row continued on the device from the reference's
+saved field and account record, and on each weighted row the error norm of one attempt
+from the entrance, reduced on the device (the adaptive march itself is compared on a
+CPU build: at the device's envelope its premises fail, and two correct builds may take
+different decisions). A row whose premise does not hold at the device's bound is not
+run here and says why (:data:`DEVICE_EXCLUDED`). The set of rows run here is the
+catalogue's crystal rows and control rows less exactly those
 (``test_the_device_rows_are_the_catalogue_s_crystal_rows``), the automatic-chunk rows
 beside them.
 
@@ -109,10 +112,6 @@ from solprop_native._core import (  # noqa: E402  # pyright: ignore[reportMissin
     _testing,
 )
 
-from backends.test_native_crystal_absorber import (  # noqa: E402
-    check_adaptive_march,
-)
-
 
 def _automatic_built(
     build: Callable[[CrystalVariant], Built], case: CrystalVariant
@@ -144,13 +143,45 @@ def catalogue_rows() -> tuple[Row, ...]:
 
 
 def device_control_rows() -> tuple[Any, ...]:
-    """Return the control rows run here: the weighted rows, then the resumed rows."""
-    return (*control.weighted_rows(), *control.resumed_rows())
+    """Return the control rows run here: the weighted rows, then the resumed rows,
+    each but those :data:`DEVICE_EXCLUDED` names."""
+    return tuple(
+        row
+        for row in (*control.weighted_rows(), *control.resumed_rows())
+        if capability_routes.control_id(row) not in DEVICE_EXCLUDED
+    )
 
 
-DEVICE_EXCLUDED: dict[str, str] = {}
-"""Crystal rows of the catalogue a device build does not run, each with its reason:
-none."""
+DEVICE_EXCLUDED: dict[str, str] = {
+    "crystal cutoff line temporal split resumed": (
+        "at the device's rounding envelope the split's mask removal at the resume "
+        "plane is 47 account bounds, under the 100 the premise asks, so the account's "
+        "comparison would detect nothing; the record's restore is host code, which the "
+        "row holds on a CPU build"
+    ),
+    "crystal cutoff cartesian temporal split resumed": (
+        "at the device's rounding envelope the split's mask removal at the resume "
+        "plane is 32 account bounds, under the 100 the premise asks, so the account's "
+        "comparison would detect nothing; the record's restore is host code, which the "
+        "row holds on a CPU build"
+    ),
+    "crystal line temporal in-stage weighted": (
+        "at the device's rounding envelope the first attempt's weighted norm is 1.0 "
+        "times the two norms' bounds from the unweighted controller's, under the 10 "
+        "the premise asks, so dropped weights would pass; the adaptive march's "
+        "premises fail there too, and the march is compared on a CPU build"
+    ),
+    "crystal line temporal split weighted account": (
+        "at the device's rounding envelope the first attempt's weighted norm is 0.13 "
+        "times the two norms' bounds from the uniform controller's, under the 10 the "
+        "premise asks, so uniform weights would pass; the adaptive march's premises "
+        "fail there too, and the march is compared on a CPU build"
+    ),
+}
+"""Crystal rows a device build does not run, by id, each with its reason: the premise
+a row's comparison needs, evaluated at the device's bound (``bounds.ladder_bound``'s
+envelope), does not hold there. Every catalogue row runs; of the control rows, two
+resumed and two weighted rows do not."""
 
 
 def _variant_build(
@@ -281,73 +312,52 @@ def test_every_rung_agrees_with_the_reference_on_a_device(
 
 def test_the_device_rows_are_the_catalogue_s_crystal_rows() -> None:
     """The rows this module runs on a device are every crystal row of the catalogue
-    and every control row (``capability_routes.crystal_row_ids``), by id, none left
-    out (:data:`DEVICE_EXCLUDED` is empty) and none of its own but the automatic-chunk
-    rows, each the twin of a catalogue row. Needs no device: it compares two sets."""
-    assert DEVICE_EXCLUDED == {}
+    and every control row (``capability_routes.crystal_row_ids``), by id, but exactly
+    those :data:`DEVICE_EXCLUDED` names, each with its reason, and none of its own but
+    the automatic-chunk rows, each the twin of a catalogue row. Needs no device: it
+    compares sets."""
     rows = {row.id for row in catalogue_rows()}
     controls = {capability_routes.control_id(row) for row in device_control_rows()}
+    excluded = set(DEVICE_EXCLUDED)
+    assert all(DEVICE_EXCLUDED.values())
     assert len(rows) == len(catalogue_rows())
     assert not rows & controls
-    assert rows | controls == capability_routes.crystal_row_ids()
+    assert not (rows | controls) & excluded
+    assert excluded <= capability_routes.crystal_row_ids()
+    assert rows | controls == capability_routes.crystal_row_ids() - excluded
     automatic = {row.id for row in device_rows()} - rows
     assert automatic == {f"{twin} automatic chunk" for twin in AUTOMATIC_TWINS}
     assert set(AUTOMATIC_TWINS) <= rows
 
 
-def _collected(
-    record_property: Callable[[str, object], None],
-) -> tuple[Callable[[str, object], None], dict[str, object]]:
-    """Return a property recorder that also keeps what it records, and the kept."""
-    kept: dict[str, object] = {}
-
-    def record(name: str, value: object) -> None:
-        kept[name] = value
-        record_property(name, value)
-
-    return record, kept
-
-
-WEIGHTED_RATIOS = (
-    "step gap in bounds",
-    "norm gap in bounds",
-    "landing norm gap in bounds",
-)
-"""The march check's departures in their tolerances, as it records them."""
-
-
 @pytest.mark.parametrize(
     "row",
     [
         pytest.param(row, id=capability_routes.control_id(row))
-        for row in control.weighted_rows()
+        for row in device_control_rows()
+        if isinstance(row, control.WeightedRow)
     ],
 )
-def test_every_weighted_row_agrees_with_the_reference_on_a_device(
+def test_the_weighted_norm_of_a_first_attempt_is_the_reference_s_on_a_device(
     row: control.WeightedRow, crystal_on_device: None, record_property
 ) -> None:
-    """Each weighted row's adaptive march on the device is the reference's: the same
-    acceptances, each attempt's step and norm within the march check's tolerances,
-    the end within ``field_bound(attempts)``, the bounds and premises the check
-    derives on this build (``check_adaptive_march``). The weighted norm is reduced
-    on the device. Its worst departure in its tolerance is ``worst ratio``."""
+    """Each weighted row's error norm of one attempt from the entrance over its first
+    step, reduced on the device, is the reference's within the norm's bound at the
+    device's envelope (``crystal_control_rows.check_first_norm``), premised on its
+    distance from the unweighted and the uniform controller's norms of the attempt.
+    No decision of the controller is compared: at the device's envelope the adaptive
+    march's premises do not hold, and two correct builds may decide differently."""
     del crystal_on_device
-    built = row.build()
-    assert built.run_request.stepper.controller.weights is not None
-    record, kept = _collected(record_property)
-    check_adaptive_march(built.problem, built.run_request, record, grid=built.grid)
-    ratios = [float(kept[name]) for name in WEIGHTED_RATIOS if name in kept]  # pyright: ignore[reportArgumentType]
-    ratios.append(float(kept["measured"]) / float(kept["bound"]))  # pyright: ignore[reportArgumentType]
-    worst = max(ratios)
-    print(f"{capability_routes.control_id(row)} | worst ratio {worst:.3e}")  # noqa: T201
-    record_property("worst ratio", worst)
+    ratio = control.check_first_norm(row, solprop_native.NativeBackend, record_property)
+    print(f"{capability_routes.control_id(row)} | worst ratio {ratio:.3e}")  # noqa: T201
 
 
 @pytest.mark.parametrize(
     "row",
     [
         pytest.param(row, id=capability_routes.control_id(row))
-        for row in control.resumed_rows()
+        for row in device_control_rows()
+        if isinstance(row, control.ResumedRow)
     ],
 )
 def test_every_resumed_row_continues_the_reference_s_run_on_a_device(
