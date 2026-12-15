@@ -44,14 +44,16 @@ together and a change of signal frequency leaves the mismatch unchanged to first
 order. The idler leaves the signal at an angle that changes with its wavelength:
 :math:`\beta(\lambda)` from momentum conservation across the line.
 
-**The tensor is a model.** The nonlinear tensor is the development **model tensor
+**The tensor is a model.** The nonlinear tensor is a **model tensor for illustration
 (d22 = 1 pm/V, d21 = d16 = -d22)**, not BBO's measured coefficients, so every gain
 here is this model's: the bandwidths and the angles come from optmat's BBO indices,
 the size of the gain from the model tensor and the pump intensity chosen,
-100 GW/cm². Scale the intensity, or enter a measured tensor from its cited source,
-for real work. The
-thresholds, the controller's tolerance and the mask-warning level are illustrative
-values for this example, not recommendations.
+100 GW/cm². That intensity is used only because the illustrative tensor is weak: the
+gain coefficient scales as :math:`\Gamma \propto d_\text{eff}\sqrt{I_p}`, so a tensor
+:math:`k` times stronger reaches the same gain at :math:`I_p/k^2`. Enter a measured
+tensor from its cited source for real work. The thresholds, the controller's
+tolerance and the mask-warning level are illustrative values for this example, not
+recommendations.
 
 **What this example does not show.** The route carries no noise, so there is no
 superfluorescence or parametric generation from vacuum. The run's energy is not an
@@ -60,22 +62,25 @@ route's thresholds were measured on a collinear amplifier among other cases, not
 this one. The pump is flat-topped in space and time, so that the seed meets one
 intensity and the gain can be compared with the plane-wave estimate; under a Gaussian
 pump the seed meets less than the peak intensity. The line has no :math:`y`:
-diffraction and walk-off act in the noncollinear plane only.
+diffraction and walk-off act in the noncollinear plane only. The medium has no Kerr
+term and the route models no multiphoton absorption; at 100 GW/cm² neither would be
+negligible in a real crystal. The signal's own second harmonic, phase-matched inside
+the gain band in this geometry (below), lies outside the grid's band.
 
-The two runs take about six minutes on the native backend, which the settings choose
+The two runs take about seven minutes on the native backend, which the settings choose
 by default (on an 18-core arm64 CPU). The reference backend runs them too, with
 ``backend="numpy_ref"`` added to ``settings`` below; its step on this grid took about
 8.5 times as long, so expect about 45 minutes (an estimate from that step time; the
 whole example has not been run on it).
 
-.. GENERATED FROM PYTHON SOURCE LINES 58-62
+.. GENERATED FROM PYTHON SOURCE LINES 63-67
 
 The crystal and its angles
 --------------------------
 optmat's BBO index for each ray and the model tensor in the contracted (Voigt) form
 of the principal frame, in m/V, as the SHG tutorial declares it.
 
-.. GENERATED FROM PYTHON SOURCE LINES 62-126
+.. GENERATED FROM PYTHON SOURCE LINES 67-131
 
 .. code-block:: Python
 
@@ -103,7 +108,7 @@ of the principal frame, in m/V, as the SHG tutorial declares it.
     from solprop.driver.routes.crystal import cutoff_fraction_for_angle
     from solprop.grid import FieldGrid, LineGrid
     from solprop.physdata.glasses import OptmatGlass
-    from solprop.processing.crystal import branch_amplitudes
+    from solprop.processing.crystal import branch_amplitudes, crystal_statistic
     from solprop.pulses import GaussianPulse, SpatialPulse
     from solprop.stats import StatsSpec
     from solprop.stepper import PIController, band_weights
@@ -150,7 +155,7 @@ of the principal frame, in m/V, as the SHG tutorial declares it.
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 127-136
+.. GENERATED FROM PYTHON SOURCE LINES 132-141
 
 The angles. The pump travels along laboratory :math:`z`; the signal at the internal
 angle :math:`\alpha` from it, the idler at :math:`\beta` on the other side, with
@@ -162,7 +167,7 @@ ordinary index alone, and the axial phase match
 :math:`\theta` of the pump's wave normal from the optic axis. All angles are inside
 the crystal.
 
-.. GENERATED FROM PYTHON SOURCE LINES 136-191
+.. GENERATED FROM PYTHON SOURCE LINES 141-196
 
 .. code-block:: Python
 
@@ -236,7 +241,61 @@ the crystal.
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 192-212
+.. GENERATED FROM PYTHON SOURCE LINES 197-207
+
+Which side of the pump. The laboratory :math:`x` axis lies in the plane of the
+pump's wave normal and the optic axis (:math:`\phi = 90°`), and the optic axis leans
+towards :math:`-x`; the pump's energy walks off away from it, towards :math:`+x`.
+The seed is tilted towards :math:`+x`, on the walk-off side, so that it travels with
+the pump's energy (walk-off compensation): its wave normal lies at
+:math:`\theta + \alpha` from the optic axis, and the idler's on the optic axis's side.
+In this geometry the signal's own type I second harmonic (o + o → e) is
+phase-matched inside the gain band. Its harmonic lies above the grid's active band
+(printed below), so this run cannot show it; with the seed on the other side of the
+pump, at :math:`\theta - \alpha`, the match falls outside the seed's band.
+
+.. GENERATED FROM PYTHON SOURCE LINES 207-230
+
+.. code-block:: Python
+
+
+
+    def harmonic_match(theta_signal):
+        """Return the wavelength whose o + o -> e harmonic is matched at theta_signal, m."""
+        return brentq(
+            lambda wavelength_s: (
+                pump_wavenumber(4 * math.pi * C / wavelength_s, theta_signal)
+                - 2 * wavenumber(ordinary, 2 * math.pi * C / wavelength_s)
+            ),
+            450e-9,
+            1000e-9,
+        )
+
+
+    for side, theta_signal in (
+        ("walk-off side", theta_noncollinear + alpha),
+        ("other side", theta_noncollinear - alpha),
+    ):
+        print(
+            f"signal on the {side}, {math.degrees(theta_signal):.2f} deg from the axis: "
+            f"its second harmonic is matched at {harmonic_match(theta_signal) * 1e9:.0f} nm"
+        )
+
+
+
+
+
+.. rst-class:: sphx-glr-script-out
+
+ .. code-block:: none
+
+    signal on the walk-off side, 35.36 deg from the axis: its second harmonic is matched at 670 nm
+    signal on the other side, 27.69 deg from the axis: its second harmonic is matched at 845 nm
+
+
+
+
+.. GENERATED FROM PYTHON SOURCE LINES 231-257
 
 The runs
 --------
@@ -255,11 +314,17 @@ reaches the crystal about 0.1 ps early or late at the seed's 1/e² half-width; t
 pump's flat top holds that too. The seed's weak band is held to the controller's
 tolerance by per-bin weights (:doc:`/guide/free-space/crystals`, error control).
 
-The grid's active band reaches to about 4.4 µm, where BBO's index falls; the
-degeneracy cone must stay clear of the optic axis, so the cutoff fraction is set
-for a cone of 25.5°, which holds the idler's angles and clears the axis in both cuts.
+The grid's active band reaches to 3.98 µm (printed below), and BBO's ordinary index
+falls towards that end (1.57 there against 1.64 at 2 µm). The cone of admitted wave
+normals must stay clear of the optic axis, and the least forward index sets the
+narrowest cone the cutoff fraction can give, so the window is about 2° wide: the
+cutoff fraction is set for a cone of 25.5°, which holds the idler's angles and
+clears the axis in both cuts. ``product_margin`` is 0.66, just under its 2/3
+ceiling, so that the short-wavelength edge of the tilted seed lies inside the
+product box. 100 GW/cm² is at the top of the range of intensities at which the
+controller's tolerance was measured, and that was on a second-harmonic case.
 
-.. GENERATED FROM PYTHON SOURCE LINES 212-281
+.. GENERATED FROM PYTHON SOURCE LINES 257-331
 
 .. code-block:: Python
 
@@ -275,6 +340,11 @@ for a cone of 25.5°, which holds the idler's angles and clears the axis in both
 
     grid = FieldGrid.from_limits(length, pump_wavelength, (385e-9, 2.0e-6), 1.2e-12)
     space = LineGrid(1.1e-3, 1920)
+    low, high = grid.active_band
+    print(
+        f"active band {2 * math.pi * C / high * 1e9:.1f} nm to "
+        f"{2 * math.pi * C / low * 1e6:.2f} um"
+    )
     weights = band_weights(grid, [(450e-9, 790e-9), (810e-9, 2.0e-6)], 1e-3)  # illustrative
     settings = SimulationSettings(
         controller=PIController(rtol=1e-6, atol=0.0, weights=weights),  # illustrative
@@ -336,15 +406,21 @@ for a cone of 25.5°, which holds the idler's angles and clears the axis in both
 
 
 
+.. rst-class:: sphx-glr-script-out
+
+ .. code-block:: none
+
+    active band 350.2 nm to 3.98 um
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 282-284
+
+.. GENERATED FROM PYTHON SOURCE LINES 332-334
 
 The noncollinear run's construction report: the cone, the optic axis's clearance
 and the launch's removed share.
 
-.. GENERATED FROM PYTHON SOURCE LINES 284-286
+.. GENERATED FROM PYTHON SOURCE LINES 334-336
 
 .. code-block:: Python
 
@@ -408,7 +484,42 @@ and the launch's removed share.
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 287-295
+.. GENERATED FROM PYTHON SOURCE LINES 337-340
+
+The route's own checks at the exit: the in-band off-mask ratio of the nonlinear
+polarisation, against the warning level of 1e-3 (no warning was logged), and the
+change of the total energy over the crystal, which the run does not hold exactly.
+
+.. GENERATED FROM PYTHON SOURCE LINES 340-351
+
+.. code-block:: Python
+
+    for name, output in (
+        ("noncollinear", noncollinear_output),
+        ("collinear", collinear_output),
+    ):
+        _, shares = crystal_statistic(output, "mask_shares")
+        _, total = crystal_statistic(output, "energy")
+        print(
+            f"{name}: off-mask ratio {shares[-1, 2]:.2g}; energy change "
+            f"{total[-1] / total[0] - 1:.1g}"
+        )
+
+
+
+
+
+.. rst-class:: sphx-glr-script-out
+
+ .. code-block:: none
+
+    noncollinear: off-mask ratio 0.00027; energy change -5e-14
+    collinear: off-mask ratio 1.7e-24; energy change -7e-15
+
+
+
+
+.. GENERATED FROM PYTHON SOURCE LINES 352-360
 
 Gain spectra
 ------------
@@ -419,7 +530,7 @@ bins uniform in :math:`\omega`. The gain is its ratio at the exit to the entranc
 frequency by frequency, so the Jacobian to a wavelength axis cancels in it; the
 seed's spectrum below is plotted per unit frequency against wavelength, without it.
 
-.. GENERATED FROM PYTHON SOURCE LINES 295-316
+.. GENERATED FROM PYTHON SOURCE LINES 360-381
 
 .. code-block:: Python
 
@@ -451,7 +562,7 @@ seed's spectrum below is plotted per unit frequency against wavelength, without 
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 317-328
+.. GENERATED FROM PYTHON SOURCE LINES 382-398
 
 The plane-wave estimate. For a constant pump of peak axial flux :math:`I_p` the
 signal's small-signal gain is :math:`1 + (\Gamma/g)^2\sinh^2(gL)`, with
@@ -461,11 +572,16 @@ is :math:`\cosh^2(\Gamma L)` where :math:`\Delta k = 0`.
 :math:`\mathcal C` is the tensor contracted with the three waves' equal-flux fields
 (:func:`~solprop.crystal.limits.branch_coupling`), which reduces to
 :math:`d_\text{eff}/\sqrt{n_pn_sn_i}` in an isotropic medium; it is taken here from
-the crystal's eigenmodes at each wave's transverse wavenumber, and it contains the
-pump field's tilt by its walk-off. The mismatch :math:`\Delta k` is the axial one at
-fixed :math:`\alpha`, from the same indices.
+the crystal's eigenmodes at each wave's transverse wavenumber. These are Eqs. (9a),
+(10) and (11) of Cerullo and De Silvestri with :math:`d_\text{eff}^2/(n_pn_sn_i)`
+replaced by :math:`\mathcal C^2`. For this tensor at :math:`\phi = 90°`
+(:math:`d_{31} = 0`), :math:`d_\text{eff} = d_{22}\cos(\theta + \rho)`, with
+:math:`\rho` the pump's walk-off; :math:`\mathcal C` also holds the difference
+between the axial flux and the flux along the ray, and the tilt of the
+noncollinear waves. The mismatch :math:`\Delta k` is the axial one at fixed
+:math:`\alpha`, from the same indices.
 
-.. GENERATED FROM PYTHON SOURCE LINES 328-415
+.. GENERATED FROM PYTHON SOURCE LINES 398-486
 
 .. code-block:: Python
 
@@ -551,9 +667,10 @@ fixed :math:`\alpha`, from the same indices.
     gain_band = wavelength[visible][
         gains["noncollinear"] > 0.5 * gains["noncollinear"].max()
     ]
+    peak = wavelength[visible][np.argmax(gains["noncollinear"])]
     print(
         f"noncollinear gain above half its peak from {gain_band.min() * 1e9:.0f} to "
-        f"{gain_band.max() * 1e9:.0f} nm"
+        f"{gain_band.max() * 1e9:.0f} nm, peak at {peak * 1e9:.0f} nm"
     )
 
 
@@ -566,20 +683,22 @@ fixed :math:`\alpha`, from the same indices.
 
     noncollinear: gain at 600.1 nm 33.8, plane-wave estimate 35.2 (coupling 0.3837 pm/V)
     collinear: gain at 600.1 nm 42.2, plane-wave estimate 42.7 (coupling 0.3989 pm/V)
-    noncollinear gain above half its peak from 550 to 712 nm
+    noncollinear gain above half its peak from 550 to 712 nm, peak at 660 nm
 
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 416-421
+.. GENERATED FROM PYTHON SOURCE LINES 487-494
 
 The runs' gains lie a little below the plane-wave estimates (printed above), which
 hold a constant pump over a constant seed for the whole length; the shape of the
 noncollinear band follows its estimate's. In the line the idler leaves the
 noncollinear signal sideways, at :math:`\Omega`, and the pump's flat top is not
-flat at its edges.
+flat at its edges. The noncollinear gain peaks near 660 nm rather than at the
+600 nm it was matched at: :math:`\Gamma^2 \propto \omega_s\omega_i` grows towards
+degeneracy (800 nm) while the mismatch stays small across the band.
 
-.. GENERATED FROM PYTHON SOURCE LINES 421-439
+.. GENERATED FROM PYTHON SOURCE LINES 494-512
 
 .. code-block:: Python
 
@@ -613,7 +732,7 @@ flat at its edges.
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 440-450
+.. GENERATED FROM PYTHON SOURCE LINES 513-523
 
 The idler's angular dispersion
 ------------------------------
@@ -626,7 +745,7 @@ the angle momentum conservation across the line predicts at fixed
 :math:`\alpha`, :math:`-\arcsin(k_s\sin\alpha/k_i)` (dashed), which turns by
 several degrees over its band.
 
-.. GENERATED FROM PYTHON SOURCE LINES 450-490
+.. GENERATED FROM PYTHON SOURCE LINES 523-563
 
 .. code-block:: Python
 
@@ -688,12 +807,12 @@ several degrees over its band.
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 491-493
+.. GENERATED FROM PYTHON SOURCE LINES 564-566
 
 Runtime
 -------
 
-.. GENERATED FROM PYTHON SOURCE LINES 493-496
+.. GENERATED FROM PYTHON SOURCE LINES 566-569
 
 .. code-block:: Python
 
@@ -708,12 +827,12 @@ Runtime
 
  .. code-block:: none
 
-    418 s for both runs; backend native
+    374 s for both runs; backend native
 
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 497-504
+.. GENERATED FROM PYTHON SOURCE LINES 570-577
 
 Related reading
 ---------------
@@ -726,7 +845,7 @@ measurement of the walk-off. The model and its derivations are
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (7 minutes 0.250 seconds)
+   **Total running time of the script:** (6 minutes 15.440 seconds)
 
 
 .. _sphx_glr_download_auto_examples_crystals_plot_00_noncollinear_opa.py:

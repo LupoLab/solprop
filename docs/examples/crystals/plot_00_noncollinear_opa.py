@@ -29,14 +29,16 @@ together and a change of signal frequency leaves the mismatch unchanged to first
 order. The idler leaves the signal at an angle that changes with its wavelength:
 :math:`\beta(\lambda)` from momentum conservation across the line.
 
-**The tensor is a model.** The nonlinear tensor is the development **model tensor
+**The tensor is a model.** The nonlinear tensor is a **model tensor for illustration
 (d22 = 1 pm/V, d21 = d16 = -d22)**, not BBO's measured coefficients, so every gain
 here is this model's: the bandwidths and the angles come from optmat's BBO indices,
 the size of the gain from the model tensor and the pump intensity chosen,
-100 GW/cm². Scale the intensity, or enter a measured tensor from its cited source,
-for real work. The
-thresholds, the controller's tolerance and the mask-warning level are illustrative
-values for this example, not recommendations.
+100 GW/cm². That intensity is used only because the illustrative tensor is weak: the
+gain coefficient scales as :math:`\Gamma \propto d_\text{eff}\sqrt{I_p}`, so a tensor
+:math:`k` times stronger reaches the same gain at :math:`I_p/k^2`. Enter a measured
+tensor from its cited source for real work. The thresholds, the controller's
+tolerance and the mask-warning level are illustrative values for this example, not
+recommendations.
 
 **What this example does not show.** The route carries no noise, so there is no
 superfluorescence or parametric generation from vacuum. The run's energy is not an
@@ -45,9 +47,12 @@ route's thresholds were measured on a collinear amplifier among other cases, not
 this one. The pump is flat-topped in space and time, so that the seed meets one
 intensity and the gain can be compared with the plane-wave estimate; under a Gaussian
 pump the seed meets less than the peak intensity. The line has no :math:`y`:
-diffraction and walk-off act in the noncollinear plane only.
+diffraction and walk-off act in the noncollinear plane only. The medium has no Kerr
+term and the route models no multiphoton absorption; at 100 GW/cm² neither would be
+negligible in a real crystal. The signal's own second harmonic, phase-matched inside
+the gain band in this geometry (below), lies outside the grid's band.
 
-The two runs take about six minutes on the native backend, which the settings choose
+The two runs take about seven minutes on the native backend, which the settings choose
 by default (on an 18-core arm64 CPU). The reference backend runs them too, with
 ``backend="numpy_ref"`` added to ``settings`` below; its step on this grid took about
 8.5 times as long, so expect about 45 minutes (an estimate from that step time; the
@@ -83,7 +88,7 @@ from solprop.driver import Simulation, SimulationSettings
 from solprop.driver.routes.crystal import cutoff_fraction_for_angle
 from solprop.grid import FieldGrid, LineGrid
 from solprop.physdata.glasses import OptmatGlass
-from solprop.processing.crystal import branch_amplitudes
+from solprop.processing.crystal import branch_amplitudes, crystal_statistic
 from solprop.pulses import GaussianPulse, SpatialPulse
 from solprop.stats import StatsSpec
 from solprop.stepper import PIController, band_weights
@@ -189,6 +194,40 @@ print(
 )
 
 # %%
+# Which side of the pump. The laboratory :math:`x` axis lies in the plane of the
+# pump's wave normal and the optic axis (:math:`\phi = 90°`), and the optic axis leans
+# towards :math:`-x`; the pump's energy walks off away from it, towards :math:`+x`.
+# The seed is tilted towards :math:`+x`, on the walk-off side, so that it travels with
+# the pump's energy (walk-off compensation): its wave normal lies at
+# :math:`\theta + \alpha` from the optic axis, and the idler's on the optic axis's side.
+# In this geometry the signal's own type I second harmonic (o + o → e) is
+# phase-matched inside the gain band. Its harmonic lies above the grid's active band
+# (printed below), so this run cannot show it; with the seed on the other side of the
+# pump, at :math:`\theta - \alpha`, the match falls outside the seed's band.
+
+
+def harmonic_match(theta_signal):
+    """Return the wavelength whose o + o -> e harmonic is matched at theta_signal, m."""
+    return brentq(
+        lambda wavelength_s: (
+            pump_wavenumber(4 * math.pi * C / wavelength_s, theta_signal)
+            - 2 * wavenumber(ordinary, 2 * math.pi * C / wavelength_s)
+        ),
+        450e-9,
+        1000e-9,
+    )
+
+
+for side, theta_signal in (
+    ("walk-off side", theta_noncollinear + alpha),
+    ("other side", theta_noncollinear - alpha),
+):
+    print(
+        f"signal on the {side}, {math.degrees(theta_signal):.2f} deg from the axis: "
+        f"its second harmonic is matched at {harmonic_match(theta_signal) * 1e9:.0f} nm"
+    )
+
+# %%
 # The runs
 # --------
 # One line, 2.2 mm wide in 1920 columns (1.15 µm spacing), so that the signal's
@@ -206,9 +245,15 @@ print(
 # pump's flat top holds that too. The seed's weak band is held to the controller's
 # tolerance by per-bin weights (:doc:`/guide/free-space/crystals`, error control).
 #
-# The grid's active band reaches to about 4.4 µm, where BBO's index falls; the
-# degeneracy cone must stay clear of the optic axis, so the cutoff fraction is set
-# for a cone of 25.5°, which holds the idler's angles and clears the axis in both cuts.
+# The grid's active band reaches to 3.98 µm (printed below), and BBO's ordinary index
+# falls towards that end (1.57 there against 1.64 at 2 µm). The cone of admitted wave
+# normals must stay clear of the optic axis, and the least forward index sets the
+# narrowest cone the cutoff fraction can give, so the window is about 2° wide: the
+# cutoff fraction is set for a cone of 25.5°, which holds the idler's angles and
+# clears the axis in both cuts. ``product_margin`` is 0.66, just under its 2/3
+# ceiling, so that the short-wavelength edge of the tilted seed lies inside the
+# product box. 100 GW/cm² is at the top of the range of intensities at which the
+# controller's tolerance was measured, and that was on a second-harmonic case.
 intensity = 1e15  # W/m^2, peak axial flux of the pump
 pump_shape = GaussianPulse(wavelength=pump_wavelength, fwhm=500e-15, m=3, energy=1.0)
 pump_width, pump_order = 700e-6, 4
@@ -221,6 +266,11 @@ seed_energy = 1e-6 * pump_energy
 
 grid = FieldGrid.from_limits(length, pump_wavelength, (385e-9, 2.0e-6), 1.2e-12)
 space = LineGrid(1.1e-3, 1920)
+low, high = grid.active_band
+print(
+    f"active band {2 * math.pi * C / high * 1e9:.1f} nm to "
+    f"{2 * math.pi * C / low * 1e6:.2f} um"
+)
 weights = band_weights(grid, [(450e-9, 790e-9), (810e-9, 2.0e-6)], 1e-3)  # illustrative
 settings = SimulationSettings(
     controller=PIController(rtol=1e-6, atol=0.0, weights=weights),  # illustrative
@@ -284,6 +334,21 @@ elapsed = time.perf_counter() - started
 print(noncollinear.crystal_report())
 
 # %%
+# The route's own checks at the exit: the in-band off-mask ratio of the nonlinear
+# polarisation, against the warning level of 1e-3 (no warning was logged), and the
+# change of the total energy over the crystal, which the run does not hold exactly.
+for name, output in (
+    ("noncollinear", noncollinear_output),
+    ("collinear", collinear_output),
+):
+    _, shares = crystal_statistic(output, "mask_shares")
+    _, total = crystal_statistic(output, "energy")
+    print(
+        f"{name}: off-mask ratio {shares[-1, 2]:.2g}; energy change "
+        f"{total[-1] / total[0] - 1:.1g}"
+    )
+
+# %%
 # Gain spectra
 # ------------
 # The kernel's amplitudes at the entrance and the exit, summed over the columns:
@@ -322,9 +387,14 @@ gains = {
 # :math:`\mathcal C` is the tensor contracted with the three waves' equal-flux fields
 # (:func:`~solprop.crystal.limits.branch_coupling`), which reduces to
 # :math:`d_\text{eff}/\sqrt{n_pn_sn_i}` in an isotropic medium; it is taken here from
-# the crystal's eigenmodes at each wave's transverse wavenumber, and it contains the
-# pump field's tilt by its walk-off. The mismatch :math:`\Delta k` is the axial one at
-# fixed :math:`\alpha`, from the same indices.
+# the crystal's eigenmodes at each wave's transverse wavenumber. These are Eqs. (9a),
+# (10) and (11) of Cerullo and De Silvestri with :math:`d_\text{eff}^2/(n_pn_sn_i)`
+# replaced by :math:`\mathcal C^2`. For this tensor at :math:`\phi = 90°`
+# (:math:`d_{31} = 0`), :math:`d_\text{eff} = d_{22}\cos(\theta + \rho)`, with
+# :math:`\rho` the pump's walk-off; :math:`\mathcal C` also holds the difference
+# between the axial flux and the flux along the ray, and the tilt of the
+# noncollinear waves. The mismatch :math:`\Delta k` is the axial one at fixed
+# :math:`\alpha`, from the same indices.
 
 
 def coupling(theta, tilt, omega_signal):
@@ -407,9 +477,10 @@ for name, angles in cases.items():
 gain_band = wavelength[visible][
     gains["noncollinear"] > 0.5 * gains["noncollinear"].max()
 ]
+peak = wavelength[visible][np.argmax(gains["noncollinear"])]
 print(
     f"noncollinear gain above half its peak from {gain_band.min() * 1e9:.0f} to "
-    f"{gain_band.max() * 1e9:.0f} nm"
+    f"{gain_band.max() * 1e9:.0f} nm, peak at {peak * 1e9:.0f} nm"
 )
 
 # %%
@@ -417,7 +488,9 @@ print(
 # hold a constant pump over a constant seed for the whole length; the shape of the
 # noncollinear band follows its estimate's. In the line the idler leaves the
 # noncollinear signal sideways, at :math:`\Omega`, and the pump's flat top is not
-# flat at its edges.
+# flat at its edges. The noncollinear gain peaks near 660 nm rather than at the
+# 600 nm it was matched at: :math:`\Gamma^2 \propto \omega_s\omega_i` grows towards
+# degeneracy (800 nm) while the mismatch stays small across the band.
 figure, (left, right) = plt.subplots(
     1, 2, figsize=(10, 3.8), gridspec_kw={"width_ratios": (2, 1)}
 )
