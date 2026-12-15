@@ -34,6 +34,17 @@ The premises (:func:`resume_premises`): the resume plane is neither the launch n
 the end; there, every channel the row has holds more than ``parity_ladder.DETECTION``
 of the account's bound; under the split the mask's removal is not zero.
 
+**Planted faults** (:data:`RECORD_FAULTS`, :func:`fault_ratio`): a resume handed a
+record with the account restarted at zero or doubled, its start powers zeroed or
+doubled, the energies of the plane before, or the mask's removal dropped, lands
+outside those bounds by the margin :data:`FAULT_SIGHT` states on an in-stage and a
+split row, or moves nothing where the row cannot see the fault.
+
+**The march check's tolerance** (:func:`step_tolerances`, :func:`weight_departures`):
+the native march check's step tolerance, restated reference-side, beside the weighted
+march's departure from the unweighted and the uniform marches
+(:data:`WEIGHT_DEPARTURES`).
+
 Every run takes its backend class as an argument, so that each comparison can be
 made on any backend against itself.
 """
@@ -42,7 +53,7 @@ import dataclasses
 import functools
 import json
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal, NamedTuple
 
@@ -63,14 +74,19 @@ from backends.crystal_cases import (
     _gaussian_launch,  # pyright: ignore[reportPrivateUsage]
     crystal_case,
 )
-from bounds import gamma
+from bounds import EPS, gamma
 from parity_ladder import Built
 from sessions.runs import Records, run, to_planes
+from solprop.backends import rk_core
+from solprop.backends.numpy_ref import NumpyRefBackend
+from solprop.backends.numpy_ref.engines import NumpyRungeKutta
+from solprop.backends.records import runge_kutta_policy
 from solprop.backends.session import Start
 from solprop.boundaries import SpatialAbsorber, absorber
 from solprop.grid import FreeGrid
 from solprop.stats import StatsSpec
 from solprop.stepper import LowStorageRungeKutta, PIController, band_weights
+from solprop.stepper.schedule import StepTargets, landing
 from solprop.translate.crystal_assembly import assemble_crystal
 from solprop.translate.problem import validate_run
 from solprop.translate.routes import CrystalKind
@@ -183,7 +199,12 @@ def weighted_rows() -> tuple[WeightedRow, ...]:
     Each first step is the one its unweighted march is held from in the absorber
     tests (``L / 30`` in-stage, ``L / 24`` under the split), or ``L`` for the
     collar; each rejects there under the weights (measured: 2, 3 and 1 rejected
-    steps).
+    steps). On the two line rows every rejection is forced by the first step, at
+    the first attempts, and is the same decision under the unweighted and the
+    uniform controllers: ``rejected >= 1`` shows that the rejection path runs under
+    the weights (the proposal after it reads the weighted norm), not that a decision
+    depends on them. What the weights decide is the step sequence
+    (:data:`WEIGHT_DEPARTURES`).
     """
     return (
         WeightedRow(
@@ -224,6 +245,8 @@ class March(NamedTuple):
     """Whether each attempt was accepted."""
     end: np.ndarray
     """The state at the end."""
+    norm: np.ndarray
+    """Every attempt's error norm."""
 
     @property
     def steps(self) -> np.ndarray:
@@ -248,6 +271,7 @@ def march(backend_class: type, built: Built) -> March:
         np.asarray(attempts.dz, dtype=float),
         np.asarray(attempts.accepted, dtype=bool),
         np.asarray(result.fields[-1]),
+        np.asarray(attempts.error_norm, dtype=float),
     )
 
 
@@ -370,6 +394,12 @@ class PlaneRun(NamedTuple):
     ``absorbed_energy``."""
     accepted: int
     """The accepted steps."""
+    start_z: float
+    """The run's start, m: the launch's, or the resume plane's."""
+    start_record: dict[str, Any]
+    """The account record the run reports at its own start (the observation of the
+    plane it starts at, ``plane_index`` -1): zeros at a launch; at a resume, the
+    account the run continues from."""
 
 
 def planes_run(
@@ -388,20 +418,23 @@ def planes_run(
         result = run(backend, built.problem, request, start, between=records)
     finally:
         backend.close()
-    planes = [
+    observed = [
         (event, plane_field, record["absorbed_energy"])
         for (event, plane_field), (_, record) in zip(
             zip(result.observations, result.fields, strict=True),
             records.taken,
             strict=True,
         )
-        if event.plane_index >= 0
     ]
+    planes = [one for one in observed if one[0].plane_index >= 0]
+    ((first, _, start_record),) = [one for one in observed if one[0].plane_index < 0]
     return PlaneRun(
         {event.plane_index: float(event.z) for event, _, _ in planes},
         {event.plane_index: np.asarray(one) for event, one, _ in planes},
         {event.plane_index: dict(record) for event, _, record in planes},
         int(np.count_nonzero(result.joined[0].accepted)),
+        float(first.z),
+        dict(start_record),
     )
 
 
@@ -410,13 +443,19 @@ def unbroken(backend_class: type, built: Built) -> PlaneRun:
     return planes_run(backend_class, built)
 
 
-def resume_start(whole: PlaneRun, plane: int = RESUME_PLANE) -> Start:
+def resume_start(
+    whole: PlaneRun,
+    plane: int = RESUME_PLANE,
+    record: Mapping[str, object] | None = None,
+) -> Start:
     """Return the start of a run resumed at saved plane `plane` of `whole`.
 
     The plane's field, and its account record through JSON, as the run's file holds
-    it; the next plane is the one after it; ``resume=True``.
+    it (or `record` in its place: a planted fault, :func:`tampered_record`); the next
+    plane is the one after it; ``resume=True``.
     """
-    record = json.loads(json.dumps(whole.records[plane]))
+    handed = whole.records[plane] if record is None else record
+    record = json.loads(json.dumps(dict(handed)))
     return Start(
         field=np.array(whole.fields[plane]),
         z=whole.z[plane],
@@ -427,10 +466,17 @@ def resume_start(whole: PlaneRun, plane: int = RESUME_PLANE) -> Start:
 
 
 def resumed(
-    backend_class: type, built: Built, whole: PlaneRun, plane: int = RESUME_PLANE
+    backend_class: type,
+    built: Built,
+    whole: PlaneRun,
+    plane: int = RESUME_PLANE,
+    record: Mapping[str, object] | None = None,
 ) -> PlaneRun:
-    """Return the row's run resumed at `plane` of `whole`, on `backend_class`."""
-    return planes_run(backend_class, built, resume_start(whole, plane))
+    """Return the row's run resumed at `plane` of `whole`, on `backend_class`.
+
+    With `record`, that record is handed on in place of the one `whole` saved.
+    """
+    return planes_run(backend_class, built, resume_start(whole, plane, record))
 
 
 def steps_bound(built: Built) -> float:
@@ -476,32 +522,44 @@ def _ratio(departure: float, bound: float) -> float:
 
 
 def resume_ratios(built: Built, ours: PlaneRun, theirs: PlaneRun) -> dict[str, float]:
-    """Return the worst ratio to its bound at the planes after the resume.
+    """Return the worst ratio to its bound at the resumed start and the planes after.
 
-    ``field``: the peak-normalised departure of `ours` from `theirs` over
-    :func:`steps_bound`; ``account``: the largest of the three energies' departures
-    over :data:`ACCOUNT_RESUME_BOUND`; ``start_powers``: the larger channel's over
-    :func:`start_power_bound` at `theirs`' state. Over every plane `ours` saved, which
-    must be the planes `theirs` saved after the resume, each record written at a
-    plane a step landed on (``interpolated`` exactly ``False``).
+    `ours` is a resumed run, `theirs` the unbroken one. ``field``: the
+    peak-normalised departure of `ours`' saved planes from `theirs` over
+    :func:`steps_bound`. ``account``: the largest of the three energies' departures
+    over :data:`ACCOUNT_RESUME_BOUND`, at `ours`' own start (its start record against
+    `theirs`' record at the resume plane: what the resumed account starts from) and
+    at every later plane. ``start_powers``: the larger channel's departure over
+    :func:`start_power_bound` at `theirs`' state, at the same records. Only the
+    start's comparison holds the restored ``start_powers`` directly: every later
+    plane's powers are recomputed from the state by each step, and see the restored
+    ones only through the first resumed step's trapezoid in the energies. The planes
+    `ours` saved must be the planes `theirs` saved after the resume, each record
+    written at a plane a step landed on (``interpolated`` exactly ``False``).
     """
     planes = sorted(ours.fields)
     assert planes and planes == sorted(theirs.fields)[-len(planes) :]
+    resume = planes[0] - 1
+    assert ours.start_z == theirs.z[resume]
     field_bound = steps_bound(built)
     account = account_resume_bound(built)
     worst = {"field": 0.0, "account": 0.0, "start_powers": 0.0}
+    compared = [(ours.start_record, theirs.records[resume], theirs.fields[resume])]
     for plane in planes:
         assert ours.z[plane] == theirs.z[plane]
-        mine, other = ours.records[plane], theirs.records[plane]
-        assert mine["interpolated"] is False and other["interpolated"] is False
         departure = parity_ladder.peak_departure(
             ours.fields[plane], theirs.fields[plane]
         )
         worst["field"] = max(worst["field"], departure / field_bound)
+        compared.append(
+            (ours.records[plane], theirs.records[plane], theirs.fields[plane])
+        )
+    for mine, other, state in compared:
+        assert mine["interpolated"] is False and other["interpolated"] is False
         for name in RECORD_ENERGIES:
             gap = abs(float(mine[name]) - float(other[name]))
             worst["account"] = max(worst["account"], gap / account)
-        bounds = start_power_bound(built, theirs.fields[plane])
+        bounds = start_power_bound(built, state)
         for channel, bound in enumerate(bounds):
             gap = abs(
                 float(mine["start_powers"][channel])
@@ -516,8 +574,10 @@ def resume_premises(row: ResumedRow, built: Built, whole: PlaneRun) -> dict[str,
 
     Asserts: five saved planes on the schedule's edges; the resume plane neither the
     launch nor the end; the march the row names; at the resume plane every channel
-    the row has more than ``DETECTION`` of :data:`ACCOUNT_RESUME_BOUND`, and the
-    mask's removal non-zero under the split. Returns each channel's account there in
+    the row has more than ``DETECTION`` of :data:`ACCOUNT_RESUME_BOUND`, and under
+    the split the mask's removal more than ``LEAST_DETECTION`` of it (measured: 471
+    on the cutoff line, 255 on the cutoff plane), so that a restore that dropped that
+    one entry fails by that much. Returns each channel's account there in
     bounds (``node_collar``, ``temporal``) and ``mask_after_split`` in bounds.
     """
     case = row.case
@@ -547,4 +607,420 @@ def resume_premises(row: ResumedRow, built: Built, whole: PlaneRun) -> dict[str,
         assert found["temporal"] > parity_ladder.DETECTION, found
     if split:
         assert record["mask_after_split"] != 0.0, record
+        assert found["mask_after_split"] > parity_ladder.LEAST_DETECTION, found
     return found
+
+
+# --- planted faults in the handed record ----------------------------------------------
+
+Fault = Callable[[dict[str, Any], PlaneRun], None]
+"""A fault planted in a copy of the record handed to a resumed run, in place: the
+record, and the unbroken run it was taken from."""
+
+
+def _energies_zero(record: dict[str, Any], whole: PlaneRun) -> None:
+    for name in RECORD_ENERGIES:
+        record[name] = 0.0
+
+
+def _energies_doubled(record: dict[str, Any], whole: PlaneRun) -> None:
+    for name in RECORD_ENERGIES:
+        record[name] = 2.0 * float(record[name])
+
+
+def _powers_zero(record: dict[str, Any], whole: PlaneRun) -> None:
+    record["start_powers"] = [0.0, 0.0]
+
+
+def _powers_doubled(record: dict[str, Any], whole: PlaneRun) -> None:
+    record["start_powers"] = [2.0 * float(power) for power in record["start_powers"]]
+
+
+def _energies_stale(record: dict[str, Any], whole: PlaneRun) -> None:
+    earlier = whole.records[RESUME_PLANE - 1]
+    for name in RECORD_ENERGIES:
+        record[name] = earlier[name]
+
+
+def _mask_dropped(record: dict[str, Any], whole: PlaneRun) -> None:
+    record["mask_after_split"] = 0.0
+
+
+RECORD_FAULTS: dict[str, Fault] = {
+    "account restarted at zero": _energies_zero,
+    "account doubled": _energies_doubled,
+    "start powers dropped": _powers_zero,
+    "start powers doubled": _powers_doubled,
+    "energies of the plane before": _energies_stale,
+    "mask removal dropped": _mask_dropped,
+}
+"""The faults a resume of the account can make, planted in the handed record: the
+account restarted at zero or doubled, the start powers recomputed as zero or
+doubled, the energies of the saved plane before the resume plane, the mask's removal
+after the split dropped."""
+
+FAULT_ROWS = ("line temporal in-stage resumed", "cutoff line temporal split resumed")
+"""The rows the faults are planted on: one in-stage, one under the split."""
+
+UNSEEN = "unseen"
+"""A fault that changes nothing on the row: its ratio is exactly 0."""
+
+FAULT_SIGHT: dict[tuple[str, str], tuple[str | float, str]] = {
+    **{
+        (FAULT_ROWS[0], fault): (parity_ladder.DETECTION, "")
+        for fault in list(RECORD_FAULTS)[:5]
+    },
+    (FAULT_ROWS[0], "mask removal dropped"): (
+        UNSEEN,
+        "the in-stage row's mask_after_split is exactly 0.0: dropping it changes "
+        "nothing",
+    ),
+    **{
+        (FAULT_ROWS[1], fault): (parity_ladder.DETECTION, "")
+        for fault in (
+            "account restarted at zero",
+            "account doubled",
+            "energies of the plane before",
+        )
+    },
+    **{
+        (FAULT_ROWS[1], fault): (
+            UNSEEN,
+            "under the split no absorber acts in-stage: both start powers are exactly "
+            "0.0, so zeroing or doubling them changes nothing (the in-stage row holds "
+            "them)",
+        )
+        for fault in ("start powers dropped", "start powers doubled")
+    },
+    (FAULT_ROWS[1], "mask removal dropped"): (
+        parity_ladder.LEAST_DETECTION,
+        "the mask's removal at the resume plane is 471 account bounds, below "
+        "DETECTION, above LEAST_DETECTION",
+    ),
+}
+"""Each planted fault's sight on each fault row: the least ratio it must reach
+(``DETECTION``, or ``LEAST_DETECTION`` for the mask's removal under the split), or
+:data:`UNSEEN` with the reason."""
+
+
+def tampered_record(whole: PlaneRun, fault: str) -> dict[str, Any]:
+    """Return `whole`'s record at :data:`RESUME_PLANE`, copied, `fault` planted."""
+    record = json.loads(json.dumps(whole.records[RESUME_PLANE]))
+    RECORD_FAULTS[fault](record, whole)
+    return record
+
+
+def fault_ratio(
+    backend_class: type, built: Built, whole: PlaneRun, fault: str
+) -> float:
+    """Return how far a resume handed the faulted record lands from `whole`.
+
+    The run resumed at :data:`RESUME_PLANE` on `backend_class` with
+    :func:`tampered_record`, against `whole` (the unbroken run of the same backend):
+    the largest of :func:`resume_ratios`' three ratios, in bounds.
+    """
+    ours = resumed(backend_class, built, whole, record=tampered_record(whole, fault))
+    return max(resume_ratios(built, ours, whole).values())
+
+
+# --- the weighted rows' step departures against the march check's tolerance ----------
+#
+# The native march check (``check_adaptive_march`` in the absorber tests, a module that
+# imports native) holds each attempt's step to ``expm1(MODEL_MARGIN tau_k)`` of the
+# reference's, ``tau_k`` its first-order estimate of the step's departure. Its
+# derivation is restated here from the same inputs, reference-side, so that a weighted
+# row can be shown to move its steps away from the unweighted and the uniform marches
+# by more than that tolerance: otherwise a backend that ignored the weights, or applied
+# ``rtol * 0.01`` uniformly, could pass the check.
+
+MODEL_MARGIN = 2.0
+"""The march check's margin on its step and norm estimates (the absorber tests')."""
+
+WEIGHT_MARGIN = 10.0
+"""How many times the march check's step tolerance at the first differing attempt the
+weighted march's departure from another march must exceed, fixed before measuring."""
+
+RECORDED_ATTEMPTS = 6
+"""The reference trials recorded for the tolerance, from the first: the first
+differing attempt is among them (asserted)."""
+
+
+class Trial(NamedTuple):
+    """One reference trial: its start and step, its norm, its states and stages."""
+
+    z: float
+    dz: float
+    norm: float
+    state: np.ndarray
+    advanced: np.ndarray
+    stages: list[np.ndarray]
+
+
+def recorded_march(
+    built: Built, attempts: int = RECORDED_ATTEMPTS
+) -> tuple[March, list[Trial]]:
+    """Return the reference's march of the row and its first `attempts` trials.
+
+    The engine's trials are wrapped to copy their inputs and outputs, as the march
+    check reads them; the arithmetic is the engine's own.
+    """
+    problem, request = built.problem, built.run_request
+    backend = parity_ladder._backend(NumpyRefBackend, built)  # pyright: ignore[reportPrivateUsage]
+    taken: list[Trial] = []
+
+    class Recording(NumpyRungeKutta):
+        def trial(self, z: float, dz: float) -> float:
+            state = np.array(self._workspace.committed())  # pyright: ignore[reportPrivateUsage]
+            norm = super().trial(z, dz)
+            if len(taken) < attempts:
+                stages = [np.array(stage) for stage in self.stages]
+                taken.append(
+                    Trial(z, dz, norm, state, np.array(self.trial_state), stages)
+                )
+            return norm
+
+    tableau = request.stepper.tableau
+    backend._runge_kutta = lambda workspace: Recording(workspace, tableau)  # pyright: ignore[reportPrivateUsage]
+    try:
+        result = run(backend, problem, request)
+    finally:
+        backend.close()
+    joined = result.joined[0]
+    return March(
+        np.asarray(joined.dz, dtype=float),
+        np.asarray(joined.accepted, dtype=bool),
+        np.asarray(result.fields[-1]),
+        np.asarray(joined.error_norm, dtype=float),
+    ), taken
+
+
+def weighted_norm_bound(built: Built, trial: Trial, bound: float) -> float:
+    """Return how far another backend's error norm of `trial` departs from its norm.
+
+    ``embedded_norm_bound`` of the stage tests, restated: the estimate's departure
+    carried to the end, at most ``sqrt(N_M)`` times its peak, over the scale, plus
+    the norm's relative change with the scale and ``3 eps`` for its sums. Under
+    weights the scale is a bin's: the smallest on the norm mask is taken (the
+    smallest weight's), which bounds every bin's share.
+    """
+    problem, request = built.problem, built.run_request
+    weights = np.asarray(request.stepper.tableau.error_weights, dtype=float)
+    peak = max(float(np.max(np.abs(stage))) for stage in trial.stages)
+    spread = float(np.sum(np.abs(weights)))
+    mask = np.broadcast_to(problem.grids.norm_mask, problem.shape)
+    counted = int(np.count_nonzero(mask))
+    scales = np.broadcast_to(
+        request.stepper.controller.scale(
+            float(np.linalg.norm(trial.state[mask])),
+            float(np.linalg.norm(trial.advanced[mask])),
+        ),
+        (problem.shape[-1],),
+    )
+    scale = float(np.min(scales[np.any(mask, axis=(0, 1))]))
+    return (
+        trial.norm
+        * (
+            math.sqrt(counted)
+            * bound
+            * float(np.max(np.abs(trial.advanced)))
+            / float(np.linalg.norm(trial.advanced[mask]))
+            + 3 * EPS
+        )
+        + math.sqrt(counted) * trial.dz * spread * bound * peak / scale
+    )
+
+
+def _drift(march: March, order: int, count: int) -> np.ndarray:
+    """The march check's drift: each attempt's largest change of ``log C`` per metre.
+
+    ``C = e / dz^order`` over the accepted steps, the largest of the three around
+    each of the first `count` attempts, 1/m.
+    """
+    accepted = np.flatnonzero(march.accepted)
+    constant = np.log(march.norm) - order * np.log(march.dz)
+    z = np.concatenate([[0.0], np.cumsum(np.where(march.accepted, march.dz, 0.0))])
+    z = z[: march.dz.size]
+    slopes = np.abs(np.diff(constant[accepted])) / np.diff(z[accepted])
+    drift = np.zeros(count)
+    for k in range(count):
+        after = int(np.searchsorted(accepted, k))
+        around = [
+            slopes[i] for i in (after - 2, after - 1, after) if 0 <= i < slopes.size
+        ]
+        drift[k] = max(around)
+    return drift
+
+
+def _factor_departure(
+    controller: PIController,
+    history: list[tuple[float, np.ndarray]],
+    *,
+    rejected: bool,
+) -> tuple[float, np.ndarray, tuple[float, ...]]:
+    """The march check's step factor before its clip, its departure, and its limits."""
+    if rejected:
+        ((equivalent, departure),) = history
+        order = controller.estimator_order + 1
+        raw = controller.safety * equivalent ** (-1.0 / order)
+        return raw, -departure / order, (controller.min_factor, 1.0)
+    index = len(history) - 1 - controller.lag
+    if index < 0:
+        return 1.0, np.zeros_like(history[0][1]), ()
+    current, current_departure = history[index]
+    previous, previous_departure = (
+        history[index - 1] if index >= 1 else (1.0, np.zeros_like(current_departure))
+    )
+    raw = controller.safety * current**-controller.beta1 * previous**-controller.beta2
+    change = (
+        -controller.beta1 * current_departure - controller.beta2 * previous_departure
+    )
+    return raw, change, (controller.min_factor, controller.max_factor)
+
+
+def step_tolerances(built: Built, march: March, trials: list[Trial]) -> np.ndarray:
+    """Return the march check's step tolerance at each recorded attempt.
+
+    ``expm1(MODEL_MARGIN tau_k)``, ``tau_k`` the march check's first-order estimate
+    of attempt ``k``'s step departure: the reference's decisions replayed through its
+    controller (``rk_core``, ``landing``), each attempt's error constant departing by
+    its rounding (:func:`weighted_norm_bound` at ``field_bound(a + 1)``, ``a`` steps
+    accepted before it, over the norm) and by its drift times the position's
+    departure. Over the recorded attempts alone: an attempt's ``tau`` reads only
+    those before it.
+    """
+    problem, request = built.problem, built.run_request
+    count = len(trials)
+    before = np.concatenate([[0], np.cumsum(march.accepted)[:-1]])
+    rounding = np.array(
+        [
+            weighted_norm_bound(
+                built, trial, crystal_rows.field_bound(int(before[k]) + 1, built)
+            )
+            / trial.norm
+            for k, trial in enumerate(trials)
+        ]
+    )
+    policy = runge_kutta_policy(problem, request.stepper)
+    controller = policy.controller
+    order = controller.estimator_order + 1
+    drift = _drift(march, order, count)
+    targets = StepTargets(
+        save_planes=np.asarray(policy.save_planes, dtype=np.float64),
+        hard_kinks=np.asarray(policy.hard_kinks, dtype=np.float64),
+        breakpoints=np.asarray(policy.breakpoints, dtype=np.float64),
+        dz_max=policy.dz_max,
+        z_end=policy.z_end,
+        stretch=policy.stretch,
+    )
+    sources = np.zeros(2 * count)
+    proposal_departure = np.zeros(2 * count)
+    position_departure = np.zeros(2 * count)
+    history: list[tuple[float, np.ndarray]] = []
+    tau = np.zeros(count)
+
+    def size(departure: np.ndarray) -> float:
+        return float(np.abs(departure) @ sources)
+
+    proposal, z = float(request.stepper.dz_init), 0.0
+    for k in range(count):
+        sources[2 * k] = rounding[k]
+        sources[2 * k + 1] = drift[k] * size(position_departure)
+        constant = np.zeros(2 * count)
+        constant[2 * k : 2 * k + 2] = 1.0
+        stop = landing(z, proposal, targets)
+        assert stop.dz == march.dz[k], f"the replay's step {k} is not the march's"
+        capped_departure = (
+            proposal_departure if proposal < policy.dz_max else np.zeros(2 * count)
+        )
+        gap = policy.z_end - z
+        executed = (
+            -position_departure / gap if stop.z_target is not None else capped_departure
+        )
+        tau[k] = size(executed)
+        equivalent_departure = constant + order * proposal_departure
+        equivalent, accepted = rk_core.decide(
+            policy, float(march.norm[k]), stop.dz, proposal
+        )
+        assert accepted == march.accepted[k]
+        if accepted:
+            position_departure = position_departure + stop.dz * executed
+            z = stop.z_target if stop.z_target is not None else z + stop.dz
+            history.append((equivalent, equivalent_departure))
+            following = rk_core.propose(policy, proposal, [norm for norm, _ in history])
+        else:
+            following = rk_core.reject(policy, proposal, equivalent)
+        raw, change, limits = _factor_departure(
+            controller,
+            history if accepted else [(equivalent, equivalent_departure)],
+            rejected=not accepted,
+        )
+        if limits and limits[0] < raw < limits[1]:
+            proposal_departure = proposal_departure + change
+        if following >= policy.dz_max:
+            proposal_departure = np.zeros(2 * count)
+        proposal = following
+    return np.expm1(MODEL_MARGIN * tau)
+
+
+def first_differing_attempt(ours: March, theirs: March) -> int:
+    """Return the first attempt whose step differs by more than :data:`DIFFERS`."""
+    count = min(ours.dz.size, theirs.dz.size)
+    gaps = np.abs(ours.dz[:count] / theirs.dz[:count] - 1.0)
+    return int(np.flatnonzero(gaps > DIFFERS)[0])
+
+
+class Departure(NamedTuple):
+    """The weighted march's departure from another at its first differing attempt."""
+
+    attempt: int
+    """The attempt, from 0."""
+    departure: float
+    """``|dz_other / dz_weighted - 1|`` there."""
+    tolerance: float
+    """The march check's step tolerance there, ``expm1(MODEL_MARGIN tau)``."""
+
+
+def weight_departures(row: WeightedRow) -> dict[str, Departure]:
+    """Return the weighted march's departure from the unweighted and uniform marches.
+
+    Each at the first attempt whose step differs by more than :data:`DIFFERS`,
+    beside :func:`step_tolerances` of the weighted march there.
+    """
+    built = row.build()
+    weighted, trials = recorded_march(built)
+    tolerances = step_tolerances(built, weighted, trials)
+    found: dict[str, Departure] = {}
+    for name, controller in (
+        ("unweighted", unweighted_controller()),
+        ("uniform", uniform_controller()),
+    ):
+        other = march(NumpyRefBackend, with_controller(built, controller))
+        attempt = first_differing_attempt(weighted, other)
+        assert attempt < len(trials), (row.name, name, attempt)
+        departure = abs(other.dz[attempt] / weighted.dz[attempt] - 1.0)
+        found[name] = Departure(attempt, departure, float(tolerances[attempt]))
+    return found
+
+
+WEIGHT_DEPARTURES: dict[str, dict[str, Departure]] = {
+    "line temporal in-stage weighted": {
+        "unweighted": Departure(2, 2.0113457826509418e-3, 4.5700816205159594e-7),
+        "uniform": Departure(2, 0.5647764096654336, 4.5700816205159594e-7),
+    },
+    "cartesian 20x22 collar weighted": {
+        "unweighted": Departure(2, 0.18486604981490662, 0.0),
+        "uniform": Departure(3, 2.500042583976292e-3, 7.676297278182836e-7),
+    },
+    "line temporal split weighted account": {
+        "unweighted": Departure(1, 1.5051850742858388, 3.135577137209068e-3),
+        "uniform": Departure(1, 2.667858363211706e-3, 3.135577137209068e-3),
+    },
+}
+"""Measured on the reference (:func:`weight_departures`): per weighted row, the first
+attempt whose step differs from the unweighted and from the uniform march, the
+departure there and the march check's step tolerance there. A tolerance of 0.0 is
+the check's bit equality (a first step formed from the same inputs by a clipped
+factor). On the split row the departure from the uniform march at its first
+differing attempt, 2.67e-3, is below the tolerance there, 3.14e-3: that attempt
+alone does not tell the weights from ``rtol * 0.01`` within the check's tolerance
+(at attempt 4 the departure is 3.18e-3 against 2.89e-5)."""

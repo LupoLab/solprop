@@ -15,12 +15,12 @@ and the account's own bound, on rows whose account at the resume plane is far ab
 that bound (SEP 8 section 6.6).
 """
 
+import functools
 import math
 
 import numpy as np
 import pytest
 
-import parity_ladder
 from backends import crystal_control_rows as control
 from backends import crystal_statistics_rows as statistics_rows
 from backends.crystal_cases import GRID
@@ -39,7 +39,8 @@ def test_the_weights_tighten_the_second_harmonic_alone():
     active = np.asarray(GRID.active_mask)
     tightened = weights < 1.0
     assert control.harmonic_in_band()
-    assert np.count_nonzero(tightened & active) >= 1
+    assert np.count_nonzero(tightened & active) == 7
+    assert not np.any(tightened & ~active)
     assert set(np.unique(weights).tolist()) == {control.HARMONIC_WEIGHT, 1.0}
 
 
@@ -111,10 +112,12 @@ def test_a_resumed_reference_run_is_the_unbroken_one(row, record_property):
     """The reference resumed at ``RESUME_PLANE`` from the field and the account record
     its unbroken run saved there is that run at every later plane: the field within
     the steps' field bound, the account's energies within ``ACCOUNT_RESUME_BOUND``, its
-    start powers within ``start_power_bound``. Within bounds, not to the bit.
+    start powers within ``start_power_bound``; and so is the account the resumed run
+    reports at its own start. Within bounds, not to the bit.
 
     Premises (``resume_premises``): the resume plane inside the run; every channel the
-    row has above a thousand bounds there; under the split the mask's removal non-zero.
+    row has above a thousand bounds there; under the split the mask's removal above a
+    hundred. A wrong record is held by ``test_a_wrong_record_is_outside_the_bound``.
 
     Medium: three marches of the row's schedule (the unbroken run, the account bound's
     states, the resumed run), 0.9 to 4.8 s a row.
@@ -142,10 +145,74 @@ def test_a_resumed_reference_run_is_the_unbroken_one(row, record_property):
     assert all(math.isfinite(value) and value <= 1.0 for value in ratios.values()), (
         ratios
     )
-    # The guard of the comparison: a resume that restarted the account at zero would
-    # be the unbroken account less the resume plane's, more than a thousand bounds.
-    bound = control.account_resume_bound(built)
-    before = whole.records[control.RESUME_PLANE]
-    assert max(float(before[name]) for name in control.RECORD_ENERGIES) > (
-        parity_ladder.DETECTION * bound
-    )
+
+
+FAULTS = [
+    pytest.param(row, fault, id=f"{row}: {fault}")
+    for row in control.FAULT_ROWS
+    for fault in control.RECORD_FAULTS
+]
+
+
+@functools.cache
+def _unbroken(name: str):
+    (row,) = [one for one in control.resumed_rows() if one.name == name]
+    built = row.build()
+    return built, control.unbroken(NumpyRefBackend, built)
+
+
+@pytest.mark.medium
+@pytest.mark.parametrize(("row", "fault"), FAULTS)
+def test_a_wrong_record_is_outside_the_bound(row, fault, record_property):
+    """A resume handed a record with a planted fault (``RECORD_FAULTS``) lands outside
+    the comparison's bounds by the sight ``FAULT_SIGHT`` states: more than
+    ``DETECTION`` bounds, or ``LEAST_DETECTION`` for the mask's removal under the
+    split; a fault the row cannot see moves nothing, exactly, for the reason stated.
+
+    Medium: the unbroken run once a row, then one resumed run a fault (about 0.3 s).
+    """
+    built, whole = _unbroken(row)
+    ratio = control.fault_ratio(NumpyRefBackend, built, whole, fault)
+    sight, reason = control.FAULT_SIGHT[(row, fault)]
+    record_property("ratio", ratio)
+    if sight == control.UNSEEN:
+        assert reason
+        assert ratio == 0.0, (ratio, reason)
+    else:
+        assert isinstance(sight, float)
+        assert ratio > sight, ratio
+
+
+def test_every_fault_has_a_sight_on_every_fault_row():
+    """``FAULT_SIGHT`` names every fault on every fault row, and nothing else."""
+    assert set(control.FAULT_SIGHT) == {
+        (row, fault) for row in control.FAULT_ROWS for fault in control.RECORD_FAULTS
+    }
+    names = {row.name for row in control.resumed_rows()}
+    assert set(control.FAULT_ROWS) <= names
+
+
+@pytest.mark.medium
+@pytest.mark.parametrize(
+    "row",
+    [
+        pytest.param(row, id=row.name)
+        for row in control.weighted_rows()
+        if row.kind == "line"
+    ],
+)
+def test_the_weighted_departures_are_the_recorded_ones(row):
+    """``weight_departures`` on the line rows is ``WEIGHT_DEPARTURES``' record: the
+    attempt exactly, the departure and the tolerance to ``1e-9`` relative.
+
+    Medium: three adaptive marches of the line with a recording (2 to 10 s)."""
+    found = control.weight_departures(row)
+    recorded = control.WEIGHT_DEPARTURES[row.name]
+    assert found.keys() == recorded.keys()
+    for name, departure in found.items():
+        expected = recorded[name]
+        assert departure.attempt == expected.attempt, name
+        assert math.isclose(departure.departure, expected.departure, rel_tol=1e-9)
+        assert math.isclose(
+            departure.tolerance, expected.tolerance, rel_tol=1e-9, abs_tol=0.0
+        )
