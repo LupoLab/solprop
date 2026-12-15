@@ -15,11 +15,11 @@ A weight vector of ones or one uniform weight would let a backend that drops the
 weights, or applies one of them as a scalar, pass: on the rows the weighted march's
 steps leave the unweighted march's and the march at the uniform tolerance ``rtol *
 0.01`` by more than ``WEIGHT_MARGIN`` times the check's tolerance at a witness attempt,
-on both backends; native handed the unweighted or the uniform controller, as such a
-backend would run, lands outside the tolerance there. A weight on a bin outside the
-norm mask changes nothing; weights of ones run as the unweighted controller on the
-reference, to the bit, and native's weights of ones are the reference's within the
-check; the split keeps the account, and a rejected trial leaves it as it was; the
+on both backends; the march check fails native handed the unweighted or the uniform
+controller, as such a backend would run. A weight on a bin outside the norm mask
+changes nothing; weights of ones run as the unweighted controller on the reference,
+to the bit, and native's weights of ones are the reference's within the check; the
+split keeps the account, and a rejected trial leaves it as it was; the
 ledger holds the weighted control's two buffers; a weighted run through the driver is
 the reference's. Under the low-storage march, which takes no norm, the weights are
 accepted and do nothing, as on the reference.
@@ -35,6 +35,7 @@ import parity_ladder
 from backends import crystal_control_rows as control
 from backends import crystal_rows
 from backends import crystal_statistics_rows as statistics_rows
+from backends import test_native_crystal_absorber as absorber
 from backends.crystal_cases import GRID, LENGTH, make_crystal_simulation
 from backends.crystal_low_storage_rows import low_storage_of
 from backends.test_native_crystal_absorber import check_adaptive_march
@@ -46,6 +47,7 @@ from solprop.driver.routes import crystal as crystal_routes
 from solprop.exceptions import BackendError
 from solprop.fourier import energy_weights
 from solprop.stepper import PIController, band_weights
+from solprop.stepper.low_storage import LowStorageRungeKutta
 
 solprop_native = pytest.importorskip("solprop_native")
 
@@ -85,7 +87,9 @@ def _witness_ratio(
     """``|dz_other / dz_ours - 1|`` at `attempt` over the check's tolerance there."""
     departure = float(abs(other.dz[attempt] / ours.dz[attempt] - 1.0))
     tolerance = float(tolerances[attempt])
-    return departure / tolerance if tolerance > 0.0 else np.inf * (departure > 0.0)
+    if tolerance > 0.0:
+        return departure / tolerance
+    return np.inf if departure > 0.0 else 0.0
 
 
 # --- the march-------------------------------------------------------------------------
@@ -106,8 +110,8 @@ def test_every_weighted_row_agrees_with_the_reference(name: str, record_property
     asserted on the reference, the final landing under its own). The backends are
     built as the driver builds them, the split row's statistics bound.
 
-    Medium: on this laptop, 4 workers, the 20 x 22 plane took 20 s, each line 3 to 5
-    s."""
+    Medium: the march check, three marches a row (about 20 s on the 20 x 22 plane, a
+    few on each line)."""
     built = _weighted(name)
     assert built.run_request.stepper.controller.weights is not None
     check_adaptive_march(
@@ -156,25 +160,39 @@ def test_a_band_weight_changes_the_step_sequence_as_the_reference_s(record_prope
 @pytest.mark.parametrize("name", [IN_STAGE, SPLIT])
 @pytest.mark.parametrize("fault", ["unweighted", "uniform"])
 def test_a_backend_that_drops_or_flattens_the_weights_is_caught(
-    name: str, fault: str, record_property
+    name: str, fault: str, monkeypatch, record_property
 ):
-    """Native handed the unweighted controller (weights dropped) or the uniform one
-    (``rtol * 0.01`` applied as a scalar) runs the march such a backend would: at the
-    witness attempt its step leaves the reference's weighted march by more than
-    ``WEIGHT_MARGIN`` times the march check's tolerance, so the check, which holds
-    every attempt, fails it."""
+    """The march check, with native handed the unweighted controller (weights
+    dropped) or the uniform one (``rtol * 0.01`` applied as a scalar), the march such
+    a backend would run, while the reference keeps the weighted row: the check fails
+    it, at its comparison of the acceptances. At the recorded witness attempt the faulty
+    step also leaves the reference's weighted march by more than ``WEIGHT_MARGIN``
+    times the check's tolerance (``test_crystal_control_rows``)."""
     built = _weighted(name)
     controller = {
         "unweighted": control.unweighted_controller(),
         "uniform": control.uniform_controller(),
     }[fault]
-    reference, trials = control.recorded_march(built)
-    tolerances = control.step_tolerances(built, reference, trials)
-    faulty = control.march(NativeBackend, control.with_controller(built, controller))
-    witness = control.WEIGHT_DEPARTURES[name][fault]
-    ratio = _witness_ratio(reference, faulty, tolerances, witness.attempt)
-    record_property("ratio", ratio)
-    assert ratio > control.WEIGHT_MARGIN
+    faulty = control.with_controller(built, controller).run_request
+    constructed, march = absorber._constructed, absorber._march  # pyright: ignore[reportPrivateUsage]
+
+    def constructed_faulty(
+        cls: type, problem: Any, request: Any, grid: Any = None
+    ) -> Any:
+        return constructed(
+            cls, problem, faulty if cls is NativeBackend else request, grid
+        )
+
+    def march_faulty(backend: Any, problem: Any, request: Any) -> Any:
+        native = isinstance(backend, NativeBackend)
+        return march(backend, problem, faulty if native else request)
+
+    monkeypatch.setattr(absorber, "_constructed", constructed_faulty)
+    monkeypatch.setattr(absorber, "_march", march_faulty)
+    with pytest.raises(AssertionError, match=absorber.ACCEPTANCES_DIFFER):
+        check_adaptive_march(
+            built.problem, built.run_request, record_property, grid=built.grid
+        )
 
 
 # --- what the weights do not change----------------------------------------------------
@@ -301,7 +319,11 @@ def test_a_weighted_run_with_the_split_keeps_the_account(record_property):
     departure = float(np.max(np.abs(_account(ours_run) - theirs_account)))
     record_property("account departure", departure)
     record_property("account bound", bound)
-    # Premise: the account is far from zero in its bounds (measured 827 of them).
+    # Premise: the account is far enough from zero in its bounds that agreeing within
+    # them says something; it guards only against two zero accounts agreeing, and is
+    # no claim of what the comparison detects. The account is 827 of its bounds, the
+    # bound taken at the field bound of all 107 attempts, so the guard is the floor
+    # ``LEAST_DETECTION`` and not ``DETECTION``. The premise is on the largest channel.
     assert float(np.max(np.abs(theirs_account))) > parity_ladder.LEAST_DETECTION * bound
     assert departure <= bound
     # A rejected trial on native's own workspace, its account kept.
@@ -348,13 +370,15 @@ def test_the_weighted_ledger_row_holds_its_bytes():
 def test_weights_under_the_low_storage_march_change_nothing(monkeypatch):
     """The line's collar row on the low-storage march, which takes no error norm,
     with the weighted rows' weights and without: on the reference the run is the same
-    to the bit. On native, while the low-storage march is not among the marches it
-    runs (``_NATIVE_MARCHES``), the run is refused for the march alone; once it is,
-    the run is the unweighted one to the bit (plans pinned)."""
+    to the bit, every saved plane. On native, while the low-storage march is not among
+    the marches it runs (``_NATIVE_MARCHES``), the run is refused for the march alone;
+    once it is, the run is the unweighted one to the bit, every saved plane (plans
+    pinned). Premise: the weighted request is still the low-storage march."""
     pin_plans(monkeypatch)
     plain = low_storage_of(crystal_rows.built(crystal_rows.collar_variant("line")))
     weighted = control.with_controller(plain, control.weighted_controller(plain))
     assert weighted.run_request.stepper.controller.weights is not None
+    assert isinstance(weighted.run_request.stepper.integrator, LowStorageRungeKutta)
     for backend_class in (NumpyRefBackend, NativeBackend):
         if (
             backend_class is NativeBackend
@@ -364,18 +388,17 @@ def test_weights_under_the_low_storage_march_change_nothing(monkeypatch):
                 parity_ladder._backend(NativeBackend, weighted)  # pyright: ignore[reportPrivateUsage]
             assert "weight" not in str(refused.value)
             continue
-        ends = []
+        planes = []
         for built in (plain, weighted):
             backend = parity_ladder._backend(backend_class, built)  # pyright: ignore[reportPrivateUsage]
             try:
-                ends.append(
-                    np.asarray(
-                        run(backend, built.problem, built.run_request).fields[-1]
-                    )
+                planes.append(
+                    np.asarray(run(backend, built.problem, built.run_request).fields)
                 )
             finally:
                 backend.close()
-        np.testing.assert_array_equal(ends[1], ends[0])
+        assert planes[0].shape[0] >= 2
+        np.testing.assert_array_equal(planes[1], planes[0])
 
 
 # --- through the driver ---------------------------------------------------------------

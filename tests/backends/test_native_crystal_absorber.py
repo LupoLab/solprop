@@ -746,7 +746,7 @@ def _check_the_end(
 
 
 def _certain_landing(
-    norm: float, rounding: float, tau: float, record_property: Any
+    norm: float, rounding: float, tau: float, drift: float, record_property: Any
 ) -> float:
     """Assert a final landing is accepted on any backend; return its norm's tolerance.
 
@@ -755,7 +755,7 @@ def _certain_landing(
     ``log(1 / e) > MODEL_MARGIN log(1 + tolerance)``, the clearance every other
     acceptance is held to.
     """
-    tolerance = _landing_norm_tolerance(rounding, tau)
+    tolerance = _landing_norm_tolerance(rounding, tau, drift)
     certain = math.log(1.0 / norm) / math.log1p(tolerance)
     record_property("landing acceptance clearance", certain)
     record_property("landing norm tolerance", tolerance)
@@ -787,17 +787,34 @@ def _roundings(built: Built, march: _March, attempts: list[_Attempt]) -> np.ndar
     )
 
 
-def _landing_norm_tolerance(rounding: float, tau: float) -> float:
+def _landing_norm_tolerance(rounding: float, tau: float, drift: float) -> float:
     """The relative tolerance of a final landing's norm, and of its acceptance.
 
-    The landing's norm departs by its rounding (`rounding`, the norm bound over the
-    norm) and by its step's departure. The step departs by at most
-    ``expm1(MODEL_MARGIN tau)``, ``tau`` its estimate from the earlier attempts'
-    positions. The norm goes as the step to the estimator's order plus one (five), so
-    ``(1 + x)^5 - 1 = expm1(5 MODEL_MARGIN tau)`` for ``x = expm1(MODEL_MARGIN
-    tau)``.
+    `rounding` is the landing's norm bound over its norm, `tau` its step's departure
+    estimate and `drift` its drift source (its error constant's drift with position
+    times the estimate of the position's departure, unmargined).
+
+    At a final landing the reference's step is the gap to the end, ``dz = z_end -
+    z``, and another backend's is the gap from its own position, ``dz' = dz -
+    Delta z``: linear in ``Delta z``, with no exponential. Under the model's margin
+    ``|Delta z| <= MODEL_MARGIN size(Delta z)`` and ``tau = size(Delta z) / dz``, so
+    ``|dz' / dz - 1| <= MODEL_MARGIN tau``. The other backend's norm is, in the
+    controller's error model, its norm at the reference's step and position (within
+    ``rounding`` of the reference's), times ``(dz' / dz)^5`` for the step, times
+    ``exp(c' Delta z)`` for the constant's drift, ``|c' Delta z| <= MODEL_MARGIN
+    drift``. The rounding part of the norm goes as the step to the first power, not
+    the fifth; on the upper side ``(dz' / dz)^5`` exceeds ``dz' / dz``, so applying
+    the fifth power to it as well bounds it from above. Every factor is carried
+    exactly, the cross terms included::
+
+        (1 + rounding) (1 + MODEL_MARGIN tau)^5 exp(MODEL_MARGIN drift) - 1.
+
+    This bounds the norm's departure on the lower side too: for nonnegative ``a, b,
+    c``, ``1 - (1 - a)(1 - b)(1 - c) <= (1 + a)(1 + b)(1 + c) - 1``.
     """
-    return rounding + math.expm1(5 * MODEL_MARGIN * tau)
+    return math.expm1(
+        math.log1p(rounding) + 5 * math.log1p(MODEL_MARGIN * tau) + MODEL_MARGIN * drift
+    )
 
 
 def _factor(
@@ -850,6 +867,10 @@ def _drift(attempts: list[_Attempt], march: _March, order: int) -> np.ndarray:
         ]
         drift[k] = max(around)
     return drift
+
+
+ACCEPTANCES_DIFFER = "native's acceptances are not the reference's"
+"""The message of :func:`check_adaptive_march`'s comparison of the acceptances."""
 
 
 def check_adaptive_march(
@@ -911,9 +932,10 @@ def check_adaptive_march(
     (:func:`_landing_norm_tolerance`) is still accepted with :data:`MODEL_MARGIN` to
     spare in the logarithm (:func:`_certain_landing`), so every backend within the
     tolerance accepts it. Its norm is compared within that tolerance: the rounding
-    bound, plus the step's departure, which the earlier attempts accumulate
-    (``tau``), raised to the fifth power because the norm goes as the step to the
-    fifth. Every other premise, at every attempt, stands.
+    bound, the step's departure (the gap less the position's departure, which the
+    earlier attempts accumulate, ``tau``) to the fifth power, and the constant's
+    drift over the position's departure, multiplied, cross terms kept. Every other
+    premise, at every attempt, stands.
 
     **Assertions.** The same acceptances; each attempt's step within
     ``expm1(MODEL_MARGIN tau_k)`` and norm within ``expm1(MODEL_MARGIN nu_k)``
@@ -950,13 +972,9 @@ def check_adaptive_march(
     rounding = _roundings(built, theirs, attempts)
     z_end = runge_kutta_policy(problem, request.stepper).z_end
     landed = _final_landing(theirs, z_end)
+    drift = _drift(attempts, theirs, 5)
     tau, nu, clearance = _step_departures(
-        problem,
-        request,
-        theirs,
-        rounding,
-        _drift(attempts, theirs, 5),
-        final_landing=landed,
+        problem, request, theirs, rounding, drift, final_landing=landed
     )
     # The first-order premise and the norm's tolerance hold every attempt but a
     # final landing, which has its own (below).
@@ -975,10 +993,17 @@ def check_adaptive_march(
     assert largest < FIRST_ORDER, f"a norm's estimate is {largest:.3g}"
     assert all(ratio > MODEL_MARGIN for ratio in clearance.values()), clearance
     if landed:
+        # The landing's drift source: its constant's drift times the size of the
+        # position's departure, which is ``tau`` times the gap (the landing's step).
+        source = float(drift[-1] * tau[-1] * theirs.dz[-1])
         norm_tolerance[-1] = _certain_landing(
-            float(theirs.norm[-1]), float(rounding[-1]), float(tau[-1]), record_property
+            float(theirs.norm[-1]),
+            float(rounding[-1]),
+            float(tau[-1]),
+            source,
+            record_property,
         )
-    assert np.array_equal(ours.accepted, theirs.accepted)
+    assert np.array_equal(ours.accepted, theirs.accepted), ACCEPTANCES_DIFFER
     assert _final_landing(ours, z_end) is landed
     step_gap = np.abs(ours.dz / theirs.dz - 1.0)
     norm_gap = np.abs(ours.norm / theirs.norm - 1.0)

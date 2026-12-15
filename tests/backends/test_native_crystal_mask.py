@@ -813,12 +813,16 @@ def test_a_second_session_that_fails_to_start_leaves_the_first_s_binding():
         native.close()
 
 
+@pytest.mark.medium
 def test_native_takes_a_stated_level_through_the_driver():
     """Native takes a level: its backend binds a finite level outside a session; the
     constructor admits a level with the native statistics and with statistics without
     ``mask_shares``, and beside a weighted controller; a level on an envelope grid is
     refused for the grid alone; and native settings assigned to a simulation that
-    states a level are admitted."""
+    states a level are admitted.
+
+    Medium: several driver constructions and a backend's binding (one to two
+    seconds)."""
     from driver.test_crystal_simulation import (  # noqa: PLC0415
         _ENVELOPE,
         _WEIGHTED,

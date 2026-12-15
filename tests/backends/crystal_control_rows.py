@@ -193,14 +193,22 @@ class WeightedRow:
         return with_controller(built, weighted_controller(built))
 
 
-IN_STAGE_LENGTH = 81e-6
+IN_STAGE_LENGTH = 47e-6
 """The in-stage weighted row's length, m, its first step ``LENGTH / 30`` as before.
 Over ``LENGTH`` its march (266 attempts) ends on a landing decision whose distance
 from its edge is 0.44 of its departure's estimate, where the march check asks more
 than ``MODEL_MARGIN``: the estimate of where another backend stands grows with the
-attempts. Measured in whole micrometres from 99 down, the longest length that clears
-every premise of the march check is 81 um (211 attempts, two rejected; least
-clearances: the landing decision 2.60, the final landing's acceptance 2.10)."""
+attempts, and the landing decision's clearance swings with the length.
+
+The length was chosen by a rule fixed before it was measured: in whole micrometres
+from 100 down to 20, the longest at which, on both backends, every clearance the
+march check holds to ``MODEL_MARGIN`` is at least 3.0, and at least 2.5 with the
+norm bound scaled by 1.05 and by 0.95 and with the length moved by 0.5 um either
+way, with at least one rejected step and every witness of
+:data:`WEIGHT_DEPARTURES` above :data:`WEIGHT_MARGIN`. The 3.0 and 2.5 select this
+fixture only; the check's own threshold stays ``MODEL_MARGIN``. At 47 um: 118
+attempts, two rejected; least clearances the final landing's acceptance 6.68 and the
+landing decision 6.99; at 46.5 and 47.5 um the least are 4.12 and 2.63."""
 
 
 @functools.cache
