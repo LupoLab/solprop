@@ -1521,8 +1521,9 @@ class PropagationProblem:
         )
         # The same object means agreement: the constant was taken from this table's
         # own evaluation at the start of its span, which the table keeps and returns
-        # again. A non-finite constant was refused above, so `allclose` of the array
-        # with itself could only say yes, at the cost of temporaries of its size.
+        # again. A non-finite constant was refused by `_check_arrays`, which runs
+        # before this, so `allclose` of the array with itself could only say yes, at
+        # the cost of temporaries of its size.
         if sampled is not constant and not np.allclose(
             sampled, constant, rtol=1e-12, atol=0.0
         ):
