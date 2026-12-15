@@ -1114,10 +1114,10 @@ def test_report_states_the_memory_bound_and_the_limit(monkeypatch):
     [
         (
             {},
-            "output: 2 of 2 saved planes keep their field: an in-memory output holds "
-            "them all, 64 B per sample (516 KiB), a file or callback output one plane "
-            "at a time, 32 B per sample (258 KiB); construction counted one plane, "
-            "8.17 MiB with the bound",
+            "output: 2 of 2 saved planes keep their field, counted when the run "
+            "starts: an in-memory output holds them all, 64 B per sample (516 KiB), "
+            "8.42 MiB with the bound; a file or callback output one at a time, 32 B "
+            "per sample (258 KiB), 8.17 MiB",
         ),
         (
             {
@@ -1126,10 +1126,10 @@ def test_report_states_the_memory_bound_and_the_limit(monkeypatch):
                 "fields": "planes",
                 "field_planes": (-1,),
             },
-            "output: 1 of 3 saved planes keeps its field: an in-memory output holds "
-            "them all, 32 B per sample (258 KiB), a file or callback output one plane "
-            "at a time, 32 B per sample (258 KiB); construction counted one plane, "
-            "8.17 MiB with the bound",
+            "output: 1 of 3 saved planes keeps its field, counted when the run "
+            "starts: an in-memory output holds them all, 32 B per sample (258 KiB), "
+            "8.17 MiB with the bound; a file or callback output one at a time, 32 B "
+            "per sample (258 KiB), 8.17 MiB",
         ),
         (
             {"fields": "none"},
@@ -1139,10 +1139,11 @@ def test_report_states_the_memory_bound_and_the_limit(monkeypatch):
     ids=["all", "planes", "none"],
 )
 def test_report_states_the_fields_the_output_holds(change, line):
-    # Beside the bound, one row for the output's fields: how many of the saved planes
-    # keep their field, what an in-memory output holds of them (all, to the end of
-    # the run) and what a file or callback output holds (one plane at a time),
-    # 32 B per sample a plane, and the one plane construction counted.
+    # Beside the bound, one row for the output's fields, which construction does not
+    # count and the start of the run does: how many of the saved planes keep their
+    # field, what an in-memory output holds of them (all, to the end of the run) and
+    # what a file or callback output holds (one plane at a time), 32 B per sample a
+    # plane, each with the bound.
     simulation = _line()
     simulation.settings = dataclasses.replace(simulation.settings, **change)
     report = simulation.crystal_report()
@@ -1151,7 +1152,7 @@ def test_report_states_the_fields_the_output_holds(change, line):
     planes = kept["n_save"]
     held = {"all": planes, "planes": 1, "none": 0}[kept["fields"]]
     assert (report.saved_planes, report.kept_planes) == (planes, held)
-    assert report.memory_output_counted == (plane if held else 0)
+    assert report.memory_kept_fields == held * plane
     text = " ".join(str(report).split())
     assert line in text, text
 

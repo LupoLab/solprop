@@ -28,6 +28,7 @@ import textwrap
 import tracemalloc
 import warnings
 import weakref
+from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 from typing import cast
 
@@ -2451,11 +2452,11 @@ def test_from_crystal_refuses_a_problem_larger_than_the_memory_limit(builds, lim
 
 @pytest.mark.parametrize("fields", ["none", "all"])
 def test_the_memory_check_admits_a_bound_equal_to_the_limit(builds, limit, fields):
-    # The threshold, pinned: a limit one byte below the 64-sample line's bound, with
-    # one plane of the output's fields where the run keeps any, is refused, a limit
-    # equal to it builds (no slack factor, no strict inequality).
+    # The threshold, pinned: a limit one byte below the 64-sample line's bound is
+    # refused, a limit equal to it builds (no slack factor, no strict inequality),
+    # whether or not the settings keep fields: construction counts no output.
     memory = _checked(64)
-    threshold = _with_output(64, int(fields == "all"))
+    threshold = memory.bound
     settings = _settings(fields=fields)
     limit.append(threshold - 1)
     with pytest.raises(DriverError, match=f"memory limit of .* \\({threshold - 1} B;"):
@@ -2466,7 +2467,6 @@ def test_the_memory_check_admits_a_bound_equal_to_the_limit(builds, limit, field
     assert len(builds) == 1
     assert simulation.crystal is not None
     assert simulation.crystal.memory_limit == threshold
-    assert threshold == memory.bound + (32 * memory.samples if fields == "all" else 0)
 
 
 def test_the_memory_refusal_counts_one_column_in_the_singular(limit):
@@ -2551,7 +2551,7 @@ def test_from_crystal_skips_the_check_when_the_limit_is_unknown(monkeypatch, bui
     )
 
 
-# The output's fields: one plane at construction, the output's own count at the run.
+# The output's fields: counted at the run, by the output it is given.
 
 
 def _with_output(n_columns: int, planes: int) -> int:
@@ -2560,47 +2560,48 @@ def _with_output(n_columns: int, planes: int) -> int:
     return memory.bound + 32 * planes * memory.samples
 
 
-@pytest.mark.parametrize(
-    ("fields", "field_planes", "planes"),
-    [("all", (), 1), ("planes", (-1,), 1), ("none", (), 0)],
-)
-def test_construction_counts_one_kept_plane_beside_the_bound(
-    builds, limit, fields, field_planes, planes
+def test_construction_counts_no_output_and_the_run_counts_the_one_it_is_given(
+    monkeypatch, builds, limit, tmp_path
 ):
-    # Construction does not know the output, but every output that is given a field
-    # holds one while it is written: a run that keeps any field is counted with one
-    # plane, 32 B per sample, outside the bound; one that keeps none, with none.
-    # The settings as construction resolves them, under the crystal row's DOPRI5.
-    settings = _simulation(
-        "line", settings=_settings(fields=fields, field_planes=field_planes)
-    ).settings
-    builds.clear()
-    memory = crystal_route._construction_memory(  # pyright: ignore[reportPrivateUsage]
-        LINE, GRID, settings
-    )
-    assert memory.bound == _checked(64).bound
-    assert memory.with_output == _with_output(64, planes)
-    # One byte short of the bound and the fields counted, construction is refused;
-    # at the bound and those fields, it builds.
-    limit.append(_with_output(64, planes) - 1)
-    with pytest.raises(DriverError) as refused:
-        _simulation("line", settings=settings)
-    _no_launch(builds)
-    if planes:
-        text = " ".join(str(refused.value).split())
-        bound = _checked(64).bound
-        for words in (
-            f"its arrays fit: at least 7.92 MiB ({bound} B) on 64 columns x "
-            f"{GRID.n_omega} frequency bins",
-            "its output does not",
-            f"32 B per sample, 258 KiB ({32 * 64 * GRID.n_omega} B), 8.17 MiB "
-            f"({_with_output(64, 1)} B) in all",
-            "keep no field (fields='none')",
-        ):
-            assert words in text, words
-    limit.append(_with_output(64, planes))
-    _simulation("line", settings=settings)
+    # Construction does not know the output: it counts the bound alone, for settings
+    # that keep every field too. Between the bound and the bound with one plane, a
+    # run keeping fields='all' builds, and its settings can be assigned to one that
+    # keeps none; the start of the run refuses it, before any backend is selected,
+    # with a MemoryOutput (its two kept planes) and with a file (the plane it is
+    # writing). Keeping no field, the run is admitted with either.
+    bound, plane = _checked(64).bound, 32 * 64 * GRID.n_omega
+    limit.append(bound + plane // 2)
+    simulation = _simulation("line", settings=_settings(fields="all"))
     assert len(builds) == 1
+    quiet = _simulation("line", settings=_settings(fields="none"))
+    quiet.settings = dataclasses.replace(quiet.settings, fields="all")
+    _no_backend(monkeypatch)
+    with pytest.raises(DriverError) as refused:
+        simulation.run(MemoryOutput())
+    text = " ".join(str(refused.value).split())
+    for words in (
+        f"its arrays fit: at least 7.92 MiB ({bound} B)",
+        "its output does not",
+        "2 of 2 saved planes keep their field and the in-memory output (MemoryOutput) "
+        "holds every one to the end of the run",
+        f"64 B per sample, 516 KiB ({2 * plane} B)",
+        "or write to a file",
+    ):
+        assert words in text, words
+    with pytest.raises(DriverError) as refused:
+        simulation.run(tmp_path / "run.h5")
+    text = " ".join(str(refused.value).split())
+    for words in (
+        "its output does not",
+        "holds one plane at a time, the plane it is writing",
+        f"32 B per sample, 258 KiB ({plane} B), 8.17 MiB ({bound + plane} B) in all",
+        "keep no field (fields='none')",
+    ):
+        assert words in text, words
+    simulation.settings = dataclasses.replace(simulation.settings, fields="none")
+    for output in (MemoryOutput(), tmp_path / "none.h5"):
+        with pytest.raises(AssertionError, match="a backend was selected"):
+            simulation.run(output)
 
 
 def _many_planes() -> Simulation:
@@ -2622,10 +2623,11 @@ def _no_backend(monkeypatch) -> None:
 def test_the_run_refuses_an_in_memory_output_and_admits_a_file(
     monkeypatch, limit, tmp_path
 ):
-    # Between the bound with one plane and with nine, construction admits the run;
-    # the run then knows its output. A MemoryOutput holds all nine kept planes to the
-    # end of the run and is refused, by name, before any backend is selected; a file
-    # holds one plane at a time and the same run, at the same limit, completes.
+    # Between the bound with one plane and with nine, construction admits the run,
+    # as it admits any whose bound fits; the run then knows its output. A
+    # MemoryOutput holds all nine kept planes to the end of the run and is refused,
+    # by name, before any backend is selected; a file holds one plane at a time and
+    # the same run, at the same limit, completes.
     limit.append(_with_output(64, 4))
     simulation = _many_planes()
     with monkeypatch.context() as patched:
@@ -2705,29 +2707,6 @@ def test_a_store_that_takes_no_exports_is_counted_by_what_it_holds(monkeypatch, 
         assert counted[-1] == planes
 
 
-def test_assigned_settings_that_keep_fields_are_refused_by_the_output_s_plane(limit):
-    # Built keeping no field at a limit equal to its bound, the simulation refuses
-    # settings assigned later that keep fields: its arrays fit, the output's plane
-    # does not, and the remedy keeps the settings it holds.
-    memory = _checked(64)
-    limit.append(memory.bound)
-    simulation = _simulation("line", settings=_settings(fields="none"))
-    held = simulation.settings
-    with pytest.raises(DriverError) as refused:
-        simulation.settings = dataclasses.replace(held, fields="all")
-    text = " ".join(str(refused.value).split())
-    for words in (
-        "the settings assigned to this crystal simulation are refused: the run on "
-        "backend='numpy_ref'",
-        f"its arrays fit: at least 7.92 MiB ({memory.bound} B)",
-        f"8.17 MiB ({_with_output(64, 1)} B) in all",
-        "keep no field (fields='none'), or use fewer transverse columns or frequency "
-        "bins, or keep the settings the simulation holds",
-    ):
-        assert words in text, words
-    assert simulation.settings is held
-
-
 @pytest.mark.parametrize("backend", ["numpy_ref", "native"])
 @pytest.mark.parametrize("nodes", [1, 3, 10])
 def test_the_node_rows_follow_the_settings_node_budget(backend, nodes):
@@ -2751,18 +2730,24 @@ def test_the_node_rows_follow_the_settings_node_budget(backend, nodes):
     assert named and all(name.endswith(f"({count})") for name in named), named
 
 
-def _scan_point(point: ScanPoint) -> Simulation:
+def _line_builder(point: ScanPoint) -> Simulation:
     """The 64-column line as a scan's builder returns it, keeping every field."""
     return _simulation("line")
 
 
-def _scan(scan_point, path, **keywords):
-    """Run the one-point scan of the line with `scan_point`, quietly."""
+def _threaded_builder(point: ScanPoint) -> Simulation:
+    """The line of :func:`_line_builder`, built in a thread pool of its own."""
+    with ThreadPoolExecutor(max_workers=1) as threads:
+        return threads.submit(_simulation, "line").result()
+
+
+def _scan(builder, path, **keywords):
+    """Run the one-point scan of the line with `builder`, quietly."""
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", BoundaryWarning)
         return run_scan(
             Scan("crystal", phase=[0.0]),
-            scan_point,
+            builder,
             output=path,
             progress="none",
             **keywords,
@@ -2784,20 +2769,17 @@ _SCAN_REMEDY = (
 
 # Scans of the line: propagation tests, about 4 s.
 @pytest.mark.medium
-def test_a_scan_point_is_counted_by_what_the_scan_s_capture_holds(limit, tmp_path):
+def test_a_point_of_a_scan_is_counted_by_what_the_scan_s_capture_holds(limit, tmp_path):
     # A scan's builder keeps fields='all', but the scan keeps what run_scan asks
-    # for. Built inside the scan, a point counts no plane at construction, and its
-    # run counts what the capture holds: a copy of each plane it selects and the
-    # plane being written, or, where it selects none but the run keeps fields for
-    # a reduction, the plane being written alone. The builder alone is refused at
-    # construction one plane short; the refusals give remedies the scan admits.
+    # for. Construction counts no output; the point's run counts what the capture
+    # holds: a copy of each plane it selects and the plane being written, or, where
+    # it selects none but the run keeps fields for a reduction, the plane being
+    # written alone. The refusals give remedies the scan admits.
     memory = _checked(64)
     plane = 32 * memory.samples
     limit.append(memory.bound + plane // 2)
-    with pytest.raises(DriverError, match="its output does not"):
-        _scan_point(Scan("crystal", phase=[0.0]).point(0))
-    assert _scan(_scan_point, tmp_path / "none.h5").status.tolist() == ["done"]
-    every = _scan(_scan_point, tmp_path / "all.h5", fields="all")
+    assert _scan(_line_builder, tmp_path / "none.h5").status.tolist() == ["done"]
+    every = _scan(_line_builder, tmp_path / "all.h5", fields="all")
     assert every.status.tolist() == ["failed"]
     text = _scan_error(every)
     for words in (
@@ -2813,9 +2795,11 @@ def test_a_scan_point_is_counted_by_what_the_scan_s_capture_holds(limit, tmp_pat
     # one plane at a time, and the scan completes; one selected plane is two.
     limit.append(memory.bound + 3 * plane // 2)
     reading = scans.custom("total", lambda output: np.zeros(1), (1,), "1")
-    spooled = _scan(_scan_point, tmp_path / "spooled.h5", reductions=[reading])
+    spooled = _scan(_line_builder, tmp_path / "spooled.h5", reductions=[reading])
     assert spooled.status.tolist() == ["done"]
-    last = _scan(_scan_point, tmp_path / "last.h5", fields="planes", field_planes=[-1])
+    last = _scan(
+        _line_builder, tmp_path / "last.h5", fields="planes", field_planes=[-1]
+    )
     assert last.status.tolist() == ["failed"]
     assert (
         "1 of 2 saved planes keeps its field and the scan's capture keeps a copy of "
@@ -2823,13 +2807,27 @@ def test_a_scan_point_is_counted_by_what_the_scan_s_capture_holds(limit, tmp_pat
     ) in _scan_error(last)
 
 
+# A scan of the line: a propagation test, about 1 s.
+@pytest.mark.medium
+def test_a_point_built_in_a_thread_of_the_builder_s_own_is_counted_by_the_scan(
+    limit, tmp_path
+):
+    # A builder may construct its simulation in a thread pool of its own, outside
+    # anything the scan's thread sets: construction counts the bound alone wherever
+    # it runs, and the statistics-only scan, which keeps no field, completes half a
+    # plane above the bound.
+    memory = _checked(64)
+    limit.append(memory.bound + 16 * memory.samples)
+    scan = _scan(_threaded_builder, tmp_path / "threaded.h5")
+    assert scan.status.tolist() == ["done"], _scan_error(scan)
+
+
 # A scan and two runs of the line: propagation tests, about 3 s.
 @pytest.mark.medium
 def test_a_simulation_a_scan_built_is_counted_as_any_when_run_directly(limit, tmp_path):
-    # A builder may cache its simulation: built inside the scan, it counted no plane
-    # at construction. Run directly afterwards, its output is counted as any run's:
-    # a MemoryOutput by its kept planes, refused with the direct run's remedy, and a
-    # file by one plane, admitted.
+    # A builder may cache its simulation. Run directly after the scan, its output
+    # is counted as any run's: a MemoryOutput by its kept planes, refused with the
+    # direct run's remedy, and a file by one plane, admitted.
     memory = _checked(64)
     plane = 32 * memory.samples
     limit.append(memory.bound + 3 * plane // 2)
@@ -2854,18 +2852,27 @@ def test_a_simulation_a_scan_built_is_counted_as_any_when_run_directly(limit, tm
 
 # A run, a crash and a resume of the plane wave: a propagation test.
 @pytest.mark.medium
-def test_a_resumed_run_counts_the_planes_it_has_left(monkeypatch, tmp_path):
+def test_a_resumed_run_counts_the_planes_it_has_left(monkeypatch, limit, tmp_path):
     # The run keeps the field of saved plane 1 of 0, 1, 2. Fresh, the file is
-    # counted with one plane; resumed after plane 1, no plane left keeps its field
-    # and the file is counted with none.
+    # counted with one plane, admitted a plane above the bound; resumed after plane
+    # 1, no plane left keeps its field, the file is counted with none, and the run
+    # is admitted at a limit equal to the bound.
     counted = _count_holds(monkeypatch)
     settings = _settings(n_save=3, fields="planes", field_planes=(1,))
+    memory = crystal_route._construction_memory(  # pyright: ignore[reportPrivateUsage]
+        PlaneWaveGrid(), GRID, _simulation(settings=settings).settings
+    )
     path = tmp_path / "stopped.h5"
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", BoundaryWarning)
+        limit.append(memory.bound + memory.plane)
         with pytest.raises(CrashError):
             _simulation(settings=settings).run(path, progress=Interrupt(2))
-        _simulation(settings=settings).run(path, resume=True)
+        limit.append(memory.bound)
+        resumed = _simulation(settings=settings)
+        assert resumed.crystal is not None
+        assert resumed.crystal.memory_limit == memory.bound
+        resumed.run(path, resume=True)
     assert counted == [1, 0]
 
 

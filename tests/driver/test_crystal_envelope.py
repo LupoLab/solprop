@@ -520,8 +520,7 @@ def test_memory_check_counts_the_envelope_buffers(monkeypatch):
     # The bound on an envelope grid is the per-sample rows, numpy_ref's seven-stage
     # march among them, plus the pass's node buffers at its chunk (the plane wave's
     # one node), twelve complex fine signals, and the n_to complex carrier: refused
-    # one byte below it, admitted at it and the output's one plane (32 B per sample,
-    # counted apart); the report prints the same figure.
+    # one byte below it, admitted at it; the report prints the same figure.
     moved = moved_grid(REQUESTED)
     rows = construction_memory(
         n_columns=1, n_omega=moved.n_omega, integrator=RungeKutta()
@@ -546,11 +545,10 @@ def test_memory_check_counts_the_envelope_buffers(monkeypatch):
     assert "a smaller ffac, as far as the temporal rules admit" in text
     assert "the rest by the backend's march and the run's record." in text
     assert "on the envelope grid the pass's node buffers and the carrier" in text
-    admitted = expected + 32 * moved.n_omega
-    monkeypatch.setattr(crystal_route, "_memory_limit", lambda: admitted)
+    monkeypatch.setattr(crystal_route, "_memory_limit", lambda: expected)
     simulation = _envelope()
     spec = simulation.crystal
-    assert spec is not None and spec.memory_limit == admitted
+    assert spec is not None and spec.memory_limit == expected
     assert simulation.crystal_report().memory == expected
 
 
@@ -561,7 +559,7 @@ FIELD = FieldGrid.from_limits(LENGTH, WAVELENGTH, (5e-7, 2e-6), 1e-13)
 def test_field_grid_construction_unchanged(monkeypatch):
     # On a field grid nothing moves and nothing is reduced: the grid as given, the
     # route's default statistics and boundary check, and the memory bound the rows'
-    # alone, beside the output's one plane (32 B per sample).
+    # alone.
     simulation = _envelope(grid=FIELD)
     assert simulation.grid is FIELD
     spec = simulation.crystal
@@ -578,8 +576,7 @@ def test_field_grid_construction_unchanged(monkeypatch):
         n_t=FIELD.n_t,
         n_to=FIELD.n_to,
     ).bound
-    plane = 32 * FIELD.n_omega
-    monkeypatch.setattr(crystal_route, "_memory_limit", lambda: rows + plane)
+    monkeypatch.setattr(crystal_route, "_memory_limit", lambda: rows)
     assert _envelope(grid=FIELD).crystal is not None
     monkeypatch.setattr(crystal_route, "_memory_limit", lambda: rows - 1)
     with pytest.raises(DriverError, match=rf"\({rows} B\)") as refused:

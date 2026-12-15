@@ -573,9 +573,7 @@ class _Work:
         run; noise the builder seeded must have used ``point.seed``. The draw goes on
         a copy: a builder may return one object for every point.
         """
-        # A crystal point counts the fields the scan keeps, not its builder's.
-        with crystal_route._scan_point_build():
-            simulation = self.build(job.point)
+        simulation = self.build(job.point)
         if not isinstance(simulation, Simulation):
             raise DriverError("scan builder must return a Simulation")
         point = job.point
@@ -774,11 +772,8 @@ class _Work:
                 prefix="solprop-scan-", ignore_cleanup_errors=True
             ) as scratch:
                 capture = _Capture(self.options, simulation, Path(scratch))
-                with crystal_route._scan_point_build():
-                    # The scan's retention, assigned: counted as the builder's is.
-                    retained = _retained(simulation, capture)
                 self._run_point(
-                    retained,
+                    _retained(simulation, capture),
                     capture,
                     progress="none" if reporter is None else reporter,
                     stop=stop,

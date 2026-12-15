@@ -23,13 +23,11 @@ launch and, on request, the phase-matching angles (SEP 8 sections 4.6, 5.4
 and 5.6). Layer D of ``docs/dev/architecture.md`` section 3.
 """
 
-import contextvars
 import dataclasses
 import logging
 import math
 import numbers
-from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, Literal, NoReturn, TypeIs, cast
 
@@ -994,7 +992,8 @@ class CrystalReport(Displayed):
         its pass's node rows at the chunk it will take, and the run record's axial
         wavenumbers. Construction checked it against `memory_limit`, and so does
         every assignment of settings after it. The fields the output keeps are not
-        in it (`memory_output_counted`).
+        in it: the start of the run counts them, by the output it is given
+        (`memory_kept_fields`).
     memory_limit : int or None
         The machine's memory limit construction read and checked against, bytes
         (:func:`~solprop.driver.executors.pool.memory_limit`), not read again for
@@ -1025,16 +1024,14 @@ class CrystalReport(Displayed):
         The samples, transverse columns times frequency bins: the unit of the
         per-sample figures.
     memory_plane : int
-        One saved plane's field as an output holds it, bytes: 32 B per sample. An
-        in-memory output holds `kept_planes` of them to the end of the run, a file
-        or a callback one at a time.
-    memory_output_counted : int
-        What construction counts of the output beside `memory` for these settings,
-        bytes: one plane, `memory_plane`, where they keep any field (every output
-        that is given fields holds the plane it is writing), and 0 where they keep
-        none. A scan's point, whose fields the scan decides, is counted with none
-        when the scan builds it. The run counts the output it is given again
-        before the backend is selected.
+        One saved plane's field as an output holds it, bytes: 32 B per sample. A
+        file or a callback output holds one at a time.
+    memory_kept_fields : int
+        What an in-memory output holds of the fields for these settings, bytes:
+        `kept_planes` times `memory_plane`, to the end of the run (0 where the run
+        refuses the settings' field retention). The start of the run counts the
+        output it is given, beside `memory`, before the backend is selected;
+        construction does not count it.
     kerr_chi3 : float or None
         The coefficient of the medium's isotropic, instantaneous Kerr term
         ``P = eps0 chi3 (E.E) E``, m^2/V^2, either sign; ``None`` when the run has no
@@ -1123,7 +1120,7 @@ class CrystalReport(Displayed):
     output_refusal: str = ""
     memory_samples: int = 0
     memory_plane: int = 0
-    memory_output_counted: int = 0
+    memory_kept_fields: int = 0
 
     def __repr__(self) -> str:
         """Return a one-line description: the feedback, the cone and its clearance.
@@ -1395,16 +1392,13 @@ def _output_text(report: "CrystalReport") -> str:
     if kept == 0 or plane == 0:
         return f"{planes}: the output holds none"
     per_sample = plane // report.memory_samples
-    counted = report.memory_output_counted
-    construction = (
-        f"construction counted one plane, {_bytes_text(report.memory + counted)} "
-        "with the bound"
-    )
+    fields = report.memory_kept_fields
     return (
-        f"{planes}: an in-memory output holds them all, "
-        f"{kept * per_sample} B per sample ({_bytes_text(kept * plane)}), a file or "
-        f"callback output one plane at a time, {per_sample} B per sample "
-        f"({_bytes_text(plane)}); {construction}"
+        f"{planes}, counted when the run starts: an in-memory output holds them "
+        f"all, {fields // report.memory_samples} B per sample "
+        f"({_bytes_text(fields)}), {_bytes_text(report.memory + fields)} with the "
+        f"bound; a file or callback output one at a time, {per_sample} B per sample "
+        f"({_bytes_text(plane)}), {_bytes_text(report.memory + plane)}"
     )
 
 
@@ -1437,7 +1431,7 @@ def _construction_memory(
     space: PlaneWaveGrid | FreeGrid,
     grid: TimeGrid,
     settings: SimulationSettings,
-    output_planes: int | None = None,
+    output_planes: int = 0,
 ) -> ConstructionMemory:
     """Return :func:`~solprop.crystal.memory.construction_memory` for a run's settings.
 
@@ -1445,13 +1439,10 @@ def _construction_memory(
     this installation, from the build's facts (never from a free-memory figure),
     and the node chunk its pass will take (:func:`_node_chunk`).
 
-    - ``output_planes``: the planes of field the output holds at one time; ``None``
-      counts what construction knows: one plane where the settings keep any field,
-      the plane an output is writing, which every output that is given fields
-      holds, and none where they keep none.
+    - ``output_planes``: the planes of field the output holds at one time, which the
+      start of a run counts (:func:`check_output_memory`); none by default, the
+      bound alone.
     """
-    if output_planes is None:
-        output_planes = int(settings.fields != "none")
     device = _device_build(settings.backend)
     kind: Literal["field", "envelope"] = (
         "envelope" if isinstance(grid, EnvelopeGrid) else "field"
@@ -1575,57 +1566,22 @@ def _check_memory(
     grid: TimeGrid,
     *,
     settings: SimulationSettings,
-    scan_point: bool = False,
 ) -> tuple[int | None, str]:
     """Refuse a run whose lower bound on held memory exceeds the machine's limit.
 
     The bound is the host's (:func:`_held_memory`), for the resolved settings'
     backend and integrator, compared with the host's limit alone: on a device build
     native's march is in the device's memory, which the backend's own check compares
-    with the device's free memory. Beside it, the output's plane where the settings
-    keep fields, none for a scan's point (:func:`_construction_hold`). Returns the
-    limit checked against and ``""``, or ``None`` and why it was unknown
-    (:func:`_read_limit`), when the check was skipped.
+    with the device's free memory. The output's fields are not counted here: the
+    output is not known before the run, whose start counts them
+    (:func:`check_output_memory`). Returns the limit checked against and ``""``, or
+    ``None`` and why it was unknown (:func:`_read_limit`), when the check was
+    skipped.
     """
     limit, unknown = _read_limit()
     if limit is not None:
-        _refuse_memory(
-            space,
-            grid,
-            settings,
-            limit,
-            hold=_construction_hold(settings, scan_point=scan_point),
-        )
+        _refuse_memory(space, grid, settings, limit)
     return limit, unknown
-
-
-_SCAN_POINT: contextvars.ContextVar[bool] = contextvars.ContextVar(
-    "crystal_scan_point", default=False
-)
-"""Whether a scan is building or preparing its point in this context
-(:func:`_scan_point_build`)."""
-
-
-@contextmanager
-def _scan_point_build() -> Iterator[None]:
-    """Mark the crystal simulations built, or given settings, in this block as points.
-
-    The scan runs a point keeping the fields ``run_scan`` asks for, not those of
-    the builder's settings, which keep every field: a simulation built here, or
-    given settings here, counts no output plane, and its run counts what the
-    scan's capture holds (:func:`_run_hold`). Nothing is kept on the simulation:
-    run outside a scan, it is counted as any run.
-
-    Yields
-    ------
-    None
-        Nothing: the block builds the point.
-    """
-    token = _SCAN_POINT.set(True)
-    try:
-        yield
-    finally:
-        _SCAN_POINT.reset(token)
 
 
 @dataclass(frozen=True)
@@ -1640,30 +1596,6 @@ class _OutputHold:
     planes: int
     what: str
     remedy: str
-
-
-def _construction_hold(
-    settings: SimulationSettings, *, scan_point: bool = False
-) -> _OutputHold:
-    """Return what construction counts of the output: one plane where any is kept.
-
-    The output is not known before the run; every output that is given fields
-    holds the plane it is writing. A resumed run whose planes left keep none holds
-    none, which construction cannot know either. A scan's point counts none: the
-    scan decides its fields, and its run counts them.
-    """
-    fields = f"fields={settings.fields!r}"
-    return _OutputHold(
-        planes=int(settings.fields != "none" and not scan_point),
-        what=(
-            f"the run keeps fields ({fields}), and any output holds at least the "
-            "plane it is writing"
-        ),
-        remedy=(
-            "keep no field (fields='none'), or use fewer transverse columns or "
-            "frequency bins"
-        ),
-    )
 
 
 _STORE_HOOKS: Final = ("save", "_append", "_stored_field")
@@ -1810,18 +1742,17 @@ def _refuse_memory(
     translated and what the bound leaves out; for assigned settings, that the
     assignment is refused and the simulation keeps its settings.
 
-    Then the output's fields, `hold` (construction's one plane by default,
-    :func:`_construction_hold`): a run whose bound fits but not with them is refused
-    as such, with the bound, the fields' figure and what holds them.
+    Then, at the start of a run (:func:`check_output_memory`), the output's fields,
+    `hold`: a run whose bound fits but not with them is refused as such, with the
+    bound, the fields' figure and what holds them. Construction and assigned
+    settings give no `hold`: the output is not known before the run.
     """
-    if hold is None:
-        hold = _construction_hold(settings)
-    memory = _construction_memory(space, grid, settings, hold.planes)
+    memory = _construction_memory(space, grid, settings, hold.planes if hold else 0)
     bound = memory.bound
     if bound > limit:
         _refuse_bound(memory, settings, grid, space, limit, assigned=assigned)
     total = memory.with_output
-    if total <= limit:
+    if hold is None or total <= limit:
         return
     backend = f"backend={settings.backend!r}"
     if not settings.backend_named:
@@ -2180,7 +2111,7 @@ def crystal_report(
         output_refusal=refusal,
         memory_samples=memory.samples,
         memory_plane=memory.plane,
-        memory_output_counted=memory.with_output - memory.bound,
+        memory_kept_fields=(kept or 0) * memory.plane,
         kerr_chi3=chi3,
         kerr_source=source,
         kerr_index=kerr,
@@ -3044,7 +2975,6 @@ def adopted_settings(
             settings,
             spec.memory_limit,
             assigned=True,
-            hold=_construction_hold(settings, scan_point=_SCAN_POINT.get()),
         )
     boundary = _transverse_boundary(spec.space, settings)
     if _same_setting(spec.spatial_absorber, boundary):
@@ -3274,9 +3204,7 @@ def from_crystal(  # noqa: PLR0917 - called positionally, as the constructor is
         # At the physical carrier, the requested one: a frame at the moved carrier
         # would delay every output by beta2 times the shift times the length.
         frame = _default_frame(launch, grid if requested is None else requested)
-    memory_limit, memory_unknown = _check_memory(
-        space, grid, settings=settings, scan_point=_SCAN_POINT.get()
-    )
+    memory_limit, memory_unknown = _check_memory(space, grid, settings=settings)
     try:
         realised, tables = crystal_launch_state(
             launch,

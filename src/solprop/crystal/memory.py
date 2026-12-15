@@ -279,7 +279,8 @@ class ConstructionMemory:
         The fields the run's output holds on the host beside the rows above, 32 B per
         sample a plane, one row ``(name, bytes)``; empty where it holds none, the
         default. Outside `bound`, which stays the figure of the run's own arrays;
-        :attr:`with_output` adds it.
+        :attr:`with_output` adds it. Counted when the run starts, where the output
+        is known.
     """
 
     samples: int
@@ -353,9 +354,10 @@ def construction_memory(
     """Return a lower bound on what a crystal run holds, by row (SEP 8 section 6.8).
 
     Arithmetic on the counts alone: nothing the size of the grid is allocated.
-    ``Simulation.from_crystal`` refuses a run whose :attr:`ConstructionMemory.bound`,
-    or whose :attr:`ConstructionMemory.with_output`, exceeds the machine's memory
-    limit before it builds any table. Every row is an
+    ``Simulation.from_crystal`` refuses a run whose :attr:`ConstructionMemory.bound`
+    exceeds the machine's memory limit before it builds any table, and
+    ``Simulation.run`` one whose :attr:`ConstructionMemory.with_output`, for the
+    output it is given, exceeds it before it selects a backend. Every row is an
     array the run holds whole at one moment, beside every other row, so the bound
     never refuses a run that would fit; the run needs more, chiefly its transients,
     the transforms' plans, the statistics, the table build's tiles and the fields
