@@ -141,10 +141,13 @@ from there. Both backends write the same record and both restore it, so a crysta
 left at the default backend and the default statistics, which keep the account, resumes
 as it was built, on the native backend. The backend is not part of the resume
 key, so a file either backend wrote resumes on the other with its account. A resume from
-a fixed schedule takes the same steps from the same state. On `numpy_ref` its fields,
-statistics and account equal the unbroken run's to the bit. On the native backend under
-a Runge–Kutta pair they agree to rounding, not to the bit: the resumed run evaluates
-again the stage that the unbroken run carries over from the step before. An adaptive
+a fixed schedule takes the same steps from the same state, and its fields, statistics
+and account agree with the unbroken run's to rounding: differences of the order of
+1e-15 of the peak field and of the run's energy, on both backends and both marches.
+They are equal to the bit in two cases: on `numpy_ref` under a Runge–Kutta pair, and
+on the native backend under the low-storage march on a CPU build with the same FFT
+plans. Elsewhere they need not be: under a Runge–Kutta pair the native backend
+evaluates again the stage that the unbroken run carries over from the step before. An adaptive
 resume restarts the controller's memory, as on every route (`reset` below), so its
 steps and its account differ from the unbroken run's by an amount of the order of the
 run's own discretisation error (up to about twice it in the cases measured). A file written before the account was recorded resumes as any

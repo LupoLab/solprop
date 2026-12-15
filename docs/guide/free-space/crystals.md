@@ -1033,7 +1033,7 @@ from solprop.stepper import band_weights
 # The harmonic band, 364 to 444 nm, held 100 times tighter than the rest.
 weights = band_weights(simulation.grid, [(364e-9, 444e-9)], 1e-2)  # illustrative
 controller = PIController(rtol=1e-6, atol=0.0, weights=weights)  # illustrative
-weighted = SimulationSettings(backend="numpy_ref", controller=controller)
+weighted = SimulationSettings(controller=controller)
 ```
 
 The settings are then given to `Simulation.from_crystal` as `settings=weighted`. Both
@@ -1232,7 +1232,11 @@ scheme, every statistic, the boundary monitor, the `absorbed_energy` account and
 resumed run that continues it. An envelope grid is refused there as on the CPU build.
 Before it builds its workspace the backend checks the run against the device's free
 memory (the memory check above). A CUDA build has been compared with the reference backend
-on one device, an NVIDIA A40, within the bounds of the route's comparison cases.
+on one device, an NVIDIA A40, within the bounds of the route's comparison cases: runs
+of fixed steps under both marches, one weighted error norm per weighted case, and
+resumed starts from a record the reference wrote. An adaptive march, a resumed start
+under the split-step temporal absorber and a resume from a record a CUDA run wrote
+have been compared with the reference on CPU builds only.
 
 Any other GPU build of the native backend refuses the route by name whatever the
 settings, when the run starts and before any step. Today that is a HIP build (AMD
