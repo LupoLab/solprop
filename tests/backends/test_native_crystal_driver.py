@@ -653,6 +653,7 @@ def test_an_unnamed_default_run_resumes_on_native(tmp_path: Path):
     ours = _file_execution(part)["absorbed_energy"]
     theirs = _file_execution(copy)["absorbed_energy"]
     bound = _account_bound(DRIVER_ROWS[SPLIT].build())
+    assert last[1] > DETECTION * bound
     for name in ("node_collar", "temporal", "mask_after_split"):
         assert abs(float(ours[name]) - float(theirs[name])) <= bound, name
     first = _read(part, "stats/absorbed_energy")[2]

@@ -27,6 +27,7 @@ of zero, its start powers as recorded, and consumes it. Held on the resumed rows
 
 import dataclasses
 import functools
+import json
 import math
 import warnings
 from pathlib import Path
@@ -305,6 +306,9 @@ def test_a_wrong_record_on_native_is_outside_the_bound(row, fault, record_proper
     sight, reason = control.FAULT_SIGHT[(row, fault)]
     if sight == control.UNSEEN:
         assert reason
+        # The fault leaves the record as it was: the two resumes get one input.
+        original = json.loads(json.dumps(whole.records[control.RESUME_PLANE]))
+        assert control.tampered_record(whole, fault) == original
         faulted = control.resumed(
             NativeBackend,
             built,
@@ -327,9 +331,10 @@ def test_a_wrong_record_on_native_is_outside_the_bound(row, fault, record_proper
 def test_a_probe_before_a_resumed_start_leaves_the_account_the_record_s():
     """A timing probe from the entrance and its trial, then the resumed run on the
     same backend: the account the resumed run reports at its start and at every
-    saved plane is the unprobed resumed run's, to the bit (both plans pinned). The
-    probe's load starts an account of its own; the resumed start binds the account
-    again and its load continues the record.
+    saved plane is the unprobed resumed run's, to the bit (both plans pinned). On a
+    backend no start has bound, the probe's load keeps no account; the resumed start
+    binds it and its load continues the record. (A probe after a kept account is
+    ``test_a_probe_after_a_resumed_run_finds_the_record_consumed``.)
 
     Medium: a probe and two resumed runs of the line."""
     built, whole = _whole(PROBED)
@@ -350,12 +355,42 @@ def test_a_probe_before_a_resumed_start_leaves_the_account_the_record_s():
 
 
 @pytest.mark.medium
+def test_a_probe_after_a_resumed_run_finds_the_record_consumed():
+    """A resumed run, then a timing probe from the entrance on the same backend, whose
+    load binds nothing: the account the probe's load leaves is ``0.0`` in each of the
+    three sums with the launch's start powers, not the record's, so the resumed
+    start's launch consumed the record (a launch that kept it would install it again
+    here). A resumed run after the probe is the unprobed resume to the bit.
+
+    Medium: three resumed runs of the line and a probe."""
+    built, whole = _whole(PROBED)
+    start = control.resume_start(whole)
+    request = built.run_request.for_run(start_plane=start.plane_index)
+    native = parity_ladder._backend(NativeBackend, built, request)  # pyright: ignore[reportPrivateUsage]
+    try:
+        control.planes_run_on(native, built, control.resume_start(whole))
+        probe = native.timing_probe(Start.entrance(built.problem))
+        account = native._workspace.crystal_account()  # pyright: ignore[reportPrivateUsage]
+        probe.trial()
+        again = control.planes_run_on(native, built, control.resume_start(whole))
+    finally:
+        native.close()
+    for name in control.RECORD_ENERGIES:
+        assert account[name] == 0.0, account
+    recorded = whole.records[control.RESUME_PLANE]["start_powers"]
+    assert list(account["start_powers"]) != recorded
+    assert list(account["start_powers"]) == whole.start_record["start_powers"]
+    assert _bit_equal(again, control.resumed(NativeBackend, built, whole))
+
+
+@pytest.mark.medium
 def test_a_fresh_run_after_a_resumed_one_starts_its_account_at_zero():
     """A resumed run, then a run from the launch on the same backend: the second
     run's account at the launch plane is ``0.0`` in each of the three sums, its start
-    powers the launch's (the resumed start's launch consumed the record, and the
-    next start's bind cleared the part), and every plane it saves is the unbroken
-    run's on a backend of its own, to the bit.
+    powers the launch's (the next start's bind clears the part, whatever the launch
+    before it left), and every plane it saves is the unbroken run's on a backend of
+    its own, to the bit. That the launch itself consumes the record is
+    ``test_a_probe_after_a_resumed_run_finds_the_record_consumed``.
 
     Medium: a resumed run and an unbroken run of the line."""
     built, whole = _whole(PROBED)
