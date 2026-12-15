@@ -472,12 +472,14 @@ a limit of 137 nm or longer; a 125 nm limit runs, with steps about half as long.
 solprop enforces part of this, the band rule: the atom must not be driven within 1 eV
 of the model's first line. The line is at 11.94 eV with the measured hole energies
 (`thresholds="experimental_holes"`) and at 12.21 eV with the Hartree-Fock ones
-(`TDCIS_FIRST_LINE`). The atom is driven up to the stop of the drive band, or, without
-a band, up to the top of the grid's frequency window, 1.1 times the highest frequency
-of the grid. A run that breaks the rule is refused when it is set up, with a
-`TranslationError` that names both energies and a drive band that keeps the rule. So
-without a band the short-wavelength limit must be 124.7 nm or longer (125 nm in round
-numbers), and with a band its stop wavelength must be 113.4 nm or longer. The rule
+(`TDCIS_FIRST_LINE`). The atom is driven up to the top of the grid's frequency window,
+1.1 times the highest frequency of the grid, or up to the stop of the drive band where
+that is lower. A run that breaks the rule is refused when it is set up, with a
+`TranslationError` that names both energies and a drive band that keeps the rule. So,
+with the measured hole energies, a run without a band needs a short-wavelength limit
+of 124.7 nm or longer (125 nm in round numbers), and a run on a grid that reaches
+further needs a band whose stop wavelength is 113.4 nm or longer. With the
+Hartree-Fock hole energies the two figures are 121.7 nm and 110.7 nm. The rule
 holds for every Kerr policy. `TDSEConsistency(band_rule=False)` admits such a run with
 a `TDSEConsistencyWarning`, for a study of the line; it does not change the run's
 identity.
@@ -714,9 +716,9 @@ warning says that the ratio is unchecked. The provider's own pulse and record de
 the coefficient, so the call is not written to a
 [raw response archive](#the-raw-response-archive). Its cost on the argon preset is
 estimated at one to three minutes on 16 cores and has not been measured here. The
-provider measures the coefficient for wavelengths from 400 nm to 1,600 nm: at a
-reference wavelength outside that range the measurement fails, and a run with this
-policy then needs `enforce=False`.
+provider measures the coefficient for wavelengths from 400 nm to 1,600 nm: a run with
+this policy at a reference wavelength outside that range is refused before any
+provider call, and needs `enforce=False`, which also skips the linear check.
 
 ## The raw response archive
 

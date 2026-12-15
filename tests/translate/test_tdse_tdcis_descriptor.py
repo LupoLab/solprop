@@ -363,7 +363,7 @@ def test_a_window_foot_within_the_margin_of_the_line_is_refused(policy):
         TDSEDescriptor.from_response(response, _reaching(120e-9))
     message = str(refusal.value)
     assert "up to 11.37 eV (the foot of the frequency window)" in message
-    assert "within 1 eV of the model's first line at 11.94 eV" in message
+    assert "not 1 eV or more below the model's first line at 11.94 eV" in message
     assert "stop_wavelength is 113.4 nm or longer" in message
     assert "TDSEDriveBand(1.235e-07, 1.134e-07)" in message
     assert "TDSEConsistency(band_rule=False)" in message
@@ -377,13 +377,32 @@ def test_a_drive_band_is_held_to_the_rule_at_its_stop(policy):
         response = argon_response(drive_band=band, **policy)
         TDSEDescriptor.from_response(response, _reaching(100e-9))
     # 113.3 nm is 10.943 eV, three thousandths of an electronvolt inside the margin,
-    # whatever the grid.
+    # on a grid that holds it.
     close = argon_response(drive_band=TDSEDriveBand(137e-9, 113.3e-9), **policy)
-    for grid in (_GRID, _reaching(100e-9)):
-        with pytest.raises(
-            TranslationError, match=r"up to 10\.94 eV \(the stop of the drive band\)"
-        ):
-            TDSEDescriptor.from_response(close, grid)
+    with pytest.raises(
+        TranslationError, match=r"up to 10\.94 eV \(the stop of the drive band\)"
+    ):
+        TDSEDescriptor.from_response(close, _reaching(100e-9))
+    # On the 400 nm grid the window ends at 3.41 eV and the atom receives nothing
+    # at the band's stop: the grid sets the reach and the rule is kept. So it is
+    # with a band whose stop is above a 150 nm grid's window (9.09 eV).
+    TDSEDescriptor.from_response(close, _GRID)
+    record = band_rule_record(close, _GRID.omega_max_window)
+    assert record is not None and record["reach_of"] == "frequency_window"
+    assert record["kept"] is True
+    generous = argon_response(drive_band=TDSEDriveBand(125e-9, 110e-9), **policy)
+    TDSEDescriptor.from_response(generous, _reaching(150e-9))
+    # A band whose stop is above the line on a grid that reaches it: the message
+    # does not say "within" of a line the drive is beyond.
+    with pytest.raises(TranslationError) as beyond:
+        TDSEDescriptor.from_response(
+            argon_response(drive_band=TDSEDriveBand(110e-9, 95e-9), **policy),
+            _reaching(90e-9),
+        )
+    assert (
+        "up to 13.05 eV (the stop of the drive band), which is not 1 eV or more"
+        in str(beyond.value)
+    )
 
 
 def test_the_band_rule_is_overridden_with_a_warning_and_changes_no_identity():

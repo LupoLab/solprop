@@ -2424,7 +2424,9 @@ def _kerr_measurement(
     The call is charged as one ``diagnostic`` call and a failure is recorded as the
     consistency diagnostic's is. It is not written to the response archive: it has no
     drive of solprop's and returns no response record. Its numbers are kept in the
-    run's consistency record.
+    run's consistency record. Its memory is not admitted against the limit: the
+    provider marches the orders on a reduced record of its own making, whose size
+    it does not report, and which is small beside the prepared model.
 
     - ``wavelength``: carrier of the provider's protocol pulse in m.
     - Returns: ``gamma_au``, ``alpha_au`` and ``residual`` as floats and the

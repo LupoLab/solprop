@@ -776,7 +776,8 @@ class TDSEConsistency:
         ``cubic_ratio`` must agree with the ratio the check measures from the
         provider's Kerr coefficient, within that measurement's residual. True
         refuses a run that disagrees; False admits it with a warning. The
-        measurement is made either way, unless ``enforce`` is False.
+        measurement is made either way, except when ``enforce`` is False or the
+        linear check has already refused the run.
 
     Raises
     ------

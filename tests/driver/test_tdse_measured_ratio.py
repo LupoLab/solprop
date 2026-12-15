@@ -275,6 +275,34 @@ def test_the_standalone_check_measures_the_ratio_and_caches_it(fake):
         assert other.ratio.measured == pytest.approx(0.4685, rel=1e-12)
 
 
+def test_a_coefficient_given_in_atomic_units_is_converted_by_the_check(fake):
+    # The fake's default coefficient is built with the conversion under test, so a
+    # wrong factor would cancel. Here the provider returns the number of its own
+    # record for the argon preset at 800 nm, 588.83 atomic units, whatever the
+    # basis: 0.46818 of optmat's 1257.71. The tolerance is 0.007 x 0.46818 =
+    # 3.28e-3, so 0.4685 (3.2e-4 away) passes and 1% more (5.0e-3 away) does not.
+    fake.kerr = _record(gamma_au=588.83)
+    response = argon_response(**_COMPLEMENT)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", TDSEUnqualifiedModelWarning)
+        warnings.simplefilter("ignore", TDSEConsistencyWarning)
+        inside = check_consistency(
+            response, TDSEExecution(), reference_wavelength=_LAMBDA
+        )
+        outside = check_consistency(
+            dataclasses.replace(response, cubic_ratio=0.4685 * 1.01),
+            TDSEExecution(),
+            reference_wavelength=_LAMBDA,
+        )
+    assert inside.ratio is not None and outside.ratio is not None
+    assert inside.ratio.measured == pytest.approx(0.46818, abs=5e-6)
+    assert inside.ratio.outcome == "passed" and inside.outcome == "warned"
+    assert outside.ratio.outcome == "refused" and outside.ratio.from_cache
+    assert abs(outside.ratio.declared - outside.ratio.measured) > 1.5 * (
+        outside.ratio.tolerance
+    )
+
+
 def test_a_run_is_refused_admitted_with_a_warning_and_served_from_the_cache(fake):
     from tests.driver.test_tdse_tdcis_run import _run, _simulation  # noqa: PLC0415
 

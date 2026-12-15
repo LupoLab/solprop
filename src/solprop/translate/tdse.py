@@ -937,9 +937,10 @@ def band_rule_record(
 ) -> dict[str, object] | None:
     """Return how an argon TDCIS response stands against the band rule (SEP 56).
 
-    The atom is driven up to the stop of the drive band, or up to the foot of the
-    frequency window when the response has no band. The rule asks that this photon
-    energy lie at least ``TDCIS_LINE_MARGIN`` below the model's first line.
+    The atom is driven up to the foot of the grid's frequency window, or up to the
+    stop of the drive band when the response has one and it lies lower. The rule
+    asks that this photon energy lie at least ``TDCIS_LINE_MARGIN`` below the
+    model's first line.
 
     Parameters
     ----------
@@ -953,18 +954,19 @@ def band_rule_record(
     -------
     dict or None
         ``first_line``, ``margin`` and ``drive_reach`` in J, ``reach_of``
-        (``"drive_band"`` or ``"frequency_window"``) and ``kept``; None for a model
-        the rule does not apply to.
+        (``"drive_band"`` or ``"frequency_window"``, whichever is lower) and
+        ``kept``; None for a model the rule does not apply to.
     """
     basis = response.basis
     if not isinstance(basis, TDCISBasis):
         return None
     band = response.drive_band
-    if band is None:
-        reach, reach_of = HBAR * window_foot, "frequency_window"
-    else:
-        reach = 2 * math.pi * HBAR * C / band.stop_wavelength
-        reach_of = "drive_band"
+    reach, reach_of = HBAR * window_foot, "frequency_window"
+    if band is not None:
+        stop = 2 * math.pi * HBAR * C / band.stop_wavelength
+        # A band whose stop lies above the window removes nothing the grid holds.
+        if stop < reach:
+            reach, reach_of = stop, "drive_band"
     return {
         "first_line": basis.first_line,
         "margin": TDCIS_LINE_MARGIN,
@@ -1005,10 +1007,11 @@ def _check_band_rule(response: TDSEGasResponse, window_foot: float) -> None:
     example = TDSEDriveBand(pass_, stop)
     message = (
         f"argon TDCIS drives the atom up to {reach / E_CHARGE:.2f} eV ({what}), "
-        f"within {TDCIS_LINE_MARGIN / E_CHARGE:g} eV of the model's first line at "
-        f"{basis.first_line / E_CHARGE:.2f} eV, where its source is not valid. A "
-        f"drive band whose stop_wavelength is {stop * 1e9:.1f} nm or longer keeps "
-        f"the rule, for example TDSEDriveBand({example.pass_wavelength:.4g}, "
+        f"which is not {TDCIS_LINE_MARGIN / E_CHARGE:g} eV or more below the "
+        f"model's first line at {basis.first_line / E_CHARGE:.2f} eV: its source is "
+        f"not valid there. A drive band whose stop_wavelength is {stop * 1e9:.1f} nm "
+        f"or longer keeps the rule, for example "
+        f"TDSEDriveBand({example.pass_wavelength:.4g}, "
         f"{example.stop_wavelength:.4g})"
     )
     if response.consistency.band_rule:

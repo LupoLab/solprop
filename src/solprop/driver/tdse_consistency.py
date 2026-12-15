@@ -71,6 +71,7 @@ from solprop.translate.tdse import AtomicCallLedger
 
 __all__ = [
     "AU_HYPERPOLARISABILITY",
+    "KERR_WAVELENGTH_RANGE",
     "PROTOCOL_VERSION",
     "RATIO_PROTOCOL_VERSION",
     "ConsistencyResult",
@@ -497,6 +498,13 @@ m^5/V^2) is ``gamma / (6 eps0)`` with ``gamma`` in SI units.
 RATIO_PROTOCOL_VERSION = 1
 """Version of the measured-ratio check; part of its cache key."""
 
+KERR_WAVELENGTH_RANGE: tuple[float, float] = (400e-9, 1600e-9)
+"""Reference wavelengths in m at which the provider measures a Kerr coefficient.
+
+The range of the provider's protocol (Pyroraptor's ``hacc.kerr_coefficient``),
+repeated here so that a run outside it is refused before any provider call.
+"""
+
 
 @runtime_checkable
 class KerrSource(Protocol):
@@ -899,9 +907,28 @@ def evaluate_consistency(
     Returns
     -------
     ConsistencyResult
-        The decision with its provenance. Nothing is raised or warned here. The
+        The decision with its provenance. No decision raises or warns here. The
         ratio is measured only when the linear check has passed or warned.
+
+    Raises
+    ------
+    BackendError
+        If a ratio is to be measured at a reference wavelength outside
+        :data:`KERR_WAVELENGTH_RANGE`; raised before any provider call.
     """
+    shortest, longest = KERR_WAVELENGTH_RANGE
+    if (
+        cubic_ratio is not None
+        and policy.enforce
+        and not shortest <= reference_wavelength <= longest
+    ):
+        raise BackendError(
+            "the Kerr complement's cubic_ratio is measured at the reference "
+            f"wavelength, which must lie from {shortest * 1e9:g} nm to "
+            f"{longest * 1e9:g} nm for the provider's Kerr coefficient; got "
+            f"{reference_wavelength * 1e9:.1f} nm. TDSEConsistency(enforce=False) "
+            "skips the consistency check, the linear check with it"
+        )
     result = _evaluate_linear(
         source,
         basis,
@@ -1077,10 +1104,15 @@ def apply_outcome(result: ConsistencyResult) -> None:
     """
     ratio = result.ratio
     if ratio is not None and ratio.outcome == "refused":
+        # The measured value is offered only where a response can declare it.
+        advice = (
+            f"Declare cubic_ratio={ratio.measured:.6g}, or admit"
+            if 0 < ratio.measured < 1
+            else "Admit"
+        )
         error = TDSEConsistencyError(
             f"measured-ratio check refused for {result.model}: {describe_ratio(ratio)}"
-            f". Declare cubic_ratio={ratio.measured:.4g}, or admit the run as it is "
-            "with TDSEConsistency(ratio_rule=False)"
+            f". {advice} the run as it is with TDSEConsistency(ratio_rule=False)"
         )
         error.result = result
         raise error

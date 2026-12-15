@@ -37,6 +37,7 @@ from solprop.constants import E_CHARGE, EPS0, M_E, C
 from solprop.driver import tdse, tdse_consistency
 from solprop.driver.tdse_consistency import (
     AU_HYPERPOLARISABILITY,
+    KERR_WAVELENGTH_RANGE,
     PROTOCOL_VERSION,
     apply_outcome,
     cache_directory,
@@ -1058,7 +1059,7 @@ def test_the_measurement_is_cached_per_basis_revision_and_wavelength(cache):
         "gamma_string",
         "gamma_infinite",
         "residual_negative",
-        "alpha_nan",
+        "alpha_boolean",
         "no_protocol",
     ],
 )
@@ -1074,7 +1075,7 @@ def test_unusable_kerr_cache_entries_are_ignored_and_measured_again(
         "gamma_string": lambda: entry["measurement"].update(gamma_au="588.83"),
         "gamma_infinite": lambda: entry["measurement"].update(gamma_au=math.inf),
         "residual_negative": lambda: entry["measurement"].update(residual=-0.1),
-        "alpha_nan": lambda: entry["measurement"].update(alpha_au=True),
+        "alpha_boolean": lambda: entry["measurement"].update(alpha_au=True),
         "no_protocol": lambda: entry["measurement"].pop("protocol"),
     }
     if damage in changes:
@@ -1137,8 +1138,23 @@ def test_the_ratio_joins_the_linear_decision_only_for_the_complement(cache):
     message = str(raised.value)
     assert "declared cubic_ratio 0.6" in message and "measured ratio 0.5" in message
     assert "residual, 0.007" in message and "800.0 nm" in message
-    assert "cubic_ratio=0.5" in message and "ratio_rule=False" in message
+    assert "Declare cubic_ratio=0.5, or admit" in message
+    assert "ratio_rule=False" in message
     assert raised.value.result is refused
+    # A measured ratio that no response can declare is not offered: one of the
+    # other sign, and one of 1 or more.
+    for gamma in (-0.5 * reference, 1.5 * reference):
+        impossible = _check(
+            _Both(alpha_law(1.01, material="Ar"), gamma),
+            basis,
+            cubic_ratio=0.6,
+            refresh=True,
+        )
+        with pytest.raises(TDSEConsistencyError) as raised:
+            apply_outcome(impossible)
+        assert "Declare" not in str(raised.value)
+        assert ". Admit the run as it is with" in str(raised.value)
+    assert _check(source, basis, cubic_ratio=0.5, refresh=True).outcome == "passed"
     # The override warns once, with the same numbers.
     lenient = TDSEConsistency(ratio_rule=False)
     warned = _check(source, basis, lenient, cubic_ratio=0.6)
@@ -1146,6 +1162,42 @@ def test_the_ratio_joins_the_linear_decision_only_for_the_complement(cache):
     with pytest.warns(TDSEConsistencyWarning, match="measured ratio 0.5") as seen:
         apply_outcome(warned)
     assert len(seen) == 1
+
+
+@pytest.mark.parametrize("wavelength", [399e-9, 266e-9, 1601e-9, 2000e-9])
+def test_a_wavelength_the_provider_cannot_measure_is_refused_before_any_call(
+    cache, wavelength
+):
+    source = _Both(alpha_law(1.01, material="Ar"), 588.83)
+    basis = tiny_argon_basis()
+    with pytest.raises(BackendError, match="from 400 nm to 1600 nm") as raised:
+        _check(source, basis, cubic_ratio=0.4682, reference_wavelength=wavelength)
+    assert "enforce=False" in str(raised.value)
+    assert source.calls == 0 and source.wavelengths == []
+    assert not list(cache.glob("*.json"))
+    # The range is the provider's, ends included; another policy and a skipped
+    # check are not held to it.
+    assert KERR_WAVELENGTH_RANGE == (400e-9, 1600e-9)
+    assert _check(source, basis, reference_wavelength=wavelength).ratio is None
+    skipped = _check(
+        None,
+        basis,
+        TDSEConsistency(enforce=False),
+        cubic_ratio=0.4682,
+        reference_wavelength=wavelength,
+    )
+    assert skipped.outcome == "skipped"
+
+
+def test_the_ends_of_the_provider_s_range_are_measured(cache):
+    basis = tiny_argon_basis()
+    for wavelength in KERR_WAVELENGTH_RANGE:
+        source = _Both(
+            alpha_law(1.01, material="Ar"), 0.5 * optmat_gamma_au("Ar", wavelength)
+        )
+        result = _check(source, basis, cubic_ratio=0.5, reference_wavelength=wavelength)
+        assert result.ratio is not None and result.ratio.outcome == "passed"
+        assert source.wavelengths == [wavelength]
 
 
 def test_the_two_decisions_combine_to_the_worse_and_warn_separately(cache):
