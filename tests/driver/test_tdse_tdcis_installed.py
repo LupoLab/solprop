@@ -9,7 +9,8 @@ OpenMP thread, as the helium one does. It resolves the provider's argon preset
 through ``tdcis_preset`` and compares it with the records the fake-provider tests
 use, and it evaluates one call of the tiny argon basis through the binding and again
 directly on the provider, with the rows and the plan the binding asked for, for the
-cubic replacement and for the complement. It qualifies nothing about the atomic
+cubic replacement and for the complement, and it measures the tiny basis's Kerr
+coefficient through the binding and directly. It qualifies nothing about the atomic
 physics.
 """
 
@@ -118,8 +119,40 @@ def call(order, **changes):
     }
 
 
+def kerr():
+    # The model's Kerr coefficient through the binding and on the provider itself.
+    response = argon_response(basis, kerr_model="optmat_complement", cubic_ratio=0.4685)
+    descriptor = TDSEDescriptor.from_response(response, grid)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        binding = tdse.prepare_binding(descriptor, TDSEExecution(), 2)
+    record = binding.kerr_coefficient(800e-9)
+    ledger = binding.ledger
+    binding.close()
+    with hacc.prepare(atom, native, gauge=gauge, cut_energy=basis.cut_energy) as model:
+        direct = hacc.kerr_coefficient(
+            model, wavelength=800e-9, max_step_au=basis.max_step_au
+        )
+    protocol = json.loads(json.dumps(dataclasses.asdict(direct.protocol)))
+    return {
+        "same": [
+            record["gamma_au"] == float(direct.gamma_au),
+            record["alpha_au"] == float(direct.alpha_au),
+            record["residual"] == float(direct.residual),
+            record["protocol"] == protocol,
+        ],
+        "keys": sorted(record),
+        "protocol": sorted(record["protocol"]),
+        "wavelength": record["protocol"]["wavelength"],
+        "finite": bool(np.isfinite([record["gamma_au"], record["alpha_au"]]).all()),
+        "residual": record["residual"],
+        "calls": [ledger.attempted, ledger.diagnostic_calls, ledger.failed_calls],
+    }
+
+
 report["cubic"] = call(3)
 report["complement"] = call(1, kerr_model="optmat_complement", cubic_ratio=0.4685)
+report["kerr"] = kerr()
 print(json.dumps(report))
 """
 
@@ -165,3 +198,13 @@ def test_installed_provider_serves_the_argon_preset_and_both_policies_calls():
         # bits.
         assert all(record["same"]) and len(record["same"]) == (3 if order == 3 else 2)
     assert report["cubic"]["routes"] == ["reduced"]
+    # Check 17's provider call: the binding returns the provider's own record, as
+    # plain data, for one charged diagnostic call. The numbers of a tiny basis mean
+    # nothing; the comparison is of bits.
+    record = report["kerr"]
+    assert all(record["same"]) and len(record["same"]) == 4
+    assert record["keys"] == ["alpha_au", "gamma_au", "protocol", "residual"]
+    assert {"wavelength", "step_au", "angular", "samples"} <= set(record["protocol"])
+    assert record["wavelength"] == 800e-9
+    assert record["finite"] and record["residual"] >= 0.0
+    assert record["calls"] == [1, 1, 0]

@@ -34,6 +34,7 @@ so every transform here is the real-to-complex one and the polarisation axis has
 one.
 """
 
+import json
 import math
 from dataclasses import dataclass
 
@@ -51,6 +52,7 @@ from solprop.translate.stage import StageScalars
 from solprop.translate.tdse import (
     TDSEDescriptor,
     TDSEResult,
+    band_rule_record,
     drive_band_weight,
     lattice_times,
     waveform_identity,
@@ -1590,7 +1592,10 @@ def source_record(problem: PropagationProblem) -> dict[str, object]:
     -------
     dict
         ``gated``, the window's ``continuation`` (``"none"`` without a window), and
-        for a gated source the certificate, its limit and the taper breakpoints in s.
+        for a gated source the certificate, its limit and the taper breakpoints in s;
+        for argon TDCIS also ``band_rule``, how the run stands against the band rule
+        of SEP 56 (a run with ``kept`` false was admitted by
+        ``TDSEConsistency(band_rule=False)``).
     """
     descriptor = tdse_descriptor(problem.route)
     assert descriptor is not None
@@ -1598,6 +1603,10 @@ def source_record(problem: PropagationProblem) -> dict[str, object]:
         "gated": descriptor.gated,
         "continuation": descriptor.continuation,
     }
+    lattice = json.loads(descriptor.configuration_json)["lattice"]
+    rule = band_rule_record(descriptor.response, lattice["omega_collar"]["zero_high"])
+    if rule is not None:
+        record["band_rule"] = rule
     if descriptor.gated:
         record |= {
             "steady_current_certificate": steady_current_certificate(

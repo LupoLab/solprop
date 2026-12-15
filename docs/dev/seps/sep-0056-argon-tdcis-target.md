@@ -1927,6 +1927,199 @@ acceptance. State on 2026-12-08:
   provider, check 14 for the complement and check 5 in a form for the pump's
   band are carried to it.
 
+### Phase 3 — The band rule and the measured ratio (in progress)
+
+- **Scope:** phase 3 of §11, from 2026-12-15, on `feature/sep-0056-band-rule`, a
+  branch from the branch of pull request
+  [#986](https://github.com/LupoLab/solprop/pull/986). Implemented by Claude
+  Fable 5.2 for John Travers. This entry is written before the phase is complete:
+  the items under *Not yet done* are open.
+- **Delivered:**
+  - The band rule with its refusal for every policy (Q1) and the line energy from
+    a table in solprop (Q4): `TDCIS_FIRST_LINE` and `TDCIS_LINE_MARGIN` in
+    `solprop.nonlinear.tdse`, `TDCISBasis.first_line`, the comparison in
+    `TDSEDescriptor.from_response`, and the override
+    `TDSEConsistency(band_rule=False)`, which admits the run with a warning.
+    The two line energies were measured on 9 December 2026 on a laptop with the
+    provider as it then was: the strongest low peak of the first-order current
+    that rings after a weak 1 fs pulse at 11.9 eV, on the preset's radial axis
+    with $l\le3$, over a 90 fs record with a Hann window and tenfold padding
+    (bins of 4.6 meV). They are 11.9398 eV with the measured hole energies and
+    12.2085 eV with Hartree-Fock ones.
+  - The rule's record in every argon TDCIS run, under `tdse_source.band_rule`:
+    the line, the margin, how far the atom is driven, whether a drive band or
+    the grid's frequency window set that, and whether the rule is kept
+    (`solprop.translate.tdse.band_rule_record`).
+  - Check 17, the measured ratio. A run with the complement asks the provider
+    for the Kerr coefficient of its own basis at the reference wavelength
+    (`hacc.kerr_coefficient`, through a new request of the worker and
+    `kerr_coefficient(wavelength)` on the run's binding and on
+    `DiagnosticSession`). `evaluate_ratio` in `solprop.driver.tdse_consistency`
+    divides it by optmat's coefficient in the same units and convention
+    (`AU_HYPERPOLARISABILITY`), compares the result with `cubic_ratio` at the
+    tolerance of section 7 and returns a `RatioCheck`. A ratio outside the
+    tolerance is refused with both ratios, both coefficients and the residual
+    in the message. `TDSEConsistency(ratio_rule=False)` admits the run with a
+    warning. The check's result is `ConsistencyResult.ratio`, recorded under
+    `tdse.consistency.ratio`.
+  - Check 13, first numbers (below).
+- **Deviations from the proposal, and choices it left open:**
+  - *How far the atom is driven.* Section 5 compares the stop of the drive band
+    with the line. The implementation compares the lower of the band's stop and
+    the foot of the grid's frequency window, since the grid holds nothing above
+    its window. A band whose stop lies above the window no longer refuses a run
+    on a grid that does not reach the line. The record says which of the two
+    set the reach.
+  - *When the band rule is applied.* Section 5 says at run start. It is applied
+    when the run is set up (at translation), before any provider is loaded.
+  - *A reference wavelength the provider cannot measure* is refused before any
+    provider call (`KERR_WAVELENGTH_RANGE`, the provider's 400 nm to 1,600 nm,
+    repeated in solprop).
+  - *The override of check 17 still measures.* With `ratio_rule=False` the
+    coefficient is measured and the warning gives both ratios. Only
+    `enforce=False` skips the measurement, with the linear check, and that
+    run's warning says the ratio is unchecked.
+  - *The order of the two decisions.* The ratio is measured only when the linear
+    check has passed or warned. A run that the linear check refuses is refused
+    without the second provider call. A run's outcome is the worse of the two
+    decisions, and a refusal for the ratio is raised without the linear check's
+    warning.
+  - *The tolerance uses the size of the measured ratio:*
+    $|r_{\rm declared}-r_{\rm measured}|\le{\rm residual}\,|r_{\rm measured}|$.
+    A model whose coefficient has the other sign is refused by the same rule.
+  - *The call is charged and is not archived.* It counts as one diagnostic call
+    against `max_atomic_calls`, and a failure is recorded as the linear
+    diagnostic's is. It is not written to a raw response archive: the provider's
+    own pulse and record define the coefficient, and the call returns no
+    response record. The run's record holds the provider's numbers and protocol.
+  - *The cache.* The provider's record is cached per basis identity, provider
+    revision and reference wavelength, beside the linear check's entries. The
+    decision is formed again on every run, so a changed `cubic_ratio` or
+    `ratio_rule` needs no new call.
+  - *A reference wavelength outside the provider's range.* A complement run
+    there needs `enforce=False`, which also skips the linear check.
+    `ratio_rule=False` does not admit it: that switch covers a disagreement,
+    which is what section 7 decided. Section 7 did not consider this case.
+  - *Memory.* The call's memory is not admitted against `memory_limit`. The
+    provider marches the orders on a reduced record whose size it does not
+    report.
+  - *The helium branch.* `evaluate_ratio` takes optmat's helium for a haCC
+    basis. No run reaches it, since the complement is refused for
+    `model="hacc"`.
+- **Verification.** On an Apple M-series laptop with manufactured providers,
+  except check 13.
+  - *The unit conversion.* optmat's argon $\gamma_3$ at 800 nm,
+    $1.4762\times10^{-51}$ m⁵/V², is 1257.71 atomic units in the provider's
+    convention ($d=\alpha E+\gamma E^3/6$), the number of section 4.7. The
+    provider's 588.83 atomic units gives $r=0.46818$. A test holds both.
+  - *The decision.* Tests of the tolerance at both edges, of a residual of
+    zero, of a coefficient of the other sign, of the override, of the cache (a
+    hit without a source, a miss for each key input, damaged entries ignored
+    and measured again) and of the combination with the linear check.
+  - *The provider call.* Tests through the worker and both bindings: one
+    charged call at the basis's step and no plan built, the call limit, seven
+    failures of the call or of its record, an interrupt, a coefficient given
+    as a fixed number in atomic units rather than through the conversion, and a whole run that
+    is refused, then admitted with the override, then served from the cache
+    without a provider call.
+  - *Check 13 (first numbers, 2026-12-15).* On the drives of the first provider
+    call of the complement runs of section 4.7 (the launch plane at 1.2 m, six
+    radial nodes, the basis of section 3 with $l\le14$ and a gauge radius of 20
+    bohr, an on-axis peak of $8.8\times10^{13}$ W/cm²). The model's counts are
+    from one provider call per window on a laptop (eight threads), with the
+    provider at the commit of its pull request 87, and reproduce the runs'
+    stored currents to $7\times10^{-8}$. The default rate of
+    solprop for argon ionises $5.853\times10^{-4}$ of the atoms on axis and
+    $1.122\times10^{-4}$ and $3.38\times10^{-6}$ at the next two nodes. The model
+    has $7.240\times10^{-4}$, $1.399\times10^{-4}$ and $4.38\times10^{-6}$ beyond
+    its closure sphere of 16 bohr at the end of an 80 fs window (1.24, 1.25 and
+    1.30 times the rate's), and $6.425\times10^{-4}$, $1.191\times10^{-4}$ and
+    $3.05\times10^{-6}$ beyond the box of 80 bohr (1.10, 1.06 and 0.90 times).
+    The count beyond the sphere includes bound population that reaches beyond
+    16 bohr, and the count beyond the box omits slow electrons that have not
+    reached 80 bohr, so the model's ionised fraction lies between the two. The
+    40 fs and 60 fs windows give the same numbers within 1% beyond the sphere.
+    At the outer three nodes the model's count is below its own drift of about
+    $10^{-8}$. No tolerance applies (section 7).
+  - *What ran.* The test files of the changed modules ran on the laptop with
+    the changed driver modules at 100% line and branch coverage; ruff,
+    basedpyright (0 errors), codespell, the release-note check, the size check
+    and numpydoc lint pass. The whole suite and the documentation build were
+    left to CI.
+- **Not yet run:**
+  - The installed-provider test of the Kerr call
+    (`tests/driver/test_tdse_tdcis_installed.py`), which needs a provider with
+    `hacc.kerr_coefficient`.
+  - The cost of the call on the provider's preset, estimated in section 7 at one
+    to three minutes on 16 cores.
+- **Not yet done:** check 13 on the provider's present preset, check 12 as a
+  script in the provider's repository, check 8 with an installed provider,
+  check 14 for the complement, and check 5 in a form for the pump's band, whose
+  tolerance is to be agreed before it is run.
+- **A criterion agreed before its run (check 5 at the pump).** The maintainer
+  ruled on 12 December 2026 that the complement's larger third harmonic is a
+  result, and that the part of check 5 the design intends is the agreement at
+  the pump. The criterion, proposed on 15 December 2026 and accepted by the
+  maintainer the same day, before the run it will score: within 0.5 eV of the
+  pump's photon energy, the exit fields of the complement run and of the
+  Kerr-only run at one hundredth of the pulse energy differ by no more than the
+  controller's tolerance plus the residual of the fit that gives the model's
+  Kerr coefficient on the run's basis, relative to the Kerr effect in that
+  band. It is scored on a new run with a 35 fs pulse, because the 25 fs number
+  of Phase 2 ($7.1\times10^{-3}$ against a residual of $7.0\times10^{-3}$)
+  was known when the criterion was written. Not yet run.
+- **Review:** an independent AI review on 15 December 2026 (Opus 5.5, a
+  separate agent in a clean context that took no part in the work) read the
+  range from the Phase 2 head to the first form of this entry, with sections
+  4.4, 4.7, 5, 7 and 11, the guide and the provider's `kerr.py`. It ran no
+  test, as instructed. It recomputed the unit conversion (1257.71 atomic
+  units, $r=0.46818$), the wavelength limits of the band rule for both
+  threshold options, and the foot of a 125 nm grid. It found nothing blocking
+  and nothing wrong in how the two decisions combine, in the cache keys, in
+  the call accounting, in the validation or in the identities. Its findings
+  and the answers:
+  1. *With a drive band the rule ignored the grid* (should fix): a band with a
+     stop near the line was refused on a 400 nm grid, with a message that the
+     atom was driven to 10.94 eV. Fixed: the reach is the lower of the band's
+     stop and the window's foot (deviations).
+  2. *A reference wavelength the provider cannot measure* cost a linear
+     diagnostic and a failed call before it stopped the run (should fix).
+     Fixed: refused before any call. Whether `ratio_rule=False` should admit
+     such a run is left to the maintainer (deviations).
+  3. *The refusal's advice* could name a ratio that no response can declare,
+     and four figures could fail the check they advise. Fixed: six figures,
+     and only for a measured ratio between 0 and 1.
+  4. *The band rule's message* said "within 1 eV of the line" for a drive
+     beyond the line. Reworded.
+  5. *The guide's and the fragment's wavelength limits* held for the measured
+     hole energies only. The Hartree-Fock figures are now given.
+  6. *This record:* a wrong date for check 13, a count of eight failures where
+     the test has seven, no host or provider revision for check 13, quotients
+     that did not follow from the rounded counts, no account of how the line
+     energies were measured, and the band rule's place at translation. All
+     corrected above.
+  7. *The call's memory is not admitted.* Stated, with the reason
+     (deviations).
+  8. *The fake provider builds its coefficient with the conversion under
+     test*, so a wrong factor would cancel in its tests. A test now gives the
+     provider's number, 588.83 atomic units, directly: 0.4685 passes and 1%
+     more is refused.
+  9. *Tests:* a cache-damage case named for a NaN that set a boolean is
+     renamed. The refusal before any call is tested at both ends of the range
+     and outside it. Not added: a whole run whose band-rule record says the
+     rule is broken under `band_rule=False` (the record is tested at
+     translation), and a whole run at another reference wavelength (the
+     wavelength is tested through the binding).
+  10. *The `ratio_rule` docstring* left out that nothing is measured after a
+      linear refusal. Corrected.
+  11. *The band rule's warning* points inside the translation and is given at
+      every translation, a resume included. Not changed: the translation is
+      reached through call chains of different depths, so no one stack level
+      names the user's line, and a run that overrides the rule is meant to say
+      so each time it is set up.
+  The maintainer has not yet reviewed the phase.
+- **Sources checked:** none in this phase.
+
 ## Part III — History
 
 - 2026-12-05: Drafted, after a first implementation

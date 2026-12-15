@@ -26,6 +26,7 @@ import functools
 import hashlib
 import json
 import math
+import warnings
 from collections.abc import Mapping
 from dataclasses import KW_ONLY, asdict, dataclass, field, replace
 from typing import Any, Literal, Protocol, cast, runtime_checkable
@@ -35,11 +36,12 @@ from jaxtyping import Bool, Float
 
 from solprop._identity import canonical_json, text_digest
 from solprop._ownership import frozen_copy, hold
-from solprop.constants import C
+from solprop.constants import E_CHARGE, HBAR, C
 from solprop.exceptions import (
     BackendError,
     ResponseBudgetError,
     SolpropError,
+    TDSEConsistencyWarning,
     TranslationError,
 )
 from solprop.grid import (
@@ -51,6 +53,7 @@ from solprop.grid import (
     planck_taper_derivative_error,
 )
 from solprop.nonlinear.tdse import (
+    TDCIS_LINE_MARGIN,
     HaccBasis,
     TDCISBasis,
     TDSEAtomicWindow,
@@ -77,6 +80,7 @@ __all__ = [
     "TDSEDescriptor",
     "TDSEPurpose",
     "TDSEResult",
+    "band_rule_record",
     "drive_band_weight",
     "lattice_times",
     "refine_response_grid",
@@ -852,6 +856,7 @@ class TDSEDescriptor:
         )
         window = _resolved_window(response, grid.n_to, grid.dt_fine)
         _check_drive_band(response, grid.reference_wavelength)
+        _check_band_rule(response, grid.omega_max_window)
         if (
             window is not None or response.kerr_model in _NATIVE_REMAINDER
         ) and not np.array_equal(grid.t_fine, lattice_times(grid.n_to, grid.dt_fine)):
@@ -1078,6 +1083,105 @@ def _continuation_weight_from_json(
     # The centre of the plateau: before it the atom is in its ground state.
     centre = 0.5 * (window.gate[1] + window.gate[2])
     return hold(np.where(times >= centre, whole * (1.0 - gate * gate), 0.0))
+
+
+def _tenth_above(wavelength: float) -> float:
+    """Return a wavelength in m rounded up to a tenth of a nanometre."""
+    return math.ceil(wavelength * 1e10) / 1e10
+
+
+def band_rule_record(
+    response: TDSEGasResponse, window_foot: float
+) -> dict[str, object] | None:
+    """Return how an argon TDCIS response stands against the band rule (SEP 56).
+
+    The atom is driven up to the foot of the grid's frequency window, or up to the
+    stop of the drive band when the response has one and it lies lower. The rule
+    asks that this photon energy lie at least ``TDCIS_LINE_MARGIN`` below the
+    model's first line.
+
+    Parameters
+    ----------
+    response : TDSEGasResponse
+        A validated response.
+    window_foot : float
+        The upper edge of the grid's apodised frequency window in rad/s, where the
+        spectral collar reaches zero.
+
+    Returns
+    -------
+    dict or None
+        ``first_line``, ``margin`` and ``drive_reach`` in J, ``reach_of``
+        (``"drive_band"`` or ``"frequency_window"``, whichever is lower) and
+        ``kept``; None for a model the rule does not apply to.
+    """
+    basis = response.basis
+    if not isinstance(basis, TDCISBasis):
+        return None
+    band = response.drive_band
+    reach, reach_of = HBAR * window_foot, "frequency_window"
+    if band is not None:
+        stop = 2 * math.pi * HBAR * C / band.stop_wavelength
+        # A band whose stop lies above the window removes nothing the grid holds.
+        if stop < reach:
+            reach, reach_of = stop, "drive_band"
+    return {
+        "first_line": basis.first_line,
+        "margin": TDCIS_LINE_MARGIN,
+        "drive_reach": reach,
+        "reach_of": reach_of,
+        "kept": reach <= basis.first_line - TDCIS_LINE_MARGIN,
+    }
+
+
+def _check_band_rule(response: TDSEGasResponse, window_foot: float) -> None:
+    """Keep the drive of an argon TDCIS atom below the model's first line (SEP 56).
+
+    The rule of :func:`band_rule_record`, for every Kerr policy. A response that
+    breaks it is refused; with ``TDSEConsistency(band_rule=False)`` it is admitted
+    with a warning.
+
+    - ``window_foot``: the upper edge of the grid's apodised frequency window in
+      rad/s, where the spectral collar reaches zero.
+    """
+    record = band_rule_record(response, window_foot)
+    if record is None or record["kept"]:
+        return
+    basis = response.basis
+    assert isinstance(basis, TDCISBasis)
+    reach = record["drive_reach"]
+    assert isinstance(reach, float)
+    what = (
+        "the stop of the drive band"
+        if record["reach_of"] == "drive_band"
+        else "the foot of the frequency window"
+    )
+    limit = basis.first_line - TDCIS_LINE_MARGIN
+    # Wavelengths rounded up to a tenth of a nanometre, so that the band the message
+    # names keeps the rule as printed. The roll-off is 0.9 eV wide, as in the runs
+    # of SEP 56.
+    stop = _tenth_above(2 * math.pi * HBAR * C / limit)
+    pass_ = _tenth_above(2 * math.pi * HBAR * C / (limit - 0.9 * E_CHARGE))
+    example = TDSEDriveBand(pass_, stop)
+    message = (
+        f"argon TDCIS drives the atom up to {reach / E_CHARGE:.2f} eV ({what}), "
+        f"which is not {TDCIS_LINE_MARGIN / E_CHARGE:g} eV or more below the "
+        f"model's first line at {basis.first_line / E_CHARGE:.2f} eV: its source is "
+        f"not valid there. A drive band whose stop_wavelength is {stop * 1e9:.1f} nm "
+        f"or longer keeps the rule, for example "
+        f"TDSEDriveBand({example.pass_wavelength:.4g}, "
+        f"{example.stop_wavelength:.4g})"
+    )
+    if response.consistency.band_rule:
+        raise TranslationError(
+            f"{message}. TDSEConsistency(band_rule=False) admits the run as it is, "
+            "for a study of the line"
+        )
+    warnings.warn(
+        f"{message}. The run is admitted because band_rule is False",
+        TDSEConsistencyWarning,
+        stacklevel=2,
+    )
 
 
 def drive_band_weight(

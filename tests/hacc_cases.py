@@ -884,6 +884,45 @@ def fake_objects(basis: HaccBasis | TDCISBasis):
     return FakeHelium(basis.ions, basis.neutral_square), native, gauge
 
 
+@dataclass(frozen=True)
+class FakeKerrProtocol:
+    """The provider's record of what defines a Kerr coefficient."""
+
+    wavelength: float
+    step_au: float
+    angular: FakeAngularLimit
+    duration: float = 1654 * AU_TIME
+    samples: int = 1655
+    envelope: str = "sin^4"
+    window: str = "hann"
+    pump_energy: float = 2.48e-19
+    alpha_band: float = 0.4 * 1.602176634e-19
+    gamma_band: float = 0.5 * 1.602176634e-19
+    alpha_bins: int = 9
+    gamma_bins: int = 11
+    alpha_imaginary_au: float = 0.0
+    gamma_imaginary_au: float = 0.0
+
+
+@dataclass(frozen=True)
+class FakeKerrCoefficient:
+    """The provider's Kerr coefficient record."""
+
+    gamma_au: float
+    alpha_au: float
+    residual: float
+    protocol: FakeKerrProtocol
+
+
+def optmat_gamma_au(material, wavelength):
+    """Return optmat's Kerr coefficient of a gas in atomic units (``d = g E^3 / 6``)."""
+    from solprop.constants import E_CHARGE, EPS0  # noqa: PLC0415
+    from solprop.physdata import gamma3  # noqa: PLC0415
+
+    unit = (E_CHARGE * BOHR_RADIUS) ** 4 / AU_ENERGY**3
+    return 6 * EPS0 * gamma3(material, wavelength=wavelength) / unit
+
+
 class FakeHacc:
     """The ``pyroraptor.hacc`` namespace of the fake."""
 
@@ -898,6 +937,33 @@ class FakeHacc:
 
     def __init__(self, fake):
         self.fake = fake
+
+    @property
+    def kerr_coefficient(self):
+        """The provider's Kerr measurement; absent from a build without it."""
+        if not self.fake.kerr_function:
+            raise AttributeError("kerr_coefficient")
+        return self._kerr_coefficient
+
+    def _kerr_coefficient(self, model, *, wavelength, max_step_au, cache=None):
+        fake = self.fake
+        fake.kerr_calls.append(
+            {"wavelength": wavelength, "max_step_au": max_step_au, "cache": cache}
+        )
+        fake.events.append("kerr-coefficient")
+        if isinstance(fake.kerr, BaseException):
+            raise fake.kerr
+        if fake.kerr is not None:
+            return fake.kerr
+        material = "Ar" if isinstance(model.atom, FakeArgon) else "He"
+        return FakeKerrCoefficient(
+            gamma_au=fake.kerr_ratio * optmat_gamma_au(material, wavelength),
+            alpha_au=11.9 if material == "Ar" else 1.39,
+            residual=fake.kerr_residual,
+            protocol=FakeKerrProtocol(
+                wavelength, 1.0 / np.ceil(1.0 / max_step_au), model.basis.angular
+            ),
+        )
 
     def helium_preset(self, ions, variant="standard"):
         self.fake.preset_requests.append(ions)
@@ -981,6 +1047,15 @@ class FakeHaccProvider:
     bound_scale: float = 0.25
     # A law for the escaped norm in place of ``manufactured_norm``.
     norm: object = None
+    # The measured Kerr ratio (the model's coefficient over optmat's), by default the
+    # argon ratio the tests declare, and its residual; ``kerr`` replaces the record,
+    # or is an exception to raise; a build without the function has
+    # ``kerr_function`` false.
+    kerr_ratio: float = 0.4685
+    kerr_residual: float = 0.007
+    kerr: object = None
+    kerr_function: bool = True
+    kerr_calls: list = field(default_factory=list)
     closure_admitted: bool = True
     # A route for every plan's info to name instead of the one asked for.
     reported_route: str | None = None

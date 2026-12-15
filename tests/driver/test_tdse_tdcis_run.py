@@ -24,7 +24,7 @@ from tests.bounds import departure
 from tests.hacc_cases import alpha_law, argon_response, cubic_current, install, plain
 from tests.march_bounds import ENVELOPE_FACTOR, TIGHTER, assert_in_envelope
 
-from solprop.constants import EPS0
+from solprop.constants import E_CHARGE, EPS0, HBAR, C
 from solprop.driver import Simulation
 from solprop.exceptions import (
     DriverError,
@@ -140,7 +140,23 @@ def test_an_argon_run_warns_at_the_tdcis_polarisability_and_propagates(fake, pol
         1 - 1 / 1.17, abs=1e-9
     )
     calls = plain(output.outcome.atomic_calls)
-    assert calls["diagnostic_calls"] == 1 and calls["failed_calls"] == 0
+    # The complement also measures its ratio (check 17): one more provider call,
+    # at the run's reference wavelength and the basis's step, recorded with both
+    # ratios. No other policy asks for the model's Kerr coefficient.
+    complement = kerr_model == "optmat_complement"
+    assert calls["diagnostic_calls"] == (2 if complement else 1)
+    assert calls["failed_calls"] == 0
+    assert len(fake.kerr_calls) == (1 if complement else 0)
+    ratio = consistency["ratio"]
+    if complement:
+        assert fake.kerr_calls[0]["wavelength"] == 800e-9
+        assert ratio["outcome"] == "passed" and ratio["declared"] == 0.4685
+        # The manufactured coefficient is 0.4685 of optmat's, to rounding.
+        assert ratio["measured"] == pytest.approx(0.4685, rel=1e-12)
+        assert ratio["tolerance"] == pytest.approx(0.007 * 0.4685, rel=1e-12)
+        assert ratio["measurement"]["protocol"]["envelope"] == "sin^4"
+    else:
+        assert ratio is None
     cubic = kerr_model == "optmat_cubic"
     orders = [arguments["shadow_order"] for arguments in fake.plan_arguments]
     # The diagnostic's one-row plan first, then the propagation plans.
@@ -149,6 +165,14 @@ def test_an_argon_run_warns_at_the_tdcis_polarisability_and_propagates(fake, pol
     source = plain(output.metadata.backend.settings)["tdse_source"]
     assert source["gated"] is True
     assert source["steady_current_certificate"] <= source["certificate_limit"]
+    # The band rule's record: no drive band, so the atom is driven to the top of
+    # the frequency window, 1.1 times the frequency of the 400 nm limit (3.41 eV).
+    rule = source["band_rule"]
+    assert rule["reach_of"] == "frequency_window" and rule["kept"] is True
+    assert rule["first_line"] == 11.94 * E_CHARGE and rule["margin"] == E_CHARGE
+    assert rule["drive_reach"] == pytest.approx(
+        1.1 * 2 * np.pi * HBAR * C / 400e-9, rel=1e-12
+    )
     fields = output.fields(convention="fft")
     assert np.all(np.isfinite(fields)) and output.n_saved > 1
 
