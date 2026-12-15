@@ -869,8 +869,9 @@ void GeneralWorkspace::finish(const double dz) {
   if (problem_.stepper.low_storage) {
     // The march accepted the step in place (solprop SEP 24 section 6.2): the
     // boundary treatments act on the state itself, and the stash a response pass
-    // left is the last evaluation's, at a predicted field, not this one's. The crystal's
-    // account takes the step's end powers first, as the Runge-Kutta finish's below.
+    // left is the last evaluation's, at a predicted field, not this one's. The
+    // crystal's account takes the step's end powers first, as the Runge-Kutta finish's
+    // below.
     if (crystal_account_)
       crystal_account_end(dz, current_);
     if (problem_.absorber.split_step)

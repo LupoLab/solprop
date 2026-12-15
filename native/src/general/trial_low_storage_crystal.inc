@@ -76,9 +76,10 @@ struct CrystalLowStorageFold {
     // Pass 2 applies no flow; pass 1 applies P, passes 3 and 4 Q.
     Complex flow(1.0, 0.0);
     if (stage != 1)
-      flow = tabulated ? flows(0, column, omega)
-                       : general::propagator_exp(delta(stage == 0 ? 0 : 1) *
-                                                 phi(column, omega));
+      flow =
+          tabulated
+              ? flows(0, column, omega)
+              : general::propagator_exp(delta(stage == 0 ? 0 : 1) * phi(column, omega));
     Complex a = state(column, omega);
     Complex b = stage > 0 ? accumulator(column, omega) : Complex{};
     Complex c{};
@@ -106,9 +107,52 @@ struct CrystalLowStorageFold {
   }
 };
 
+// The table's element, `flows(0, column, bin) = exp(delta D)`, `delta` scalar row 2.
+struct CrystalLowStorageTable {
+  ComplexView3 flows;
+  ComplexView2 phi;
+  RealView delta;
+
+  KOKKOS_INLINE_FUNCTION void operator()(const std::size_t column,
+                                         const std::size_t omega) const {
+    flows(0, column, omega) = general::propagator_exp(delta(2) * phi(column, omega));
+  }
+};
+
+#if !defined(KOKKOS_ENABLE_CUDA) && !defined(KOKKOS_ENABLE_HIP)
+// The table on a host task with vector maths, one item a column's block of
+// `stage_block` bins: the block's exponents, then their exponentials in one pass
+// (solprop ADR-059).
+struct CrystalLowStorageTableBlocks {
+  ComplexView3 flows;
+  ComplexView2 phi;
+  RealView delta;
+  std::size_t n_omega{};
+  std::size_t blocks{};
+
+  void operator()(const std::size_t item) const {
+    const std::size_t column = item / blocks;
+    const std::size_t first = (item % blocks) * stage_block;
+    const std::size_t bins =
+        n_omega - first < stage_block ? n_omega - first : stage_block;
+    double real[stage_block];
+    double imag[stage_block];
+    for (std::size_t bin = 0; bin < bins; ++bin) {
+      const Complex x = delta(2) * phi(column, first + bin);
+      real[bin] = x.real();
+      imag[bin] = x.imag();
+    }
+    vmath::exp_complex(real, imag, real, imag, bins);
+    for (std::size_t bin = 0; bin < bins; ++bin)
+      flows(0, column, first + bin) = Complex(real[bin], imag[bin]);
+  }
+};
+#endif
+
 } // namespace
 
-void GeneralWorkspace::crystal_low_storage_pass(const std::size_t pass, const double dz) {
+void GeneralWorkspace::crystal_low_storage_pass(const std::size_t pass,
+                                                const double dz) {
   const auto nodes = problem_.spatial.n_x * problem_.spatial.n_y;
   const auto n = problem_.dims.n_omega;
   const double scale = crystal_->inverse_area_count();
@@ -118,7 +162,8 @@ void GeneralWorkspace::crystal_low_storage_pass(const std::size_t pass, const do
   const bool absorbing = crystal_->in_stage_temporal() || crystal_->collar();
   if (absorbing)
     general::cartesian_for(
-        "solprop_native.crystal.low_storage_input_absorbing", execution_space_, nodes, n,
+        "solprop_native.crystal.low_storage_input_absorbing", execution_space_, nodes,
+        n,
         CrystalLowStorageAbsorbingInput{.source = input,
                                         .synthesis = crystal_->synthesis(input, scale),
                                         .absorber = crystal_->absorber_cells(),
@@ -160,41 +205,24 @@ void GeneralWorkspace::crystal_low_storage_flows(const bool rebuild) {
   if (problem_.stepper.low_storage_flows == 0 || !rebuild)
     return;
   ++crystal_counters_.low_storage_table_builds;
-  const auto flows = low_storage_flows_;
-  const auto phi = crystal_phi_;
-  const auto delta = stage_phi_delta_;
   const auto n = problem_.dims.n_omega;
 #if !defined(KOKKOS_ENABLE_CUDA) && !defined(KOKKOS_ENABLE_HIP)
-  // With vector maths a host task forms a column's exponents a block of bins at a
-  // time and their exponentials in one pass (solprop ADR-059).
   if constexpr (vmath::vectorised) {
     const std::size_t blocks = (n + stage_block - 1) / stage_block;
-    launch::parallel_for(
-        "solprop_native.crystal.low_storage_table",
-        Kokkos::RangePolicy<ExecutionSpace>(execution_space_, 0,
-                                            problem_.n_columns() * blocks),
-        KOKKOS_LAMBDA(const std::size_t item) {
-          const std::size_t column = item / blocks;
-          const std::size_t first = (item % blocks) * stage_block;
-          const std::size_t bins = n - first < stage_block ? n - first : stage_block;
-          double real[stage_block];
-          double imag[stage_block];
-          for (std::size_t bin = 0; bin < bins; ++bin) {
-            const Complex x = delta(2) * phi(column, first + bin);
-            real[bin] = x.real();
-            imag[bin] = x.imag();
-          }
-          vmath::exp_complex(real, imag, real, imag, bins);
-          for (std::size_t bin = 0; bin < bins; ++bin)
-            flows(0, column, first + bin) = Complex(real[bin], imag[bin]);
-        });
+    launch::parallel_for("solprop_native.crystal.low_storage_table",
+                         Kokkos::RangePolicy<ExecutionSpace>(
+                             execution_space_, 0, problem_.n_columns() * blocks),
+                         CrystalLowStorageTableBlocks{.flows = low_storage_flows_,
+                                                      .phi = crystal_phi_,
+                                                      .delta = stage_phi_delta_,
+                                                      .n_omega = n,
+                                                      .blocks = blocks});
     return;
   }
 #endif
-  general::cartesian_for(
-      "solprop_native.crystal.low_storage_table", execution_space_,
-      problem_.n_columns(), n,
-      KOKKOS_LAMBDA(const std::size_t column, const std::size_t omega) {
-        flows(0, column, omega) = general::propagator_exp(delta(2) * phi(column, omega));
-      });
+  general::cartesian_for("solprop_native.crystal.low_storage_table", execution_space_,
+                         problem_.n_columns(), n,
+                         CrystalLowStorageTable{.flows = low_storage_flows_,
+                                                .phi = crystal_phi_,
+                                                .delta = stage_phi_delta_});
 }

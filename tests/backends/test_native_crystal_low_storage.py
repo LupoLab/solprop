@@ -83,10 +83,14 @@ DRIVER_LINE = "crystal line driver statistics"
 DRIVER_CARTESIAN = "crystal cartesian 37x42 driver statistics"
 
 MODES = low_storage.PROPAGATOR_MODES
-"""The propagator modes: ``"auto"`` (it tabulates), ``"tabulate"``, ``"recompute"``."""
+"""The propagator modes: ``"auto"``, ``"tabulate"``, ``"recompute"``."""
 
-TABULATED = ("auto", "tabulate")
-"""The modes that hold a table on a host build."""
+TABULATED = tuple(
+    mode
+    for mode in ("auto", "tabulate")
+    if low_storage.auto_resolved() == "tabulate" or mode == "tabulate"
+)
+"""The modes that hold a table: ``"tabulate"``, and ``"auto"`` on a host build."""
 
 
 def _rows() -> dict[str, Row]:
@@ -224,7 +228,14 @@ def test_the_low_storage_fold_is_zero_off_the_mask(mode: str):
             term = np.asarray(crystal.absorber_term(launch))
     finally:
         reference.close()
-    assert np.max(np.abs(term[off])) > 0.0
+    # The term's step off M, relative to the launch's peak, clears a thousand of the
+    # row's one-step bound: a fold that let it in would be seen.
+    schedule = built.run_request.stepper.schedule
+    assert schedule is not None
+    step = float(schedule.steps[0])
+    peak = float(np.max(np.abs(launch)))
+    reach = step * float(np.max(np.abs(term[off]))) / peak
+    assert reach > parity_ladder.DETECTION * low_storage.low_storage_bound(1, built)
     native = _native(built)
     try:
         prepare = _armed_prepare(native_session.NativeSession._prepare)  # pyright: ignore[reportPrivateUsage]
@@ -359,20 +370,22 @@ def _statistics_case(row_id: str) -> Any:
 def test_a_low_storage_run_reports_four_evaluations_a_step():
     """``source_evaluations`` is four a step and nothing is rejected, on both backends,
     through the driver's own record (the outcome's execution record and its step
-    history), and on one backend's first run and a second run of the same session's
-    backend (its execution record): a march counted as the embedded pair's would read
-    six or seven a step, and a second run that read the first's count or none would
-    read zero or double."""
+    history) on a first run and a second run of the same simulation, and at the
+    seam's execution record on a first and a second run of one backend: a march
+    counted as the embedded pair's would read six or seven a step, and a second run
+    that read the first's count or none would read zero or double."""
     case = _statistics_case(DRIVER_LINE)
     for backend in ("native", "numpy_ref"):
-        output = _driver_run(_driver_simulation(case, backend))
-        execution = dict(output.outcome.execution)
-        accepted = np.asarray(output["step_history/accepted"], dtype=bool)
-        steps = int(np.count_nonzero(accepted))
-        assert steps == len(case.step_lengths)
-        assert int(np.count_nonzero(~accepted)) == 0
-        assert execution["backend"] == backend
-        assert execution["source_evaluations"] == 4 * steps
+        simulation = _driver_simulation(case, backend)
+        for _ in range(2):
+            output = _driver_run(simulation)
+            execution = dict(output.outcome.execution)
+            accepted = np.asarray(output["step_history/accepted"], dtype=bool)
+            steps = int(np.count_nonzero(accepted))
+            assert steps == len(case.step_lengths)
+            assert int(np.count_nonzero(~accepted)) == 0
+            assert execution["backend"] == backend
+            assert execution["source_evaluations"] == 4 * steps
     built = _built(LINE)
     for backend_class in (NativeBackend, NumpyRefBackend):
         backend = parity_ladder._backend(backend_class, built)  # pyright: ignore[reportPrivateUsage]
@@ -596,16 +609,22 @@ def test_a_collar_beyond_the_low_storage_interval_does_what_the_reference_does(
 @pytest.mark.parametrize("mode", MODES)
 def test_the_low_storage_ledger_holds_its_rows(mode: str):
     """The march's rows, 32 B a sample (a node and bin with both branches): the table
-    (``propagators``) under ``"auto"`` and ``"tabulate"``, none under ``"recompute"``;
-    both registers always (C is held on the crystal); none of the embedded pair's
-    views."""
+    (``propagators``) under ``"tabulate"``, and ``"auto"`` on a host build, none
+    under ``"recompute"``; both registers always (C is held on the crystal); none of
+    the embedded pair's views. The metadata names the mode the run uses, ``"auto"``
+    resolved as the build resolves it, and no Runge-Kutta march: this march is not the
+    embedded pair's."""
     built = _built(LINE, mode)
     samples = built.problem.shape[0] * built.problem.shape[-1]
     native = _native(built)
     try:
         ledger = native.memory_ledger()
+        metadata = native.metadata()
     finally:
         native.close()
+    resolved = low_storage.auto_resolved() if mode == "auto" else mode
+    assert metadata["propagator_mode"] == resolved
+    assert "rk_march" not in metadata
     assert ledger.get("propagators", 0) == (32 * samples if mode in TABULATED else 0)
     assert ledger["register_accumulator"] == 32 * samples
     assert ledger["register_stage"] == 32 * samples

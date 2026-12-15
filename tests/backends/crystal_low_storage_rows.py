@@ -64,6 +64,7 @@ import numpy as np
 from backends import crystal_remaining_rows, crystal_rows
 from backends import crystal_statistics_rows as statistics_rows
 from backends.crystal_cases import LENGTH, CrystalVariant, make_crystal_simulation
+from bounds import device_backend
 from parity_ladder import Built, Row, Statistic
 from solprop.backends.session import ExecutionOptions
 from solprop.stats import StatsSpec, default_spec
@@ -634,16 +635,33 @@ def case_of(row: Row) -> CrystalVariant:
 
 # --- the native half ------------------------------------------------------------------
 
+
+def auto_resolved() -> str:
+    """Return the propagator mode native's ``"auto"`` resolves to on the crystal route.
+
+    ``"tabulate"`` on a host build, where the constant operator's flow is one volume
+    reused while the step holds; ``"recompute"`` on a device build, which forms its
+    flows per element (``solprop_native._load.propagator_mode``).
+    """
+    return "recompute" if device_backend("native") != "none" else "tabulate"
+
+
+def resolved_by_the_build(mode: str) -> bool:
+    """Whether `mode` is the one ``"auto"`` resolves to on the build under test."""
+    return mode == auto_resolved()
+
+
 LOW_STORAGE_METADATA = {
     "synthesis_provider": "kokkos-fft",
     "projection_provider": "kokkos-fft",
-    "propagator_mode": "tabulate",
+    "propagator_mode": resolved_by_the_build,
 }
 """What the native backend's ``metadata()`` reports on a driver twin (``Row.metadata``):
 the crystal route's transverse transforms are Kokkos-FFT plans, as on the
-Runge-Kutta rows, and the propagator mode ``"auto"`` resolves to ``"tabulate"`` on the
-crystal's constant operator. No ``rk_march``: that key names the embedded pair's
-native march, and the low-storage march has none of its own name in the metadata."""
+Runge-Kutta rows, and the propagator mode is what ``"auto"`` resolves to on the build
+under test (:func:`auto_resolved`). Native reports no ``rk_march`` under this march:
+that key names the embedded pair's native march (asserted apart, since a row's
+metadata names only the keys it expects)."""
 
 
 DRIVER_TWINS = (
