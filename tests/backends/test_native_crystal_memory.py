@@ -20,6 +20,7 @@ import itertools
 import tracemalloc
 import warnings
 import weakref
+from collections.abc import Callable
 
 import numpy as np
 import pytest
@@ -32,6 +33,8 @@ from backends.crystal_cases import (
     make_crystal_simulation,
     make_crystal_variant,
 )
+from backends.test_native_crystal_seam import built_below_the_refusals
+from sessions.runs import run
 from solprop.backends.registry import available
 from solprop.backends.session import ExecutionOptions
 from solprop.crystal import construction_memory
@@ -39,9 +42,11 @@ from solprop.driver.routes import crystal as crystal_route
 from solprop.exceptions import BackendError, DriverError
 from solprop.monitor import BoundaryWarning
 from solprop.output.memory import MemoryOutput
+from solprop.stats import default_spec
 from solprop.stepper import DOPRI5, TSIT5, LowStorageRungeKutta, RungeKutta
 from solprop.stepper.tableau import Tableau
 from solprop.translate.problem import PropagationProblem
+from solprop.translate.run_request import RunRequest
 
 solprop_native = pytest.importorskip("solprop_native")
 
@@ -51,6 +56,9 @@ from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImpor
 )
 from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     _memory as memory,
+)
+from solprop_native._device import (  # noqa: E402  # pyright: ignore[reportMissingImports]
+    _low_storage_flows,  # pyright: ignore[reportPrivateUsage]
 )
 
 
@@ -85,12 +93,44 @@ def test_a_crystal_problem_on_a_device_asks_the_budget_before_its_workspace(
     and the device's free count, and its refusal is raised by name before any
     workspace is built; the count is read whatever it is (a zero does not decide)."""
     problem, request = make_crystal_problem("line")
-    asked: list[tuple[object, int, int, object]] = []
+    asked = _ask_the_device(monkeypatch, problem, request, backend.NativeBackend)
+    held, chunk, free, integrator, propagators = asked
+    assert held is problem
+    assert isinstance(chunk, int)
+    assert chunk >= 1
+    assert free == 0
+    # The run's stepping policy, whose tableau sets the stages the device count takes
+    # (its `integrator` is None for Runge-Kutta, which would count the least march).
+    assert integrator is request.stepper
+    assert propagators == 0
+    assert memory.crystal_device_bytes(
+        problem, chunk, integrator=integrator
+    ) == memory.crystal_device_bytes(problem, chunk, integrator=RungeKutta())
+
+
+def _ask_the_device(
+    monkeypatch, problem, request, build: Callable[..., object]
+) -> tuple[object, int, int, object, int]:
+    """Build `problem` as on a device whose check refuses it, and return what the
+    check was asked: the problem, the node chunk, the free count, the integrator and
+    the propagator volumes.
+
+    The build's facts are patched to a device and the route's own refusal of a
+    device build lifted (the call is unreachable but through the private constant
+    while it is ``False``); no workspace is built. A device that reports no figure
+    (``None``) is asked with zero free bytes.
+    """
+    asked: list[tuple[object, int, int, object, int]] = []
 
     def refusal(
-        problem: object, node_chunk: int, free: int, *, integrator: object
+        problem: object,
+        node_chunk: int,
+        free: int,
+        *,
+        integrator: object,
+        propagators: int,
     ) -> str:
-        asked.append((problem, node_chunk, free, integrator))
+        asked.append((problem, node_chunk, free, integrator, propagators))
         return "the crystal statistics do not fit"
 
     def no_workspace(*_: object) -> None:
@@ -101,22 +141,212 @@ def test_a_crystal_problem_on_a_device_asks_the_budget_before_its_workspace(
     monkeypatch.setattr(backend, "_on_device", lambda: True)
     monkeypatch.setattr(backend, "crystal_device_refusal", refusal)
     monkeypatch.setattr(backend._core, "Workspace", no_workspace)  # pyright: ignore[reportPrivateUsage]
-    # A device that reports no figure (None) is asked with zero free bytes.
     monkeypatch.setattr(backend._core, "available_device_memory", lambda: None)  # pyright: ignore[reportPrivateUsage]
     with pytest.raises(BackendError, match="the crystal statistics do not fit"):
-        backend.NativeBackend(problem, request)
+        build(problem, request)
     assert len(asked) == 1
-    held, chunk, free, integrator = asked[0]
+    return asked[0]
+
+
+def _low_storage(request: RunRequest, mode: str) -> RunRequest:
+    """The request under the low-storage march with propagator mode `mode`."""
+    stepper = dataclasses.replace(
+        request.stepper, integrator=LowStorageRungeKutta(), propagator_mode=mode
+    )
+    return request.with_stepper(stepper)
+
+
+def _node_terms(problem: PropagationProblem) -> int:
+    """One node of native's pass buffers and monitor rows, bytes."""
+    n_t, n_to = problem.grids.n_t, problem.grids.n_to
+    return 3 * ((n_to // 2 + 1) * 16 + 8 * n_to) + 32 * n_t
+
+
+@pytest.mark.parametrize(("mode", "propagators"), [("auto", 0), ("tabulate", 1)])
+def test_a_device_low_storage_run_is_counted_as_low_storage(
+    monkeypatch, mode, propagators
+):
+    # The call site passes the low-storage march's own integrator, which has no
+    # tableau, and the propagator volumes the device holds as lowered: none under
+    # "auto", which recomputes on a device, and the table under "tabulate". The
+    # stepping policy carries a tableau under every march, so passed instead it
+    # would count a seven-stage pair, 576 B per sample where the march holds 224.
+    problem, request = make_crystal_problem("line")
+    request = _low_storage(request, mode)
+    asked = _ask_the_device(monkeypatch, problem, request, built_below_the_refusals)
+    held, chunk, _, integrator, counted = asked
     assert held is problem
-    assert isinstance(chunk, int)
-    assert chunk >= 1
-    assert free == 0
-    # The run's stepping policy, whose tableau sets the stages the device count takes
-    # (its `integrator` is None for Runge-Kutta, which would count the fewest).
-    assert integrator == request.stepper
-    assert memory.crystal_device_bytes(
-        problem, chunk, integrator=integrator
-    ) == memory.crystal_device_bytes(problem, chunk, integrator=RungeKutta())
+    assert integrator is request.stepper.integrator
+    assert isinstance(integrator, LowStorageRungeKutta)
+    assert counted == propagators
+    samples = problem.shape[0] * problem.shape[-1]
+    needed = memory.crystal_device_bytes(
+        problem, chunk, integrator=integrator, propagators=counted
+    )
+    node = chunk * _node_terms(problem)
+    assert needed == (224 + 32 * propagators) * samples + node
+    assert (
+        memory.crystal_device_bytes(problem, chunk, integrator=request.stepper)
+        == 576 * samples + node
+    )
+
+
+def test_the_device_low_storage_bytes_are_224_a_sample_and_the_node_rows():
+    # The low-storage march on the device: the state, its two registers and D, 128 B;
+    # the scratch and the tables, 48 B each; and the node rows at the chunk; 32 B
+    # more per sample with the table. No integrator counts the same as recomputing.
+    # Exact on the 9 x 12 plane at a chunk of seven.
+    problem, _ = make_crystal_variant(CrystalVariant("cartesian"))
+    samples = problem.shape[0] * problem.shape[-1]
+    assert samples == 108 * 129
+    node = 7 * _node_terms(problem)
+    assert node == 7 * 32_816
+    method = LowStorageRungeKutta()
+    needed = memory.crystal_device_bytes(problem, 7, integrator=method)
+    assert needed == 224 * samples + node == 3_350_480
+    assert memory.crystal_device_bytes(problem, 7) == needed
+    tabulated = memory.crystal_device_bytes(
+        problem, 7, integrator=method, propagators=1
+    )
+    assert tabulated == 256 * samples + node == 3_796_304
+    refusal = memory.crystal_device_refusal(
+        problem, 7, tabulated - 1, integrator=method, propagators=1
+    )
+    assert refusal is not None
+    assert f"at least {tabulated} B" in refusal
+    assert "its low-storage march with a propagator table, scratch and tables" in (
+        refusal
+    )
+    assert (
+        memory.crystal_device_refusal(
+            problem, 7, tabulated, integrator=method, propagators=1
+        )
+        is None
+    )
+
+
+LOW_STORAGE_MARCH_ROWS = (
+    "state",
+    "register_accumulator",
+    "register_stage",
+    "crystal_operator",
+    "propagators",
+)
+"""Native's low-storage march's views on a crystal problem, each held from setup."""
+
+
+@pytest.mark.parametrize(
+    "plane",
+    [
+        pytest.param(CrystalVariant("cartesian"), id="9x12"),
+        pytest.param(
+            CrystalVariant("cartesian", fine_cartesian=True),
+            id="37x42",
+            marks=pytest.mark.medium,
+        ),
+    ],
+)
+@pytest.mark.parametrize(("mode", "propagators"), [("recompute", 0), ("tabulate", 1)])
+def test_the_low_storage_bound_never_exceeds_the_ledger(plane, mode, propagators):
+    # A low-storage crystal workspace built below the refusals, no step taken: with
+    # the resident count the backend lowers passed, the check's march is the ledger's
+    # five march rows to the byte; its run rows (the march, scratch, tables and one
+    # node), and its device bytes at the backend's chunk, are at most the ledger's
+    # total; the check without the count is lower by the table. The translated rows
+    # are the host's Python arrays, outside the native ledger (a traced driver run
+    # holds them, test_native_s_bound_is_under_what_a_native_run_holds).
+    problem, request = make_crystal_variant(plane)
+    request = _low_storage(request, mode)
+    native = built_below_the_refusals(problem, request)
+    try:
+        ledger = native.memory_ledger()
+        chunk = native._node_chunk  # pyright: ignore[reportPrivateUsage]
+    finally:
+        native.close()
+    resident = _low_storage_flows(problem, request.stepper, device=False)
+    assert resident is not None
+    assert resident == propagators
+    # Premise: the Runge-Kutta march's own views are not held.
+    others = {
+        name: ledger.get(name, 0)
+        for name in MARCH_ROWS
+        if name not in LOW_STORAGE_MARCH_ROWS
+    }
+    assert set(others.values()) == {0}, others
+    n_modes, _, n_omega = problem.shape
+    samples = n_modes * n_omega
+    check = construction_memory(
+        n_columns=n_modes,
+        n_omega=n_omega,
+        backend="native",
+        integrator=LowStorageRungeKutta(),
+        n_t=problem.grids.n_t,
+        n_to=problem.grids.n_to,
+        propagators=resident,
+    )
+    run = dict(check.run)
+    march = sum(ledger.get(name, 0) for name in LOW_STORAGE_MARCH_ROWS)
+    assert run["march"] == march == 32 * (4 + propagators) * samples
+    assert run["scratch"] <= ledger["crystal_scratch"]
+    assert run["tables"] <= ledger["crystal_tables"]
+    assert run["one node of buffers"] <= ledger["crystal_node_buffers"]
+    assert run["one node of monitor rows"] <= ledger["crystal_monitor_rows"]
+    total = sum(ledger.values())
+    assert check.bound - check.total <= total, (check.bound - check.total, total)
+    device = memory.crystal_device_bytes(
+        problem,
+        chunk,
+        integrator=LowStorageRungeKutta(),
+        propagators=resident,
+    )
+    assert device <= total, (device, total)
+    bare = construction_memory(
+        n_columns=n_modes,
+        n_omega=n_omega,
+        backend="native",
+        n_t=problem.grids.n_t,
+        n_to=problem.grids.n_to,
+    )
+    assert bare.bound == check.bound - 32 * propagators * samples
+
+
+def test_the_runge_kutta_figures_are_unchanged():
+    # Under a seven-stage pair: native's host bound 849 B per sample and one node,
+    # its device bytes 576 B per sample and the node rows at the chunk; numpy_ref's
+    # 609 B, and 385 B under its low-storage march. Exact on the 37 x 42 plane (the
+    # device's on the 9 x 12 plane at a chunk of seven); a propagator count changes
+    # none of them.
+    for propagators in (0, 1):
+        native = construction_memory(
+            n_columns=37 * 42,
+            n_omega=129,
+            backend="native",
+            integrator=RungeKutta(),
+            n_t=256,
+            n_to=512,
+            propagators=propagators,
+        )
+        assert native.bound == 849 * 200_466 + 32_816 == 170_228_450
+        reference = construction_memory(
+            n_columns=37 * 42,
+            n_omega=129,
+            integrator=RungeKutta(),
+            propagators=propagators,
+        )
+        assert reference.bound == 609 * 200_466 == 122_083_794
+        low_storage = construction_memory(
+            n_columns=37 * 42,
+            n_omega=129,
+            integrator=LowStorageRungeKutta(),
+            propagators=propagators,
+        )
+        assert low_storage.bound == 385 * 200_466 == 77_179_410
+        problem, request = make_crystal_variant(CrystalVariant("cartesian"))
+        for integrator in (RungeKutta(), request.stepper):
+            device = memory.crystal_device_bytes(
+                problem, 7, integrator=integrator, propagators=propagators
+            )
+            assert device == 576 * 108 * 129 + 7 * 32_816 == 8_254_544
 
 
 FOUR_STAGE = Tableau(
@@ -407,9 +637,10 @@ def test_the_device_bytes_are_a_lower_bound_of_the_ledger_s_rows_at_the_chosen_c
     n_t, n_to = problem.grids.n_t, problem.grids.n_to
     left_out = 3 * 3 * 16 + 8 * n_to + 16 * (n_omega + n_to) + 40 * n_t
     assert needed <= rows <= needed + left_out, (needed, rows)
-    # Without the integrator, the fewest stages a pair has, two.
+    # Without the integrator, the least march, the low-storage one with no table:
+    # four state volumes against the pair's fifteen.
     samples = problem.shape[0] * n_omega
-    assert memory.crystal_device_bytes(problem, used) == needed - 32 * 5 * samples
+    assert memory.crystal_device_bytes(problem, used) == needed - 32 * 11 * samples
 
 
 def _needed() -> tuple[PropagationProblem, int]:
@@ -461,3 +692,107 @@ def test_a_host_build_never_asks_the_device(monkeypatch):
     problem, request = make_crystal_problem("line")
     native = backend.NativeBackend(problem, request)
     native.close()
+
+
+@pytest.mark.gpu
+def test_a_device_run_is_refused_one_byte_short(monkeypatch):
+    # On a device, under a seven-stage pair on the line at a chunk of seven: the
+    # device's free figure injected one byte below the check's bytes refuses the run
+    # before its workspace is built, naming both figures and the march; injected at
+    # the bytes, the run is built and runs to its end. The route's own refusal of a
+    # device build is lifted for the test.
+    if not _on_device():
+        pytest.skip("the installed solprop-native build has no accelerator backend")
+    monkeypatch.setattr(backend, "_CRYSTAL_ON_DEVICE", True)
+    problem, request = make_crystal_problem("line")
+    options = ExecutionOptions(node_chunk=7)
+    needed = memory.crystal_device_bytes(problem, 7, integrator=request.stepper)
+    samples = problem.shape[0] * problem.shape[-1]
+    assert needed == 576 * samples + 7 * _node_terms(problem)
+    monkeypatch.setattr(backend._core, "available_device_memory", lambda: needed - 1)  # pyright: ignore[reportPrivateUsage]
+    with pytest.raises(BackendError) as refused:
+        backend.NativeBackend(problem, request, options=options)
+    text = str(refused.value)
+    for words in (
+        f"at least {needed} B",
+        f"more than the {needed - 1} B",
+        "its Runge-Kutta march of 7 stages, scratch and tables",
+        "a chunk of 7 nodes",
+    ):
+        assert words in text, (words, text)
+    monkeypatch.setattr(backend._core, "available_device_memory", lambda: needed)  # pyright: ignore[reportPrivateUsage]
+    native = backend.NativeBackend(problem, request, options=options)
+    try:
+        assert native._node_chunk == 7  # pyright: ignore[reportPrivateUsage]
+        result = run(native, problem, request)
+    finally:
+        native.close()
+    assert np.all(np.isfinite(np.asarray(result.fields[-1])))
+
+
+STATISTICS_ROWS = (
+    "crystal_statistics",
+    "crystal_time_domain",
+    "statistics_outputs",
+    "statistics_frequency_axis",
+)
+"""The ledger rows the route's statistics hold."""
+
+
+def _ledgers_to_the_first_plane(
+    monkeypatch, case: CrystalVariant, integrator: object
+) -> tuple[dict[str, int], dict[str, int]]:
+    """A native driver run's ledger once its backend is built and at its first saved
+    plane, under `integrator`."""
+    built: list[object] = []
+    ledgers: list[dict[str, int]] = []
+    original = backend.NativeBackend.__init__
+
+    def recording(self, *arguments, **keywords):
+        original(self, *arguments, **keywords)
+        built.append(self)
+        ledgers.append(self.memory_ledger())
+
+    monkeypatch.setattr(backend.NativeBackend, "__init__", recording)
+
+    class Reading(MemoryOutput):
+        def save(self, plane):
+            super().save(plane)
+            ledgers.append(built[-1].memory_ledger())  # pyright: ignore[reportAttributeAccessIssue]
+
+    simulation = make_crystal_simulation(case)
+    simulation.settings = dataclasses.replace(
+        simulation.settings, backend="native", integrator=integrator
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", BoundaryWarning)
+        simulation.run(Reading(), progress="none")
+    assert len(built) == 1
+    assert len(ledgers) >= 2
+    return ledgers[0], ledgers[1]
+
+
+@pytest.mark.medium
+def test_the_ledger_after_a_saved_plane_holds_the_statistics_rows(monkeypatch):
+    # The ledger a measurement reads after the first saved plane, against the one at
+    # construction, on the 64-column line asking the route's default statistics: the
+    # total is at least construction's, and every row that changed is a statistics
+    # row (the statistics' time-domain rows, absent at construction, and their
+    # outputs); the march, the pass and the tables are as built.
+    case = dataclasses.replace(
+        DRIVER_CASES["line"], stats=default_spec("crystal").names
+    )
+    built, saved = _ledgers_to_the_first_plane(monkeypatch, case, RungeKutta())
+    assert sum(saved.values()) >= sum(built.values())
+    changed = {
+        name
+        for name in set(built) | set(saved)
+        if built.get(name, 0) != saved.get(name, 0)
+    }
+    assert changed == {"crystal_statistics", "crystal_time_domain"}, changed
+    assert built.get("crystal_time_domain", 0) == 0
+    assert (
+        sum(saved.values()) - sum(built.values())
+        == sum(saved.get(name, 0) - built.get(name, 0) for name in STATISTICS_ROWS)
+        > 0
+    )

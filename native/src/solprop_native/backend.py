@@ -316,19 +316,24 @@ class NativeBackend:
             setup=self._setup(),
         )
         # A crystal problem on a device is refused before its workspace is built where
-        # its march's views (its tableau's stages among them, read off the stepping
-        # policy: `stepper.integrator` is None for Runge-Kutta), scratch, tables and
-        # a chunk of node buffers would not fit in the device's free memory now
-        # (decided by the build's facts, never by a zero free count). The stage count
-        # is the policy's tableau's, exact for Runge-Kutta alone: the only march the
-        # route admits (`_refuse_crystal_route`); an Adams or low-storage march would
-        # need its own count here.
+        # its march's views, scratch, tables and a chunk of node buffers would not fit
+        # in the device's free memory now (decided by the build's facts, never by a
+        # zero free count). The march is counted as it is lowered: the low-storage
+        # march by its integrator, which has no tableau, with the propagator volumes
+        # the device holds (none where it recomputes); a Runge-Kutta march by the
+        # stepping policy's tableau (`stepper.integrator` is None for it). The policy
+        # carries a tableau under every march, so passed under the low-storage march
+        # it would count a seven-stage pair. The route refuses an Adams march first.
         if isinstance(problem.route, CrystalRoute) and _on_device():
+            low_storage = low_storage_settings(problem, stepper)
             refused = crystal_device_refusal(
                 problem,
                 self._node_chunk,
                 _core.available_device_memory() or 0,
-                integrator=stepper,
+                integrator=stepper if low_storage is None else integrator,
+                propagators=0
+                if low_storage is None
+                else _resident_flows(low_storage.flows, stepper, device=True),
             )
             if refused is not None:
                 raise BackendError(refused)

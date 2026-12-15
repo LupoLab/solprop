@@ -75,9 +75,11 @@ _SCRATCH_BYTES = 48
 complex128, unpadded (native pads each volume to a multiple of four values, which is
 not counted)."""
 
-_FEWEST_STAGES = 2
-"""The fewest stages an embedded Runge-Kutta pair has: its error weights sum to zero
-and are not all zero, which one stage cannot give."""
+_NATIVE_LOW_STORAGE_VOLUMES = 4
+"""State volumes native's low-storage march holds on the crystal route, each allocated
+whole at setup, beside its propagator table: the state, the two registers (the
+accumulator and the stage) and the dense operator ``D`` (32 B per sample). The least
+march native runs: a Runge-Kutta pair of ``s >= 2`` stages holds ``s + 8``."""
 
 _NATIVE_MARCH_VOLUMES = 8
 """State volumes native's Runge-Kutta march holds beside its stages, each allocated
@@ -127,10 +129,18 @@ class CrystalMemory:
         return self.state + self.tables + self.operator + self.stepper + self.scratch
 
 
-def _count(value: object, name: str) -> int:
-    """Return a positive integer count as an ``int``; a bool or a float is refused."""
-    if isinstance(value, bool) or not isinstance(value, numbers.Integral) or value <= 0:
-        msg = f"{name} must be a positive integer, got {value!r}"
+def _count(value: object, name: str, *, least: int = 1) -> int:
+    """Return an integer count of at least `least` as an ``int``.
+
+    A bool or a float is refused.
+    """
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, numbers.Integral)
+        or value < least
+    ):
+        kind = "positive" if least == 1 else "non-negative"
+        msg = f"{name} must be a {kind} integer, got {value!r}"
         raise CrystalError(msg)
     return int(value)
 
@@ -282,6 +292,7 @@ def construction_memory(
     device: bool = False,
     n_t: int | None = None,
     n_to: int | None = None,
+    propagators: int = 0,
 ) -> ConstructionMemory:
     """Return a lower bound on what a crystal run holds, by row (SEP 8 section 6.8).
 
@@ -302,14 +313,17 @@ def construction_memory(
       accumulator and its stage). Then ``scratch``, the pass's three field
       components, 48 B per sample, held beside them.
     - ``native`` on a host build, its views allocated whole at setup: ``march``,
-      ``32 (s + 8)`` B per sample (the stages, the state, the advanced state, two
-      accumulators, the weighted residual, the recycled stage, the whole-step
-      propagator and the operator ``D``); ``scratch`` (48 B per sample, unpadded);
-      ``tables`` (the field map, 48 B per sample); and at one node, the least chunk
-      a run takes, ``one node of buffers``, ``3 ((n_to // 2 + 1) 16 + 8 n_to)`` B,
-      and ``one node of monitor rows``, ``32 n_t`` B. Native on a device build holds
-      them in the device's memory: `run` is then empty, and the device's own check
-      counts them against its free memory.
+      under a Runge-Kutta method ``32 (s + 8)`` B per sample (the stages, the state,
+      the advanced state, two accumulators, the weighted residual, the recycled
+      stage, the whole-step propagator and the operator ``D``), and under the
+      low-storage march ``32 (4 + propagators)`` B per sample (the state, its two
+      registers, the operator ``D`` and the propagator volumes its table holds);
+      ``scratch`` (48 B per sample, unpadded); ``tables`` (the field map, 48 B per
+      sample); and at one node, the least chunk a run takes, ``one node of
+      buffers``, ``3 ((n_to // 2 + 1) 16 + 8 n_to)`` B, and ``one node of monitor
+      rows``, ``32 n_t`` B. Native on a device build holds them in the device's
+      memory: `run` is then empty, and the device's own check counts them against
+      its free memory.
 
     Parameters
     ----------
@@ -323,16 +337,25 @@ def construction_memory(
     integrator : object or None, optional
         The run's integrator. A Runge-Kutta method is read by its ``tableau``'s
         ``n_stages``; one without a tableau is the low-storage march, two registers
-        on ``numpy_ref`` (native does not run it on this route, and counts the
-        fewest stages of a tableau, two). ``None`` counts the fewest registers a
-        march the backend runs holds: two on ``numpy_ref``, native's march at two
-        stages; so a caller that does not know the integrator never over-counts.
+        on ``numpy_ref`` and four state volumes and `propagators` on native.
+        ``None`` counts the least march the backend runs, the low-storage one on
+        either backend, so that a caller that does not know the integrator never
+        over-counts: on a native host build the bound is then 497 B per sample and
+        one node (689 B while native's least march was counted as a pair of two
+        stages), still a lower bound.
     device : bool, optional
         Whether the backend runs on an accelerator, from the installed build's facts
         (never from a free-memory figure); ``numpy_ref`` never does.
     n_t, n_to : int or None, optional
         The coarse and fine time samples, positive; native's node rows need both on
         a host build, and they are unused otherwise.
+    propagators : int, optional
+        The propagator volumes native's low-storage march holds beside its state, a
+        non-negative integer: 1 where it tabulates the crystal's constant operator,
+        0 where it recomputes each flow, as a device does under ``"auto"``. Read
+        under native's low-storage march alone (a Runge-Kutta march's propagator is
+        among its eight volumes, and ``numpy_ref`` counts its registers alone); the
+        default, 0, never over-counts.
 
     Returns
     -------
@@ -342,9 +365,10 @@ def construction_memory(
     Raises
     ------
     CrystalError
-        If a count is not a positive integer (a bool or a float included), the
-        backend is not one of the two, `device` is not a bool or is set for
-        ``numpy_ref``, or native on a host build is not given `n_t` and `n_to`.
+        If a count is not a positive integer (a bool or a float included), or
+        `propagators` not a non-negative one, the backend is not one of the two,
+        `device` is not a bool or is set for ``numpy_ref``, or native on a host
+        build is not given `n_t` and `n_to`.
 
     Examples
     --------
@@ -380,6 +404,7 @@ def construction_memory(
             device=device,
             n_t=n_t,
             n_to=n_to,
+            propagators=_count(propagators, "propagators", least=0),
         ),
     )
 
@@ -403,6 +428,7 @@ def _run_rows(
     device: object,
     n_t: object,
     n_to: object,
+    propagators: int,
 ) -> tuple[tuple[str, int], ...]:
     """Return the host rows of `backend`'s march (:func:`construction_memory`)."""
     if not isinstance(device, bool):
@@ -429,7 +455,11 @@ def _run_rows(
     if coarse is None or fine is None:
         msg = "native's rows on a host build need n_t and n_to, the time samples"
         raise CrystalError(msg)
-    volumes = (_FEWEST_STAGES if stages is None else stages) + _NATIVE_MARCH_VOLUMES
+    volumes = (
+        _NATIVE_LOW_STORAGE_VOLUMES + propagators
+        if stages is None
+        else stages + _NATIVE_MARCH_VOLUMES
+    )
     return (
         ("march", _STATE_BYTES * volumes * samples),
         scratch,

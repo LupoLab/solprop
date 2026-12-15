@@ -364,15 +364,74 @@ def test_native_s_bound_is_849_bytes_a_sample_and_one_node(tableau):
     assert line.bound == 849 * 8256 + 24624 + 8192 == 7_042_160
 
 
-def test_no_integrator_counts_the_fewest_registers_a_backend_runs():
-    # numpy_ref: the low-storage march's two registers. Native, which runs no
-    # low-storage march on the route: the fewest stages of a tableau, two, so its
-    # march is ten state volumes. A method without a tableau counts the same.
+def test_the_native_low_storage_bound_is_497_bytes_a_sample_and_one_node():
+    # Native's low-storage march recomputing its flows: the state, its two registers
+    # and D, 128 B; the scratch, 48 B; the field map, 48 B; over the 273 translated;
+    # and one node of buffers and monitor rows. Exact on the 37 x 42 plane.
+    for columns in (LINE_COLUMNS, PLANE_COLUMNS):
+        memory = _memory(columns, backend="native", integrator=LowStorageRungeKutta())
+        samples = memory.samples
+        assert memory.run == (
+            ("march", 128 * samples),
+            ("scratch", 48 * samples),
+            ("tables", 48 * samples),
+            ("one node of buffers", 3 * (257 * 16 + 8 * 512)),
+            ("one node of monitor rows", 32 * 256),
+        )
+        assert memory.bound == 497 * samples + _node_terms(256, 512)
+    plane = _memory(PLANE_COLUMNS, backend="native", integrator=LowStorageRungeKutta())
+    assert plane.samples == 200_466
+    assert plane.bound == 99_664_418
+
+
+def test_the_native_low_storage_bound_is_529_tabulated():
+    # The table of the crystal's constant operator, exp(h D / 2), one state volume
+    # more: 160 B of march, 529 B per sample over the node rows.
+    for columns in (LINE_COLUMNS, PLANE_COLUMNS):
+        memory = _memory(
+            columns,
+            backend="native",
+            integrator=LowStorageRungeKutta(),
+            propagators=1,
+        )
+        samples = memory.samples
+        assert dict(memory.run)["march"] == 160 * samples
+        assert memory.bound == 529 * samples + _node_terms(256, 512)
+    plane = _memory(
+        PLANE_COLUMNS,
+        backend="native",
+        integrator=LowStorageRungeKutta(),
+        propagators=1,
+    )
+    assert plane.bound == 106_079_330
+
+
+def test_no_integrator_counts_the_least_march_a_backend_runs():
+    # Without an integrator each backend counts its least march, the low-storage one
+    # with no table: numpy_ref's two registers, native's four volumes (497 B per
+    # sample and one node), fewer than native's Runge-Kutta march of the fewest
+    # stages an embedded pair has, two (32 x 10). A method without a tableau counts
+    # the same as no integrator.
     reference = _memory()
     assert dict(reference.run)["stepper registers"] == 64 * reference.samples
     for integrator in (None, LowStorageRungeKutta()):
         native = _memory(backend="native", integrator=integrator)
-        assert dict(native.run)["march"] == 32 * 10 * native.samples
+        march = dict(native.run)["march"]
+        assert march == 32 * 4 * native.samples < 32 * (2 + 8) * native.samples
+        assert native.bound == 497 * native.samples + _node_terms(256, 512)
+
+
+def test_the_propagators_are_read_under_native_s_low_storage_march_alone():
+    # A Runge-Kutta march's propagator is among its eight volumes, and numpy_ref
+    # counts its registers alone: the count changes neither.
+    cases: list[dict[str, Any]] = [
+        {"backend": "native", "integrator": RungeKutta()},
+        {"integrator": RungeKutta()},
+        {"integrator": LowStorageRungeKutta()},
+        {"backend": "native", "device": True, "integrator": LowStorageRungeKutta()},
+    ]
+    for arguments in cases:
+        assert _memory(**arguments, propagators=2) == _memory(**arguments)
 
 
 @pytest.mark.parametrize(
@@ -424,6 +483,9 @@ def test_a_device_build_s_host_bound_is_the_translated_rows_alone():
         ({"backend": "native", "n_t": 256}, "native's rows on a host build need"),
         ({"n_t": 0}, "n_t must be a positive integer"),
         ({"n_to": 2.0}, "n_to must be a positive integer"),
+        ({"propagators": -1}, "propagators must be a non-negative integer, got -1"),
+        ({"propagators": True}, "propagators must be a non-negative integer"),
+        ({"propagators": 1.0}, "propagators must be a non-negative integer"),
     ],
 )
 def test_construction_memory_refuses_what_it_cannot_count(arguments, refusal):
