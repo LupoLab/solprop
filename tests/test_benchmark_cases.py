@@ -613,3 +613,123 @@ def test_a_small_copy_of_each_crystal_case_runs(name):
         assert set(output.stat_names) == CRYSTAL_STATISTICS
     elif "_bare_" in name:
         assert list(output.stat_names) == ["energy"]
+
+
+def _watched_worker(monkeypatch):
+    """Spy on the worker's ``run_problem`` and session starts, and on each warm-up's
+    session status as it closes; return the three lists they fill."""
+    import solprop.driver.run as driver_run  # noqa: PLC0415
+    from solprop.backends import sessions  # noqa: PLC0415
+
+    runs, starts, closed = [], [], []
+    run_problem, start_session = driver_run.run_problem, sessions.start_session
+
+    def recording_run(*args, **keywords):
+        runs.append(keywords)
+        return run_problem(*args, **keywords)
+
+    def recording_start(*args, **keywords):
+        starts.append((len(args), keywords))
+        session = start_session(*args, **keywords)
+        close = session.close
+
+        def closing():
+            closed.append(session.status())
+            close()
+
+        session.close = closing
+        return session
+
+    monkeypatch.setattr(driver_run, "run_problem", recording_run)
+    monkeypatch.setattr(sessions, "start_session", recording_start)
+    return runs, starts, closed
+
+
+def test_a_run_of_another_route_reaches_the_worker_s_calls_unchanged(monkeypatch):
+    """The crystal level is passed and bound only on a crystal problem: on the smoke
+    fibre the worker's ``run_problem`` and session-start calls take exactly the
+    arguments they took before the crystal route, and no ``mask_warning``."""
+    from benchmarks.worker import measure  # noqa: PLC0415
+
+    runs, starts, _ = _watched_worker(monkeypatch)
+    measure(CASES["smoke"].configuration("default", 1, "numpy_ref"), 1, None)
+    assert [sorted(keywords) for keywords in runs] == [
+        sorted(
+            (
+                "metadata",
+                "stats_spec",
+                "progress",
+                "resume_history",
+                "fields",
+                "field_planes",
+                "snapshots",
+                "boundary_monitor",
+                "start",
+            )
+        )
+    ]
+    # The warm-up's start (four positional arguments and `owns`), then the timed run's.
+    assert starts[0] == (4, {"owns": False})
+    assert all("mask_warning" not in keywords for _, keywords in starts)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("name", CRYSTAL_CASES)
+@pytest.mark.filterwarnings("ignore:the temporal collar removed:Warning")
+def test_a_crystal_case_s_warm_up_accepts_a_step(name, monkeypatch):
+    """The worker's warm-up of a case's small copy accepts at least one step, so the
+    timed repeats carry no planning, and its timed run is not refused: the case's
+    level reaches ``run_problem`` and the run takes its ten steps.
+
+    The warm-up runs to the session's first yield at or past 2 % of the length: a
+    whole step whatever the fraction (one step with a plane at every step, the whole
+    run with planes at the ends). Through ``worker.measure``, the builder's copy in
+    place of the case.
+
+    Slow: it propagates a copy of a registered benchmark case (testing.md)."""
+    from benchmarks.worker import measure  # noqa: PLC0415
+
+    runs, _, closed = _watched_worker(monkeypatch)
+    copy = builders.crystal
+    monkeypatch.setattr(
+        builders,
+        "crystal",
+        lambda case, size=None, node_chunk=None, *, backend=None: copy(
+            case, SMALL_COPY, node_chunk, backend=backend
+        ),
+    )
+    record = measure(configuration(name), 1, None)
+    warm = closed[0]
+    assert warm.attempts - warm.rejected >= 1
+    level = crystal_boundaries(name)["mask_warning"]
+    assert [keywords["mask_warning"] for keywords in runs] == [level]
+    assert [one["accepted"] for one in record["repetitions"]] == [10]
+    assert record["finite"] is True
+
+
+def test_a_native_plan_of_the_crystal_set_leaves_the_envelope_case_out():
+    """The envelope case declares the reference as its only backend: a native plan of
+    the set (and an A/B with a native arm) has the sixteen field-grid cases and
+    reports the envelope case as not run, with no failing row; a reference plan has
+    all seventeen. No other case declares backends, so no other plan changes."""
+    from benchmarks.runner import plan_rows  # noqa: PLC0415
+
+    cases = select(sets=("sep8",))
+    native, skipped = plan_rows(cases, ("default",), "1", 1)
+    assert len(native) == 16
+    assert "crystal_line_envelope_rk" not in {
+        row["configuration"]["case"] for row in native
+    }
+    assert skipped == [
+        "crystal_line_envelope_rk: not run on the native backend "
+        "(it runs on numpy_ref only)"
+    ]
+    reference, none = plan_rows(cases, ("default",), "1", 1, backend="numpy_ref")
+    assert (len(reference), none) == (17, [])
+    mixed, _ = plan_rows(
+        cases, ("default",), "1", 1, backend="numpy_ref", arms=("native",)
+    )
+    assert len(mixed) == 16
+    assert [name for name, case in CASES.items() if case.backends is not None] == [
+        "crystal_line_envelope_rk"
+    ]

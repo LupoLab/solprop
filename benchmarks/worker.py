@@ -302,6 +302,8 @@ def timed_run(
         "field_planes": retention.field_planes,
         "snapshots": controller,
         "boundary_monitor": monitor,
+        # A crystal run states its mask-share warning level, as Simulation.run does.
+        **_run_options(simulation),
     }
     began = time.perf_counter_ns()
     if Start is None:
@@ -363,6 +365,20 @@ def timed_run(
     finally:
         handler.close()
     return record, final
+
+
+def _run_options(simulation: Any) -> dict[str, Any]:
+    """Return what the simulation's route passes to ``run_problem`` beside the rest.
+
+    A crystal run's mask-share warning level (SEP 8 section 5.6); empty on any other
+    route, and on a build from before the crystal route.
+    """
+    crystal = getattr(simulation, "_crystal", None)
+    if crystal is None:
+        return {}
+    from solprop.driver.routes.crystal import run_options  # noqa: PLC0415
+
+    return run_options(crystal)
 
 
 def _session_start() -> Any:
@@ -542,12 +558,27 @@ def _warm(  # noqa: PLR0917 - called positionally
     if engine is None:
         _repetition(configuration, simulation, problem, engine, retention, root)
     else:
-        warm_up(engine, problem, configuration["warmup"] * configuration["stop"])
+        warm_up(
+            engine,
+            problem,
+            configuration["warmup"] * configuration["stop"],
+            **_run_options(simulation),
+        )
     return time.perf_counter() - started
 
 
-def warm_up(engine: Backend, problem: PropagationProblem, until: float) -> None:
+def warm_up(
+    engine: Backend,
+    problem: PropagationProblem,
+    until: float,
+    **run_options: float | None,
+) -> None:
     """Warm a backend up, untimed, through a session from the problem's launch.
+
+    `run_options` are what the simulation's route passes to ``run_problem`` beside
+    the rest (:func:`_run_options`): on a crystal run its ``mask_warning``, bound on
+    the backend before the session starts, as ``run_problem`` binds it; on every
+    other route none, and the calls are those of a build before the crystal route.
 
     The session observes the launch plane, with its statistics and its field, so that
     the observation path's first use is warm too, and propagates until its first
@@ -577,9 +608,21 @@ def warm_up(engine: Backend, problem: PropagationProblem, until: float) -> None:
         from solprop.translate.run_request import describe_run  # noqa: PLC0415
 
         request = describe_run(_before_request(problem))
-    session = start_session(
-        engine, problem, request, Start.entrance(problem), owns=False
-    )
+    bound = "mask_warning" in run_options
+    if bound:
+        # A crystal run's level, bound as run_problem binds it; the session's close
+        # forgets it, and a session that fails to start forgets it here.
+        cast("Any", engine).bind_crystal_statistics(
+            mask_warning=run_options["mask_warning"]
+        )
+    try:
+        session = start_session(
+            engine, problem, request, Start.entrance(problem), owns=False
+        )
+    except BaseException:
+        if bound:
+            cast("Any", engine).forget_crystal_statistics()
+        raise
     try:
         while not session.finished:
             batch = session.advance()

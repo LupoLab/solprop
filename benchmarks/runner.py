@@ -68,16 +68,25 @@ def plan_rows(
     device: bool = False,
     noise: str = "case",
     fft_size: str = "case",
+    arms: tuple[str, ...] = (),
 ) -> tuple[list[Record], list[str]]:
     """Resolve configurations in run order; explain every one left out.
 
     Without `threads`, each case runs at its declared widths; with it, every case
     runs at the widths it names. On a `device`, each case runs once, with the
-    production width of host threads, and its CPU cost does not apply.
+    production width of host threads, and its CPU cost does not apply. A case that
+    does not run on `backend`, or on one of `arms` (the backends an A/B's arms run
+    on), is left out with the reason.
     """
     rows: list[Record] = []
     skipped: list[str] = []
     for case in cases:
+        if other := [name for name in (backend, *arms) if not case.runs_on(name)]:
+            skipped.append(
+                f"{case.name}: not run on the {other[0]} backend (it runs on "
+                f"{', '.join(case.backends or ())} only)"
+            )
+            continue
         declared = "production" if device else ",".join(case.widths)
         for width in widths(threads or declared, production):
             for stepper in steppers:

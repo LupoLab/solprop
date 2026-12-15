@@ -397,8 +397,10 @@ stiffness indicator stays below 0.1 (measured on smaller copies of the cases).
 
 Each case is built whole for the backend `--backend` names; `ab --length` is refused,
 since construction builds the branch tables for the whole length. The envelope case
-is refused on native, which builds no envelope grid, so the set runs on native without
-it and the envelope case alone on the reference:
+declares `numpy_ref` as its only backend (`Case.backends`), since native builds no
+envelope grid: a native plan of the set leaves it out and lists it as "not run on the
+native backend", without a failed row, and so does an A/B with a native arm. The
+reference runs it:
 
 ```sh
 uv run python -m benchmarks track --set sep8 --threads 1,production --production 16 \
@@ -413,3 +415,14 @@ two), with a launch budget for the few nodes of a small copy, and `node_chunk` f
 the backend's node chunk through the execution options, for a measurement's sweep.
 The registered sizes are never built by a test: `tests/test_benchmark_cases.py` reads
 their inputs, and its small copies have nine nodes and 65 bins.
+
+**The mask-share warning level.** A crystal run that collects statistics must state
+the level of `mask_shares[2]` above which it warns, or `None` (SEP 8 section 5.6;
+Appendix E sets no default). The worker uses each case's own level, the one its
+`Simulation.run` would use: `None` for the `bare`, `default` and `planes` cases and
+0.1 for the `all` cases. It passes it to `run_problem` and binds it on the backend
+before the warm-up's session, as `run_problem` does, so that the warm-up takes its
+step and the timed runs time what a user's run does; a case of any other route gets
+neither, and its calls are those of a build without the crystal route. The `all`
+cases' level makes the mask diagnostic run at every plane, which is part of what they
+measure.

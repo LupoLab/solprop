@@ -60,6 +60,7 @@ _OPTIONAL = {
     "output": "memory",
     "snapshots": None,
     "own_integrator": False,
+    "backends": None,
 }
 """Definition fields added after the history began, left out of a digest at their
 defaults so that the cases before them keep theirs."""
@@ -123,6 +124,9 @@ class Case:
     own_integrator : bool
         The case sets its integrator, and its name says which march it measures, so
         it admits no stepper override.
+    backends : tuple of str or None
+        The backends the case runs on; ``None``, every one. A plan on another backend
+        leaves the case out and says why, so that a set holding it still runs whole.
     """
 
     name: str
@@ -142,6 +146,7 @@ class Case:
     output: str = "memory"
     snapshots: int | None = None
     own_integrator: bool = False
+    backends: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
         """Refuse a workload, output or snapshot request the worker cannot run."""
@@ -158,6 +163,10 @@ class Case:
     def tracked(self) -> bool:
         """Whether the default ``track`` selection includes the case."""
         return TRACKING in self.sets
+
+    def runs_on(self, backend: str) -> bool:
+        """Whether the case runs on `backend` (:attr:`backends`)."""
+        return self.backends is None or backend in self.backends
 
     @property
     def steppers(self) -> tuple[str, ...]:
@@ -891,6 +900,8 @@ _SEP8 = (
         planes=1,
         fields="planes",
         own_integrator=True,
+        # Native builds no envelope grid: a native plan of the set leaves it out.
+        backends=("numpy_ref",),
     ),
 )
 
