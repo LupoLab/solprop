@@ -33,6 +33,7 @@ from backends.crystal_cases import (
     make_crystal_simulation,
     make_crystal_variant,
 )
+from backends.test_native_crystal_gpu import lift_the_device_refusal
 from backends.test_native_crystal_seam import built_below_the_refusals
 from sessions.runs import run
 from solprop.backends.registry import available
@@ -137,7 +138,7 @@ def _ask_the_device(
         msg = "a workspace was built"
         raise AssertionError(msg)
 
-    monkeypatch.setattr(backend, "_CRYSTAL_ON_DEVICE", True)
+    lift_the_device_refusal(monkeypatch)
     monkeypatch.setattr(backend, "_on_device", lambda: True)
     monkeypatch.setattr(backend, "crystal_device_refusal", refusal)
     monkeypatch.setattr(backend._core, "Workspace", no_workspace)  # pyright: ignore[reportPrivateUsage]
@@ -410,13 +411,15 @@ MARCH_ROWS = (
 )
 """Native's Runge-Kutta march's views on a crystal problem, each held from setup."""
 
-DEVICE_ROWS = (
-    *MARCH_ROWS,
+PASS_ROWS = (
     "crystal_scratch",
     "crystal_tables",
     "crystal_node_buffers",
     "crystal_monitor_rows",
 )
+"""The crystal pass's ledger rows the check stands for beside the march's."""
+
+DEVICE_ROWS = (*MARCH_ROWS, *PASS_ROWS)
 """The ledger rows the device check stands for."""
 
 
@@ -536,15 +539,25 @@ def _translated_arrays(simulation) -> dict[str, weakref.ReferenceType]:
 
 
 @pytest.mark.medium
+@pytest.mark.parametrize(
+    ("integrator", "march_rows"),
+    [(None, MARCH_ROWS), (LowStorageRungeKutta(), LOW_STORAGE_MARCH_ROWS)],
+    ids=["runge-kutta", "low-storage"],
+)
 @pytest.mark.parametrize("kind", ["line", "cartesian"])
-def test_native_s_bound_is_under_what_a_native_run_holds(monkeypatch, kind):
+def test_native_s_bound_is_under_what_a_native_run_holds(
+    monkeypatch, kind, integrator, march_rows
+):
     # In a native driver run, at each saved plane: every array the check's
     # translated rows stand for is alive (a weak reference to it is: the simulation
     # keeps the problem and native copies it, so both copies exist) and the traced
     # bytes are at least those rows; native's ledger is at least the check's run
     # rows; so the bound the check compared is at most the two together. Should a
     # host copy be released after lowering, its weak reference dies and this fails.
-    # Measured when written: traced 3.44 (line) and 1.42 (plane) times the rows.
+    # Under the run's default march (no integrator named), and under the low-storage
+    # march, whose rows are its own (its registers, and on a host the table that
+    # "auto" holds, which the driver's check counts). Measured when written: traced
+    # 3.44 (line) and 1.42 (plane) times the rows.
     built: list[object] = []
     original = backend.NativeBackend.__init__
 
@@ -569,7 +582,10 @@ def test_native_s_bound_is_under_what_a_native_run_holds(monkeypatch, kind):
     tracemalloc.start()
     try:
         simulation = make_crystal_simulation(DRIVER_CASES[kind])
-        simulation.settings = dataclasses.replace(simulation.settings, backend="native")
+        changes: dict[str, object] = {"backend": "native"}
+        if integrator is not None:
+            changes["integrator"] = integrator
+        simulation.settings = dataclasses.replace(simulation.settings, **changes)
         arrays.update(_translated_arrays(simulation))
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", BoundaryWarning)
@@ -582,18 +598,23 @@ def test_native_s_bound_is_under_what_a_native_run_holds(monkeypatch, kind):
         spec.space, simulation.grid, simulation.settings
     )
     run = dict(memory.run)
+    if integrator is not None:
+        # Premise: the check counted the low-storage march with the table a host's
+        # "auto" holds, 160 B a sample, not the embedded pair's.
+        samples = spec.space.n_columns * simulation.grid.n_omega
+        assert run["march"] == 32 * 5 * samples
     assert len(built) == 1
     assert len(readings) == 2
     assert len(arrays) == 8
     for traced, ledger, dead in readings:
         assert dead == set()
         assert traced >= memory.total
-        assert sum(ledger[name] for name in MARCH_ROWS) >= run["march"]
+        assert sum(ledger.get(name, 0) for name in march_rows) >= run["march"]
         assert ledger["crystal_scratch"] >= run["scratch"]
         assert ledger["crystal_tables"] >= run["tables"]
         assert ledger["crystal_node_buffers"] >= run["one node of buffers"]
         assert ledger["crystal_monitor_rows"] >= run["one node of monitor rows"]
-        held = traced + sum(ledger[name] for name in DEVICE_ROWS)
+        held = traced + sum(ledger.get(name, 0) for name in (*march_rows, *PASS_ROWS))
         assert memory.bound <= held, (memory.bound, held)
 
 
@@ -731,7 +752,7 @@ def test_a_device_run_is_refused_one_byte_short(monkeypatch):
     # device build is lifted for the test.
     if not _on_device():
         pytest.skip("the installed solprop-native build has no accelerator backend")
-    monkeypatch.setattr(backend, "_CRYSTAL_ON_DEVICE", True)
+    lift_the_device_refusal(monkeypatch)
     problem, request = make_crystal_problem("line")
     options = ExecutionOptions(node_chunk=7)
     needed = memory.crystal_device_bytes(problem, 7, integrator=request.stepper)
@@ -755,6 +776,63 @@ def test_a_device_run_is_refused_one_byte_short(monkeypatch):
         result = run(native, problem, request)
     finally:
         native.close()
+    assert np.all(np.isfinite(np.asarray(result.fields[-1])))
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize(
+    ("mode", "propagators", "table"),
+    [
+        ("auto", 0, "with no propagator table"),
+        ("tabulate", 1, "with a propagator table"),
+    ],
+)
+def test_a_device_low_storage_run_is_refused_one_byte_short(
+    monkeypatch, record_property, mode, propagators, table
+):
+    # The low-storage twin: on a device, the line at a chunk of seven under the
+    # low-storage march, its flows formed in the fold ("auto", which recomputes on a
+    # device) or held in the table ("tabulate"). The free figure injected one byte
+    # below the check's bytes, 224 B a sample (256 with the table) and the node rows,
+    # refuses the run before its workspace is built, naming both figures and the
+    # march; injected at the bytes, the run is built, holds the table or none as
+    # counted, and runs to its end. A device run counted as a seven-stage pair would
+    # be refused at 576 B a sample though it fits.
+    if not _on_device():
+        pytest.skip("the installed solprop-native build has no accelerator backend")
+    lift_the_device_refusal(monkeypatch)
+    problem, request = make_crystal_problem("line")
+    request = _low_storage(request, mode)
+    integrator = request.stepper.integrator
+    options = ExecutionOptions(node_chunk=7)
+    needed = memory.crystal_device_bytes(
+        problem, 7, integrator=integrator, propagators=propagators
+    )
+    samples = problem.shape[0] * problem.shape[-1]
+    assert needed == (224 + 32 * propagators) * samples + 7 * _node_terms(problem)
+    record_property("device bytes", needed)
+    monkeypatch.setattr(backend._core, "available_device_memory", lambda: needed - 1)  # pyright: ignore[reportPrivateUsage]
+    with pytest.raises(BackendError) as refused:
+        backend.NativeBackend(problem, request, options=options)
+    text = str(refused.value)
+    for words in (
+        f"at least {needed} B",
+        f"more than the {needed - 1} B",
+        f"its low-storage march {table}",
+        "a chunk of 7 nodes",
+    ):
+        assert words in text, (words, text)
+    monkeypatch.setattr(backend._core, "available_device_memory", lambda: needed)  # pyright: ignore[reportPrivateUsage]
+    native = backend.NativeBackend(problem, request, options=options)
+    try:
+        assert native._node_chunk == 7  # pyright: ignore[reportPrivateUsage]
+        held = native.memory_ledger().get("propagators", 0)
+        resolved = native.metadata()["propagator_mode"]
+        result = run(native, problem, request)
+    finally:
+        native.close()
+    assert resolved == ("recompute" if mode == "auto" else "tabulate")
+    assert held == 32 * propagators * samples
     assert np.all(np.isfinite(np.asarray(result.fields[-1])))
 
 
@@ -801,16 +879,29 @@ def _ledgers_to_the_first_plane(
 
 
 @pytest.mark.medium
-def test_the_ledger_after_a_saved_plane_holds_the_statistics_rows(monkeypatch):
+@pytest.mark.parametrize(
+    "integrator",
+    [RungeKutta(), LowStorageRungeKutta()],
+    ids=["runge-kutta", "low-storage"],
+)
+def test_the_ledger_after_a_saved_plane_holds_the_statistics_rows(
+    monkeypatch, integrator
+):
     # The ledger a measurement reads after the first saved plane, against the one at
-    # construction, on the 64-column line asking the route's default statistics: the
-    # total is at least construction's, and every row that changed is a statistics
-    # row (the statistics' time-domain rows, absent at construction, and their
-    # outputs); the march, the pass and the tables are as built.
+    # construction, on the 64-column line asking the route's default statistics,
+    # under the embedded pair and under the low-storage march: the total is at least
+    # construction's, and every row that changed is a statistics row (the
+    # statistics' time-domain rows, absent at construction, and their outputs); the
+    # march (the low-storage registers and table among it), the pass and the tables
+    # are as built.
     case = dataclasses.replace(
         DRIVER_CASES["line"], stats=default_spec("crystal").names
     )
-    built, saved = _ledgers_to_the_first_plane(monkeypatch, case, RungeKutta())
+    built, saved = _ledgers_to_the_first_plane(monkeypatch, case, integrator)
+    if isinstance(integrator, LowStorageRungeKutta):
+        # Premise: the run holds the low-storage march's registers, not the pair's.
+        assert built["register_stage"] > 0
+        assert built.get("stages", 0) == 0
     assert sum(saved.values()) >= sum(built.values())
     changed = {
         name

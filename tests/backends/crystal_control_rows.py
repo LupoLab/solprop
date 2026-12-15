@@ -612,6 +612,37 @@ def resume_ratios(built: Built, ours: PlaneRun, theirs: PlaneRun) -> dict[str, f
     return worst
 
 
+def check_resumed(
+    row: ResumedRow, native_class: type, record_property: Callable[[str, object], None]
+) -> dict[str, float]:
+    """Resume `row` on `native_class` from the reference's record; return the ratios.
+
+    The reference's unbroken run of the row, its premises asserted there
+    (:func:`resume_premises`); the field and the account record it saved at
+    :data:`RESUME_PLANE`, resumed on `native_class`: the resumed start reports that
+    record, and at its start and every later plane the field is within the steps'
+    bound, the account's three energies within :data:`ACCOUNT_RESUME_BOUND` and the
+    start powers within :func:`start_power_bound` of the reference's
+    (:func:`resume_ratios`). Each premise and ratio is recorded through
+    `record_property` (a pytest fixture's), ``worst ratio`` the largest ratio.
+    """
+    built = row.build()
+    whole = unbroken(NumpyRefBackend, built)
+    found = resume_premises(row, built, whole)
+    ours = resumed(native_class, built, whole)
+    assert ours.start_record == whole.records[RESUME_PLANE]
+    ratios = resume_ratios(built, ours, whole)
+    for name, value in found.items():
+        record_property(f"{name} at the resume plane in bounds", value)
+    for name, value in ratios.items():
+        record_property(f"{name} ratio", value)
+    record_property("worst ratio", max(ratios.values()))
+    assert all(math.isfinite(value) and value <= 1.0 for value in ratios.values()), (
+        ratios
+    )
+    return ratios
+
+
 def resume_premises(row: ResumedRow, built: Built, whole: PlaneRun) -> dict[str, float]:
     """Return the premises' measured values on `whole`, the unbroken run.
 

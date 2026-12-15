@@ -90,19 +90,36 @@ diagnostic (``mask_shares``), at the launch and after the steps on the line, the
 and the 37 x 42 Cartesian grids and the plane wave (which has no widths), through the
 driver on the line and the 37 x 42 plane, and under the split with its monitor; and
 ``mask_shares`` on the off-mask line, the one row with in-band light off the mask.
+The route's low-storage march joined last (``backends/crystal_low_storage_rows.py``):
+each of its rows at one step, the schedule and the complete run with the route's
+default statistics under ``propagator_mode="auto"``, the twins of the line's two driver
+rows and of the off-mask line, and each of its rows again at one step and the schedule
+under ``"tabulate"`` and under ``"recompute"`` by name, so that the flow table and the
+flows formed in the fold both run whatever ``"auto"`` resolves to on the build.
 
-**What stays outside.** An adaptive march's comparisons (#809), and an adaptive march's
-periodic rows, which no rung marches; a source evaluation beside a coupled flow, whose
-zero-length trial native refuses; a comparison that reads every observation of a session
-(its step planes, launch and trace, through an export recipe) or holds each of several
-planes to its own norm (``tests/driver/test_native_z_table.py``,
-``tests/sessions/test_native_session.py``); a replay of the steps native's own adaptive
-run took (``tests/sessions/test_native_session_carrier_table.py``); statistics evaluated
-on a supplied state, monitors, events, resume, device and group-against-lone tests; an
-elementwise allowance carried to each bin
-(``tests/backends/test_native_held_projection_budget.py``); and the modules that hold
-native to the recorded decision traces, to solprop's own translation or reduction, or to
-its admission rules, which compare nothing with the reference.
+**The control rows.** The crystal route's weighted adaptive marches and its resumed
+runs (``backends/crystal_control_rows.py``) are held on native against ``numpy_ref``
+beside the catalogue, by :func:`control_rows`, and ``test_parity_catalogue.py`` runs
+them: no rung of the ladder marches them, since a weighted row is an adaptive march
+(compared by ``test_native_crystal_absorber.check_adaptive_march``, attempt for
+attempt) and a resumed row starts from a saved plane's field and account record
+(compared plane for plane after it, ``crystal_control_rows.resume_ratios``).
+:func:`crystal_row_ids` names every crystal row of both, the set a device build runs
+(``tests/backends/test_native_crystal_gpu.py``).
+
+**What stays outside.** An adaptive march's comparisons (#809), the control rows' apart,
+and an adaptive march's periodic rows, which no rung marches; a source evaluation beside
+a coupled flow, whose zero-length trial native refuses; a comparison that reads every
+observation of a session (its step planes, launch and trace, through an export recipe)
+or holds each of several planes to its own norm
+(``tests/driver/test_native_z_table.py``, ``tests/sessions/test_native_session.py``); a
+replay of the steps native's own adaptive run took
+(``tests/sessions/test_native_session_carrier_table.py``); statistics evaluated on a
+supplied state, monitors, events, resume (the crystal route's resumed control rows
+apart), device and group-against-lone tests; an elementwise allowance carried to each
+bin (``tests/backends/test_native_held_projection_budget.py``); and the modules that
+hold native to the recorded decision traces, to solprop's own translation or reduction,
+or to its admission rules, which compare nothing with the reference.
 """
 
 from __future__ import annotations
@@ -447,6 +464,7 @@ def catalogue() -> tuple[Row, ...]:
     from backends import (  # noqa: PLC0415
         axis_plasma_rows,
         column_rows,
+        crystal_low_storage_rows,
         crystal_remaining_rows,
         crystal_rows,
         crystal_statistics_rows,
@@ -484,6 +502,45 @@ def catalogue() -> tuple[Row, ...]:
         *crystal_rows.rows(),
         *crystal_statistics_rows.statistics_rows(),
         *crystal_remaining_rows.remaining_rows(),
+        *crystal_low_storage_rows.catalogue_rows(),
     )
     assert len({row.id for row in rows}) == len(rows)
     return rows
+
+
+ControlRow = Any
+"""A control row: a ``crystal_control_rows.WeightedRow`` or ``ResumedRow``."""
+
+
+def control_id(row: ControlRow) -> str:
+    """Return a control row's id: ``"crystal "`` and its name."""
+    return f"crystal {row.name}"
+
+
+def control_rows() -> tuple[ControlRow, ...]:
+    """Return the crystal route's control rows: the weighted, then the resumed rows.
+
+    Each has a ``name`` and a ``build()`` of the row's problem and request; their ids
+    (:func:`control_id`) are unique and none is a catalogue row's.
+    """
+    from backends import crystal_control_rows  # noqa: PLC0415
+
+    rows = (
+        *crystal_control_rows.weighted_rows(),
+        *crystal_control_rows.resumed_rows(),
+    )
+    ids = {control_id(row) for row in rows}
+    assert len(ids) == len(rows)
+    return rows
+
+
+def crystal_row_ids() -> frozenset[str]:
+    """Return the id of every crystal row: the catalogue's and the control rows'.
+
+    A catalogue row is the crystal route's when its id starts ``"crystal "``, as every
+    crystal family names its rows and no other family does.
+    """
+    rows = {row.id for row in catalogue() if row.id.startswith("crystal ")}
+    controls = {control_id(row) for row in control_rows()}
+    assert not rows & controls
+    return frozenset(rows | controls)

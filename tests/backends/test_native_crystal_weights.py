@@ -9,7 +9,8 @@ tolerance, ``rtol w_b max(|y|, |y'|) + atol``. Native's weighted norm reads the
 residual the crystal's accept already writes, over the norm mask, as on every other
 route. Each weighted row of ``crystal_control_rows`` weights the second harmonic's
 band at ``0.01``; on it native takes the reference's adaptive march, attempt for
-attempt, within the march check's tolerances (``check_adaptive_march``).
+attempt, within the march check's tolerances (``check_adaptive_march``, run on
+each row as a control row of the parity catalogue).
 
 A weight vector of ones or one uniform weight would let a backend that drops the
 weights, or applies one of them as a scalar, pass: on the rows the weighted march's
@@ -59,7 +60,6 @@ from solprop_native._core import (  # noqa: E402  # pyright: ignore[reportMissin
 ROWS = {row.name: row for row in control.weighted_rows()}
 
 IN_STAGE = "line temporal in-stage weighted"
-COLLAR = "cartesian 20x22 collar weighted"
 SPLIT = "line temporal split weighted account"
 
 GRID_BINS = control.GRID.n_omega
@@ -93,28 +93,8 @@ def _witness_ratio(
 # --- the march-------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "name",
-    [
-        pytest.param(IN_STAGE, marks=pytest.mark.medium),
-        pytest.param(COLLAR, marks=pytest.mark.medium),
-        pytest.param(SPLIT, marks=pytest.mark.medium),
-    ],
-)
-def test_every_weighted_row_agrees_with_the_reference(name: str, record_property):
-    """Each weighted row's adaptive march on native is the reference's: the same
-    acceptances, each attempt's step and norm within the march check's tolerances,
-    the end within ``field_bound(attempts)`` (``check_adaptive_march``, its premises
-    asserted on the reference, the final landing under its own). The backends are
-    built as the driver builds them, the split row's statistics bound.
-
-    Medium: the march check, three marches a row (about 20 s on the 20 x 22 plane, a
-    few on each line)."""
-    built = _weighted(name)
-    assert built.run_request.stepper.controller.weights is not None
-    check_adaptive_march(
-        built.problem, built.run_request, record_property, grid=built.grid
-    )
+# Each weighted row's march against the reference's is a control row of the parity
+# catalogue (tests/backends/test_parity_catalogue.py).
 
 
 @pytest.mark.medium

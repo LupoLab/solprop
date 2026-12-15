@@ -4,14 +4,16 @@
 
 """The crystal route's parity rows on a device build of native (SEP 8 V-P2, note 2).
 
-The catalogue's crystal rows (``backends/crystal_rows.py``), rung by rung against
+The catalogue's crystal rows (``backends/crystal_rows.py`` and the families after
+it), rung by rung against
 ``numpy_ref`` through ``parity_ladder.check``, as ``test_parity_catalogue.py`` runs them
 on a CPU build, with the same bounds: :func:`backends.crystal_rows.field_bound` goes
 through ``bounds.ladder_bound``, which on a device build takes the larger of the CPU
 budget and the predeclared device envelope (``bounds.fft_bound`` per evaluation). A
 device build refuses the crystal route by name until V-P2 has passed on a device
 (SEP 8 section 6.9); this module lifts that refusal through the backend's private
-switch, for its own tests only.
+switch (:func:`lift_the_device_refusal`, the one place a test does), for its own
+tests and the device memory tests only.
 
 The rows are every crystal row of the catalogue: those without an absorber and the
 absorber rows (the node collar and the temporal absorber in-stage, the temporal
@@ -22,7 +24,12 @@ and through the driver, with its boundary monitor, the complete run and its last
 plane), and the remaining statistics rows (``backends/crystal_remaining_rows.py``:
 the time-domain peaks, the real-space statistics and the mask diagnostic on the line,
 the 9 x 12 and 37 x 42 planes and the plane wave, through the driver and under the
-split with its monitor, and ``mask_shares`` on the off-mask line). The line's and the
+split with its monitor, and ``mask_shares`` on the off-mask line), and the
+low-storage rows (``backends/crystal_low_storage_rows.py``: each at every rung under
+``"auto"``, which a device build resolves to forming the flows in the fold, the driver
+and off-mask twins among them, and each again under ``"tabulate"``, which holds the
+flow table a device builds with its scalar kernel, and under ``"recompute"``). The
+line's and the
 plane's rows state their node chunk (seven, or eleven on the 37 x 42 plane, leaving a
 remainder); four more rows run with the chunk left automatic, the 9 x 12 plane with
 both terms and with the split, the line's split statistics row through the driver
@@ -32,33 +39,50 @@ through ``solprop_native._device.device_node_chunk``, as native's metadata must 
 (the plane wave has one node, so its rows' automatic chunk is that node). The fixture
 asserts that the build is a device one and sees a device.
 
+The control rows (``capability_routes.control_rows``) run too: each weighted row's
+adaptive march, attempt for attempt within the march check's tolerances (the weighted
+norm's reduction on the device), and each resumed row continued on the device from
+the reference's saved field and account record. The set of rows run here is the
+catalogue's crystal rows and control rows exactly
+(``test_the_device_rows_are_the_catalogue_s_crystal_rows``), the automatic-chunk rows
+beside them.
+
 Beside the rows: the monitor's whole record on the rows that bind one, the crystal
 rows of the memory ledger, the statistics', the monitor's, the time-domain and the
 real-space rows among them, a per-bin statistic evaluated twice on one state, which a
 reduction that races (one that loses or doubles a contribution) moves past the sum's
 rounding, and the remaining statistics' rows and sums read twice through the test
-seams, held to the same rounding (no comparison requires equal bits).
+seams, held to the same rounding (no comparison requires equal bits); the low-storage
+table built on the device under ``"tabulate"``, twice on a schedule of two runs, and
+none under ``"auto"``; and a controller's weights under the low-storage march through
+the driver, which change the device's run by no more than two runs of it may differ
+by, the row's own rounding bound (two device runs are never compared to the bit).
 
 Every rung's residual, bound and ratio is printed as it is measured, and each is a
-property of the test's report; each row then prints its worst ratio to its bound
-(``worst ratio``). ``poe test-gpu`` runs with ``-rs``, which hides a
-passing test's output: a qualification run keeps the record with ``-rP`` (the
-captured output of the passing tests) or ``--junitxml`` (the properties). A failing
-rung's numbers are in its failure too.
+property of the test's report; each row then prints and records its worst ratio to its
+bound (``worst ratio``), as each test beside the rows records its own. ``poe test-gpu``
+runs with ``-rs``, which hides a passing test's output: a qualification run keeps the
+record with ``-rP`` (the captured output of the passing tests) or ``--junitxml`` (the
+properties). A failing rung's numbers are in its failure too.
 """
 
 import dataclasses
+import warnings
 from collections.abc import Callable
 from functools import partial
+from typing import Any
 
 import numpy as np
 import pytest
 
+import capability_routes
 import parity_ladder
+from backends import crystal_control_rows as control
+from backends import crystal_low_storage_rows as low_storage
 from backends import crystal_remaining_rows as remaining
 from backends import crystal_rows
 from backends import crystal_statistics_rows as statistics_rows
-from backends.crystal_cases import LENGTH, CrystalVariant
+from backends.crystal_cases import LENGTH, CrystalVariant, make_crystal_simulation
 from backends.test_native_crystal_monitor import (
     _assert_records_agree,  # pyright: ignore[reportPrivateUsage]
 )
@@ -71,7 +95,10 @@ from bounds import device_backend, gamma
 from parity_ladder import Built, Reading, Row
 from sessions.runs import launch_statistics, load_native, pin_plans, run
 from solprop.backends.numpy_ref import NumpyRefBackend
+from solprop.monitor import BoundaryWarning
 from solprop.stats import StatsSpec
+from solprop.stepper import PIController
+from solprop.stepper.low_storage import LowStorageRungeKutta
 
 pytestmark = pytest.mark.gpu
 
@@ -80,6 +107,10 @@ native_backend = pytest.importorskip("solprop_native.backend")
 native_statistics = pytest.importorskip("solprop_native._statistics")
 from solprop_native._core import (  # noqa: E402  # pyright: ignore[reportMissingImports, reportMissingModuleSource]
     _testing,
+)
+
+from backends.test_native_crystal_absorber import (  # noqa: E402
+    check_adaptive_march,
 )
 
 
@@ -102,13 +133,24 @@ statistics."""
 
 
 def catalogue_rows() -> tuple[Row, ...]:
-    """Return the catalogue's crystal rows: the field rows, the statistics rows and
-    the remaining statistics rows."""
+    """Return the catalogue's crystal rows: the field rows, the statistics rows, the
+    remaining statistics rows and the low-storage rows under each propagator mode."""
     return (
         *crystal_rows.rows(),
         *statistics_rows.statistics_rows(),
         *remaining.remaining_rows(),
+        *low_storage.catalogue_rows(),
     )
+
+
+def device_control_rows() -> tuple[Any, ...]:
+    """Return the control rows run here: the weighted rows, then the resumed rows."""
+    return (*control.weighted_rows(), *control.resumed_rows())
+
+
+DEVICE_EXCLUDED: dict[str, str] = {}
+"""Crystal rows of the catalogue a device build does not run, each with its reason:
+none."""
 
 
 def _variant_build(
@@ -164,6 +206,15 @@ def device_rows() -> tuple[Row, ...]:
     return (*catalogue_rows(), *(automatic_row(twin) for twin in AUTOMATIC_TWINS))
 
 
+def lift_the_device_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Lift the backend's refusal of the crystal route on a device build, for a test.
+
+    The one place a test lifts it (here and in ``test_native_crystal_memory.py``):
+    the backend's private switch, set for the test alone.
+    """
+    monkeypatch.setattr(native_backend, "_CRYSTAL_ON_DEVICE", True)
+
+
 @pytest.fixture
 def crystal_on_device(monkeypatch: pytest.MonkeyPatch) -> None:
     """Skip without a device build; on one, lift the backend's refusal of the route."""
@@ -174,7 +225,7 @@ def crystal_on_device(monkeypatch: pytest.MonkeyPatch) -> None:
     assert info.device_backend in {"cuda", "hip"}
     assert info.execution_space in {"Cuda", "HIP"}
     assert info.device_count >= 1
-    monkeypatch.setattr(native_backend, "_CRYSTAL_ON_DEVICE", True)
+    lift_the_device_refusal(monkeypatch)
 
 
 def _printed(row_id: str, record_property):
@@ -221,10 +272,195 @@ def test_every_rung_agrees_with_the_reference_on_a_device(
     print(  # noqa: T201 - the device's record
         f"{row.id} | worst ratio {worst.measured / worst.bound:.3e} ({worst.rung})"
     )
+    record_property("worst ratio", worst.measured / worst.bound)
     # Every rung read: its field, or on a statistics row its statistics
     # ("<rung> <statistic>"), where the launch's statistics may all be zeros held by
     # their absolute rule alone.
     assert {reading.rung.split(" ")[0] for reading in readings} == set(row.rungs)
+
+
+def test_the_device_rows_are_the_catalogue_s_crystal_rows() -> None:
+    """The rows this module runs on a device are every crystal row of the catalogue
+    and every control row (``capability_routes.crystal_row_ids``), by id, none left
+    out (:data:`DEVICE_EXCLUDED` is empty) and none of its own but the automatic-chunk
+    rows, each the twin of a catalogue row. Needs no device: it compares two sets."""
+    assert DEVICE_EXCLUDED == {}
+    rows = {row.id for row in catalogue_rows()}
+    controls = {capability_routes.control_id(row) for row in device_control_rows()}
+    assert len(rows) == len(catalogue_rows())
+    assert not rows & controls
+    assert rows | controls == capability_routes.crystal_row_ids()
+    automatic = {row.id for row in device_rows()} - rows
+    assert automatic == {f"{twin} automatic chunk" for twin in AUTOMATIC_TWINS}
+    assert set(AUTOMATIC_TWINS) <= rows
+
+
+def _collected(
+    record_property: Callable[[str, object], None],
+) -> tuple[Callable[[str, object], None], dict[str, object]]:
+    """Return a property recorder that also keeps what it records, and the kept."""
+    kept: dict[str, object] = {}
+
+    def record(name: str, value: object) -> None:
+        kept[name] = value
+        record_property(name, value)
+
+    return record, kept
+
+
+WEIGHTED_RATIOS = (
+    "step gap in bounds",
+    "norm gap in bounds",
+    "landing norm gap in bounds",
+)
+"""The march check's departures in their tolerances, as it records them."""
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        pytest.param(row, id=capability_routes.control_id(row))
+        for row in control.weighted_rows()
+    ],
+)
+def test_every_weighted_row_agrees_with_the_reference_on_a_device(
+    row: control.WeightedRow, crystal_on_device: None, record_property
+) -> None:
+    """Each weighted row's adaptive march on the device is the reference's: the same
+    acceptances, each attempt's step and norm within the march check's tolerances,
+    the end within ``field_bound(attempts)``, the bounds and premises the check
+    derives on this build (``check_adaptive_march``). The weighted norm is reduced
+    on the device. Its worst departure in its tolerance is ``worst ratio``."""
+    del crystal_on_device
+    built = row.build()
+    assert built.run_request.stepper.controller.weights is not None
+    record, kept = _collected(record_property)
+    check_adaptive_march(built.problem, built.run_request, record, grid=built.grid)
+    ratios = [float(kept[name]) for name in WEIGHTED_RATIOS if name in kept]  # pyright: ignore[reportArgumentType]
+    ratios.append(float(kept["measured"]) / float(kept["bound"]))  # pyright: ignore[reportArgumentType]
+    worst = max(ratios)
+    print(f"{capability_routes.control_id(row)} | worst ratio {worst:.3e}")  # noqa: T201
+    record_property("worst ratio", worst)
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        pytest.param(row, id=capability_routes.control_id(row))
+        for row in control.resumed_rows()
+    ],
+)
+def test_every_resumed_row_continues_the_reference_s_run_on_a_device(
+    row: control.ResumedRow, crystal_on_device: None, record_property
+) -> None:
+    """Each resumed row, under the embedded pair or the low-storage march: the field
+    and the account record the reference saved at the resume plane, resumed on the
+    device, continue the reference's unbroken run within the row's bounds
+    (``crystal_control_rows.check_resumed``: the field at the steps' bound, the
+    account's energies and start powers at theirs), its worst ratio ``worst ratio``."""
+    del crystal_on_device
+    ratios = control.check_resumed(row, solprop_native.NativeBackend, record_property)
+    print(  # noqa: T201 - the device's record
+        f"{capability_routes.control_id(row)} | worst ratio {max(ratios.values()):.3e}"
+    )
+
+
+# -- the low-storage march's flows on the device ---------------------------------------
+
+TWO_RUNS = "crystal low-storage line n_to/n_t 2 chi2+kerr two runs"
+"""The low-storage row on a schedule of two runs (``h``, then ``h / 2``)."""
+
+
+def _low_storage_row(row_id: str) -> Row:
+    return next(row for row in low_storage.native_rows() if row.id == row_id)
+
+
+@pytest.mark.parametrize(
+    ("mode", "builds"), [("tabulate", 2), ("auto", 0)], ids=["tabulate", "auto"]
+)
+def test_the_low_storage_table_is_built_on_a_device_under_tabulate_alone(
+    mode: str, builds: int, crystal_on_device: None, record_property
+) -> None:
+    """On the schedule of two runs, on the device: under ``"tabulate"`` the scalar
+    table kernel builds the flow table at the first step and again at the change of
+    step, and the ledger holds it; under ``"auto"``, which a device resolves to
+    forming the flows in the fold, no table is built or held. Either way the field
+    after the schedule is the reference's within the row's ``steps`` bound, its
+    ratio ``worst ratio``."""
+    del crystal_on_device
+    row = _low_storage_row(TWO_RUNS)
+    case = low_storage.case_of(row)
+    built = low_storage.low_storage_built(case, mode)
+    request = parity_ladder.first_steps(built.run_request, len(case.step_lengths))
+    native = parity_ladder._backend(solprop_native.NativeBackend, built, request)  # pyright: ignore[reportPrivateUsage]
+    try:
+        resolved = native.metadata()["propagator_mode"]
+        held = native.memory_ledger().get("propagators", 0)
+        result = run(native, built.problem, request)
+        tables = _testing.crystal_low_storage_table_builds(native._workspace)  # pyright: ignore[reportPrivateUsage]
+    finally:
+        native.close()
+    samples = built.problem.shape[0] * built.problem.shape[-1]
+    assert resolved == ("tabulate" if mode == "tabulate" else "recompute")
+    assert held == (32 * samples if mode == "tabulate" else 0)
+    assert tables == builds
+    ours = np.asarray(result.fields[-1])
+    theirs = parity_ladder._field(parity_ladder.reference(built, "steps", row))  # pyright: ignore[reportPrivateUsage]
+    ratio = parity_ladder.peak_departure(ours, theirs) / row.rungs["steps"](built)
+    print(f"{TWO_RUNS} {mode} | table builds {tables}, ratio {ratio:.3e}")  # noqa: T201
+    record_property("worst ratio", ratio)
+    assert ratio < 1.0
+
+
+def test_weights_under_the_low_storage_march_are_ignored_through_the_driver_on_a_device(
+    crystal_on_device: None, record_property
+) -> None:
+    """``Simulation.from_crystal`` under ``LowStorageRungeKutta()`` on the line's
+    driver row, on the device, with a controller's weights and without: the march
+    takes no error norm, so the weighted run is the plain one within what two runs
+    of it on the device may differ by, the row's own rounding bound at its steps
+    (``low_storage_bound``, peak-normalised, plane by plane), never compared to the
+    bit. Its ratio is ``worst ratio``. Premise: the weighted settings carry weights
+    and still name the low-storage march."""
+    del crystal_on_device
+    row = _low_storage_row(low_storage.DRIVER_TWINS[0])
+    case = low_storage.case_of_twin(row)
+    planes = []
+    for weighted in (False, True):
+        simulation = make_crystal_simulation(case)
+        settings = simulation.settings
+        controller = settings.controller
+        assert controller is not None
+        changes: dict[str, object] = {
+            "backend": "native",
+            "integrator": LowStorageRungeKutta(),
+        }
+        if weighted:
+            changes["controller"] = PIController(
+                rtol=controller.rtol,
+                atol=controller.atol,
+                weights=np.linspace(0.1, 2.0, simulation.grid.n_omega),
+            )
+        simulation.settings = dataclasses.replace(settings, **changes)
+        asked = simulation.settings.controller
+        assert isinstance(simulation.settings.integrator, LowStorageRungeKutta)
+        assert asked is not None and (asked.weights is not None) == weighted
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", BoundaryWarning)
+            output: Any = simulation.run(progress="none")
+        assert dict(output.outcome.execution)["backend"] == "native"
+        planes.append(np.asarray(output.fields("optics")))
+    assert planes[0].shape == planes[1].shape
+    assert planes[0].shape[0] >= 2
+    bound = low_storage.low_storage_bound(len(case.step_lengths), row.build())
+    departure = max(
+        parity_ladder.peak_departure(weighted, plain)
+        for weighted, plain in zip(planes[1], planes[0], strict=True)
+    )
+    ratio = departure / bound
+    print(f"{row.id} | weights against none: ratio {ratio:.3e}")  # noqa: T201
+    record_property("worst ratio", ratio)
+    assert ratio < 1.0
 
 
 @pytest.mark.parametrize(

@@ -681,3 +681,66 @@ def native_rows() -> tuple[Row, ...]:
         else row
         for row in every_low_storage_row()
     )
+
+
+NAMED_MODES = ("tabulate", "recompute")
+"""The propagator modes a row is also run under by name, beside ``"auto"``."""
+
+
+def under(row: Row, mode: str) -> Row:
+    """Return a row of :func:`low_storage_rows` under the propagator mode `mode`.
+
+    Its ``one_step`` and ``steps`` rungs at their bounds, its premises with `mode`,
+    and native's metadata naming `mode`, which a named mode is on every build: on a
+    device build ``"tabulate"`` holds the table that ``"auto"`` resolves away there,
+    and on a host ``"recompute"`` forms the flows that ``"auto"`` tabulates. Its id is
+    the row's with the mode after it.
+    """
+    assert mode in NAMED_MODES, mode
+    case = case_of(row)
+    names = run_statistics(case).names
+    return dataclasses.replace(
+        row,
+        id=f"{row.id} {mode}",
+        build=partial(low_storage_built, case, mode),
+        rungs={rung: row.rungs[rung] for rung in ("one_step", "steps")},
+        expect={
+            "": low_storage_premises(
+                case_premises(case),
+                names,
+                propagator_mode=mode,
+                two_runs=case.schedule is not None,
+            )
+        },
+        metadata={"propagator_mode": mode},
+        medium=case.kind == "cartesian" or case.cutoff,
+    )
+
+
+def _catalogue_tier(row: Row) -> Row:
+    """Return a row of :func:`native_rows` in its catalogue tier.
+
+    Medium as it states, and the line's collar rows medium too: native's complete
+    run of an in-stage collar takes over a second there (pytest's durations on a
+    laptop, ``docs/dev/testing.md`` section 2).
+    """
+    build = row.build
+    assembled = isinstance(build, partial) and build.func is low_storage_built
+    if assembled and case_of(row).collar:
+        return dataclasses.replace(row, medium=True)
+    return row
+
+
+@functools.cache
+def catalogue_rows() -> tuple[Row, ...]:
+    """Return the low-storage rows of the parity catalogue.
+
+    :func:`native_rows` (each row at every rung under ``"auto"``, the twins with
+    their native metadata, :func:`_catalogue_tier`), then each of
+    :func:`low_storage_rows` under each of :data:`NAMED_MODES` (:func:`under`: one
+    step and the schedule, medium on the planes and the cutoff line).
+    """
+    return (
+        *(_catalogue_tier(row) for row in native_rows()),
+        *(under(row, mode) for row in low_storage_rows() for mode in NAMED_MODES),
+    )

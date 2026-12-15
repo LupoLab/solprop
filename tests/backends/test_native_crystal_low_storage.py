@@ -16,8 +16,9 @@ takes the workspace's finish, whose account takes the step's end powers first.
 
 **Parity.** Every low-storage row (``backends/crystal_low_storage_rows.py``) at its
 ``one_step`` and ``steps`` rungs under each propagator mode, and at its ``run`` rung
-with its statistics under ``"auto"``, within the row's rounding bound; the driver
-twins and the off-mask twin carry all twenty statistics and the off-mask share.
+with its statistics under ``"auto"``, within the row's rounding bound, is a row of the
+parity catalogue (``test_parity_catalogue.py``); the driver twins and the off-mask
+twin carry all twenty statistics and the off-mask share.
 
 **What the parity cannot see.** The whole propagator of a step with no source, on an
 operator that decays (a fold that kept ``exp(-delta D)`` or flowed twice); the fold's
@@ -26,7 +27,7 @@ and built once on a uniform schedule; four evaluations a step; the stiffness
 indicator; the account's in-stage channels; the monitor under the split; the
 statistics between steps; the collar beyond RK4's stability interval; the ledger; and
 the driver. That a controller's weights, which the march takes no norm to use, change
-no bit is held in ``test_native_crystal_weights.py``.
+no bit is held in ``test_native_crystal_weights.py``, and through the driver here.
 """
 
 import dataclasses
@@ -101,32 +102,9 @@ def _row(row_id: str) -> Row:
     return _rows()[row_id]
 
 
-def _marks(row: Row) -> list[Any]:
-    return [pytest.mark.medium] if row.medium else []
-
-
 def _built(row_id: str, mode: str = "auto") -> Built:
     """The assembled low-storage row `row_id` under `mode`, built."""
     return low_storage.low_storage_built(low_storage.case_of(_row(row_id)), mode)
-
-
-def _under(row: Row, mode: str) -> Row:
-    """`row`'s ``one_step`` and ``steps`` rungs under the propagator mode `mode`."""
-    case = low_storage.case_of(row)
-    names = low_storage.run_statistics(case).names
-    return dataclasses.replace(
-        row,
-        build=partial(low_storage.low_storage_built, case, mode),
-        rungs={rung: row.rungs[rung] for rung in ("one_step", "steps")},
-        expect={
-            "": low_storage.low_storage_premises(
-                low_storage.case_premises(case),
-                names,
-                propagator_mode=mode,
-                two_runs=case.schedule is not None,
-            )
-        },
-    )
 
 
 def _native(built: Built, request: RunRequest | None = None) -> Any:
@@ -252,23 +230,10 @@ def test_the_low_storage_fold_is_zero_off_the_mask(mode: str):
 
 # -- the rows --------------------------------------------------------------------------
 
-
-@pytest.mark.parametrize(
-    ("row", "mode"),
-    [
-        pytest.param(row, mode, id=f"{row.id} {mode}", marks=_marks(row))
-        for row in low_storage.low_storage_rows()
-        for mode in MODES
-    ],
-)
-def test_every_low_storage_rung_agrees_with_the_reference(row: Row, mode: str):
-    """Every low-storage row at ``one_step`` and ``steps`` under each propagator mode,
-    within the row's bound (``low_storage_bound``), each rung's guard clear; under
-    ``"auto"`` also the ``run`` rung with the row's statistics at five planes."""
-    if mode == "auto":
-        parity_ladder.check(NativeBackend, row)
-    else:
-        parity_ladder.check(NativeBackend, _under(row, mode))
+# Every low-storage row, at every rung under "auto" and at one step and the schedule
+# under "tabulate" and "recompute", is a row of the parity catalogue
+# (tests/backends/test_parity_catalogue.py), the driver twins and the off-mask twin
+# among them.
 
 
 @pytest.mark.parametrize("row_id", [LINE, LOSS, IN_STAGE])
@@ -530,25 +495,6 @@ def test_the_monitor_under_the_low_storage_march_is_the_reference_s():
 # -- the statistics --------------------------------------------------------------------
 
 
-@pytest.mark.medium
-@pytest.mark.parametrize("row_id", low_storage.DRIVER_TWINS)
-def test_a_default_run_under_the_low_storage_march_is_the_reference_s(row_id: str):
-    """The driver twins at every rung: ``run`` through the driver with all twenty
-    statistics between them at five planes, each at its rule's bound under the
-    rung's field bound, and the twin's native metadata."""
-    readings = parity_ladder.check(NativeBackend, _row(row_id))
-    assert any(reading.rung.startswith("run ") for reading in readings)
-
-
-@pytest.mark.medium
-def test_the_off_mask_share_under_the_low_storage_march_is_the_reference_s():
-    """The off-mask twin: ``mask_shares``' class off the mask, the one row where it is
-    not zero, at every rung within its rule's bound."""
-    parity_ladder.check(
-        NativeBackend, _row("crystal low-storage off-mask line mask statistics")
-    )
-
-
 def test_a_statistic_between_steps_changes_no_field_bit(monkeypatch):
     """The line's schedule with a plane and the default statistics at every step, and
     with planes at its ends only: the final states are bit-equal (plans pinned). A
@@ -657,3 +603,33 @@ def test_a_low_storage_crystal_run_through_the_driver_is_the_reference_s(row_id:
         assert dict(output.outcome.execution)["backend"] == "native"
         ours = np.asarray(output.fields("optics"))[-1]
         assert float(np.max(np.abs(ours - theirs))) <= bound * peak, backend
+
+
+@pytest.mark.medium
+def test_weights_under_the_low_storage_march_are_ignored_through_the_driver(
+    monkeypatch,
+):
+    """``Simulation.from_crystal`` under ``LowStorageRungeKutta()`` on the line's
+    driver row, with a controller's weights and without, on ``backend="native"`` and
+    on ``"numpy_ref"``: each backend's saved planes with the weights are its own
+    without them to the bit (plans pinned on native), the run the backend named. The
+    driver takes the weights (no refusal on either backend) and the march, which takes
+    no error norm, does nothing with them. Premise: the weighted settings carry
+    weights and still name the low-storage march.
+
+    Medium: four driver runs of the line."""
+    pin_plans(monkeypatch)
+    case = _statistics_case(DRIVER_LINE)
+    for backend in ("native", "numpy_ref"):
+        planes = []
+        for weights in (False, True):
+            simulation = _driver_simulation(case, backend, weights=weights)
+            settings = simulation.settings
+            assert isinstance(settings.integrator, LowStorageRungeKutta)
+            assert settings.controller is not None
+            assert (settings.controller.weights is not None) == weights
+            output = _driver_run(simulation)
+            assert dict(output.outcome.execution)["backend"] == backend
+            planes.append(np.asarray(output.fields("optics")))
+        assert planes[0].shape[0] >= 2
+        np.testing.assert_array_equal(planes[1], planes[0])

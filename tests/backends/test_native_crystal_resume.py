@@ -19,7 +19,8 @@ of zero, its start powers as recorded, and consumes it. Held on the resumed rows
   low-storage march to the bit on a host build, plans pinned (its table is keyed by
   the step's position in the whole schedule, which a resumed request keeps, and it
   recycles no stage);
-- a record either backend wrote resumes on the other at the same bounds;
+- a record native wrote resumes on the reference at the same bounds (a record the
+  reference wrote resumes on native in the parity catalogue's control rows);
 - a record with a planted fault lands outside the bounds where the row can see the
   fault and moves nothing where it cannot;
 - a timing probe before a resumed start leaves the account the record's, and a fresh
@@ -235,18 +236,18 @@ def test_a_resumed_run_continues_the_account(row):
 
 
 @pytest.mark.medium
-@pytest.mark.parametrize("writer", WRITERS)
 @pytest.mark.parametrize("row", RUNGE_KUTTA)
-def test_a_record_either_backend_wrote_resumes_on_the_other(row, writer):
-    """The field and the record `writer`'s unbroken run saved at the resume plane,
-    resumed on the other backend: every later plane is the writer's unbroken run's
-    within the steps' bound on the field, the account's bound on its energies and
-    the start-power bound on its powers, and so is the resumed start's account.
+def test_a_record_native_wrote_resumes_on_the_reference(row):
+    """The field and the record native's unbroken run saved at the resume plane,
+    resumed on the reference: every later plane is native's unbroken run's within
+    the steps' bound on the field, the account's bound on its energies and the
+    start-power bound on its powers, and so is the resumed start's account. The
+    other way, a record the reference wrote resumed on native, is each resumed row's
+    control row in the parity catalogue (``tests/backends/test_parity_catalogue.py``).
 
-    Medium: the writer's unbroken run and one resumed run."""
-    built, whole = _whole(row.name, writer)
-    reader = NativeBackend if writer == "numpy_ref" else NumpyRefBackend
-    resumed = control.resumed(reader, built, whole)
+    Medium: native's unbroken run and one resumed run."""
+    built, whole = _whole(row.name, "native")
+    resumed = control.resumed(NumpyRefBackend, built, whole)
     assert resumed.start_record == whole.records[control.RESUME_PLANE]
     ratios = control.resume_ratios(built, resumed, whole)
     assert all(math.isfinite(value) and value <= 1.0 for value in ratios.values()), (
