@@ -172,53 +172,84 @@ def test_a_device_s_reservation_counts_the_noise():
     assert resident(noisy, None) - resident(quiet, None) == field
 
 
-def test_the_rank_3_transform_s_work_area_is_reserved_before_the_chunk():
+def test_the_transforms_work_area_is_reserved_before_the_chunk(monkeypatch):
     """The chunk's share is of what the march and the work area leave (issue #991).
 
-    An envelope Kerr problem on a Cartesian grid may take the rank-3 transform, whose
-    work area is one state: the automatic chunk leaves room for it where the host
-    plan's chunk fits beside it, and the limit lowered with the chunk is what remains
-    for that work area.
+    On a Cartesian grid the planes' transforms get an eighth of what the march leaves,
+    which the engine keeps to by transforming a slab of planes at a time. Where the
+    rank-3 transform may apply, its work area of one state is kept instead, if the
+    host plan's chunk fits beside it, and the limit lowered with the chunk is what
+    remains for that work area.
     """
     problem, run_request, _, _ = cartesian_march("recompute")
     n_nodes = problem.transform.n_nodes
     state = 16 * math.prod(problem.shape)
     resident = native_device.device_resident_bytes(problem, run_request.stepper)
     share = native_device.DEVICE_BUDGET_SHARE
+    planes = native_device.DEVICE_PLANE_WORK_SHARE
     column = FREE_COLUMN_BUFFERS * 16 * problem.shape[1] * problem.grids.n_to
     rule = native_device.device_node_chunk
     limit = native_device.device_transform_limit
+    plane_limit = native_device.device_plane_limit
 
     def free_for(left):
-        # Free bytes that leave `left` once the arrays and the headroom are counted.
+        # Free bytes that leave `left`, or one byte more, once the arrays and the
+        # headroom are counted.
         free = resident + left
         return free + math.ceil(free / (native_device.DEVICE_HEADROOM_SHARE - 1))
 
     def planned(budget):
         return plan_node_chunk(problem, ExecutionOptions(node_budget=budget)).chunk
 
-    # Room for the work area and more: the chunk is the share of what both leave,
-    # smaller than the share of what the march alone leaves, and the work area fits
-    # within its limit.
-    beside = share * 6 * column - share
-    assert state >= share
-    roomy = free_for(state + beside)
+    # This march samples time more finely than its spectrum, as an envelope with a
+    # cubic response does: no rank-3 transform, and the planes' share is kept.
+    assert problem.grids.n_to != problem.shape[2]
+    assert not native_device._volume_transform_candidate(problem)
+    left = 64 * column
+    free = free_for(left)
+    chunk = rule(problem, 1, free, resident=resident)
+    assert chunk == planned((left - left // planes) // share) < planned(left // share)
+    assert plane_limit(free, resident=resident) in (
+        left // planes,
+        (left + 1) // planes,
+    )
+    assert (
+        0
+        <= limit(problem, chunk, free, resident=resident) - (left - chunk * column)
+        <= 1
+    )
+    # Where the rank-3 transform may apply and fits: one state is kept for it.
+    monkeypatch.setattr(native_device, "_volume_transform_candidate", lambda _: True)
+    for count in range(3, 60):
+        beside = share * count * column - share
+        whole = state + beside
+        kept = planned(beside // share)
+        if kept != planned((whole - whole // planes) // share):
+            break
+    else:
+        pytest.fail("no size tells the two reservations apart")
+    roomy = free_for(whole)
     chunk = rule(problem, 1, roomy, resident=resident)
-    assert chunk == planned(beside // share) < planned((state + beside) // share)
+    assert chunk == kept
     assert limit(problem, chunk, roomy, resident=resident) >= state
-    # No room for the work area beside the host plan's chunk: nothing is reserved
-    # (the share of what is left holds no column here, so the host plan's chunk
-    # stands), and the limit refuses the rank-3 plan.
+    # No room for it beside the host plan's chunk: the planes' share is kept (whose
+    # remainder holds no column here, so the host plan's chunk stands), and the limit
+    # refuses the rank-3 plan.
     tight = free_for(state + column - 2)
     assert rule(problem, 1, tight, resident=resident) == 1
     assert limit(problem, 1, tight, resident=resident) < state
     # Everything resident and more: the host plan's chunk, and no work area at all.
     assert rule(problem, 3, resident // 2, resident=resident) == 3
     assert limit(problem, 3, resident // 2, resident=resident) == 0
-    # A host build knows no free bytes and has no limit.
+    assert plane_limit(resident // 2, resident=resident) == 0
+    # A host build knows no free bytes and has no limits.
     assert limit(problem, n_nodes, None, resident=resident) is None
-    lowered = native_device.native_transform_limit
-    assert lowered(problem, n_nodes, device=False, stepper=run_request.stepper) is None
+    assert plane_limit(None, resident=resident) is None
+    lowered = native_device.native_transform_limits
+    assert lowered(problem, n_nodes, device=False, stepper=run_request.stepper) == (
+        None,
+        None,
+    )
 
 
 def test_a_varying_operator_holds_its_pair_tabulated_and_none_recomputed():

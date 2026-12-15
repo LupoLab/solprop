@@ -1810,7 +1810,14 @@ over the scratch forms its own input in `(omega, y, x)`, and an in-stage absorbe
 that order for the stage too. The rank-3 plans share one work area with the planes'
 plans, of the whole state's size; solprop hands the engine the bytes the device has left
 for it (`transform_work_limit`, issue #991), and where the rank-3 plans need more they
-are not held and the stage takes the chunks' path. The state crosses the seam once
+are not held and the stage takes the chunks' path. Without rank-3 plans the planes'
+batched transforms keep within `plane_work_limit`: cuFFT's work area for the whole
+batch is the state's own size (rocFFT needs none), so past the limit the plans are made
+for a slab of the scratch's planes, the largest whole division of them that fits, and
+`transverse_execute` runs them slab by slab. On an AMD Instinct MI325X at 256 × 256
+points and 27 648 bins, slabs of an eighth and a sixty-fourth of the planes took 3.92
+and 3.90 s an interval against 3.88 s for the whole batch, with the same field to the
+last bit. The state crosses the seam once
 at a load and once at an observation, straight between the memory space and the NumPy
 buffer.
 

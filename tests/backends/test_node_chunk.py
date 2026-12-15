@@ -517,20 +517,52 @@ def test_the_device_rule_applies_to_an_automatic_plan_alone(native_device, monke
 
 
 def test_the_device_rule_budgets_a_share_of_the_free_device_bytes(native_device):
-    """One chunk where a quarter of the free bytes holds it, else the largest that
-    does, never below the host plan's chunk (solprop issue #361)."""
+    """One chunk where a quarter of what is left holds it, else the largest that does,
+    never below the host plan's chunk (solprop issues #361 and #991).
+
+    What is left: the free bytes less the run's own arrays, a fiftieth as headroom
+    and, on a Cartesian grid, an eighth of the rest for the planes' transforms.
+    """
     rule = native_device.device_node_chunk
     share = native_device.DEVICE_BUDGET_SHARE
-    problem = BUILDERS["collar-free"]()
-    n_nodes = problem.transform.n_nodes
-    narrow = plan_node_chunk(problem, ExecutionOptions(node_budget=2**18)).chunk
-    assert 1 < narrow < n_nodes
-    assert rule(problem, 1, 2**50) == n_nodes
-    assert rule(problem, 1, share * 2**18) == narrow
-    assert rule(problem, narrow + 1, share * 2**18) == narrow + 1
-    # A share that cannot hold one node leaves the host plan's chunk.
-    assert rule(problem, 5, share) == 5
-    assert rule(problem, 5, None) == 5
+
+    def budget(free, resident=0, *, cartesian):
+        left = free - resident - free // native_device.DEVICE_HEADROOM_SHARE
+        if cartesian:
+            left -= left // native_device.DEVICE_PLANE_WORK_SHARE
+        return left // share
+
+    for name, cartesian in (("collar-free", True), ("collar-radial", False)):
+        problem = BUILDERS[name]()
+        n_nodes = problem.transform.n_nodes
+
+        def planned(free, resident=0, problem=problem, cartesian=cartesian):
+            options = ExecutionOptions(
+                node_budget=budget(free, resident, cartesian=cartesian)
+            )
+            try:
+                return plan_node_chunk(problem, options).chunk
+            except BackendError:
+                # The share holds no node.
+                return 0
+
+        # The fewest free bytes whose share holds two nodes and not every node.
+        free = next(size for size in (2**k for k in range(12, 40)) if planned(size) > 1)
+        narrow = planned(free)
+        assert 1 < narrow < n_nodes, name
+        assert rule(problem, 1, 2**50) == n_nodes
+        assert rule(problem, 1, free) == narrow
+        assert rule(problem, narrow + 1, free) == narrow + 1
+        # The run's own arrays are counted first: what they leave gives the chunk.
+        large = 2**40
+        resident = large - large // native_device.DEVICE_HEADROOM_SHARE - free
+        assert rule(problem, 1, large, resident=resident) == planned(large, resident)
+        assert 1 < planned(large, resident) < n_nodes
+        # A share that cannot hold one node, or nothing left at all, leaves the host
+        # plan's chunk.
+        assert rule(problem, 5, share) == 5
+        assert rule(problem, 5, large, resident=2 * large) == 5
+        assert rule(problem, 5, None) == 5
 
 
 def test_the_native_backend_executes_and_records_its_lowered_chunk(native_backend):
