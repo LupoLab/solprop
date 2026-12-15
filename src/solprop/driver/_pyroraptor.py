@@ -332,6 +332,15 @@ def _closed(info: _Native) -> bool:
         ) from None
 
 
+def _declares_escaped_norm(kind: object) -> bool | None:
+    """Return whether a provider's record type declares the escaped norm (SEP 60).
+
+    None for a type that is not a dataclass: its records are read to find out.
+    """
+    declared = getattr(kind, "__dataclass_fields__", None)
+    return None if declared is None else "escaped_norm" in declared
+
+
 def check_info(
     info: _Native,
     *,
@@ -704,7 +713,27 @@ class PyroraptorAdapter:
                 str(rows): asdict(plan.info) for rows, plan in self._plans.items()
             },
             "hacc": None if self._hacc is None else self._hacc.record(),
+            "escaped_norm": self._escaped_norm(),
         }
+
+    def _escaped_norm(self) -> bool | None:
+        """Whether this binding's records carry the escaped norm; None if unknown.
+
+        A coupled-channel binding returns the compact record or the full one, and
+        both must declare the norm. The full record of the single-active-electron
+        model has held the norm beyond its box since before the compact one did.
+        """
+        if self._hacc is not None:
+            namespace = self._hacc.hacc
+            kinds = (namespace.TotalCurrentResponse, namespace.GridResponse)
+        elif self._request["outputs"] == "total_current":
+            kinds = (self._provider.TotalCurrentResponse,)
+        else:
+            return True
+        declared = [_declares_escaped_norm(kind) for kind in kinds]
+        if False in declared:
+            return False
+        return None if None in declared else True
 
     def _prepare_sae(self, basis: TDSEBasis) -> dict[str, int]:
         """Allocate shared SAE resources and one plan per distinct batch size."""

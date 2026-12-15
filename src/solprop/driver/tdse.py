@@ -1371,6 +1371,14 @@ class _ProviderBinding:
         self._plan_records = dict(cast("Mapping[str, object]", reply["plans"]))
         if self._hacc is not None and reply["hacc"] is not None:
             self._hacc.update(reply["hacc"])
+        if self._continued and reply["escaped_norm"] is False:
+            # A provider from before the escaped norm (SEP 60 section 5); one whose
+            # record types do not say is found out at its first record.
+            raise BackendError(
+                "continuation='escaped_electrons' needs a provider that reports the "
+                "escaped norm with its currents, and the installed one does not: "
+                "install a Pyroraptor that has it, or use continuation='none'"
+            )
         self._require_continued_closure()
 
     def _require_continued_closure(self) -> None:

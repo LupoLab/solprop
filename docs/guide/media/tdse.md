@@ -176,12 +176,13 @@ at present. The continued source is opt-in and unqualified: it has been checked 
 manufactured responses only, on both backends, and against no atomic calculation yet.
 It needs a provider that returns the escaped norm with its currents, together with
 the radius of the sphere the norm is counted beyond, which must be the one the basis
-implies (`TDSEGasResponse.escape_radius`). No released provider returns them with the
-compact records a run uses, and a run with such a provider stops at its first
-evaluation with a `BackendError`. One case runs today: the SAE model's full record
-already holds the norm beyond the box, so a continued SAE run works with a raw
-response archive that asks for full records (`tdse_archive=TDSEArchive(...)`, whose
-default is `outputs="full"`) and stops without one. The
+implies (`TDSEGasResponse.escape_radius`). Pyroraptor returns them from the commit
+that added the escaped norm to its response records; no release has it yet, so the
+provider is built from source. A provider without them is refused with a
+`BackendError` when the run is prepared, before any atomic call. One case runs with
+an older provider: the SAE model's full record already holds the norm beyond the box,
+so a continued SAE run works with a raw response archive that asks for full records
+(`tdse_archive=TDSEArchive(...)`, whose default is `outputs="full"`). The
 setting is refused by name when the response is declared for a coupled-channel model
 in the velocity gauge or with a gauge radius below the fourth radial edge, which
 leaves no closure sphere, and when the run is set up for a window that does not lie

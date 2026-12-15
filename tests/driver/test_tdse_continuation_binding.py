@@ -10,6 +10,7 @@ escaped-electron closure, and store the norm, its radius and the per-node record
 the archive. Every comparison is a copy, so the arrays are compared exactly.
 """
 
+import dataclasses
 import json
 import warnings
 from typing import Any
@@ -21,6 +22,7 @@ from tests.driver.test_tdse_archive_binding import _RichProvider
 from tests.driver.test_tdse_binding import _descriptor as sae_descriptor
 from tests.driver.test_tdse_binding import _norm as sae_norm
 from tests.hacc_cases import (
+    FakeHacc,
     FakeHaccPlan,
     hacc_response,
     install,
@@ -249,6 +251,61 @@ def test_a_basis_without_the_closure_is_refused_when_its_plans_say_so(fake):
 
 
 # --- the SAE records ------------------------------------------------------------------
+
+
+_REFUSAL = "the installed one does not: install a Pyroraptor that has it"
+
+
+@dataclasses.dataclass
+class _Before:
+    """A provider's record type from before the escaped norm."""
+
+    total_current: object = None
+
+
+@dataclasses.dataclass
+class _Since(_Before):
+    """The same record type with the escaped norm and its radius."""
+
+    escaped_norm: object = None
+    escaped_radius: object = None
+
+
+@pytest.mark.parametrize("lacking", ["TotalCurrentResponse", "GridResponse"])
+def test_a_provider_whose_records_lack_the_norm_is_refused_when_prepared(
+    fake, monkeypatch, lacking
+):
+    # A provider from before the escaped norm: one of its record types is a
+    # dataclass with no such field. The run stops before any plan is evaluated.
+    for name in ("TotalCurrentResponse", "GridResponse"):
+        monkeypatch.setattr(FakeHacc, name, _Before if name == lacking else _Since)
+    with pytest.raises(BackendError, match=_REFUSAL):
+        _bind(_descriptor(preset_basis(1)))
+    assert fake.calls == []
+    # The held source asks for no norm and is prepared with the same provider.
+    _bind(_descriptor(preset_basis(1), "none")).close()
+    # Record types that declare the norm are admitted, and so are the fake's own,
+    # which are no dataclasses: their records are read to find out.
+    monkeypatch.setattr(FakeHacc, lacking, _Since)
+    _bind(_descriptor(preset_basis(1))).close()
+
+
+def test_the_sae_provider_s_compact_record_must_declare_the_norm(
+    sae, monkeypatch, tmp_path
+):
+    descriptor = sae_descriptor("tdse_native", window=_window("escaped_electrons"))
+    monkeypatch.setattr(type(sae), "TotalCurrentResponse", _Before)
+    with pytest.raises(BackendError, match=_REFUSAL):
+        _bind(descriptor)
+    # The full record has held the norm beyond the box since before the compact
+    # one did, so a run that archives full records is admitted.
+    archive = writer(tmp_path / "a.h5", outputs="full")
+    binding: Any = _bind(descriptor, 2, archive)
+    assert _evaluate(binding, _fields(2)).escaped_norm is not None
+    binding.close()
+    archive.close()
+    monkeypatch.setattr(type(sae), "TotalCurrentResponse", _Since)
+    _bind(descriptor).close()
 
 
 def test_the_sae_binding_reads_the_compact_record_s_norm(sae):
