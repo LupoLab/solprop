@@ -1727,28 +1727,6 @@ def test_each_refusal_is_one_function_refuse_crystal_low_storage():
     backend._refuse_crystal_low_storage(None)  # pyright: ignore[reportPrivateUsage]
 
 
-# The backend: a weighted controller.
-def test_each_refusal_is_one_function_refuse_crystal_weights():
-    problem, request, _ = _kind("line")
-    stepper = request.stepper
-    controller = stepper.controller
-    weighted = dataclasses.replace(
-        stepper,
-        controller=PIController(
-            rtol=controller.rtol,
-            atol=controller.atol,
-            weights=np.ones(problem.shape[-1]),
-        ),
-    )
-    with pytest.raises(BackendError) as refused:
-        backend._refuse_crystal_weights(weighted)  # pyright: ignore[reportPrivateUsage]
-    assert str(refused.value) == _ROUTE + (
-        "a weighted error controller (PIController(weights=...)): solprop-native "
-        "does not yet build it for this route; numpy_ref runs it"
-    )
-    backend._refuse_crystal_weights(stepper)  # pyright: ignore[reportPrivateUsage]
-
-
 # The backend: a device build.
 def test_each_refusal_is_one_function_refuse_crystal_device(monkeypatch):
     backend._refuse_crystal_device()  # pyright: ignore[reportPrivateUsage]
@@ -1770,17 +1748,6 @@ def test_each_refusal_is_one_function_native_lacks_low_storage():
         "with the low-storage march (settings.integrator = LowStorageRungeKutta())"
     )
     assert crystal_routes._native_lacks_low_storage(SimulationSettings()) is None  # pyright: ignore[reportPrivateUsage]
-
-
-# The driver: a weighted controller.
-def test_each_refusal_is_one_function_native_lacks_weights():
-    weighted = PIController(rtol=1e-6, atol=0.0, weights=np.ones(GRID.n_omega))
-    asked = SimulationSettings(backend="native", controller=weighted)
-    assert crystal_routes._native_lacks_weights(asked) == (  # pyright: ignore[reportPrivateUsage]
-        "under a weighted controller (settings.controller = PIController(weights=...))"
-    )
-    plain = SimulationSettings(controller=PIController(rtol=1e-6, atol=0.0))
-    assert crystal_routes._native_lacks_weights(plain) is None  # pyright: ignore[reportPrivateUsage]
 
 
 # The session and the timing probe: a resumed start that keeps the account.

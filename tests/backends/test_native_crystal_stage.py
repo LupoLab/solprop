@@ -279,6 +279,16 @@ def embedded_norm_bound(
     :func:`check_embedded_step`: the estimate's departure carried to the end, at most
     ``sqrt(N_M)`` times its peak, over the scale, plus the norm's relative change
     with the scale and ``3 eps`` for its own sums.
+
+    Both backends' norm is the 2-norm over the masked samples ``i`` of ``e_i / s_i``,
+    ``s_i`` the scale of the sample's bin. Departures ``delta_i`` of at most ``d``
+    each move it, by the triangle inequality, by at most ``||delta / s|| <= d
+    sqrt(sum_i 1 / s_i^2)``. One scale ``s`` for every bin makes that ``d sqrt(N_M) /
+    s``, the form used then, unchanged. Under a controller's weights each bin's
+    scale is ``rtol w_b max(|y|, |y'|) + atol``, and the sum is taken over the masked
+    samples' scales. The relative change with the scale is the same either way:
+    every bin's scale moves with the one magnitude ``max(|y|, |y'|)``, and ``atol``
+    only damps that.
     """
     problem, request = built.problem, built.run_request
     weights = np.asarray(request.stepper.tableau.error_weights, dtype=float)
@@ -286,12 +296,15 @@ def embedded_norm_bound(
     spread = float(np.sum(np.abs(weights)))
     mask = np.broadcast_to(problem.grids.norm_mask, problem.shape)
     counted = int(np.count_nonzero(mask))
-    scale = float(
-        request.stepper.controller.scale(
-            float(np.linalg.norm(state[mask])),
-            float(np.linalg.norm(advanced[mask])),
-        )
+    scale = request.stepper.controller.scale(
+        float(np.linalg.norm(state[mask])),
+        float(np.linalg.norm(advanced[mask])),
     )
+    if isinstance(scale, np.ndarray):
+        inverse = 1.0 / np.broadcast_to(scale, problem.shape)[mask]
+        carried = dz * spread * bound * peak * math.sqrt(float(np.sum(inverse**2)))
+    else:
+        carried = math.sqrt(counted) * dz * spread * bound * peak / float(scale)
     return (
         norm
         * (
@@ -301,7 +314,7 @@ def embedded_norm_bound(
             / float(np.linalg.norm(advanced[mask]))
             + 3 * EPS
         )
-        + math.sqrt(counted) * dz * spread * bound * peak / scale
+        + carried
     )
 
 
@@ -712,8 +725,10 @@ def test_a_march_the_route_does_not_run_is_refused_by_name(integrator, message):
         NativeBackend(problem, _integrator(request, integrator))
 
 
-def test_a_weighted_controller_is_refused_in_the_user_s_terms():
-    """The weighted error norm: numpy_ref runs it, native names it and the reference."""
+def test_a_weighted_controller_is_built_with_its_scale_and_partials():
+    """The weighted error norm is built on the route: a backend is constructed, and
+    its ledger holds the weighted control's row, which only the weighted norm
+    allocates."""
     problem, request = _plane_wave()
     controller = request.error_control.controller
     weighted = PIController(
@@ -725,16 +740,16 @@ def test_a_weighted_controller_is_refused_in_the_user_s_terms():
         request,
         error_control=dataclasses.replace(request.error_control, controller=weighted),
     )
-    # Premise: the request asks for the weighted norm.
+    # Premise: the request asks for the weighted norm, the plain one does not.
     assert asked.stepper.controller.weights is not None
-    message = (
-        r"CrystalRoute\) does not run a weighted error controller "
-        r"\(PIController\(weights=\.\.\.\)\): solprop-native does not yet build it "
-        r"for this route; numpy_ref runs it"
-    )
-    with pytest.raises(BackendError, match=message):
-        NativeBackend(problem, asked)
-    NumpyRefBackend(problem, asked).close()
+    native = NativeBackend(problem, asked)
+    plain = NativeBackend(problem, request)
+    try:
+        assert native.memory_ledger()["weighted_control"] > 0
+        assert plain.memory_ledger().get("weighted_control", 0) == 0
+    finally:
+        native.close()
+        plain.close()
 
 
 @pytest.mark.medium

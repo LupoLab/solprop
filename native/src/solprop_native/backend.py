@@ -1357,7 +1357,6 @@ def _refuse_crystal_route(
     if multistep:
         raise _crystal_refused(march)
     _refuse_crystal_low_storage(integrator)
-    _refuse_crystal_weights(stepper)
 
 
 def _crystal_refused(what: str) -> BackendError:
@@ -1381,15 +1380,6 @@ def _refuse_crystal_low_storage(integrator: object) -> None:
     """Refuse the low-storage march, which the crystal route does not run yet."""
     if isinstance(integrator, LowStorageRungeKutta):
         raise _crystal_refused(f"the low-storage march ({type(integrator).__name__})")
-
-
-def _refuse_crystal_weights(stepper: StepperSettings) -> None:
-    """Refuse a weighted error controller, which the crystal route does not run yet."""
-    if stepper.controller.weights is not None:
-        raise _crystal_refused(
-            "a weighted error controller (PIController(weights=...)): solprop-native "
-            "does not yet build it for this route; numpy_ref runs it"
-        )
 
 
 def _refuse_unsupported(problem: PropagationProblem, stepper: StepperSettings) -> None:

@@ -54,8 +54,10 @@ from solprop.backends.crystal_statistics import (
 )
 from solprop.backends.numpy_ref import NumpyRefBackend
 from solprop.backends.numpy_ref.crystal_pass import CrystalPass
+from solprop.crystal import CrystalLaunch
+from solprop.driver import Simulation
 from solprop.exceptions import BackendError, DriverError
-from solprop.grid import FieldGrid, FreeGrid
+from solprop.grid import FieldGrid, FreeGrid, PlaneWaveGrid
 from solprop.monitor import BoundaryWarning
 from solprop.pulses import GaussianPulse, SpatialPulse
 from solprop.spatial import SpatialMedium
@@ -814,11 +816,17 @@ def test_a_second_session_that_fails_to_start_leaves_the_first_s_binding():
 def test_native_takes_a_stated_level_through_the_driver():
     """Native takes a level: its backend binds a finite level outside a session; the
     constructor admits a level with the native statistics and with statistics without
-    ``mask_shares``; a level beside a weighted controller is refused for the weights
-    alone; and native settings assigned to a simulation that states a level are
-    admitted."""
+    ``mask_shares``, and beside a weighted controller; a level on an envelope grid is
+    refused for the grid alone; and native settings assigned to a simulation that
+    states a level are admitted."""
     from driver.test_crystal_simulation import (  # noqa: PLC0415
+        _ENVELOPE,
         _WEIGHTED,
+        BUDGET,
+        MEDIUM,
+        ORIENTATION,
+        TEST_THRESHOLDS,
+        _beam,
         _native,
         _native_stats,
         _simulation,
@@ -833,9 +841,21 @@ def test_native_takes_a_stated_level_through_the_driver():
     for settings in (_native(), _native(stats=_native_stats("energy"))):
         simulation = _simulation(settings=settings, mask_warning=1e-3)
         assert simulation.settings.backend == "native"
+    weighted = _simulation(settings=_native(**_WEIGHTED), mask_warning=1e-3)
+    assert weighted.settings.backend == "native"
     with pytest.raises(DriverError) as refused:
-        _simulation(settings=_native(**_WEIGHTED), mask_warning=1e-3)
-    assert "weight" in str(refused.value)
+        Simulation.from_crystal(
+            _ENVELOPE,
+            PlaneWaveGrid(),
+            MEDIUM,
+            ORIENTATION,
+            CrystalLaunch.ordinary(_beam("plane_wave")),
+            thresholds=TEST_THRESHOLDS,
+            settings=_native(),
+            mask_warning=1e-3,
+            launch_budget=BUDGET,
+        )
+    assert "EnvelopeGrid" in str(refused.value)
     assert "mask_warning" not in str(refused.value)
     stated = _simulation("line", settings=_native(backend="numpy_ref"))
     stated.settings = _native()

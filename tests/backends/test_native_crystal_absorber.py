@@ -75,6 +75,7 @@ from solprop.backends.session import ExecutionOptions
 from solprop.boundaries import SpatialAbsorber, absorber
 from solprop.constants import EPS0, C
 from solprop.fourier import energy_weights
+from solprop.grid import TimeGrid
 from solprop.monitor import BoundaryCheck, BoundaryMonitor
 from solprop.stepper.schedule import StepTargets, landing
 from solprop.translate import crystal_assembly
@@ -493,12 +494,14 @@ def test_an_automatic_chunk_of_several_passes_is_one_chunk_s_march(
 
 @dataclasses.dataclass(frozen=True)
 class _March:
-    """An adaptive march's final state and every attempt's step, acceptance, norm."""
+    """An adaptive march's final state and every attempt's step, acceptance, norm,
+    and where it ends, m."""
 
     end: np.ndarray
     dz: np.ndarray
     accepted: np.ndarray
     norm: np.ndarray
+    z: np.ndarray
 
 
 def _march(backend: Any, problem: PropagationProblem, request: RunRequest) -> _March:
@@ -513,6 +516,7 @@ def _march(backend: Any, problem: PropagationProblem, request: RunRequest) -> _M
         np.asarray(attempts.dz, dtype=float),
         np.asarray(attempts.accepted, dtype=bool),
         np.asarray(attempts.error_norm, dtype=float),
+        np.asarray(attempts.z, dtype=float),
     )
 
 
@@ -528,15 +532,31 @@ class _Attempt:
     stages: list[np.ndarray]
 
 
+def _constructed(
+    backend_class: type,
+    problem: PropagationProblem,
+    request: RunRequest,
+    grid: TimeGrid | None = None,
+) -> Any:
+    """A backend on the problem: bare, or with `grid` given as the driver gives it.
+
+    With `grid`, through ``parity_ladder``'s construction: the grid passed and the
+    crystal statistics bound, which a request that keeps statistics needs.
+    """
+    if grid is None:
+        return backend_class(problem, request)
+    return parity_ladder._backend(backend_class, Built(problem, request, grid))  # pyright: ignore[reportPrivateUsage]
+
+
 def _reference_march(
-    problem: PropagationProblem, request: RunRequest
+    problem: PropagationProblem, request: RunRequest, grid: TimeGrid | None = None
 ) -> tuple[_March, list[_Attempt]]:
     """The reference's adaptive march, and every trial it took, read as it took it.
 
     Its engine's trials are wrapped to copy their inputs and outputs; the arithmetic
-    is the engine's own.
+    is the engine's own. The backend is built by :func:`_constructed`.
     """
-    reference = NumpyRefBackend(problem, request)
+    reference = _constructed(NumpyRefBackend, problem, request, grid)
     taken: list[_Attempt] = []
 
     class Recording(NumpyRungeKutta):
@@ -574,6 +594,8 @@ def _step_departures(
     march: _March,
     rounding: np.ndarray,
     drift: np.ndarray,
+    *,
+    final_landing: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, dict[str, float]]:
     """Estimate, to first order, how far another backend's steps and norms depart.
 
@@ -589,17 +611,9 @@ def _step_departures(
     ``"accept"`` (the norm against one), ``"factor"`` (a factor against its clip) and
     ``"landing"`` (the gap to the end against the capped step and the stretch).
     """
-    stepper = request.stepper
-    policy = runge_kutta_policy(problem, stepper)
+    policy = runge_kutta_policy(problem, request.stepper)
     controller = policy.controller
-    targets = StepTargets(
-        save_planes=np.asarray(policy.save_planes, dtype=np.float64),
-        hard_kinks=np.asarray(policy.hard_kinks, dtype=np.float64),
-        breakpoints=np.asarray(policy.breakpoints, dtype=np.float64),
-        dz_max=policy.dz_max,
-        z_end=policy.z_end,
-        stretch=policy.stretch,
-    )
+    targets = _targets(policy)
     count = len(march.dz)
     order = controller.estimator_order + 1
     sources = np.zeros(2 * count)
@@ -616,7 +630,7 @@ def _step_departures(
         ratio = abs(distance) / bound if bound > 0.0 else math.inf
         clearance[kind] = min(clearance.get(kind, math.inf), ratio)
 
-    proposal, z = float(stepper.dz_init), 0.0
+    proposal, z = float(request.stepper.dz_init), 0.0
     for k in range(count):
         sources[2 * k] = rounding[k]
         sources[2 * k + 1] = drift[k] * size(position_departure)
@@ -644,7 +658,10 @@ def _step_departures(
         )
         tau[k] = size(executed)
         nu[k] = size(constant + order * executed)
-        clear("accept", math.log(march.norm[k]), nu[k])
+        # A final landing (`final_landing`, the last attempt the remainder to the
+        # end) has its own acceptance premise, check_adaptive_march's.
+        if not (final_landing and k == count - 1):
+            clear("accept", math.log(march.norm[k]), nu[k])
         # The equivalent norm is the constant times the proposal to the order.
         equivalent_departure = constant + order * proposal_departure
         equivalent, accepted = rk_core.decide(
@@ -672,6 +689,115 @@ def _step_departures(
             proposal_departure = np.zeros(2 * count)
         proposal = following
     return tau, nu, clearance
+
+
+def _targets(policy: Any) -> StepTargets:
+    """The landing targets of the run's Runge-Kutta policy."""
+    return StepTargets(
+        save_planes=np.asarray(policy.save_planes, dtype=np.float64),
+        hard_kinks=np.asarray(policy.hard_kinks, dtype=np.float64),
+        breakpoints=np.asarray(policy.breakpoints, dtype=np.float64),
+        dz_max=policy.dz_max,
+        z_end=policy.z_end,
+        stretch=policy.stretch,
+    )
+
+
+def _final_landing(march: _March, z_end: float) -> bool:
+    """Whether the march's last attempt is the remainder to the end.
+
+    Accepted, it ends exactly on `z_end`, and its step is exactly the gap from where
+    the accepted steps before it ended: a length the end fixed, not one the
+    controller chose.
+    """
+    earlier = march.z[:-1][march.accepted[:-1]]
+    start = float(earlier[-1]) if earlier.size else 0.0
+    return (
+        bool(march.accepted[-1])
+        and float(march.z[-1]) == z_end
+        and float(march.dz[-1]) == z_end - start
+    )
+
+
+def _check_the_end(
+    built: Built,
+    ours: _March,
+    theirs: _March,
+    attempts: int,
+    record_property: Any,
+    grid: TimeGrid | None,
+) -> None:
+    """Assert native's end is within ``field_bound(attempts)`` of the reference's.
+
+    Premise: switching the absorber off moves the reference's end by more than
+    ``DETECTION`` of that bound.
+    """
+    problem, request = built.problem, built.run_request
+    bound = crystal_rows.field_bound(attempts, built)
+    plain = crystal_rows.without_absorber(problem)
+    off = _march(_constructed(NumpyRefBackend, plain, request, grid), plain, request)
+    guard = parity_ladder.peak_departure(off.end, theirs.end) / bound
+    measured = parity_ladder.peak_departure(ours.end, theirs.end)
+    record_property("measured", measured)
+    record_property("bound", bound)
+    record_property("guard", guard)
+    assert guard > DETECTION
+    assert math.isfinite(measured) and measured <= bound
+
+
+def _certain_landing(
+    norm: float, rounding: float, tau: float, record_property: Any
+) -> float:
+    """Assert a final landing is accepted on any backend; return its norm's tolerance.
+
+    The tolerance is :func:`_landing_norm_tolerance`'s. The premise: the norm grown
+    by it is accepted with :data:`MODEL_MARGIN` to spare in the logarithm,
+    ``log(1 / e) > MODEL_MARGIN log(1 + tolerance)``, the clearance every other
+    acceptance is held to.
+    """
+    tolerance = _landing_norm_tolerance(rounding, tau)
+    certain = math.log(1.0 / norm) / math.log1p(tolerance)
+    record_property("landing acceptance clearance", certain)
+    record_property("landing norm tolerance", tolerance)
+    assert certain > MODEL_MARGIN, f"the landing's acceptance clears {certain:.3g}"
+    return tolerance
+
+
+def _roundings(built: Built, march: _March, attempts: list[_Attempt]) -> np.ndarray:
+    """Each attempt's norm bound over its norm.
+
+    ``test_native_crystal_stage.embedded_norm_bound`` at ``field_bound(a + 1)``,
+    ``a`` the steps the reference accepted before the attempt.
+    """
+    before = np.concatenate([[0], np.cumsum(march.accepted)[:-1]])
+    return np.array(
+        [
+            embedded_norm_bound(
+                built,
+                attempt.state,
+                attempt.advanced,
+                attempt.stages,
+                attempt.norm,
+                attempt.dz,
+                crystal_rows.field_bound(int(accepted) + 1, built),
+            )
+            / attempt.norm
+            for attempt, accepted in zip(attempts, before, strict=True)
+        ]
+    )
+
+
+def _landing_norm_tolerance(rounding: float, tau: float) -> float:
+    """The relative tolerance of a final landing's norm, and of its acceptance.
+
+    The landing's norm departs by its rounding (`rounding`, the norm bound over the
+    norm) and by its step's departure. The step departs by at most
+    ``expm1(MODEL_MARGIN tau)``, ``tau`` its estimate from the earlier attempts'
+    positions. The norm goes as the step to the estimator's order plus one (five), so
+    ``(1 + x)^5 - 1 = expm1(5 MODEL_MARGIN tau)`` for ``x = expm1(MODEL_MARGIN
+    tau)``.
+    """
+    return rounding + math.expm1(5 * MODEL_MARGIN * tau)
 
 
 def _factor(
@@ -727,7 +853,11 @@ def _drift(attempts: list[_Attempt], march: _March, order: int) -> np.ndarray:
 
 
 def check_adaptive_march(
-    problem: PropagationProblem, request: RunRequest, record_property: Any
+    problem: PropagationProblem,
+    request: RunRequest,
+    record_property: Any,
+    *,
+    grid: TimeGrid | None = None,
 ) -> None:
     """Assert native's adaptive march takes the reference's decisions and steps.
 
@@ -769,6 +899,22 @@ def check_adaptive_march(
     at least one rejected step; the only landing is the end; the replay takes the
     march's steps exactly.
 
+    **The final landing.** A march's last attempt is usually the remainder to the
+    end: accepted, ending exactly on it, its step exactly the gap from the step before
+    (:func:`_final_landing`, the same on both backends). That length is set by where
+    the crystal ends, not by the controller, and is often a sliver of a step. Its
+    error norm goes as the step to the fifth power while the norm's rounding goes as
+    the step to the first, so the norm can be dominated by rounding there and the
+    first-order model of ``nu`` says nothing about it. Nothing is decided after it,
+    so only its acceptance matters. For it alone, the premise on ``nu`` and its
+    acceptance's clearance are replaced by this: the norm grown by its tolerance
+    (:func:`_landing_norm_tolerance`) is still accepted with :data:`MODEL_MARGIN` to
+    spare in the logarithm (:func:`_certain_landing`), so every backend within the
+    tolerance accepts it. Its norm is compared within that tolerance: the rounding
+    bound, plus the step's departure, which the earlier attempts accumulate
+    (``tau``), raised to the fifth power because the norm goes as the step to the
+    fifth. Every other premise, at every attempt, stands.
+
     **Assertions.** The same acceptances; each attempt's step within
     ``expm1(MODEL_MARGIN tau_k)`` and norm within ``expm1(MODEL_MARGIN nu_k)``
     relative. Where ``tau_k = 0`` (the first attempts, ``dz_init`` and its products
@@ -782,6 +928,9 @@ def check_adaptive_march(
     about ``5 x`` of that step's local error), so a backend using the whole step
     tolerance could fail it without being wrong. Switching the absorber off moves the
     reference's end by more than a thousand of that bound.
+
+    The backends are built bare, or with `grid` as the driver builds them, statistics
+    bound (:func:`_constructed`): a request that keeps statistics needs that.
     """
     built = Built(problem, request, GRID)
     # Premises: adaptive, from no start-up rule, the PI rule of a lag of one, the
@@ -789,42 +938,48 @@ def check_adaptive_march(
     assert request.stepper.schedule is None
     assert not request.stepper.auto_init
     controller = request.stepper.controller
-    assert controller.lag == 1 and controller.weights is None
+    assert controller.lag == 1
+    assert controller.weights is None or np.shape(controller.weights) == (
+        problem.shape[-1],
+    )
     assert controller.estimator_order + 1 == 5
     assert np.max(np.real(np.asarray(problem.linear.phi_constant))) <= 0.0
-    theirs, attempts = _reference_march(problem, request)
-    ours = _march(NativeBackend(problem, request), problem, request)
+    theirs, attempts = _reference_march(problem, request, grid)
+    ours = _march(_constructed(NativeBackend, problem, request, grid), problem, request)
     rejected = int(np.count_nonzero(~theirs.accepted))
-    before = np.concatenate([[0], np.cumsum(theirs.accepted)[:-1]])
-    rounding = np.array(
-        [
-            embedded_norm_bound(
-                built,
-                attempt.state,
-                attempt.advanced,
-                attempt.stages,
-                attempt.norm,
-                attempt.dz,
-                crystal_rows.field_bound(int(accepted) + 1, built),
-            )
-            / attempt.norm
-            for attempt, accepted in zip(attempts, before, strict=True)
-        ]
-    )
+    rounding = _roundings(built, theirs, attempts)
+    z_end = runge_kutta_policy(problem, request.stepper).z_end
+    landed = _final_landing(theirs, z_end)
     tau, nu, clearance = _step_departures(
-        problem, request, theirs, rounding, _drift(attempts, theirs, 5)
+        problem,
+        request,
+        theirs,
+        rounding,
+        _drift(attempts, theirs, 5),
+        final_landing=landed,
     )
+    # The first-order premise and the norm's tolerance hold every attempt but a
+    # final landing, which has its own (below).
+    modelled = np.arange(len(attempts)) < len(attempts) - int(landed)
+    norm_tolerance = np.expm1(MODEL_MARGIN * nu)
     record_property("attempts", len(attempts))
     record_property("rejected", rejected)
     record_property("largest step estimate", float(np.max(tau)))
     record_property("largest norm estimate", float(np.max(nu)))
+    record_property("final landing", landed)
     for kind, ratio in clearance.items():
         record_property(f"{kind} clearance", ratio)
     assert rejected >= 1
     assert np.unique(theirs.dz[theirs.accepted]).size >= 2
-    assert float(np.max(nu)) < FIRST_ORDER, f"a norm's estimate is {np.max(nu):.3g}"
+    largest = float(np.max(nu[modelled]))
+    assert largest < FIRST_ORDER, f"a norm's estimate is {largest:.3g}"
     assert all(ratio > MODEL_MARGIN for ratio in clearance.values()), clearance
+    if landed:
+        norm_tolerance[-1] = _certain_landing(
+            float(theirs.norm[-1]), float(rounding[-1]), float(tau[-1]), record_property
+        )
     assert np.array_equal(ours.accepted, theirs.accepted)
+    assert _final_landing(ours, z_end) is landed
     step_gap = np.abs(ours.dz / theirs.dz - 1.0)
     norm_gap = np.abs(ours.norm / theirs.norm - 1.0)
     moved = tau > 0.0
@@ -833,23 +988,16 @@ def check_adaptive_march(
         float(np.max(step_gap[moved] / np.expm1(MODEL_MARGIN * tau[moved]))),
     )
     record_property(
-        "norm gap in bounds", float(np.max(norm_gap / np.expm1(MODEL_MARGIN * nu)))
+        "norm gap in bounds",
+        float(np.max(norm_gap[modelled] / norm_tolerance[modelled])),
     )
+    if landed:
+        record_property(
+            "landing norm gap in bounds", float(norm_gap[-1] / norm_tolerance[-1])
+        )
     assert np.all(step_gap <= np.expm1(MODEL_MARGIN * tau))
-    assert np.all(norm_gap <= np.expm1(MODEL_MARGIN * nu))
-    bound = crystal_rows.field_bound(len(attempts), built)
-    off = _march(
-        NumpyRefBackend(crystal_rows.without_absorber(problem), request),
-        crystal_rows.without_absorber(problem),
-        request,
-    )
-    guard = parity_ladder.peak_departure(off.end, theirs.end) / bound
-    measured = parity_ladder.peak_departure(ours.end, theirs.end)
-    record_property("measured", measured)
-    record_property("bound", bound)
-    record_property("guard", guard)
-    assert guard > DETECTION
-    assert math.isfinite(measured) and measured <= bound
+    assert np.all(norm_gap <= norm_tolerance)
+    _check_the_end(built, ours, theirs, len(attempts), record_property, grid)
 
 
 IN_STAGE_START = 30

@@ -152,10 +152,10 @@ class WeightedRow:
     """An adaptive crystal march under :func:`weighted_controller`.
 
     The crystal of ``crystal_cases.crystal_case(kind)`` on ``space`` (its own by
-    default) with its centred Gaussian launch, assembled over ``LENGTH`` with no
-    schedule from a first step of ``LENGTH / first_step``, the largest step
-    ``LENGTH``; ``changes`` are the assembly's absorber arguments; with ``account``
-    the request asks for ``energy`` and ``absorbed_energy``.
+    default) with its centred Gaussian launch, assembled over ``length`` (``LENGTH``
+    by default) with no schedule from a first step of ``LENGTH / first_step``, the
+    largest step ``length``; ``changes`` are the assembly's absorber arguments; with
+    ``account`` the request asks for ``energy`` and ``absorbed_energy``.
     """
 
     name: str
@@ -164,6 +164,7 @@ class WeightedRow:
     changes: Mapping[str, object] = field(default_factory=dict)
     space: FreeGrid | None = None
     account: bool = False
+    length: float = LENGTH
 
     def build(self) -> Built:
         """Return the row's problem and its weighted request on ``GRID``."""
@@ -181,8 +182,8 @@ class WeightedRow:
             frame=FRAME,
             thresholds=case.thresholds,
             controller=unweighted_controller(),
-            save_planes=[LENGTH],
-            dz_max=LENGTH,
+            save_planes=[self.length],
+            dz_max=self.length,
             dz_init=LENGTH / self.first_step,
             schedule=None,
             stats_spec=stats,
@@ -192,19 +193,29 @@ class WeightedRow:
         return with_controller(built, weighted_controller(built))
 
 
+IN_STAGE_LENGTH = 81e-6
+"""The in-stage weighted row's length, m, its first step ``LENGTH / 30`` as before.
+Over ``LENGTH`` its march (266 attempts) ends on a landing decision whose distance
+from its edge is 0.44 of its departure's estimate, where the march check asks more
+than ``MODEL_MARGIN``: the estimate of where another backend stands grows with the
+attempts. Measured in whole micrometres from 99 down, the longest length that clears
+every premise of the march check is 81 um (211 attempts, two rejected; least
+clearances: the landing decision 2.60, the final landing's acceptance 2.10)."""
+
+
 @functools.cache
 def weighted_rows() -> tuple[WeightedRow, ...]:
     """Return the weighted rows.
 
     Each first step is the one its unweighted march is held from in the absorber
-    tests (``L / 30`` in-stage, ``L / 24`` under the split), or ``L`` for the
-    collar; each rejects there under the weights (measured: 2, 3 and 1 rejected
-    steps). On the two line rows every rejection is forced by the first step, at
-    the first attempts, and is the same decision under the unweighted and the
-    uniform controllers: ``rejected >= 1`` shows that the rejection path runs under
-    the weights (the proposal after it reads the weighted norm), not that a decision
-    depends on them. What the weights decide is the step sequence
-    (:data:`WEIGHT_DEPARTURES`).
+    tests (``L / 30`` in-stage, over :data:`IN_STAGE_LENGTH`; ``L / 24`` under the
+    split), or ``L`` for the collar; each rejects there under the weights (measured:
+    2, 3 and 1 rejected steps). On the two line rows every rejection is forced by
+    the first step, at the first attempts, and is the same decision under the
+    unweighted and the uniform controllers: ``rejected >= 1`` shows that the
+    rejection path runs under the weights (the proposal after it reads the weighted
+    norm), not that a decision depends on them. What the weights decide is the step
+    sequence (:data:`WEIGHT_DEPARTURES`).
     """
     return (
         WeightedRow(
@@ -212,6 +223,7 @@ def weighted_rows() -> tuple[WeightedRow, ...]:
             "line",
             30,
             {"absorber": absorber(GRID)},
+            length=IN_STAGE_LENGTH,
         ),
         WeightedRow(
             "cartesian 20x22 collar weighted",
@@ -801,9 +813,10 @@ def weighted_norm_bound(built: Built, trial: Trial, bound: float) -> float:
 
     ``embedded_norm_bound`` of the stage tests, restated: the estimate's departure
     carried to the end, at most ``sqrt(N_M)`` times its peak, over the scale, plus
-    the norm's relative change with the scale and ``3 eps`` for its sums. Under
-    weights the scale is a bin's: the smallest on the norm mask is taken (the
-    smallest weight's), which bounds every bin's share.
+    the norm's relative change with the scale and ``3 eps`` for its sums. The norm is
+    the 2-norm over the masked samples of the error over its bin's scale, so a
+    departure of at most ``d`` a sample moves it by at most ``d sqrt(sum_i 1 /
+    s_i^2)``: under weights, the sum over the masked samples' per-bin scales.
     """
     problem, request = built.problem, built.run_request
     weights = np.asarray(request.stepper.tableau.error_weights, dtype=float)
@@ -811,25 +824,18 @@ def weighted_norm_bound(built: Built, trial: Trial, bound: float) -> float:
     spread = float(np.sum(np.abs(weights)))
     mask = np.broadcast_to(problem.grids.norm_mask, problem.shape)
     counted = int(np.count_nonzero(mask))
-    scales = np.broadcast_to(
-        request.stepper.controller.scale(
-            float(np.linalg.norm(trial.state[mask])),
-            float(np.linalg.norm(trial.advanced[mask])),
-        ),
-        (problem.shape[-1],),
+    scale = request.stepper.controller.scale(
+        float(np.linalg.norm(trial.state[mask])),
+        float(np.linalg.norm(trial.advanced[mask])),
     )
-    scale = float(np.min(scales[np.any(mask, axis=(0, 1))]))
-    return (
-        trial.norm
-        * (
-            math.sqrt(counted)
-            * bound
-            * float(np.max(np.abs(trial.advanced)))
-            / float(np.linalg.norm(trial.advanced[mask]))
-            + 3 * EPS
-        )
-        + math.sqrt(counted) * trial.dz * spread * bound * peak / scale
-    )
+    inverse = 1.0 / np.broadcast_to(scale, problem.shape)[mask]
+    return trial.norm * (
+        math.sqrt(counted)
+        * bound
+        * float(np.max(np.abs(trial.advanced)))
+        / float(np.linalg.norm(trial.advanced[mask]))
+        + 3 * EPS
+    ) + trial.dz * spread * bound * peak * math.sqrt(float(np.sum(inverse**2)))
 
 
 def _drift(march: March, order: int, count: int) -> np.ndarray:
@@ -1018,27 +1024,27 @@ def weight_departures(row: WeightedRow) -> dict[str, Departure]:
 
 WEIGHT_DEPARTURES: dict[str, dict[str, Departure]] = {
     "line temporal in-stage weighted": {
-        "unweighted": Departure(2, 2.0113457826509418e-3, 4.5700816205159594e-7),
-        "uniform": Departure(2, 0.5647764096654336, 4.5700816205159594e-7),
+        "unweighted": Departure(2, 2.0113457826509418e-3, 1.327972916582181e-7),
+        "uniform": Departure(2, 0.5647764096654336, 1.327972916582181e-7),
     },
     "cartesian 20x22 collar weighted": {
         "unweighted": Departure(2, 0.18486604981490662, 0.0),
-        "uniform": Departure(3, 2.500042583976292e-3, 7.676297278182836e-7),
+        "uniform": Departure(3, 2.500042583976292e-3, 2.230552731257538e-7),
     },
     "line temporal split weighted account": {
-        "unweighted": Departure(4, 1.5078721768814525, 2.8908483428736907e-5),
-        "uniform": Departure(4, 3.182444935767026e-3, 2.8908483428736907e-5),
+        "unweighted": Departure(4, 1.5078721768814525, 8.399757556166312e-6),
+        "uniform": Departure(4, 3.182444935767026e-3, 8.399757556166312e-6),
     },
 }
 """Measured on the reference (:func:`weight_departures`): per weighted row and
 alternative, a witness attempt (the first of the largest ratios; on the in-stage
 line attempts 2 and 3 tie exactly), the departure and the tolerance there. Ratios:
-in-stage line 4.4e3 and 1.2e6; 20 x 22 collar bit equality (tolerance 0.0,
-departure 0.185) and 3.3e3; split line 5.2e4 and 110. A native comparison checks
+in-stage line 1.5e4 and 4.3e6; 20 x 22 collar bit equality (tolerance 0.0,
+departure 0.185) and 1.1e4; split line 1.8e5 and 379. A native comparison checks
 every attempt, the witness among them, so it separates the weights from both
 alternatives by more than :data:`WEIGHT_MARGIN` there. On the split row the first
 differing attempt alone would not: there (attempt 1) the departure from the uniform
-march is 2.67e-3 against a tolerance of 3.14e-3."""
+march is 2.67e-3 against a tolerance of 9.10e-4."""
 
 
 def recomputed_start_powers(built: Built, whole: PlaneRun) -> tuple[float, float]:

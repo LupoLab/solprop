@@ -187,7 +187,7 @@ rather than dropping it."""
 
 _NATIVE_MARCHES = "integrator=RungeKutta()"
 """The marches the native backend runs on the crystal route, as its refusals say."""
-_NATIVE_CONTROLLERS = "an unweighted controller"
+_NATIVE_CONTROLLERS = "a controller with or without weights"
 """The controllers the native backend runs on the crystal route, as its refusals say."""
 
 _NO_TOLERANCE = (
@@ -2141,21 +2141,8 @@ def _native_lacks(settings: SimulationSettings, grid: object) -> str | None:
     if isinstance(grid, EnvelopeGrid):
         return "on an EnvelopeGrid"
     # One feature a statement: each goes with its refusal, and what remains is whole.
-    if (what := _native_lacks_weights(settings)) is not None:
-        return what
     if (what := _native_lacks_low_storage(settings)) is not None:
         return what
-    return None
-
-
-def _native_lacks_weights(settings: SimulationSettings) -> str | None:
-    """Name a weighted controller, which the native backend does not run yet."""
-    controller = settings.controller
-    if controller is not None and controller.weights is not None:
-        return (
-            "under a weighted controller (settings.controller = "
-            "PIController(weights=...))"
-        )
     return None
 
 

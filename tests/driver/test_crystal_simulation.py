@@ -461,7 +461,7 @@ def _native(**overrides) -> SimulationSettings:
 NATIVE_MARCHES = "integrator=RungeKutta()"
 """The marches native runs on the route, as its refusals name them."""
 
-NATIVE_CONTROLLERS = "an unweighted controller"
+NATIVE_CONTROLLERS = "a controller with or without weights"
 """The controllers native runs on the route, as its refusals name them."""
 
 NATIVE_RUNS = (
@@ -523,14 +523,10 @@ def test_native_refuses_an_envelope_grid():
     _assert_native_refusal(refused, "on an EnvelopeGrid")
 
 
-@pytest.mark.usefixtures("no_tables")
-def test_native_refuses_a_weighted_controller():
+def test_native_takes_a_weighted_controller():
     controller = PIController(rtol=1e-6, atol=0.0, weights=np.ones(GRID.omega.size))
-    with pytest.raises(DriverError) as refused:
-        _simulation(settings=_native(controller=controller), mask_warning=None)
-    _assert_native_refusal(
-        refused, "a weighted controller", "settings.controller = PIController(weights"
-    )
+    simulation = _simulation(settings=_native(controller=controller), mask_warning=None)
+    assert simulation.settings.backend == "native"
 
 
 @pytest.mark.usefixtures("no_tables")
@@ -621,12 +617,6 @@ def _lacking(which: str) -> tuple[FieldGrid | EnvelopeGrid, dict[str, object], s
     """A run that breaks one thing native lacks: its grid, settings and the words."""
     return {
         "envelope": (_ENVELOPE, {}, "on an EnvelopeGrid"),
-        "weighted": (
-            GRID,
-            _WEIGHTED,
-            "under a weighted controller (settings.controller = "
-            "PIController(weights=...))",
-        ),
         "low-storage": (
             GRID,
             {"integrator": LowStorageRungeKutta()},
@@ -641,7 +631,6 @@ def _lacking(which: str) -> tuple[FieldGrid | EnvelopeGrid, dict[str, object], s
     "which",
     [
         "envelope",
-        "weighted",
         "low-storage",
     ],
 )
