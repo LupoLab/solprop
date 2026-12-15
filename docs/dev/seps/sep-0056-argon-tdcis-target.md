@@ -2060,8 +2060,9 @@ acceptance. State on 2026-12-08:
   the provider has one argon preset, with a new identity and the numerics of
   the standard one. `tdcis_preset()` loses its argument and the records their
   `variant`; the tests' copy, the guide and the changelog fragment follow.
-  The installed-provider tests had not been run with that provider when this
-  was written.
+  The installed-provider tests pass with that provider (215 tests with the
+  argon tests, on an Intel Xeon Gold 6240; fewer than before because the tests
+  of the second variant are gone).
 
 ### AI review — 2026-12-06 — Opus 5.5
 
