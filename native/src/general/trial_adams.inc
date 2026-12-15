@@ -436,9 +436,9 @@ GeneralWorkspace::adams_fused_trial(const double dz, const AdamsWeights& weights
                                  .weights = weights,
                                  .dz = dz,
                                  .n = n};
-  return adams_norms(
-      "solprop_native.adams.defect_norms",
-      WideRangePolicy(execution_space_, 0, columns * n), reducer, weights.n_rows);
+  return adams_norms("solprop_native.adams.defect_norms",
+                     WideRangePolicy(execution_space_, 0, columns * n), reducer,
+                     weights.n_rows);
 }
 
 void GeneralWorkspace::adams_fused_accept(const double dz, const AdamsWeights& keep,

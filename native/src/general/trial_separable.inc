@@ -50,9 +50,9 @@ void GeneralWorkspace::transverse_execute(const TransversePlan& plan,
   const std::size_t planes = volume.extent(0);
   if (transverse_slab_ != 0 && transverse_slab_ < planes) {
     for (std::size_t first = 0; first < planes; first += transverse_slab_) {
-      const ComplexView3 slab = Kokkos::subview(
-          volume, std::make_pair(first, first + transverse_slab_), Kokkos::ALL,
-          Kokkos::ALL);
+      const ComplexView3 slab =
+          Kokkos::subview(volume, std::make_pair(first, first + transverse_slab_),
+                          Kokkos::ALL, Kokkos::ALL);
       graph::execute(plan, slab, slab, KokkosFFT::Normalization::none);
     }
     return;

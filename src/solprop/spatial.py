@@ -1015,27 +1015,15 @@ class SpatialFlux:
             columns,
         )
 
-    def whole_admittance(self) -> Complex[np.ndarray, "n_modes n_omega"]:
-        """Return every column's admittance, its chunks formed in threads.
-
-        Returns
-        -------
-        numpy.ndarray
-            :meth:`admittance` of every column, shape ``(n_modes, n_omega)``.
-        """
-        rows, index = self.distinct_admittance()
-        return rows if index is None else _gathered(rows, index)
-
     def distinct_admittance(
         self,
     ) -> tuple[Complex[np.ndarray, "n_distinct n_omega"], np.ndarray | None]:
         """Return the admittance of each distinct column, and every column's row in it.
 
         A Cartesian grid repeats each pair of transverse squares about eight times, so
-        the distinct columns are an eighth of :meth:`whole_admittance`'s array: a
-        launch of tens of gigabytes reads the admittance through the index, a block
-        of columns at a time, rather than hold it for every column (solprop issue
-        #991).
+        the distinct columns are an eighth of every column's :meth:`admittance`: a
+        launch of tens of gigabytes reads it through the index, a block of columns at
+        a time, rather than hold it for every column (solprop issue #991).
 
         Returns
         -------
@@ -1107,25 +1095,6 @@ class SpatialFlux:
             slice(start, min(start + size, n_columns))
             for start in range(0, n_columns, size)
         ]
-
-
-def _gathered(
-    rows: Complex[np.ndarray, "n_distinct n_omega"],
-    index: np.ndarray,
-) -> Complex[np.ndarray, "n_modes n_omega"]:
-    """Return ``rows[index]``, the copy made in threads.
-
-    A large launch's single gather, page faults and all, took 2 s of its build
-    (solprop issue #347).
-    """
-    gathered = np.empty((index.size, rows.shape[1]), dtype=rows.dtype)
-
-    def work(block: slice) -> None:
-        """Copy one block of rows."""
-        gathered[block] = rows[index[block]]
-
-    parallel_rows(index.size, gathered.nbytes, work)
-    return gathered
 
 
 def _exact_squares(

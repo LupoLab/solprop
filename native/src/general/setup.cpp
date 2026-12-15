@@ -715,7 +715,8 @@ void GeneralWorkspace::allocate_forward_rows(const std::size_t columns,
                            projected_spectrum_size());
   // The in-stage absorber's rows, read by no other stage: without one they hold no
   // row, and no plan is made for them (`plan`).
-  const std::size_t own_absorber_rows = problem_.absorber.in_stage ? temporal_columns : 0;
+  const std::size_t own_absorber_rows =
+      problem_.absorber.in_stage ? temporal_columns : 0;
   absorber_spectrum_ =
       absorber_rows != 0
           ? ComplexView2(Kokkos::subview(forward_pack_spectrum_,
@@ -1740,15 +1741,14 @@ void GeneralWorkspace::plan_transverse() {
       while (planes % slab != 0)
         --slab;
       transverse_slab_ = slab;
-      const ComplexView3 block =
-          Kokkos::subview(transverse_, std::make_pair(std::size_t{0}, slab),
-                          Kokkos::ALL, Kokkos::ALL);
+      const ComplexView3 block = Kokkos::subview(
+          transverse_, std::make_pair(std::size_t{0}, slab), Kokkos::ALL, Kokkos::ALL);
       transverse_forward_ =
-          std::make_unique<TransversePlan>(fft_space_for_rows(transverse_), block, block,
-                                           KokkosFFT::Direction::forward, axes);
+          std::make_unique<TransversePlan>(fft_space_for_rows(transverse_), block,
+                                           block, KokkosFFT::Direction::forward, axes);
       transverse_inverse_ =
-          std::make_unique<TransversePlan>(fft_space_for_rows(transverse_), block, block,
-                                           KokkosFFT::Direction::backward, axes);
+          std::make_unique<TransversePlan>(fft_space_for_rows(transverse_), block,
+                                           block, KokkosFFT::Direction::backward, axes);
       work = KokkosFFT::compute_required_workspace_size<Complex>(*transverse_forward_,
                                                                  *transverse_inverse_);
     }
@@ -2164,9 +2164,9 @@ std::map<std::string, std::size_t> GeneralWorkspace::base_memory_ledger() const 
       // The transverse and rank-3 plans' shared work area, allocated while planning:
       // named here, and so taken out of the growth measured across the planning.
       {"transform_work", transform_work},
-      {"fft_plan_device_growth",
-       plan_device_growth_ - std::min(plan_device_growth_, transform_work) +
-           edge_plan_device},
+      {"fft_plan_device_growth", plan_device_growth_ -
+                                     std::min(plan_device_growth_, transform_work) +
+                                     edge_plan_device},
   };
 }
 
