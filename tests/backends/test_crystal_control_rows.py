@@ -193,26 +193,28 @@ def test_every_fault_has_a_sight_on_every_fault_row():
 
 
 @pytest.mark.medium
-@pytest.mark.parametrize(
-    "row",
-    [
-        pytest.param(row, id=row.name)
-        for row in control.weighted_rows()
-        if row.kind == "line"
-    ],
-)
-def test_the_weighted_departures_are_the_recorded_ones(row):
-    """``weight_departures`` on the line rows is ``WEIGHT_DEPARTURES``' record: the
-    attempt exactly, the departure and the tolerance to ``1e-9`` relative.
+@pytest.mark.parametrize("row", WEIGHTED)
+def test_the_weights_move_a_checked_step_beyond_the_check_s_tolerance(
+    row, record_property
+):
+    """On each weighted row, at one recorded attempt at least, the weighted march's step
+    departs from the unweighted march's, and at one from the uniform march's, by more
+    than ``WEIGHT_MARGIN`` (10) times the march check's step tolerance there, or the
+    tolerance there is bit equality and the steps differ: so a backend that dropped
+    the weights, or applied ``rtol * 0.01`` uniformly, fails the check at that
+    attempt. The attempt and the figures are ``WEIGHT_DEPARTURES``' record (the
+    attempt exactly, the figures to ``1e-9`` relative).
 
-    Medium: three adaptive marches of the line with a recording (2 to 10 s)."""
+    Medium: three adaptive marches a row with a recording (2 to 20 s)."""
     found = control.weight_departures(row)
     recorded = control.WEIGHT_DEPARTURES[row.name]
-    assert found.keys() == recorded.keys()
+    assert found.keys() == recorded.keys() == {"unweighted", "uniform"}
     for name, departure in found.items():
+        record_property(f"{name} attempt", departure.attempt)
+        record_property(f"{name} ratio", departure.ratio)
         expected = recorded[name]
         assert departure.attempt == expected.attempt, name
         assert math.isclose(departure.departure, expected.departure, rel_tol=1e-9)
-        assert math.isclose(
-            departure.tolerance, expected.tolerance, rel_tol=1e-9, abs_tol=0.0
-        )
+        assert math.isclose(departure.tolerance, expected.tolerance, rel_tol=1e-9)
+        assert departure.departure > control.DIFFERS
+        assert departure.ratio > control.WEIGHT_MARGIN, (name, departure)

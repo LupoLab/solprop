@@ -970,21 +970,29 @@ def first_differing_attempt(ours: March, theirs: March) -> int:
 
 
 class Departure(NamedTuple):
-    """The weighted march's departure from another at its first differing attempt."""
+    """The weighted march's departure from another at one attempt, and the tolerance."""
 
     attempt: int
     """The attempt, from 0."""
     departure: float
     """``|dz_other / dz_weighted - 1|`` there."""
     tolerance: float
-    """The march check's step tolerance there, ``expm1(MODEL_MARGIN tau)``."""
+    """The march check's step tolerance there, ``expm1(MODEL_MARGIN tau)``; 0.0 is
+    the check's bit equality."""
+
+    @property
+    def ratio(self) -> float:
+        """The departure over the tolerance; infinite under bit equality."""
+        return _ratio(self.departure, self.tolerance)
 
 
 def weight_departures(row: WeightedRow) -> dict[str, Departure]:
-    """Return the weighted march's departure from the unweighted and uniform marches.
+    """Return where the weighted march departs most from each alternative.
 
-    Each at the first attempt whose step differs by more than :data:`DIFFERS`,
-    beside :func:`step_tolerances` of the weighted march there.
+    For the unweighted and the uniform march, the recorded attempt (both marches
+    take it) whose departure over :func:`step_tolerances` of the weighted march is
+    largest, the first such where the tolerance is 0.0 (bit equality) and the steps
+    differ; attempts whose steps are equal are skipped.
     """
     built = row.build()
     weighted, trials = recorded_march(built)
@@ -995,10 +1003,18 @@ def weight_departures(row: WeightedRow) -> dict[str, Departure]:
         ("uniform", uniform_controller()),
     ):
         other = march(NumpyRefBackend, with_controller(built, controller))
-        attempt = first_differing_attempt(weighted, other)
-        assert attempt < len(trials), (row.name, name, attempt)
-        departure = abs(other.dz[attempt] / weighted.dz[attempt] - 1.0)
-        found[name] = Departure(attempt, departure, float(tolerances[attempt]))
+        count = min(len(trials), other.dz.size)
+        candidates = [
+            Departure(
+                k,
+                float(abs(other.dz[k] / weighted.dz[k] - 1.0)),
+                float(tolerances[k]),
+            )
+            for k in range(count)
+            if other.dz[k] != weighted.dz[k]
+        ]
+        assert candidates, (row.name, name)
+        found[name] = max(candidates, key=lambda one: one.ratio)
     return found
 
 
@@ -1012,15 +1028,16 @@ WEIGHT_DEPARTURES: dict[str, dict[str, Departure]] = {
         "uniform": Departure(3, 2.500042583976292e-3, 7.676297278182836e-7),
     },
     "line temporal split weighted account": {
-        "unweighted": Departure(1, 1.5051850742858388, 3.135577137209068e-3),
-        "uniform": Departure(1, 2.667858363211706e-3, 3.135577137209068e-3),
+        "unweighted": Departure(4, 1.5078721768814525, 2.8908483428736907e-5),
+        "uniform": Departure(4, 3.182444935767026e-3, 2.8908483428736907e-5),
     },
 }
-"""Measured on the reference (:func:`weight_departures`): per weighted row, the first
-attempt whose step differs from the unweighted and from the uniform march, the
-departure there and the march check's step tolerance there. A tolerance of 0.0 is
-the check's bit equality (a first step formed from the same inputs by a clipped
-factor). On the split row the departure from the uniform march at its first
-differing attempt, 2.67e-3, is below the tolerance there, 3.14e-3: that attempt
-alone does not tell the weights from ``rtol * 0.01`` within the check's tolerance
-(at attempt 4 the departure is 3.18e-3 against 2.89e-5)."""
+"""Measured on the reference (:func:`weight_departures`): per weighted row and
+alternative, the recorded attempt where the departure over the march check's
+tolerance is largest, the departure and the tolerance there. Ratios: in-stage line
+4.4e3 and 1.2e6; 20 x 22 collar bit equality (tolerance 0.0, departure 0.185) and
+3.3e3; split line 5.2e4 and 110. A native comparison that checks the attempt named
+here separates the weights from both alternatives by more than
+:data:`WEIGHT_MARGIN`. On the split row the first differing attempt alone would not:
+there (attempt 1) the departure from the uniform march is 2.67e-3 against a
+tolerance of 3.14e-3."""
