@@ -341,8 +341,7 @@ def construction_memory(
         ``None`` counts the least march the backend runs, the low-storage one on
         either backend, so that a caller that does not know the integrator never
         over-counts: on a native host build the bound is then 497 B per sample and
-        one node (689 B while native's least march was counted as a pair of two
-        stages), still a lower bound.
+        one node, still a lower bound.
     device : bool, optional
         Whether the backend runs on an accelerator, from the installed build's facts
         (never from a free-memory figure); ``numpy_ref`` never does.

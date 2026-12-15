@@ -1344,9 +1344,10 @@ def _refuse_crystal_route(
     """Refuse by name, in the user's terms, what the native crystal route does not run.
 
     solprop SEP 8 section 11. Each feature of the stepper or the build that the route
-    does not run is refused by a check or a function of its own, called here in the
-    order the refusals have always had. What a request asks beyond that is refused
-    where it is lowered (`_lowering.crystal_refusal`) and by the session.
+    does not run is refused by a check or a function of its own, called here in one
+    order: the envelope grid, the device build, the multistep march. What a request
+    asks beyond that is refused where it is lowered (`_lowering.crystal_refusal`) and
+    by the session.
     """
     integrator = stepper.integrator
     (envelope, grid), (multistep, march) = _crystal_shared_refusals(problem, integrator)

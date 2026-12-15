@@ -2012,11 +2012,11 @@ def refuse_settings(settings: SimulationSettings) -> None:
     ------
     DriverError
         Naming the setting: settings resolved for another route, a missing or
-        defaulted controller, a multistep integrator (the remedy naming the marches
-        the backend runs, and for a backend left at ``"auto"`` those ``numpy_ref``
-        adds), a boundary check that asks for a transverse edge
-        (``transverse_budget``), or a setting the crystal route does not take away
-        from its default.
+        defaulted controller, a multistep integrator (which no backend runs on the
+        route; the remedy names ``RungeKutta()`` and ``LowStorageRungeKutta()``), a
+        start-up rule (``auto_init``) asked beside a stated ``dz_init``, a boundary
+        check that asks for a transverse edge (``transverse_budget``), or a setting
+        the crystal route does not take away from its default.
     """
     route = settings._route
     if route not in {None, "crystal"}:
