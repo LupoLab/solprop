@@ -80,8 +80,8 @@ and what to use for scans are on [Performance tuning](tuning.md).
 
 `numpy_ref` is the numerical reference, and it is also the supported way to run any
 feature native does not run yet. The list today is part of one route, the
-[χ⁽²⁾ crystal route](../free-space/crystals.md#backends) (SEP 8), which is still being
-brought to the native backend. The native CPU build runs a crystal run on a field grid
+[χ⁽²⁾ crystal route](../free-space/crystals.md#backends) (SEP 8), whose envelope grids
+native does not run. The native CPU build runs a crystal run on a field grid
 under a Runge–Kutta integrator or the low-storage march and a controller with or without
 weights, with every statistic of the route and a mask-share warning level or none, and
 it resumes such a run with its `absorbed_energy` account. A CUDA build runs the same on

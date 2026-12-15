@@ -113,7 +113,11 @@ With a native GPU build installed (CUDA or HIP; see the native backend's build g
 uv run python -m benchmarks track --device
 ```
 
-The host still runs the production width of threads, but each row's width is `device`.
+The worker still sets the production width of threads in the environment, and the build
+record's `requested_threads` holds it, but the extension runs one host thread: a device
+build's host execution space is Kokkos's Serial space by design, since configuration
+refuses OpenMP together with CUDA or HIP, so its `runtime_threads` and `thread_count`
+are 1. Each row's width is `device`.
 The hardware name is the GPU model, for example `nvidia-a40` or `nvidia-h200`, plus the
 instance family on a cloud machine, and the host CPU model is recorded beside it. An
 AMD GPU whose `rocm-smi` series is the generic "AMD Radeon Graphics" is named from its

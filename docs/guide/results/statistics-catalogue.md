@@ -490,9 +490,10 @@ underestimated by $1-\exp(-4\ln2\,\delta^2/\tau^2)\le4\ln2\,\delta^2/\tau^2$. Th
 $1/e^2$ radius and the FWHM are interpolated between nodes, which costs them about 0.5
 to 2 % on a resolved beam; the second-moment radius of a resolved equal-flux Gaussian of
 waist $w$ on a line, on the ordinary branch, is $w$ to order $1/(kw)^4$, the change of
-the field with $\mathbf q$ at fixed flux. On a Cartesian grid the field map's
-polarisation also turns and renormalises with $\mathbf q$, which puts the radius above
-$w$ by about $5/(kw)^2$ (1.5e-5 at $w$ = 60 µm, measured). A beam that a coarse grid
+the field with $\mathbf q$ at fixed flux. On a Cartesian grid the radius lies above $w$
+by about $5/(kw)^2$ (1.5e-5 at $w$ = 60 µm, measured): about nine tenths of the excess
+is the field map's dependence on $\mathbf q$, its polarisation turning and renormalising
+with the wavevector, and about one tenth is the dependence of $k_z$ through $F_H$. A beam that a coarse grid
 does not resolve (a waist of the order of the node spacing, or a spectrum the product box
 cuts) gives the widths of the state on the grid, not of the continuous beam.
 
