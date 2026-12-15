@@ -2604,6 +2604,48 @@ def test_construction_counts_no_output_and_the_run_counts_the_one_it_is_given(
             simulation.run(output)
 
 
+def test_a_run_whose_limit_is_unknown_is_not_counted_at_the_run(
+    monkeypatch, builds, limit
+):
+    # A limit query returning 0 leaves the limit unknown: construction does not
+    # check it, and neither does the start of the run, even for settings keeping
+    # every field in a MemoryOutput; the run goes on to select its backend.
+    limit.append(0)
+    simulation = _simulation("line", settings=_settings(fields="all"))
+    assert len(builds) == 1
+    assert simulation.crystal is not None
+    assert simulation.crystal.memory_limit is None
+    _no_backend(monkeypatch)
+    with pytest.raises(AssertionError, match="a backend was selected"):
+        simulation.run(MemoryOutput())
+
+
+def test_the_run_s_refusal_names_a_backend_left_at_auto(monkeypatch, builds, limit):
+    # Settings left at backend="auto" (resolved to the reference here, so the bound
+    # is the reference's) and keeping every field: the run's refusal for its
+    # output's fields names the backend as given and what it resolves to.
+    monkeypatch.setattr(
+        "solprop.driver.settings.resolve_name",
+        lambda name="auto": "numpy_ref" if name == "auto" else name,
+    )
+    settings = _settings(backend="auto", fields="all")
+    assert settings.backend == "numpy_ref"
+    assert not settings.backend_named
+    bound, plane = _checked(64).bound, 32 * 64 * GRID.n_omega
+    limit.append(bound + plane // 2)
+    simulation = _simulation("line", settings=settings)
+    assert len(builds) == 1
+    _no_backend(monkeypatch)
+    with pytest.raises(DriverError) as refused:
+        simulation.run(MemoryOutput())
+    text = " ".join(str(refused.value).split())
+    assert text.startswith(
+        "the crystal run on backend='auto', which resolves to numpy_ref, would "
+        "exceed this machine's memory limit"
+    ), text
+    assert f"its arrays fit: at least 7.92 MiB ({bound} B)" in text
+
+
 def _many_planes() -> Simulation:
     """The line, saving and keeping the field at 9 planes, one per step."""
     return _simulation("line", settings=_settings(n_save=STEPS + 1))
