@@ -266,6 +266,93 @@ def test_a_drive_band_cuts_the_atoms_drive_alone_on_each_backend(fake, backend):
     assert departure(whole, linear) > 0.1
 
 
+def _rising_norm(fields):
+    """Return an escaped norm rising to one half through the window's samples.
+
+    Far above any physical value, so that the term it sets is visible in a run of
+    six short steps; it does not depend on the fields.
+    """
+    samples = fields.shape[-1]
+    index = np.arange(samples, dtype=np.float64)
+    return np.broadcast_to(
+        0.5 / (1 + np.exp(-(index - samples / 2) / (samples / 16))), fields.shape
+    ).copy()
+
+
+@pytest.mark.parametrize("backend", ["numpy_ref", "native"])
+@pytest.mark.parametrize("policy", ["tdse_native", "optmat_cubic", "optmat_complement"])
+def test_a_continued_run_composes_with_each_kerr_policy_and_a_drive_band(
+    fake, backend, policy
+):
+    """SEP 60 sections 4.3 and 5 through a whole run on each backend: the term adds
+    to each Kerr policy's source, and under a drive band its field is the field
+    that drove the atom."""
+    skip = TDSEConsistency(enforce=False)
+    extra = {"cubic_ratio": 0.25} if policy == "optmat_complement" else {}
+    # An exactly linear atom has no remainder, so the held source is optmat's Kerr
+    # term alone (zero for the native control) and a band cannot move it: what a
+    # band changes in a continued run, it changes through the term's field.
+    fake.response = alpha_law(1 / 1.17, material="Ar")
+    fake.norm = _rising_norm
+
+    def final(continuation, band=None, **changes):
+        # A 16 fs window with 5 fs tapers: the 6 fs pulse reaches into the closing
+        # taper, where the term's weight acts.
+        window = TDSEAtomicWindow(16e-15, 5e-15, continuation=continuation)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", TDSEConsistencyWarning)
+            simulation = _simulation(
+                consistency=skip,
+                backend=backend,
+                kerr_model=policy,
+                atomic_window=window,
+                drive_band=band,
+                **extra,
+                **changes,
+            )
+            output = _run(simulation)
+        assert output.metadata.backend is not None
+        assert output.metadata.backend.name == backend
+        assert output.outcome is not None
+        execution = plain(output.outcome.execution)
+        assert execution["tdse_source"]["continuation"] == continuation
+        projection = execution["tdse_last_evaluation"]["projection"]
+        assert ("continuation" in projection) is (continuation != "none")
+        return np.asarray(output.fields(convention="fft"))[-1], projection
+
+    held, _ = final("none")
+    whole, projection = final("escaped_electrons")
+    term = projection["continuation"]
+    assert term["bands"]["active"]["term_norm"] > 0
+    assert term["nodes"]["norm_at_window_end"] == [pytest.approx(0.5, rel=1e-3)] * 2
+    # Two adaptive runs (SEP 25, class T): the envelope is four times the continued
+    # run's own departure from a run at a hundredth of the tolerance.
+    converged, _ = final("escaped_electrons", rtol=_REFERENCE_RTOL)
+    envelope = ENVELOPE_FACTOR * departure(whole, converged)
+    # The term is visible in the run, far outside the envelope (measured 4.4e4
+    # envelopes for every policy and backend).
+    assert departure(whole, held) > 1e3 * envelope
+    if policy == "tdse_native":
+        # The native control admits no drive band.
+        return
+    # The grid's last bin is at 267 nm, so every bin lies in this band's pass
+    # region: its weights are exactly one and the drive is the whole field.
+    passed, _ = final("escaped_electrons", TDSEDriveBand(200e-9, 150e-9))
+    assert_in_envelope([passed], converged, whole, what="an all-pass drive band")
+    # A band inside the grid leaves the held run in its envelope and moves the
+    # continued run out of it: the term is built from the banded drive.
+    inside = TDSEDriveBand(700e-9, 600e-9)
+    held_cut, _ = final("none", inside)
+    held_converged, _ = final("none", rtol=_REFERENCE_RTOL)
+    assert_in_envelope(
+        [held_cut], held_converged, held, what="the held source under a drive band"
+    )
+    cut, _ = final("escaped_electrons", inside)
+    # Measured 4.5e3 envelopes: the band removes the pulse's blue wing from the
+    # term's field.
+    assert departure(cut, whole) > 1e3 * envelope
+
+
 @pytest.mark.parametrize("backend", ["numpy_ref", "native"])
 def test_a_complement_run_keeps_the_whole_kerr_term_on_each_backend(fake, backend):
     # SEP 56 checks 4 and 18 through the binding and a whole run. The complement
