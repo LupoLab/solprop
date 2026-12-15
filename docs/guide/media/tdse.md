@@ -226,7 +226,8 @@ response = TDSEGasResponse(
     model="hacc",
 )
 assert basis.label == "haCC(1) (custom)" and not basis.qualified
-assert response.atomic_window == TDSEAtomicWindow()  # duration from trange
+# The duration comes from trange; the continuation is resolved now (held source).
+assert response.atomic_window == TDSEAtomicWindow(continuation="none")
 ```
 
 A haCC response is refused with a `MaterialError` unless `kerr_model` is
@@ -439,7 +440,8 @@ argon_response = TDSEGasResponse(
     model="tdcis",
 )
 assert argon_basis.label == "argon TDCIS (custom)" and not argon_basis.qualified
-assert argon_response.atomic_window == TDSEAtomicWindow()  # duration from trange
+# The duration comes from trange; the continuation is resolved now (held source).
+assert argon_response.atomic_window == TDSEAtomicWindow(continuation="none")
 ```
 
 The response goes to the capillary entry point as for helium, with an argon fill

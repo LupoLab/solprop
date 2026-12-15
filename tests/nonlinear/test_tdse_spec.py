@@ -525,14 +525,14 @@ def _hacc_response(**changes):
 
 def test_hacc_response_resolves_its_defaults_per_model(response):
     hacc = _hacc_response(atomic_window="auto")
-    assert hacc.atomic_window == TDSEAtomicWindow()
+    assert hacc.atomic_window == TDSEAtomicWindow(continuation="none")
     assert hacc.consistency == tdse.TDSEConsistency()
     sae = dataclasses.replace(response, kerr_model="tdse_native")
     assert sae.atomic_window is None
     # Omission and "auto" store the same resolved record; explicit None is kept.
     assert _hacc_response(atomic_window=None).atomic_window is None
     windowed = dataclasses.replace(sae, atomic_window=TDSEAtomicWindow(60e-15))
-    assert windowed.atomic_window == TDSEAtomicWindow(60e-15)
+    assert windowed.atomic_window == TDSEAtomicWindow(60e-15, continuation="none")
 
 
 @pytest.mark.parametrize("scale", [1.537, 2.0, math.nextafter(1.0, 2.0)])
@@ -622,8 +622,63 @@ def test_atomic_window_validation(values, message):
 def test_atomic_window_defaults_and_normalisation():
     window = TDSEAtomicWindow()
     assert (window.duration, window.taper) == (None, 5e-15)
+    assert window.continuation is None
     assert TDSEAtomicWindow(duration=60e-15).duration == 60e-15
     assert type(TDSEAtomicWindow(duration=1, taper=0.25).duration) is float
+
+
+@pytest.mark.parametrize("value", ["hold", "", 1, True, b"none"])
+def test_atomic_window_refuses_an_unknown_continuation(value):
+    with pytest.raises((MaterialError, TypeCheckError), match="continuation"):
+        TDSEAtomicWindow(60e-15, continuation=value)
+
+
+def test_the_continuation_resolves_to_the_held_source_for_every_model(response):
+    """SEP 60 section 5: ``None`` is ``"none"`` until its Phase 3 decides otherwise."""
+    sae = dataclasses.replace(
+        response, kerr_model="tdse_native", atomic_window=TDSEAtomicWindow(60e-15)
+    )
+    responses = (
+        sae,
+        hacc_response(atomic_window="auto"),
+        hacc_response(atomic_window=TDSEAtomicWindow(60e-15)),
+        hacc_cases.argon_response(atomic_window="auto"),
+    )
+    for declared in responses:
+        window = declared.atomic_window
+        assert isinstance(window, TDSEAtomicWindow)
+        assert window.continuation == "none"
+        assert dataclasses.asdict(declared)["atomic_window"]["continuation"] == "none"
+    # A resolved record is kept as it is, with its duration and taper.
+    kept = hacc_response(atomic_window=TDSEAtomicWindow(40e-15, 2e-15, "none"))
+    assert kept.atomic_window == TDSEAtomicWindow(40e-15, 2e-15, "none")
+
+
+def test_the_continued_window_is_admitted_per_model_and_gauge(response):
+    """SEP 60 section 5: every model takes it; the velocity gauge is refused by name."""
+    window = TDSEAtomicWindow(60e-15, continuation="escaped_electrons")
+    sae = dataclasses.replace(response, kerr_model="tdse_native", atomic_window=window)
+    for declared in (
+        sae,
+        hacc_response(atomic_window=window),
+        hacc_cases.argon_response(atomic_window=window),
+    ):
+        assert declared.atomic_window == window
+    for refused in (
+        lambda: hacc_response(tiny_basis(gauge_radius=None), atomic_window=window),
+        lambda: hacc_cases.argon_response(
+            hacc_cases.tiny_argon_basis(gauge_radius=None),
+            kerr_model="tdse_native",
+            atomic_window=window,
+        ),
+    ):
+        with pytest.raises(MaterialError, match="needs a mixed gauge"):
+            refused()
+    # The held source keeps the velocity gauge.
+    held = hacc_response(
+        tiny_basis(gauge_radius=None), atomic_window=TDSEAtomicWindow(60e-15)
+    )
+    assert held.atomic_window == TDSEAtomicWindow(60e-15, continuation="none")
 
 
 @pytest.mark.parametrize(

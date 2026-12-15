@@ -22,7 +22,7 @@ import math
 import os
 import re
 from collections.abc import Sequence
-from dataclasses import KW_ONLY, asdict, dataclass, field
+from dataclasses import KW_ONLY, asdict, dataclass, field, replace
 from typing import Literal
 
 from solprop._identity import canonical_digest
@@ -38,6 +38,7 @@ __all__ = [
     "TDSEBasis",
     "TDSECalibration",
     "TDSEConsistency",
+    "TDSEContinuation",
     "TDSEDriveBand",
     "TDSEExecution",
     "TDSEGasResponse",
@@ -66,6 +67,23 @@ coupled-channel models, whose current is the whole atom's.
 """
 
 _TARGETS = {"sae": "helium", "hacc": "helium", "tdcis": "argon"}
+
+TDSEContinuation = Literal["none", "escaped_electrons"]
+"""What the source does with the freed electrons after an atomic window (SEP 60).
+
+``"none"`` holds the atom's current after the window (SEP 26). ``"escaped_electrons"``
+also goes on driving the escaped electrons' current with the field that follows.
+"""
+
+_CONTINUATION_DEFAULT: dict[str, TDSEContinuation] = {
+    "sae": "none",
+    "hacc": "none",
+    "tdcis": "none",
+}
+"""The continuation each model resolves ``None`` to.
+
+SEP 60 keeps ``"none"`` for every model until its Phase 3 has checked the term.
+"""
 
 _MAX_ANGULAR_ORDER = 4096
 _MAX_RADIAL_ORDER = 64
@@ -640,19 +658,33 @@ class TDSEAtomicWindow:
     taper : float
         Width of each inner Planck taper in s, finite and positive; it must be less
         than half the duration.
+    continuation : {"none", "escaped_electrons"} or None
+        What the source does with the freed electrons after the window (SEP 60).
+        ``"none"`` holds the atom's current there. ``"escaped_electrons"`` also goes
+        on driving the escaped electrons with the field after the window, using the
+        escaped norm the provider reports at the window's end. ``None`` is resolved
+        from the model when the response is declared; the resolved value is recorded.
 
     Raises
     ------
     MaterialError
-        If a value is non-finite, non-positive, boolean, or the taper is not shorter
-        than half the duration.
+        If a value is non-finite, non-positive, boolean, the taper is not shorter
+        than half the duration, or the continuation is not one of the names above.
     """
 
     duration: float | None = None
     taper: float = 5e-15
+    continuation: TDSEContinuation | None = None
 
     def __post_init__(self) -> None:
-        """Validate the duration and taper before any grid is known."""
+        """Validate the duration, taper and continuation before any grid is known."""
+        if self.continuation is not None and (
+            type(self.continuation) is not str
+            or self.continuation not in ("none", "escaped_electrons")
+        ):
+            raise MaterialError(
+                "atomic window continuation must be 'none', 'escaped_electrons' or None"
+            )
         positive(self.taper, "atomic window taper", MaterialError, reject_bool=True)
         object.__setattr__(self, "taper", float(self.taper))
         if self.duration is not None:
@@ -1163,6 +1195,26 @@ class TDSEGasResponse:
             object.__setattr__(self, "atomic_window", resolved)
         elif window is not None and not isinstance(window, TDSEAtomicWindow):
             raise MaterialError("atomic_window must be a record, 'auto' or None")
+        self._resolve_continuation()
+
+    def _resolve_continuation(self) -> None:
+        """Resolve the window's continuation from the model and admit it (SEP 60)."""
+        window = self.atomic_window
+        if not isinstance(window, TDSEAtomicWindow):
+            return
+        if window.continuation is None:
+            window = replace(window, continuation=_CONTINUATION_DEFAULT[self.model])
+            object.__setattr__(self, "atomic_window", window)
+        if (
+            window.continuation == "escaped_electrons"
+            and isinstance(self.basis, HaccBasis | TDCISBasis)
+            and self.basis.gauge_radius is None
+        ):
+            raise MaterialError(
+                "continuation='escaped_electrons' needs a mixed gauge: in the "
+                "velocity gauge (gauge_radius=None) the provider has no "
+                "escaped-electron closure, whose escaped norm the term continues"
+            )
 
     def _require_native_window(self) -> None:
         """Require the native closure of an SAE window, whose gate is the source gate.

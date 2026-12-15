@@ -460,7 +460,7 @@ def _expected_descriptor_json(response, refined):
     assert record["drive_band"] is None
     assert record["cubic_ratio"] is None
     record = {
-        "schema": "solprop.tdse-descriptor.v6",
+        "schema": "solprop.tdse-descriptor.v7",
         "response": record,
         "setup": {
             "initial_l": 0,
@@ -592,16 +592,16 @@ def test_descriptor_refuses_inconsistent_records(grid, response, mutation):
 # so both digests of every descriptor changed with them (a listed break).
 _PINNED = {
     "sae_collar": (
-        "94bc62f4bbe14a36364d842264bac4e5642a0ec51929f44e069329c58a55d421",
+        "36b4e2ad47bdd3ea5cd8ee18c0682348a26eca7afd92cdf6507745858bd4df77",
         "259a0bf73fbe422163eea472f2c5b431b59bef6f0eb1f5984d529092539c9231",
     ),
     "sae_window": (
-        "3563b3129c8ed1d42ee623d322835272485ad6969b5e11f46a6de9fbfd2e34db",
-        "324eb0e326843de602473d8ec1cf02a2d7f5f00b33b5b2cc70cab88fe3c92742",
+        "f30902dab8628126f1498712284f58665be50d5108a440a6c2002ac246c01941",
+        "35d9ce86dfbc5cc89550344e9763b5978c4528d19c2720d7c47cf449806f19bf",
     ),
     "hacc_window": (
-        "aa41ca0869621564cb7bf56da56c6acc1bedaa19b2533ca3c677a34bc68efbe6",
-        "3e1da8aad916f2e0d443ccc9f25ca1d0ebe4fd6496bffc8006501b70ae0a6ccd",
+        "0568762753afc69c0c7c3018dbbaaf26ae96d63b0e5cd1365270279416d202ed",
+        "a5e8bf66536f307c3867d53dd97d43f93d94fd66d15273a382088082dc61bfaf",
     ),
 }
 
@@ -654,7 +654,7 @@ def test_a_windowed_descriptor_round_trips_each_response_kind(grid, response, ki
         )
     descriptor = TDSEDescriptor.from_response(declared, grid)
     record = json.loads(descriptor.configuration_json)
-    assert record["schema"] == "solprop.tdse-descriptor.v6"
+    assert record["schema"] == "solprop.tdse-descriptor.v7"
     assert descriptor.gated
     assert _response_from_json(descriptor.configuration_json) == declared
     assert descriptor.response == declared
@@ -690,7 +690,7 @@ def test_a_windowed_descriptor_round_trips_each_response_kind(grid, response, ki
 def test_unwindowed_hacc_descriptor_keeps_the_grid_collar_as_its_gate(grid):
     descriptor = _hacc_descriptor(grid, atomic_window=None)
     record = json.loads(descriptor.configuration_json)
-    assert record["schema"] == "solprop.tdse-descriptor.v6"
+    assert record["schema"] == "solprop.tdse-descriptor.v7"
     assert descriptor.gated
     assert descriptor.atomic_window is None and descriptor.source_gate() is None
     assert "atomic_window" not in record["lattice"]
