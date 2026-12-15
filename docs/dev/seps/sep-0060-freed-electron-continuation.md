@@ -6,13 +6,13 @@
 | **Title** | Continuing the freed-electron current after the atomic window |
 | **Author** | John Travers |
 | **Drafting agent** | Fable 5.2 (2026-12-15) |
-| **Status** | Draft |
-| **Review status** | In review |
-| **Reviewers** | Opus 5.5 (AI) |
+| **Status** | Accepted |
+| **Review status** | Reviewed |
+| **Reviewers** | Opus 5.5 (AI); John Travers (human) |
 | **Type** | Change |
 | **Created** | 2026-12-15 |
-| **Resolution** | — |
-| **Requires** | [SEP 20](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0020-hacc-helium-tdse.md) (the coupled-channel provider route, the atomic window and its check L5); [SEP 26](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0026-edge-free-tdse-source.md) (the held, edge-free gated source); [SEP 56](sep-0056-argon-tdcis-target.md) (the argon target and the Kerr complement) |
+| **Resolution** | Accepted 2026-12-15 by John Travers in pull request [#1026](https://github.com/LupoLab/solprop/pull/1026), after the AI review and his own review recorded in Part III. |
+| **Requires** | [SEP 20](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0020-hacc-helium-tdse.md) (the coupled-channel provider route, the atomic window and its check L5); [SEP 26](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0026-edge-free-tdse-source.md) (the held, edge-free gated source); [SEP 12](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0012-tdse-nonlinear-response.md) (the single-active-electron response and its completed current); [SEP 56](sep-0056-argon-tdcis-target.md) (the argon target and the Kerr complement) |
 | **Supersedes** | — |
 | **Superseded-by** | — |
 | **Implementation** | — |
@@ -34,9 +34,10 @@ window's end as its coefficient. The term is zero when no electron has escaped, 
 no atomic step, and is opt-in until it is qualified. Success is judged in three ways,
 each with its tolerance fixed here: against a reference window that covers the whole
 of a short pulse, the source of the default window agrees within the tolerances SEP 20
-set for its window check (1% over the active band, 2% in the ultraviolet); sources
-from two windows of stored fields agree within the same tolerances; and propagated
-spectra depend on the window no more than they do today.
+set for its window check (1% over the active band, 2% in the ultraviolet), and that
+of a 40 fs window within 1.5% and 3%; sources from two windows of stored fields agree
+within the first pair; and propagated spectra depend on the window no more than they
+do today.
 
 ### 2. Motivation and scope
 
@@ -116,11 +117,12 @@ fields anyone can make, with the provider's preset (section 7.3).
 
 **In scope.**
 
-- One additive term of the gated source, for whole-atom models (haCC helium, argon
-  TDCIS) with an atomic window, under every Kerr policy that admits a window.
+- One additive term of the gated source, for every model with an atomic window
+  (haCC helium, argon TDCIS and the single-active-electron model), under every Kerr
+  policy that admits a window for that model.
 - The escaped norm as a quantity the provider binding returns, and its record.
 - Diagnostics that say when the term's assumptions do not hold.
-- The decision whether the term is on by default, taken on the evidence of Phase 3.
+- The default: the term is on for each model whose criteria of section 7 pass (Q2).
 
 **Out of scope.**
 
@@ -134,8 +136,6 @@ fields anyone can make, with the provider's preset (section 7.3).
   the whole field optmat's Kerr term; `tdse_native` gives the field outside the window
   none. Neither changes.
 - Collisions and recombination.
-- The single-active-electron model. Its provider has no closure sphere and reports no
-  escaped norm, so the term is refused for it.
 - The rate-model plasma routes and the default window duration.
 
 ### 3. Context
@@ -238,6 +238,14 @@ section 4). The norm $n(t)$ is therefore a quantity the provider already holds a
 every sample, and inside the window the rate of the returned current already contains
 $(e^2/m_e)\,n(t)\,g(t)E_d(t)$.
 
+The single-active-electron provider completes its current in the same way, with the
+box radius $R_0$ as the sphere (SEP 12 section 4.2):
+$\dot j_{\rm tot}=-(e/m_e)F_{\rm in}+(e^2/m_e)\,E\,N_0$, in which the force inside
+the box is exact and the probability outside it, $N_0-N_{\rm in}(t)$, is accelerated
+by the field alone. Its escaped norm is $n=N_0-N_{\rm in}$, and everything below
+applies to it with $R_c$ read as $R_0$. Its empirical scale is the remainder scale,
+which the term carries once as the current does.
+
 #### 4.3 The continuation
 
 After the window's last sample, $t_w$, the atom is not marched. Three assumptions
@@ -334,6 +342,12 @@ closure sphere lies at the largest element edge below the gauge radius (the guid
 figures above do not carry over to another one; Phase 2 measures them on the
 provider's presets for argon and helium (Q1).
 
+The single-active-electron model has one sphere, its box, so its coefficient is the
+norm beyond the box radius. The second definition above is the nearest measurement
+of what that costs: the lag of a large sphere left 1.2 to 2.1% where the closure
+sphere left 0.8 to 1.1%. Its box is several nanometres wide, so the lag may be
+larger; section 7.3 measures it.
+
 #### 4.5 What the term leaves out
 
 - **Ionisation by the field after the window (A1).** The largest omission when the
@@ -342,8 +356,10 @@ provider's presets for argon and helium (Q1).
   largest $|E_d|$ after the plateau's end over the largest inside the plateau, and
   $D_3$, the share of $\int E_d^2\,dt$ that lies after $t_w$.
 - **Electrons on their way out (A1).** Electrons already free at $t_w$ that have not
-  reached $R_c$. The diagnostic is $D_1=[n(t_w)-n(o_+)]/n(t_w)$, the growth of the
-  norm through the trailing taper, $o_+$ being the plateau's end.
+  reached $R_c$, or the box radius for the single-active-electron model, where the
+  sphere is far larger and this is the main omission. The diagnostic is
+  $D_1=[n(t_w)-n(o_+)]/n(t_w)$, the growth of the norm through the trailing taper, $o_+$
+  being the plateau's end.
 - **Loosely bound electrons.** Population left in high Rydberg states by the pulse
   [5] responds to an infrared field almost as free charge does, and lies partly
   inside and partly outside $R_c$. The part inside is not counted.
@@ -393,14 +409,15 @@ TDSEAtomicWindow(duration=60e-15, taper=5e-15, continuation="escaped_electrons")
 - `continuation`: `"none"` (the held source of SEP 26), `"escaped_electrons"` (this
   SEP) or `None`, the default, which is resolved from the model when the response is
   declared, as `duration=None` is resolved from `trange`. It resolves to `"none"` for
-  every model until Phase 3 decides the whole-atom models' default (Q2); the
-  single-active-electron model always resolves to `"none"`. The resolved value is
+  every model through Phases 1 and 2, and from Phase 3 to `"escaped_electrons"` for
+  each model whose criteria of section 7 have passed (Q2). The resolved value is
   what is recorded.
 - It composes with `tdse_native`, `optmat_cubic` and `optmat_complement`, with or
-  without a drive band, on `numpy_ref` and the native CPU build.
+  without a drive band, on `numpy_ref` and the native CPU build, wherever the model
+  admits the window today (for the single-active-electron model, `tdse_native` only).
 - Refused, by name:
   - when the response is declared (`MaterialError`): `"escaped_electrons"` with a
-    single-active-electron model, or with the velocity gauge;
+    coupled-channel model in the velocity gauge;
   - at translation (`TranslationError`): a window that does not lie inside the
     plateau of the lattice's fine temporal collar (`lattice.time_collar` of the
     descriptor). This rule is new. Today only the order of the collar's breakpoints
@@ -410,8 +427,10 @@ TDSEAtomicWindow(duration=60e-15, taper=5e-15, continuation="escaped_electrons")
     that does not report the escaped norm.
 - **The provider's contract.** With each evaluation the provider returns, per row
   and on the samples of the current, the norm at the first sample less the norm
-  inside the sphere of its total-current closure, so that absorbed norm counts as
-  escaped, and the sphere's radius. The binding checks the array's shape, that it
+  inside the sphere beyond which its total current treats the electrons as free
+  (the closure sphere of a coupled-channel model, the box of the
+  single-active-electron model), so that absorbed norm counts as escaped, and the
+  sphere's radius. The binding checks the array's shape, that it
   is finite, and that it lies between $-\delta$ and the number of active electrons
   plus $\delta$, with $\delta$ the provider's stated norm rounding. Values are not
   clipped: the term is linear in them.
@@ -454,9 +473,10 @@ Effects of A:
   the TDSE archive gain an array, with a schema version.
 - **Backends.** The source is assembled on the host on both. GPU builds use the same
   host assembly; device qualification follows the standing policy.
-- **Provider.** The compact response must carry the escaped norm under the contract
-  of section 5. No provider release does yet. That release is the precondition of
-  Phase 2, and the minimum provider version rises to it; no earlier one is supported.
+- **Provider.** The compact responses of both model families must carry the escaped norm
+  under the contract of section 5. No provider release does yet. That release is the
+  precondition of Phase 2, and the minimum provider version rises to it; no earlier one
+  is supported.
 - **Cost.** One more real transform per node and evaluation, and one of twice the
   length for the alias diagnostic, against an atomic march of 10⁵ steps. One more
   `(n_nodes, n_to)` array on the host, and one more history per row in the driver's
@@ -517,19 +537,31 @@ figures over all nodes are reported beside them and are not gated.
 **Against a reference (the check that the term is right).** The field is a Gaussian
 pulse at 800 nm of 25 fs full width at half maximum of the intensity, at two peak
 intensities: for argon $1.0\times10^{14}$ and $2.0\times10^{14}$ W/cm², for helium
-$4\times10^{14}$ and $8\times10^{14}$ W/cm². The reference is a 90 fs window with a
+(haCC(1) and the single-active-electron research configuration) $4\times10^{14}$ and
+$8\times10^{14}$ W/cm². The reference is a 90 fs window with a
 5 fs taper. After its last sample the pulse holds $1.1\times10^{-5}$ of its energy,
 so what the reference itself drops is far below the tolerance. It lies inside the
 90 fs march to which SEP 56 limits the provider's argon validity, and the lattice is
 chosen so that its collar's plateau holds it. The helium intensities end at the limit
-the guide gives for the helium presets. The provider's preset is used for each atom.
+the guide gives for the helium presets. The provider's preset is used for each
+model. The single-active-electron model's ultraviolet band is 120 to 200 nm, where
+its optical band ends.
 
-- *Criterion.* The 60 fs window with the term agrees with the reference within the
-  tolerances above, for both atoms and both intensities. After its last sample the
-  pulse holds 0.24% of its energy.
-- *Reported, not gated.* Windows of 40 and 30 fs (3.0% and 7.9% of the energy after
-  them), with and without the term, each with $D_1$, $D_2$ and $D_3$. They show where
-  A1 fails and set the warning threshold (Q4).
+- *Criterion, 60 fs.* The 60 fs window with the term agrees with the reference
+  within the tolerances above, for each model at both intensities. After its last
+  sample the pulse holds 0.24% of its energy.
+- *Criterion, 40 fs.* The 40 fs window with the term agrees with the reference
+  within 1.5% over the active band and 3% over the ultraviolet band, for each model
+  at both intensities. After its last sample the pulse holds 3.0% of its energy.
+  These two tolerances are the maintainer's ruling of 2026-12-15, made after seeing
+  section 2's figures for 40 fs against 80 fs (1.27% and 2.61%); he reserved the
+  right to depart from them on the numerical results of implementation and testing,
+  and a departure is recorded in the phase report as his ruling.
+- *Reported, not gated.* A window of 30 fs (7.9% of the energy after it), and every
+  window without the term, each with $D_1$, $D_2$ and $D_3$. They show where A1
+  fails and set the warning threshold (Q4).
+- A model passes when both criteria hold for it. One that does not keeps the term
+  as an option and `"none"` as its default.
 - *The assumptions, in the time domain.* From the reference call: the escaped norm
   after each shorter window's end over its value there (A1); the shorter window's
   $n(t_w)$ over the reference's norm at the same time (the taper's effect); and the
@@ -564,6 +596,10 @@ tolerance, halved in the second.
   sensitivity with the term is not above its value without, by more than the noise
   floor. SEP 56's own criterion for its check 10 is not used: its denominator
   vanishes, and its repair is that SEP's.
+- **The single-active-electron model.** SEP 26's control segment for it (its
+  section 7.5), with windows of 60 and 100 fs, under the helium criterion. If the
+  segment cannot be run on the hardware at hand the report says so, and the model's
+  default stays `"none"`.
 - **Source work.** SEP 56's check 7, the work the source does on the field per
   evaluation and summed over the segment, is reported with the term off and on. As
   there, the sign is reported and is not a criterion.
@@ -594,8 +630,8 @@ on a manufactured result with six nodes on an 8192-sample lattice, measured as
   identity and resume key change, also at `"none"`. The archive schema version rises.
   The minimum provider version rises.
 - **Results.** At `"none"` every source is bitwise today's (T1 with the field off is
-  the existing suite). If Phase 3 makes the term the default, the infrared part of
-  windowed helium and argon results changes; the recorded L5 and L6 figures of
+  the existing suite). Where Phase 3 makes the term the default, the infrared part of
+  windowed results changes; the recorded L5 and L6 figures of
   SEP 20 and SEP 26 remain the record of the hold.
 - **SEP 56.** Its window comparison is rerun with the term (section 7.4, Q5).
 - **Luna.** Luna.jl has no atomic response; nothing is added to the differences page.
@@ -634,12 +670,12 @@ host module, so every phase covers both.
   backend parity.
 - **Phase 2, the provider's norm and the replay.** Precondition: a provider release
   that returns the escaped norm under the contract of section 5. The binding, the
-  window replay of section 7.3 on helium and argon, the choice of coefficient (Q1)
+  window replay of section 7.3 for the three models, the choice of coefficient (Q1)
   and the warning threshold (Q4). It verifies the criteria of section 7.3 or reports
   by how much they fail.
 - **Phase 3, propagation and the default.** The propagated checks of section 7.4,
-  the benchmark, the manual, and the decision on the default (Q2). The commit that
-  sets Final records it.
+  the benchmark, the manual, and the default of each model by the rule of Q2. The
+  commit that sets Final records which models passed.
 
 ### 12. Open questions
 
@@ -648,8 +684,9 @@ host module, so every phase covers both.
   reference check of section 7.3: the recommended definition stands unless the 60 fs
   window fails the criterion with it and passes with another. The comparison between
   windows is not used for the choice, because a fitted coefficient is favoured there.
-- **Q2. Is the term the default for whole-atom models?** Recommended: yes, if the
-  criteria of sections 7.3 and 7.4 pass; the maintainer decides in Phase 3.
+- **Q2. Is the term the default?** Decided by the maintainer on 2026-12-15: yes, for
+  each model whose criteria of sections 7.3 and 7.4 pass. No further decision is
+  needed in Phase 3 unless a criterion fails.
 - **Q3. Which field drives the continuation?** Decided in this proposal: $E_d$, the
   field after the drive band (section 4.3), because the property P2 needs the same
   field inside the taper and after it.
@@ -659,13 +696,17 @@ host module, so every phase covers both.
 - **Q5. Order with SEP 56.** Recommended: this SEP's branch starts on SEP 56's open
   pull request, as SEP 0 allows; Phases 1 and 2 come before SEP 56's long runs; and
   SEP 56's window comparison is run once with the term off and once with it on, from
-  the same build, each reported in its own SEP. Decided before acceptance.
-- **Q6. A shorter default window.** Not decided here. If the replay shows a shorter
-  window with the term to be as good as today's 60 fs one, the proposal goes to
-  [#247](https://github.com/LupoLab/solprop/issues/247) with the figures.
-- **Q7. The single-active-electron model.** Refused. Its provider would first have to
-  report a norm beyond a sphere outside which its current is that of free charges;
-  that goes to an issue if a use appears.
+  the same build, each reported in its own SEP. Decided by the maintainer on
+  2026-12-15, as recommended.
+- **Q6. A shorter window.** A 40 fs window that meets its criterion of section 7.3
+  is an accepted window for that model and raises no warning. No entry point's
+  default duration changes in this SEP; the measured cost of 40 fs against 60 fs
+  goes to [#247](https://github.com/LupoLab/solprop/issues/247).
+- **Q7. The single-active-electron model.** In scope, after the maintainer asked on
+  2026-12-15 why it was refused. The first draft refused it on the statement that its
+  provider has no escaped norm, which was wrong: its completed current accelerates
+  the probability outside its box by the field alone (section 4.2). What differs is
+  the size of the sphere, which section 7.3 measures.
 
 ### 13. References
 
@@ -696,6 +737,16 @@ No phase has started.
   evaluation. Tracking issue: [#1025](https://github.com/LupoLab/solprop/issues/1025).
 - 2026-12-15: Independent AI review of Part I by Opus 5.5 (R1 to R12, below), and
   the drafting agent's response with the revisions to Part I.
+
+- 2026-12-15: Reviewed by John Travers (human), who read Part I and accepted it,
+  with these decisions: the order of Q5 as recommended; the term on by default where
+  it passes (Q2); and a 40 fs window to be accepted under it, at the tolerances of
+  section 7.3 (1.5% and 3%), with the right reserved to depart from them on the
+  numerical results. He also asked why the single-active-electron model was refused.
+- 2026-12-15: Revised for those decisions before the freeze: the 40 fs criterion,
+  Q2, Q5 and Q6, and the single-active-electron model brought into scope (Q7), since
+  the refusal had rested on a wrong statement. The last change was made after the
+  maintainer's reading; merging the pull request is his acceptance of it. Accepted.
 
 ### AI review — 2026-12-15
 
