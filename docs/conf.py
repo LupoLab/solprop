@@ -274,6 +274,7 @@ sphinx_gallery_conf = {
             "examples/processes",
             "examples/supercontinuum",
             "examples/waveguides",
+            "examples/crystals",
         ]
     ),
     "within_subsection_order": "FileNameSortKey",

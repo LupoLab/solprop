@@ -14,7 +14,9 @@ derivations are
 [SEP 8](../../dev/seps/sep-0008-quadratic-crystal-optics.md); this page states how to set
 up a run, what the run reports, and the limits of the model as built. The
 [type I SHG tutorial](../../auto_tutorials/free_space/plot_13_crystal_shg.rst) runs a
-complete case on a line and compares the harmonic's walk-off with its closed form.
+complete case on a line and compares the harmonic's walk-off with its closed form, and
+the [noncollinear amplifier example](../../auto_examples/crystals/plot_00_noncollinear_opa.rst)
+runs a parametric amplifier at full length against the collinear one.
 
 Every threshold of the route, the controller's tolerance and the mask-warning level are
 stated by the caller: **none has a default**. The launch budget has one, the rounding
