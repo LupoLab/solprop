@@ -41,6 +41,7 @@ import numpy as np
 import pytest
 
 import parity_ladder
+from backends import crystal_low_storage_faults as faults
 from backends import crystal_low_storage_rows as low_storage
 from backends import crystal_rows
 from backends import crystal_statistics_rows as statistics_rows
@@ -80,6 +81,7 @@ LOSS = "crystal low-storage line n_to/n_t 2 chi2 Re D"
 TWO_RUNS = "crystal low-storage line n_to/n_t 2 chi2+kerr two runs"
 COLLAR = "crystal low-storage line n_to/n_t 2 collar"
 IN_STAGE = "crystal low-storage line n_to/n_t 2 temporal in-stage"
+COLLAR_SPLIT = "crystal low-storage line n_to/n_t 2 collar + temporal split"
 SPLIT_STATISTICS = "crystal line temporal split statistics"
 DRIVER_LINE = "crystal line driver statistics"
 DRIVER_CARTESIAN = "crystal cartesian 37x42 driver statistics"
@@ -434,18 +436,69 @@ def test_the_stiffness_indicator_is_the_reference_s(monkeypatch):
 # -- the account and the monitor -------------------------------------------------------
 
 
-@pytest.mark.parametrize("row_id", [COLLAR, IN_STAGE])
+STRONG_COLLAR = 8.0
+"""The factor on :data:`COLLAR_SPLIT`'s node rate in the account's split case: the
+first of 2, 4 and 8 at which reading the end powers after the split moves the
+reference's ``node_collar`` by more than :data:`AFTER_SPLIT_DETECTION` bounds
+(measured: 884, 2.16e3, 5.81e3 and 1.70e4 bounds at 1, 2, 4 and 8; at the row's own
+rate with 16, 32 and 64 steps over the same length, 121, 15.9 and 2.0)."""
+
+AFTER_SPLIT_DETECTION = 10 * parity_ladder.DETECTION
+"""How far, in the account's bounds, the end powers read after the split must move
+the reference's ``node_collar``: ten detections, so that a native finish reading them
+there misses by a detection after a tenth is lost."""
+
+COLLAR_SPLIT_STRONG = f"{COLLAR_SPLIT} node rate x{STRONG_COLLAR:g}"
+"""The account's split case: :data:`COLLAR_SPLIT` with its node rate times
+:data:`STRONG_COLLAR`."""
+
+
+def _scaled_node_rate(built: Built, factor: float) -> Built:
+    """Return `built` with its geometry's node rate times `factor`, its request kept."""
+    problem = built.problem
+    geometry = problem.transform.geometry
+    assert geometry is not None, "the plane wave has no nodes"
+    rate = np.asarray(geometry.absorber_rate) * factor
+    rate.setflags(write=False)
+    transform = dataclasses.replace(
+        problem.transform, geometry=dataclasses.replace(geometry, absorber_rate=rate)
+    )
+    problem = dataclasses.replace(
+        problem, route=dataclasses.replace(problem.route, transform=transform)
+    )
+    return Built(
+        problem, built.run_request, built.grid, options=built.options, modes=built.modes
+    )
+
+
+def _account_built(case: str) -> Built:
+    """The account case's row under the low-storage march, the account alone asked."""
+    if case == COLLAR_SPLIT_STRONG:
+        assembled = _scaled_node_rate(
+            crystal_rows.built(low_storage.case_of(_row(COLLAR_SPLIT))), STRONG_COLLAR
+        )
+    else:
+        assembled = crystal_rows.built(low_storage.case_of(_row(case)))
+    return low_storage.low_storage_of(
+        assembled, stats=StatsSpec(names=("absorbed_energy",))
+    )
+
+
+@pytest.mark.parametrize("row_id", [COLLAR, IN_STAGE, COLLAR_SPLIT_STRONG])
 def test_the_account_under_the_low_storage_march_is_the_reference_s(row_id: str):
     """The account's record after the row's eight steps, the account alone asked: each
     in-stage channel the row has exceeds a thousand of the account's bound on the
     reference (so a finish that took no end powers, which reads about half of it,
     misses by far more than the bound), and native's ``node_collar``, ``temporal``
     and ``mask_after_split`` are the reference's within that bound
-    (``crystal_statistics_rows.account_bound`` at the rung's field bound)."""
-    built = low_storage.low_storage_of(
-        crystal_rows.built(low_storage.case_of(_row(row_id))),
-        stats=StatsSpec(names=("absorbed_energy",)),
-    )
+    (``crystal_statistics_rows.account_bound`` at the rung's field bound).
+
+    The node collar beside the split temporal absorber (its node rate times
+    :data:`STRONG_COLLAR`): the account's end powers are read before the split, as
+    the reference reads them. Premise: the written-out march reading them after the
+    split (``crystal_low_storage_faults.END_POWERS_AFTER_SPLIT``) moves
+    ``node_collar`` by more than :data:`AFTER_SPLIT_DETECTION` bounds."""
+    built = _account_built(row_id)
     native = _native(built)
     try:
         run(native, built.problem)
@@ -467,6 +520,10 @@ def test_the_account_under_the_low_storage_march_is_the_reference_s(row_id: str)
         if rate > 0.0:
             assert abs(getattr(theirs, channel)) > parity_ladder.DETECTION * bound
     assert any(rate > 0.0 for rate in rates)
+    if built.problem.responses.absorber_scheme == "split_step" and rates[0] > 0.0:
+        after_split = faults.march(built, fault=faults.END_POWERS_AFTER_SPLIT)
+        moved = abs(after_split.accounts[-1][0] - theirs.node_collar)
+        assert moved > AFTER_SPLIT_DETECTION * bound, moved / bound
     for name in ("node_collar", "temporal", "mask_after_split"):
         assert abs(ours[name] - getattr(theirs, name)) <= bound, name
 

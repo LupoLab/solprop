@@ -13,7 +13,9 @@ the split's removal. :func:`march` takes one of :data:`FAULTS`' switches, each a
 a low-storage march could have, named by what it does; :func:`departure` measures how
 far the march, faulted or not, is from the reference on the fault's row, in that
 row's bounds. The native march's tests plant the same faults and read their
-reference-side figures here.
+reference-side figures here. One more switch, :data:`END_POWERS_AFTER_SPLIT`, acts only
+where a split follows an in-stage collar; it is not in :data:`FAULTS`, and the native
+account test measures it on its own collar and split case.
 
 **What is shared with the reference, and why.** The source of each pass is the
 reference's own evaluation (``workspace.lab_source``) and the in-stage absorber's term
@@ -63,6 +65,9 @@ TERM_LEFT_OUT = "the in-stage absorber term is left out of the third pass"
 SPLIT_NOT_ON_STATE = "the split never reaches the accepted state"
 NO_MASK_AFTER_SPLIT = "the mask is not applied after the split"
 NO_END_POWERS = "the account takes no end powers of the in-stage absorbers"
+END_POWERS_AFTER_SPLIT = "the account reads the step's end powers after the split"
+"""Under the split, the trapezoid closing on the finished state's powers, which also
+open the next step, in place of the powers of the state before its mask and split."""
 
 
 class Fault(NamedTuple):
@@ -267,6 +272,10 @@ def march(  # noqa: PLR0915 - the passes and the finish in their order
                 finished = after if fault == NO_MASK_AFTER_SPLIT else mask(after)
                 account[1] += before - energy(finished)
                 account[2] += energy(after) - energy(finished)
+            if fault == END_POWERS_AFTER_SPLIT:
+                # The finished state's powers, read once the split is done: they
+                # open the next step, and this step's trapezoid closes on them too.
+                start = ends = powers(finished)
             account[0] += 0.5 * h * (start[0] + ends[0])
             account[1] += 0.5 * h * (start[1] + ends[1])
             # Without the split the masked state is the state: the next step opens
