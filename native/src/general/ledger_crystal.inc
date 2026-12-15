@@ -16,7 +16,10 @@
 // hooks). The launch's hook (`set_initial`) starts the account again at every load,
 // from the loaded state's powers: a probe's read-back, undone by its reload, and an
 // earlier run on the workspace leave nothing in it. So any later load, a probe's
-// included, starts the account again: its record is read before one.
+// included, starts the account again: its record is read before one. A resumed
+// start's record (`crystal_account_restore`, between the start's bind and its load)
+// is the one exception: the start's launch continues it in place of zero, its start
+// powers as recorded, and consumes it, as the reference's load does.
 //
 // Cost on a device, per accepted step while the account is kept: each power is the
 // state's load into the absorber volumes (fenced), the channel's term and a reduction
@@ -37,13 +40,15 @@
 // Part of statistics.cpp's translation unit (included there, in place; never
 // compiled alone).
 
-// The account's own numbers: the committed account (`CrystalAccount`), and under the
+// The account's own numbers: the committed account (`CrystalAccount`), under the
 // split the masked energy before it and the energy off M of the split in progress,
-// between its hooks. Host doubles only, created by the bind that keeps the account.
+// between its hooks, and a resumed start's record until the launch that continues it.
+// Host doubles only, created by the bind that keeps the account.
 struct CrystalAccountPart {
   CrystalAccount account;
   double split_before = 0.0;
   double split_off_mask = 0.0;
+  std::optional<CrystalAccount> restored;
 };
 
 namespace {
@@ -159,15 +164,28 @@ void GeneralWorkspace::crystal_account_bind(const bool kept) {
 
 void GeneralWorkspace::crystal_account_launch() {
   auto& part = *crystal_account_;
+  // A resumed start's record is taken once: this launch continues it, and any later
+  // one (a probe's reload, the next run's) starts again at zero.
+  const std::optional<CrystalAccount> restored = part.restored;
   part = CrystalAccountPart{};
+  if (restored) {
+    // The record's start powers, not the loaded state's: the account continues
+    // exactly as the run that wrote it would have (the reference's load).
+    part.account = *restored;
+    return;
+  }
   part.account.start_powers = crystal_absorber_powers(current_);
 }
 
-// A resumed start's record, which the next launch would continue in place of zero
-// (solprop SEP 8 section 6.6): not built, and refused by name rather than dropped.
-void GeneralWorkspace::crystal_account_restore(const CrystalAccount& /*account*/) {
-  throw std::logic_error("the restore of the crystal's absorbed-energy account is not "
-                         "built");
+// A resumed start's record (solprop SEP 8 section 6.6), kept for the launch of the
+// load that follows. A start that keeps no account ignores it, as the reference's
+// workspace ignores a record its run keeps no account for; the next bind clears one
+// that no launch took.
+void GeneralWorkspace::crystal_account_restore(const CrystalAccount& account) {
+  if (!crystal_)
+    refuse_crystal_part("a resumed start's absorbed-energy account record");
+  if (crystal_account_)
+    crystal_account_->restored = account;
 }
 
 void GeneralWorkspace::crystal_account_end(const double dz, const ComplexView2& state) {

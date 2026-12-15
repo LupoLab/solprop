@@ -9,9 +9,10 @@ A run that names any statistics of the route (``CRYSTAL_STATISTICS``) with
 planes, its statistics, its boundary monitor and the absorbed-energy account it
 records are the reference's within the statistics rows' bounds
 (``tests/backends/crystal_statistics_rows.py``), and a file it wrote resumes on
-``numpy_ref``, which continues its account. Native refuses by name what it does not
-run: a resumed run that keeps the account, crystal statistics before a warning level
-is bound, an invalid level.
+``numpy_ref``, which continues its account; a default run left at ``"auto"`` resumes
+on native (a resumed run on native is ``test_native_crystal_resume.py``'s). Native
+refuses by name what it does not run: crystal statistics before a warning level is
+bound, an invalid level.
 """
 
 import dataclasses
@@ -622,57 +623,40 @@ def test_a_file_native_wrote_resumes_on_numpy_ref_with_its_account(tmp_path: Pat
 
 
 @pytest.mark.medium
-def test_a_resumed_native_run_with_the_account_is_refused_by_name(tmp_path: Path):
-    """Native restores no account: a file native wrote, resumed with
-    ``backend='native'``, is refused before any step, naming ``absorbed_energy``,
-    the resume and the backend that continues it; the file keeps its planes.
+def test_an_unnamed_default_run_resumes_on_native(tmp_path: Path):
+    """The default statistics hold ``absorbed_energy``: a run with the backend left at
+    ``"auto"`` and the default statistics, stopped after its first plane and resumed
+    as it was built, resumes on native, never on the reference unasked; ``numpy_ref``
+    named resumes a copy of the same file. Both reach the end with the same planes;
+    their final account records agree within the account's bound; and the first plane
+    after the resume holds no less than the file's last in each sum (the account
+    continued, not restarted). The default run is adaptive, so neither is compared
+    with an unbroken run.
 
-    Medium: a driver run of the 64-column line."""
-    case = _case(SPLIT)
-    part = tmp_path / "part.h5"
-    _interrupted(case, part)
-    before = _read(part, "z")
-    with pytest.raises(BackendError) as refused:
-        _run(_simulation(case, "native", planes=PLANES), part, resume=True)
-    text = str(refused.value)
-    for word in ("absorbed_energy", "resume", "backend='numpy_ref'"):
-        assert word in text, text
-    assert np.array_equal(_read(part, "z"), before)
-
-
-@pytest.mark.medium
-def test_an_unnamed_default_run_resumed_is_refused_by_name_with_the_backend_that_resumes_it(  # noqa: E501 - the test's name states its claim
-    tmp_path: Path,
-):
-    """The default statistics hold ``absorbed_energy``, and native restores no account:
-    a run with the backend left at ``"auto"`` and the default statistics, stopped
-    after its first plane and resumed as it was built, is refused before any step,
-    naming ``absorbed_energy``, the resume and ``backend='numpy_ref'``, never resumed
-    on the reference unasked; the file is untouched, byte for byte. Resumed with
-    ``backend='numpy_ref'`` named, the same file continues to the end.
-
-    Medium: two driver runs of the 64-column line."""
+    Medium: three driver runs of the 64-column line."""
     case = _case(SPLIT)
     assert "absorbed_energy" in default_spec("crystal").names
-    part = tmp_path / "part.h5"
+    part, copy = tmp_path / "part.h5", tmp_path / "copy.h5"
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", BoundaryWarning)
         with pytest.raises(CrashError):
             _unnamed(case, planes=PLANES).run(part, progress=Interrupt(1))
-    before = _read(part, "z")
-    assert before.tolist() == [0.0, PLANES[0]]
+    assert _read(part, "z").tolist() == [0.0, PLANES[0]]
+    last = _read(part, "stats/absorbed_energy")[-1]
     assert _file_execution(part)["absorbed_energy"]["interpolated"] is False
-    written = part.read_bytes()
-    with pytest.raises(BackendError) as refused:
-        _run(_unnamed(case, planes=PLANES), part, resume=True)
-    text = str(refused.value)
-    for word in ("absorbed_energy", "resume", "backend='numpy_ref'"):
-        assert word in text, text
-    # The file is untouched: its size and its bytes.
-    assert part.stat().st_size == len(written)
-    assert part.read_bytes() == written
-    _run(_unnamed(case, "numpy_ref", planes=PLANES), part, resume=True)
-    assert _read(part, "z").tolist() == [0.0, *PLANES]
+    copy.write_bytes(part.read_bytes())
+    _run(_unnamed(case, planes=PLANES), part, resume=True)
+    _run(_unnamed(case, "numpy_ref", planes=PLANES), copy, resume=True)
+    assert _file_execution(part)["backend"] == "native"
+    assert _file_execution(copy)["backend"] == "numpy_ref"
+    assert _read(part, "z").tolist() == _read(copy, "z").tolist() == [0.0, *PLANES]
+    ours = _file_execution(part)["absorbed_energy"]
+    theirs = _file_execution(copy)["absorbed_energy"]
+    bound = _account_bound(DRIVER_ROWS[SPLIT].build())
+    for name in ("node_collar", "temporal", "mask_after_split"):
+        assert abs(float(ours[name]) - float(theirs[name])) <= bound, name
+    first = _read(part, "stats/absorbed_energy")[2]
+    assert np.all(first >= last), (first, last)
 
 
 def _beam_run(

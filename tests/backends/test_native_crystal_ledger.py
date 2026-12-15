@@ -19,8 +19,9 @@ read-back, a rejected trial and an earlier run on the workspace must leave nothi
 the account; the split's step is native's own energy difference, not the monitor's
 cycle-averaged share, and the mask's part is inside it (faults the rows move by under a
 thousand bounds); asking for the account changes no field bit (the absorber volumes are
-the stage's); a resumed start that keeps the account is refused by name; an account not
-asked costs nothing.
+the stage's); a resumed start that keeps the account with no record is refused by name
+(a resumed start's record is ``test_native_crystal_resume.py``'s); an account not asked
+costs nothing.
 """
 
 import dataclasses
@@ -40,7 +41,6 @@ from solprop.backends.crystal_statistics import crystal_energy, crystal_monitor_
 from solprop.backends.numpy_ref import NumpyRefBackend
 from solprop.backends.session import Start
 from solprop.constants import EPS0, C
-from solprop.exceptions import BackendError
 from solprop.fourier import energy_weights
 from solprop.stats import StatsSpec
 from solprop.translate.routes import crystal_tables_of
@@ -48,13 +48,9 @@ from solprop.translate.routes import crystal_tables_of
 solprop_native = pytest.importorskip("solprop_native")
 from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     NativeBackend,
-    backend,
 )
 from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     _lowering as lowering,
-)
-from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    session as native_session,
 )
 from solprop_native._core import (  # noqa: E402  # pyright: ignore[reportMissingImports, reportMissingModuleSource]
     _testing,
@@ -69,11 +65,13 @@ ACCOUNT = ("absorbed_energy",)
 DETECTION = 1000.0
 """How many bounds a structural premise must clear."""
 
-PART_BYTES = 7 * 8
-"""The account's own host numbers while it is kept: the record's five doubles
-(``node_collar``, ``temporal``, ``mask_after_split``, two start powers) and the split's
-two between its hooks (the energy before it and the energy off the mask), counted in
-the ``crystal_statistics`` row."""
+PART_BYTES = 13 * 8
+"""The account's own host numbers while it is kept (``sizeof(CrystalAccountPart)``),
+counted in the ``crystal_statistics`` row: the record's five doubles (``node_collar``,
+``temporal``, ``mask_after_split``, two start powers), the split's two between its
+hooks (the energy before it and the energy off the mask), and a resumed start's
+record until its launch takes it (an optional record: five doubles and its flag,
+padded to a sixth)."""
 
 
 def _account_rows() -> list[Row]:
@@ -654,35 +652,10 @@ def _resumed(built: Built) -> Start:
     )
 
 
-def test_a_resumed_start_with_the_account_is_refused_by_name():
-    """A session's start and a timing probe that resume (``start.resume``) with
-    ``absorbed_energy`` in the plan are refused on the Python side, by the
-    statistic's name and the resume. The native ``RunStart`` carries no resume:
-    every native start is a load, whose launch starts the account at zero, so there
-    is no C++ refusal to fire; the refusal is here because the account would restart
-    and report the resumed leg's removal as the run's. Without ``absorbed_energy``
-    the same starts run."""
-    built = _built("line temporal in-stage")
-    problem = built.problem
-    native = _native(built)
-    try:
-        with pytest.raises(BackendError, match=r"absorbed_energy.*resume"):
-            run(native, problem, built.run_request, _resumed(built))
-        with pytest.raises(BackendError, match=r"absorbed_energy.*resume"):
-            native.timing_probe(_resumed(built))
-    finally:
-        native.close()
-    plain = _native(built, ())
-    try:
-        run(plain, problem, _asked(built, ()), _resumed(built))
-        plain.timing_probe(_resumed(built)).trial()
-    finally:
-        plain.close()
-
-
 def test_the_account_s_refusal_passes_every_other_route(capillary_problem):
     """The account's refusal is asked at every route's start: off the crystal route
-    a resumed start that names ``absorbed_energy`` is not its matter."""
+    a resumed start that names ``absorbed_energy`` is not its matter; on it a resumed
+    start that keeps the account with no record is refused, a fresh one is not."""
     problem, request = capillary_problem()
     asked = request.for_run(stats=StatsSpec(names=ACCOUNT))
     assert crystal_tables_of(problem.route) is None
@@ -720,27 +693,3 @@ def test_the_account_is_not_kept_unasked():
     assert found[()] == (0, 0)
     assert found[ACCOUNT][0] == PART_BYTES
     assert found[ACCOUNT][1] > 0
-
-
-def test_a_start_asks_the_account_s_refusal_with_its_resume_flag(monkeypatch):
-    """The session's start and the timing probe each ask the account's refusal, with
-    their start's resume flag, and raise what it returns by name."""
-    built = _built("line temporal in-stage")
-    problem = built.problem
-    asked: list[bool] = []
-
-    def refusal(_problem: object, _request: object, start: Start) -> str:
-        asked.append(start.resume)
-        return "the account's refusal"
-
-    monkeypatch.setattr(native_session, "_refuse_crystal_resume", refusal)
-    monkeypatch.setattr(backend, "_refuse_crystal_resume", refusal)
-    native = _native(built)
-    try:
-        with pytest.raises(BackendError, match="the account's refusal"):
-            run(native, problem, built.run_request)
-        with pytest.raises(BackendError, match="the account's refusal"):
-            native.timing_probe(_resumed(built))
-    finally:
-        native.close()
-    assert asked == [False, True]

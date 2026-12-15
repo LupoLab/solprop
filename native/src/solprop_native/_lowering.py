@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 import numpy.typing as npt
@@ -29,6 +29,7 @@ from solprop.backends.memory import (
     z_table_slots,
 )
 from solprop.backends.node_chunk import general_planned_chunk, plan_node_chunk
+from solprop.backends.records import NO_ABSORBED_ENERGY_RECORD, absorbed_energy_record
 from solprop.backends.session import Start
 from solprop.backends.spatial import (
     far_field_partials,
@@ -74,6 +75,7 @@ __all__ = [
     "_LowerPlan",
     "_ZTables",
     "_chord_tables",
+    "_crystal_account_restored",
     "_crystal_shared_refusals",
     "_edge_lines",
     "_flux_tables",
@@ -614,34 +616,79 @@ def _crystal_monitor_refusal(
 
 
 # -- the crystal route's absorbed-energy account --------------------------------------
-# What solprop-native refuses of the absorbed-energy account at a run's start, which a
-# session's start and a timing probe ask with their start's resume flag: a resumed
-# start that keeps it. The statistic itself, `absorbed_energy`, is one the route
+# What solprop-native reads of a start's absorbed-energy account record, as the
+# reference's workspace reads it (`solprop.backends.records.absorbed_energy_record`),
+# and what it refuses: a record the reference refuses, and a resumed start that keeps
+# the account with no record. The statistic itself, `absorbed_energy`, is one the route
 # evaluates (`ADMITTED_CRYSTAL_STATISTICS`).
+
+
+def _keeps_crystal_account(problem: PropagationProblem, request: RunRequest) -> bool:
+    """Return whether a run of `request` keeps the crystal route's account: on the
+    crystal route, its statistics hold ``absorbed_energy`` (the periodic rows are a
+    subset of them), as the workspace's start binds it."""
+    return (
+        isinstance(problem.route, CrystalRoute)
+        and "absorbed_energy" in request.observation.stats.names
+    )
 
 
 def _refuse_crystal_resume(
     problem: PropagationProblem, request: RunRequest, start: Start
 ) -> str | None:
-    """Return why the native crystal route refuses `request`'s absorbed-energy
-    account at `start`, or ``None``.
+    """Return why the native crystal route refuses the account record at `start`, or
+    ``None``.
 
-    ``None`` on another route, which keeps no such account. On the crystal route a
-    resumed start (``start.resume``) of a run that asks for ``absorbed_energy``: the
-    account is kept from the run's launch (SEP 8 section 6.6), every native start
-    loads and starts it at zero, and native restores no account a resumed file
-    records; the text names the backend that does.
+    ``None`` on another route, which keeps no such account. On the crystal route,
+    in the reference's words and order (SEP 8 section 6.6): a record in
+    ``start.ledgers`` that :func:`~solprop.backends.records.absorbed_energy_record`
+    refuses (written at an interpolated plane, incomplete or not finite), whether or
+    not the run keeps the account; then a resumed start (``start.resume``) of a run
+    that keeps it, with no record (``NO_ABSORBED_ENERGY_RECORD``).
     """
     if not isinstance(problem.route, CrystalRoute):
         return None
-    if start.resume and "absorbed_energy" in request.observation.stats.names:
-        return (
-            "solprop-native's crystal route does not resume a run that keeps "
-            "absorbed_energy (resume = True): the account is kept from the run's "
-            "launch, and native restores none; numpy_ref continues the account a "
-            "resumed file records: resume with backend='numpy_ref'"
-        )
+    ledgers = start.ledgers or {}
+    if "absorbed_energy" in ledgers:
+        try:
+            absorbed_energy_record(
+                cast("Mapping[str, object]", ledgers["absorbed_energy"])
+            )
+        except BackendError as error:
+            return str(error)
+    elif start.resume and _keeps_crystal_account(problem, request):
+        return NO_ABSORBED_ENERGY_RECORD
     return None
+
+
+def _crystal_account_restored(
+    problem: PropagationProblem, request: RunRequest, start: Start
+) -> dict[str, object] | None:
+    """Return the account record a native start continues (``RunStart.
+    crystal_account``), or ``None``.
+
+    A resumed start (``start.resume``) of a run that keeps the account continues the
+    record its ledgers carry (:func:`_refuse_crystal_resume` has passed it): its
+    three energies and its start powers as recorded, not recomputed. Any other start
+    drops a record it carries, as the reference does: a fresh start's account begins
+    at zero, and a run that keeps no account has none to continue.
+    """
+    ledgers = start.ledgers or {}
+    if (
+        not start.resume
+        or "absorbed_energy" not in ledgers
+        or not _keeps_crystal_account(problem, request)
+    ):
+        return None
+    node_collar, temporal, mask_after_split, start_powers = absorbed_energy_record(
+        cast("Mapping[str, object]", ledgers["absorbed_energy"])
+    )
+    return {
+        "node_collar": node_collar,
+        "temporal": temporal,
+        "mask_after_split": mask_after_split,
+        "start_powers": list(start_powers),
+    }
 
 
 def _lower_crystal(problem: PropagationProblem, lowered: _core.Problem) -> None:

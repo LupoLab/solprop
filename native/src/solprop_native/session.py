@@ -146,7 +146,11 @@ from solprop.translate.routes import crystal_tables_of, route_name
 
 from . import _core, _counters, _transverse, _watch
 from ._load import Loaded, lattice_record
-from ._lowering import _refuse_crystal_resume, crystal_refusal
+from ._lowering import (
+    _crystal_account_restored,
+    _refuse_crystal_resume,
+    crystal_refusal,
+)
 from ._march import (
     _BUDGET,
     _DIVERGED,
@@ -700,7 +704,8 @@ class NativeSession:
 
         - Returns: the run's records, its field and noise, the march's state at the
           start, a resumed history's rows, the statistics plans, the monitor's launch
-          readings and the monitor's weights and edge tables (``RunStart``).
+          readings, the monitor's weights and edge tables, and the crystal route's
+          account record a resumed start continues (``RunStart``).
         """
         driver = self._driver(backend)
         integrator = self._stepper.integrator
@@ -779,6 +784,11 @@ class NativeSession:
             else driver._edge_binding(monitor.transverse),
             "lattice": lattice_record(
                 self._request.lattice, self._request.profile_path
+            ),
+            # The account a resumed crystal run continues, handed to the state between
+            # the start's bind of the account and its load (SEP 8 section 6.6).
+            "crystal_account": _crystal_account_restored(
+                self._problem, self._request, start
             ),
         }
 

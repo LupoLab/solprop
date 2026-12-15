@@ -30,7 +30,6 @@ import functools
 import logging
 import math
 from collections.abc import Callable, Mapping, Sequence
-from typing import cast
 
 import numpy as np
 from jaxtyping import Complex, Float
@@ -81,6 +80,7 @@ from solprop.backends.numpy_ref.passes.stepping import (
 from solprop.backends.numpy_ref.planes import IndexPlanes
 from solprop.backends.numpy_ref.source import StageSource
 from solprop.backends.numpy_ref.statistics import ReferenceStatistics
+from solprop.backends.records import NO_ABSORBED_ENERGY_RECORD, absorbed_energy_record
 from solprop.backends.spatial import (
     holds_launch,
     slab_columns,
@@ -156,16 +156,6 @@ class AbsorbedLedger:
     temporal: float = 0.0
     mask_after_split: float = 0.0
     start_powers: tuple[float, float] = (0.0, 0.0)
-
-
-def _ledger_values(ledger: AbsorbedLedger) -> tuple[float, ...]:
-    """Return every number an absorbed-energy account holds."""
-    return (
-        ledger.node_collar,
-        ledger.temporal,
-        ledger.mask_after_split,
-        *ledger.start_powers,
-    )
 
 
 class NumpyWorkspace:
@@ -424,12 +414,7 @@ class NumpyWorkspace:
         if self._ledger is not None and resume and restored is None:
             # The account is kept from a run's launch; a resumed start would restart
             # it at zero and report the resumed leg's removal as the run's.
-            msg = (
-                "absorbed_energy is accounted from a run's launch (SEP 8 section 6.6), "
-                "and the resumed file records no account at its last plane: it was "
-                "written before the account was recorded; rerun from the launch (a "
-                "crystal run cannot start from a saved plane)"
-            )
+            msg = NO_ABSORBED_ENERGY_RECORD
             raise BackendError(msg)
         self._state = self.mask(values)
         if self._ledger is not None:
@@ -906,29 +891,9 @@ class NumpyWorkspace:
             If the record was written at an interpolated plane, where the account is
             not one a step committed, or an entry is missing or not finite.
         """
-        if record.get("interpolated") is not False:
-            msg = (
-                "absorbed_energy cannot continue from a plane interpolated inside a "
-                "step: the account there is the step's start plus a trapezoid to the "
-                "plane, not one a step committed (SEP 8 section 6.6); rerun from the "
-                "launch with planes the steps land on"
-            )
-            raise BackendError(msg)
-        try:
-            powers = cast("Sequence[float]", record["start_powers"])
-            ledger = AbsorbedLedger(
-                node_collar=float(cast("float", record["node_collar"])),
-                temporal=float(cast("float", record["temporal"])),
-                mask_after_split=float(cast("float", record["mask_after_split"])),
-                start_powers=(float(powers[0]), float(powers[1])),
-            )
-        except (KeyError, IndexError, TypeError, ValueError) as error:
-            msg = f"the absorbed-energy record {dict(record)!r} is incomplete: {error}"
-            raise BackendError(msg) from error
-        if not all(math.isfinite(value) for value in _ledger_values(ledger)):
-            msg = f"the absorbed-energy record {dict(record)!r} is not finite"
-            raise BackendError(msg)
-        self._restored = ledger
+        # The record's numbers in the account's order, validated where every backend
+        # reads them.
+        self._restored = AbsorbedLedger(*absorbed_energy_record(record))
 
     def committed(self) -> _State:
         """Return the committed state, refusing an unloaded workspace.

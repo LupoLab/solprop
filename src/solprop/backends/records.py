@@ -43,6 +43,7 @@ from jaxtyping import Float, UInt
 
 from solprop.backends.exponential import carrier_reference
 from solprop.backends.memory import low_storage_flows
+from solprop.exceptions import BackendError
 from solprop.monitor import (
     _FLOOR,  # the floor the monitor judges by
     FLOOR_MARGIN,
@@ -69,6 +70,7 @@ __all__ = [
     "ATTEMPT_CAPACITY",
     "CALL_ATTEMPTS",
     "CALL_SECONDS",
+    "NO_ABSORBED_ENERGY_RECORD",
     "PLANE_COLUMNS",
     "ROW_CAPACITY",
     "STATUSES",
@@ -86,6 +88,7 @@ __all__ = [
     "Resumption",
     "RunRecords",
     "RungeKuttaPolicy",
+    "absorbed_energy_record",
     "adams_policy",
     "collar_rests",
     "declared",
@@ -769,6 +772,75 @@ def _number(record: Mapping[str, object], name: str) -> float | None:
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
     return float(value)
+
+
+NO_ABSORBED_ENERGY_RECORD = (
+    "absorbed_energy is accounted from a run's launch (SEP 8 section 6.6), "
+    "and the resumed file records no account at its last plane: it was "
+    "written before the account was recorded; rerun from the launch (a "
+    "crystal run cannot start from a saved plane)"
+)
+"""Why a resumed run that keeps the crystal route's absorbed-energy account is refused
+when its start carries no account record: the account would start again at zero and
+report the resumed leg's removal as the run's."""
+
+
+def absorbed_energy_record(
+    record: Mapping[str, object],
+) -> tuple[float, float, float, tuple[float, float]]:
+    """Return the numbers of a resumed run's absorbed-energy account record.
+
+    The crystal route's account (SEP 8 section 6.6) leaves a run in its execution
+    record and comes back in a resumed start's ledgers; every backend that continues
+    it reads it here, with the same refusals.
+
+    Parameters
+    ----------
+    record : collections.abc.Mapping
+        ``node_collar``, ``temporal`` and ``mask_after_split``, J/m^2, J/m or J,
+        and ``start_powers``, two powers, J/m^3, J/m^2 or J/m; and
+        ``interpolated``, whether the record was written at a plane interpolated
+        inside a step.
+
+    Returns
+    -------
+    tuple
+        ``(node_collar, temporal, mask_after_split, start_powers)``, floats, the
+        powers a pair, node collar first.
+
+    Raises
+    ------
+    BackendError
+        If the record was written at an interpolated plane, where the account is
+        not one a step committed, or an entry is missing or not finite.
+    """
+    if record.get("interpolated") is not False:
+        msg = (
+            "absorbed_energy cannot continue from a plane interpolated inside a "
+            "step: the account there is the step's start plus a trapezoid to the "
+            "plane, not one a step committed (SEP 8 section 6.6); rerun from the "
+            "launch with planes the steps land on"
+        )
+        raise BackendError(msg)
+    try:
+        powers = cast("Sequence[float]", record["start_powers"])
+        numbers = (
+            float(cast("float", record["node_collar"])),
+            float(cast("float", record["temporal"])),
+            float(cast("float", record["mask_after_split"])),
+            (float(powers[0]), float(powers[1])),
+        )
+    except (KeyError, IndexError, TypeError, ValueError) as error:
+        msg = f"the absorbed-energy record {dict(record)!r} is incomplete: {error}"
+        raise BackendError(msg) from error
+    node_collar, temporal, mask_after_split, start_powers = numbers
+    if not all(
+        math.isfinite(value)
+        for value in (node_collar, temporal, mask_after_split, *start_powers)
+    ):
+        msg = f"the absorbed-energy record {dict(record)!r} is not finite"
+        raise BackendError(msg)
+    return numbers
 
 
 def resumption(record: Mapping[str, object] | None) -> Resumption:

@@ -118,7 +118,6 @@ from ._lowering import (
     _flux_tables,
     _lower,
     _LowerPlan,
-    _refuse_crystal_resume,
     _section_tables,
     _ZTables,
 )
@@ -939,10 +938,12 @@ class NativeBackend:
 
         The start's field, noise, position and resume flag are loaded as a session
         loads them (`_load`); its method history, ledgers and monitor continuation are
-        not read. A Runge-Kutta trial leaves the loaded state alone; the low-storage
-        march's step advances the discarded registers in place, so a backend probed so
-        is closed afterwards (solprop SEP 52 section 5.5). The probe holds the
-        workspace until the backend's next run or probe.
+        not read, so no crystal account record is continued: an account the workspace
+        keeps starts again at the probe's load (the callers probe from the entrance).
+        A Runge-Kutta trial leaves the loaded state alone; the low-storage march's step
+        advances the discarded registers in place, so a backend probed so is closed
+        afterwards (solprop SEP 52 section 5.5). The probe holds the workspace until
+        the backend's next run or probe.
 
         Parameters
         ----------
@@ -953,15 +954,7 @@ class NativeBackend:
         -------
         solprop.backends.protocol.TimingProbe
             The probe (:class:`solprop_native._probe.NativeProbe`).
-
-        Raises
-        ------
-        solprop.exceptions.BackendError
-            If the crystal route's absorbed-energy account refuses the start.
         """
-        refused = _refuse_crystal_resume(self._problem, self._request, start)
-        if refused is not None:
-            raise BackendError(refused)
         loaded = self._load(
             np.asarray(start.take_field()),
             start.noise,

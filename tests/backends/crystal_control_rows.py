@@ -90,7 +90,7 @@ from solprop.stepper.schedule import StepTargets, landing
 from solprop.translate.crystal_assembly import assemble_crystal
 from solprop.translate.problem import validate_run
 from solprop.translate.routes import CrystalKind
-from solprop.translate.run_request import describe_run
+from solprop.translate.run_request import RunRequest, describe_run
 
 # --- the weighted rows ----------------------------------------------------------------
 
@@ -429,15 +429,33 @@ def planes_run(
 
     A resumed start's run is asked for the planes after its own (``start_plane``).
     """
+    backend = parity_ladder._backend(backend_class, built, _request(built, start))  # pyright: ignore[reportPrivateUsage]
+    try:
+        return planes_run_on(backend, built, start)
+    finally:
+        backend.close()
+
+
+def _request(built: Built, start: Start | None) -> RunRequest:
+    """Return the row's request from `start`: the planes after its own."""
     request = built.run_request
     if start is not None:
         request = request.for_run(start_plane=start.plane_index)
+    return request
+
+
+def planes_run_on(backend: Any, built: Built, start: Start | None = None) -> PlaneRun:
+    """Return a run of the row from `start` (the entrance) on `backend`, an instance.
+
+    As :func:`planes_run`, on a backend the caller built and closes, so that a run
+    can follow another run or a timing probe on it: the crystal statistics are bound
+    again first (``mask_warning=None``), since each session forgets the binding at
+    its close.
+    """
+    request = _request(built, start)
+    backend.bind_crystal_statistics(mask_warning=None)
     records = Records()
-    backend = parity_ladder._backend(backend_class, built, request)  # pyright: ignore[reportPrivateUsage]
-    try:
-        result = run(backend, built.problem, request, start, between=records)
-    finally:
-        backend.close()
+    result = run(backend, built.problem, request, start, between=records)
     observed = [
         (event, plane_field, record["absorbed_energy"])
         for (event, plane_field), (_, record) in zip(

@@ -39,11 +39,11 @@ from backends.crystal_cases import (
     make_envelope_crystal_problem,
 )
 from parity_ladder import Built, Row
-from sessions.runs import load_native, native_trial, pin_plans, run
+from sessions.runs import Records, load_native, native_trial, pin_plans, run
 from solprop import fourier
 from solprop.backends.node_chunk import plan_node_chunk
 from solprop.backends.numpy_ref.crystal_pass import CrystalPass
-from solprop.backends.records import run_records
+from solprop.backends.records import NO_ABSORBED_ENERGY_RECORD, run_records
 from solprop.backends.session import Start
 from solprop.boundaries import absorber
 from solprop.constants import EPS0, C
@@ -1750,20 +1750,28 @@ def test_each_refusal_is_one_function_native_lacks_low_storage():
     assert crystal_routes._native_lacks_low_storage(SimulationSettings()) is None  # pyright: ignore[reportPrivateUsage]
 
 
-# The session and the timing probe: a resumed start that keeps the account.
+# The session: a resumed start that keeps the account with no record, and a record
+# the reference refuses.
 def test_each_refusal_is_one_function_refuse_crystal_resume():
     problem, request, _ = _kind("line")
     asked = _observation(request, stats=StatsSpec(names=("absorbed_energy",)))
     fresh = Start.entrance(problem)
     resumed = dataclasses.replace(Start.entrance(problem), resume=True)
     assert lowering._refuse_crystal_resume(problem, asked, resumed) == (  # pyright: ignore[reportPrivateUsage]
-        "solprop-native's crystal route does not resume a run that keeps "
-        "absorbed_energy (resume = True): the account is kept from the run's "
-        "launch, and native restores none; numpy_ref continues the account a "
-        "resumed file records: resume with backend='numpy_ref'"
+        NO_ABSORBED_ENERGY_RECORD
     )
     assert lowering._refuse_crystal_resume(problem, asked, fresh) is None  # pyright: ignore[reportPrivateUsage]
     assert lowering._refuse_crystal_resume(problem, request, resumed) is None  # pyright: ignore[reportPrivateUsage]
+    interpolated = dataclasses.replace(
+        resumed, ledgers={"absorbed_energy": {**_RECORD, "interpolated": True}}
+    )
+    refused = lowering._refuse_crystal_resume(problem, asked, interpolated)  # pyright: ignore[reportPrivateUsage]
+    assert refused is not None
+    assert refused.startswith("absorbed_energy cannot continue from a plane")
+    carried = dataclasses.replace(
+        resumed, ledgers={"absorbed_energy": {**_RECORD, "interpolated": False}}
+    )
+    assert lowering._refuse_crystal_resume(problem, asked, carried) is None  # pyright: ignore[reportPrivateUsage]
 
 
 # -- below the refusals ---------------------------------------------------------------
@@ -1875,8 +1883,8 @@ def test_the_start_s_account_record_crosses_by_its_table():
 
 
 def test_a_start_without_a_record_restores_nothing():
-    """A start that keeps the account and carries no record never reaches the
-    restore, which is not built and would refuse: the run completes."""
+    """A start that keeps the account and carries no record runs to the end, its
+    account from zero at the launch."""
     problem, request = make_crystal_problem("line")
     asked = request.for_run(stats=StatsSpec(names=("absorbed_energy",)))
     native = NativeBackend(problem, asked)
@@ -1890,9 +1898,10 @@ def test_a_start_without_a_record_restores_nothing():
         assert np.all(np.isfinite(np.asarray(one.stats["absorbed_energy"])))
 
 
-def test_a_start_with_a_record_reaches_the_restore(monkeypatch):
+def test_a_start_with_a_record_continues_it(monkeypatch):
     """A start that carries a record hands it to the state between the account's bind
-    and the load, where the restore, not built, refuses by name."""
+    and the load, whose launch continues it: the account at the start's own plane is
+    the record, every number to the bit, its start powers included."""
     problem, request = make_crystal_problem("line")
     asked = request.for_run(stats=StatsSpec(names=("absorbed_energy",)))
     prepare = native_session.NativeSession._prepare  # pyright: ignore[reportPrivateUsage]
@@ -1901,14 +1910,12 @@ def test_a_start_with_a_record_reaches_the_restore(monkeypatch):
         return {**prepare(self, driver, start), "crystal_account": _RECORD}
 
     monkeypatch.setattr(native_session.NativeSession, "_prepare", carrying)
+    records = Records()
     native = NativeBackend(problem, asked)
     try:
         native.bind_crystal_statistics(mask_warning=None)
-        with pytest.raises(
-            RuntimeError,
-            match=r"^the restore of the crystal's absorbed-energy account is not "
-            r"built$",
-        ):
-            run(native, problem, asked)
+        run(native, problem, asked, between=records)
     finally:
         native.close()
+    first = records.taken[0][1]["absorbed_energy"]
+    assert {key: first[key] for key in _RECORD} == _RECORD
