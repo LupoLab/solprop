@@ -302,8 +302,7 @@ void GeneralWorkspace::adams_upload_divisor(const std::vector<double>& divisor) 
   // A threaded reduction in whatever order measures fastest (solprop SEP 25).
   launch::parallel_reduce(
       "solprop_native.adams.magnitude",
-      Kokkos::RangePolicy<ExecutionSpace>(execution_space_, 0,
-                                          problem_.n_columns() * n),
+      WideRangePolicy(execution_space_, 0, problem_.n_columns() * n),
       KOKKOS_LAMBDA(const std::size_t item, double& update) {
         const auto index = item % n;
         if (in_norm(index) != 0)
@@ -439,8 +438,7 @@ GeneralWorkspace::adams_fused_trial(const double dz, const AdamsWeights& weights
                                  .n = n};
   return adams_norms(
       "solprop_native.adams.defect_norms",
-      Kokkos::RangePolicy<ExecutionSpace>(execution_space_, 0, columns * n), reducer,
-      weights.n_rows);
+      WideRangePolicy(execution_space_, 0, columns * n), reducer, weights.n_rows);
 }
 
 void GeneralWorkspace::adams_fused_accept(const double dz, const AdamsWeights& keep,
@@ -3162,7 +3160,7 @@ void GeneralWorkspace::adams_exponential_accept(const double dz, const std::size
   const std::size_t blocks = (n + adams_block - 1) / adams_block;
   launch::parallel_for(
       "solprop_native.adams.exponential_accept",
-      Kokkos::RangePolicy<ExecutionSpace>(adams_copy_space_, 0, columns * blocks),
+      WideRangePolicy(adams_copy_space_, 0, columns * blocks),
       KOKKOS_LAMBDA(const std::size_t task) {
         const auto column = task / blocks;
         const auto first = (task % blocks) * adams_block;

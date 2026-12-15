@@ -436,7 +436,7 @@ void GeneralWorkspace::separable_volume_core(const std::size_t stage) {
   const auto n_t = problem_.dims.n_t;
   launch::parallel_for(
       "solprop_native.free.volume_kerr",
-      Kokkos::RangePolicy<ExecutionSpace>(execution_space_, 0, scratch.size()),
+      WideRangePolicy(execution_space_, 0, scratch.size()),
       KOKKOS_LAMBDA(const std::size_t item) {
         const std::size_t time = time_fastest ? item % n_t : item / plane;
         Complex& cell = scratch.data()[item];

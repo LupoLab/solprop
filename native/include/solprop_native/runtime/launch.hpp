@@ -85,6 +85,15 @@ template <typename Functor, typename Policy>
           Space, Kokkos::LaunchBounds<256, 1>,
           Kokkos::Experimental::WorkItemProperty::HintLightWeight_t>(
           policy.space(), policy.begin(), policy.end());
+    // The same bounds for a range over a whole state (`WideRangePolicy`).
+    else if constexpr (std::is_same_v<Policy,
+                                      Kokkos::RangePolicy<
+                                          Space, Kokkos::IndexType<std::int64_t>>> &&
+                       sizeof(Functor) <= argument_functor_limit)
+      return Kokkos::RangePolicy<
+          Space, Kokkos::IndexType<std::int64_t>, Kokkos::LaunchBounds<256, 1>,
+          Kokkos::Experimental::WorkItemProperty::HintLightWeight_t>(
+          policy.space(), policy.begin(), policy.end());
     else
       return policy;
   } else {
