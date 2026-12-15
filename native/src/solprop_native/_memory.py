@@ -7,10 +7,11 @@
 Before a crystal problem's workspace is built on a device, ``NativeBackend`` asks
 ``crystal_device_refusal`` whether the views its march holds there fit in what the
 device has free now. The bytes are those of solprop's construction check for native
-(``solprop.crystal.construction_memory``): the march (a Runge-Kutta pair's stages
-and eight state volumes, or the low-storage march's four and the propagator volumes
-it holds), the pass's scratch and its tables per sample, and per node of the chunk
-the pass's buffers and the monitor's rows. A lower bound of the workspace's ledger
+(``solprop.crystal.construction_memory``, given the chunk, which it counts): the
+march (a Runge-Kutta pair's stages and eight state volumes, or the low-storage
+march's four and the propagator volumes it holds), the pass's scratch, its tables
+and its column mask per sample, and per node of the chunk the pass's buffers and the
+monitor's rows. A lower bound of the workspace's ledger
 rows, not their sum: the scratch's alignment padding, the tables' window, crop and
 gaps, the monitor's power and weights, the transforms' plans and the statistics'
 views are left out, so the check never refuses a run that would fit. The device's
@@ -24,9 +25,6 @@ from solprop.crystal import construction_memory
 from solprop.translate.problem import PropagationProblem
 
 __all__ = ["crystal_device_bytes", "crystal_device_refusal"]
-
-_NODE_ROWS = frozenset({"one node of buffers", "one node of monitor rows"})
-"""The construction check's rows that each node of the chunk holds once."""
 
 
 def crystal_device_bytes(
@@ -60,10 +58,11 @@ def crystal_device_bytes(
     Returns
     -------
     int
-        The construction check's native rows on a host build, its node rows taken
-        `node_chunk` times: 576 B per sample under a seven-stage pair, 224 B under
+        The sum of the construction check's native rows on a host build at
+        `node_chunk` nodes: 578 B per sample under a seven-stage pair, 226 B under
         the low-storage march and 32 B more per propagator volume, and the node
-        rows.
+        rows of the chunk. The run record's axial wavenumbers are the host's, and
+        not among them.
     """
     n_modes, _, n_omega = problem.shape
     memory = construction_memory(
@@ -74,10 +73,9 @@ def crystal_device_bytes(
         n_t=problem.grids.n_t,
         n_to=problem.grids.n_to,
         propagators=propagators,
+        node_chunk=node_chunk,
     )
-    return sum(
-        node_chunk * size if name in _NODE_ROWS else size for name, size in memory.run
-    )
+    return sum(size for _, size in memory.run)
 
 
 def _march_text(integrator: object | None, propagators: int) -> str:
@@ -133,9 +131,9 @@ def crystal_device_refusal(
     return (
         f"the crystal run would hold at least {needed} B ({needed / 2**20:.2f} MiB) "
         f"on the device, more than the {free} B ({free / 2**20:.2f} MiB) it has free "
-        f"now: its {march}, scratch and tables on {n_modes} columns x {n_omega} "
-        f"frequency bins and its pass's buffers and monitor rows on a chunk of "
-        f"{node_chunk} nodes, a lower bound that leaves out alignment, plans and "
-        "statistics; use fewer transverse columns or frequency bins, or give "
+        f"now: its {march}, scratch, tables and column mask on {n_modes} columns x "
+        f"{n_omega} frequency bins and its pass's buffers and monitor rows on a "
+        f"chunk of {node_chunk} nodes, a lower bound that leaves out alignment, "
+        "plans and statistics; use fewer transverse columns or frequency bins, or give "
         "backend='numpy_ref'"
     )

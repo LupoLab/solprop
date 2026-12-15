@@ -44,7 +44,6 @@ from driver.test_resume import CrashError, Interrupt
 from sessions.executors import IDENTITY
 from sessions.runs import final_field
 from solprop import fourier
-from solprop.backends.node_chunk import crystal_node_bytes
 from solprop.backends.numpy_ref.backend import NumpyRefBackend
 from solprop.backends.session import statistics_unavailable
 from solprop.boundaries import absorber
@@ -518,27 +517,34 @@ def test_assigned_settings_on_an_envelope_grid():
 
 
 def test_memory_check_counts_the_envelope_buffers(monkeypatch):
-    # The bound on an envelope grid is the field formula's rows, numpy_ref's
-    # seven-stage march among them, plus one node of the pass's chunk of its kind and
-    # the n_to complex carrier: refused one byte below it, admitted at it; the report
-    # prints the same figure.
+    # The bound on an envelope grid is the per-sample rows, numpy_ref's seven-stage
+    # march among them, plus the pass's node buffers at its chunk (the plane wave's
+    # one node), twelve complex fine signals, and the n_to complex carrier: refused
+    # one byte below it, admitted at it; the report prints the same figure.
     moved = moved_grid(REQUESTED)
     rows = construction_memory(
         n_columns=1, n_omega=moved.n_omega, integrator=RungeKutta()
     ).bound
-    extra = crystal_node_bytes(moved.n_to, "envelope") + 16 * moved.n_to
-    assert extra > crystal_node_bytes(moved.n_to) > 0
+    extra = 12 * 16 * moved.n_to + 16 * moved.n_to
     expected = rows + extra
+    assert expected == (
+        construction_memory(
+            n_columns=1,
+            n_omega=moved.n_omega,
+            integrator=RungeKutta(),
+            n_t=moved.n_t,
+            n_to=moved.n_to,
+            kind="envelope",
+        ).bound
+    )
     monkeypatch.setattr(crystal_route, "_memory_limit", lambda: expected - 1)
     with pytest.raises(DriverError, match=rf"\({expected} B\)") as refused:
         _envelope()
     text = str(refused.value)
     assert f"n_to = {moved.n_to}" in text
     assert "a smaller ffac, as far as the temporal rules admit" in text
-    # One node of the pass is counted here, so the bound leaves out those beyond it.
-    assert "the rest by the backend's march and the pass." in text
-    assert "the node buffers beyond one node" in text
-    assert "the pass's node buffers" not in text
+    assert "the rest by the backend's march and the run's record." in text
+    assert "on the envelope grid the pass's node buffers and the carrier" in text
     monkeypatch.setattr(crystal_route, "_memory_limit", lambda: expected)
     simulation = _envelope()
     spec = simulation.crystal
@@ -564,7 +570,11 @@ def test_field_grid_construction_unchanged(monkeypatch):
     assert simulation.settings.boundary_check == DEFAULT_BOUNDARY_CHECK
     assert simulation._boundary_monitor() is not None  # pyright: ignore[reportPrivateUsage]
     rows = construction_memory(
-        n_columns=1, n_omega=FIELD.n_omega, integrator=RungeKutta()
+        n_columns=1,
+        n_omega=FIELD.n_omega,
+        integrator=RungeKutta(),
+        n_t=FIELD.n_t,
+        n_to=FIELD.n_to,
     ).bound
     monkeypatch.setattr(crystal_route, "_memory_limit", lambda: rows)
     assert _envelope(grid=FIELD).crystal is not None
@@ -572,9 +582,9 @@ def test_field_grid_construction_unchanged(monkeypatch):
     with pytest.raises(DriverError, match=rf"\({rows} B\)") as refused:
         _envelope(grid=FIELD)
     assert str(refused.value).endswith(
-        "lower bound (it leaves out the transients, the pass's node buffers, the "
-        "transforms' plans and the statistics): use fewer transverse columns or "
-        "frequency bins"
+        "lower bound (it leaves out the transients, the transforms' plans, the "
+        "statistics and the fields the output keeps): use fewer transverse columns "
+        "or frequency bins"
     )
 
 

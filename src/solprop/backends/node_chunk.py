@@ -73,6 +73,7 @@ __all__ = [
     "ChunkSource",
     "NodeChunkPlan",
     "crystal_node_bytes",
+    "crystal_planned_chunk",
     "default_node_budget",
     "dispersive_node_buffers",
     "general_dispersive_buffers",
@@ -388,14 +389,15 @@ def _host_chunk(problem: PropagationProblem, budget: int) -> int:
     if crystal_tables_of(problem.route) is not None:
         # The crystal pass's own buffers, three components wide; the route admits no
         # response with buffers of its own.
-        per_node = crystal_node_bytes(n_to, problem.grid_kind)
-        if budget < per_node:
+        chunk = _crystal_chunk(transform.n_nodes, n_to, problem.grid_kind, budget)
+        if chunk is None:
+            per_node = crystal_node_bytes(n_to, problem.grid_kind)
             msg = (
                 f"the {route_name(problem.route)} route's node_budget of {budget} B "
                 f"cannot hold one node's fine-grid buffers, {per_node} B"
             )
             raise BackendError(msg)
-        return _balanced_chunk(min(transform.n_nodes, budget // per_node), transform)
+        return chunk
     responses = problem.responses
     chunk = _base_chunk(transform, n_pol, n_to, budget)
     if responses.envelope_plasma is not None:
@@ -404,6 +406,79 @@ def _host_chunk(problem: PropagationProblem, budget: int) -> int:
     chunk = _dispersive_chunk(chunk, transform, responses, n_pol, n_to, budget)
     chunk = _held_current_chunk(chunk, transform, responses, n_pol, n_to, budget)
     return _balanced_chunk(chunk, transform)
+
+
+def crystal_planned_chunk(
+    n_nodes: int,
+    n_to: int,
+    kind: GridKind = "field",
+    options: ExecutionOptions | None = None,
+    *,
+    spatial: bool = True,
+) -> int | None:
+    """Return the crystal route's host chunk from the grid's counts, before translation.
+
+    The chunk :func:`plan_node_chunk` plans for a crystal problem of these counts,
+    without the problem: the crystal route's nodes are its transverse columns, its
+    transforms (a plane wave, a line or a Cartesian plane) group them in rows of
+    one, and its pass admits no response with buffers of its own, so the plan
+    depends on the counts and the options alone. The driver's memory check counts
+    native's node rows at this chunk before it translates anything.
+
+    Parameters
+    ----------
+    n_nodes : int
+        The transform's nodes, the transverse columns: 1 on the plane wave, ``n_x``
+        on a line, ``n_x * n_y`` on a Cartesian plane.
+    n_to : int
+        Samples of the fine time grid, positive.
+    kind : {'field', 'envelope'}, optional
+        The grid's kind, as :func:`crystal_node_bytes` takes it.
+    options : solprop.backends.session.ExecutionOptions or None, optional
+        The run's execution options; ``None`` for the defaults.
+    spatial : bool, optional
+        Whether the transform is a free-space one (a line or a Cartesian plane),
+        whose default budget is :data:`DEFAULT_SPATIAL_NODE_BUDGET`; the plane
+        wave's is :data:`DEFAULT_NODE_BUDGET`.
+
+    Returns
+    -------
+    int or None
+        The chunk, between 1 and `n_nodes`: a forced chunk bounded by the node
+        count, otherwise the most nodes the budget holds, spread evenly over the
+        passes they need. ``None`` where the budget cannot hold one node, which
+        :func:`plan_node_chunk` refuses.
+
+    Examples
+    --------
+    >>> from solprop.backends.node_chunk import crystal_planned_chunk
+    >>> crystal_planned_chunk(4096, 4096)  # two passes of the default 1 GiB
+    2048
+    >>> crystal_planned_chunk(64, 512)
+    64
+    """
+    options = ExecutionOptions() if options is None else options
+    requested = options.chunk
+    if requested is not None:
+        return min(requested, n_nodes)
+    budget = options.budget
+    if budget is None:
+        budget = DEFAULT_SPATIAL_NODE_BUDGET if spatial else DEFAULT_NODE_BUDGET
+    return _crystal_chunk(n_nodes, n_to, kind, budget)
+
+
+def _crystal_chunk(n_nodes: int, n_to: int, kind: GridKind, budget: int) -> int | None:
+    """Return the crystal pass's chunk within `budget`, or ``None`` below one node.
+
+    The most nodes of :func:`crystal_node_bytes` the budget holds, spread evenly over
+    the passes they need (:func:`_balanced_chunk` on a transform whose rows are one
+    node, as every crystal transform's are).
+    """
+    per_node = crystal_node_bytes(n_to, kind)
+    if budget < per_node:
+        return None
+    chunk = min(n_nodes, budget // per_node)
+    return chunk if chunk >= n_nodes else _even_chunk(n_nodes, chunk)
 
 
 def _base_chunk(transform: Transform, n_pol: int, n_to: int, budget: int) -> int:

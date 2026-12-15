@@ -1083,21 +1083,28 @@ def test_report_is_a_frozen_dataclass():
 
 def test_report_states_the_memory_bound_and_the_limit(monkeypatch):
     # One row: the lower bound on what the run holds (construction_memory's bound
-    # for the run's backend and integrator, numpy_ref under DOPRI5: 609 B per sample,
-    # 4.79 MiB on the 64-sample line) and the machine's limit, patched to a value of
-    # the test (3 GiB + 5 MiB, so that it prints as "3 GiB" and not as the bound).
+    # for the run's backend and integrator, numpy_ref under DOPRI5: 625 B per sample
+    # and its pass's node buffers at the line's chunk of 64 nodes, 7.92 MiB on the
+    # 64-column line) and the machine's limit, patched to a value of the test (3 GiB
+    # + 5 MiB, so that it prints as "3 GiB" and not as the bound).
     given = 3 * 2**30 + 5 * 2**20
     monkeypatch.setattr(crystal_route, "_memory_limit", lambda: given)
     report = _line().crystal_report()
     memory = construction_memory(
-        n_columns=64, n_omega=GRID.n_omega, integrator=RungeKutta()
+        n_columns=64,
+        n_omega=GRID.n_omega,
+        integrator=RungeKutta(),
+        n_t=GRID.n_t,
+        n_to=GRID.n_to,
+        node_chunk=64,
     )
-    assert report.memory == memory.bound == 609 * 64 * GRID.n_omega
+    signals = 64 * 12 * 8 * GRID.n_to
+    assert report.memory == memory.bound == 625 * 64 * GRID.n_omega + signals
     assert report.memory_limit == given
     text = " ".join(str(report).split())
     row = re.search(r"memory: holds at least (\S+ \S+) \(limit (\S+ \S+)\)", text)
     assert row is not None, text
-    assert row.group(1) == "4.79 MiB"
+    assert row.group(1) == "7.92 MiB"
     assert row.group(2) == memory_size(given) == "3 GiB"
     assert report.memory_device_march is None
 
@@ -1127,9 +1134,10 @@ def test_on_a_device_build_the_memory_row_names_the_march_the_device_holds(
     monkeypatch, integrator, mode, march
 ):
     # A device build, injected: the row's bound is the host's alone, the translated
-    # rows, and the row names the march the device holds in the words of the
-    # backend's device check (a device recomputes the flows under "auto"; an
-    # integrator left unnamed is the route's DOPRI5).
+    # rows and the record's axial wavenumbers, 289 B per sample, and the row names
+    # the march the device holds in the words of the backend's device check (a
+    # device recomputes the flows under "auto"; an integrator left unnamed is the
+    # route's DOPRI5).
     simulation = _line()
     monkeypatch.setattr(crystal_route, "_device_build", lambda name: name == "native")
     simulation.settings = dataclasses.replace(
@@ -1140,8 +1148,10 @@ def test_on_a_device_build_the_memory_row_names_the_march_the_device_holds(
     )
     report = simulation.crystal_report()
     assert report.memory_device_march == march
-    translated = construction_memory(n_columns=64, n_omega=GRID.n_omega)
-    assert report.memory == translated.total
+    host = construction_memory(
+        n_columns=64, n_omega=GRID.n_omega, backend="native", device=True
+    )
+    assert report.memory == host.bound == 289 * 64 * GRID.n_omega
     text = " ".join(str(report).split())
     assert f"on the host; its {march} is in the device's memory, which" in text
 

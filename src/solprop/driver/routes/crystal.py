@@ -34,7 +34,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, cast
 import numpy as np
 
 from solprop._display import Displayed, engineering, line
-from solprop.backends.node_chunk import crystal_node_bytes
+from solprop.backends.node_chunk import crystal_planned_chunk
 from solprop.backends.registry import device_build as _device_build
 from solprop.boundaries import MIN_COLLAR_SAMPLES, Absorber, SpatialAbsorber
 from solprop.boundaries import absorber as default_absorber
@@ -982,9 +982,12 @@ class CrystalReport(Displayed):
         and the grid's rounding share.
     memory : int
         The lower bound on what the run holds at one time, bytes
-        (:func:`~solprop.crystal.memory.construction_memory`), for the simulation's
-        present settings: construction checked it against `memory_limit`, and so
-        does every assignment of settings after it.
+        (:func:`~solprop.crystal.memory.construction_memory`'s ``bound``), for the
+        simulation's present settings: the translated rows, the backend's march with
+        its pass's node rows at the chunk it will take, and the run record's axial
+        wavenumbers. Construction checked it against `memory_limit`, and so does
+        every assignment of settings after it. The fields the output keeps are not
+        in it.
     memory_limit : int or None
         The machine's memory limit construction read and checked against, bytes
         (:func:`~solprop.driver.executors.pool.memory_limit`), not read again for
@@ -996,7 +999,9 @@ class CrystalReport(Displayed):
     memory_device_march : str or None
         On a device build running native, the march the device holds, named as the
         backend's device check names it (for example ``"low-storage march with no
-        propagator table"``): `memory` is then the host's part alone. A CUDA
+        propagator table"``): `memory` is then the host's part alone, and the
+        device's check counts the march, its column mask and its node rows at the
+        chunk it chooses. A CUDA
         build runs that march; any other device build (HIP) refuses the run by
         name when it starts. ``None`` on the host.
     kerr_chi3 : float or None
@@ -1362,28 +1367,19 @@ def _read_limit() -> tuple[int | None, str]:
     return limit, ""
 
 
-def _envelope_bytes(grid: TimeGrid) -> int:
-    """Return what an envelope grid's pass holds beside the per-sample rows, bytes.
-
-    One node of the pass's chunk on the fine time grid, of its kind
-    (:func:`~solprop.backends.node_chunk.crystal_node_bytes`), and the tables' carrier,
-    ``n_to`` complex128: a chunk holds at least one node, and the carrier is held
-    whole. Zero on a field grid, whose bound is the rows' alone.
-    """
-    if not isinstance(grid, EnvelopeGrid):
-        return 0
-    return crystal_node_bytes(grid.n_to, "envelope") + 16 * grid.n_to
-
-
 def _construction_memory(
     space: PlaneWaveGrid | FreeGrid, grid: TimeGrid, settings: SimulationSettings
 ) -> ConstructionMemory:
     """Return :func:`~solprop.crystal.memory.construction_memory` for a run's settings.
 
-    Its backend and integrator, and whether that backend runs on an accelerator in
-    this installation, from the build's facts (never from a free-memory figure).
+    Its backend and integrator, whether that backend runs on an accelerator in
+    this installation, from the build's facts (never from a free-memory figure),
+    and the node chunk its pass will take (:func:`_node_chunk`).
     """
     device = _device_build(settings.backend)
+    kind: Literal["field", "envelope"] = (
+        "envelope" if isinstance(grid, EnvelopeGrid) else "field"
+    )
     return construction_memory(
         n_columns=space.n_columns,
         n_omega=grid.n_omega,
@@ -1393,7 +1389,33 @@ def _construction_memory(
         n_t=grid.n_t,
         n_to=grid.n_to,
         propagators=_native_flows(settings, device=device),
+        node_chunk=_node_chunk(space, grid, settings, kind),
+        kind=kind,
     )
+
+
+def _node_chunk(
+    space: PlaneWaveGrid | FreeGrid,
+    grid: TimeGrid,
+    settings: SimulationSettings,
+    kind: Literal["field", "envelope"],
+) -> int:
+    """Return the node chunk the run's pass will take on the host, before translation.
+
+    The host plan from the grid's counts and the settings' execution options
+    (:func:`~solprop.backends.node_chunk.crystal_planned_chunk`), the chunk either
+    backend takes on the host. 1 where the budget cannot hold one node, which the
+    backend refuses itself. Native on a device build chooses its own chunk from the
+    device's free memory when it is built, and counts it there.
+    """
+    chunk = crystal_planned_chunk(
+        space.n_columns,
+        grid.n_to,
+        kind,
+        settings.execution_options(),
+        spatial=not isinstance(space, PlaneWaveGrid),
+    )
+    return 1 if chunk is None else chunk
 
 
 def _native_flows(settings: SimulationSettings, *, device: bool) -> int:
@@ -1434,34 +1456,33 @@ def _held_memory(
 ) -> int:
     """Return the lower bound on what a crystal run holds, bytes (SEP 8 section 6.8).
 
-    :func:`_construction_memory`'s bound for the settings' backend and integrator,
-    plus on an envelope grid :func:`_envelope_bytes`: the one the memory check
-    compares and the report prints.
+    :func:`_construction_memory`'s bound for the settings' backend and integrator:
+    the one the memory check compares and the report prints.
     """
-    return _construction_memory(space, grid, settings).bound + _envelope_bytes(grid)
+    return _construction_memory(space, grid, settings).bound
 
 
 _LEFT_OUT: Final[Mapping[str, str]] = {
     "numpy_ref": (
-        "it leaves out the transients, the pass's node buffers, the transforms' "
-        "plans and the statistics"
+        "it leaves out the transients, the transforms' plans, the statistics and the "
+        "fields the output keeps"
     ),
     "native": (
-        "it leaves out the transients, the node buffers beyond one node, the "
-        "transforms' plans and the statistics"
+        "it leaves out the transients, the transforms' plans, the statistics and the "
+        "fields the output keeps"
     ),
     "device": (
         "on this device build it counts the host's part alone, and leaves out the "
-        "transients: the backend's own check counts what the device holds against "
-        "its free memory"
+        "transients and the fields the output keeps: the backend's own check counts "
+        "what the device holds against its free memory"
     ),
 }
 """What the memory refusal says its bound leaves out, by backend and on a device."""
 
 
 def _row_text(name: str, size: int, samples: int) -> str:
-    """Return a row of the memory refusal: per sample, or whole for a node's row."""
-    if name.startswith("one node"):
+    """Return a row of the memory refusal: per sample, or whole for the node rows."""
+    if name.startswith("node "):
         return f"{name} ({_bytes_text(size)})"
     return f"{name} {size // samples} B per sample ({_bytes_text(size)})"
 
@@ -1502,31 +1523,37 @@ def _refuse_memory(
     assignment is refused and the simulation keeps its settings.
     """
     memory = _construction_memory(space, grid, settings)
-    bound = _held_memory(space, grid, settings)
+    bound = memory.bound
     if bound <= limit:
         return
-    largest = sorted((*memory.translated, *memory.run), key=lambda row: -row[1])
+    largest = sorted(
+        (*memory.translated, *memory.run, *memory.record), key=lambda row: -row[1]
+    )
     rows = ", ".join(
         _row_text(name, size, memory.samples) for name, size in largest[:2]
     )
-    fine = _envelope_bytes(grid)
     remedy = "use fewer transverse columns or frequency bins"
-    held_by = "the backend's march"
+    held_by = (
+        "the backend's march and the run's record"
+        if memory.run
+        else ("the run's record")
+    )
     left_out = _LEFT_OUT[settings.backend if memory.run else "device"]
-    if fine:
+    fine = sum(
+        size
+        for name, size in memory.run
+        if name.startswith("node buffers") or name == "carrier"
+    )
+    if isinstance(grid, EnvelopeGrid) and fine:
         rows += (
-            f"; on the envelope grid one node of the pass and the carrier, "
+            f"; on the envelope grid the pass's node buffers and the carrier, "
             f"{_bytes_text(fine)} on n_to = {grid.n_to} fine samples"
         )
         remedy += (
             ", or, on the envelope grid, fewer fine samples (a smaller ffac, as far "
             "as the temporal rules admit)"
         )
-        held_by = "the backend's march and the pass"
-        left_out = left_out.replace(
-            "the pass's node buffers", "the node buffers beyond one node"
-        )
-    march = f" and the rest by {held_by}" if memory.run else ""
+    march = f" and the rest by {held_by}"
     backend = f"backend={settings.backend!r}"
     if not settings.backend_named:
         # Left at "auto": named as given, and the reference's bound, which its march

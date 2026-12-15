@@ -41,6 +41,7 @@ from solprop.backends.node_chunk import (
     FREE_COLUMN_BUFFERS,
     _even_chunk,
     crystal_node_bytes,
+    crystal_planned_chunk,
     plan_node_chunk,
 )
 from solprop.backends.numpy_ref.backend import NumpyRefBackend
@@ -373,6 +374,37 @@ def test_plane_wave_node_chunk_is_one():
     # SEP 8 section 6.8: the plane wave has one node.
     problem, _ = make_crystal_problem("plane_wave")
     assert plan_node_chunk(problem).chunk == 1
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize(
+    "per_node", [None, 1, 3, 10, 10**6], ids=["default", "1", "3", "10", "all"]
+)
+def test_the_planned_chunk_is_the_plan_s_from_the_counts_alone(kind, per_node):
+    # The memory check counts the node rows before translation, from the grid's
+    # counts and the options: the chunk it reads is the plan's on the problem, under
+    # the default budget, a budget of a few nodes and a forced chunk; below one
+    # node it reads none, where the plan refuses.
+    problem, _ = make_crystal_problem(kind)
+    n_nodes, n_to = problem.transform.n_nodes, problem.grids.n_to
+    spatial = kind != "plane_wave"
+    budgets = (
+        [ExecutionOptions()]
+        if per_node is None
+        else [
+            ExecutionOptions(node_budget=per_node * crystal_node_bytes(n_to)),
+            ExecutionOptions(node_chunk=per_node),
+        ]
+    )
+    for options in budgets:
+        planned = crystal_planned_chunk(
+            n_nodes, n_to, "field", options, spatial=spatial
+        )
+        assert planned == plan_node_chunk(problem, options).chunk
+    short = ExecutionOptions(node_budget=crystal_node_bytes(n_to) - 1)
+    assert crystal_planned_chunk(n_nodes, n_to, options=short, spatial=spatial) is None
+    with pytest.raises(BackendError, match="cannot hold one node"):
+        plan_node_chunk(problem, short)
 
 
 def test_ledger_rows_are_named_on_every_route():
@@ -709,6 +741,8 @@ def test_the_check_s_bound_is_under_what_a_run_holds(kind, scheme, integrator):
         held += ledger["accumulator_error"] + ledger["state"]
         assert run["stepper registers"] == 32 * 9 * samples <= held
     assert run["scratch"] == 48 * samples <= ledger["crystal_scratch"]
+    (nodes,) = (size for name, size in memory.run if name.startswith("node buffers"))
+    assert nodes <= ledger["crystal_node_buffers"]
     assert memory.total == 273 * samples
 
 
@@ -776,11 +810,12 @@ def _check_settings(backend: str, integrator) -> SimulationSettings:
 
 
 def test_the_check_refuses_by_the_backend_s_own_bound(monkeypatch):
-    # On the 64-column line at 129 bins: numpy_ref's bound is 385 B per sample under
-    # the low-storage march and 609 B under a seven-stage pair, native's 849 B and
-    # one node. A limit between two bounds refuses the larger, by name, with its
-    # backend, its two largest rows and the part held once translated, and admits the
-    # smaller; the limit is the host's.
+    # On the 64-column line at 129 bins: numpy_ref's bound is 401 B per sample under
+    # the low-storage march and 625 B under a seven-stage pair, with its pass's
+    # twelve fine signals a node; native's 867 B and its node rows; each at the
+    # line's chunk, all 64 nodes. A limit between two bounds refuses the larger, by
+    # name, with its backend, its two largest rows and the part held once
+    # translated, and admits the smaller; the limit is the host's.
     space, grid = FINE_LINE, GRID
     samples = space.n_columns * grid.n_omega
     settings = {
@@ -793,10 +828,11 @@ def test_the_check_refuses_by_the_backend_s_own_bound(monkeypatch):
         for name, given in settings.items()
     }
     node = 3 * ((grid.n_to // 2 + 1) * 16 + 8 * grid.n_to) + 32 * grid.n_t
+    signals = 12 * 8 * grid.n_to
     assert bounds == {
-        "low-storage": 385 * samples,
-        "numpy_ref": 609 * samples,
-        "native": 849 * samples + node,
+        "low-storage": 401 * samples + 64 * signals,
+        "numpy_ref": 625 * samples + 64 * signals,
+        "native": 867 * samples + 64 * node,
     }
 
     def check(name: str, limit: int) -> tuple[int | None, str]:
@@ -809,14 +845,15 @@ def test_the_check_refuses_by_the_backend_s_own_bound(monkeypatch):
         check("native", between)
     text = str(refused.value)
     for words in (
-        f"the crystal run on backend='native' would hold at least 6.72 MiB "
+        f"the crystal run on backend='native' would hold at least 8.83 MiB "
         f"({bounds['native']} B)",
         f"64 columns x 129 frequency bins = {samples} samples",
-        f"memory limit of 4.79 MiB ({between} B;",
-        "the largest rows: march 480 B per sample (3.78 MiB), operator 96 B per "
-        "sample (774 KiB)",
+        f"memory limit of 7.92 MiB ({between} B;",
+        "the largest rows: march 480 B per sample (3.78 MiB), node buffers (64 "
+        "nodes) (1.5 MiB)",
         f"Of it, 2.15 MiB ({273 * samples} B) is held once the run is translated",
-        "it leaves out the transients, the node buffers beyond one node",
+        "it leaves out the transients, the transforms' plans, the statistics and "
+        "the fields the output keeps",
     ):
         assert words in text, (words, text)
     between = bounds["low-storage"]
@@ -825,18 +862,43 @@ def test_the_check_refuses_by_the_backend_s_own_bound(monkeypatch):
         check("numpy_ref", between)
     text = str(refused.value)
     for words in (
-        f"backend='numpy_ref' would hold at least 4.79 MiB ({bounds['numpy_ref']} B)",
-        "stepper registers 288 B per sample (2.27 MiB), operator 96 B per sample",
-        "it leaves out the transients, the pass's node buffers",
+        f"backend='numpy_ref' would hold at least 7.92 MiB ({bounds['numpy_ref']} B)",
+        "the largest rows: node buffers (64 nodes) (3 MiB), stepper registers 288 B "
+        "per sample (2.27 MiB)",
+        "it leaves out the transients, the transforms' plans, the statistics and "
+        "the fields the output keeps",
     ):
         assert words in text, (words, text)
+
+
+def test_a_run_at_the_old_limit_is_refused_with_the_new_figure(monkeypatch):
+    # Native's former bound on the 64-column line, 849 B per sample and one node,
+    # left out the column mask, the record's axial wavenumbers and the chunk's nodes
+    # beyond the first. A limit at that figure now refuses the run by name with the
+    # bound that counts them, 867 B per sample and the node rows of all 64 nodes.
+    space, grid = FINE_LINE, GRID
+    samples = space.n_columns * grid.n_omega
+    node = 3 * ((grid.n_to // 2 + 1) * 16 + 8 * grid.n_to) + 32 * grid.n_t
+    old = 849 * samples + node
+    new = 867 * samples + 64 * node
+    settings = _check_settings("native", RungeKutta())
+    assert crystal_route._held_memory(space, grid, settings) == new  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setattr(crystal_route, "_memory_limit", lambda: old)
+    with pytest.raises(DriverError) as refused:
+        crystal_route._check_memory(space, grid, settings=settings)  # pyright: ignore[reportPrivateUsage]
+    text = str(refused.value)
+    assert text.startswith(
+        f"the crystal run on backend='native' would hold at least 8.83 MiB ({new} B)"
+    ), text
+    assert f"memory limit of 6.72 MiB ({old} B;" in text
 
 
 def test_the_check_names_a_backend_left_at_auto_and_the_reference_s_bound(monkeypatch):
     # Left at "auto" (resolved to native, forced here), the refusal names the
     # backend as given, what it resolves to, and as a remedy the reference with its
-    # own bound (609 B per sample on the 64-column line), which a user who named no
-    # backend can choose; native's bound is the one compared.
+    # own bound (625 B per sample and its pass's node buffers on the 64-column
+    # line), which a user who named no backend can choose; native's bound is the one
+    # compared.
     monkeypatch.setattr(
         "solprop.driver.settings.resolve_name",
         lambda name="auto": "native" if name == "auto" else name,
@@ -850,48 +912,53 @@ def test_the_check_names_a_backend_left_at_auto_and_the_reference_s_bound(monkey
     assert native == crystal_route._held_memory(  # pyright: ignore[reportPrivateUsage]
         space, grid, _check_settings("native", RungeKutta())
     )
-    limit = 609 * samples
+    limit = 625 * samples + 64 * 12 * 8 * grid.n_to
     monkeypatch.setattr(crystal_route, "_memory_limit", lambda: limit)
     with pytest.raises(DriverError) as refused:
         crystal_route._check_memory(space, grid, settings=auto)  # pyright: ignore[reportPrivateUsage]
     text = str(refused.value)
     assert text.startswith(
         "the crystal run on backend='auto', which resolves to native, would hold at "
-        f"least 6.72 MiB ({native} B)"
+        f"least 8.83 MiB ({native} B)"
     ), text
     assert text.endswith(
         "use fewer transverse columns or frequency bins; or give "
-        f"SimulationSettings(backend='numpy_ref'), whose bound is 4.79 MiB ({limit} B)"
+        f"SimulationSettings(backend='numpy_ref'), whose bound is 7.92 MiB ({limit} B)"
     ), text
 
 
 def test_a_node_s_row_is_named_whole_in_the_refusal(monkeypatch):
-    # On the plane wave (one column, 129 samples) native's one node of buffers,
-    # 24624 B, is the second largest row after the march (480 x 129 B): it is named
-    # by its size, not per sample.
+    # On the plane wave (one column, 129 samples, a chunk of its one node) native's
+    # node buffers, 24624 B, are the second largest row after the march (480 x 129
+    # B): named by their size and node count, not per sample.
     space = PlaneWaveGrid()
     settings = _check_settings("native", RungeKutta())
     monkeypatch.setattr(crystal_route, "_memory_limit", lambda: 1)
     with pytest.raises(DriverError) as refused:
         crystal_route._check_memory(space, GRID, settings=settings)  # pyright: ignore[reportPrivateUsage]
     assert (
-        "the largest rows: march 480 B per sample (60.5 KiB), one node of buffers "
+        "the largest rows: march 480 B per sample (60.5 KiB), node buffers (1 node) "
         "(24 KiB)"
     ) in str(refused.value)
 
 
 def test_a_device_build_s_check_counts_the_host_s_part_alone(monkeypatch):
     # On a device build native's march is in the device's memory: the host's bound
-    # is the translated rows alone, compared with the host's limit alone, and the
-    # refusal says the device's own check counts the rest.
+    # is the translated rows and the record's axial wavenumbers, compared with the
+    # host's limit alone, and the refusal says the device's own check counts the
+    # rest.
     monkeypatch.setattr(crystal_route, "_device_build", lambda name: name == "native")
     space, grid = FINE_LINE, GRID
     settings = _check_settings("native", RungeKutta())
     held = crystal_route._held_memory(space, grid, settings)  # pyright: ignore[reportPrivateUsage]
-    assert held == 273 * space.n_columns * grid.n_omega
+    samples = space.n_columns * grid.n_omega
+    assert held == 289 * samples
     monkeypatch.setattr(crystal_route, "_memory_limit", lambda: held - 1)
     with pytest.raises(DriverError, match="counts the host's part alone") as refused:
         crystal_route._check_memory(space, grid, settings=settings)  # pyright: ignore[reportPrivateUsage]
     text = str(refused.value)
     assert f"({held} B)" in text
-    assert f"({held} B) is held once the run is translated. The figure" in text
+    assert (
+        f"({273 * samples} B) is held once the run is translated and the rest by "
+        "the run's record. The figure"
+    ) in text

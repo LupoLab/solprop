@@ -219,7 +219,9 @@ def test_construction_memory_rows_are_exact_per_sample_arithmetic():
     # the operator (96), the prefactor (64), the launch state and the problem's copy of
     # it (32 each). The bound is the larger sum: 273 B per sample once translated.
     # With no integrator named, numpy_ref counts its fewest registers, the low-storage
-    # march's two (64 B per sample), and the pass's scratch (48 B).
+    # march's two (64 B per sample), and the pass's scratch (48 B); without the fine
+    # time samples, no node of its pass. The run's record holds the axial
+    # wavenumbers (16 B) on every backend: 401 B per sample in all.
     n_columns, n_omega = 3, 7
     samples = n_columns * n_omega
     memory = construction_memory(n_columns=n_columns, n_omega=n_omega)
@@ -235,8 +237,10 @@ def test_construction_memory_rows_are_exact_per_sample_arithmetic():
             ("initial field", 32 * samples),
         ),
         run=(("stepper registers", 64 * samples), ("scratch", 48 * samples)),
+        record=(("record's axial wavenumbers", 16 * samples),),
     )
     assert memory.total == 273 * samples
+    assert memory.bound == 401 * samples
     assert type(memory.total) is int
     assert memory.held[:2] == (("operator", 96 * samples), ("prefactor", 64 * samples))
     assert sorted(memory.held) == sorted(memory.translated)
@@ -291,10 +295,11 @@ def _memory(n_columns: int = LINE_COLUMNS, **keywords: Any) -> ConstructionMemor
 
 
 @pytest.mark.parametrize("tableau", [DOPRI5, TSIT5])
-def test_the_reference_s_bound_is_609_bytes_a_sample_at_seven_stages(tableau):
+def test_the_reference_s_bound_is_625_bytes_a_sample_at_seven_stages(tableau):
     # numpy_ref's Runge-Kutta trial, at its last stage's evaluation, holds the six
     # stages before it, the two accumulators and the stage input's combination, nine
-    # state volumes of 32 B, beside the pass's scratch (48 B): 273 + 288 + 48.
+    # state volumes of 32 B, beside the pass's scratch (48 B) and the record's axial
+    # wavenumbers (16 B): 273 + 288 + 48 + 16.
     for columns in (LINE_COLUMNS, PLANE_COLUMNS):
         memory = _memory(columns, integrator=RungeKutta(tableau=tableau))
         samples = memory.samples
@@ -302,11 +307,12 @@ def test_the_reference_s_bound_is_609_bytes_a_sample_at_seven_stages(tableau):
             ("stepper registers", 9 * 32 * samples),
             ("scratch", 48 * samples),
         )
-        assert memory.bound == 609 * samples == memory.total + 336 * samples
+        assert memory.bound == 625 * samples == memory.total + 352 * samples
 
 
-def test_the_reference_s_bound_under_the_low_storage_march_is_385_bytes_a_sample():
-    # Its accumulator and its stage register (64 B) and the scratch (48 B) over 273.
+def test_the_reference_s_bound_under_the_low_storage_march_is_401_bytes_a_sample():
+    # Its accumulator and its stage register (64 B), the scratch (48 B) and the
+    # record's axial wavenumbers (16 B) over 273.
     for columns in (LINE_COLUMNS, PLANE_COLUMNS):
         memory = _memory(columns, integrator=LowStorageRungeKutta())
         samples = memory.samples
@@ -314,11 +320,39 @@ def test_the_reference_s_bound_under_the_low_storage_march_is_385_bytes_a_sample
             ("stepper registers", 64 * samples),
             ("scratch", 48 * samples),
         )
-        assert memory.bound == 385 * samples
+        assert memory.bound == 401 * samples
+
+
+@pytest.mark.parametrize(("kind", "value"), [("field", 8), ("envelope", 16)])
+def test_the_reference_s_pass_holds_twelve_fine_signals_a_node_of_its_chunk(
+    kind, value
+):
+    # Given the fine time samples, numpy_ref's run rows add its pass's node buffers
+    # at the chunk: the three field components, the six products and the three
+    # polarisation components it holds per node while it contracts, 12 n_to float64
+    # on a field grid and complex128 on an envelope grid, where the carrier (n_to
+    # complex128) is held too. Counted at the chunk given, once.
+    for chunk in (1, 7):
+        memory = _memory(
+            integrator=RungeKutta(), n_t=N_T, n_to=N_TO, node_chunk=chunk, kind=kind
+        )
+        samples = memory.samples
+        nodes = "1 node" if chunk == 1 else f"{chunk} nodes"
+        carrier = (("carrier", 16 * N_TO),) if kind == "envelope" else ()
+        assert memory.run == (
+            ("stepper registers", 9 * 32 * samples),
+            ("scratch", 48 * samples),
+            (f"node buffers ({nodes})", chunk * 12 * value * N_TO),
+            *carrier,
+        )
+        assert memory.bound == 625 * samples + chunk * 12 * value * N_TO + sum(
+            size for _, size in carrier
+        )
 
 
 def test_the_bound_takes_the_tableau_s_stage_count():
-    # Four stages: 32 (4 + 2) + 48 = 240 B over 273 on numpy_ref; on native the
+    # Four stages: 32 (4 + 2) + 48 = 240 B over 273 and the record's 16 on numpy_ref;
+    # on native the
     # march's views, 32 (4 + 8) = 384 B, with its scratch and tables.
     assert BOGACKI_SHAMPINE.n_stages == 4
     method = RungeKutta(tableau=BOGACKI_SHAMPINE)
@@ -328,12 +362,12 @@ def test_the_bound_takes_the_tableau_s_stage_count():
         "stepper registers": 32 * 6 * samples,
         "scratch": 48 * samples,
     }
-    assert reference.bound == (273 + 32 * 6 + 48) * samples
+    assert reference.bound == (273 + 32 * 6 + 48 + 16) * samples
     native = _memory(backend="native", integrator=method)
     assert dict(native.run)["march"] == 32 * 12 * samples
 
 
-def _node_terms(n_t: int, n_to: int) -> int:
+def _node_terms(n_t: int = N_T, n_to: int = N_TO) -> int:
     """One node of native's pass buffers and monitor rows, bytes: the three
     components' one-sided fine spectra (complex128) and fine signals (float64), and
     the two branches' coarse complex rows."""
@@ -341,11 +375,15 @@ def _node_terms(n_t: int, n_to: int) -> int:
 
 
 @pytest.mark.parametrize("tableau", [DOPRI5, TSIT5])
-def test_native_s_bound_is_849_bytes_a_sample_and_one_node(tableau):
+def test_native_s_bound_is_867_bytes_a_sample_and_the_node_rows_of_its_chunk(
+    tableau,
+):
     # Native's views, held whole from setup: the march (seven stages and eight state
     # volumes: the state, the advanced state, two accumulators, the weighted
     # residual, the recycled stage, the whole-step propagator and D), 480 B; the
-    # scratch, 48 B; the field map, 48 B; and one node of buffers and monitor rows.
+    # scratch, 48 B; the field map, 48 B; the column mask, 2 B; and the node buffers
+    # and monitor rows of its chunk, one node by default. Beside them the record's
+    # axial wavenumbers, 16 B: 273 + 480 + 48 + 48 + 2 + 16.
     for columns in (LINE_COLUMNS, PLANE_COLUMNS):
         memory = _memory(
             columns, backend="native", integrator=RungeKutta(tableau=tableau)
@@ -355,19 +393,25 @@ def test_native_s_bound_is_849_bytes_a_sample_and_one_node(tableau):
             ("march", 480 * samples),
             ("scratch", 48 * samples),
             ("tables", 48 * samples),
-            ("one node of buffers", 3 * (257 * 16 + 8 * 512)),
-            ("one node of monitor rows", 32 * 256),
+            ("column mask", 2 * samples),
+            ("node buffers (1 node)", 3 * (257 * 16 + 8 * 512)),
+            ("node monitor rows (1 node)", 32 * 256),
         )
-        assert memory.bound == 849 * samples + _node_terms(256, 512)
-    # The line's and the plane's figures, as printed in the report.
+        assert memory.bound == 867 * samples + _node_terms()
+    # The line's figure at one node and at its whole chunk of 64 nodes.
     line = _memory(backend="native", integrator=RungeKutta())
-    assert line.bound == 849 * 8256 + 24624 + 8192 == 7_042_160
+    assert line.bound == 867 * 8256 + 24624 + 8192 == 7_190_768
+    whole = _memory(backend="native", integrator=RungeKutta(), node_chunk=64)
+    assert dict(whole.run)["node buffers (64 nodes)"] == 64 * 24624
+    assert dict(whole.run)["node monitor rows (64 nodes)"] == 64 * 8192
+    assert whole.bound == 867 * 8256 + 64 * 32_816 == 9_258_176
 
 
-def test_the_native_low_storage_bound_is_497_bytes_a_sample_and_one_node():
+def test_the_native_low_storage_bound_is_515_bytes_a_sample_and_the_node_rows():
     # Native's low-storage march recomputing its flows: the state, its two registers
-    # and D, 128 B; the scratch, 48 B; the field map, 48 B; over the 273 translated;
-    # and one node of buffers and monitor rows. Exact on the 37 x 42 plane.
+    # and D, 128 B; the scratch, 48 B; the field map, 48 B; the column mask, 2 B;
+    # over the 273 translated and beside the record's 16 B; and the node buffers and
+    # monitor rows of the chunk. Exact on the 37 x 42 plane.
     for columns in (LINE_COLUMNS, PLANE_COLUMNS):
         memory = _memory(columns, backend="native", integrator=LowStorageRungeKutta())
         samples = memory.samples
@@ -375,18 +419,19 @@ def test_the_native_low_storage_bound_is_497_bytes_a_sample_and_one_node():
             ("march", 128 * samples),
             ("scratch", 48 * samples),
             ("tables", 48 * samples),
-            ("one node of buffers", 3 * (257 * 16 + 8 * 512)),
-            ("one node of monitor rows", 32 * 256),
+            ("column mask", 2 * samples),
+            ("node buffers (1 node)", 3 * (257 * 16 + 8 * 512)),
+            ("node monitor rows (1 node)", 32 * 256),
         )
-        assert memory.bound == 497 * samples + _node_terms(256, 512)
+        assert memory.bound == 515 * samples + _node_terms()
     plane = _memory(PLANE_COLUMNS, backend="native", integrator=LowStorageRungeKutta())
     assert plane.samples == 200_466
-    assert plane.bound == 99_664_418
+    assert plane.bound == 515 * 200_466 + 32_816 == 103_272_806
 
 
-def test_the_native_low_storage_bound_is_529_tabulated():
+def test_the_native_low_storage_bound_is_547_tabulated():
     # The table of the crystal's constant operator, exp(h D / 2), one state volume
-    # more: 160 B of march, 529 B per sample over the node rows.
+    # more: 160 B of march, 547 B per sample over the node rows.
     for columns in (LINE_COLUMNS, PLANE_COLUMNS):
         memory = _memory(
             columns,
@@ -396,19 +441,19 @@ def test_the_native_low_storage_bound_is_529_tabulated():
         )
         samples = memory.samples
         assert dict(memory.run)["march"] == 160 * samples
-        assert memory.bound == 529 * samples + _node_terms(256, 512)
+        assert memory.bound == 547 * samples + _node_terms()
     plane = _memory(
         PLANE_COLUMNS,
         backend="native",
         integrator=LowStorageRungeKutta(),
         propagators=1,
     )
-    assert plane.bound == 106_079_330
+    assert plane.bound == 547 * 200_466 + 32_816 == 109_687_718
 
 
 def test_no_integrator_counts_the_least_march_a_backend_runs():
     # Without an integrator each backend counts its least march, the low-storage one
-    # with no table: numpy_ref's two registers, native's four volumes (497 B per
+    # with no table: numpy_ref's two registers, native's four volumes (515 B per
     # sample and one node), fewer than native's Runge-Kutta march of the fewest
     # stages an embedded pair has, two (32 x 10). A method without a tableau counts
     # the same as no integrator.
@@ -418,7 +463,7 @@ def test_no_integrator_counts_the_least_march_a_backend_runs():
         native = _memory(backend="native", integrator=integrator)
         march = dict(native.run)["march"]
         assert march == 32 * 4 * native.samples < 32 * (2 + 8) * native.samples
-        assert native.bound == 497 * native.samples + _node_terms(256, 512)
+        assert native.bound == 515 * native.samples + _node_terms()
 
 
 def test_the_propagators_are_read_under_native_s_low_storage_march_alone():
@@ -446,7 +491,8 @@ def test_the_propagators_are_read_under_native_s_low_storage_march_alone():
 )
 def test_total_is_what_is_held_once_translated(arguments):
     # total, held, construction and translated keep their 273 B per sample whatever
-    # the backend and its march: the march's rows are in run alone.
+    # the backend and its march: the march's rows are in run alone, and the record's
+    # axial wavenumbers, 16 B per sample, in record on every backend and build.
     for columns in (LINE_COLUMNS, PLANE_COLUMNS):
         memory = _memory(columns, **arguments)
         bare = _memory(columns)
@@ -456,12 +502,17 @@ def test_total_is_what_is_held_once_translated(arguments):
             bare.construction,
             bare.translated,
         )
-        assert memory.bound == memory.total + sum(size for _, size in memory.run)
+        assert memory.record == (("record's axial wavenumbers", 16 * memory.samples),)
+        assert memory.bound == memory.total + sum(
+            size for _, size in (*memory.run, *memory.record)
+        )
 
 
-def test_a_device_build_s_host_bound_is_the_translated_rows_alone():
-    # On a device native's march is in the device's memory, which its own check
-    # counts: the host's rows are the translated ones, and no time counts are needed.
+def test_a_device_build_s_host_bound_is_the_translated_rows_and_the_record():
+    # On a device native's march, column mask and node rows are in the device's
+    # memory, which its own check counts at the chunk it chooses: the host's rows are
+    # the translated ones and the record's axial wavenumbers, 289 B per sample, and
+    # no time counts or chunk are needed.
     memory = construction_memory(
         n_columns=PLANE_COLUMNS,
         n_omega=N_OMEGA,
@@ -470,7 +521,17 @@ def test_a_device_build_s_host_bound_is_the_translated_rows_alone():
         integrator=RungeKutta(),
     )
     assert memory.run == ()
-    assert memory.bound == memory.total == 273 * memory.samples
+    assert memory.total == 273 * memory.samples
+    assert memory.bound == 289 * memory.samples
+    chunked = construction_memory(
+        n_columns=PLANE_COLUMNS,
+        n_omega=N_OMEGA,
+        backend="native",
+        device=True,
+        integrator=RungeKutta(),
+        node_chunk=64,
+    )
+    assert chunked == memory
 
 
 @pytest.mark.parametrize(
@@ -486,6 +547,10 @@ def test_a_device_build_s_host_bound_is_the_translated_rows_alone():
         ({"propagators": -1}, "propagators must be a non-negative integer, got -1"),
         ({"propagators": True}, "propagators must be a non-negative integer"),
         ({"propagators": 1.0}, "propagators must be a non-negative integer"),
+        ({"node_chunk": 0}, "node_chunk must be a positive integer, got 0"),
+        ({"node_chunk": True}, "node_chunk must be a positive integer"),
+        ({"node_chunk": 2.0}, "node_chunk must be a positive integer"),
+        ({"kind": "modal"}, "kind must be 'field' or 'envelope', got 'modal'"),
     ],
 )
 def test_construction_memory_refuses_what_it_cannot_count(arguments, refusal):

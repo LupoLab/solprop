@@ -29,7 +29,8 @@ machine's memory limit before it realises the launch: a lower bound on what the 
 holds at one time, from the arrays held between construction and the run (the branch
 tables and the launch, then the translated problem) and the rows the backend's march
 holds beside them on the host (its registers, the pass's scratch and, on native, its
-tables and one node of its buffers), without any transient.
+tables, column mask and its node chunk's buffers), and the run record's axial
+wavenumbers, without any transient.
 """
 
 import numbers
@@ -62,6 +63,21 @@ float64)."""
 
 _MASK_BYTES = 1
 """Bytes of the sample mask per sample, one bool."""
+
+_PASS_NODE_VALUES = 12
+"""Fine-grid signals the reference's pass holds per node of its chunk while it
+contracts: the three field components, the six quadratic products and the three
+polarisation components, each ``n_to`` values (float64 on a field grid, complex128 on
+an envelope grid)."""
+
+_COLUMN_MASK_BYTES = 2
+"""Bytes of native's column mask per sample: one byte for each of a column's two
+branch rows, held where its march runs (the host on a host build, the device on a
+device build)."""
+
+_RECORD_BYTES = 16
+"""Bytes of the run record's axial wavenumbers per sample: the two branches' ``k_z``,
+float64, zero off the mask, held on the host by the simulation's metadata."""
 
 _PREFACTOR_BYTES = 64
 """Bytes of the translated prefactor per sample: its table and the compiled copy, each
@@ -247,13 +263,20 @@ class ConstructionMemory:
         The rows the backend's march holds on the host beside `translated` at one
         moment of every run, each ``(name, bytes)``; empty for native on a device
         build, whose march holds them in the device's memory
-        (:func:`construction_memory`). Empty by default, where `bound` is `total`.
+        (:func:`construction_memory`). Empty by default.
+    record : tuple of tuple of (str, int)
+        The rows the run's record holds on the host beside `translated` and `run`
+        from before the backend is built to the end of the run, each ``(name,
+        bytes)``: the axial wavenumbers of the record's crystal group (16 B per
+        sample) on every backend and build. Not held at translation, so outside
+        `total`. Empty by default, where `bound` is `total` and `run`.
     """
 
     samples: int
     construction: tuple[tuple[str, int], ...]
     translated: tuple[tuple[str, int], ...]
     run: tuple[tuple[str, int], ...] = ()
+    record: tuple[tuple[str, int], ...] = ()
 
     @property
     def held(self) -> tuple[tuple[str, int], ...]:  # numpydoc ignore=RT01
@@ -268,14 +291,17 @@ class ConstructionMemory:
     def total(self) -> int:  # numpydoc ignore=RT01
         """The sum of `translated`, 273 B per sample, in bytes: held once translated.
 
-        Before any run and on every backend; it leaves `run` out.
+        Before any run and on every backend; it leaves `run` and `record` out.
         """
         return _sum(self.translated)
 
     @property
     def bound(self) -> int:  # numpydoc ignore=RT01
-        """`total` plus the sum of `run`, in bytes: the bound the check compares."""
-        return self.total + _sum(self.run)
+        """`total` plus the sums of `run` and `record`, in bytes: the check's bound.
+
+        The rows held together while the run steps.
+        """
+        return self.total + _sum(self.run) + _sum(self.record)
 
 
 def _sum(rows: tuple[tuple[str, int], ...]) -> int:
@@ -293,6 +319,8 @@ def construction_memory(
     n_t: int | None = None,
     n_to: int | None = None,
     propagators: int = 0,
+    node_chunk: int = 1,
+    kind: Literal["field", "envelope"] = "field",
 ) -> ConstructionMemory:
     """Return a lower bound on what a crystal run holds, by row (SEP 8 section 6.8).
 
@@ -301,7 +329,12 @@ def construction_memory(
     exceeds the machine's memory limit before it builds any table. Every row is an
     array the run holds whole at one moment, beside every other row, so the bound
     never refuses a run that would fit; the run needs more, chiefly its transients,
-    the transforms' plans, the statistics and the table build's tiles.
+    the transforms' plans, the statistics, the table build's tiles and the fields
+    its output keeps.
+
+    On every backend and build the run's record holds the axial wavenumbers of its
+    crystal group, two float64 per sample (:attr:`ConstructionMemory.record`), from
+    before the backend is built to the end of the run.
 
     The rows of the backend's march (:attr:`ConstructionMemory.run`), with
     ``samples = n_columns * n_omega``:
@@ -311,7 +344,12 @@ def construction_memory(
       evaluated (the stages before it, the two accumulators and the stage's input);
       under the low-storage march, two registers, ``64`` B per sample (its
       accumulator and its stage). Then ``scratch``, the pass's three field
-      components, 48 B per sample, held beside them.
+      components, 48 B per sample, held beside them, and with `n_to` given, at
+      `node_chunk` nodes, ``node buffers``, the signals the pass holds per node
+      while it contracts (the three field components, the six products and the
+      three polarisation components): ``12 n_to`` float64 a node on a field grid,
+      ``12 n_to`` complex128 on an envelope grid, where the tables' ``carrier``,
+      ``n_to`` complex128, is held too.
     - ``native`` on a host build, its views allocated whole at setup: ``march``,
       under a Runge-Kutta method ``32 (s + 8)`` B per sample (the stages, the state,
       the advanced state, two accumulators, the weighted residual, the recycled
@@ -319,11 +357,12 @@ def construction_memory(
       low-storage march ``32 (4 + propagators)`` B per sample (the state, its two
       registers, the operator ``D`` and the propagator volumes its table holds);
       ``scratch`` (48 B per sample, unpadded); ``tables`` (the field map, 48 B per
-      sample); and at one node, the least chunk a run takes, ``one node of
-      buffers``, ``3 ((n_to // 2 + 1) 16 + 8 n_to)`` B, and ``one node of monitor
-      rows``, ``32 n_t`` B. Native on a device build holds them in the device's
-      memory: `run` is then empty, and the device's own check counts them against
-      its free memory.
+      sample); ``column mask`` (2 B per sample, a byte for each branch row); and at
+      `node_chunk` nodes, ``node buffers``, ``3 ((n_to // 2 + 1) 16 + 8 n_to)`` B a
+      node, and ``node monitor rows``, ``32 n_t`` B a node, each row named with its
+      node count. Native on a device build holds them in the device's memory: `run`
+      is then empty, and the device's own check counts them against its free
+      memory, at the chunk it chose.
 
     Parameters
     ----------
@@ -340,8 +379,8 @@ def construction_memory(
         on ``numpy_ref`` and four state volumes and `propagators` on native.
         ``None`` counts the least march the backend runs, the low-storage one on
         either backend, so that a caller that does not know the integrator never
-        over-counts: on a native host build the bound is then 497 B per sample and
-        one node, still a lower bound.
+        over-counts: on a native host build the bound is then 515 B per sample and
+        the node rows, still a lower bound.
     device : bool, optional
         Whether the backend runs on an accelerator, from the installed build's facts
         (never from a free-memory figure); ``numpy_ref`` never does.
@@ -355,6 +394,14 @@ def construction_memory(
         under native's low-storage march alone (a Runge-Kutta march's propagator is
         among its eight volumes, and ``numpy_ref`` counts its registers alone); the
         default, 0, never over-counts.
+    node_chunk : int, optional
+        The nodes the backend's pass holds at once, positive: its node rows are
+        counted this many times, here and nowhere else. Unread for native on a
+        device build; the default, 1, the least chunk a run takes, never
+        over-counts.
+    kind : {'field', 'envelope'}, optional
+        The time grid's kind; on an envelope grid ``numpy_ref``'s pass holds
+        complex signals and the carrier. Native runs field grids alone.
 
     Returns
     -------
@@ -364,8 +411,9 @@ def construction_memory(
     Raises
     ------
     CrystalError
-        If a count is not a positive integer (a bool or a float included), or
-        `propagators` not a non-negative one, the backend is not one of the two,
+        If a count or `node_chunk` is not a positive integer (a bool or a float
+        included), or `propagators` not a non-negative one, `kind` is neither
+        ``'field'`` nor ``'envelope'``, the backend is not one of the two,
         `device` is not a bool or is set for ``numpy_ref``, or native on a host
         build is not given `n_t` and `n_to`.
 
@@ -381,9 +429,10 @@ def construction_memory(
     >>> memory.held[:2]
     (('operator', 792576), ('prefactor', 528384))
     >>> memory.run[0][0], memory.bound // memory.samples  # seven stages of DOPRI5
-    ('stepper registers', 609)
+    ('stepper registers', 625)
     """
     samples = _count(n_columns, "n_columns") * _count(n_omega, "n_omega")
+    chunk = _count(node_chunk, "node_chunk")
     launch = ("launch state", _STATE_BYTES * samples)
     return ConstructionMemory(
         samples=samples,
@@ -404,7 +453,10 @@ def construction_memory(
             n_t=n_t,
             n_to=n_to,
             propagators=_count(propagators, "propagators", least=0),
+            node_chunk=chunk,
+            kind=kind,
         ),
+        record=(("record's axial wavenumbers", _RECORD_BYTES * samples),),
     )
 
 
@@ -428,14 +480,20 @@ def _run_rows(
     n_t: object,
     n_to: object,
     propagators: int,
+    node_chunk: int,
+    kind: object,
 ) -> tuple[tuple[str, int], ...]:
     """Return the host rows of `backend`'s march (:func:`construction_memory`)."""
     if not isinstance(device, bool):
         msg = f"device must be True or False, got {device!r}"
         raise CrystalError(msg)
+    if kind not in {"field", "envelope"}:
+        msg = f"kind must be 'field' or 'envelope', got {kind!r}"
+        raise CrystalError(msg)
     coarse = None if n_t is None else _count(n_t, "n_t")
     fine = None if n_to is None else _count(n_to, "n_to")
     scratch = ("scratch", _SCRATCH_BYTES * samples)
+    nodes = f"{node_chunk} node" if node_chunk == 1 else f"{node_chunk} nodes"
     if backend == "numpy_ref":
         if device:
             msg = "device must be False for backend 'numpy_ref', which runs on the host"
@@ -445,7 +503,16 @@ def _run_rows(
             if stages is None
             else stages + _RUNGE_KUTTA_REGISTERS
         )
-        return (("stepper registers", _STATE_BYTES * registers * samples), scratch)
+        rows = (("stepper registers", _STATE_BYTES * registers * samples), scratch)
+        if fine is None:
+            return rows
+        # Real signals on a field grid, complex ones on an envelope grid.
+        value = _FIELD_COMPONENT_BYTES if kind == "envelope" else 8
+        per_node = _PASS_NODE_VALUES * value * fine
+        rows += ((f"node buffers ({nodes})", node_chunk * per_node),)
+        if kind == "envelope":
+            rows += (("carrier", _FIELD_COMPONENT_BYTES * fine),)
+        return rows
     if backend != "native":
         msg = f"backend must be 'numpy_ref' or 'native', got {backend!r}"
         raise CrystalError(msg)
@@ -463,8 +530,12 @@ def _run_rows(
         ("march", _STATE_BYTES * volumes * samples),
         scratch,
         ("tables", _TABLE_BYTES * samples),
-        ("one node of buffers", _node_buffer_bytes(fine)),
-        ("one node of monitor rows", 2 * _FIELD_COMPONENT_BYTES * coarse),
+        ("column mask", _COLUMN_MASK_BYTES * samples),
+        (f"node buffers ({nodes})", node_chunk * _node_buffer_bytes(fine)),
+        (
+            f"node monitor rows ({nodes})",
+            node_chunk * 2 * _FIELD_COMPONENT_BYTES * coarse,
+        ),
     )
 
 

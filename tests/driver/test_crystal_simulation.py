@@ -51,6 +51,7 @@ from builders import biaxial_medium, uniaxial_medium
 from driver.test_resume import CrashError, Interrupt
 from runtime_types import unchecked
 from solprop import fourier
+from solprop.backends.node_chunk import crystal_planned_chunk
 from solprop.boundaries import SpatialAbsorber, absorber, no_absorber
 from solprop.constants import EPS0, C
 from solprop.crystal import (
@@ -2372,9 +2373,16 @@ def _no_launch(builds: list[int]) -> None:
 
 def _checked(n_columns: int):
     """The rows the check counts for these tests' settings: numpy_ref, under the
-    crystal row's Runge-Kutta pair (DOPRI5, seven stages), 609 B per sample."""
+    crystal row's Runge-Kutta pair (DOPRI5, seven stages), 625 B per sample, and its
+    pass's node buffers at the chunk the default budget plans, every node here."""
+    assert crystal_planned_chunk(n_columns, GRID.n_to) == n_columns
     return construction_memory(
-        n_columns=n_columns, n_omega=GRID.n_omega, integrator=RungeKutta()
+        n_columns=n_columns,
+        n_omega=GRID.n_omega,
+        integrator=RungeKutta(),
+        n_t=GRID.n_t,
+        n_to=GRID.n_to,
+        node_chunk=n_columns,
     )
 
 
@@ -2406,11 +2414,11 @@ def test_the_memory_refusal_comes_before_any_table_on_every_kind(builds, limit, 
 
 def test_from_crystal_refuses_a_problem_larger_than_the_memory_limit(builds, limit):
     # The 64-sample line holds at least 273 B x 64 x 129 = 2.15 MiB once translated,
-    # and numpy_ref's seven-stage march 336 B more per sample, 4.79 MiB in all: with
-    # a limit of 1 MB it is refused before any table is built, by name, with the
-    # backend, the bound, the limit, the sample count and the two largest rows. The
-    # plane wave (79 kB) still builds under that limit; with the machine's limit both
-    # build.
+    # and numpy_ref's seven-stage march and the record 352 B more per sample, and
+    # its pass's node buffers 3 MiB at 64 nodes, 7.92 MiB in all: with a limit of
+    # 1 MB it is refused before any table is built, by name, with the backend, the
+    # bound, the limit, the sample count and the two largest rows. The plane wave
+    # (130 kB) still builds under that limit; with the machine's limit both build.
     limit.append(10**6)
     memory = _checked(64)
     with pytest.raises(DriverError) as refused:
@@ -2418,11 +2426,11 @@ def test_from_crystal_refuses_a_problem_larger_than_the_memory_limit(builds, lim
     _no_launch(builds)
     text = str(refused.value)
     for words in (
-        f"on backend='numpy_ref' would hold at least 4.79 MiB ({memory.bound} B)",
+        f"on backend='numpy_ref' would hold at least 7.92 MiB ({memory.bound} B)",
         "memory limit of 977 KiB (1000000 B;",
         f"64 columns x {GRID.n_omega} frequency bins = {64 * GRID.n_omega} samples",
-        "stepper registers 288 B per sample (2.27 MiB), operator 96 B per sample "
-        "(774 KiB)",
+        "node buffers (64 nodes) (3 MiB), stepper registers 288 B per sample "
+        "(2.27 MiB)",
         f"Of it, 2.15 MiB ({memory.total} B) is held once the run is translated",
         "lower bound",
     ):
@@ -2527,7 +2535,7 @@ def test_from_crystal_skips_the_check_when_the_limit_is_unknown(monkeypatch, bui
         "query)"
     )
     assert (
-        "memory: holds at least 4.79 MiB (limit unknown: the memory query failed (the "
+        "memory: holds at least 7.92 MiB (limit unknown: the memory query failed (the "
         "operating system refused the physical memory query), and construction did "
         "not check it)" in flat
     )

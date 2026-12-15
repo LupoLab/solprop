@@ -162,6 +162,15 @@ def _node_terms(problem: PropagationProblem) -> int:
     return 3 * ((n_to // 2 + 1) * 16 + 8 * n_to) + 32 * n_t
 
 
+def _node_rows(run: dict[str, int]) -> tuple[int, int]:
+    """The check's node buffers and node monitor rows, bytes, whatever their chunk."""
+    (buffers,) = (size for name, size in run.items() if name.startswith("node buffers"))
+    (monitor,) = (
+        size for name, size in run.items() if name.startswith("node monitor rows")
+    )
+    return buffers, monitor
+
+
 @pytest.mark.parametrize(("mode", "propagators"), [("auto", 0), ("tabulate", 1)])
 def test_a_device_low_storage_run_is_counted_as_low_storage(
     monkeypatch, mode, propagators
@@ -170,7 +179,7 @@ def test_a_device_low_storage_run_is_counted_as_low_storage(
     # tableau, and the propagator volumes the device holds as lowered: none under
     # "auto", which recomputes on a device, and the table under "tabulate". The
     # stepping policy carries a tableau under every march, so passed instead it
-    # would count a seven-stage pair, 576 B per sample where the march holds 224.
+    # would count a seven-stage pair, 578 B per sample where the march holds 226.
     problem, request = make_crystal_problem("line")
     request = _low_storage(request, mode)
     asked = _ask_the_device(monkeypatch, problem, request, built_below_the_refusals)
@@ -184,18 +193,18 @@ def test_a_device_low_storage_run_is_counted_as_low_storage(
         problem, chunk, integrator=integrator, propagators=counted
     )
     node = chunk * _node_terms(problem)
-    assert needed == (224 + 32 * propagators) * samples + node
+    assert needed == (226 + 32 * propagators) * samples + node
     assert (
         memory.crystal_device_bytes(problem, chunk, integrator=request.stepper)
-        == 576 * samples + node
+        == 578 * samples + node
     )
 
 
-def test_the_device_low_storage_bytes_are_224_a_sample_and_the_node_rows():
+def test_the_device_low_storage_bytes_are_226_a_sample_and_the_node_rows():
     # The low-storage march on the device: the state, its two registers and D, 128 B;
-    # the scratch and the tables, 48 B each; and the node rows at the chunk; 32 B
-    # more per sample with the table. No integrator counts the same as recomputing.
-    # Exact on the 9 x 12 plane at a chunk of seven.
+    # the scratch and the tables, 48 B each; the column mask, 2 B; and the node rows
+    # at the chunk, counted once; 32 B more per sample with the table. No integrator
+    # counts the same as recomputing. Exact on the 9 x 12 plane at a chunk of seven.
     problem, _ = make_crystal_variant(CrystalVariant("cartesian"))
     samples = problem.shape[0] * problem.shape[-1]
     assert samples == 108 * 129
@@ -203,26 +212,57 @@ def test_the_device_low_storage_bytes_are_224_a_sample_and_the_node_rows():
     assert node == 7 * 32_816
     method = LowStorageRungeKutta()
     needed = memory.crystal_device_bytes(problem, 7, integrator=method)
-    assert needed == 224 * samples + node == 3_350_480
+    assert needed == 226 * samples + node == 3_378_344
     assert memory.crystal_device_bytes(problem, 7) == needed
     tabulated = memory.crystal_device_bytes(
         problem, 7, integrator=method, propagators=1
     )
-    assert tabulated == 256 * samples + node == 3_796_304
+    assert tabulated == 258 * samples + node == 3_824_168
     refusal = memory.crystal_device_refusal(
         problem, 7, tabulated - 1, integrator=method, propagators=1
     )
     assert refusal is not None
     assert f"at least {tabulated} B" in refusal
-    assert "its low-storage march with a propagator table, scratch and tables" in (
-        refusal
-    )
+    assert (
+        "its low-storage march with a propagator table, scratch, tables and column "
+        "mask on 108 columns x 129 frequency bins"
+    ) in refusal
+    assert "monitor rows on a chunk of 7 nodes" in refusal
     assert (
         memory.crystal_device_refusal(
             problem, 7, tabulated, integrator=method, propagators=1
         )
         is None
     )
+
+
+@pytest.mark.parametrize("chunk", [1, 7, 12])
+def test_the_device_bytes_count_the_chunk_once(chunk):
+    # The construction check counts the node rows at the chunk it is given, and the
+    # device's bytes are the sum of its native rows at the backend's chunk: the node
+    # rows taken `chunk` times, not `chunk` squared, and the column mask beside the
+    # march. The run record's axial wavenumbers are the host's, outside them.
+    problem, _ = make_crystal_variant(CrystalVariant("cartesian"))
+    n_modes, _, n_omega = problem.shape
+    rows = construction_memory(
+        n_columns=n_modes,
+        n_omega=n_omega,
+        backend="native",
+        integrator=RungeKutta(),
+        n_t=problem.grids.n_t,
+        n_to=problem.grids.n_to,
+        node_chunk=chunk,
+    ).run
+    nodes = "1 node" if chunk == 1 else f"{chunk} nodes"
+    run = dict(rows)
+    assert _node_rows(run) == (
+        run[f"node buffers ({nodes})"],
+        run[f"node monitor rows ({nodes})"],
+    )
+    assert sum(_node_rows(run)) == chunk * _node_terms(problem)
+    needed = memory.crystal_device_bytes(problem, chunk, integrator=RungeKutta())
+    assert needed == sum(size for _, size in rows)
+    assert needed == 578 * n_modes * n_omega + chunk * _node_terms(problem)
 
 
 LOW_STORAGE_MARCH_ROWS = (
@@ -250,7 +290,7 @@ LOW_STORAGE_MARCH_ROWS = (
 def test_the_low_storage_bound_never_exceeds_the_ledger(plane, mode, propagators):
     # A low-storage crystal workspace built, no step taken: with the resident count
     # the backend lowers passed, the check's march is the ledger's five march rows
-    # to the byte; its run rows (the march, scratch, tables and one
+    # to the byte; its run rows (the march, scratch, tables, column mask and one
     # node), and its device bytes at the backend's chunk, are at most the ledger's
     # total; the check without the count is lower by the table. The translated rows
     # are the host's Python arrays, outside the native ledger (a traced driver run
@@ -289,10 +329,13 @@ def test_the_low_storage_bound_never_exceeds_the_ledger(plane, mode, propagators
     assert run["march"] == march == 32 * (4 + propagators) * samples
     assert run["scratch"] <= ledger["crystal_scratch"]
     assert run["tables"] <= ledger["crystal_tables"]
-    assert run["one node of buffers"] <= ledger["crystal_node_buffers"]
-    assert run["one node of monitor rows"] <= ledger["crystal_monitor_rows"]
+    assert run["column mask"] == 2 * samples <= ledger["masks"]
+    buffers, monitor = _node_rows(run)
+    assert buffers <= ledger["crystal_node_buffers"]
+    assert monitor <= ledger["crystal_monitor_rows"]
     total = sum(ledger.values())
-    assert check.bound - check.total <= total, (check.bound - check.total, total)
+    held = sum(size for _, size in check.run)
+    assert held <= total, (held, total)
     device = memory.crystal_device_bytes(
         problem,
         chunk,
@@ -316,9 +359,9 @@ def test_the_low_storage_bound_never_exceeds_the_ledger(plane, mode, propagators
 def test_the_driver_s_low_storage_march_is_the_ledger_s(mode, propagators):
     # A driver-built native low-storage run on a host build: the driver's check
     # counts the propagator volumes the backend resolves for the mode, so its march
-    # is the ledger's five march rows to the byte (160 B a sample tabulated, 529 B
-    # per sample and one node in the bound; 128 B recomputed), and its run rows are
-    # at most the ledger's total.
+    # is the ledger's five march rows to the byte (160 B a sample tabulated, 547 B
+    # per sample and the node rows in the bound; 128 B recomputed), and its run rows
+    # are at most the ledger's total.
     simulation = make_crystal_simulation(DRIVER_CASES["line"])
     simulation.settings = dataclasses.replace(
         simulation.settings,
@@ -335,13 +378,13 @@ def test_the_driver_s_low_storage_march_is_the_ledger_s(mode, propagators):
     march = sum(ledger.get(name, 0) for name in LOW_STORAGE_MARCH_ROWS)
     assert dict(memory.run)["march"] == march
     assert march == 32 * (4 + propagators) * memory.samples
-    assert memory.bound - memory.total <= sum(ledger.values())
+    assert sum(size for _, size in memory.run) <= sum(ledger.values())
 
 
 def test_the_runge_kutta_figures_are_unchanged():
-    # Under a seven-stage pair: native's host bound 849 B per sample and one node,
-    # its device bytes 576 B per sample and the node rows at the chunk; numpy_ref's
-    # 609 B, and 385 B under its low-storage march. Exact on the 37 x 42 plane (the
+    # Under a seven-stage pair: native's host bound 867 B per sample and one node,
+    # its device bytes 578 B per sample and the node rows at the chunk; numpy_ref's
+    # 625 B, and 401 B under its low-storage march. Exact on the 37 x 42 plane (the
     # device's on the 9 x 12 plane at a chunk of seven); a propagator count changes
     # none of them.
     for propagators in (0, 1):
@@ -354,27 +397,27 @@ def test_the_runge_kutta_figures_are_unchanged():
             n_to=512,
             propagators=propagators,
         )
-        assert native.bound == 849 * 200_466 + 32_816 == 170_228_450
+        assert native.bound == 867 * 200_466 + 32_816 == 173_836_838
         reference = construction_memory(
             n_columns=37 * 42,
             n_omega=129,
             integrator=RungeKutta(),
             propagators=propagators,
         )
-        assert reference.bound == 609 * 200_466 == 122_083_794
+        assert reference.bound == 625 * 200_466 == 125_291_250
         low_storage = construction_memory(
             n_columns=37 * 42,
             n_omega=129,
             integrator=LowStorageRungeKutta(),
             propagators=propagators,
         )
-        assert low_storage.bound == 385 * 200_466 == 77_179_410
+        assert low_storage.bound == 401 * 200_466 == 80_386_866
         problem, request = make_crystal_variant(CrystalVariant("cartesian"))
         for integrator in (RungeKutta(), request.stepper):
             device = memory.crystal_device_bytes(
                 problem, 7, integrator=integrator, propagators=propagators
             )
-            assert device == 576 * 108 * 129 + 7 * 32_816 == 8_254_544
+            assert device == 578 * 108 * 129 + 7 * 32_816 == 8_282_408
 
 
 FOUR_STAGE = Tableau(
@@ -418,8 +461,8 @@ PASS_ROWS = (
 )
 """The crystal pass's ledger rows the check stands for beside the march's."""
 
-DEVICE_ROWS = (*MARCH_ROWS, *PASS_ROWS)
-"""The ledger rows the device check stands for."""
+DEVICE_ROWS = (*MARCH_ROWS, *PASS_ROWS, "masks")
+"""The ledger rows the device check stands for: ``masks`` holds the column mask."""
 
 
 def _with_tableau(request, tableau: Tableau):
@@ -479,7 +522,8 @@ def test_the_check_s_native_rows_are_under_the_native_ledger(kind, scheme, table
     # whatever the absorber's scheme: the march's views exactly, 32 (s + 8) B per
     # sample, its stages following the tableau (32 s B); the scratch and the tables
     # at least 48 B per sample (the scratch is padded per volume, the tables add the
-    # window, crop and gaps); the node rows at least one node's.
+    # window, crop and gaps); the column mask the ledger's masks less their two
+    # frequency rows; the node rows at least one node's.
     variant = (
         CrystalVariant(kind)
         if scheme is None
@@ -496,8 +540,10 @@ def test_the_check_s_native_rows_are_under_the_native_ledger(kind, scheme, table
     assert run["march"] == 32 * (stages + 8) * samples
     assert run["scratch"] == 48 * samples <= ledger["crystal_scratch"]
     assert run["tables"] == 48 * samples <= ledger["crystal_tables"]
-    assert run["one node of buffers"] <= ledger["crystal_node_buffers"]
-    assert run["one node of monitor rows"] <= ledger["crystal_monitor_rows"]
+    assert run["column mask"] == 2 * samples == ledger["masks"] - 2 * n_omega
+    buffers, monitor = _node_rows(run)
+    assert buffers <= ledger["crystal_node_buffers"]
+    assert monitor <= ledger["crystal_monitor_rows"]
 
 
 DRIVER_CASES = {
@@ -550,9 +596,11 @@ def test_native_s_bound_is_under_what_a_native_run_holds(
     # In a native driver run, at each saved plane: every array the check's
     # translated rows stand for is alive (a weak reference to it is: the simulation
     # keeps the problem and native copies it, so both copies exist) and the traced
-    # bytes are at least those rows; native's ledger is at least the check's run
-    # rows; so the bound the check compared is at most the two together. Should a
-    # host copy be released after lowering, its weak reference dies and this fails.
+    # bytes are at least those rows and the record's axial wavenumbers; native's
+    # ledger is at least the check's run rows, its node rows counted at the chunk
+    # the backend took; so the bound the check compared is at most the two together.
+    # Should a host copy be released after lowering, its weak reference dies and
+    # this fails.
     # Under the run's default march (no integrator named), and under the low-storage
     # march, whose rows are its own (its registers, and on a host the table that
     # "auto" holds, which the driver's check counts). Measured when written: traced
@@ -597,6 +645,9 @@ def test_native_s_bound_is_under_what_a_native_run_holds(
         spec.space, simulation.grid, simulation.settings
     )
     run = dict(memory.run)
+    # The route's chunk, planned before translation, is the backend's.
+    chunk = built[-1].node_chunk  # pyright: ignore[reportAttributeAccessIssue]
+    assert f"node buffers ({chunk} nodes)" in run
     if integrator is not None:
         # Premise: the check counted the low-storage march with the table a host's
         # "auto" holds, 160 B a sample, not the embedded pair's.
@@ -607,13 +658,16 @@ def test_native_s_bound_is_under_what_a_native_run_holds(
     assert len(arrays) == 8
     for traced, ledger, dead in readings:
         assert dead == set()
-        assert traced >= memory.total
+        assert traced >= memory.total + sum(size for _, size in memory.record)
         assert sum(ledger.get(name, 0) for name in march_rows) >= run["march"]
         assert ledger["crystal_scratch"] >= run["scratch"]
         assert ledger["crystal_tables"] >= run["tables"]
-        assert ledger["crystal_node_buffers"] >= run["one node of buffers"]
-        assert ledger["crystal_monitor_rows"] >= run["one node of monitor rows"]
-        held = traced + sum(ledger.get(name, 0) for name in (*march_rows, *PASS_ROWS))
+        assert ledger["masks"] >= run["column mask"]
+        buffers, monitor = _node_rows(run)
+        assert ledger["crystal_node_buffers"] >= buffers
+        assert ledger["crystal_monitor_rows"] >= monitor
+        rows = (*march_rows, *PASS_ROWS, "masks")
+        held = traced + sum(ledger.get(name, 0) for name in rows)
         assert memory.bound <= held, (memory.bound, held)
 
 
@@ -623,9 +677,10 @@ def test_settings_assigned_later_are_checked_against_construction_s_limit(
 ):
     # The bound moves with the backend and the integrator, so settings assigned
     # after construction are compared with the limit construction read: under a
-    # limit equal to numpy_ref's seven-stage bound on the 64-column line, native's
-    # (849 B per sample and a node) is refused by name, with nothing assigned, and
-    # the low-storage march's (385 B) admitted; the report then prints the bound of
+    # limit equal to numpy_ref's seven-stage bound on the 64-column line (625 B per
+    # sample and its pass's node buffers), native's (867 B per sample and its node
+    # rows) is refused by name, with nothing assigned, and the low-storage march's
+    # (401 B and the pass's node buffers) admitted; the report then prints the bound of
     # the settings in force, never above the limit. The refusal names the assignment
     # and its remedy of keeping the settings held.
     simulation = make_crystal_simulation(DRIVER_CASES["line"])
@@ -638,7 +693,9 @@ def test_settings_assigned_later_are_checked_against_construction_s_limit(
     assert spec is not None
     assert spec.memory_limit == limit
     samples = spec.space.n_columns * simulation.grid.n_omega
-    assert limit == 609 * samples
+    n_to = simulation.grid.n_to
+    signals = 64 * 12 * 8 * n_to
+    assert limit == 625 * samples + signals
     kept = simulation.settings
     native = dataclasses.replace(kept, backend="native")
     with pytest.raises(DriverError) as refused:
@@ -646,8 +703,8 @@ def test_settings_assigned_later_are_checked_against_construction_s_limit(
     text = str(refused.value)
     for words in (
         "the settings assigned to this crystal simulation are refused: the run on "
-        "backend='native' would hold at least 6.72 MiB",
-        f"memory limit of 4.79 MiB ({limit} B;",
+        "backend='native' would hold at least 8.83 MiB",
+        f"memory limit of 7.92 MiB ({limit} B;",
         "the largest rows: march 480 B per sample",
         "use fewer transverse columns or frequency bins, or keep the settings the "
         "simulation holds",
@@ -658,7 +715,7 @@ def test_settings_assigned_later_are_checked_against_construction_s_limit(
         simulation.settings, integrator=LowStorageRungeKutta()
     )
     report = simulation.crystal_report()
-    assert report.memory == 385 * samples <= limit
+    assert report.memory == 401 * samples + signals <= limit
     assert report.memory_limit == limit
 
 
@@ -672,7 +729,8 @@ def test_the_device_bytes_are_a_lower_bound_of_the_ledger_s_rows_at_the_chosen_c
     # what they leave out of them, each term listed: the scratch's alignment padding
     # (three volumes, each to a multiple of four complex values: at most 3 x 3 x 16),
     # the tables' window (8 n_to), crop and gaps (at most 16 (n_omega + n_to)), and
-    # the monitor's power and, once a monitor is bound, its weights (40 n_t).
+    # the monitor's power and, once a monitor is bound, its weights (40 n_t), and
+    # the masks' two frequency rows (2 n_omega).
     # Measured when written: 8200 to 8344 B below the rows.
     problem, request = make_crystal_problem(kind)
     options = None if chunk is None else ExecutionOptions(node_chunk=chunk)
@@ -683,7 +741,7 @@ def test_the_device_bytes_are_a_lower_bound_of_the_ledger_s_rows_at_the_chosen_c
     needed = memory.crystal_device_bytes(problem, used, integrator=RungeKutta())
     _, _, n_omega = problem.shape
     n_t, n_to = problem.grids.n_t, problem.grids.n_to
-    left_out = 3 * 3 * 16 + 8 * n_to + 16 * (n_omega + n_to) + 40 * n_t
+    left_out = 3 * 3 * 16 + 8 * n_to + 16 * (n_omega + n_to) + 40 * n_t + 2 * n_omega
     assert needed <= rows <= needed + left_out, (needed, rows)
     # Without the integrator, the least march, the low-storage one with no table:
     # four state volumes against the pair's fifteen.
@@ -754,7 +812,7 @@ def test_a_device_run_is_refused_one_byte_short(monkeypatch):
     options = ExecutionOptions(node_chunk=7)
     needed = memory.crystal_device_bytes(problem, 7, integrator=request.stepper)
     samples = problem.shape[0] * problem.shape[-1]
-    assert needed == 576 * samples + 7 * _node_terms(problem)
+    assert needed == 578 * samples + 7 * _node_terms(problem)
     monkeypatch.setattr(backend._core, "available_device_memory", lambda: needed - 1)  # pyright: ignore[reportPrivateUsage]
     with pytest.raises(BackendError) as refused:
         backend.NativeBackend(problem, request, options=options)
@@ -762,7 +820,7 @@ def test_a_device_run_is_refused_one_byte_short(monkeypatch):
     for words in (
         f"at least {needed} B",
         f"more than the {needed - 1} B",
-        "its Runge-Kutta march of 7 stages, scratch and tables",
+        "its Runge-Kutta march of 7 stages, scratch, tables and column mask",
         "a chunk of 7 nodes",
     ):
         assert words in text, (words, text)
@@ -790,11 +848,11 @@ def test_a_device_low_storage_run_is_refused_one_byte_short(
     # The low-storage twin: on a device, the line at a chunk of seven under the
     # low-storage march, its flows formed in the fold ("auto", which recomputes on a
     # device) or held in the table ("tabulate"). The free figure injected one byte
-    # below the check's bytes, 224 B a sample (256 with the table) and the node rows,
+    # below the check's bytes, 226 B a sample (258 with the table) and the node rows,
     # refuses the run before its workspace is built, naming both figures and the
     # march; injected at the bytes, the run is built, holds the table or none as
     # counted, and runs to its end. A device run counted as a seven-stage pair would
-    # be refused at 576 B a sample though it fits.
+    # be refused at 578 B a sample though it fits.
     if not _on_device():
         pytest.skip("the installed solprop-native build has no accelerator backend")
     problem, request = make_crystal_problem("line")
@@ -805,7 +863,7 @@ def test_a_device_low_storage_run_is_refused_one_byte_short(
         problem, 7, integrator=integrator, propagators=propagators
     )
     samples = problem.shape[0] * problem.shape[-1]
-    assert needed == (224 + 32 * propagators) * samples + 7 * _node_terms(problem)
+    assert needed == (226 + 32 * propagators) * samples + 7 * _node_terms(problem)
     record_property("device bytes", needed)
     monkeypatch.setattr(backend._core, "available_device_memory", lambda: needed - 1)  # pyright: ignore[reportPrivateUsage]
     with pytest.raises(BackendError) as refused:
