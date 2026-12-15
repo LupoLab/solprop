@@ -119,7 +119,6 @@ __all__ = [
     "CrystalSpec",
     "adopted_settings",
     "check_crystal",
-    "check_output_memory",
     "cone_report",
     "crystal_kind_name",
     "crystal_report",
@@ -1394,12 +1393,13 @@ def _output_text(report: "CrystalReport") -> str:
         return f"{planes}: the output holds none"
     per_sample = plane // report.memory_samples
     fields = report.memory_kept_fields
+    held = "it" if kept == 1 else "them all"
     return (
-        f"{planes}, counted when the run starts: an in-memory output holds them "
-        f"all, {fields // report.memory_samples} B per sample "
-        f"({_bytes_text(fields)}), {_bytes_text(report.memory + fields)} with the "
-        f"bound; a file or callback output one at a time, {per_sample} B per sample "
-        f"({_bytes_text(plane)}), {_bytes_text(report.memory + plane)}"
+        f"{planes}, counted when the run starts: an in-memory output holds {held}, "
+        f"{fields // report.memory_samples} B per sample ({_bytes_text(fields)}), "
+        f"{_bytes_text(report.memory + fields)} with the bound; a file or callback "
+        f"output one at a time, {per_sample} B per sample ({_bytes_text(plane)}), "
+        f"{_bytes_text(report.memory + plane)}"
     )
 
 
@@ -1441,7 +1441,7 @@ def _construction_memory(
     and the node chunk its pass will take (:func:`_node_chunk`).
 
     - ``output_planes``: the planes of field the output holds at one time, which the
-      start of a run counts (:func:`check_output_memory`); none by default, the
+      start of a run counts (``_check_output_memory``); none by default, the
       bound alone.
     """
     device = _device_build(settings.backend)
@@ -1575,7 +1575,7 @@ def _check_memory(
     native's march is in the device's memory, which the backend's own check compares
     with the device's free memory. The output's fields are not counted here: the
     output is not known before the run, whose start counts them
-    (:func:`check_output_memory`). Returns the limit checked against and ``""``, or
+    (``_check_output_memory``). Returns the limit checked against and ``""``, or
     ``None`` and why it was unknown (:func:`_read_limit`), when the check was
     skipped.
     """
@@ -1649,7 +1649,7 @@ def _run_hold(
         return _OutputHold(0, planes, "")
     held_fields = getattr(output, "held_fields", None)
     if callable(held_fields):
-        held, what = cast("tuple[int, str]", held_fields(kept))
+        held, what = cast("tuple[int, str]", held_fields())
         return _OutputHold(
             held,
             f"{planes} and {what}",
@@ -1676,7 +1676,7 @@ def _run_hold(
     return _OutputHold(1, f"{planes} and {what}", "keep no field (fields='none')")
 
 
-def check_output_memory(
+def _check_output_memory(
     simulation: "Simulation",
     output: Output,
     request: "RunRequest",
@@ -1687,32 +1687,17 @@ def check_output_memory(
 
     The run stage of the memory check, where the output is known: before the
     backend is selected, the bound of construction and the fields `output` holds
-    of the planes the run has left are compared with the limit construction read.
-    A :class:`~solprop.output.memory.MemoryOutput` holds every kept plane to the end
+    of the planes the run has left are compared with the limit construction read,
+    and :class:`DriverError` is raised where they exceed it. The planes are the
+    entrance and `request`'s save positions, `retention` resolved against them;
+    `next_plane` is, on a resumed run, the index among the save positions of the
+    next plane to save, ``None`` on a fresh run. A
+    :class:`~solprop.output.memory.MemoryOutput` holds every kept plane to the end
     of the run, and the plane being written as well where it does not take exported
     fields; any other output (a file, a callback, a store with its own ``save``,
     ``_append`` or ``_stored_field``) is counted with the plane it is writing; a
     scan's capture, by what it says it holds. A run whose limit was unknown is not
     checked.
-
-    Parameters
-    ----------
-    simulation : solprop.driver.simulation.Simulation
-        The crystal simulation about to run.
-    output : solprop.output.store.Output
-        The output it writes to.
-    request : solprop.translate.run_request.RunRequest
-        Its request: its save positions and the entrance are the run's planes.
-    retention : solprop.output.store.FieldRetention
-        The run's field retention, resolved against those planes.
-    next_plane : int or None
-        On a resumed run, the index among the save positions of the next plane to
-        save; ``None`` on a fresh run.
-
-    Raises
-    ------
-    DriverError
-        If the run with them exceeds the limit construction read.
     """
     spec = simulation.crystal
     assert spec is not None  # called for a crystal simulation alone
@@ -1743,7 +1728,7 @@ def _refuse_memory(
     translated and what the bound leaves out; for assigned settings, that the
     assignment is refused and the simulation keeps its settings.
 
-    Then, at the start of a run (:func:`check_output_memory`), the output's fields,
+    Then, at the start of a run (``_check_output_memory``), the output's fields,
     `hold`: a run whose bound fits but not with them is refused as such, with the
     bound, the fields' figure and what holds them. Construction and assigned
     settings give no `hold`, and `assigned` applies to the bound's refusal alone:
@@ -2486,7 +2471,7 @@ def native_refusal(settings: SimulationSettings, grid: object) -> str | None:
     >>> settings = SimulationSettings(
     ...     backend="native", controller=PIController(rtol=1e-6, atol=0.0))
     >>> native_refusal(settings, grid).split(". ")[0]
-    "backend='native' does not yet run the crystal route on an EnvelopeGrid"
+    "backend='native' does not run the crystal route on an EnvelopeGrid"
     """
     if settings.backend != "native":
         return None
@@ -2495,13 +2480,13 @@ def native_refusal(settings: SimulationSettings, grid: object) -> str | None:
         return None
     if not settings.backend_named:
         return (
-            "backend='auto' resolves to native, which does not yet run the crystal "
+            "backend='auto' resolves to native, which does not run the crystal "
             f"route {what} (settings copied from ones left at 'auto' and given "
             "backend='native' read as left at 'auto'); for this run, give "
             "SimulationSettings(backend='numpy_ref')"
         )
     return (
-        f"backend='native' does not yet run the crystal route {what}. The native "
+        f"backend='native' does not run the crystal route {what}. The native "
         f"backend runs a FieldGrid with {_NATIVE_MARCHES} under "
         f"{_NATIVE_CONTROLLERS}, and every statistic of the route; for this run, give "
         "SimulationSettings(backend='numpy_ref')"

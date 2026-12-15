@@ -225,24 +225,15 @@ class _Capture(MemoryOutput):
         if self.spool is not None:
             self.spool.retain(retention, field_shape)
 
-    def held_fields(self, kept: int) -> tuple[int, str]:
+    def held_fields(self) -> tuple[int, str]:
         """Return the planes of field the capture holds at one time, at least, and why.
 
-        For the crystal route's memory check, before the run. The capture keeps a
-        copy of each plane it selects, to the end of the point, and holds the plane
-        in hand while it copies the last; a plane kept only for a reduction (the
-        spool, which writes one plane at a time, or a built-in reduction's target)
-        is held while it is in hand.
-
-        Parameters
-        ----------
-        kept : int
-            The planes left whose field the run keeps.
-
-        Returns
-        -------
-        tuple of (int, str)
-            The planes, and what holds them, in words.
+        For the crystal route's memory check, before a run that keeps the field of at
+        least one plane left (one that keeps none is counted with none, without
+        asking). The capture keeps a copy of each plane it selects, to the end of the
+        point, and holds the plane in hand while it copies the last; a plane kept only
+        for a reduction (the spool, which writes one plane at a time, or a built-in
+        reduction's target) is held while it is in hand.
         """
         selected = len(self.selected)
         if selected:
@@ -251,12 +242,10 @@ class _Capture(MemoryOutput):
                 f"the scan's capture keeps a copy of the {selected} {noun} it selects "
                 "and holds the plane being written"
             )
-        if kept:
-            return 1, (
-                "the scan's capture holds the plane being written, which its "
-                "reductions read"
-            )
-        return 0, "the scan's capture holds none"
+        return 1, (
+            "the scan's capture holds the plane being written, which its "
+            "reductions read"
+        )
 
     def open(self, metadata: RunMetadata, *, force: bool = False) -> None:
         """Initialize retained statistics and any temporary field spool."""

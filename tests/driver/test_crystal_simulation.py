@@ -569,7 +569,7 @@ def test_native_leaves_another_route_s_settings_to_the_route_s_refusal():
 
 
 AUTO_REFUSAL = (
-    "backend='auto' resolves to native, which does not yet run the crystal route "
+    "backend='auto' resolves to native, which does not run the crystal route "
 )
 """How every refusal of a backend left at "auto" begins."""
 
@@ -650,7 +650,7 @@ def test_an_unnamed_backend_is_refused_by_name_for_what_native_lacks(backend, wh
         )
     else:
         _assert_native_refusal(
-            refused, f"backend='native' does not yet run the crystal route {what}. "
+            refused, f"backend='native' does not run the crystal route {what}. "
         )
 
 

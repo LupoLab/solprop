@@ -2105,7 +2105,7 @@ class Simulation(Displayed):
             if self.crystal is not None:
                 # The memory check's run stage: the output is known here, before
                 # any backend is selected or built.
-                crystal_route.check_output_memory(
+                crystal_route._check_output_memory(
                     self, handler, request, retention, next_plane
                 )
             backend: Backend | None = None

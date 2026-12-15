@@ -1127,7 +1127,7 @@ def test_report_states_the_memory_bound_and_the_limit(monkeypatch):
                 "field_planes": (-1,),
             },
             "output: 1 of 3 saved planes keeps its field, counted when the run "
-            "starts: an in-memory output holds them all, 32 B per sample (258 KiB), "
+            "starts: an in-memory output holds it, 32 B per sample (258 KiB), "
             "8.17 MiB with the bound; a file or callback output one at a time, 32 B "
             "per sample (258 KiB), 8.17 MiB",
         ),
