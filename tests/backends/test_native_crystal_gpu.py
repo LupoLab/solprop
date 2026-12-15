@@ -41,12 +41,13 @@ asserts that the build is a device one and sees a device.
 
 The control rows (``capability_routes.control_rows``) run too, each premise evaluated
 at the device's bound: each resumed row continued on the device from the reference's
-saved field and account record, and on each weighted row the error norm of one attempt
-from the entrance, reduced on the device (the adaptive march itself is compared on a
-CPU build: at the device's envelope its premises fail, and two correct builds may take
-different decisions). A row whose premise does not hold at the device's bound is not
-run here and says why (:data:`DEVICE_EXCLUDED`). The set of rows run here is the
-catalogue's crystal rows and control rows less exactly those
+saved field and account record, and on each weighted row the error norm of its
+second attempt from the entrance, reduced on the device (the adaptive march itself is
+compared on a CPU build: at the device's envelope its premises fail, and two correct
+builds may take different decisions). A row whose premise does not hold at the
+device's bound is not run here and says why (:data:`DEVICE_EXCLUDED`: the two resumed
+rows under the split with a cutoff). The set of rows run here is the catalogue's
+crystal rows and control rows less exactly those
 (``test_the_device_rows_are_the_catalogue_s_crystal_rows``), the automatic-chunk rows
 beside them.
 
@@ -142,46 +143,22 @@ def catalogue_rows() -> tuple[Row, ...]:
     )
 
 
+DEVICE_EXCLUDED = capability_routes.DEVICE_EXCLUDED
+"""The rows a device build does not run (``capability_routes.DEVICE_EXCLUDED``)."""
+
+EXCLUDED_IDS = frozenset(
+    {
+        "crystal cutoff line temporal split resumed",
+        "crystal cutoff cartesian temporal split resumed",
+    }
+)
+"""The ids :data:`DEVICE_EXCLUDED` holds, written out, so that a change of them is a
+change of this test module."""
+
+
 def device_control_rows() -> tuple[Any, ...]:
-    """Return the control rows run here: the weighted rows, then the resumed rows,
-    each but those :data:`DEVICE_EXCLUDED` names."""
-    return tuple(
-        row
-        for row in (*control.weighted_rows(), *control.resumed_rows())
-        if capability_routes.control_id(row) not in DEVICE_EXCLUDED
-    )
-
-
-DEVICE_EXCLUDED: dict[str, str] = {
-    "crystal cutoff line temporal split resumed": (
-        "at the device's rounding envelope the split's mask removal at the resume "
-        "plane is 47 account bounds, under the 100 the premise asks, so the account's "
-        "comparison would detect nothing; the record's restore is host code, which the "
-        "row holds on a CPU build"
-    ),
-    "crystal cutoff cartesian temporal split resumed": (
-        "at the device's rounding envelope the split's mask removal at the resume "
-        "plane is 32 account bounds, under the 100 the premise asks, so the account's "
-        "comparison would detect nothing; the record's restore is host code, which the "
-        "row holds on a CPU build"
-    ),
-    "crystal line temporal in-stage weighted": (
-        "at the device's rounding envelope the first attempt's weighted norm is 1.0 "
-        "times the two norms' bounds from the unweighted controller's, under the 10 "
-        "the premise asks, so dropped weights would pass; the adaptive march's "
-        "premises fail there too, and the march is compared on a CPU build"
-    ),
-    "crystal line temporal split weighted account": (
-        "at the device's rounding envelope the first attempt's weighted norm is 0.13 "
-        "times the two norms' bounds from the uniform controller's, under the 10 the "
-        "premise asks, so uniform weights would pass; the adaptive march's premises "
-        "fail there too, and the march is compared on a CPU build"
-    ),
-}
-"""Crystal rows a device build does not run, by id, each with its reason: the premise
-a row's comparison needs, evaluated at the device's bound (``bounds.ladder_bound``'s
-envelope), does not hold there. Every catalogue row runs; of the control rows, two
-resumed and two weighted rows do not."""
+    """Return the control rows run here (``capability_routes.device_control_rows``)."""
+    return capability_routes.device_control_rows()
 
 
 def _variant_build(
@@ -240,8 +217,9 @@ def device_rows() -> tuple[Row, ...]:
 def lift_the_device_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
     """Lift the backend's refusal of the crystal route on a device build, for a test.
 
-    The one place a test lifts it (here and in ``test_native_crystal_memory.py``):
-    the backend's private switch, set for the test alone.
+    The one place a test lifts it: the backend's private switch, set for the test
+    alone. This module's fixture and the device tests of
+    ``test_native_crystal_memory.py`` call it.
     """
     monkeypatch.setattr(native_backend, "_CRYSTAL_ON_DEVICE", True)
 
@@ -308,6 +286,9 @@ def test_every_rung_agrees_with_the_reference_on_a_device(
     # ("<rung> <statistic>"), where the launch's statistics may all be zeros held by
     # their absolute rule alone.
     assert {reading.rung.split(" ")[0] for reading in readings} == set(row.rungs)
+    if row.id in low_storage.DRIVER_TWINS:
+        # The driver twins' run rung reads the statistics too.
+        assert any(reading.rung.startswith("run ") for reading in readings)
 
 
 def test_the_device_rows_are_the_catalogue_s_crystal_rows() -> None:
@@ -319,6 +300,7 @@ def test_the_device_rows_are_the_catalogue_s_crystal_rows() -> None:
     rows = {row.id for row in catalogue_rows()}
     controls = {capability_routes.control_id(row) for row in device_control_rows()}
     excluded = set(DEVICE_EXCLUDED)
+    assert excluded == EXCLUDED_IDS
     assert all(DEVICE_EXCLUDED.values())
     assert len(rows) == len(catalogue_rows())
     assert not rows & controls
@@ -338,17 +320,20 @@ def test_the_device_rows_are_the_catalogue_s_crystal_rows() -> None:
         if isinstance(row, control.WeightedRow)
     ],
 )
-def test_the_weighted_norm_of_a_first_attempt_is_the_reference_s_on_a_device(
+def test_the_weighted_norm_of_a_second_attempt_is_the_reference_s_on_a_device(
     row: control.WeightedRow, crystal_on_device: None, record_property
 ) -> None:
-    """Each weighted row's error norm of one attempt from the entrance over its first
-    step, reduced on the device, is the reference's within the norm's bound at the
-    device's envelope (``crystal_control_rows.check_first_norm``), premised on its
+    """Each weighted row's error norm of its second attempt (from the entrance, over
+    the step the controller shortens the rejected first to), scored by the march's
+    own function on the device, is the reference's within the norm's bound at the
+    device's envelope (``crystal_control_rows.check_second_norm``), premised on its
     distance from the unweighted and the uniform controller's norms of the attempt.
     No decision of the controller is compared: at the device's envelope the adaptive
     march's premises do not hold, and two correct builds may decide differently."""
     del crystal_on_device
-    ratio = control.check_first_norm(row, solprop_native.NativeBackend, record_property)
+    ratio = control.check_second_norm(
+        row, solprop_native.NativeBackend, record_property
+    )
     print(f"{capability_routes.control_id(row)} | worst ratio {ratio:.3e}")  # noqa: T201
 
 

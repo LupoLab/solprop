@@ -17,9 +17,11 @@ import pytest
 
 import parity_ladder
 from backends import crystal_control_rows as control
+from backends import crystal_low_storage_rows as low_storage
 from backends.adams_source_cases import one_evaluation
 from backends.planar_rows import without_responses
-from capability_routes import catalogue, control_id, control_rows
+from bounds import device_backend
+from capability_routes import DEVICE_EXCLUDED, catalogue, control_id, control_rows
 
 solprop_native = pytest.importorskip("solprop_native")
 
@@ -39,7 +41,11 @@ def _param(row: parity_ladder.Row):
 
 @pytest.mark.parametrize("row", [_param(row) for row in catalogue()])
 def test_every_rung_agrees_with_the_reference(row, request):
-    parity_ladder.check(solprop_native.NativeBackend, row, request)
+    readings = parity_ladder.check(solprop_native.NativeBackend, row, request)
+    if row.id in low_storage.DRIVER_TWINS:
+        # The driver twins' run rung reads the statistics between the planes, beside
+        # the field.
+        assert any(reading.rung.startswith("run ") for reading in readings)
 
 
 # Medium: the argon capillary's translation takes about a second.
@@ -60,15 +66,37 @@ def test_a_guard_that_switches_off_every_response_of_several_is_refused():
         parity_ladder.check(solprop_native.NativeBackend, row)
 
 
+ON_DEVICE = device_backend("native") != "none"
+"""Whether the installed native build executes on an accelerator."""
+
+HOST_MARCH = pytest.mark.skipif(
+    ON_DEVICE,
+    reason="the adaptive march check's premises hold at a CPU build's bound only: a "
+    "device build compares a weighted row's norm (test_native_crystal_gpu.py)",
+)
+"""The weighted rows' march comparison, held on a CPU build."""
+
+HOST_RESUME = pytest.mark.skipif(
+    ON_DEVICE,
+    reason="the row's premise holds at a CPU build's bound only "
+    "(capability_routes.DEVICE_EXCLUDED)",
+)
+"""A resumed row a device build does not run, held on a CPU build."""
+
 WEIGHTED = [
-    pytest.param(row, id=control_id(row), marks=pytest.mark.medium)
+    pytest.param(row, id=control_id(row), marks=[pytest.mark.medium, HOST_MARCH])
     for row in control_rows()
     if isinstance(row, control.WeightedRow)
 ]
 """The weighted control rows."""
 
 RESUMED = [
-    pytest.param(row, id=control_id(row), marks=pytest.mark.medium)
+    pytest.param(
+        row,
+        id=control_id(row),
+        marks=[pytest.mark.medium]
+        + ([HOST_RESUME] if control_id(row) in DEVICE_EXCLUDED else []),
+    )
     for row in control_rows()
     if isinstance(row, control.ResumedRow)
 ]
@@ -93,7 +121,10 @@ def test_every_weighted_row_agrees_with_the_reference(row, record_property):
 def test_every_resumed_row_continues_the_reference_s_run(row, record_property):
     """Each resumed row: a record the reference saved at the resume plane, resumed on
     native, continues the reference's unbroken run within the row's bounds
-    (``crystal_control_rows.check_resumed``). Never compared to the bit: a resumed
-    march evaluates again what the unbroken one recycles, or forms its flows for a
-    shorter run."""
+    (``crystal_control_rows.check_resumed``), not to the bit: under a Runge-Kutta
+    pair a resumed march evaluates again the stage the unbroken one recycles, and two
+    backends' results are never compared to the bit. (Under the low-storage march a
+    resumed native run is its unbroken run to the bit on a host build, plans pinned:
+    its table is keyed by the step's position in the whole schedule, which a resumed
+    request keeps, and it recycles no stage; ``test_native_crystal_resume.py``.)"""
     control.check_resumed(row, solprop_native.NativeBackend, record_property)

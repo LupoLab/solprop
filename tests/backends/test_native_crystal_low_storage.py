@@ -51,6 +51,7 @@ from backends.test_crystal_low_storage_rows import (
 from backends.test_native_crystal_monitor import (
     _assert_records_agree,  # pyright: ignore[reportPrivateUsage]
 )
+from bounds import device_backend
 from parity_ladder import Built, Row
 from sessions.runs import pin_plans, run
 from solprop.backends.numpy_ref import NumpyRefBackend
@@ -606,6 +607,11 @@ def test_a_low_storage_crystal_run_through_the_driver_is_the_reference_s(row_id:
 
 
 @pytest.mark.medium
+@pytest.mark.skipif(
+    device_backend("native") != "none",
+    reason="two native runs are compared to the bit, which a device build is not held "
+    "to (test_native_crystal_gpu.py compares them at the row's rounding bound)",
+)
 def test_weights_under_the_low_storage_march_are_ignored_through_the_driver(
     monkeypatch,
 ):

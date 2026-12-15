@@ -104,8 +104,10 @@ them: no rung of the ladder marches them, since a weighted row is an adaptive ma
 (compared by ``test_native_crystal_absorber.check_adaptive_march``, attempt for
 attempt) and a resumed row starts from a saved plane's field and account record
 (compared plane for plane after it, ``crystal_control_rows.resume_ratios``).
-:func:`crystal_row_ids` names every crystal row of both, the set a device build runs
-(``tests/backends/test_native_crystal_gpu.py``).
+:func:`crystal_row_ids` names every crystal row of both; a device build
+(``tests/backends/test_native_crystal_gpu.py``) runs them but those
+:data:`DEVICE_EXCLUDED` names, and compares on a weighted row the error norm of one
+attempt, not the march's decisions (``crystal_control_rows.check_second_norm``).
 
 **What stays outside.** An adaptive march's comparisons (#809), the control rows' apart,
 and an adaptive march's periodic rows, which no rung marches; a source evaluation beside
@@ -126,7 +128,7 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -149,6 +151,9 @@ from solprop.profiles import Linear, PiecewiseLinear
 from solprop.pulses import GaussianPulse, PlanarPulse, SpatialPulse
 from solprop.spatial import SpatialMedium
 from solprop.stepper import PIController
+
+if TYPE_CHECKING:
+    from backends.crystal_control_rows import ResumedRow, WeightedRow
 
 LENGTH = 2e-4
 """Length of every probe, m: two steps of a tenth of a millimetre."""
@@ -508,8 +513,8 @@ def catalogue() -> tuple[Row, ...]:
     return rows
 
 
-ControlRow = Any
-"""A control row: a ``crystal_control_rows.WeightedRow`` or ``ResumedRow``."""
+type ControlRow = WeightedRow | ResumedRow
+"""A control row (``backends/crystal_control_rows.py``)."""
 
 
 def control_id(row: ControlRow) -> str:
@@ -532,6 +537,35 @@ def control_rows() -> tuple[ControlRow, ...]:
     ids = {control_id(row) for row in rows}
     assert len(ids) == len(rows)
     return rows
+
+
+DEVICE_EXCLUDED: dict[str, str] = {
+    "crystal cutoff line temporal split resumed": (
+        "at the device's rounding envelope the split's mask removal at the resume "
+        "plane is about 46 account bounds, under the 100 the premise asks of a channel "
+        "the comparison must see; the record's restore is host code, which the row "
+        "holds on a CPU build"
+    ),
+    "crystal cutoff cartesian temporal split resumed": (
+        "at the device's rounding envelope the split's mask removal at the resume "
+        "plane is about 32 account bounds, under the 100 the premise asks of a channel "
+        "the comparison must see; the record's restore is host code, which the row "
+        "holds on a CPU build"
+    ),
+}
+"""Crystal rows a device build does not run, by id, each with its reason: the premise
+the row's comparison needs, evaluated at the device's bound (``bounds.ladder_bound``'s
+envelope), does not hold there. Every catalogue row runs on a device; of the control
+rows, the two resumed rows under the split with a cutoff do not, so no resumed start
+under the split runs on a device."""
+
+
+def device_control_rows() -> tuple[ControlRow, ...]:
+    """Return the control rows a device build runs: :func:`control_rows` but those
+    :data:`DEVICE_EXCLUDED` names."""
+    return tuple(
+        row for row in control_rows() if control_id(row) not in DEVICE_EXCLUDED
+    )
 
 
 def crystal_row_ids() -> frozenset[str]:
