@@ -81,7 +81,6 @@ from solprop.monitor import DEFAULT_BOUNDARY_CHECK, BoundaryCheck
 from solprop.stats import StatsSpec, default_spec
 from solprop.stats.catalogue import CRYSTAL_ENVELOPE_REFUSED, crystal_refusal
 from solprop.stepper.controller import PIController
-from solprop.stepper.low_storage import LowStorageRungeKutta
 from solprop.stepper.multistep import Multistep
 from solprop.stepper.runge_kutta import RungeKutta
 from solprop.stepper.tableau import DOPRI5
@@ -185,7 +184,7 @@ _UNTAKEN: Final[Mapping[str, tuple[object, str]]] = {
 Each must be left at its default, or :func:`from_crystal` refuses it by name
 rather than dropping it."""
 
-_NATIVE_MARCHES = "integrator=RungeKutta()"
+_NATIVE_MARCHES = "integrator=RungeKutta() or LowStorageRungeKutta()"
 """The marches the native backend runs on the crystal route, as its refusals say."""
 _NATIVE_CONTROLLERS = "a controller with or without weights"
 """The controllers the native backend runs on the crystal route, as its refusals say."""
@@ -2118,7 +2117,7 @@ def native_refusal(settings: SimulationSettings, grid: object) -> str | None:
     """
     if settings.backend != "native":
         return None
-    what = _native_lacks(settings, grid)
+    what = _native_lacks(grid)
     if what is None:
         return None
     if not settings.backend_named:
@@ -2136,44 +2135,22 @@ def native_refusal(settings: SimulationSettings, grid: object) -> str | None:
     )
 
 
-def _native_lacks(settings: SimulationSettings, grid: object) -> str | None:
-    """Name the first thing the native backend does not run, in the refusal's order."""
+def _native_lacks(grid: object) -> str | None:
+    """Name what the native backend does not run on this route, or None."""
     if isinstance(grid, EnvelopeGrid):
         return "on an EnvelopeGrid"
-    # One feature a statement: each goes with its refusal, and what remains is whole.
-    if (what := _native_lacks_low_storage(settings)) is not None:
-        return what
-    return None
-
-
-def _native_lacks_low_storage(settings: SimulationSettings) -> str | None:
-    """Name the low-storage march, which the native backend does not run yet."""
-    if isinstance(settings.integrator, LowStorageRungeKutta):
-        return (
-            "with the low-storage march (settings.integrator = LowStorageRungeKutta())"
-        )
     return None
 
 
 def _refuse_multistep(settings: SimulationSettings) -> None:
     """Refuse the multistep integrator, which no backend runs on a crystal.
 
-    The remedy names the marches the settings' backend runs: the native backend has
-    no low-storage march on this route, which ``numpy_ref`` runs, as a backend left
-    at ``"auto"`` is told.
+    The remedy names the marches every backend runs on the route.
     """
-    if settings.backend != "native":
-        remedy = "RungeKutta() or LowStorageRungeKutta()"
-    elif settings.backend_named:
-        remedy = "RungeKutta()"
-    else:
-        remedy = (
-            "RungeKutta() (backend='auto' resolves to native; "
-            "backend='numpy_ref' also runs LowStorageRungeKutta())"
-        )
+    del settings
     msg = (
         "the crystal route does not run a multistep integrator on any backend: give "
-        f"integrator={remedy}"
+        "integrator=RungeKutta() or LowStorageRungeKutta()"
     )
     raise DriverError(msg, parameter="integrator")
 

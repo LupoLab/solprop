@@ -63,7 +63,6 @@ from solprop.monitor import BoundaryCheck, BoundaryMonitor
 from solprop.stats import StatsSpec
 from solprop.stepper.controller import PIController
 from solprop.stepper.lattice import layout_lattice
-from solprop.stepper.low_storage import LowStorageRungeKutta
 from solprop.stepper.multistep import Multistep
 from solprop.stepper.tableau import Tableau
 from solprop.translate.crystal_assembly import assemble_crystal
@@ -715,9 +714,8 @@ def test_a_device_build_refuses_the_route_by_name(monkeypatch):
     ("integrator", "message"),
     [
         (Multistep(), r"a multistep march \(Multistep\)"),
-        (LowStorageRungeKutta(), r"the low-storage march \(LowStorageRungeKutta\)"),
     ],
-    ids=["multistep", "low_storage"],
+    ids=["multistep"],
 )
 def test_a_march_the_route_does_not_run_is_refused_by_name(integrator, message):
     problem, request = _plane_wave()

@@ -458,7 +458,7 @@ def _native(**overrides) -> SimulationSettings:
     return _settings(**{"backend": "native", "stats": _native_stats(), **overrides})
 
 
-NATIVE_MARCHES = "integrator=RungeKutta()"
+NATIVE_MARCHES = "integrator=RungeKutta() or LowStorageRungeKutta()"
 """The marches native runs on the route, as its refusals name them."""
 
 NATIVE_CONTROLLERS = "a controller with or without weights"
@@ -527,17 +527,6 @@ def test_native_takes_a_weighted_controller():
     controller = PIController(rtol=1e-6, atol=0.0, weights=np.ones(GRID.omega.size))
     simulation = _simulation(settings=_native(controller=controller), mask_warning=None)
     assert simulation.settings.backend == "native"
-
-
-@pytest.mark.usefixtures("no_tables")
-def test_native_refuses_the_low_storage_march():
-    with pytest.raises(DriverError) as refused:
-        _simulation(
-            settings=_native(integrator=LowStorageRungeKutta()), mask_warning=None
-        )
-    _assert_native_refusal(
-        refused, "the low-storage march", "settings.integrator = LowStorageRungeKutta"
-    )
 
 
 @pytest.mark.usefixtures("no_tables")
@@ -617,11 +606,6 @@ def _lacking(which: str) -> tuple[FieldGrid | EnvelopeGrid, dict[str, object], s
     """A run that breaks one thing native lacks: its grid, settings and the words."""
     return {
         "envelope": (_ENVELOPE, {}, "on an EnvelopeGrid"),
-        "low-storage": (
-            GRID,
-            {"integrator": LowStorageRungeKutta()},
-            "with the low-storage march (settings.integrator = LowStorageRungeKutta())",
-        ),
     }[which]
 
 
@@ -631,7 +615,6 @@ def _lacking(which: str) -> tuple[FieldGrid | EnvelopeGrid, dict[str, object], s
     "which",
     [
         "envelope",
-        "low-storage",
     ],
 )
 def test_an_unnamed_backend_is_refused_by_name_for_what_native_lacks(backend, which):
@@ -720,16 +703,29 @@ def test_the_known_limit_of_a_copy_given_the_resolved_name():
     # The known limit of the record: "native", the name "auto" resolves to, given to
     # a direct copy of settings left at "auto" reads as unnamed. The backend is the
     # same; only the refusal's words are those of "auto". Settings built afresh with
-    # the name read as named.
-    lacking = {"integrator": LowStorageRungeKutta()}
+    # the name read as named. What native lacks here is the envelope grid.
     copied = dataclasses.replace(_settings(backend="auto"), backend="native")
     assert not copied.backend_named
+
+    def on_an_envelope_grid(settings: SimulationSettings) -> Simulation:
+        return Simulation.from_crystal(
+            _ENVELOPE,
+            PlaneWaveGrid(),
+            MEDIUM,
+            ORIENTATION,
+            CrystalLaunch.ordinary(_beam("plane_wave")),
+            thresholds=TEST_THRESHOLDS,
+            settings=settings,
+            mask_warning=None,
+            launch_budget=BUDGET,
+        )
+
     with pytest.raises(DriverError) as refused:
-        _simulation(settings=dataclasses.replace(copied, **lacking), mask_warning=None)
-    _assert_auto_refusal(refused, "with the low-storage march")
+        on_an_envelope_grid(copied)
+    _assert_auto_refusal(refused, "on an EnvelopeGrid")
     with pytest.raises(DriverError) as refused:
-        _simulation(settings=_settings(backend="native", **lacking), mask_warning=None)
-    _assert_native_refusal(refused, "with the low-storage march")
+        on_an_envelope_grid(_settings(backend="native"))
+    _assert_native_refusal(refused, "on an EnvelopeGrid")
 
 
 def test_without_native_an_unnamed_backend_is_refused_as_on_other_routes(monkeypatch):
@@ -907,22 +903,17 @@ def test_native_names_a_weighted_controller_before_the_low_storage_march():
 @pytest.mark.parametrize(
     ("backend", "remedy"),
     [
-        ("native", "give integrator=RungeKutta()"),
+        ("native", "give integrator=RungeKutta() or LowStorageRungeKutta()"),
         ("numpy_ref", "give integrator=RungeKutta() or LowStorageRungeKutta()"),
-        (
-            "auto",
-            "give integrator=RungeKutta() (backend='auto' resolves to native; "
-            "backend='numpy_ref' also runs LowStorageRungeKutta())",
-        ),
+        ("auto", "give integrator=RungeKutta() or LowStorageRungeKutta()"),
     ],
     ids=["native", "numpy_ref", "auto"],
 )
 def test_a_multistep_integrator_is_refused_with_a_remedy_the_backend_runs(
     backend, remedy
 ):
-    # No backend runs the crystal route with a multistep integrator, and the native
-    # backend no low-storage march either: the remedy named is one the backend runs,
-    # and under "auto" the reference's too.
+    # No backend runs the crystal route with a multistep integrator: the remedy names
+    # the two marches every backend runs on it.
     settings = _native(backend=backend, integrator=Multistep(order=4))
     with pytest.raises(DriverError) as refused:
         _simulation(settings=settings, mask_warning=None)

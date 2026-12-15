@@ -630,3 +630,36 @@ def case_of(row: Row) -> CrystalVariant:
     case = build.args[0]
     assert isinstance(case, CrystalVariant)
     return case
+
+
+# --- the native half ------------------------------------------------------------------
+
+LOW_STORAGE_METADATA = {
+    "synthesis_provider": "kokkos-fft",
+    "projection_provider": "kokkos-fft",
+    "propagator_mode": "tabulate",
+}
+"""What the native backend's ``metadata()`` reports on a driver twin (``Row.metadata``):
+the crystal route's transverse transforms are Kokkos-FFT plans, as on the
+Runge-Kutta rows, and the propagator mode ``"auto"`` resolves to ``"tabulate"`` on the
+crystal's constant operator. No ``rk_march``: that key names the embedded pair's
+native march, and the low-storage march has none of its own name in the metadata."""
+
+
+DRIVER_TWINS = (
+    "crystal low-storage line driver statistics",
+    "crystal low-storage line driver remaining statistics",
+)
+"""The ids of the twins built through the driver."""
+
+
+def native_rows() -> tuple[Row, ...]:
+    """Return :func:`every_low_storage_row`, the driver twins with their native
+    :data:`LOW_STORAGE_METADATA`; an assembled row's metadata is none, as in the
+    Runge-Kutta catalogue."""
+    return tuple(
+        dataclasses.replace(row, metadata=LOW_STORAGE_METADATA)
+        if row.id in DRIVER_TWINS
+        else row
+        for row in every_low_storage_row()
+    )

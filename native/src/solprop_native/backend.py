@@ -1354,7 +1354,6 @@ def _refuse_crystal_route(
     _refuse_crystal_device()
     if multistep:
         raise _crystal_refused(march)
-    _refuse_crystal_low_storage(integrator)
 
 
 def _crystal_refused(what: str) -> BackendError:
@@ -1372,12 +1371,6 @@ def _refuse_crystal_device() -> None:
             f"a device build (this build is {space}): install a CPU build of "
             "solprop-native, or give backend='numpy_ref'"
         )
-
-
-def _refuse_crystal_low_storage(integrator: object) -> None:
-    """Refuse the low-storage march, which the crystal route does not run yet."""
-    if isinstance(integrator, LowStorageRungeKutta):
-        raise _crystal_refused(f"the low-storage march ({type(integrator).__name__})")
 
 
 def _refuse_unsupported(problem: PropagationProblem, stepper: StepperSettings) -> None:

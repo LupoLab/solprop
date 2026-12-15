@@ -47,8 +47,6 @@ from solprop.backends.records import NO_ABSORBED_ENERGY_RECORD, run_records
 from solprop.backends.session import Start
 from solprop.boundaries import absorber
 from solprop.constants import EPS0, C
-from solprop.driver import SimulationSettings
-from solprop.driver.routes import crystal as crystal_routes
 from solprop.exceptions import BackendError
 from solprop.grid import EnvelopeGrid, LineGrid
 from solprop.monitor import BoundaryCheck, BoundaryMonitor
@@ -1719,14 +1717,6 @@ _ROUTE = "solprop-native's crystal route (CrystalRoute) does not run "
 """The backend's refusals' common head."""
 
 
-# The backend: the low-storage march.
-def test_each_refusal_is_one_function_refuse_crystal_low_storage():
-    with pytest.raises(BackendError) as refused:
-        backend._refuse_crystal_low_storage(LowStorageRungeKutta())  # pyright: ignore[reportPrivateUsage]
-    assert str(refused.value) == _ROUTE + "the low-storage march (LowStorageRungeKutta)"
-    backend._refuse_crystal_low_storage(None)  # pyright: ignore[reportPrivateUsage]
-
-
 # The backend: a device build.
 def test_each_refusal_is_one_function_refuse_crystal_device(monkeypatch):
     backend._refuse_crystal_device()  # pyright: ignore[reportPrivateUsage]
@@ -1739,15 +1729,6 @@ def test_each_refusal_is_one_function_refuse_crystal_device(monkeypatch):
         "a device build (this build is CUDA): install a CPU build of "
         "solprop-native, or give backend='numpy_ref'"
     )
-
-
-# The driver: the low-storage march.
-def test_each_refusal_is_one_function_native_lacks_low_storage():
-    asked = SimulationSettings(backend="native", integrator=LowStorageRungeKutta())
-    assert crystal_routes._native_lacks_low_storage(asked) == (  # pyright: ignore[reportPrivateUsage]
-        "with the low-storage march (settings.integrator = LowStorageRungeKutta())"
-    )
-    assert crystal_routes._native_lacks_low_storage(SimulationSettings()) is None  # pyright: ignore[reportPrivateUsage]
 
 
 # The session: a resumed start that keeps the account with no record, and a record
@@ -1799,16 +1780,13 @@ def built_below_the_refusals(
         return NativeBackend(problem, request, **options)
 
 
-def test_a_low_storage_crystal_workspace_is_built_and_refuses_to_step():
-    """Under the low-storage march the native checks admit a crystal problem and the
+def test_a_low_storage_crystal_workspace_is_built_and_steps():
+    """Under the low-storage march the backend builds a crystal problem, and the
     workspace holds the march's two registers beside the operator, 32 B a sample each
-    (a sample is one node and bin with both branches); a step reaches the crystal's
-    low-storage pass, which is not built and refuses by name, having built no table."""
+    (a sample is one node and bin with both branches); a step builds the table once
+    and leaves a finite state."""
     problem, request = _assembled_with("line", integrator=LowStorageRungeKutta())
-    # Premise: the adapter refuses the run itself.
-    with pytest.raises(BackendError, match="the low-storage march"):
-        NativeBackend(problem, request)
-    native = built_below_the_refusals(problem, request)
+    native = NativeBackend(problem, request)
     try:
         samples = problem.shape[0] * problem.shape[-1]
         ledger = native.memory_ledger()
@@ -1819,11 +1797,9 @@ def test_a_low_storage_crystal_workspace_is_built_and_refuses_to_step():
             workspace, run_records(problem, request, Start.entrance(problem))
         )
         edges = [float(z) for z in np.asarray(request.stepper.schedule.edges)[:2]]  # pyright: ignore[reportOptionalMemberAccess]
-        with pytest.raises(
-            RuntimeError, match=r"^the crystal's low-storage pass is not built$"
-        ):
-            _core._testing.low_storage_norms(workspace, edges)  # pyright: ignore[reportPrivateUsage]
-        assert _core._testing.crystal_low_storage_table_builds(workspace) == 0  # pyright: ignore[reportPrivateUsage]
+        norms = _core._testing.low_storage_norms(workspace, edges)  # pyright: ignore[reportPrivateUsage]
+        assert np.all(np.isfinite(norms)) and np.all(norms > 0.0)
+        assert _core._testing.crystal_low_storage_table_builds(workspace) == 1  # pyright: ignore[reportPrivateUsage]
     finally:
         native.close()
 
