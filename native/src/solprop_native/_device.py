@@ -41,15 +41,17 @@ from . import _core, build_info
 __all__ = [
     "DEVICE_BUDGET_SHARE",
     "DEVICE_HEADROOM_SHARE",
+    "DEVICE_PLANE_WORK_SHARE",
     "_build_facts",
     "_low_storage_flows",
     "_on_device",
     "_resident_flows",
     "device_node_chunk",
+    "device_plane_limit",
     "device_resident_bytes",
     "device_transform_limit",
     "native_node_chunk",
-    "native_transform_limit",
+    "native_transform_limits",
 ]
 
 
@@ -99,6 +101,14 @@ DEVICE_HEADROOM_SHARE = 50
 
 What the device's runtime and its transform library take beside the arrays a ledger
 names (2.8 GiB of a 141 GB card), so that a layout planned to fit does fit."""
+
+DEVICE_PLANE_WORK_SHARE = 8
+"""The share of what the march leaves for the planes' transforms to work in: an eighth.
+
+cuFFT's work area for a Cartesian state's planes, transformed as one batch, is the
+state's own size; in slabs of the planes it is a slab's share of that (solprop issue
+#991). An eighth of what is left keeps the slabs few and leaves the node chunk its
+quarter of the rest."""
 
 
 def device_resident_bytes(
@@ -154,18 +164,44 @@ def device_resident_bytes(
 def _volume_transform_candidate(problem: PropagationProblem) -> bool:
     """Return whether free space's rank-3 Kerr transform may apply to `problem`.
 
-    A superset of the engine's own conditions (an envelope on a Cartesian grid with an
-    instantaneous response alone), used only to reserve the transform's work area of
-    one state before the node chunk takes its share; the engine decides the path.
+    A superset of the engine's own conditions (an envelope on a Cartesian grid whose
+    time grid the spectrum fills, with an instantaneous response alone), used only to
+    reserve the transform's work area of one state before the node chunk takes its
+    share; the engine decides the path.
     """
     geometry = problem.transform.geometry
+    grids = problem.grids
     return (
         geometry is not None
         and geometry.kind == "free"
         and problem.grid_kind == "envelope"
+        and grids.n_to == problem.shape[2]
         and not problem.flags.has_raman
         and not problem.flags.has_plasma
     )
+
+
+def _left(free: int, resident: int) -> int:
+    """Return the device bytes left once the run's own arrays and the headroom go."""
+    return free - resident - free // DEVICE_HEADROOM_SHARE
+
+
+def _work_reserve(problem: PropagationProblem, planned: int, left: int) -> int:
+    """Return the bytes kept for the transforms' shared work area out of `left`.
+
+    One state where the rank-3 transform may apply and the host plan's chunk fits
+    beside it; otherwise the planes' share on a Cartesian grid, and nothing on the
+    other geometries, whose transforms share no work area.
+    """
+    geometry = problem.transform.geometry
+    if geometry is None or geometry.kind != "free" or left <= 0:
+        return 0
+    state = 16 * math.prod(problem.shape)
+    if _volume_transform_candidate(problem) and left - state >= _chunk_bytes(
+        problem, planned
+    ):
+        return state
+    return left // DEVICE_PLANE_WORK_SHARE
 
 
 def _chunk_bytes(problem: PropagationProblem, chunk: int) -> int:
@@ -211,8 +247,32 @@ def device_transform_limit(
     """
     if free is None:
         return None
-    headroom = free // DEVICE_HEADROOM_SHARE
-    return max(0, free - resident - _chunk_bytes(problem, chunk) - headroom)
+    return max(0, _left(free, resident) - _chunk_bytes(problem, chunk))
+
+
+def device_plane_limit(free: int | None, *, resident: int) -> int | None:
+    """Return the bytes a device's plane transforms may take of the work area.
+
+    :data:`DEVICE_PLANE_WORK_SHARE`'s share of the free bytes less the run's own
+    arrays and the headroom. Where the whole batch of a Cartesian state's planes
+    needs more, the engine transforms a slab of them at a time (solprop issue #991);
+    where a rank-3 plan is held, the planes share its work area whatever this says.
+
+    Parameters
+    ----------
+    free : int or None
+        The accelerator's free bytes, or ``None`` where none is known.
+    resident : int
+        The run's own state-sized bytes (:func:`device_resident_bytes`).
+
+    Returns
+    -------
+    int or None
+        The limit in bytes, zero or more; ``None`` (no limit) where `free` is unknown.
+    """
+    if free is None:
+        return None
+    return max(0, _left(free, resident)) // DEVICE_PLANE_WORK_SHARE
 
 
 def device_node_chunk(
@@ -229,8 +289,9 @@ def device_node_chunk(
     MI300X spatial routes (SEP 47 Part II), at the cost of space-domain buffers for
     every node at once. So an automatic plan budgets :data:`DEVICE_BUDGET_SHARE`'s share
     of the device bytes that will be free once the run's own arrays exist (`resident`,
-    and a rank-3 transform's work area of one state where it may apply and fits;
-    solprop issue #991), through the host plan's own rule and response admissions
+    and the transforms' shared work area: one state where a rank-3 transform may apply
+    and fits, else the planes' share, :data:`DEVICE_PLANE_WORK_SHARE`; solprop issue
+    #991), through the host plan's own rule and response admissions
     (:func:`solprop.backends.node_chunk.plan_node_chunk`): one chunk wherever that fits,
     otherwise the largest that does, and never fewer nodes than the host plan's chunk
     at the route's default budget. It is consulted only for an automatic plan: an
@@ -257,13 +318,8 @@ def device_node_chunk(
     """
     if free is None:
         return planned
-    left = free - resident - free // DEVICE_HEADROOM_SHARE
-    state = 16 * math.prod(problem.shape)
-    # The rank-3 transform's work area, where the host plan's chunk fits beside it.
-    if _volume_transform_candidate(problem) and left - state >= _chunk_bytes(
-        problem, planned
-    ):
-        left -= state
+    left = _left(free, resident)
+    left -= _work_reserve(problem, planned, left)
     budget = max(1, left // DEVICE_BUDGET_SHARE)
     try:
         roomy = plan_node_chunk(problem, ExecutionOptions(node_budget=budget))
@@ -320,17 +376,18 @@ def native_node_chunk(
     return chunk
 
 
-def native_transform_limit(
+def native_transform_limits(
     problem: PropagationProblem,
     chunk: int,
     *,
     device: bool,
     stepper: StepperSettings | None = None,
-) -> int | None:
-    """Return the transform work area's limit this backend lowers, or None for none.
+) -> tuple[int | None, int | None]:
+    """Return the transform work area's two limits this backend lowers.
 
-    A device build's is :func:`device_transform_limit` at the device's free bytes; a
-    CPU build shares no work area and has no limit.
+    A device build's are :func:`device_transform_limit` and
+    :func:`device_plane_limit` at the device's free bytes; a CPU build shares no work
+    area and has neither.
 
     Parameters
     ----------
@@ -345,16 +402,19 @@ def native_transform_limit(
 
     Returns
     -------
-    int or None
-        The limit in bytes, or ``None``.
+    whole : int or None
+        The whole work area's limit in bytes, which a rank-3 plan must fit, or
+        ``None``.
+    planes : int or None
+        The planes' own limit in bytes, or ``None``.
     """
     if not device:
-        return None
-    return device_transform_limit(
-        problem,
-        chunk,
-        _core.available_device_memory(),
-        resident=device_resident_bytes(problem, stepper),
+        return None, None
+    free = _core.available_device_memory()
+    resident = device_resident_bytes(problem, stepper)
+    return (
+        device_transform_limit(problem, chunk, free, resident=resident),
+        device_plane_limit(free, resident=resident),
     )
 
 

@@ -28,8 +28,7 @@ void GeneralWorkspace::transverse_forward() {
     graph::execute(*slab_forward_, transverse_, transverse_,
                    KokkosFFT::Normalization::none);
   else
-    graph::execute(*transverse_forward_, transverse_, transverse_,
-                   KokkosFFT::Normalization::none);
+    transverse_execute(*transverse_forward_, transverse_);
 }
 
 void GeneralWorkspace::transverse_inverse() { transverse_inverse(transverse_); }
@@ -40,8 +39,26 @@ void GeneralWorkspace::transverse_inverse(const ComplexView3& scratch) {
   if (slab_inverse_)
     graph::execute(*slab_inverse_, scratch, scratch, KokkosFFT::Normalization::none);
   else
-    graph::execute(*transverse_inverse_, scratch, scratch,
-                   KokkosFFT::Normalization::none);
+    transverse_execute(*transverse_inverse_, scratch);
+}
+
+// The planes' transform of a volume of the scratch's extents, in place: on a device a
+// slab of planes at a time where the plans were made for a slab (`plan_transverse`).
+void GeneralWorkspace::transverse_execute(const TransversePlan& plan,
+                                          const ComplexView3& volume) {
+#if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
+  const std::size_t planes = volume.extent(0);
+  if (transverse_slab_ != 0 && transverse_slab_ < planes) {
+    for (std::size_t first = 0; first < planes; first += transverse_slab_) {
+      const ComplexView3 slab = Kokkos::subview(
+          volume, std::make_pair(first, first + transverse_slab_), Kokkos::ALL,
+          Kokkos::ALL);
+      graph::execute(plan, slab, slab, KokkosFFT::Normalization::none);
+    }
+    return;
+  }
+#endif
+  graph::execute(plan, volume, volume, KokkosFFT::Normalization::none);
 }
 
 void GeneralWorkspace::separable_stage_input(const std::size_t stage, const double dz) {

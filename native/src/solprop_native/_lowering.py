@@ -319,8 +319,9 @@ class _LowerPlan:
     `terms` are the fixed stage terms, `flow` a coupled flow's host factors and
     `tables` the z tables; the chunks are the backend's lowered execution choices
     (solprop SEP 47 section 6.5), the automatic plan's when absent, and
-    `transform_work_limit` the bytes a device may give the transforms' shared work
-    area (no limit when absent). `cpu_execution`
+    `transform_work_limit` and `plane_work_limit` the bytes a device may give the
+    transforms' shared work area and the planes' own part of it (no limit when absent).
+    `cpu_execution`
     is the workspace's CPU record (the process's when absent) and `fft_planning` its
     FFT planning record (none on a device); `device` says the state is a device's, and
     `setup` holds the workspace's set-once data by part (`NativeBackend._setup`).
@@ -331,6 +332,7 @@ class _LowerPlan:
     tables: _ZTables | None = None
     node_chunk: int | None = None
     transform_work_limit: int | None = None
+    plane_work_limit: int | None = None
     general_chunk: int | None = None
     cpu_execution: ExecutionRecord | None = None
     fft_planning: Mapping[str, object] | None = None
@@ -386,6 +388,8 @@ def _lower(
     dims.node_chunk = node_chunk
     if plan.transform_work_limit is not None:
         dims.transform_work_limit = plan.transform_work_limit
+    if plan.plane_work_limit is not None:
+        dims.plane_work_limit = plan.plane_work_limit
     # solprop SEP 6's number-conserving sector is formed on analytic signals, of the
     # filtered fields and, for the polynomial, of the bare one; a Raman drive beside
     # it is the cycle-averaged one, which reads the analytic signal too. The general

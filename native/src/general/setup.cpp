@@ -1709,8 +1709,9 @@ void GeneralWorkspace::plan_transverse() {
     }
     std::size_t work = KokkosFFT::compute_required_workspace_size<Complex>(
         *transverse_forward_, *transverse_inverse_);
+    std::size_t volume_work = 0;
     if (volume_kerr_) {
-      const auto volume_work = KokkosFFT::compute_required_workspace_size<Complex>(
+      volume_work = KokkosFFT::compute_required_workspace_size<Complex>(
           *volume_forward_, *volume_inverse_);
       if (volume_work > problem_.dims.transform_work_limit / sizeof(Complex)) {
         // solprop's limit on the shared work area (`transform_work_limit`): the
@@ -1720,10 +1721,38 @@ void GeneralWorkspace::plan_transverse() {
         volume_scratch_ = ComplexView3();
         volume_kerr_ = false;
         volume_order_ = false;
-      } else {
-        work = std::max(work, volume_work);
+        volume_work = 0;
       }
     }
+    // The planes' transforms share the rank-3 plans' work area where those are held,
+    // and otherwise stay within solprop's limit for them (`plane_work_limit`): past
+    // it they are planned for a slab of the scratch's planes, the largest whole
+    // division of the planes whose work area fits, and run slab by slab
+    // (`transverse_execute`). cuFFT's work area for the whole batch is the state's
+    // size (solprop issue #991); a slab's is its share of that.
+    const std::size_t planes = transverse_.extent(0);
+    const std::size_t plane_limit =
+        std::max(volume_work, problem_.dims.plane_work_limit / sizeof(Complex));
+    transverse_slab_ = planes;
+    while (work > plane_limit && transverse_slab_ > 1) {
+      std::size_t slab = std::max<std::size_t>(
+          1, std::min(transverse_slab_ - 1, transverse_slab_ * plane_limit / work));
+      while (planes % slab != 0)
+        --slab;
+      transverse_slab_ = slab;
+      const ComplexView3 block =
+          Kokkos::subview(transverse_, std::make_pair(std::size_t{0}, slab),
+                          Kokkos::ALL, Kokkos::ALL);
+      transverse_forward_ =
+          std::make_unique<TransversePlan>(fft_space_for_rows(transverse_), block, block,
+                                           KokkosFFT::Direction::forward, axes);
+      transverse_inverse_ =
+          std::make_unique<TransversePlan>(fft_space_for_rows(transverse_), block, block,
+                                           KokkosFFT::Direction::backward, axes);
+      work = KokkosFFT::compute_required_workspace_size<Complex>(*transverse_forward_,
+                                                                 *transverse_inverse_);
+    }
+    work = std::max(work, volume_work);
     if (work != 0) {
       transform_work_ =
           ComplexView(Kokkos::view_alloc("solprop_native.free.transform_work",
