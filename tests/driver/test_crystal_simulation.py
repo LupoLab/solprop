@@ -842,8 +842,8 @@ _WEIGHTED = {
 
 @pytest.mark.usefixtures("no_tables")
 def test_native_names_the_envelope_grid_before_a_weighted_controller():
-    # The run breaks the first two rules of the refusal order: the envelope grid, the
-    # weighted controller.
+    # A weighted controller, which native runs, leaves the envelope grid, which it
+    # does not, refused by name.
     with pytest.raises(DriverError) as refused:
         Simulation.from_crystal(
             _ENVELOPE,
@@ -859,44 +859,12 @@ def test_native_names_the_envelope_grid_before_a_weighted_controller():
     _assert_native_refusal(refused, "on an EnvelopeGrid")
 
 
-def _weights_then_low_storage() -> str | None:
-    """What native refuses first of a weighted low-storage run, or None.
-
-    Read from what native runs (:data:`NATIVE_CONTROLLERS`, :data:`NATIVE_MARCHES`),
-    so that the case holds before either feature is built, after one and after both.
-    """
-    if "unweighted" in NATIVE_CONTROLLERS:
-        return "a weighted controller"
-    if "LowStorageRungeKutta" not in NATIVE_MARCHES:
-        return "the low-storage march"
-    return None
-
-
-@pytest.mark.usefixtures("no_tables")
-def test_native_names_a_weighted_controller_before_the_low_storage_march():
-    # The run breaks the last two rules of the refusal order while native lacks both:
-    # the weighted controller, the low-storage march; then whichever it still lacks.
-    first = _weights_then_low_storage()
-
-    def build() -> Simulation:
-        return Simulation.from_crystal(
-            GRID,
-            PlaneWaveGrid(),
-            MEDIUM,
-            ORIENTATION,
-            CrystalLaunch.ordinary(_beam("plane_wave")),
-            thresholds=TEST_THRESHOLDS,
-            settings=_native(**_WEIGHTED, integrator=LowStorageRungeKutta()),
-            mask_warning=None,
-            launch_budget=BUDGET,
-        )
-
-    if first is None:
-        assert build().settings.backend == "native"
-        return
-    with pytest.raises(DriverError) as refused:
-        build()
-    _assert_native_refusal(refused, first)
+def test_native_takes_a_weighted_controller_under_the_low_storage_march():
+    simulation = _simulation(
+        settings=_native(**_WEIGHTED, integrator=LowStorageRungeKutta()),
+        mask_warning=None,
+    )
+    assert simulation.settings.backend == "native"
 
 
 @pytest.mark.usefixtures("no_tables", "auto_is_native")
