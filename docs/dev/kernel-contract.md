@@ -127,8 +127,9 @@ the route's absorbers, its twenty statistics
 (`solprop_native._statistics.ADMITTED_CRYSTAL_STATISTICS`), the mask-share warning,
 the boundary monitor of the time window's edges
 with a split collar's occupancy, and the absorbed-energy account, which a resumed start
-continues. It refuses by name an
-envelope grid, a device build and every feature it does not
+continues. A CUDA device build executes the same. Native refuses by name an
+envelope grid, a device build on any other backend (HIP, whose kernels are
+compile-checked only) and every feature it does not
 yet run (SEP 8 §11; the list is in [backends.md §9](backends.md)).
 `Simulation.from_crystal` admits native for a field-grid run under `RungeKutta()` or
 `LowStorageRungeKutta()` and a controller with or without weights, and a backend left

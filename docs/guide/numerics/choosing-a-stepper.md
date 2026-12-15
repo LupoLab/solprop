@@ -324,8 +324,9 @@ accuracy.
 **The flow.** `propagator_mode="tabulate"`, the default (`"auto"`) for a constant
 operator, holds one copy of $e^{hD/2}$, reused while the step stays within eight ulps of
 the step that built it; `"recompute"` forms it in each pass instead, the default for a
-varying operator. The two agree to rounding. The free-space and planar kinds admit the
-table under this march only.
+varying operator; a GPU build of the native backend recomputes under `"auto"` and holds
+the table only when `"tabulate"` is stated. The two agree to rounding. The free-space,
+planar and crystal kinds admit the table under this march only.
 
 ## Recognising the regime
 

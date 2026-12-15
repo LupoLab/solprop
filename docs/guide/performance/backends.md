@@ -84,7 +84,10 @@ feature native does not run yet. The list today is part of one route, the
 brought to the native backend. The native CPU build runs a crystal run on a field grid
 under a Runge–Kutta integrator or the low-storage march and a controller with or without
 weights, with every statistic of the route and a mask-share warning level or none, and
-it resumes such a run with its `absorbed_energy` account. One case needs `numpy_ref`:
+it resumes such a run with its `absorbed_energy` account. A CUDA build runs the same on
+a device; a HIP build refuses the route by name, since its crystal kernels have never
+run on a device, and names a CPU or CUDA build, or `numpy_ref`, as the remedy. One case
+needs `numpy_ref` on every build:
 
 - a crystal run on an envelope grid.
 
@@ -93,7 +96,7 @@ remedy, and so it is for a backend left at `"auto"`, which resolves to native on
 route as on every other: nothing falls back to the reference backend. Nothing else is
 listed: the
 [TDSE response](../media/tdse.md) runs on the native CPU build too (a native
-GPU build refuses it by name, as it refuses the crystal route). Running `numpy_ref` by
+GPU build refuses it by name). Running `numpy_ref` by
 name on an unsupported platform may keep working, without a support promise. The list is not
 a general waiver: a new feature still lands on both `numpy_ref` and `native`
 ([SEP 0](../../dev/seps/sep-0000-process.md)), and joins the list only as an accepted

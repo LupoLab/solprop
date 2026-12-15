@@ -358,7 +358,8 @@ apart from part of the χ⁽²⁾ crystal route of SEP 8 while that proposal is 
 native CPU build runs a crystal run on a field grid under the Runge–Kutta and
 low-storage marches and a controller with or without weights, with every statistic of
 the route and a mask-share warning level, and resumes it with its absorbed-energy
-account; an envelope grid runs on `numpy_ref` alone (§9).
+account, and a CUDA device build runs the same; an envelope grid runs on `numpy_ref`
+alone, and a HIP build refuses the route (§9).
 A new feature joins the list only as an accepted exception (§10).
 
 **The fused-pass route.** `backends/numpy_ref/passes/` holds one pure
@@ -2013,10 +2014,11 @@ subtracts its channel's `kappa_sq` last. Ten fixed steps agree with `numpy_ref` 
 those bounds.
 
 **The crystal route** ([SEP 8](seps/sep-0008-quadratic-crystal-optics.md) §6.4 to §6.9)
-runs on the CPU build on field grids, under the Runge–Kutta march (fixed or under a
-controller, weighted or not) and the low-storage march, with its absorbers, its twenty
-statistics and the mask-share warning, the boundary monitor and the absorbed-energy
-account, which a resumed start continues. Its source is
+runs on the CPU build and on a CUDA device build, on field grids, under the Runge–Kutta
+march (fixed or under a controller, weighted or not) and the low-storage march, with its
+absorbers, its twenty statistics and the mask-share warning, the boundary monitor and
+the absorbed-energy account, which a resumed start continues. A device build on another
+backend refuses the route by name (below). Its source is
 `CrystalSource` (`src/response/crystal.cpp`), and its stage is `trial_crystal.inc`,
 dispatched from `evaluate_stage_source` after the separable branch and before the
 modal stage.
@@ -2296,7 +2298,12 @@ modal stage.
 - *Refusals: one function a feature.* Each feature the route does not run is refused
   by name from a function of its own, so that building the feature changes that
   function alone. At a backend's construction `_refuse_crystal_route` refuses an
-  envelope grid, a device build and the multistep march. Where a request is lowered,
+  envelope grid, a device build whose backend is not among `_CRYSTAL_DEVICES` and the
+  multistep march. `_CRYSTAL_DEVICES` holds `"cuda"` alone, so `_refuse_crystal_device`
+  refuses a HIP build, whose kernels are compile-checked only and have never run on a
+  device; the refusal names the build and gives a CPU or CUDA build, or
+  `backend='numpy_ref'`, as the remedy. A host build is never refused there. Where a
+  request is lowered,
   `crystal_refusal` refuses an envelope grid, a
   multistep march, dense output and a lattice, then asks
   `_crystal_statistics_refusal` (periodic statistics, and each name outside
@@ -2339,6 +2346,18 @@ modal stage.
   sums, occupancy and record are held by the route's own tests (`tests/backends/test_native_crystal_monitor.py`), one
   of which marches adaptively with the statistics, the account and a monitor whose
   crossing limit binds.
+- *On a device* (`tests/backends/test_native_crystal_gpu.py`, the `gpu` lane) the same
+  catalogue rows run against `numpy_ref`, rung by rung, at a bound that is the larger of
+  the CPU budget and the device's rounding envelope; four of them run again with the
+  node chunk left to the device's planner. The route's control rows run there too: each
+  weighted row's error norm of a second attempt, and each resumed row but two, continued
+  from the reference's saved field and account record. A CUDA build passed that
+  module's rows on an NVIDIA A40, with the route as installed and nothing patched. Two things are compared
+  on host builds only: a resumed start under the split temporal absorber, and the step
+  decisions of an adaptive march. At the device's envelope the premises of those
+  comparisons do not hold, and two correct builds may decide a step differently. The
+  device memory check's tests (`tests/backends/test_native_crystal_memory.py`) refuse a
+  run one byte short of its bound on the device and run it at the bound.
 
 **The dispersive electronic response** (`src/response/dispersive.cpp`, `DispersiveResponse`;
 [SEP 6](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0006-dispersive-nonlinearity.md)) runs on every route
@@ -2632,7 +2651,7 @@ march recomputing and 256 B with the table, and the node rows at the
 run's node chunk, and `crystal_device_refusal`, whose message names the march counted,
 compares it with
 `_core.available_device_memory()` (no figure read as zero) before the backend builds its workspace, on a device build
-only. Both leave out alignment, plans, statistics and transients, so neither refuses a
+only: a CUDA build's run reaches it, and a HIP build is refused by the route first. Both leave out alignment, plans, statistics and transients, so neither refuses a
 run that would fit. Measured on a 64-column line and a 37 × 42 grid at 129 bins, a
 reference run's traced peak was 2.39 to 2.84 times its bound and a native run under a
 seven-stage pair held 1.43 to 2.00 times its bound at the first saved plane.
@@ -2715,7 +2734,7 @@ that execution space.
 | field-free observation (a plane without its field, SEP 22), the runner, a transverse collar's rate and a set evanescent rate on the separable element | yes | yes (field-free observation needs no native change; the rate is one view in `SpatialCoefficients`) | compiles; not qualified |
 | materials from optmat: gas Raman leaves of many rows on gradients, rate tables, optmat walls, the silica bundles | yes | yes | not qualified |
 | coupling between runs (`field_plane`, `regrid`, `couple`, `Outcouple`, `transport`, `with_input`; SEP 31) | host-side: any source and receiving backend | host-side | receiving runs not qualified |
-| the χ⁽²⁾ crystal route (`CrystalRoute`, [SEP 8](seps/sep-0008-quadratic-crystal-optics.md)): plane wave, line and Cartesian, built by `Simulation.from_crystal` | yes: executes it with the Runge-Kutta and low-storage marches, the node collar and both temporal-absorber schemes, with the isotropic Kerr term when the medium states `chi3`, and collects the route's own statistics (§2); a multistep integrator and a periodic statistic are refused by name. The constructor takes no noise, and no default for the controller (the route has no qualified tolerance, SEP 8 Q9), the thresholds or the mask warning level (SEP 8 Appendix E); the launch budget defaults to the rounding share | field grids, below the driver: the Runge-Kutta march (fixed or adaptive, under a controller with or without weights) and the low-storage march (its flows tabulated or recomputed), with the χ⁽²⁾ contraction and the isotropic Kerr term, a spectral-only absorber folded into `D`, the in-stage absorbers (the node collar, and the temporal absorber under the `"nonlinear"` scheme) and the split-step temporal absorber, after each accepted step at the laboratory nodes; the route's twenty statistics at the saved planes (the whole-plane sums, `analytic_flux`, `absorbed_energy`, the time-domain peaks, the real-space statistics and `mask_shares`) and the mask-share warning at a stated level, the boundary monitor of the time window's edges with its warning and stop and, under the split, the occupancy and the crossing limit, and the absorbed-energy account with its record in `metadata()`, which a resumed start continues from the file's record, whichever backend wrote it. Refused by name: an envelope grid, the multistep march, dense output, a lattice, a transverse edge, periodic statistics, and a resumed start that keeps the account from a file with no record of it, as `numpy_ref` refuses it. `Simulation.from_crystal` resolves a backend left at `"auto"` to native, as every route does, and admits native for a field-grid run under `RungeKutta()` or `LowStorageRungeKutta()` and a controller with or without weights, with any statistics of the route, the default set included, and any mask-share warning level (`driver.routes.crystal.native_refusal` names anything else, with `backend='numpy_ref'` as the remedy; nothing falls back to `numpy_ref`) | refused by name until V-P2 has passed on a device (SEP 8 §6.9); the parity rows of the stage, the absorbers and the first eleven statistics, with the refusal lifted by the test, run on an NVIDIA A40; not yet qualified |
+| the χ⁽²⁾ crystal route (`CrystalRoute`, [SEP 8](seps/sep-0008-quadratic-crystal-optics.md)): plane wave, line and Cartesian, built by `Simulation.from_crystal` | yes: executes it with the Runge-Kutta and low-storage marches, the node collar and both temporal-absorber schemes, with the isotropic Kerr term when the medium states `chi3`, and collects the route's own statistics (§2); a multistep integrator and a periodic statistic are refused by name. The constructor takes no noise, and no default for the controller (the route has no qualified tolerance, SEP 8 Q9), the thresholds or the mask warning level (SEP 8 Appendix E); the launch budget defaults to the rounding share | field grids, below the driver: the Runge-Kutta march (fixed or adaptive, under a controller with or without weights) and the low-storage march (its flows tabulated or recomputed), with the χ⁽²⁾ contraction and the isotropic Kerr term, a spectral-only absorber folded into `D`, the in-stage absorbers (the node collar, and the temporal absorber under the `"nonlinear"` scheme) and the split-step temporal absorber, after each accepted step at the laboratory nodes; the route's twenty statistics at the saved planes (the whole-plane sums, `analytic_flux`, `absorbed_energy`, the time-domain peaks, the real-space statistics and `mask_shares`) and the mask-share warning at a stated level, the boundary monitor of the time window's edges with its warning and stop and, under the split, the occupancy and the crossing limit, and the absorbed-energy account with its record in `metadata()`, which a resumed start continues from the file's record, whichever backend wrote it. Refused by name: an envelope grid, the multistep march, dense output, a lattice, a transverse edge, periodic statistics, and a resumed start that keeps the account from a file with no record of it, as `numpy_ref` refuses it. `Simulation.from_crystal` resolves a backend left at `"auto"` to native, as every route does, and admits native for a field-grid run under `RungeKutta()` or `LowStorageRungeKutta()` and a controller with or without weights, with any statistics of the route, the default set included, and any mask-share warning level (`driver.routes.crystal.native_refusal` names anything else, with `backend='numpy_ref'` as the remedy; nothing falls back to `numpy_ref`) | CUDA: what the CPU build runs, with the low-storage march's flows recomputed under `"auto"` and tabulated only under `"tabulate"`, and the march checked against the device's free memory before the workspace is built (§8); the route's device parity rows run on an NVIDIA A40 against `numpy_ref` within their bounds, but for a resumed start under the split temporal absorber and an adaptive march's step decisions, which are compared on host builds only (SEP 8 §6.9). HIP: refused by name; its kernels are compile-checked only and have never run on a device |
 
 **Materials from optmat** ([SEP 3](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0003-optmat-materials.md), a run under
 `MaterialSelection`) reach the backends as the arrays any other run carries: index and
@@ -2806,6 +2825,10 @@ Which backend and build to choose for a run is the user guide's
   combinations are unqualified on a device build.
 - `native`'s device builds refuse any problem whose operator or prefactor took the z
   table; its CPU build runs it.
+- The χ⁽²⁾ crystal route runs on `native`'s CPU and CUDA builds. A HIP build refuses it
+  by name, since its crystal kernels are compile-checked only and have never run on a
+  device. No native build runs the route on an envelope grid, and no backend runs a
+  multistep integrator on it (§9).
 - The default periodic-statistics subset is cheap under Runge–Kutta at `period = 1`, because
   the plasma rows read the accepted step's stash (§3.1a; the slow lane gates its cost, and
   it was about 2.5 % of a step on the retired `numba_cpu` backend); under the default Adams

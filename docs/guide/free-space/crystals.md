@@ -1122,10 +1122,14 @@ Construction then counts the 273 B per sample alone against the host's limit, an
 backend compares what the device would hold (576 B per sample under a seven-stage pair;
 under the low-storage march 224 B recomputing its propagators, as `"auto"` does on a
 device, and 256 B with `propagator_mode="tabulate"`; and the node rows above at the
-run's node chunk) with the device's free memory before it builds its workspace. On such
-a build the construction report's `memory_device_march` names the march counted there;
-it is `None` on a CPU build. A GPU build refuses the route for now
-([Backends](#backends)).
+run's node chunk) with the device's free memory before it builds its workspace. A run
+that would not fit is refused there by name: the refusal states both figures, the march
+counted and the node chunk, and suggests fewer transverse columns or frequency bins, or
+`backend='numpy_ref'`. Like the host's bound, the device's is a lower bound that leaves
+out alignment, plans and statistics. On such a build the construction report's
+`memory_device_march` names the march counted there (for example "low-storage march
+with no propagator table"); it is `None` on a CPU build. A CUDA build runs the route;
+any other GPU build refuses it ([Backends](#backends)).
 
 A Kerr term adds no held array and does not change the bound: its cubic is formed in the
 nonlinear pass's node buffers, whose peak the quadratic products already set. Its traced
@@ -1189,7 +1193,8 @@ the native backend.
 Under the low-storage march the native backend takes each `propagator_mode`:
 `"tabulate"` holds one table of $\exp(hD/2)$, built again when the step $h$ changes;
 `"recompute"` forms the factor in each pass and holds no table; `"auto"`, the default,
-tabulates on a CPU build. The two modes agree to rounding, not to the bit. The march
+tabulates on a CPU build and recomputes on a GPU build, which holds the table only
+under `"tabulate"`. The two modes agree to rounding, not to the bit. The march
 keeps the `absorbed_energy` account and runs the boundary monitor as the Runge–Kutta
 march does. A step beyond the march's stability limit beside an in-stage absorber is
 refused on both backends with one message
@@ -1221,9 +1226,19 @@ give SimulationSettings(backend='numpy_ref')". As the first says,
 settings copied with `dataclasses.replace` from ones left at `"auto"` and given
 `backend="native"` still read as left at `"auto"`.
 
-A GPU build of the native backend refuses the route by name whatever the
-settings, when the run starts, and names the two remedies: a CPU build of
-solprop-native, or `backend='numpy_ref'`.
+**The native backend's CUDA build** (NVIDIA GPUs) runs what the CPU build runs on this
+route: both marches, a controller with or without weights, the absorbers under either
+scheme, every statistic, the boundary monitor, the `absorbed_energy` account and a
+resumed run that continues it. An envelope grid is refused there as on the CPU build.
+Before it builds its workspace the backend checks the run against the device's free
+memory (the memory check above). A CUDA build has been compared with the reference backend
+on one device, an NVIDIA A40, within the bounds of the route's comparison cases.
+
+Any other GPU build of the native backend refuses the route by name whatever the
+settings, when the run starts and before any step. Today that is a HIP build (AMD
+GPUs), whose crystal kernels are compiled but have never run on a device. The refusal
+names the build and the two remedies: a CPU or CUDA build of solprop-native, or
+`backend='numpy_ref'`.
 
 On every backend, the multistep integrator, the polarisation taper and
 `Simulation.runner()`, `input_port`, `with_input` and `with_mixture` are refused by name
