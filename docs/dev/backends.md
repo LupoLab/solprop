@@ -2703,8 +2703,39 @@ march recomputing and 258 B with the table, and the node rows at that chunk), an
 `crystal_device_refusal`, whose message names the march counted, compares it with
 `_core.available_device_memory()` (no figure read as zero) before the backend builds its
 workspace, on a device build only: a CUDA build's run reaches it, and a HIP build is
-refused by the route first. Both leave out alignment, plans, statistics, transients and
-the fields the output keeps, so neither refuses a run that would fit. Measured on a
+refused by the route first. Both leave out alignment, plans, statistics and transients,
+so neither refuses a run that would fit.
+
+*The host's half has two stages*, for the fields the output keeps, 32 B per sample a
+plane (the two branch amplitudes, complex128). They are a row of their own,
+`ConstructionMemory.output` (`construction_memory(output_planes=)`), outside `bound`,
+which stays the figure of the run's arrays; `with_output` is `bound` and that row. At
+construction the output is not known: a run whose settings keep any field
+(`fields="all"`, or `"planes"`) is counted with one plane, the plane an output is
+writing, which every output given fields holds, and one with `fields="none"` with none.
+That one plane is counted on a resumed run too, whose planes left may keep none:
+construction cannot know that a run will be resumed. At the run,
+`driver.routes.crystal.check_output_memory`, which `Simulation._execute` calls before
+the backend is selected or built, counts the output it is given against the limit
+construction read, for the saved planes the run has left (on a resume, those after the
+file's next plane): a `MemoryOutput` holds every kept plane in its field block to the end
+of the run, `32 k` B per sample for `k` kept planes; one that does not take exported
+fields (`_takes_exports = False`) is handed each as a new array and copies it into its
+row, `32 (k + 1)` B; a file, a callback, or a store with its own `save`, `_append` or
+`_stored_field` (a scan's capture among them) is counted with the plane it is writing,
+32 B, which is all a file or a callback holds, while what another store keeps is its own
+code's choice. A run whose bound exceeds the limit is refused as before; one whose bound
+fits and whose output does not is refused by its own message (`DriverError`), with the
+bound, the kept planes, what holds them and the figure, and the remedy: keep fewer fields
+or write to a file. A backend left at `"auto"` is named as that, and nothing falls back
+to another. A file run whose arrays fit is never refused for the planes an in-memory
+output would hold. Every point of a scan runs through `Simulation.run`, so its run is
+checked at both stages. `CrystalReport` states `saved_planes`, `kept_planes` and
+`memory_output` (construction's one plane, or 0), and prints them as its `output` row.
+What is still not counted: the transients, the transforms' plans and the statistics, a
+noise phase stored beside the fields (none on this route, which has no noise model),
+the plane observer's copy of a plane, and, on a device build, the host copies the
+workspace build holds (below). Measured on a
 64-column line and a 37 × 42 grid at 129 bins, a reference run's traced peak was 1.23 to
 1.46 times its bound, and a native run held 1.09 to 1.43 times its bound at its saved
 planes, under a seven-stage pair and the low-storage march.
@@ -2724,10 +2755,10 @@ sample above the process's memory after its imports:
   (32 B per kept plane, held as the output; the session exports into that row, so a
   plain `MemoryOutput` holds no second copy): the run's peak was the bound plus 34.9 B
   with one plane kept (`fields="planes"`), plus 66.7 B with two (`fields="all"` on the
-  entrance and one save plane) and plus 194.8 to 195.1 B with six. A file or a callback holds
-  instead one export per kept plane until the batch is acknowledged, and an output
-  class that overrides `save` without taking exports holds the export beside its
-  stored copy;
+  entrance and one save plane) and plus 194.8 to 195.1 B with six, the run stage's
+  `32 k` and 2.7 to 3.1 B. A file or a callback holds instead the export of the plane
+  being written until its batch is acknowledged, and an output class that does not
+  take exports holds that export beside its stored copy;
 - while the workspace is built, the lowered problem's host copies of the field map
   (48 B), the operator (32 B) and the sample mask (1 B), 81 B, which the workspace
   uploads and releases before it allocates the march's views: on a host build they

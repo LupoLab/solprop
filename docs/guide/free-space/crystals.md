@@ -1114,11 +1114,27 @@ assigned settings are refused, and that the simulation can keep the settings it 
 holds whole at one moment, so the check never refuses a run that would fit. It leaves
 out the transients of the table build and of the steps, the transforms' plans and the
 statistics; these set the peak, so an admitted run can still exceed the limit. It also
-leaves out the fields the output keeps: a `MemoryOutput` holds 32 B per sample for each
-saved plane that keeps its field, for as long as the output is held (a file or a
-callback holds one plane's export at a time, until it is written or handed on); and, on
-a GPU build, the host copies of the tables while the workspace is built (81 B, not
-measured on a device). Measured on an arm64 macOS CPU build on a 64 × 64 grid at 1025
+leaves out, on a GPU build, the host copies of the tables while the workspace is built
+(81 B, not measured on a device).
+
+The fields the output keeps are counted beside the bound, 32 B per sample for each saved
+plane whose field is held, in two stages. Construction does not know the output: a run
+whose settings keep any field (`fields="all"`, the default, or `"planes"`) is counted
+with one plane, the plane an output is writing, and one with `fields="none"` with none.
+A resumed run is counted with that one plane at construction even when none of its
+planes left keeps its field, since construction cannot know the run will be resumed.
+The run itself, before it selects a backend, counts the output it is given for the
+planes it has left: a `MemoryOutput` (what `run()` writes to by default) holds every
+kept plane to the end of the run, `32 k` B per sample for `k` of them; a file or a
+callback holds one plane at a time, the plane it is writing; a `MemoryOutput` subclass
+that does not take exported fields holds the plane being written beside its `k` rows;
+an output class with its own `save` is counted with the one plane. Every point of a
+scan runs through `run()`, so it is checked at both stages, its capture with one plane.
+A run whose bound fits and whose output does not is refused with its own message: the
+bound, how many planes keep their field, what holds them and their figure. Keep fewer
+fields (`fields="planes"` with `field_planes`, or `"none"`) or write to a file
+(`run("out.h5")`), which a run whose arrays fit is never refused for. The construction
+report's `output` row states the planes kept and the two figures. Measured on an arm64 macOS CPU build on a 64 × 64 grid at 1025
 bins, at the automatic node chunk of 2048 nodes, a native run held its bound plus 2.5
 to 2.8 B per sample above its memory after imports once its workspace was built, and
 at its peak its bound plus 2.7 to 3.0 B keeping no field, plus 34.9 B keeping one plane's field
@@ -1133,8 +1149,9 @@ was 6.7–9.2 times the translated 273 B per sample. Check the limit against the
 not against the bound.
 When the memory query fails (the operating system refuses it, or an environment variable
 it reads is malformed) or returns no positive limit, the check is skipped and the
-construction report says that the limit is unknown, and why; otherwise the report prints
-the bound and the limit construction checked it against.
+construction report says that the limit is unknown, and why, and the run's stage is
+skipped too; otherwise the report prints the bound and the limit construction checked it
+against.
 
 On a GPU build of the native backend the march's rows lie in the device's memory.
 Construction then counts the 273 B per sample and the record's 16 B against the host's
