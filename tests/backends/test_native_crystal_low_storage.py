@@ -23,7 +23,8 @@ twin carry all twenty statistics and the off-mask share.
 **What the parity cannot see.** The whole propagator of a step with no source, on an
 operator that decays (a fold that kept ``exp(-delta D)`` or flowed twice); the fold's
 mask on a state whose source is not zero off M; the table rebuilt at a change of key
-and built once on a uniform schedule; four evaluations a step; the stiffness
+and built once on a uniform schedule; the fold reading the table rather than forming
+its own flows; four evaluations a step; the stiffness
 indicator; the account's in-stage channels; the monitor under the split; the
 statistics between steps; the collar beyond RK4's stability interval; the ledger; and
 the driver. That a controller's weights, which the march takes no norm to use, change
@@ -57,11 +58,13 @@ from parity_ladder import Built, Row
 from sessions.runs import pin_plans, run
 from solprop.backends.numpy_ref import NumpyRefBackend
 from solprop.backends.numpy_ref.engines import NumpyLowStorage
+from solprop.backends.records import run_records
 from solprop.exceptions import TranslationError
 from solprop.monitor import BoundaryWarning
 from solprop.stats import StatsSpec
 from solprop.stepper.controller import PIController
 from solprop.stepper.low_storage import LowStorageRungeKutta
+from solprop.stepper.schedule import FixedSchedule
 from solprop.translate.run_request import RunRequest
 
 solprop_native = pytest.importorskip("solprop_native")
@@ -297,6 +300,76 @@ def test_a_uniform_schedule_builds_its_table_once(mode: str):
         builds = _testing.crystal_low_storage_table_builds(native._workspace)  # pyright: ignore[reportPrivateUsage]
     finally:
         native.close()
+    assert builds == (1 if mode in TABULATED else 0)
+
+
+WIDE_LANDING_ULPS = 2**30
+"""A landing slack wide enough to join steps a few parts in 1e8 apart into one run."""
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_the_fold_reads_the_table_not_its_own_step(mode: str):
+    """A step under a held table is flowed by the table's interval, not its own.
+
+    The table is built once a run, on the run's mean step ``h``, and a fold that reads
+    it applies ``exp(h D / 2)`` whatever its own step; a fold that formed its flows
+    applies ``exp(h_1 D / 2)`` from the step's own intervals. On the loss row with the
+    chi(2) and Kerr terms off, the first step is shortened to ``h_1 = h - epsilon`` and
+    the second lengthened to match, and the native session's landing slack is widened
+    (``landing_ulps``, the one input of the native key beside the schedule) so that
+    the schedule is one run whose key is still ``h``. Under a table the first step is
+    then ``exp(h D) u`` and not ``exp(h_1 D) u``; under ``"recompute"`` it is the
+    other way round. Premise: the two differ by more than a thousand of the
+    ``linear`` rung's one-step bounds (``epsilon |D|``).
+
+    What this shows: the field depends on the table's interval, so the fold reads the
+    table and not flows of its own. It does not compare the table's elements with
+    ``exp(h D / 2)`` one by one; parity does that within its bound.
+    """
+    base = _built(LOSS, mode)
+    problem = crystal_rows.without_cubic(crystal_rows.without_quadratic(base.problem))
+    stepper = base.run_request.stepper
+    schedule = stepper.schedule
+    assert schedule is not None
+    edges = np.array(schedule.edges, dtype=np.float64)
+    step = float(schedule.steps[0])
+    # Native's slack is the landing ulps times the ulp of the run's farthest edge so
+    # far (``table_steps``); the narrowest, at the run's first two steps, is
+    # ``edges[2]``'s, and an eighth of it keeps every step within it of the first.
+    epsilon = WIDE_LANDING_ULPS * math.ulp(float(edges[2])) / 8
+    edges[1] -= epsilon
+    shifted = FixedSchedule.from_edges(edges)
+    request = parity_ladder.first_step(
+        base.run_request.with_stepper(dataclasses.replace(stepper, schedule=shifted))
+    )
+    built = dataclasses.replace(base, problem=problem, run_request=request)
+    own = float(shifted.steps[0])
+    # Premise: the step is shorter than the key, and only its first edge moved.
+    assert own < step
+    assert np.array_equal(shifted.edges[2:], schedule.edges[2:])
+    launch = parity_ladder.masked_launch(problem)
+    operator = np.asarray(problem.linear.phi_constant)
+    keyed = np.exp(step * operator) * launch
+    formed = np.exp(own * operator) * launch
+    bound = crystal_rows.field_bound(crystal_rows.STEPS["linear"], built)
+    assert parity_ladder.peak_departure(formed, keyed) > parity_ladder.DETECTION * bound
+
+    def widened(*args: Any, **kwargs: Any) -> Any:
+        records = run_records(*args, **kwargs)
+        policy = dataclasses.replace(records.policy, landing_ulps=WIDE_LANDING_ULPS)
+        return dataclasses.replace(records, policy=policy)
+
+    native = _native(built, request)
+    try:
+        # The native session reads its run's records, the policy among them, here.
+        with mock.patch("solprop_native.session.run_records", widened):
+            ours = _final(native, built, request)
+        builds = _testing.crystal_low_storage_table_builds(native._workspace)  # pyright: ignore[reportPrivateUsage]
+    finally:
+        native.close()
+    expected, other = (keyed, formed) if mode in TABULATED else (formed, keyed)
+    assert parity_ladder.peak_departure(ours, expected) < bound
+    assert parity_ladder.peak_departure(ours, other) > parity_ladder.DETECTION * bound
     assert builds == (1 if mode in TABULATED else 0)
 
 
