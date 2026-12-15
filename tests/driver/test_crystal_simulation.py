@@ -2442,21 +2442,24 @@ def test_from_crystal_refuses_a_problem_larger_than_the_memory_limit(builds, lim
     assert len(builds) == 2
 
 
-def test_the_memory_check_admits_a_bound_equal_to_the_limit(builds, limit):
-    # The threshold, pinned: a limit one byte below the 64-sample line's bound is
-    # refused, a limit equal to it builds (no slack factor, no strict inequality).
+@pytest.mark.parametrize("fields", ["none", "all"])
+def test_the_memory_check_admits_a_bound_equal_to_the_limit(builds, limit, fields):
+    # The threshold, pinned: a limit one byte below the 64-sample line's bound, with
+    # one plane of the output's fields where the run keeps any, is refused, a limit
+    # equal to it builds (no slack factor, no strict inequality).
     memory = _checked(64)
-    limit.append(memory.bound - 1)
-    with pytest.raises(
-        DriverError, match=f"memory limit of .* \\({memory.bound - 1} B;"
-    ):
-        _simulation("line")
+    threshold = _with_output(64, int(fields == "all"))
+    settings = _settings(fields=fields)
+    limit.append(threshold - 1)
+    with pytest.raises(DriverError, match=f"memory limit of .* \\({threshold - 1} B;"):
+        _simulation("line", settings=settings)
     _no_launch(builds)
-    limit.append(memory.bound)
-    simulation = _simulation("line")
+    limit.append(threshold)
+    simulation = _simulation("line", settings=settings)
     assert len(builds) == 1
     assert simulation.crystal is not None
-    assert simulation.crystal.memory_limit == memory.bound
+    assert simulation.crystal.memory_limit == threshold
+    assert threshold == memory.bound + (32 * memory.samples if fields == "all" else 0)
 
 
 def test_the_memory_refusal_counts_one_column_in_the_singular(limit):
@@ -2539,6 +2542,175 @@ def test_from_crystal_skips_the_check_when_the_limit_is_unknown(monkeypatch, bui
         "operating system refused the physical memory query), and construction did "
         "not check it)" in flat
     )
+
+
+# The output's fields: one plane at construction, the output's own count at the run.
+
+
+def _with_output(n_columns: int, planes: int) -> int:
+    """The bound of :func:`_checked` and `planes` of the output's fields, bytes."""
+    memory = _checked(n_columns)
+    return memory.bound + 32 * planes * memory.samples
+
+
+@pytest.mark.parametrize(
+    ("fields", "field_planes", "planes"),
+    [("all", (), 1), ("planes", (-1,), 1), ("none", (), 0)],
+)
+def test_construction_counts_one_kept_plane_beside_the_bound(
+    builds, limit, fields, field_planes, planes
+):
+    # Construction does not know the output, but every output that is given a field
+    # holds one while it is written: a run that keeps any field is counted with one
+    # plane, 32 B per sample, outside the bound; one that keeps none, with none.
+    # The settings as construction resolves them, under the crystal row's DOPRI5.
+    settings = _simulation(
+        "line", settings=_settings(fields=fields, field_planes=field_planes)
+    ).settings
+    builds.clear()
+    memory = crystal_route._construction_memory(  # pyright: ignore[reportPrivateUsage]
+        LINE, GRID, settings
+    )
+    assert memory.bound == _checked(64).bound
+    assert memory.with_output == _with_output(64, planes)
+    # One byte short of the bound and the fields counted, construction is refused;
+    # at the bound and those fields, it builds.
+    limit.append(_with_output(64, planes) - 1)
+    with pytest.raises(DriverError) as refused:
+        _simulation("line", settings=settings)
+    _no_launch(builds)
+    if planes:
+        text = " ".join(str(refused.value).split())
+        bound = _checked(64).bound
+        for words in (
+            f"its arrays fit: at least 7.92 MiB ({bound} B) on 64 columns x "
+            f"{GRID.n_omega} frequency bins",
+            "its output does not",
+            f"32 B per sample, 258 KiB ({32 * 64 * GRID.n_omega} B)",
+            "keep no field (fields='none')",
+        ):
+            assert words in text, words
+    limit.append(_with_output(64, planes))
+    _simulation("line", settings=settings)
+    assert len(builds) == 1
+
+
+def _many_planes() -> Simulation:
+    """The line, saving and keeping the field at 9 planes, one per step."""
+    return _simulation("line", settings=_settings(n_save=STEPS + 1))
+
+
+def _no_backend(monkeypatch) -> None:
+    """Fail if a backend is selected: a run-stage refusal comes before it."""
+
+    def selected(*_args, **_kwargs):
+        raise AssertionError("a backend was selected before the refusal")
+
+    monkeypatch.setattr("solprop.driver.simulation.select", selected)
+
+
+# Two runs of the line: a propagation test, 1.6 s.
+@pytest.mark.medium
+def test_the_run_refuses_an_in_memory_output_and_admits_a_file(
+    monkeypatch, limit, tmp_path
+):
+    # Between the bound with one plane and with nine, construction admits the run;
+    # the run then knows its output. A MemoryOutput holds all nine kept planes to the
+    # end of the run and is refused, by name, before any backend is selected; a file
+    # holds one plane at a time and the same run, at the same limit, completes.
+    limit.append(_with_output(64, 4))
+    simulation = _many_planes()
+    with monkeypatch.context() as patched:
+        _no_backend(patched)
+        with pytest.raises(DriverError) as refused:
+            simulation.run()
+    text = " ".join(str(refused.value).split())
+    bound, plane = _checked(64).bound, 32 * 64 * GRID.n_omega
+    for words in (
+        "the crystal run on backend='numpy_ref'",
+        f"its arrays fit: at least 7.92 MiB ({bound} B)",
+        "its output does not",
+        "9 of 9 saved planes keep their field",
+        "the in-memory output (MemoryOutput) holds every one to the end of the run",
+        f"288 B per sample, 2.27 MiB ({9 * plane} B)",
+        f"memory limit of 8.93 MiB ({limit[-1]} B;",
+        "keep fewer fields (fields='planes' or 'none')",
+        "or write to a file",
+    ):
+        assert words in text, words
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", BoundaryWarning)
+        output = simulation.run(tmp_path / "run.h5")
+    assert output.n_saved == STEPS + 1
+
+
+class _OptedOut(MemoryOutput):
+    """A memory store that does not vouch for the exported path."""
+
+    _takes_exports = False
+
+
+class _OwnSave(MemoryOutput):
+    """A memory store whose own save keeps what it chooses, as a scan's capture."""
+
+    def save(self, plane):
+        super().save(plane)
+
+
+def test_a_store_that_takes_no_exports_is_counted_by_what_it_holds(monkeypatch, limit):
+    # A MemoryOutput that does not take exports is given each kept field as a new
+    # array, which it copies into its own row: at the last plane it holds the nine
+    # rows and the plane being written, ten planes. A store with a save of its own
+    # keeps what its code chooses, unknown here: the plane being written, one plane,
+    # is what it certainly holds.
+    limit.append(_with_output(64, 9) + 16 * 64 * GRID.n_omega)
+    simulation = _many_planes()
+    counted: list[int] = []
+    check = crystal_route.check_output_memory
+
+    def counting(*arguments, **keywords):
+        counted.append(check(*arguments, **keywords))
+        return counted[-1]
+
+    monkeypatch.setattr(crystal_route, "check_output_memory", counting)
+    _no_backend(monkeypatch)
+    plane = 32 * 64 * GRID.n_omega
+    assert _OptedOut().takes_exports is False
+    with pytest.raises(DriverError) as refused:
+        simulation.run(_OptedOut())
+    text = " ".join(str(refused.value).split())
+    assert "_OptedOut, a MemoryOutput that does not take exported fields" in text
+    assert "and the plane being written" in text
+    assert f"320 B per sample, 2.52 MiB ({10 * plane} B)" in text
+    assert counted == []
+    for admitted, planes in ((MemoryOutput(), 9), (_OwnSave(), 1)):
+        with pytest.raises(AssertionError, match="a backend was selected"):
+            simulation.run(admitted)
+        assert counted[-1] == planes * plane
+
+
+# A run, a crash and a resume of the plane wave: a propagation test.
+@pytest.mark.medium
+def test_a_resumed_run_counts_the_planes_it_has_left(monkeypatch, tmp_path):
+    # The run keeps the field of saved plane 1 of 0, 1, 2. Fresh, the file is
+    # counted with one plane; resumed after plane 1, no plane left keeps its field
+    # and the file is counted with none.
+    counted: list[int] = []
+    check = crystal_route.check_output_memory
+
+    def counting(*arguments, **keywords):
+        counted.append(check(*arguments, **keywords))
+        return counted[-1]
+
+    monkeypatch.setattr(crystal_route, "check_output_memory", counting)
+    settings = _settings(n_save=3, fields="planes", field_planes=(1,))
+    path = tmp_path / "stopped.h5"
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", BoundaryWarning)
+        with pytest.raises(CrashError):
+            _simulation(settings=settings).run(path, progress=Interrupt(2))
+        _simulation(settings=settings).run(path, resume=True)
+    assert counted == [32 * GRID.n_omega, 0]
 
 
 def test_a_plane_wave_run_with_a_kerr_term_completes():

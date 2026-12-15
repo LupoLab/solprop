@@ -1109,6 +1109,53 @@ def test_report_states_the_memory_bound_and_the_limit(monkeypatch):
     assert report.memory_device_march is None
 
 
+@pytest.mark.parametrize(
+    ("change", "line"),
+    [
+        (
+            {},
+            "output: 2 of 2 saved planes keep their field: an in-memory output holds "
+            "them all, 64 B per sample (516 KiB), a file or callback output one plane "
+            "at a time, 32 B per sample (258 KiB); construction counted one plane, "
+            "8.17 MiB with the bound",
+        ),
+        (
+            {
+                "n_save": 3,
+                "save_planes": None,
+                "fields": "planes",
+                "field_planes": (-1,),
+            },
+            "output: 1 of 3 saved planes keeps its field: an in-memory output holds "
+            "them all, 32 B per sample (258 KiB), a file or callback output one plane "
+            "at a time, 32 B per sample (258 KiB); construction counted one plane, "
+            "8.17 MiB with the bound",
+        ),
+        (
+            {"fields": "none"},
+            "output: 0 of 2 saved planes keep their field: the output holds none",
+        ),
+    ],
+    ids=["all", "planes", "none"],
+)
+def test_report_states_the_fields_the_output_holds(change, line):
+    # Beside the bound, one row for the output's fields: how many of the saved planes
+    # keep their field, what an in-memory output holds of them (all, to the end of
+    # the run) and what a file or callback output holds (one plane at a time),
+    # 32 B per sample a plane, and the one plane construction counted.
+    simulation = _line()
+    simulation.settings = dataclasses.replace(simulation.settings, **change)
+    report = simulation.crystal_report()
+    plane = 32 * 64 * GRID.n_omega
+    kept = {"n_save": 2, "fields": "all", **change}
+    planes = kept["n_save"]
+    held = {"all": planes, "planes": 1, "none": 0}[kept["fields"]]
+    assert (report.saved_planes, report.kept_planes) == (planes, held)
+    assert report.memory_output == (plane if held else 0)
+    text = " ".join(str(report).split())
+    assert line in text, text
+
+
 def test_on_a_host_build_a_native_report_names_no_device_march(monkeypatch):
     simulation = _line()
     monkeypatch.setattr(crystal_route, "_device_build", lambda name: False)

@@ -29,7 +29,7 @@ import math
 import numbers
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Final, Literal, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, TypeIs, cast
 
 import numpy as np
 
@@ -78,6 +78,8 @@ from solprop.grid import (
     TimeGrid,
 )
 from solprop.monitor import DEFAULT_BOUNDARY_CHECK, BoundaryCheck
+from solprop.output.memory import MemoryOutput
+from solprop.output.store import FieldRetention, Output
 from solprop.stats import StatsSpec, default_spec
 from solprop.stats.catalogue import CRYSTAL_ENVELOPE_REFUSED, crystal_refusal
 from solprop.stepper.controller import PIController
@@ -107,6 +109,7 @@ from solprop.translate.routes import crystal_tables_of, route_name
 
 if TYPE_CHECKING:
     from solprop.driver.simulation import Simulation
+    from solprop.translate.run_request import RunRequest
 
 __all__ = [
     "RESPONSES",
@@ -115,6 +118,7 @@ __all__ = [
     "CrystalSpec",
     "adopted_settings",
     "check_crystal",
+    "check_output_memory",
     "cone_report",
     "crystal_kind_name",
     "crystal_report",
@@ -987,7 +991,7 @@ class CrystalReport(Displayed):
         its pass's node rows at the chunk it will take, and the run record's axial
         wavenumbers. Construction checked it against `memory_limit`, and so does
         every assignment of settings after it. The fields the output keeps are not
-        in it.
+        in it (`memory_output`).
     memory_limit : int or None
         The machine's memory limit construction read and checked against, bytes
         (:func:`~solprop.driver.executors.pool.memory_limit`), not read again for
@@ -1004,6 +1008,18 @@ class CrystalReport(Displayed):
         chunk it chooses. A CUDA
         build runs that march; any other device build (HIP) refuses the run by
         name when it starts. ``None`` on the host.
+    saved_planes : int
+        The planes the run saves, the entrance included.
+    kept_planes : int
+        Those of them that keep their field, by the settings' ``fields`` and
+        ``field_planes``.
+    memory_output : int
+        The fields of the output construction counted beside `memory`, bytes: one
+        plane, 32 B per sample, where any plane keeps its field (every output that
+        is given fields holds the plane it is writing), and 0 where none does. The
+        run counts the output it is given again before the backend is selected: an
+        in-memory output holds `kept_planes` such planes to the end of the run, a
+        file or a callback one at a time.
     kerr_chi3 : float or None
         The coefficient of the medium's isotropic, instantaneous Kerr term
         ``P = eps0 chi3 (E.E) E``, m^2/V^2, either sign; ``None`` when the run has no
@@ -1087,6 +1103,9 @@ class CrystalReport(Displayed):
     skipped_terms: tuple[str, ...] = ()
     left_out: tuple[str, ...] = ()
     memory_device_march: str | None = None
+    saved_planes: int = 0
+    kept_planes: int = 0
+    memory_output: int = 0
 
     def __repr__(self) -> str:
         """Return a one-line description: the feedback, the cone and its clearance.
@@ -1193,6 +1212,15 @@ class CrystalReport(Displayed):
                     self.memory_limit,
                     self.memory_unknown,
                     self.memory_device_march,
+                ),
+            ),
+            (
+                "output",
+                _output_text(
+                    self.saved_planes,
+                    self.kept_planes,
+                    self.memory_output,
+                    self.memory,
                 ),
             ),
         ]
@@ -1342,6 +1370,25 @@ def _memory_text(
     )
 
 
+def _output_text(saved: int, kept: int, plane: int, memory: int) -> str:
+    """Return the report's output row: the kept planes and what outputs hold of them.
+
+    - ``plane``: one plane's field, bytes, or 0 where no plane keeps it.
+    - ``memory``: the bound, bytes.
+    """
+    verb = "keeps its field" if kept == 1 else "keep their field"
+    planes = f"{kept} of {saved} saved planes {verb}"
+    if kept == 0 or plane == 0:
+        return f"{planes}: the output holds none"
+    return (
+        f"{planes}: an in-memory output holds them all, "
+        f"{32 * kept} B per sample ({_bytes_text(kept * plane)}), a file or callback "
+        f"output one plane at a time, 32 B per sample ({_bytes_text(plane)}); "
+        f"construction counted one plane, {_bytes_text(memory + plane)} with the "
+        "bound"
+    )
+
+
 def _memory_limit() -> int:
     """Return :func:`~solprop.driver.executors.pool.memory_limit`'s answer."""
     # The executors import the driver, so the pool is imported when called.
@@ -1368,14 +1415,24 @@ def _read_limit() -> tuple[int | None, str]:
 
 
 def _construction_memory(
-    space: PlaneWaveGrid | FreeGrid, grid: TimeGrid, settings: SimulationSettings
+    space: PlaneWaveGrid | FreeGrid,
+    grid: TimeGrid,
+    settings: SimulationSettings,
+    output_planes: int | None = None,
 ) -> ConstructionMemory:
     """Return :func:`~solprop.crystal.memory.construction_memory` for a run's settings.
 
     Its backend and integrator, whether that backend runs on an accelerator in
     this installation, from the build's facts (never from a free-memory figure),
     and the node chunk its pass will take (:func:`_node_chunk`).
+
+    - ``output_planes``: the planes of field the output holds at one time; ``None``
+      counts what construction knows: one plane where the settings keep any field,
+      the plane an output is writing, which every output that is given fields
+      holds, and none where they keep none.
     """
+    if output_planes is None:
+        output_planes = int(settings.fields != "none")
     device = _device_build(settings.backend)
     kind: Literal["field", "envelope"] = (
         "envelope" if isinstance(grid, EnvelopeGrid) else "field"
@@ -1391,6 +1448,7 @@ def _construction_memory(
         propagators=_native_flows(settings, device=device),
         node_chunk=_node_chunk(space, grid, settings, kind),
         kind=kind,
+        output_planes=output_planes,
     )
 
 
@@ -1505,6 +1563,161 @@ def _check_memory(
     return limit, unknown
 
 
+@dataclass(frozen=True)
+class _OutputHold:
+    """What a run's output holds of its fields, for the memory check.
+
+    - ``planes``: the planes of field it holds at one time, 32 B per sample each.
+    - ``what``: which planes keep their field and what holds them, in words.
+    - ``remedy``: how to hold fewer.
+    """
+
+    planes: int
+    what: str
+    remedy: str
+
+
+def _construction_hold(settings: SimulationSettings) -> _OutputHold:
+    """Return what construction counts of the output: one plane where any is kept.
+
+    The output is not known before the run; every output that is given fields
+    holds the plane it is writing. A resumed run whose planes left keep none holds
+    none, which construction cannot know either.
+    """
+    fields = f"fields={settings.fields!r}"
+    return _OutputHold(
+        planes=int(settings.fields != "none"),
+        what=(
+            f"the run keeps fields ({fields}), and any output holds at least the "
+            "plane it is writing"
+        ),
+        remedy=(
+            "keep no field (fields='none'), or use fewer transverse columns or "
+            "frequency bins"
+        ),
+    )
+
+
+_STORE_HOOKS: Final = ("save", "_append", "_stored_field")
+"""The methods through which a plane store keeps a plane's field: where a
+:class:`~solprop.output.memory.MemoryOutput` has its own, it keeps the fields in its
+block."""
+
+
+def _keeps_block(output: Output) -> TypeIs[MemoryOutput]:
+    """Return whether `output` keeps its fields in a MemoryOutput's block of rows."""
+    if not isinstance(output, MemoryOutput):
+        return False
+    kind = type(output)
+    return all(
+        getattr(kind, name) is getattr(MemoryOutput, name) for name in _STORE_HOOKS
+    )
+
+
+def _run_hold(
+    output: Output, retention: FieldRetention, n_planes: int, next_plane: int | None
+) -> _OutputHold:
+    """Return what a run's output holds of the fields of the planes it has left.
+
+    - ``retention``: the rule, resolved against the run's `n_planes` saved planes,
+      the entrance included.
+    - ``next_plane``: on a resumed run, the index among the save positions of the
+      next plane to save, which is saved plane ``next_plane + 1``; ``None`` on a
+      fresh run, which saves every plane.
+
+    A :class:`~solprop.output.memory.MemoryOutput` keeps every kept plane in its
+    block to the end of the run, the block allocated whole at the first one; one
+    that does not take exported fields is handed each as a new array, which it
+    copies into its row, so it holds the plane being written as well. Any other
+    output (a file, a callback, a store with its own ``save``, ``_append`` or
+    ``_stored_field``) is counted with the plane it is writing: a file or a
+    callback holds no more, and what another store keeps is its own code's choice.
+    """
+    first = 0 if next_plane is None else next_plane + 1
+    left = n_planes - first
+    kept = sum(1 for index in range(first, n_planes) if retention.keeps(index))
+    verb = "keeps its field" if kept == 1 else "keep their field"
+    planes = f"{kept} of {left} saved planes {verb}"
+    name = type(output).__name__
+    if kept == 0:
+        return _OutputHold(0, planes, "")
+    fewer = (
+        "keep fewer fields (fields='planes' or 'none'), or write to a file, which "
+        "holds one plane at a time: run(output=path)"
+    )
+    if _keeps_block(output):
+        if output.takes_exports:
+            what = (
+                f"the in-memory output ({name}) holds every one to the end of the run"
+            )
+            return _OutputHold(kept, f"{planes} and {what}", fewer)
+        what = (
+            f"{name}, a MemoryOutput that does not take exported fields, holds every "
+            "one to the end of the run and the plane being written"
+        )
+        return _OutputHold(kept + 1, f"{planes} and {what}", fewer)
+    what = f"the output ({name}) holds one plane at a time, the plane it is writing"
+    return _OutputHold(1, f"{planes} and {what}", "keep no field (fields='none')")
+
+
+def check_output_memory(
+    simulation: "Simulation",
+    output: Output,
+    request: "RunRequest",
+    retention: FieldRetention,
+    next_plane: int | None,
+) -> int:
+    """Refuse a crystal run whose output's fields take it past the memory limit.
+
+    The run stage of the memory check, where the output is known: before the
+    backend is selected, the bound of construction and the fields `output` holds
+    of the planes the run has left are compared with the limit construction read.
+    A :class:`~solprop.output.memory.MemoryOutput` holds every kept plane to the end
+    of the run, and the plane being written as well where it does not take exported
+    fields; any other output (a file, a callback, a store with its own ``save``,
+    ``_append`` or ``_stored_field``) is counted with the plane it is writing. A run
+    whose limit was unknown is not checked.
+
+    Parameters
+    ----------
+    simulation : solprop.driver.simulation.Simulation
+        The crystal simulation about to run.
+    output : solprop.output.store.Output
+        The output it writes to.
+    request : solprop.translate.run_request.RunRequest
+        Its request: its save positions and the entrance are the run's planes.
+    retention : solprop.output.store.FieldRetention
+        The run's field retention, resolved against those planes.
+    next_plane : int or None
+        On a resumed run, the index among the save positions of the next plane to
+        save; ``None`` on a fresh run.
+
+    Returns
+    -------
+    int
+        The bytes of the output's fields counted, 32 B per sample a plane.
+
+    Raises
+    ------
+    DriverError
+        If the run with them exceeds the limit construction read.
+    """
+    spec = simulation.crystal
+    assert spec is not None  # called for a crystal simulation alone
+    n_planes = request.observation.save_planes.size + 1
+    hold = _run_hold(output, retention, n_planes, next_plane)
+    if spec.memory_limit is not None:
+        _refuse_memory(
+            spec.space,
+            simulation.grid,
+            simulation.settings,
+            spec.memory_limit,
+            hold=hold,
+        )
+    samples = spec.space.n_columns * simulation.grid.n_omega
+    return 32 * hold.planes * samples
+
+
 def _refuse_memory(
     space: PlaneWaveGrid | FreeGrid,
     grid: TimeGrid,
@@ -1512,6 +1725,7 @@ def _refuse_memory(
     limit: int,
     *,
     assigned: bool = False,
+    hold: _OutputHold | None = None,
 ) -> None:
     """Raise :class:`DriverError` where the settings' bound exceeds `limit`, bytes.
 
@@ -1521,11 +1735,64 @@ def _refuse_memory(
     reference's bound beside it), the bound, the two largest rows, the part held once
     translated and what the bound leaves out; for assigned settings, that the
     assignment is refused and the simulation keeps its settings.
+
+    Then the output's fields, `hold` (construction's one plane by default,
+    :func:`_construction_hold`): a run whose bound fits but not with them is refused
+    as such, with the bound, the fields' figure and what holds them.
     """
-    memory = _construction_memory(space, grid, settings)
+    if hold is None:
+        hold = _construction_hold(settings)
+    memory = _construction_memory(space, grid, settings, hold.planes)
     bound = memory.bound
-    if bound <= limit:
+    if bound > limit:
+        _refuse_bound(memory, settings, grid, space, limit, assigned=assigned)
+    total = memory.with_output
+    if total <= limit:
         return
+    backend = f"backend={settings.backend!r}"
+    if not settings.backend_named:
+        backend = f"backend='auto', which resolves to {settings.backend},"
+    subject = "the crystal run"
+    if assigned:
+        subject = (
+            "the settings assigned to this crystal simulation are refused: the run"
+        )
+    samples = (
+        f"{_columns_text(space.n_columns)} x {grid.n_omega} frequency bins = "
+        f"{memory.samples} samples"
+    )
+    machine = (
+        f"this machine's memory limit of {_bytes_text(limit)} ({limit} B; the least "
+        "of the physical memory, the control group's limit and the SLURM allocation)"
+    )
+    left_out = _LEFT_OUT[settings.backend if memory.run else "device"]
+    fields = total - bound
+    per_sample = fields // memory.samples
+    remedy = hold.remedy
+    if assigned:
+        remedy += ", or keep the settings the simulation holds"
+    msg = (
+        f"{subject} on {backend} would exceed {machine} with the fields its output "
+        f"holds; its arrays fit: at least {_bytes_text(bound)} ({bound} B) on "
+        f"{samples}, but its output does not: {hold.what}, {per_sample} B per "
+        f"sample, {_bytes_text(fields)} ({fields} B), {_bytes_text(total)} "
+        f"({total} B) in all. The arrays' figure is a lower bound ({left_out}): "
+        f"{remedy}"
+    )
+    raise DriverError(msg)
+
+
+def _refuse_bound(
+    memory: ConstructionMemory,
+    settings: SimulationSettings,
+    grid: TimeGrid,
+    space: PlaneWaveGrid | FreeGrid,
+    limit: int,
+    *,
+    assigned: bool,
+) -> None:
+    """Raise :class:`DriverError` for a run whose bound alone exceeds `limit`."""
+    bound = memory.bound
     largest = sorted(
         (*memory.translated, *memory.run, *memory.record), key=lambda row: -row[1]
     )
@@ -1795,6 +2062,12 @@ def crystal_report(
     admitted = np.asarray(tables.admitted)[:, active]
     defaults = _takes_defaults(simulation.settings.stats, grid)
     envelope = _envelope_report(spec, grid, tables, defaults=defaults)
+    settings = simulation.settings
+    memory = _construction_memory(spec.space, grid, settings)
+    saved = simulation.run_request().observation.save_planes.size + 1
+    retention = FieldRetention(settings.fields, tuple(settings.field_planes)).resolved(
+        saved
+    )
     return CrystalReport(
         feedback_index=index,
         feedback_parts=parts,
@@ -1819,10 +2092,13 @@ def crystal_report(
         kind=crystal_kind_name(spec.space),
         thresholds=spec.thresholds,
         launch_budget=spec.launch_budget,
-        memory=_held_memory(spec.space, grid, simulation.settings),
+        memory=memory.bound,
         memory_limit=spec.memory_limit,
         memory_unknown=spec.memory_unknown,
         memory_device_march=_device_march(simulation.settings),
+        saved_planes=saved,
+        kept_planes=retention.kept(saved),
+        memory_output=memory.with_output - memory.bound,
         kerr_chi3=chi3,
         kerr_source=source,
         kerr_index=kerr,

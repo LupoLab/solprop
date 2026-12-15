@@ -551,6 +551,9 @@ def test_a_device_build_s_host_bound_is_the_translated_rows_and_the_record():
         ({"node_chunk": True}, "node_chunk must be a positive integer"),
         ({"node_chunk": 2.0}, "node_chunk must be a positive integer"),
         ({"kind": "modal"}, "kind must be 'field' or 'envelope', got 'modal'"),
+        ({"output_planes": -1}, "output_planes must be a non-negative integer"),
+        ({"output_planes": True}, "output_planes must be a non-negative integer"),
+        ({"output_planes": 1.0}, "output_planes must be a non-negative integer"),
     ],
 )
 def test_construction_memory_refuses_what_it_cannot_count(arguments, refusal):
@@ -569,3 +572,26 @@ def test_a_tableau_s_stage_count_is_read_as_a_count():
 
     with pytest.raises(CrystalError, match=r"^the tableau's n_stages must be"):
         construction_memory(n_columns=64, n_omega=N_OMEGA, integrator=_Method())
+
+
+@pytest.mark.parametrize("planes", [0, 1, 9])
+def test_the_output_s_fields_are_a_row_outside_the_bound(planes):
+    # The fields an output holds, 32 B per sample a plane (the two branches,
+    # complex128), are a row of their own beside the record: the bound, the march's
+    # figure, is the same with or without them, and with_output adds them to it.
+    samples = 64 * N_OMEGA
+    without = construction_memory(
+        n_columns=64, n_omega=N_OMEGA, integrator=RungeKutta()
+    )
+    memory = construction_memory(
+        n_columns=64, n_omega=N_OMEGA, integrator=RungeKutta(), output_planes=planes
+    )
+    assert memory.bound == without.bound
+    assert without.output == ()
+    assert without.with_output == without.bound
+    if planes == 0:
+        assert memory.output == ()
+    else:
+        name = "output's field" if planes == 1 else f"output's fields ({planes} planes)"
+        assert memory.output == ((name, 32 * planes * samples),)
+    assert memory.with_output == memory.bound + 32 * planes * samples

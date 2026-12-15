@@ -30,7 +30,8 @@ holds at one time, from the arrays held between construction and the run (the br
 tables and the launch, then the translated problem) and the rows the backend's march
 holds beside them on the host (its registers, the pass's scratch and, on native, its
 tables, column mask and its node chunk's buffers), and the run record's axial
-wavenumbers, without any transient.
+wavenumbers, without any transient; and, apart from that bound, the fields the run's
+output holds.
 """
 
 import numbers
@@ -78,6 +79,10 @@ device build)."""
 _RECORD_BYTES = 16
 """Bytes of the run record's axial wavenumbers per sample: the two branches' ``k_z``,
 float64, zero off the mask, held on the host by the simulation's metadata."""
+
+_PLANE_BYTES = 32
+"""Bytes per sample of one saved plane's field as an output holds it: the two branch
+amplitudes, complex128."""
 
 _PREFACTOR_BYTES = 64
 """Bytes of the translated prefactor per sample: its table and the compiled copy, each
@@ -270,6 +275,11 @@ class ConstructionMemory:
         bytes)``: the axial wavenumbers of the record's crystal group (16 B per
         sample) on every backend and build. Not held at translation, so outside
         `total`. Empty by default, where `bound` is `total` and `run`.
+    output : tuple of tuple of (str, int)
+        The fields the run's output holds on the host beside the rows above, 32 B per
+        sample a plane, one row ``(name, bytes)``; empty where it holds none, the
+        default. Outside `bound`, which stays the figure of the run's own arrays;
+        :attr:`with_output` adds it.
     """
 
     samples: int
@@ -277,6 +287,7 @@ class ConstructionMemory:
     translated: tuple[tuple[str, int], ...]
     run: tuple[tuple[str, int], ...] = ()
     record: tuple[tuple[str, int], ...] = ()
+    output: tuple[tuple[str, int], ...] = ()
 
     @property
     def held(self) -> tuple[tuple[str, int], ...]:  # numpydoc ignore=RT01
@@ -303,6 +314,14 @@ class ConstructionMemory:
         """
         return self.total + _sum(self.run) + _sum(self.record)
 
+    @property
+    def with_output(self) -> int:  # numpydoc ignore=RT01
+        """`bound` plus the sum of `output`, in bytes: the run and its output's fields.
+
+        The figure a run whose arrays fit is refused by, when its output does not.
+        """
+        return self.bound + _sum(self.output)
+
 
 def _sum(rows: tuple[tuple[str, int], ...]) -> int:
     """Return the bytes of a set of rows."""
@@ -321,12 +340,14 @@ def construction_memory(
     propagators: int = 0,
     node_chunk: int = 1,
     kind: Literal["field", "envelope"] = "field",
+    output_planes: int = 0,
 ) -> ConstructionMemory:
     """Return a lower bound on what a crystal run holds, by row (SEP 8 section 6.8).
 
     Arithmetic on the counts alone: nothing the size of the grid is allocated.
-    ``Simulation.from_crystal`` refuses a run whose :attr:`ConstructionMemory.bound`
-    exceeds the machine's memory limit before it builds any table. Every row is an
+    ``Simulation.from_crystal`` refuses a run whose :attr:`ConstructionMemory.bound`,
+    or whose :attr:`ConstructionMemory.with_output`, exceeds the machine's memory
+    limit before it builds any table. Every row is an
     array the run holds whole at one moment, beside every other row, so the bound
     never refuses a run that would fit; the run needs more, chiefly its transients,
     the transforms' plans, the statistics, the table build's tiles and the fields
@@ -335,6 +356,10 @@ def construction_memory(
     On every backend and build the run's record holds the axial wavenumbers of its
     crystal group, two float64 per sample (:attr:`ConstructionMemory.record`), from
     before the backend is built to the end of the run.
+
+    The fields the run's output holds are counted apart, in
+    :attr:`ConstructionMemory.output`: `output_planes` planes of 32 B per sample,
+    outside the bound.
 
     The rows of the backend's march (:attr:`ConstructionMemory.run`), with
     ``samples = n_columns * n_omega``:
@@ -402,6 +427,9 @@ def construction_memory(
     kind : {'field', 'envelope'}, optional
         The time grid's kind; on an envelope grid ``numpy_ref``'s pass holds
         complex signals and the carrier. Native runs field grids alone.
+    output_planes : int, optional
+        The saved planes whose field the run's output holds at one time, a
+        non-negative integer: 0, the default, counts none.
 
     Returns
     -------
@@ -412,8 +440,9 @@ def construction_memory(
     ------
     CrystalError
         If a count or `node_chunk` is not a positive integer (a bool or a float
-        included), or `propagators` not a non-negative one, `kind` is neither
-        ``'field'`` nor ``'envelope'``, the backend is not one of the two,
+        included), or `propagators` or `output_planes` not a non-negative one,
+        `kind` is neither ``'field'`` nor ``'envelope'``, the backend is not one of
+        the two,
         `device` is not a bool or is set for ``numpy_ref``, or native on a host
         build is not given `n_t` and `n_to`.
 
@@ -430,9 +459,15 @@ def construction_memory(
     (('operator', 792576), ('prefactor', 528384))
     >>> memory.run[0][0], memory.bound // memory.samples  # seven stages of DOPRI5
     ('stepper registers', 625)
+    >>> kept = construction_memory(
+    ...     n_columns=64, n_omega=129, integrator=RungeKutta(), output_planes=1
+    ... )
+    >>> kept.output[0][0], kept.with_output // kept.samples  # one plane's field
+    ("output's field", 657)
     """
     samples = _count(n_columns, "n_columns") * _count(n_omega, "n_omega")
     chunk = _count(node_chunk, "node_chunk")
+    planes = _count(output_planes, "output_planes", least=0)
     launch = ("launch state", _STATE_BYTES * samples)
     return ConstructionMemory(
         samples=samples,
@@ -457,7 +492,16 @@ def construction_memory(
             kind=kind,
         ),
         record=(("record's axial wavenumbers", _RECORD_BYTES * samples),),
+        output=_output_rows(samples, planes),
     )
+
+
+def _output_rows(samples: int, planes: int) -> tuple[tuple[str, int], ...]:
+    """Return the output's row: `planes` planes of the field, or none."""
+    if planes == 0:
+        return ()
+    name = "output's field" if planes == 1 else f"output's fields ({planes} planes)"
+    return ((name, _PLANE_BYTES * planes * samples),)
 
 
 def _stage_count(integrator: object | None) -> int | None:

@@ -800,12 +800,17 @@ def test_the_split_s_transient_volumes_are_in_the_reference_s_ledger(kind):
 
 
 def _check_settings(backend: str, integrator) -> SimulationSettings:
-    """Settings the check reads, their backend and integrator named (test values)."""
+    """Settings the check reads, their backend and integrator named (test values).
+
+    They keep no field, so that the check compares the bound alone: the output's
+    plane beside it is tested with the driver's crystal runs.
+    """
     return SimulationSettings(
         backend=backend,
         controller=PIController(rtol=1e-6, atol=0.0),
         integrator=integrator,
         schedule=FixedSchedule.uniform(0.0, 1e-4, 1e-5),
+        fields="none",
     )
 
 

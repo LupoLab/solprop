@@ -678,15 +678,17 @@ def test_settings_assigned_later_are_checked_against_construction_s_limit(
     # The bound moves with the backend and the integrator, so settings assigned
     # after construction are compared with the limit construction read: under a
     # limit equal to numpy_ref's seven-stage bound on the 64-column line (625 B per
-    # sample and its pass's node buffers), native's (867 B per sample and its node
-    # rows) is refused by name, with nothing assigned, and the low-storage march's
-    # (401 B and the pass's node buffers) admitted; the report then prints the bound of
-    # the settings in force, never above the limit. The refusal names the assignment
-    # and its remedy of keeping the settings held.
+    # sample and its pass's node buffers) and the output's one plane (32 B), native's
+    # (867 B per sample and its node rows) is refused by name, with nothing assigned,
+    # and the low-storage march's (401 B and the pass's node buffers) admitted; the
+    # report then prints the bound of the settings in force, never above the limit.
+    # The refusal names the assignment and its remedy of keeping the settings held.
     simulation = make_crystal_simulation(DRIVER_CASES["line"])
     spec = simulation.crystal
     assert spec is not None
-    limit = crystal_route._held_memory(spec.space, simulation.grid, simulation.settings)  # pyright: ignore[reportPrivateUsage]
+    limit = crystal_route._construction_memory(  # pyright: ignore[reportPrivateUsage]
+        spec.space, simulation.grid, simulation.settings
+    ).with_output
     monkeypatch.setattr(crystal_route, "_memory_limit", lambda: limit)
     simulation = make_crystal_simulation(DRIVER_CASES["line"])
     spec = simulation.crystal
@@ -695,7 +697,7 @@ def test_settings_assigned_later_are_checked_against_construction_s_limit(
     samples = spec.space.n_columns * simulation.grid.n_omega
     n_to = simulation.grid.n_to
     signals = 64 * 12 * 8 * n_to
-    assert limit == 625 * samples + signals
+    assert limit == 657 * samples + signals
     kept = simulation.settings
     native = dataclasses.replace(kept, backend="native")
     with pytest.raises(DriverError) as refused:
@@ -704,7 +706,7 @@ def test_settings_assigned_later_are_checked_against_construction_s_limit(
     for words in (
         "the settings assigned to this crystal simulation are refused: the run on "
         "backend='native' would hold at least 8.83 MiB",
-        f"memory limit of 7.92 MiB ({limit} B;",
+        f"memory limit of 8.17 MiB ({limit} B;",
         "the largest rows: march 480 B per sample",
         "use fewer transverse columns or frequency bins, or keep the settings the "
         "simulation holds",
