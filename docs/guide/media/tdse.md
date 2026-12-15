@@ -161,22 +161,31 @@ $$
 The term is the current of free charges, the plasma response of the
 [primer](../../primer/ionisation.md) with the atom's own escaped norm in place of a
 rate model's ionised fraction. It rests on three assumptions: no electron escapes or
-returns after the window; the ion's pull on the escaped electrons is neglected, as it
-is by the provider beyond its closure sphere; and the bound electrons after the window
-respond as the Kerr policy and the linear index say. With no escaped norm the source is
-the held source exactly, and for an atom whose only response is the escaped current of
-a norm that has settled before the plateau ends, the source no longer depends on the
-window.
+returns after the window; the ion's pull on the escaped electrons is neglected after
+the window, on all of the escaped norm; and the bound electrons after the window
+respond as the Kerr policy and the linear index say. The second is a stronger
+assumption than the provider's closure makes inside the window, which keeps the ion's
+pull on the escaped electrons out to the box radius. With a zero escaped norm the
+source is the held source exactly, and for an atom whose only response is the escaped
+current of a norm that has settled before the plateau ends, the source no longer
+depends on the window.
 
 The setting is recorded with every windowed response. `continuation=None`, the default,
 resolves when the response is declared, to `"none"` (the held source) for every model
 at present. The continued source is opt-in and unqualified: it has been checked against
 manufactured responses only, on both backends, and against no atomic calculation yet.
-It needs a provider that returns the escaped norm, which no released provider does; a
-run with another provider stops at its first evaluation with a `BackendError`. It is
-refused by name for a coupled-channel model in the velocity gauge or with a gauge
-radius too small for the provider's closure, and for a window that does not lie inside
-the plateau of the grid's temporal collar.
+It needs a provider that returns the escaped norm with its currents, together with
+the radius of the sphere the norm is counted beyond, which must be the one the basis
+implies (`TDSEGasResponse.escape_radius`). No released provider returns them with the
+compact records a run uses, and a run with such a provider stops at its first
+evaluation with a `BackendError`. One case runs today: the SAE model's full record
+already holds the norm beyond the box, so a continued SAE run works with a raw
+response archive that asks for full records (`tdse_archive=TDSEArchive(...)`, whose
+default is `outputs="full"`) and stops without one. The
+setting is refused by name when the response is declared for a coupled-channel model
+in the velocity gauge or with a gauge radius below the fourth radial edge, which
+leaves no closure sphere, and when the run is set up for a window that does not lie
+inside the plateau of the grid's temporal collar.
 
 The last-evaluation diagnostic gains a `continuation` entry beside `edge`. By band it
 holds the term's norm with its rounding floor, its size relative to the whole source,

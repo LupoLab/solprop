@@ -6,7 +6,7 @@
 | **Title** | Continuing the freed-electron current after the atomic window |
 | **Author** | John Travers |
 | **Drafting agent** | Fable 5.2 (2026-12-15) |
-| **Status** | Accepted |
+| **Status** | In progress |
 | **Review status** | Reviewed |
 | **Reviewers** | Opus 5.5 (AI); John Travers (human) |
 | **Type** | Change |
@@ -15,7 +15,7 @@
 | **Requires** | [SEP 20](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0020-hacc-helium-tdse.md) (the coupled-channel provider route, the atomic window and its check L5); [SEP 26](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0026-edge-free-tdse-source.md) (the held, edge-free gated source); [SEP 12](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0012-tdse-nonlinear-response.md) (the single-active-electron response and its completed current); [SEP 56](sep-0056-argon-tdcis-target.md) (the argon target and the Kerr complement) |
 | **Supersedes** | — |
 | **Superseded-by** | — |
-| **Implementation** | — |
+| **Implementation** | Fable 5.2 (AI) for John Travers, on `feature/sep-0060-freed-electron-continuation`, which starts from the branch of SEP 56's pull request [#986](https://github.com/LupoLab/solprop/pull/986); started 2026-12-15. Phase 1 implemented; phases 2 and 3 not started |
 | **Manual pages** | — |
 
 ## Part I — Proposal
@@ -736,8 +736,10 @@ host module, so every phase covers both.
   ([#986](https://github.com/LupoLab/solprop/pull/986)) as Q5 decided.
 - **Delivered:**
   - Declaration: `src/solprop/nonlinear/tdse.py` (`TDSEAtomicWindow.continuation`,
-    its resolution per model when the response is declared, and the refusal of a
-    coupled-channel model in the velocity gauge).
+    its resolution per model when the response is declared, the refusal of a
+    coupled-channel model in the velocity gauge or with a gauge radius that leaves
+    no closure sphere, and `TDSEGasResponse.escape_radius`, the radius of the sphere
+    the basis implies).
   - Translation: `src/solprop/translate/tdse.py` (descriptor schema version 7, the
     recorded definition of the term `CONTINUATION_RECORD`, the refusal of a window
     outside the collar's plateau, `TDSEDescriptor.continuation_weight` on the
@@ -751,14 +753,18 @@ host module, so every phase covers both.
     `src/solprop/backends/numpy_ref/source.py` and
     `native/src/solprop_native/_host_source.py`. No native code changed.
   - Binding: `src/solprop/driver/tdse.py` (the escaped norm read from each record,
-    its checks, the refusal of a basis without the closure, one more history in the
-    memory estimate, and the bound at $t_w$ in the call's record).
+    its checks, the comparison of its radius with the basis's, the refusal of a
+    basis or a record without the closure, one more history in the memory estimate,
+    and the bound at $t_w$ in the call's record).
   - Archive: `src/solprop/output/tdse_archive.py` (version 2 of each record
     serializer, with `escaped_norm` and `escaped_radius`, used for a continued
     source; the per-node record of each evaluation and
     `ArchivedEvaluation.continuation`).
   - Tests: `tests/backends/test_tdse_continuation.py` (T1, T2 and T4 to T8) and
     `tests/driver/test_tdse_continuation_binding.py` (new);
+    `tests/backends/test_tdse_tdcis_source.py` and
+    `tests/driver/test_tdse_tdcis_run.py` (the term with each Kerr policy of argon
+    and under a drive band, at the seam and through whole runs on both backends);
     `tests/translate/test_tdse_window.py` (T3, the record and the refusals);
     `tests/nonlinear/test_tdse_spec.py`; `tests/backends/test_tdse_native.py`
     (parity); `tests/driver/test_tdse_gated_derivative_run.py` (record, resume and
@@ -777,16 +783,31 @@ host module, so every phase covers both.
     places that refusal where the plans are built. The manufactured providers of
     this phase declare no capability, so the binding finds the missing field when it
     reads the first record, and the call is charged as a contract failure. Phase 2
-    raises the minimum provider version, which moves the refusal to preparation. The
-    refusal of a gauge too small for the closure is made where the plans are built,
-    as proposed.
+    raises the minimum provider version, which moves the refusal to preparation. A
+    gauge radius that leaves no closure sphere is refused earlier than proposed,
+    when the response is declared, by the provider's rule read from the record (the
+    cubic replacement of SEP 56 is refused there too); the provider's own answer is
+    still checked where the plans are built, and a record that arrives without the
+    closure is refused before it is used.
   - *The norm's allowance is a constant.* Section 5 bounds the norm by "the number
     of active electrons plus $\delta$, with $\delta$ the provider's stated norm
     rounding". The provider states no such figure, and each of the three models has
     one active electron. The binding admits $[-10^{-9},\,1+10^{-9}]$
     (`ESCAPED_NORM_ROUNDING`), four orders above the rounding seen on the provider's
     models (a few $10^{-13}$ at the first sample) and five below the norms the term
-    is used with. The radius must be a positive finite length.
+    is used with. The radius must be the one the basis implies, within $10^{-9}$
+    of it (`ESCAPE_RADIUS_TOLERANCE`): the closure sphere of a coupled-channel
+    model, the largest element edge below the gauge radius, and the box of the
+    single-active-electron model. Section 5 asks only for a radius; the comparison
+    tells the model's sphere from another edge and metres from bohr.
+  - *The term's field is checked against the result.* The assembly refuses a result
+    that does not identify the field it is given, as the gated current's assembly
+    does. Under a drive band the whole field is another waveform than the one that
+    drove the atom, and the window's weights would not add to one with it.
+  - *A continued single-active-electron run works today with a raw response archive
+    of full records.* The released provider's full record holds the norm beyond the
+    box, so the binding reads it there. Without the archive the run asks for compact
+    records, which carry the norm only from the provider release of Phase 2.
   - *The archive's file schema does not rise.* Section 9 says it does. The new
     fields are in version 2 of each record serializer, which a file names per
     record, and that version is written only for a continued source, so the files
@@ -794,12 +815,33 @@ host module, so every phase covers both.
     The single-active-electron model's full record stores the norm and its radius
     already (`outside` and the plasma's `radius`), keeps its serializer, and is read
     from there.
-  - *The tolerance of T2 is twice the rounding budget plus the alias diagnostic.*
-    Section 7.1 names the rounding budget. The manufactured current is itself the
-    result of a discrete antiderivative and a transform, so the comparison carries
-    two budgets, and the two sources sample the gates differently, which the alias
-    diagnostic measures. The measured differences are five orders below that
-    tolerance (below).
+  - *The tolerances of T2, T4, T5 and T8 count the oracle's rounding.* Section 7.1
+    names the rounding budget. T4 and T5 are held to two budgets: the evaluation's
+    and one for the oracle, a matched computation of the same expression from the
+    same samples (SEP 25, class R). T2 and T8 are held to four per evaluation: those
+    two and an allowance of two for the transform pair that builds the manufactured
+    current. That allowance is set, not derived, because the pair acts on the
+    ungated current, whose norm the budget does not bound. T2 adds the alias
+    diagnostic, because the two sources sample the gates differently. The measured
+    differences of T2 are four orders below its tolerance (below), so the allowance
+    does not decide it. The first implementation used one budget in T4 and T5 and
+    two in T2 and T8 without stating the count; every test passed at those too.
+  - *T3 runs on one lattice.* Section 7.1 asks for "every admitted lattice of SEP
+    26's tests". T3 checks the weight on one lattice with four windows; the other
+    tests of the term use refinements of two, four and eight and both transform
+    sizes.
+  - *T6's oracle is the rate route's scan and its held transform.* Section 7.1 names
+    `passes.plasma_current`. The test integrates the frozen fraction with
+    `plasma_scan` and transforms it with `held_plasma_spectrum`, the two pieces that
+    function is built from, so that the field after the plateau can be passed in.
+  - *Every TDSE identity changes.* Section 9 says the identity of every windowed
+    response changes. The descriptor's layout name is part of the identity, and it
+    rose to version 7, so the identity and the resume key of every TDSE run change,
+    with or without a window. The changelog says so.
+  - *The alias diagnostic runs at every evaluation.* Section 6 counts it once. It
+    costs one more product and transform of the refined term per evaluation, and
+    the held norm is formed three times. Neither was timed; Phase 3's benchmark
+    (section 7.5) is to time the term with and without the diagnostic.
   - *Documentation.* Section 8 lists the primer's sentence and the limitation's
     measured figures; section 11 assigns the manual to Phase 3, and both wait for
     the measurements of Phase 2.
@@ -819,8 +861,9 @@ host module, so every phase covers both.
     arrays are exact zeros.
   - *P2 (T2).* For windows of 30, 40 and 50 fs the continued source of a settled
     norm agrees with the windowless source to $1.9\times10^{-16}$,
-    $1.8\times10^{-16}$ and $2.1\times10^{-16}$ of its norm, where the tolerance is
-    about $10^{-12}$. The term is 0.84, 0.75 and 0.66 of that source, and the held
+    $1.8\times10^{-16}$ and $2.1\times10^{-16}$ of its norm, where the tolerance
+    was about $2\times10^{-12}$ when these were measured (four orders above; it is
+    now twice that). The term is 0.84, 0.75 and 0.66 of that source, and the held
     source alone differs from it by those fractions.
   - *T3.* The weight is zero to the plateau's end, $1-g^2$ through the trailing
     taper and the collar after the window, for four windows.
@@ -831,17 +874,35 @@ host module, so every phase covers both.
     rate route's held Drude current of a frozen fraction within the budget and that
     route's quadrature error.
   - *Rounding and alias (T7).* The weight's error against extended precision is
-    under one unit of machine epsilon, against the bound of eight. The budget bounds
-    the term at every checked bin for both transform sizes. With a 1 fs taper the
-    alias diagnostic is $1.7\times10^{-6}$, $2.7\times10^{-8}$ and
-    $5.9\times10^{-11}$ of the term at refinements of two, four and eight: faster
-    than fourth order.
+    at most 1.3 units of machine epsilon over every sample after the plateau,
+    against the bound of eight. The budget bounds the term at every checked bin for
+    both transform sizes. With a 1 fs taper and a settled norm the alias diagnostic
+    is $1.7\times10^{-6}$, $2.7\times10^{-8}$ and $5.9\times10^{-11}$ of the term at
+    refinements of two, four and eight: faster than fourth order. With a norm still
+    rising at the window's end it is $3.8\times10^{-5}$, $9.8\times10^{-6}$ and
+    $2.5\times10^{-6}$: second order, whatever the taper, because the held norm has
+    a kink at $t_w$ and the refined lattice interpolates the norm linearly. No test
+    asserts the second figure. A real norm is of this kind, so Phase 2 should expect
+    a diagnostic of this size and set its warning with it in mind.
   - *A1 (T8).* A norm still rising at the window's end leaves the missing rate and
     nothing else, within the budget, and $D_1$ to $D_3$ report it.
+  - *Kerr policies and the drive band.* At the seam, with argon's three policies
+    (`tdse_native`, `optmat_cubic` and `optmat_complement`; the last two under a
+    drive band), the term leaves the policy's own arrays bitwise unchanged, is built
+    from the field that drove the atom, and adds to the held source within eight
+    units of machine epsilon per bin, where it is 0.76 to 0.88 of the source; the
+    whole field in the drive's place is refused. Through whole runs on both
+    backends, with a manufactured norm of one half, the term moves the final field
+    by $4.4\times10^{4}$ accuracy envelopes for every policy; an all-pass band
+    leaves a continued run inside its envelope; and a band inside the grid leaves
+    the held run inside its envelope and moves the continued run by
+    $4.5\times10^{3}$ envelopes. With either backend's caller changed to pass the
+    whole field, that backend's runs under a band fail.
   - *Binding and archive (section 7.2).* The norm reaches the source unchanged for
-    the coupled-channel and single-active-electron records, compact and full; eleven
-    malformed or missing cases are refused and charged; rounding outside $[0,1]$ is
-    kept as returned; the archive round-trips the norm, its radius and the per-node
+    the coupled-channel and single-active-electron records, compact and full;
+    thirteen malformed or missing cases are refused and charged, among them a radius
+    at another edge and one in bohr; a record without the closure is refused;
+    rounding outside $[0,1]$ is kept as returned; the archive round-trips the norm, its radius and the per-node
     record; a run saves, resumes and refuses to resume under the other setting; the
     identities of the two settings differ.
   - *Parity (section 7.2).* The startup source of a continued, windowed run is
@@ -868,6 +929,9 @@ host module, so every phase covers both.
   Q2, Q5 and Q6, and the single-active-electron model brought into scope (Q7), since
   the refusal had rested on a wrong statement. The last change was made after the
   maintainer's reading; merging the pull request is his acceptance of it. Accepted.
+- 2026-12-15: Phase 1 implemented (Part II); status In progress. Independent AI
+  review of the implementation by Opus 5.5 (I1 to I15, below) and the implementing
+  agent's response. Not yet reviewed by the maintainer.
 
 ### AI review — 2026-12-15
 
@@ -979,3 +1043,92 @@ By the drafting agent (Fable 5.2). Every point is taken.
 
 One thing the reviewer did not raise was changed with these: the size estimate of
 section 6 rose with the added diagnostics.
+
+### AI review — 2026-12-15 — Opus 5.5 (the implementation of Phase 1)
+
+Reviewer: Opus 5.5 (AI), in a context of its own, reading Part I, the Phase 1 record
+of Part II and the change set of the phase. It changed nothing in the branch. What it
+ran: the new tests of the term and of the binding (all passed); a mutation check of
+the assembly at run time (the step function removed, $1-g$ for $1-g^2$, the sign
+reversed, the gated field for the driving field, the norm not held, the norm held
+from the plateau's end, the density applied twice), each of which a test caught, the
+last two by one test each; and its own measurements of T2, the weight's error over
+every sample, and the alias diagnostic with a settled and with a rising norm. What
+it did not reach: coverage, the type checker, the documentation build, the rest of
+the suite, and whether its point I9 can be reached.
+
+It found no defect in the physics or the numerics. Its findings:
+
+- **I1 (should fix).** The guide says the ion's pull is neglected "as it is by the
+  provider beyond its closure sphere", which contradicts the correction in Part II.
+- **I2 (should fix).** No test combines the term with a drive band or with the
+  `optmat_cubic` and `optmat_complement` policies. A caller that passed the whole
+  field in place of the field that drove the atom would pass the suite.
+- **I3 (should fix).** The header still says Accepted with no implementer, and
+  Part III has no entry for the phase.
+- **I4 (should fix).** The breaking fragment says "every windowed TDSE run", but the
+  layout's version changes the identity of every TDSE run.
+- **I5.** Part II overstates two figures: T2's differences are four orders below the
+  tolerance, not five, and the weight's error is 1.3 units of machine epsilon over
+  every sample, not under one (the test checked every seventh).
+- **I6.** With a norm still rising at the window's end the alias diagnostic falls at
+  second order; Part II reports only the settled case.
+- **I7.** A continued single-active-electron run works today with full records and
+  fails without them; the guide and the changelog say that no released provider
+  serves the term.
+- **I8.** T2 and T8 double the budget without deriving the factor; T4 and T5 leave
+  the oracle's transform rounding out.
+- **I9.** The assertion that a continued source's bound is present could fire if an
+  evaluation returned while the closure was still unknown.
+- **I10.** The radius is only checked to be positive and finite; a provider that
+  reported bohr would pass.
+- **I11.** The term's assembly does not check that the result identifies the field
+  it is given.
+- **I12.** The refusal of a gauge radius too small for the closure comes after the
+  worker has prepared the model; the cubic replacement is refused at declaration.
+- **I13.** Two departures are unrecorded: T3 runs on one lattice, and T6 uses the
+  scan and the held transform in place of `passes.plasma_current`.
+- **I14.** A docstring cites a section that does not exist; another says "zero"
+  where the code tests "not positive"; a test named for an empty norm uses a full
+  one; the guide says "no escaped norm" for a zero norm.
+- **I15.** The cost is above section 6: the alias diagnostic runs at every
+  evaluation and the held norm is formed three times.
+
+### Response to review — 2026-12-15 (the implementation of Phase 1)
+
+By the implementing agent (Fable 5.2). Every point is taken; none changes Part I.
+
+- **I1.** The guide now says that the pull is neglected after the window on all of
+  the escaped norm, and that this is stronger than the provider's closure.
+- **I2.** Tests added at the seam for argon's three Kerr policies, two of them under
+  a drive band, and through whole runs on both backends (Part II, "Kerr policies and
+  the drive band"). With either backend's caller changed to pass the whole field,
+  that backend's runs under a band fail. See also I11.
+- **I3.** Header and Part III updated.
+- **I4.** The fragment now says every TDSE run, and Part II records the departure
+  from section 9.
+- **I5.** Both figures corrected. The test of the weight now checks every sample.
+- **I6.** Reproduced ($3.8\times10^{-5}$, $9.8\times10^{-6}$ and
+  $2.5\times10^{-6}$) and recorded in Part II with what it means for Phase 2.
+- **I7.** Kept and documented: the guide, the changelog and Part II now say that
+  this one case runs today and why.
+- **I8.** The count is stated in each test and in Part II: two budgets where the
+  oracle is a matched computation, four where the manufactured current's transform
+  pair is also allowed for. The allowance of two for that pair is set, not derived,
+  and Part II says so. The tolerances rose by a factor of two; every test had passed
+  at the earlier ones.
+- **I9.** It could: a record without the bound reached the record's summary before
+  any check when the closure was not known. Such a record is now refused by name
+  when its diagnostics are validated, and a test forces the case.
+- **I10.** The radius must now be the one the basis implies, within $10^{-9}$: the
+  closure sphere by the provider's rule, or the box. Tests give another edge and the
+  radius in bohr. `TDSEGasResponse.escape_radius` is public.
+- **I11.** The assembly now refuses a result that does not identify its field. This
+  is what refuses the whole field under a drive band in I2.
+- **I12.** A gauge radius below the fourth radial edge is now refused when the
+  response is declared. The provider's own answer is still checked at the plans.
+- **I13.** Both recorded as deviations.
+- **I14.** All four corrected; the test also covers a zero norm, whose rise has no
+  denominator.
+- **I15.** Recorded as a deviation. Not timed in this phase; assigned to Phase 3's
+  benchmark.
