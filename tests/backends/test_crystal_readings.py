@@ -861,6 +861,41 @@ def test_no_path_leaves_a_stated_level_bound(path, backend_name, caplog, monkeyp
     backend.close()
 
 
+def test_a_session_that_fails_to_start_on_another_route_raises_its_own_error(
+    monkeypatch,
+):
+    """A run on another route whose session fails to start raises that very error.
+
+    The GNLSE (generalised nonlinear Schrödinger equation) route binds no level, so
+    the run has nothing to forget: the backend's ``forget_crystal_statistics`` is
+    never called, and the session's error reaches the caller as it was raised.
+    """
+    gnlse, gnlse_request, gnlse_backend, simulation = _gnlse()
+    failure = RuntimeError("the session failed to start")
+
+    def fails(*_args: Any, **_kwargs: Any) -> Any:
+        raise failure
+
+    forgotten: list[int] = []
+    monkeypatch.setattr("solprop.backends.sessions.start_session", fails)
+    monkeypatch.setattr(
+        gnlse_backend, "forget_crystal_statistics", lambda: forgotten.append(1)
+    )
+    with pytest.raises(RuntimeError) as raised:
+        run_problem(
+            gnlse,
+            gnlse_backend,
+            MemoryOutput(),
+            start=Start.entrance(gnlse),
+            metadata=metadata_for(
+                gnlse, gnlse_request, simulation.grid, modes=simulation.modes
+            ),
+        )
+    assert raised.value is failure
+    assert forgotten == []
+    gnlse_backend.close()
+
+
 def _laboratory_off_mask_ratio(problem, state, space) -> float:
     """``mask_shares[2]`` synthesised here, for a line or a Cartesian grid.
 
