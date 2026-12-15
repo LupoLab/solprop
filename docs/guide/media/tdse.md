@@ -314,11 +314,13 @@ and a largest angular momentum of 30.
 - **The preset is qualified by the provider** for the part of the current that the
   source keeps under the complement policy, between 0.4 and 10.9 eV: 800 nm drives
   like its five test fields up to 2 × 10¹⁴ W/cm², a drive band that ends at 9.96 eV,
-  and an atomic window of at most 90 fs. A level with every numerical parameter
-  refined is 0.12% to 0.34% from it. On a 10 fs pulse at 2 × 10¹⁴ W/cm² the part
-  above 6 eV is 1.6% to 3.7% from that level.
+  and an atomic window of at most 90 fs. A level with the largest angular
+  momentum, the gauge radius, the box and the absorber's order refined together is
+  0.12% to 0.34% from it. On a 10 fs pulse at 2 × 10¹⁴ W/cm² the part above 6 eV is
+  1.6% to 3.7% from that level. The qualification is not of the whole current, nor
+  of the remainder that the cubic replacement feeds to the field.
 - **There is no fast preset.** The provider had one, with a largest angular momentum
-  of 20 and about a quarter less time per call, and removed it: on a 10 fs pulse it
+  of 20 and a call about 1.3 times faster, and removed it: on a 10 fs pulse it
   was 0.9%, 2.4% and 4.6% from this preset at 1.0, 1.3 and 1.6 × 10¹⁴ W/cm², and far
   more above 6 eV.
 
@@ -328,7 +330,9 @@ route in a propagation are not complete. Treat a result as a model study.
 
 The route needs a Pyroraptor that has that preset and reports its closure as
 `total_current_closed`. No release has them yet: the provider is built from source,
-at or after the change that left one argon preset. A provider from before the flag had
+at or after the change that left one argon preset. A provider from just before that
+change is not refused: it serves its own standard preset under its own identity,
+which the record then names. A provider from before the flag had
 that name is refused with a message that names it, for helium haCC runs as well.
 ```
 
@@ -445,16 +449,18 @@ The response goes to the capillary entry point as for helium, with an argon fill
 window and the resume rules are those of haCC.
 
 With the provider installed, {func}`~solprop.driver.tdse.tdcis_preset` returns the
-provider's argon preset as a `TDCISBasis` that carries the preset's identity, with
-its atomic step and the provider's recorded sensitivities. A run with such a basis
+provider's argon preset as a `TDCISPreset`: its `basis` is a `TDCISBasis` that
+carries the preset's identity, and beside it are the atomic step and the provider's
+recorded sensitivities. A run with such a basis
 compares the identity and every numerical field with the installed provider's preset
 and refuses a difference, naming both identities: a provider that has changed its
 preset gives it a new identity, so the record is made again. The recorded
 sensitivities are single changes of each numerical parameter on one field. This
 package does not yet carry the provider's status of the preset: `basis.qualified` is
 false, and the run gives the `TDSEUnqualifiedModelWarning` of a custom basis and
-flags a drive beyond the preset's intensity limit (2 × 10¹⁴ W/cm²) with a
-`TDSEDomainWarning`.
+flags with a `TDSEDomainWarning` a drive whose largest field is above that of the
+preset's intensity limit (0.0755 atomic units, the peak field of an envelope at
+2 × 10¹⁴ W/cm²). The test is of the field's largest value and not of its envelope.
 
 ### The grid and the model's first line
 

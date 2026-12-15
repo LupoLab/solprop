@@ -473,6 +473,18 @@ def test_tdcis_preset_refuses_a_provider_serving_another_preset(fake, change, me
         tdse.tdcis_preset()
 
 
+def test_an_older_provider_serves_its_own_preset_under_its_own_identity(fake):
+    # A provider from before the fast preset's removal answers with its standard
+    # preset, whose identity has the same form: nothing refuses it, and the record
+    # names the identity that provider gave. A record of the present preset is
+    # then refused by that provider, as a moved preset's is.
+    fake.preset_changes = {"identity": "tdcis-argon-v1-d1183854202d0e0e"}
+    preset = tdse.tdcis_preset()
+    assert preset.identity == preset.basis.preset == "tdcis-argon-v1-d1183854202d0e0e"
+    with pytest.raises(BackendError, match="not the expected"):
+        _bind(_descriptor(argon_preset_basis()))
+
+
 def test_the_consistency_record_of_an_argon_preset_cites_no_helium_evidence(fake):
     result = tdse_consistency.check_consistency(
         argon_response(argon_preset_basis()),

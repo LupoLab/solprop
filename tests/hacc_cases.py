@@ -761,11 +761,41 @@ class FakePreset:
     device_admissible: bool
     source: str
     fake: object = None
-    remainder_accuracy: float = 0.0
 
     def prepare(self, **options):
         return FakeHaccModel(
             self.fake, self.atom, self.basis, self.gauge, self.cut_energy, **options
+        )
+
+
+@dataclass
+class FakeArgonPreset:
+    """The provider's argon preset record: one preset, so no ``variant``."""
+
+    name: str
+    qualified: bool
+    identity: str
+    atom: object
+    basis: object
+    gauge: object
+    cut_energy: float
+    max_step_au: float
+    step_margin: float
+    accuracy: float
+    remainder_accuracy: float
+    box_sensitivity: float
+    gauge_sensitivity: float
+    max_peak_intensity: float
+    wavelength: float
+    window: float
+    inner_nodes: int
+    device_admissible: bool
+    source: str
+    fake: object = None
+
+    def prepare(self):
+        return FakeHaccModel(
+            self.fake, self.atom, self.basis, self.gauge, self.cut_energy
         )
 
 
@@ -848,17 +878,18 @@ class FakeHacc:
         self.fake.argon_preset_calls += 1
         record = argon_preset_basis()
         atom, native, gauge = fake_objects(record)
-        preset = FakePreset(
+        preset = FakeArgonPreset(
             name="argon TDCIS",
-            variant="",
-            step_margin=ARGON_NUMERICS[2],
+            qualified=True,
             identity=ARGON_PRESET_IDENTITY,
             atom=atom,
             basis=native,
             gauge=gauge,
             cut_energy=record.cut_energy,
             max_step_au=record.max_step_au,
+            step_margin=ARGON_NUMERICS[2],
             accuracy=ARGON_RECORDS["accuracy"],
+            remainder_accuracy=ARGON_RECORDS["remainder_accuracy"],
             box_sensitivity=ARGON_RECORDS["box_sensitivity"],
             gauge_sensitivity=ARGON_RECORDS["gauge_sensitivity"],
             max_peak_intensity=ARGON_MAX_PEAK_INTENSITY,
@@ -868,10 +899,7 @@ class FakeHacc:
             device_admissible=self.fake.device_admissible,
             source="synthetic argon preset evidence",
             fake=self.fake,
-            remainder_accuracy=ARGON_RECORDS["remainder_accuracy"],
         )
-        # The provider's argon preset has no variant: reading one must fail.
-        del preset.variant
         for name, value in self.fake.preset_changes.items():
             setattr(preset, name, value)
         return preset

@@ -1650,13 +1650,25 @@ acceptance. State on 2026-12-08:
     replacement predate the proposal and are in section 4.4.
   - *The minimum provider version has no number* (Q10): no provider release
     carries phase 6. The guide says the route needs a provider built from source,
-    at or after the change that moved its argon presets. The renamed flag is read
+    at or after the change that moved its argon presets (since 15 December 2026,
+    the change that left one argon preset). A provider from just before that is
+    not refused: it serves its standard preset under its own identity, which the
+    record names; a test with a fake provider covers it. The renamed flag is read
     for helium haCC as well as for argon, so a helium run with a mixed gauge needs
     the same provider. The review of this phase found that an older provider
     failed there with an attribute error; it is now refused by a message that
     names the flag, which a test with a fake provider covers and no run with an
     older provider does. The provider's main branch did not have the name when
     this was written: its pull requests 83 and 84 carry it and the presets.
+  - *One provider preset, and a removed identity is not named in its refusal.*
+    Section 3 has two provider presets; since 15 December 2026 the provider has
+    one, so `tdcis_preset()` takes no argument and the records have no
+    `variant`. Section 5 says that a configuration with an old identity is
+    refused with a message that names the new one. That holds for an identity
+    of the present form, which the binding refuses naming the installed preset's
+    identity and the record's. An identity of the removed fast preset's form is
+    refused earlier, when the record is built, with a message that gives the
+    form of a preset identity and not the present one.
   - *Check 5 for the complement does not meet its criterion* in the narrow-band
     form. A diagnosis made after the run puts the difference at the third
     harmonic (below); it is a diagnosis and not an established cause. The check
@@ -1869,7 +1881,7 @@ acceptance. State on 2026-12-08:
     not yet reviewed the phase.
 - **Sources checked:** none in this phase.
 - **Limitations:**
-  - Research status. The provider tested its presets on five fields and they did
+  - The provider's first test. The provider tested its presets on five fields and they did
     not qualify (phase 7 of its REP 6): for pulses of about 10 fs the source's
     current changed by 1.7% to 4.4% at one step of the largest angular momentum
     or of the gauge radius.
@@ -1888,8 +1900,8 @@ acceptance. State on 2026-12-08:
   - On 15 December 2026 the provider's maintainer ruled the standard preset
     qualified for the part of the current that the source keeps, and then had
     the fast preset removed: on a 10 fs pulse above 10¹⁴ W/cm² it was not to
-    be relied on, and it saved about a quarter of a call's time. Section 3
-    names two provider presets; one remains. Here `tdcis_preset()` takes no
+    be relied on, and its call was only about 1.3 times faster. One preset
+    remains (the deviations above). Here `tdcis_preset()` takes no
     argument, `TDCISPreset` and `TDCISBasis` have no `variant`, an identity of
     the form `tdcis-argon-fast-…` is refused as no preset identity, and a
     run's record of the preset has no variant. The preset's identity changed
@@ -2063,6 +2075,21 @@ acceptance. State on 2026-12-08:
   The installed-provider tests pass with that provider (215 tests with the
   argon tests, on an Intel Xeon Gold 6240; fewer than before because the tests
   of the second variant are gone).
+- 2026-12-15: an independent AI review (a separate Claude Opus session with no
+  part in the work) of the provider's ruling and removal as this package
+  follows them: the sources, the tests, the guide and this record. It ran the
+  argon and haCC tests and the linters and found no error in the code: nothing
+  reads a variant of an argon preset, the helium records keep their fields
+  and order, and Part I is unchanged. Findings, answered in the commit after
+  it: the guide said "every numerical parameter refined" of a level that
+  refines four; the removal's departures from sections 3 and 5 were listed as
+  limitations and are now deviations, with the refusal message's limit stated;
+  a provider from just before the removal is accepted under its own identity,
+  which the guide and a new test now state; the fake provider's argon preset
+  was made by deleting a field and is now a record of its own; the guide tied
+  the domain warning to the envelope's intensity where the test is of the
+  largest field; and smaller wording. It could not run the installed-provider
+  tests.
 
 ### AI review — 2026-12-06 — Opus 5.5
 
