@@ -25,6 +25,12 @@ optmat's susceptibility is in the optics convention, so its complex value is con
 before comparison, and the real and imaginary parts are compared together, never the
 real part alone. The thresholds are in the manual, ``docs/guide/media/tdse.md`` ("The
 weak-field consistency check").
+
+For argon's Kerr complement the gate also measures the declared ratio (SEP 56, check
+17): :func:`evaluate_ratio` takes the model's Kerr coefficient from the cache or from
+one call of a :class:`KerrSource`, divides it by optmat's in the same units
+(:data:`AU_HYPERPOLARISABILITY`) and decides a :class:`RatioCheck`, which
+:func:`describe_ratio` words. The run's outcome is the worse of the two decisions.
 """
 
 import json
@@ -35,7 +41,7 @@ import time
 import uuid
 import warnings
 from collections.abc import Callable, Mapping
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Literal, Protocol, cast, runtime_checkable
 
@@ -46,7 +52,7 @@ import solprop
 import solprop.driver.tdse as tdse_runtime
 from solprop._durable import write_atomic
 from solprop._identity import canonical_digest
-from solprop.constants import EPS0, C
+from solprop.constants import AU_ENERGY, BOHR_RADIUS, E_CHARGE, EPS0, C
 from solprop.exceptions import (
     BackendError,
     TDSEConsistencyError,
@@ -60,22 +66,28 @@ from solprop.nonlinear.tdse import (
     TDSEGasResponse,
 )
 from solprop.output.tdse_archive import TDSEArchive, TDSEArchiveWriter
-from solprop.physdata import species
+from solprop.physdata import gamma3, species
 from solprop.translate.tdse import AtomicCallLedger
 
 __all__ = [
+    "AU_HYPERPOLARISABILITY",
     "PROTOCOL_VERSION",
+    "RATIO_PROTOCOL_VERSION",
     "ConsistencyResult",
     "CubicEvidence",
     "DiagnosticSource",
     "GateBinding",
+    "KerrSource",
     "LinearReduction",
+    "RatioCheck",
     "apply_outcome",
     "cache_directory",
     "check_consistency",
     "cubic_evidence",
     "describe",
+    "describe_ratio",
     "evaluate_consistency",
+    "evaluate_ratio",
     "gate_run",
     "protocol_field",
     "reduce_linear",
@@ -474,6 +486,89 @@ def _write_cache(path: Path, entry: Mapping[str, object]) -> None:
     write_atomic(path, json.dumps(entry, sort_keys=True, allow_nan=False))
 
 
+AU_HYPERPOLARISABILITY: float = (E_CHARGE * BOHR_RADIUS) ** 4 / AU_ENERGY**3
+"""One atomic unit of the second hyperpolarisability, in C^4 m^4 / J^3.
+
+In the convention ``d = alpha E + gamma E^3 / 6`` of the provider's Kerr coefficient,
+optmat's per-atom coefficient ``gamma_3`` (``P = eps0 gamma_3 E^3`` per atom, in
+m^5/V^2) is ``gamma / (6 eps0)`` with ``gamma`` in SI units.
+"""
+
+RATIO_PROTOCOL_VERSION = 1
+"""Version of the measured-ratio check; part of its cache key."""
+
+
+@runtime_checkable
+class KerrSource(Protocol):
+    """Measure an open coupled-channel model's Kerr coefficient."""
+
+    def kerr_coefficient(self, wavelength: float) -> Mapping[str, object]:
+        """Return the provider's Kerr coefficient record at one wavelength.
+
+        Parameters
+        ----------
+        wavelength : float
+            Carrier of the provider's protocol pulse in m.
+
+        Returns
+        -------
+        mapping
+            ``gamma_au``, ``alpha_au``, ``residual`` and ``protocol``.
+        """
+        ...
+
+
+@dataclass(frozen=True)
+class RatioCheck:
+    """Record the measured ratio of the Kerr complement (SEP 56, check 17).
+
+    Attributes
+    ----------
+    outcome : {'passed', 'warned', 'refused'}
+        ``passed`` when the declared ratio lies within the tolerance of the measured
+        one; otherwise ``refused``, or ``warned`` with ``ratio_rule=False``.
+    declared : float
+        The response's ``cubic_ratio``.
+    measured : float
+        ``gamma_au / reference_gamma_au``.
+    gamma_au : float
+        The model's Kerr coefficient at ``wavelength`` in atomic units, as the
+        provider's protocol measures it.
+    reference_gamma_au : float
+        optmat's coefficient of the same gas at ``wavelength``, in the same units
+        and convention.
+    residual : float
+        The provider's misfit of an instantaneous cubic over its protocol's band,
+        relative to the third-order current.
+    tolerance : float
+        ``residual * |measured|``: the largest admitted ``|declared - measured|``.
+    wavelength : float
+        Reference wavelength of the measurement in m.
+    enforced : bool
+        The policy's ``ratio_rule``.
+    from_cache : bool
+        Whether the provider's record was read from the cache.
+    cache_key : str
+        The cache entry's key.
+    measurement : Mapping
+        The provider's whole record: ``gamma_au``, ``alpha_au``, ``residual`` and
+        ``protocol``, with ``wall_seconds`` of the call that produced it.
+    """
+
+    outcome: Literal["passed", "warned", "refused"]
+    declared: float
+    measured: float
+    gamma_au: float
+    reference_gamma_au: float
+    residual: float
+    tolerance: float
+    wavelength: float
+    enforced: bool
+    from_cache: bool
+    cache_key: str
+    measurement: Mapping[str, object]
+
+
 @dataclass(frozen=True)
 class ConsistencyResult:
     """Record one haCC consistency decision and its provenance (SEP 20, 5.4).
@@ -506,6 +601,10 @@ class ConsistencyResult:
         inside a run, whose ledger holds them.
     cubic_evidence : Mapping or None
         For a preset, the reference to its L3 kappa_3 evidence; never gated.
+    ratio : RatioCheck or None
+        The measured ratio of the Kerr complement (SEP 56, check 17); None for
+        another Kerr policy, for a skipped check and when the linear check has
+        already refused the run. ``outcome`` is the worse of the two decisions.
     """
 
     outcome: Outcome
@@ -521,6 +620,7 @@ class ConsistencyResult:
     enforce: bool
     ledger: AtomicCallLedger | None = None
     cubic_evidence: Mapping[str, object] | None = field(default=None)
+    ratio: RatioCheck | None = None
 
     def to_record(self) -> dict[str, object]:
         """Return the JSON-compatible record stored under ``tdse.consistency``.
@@ -609,7 +709,224 @@ def _decide(deviation: float, policy: TDSEConsistency) -> Outcome:
     return "refused"
 
 
+def _read_kerr_cache(
+    path: Path, inputs: Mapping[str, object]
+) -> dict[str, object] | None:
+    """Return a cached Kerr coefficient record whose inputs and values check out.
+
+    - ``inputs``: the key's inputs, which the entry must repeat exactly.
+    - Returns: the provider's record, or None when absent or unusable (logged).
+    """
+    if not path.exists():
+        return None
+    try:
+        entry = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        logger.warning("ignoring unreadable Kerr cache entry %s: %s", path, error)
+        return None
+    if not isinstance(entry, dict) or entry.get("inputs") != dict(inputs):
+        logger.warning("ignoring Kerr cache entry %s: inputs disagree", path)
+        return None
+    record = entry.get("measurement")
+    if not isinstance(record, dict) or not _kerr_values_valid(record):
+        logger.warning("ignoring Kerr cache entry %s: invalid values", path)
+        return None
+    return cast("dict[str, object]", record)
+
+
+def _kerr_values_valid(record: Mapping[str, object]) -> bool:
+    """Whether a Kerr coefficient record holds usable numbers and a protocol."""
+    values = (record.get("gamma_au"), record.get("alpha_au"), record.get("residual"))
+    if not _finite_floats(values) or not isinstance(record.get("protocol"), dict):
+        return False
+    return cast("float", values[2]) >= 0
+
+
+def evaluate_ratio(
+    source: object | None,
+    basis: HaccBasis | TDCISBasis,
+    declared: float,
+    policy: TDSEConsistency,
+    *,
+    reference_wavelength: float,
+    provider_revision: str,
+    refresh: bool = False,
+) -> RatioCheck:
+    """Measure the Kerr complement's ratio and compare it with the declared one.
+
+    The model's Kerr coefficient at the reference wavelength, by the provider's own
+    protocol, over optmat's coefficient of the same gas there (SEP 56, check 17).
+    The tolerance is the provider's residual relative to the measured ratio: one
+    coefficient describes the model's Kerr term across a pulse's band no better
+    than that. The provider's record is cached per basis, provider revision and
+    wavelength; a cache hit makes no call.
+
+    Parameters
+    ----------
+    source : object or None
+        Open binding or session with ``kerr_coefficient``; unused on a cache hit.
+    basis : HaccBasis or TDCISBasis
+        The configuration measured; optmat's helium for haCC and argon for TDCIS.
+    declared : float
+        The response's ``cubic_ratio``.
+    policy : TDSEConsistency
+        Its ``ratio_rule`` decides between a refusal and a warning.
+    reference_wavelength : float
+        The run's reference wavelength in m.
+    provider_revision : str
+        Provider source revision; part of the cache key.
+    refresh : bool, optional
+        Measure again and overwrite the cache entry.
+
+    Returns
+    -------
+    RatioCheck
+        The decision with both ratios, the residual and the provider's record.
+
+    Raises
+    ------
+    BackendError
+        If a measurement is needed and the source cannot make one.
+    """
+    material = "He" if isinstance(basis, HaccBasis) else "Ar"
+    reference = (
+        6 * EPS0 * gamma3(material, wavelength=reference_wavelength)
+    ) / AU_HYPERPOLARISABILITY
+    inputs = {
+        "basis_identity": basis.identity,
+        "provider_revision": provider_revision,
+        "reference_wavelength": float(reference_wavelength),
+        "measurement": "kerr_coefficient",
+        "protocol_version": RATIO_PROTOCOL_VERSION,
+    }
+    key = _key(inputs)
+    path = cache_directory() / f"{key}.json"
+    measurement = None if refresh else _read_kerr_cache(path, inputs)
+    from_cache = measurement is not None
+    if measurement is None:
+        if not isinstance(source, KerrSource):
+            raise BackendError(
+                "the measured ratio of the Kerr complement needs an atomic model "
+                "that reports its Kerr coefficient"
+            )
+        wall = time.perf_counter()
+        measurement = dict(source.kerr_coefficient(float(reference_wavelength)))
+        measurement["wall_seconds"] = time.perf_counter() - wall
+        if not _kerr_values_valid(measurement):
+            raise BackendError(
+                f"the model's Kerr coefficient record is not usable: {measurement!r}"
+            )
+        _write_cache(path, {"inputs": inputs, "measurement": measurement})
+    gamma = cast("float", measurement["gamma_au"])
+    residual = cast("float", measurement["residual"])
+    measured = gamma / reference
+    tolerance = residual * abs(measured)
+    if abs(declared - measured) <= tolerance:
+        outcome: Literal["passed", "warned", "refused"] = "passed"
+    else:
+        outcome = "refused" if policy.ratio_rule else "warned"
+    return RatioCheck(
+        outcome,
+        declared=float(declared),
+        measured=measured,
+        gamma_au=gamma,
+        reference_gamma_au=reference,
+        residual=residual,
+        tolerance=tolerance,
+        wavelength=float(reference_wavelength),
+        enforced=policy.ratio_rule,
+        from_cache=from_cache,
+        cache_key=key,
+        measurement=measurement,
+    )
+
+
+def describe_ratio(ratio: RatioCheck) -> str:
+    """Return the summary of a measured ratio used in warnings and refusals.
+
+    Parameters
+    ----------
+    ratio : RatioCheck
+        A decided ratio check.
+
+    Returns
+    -------
+    str
+        Both ratios, the two coefficients, the wavelength and the residual.
+    """
+    return (
+        f"the declared cubic_ratio {ratio.declared:.6g} against the measured ratio "
+        f"{ratio.measured:.6g} (the model's Kerr coefficient {ratio.gamma_au:.6g} "
+        f"over optmat's {ratio.reference_gamma_au:.6g} atomic units at "
+        f"{ratio.wavelength * 1e9:.1f} nm); the tolerance is the measurement's "
+        f"residual, {ratio.residual:.3g} of the measured ratio ({ratio.tolerance:.3g})"
+    )
+
+
 def evaluate_consistency(
+    source: DiagnosticSource | None,
+    basis: HaccBasis | TDCISBasis,
+    policy: TDSEConsistency,
+    *,
+    reference_wavelength: float,
+    provider_revision: str,
+    computed_on: Mapping[str, object],
+    refresh: bool = False,
+    cubic_ratio: float | None = None,
+) -> ConsistencyResult:
+    """Decide the linear check and, for the Kerr complement, the measured ratio.
+
+    Parameters
+    ----------
+    source : object or None
+        Open haCC or TDCIS binding or session; None only when the check is skipped.
+    basis : HaccBasis or TDCISBasis
+        The configuration checked.
+    policy : TDSEConsistency
+        The decision bounds and switches.
+    reference_wavelength : float
+        Carrier of the protocol pulses in m.
+    provider_revision : str
+        Provider source revision; part of the cache keys.
+    computed_on : mapping
+        Execution space, build fingerprint and threads; recorded, not keyed.
+    refresh : bool, optional
+        Recompute and overwrite the cache entries.
+    cubic_ratio : float or None, optional
+        The declared ratio of a response with ``kerr_model="optmat_complement"``;
+        None for every other policy, which makes no Kerr measurement.
+
+    Returns
+    -------
+    ConsistencyResult
+        The decision with its provenance. Nothing is raised or warned here. The
+        ratio is measured only when the linear check has passed or warned.
+    """
+    result = _evaluate_linear(
+        source,
+        basis,
+        policy,
+        reference_wavelength=reference_wavelength,
+        provider_revision=provider_revision,
+        computed_on=computed_on,
+        refresh=refresh,
+    )
+    if cubic_ratio is None or result.outcome not in ("passed", "warned"):
+        return result
+    ratio = evaluate_ratio(
+        source,
+        basis,
+        cubic_ratio,
+        policy,
+        reference_wavelength=reference_wavelength,
+        provider_revision=provider_revision,
+        refresh=refresh,
+    )
+    outcome = result.outcome if ratio.outcome == "passed" else ratio.outcome
+    return replace(result, outcome=outcome, ratio=ratio)
+
+
+def _evaluate_linear(
     source: DiagnosticSource | None,
     basis: HaccBasis | TDCISBasis,
     policy: TDSEConsistency,
@@ -621,28 +938,10 @@ def evaluate_consistency(
 ) -> ConsistencyResult:
     """Obtain kappa_1 from the cache or by one diagnostic call, then decide.
 
-    Parameters
-    ----------
-    source : object or None
-        Open haCC or TDCIS binding or session; None only when the check is skipped.
-    basis : HaccBasis or TDCISBasis
-        The configuration checked; the reference is optmat's helium for haCC and
-        optmat's argon for TDCIS.
-    policy : TDSEConsistency
-        The decision bounds and switch.
-    reference_wavelength : float
-        Carrier of the protocol pulse in m.
-    provider_revision : str
-        Provider source revision; part of the cache key.
-    computed_on : mapping
-        Execution space, build fingerprint and threads; recorded, not keyed.
-    refresh : bool, optional
-        Recompute and overwrite the cache entry.
+    The arguments are :func:`evaluate_consistency`'s. The reference is optmat's
+    helium for haCC and optmat's argon for TDCIS.
 
-    Returns
-    -------
-    ConsistencyResult
-        The decision with its provenance. Nothing is raised or warned here.
+    - Returns: the linear decision with its provenance; nothing is raised or warned.
     """
     common = {
         "model": basis.label,
@@ -776,15 +1075,34 @@ def apply_outcome(result: ConsistencyResult) -> None:
     TDSEConsistencyError
         For ``refused`` and ``invalid``, with the result attached as ``result``.
     """
+    ratio = result.ratio
+    if ratio is not None and ratio.outcome == "refused":
+        error = TDSEConsistencyError(
+            f"measured-ratio check refused for {result.model}: {describe_ratio(ratio)}"
+            f". Declare cubic_ratio={ratio.measured:.4g}, or admit the run as it is "
+            "with TDSEConsistency(ratio_rule=False)"
+        )
+        error.result = result
+        raise error
     if result.outcome == "skipped":
         warnings.warn(
             f"{result.model}: the weak-field consistency check was skipped "
-            "(TDSEConsistency(enforce=False)); the run's linear response is unchecked",
+            "(TDSEConsistency(enforce=False)); the run's linear response is "
+            "unchecked, and a Kerr complement's cubic_ratio is not measured",
             TDSEConsistencyWarning,
             stacklevel=3,
         )
     elif result.outcome == "warned":
-        warnings.warn(describe(result), TDSEConsistencyWarning, stacklevel=3)
+        if ratio is not None and ratio.outcome == "warned":
+            warnings.warn(
+                f"{result.model}: {describe_ratio(ratio)}. The run is admitted "
+                "because ratio_rule is False",
+                TDSEConsistencyWarning,
+                stacklevel=3,
+            )
+        reduction = result.reduction
+        if reduction is not None and _deviation(reduction.deviation) > result.warn:
+            warnings.warn(describe(result), TDSEConsistencyWarning, stacklevel=3)
     elif result.outcome in ("refused", "invalid"):
         hint = (
             "; widen TDSEConsistency(refuse=...) to admit it, or skip the check with "
@@ -798,6 +1116,11 @@ def apply_outcome(result: ConsistencyResult) -> None:
         )
         error.result = result
         raise error
+
+
+def _declared_ratio(response: TDSEGasResponse) -> float | None:
+    """Return the declared ratio of a Kerr complement, None for another policy."""
+    return response.cubic_ratio if response.kerr_model == "optmat_complement" else None
 
 
 def gate_run(
@@ -826,8 +1149,9 @@ def gate_run(
     Returns
     -------
     ConsistencyResult
-        The decision; ``ledger`` is None because the run's ledger holds the call.
-        The caller records it and then calls :func:`apply_outcome`.
+        The decision, with the measured ratio of a Kerr complement; ``ledger`` is
+        None because the run's ledger holds the calls. The caller records it and
+        then calls :func:`apply_outcome`.
     """
     basis = response.basis
     if not isinstance(basis, HaccBasis | TDCISBasis):
@@ -841,6 +1165,7 @@ def gate_run(
         reference_wavelength=reference_wavelength,
         provider_revision=provider_revision,
         computed_on=computed_on,
+        cubic_ratio=_declared_ratio(response),
     )
 
 
@@ -861,6 +1186,11 @@ def check_consistency(
     With `tdse_archive`, the call is archived with the ``diagnostic`` role in a new
     archive of its own (SEP 20 section 5.8); a cache hit writes no evaluation.
 
+    For a response with ``kerr_model="optmat_complement"`` the declared
+    ``cubic_ratio`` is also measured (SEP 56, check 17), as at the start of a run:
+    one more ``diagnostic`` call unless its own cache entry serves it, never
+    archived. The result's ``ratio`` holds both ratios and the decision.
+
     Parameters
     ----------
     response : TDSEGasResponse
@@ -878,12 +1208,14 @@ def check_consistency(
     Returns
     -------
     ConsistencyResult
-        Outcome, kappa_1 values, cache use, provenance and the check's own ledger.
+        Outcome, kappa_1 values, the measured ratio of a Kerr complement, cache use,
+        provenance and the check's own ledger.
 
     Raises
     ------
     BackendError
-        If the response is not haCC, or the provider is missing, stale or fails.
+        If the response is not haCC or TDCIS, or the provider is missing, stale or
+        fails.
     TDSEArchiveError
         If the archive's path exists, or a write to it fails.
     """
@@ -916,6 +1248,7 @@ def check_consistency(
                 else None,
             },
             refresh=refresh,
+            cubic_ratio=_declared_ratio(response),
         )
         ledger = None if session is None else session.ledger
     finally:

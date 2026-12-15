@@ -143,7 +143,9 @@ polarisabilities over the pulse's band and reduces it to the largest $|\kappa_1-
 to `warn` (0.1) the run proceeds; up to `refuse` (0.3) it warns once with a
 `TDSEConsistencyWarning`; beyond that, or for an invalid measurement, it raises a
 `TDSEConsistencyError` before any propagation call. `TDSEConsistency(warn, refuse,
-enforce)` sets this policy, which is never part of an identity. The result is cached per
+enforce)` sets this policy, which is never part of an identity. For argon's Kerr
+complement the same check also measures the declared ratio
+([below](#the-cubic-complement)). The result is cached per
 configuration and provider revision under `$SOLPROP_CACHE_DIR/tdse-consistency/` (by
 default under `$XDG_CACHE_HOME/solprop/` or `~/.cache/solprop/`); deleting the cache is
 always safe. {func}`~solprop.driver.tdse_consistency.check_consistency` runs the check on
@@ -165,7 +167,7 @@ frozen and carries a stable identity digest of its resolved fields.
 | `TDSECalibration` | the evidence: identity, matching basis identity, wavelength domain, source, and `status="research"` with its limitations or `"qualified"` with an uncertainty |
 | `TDSESampling` | a power-of-two refinement of the fine time lattice for the atomic drive |
 | `TDSEAtomicWindow` | the driven interval and its taper |
-| `TDSEConsistency` | the haCC check's bounds, its `enforce` switch and argon's `band_rule` switch |
+| `TDSEConsistency` | the haCC check's bounds, its `enforce` switch, argon's `band_rule` switch and the Kerr complement's `ratio_rule` switch |
 | `TDSEExecution` | the atomic resources: `device` (`"cpu"`, `"cuda"` or `"hip"`, matching the installed build, with no fallback), `memory_limit`, `max_batch_rows`, `max_atomic_calls`, `complement` and, for haCC, the setup cache directory `hacc_cache` |
 
 Execution resources are not part of the scientific identity. With the provider installed,
@@ -675,9 +677,46 @@ optmat's constant (14% more) and the fit to measurements has 1484. The larger
 third harmonic is the model's dispersion of the third order, which this policy is
 meant to keep. No longer propagation with this policy is reported.
 
-The ratio above belongs to that preset and to a reference wavelength of 800 nm,
-and solprop checks neither. A consistency diagnostic that measures $r$ and compares
-it with the declared number is planned and not implemented.
+**The declared ratio is measured at the start of each run.** The ratio above belongs
+to that preset and to a reference wavelength of 800 nm, so the
+[consistency check](#the-weak-field-consistency-check) of a run with this policy also
+asks the provider for the Kerr coefficient of the run's own basis at the run's
+reference wavelength (`hacc.kerr_coefficient`, one more provider call, charged to
+`max_atomic_calls` as a diagnostic). It divides the coefficient by optmat's at that
+wavelength, in the same units and convention, and compares the result with
+`cubic_ratio`. The tolerance is the residual that the provider returns with the
+coefficient, relative to the measured ratio: the misfit of an instantaneous cubic
+over the band of the provider's pulse, 0.70% at 800 nm for the preset. One
+coefficient describes the model's Kerr term across a pulse's band no better than
+that. A declared ratio outside the tolerance is refused with a `TDSEConsistencyError`
+that gives both ratios, both coefficients and the residual;
+`TDSEConsistency(ratio_rule=False)` admits the run with a `TDSEConsistencyWarning`
+that gives the same numbers. A ratio taken at another pump wavelength is 4% or more
+away and is refused.
+
+{func}`~solprop.driver.tdse_consistency.check_consistency` makes the same
+measurement without a propagation, and returns the decision without raising. Its
+`ratio` holds the outcome, the declared and measured ratios and the tolerance:
+
+```
+result = check_consistency(complement, TDSEExecution(), reference_wavelength=800e-9)
+ratio = result.ratio
+print(ratio.outcome, ratio.declared, ratio.measured, ratio.tolerance)
+```
+
+The provider's record is cached with the linear check's, per basis, provider
+revision and reference wavelength, so a second run of the same model makes no call;
+the comparison with the declared number is repeated on every run. A run's record
+holds both ratios, both coefficients, the residual and the provider's protocol under
+`tdse.consistency.ratio`. The measurement is not made when the linear check has
+refused the run or when `enforce=False` skips the whole check; the skipped run's
+warning says that the ratio is unchecked. The provider's own pulse and record define
+the coefficient, so the call is not written to a
+[raw response archive](#the-raw-response-archive). Its cost on the argon preset is
+estimated at one to three minutes on 16 cores and has not been measured here. The
+provider measures the coefficient for wavelengths from 400 nm to 1,600 nm: at a
+reference wavelength outside that range the measurement fails, and a run with this
+policy then needs `enforce=False`.
 
 ## The raw response archive
 

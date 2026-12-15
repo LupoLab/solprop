@@ -2180,12 +2180,27 @@ class _ProviderBinding:
         - ``spacing``: positive protocol spacing in s.
         - Returns: ``j_tot`` and ``j_1`` in C m/s per atom on the protocol samples.
         """
+        return _diagnostic(self._diagnostic_context(), field, float(spacing))
+
+    def kerr_coefficient(self, wavelength: float) -> dict[str, object]:
+        """Measure the open model's Kerr coefficient at one wavelength (SEP 56).
+
+        One provider call by the provider's own protocol, charged as one
+        ``diagnostic`` call to this binding's ledger and not archived.
+
+        - ``wavelength``: carrier of the protocol pulse in m.
+        - Returns: ``gamma_au``, ``alpha_au``, ``residual`` and ``protocol``.
+        """
+        return _kerr_measurement(self._diagnostic_context(), float(wavelength))
+
+    def _diagnostic_context(self) -> "_DiagnosticContext":
+        """Return what a charged diagnostic call on the open haCC model needs."""
         self._ensure_open()
         model = self._hacc
         if model is None:
             raise BackendError("the consistency diagnostic needs a haCC binding")
         self._ensure_worker()
-        context = _DiagnosticContext(
+        return _DiagnosticContext(
             model,
             self._budget,
             self._failures,
@@ -2198,7 +2213,6 @@ class _ProviderBinding:
                 "binding": self._binding_record(),
             },
         )
-        return _diagnostic(context, field, float(spacing))
 
     def record_consistency(self, record: Mapping[str, object]) -> None:
         """Attach the run's consistency provenance to the binding's metadata."""
@@ -2400,6 +2414,98 @@ def _diagnostic_call(
     if context.archive is not None and evaluation is not None:
         context.archive.finish_evaluation(evaluation, "returned")
     return total, first
+
+
+def _kerr_measurement(
+    context: _DiagnosticContext, wavelength: float
+) -> dict[str, object]:
+    """Make the one charged provider call that measures the model's Kerr coefficient.
+
+    The call is charged as one ``diagnostic`` call and a failure is recorded as the
+    consistency diagnostic's is. It is not written to the response archive: it has no
+    drive of solprop's and returns no response record. Its numbers are kept in the
+    run's consistency record.
+
+    - ``wavelength``: carrier of the provider's protocol pulse in m.
+    - Returns: ``gamma_au``, ``alpha_au`` and ``residual`` as floats and the
+      provider's ``protocol`` as a JSON-compatible mapping.
+    """
+    budget = context.budget
+    budget.reserve(1, calls=1)
+    try:
+        budget.begin_evaluation(purpose="diagnostic", calls=1)
+        budget.charge(purpose="diagnostic")
+        try:
+            reply = context.worker.request(
+                "kerr_coefficient", {"wavelength": wavelength}
+            )
+            return _kerr_record(reply)
+        except KeyboardInterrupt, RunTerminated, StopRequested:
+            raise
+        except Exception as error:
+            context.worker.kill()
+            budget.record_failure()
+            kind = _classify(error)
+            name, detail = _described(error)
+            context.failures.append(
+                _failure_safe(
+                    {
+                        "purpose": "diagnostic",
+                        "classification": kind,
+                        "error": f"{name}: {detail}",
+                    }
+                )
+            )
+            wrapped = BackendError(
+                f"TDSE Kerr coefficient measurement failed: {detail} [{kind}]"
+            )
+            _attach_remote(wrapped, error)
+            raise wrapped from error
+    finally:
+        budget.release_reservation()
+
+
+def _kerr_record(reply: object) -> dict[str, object]:
+    """Validate a provider's Kerr coefficient record and return it as plain data."""
+    if not isinstance(reply, Mapping):
+        raise BackendError(
+            f"the TDSE provider's Kerr coefficient is malformed: {reply!r}"
+        )
+    numbers: list[float] = []
+    for name in ("gamma_au", "alpha_au", "residual"):
+        value = reply.get(name)
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, float)
+            or not math.isfinite(value)
+        ):
+            raise BackendError(
+                f"the TDSE provider's Kerr coefficient has no finite {name}: {value!r}"
+            )
+        numbers.append(float(value))
+    gamma, alpha, residual = numbers
+    if residual < 0:
+        raise BackendError(
+            "the TDSE provider's Kerr coefficient needs a residual of zero or "
+            f"more: {residual!r}"
+        )
+    protocol = reply.get("protocol")
+    if not isinstance(protocol, Mapping):
+        raise BackendError(
+            "the TDSE provider's Kerr coefficient has no protocol record"
+        )
+    try:
+        plain = json.loads(json.dumps(protocol, allow_nan=False))
+    except (TypeError, ValueError) as error:
+        raise BackendError(
+            f"the TDSE provider's Kerr protocol record is not plain data: {error}"
+        ) from error
+    return {
+        "gamma_au": gamma,
+        "alpha_au": alpha,
+        "residual": residual,
+        "protocol": plain,
+    }
 
 
 def _diagnostic_archive_begin(
@@ -2640,7 +2746,28 @@ class DiagnosticSession:
         tuple of numpy.ndarray
             ``j_tot`` and ``j_1`` in C m/s per atom.
         """
-        context = _DiagnosticContext(
+        return _diagnostic(self._diagnostic_context(), field, float(spacing))
+
+    def kerr_coefficient(self, wavelength: float) -> dict[str, object]:
+        """Measure the prepared model's Kerr coefficient at one wavelength (SEP 56).
+
+        Parameters
+        ----------
+        wavelength : float
+            Carrier of the provider's protocol pulse in m.
+
+        Returns
+        -------
+        dict
+            ``gamma_au``, ``alpha_au`` and ``residual`` as floats and the provider's
+            ``protocol`` record. The call is charged as one ``diagnostic`` call and
+            is not archived.
+        """
+        return _kerr_measurement(self._diagnostic_context(), float(wavelength))
+
+    def _diagnostic_context(self) -> "_DiagnosticContext":
+        """Return what a charged diagnostic call on the prepared model needs."""
+        return _DiagnosticContext(
             self._model,
             self._budget,
             self._failures,
@@ -2657,7 +2784,6 @@ class DiagnosticSession:
                 },
             },
         )
-        return _diagnostic(context, field, float(spacing))
 
     def metadata(self) -> Mapping[str, object]:
         """Return the session's model, build, ledger and failure records.

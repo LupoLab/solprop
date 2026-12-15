@@ -771,6 +771,12 @@ class TDSEConsistency:
         :data:`TDCIS_LINE_MARGIN` below the model's first line. True refuses a run
         that breaks it; False admits the run with a warning, for a study of the
         line. It applies to no other model.
+    ratio_rule : bool
+        The measured ratio of the Kerr complement (SEP 56, check 17): the declared
+        ``cubic_ratio`` must agree with the ratio the check measures from the
+        provider's Kerr coefficient, within that measurement's residual. True
+        refuses a run that disagrees; False admits it with a warning. The
+        measurement is made either way, unless ``enforce`` is False.
 
     Raises
     ------
@@ -782,6 +788,7 @@ class TDSEConsistency:
     refuse: float = 0.3
     enforce: bool = True
     band_rule: bool = True
+    ratio_rule: bool = True
 
     def __post_init__(self) -> None:
         """Validate the bounds and the switches."""
@@ -793,6 +800,8 @@ class TDSEConsistency:
             raise MaterialError("consistency enforce must be a bool")
         if type(self.band_rule) is not bool:
             raise MaterialError("consistency band_rule must be a bool")
+        if type(self.ratio_rule) is not bool:
+            raise MaterialError("consistency ratio_rule must be a bool")
         object.__setattr__(self, "warn", float(self.warn))
         object.__setattr__(self, "refuse", float(self.refuse))
 

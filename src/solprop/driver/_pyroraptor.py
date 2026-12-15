@@ -23,7 +23,7 @@ import json
 import sys
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, fields, is_dataclass
 from importlib.metadata import PackageNotFoundError, distribution
 from typing import Any, Literal, Protocol, cast, runtime_checkable
 
@@ -591,6 +591,7 @@ class PyroraptorAdapter:
             "diagnostic_plan": self._diagnostic_plan,
             "diagnostic_evaluate": self._diagnostic_evaluate,
             "diagnostic_close": self._diagnostic_close,
+            "kerr_coefficient": self._kerr_coefficient,
         }
         if kind not in handlers:
             raise BackendError(f"the TDSE provider adapter has no request {kind!r}")
@@ -971,6 +972,37 @@ class PyroraptorAdapter:
         if self._diagnostic is None:
             raise BackendError("no consistency diagnostic plan is open")
         return self._result(self._diagnostic[1].evaluate(request["drive"]))
+
+    def _kerr_coefficient(self, request: Mapping[str, Any]) -> object:
+        """Measure the prepared model's Kerr coefficient by the provider's protocol.
+
+        The provider marches the model's first and third orders in its own pulse at
+        the wavelength asked for, on the model's reduced record and at the basis's
+        step, and returns the coefficient with its residual and protocol. The record
+        is returned as plain data.
+        """
+        model = self._hacc
+        if model is None:
+            raise BackendError("the measured Kerr ratio needs a haCC or TDCIS binding")
+        measure = getattr(model.hacc, "kerr_coefficient", None)
+        if measure is None:
+            raise BackendError(
+                "the installed TDSE provider has no hacc.kerr_coefficient, which the "
+                "measured ratio of the Kerr complement needs; install a Pyroraptor "
+                "build with it, or skip the measurement with "
+                "TDSEConsistency(enforce=False)"
+            )
+        result = measure(
+            model.model,
+            wavelength=float(request["wavelength"]),
+            max_step_au=float(model.basis.max_step_au),
+            **model.cache,
+        )
+        if not is_dataclass(result) or isinstance(result, type):
+            raise BackendError(
+                f"the TDSE provider returned no Kerr coefficient record: {result!r}"
+            )
+        return asdict(result)
 
     def _diagnostic_close(self, request: Mapping[str, Any]) -> object:
         """Close the temporary plan, if one is open."""
