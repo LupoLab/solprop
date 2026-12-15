@@ -1519,7 +1519,13 @@ class PropagationProblem:
             if expansion is not None
             else cast("PiecewiseChebyshev", table)(low)
         )
-        if not np.allclose(sampled, constant, rtol=1e-12, atol=0.0):
+        # The same object means agreement: the constant was taken from this table's
+        # own evaluation at the start of its span, which the table keeps and returns
+        # again. A non-finite constant was refused above, so `allclose` of the array
+        # with itself could only say yes, at the cost of temporaries of its size.
+        if sampled is not constant and not np.allclose(
+            sampled, constant, rtol=1e-12, atol=0.0
+        ):
             msg = (
                 "responses.prefactor_constant does not agree with the prefactor "
                 "representation it stands in for"

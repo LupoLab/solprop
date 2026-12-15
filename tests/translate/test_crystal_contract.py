@@ -980,6 +980,34 @@ def test_crystal_refusals_by_name(kind, change):
 
 
 @pytest.mark.parametrize("kind", _KINDS)
+def test_a_constant_that_is_not_its_tables_value_is_refused(kind):
+    # The built constant is the table's own value at the start of its span, the very
+    # array, so the shared agreement check passes it without comparing. A constant off
+    # the table by a relative 1e-6, far above the check's 1e-12, is another array and is
+    # refused by that shared check, which validation reaches before the crystal
+    # route's own exact comparison.
+    problem = _problem(kind)
+    table = problem.responses.prefactor
+    constant = problem.responses.prefactor_constant
+    assert table is not None and constant is not None
+    assert table(problem.responses.prefactor_span[0]) is constant
+    scaled = dataclasses.replace(
+        problem,
+        responses=dataclasses.replace(
+            problem.responses, prefactor_constant=_held(constant * (1.0 + 1e-6))
+        ),
+    )
+    with pytest.raises(
+        TranslationError,
+        match=re.escape(
+            "responses.prefactor_constant does not agree with the prefactor "
+            "representation it stands in for"
+        ),
+    ):
+        scaled.validate()
+
+
+@pytest.mark.parametrize("kind", _KINDS)
 def test_the_prefactor_refusal_names_what_differs(kind):
     # SEP 8 section 6.4: a missing constant names the representation; a wrong value
     # names its first sample, held and expected (repr round-trips both exactly).
