@@ -321,23 +321,30 @@ def split_absorber(problem: PropagationProblem) -> bool:
     )
 
 
-def field_bound(steps: int, built: Built) -> float:
-    """Return a field's bound after `steps` steps: seven evaluations a step, or one.
+RUNGE_KUTTA_EVALUATIONS = 7
+"""The source evaluations of a step of the shipped embedded pairs, DOPRI5 and Tsit5."""
 
-    Each evaluation with an in-stage absorber adds :func:`absorber_evaluation`, and
-    each step under the split :func:`split_budget`; both are nothing without one, so
-    a row without an absorber keeps its bound bit for bit. The device envelope counts
-    a temporal round trip per evaluation, one more per evaluation for the in-stage
-    term and one per step for the split.
+
+def field_bound(
+    steps: int, built: Built, evaluations: int = RUNGE_KUTTA_EVALUATIONS
+) -> float:
+    """Return a field's bound after `steps` steps: `evaluations` a step, or one.
+
+    Seven evaluations a step by default, the embedded pairs'; the low-storage march
+    passes its four. Each evaluation with an in-stage absorber adds
+    :func:`absorber_evaluation`, and each step under the split :func:`split_budget`;
+    both are nothing without one, so a row without an absorber keeps its bound bit
+    for bit. The device envelope counts a temporal round trip per evaluation, one
+    more per evaluation for the in-stage term and one per step for the split.
     """
     problem = built.problem
     in_stage = 1 if in_stage_absorber(problem) else 0
     split = 1 if split_absorber(problem) else 0
-    evaluations = max(1, 7 * steps)
-    established = evaluations * (
+    count = max(1, evaluations * steps)
+    established = count * (
         per_evaluation(built) + in_stage * absorber_evaluation(built)
     ) + steps * split * split_budget(built)
-    round_trips = evaluations * (1 + in_stage) + steps * split
+    round_trips = count * (1 + in_stage) + steps * split
     return ladder_bound("native", established, built.grid.n_to, round_trips)
 
 
