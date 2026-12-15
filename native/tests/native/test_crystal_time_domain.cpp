@@ -477,13 +477,15 @@ std::vector<Complex> filled_state(const std::size_t modes) {
 // the sum over columns and pairs of `w_c |e| |h|`, bounded here by the rows of the
 // state's absolute values).
 TEST(CrystalTimeDomain, ATailChunkIsTheOneChunkRows) {
-  for (const auto [n_x, n_y] : {std::pair<std::size_t, std::size_t>{4, 4}, {9, 12}}) {
-    const auto modes = n_x * n_y;
+  const std::vector<std::pair<std::size_t, std::size_t>> planes{{4, 4}, {9, 12}};
+  for (const auto& [n_x, n_y] : planes) {
+    const std::size_t modes = n_x * n_y;
     const auto plan =
         time_plan({Stat::peak_power, Stat::peak_power_total, Stat::peak_power_window},
                   modes, {1.5, 3.5});
     std::vector<std::vector<double>> found;
-    for (const std::size_t chunk : {std::size_t{7}, modes}) {
+    const std::array<std::size_t, 2> chunks{7, modes};
+    for (const std::size_t chunk : chunks) {
       native::GeneralState state(filled_problem(n_x, n_y, chunk));
       state.set_initial(filled_state(modes), {});
       found.push_back(rows_of(state, plan).values);
