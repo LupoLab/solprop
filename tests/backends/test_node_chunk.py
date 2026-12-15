@@ -495,8 +495,8 @@ def test_the_device_rule_applies_to_an_automatic_plan_alone(native_device, monke
     problem = BUILDERS["collar-free"]()
     calls = []
 
-    def larger(problem, planned, free):
-        del free
+    def larger(problem, planned, free, *, resident):
+        del free, resident
         calls.append(planned)
         return problem.transform.n_nodes
 

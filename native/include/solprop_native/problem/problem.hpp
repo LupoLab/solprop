@@ -24,6 +24,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <memory>
 #include <string>
@@ -100,6 +101,11 @@ struct Problem {
     std::size_t n_pol_transform{1};
     std::size_t n_nodes{1};
     std::size_t node_chunk{1};
+    // The most bytes a device build's shared transform work area may take, an
+    // execution choice of solprop's as the node chunk is: free space's rank-3 plan of
+    // the whole state needs a work area of the state's size, and is held only within
+    // this; past it the stage takes the planes' transforms and the chunked rows.
+    std::size_t transform_work_limit{std::numeric_limits<std::size_t>::max()};
     FieldFamily family{FieldFamily::field_real};
   };
   /** The frequency and time grids, their windows and masks. */
@@ -459,7 +465,9 @@ struct Problem {
       fields::value("n_pol_state", &G::n_pol_state),
       fields::value("n_pol_transform", &G::n_pol_transform),
       fields::value("n_nodes", &G::n_nodes),
-      fields::value("node_chunk", &G::node_chunk), fields::value("family", &G::family));
+      fields::value("node_chunk", &G::node_chunk),
+      fields::value("transform_work_limit", &G::transform_work_limit),
+      fields::value("family", &G::family));
 }
 
 [[nodiscard]] constexpr auto describe(const Problem::Grid* /*unused*/) {
