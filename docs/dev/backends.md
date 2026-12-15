@@ -2654,66 +2654,93 @@ column (8 B each on a field grid, 16 B on an envelope grid); 0 without a split s
 The transforms' own temporaries, about as much again, are not counted.
 
 *The memory check has two halves.* `crystal.construction_memory(n_columns=, n_omega=,
-backend=, integrator=, device=, n_t=, n_to=, propagators=)` is the host's half, which
-`Simulation.from_crystal` checks against the machine's memory limit before it builds a
-table, and again when settings are assigned to a built simulation. It is a lower bound
-of rows the run holds whole at one time: the translated rows (the held arrays above,
-the simulation's launch state and the problem's copy of it, 273 B per sample), and the
-resolved backend's march beside them. On `numpy_ref` that is the stepper's registers,
-`32 (s + 2)` B per sample for a pair of `s` stages (288 B for seven) or 64 B for the
-low-storage march, and the pass's scratch, 48 B: 609 and 385 B per sample. On a native
-CPU build it is the march, `32 (s + 8)` B per sample (480 B for seven) or, under the
-low-storage march, `32 (4 + propagators)` B (the state, its two registers, the operator
-`D` and the propagator volumes its table holds: 128 B recomputing, 160 B with the one
-table), the scratch
-and the pass's field map, 48 B each: 849 B per sample under a seven-stage pair, 497 B
-under the low-storage march recomputing and 529 B with the table; and one node of the
-pass's buffers and the monitor's rows, `3 ((n_to/2 + 1) 16 + 8 n_to) + 32 n_t` B. The
-driver passes `propagators` as the native backend resolves the mode
-(`driver.routes.crystal._native_flows`): 1 under `"tabulate"`, and under `"auto"` on a
-host build, 0 otherwise. An integrator of `None` counts the least march the backend
-runs, the low-storage one with no table, so that a caller that does not know the
-integrator never over-counts: 385 B per sample on `numpy_ref` and 497 B and one node on
-a native host build. On a device
-build (`registry.device_build`) the march lies in the device's memory and the host's
-half is the 273 B alone; `CrystalReport.memory_device_march` then names the march the
-device's half counts, and is `None` on a host build. The device's half is native's own
-(`solprop_native/_memory.py`): `crystal_device_bytes` counts the march, the scratch
-and the tables, 576 B per sample under a seven-stage pair, 224 B under the low-storage
-march recomputing and 256 B with the table, and the node rows at the
-run's node chunk, and `crystal_device_refusal`, whose message names the march counted,
-compares it with
-`_core.available_device_memory()` (no figure read as zero) before the backend builds its workspace, on a device build
-only: a CUDA build's run reaches it, and a HIP build is refused by the route first. Both leave out alignment, plans, statistics and transients, so neither refuses a
-run that would fit. Measured on a 64-column line and a 37 × 42 grid at 129 bins, a
-reference run's traced peak was 2.39 to 2.84 times its bound and a native run under a
-seven-stage pair held 1.43 to 2.00 times its bound at the first saved plane.
+backend=, integrator=, device=, n_t=, n_to=, propagators=, node_chunk=, kind=)` is the
+host's half, which `Simulation.from_crystal` checks against the machine's memory limit
+before it builds a table, and again when settings are assigned to a built simulation. It
+is a lower bound of rows the run holds whole at one time: the translated rows (the held
+arrays above, the simulation's launch state and the problem's copy of it, 273 B per
+sample, `total`); the run record's axial wavenumbers `k_z` (16 B, `record`), which the
+simulation's metadata forms before the backend is built and keeps to the end of the run,
+on every backend and build, and which the translation alone does not hold; and the
+resolved backend's march beside them (`run`). On `numpy_ref` that is the stepper's
+registers, `32 (s + 2)` B per sample for a pair of `s` stages (288 B for seven) or 64 B
+for the low-storage march, and the pass's scratch, 48 B: 625 and 401 B per sample with
+the record; and, given `n_to`, the pass's node buffers at the chunk, the twelve fine
+signals it holds per node while it contracts (the three field components, the six
+products and the three polarisation components), `96 n_to` B a node on a field grid and
+`192 n_to` B on an envelope grid, where the carrier, `16 n_to` B, is held too. Traced on
+a 64 × 64 grid at 1025 bins (chunk 2048, `n_to` = 4096), the reference run's peak lies
+inside that contraction under both marches, beside the march's registers: 1203 B per
+sample under a seven-stage pair against the bound's 817, and 755 B under the low-storage
+march against 593. On a native CPU build it is the march, `32 (s + 8)` B per sample
+(480 B for seven) or, under the low-storage march, `32 (4 + propagators)` B (the state,
+its two registers, the operator `D` and the propagator volumes its table holds: 128 B
+recomputing, 160 B with the one table), the scratch and the pass's field map, 48 B
+each, and the column mask, 2 B (a byte for each branch row of a column, in the ledger's
+`masks`): 867 B per sample with the record under a seven-stage pair, 515 B under the
+low-storage march recomputing and 547 B with the table; and the pass's buffers and the
+monitor's rows at the node chunk, `3 ((n_to/2 + 1) 16 + 8 n_to) + 32 n_t` B a node.
+`construction_memory` counts the node rows at `node_chunk`, here and nowhere else. The
+driver passes the chunk the backend will plan, which it reads before it translates
+anything, from the grid's counts and the settings' execution options
+(`node_chunk.crystal_planned_chunk`, the crystal branch of the host plan
+`plan_node_chunk` makes: 2048 of the 4096 nodes of a 64 × 64 grid at `n_to` = 4096 under
+the default budget); where the budget cannot hold one node it counts one, and the
+backend refuses the run. The driver passes `propagators` as the native backend resolves
+the mode (`driver.routes.crystal._native_flows`): 1 under `"tabulate"`, and under
+`"auto"` on a host build, 0 otherwise. An integrator of `None` counts the least march
+the backend runs, the low-storage one with no table, so that a caller that does not know
+the integrator never over-counts: 401 B per sample on `numpy_ref` and 515 B and the node
+rows on a native host build. On a device build (`registry.device_build`) the march, its
+column mask and its node rows lie in the device's memory and the host's half is the
+273 B and the record's 16 B, 289 B; `CrystalReport.memory_device_march` then names the
+march the device's half counts, and is `None` on a host build. The device's half is
+native's own (`solprop_native/_memory.py`): `crystal_device_bytes` sums
+`construction_memory`'s native rows at the chunk the backend chose from the device's
+free memory, which it passes as `node_chunk` (the march, the scratch, the tables and the
+column mask, 578 B per sample under a seven-stage pair, 226 B under the low-storage
+march recomputing and 258 B with the table, and the node rows at that chunk), and
+`crystal_device_refusal`, whose message names the march counted, compares it with
+`_core.available_device_memory()` (no figure read as zero) before the backend builds its
+workspace, on a device build only: a CUDA build's run reaches it, and a HIP build is
+refused by the route first. Both leave out alignment, plans, statistics, transients and
+the fields the output keeps, so neither refuses a run that would fit. Measured on a
+64-column line and a 37 × 42 grid at 129 bins, a reference run's traced peak was 1.23 to
+1.46 times its bound, and a native run held 1.09 to 1.43 times its bound at its saved
+planes, under a seven-stage pair and the low-storage march.
 
 *What the host's bound leaves out on native*, measured on an arm64 macOS CPU build
 (Apple M5 Max, 64 GB, four threads, the allocator's cache of freed large blocks off,
-`MallocLargeCache=0`) on a 64 × 64 Cartesian grid at 1025 bins under a seven-stage pair
-(the construction peak also under the low-storage march), the node chunk set to 132 nodes, in B per sample above
-the process's memory after its imports:
+`MallocLargeCache=0`) on a 64 × 64 Cartesian grid at 1025 bins, through
+`Simulation.run` with a plain `MemoryOutput`, under a seven-stage pair and the
+low-storage march with its table, at the automatic node chunk (2048 nodes), in B per
+sample above the process's memory after its imports:
 
+- once the workspace is built, the bound plus 2.5 to 2.8 B, and through a run whose
+  saved planes keep no field (`fields="none"`) the bound plus 2.7 to 3.0 B: small
+  objects, the transforms' plans and the ledger rows beyond the bound's (the scratch's
+  padding, the tables' window and the monitor's power);
+- at each saved plane that keeps its field, the `MemoryOutput`'s row of its field block
+  (32 B per kept plane, held as the output; the session exports into that row, so a
+  plain `MemoryOutput` holds no second copy): the run's peak was the bound plus 34.9 B
+  with one plane kept (`fields="planes"`), plus 66.7 B with two (`fields="all"` on the
+  entrance and one save plane) and plus 194.8 to 195.1 B with six. A file or a callback holds
+  instead one export per kept plane until the batch is acknowledged, and an output
+  class that overrides `save` without taking exports holds the export beside its
+  stored copy;
 - while the workspace is built, the lowered problem's host copies of the field map
   (48 B), the operator (32 B) and the sample mask (1 B), 81 B, which the workspace
   uploads and releases before it allocates the march's views: on a host build they
-  stand beside the 273 B translated alone, below the bound, and the construction peak
-  was the bound plus 12 B, what the run then holds (the column mask, the node buffers
-  and monitor rows beyond one node and small objects);
-- for the whole run, the ledger's column mask (`masks`, 2 B), the node buffers and
-  monitor rows beyond one node (`(chunk - 1) (3 ((n_to/2 + 1) 16 + 8 n_to) + 32 n_t)` B,
-  8 B at that chunk and 128 B under the automatic chunk of that grid) and the run
-  record's axial wavenumbers `k_z` (16 B), formed when the run's metadata is first
-  asked for;
-- at each saved plane that keeps its field, a `MemoryOutput`'s stored copy (32 B, held
-  as the output; an `HDF5Output` writes the plane to its file) and the session's
-  exported copy (32 B, until the session closes): the end of the run held the bound
-  plus 93 B, the run's highest;
+  stand beside the 273 B translated and the record alone, below the bound;
 - during translation, the temporaries of the response compilation and the validation,
   up to 50 B above the 273 B translated: below the bound on a host build. On a device
-  build, whose host bound is the 273 B alone, they exceed it, and so do the 81 B of
-  lowered copies while the workspace is built; neither has been measured on a device.
+  build, whose host bound is the 289 B of the translated rows and the record, they
+  exceed it, and so do the 81 B of lowered copies while the workspace is built; neither
+  has been measured on a device.
+
+With the allocator's cache of freed large blocks on (the default), the process's
+footprint at the end of a run also keeps freed blocks: 280 B above the bound with one
+plane kept, under the low-storage march.
 
 The native ledger (`memory_ledger()`) has eleven crystal rows, zero on every other route.
 The workspace holds `crystal_operator`, 32 B per sample (`D` alone; the stage forms its

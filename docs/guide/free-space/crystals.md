@@ -585,11 +585,13 @@ Keep the light away from the temporal collar.
 
 ### Memory
 
-The memory check adds, beside the per-sample rows, one node of the pass on the fine grid,
-288 B per fine sample, and the carrier, 16 B per fine sample. The sum stays a lower
-bound, further below the peak than on a field grid: 113 kB against a measured peak of
-1.43 MB on a plane wave, and 2.31 MB against 13.1 MB on a 64-column line. A refusal
-names a smaller `ffac` as a remedy beside fewer columns or bins.
+The memory check counts the pass's node buffers on the fine grid as complex signals,
+twelve per node of the chunk (192 B per fine sample a node, against 96 B on a field
+grid), and adds the carrier, 16 B per fine sample. The sum stays a lower bound, further
+below the peak than on a field grid: on `numpy_ref` under the default pair, with 128
+bins and `n_to` = 256, 133 kB against a traced peak of 1.41 MB on a plane wave, and
+8.27 MB against 12.4 MB on a 64-column line. A refusal names a smaller `ffac` as a
+remedy beside fewer columns or bins.
 
 ### Rebuilding a run from its file
 
@@ -1073,25 +1075,32 @@ two parts, each per transverse column and frequency bin (a sample). The first is
 the run holds once it is translated, on either backend: the field map (48 B), the sample
 mask (1 B), the operator (96 B), the prefactor (64 B), the launch state the simulation
 keeps and the problem's copy of it (32 B each), 273 B in all. While the launch is
-realised the run holds less, the branch tables (65 B) and the launch state (32 B). The
-second is what the backend's march holds beside them, which depends on the backend and
-the integrator:
+realised the run holds less, the branch tables (65 B) and the launch state (32 B). Beside
+them, on either backend, the run's record holds the axial wavenumbers of its crystal
+group (16 B), from before the backend is built to the end of the run; the bounds below
+include it. The second part is
+what the backend's march holds beside them, which depends on the backend and the
+integrator, and the pass's buffers at its node chunk, the nodes it transforms at once:
 
 | Backend and integrator | What the march holds | Bound |
 |---|---|---|
-| `numpy_ref`, a seven-stage Runge–Kutta pair (`RungeKutta()`, the route's default) | the stepper's registers, nine state volumes (288 B), and the nonlinear pass's scratch (48 B) | 609 B per sample |
-| `numpy_ref`, `LowStorageRungeKutta()` | two registers (64 B) and the scratch (48 B) | 385 B per sample |
-| `native` on a CPU build, a seven-stage pair | the march's fifteen state volumes (480 B), the scratch (48 B) and the pass's field map (48 B); and, once for the run, one node of the pass's buffers and of the monitor's rows, `3 ((n_to/2 + 1) 16 + 8 n_to) + 32 n_t` B | 849 B per sample and one node |
-| `native` on a CPU build, `LowStorageRungeKutta()` with `propagator_mode="recompute"` | the march's four state volumes (128 B: the state, its two registers and the operator), the scratch (48 B) and the field map (48 B); and the same node of buffers and monitor rows | 497 B per sample and one node |
-| `native` on a CPU build, `LowStorageRungeKutta()` with `propagator_mode="auto"` or `"tabulate"` | as the row above, and the propagator table, one more state volume (32 B) | 529 B per sample and one node |
+| `numpy_ref`, a seven-stage Runge–Kutta pair (`RungeKutta()`, the route's default) | the stepper's registers, nine state volumes (288 B), and the nonlinear pass's scratch (48 B); and at each node of the chunk the pass's twelve fine signals, `96 n_to` B | 625 B per sample and the node buffers |
+| `numpy_ref`, `LowStorageRungeKutta()` | two registers (64 B) and the scratch (48 B); and the same node buffers | 401 B per sample and the node buffers |
+| `native` on a CPU build, a seven-stage pair | the march's fifteen state volumes (480 B), the scratch (48 B), the pass's field map (48 B) and its column mask (2 B); and at each node of the chunk the pass's buffers and the monitor's rows, `3 ((n_to/2 + 1) 16 + 8 n_to) + 32 n_t` B | 867 B per sample and the node rows |
+| `native` on a CPU build, `LowStorageRungeKutta()` with `propagator_mode="recompute"` | the march's four state volumes (128 B: the state, its two registers and the operator), the scratch (48 B), the field map (48 B) and the column mask (2 B); and the same node rows | 515 B per sample and the node rows |
+| `native` on a CPU build, `LowStorageRungeKutta()` with `propagator_mode="auto"` or `"tabulate"` | as the row above, and the propagator table, one more state volume (32 B) | 547 B per sample and the node rows |
 
 A pair of `s` stages holds `32 (s + 2)` B per sample of registers on `numpy_ref` and
 `32 (s + 8)` B of march on native. Under the low-storage march the native backend's CPU
 build tabulates its propagator, one table of $\exp(hD/2)$ rebuilt when the step $h$
 changes, unless `propagator_mode="recompute"` is stated; the bound follows the mode.
+The node chunk is the one the backend will plan, read before anything is translated
+from the grid's counts and the settings' node budget: on a 64 × 64 grid with
+`n_to` = 4096 the default budget takes 2048 nodes, whose rows add 128 B per sample at
+1025 bins on native and 192 B on `numpy_ref`.
 {py:func}`~solprop.crystal.memory.construction_memory` called with no integrator counts
 the least march the backend runs, the low-storage one without a table, so on native it
-returns 497 B per sample and one node.
+returns 515 B per sample and the node rows; called without a chunk, it counts one node.
 
 Construction refuses, by name, a run whose bound exceeds the machine's memory limit (the
 least of the physical memory, the control group's limit and the SLURM allocation). The
@@ -1103,22 +1112,22 @@ assigned to a built simulation are checked again, against the limit construction
 since the bound moves with the backend, the integrator and the propagator mode; that refusal says that the
 assigned settings are refused, and that the simulation can keep the settings it holds. Every row is an array the run
 holds whole at one moment, so the check never refuses a run that would fit. It leaves
-out the transients of the table build and of the steps, the transforms' plans, the
-statistics and the pass's node buffers (on native, those beyond one node); these set the
-peak, so an admitted run can still exceed the limit. It also leaves out the run
-record's axial wavenumbers (16 B per sample) and, in a `MemoryOutput`, the copy of each
-saved plane that keeps its field (32 B); on native, the workspace's column mask (2 B)
-and the session's exported copy of each such plane until the session closes (32 B);
-and, on a GPU build, the host copies of the tables while the workspace is built (81 B,
-not measured on a device). Measured on an arm64 macOS CPU build on a 64 × 64 grid at
-1025 bins with a node chunk of 132 nodes, a native run held at most its bound plus 93 B
-per sample above its memory after imports, at its last saved plane, and its bound plus
-12 B once its workspace was built. Measured on a line of 64 columns
+out the transients of the table build and of the steps, the transforms' plans and the
+statistics; these set the peak, so an admitted run can still exceed the limit. It also
+leaves out the fields the output keeps: a `MemoryOutput` holds 32 B per sample for each
+saved plane that keeps its field, for as long as the output is held (a file or a
+callback holds one plane's export at a time, until it is written or handed on); and, on
+a GPU build, the host copies of the tables while the workspace is built (81 B, not
+measured on a device). Measured on an arm64 macOS CPU build on a 64 × 64 grid at 1025
+bins, at the automatic node chunk of 2048 nodes, a native run held its bound plus 2.5
+to 2.8 B per sample above its memory after imports once its workspace was built, and
+at its peak its bound plus 2.7 to 3.0 B keeping no field, plus 34.9 B keeping one plane's field
+and plus 195 B keeping six, 32 B per kept plane. Measured on a line of 64 columns
 and on a 37 × 42 Cartesian grid, each with 129 frequency bins: on `numpy_ref` the traced
-peak of a run was 2.39 to 2.48 times the bound under a seven-stage pair and 2.70 to 2.84
-times under the low-storage march; on native under a seven-stage pair, what a run held
-at its first saved plane was 1.43 times the bound on the Cartesian grid and 2.00 times
-on the line. Native's low-storage march has not been measured against its bound. On the lines
+peak of a run was 1.37 to 1.46 times the bound under a seven-stage pair and 1.23 to 1.29
+times under the low-storage march; on native, what a run held at its saved planes was
+1.09 (Cartesian grid) and 1.43 (line) times the bound under a seven-stage pair, and 1.12
+and 1.17 times under the low-storage march. On the lines
 and Cartesian grids measured earlier on `numpy_ref`, the peak resident memory of a run
 was 6.7–9.2 times the translated 273 B per sample. Check the limit against the peak,
 not against the bound.
@@ -1128,11 +1137,12 @@ construction report says that the limit is unknown, and why; otherwise the repor
 the bound and the limit construction checked it against.
 
 On a GPU build of the native backend the march's rows lie in the device's memory.
-Construction then counts the 273 B per sample alone against the host's limit, and the
-backend compares what the device would hold (576 B per sample under a seven-stage pair;
-under the low-storage march 224 B recomputing its propagators, as `"auto"` does on a
-device, and 256 B with `propagator_mode="tabulate"`; and the node rows above at the
-run's node chunk) with the device's free memory before it builds its workspace. A run
+Construction then counts the 273 B per sample and the record's 16 B against the host's
+limit, and the backend compares what the device would hold (578 B per sample under a
+seven-stage pair; under the low-storage march 226 B recomputing its propagators, as
+`"auto"` does on a device, and 258 B with `propagator_mode="tabulate"`; each with the
+column mask; and the node rows above at the node chunk it chooses from the device's free
+memory) with the device's free memory before it builds its workspace. A run
 that would not fit is refused there by name: the refusal states both figures, the march
 counted and the node chunk, and suggests fewer transverse columns or frequency bins, or
 `backend='numpy_ref'`. Like the host's bound, the device's is a lower bound that leaves
