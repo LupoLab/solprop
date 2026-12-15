@@ -81,6 +81,7 @@ from solprop.monitor import DEFAULT_BOUNDARY_CHECK, BoundaryCheck
 from solprop.stats import StatsSpec, default_spec
 from solprop.stats.catalogue import CRYSTAL_ENVELOPE_REFUSED, crystal_refusal
 from solprop.stepper.controller import PIController
+from solprop.stepper.low_storage import LowStorageRungeKutta
 from solprop.stepper.multistep import Multistep
 from solprop.stepper.runge_kutta import RungeKutta
 from solprop.stepper.tableau import DOPRI5
@@ -992,6 +993,11 @@ class CrystalReport(Displayed):
         Why the limit was unknown: the operating system refused the query, an
         environment variable it reads was malformed, or it returned 0 B or less.
         Empty when the limit was known.
+    memory_device_march : str or None
+        On a device build running native, the march the device holds, named as the
+        backend's device check names it (for example ``"low-storage march with no
+        propagator table"``): `memory` is then the host's part alone. ``None`` on
+        the host.
     kerr_chi3 : float or None
         The coefficient of the medium's isotropic, instantaneous Kerr term
         ``P = eps0 chi3 (E.E) E``, m^2/V^2, either sign; ``None`` when the run has no
@@ -1074,6 +1080,7 @@ class CrystalReport(Displayed):
     band_bins: tuple[int, int] | None = None
     skipped_terms: tuple[str, ...] = ()
     left_out: tuple[str, ...] = ()
+    memory_device_march: str | None = None
 
     def __repr__(self) -> str:
         """Return a one-line description: the feedback, the cone and its clearance.
@@ -1175,7 +1182,12 @@ class CrystalReport(Displayed):
             ),
             (
                 "memory",
-                _memory_text(self.memory, self.memory_limit, self.memory_unknown),
+                _memory_text(
+                    self.memory,
+                    self.memory_limit,
+                    self.memory_unknown,
+                    self.memory_device_march,
+                ),
             ),
         ]
         return f"CrystalReport: what the {self.kind} run's construction found", rows
@@ -1301,14 +1313,27 @@ def _bytes_text(size: int) -> str:
     return memory_size(size)
 
 
-def _memory_text(memory: int, limit: int | None, unknown: str) -> str:
-    """Return the report's memory row: the lower bound and the limit, or why none."""
+def _memory_text(
+    memory: int, limit: int | None, unknown: str, device_march: str | None = None
+) -> str:
+    """Return the report's memory row: the lower bound and the limit, or why none.
+
+    On a device build, the bound is the host's and the row names the march the
+    device holds.
+    """
     if limit is None:
-        return (
+        text = (
             f"holds at least {_bytes_text(memory)} (limit unknown: {unknown}, and "
             "construction did not check it)"
         )
-    return f"holds at least {_bytes_text(memory)} (limit {_bytes_text(limit)})"
+    else:
+        text = f"holds at least {_bytes_text(memory)} (limit {_bytes_text(limit)})"
+    if device_march is None:
+        return text
+    return (
+        f"{text} on the host; its {device_march} is in the device's memory, which "
+        "the backend checks against the device's free memory"
+    )
 
 
 def _memory_limit() -> int:
@@ -1357,15 +1382,49 @@ def _construction_memory(
     Its backend and integrator, and whether that backend runs on an accelerator in
     this installation, from the build's facts (never from a free-memory figure).
     """
+    device = _device_build(settings.backend)
     return construction_memory(
         n_columns=space.n_columns,
         n_omega=grid.n_omega,
         backend=settings.backend,
         integrator=settings.integrator,
-        device=_device_build(settings.backend),
+        device=device,
         n_t=grid.n_t,
         n_to=grid.n_to,
+        propagators=_native_flows(settings, device=device),
     )
+
+
+def _native_flows(settings: SimulationSettings, *, device: bool) -> int:
+    """Return the propagator volumes native's low-storage march holds on this route.
+
+    The mode resolved as the native backend resolves it (SEP 24 section 4.3): the
+    crystal's operator is constant, so ``"auto"`` tabulates its one flow,
+    ``exp(h D / 2)``, on a host build and recomputes on a device, and
+    ``"tabulate"`` holds it on either. Another backend or march holds none here.
+    """
+    if settings.backend != "native":
+        return 0
+    if not isinstance(settings.integrator, LowStorageRungeKutta):
+        return 0
+    mode = settings.propagator_mode
+    return int(mode == "tabulate" or (mode == "auto" and not device))
+
+
+def _device_march(settings: SimulationSettings) -> str | None:
+    """Name the march native holds on a device, as its device check does, or None.
+
+    ``None`` off a device build. An integrator left unnamed is the route's DOPRI5.
+    """
+    if settings.backend != "native" or not _device_build(settings.backend):
+        return None
+    integrator = settings.integrator
+    if isinstance(integrator, LowStorageRungeKutta):
+        held = _native_flows(settings, device=True)
+        table = "a propagator table" if held else "no propagator table"
+        return f"low-storage march with {table}"
+    tableau = integrator.tableau if isinstance(integrator, RungeKutta) else DOPRI5
+    return f"Runge-Kutta march of {tableau.n_stages} stages"
 
 
 def _held_memory(
@@ -1734,6 +1793,7 @@ def crystal_report(
         memory=_held_memory(spec.space, grid, simulation.settings),
         memory_limit=spec.memory_limit,
         memory_unknown=spec.memory_unknown,
+        memory_device_march=_device_march(simulation.settings),
         kerr_chi3=chi3,
         kerr_source=source,
         kerr_index=kerr,
@@ -2082,7 +2142,8 @@ def native_refusal(settings: SimulationSettings, grid: object) -> str | None:
 
     The native backend runs a field grid with any statistics of the route
     (:data:`~solprop.stats.catalogue.CRYSTAL_STATISTICS`) and any warning level,
-    under no weighted controller and no low-storage march. What the route
+    under ``RungeKutta()`` or ``LowStorageRungeKutta()`` and any controller,
+    weighted or not. What the route
     refuses on every backend (settings of another route, dense output, a step
     lattice, a transverse edge, a multistep integrator) is left to
     :func:`refuse_settings`, which :func:`resolved_backend` reads first. A device
@@ -2651,14 +2712,16 @@ def from_crystal(  # noqa: PLR0917 - called positionally, as the constructor is
         Required: a stated ``controller`` (SEP 8 Q9); the settings the route does
         not take left at their defaults. The backend left at ``"auto"`` resolves
         to ``"native"``, as on every route, and ``backend="native"`` runs a field
-        grid with any statistics of the route and any ``mask_warning``, under no
-        weighted controller and no low-storage march; native, named or left at
-        ``"auto"``, is refused by name for anything else, with
-        ``backend="numpy_ref"`` as the remedy and never a fallback
-        (:func:`~solprop.driver.routes.crystal.resolved_backend`). Two cases
-        native refuses later, when the run starts and before any step: a resumed
-        run that keeps ``absorbed_energy``, as the default statistics do, and a
-        GPU build.
+        grid with any statistics of the route and any ``mask_warning``, under
+        ``RungeKutta()`` or ``LowStorageRungeKutta()`` and any controller,
+        weighted or not; native, named or left at ``"auto"``, is refused by name
+        for anything else (an envelope grid), with ``backend="numpy_ref"`` as the
+        remedy and never a fallback
+        (:func:`~solprop.driver.routes.crystal.resolved_backend`). A GPU build is
+        refused later, when the run starts and before any step. A resumed run
+        that keeps ``absorbed_energy``, as the default statistics do, continues
+        the account the file records on either backend, and is refused on both
+        where the file records none.
     mask_warning : float or None
         Required (SEP 8 Appendix E, section 5.6): the in-band nonlinear
         polarisation's part off the mask over its part on it (``mask_shares[2]``)

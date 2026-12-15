@@ -516,7 +516,8 @@ void GeneralWorkspace::set_initial(const std::span<const Complex> field,
     reset_remainder();
   clear_fsal();
   // The crystal route's absorbed-energy account starts again at every load, from the
-  // loaded state's powers (ledger_crystal.inc).
+  // loaded state's powers, except that a resumed start's launch continues the record
+  // it was handed, its start powers included (ledger_crystal.inc).
   if (crystal_account_)
     crystal_account_launch();
 }

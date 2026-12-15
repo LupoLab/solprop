@@ -707,9 +707,6 @@ def test_a_crystal_case_s_warm_up_accepts_a_step(name, backend, monkeypatch):
     Slow: it propagates a copy of a registered benchmark case (testing.md)."""
     from benchmarks.worker import measure  # noqa: PLC0415
 
-    from solprop.driver.routes.crystal import native_refusal  # noqa: PLC0415
-    from solprop.exceptions import DriverError  # noqa: PLC0415
-
     runs, _, closed = _watched_worker(monkeypatch)
     copy = builders.crystal
     monkeypatch.setattr(
@@ -720,19 +717,6 @@ def test_a_crystal_case_s_warm_up_accepts_a_step(name, backend, monkeypatch):
         ),
     )
     configured = CASES[name].configuration("default", 1, backend)
-    grid, *_, settings = crystal_inputs(name, SMALL_COPY, backend=backend)
-    refusal = native_refusal(settings, grid)
-    # Native refuses the low-storage march on the crystal route by name; when it runs
-    # it, the refusal is None here and the case runs below. Delete this block then.
-    if refusal is not None:
-        assert name.endswith("_ls")
-        assert refusal.startswith(
-            "backend='native' does not yet run the crystal route with the "
-            "low-storage march"
-        )
-        with pytest.raises(DriverError, match="does not yet run the crystal route"):
-            measure(configured, 1, None)
-        return
     record = measure(configured, 1, None)
     warm = closed[0]
     assert warm.attempts - warm.rejected >= 1

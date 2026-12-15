@@ -43,8 +43,6 @@ from parity_ladder import Built
 from sessions.runs import load_native, native_trial, pin_plans, run
 from solprop.backends.numpy_ref import NumpyRefBackend
 from solprop.constants import EPS0, C
-from solprop.driver.routes import crystal as crystal_routes
-from solprop.exceptions import BackendError
 from solprop.fourier import energy_weights
 from solprop.stepper import PIController, band_weights
 from solprop.stepper.low_storage import LowStorageRungeKutta
@@ -370,24 +368,14 @@ def test_the_weighted_ledger_row_holds_its_bytes():
 def test_weights_under_the_low_storage_march_change_nothing(monkeypatch):
     """The line's collar row on the low-storage march, which takes no error norm,
     with the weighted rows' weights and without: on the reference the run is the same
-    to the bit, every saved plane. On native, while the low-storage march is not among
-    the marches it runs (``_NATIVE_MARCHES``), the run is refused for the march alone;
-    once it is, the run is the unweighted one to the bit, every saved plane (plans
-    pinned). Premise: the weighted request is still the low-storage march."""
+    to the bit, every saved plane, and on native too (plans pinned). Premise: the
+    weighted request is still the low-storage march."""
     pin_plans(monkeypatch)
     plain = low_storage_of(crystal_rows.built(crystal_rows.collar_variant("line")))
     weighted = control.with_controller(plain, control.weighted_controller(plain))
     assert weighted.run_request.stepper.controller.weights is not None
     assert isinstance(weighted.run_request.stepper.integrator, LowStorageRungeKutta)
     for backend_class in (NumpyRefBackend, NativeBackend):
-        if (
-            backend_class is NativeBackend
-            and "LowStorageRungeKutta" not in crystal_routes._NATIVE_MARCHES  # pyright: ignore[reportPrivateUsage]
-        ):
-            with pytest.raises(BackendError, match="the low-storage march") as refused:
-                parity_ladder._backend(NativeBackend, weighted)  # pyright: ignore[reportPrivateUsage]
-            assert "weight" not in str(refused.value)
-            continue
         planes = []
         for built in (plain, weighted):
             backend = parity_ladder._backend(backend_class, built)  # pyright: ignore[reportPrivateUsage]

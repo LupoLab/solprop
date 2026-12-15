@@ -310,6 +310,34 @@ def test_the_low_storage_bound_never_exceeds_the_ledger(plane, mode, propagators
     assert bare.bound == check.bound - 32 * propagators * samples
 
 
+@pytest.mark.parametrize(
+    ("mode", "propagators"), [("auto", 1), ("tabulate", 1), ("recompute", 0)]
+)
+def test_the_driver_s_low_storage_march_is_the_ledger_s(mode, propagators):
+    # A driver-built native low-storage run on a host build: the driver's check
+    # counts the propagator volumes the backend resolves for the mode, so its march
+    # is the ledger's five march rows to the byte (160 B a sample tabulated, 529 B
+    # per sample and one node in the bound; 128 B recomputed), and its run rows are
+    # at most the ledger's total.
+    simulation = make_crystal_simulation(DRIVER_CASES["line"])
+    simulation.settings = dataclasses.replace(
+        simulation.settings,
+        backend="native",
+        integrator=LowStorageRungeKutta(),
+        propagator_mode=mode,
+    )
+    spec = simulation.crystal
+    assert spec is not None
+    memory = crystal_route._construction_memory(  # pyright: ignore[reportPrivateUsage]
+        spec.space, simulation.grid, simulation.settings
+    )
+    ledger, _ = _native_ledger(simulation.translate(), simulation.run_request())
+    march = sum(ledger.get(name, 0) for name in LOW_STORAGE_MARCH_ROWS)
+    assert dict(memory.run)["march"] == march
+    assert march == 32 * (4 + propagators) * memory.samples
+    assert memory.bound - memory.total <= sum(ledger.values())
+
+
 def test_the_runge_kutta_figures_are_unchanged():
     # Under a seven-stage pair: native's host bound 849 B per sample and one node,
     # its device bytes 576 B per sample and the node rows at the chunk; numpy_ref's

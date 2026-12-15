@@ -528,11 +528,12 @@ public:
   /**
    * The crystal route's absorbed-energy account (solprop SEP 8 section 6.6):
    * `crystal_account_bind` keeps it (`kept`, the plan holds `absorbed_energy`) or not
-   * for the next load, which starts it at zero; `crystal_absorber_powers` is the two
+   * for the next load, which starts it at zero, or, after `crystal_account_restore`,
+   * continues the resumed start's record; `crystal_absorber_powers` is the two
    * absorbers' powers at the committed state, node collar first;
    * `crystal_absorbed_energy` the account's `[node_collar, temporal]` and
    * `crystal_account` its record's numbers, which any later load (a probe's included)
-   * starts again: a record is read before one.
+   * starts again at zero: a record is read before one.
    */
   void crystal_account_bind(bool kept);
   /** Keep a resumed start's account record for the next load to continue

@@ -57,7 +57,6 @@ from sessions.runs import pin_plans, run
 from solprop.backends.numpy_ref import NumpyRefBackend
 from solprop.backends.records import NO_ABSORBED_ENERGY_RECORD
 from solprop.backends.session import Start
-from solprop.driver.routes import crystal as crystal_routes
 from solprop.exceptions import BackendError
 from solprop.monitor import BoundaryWarning
 from solprop.stats import StatsSpec
@@ -112,12 +111,6 @@ def _pinned(monkeypatch: pytest.MonkeyPatch) -> None:  # pyright: ignore[reportU
     """Every native workspace here is built under pinned plans, so that two native
     runs compared to the bit round alike."""
     pin_plans(monkeypatch)
-
-
-def _low_storage_admitted() -> bool:
-    """Whether the driver's literal of the marches native runs names the low-storage
-    march: the comparison runs once it does, the refusal is held until then."""
-    return "LowStorageRungeKutta" in crystal_routes._NATIVE_MARCHES  # pyright: ignore[reportPrivateUsage]
 
 
 @functools.cache
@@ -205,14 +198,9 @@ def test_a_resumed_low_storage_run_is_the_unbroken_one_within_bounds(
     """Under the low-storage march a resumed run forms its propagators for the
     shorter run it is given, so it is not the unbroken run to the bit even on one
     backend: it is compared at the steps' bound on the field and the account's bound
-    on the record, as the Runge-Kutta rows are. While the driver does not name the
-    low-storage march among native's, native refuses the row by name instead.
+    on the record, as the Runge-Kutta rows are.
 
     Medium: as the Runge-Kutta rows."""
-    if not _low_storage_admitted():
-        with pytest.raises(BackendError, match=r"the low-storage march"):
-            _whole(row.name)
-        return
     _check_resumed(row, record_property)
 
 

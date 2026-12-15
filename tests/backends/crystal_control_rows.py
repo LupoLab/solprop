@@ -208,7 +208,11 @@ way, with at least one rejected step and every witness of
 :data:`WEIGHT_DEPARTURES` above :data:`WEIGHT_MARGIN`. The 3.0 and 2.5 select this
 fixture only; the check's own threshold stays ``MODEL_MARGIN``. At 47 um: 118
 attempts, two rejected; least clearances the final landing's acceptance 6.68 and the
-landing decision 6.99; at 46.5 and 47.5 um the least are 4.12 and 2.63."""
+landing decision 6.99; at 46.5 and 47.5 um the least are 4.12 and 2.63. Those two
+points are no margin: between them the clearances swing with the length, and the row
+clears its premises' threshold of 2 only over about -0.14 um to +0.1 um around 47 um.
+The length is an exact constant, and that window is six orders of magnitude above the
+platform's rounding of it."""
 
 
 @functools.cache

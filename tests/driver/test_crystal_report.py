@@ -73,7 +73,12 @@ from solprop.exceptions import (
 from solprop.grid import FieldGrid, FreeGrid, LineGrid, PlaneWaveGrid
 from solprop.physdata import OptmatGlass
 from solprop.pulses import GaussianPulse, SpatialPulse
-from solprop.stepper import FixedSchedule, PIController, RungeKutta
+from solprop.stepper import (
+    FixedSchedule,
+    LowStorageRungeKutta,
+    PIController,
+    RungeKutta,
+)
 from solprop.translate.crystal import degeneracy_cone
 from solprop.translate.masks import build_masks
 from solprop.translate.routes import crystal_tables_of
@@ -1094,6 +1099,44 @@ def test_report_states_the_memory_bound_and_the_limit(monkeypatch):
     assert row is not None, text
     assert row.group(1) == "4.79 MiB"
     assert row.group(2) == memory_size(given) == "3 GiB"
+    assert report.memory_device_march is None
+
+
+_LOW_STORAGE = "low-storage march"
+"""The device check's name of the low-storage march."""
+
+
+@pytest.mark.parametrize(
+    ("integrator", "mode", "march"),
+    [
+        (LowStorageRungeKutta(), "auto", f"{_LOW_STORAGE} with no propagator table"),
+        (LowStorageRungeKutta(), "tabulate", f"{_LOW_STORAGE} with a propagator table"),
+        (RungeKutta(), "auto", "Runge-Kutta march of 7 stages"),
+        (None, "auto", "Runge-Kutta march of 7 stages"),
+    ],
+    ids=["low-storage-auto", "low-storage-tabulate", "dopri5", "unnamed"],
+)
+def test_on_a_device_build_the_memory_row_names_the_march_the_device_holds(
+    monkeypatch, integrator, mode, march
+):
+    # A device build, injected: the row's bound is the host's alone, the translated
+    # rows, and the row names the march the device holds in the words of the
+    # backend's device check (a device recomputes the flows under "auto"; an
+    # integrator left unnamed is the route's DOPRI5).
+    simulation = _line()
+    monkeypatch.setattr(crystal_route, "_device_build", lambda name: name == "native")
+    simulation.settings = dataclasses.replace(
+        simulation.settings,
+        backend="native",
+        integrator=integrator,
+        propagator_mode=mode,
+    )
+    report = simulation.crystal_report()
+    assert report.memory_device_march == march
+    translated = construction_memory(n_columns=64, n_omega=GRID.n_omega)
+    assert report.memory == translated.total
+    text = " ".join(str(report).split())
+    assert f"on the host; its {march} is in the device's memory, which" in text
 
 
 # --- the Kerr term (section 4.10) --------------------------------------------------
