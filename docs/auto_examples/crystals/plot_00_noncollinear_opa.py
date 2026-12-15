@@ -52,7 +52,7 @@ term and the route models no multiphoton absorption; at 100 GW/cm² neither woul
 negligible in a real crystal. The signal's own second harmonic, phase-matched inside
 the gain band in this geometry (below), lies outside the grid's band.
 
-The two runs take about seven minutes on the native backend, which the settings choose
+The two runs take six to seven minutes on the native backend, which the settings choose
 by default (on an 18-core arm64 CPU). The reference backend runs them too, with
 ``backend="numpy_ref"`` added to ``settings`` below; its step on this grid took about
 8.5 times as long, so expect about 45 minutes (an estimate from that step time; the
@@ -65,8 +65,10 @@ whole example has not been run on it).
 # optmat's BBO index for each ray and the model tensor in the contracted (Voigt) form
 # of the principal frame, in m/V, as the SHG tutorial declares it.
 
+import logging
 import math
 import time
+import warnings
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -323,10 +325,29 @@ def run(theta, tilt):
     return simulation, simulation.run(progress="none")
 
 
+class _Collected(logging.Handler):
+    """Keep the warnings solprop logs, such as the mask-share warning."""
+
+    def __init__(self):
+        super().__init__(logging.WARNING)
+        self.records = []
+
+    def emit(self, record):
+        self.records.append(record.getMessage())
+
+
+logged = _Collected()
+logging.getLogger("solprop").addHandler(logged)
 started = time.perf_counter()
-noncollinear, noncollinear_output = run(theta_noncollinear, alpha)
-collinear, collinear_output = run(theta_collinear, 0.0)
+with warnings.catch_warnings(record=True) as raised:
+    warnings.simplefilter("always")
+    noncollinear, noncollinear_output = run(theta_noncollinear, alpha)
+    collinear, collinear_output = run(theta_collinear, 0.0)
 elapsed = time.perf_counter() - started
+logging.getLogger("solprop").removeHandler(logged)
+print(f"warnings logged by solprop: {len(logged.records)}; raised: {len(raised)}")
+for message in [*logged.records, *(str(item.message) for item in raised)]:
+    print(f"  {message}")
 
 # %%
 # The noncollinear run's construction report: the cone, the optic axis's clearance
@@ -334,9 +355,14 @@ elapsed = time.perf_counter() - started
 print(noncollinear.crystal_report())
 
 # %%
-# The route's own checks at the exit: the in-band off-mask ratio of the nonlinear
-# polarisation, against the warning level of 1e-3 (no warning was logged), and the
-# change of the total energy over the crystal, which the run does not hold exactly.
+# The route's own checks at the exit: :math:`r_2`, the in-band part of the nonlinear
+# polarisation off the sample mask over the part on it (``mask_shares[2]``, the
+# ratio the warning level of 1e-3 is compared with at every saved plane; the
+# warnings the runs logged are counted above), and the change of the total energy
+# over the crystal, which the run does not hold exactly. In the collinear run all
+# the light and its products lie near :math:`q = 0`, well inside the mask, so
+# :math:`r_2` is at rounding level; the tilted seed and the idler put products at
+# larger :math:`q`, some of them off the mask.
 for name, output in (
     ("noncollinear", noncollinear_output),
     ("collinear", collinear_output),
@@ -344,7 +370,7 @@ for name, output in (
     _, shares = crystal_statistic(output, "mask_shares")
     _, total = crystal_statistic(output, "energy")
     print(
-        f"{name}: off-mask ratio {shares[-1, 2]:.2g}; energy change "
+        f"{name}: off-mask ratio r2 {shares[-1, 2]:.2g}; energy change "
         f"{total[-1] / total[0] - 1:.1g}"
     )
 
