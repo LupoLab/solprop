@@ -438,15 +438,19 @@ def test_the_stiffness_indicator_is_the_reference_s(monkeypatch):
 
 STRONG_COLLAR = 8.0
 """The factor on :data:`COLLAR_SPLIT`'s node rate in the account's split case: the
-first of 2, 4 and 8 at which reading the end powers after the split moves the
-reference's ``node_collar`` by more than :data:`AFTER_SPLIT_DETECTION` bounds
-(measured: 884, 2.16e3, 5.81e3 and 1.70e4 bounds at 1, 2, 4 and 8; at the row's own
-rate with 16, 32 and 64 steps over the same length, 121, 15.9 and 2.0)."""
+first of 2, 4 and 8 at which the account's end of step taken after the split (its end
+powers read on the finished state, and the step's trapezoid opening on them too, as
+the split has by then made them the start powers: ``h P_after``) moves the reference's
+``node_collar`` by more than :data:`AFTER_SPLIT_DETECTION` bounds. Measured for that
+form: 884, 2.16e3, 5.81e3 and 1.70e4 bounds at 1, 2, 4 and 8; at the row's own rate
+with 16, 32 and 64 steps over the same length, 121, 15.9 and 2.0. An end read alone
+moved after the split, the step still opening on the carried start powers, moves it by
+2.35e3 bounds at 8."""
 
 AFTER_SPLIT_DETECTION = 10 * parity_ladder.DETECTION
-"""How far, in the account's bounds, the end powers read after the split must move
-the reference's ``node_collar``: ten detections, so that a native finish reading them
-there misses by a detection after a tenth is lost."""
+"""How far, in the account's bounds, the account's end of step taken after the split
+must move the reference's ``node_collar``: ten detections, so that a native finish
+taking it there misses by a detection after a tenth is lost."""
 
 COLLAR_SPLIT_STRONG = f"{COLLAR_SPLIT} node rate x{STRONG_COLLAR:g}"
 """The account's split case: :data:`COLLAR_SPLIT` with its node rate times
@@ -494,10 +498,12 @@ def test_the_account_under_the_low_storage_march_is_the_reference_s(row_id: str)
     (``crystal_statistics_rows.account_bound`` at the rung's field bound).
 
     The node collar beside the split temporal absorber (its node rate times
-    :data:`STRONG_COLLAR`): the account's end powers are read before the split, as
-    the reference reads them. Premise: the written-out march reading them after the
-    split (``crystal_low_storage_faults.END_POWERS_AFTER_SPLIT``) moves
-    ``node_collar`` by more than :data:`AFTER_SPLIT_DETECTION` bounds."""
+    :data:`STRONG_COLLAR`): the account's end of step is taken before the split, as
+    the reference takes it. Premise: the written-out march taking it after the split
+    (``crystal_low_storage_faults.ACCOUNT_END_AFTER_SPLIT``: the end powers read on the
+    finished state, and the trapezoid opening on them too, since the split has by
+    then replaced the carried start powers, ``h P_after``) moves ``node_collar`` by
+    more than :data:`AFTER_SPLIT_DETECTION` bounds."""
     built = _account_built(row_id)
     native = _native(built)
     try:
@@ -521,7 +527,7 @@ def test_the_account_under_the_low_storage_march_is_the_reference_s(row_id: str)
             assert abs(getattr(theirs, channel)) > parity_ladder.DETECTION * bound
     assert any(rate > 0.0 for rate in rates)
     if built.problem.responses.absorber_scheme == "split_step" and rates[0] > 0.0:
-        after_split = faults.march(built, fault=faults.END_POWERS_AFTER_SPLIT)
+        after_split = faults.march(built, fault=faults.ACCOUNT_END_AFTER_SPLIT)
         moved = abs(after_split.accounts[-1][0] - theirs.node_collar)
         assert moved > AFTER_SPLIT_DETECTION * bound, moved / bound
     for name in ("node_collar", "temporal", "mask_after_split"):
