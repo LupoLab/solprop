@@ -357,7 +357,7 @@ larger; section 7.3 measures it.
   $D_3$, the share of $\int E_d^2\,dt$ that lies after $t_w$.
 - **Electrons on their way out (A1).** Electrons already free at $t_w$ that have not
   reached $R_c$, or the box radius for the single-active-electron model, where the
-  sphere is far larger and this is the main omission. The diagnostic is
+  sphere is far larger and this may be the main omission. The diagnostic is
   $D_1=[n(t_w)-n(o_+)]/n(t_w)$, the growth of the norm through the trailing taper, $o_+$
   being the plateau's end.
 - **Loosely bound electrons.** Population left in high Rydberg states by the pulse
