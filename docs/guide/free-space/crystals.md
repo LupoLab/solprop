@@ -1128,13 +1128,21 @@ planes it has left: a `MemoryOutput` (what `run()` writes to by default) holds e
 kept plane to the end of the run, `32 k` B per sample for `k` of them; a file or a
 callback holds one plane at a time, the plane it is writing; a `MemoryOutput` subclass
 that does not take exported fields holds the plane being written beside its `k` rows;
-an output class with its own `save` is counted with the one plane. Every point of a
-scan runs through `run()`, so it is checked at both stages, its capture with one plane.
+an output class with its own `save` is counted with the one plane. A scan's point is
+counted by the scan's own fields, not by its builder's settings (which keep every
+field): its construction counts no plane, and its run counts what the scan keeps, a
+copy of each kept plane and the plane being written, and nothing for a scan that keeps
+no field, as `run_scan` does by default. A refused scan point's message suggests keeping
+fewer fields in the scan. Only `run()`, and the runs a scan makes through it, are
+checked when they start: a problem run directly with `run_problem` is not.
 A run whose bound fits and whose output does not is refused with its own message: the
 bound, how many planes keep their field, what holds them and their figure. Keep fewer
 fields (`fields="planes"` with `field_planes`, or `"none"`) or write to a file
 (`run("out.h5")`), which a run whose arrays fit is never refused for. The construction
-report's `output` row states the planes kept and the two figures. Measured on an arm64 macOS CPU build on a 64 × 64 grid at 1025
+report's `output` row states the planes kept and the two figures, or, where the run
+will refuse the settings' field planes (one outside the run), why.
+
+Measured on an arm64 macOS CPU build on a 64 × 64 grid at 1025
 bins, at the automatic node chunk of 2048 nodes, a native run held its bound plus 2.5
 to 2.8 B per sample above its memory after imports once its workspace was built, and
 at its peak its bound plus 2.7 to 3.0 B keeping no field, plus 34.9 B keeping one plane's field
