@@ -1715,17 +1715,20 @@ _ROUTE = "solprop-native's crystal route (CrystalRoute) does not run "
 """The backend's refusals' common head."""
 
 
-# The backend: a device build.
+# The backend: a device build of a backend other than CUDA.
 def test_each_refusal_is_one_function_refuse_crystal_device(monkeypatch):
     backend._refuse_crystal_device()  # pyright: ignore[reportPrivateUsage]
     monkeypatch.setattr(backend, "_on_device", lambda: True)
     facts = SimpleNamespace(info={"device_backend": "cuda"})
     monkeypatch.setattr(backend, "_build_facts", lambda: facts)
+    backend._refuse_crystal_device()  # pyright: ignore[reportPrivateUsage]
+    facts.info["device_backend"] = "hip"
     with pytest.raises(BackendError) as refused:
         backend._refuse_crystal_device()  # pyright: ignore[reportPrivateUsage]
     assert str(refused.value) == _ROUTE + (
-        "a device build (this build is CUDA): install a CPU build of "
-        "solprop-native, or give backend='numpy_ref'"
+        "a HIP device build, compile-checked only and never run on a device: "
+        "install a CPU or CUDA build of solprop-native, or give "
+        "backend='numpy_ref'"
     )
 
 

@@ -695,19 +695,34 @@ def _integrator(request: RunRequest, integrator: object) -> RunRequest:
     )
 
 
-def test_a_device_build_refuses_the_route_by_name(monkeypatch):
+@pytest.mark.gpu
+def test_a_cuda_build_runs_the_route():
+    """On a CUDA build, as installed and with nothing patched, the backend builds the
+    plane wave and steps it to a finite field."""
+    if not backend._on_device():  # pyright: ignore[reportPrivateUsage, reportPrivateImportUsage]
+        pytest.skip("the installed solprop-native build has no accelerator backend")
+    problem, request = _plane_wave()
+    native = NativeBackend(problem, request)
+    try:
+        result = run(native, problem, request)
+    finally:
+        native.close()
+    assert np.all(np.isfinite(np.asarray(result.fields[-1])))
+
+
+def test_a_hip_build_refuses_the_route_by_name(monkeypatch):
+    """Any build taken for a HIP device build: the backend refuses the route before
+    anything is built, naming HIP and saying that its kernels are compile-checked
+    only."""
     problem, request = _plane_wave()
     monkeypatch.setattr(backend, "_on_device", lambda: True)
-    facts = SimpleNamespace(info={"device_backend": "cuda"})
+    facts = SimpleNamespace(info={"device_backend": "hip"})
     monkeypatch.setattr(backend, "_build_facts", lambda: facts)
-    with pytest.raises(BackendError, match=r"CrystalRoute\) does not run a device "):
+    with pytest.raises(BackendError) as refused:
         NativeBackend(problem, request)
-    # The private constant lifts it, for a device's own tests.
-    monkeypatch.setattr(backend, "_CRYSTAL_ON_DEVICE", True)
-    try:
-        backend._refuse_crystal_route(problem, request.stepper)  # pyright: ignore[reportPrivateUsage]
-    except BackendError as error:  # pragma: no cover - the assertion below
-        pytest.fail(str(error))
+    text = str(refused.value)
+    assert "CrystalRoute) does not run a HIP device build" in text
+    assert "compile-checked only" in text
 
 
 @pytest.mark.parametrize(

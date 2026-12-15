@@ -996,8 +996,9 @@ class CrystalReport(Displayed):
     memory_device_march : str or None
         On a device build running native, the march the device holds, named as the
         backend's device check names it (for example ``"low-storage march with no
-        propagator table"``): `memory` is then the host's part alone. ``None`` on
-        the host.
+        propagator table"``): `memory` is then the host's part alone. A CUDA
+        build runs that march; any other device build (HIP) refuses the run by
+        name when it starts. ``None`` on the host.
     kerr_chi3 : float or None
         The coefficient of the medium's isotropic, instantaneous Kerr term
         ``P = eps0 chi3 (E.E) E``, m^2/V^2, either sign; ``None`` when the run has no
@@ -2147,7 +2148,8 @@ def native_refusal(settings: SimulationSettings, grid: object) -> str | None:
     weighted or not. What the route refuses on every backend (settings of another
     route, dense output, a step lattice, a transverse edge, a multistep integrator)
     is left to :func:`refuse_settings`, which :func:`resolved_backend` reads first.
-    A device build is refused by the native backend itself, at the run's start.
+    A CUDA device build runs the route; any other device backend (HIP) is refused
+    by name by the native backend itself, at the run's start.
 
     Parameters
     ----------
@@ -2717,8 +2719,9 @@ def from_crystal(  # noqa: PLR0917 - called positionally, as the constructor is
         weighted or not; native, named or left at ``"auto"``, is refused by name
         for anything else (an envelope grid), with ``backend="numpy_ref"`` as the
         remedy and never a fallback
-        (:func:`~solprop.driver.routes.crystal.resolved_backend`). A GPU build is
-        refused later, when the run starts and before any step. A resumed run
+        (:func:`~solprop.driver.routes.crystal.resolved_backend`). A CUDA build
+        runs the route; any other GPU build (HIP) is refused by name later, when
+        the run starts and before any step. A resumed run
         that keeps ``absorbed_energy``, as the default statistics do, continues
         the account the file records on either backend, and is refused on both
         where the file records none.

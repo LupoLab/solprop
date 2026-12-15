@@ -10,10 +10,9 @@ it), rung by rung against
 on a CPU build, with the same bounds: :func:`backends.crystal_rows.field_bound` goes
 through ``bounds.ladder_bound``, which on a device build takes the larger of the CPU
 budget and the predeclared device envelope (``bounds.fft_bound`` per evaluation). A
-device build refuses the crystal route by name until V-P2 has passed on a device
-(SEP 8 section 6.9); this module lifts that refusal through the backend's private
-switch (:func:`lift_the_device_refusal`, the one place a test does), for its own
-tests and the device memory tests only.
+CUDA build runs the crystal route as it is installed, with nothing patched; a HIP
+build refuses it by name (SEP 8 section 6.9), so these tests fail there with that
+refusal.
 
 The rows are every crystal row of the catalogue: those without an absorber and the
 absorber rows (the node collar and the temporal absorber in-stage, the temporal
@@ -107,7 +106,6 @@ from solprop.stepper.low_storage import LowStorageRungeKutta
 pytestmark = pytest.mark.gpu
 
 solprop_native = pytest.importorskip("solprop_native")
-native_backend = pytest.importorskip("solprop_native.backend")
 native_statistics = pytest.importorskip("solprop_native._statistics")
 from solprop_native._core import (  # noqa: E402  # pyright: ignore[reportMissingImports, reportMissingModuleSource]
     _testing,
@@ -214,19 +212,9 @@ def device_rows() -> tuple[Row, ...]:
     return (*catalogue_rows(), *(automatic_row(twin) for twin in AUTOMATIC_TWINS))
 
 
-def lift_the_device_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Lift the backend's refusal of the crystal route on a device build, for a test.
-
-    The one place a test lifts it: the backend's private switch, set for the test
-    alone. This module's fixture and the device tests of
-    ``test_native_crystal_memory.py`` call it.
-    """
-    monkeypatch.setattr(native_backend, "_CRYSTAL_ON_DEVICE", True)
-
-
 @pytest.fixture
-def crystal_on_device(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Skip without a device build; on one, lift the backend's refusal of the route."""
+def crystal_on_device() -> None:
+    """Skip without a device build; on one, assert that it sees a device."""
     if device_backend("native") == "none":
         pytest.skip("the installed solprop-native build has no accelerator backend")
     # A device build that sees a device, so that what passes ran there.
@@ -234,7 +222,6 @@ def crystal_on_device(monkeypatch: pytest.MonkeyPatch) -> None:
     assert info.device_backend in {"cuda", "hip"}
     assert info.execution_space in {"Cuda", "HIP"}
     assert info.device_count >= 1
-    lift_the_device_refusal(monkeypatch)
 
 
 def _printed(row_id: str, record_property):

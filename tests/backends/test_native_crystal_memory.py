@@ -21,6 +21,7 @@ import tracemalloc
 import warnings
 import weakref
 from collections.abc import Callable
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -33,7 +34,6 @@ from backends.crystal_cases import (
     make_crystal_simulation,
     make_crystal_variant,
 )
-from backends.test_native_crystal_gpu import lift_the_device_refusal
 from backends.test_native_crystal_seam import built_below_the_refusals
 from sessions.runs import run
 from solprop.backends.registry import available
@@ -87,10 +87,9 @@ def test_available_device_memory_is_positive_on_a_device():
 def test_a_crystal_problem_on_a_device_asks_the_budget_before_its_workspace(
     monkeypatch,
 ):
-    """The call site, with the build's facts patched to a device and the route's own
-    refusal of a device build lifted. While ``_CRYSTAL_ON_DEVICE`` is ``False`` that
-    refusal precedes the call on every device build, so the call is unreachable but
-    through the private constant. The budget is asked with the backend's node chunk
+    """The call site, with the build's facts patched to a CUDA device build, which
+    the route's refusal of other device backends admits. The budget is asked with
+    the backend's node chunk
     and the device's free count, and its refusal is raised by name before any
     workspace is built; the count is read whatever it is (a zero does not decide)."""
     problem, request = make_crystal_problem("line")
@@ -116,10 +115,9 @@ def _ask_the_device(
     check was asked: the problem, the node chunk, the free count, the integrator and
     the propagator volumes.
 
-    The build's facts are patched to a device and the route's own refusal of a
-    device build lifted (the call is unreachable but through the private constant
-    while it is ``False``); no workspace is built. A device that reports no figure
-    (``None``) is asked with zero free bytes.
+    The build's facts are patched to a CUDA device build, which the route's refusal
+    of other device backends admits; no workspace is built. A device that reports no
+    figure (``None``) is asked with zero free bytes.
     """
     asked: list[tuple[object, int, int, object, int]] = []
 
@@ -138,8 +136,9 @@ def _ask_the_device(
         msg = "a workspace was built"
         raise AssertionError(msg)
 
-    lift_the_device_refusal(monkeypatch)
     monkeypatch.setattr(backend, "_on_device", lambda: True)
+    facts = SimpleNamespace(info={"device_backend": "cuda"})
+    monkeypatch.setattr(backend, "_build_facts", lambda: facts)
     monkeypatch.setattr(backend, "crystal_device_refusal", refusal)
     monkeypatch.setattr(backend._core, "Workspace", no_workspace)  # pyright: ignore[reportPrivateUsage]
     monkeypatch.setattr(backend._core, "available_device_memory", lambda: None)  # pyright: ignore[reportPrivateUsage]
@@ -748,11 +747,9 @@ def test_a_device_run_is_refused_one_byte_short(monkeypatch):
     # On a device, under a seven-stage pair on the line at a chunk of seven: the
     # device's free figure injected one byte below the check's bytes refuses the run
     # before its workspace is built, naming both figures and the march; injected at
-    # the bytes, the run is built and runs to its end. The route's own refusal of a
-    # device build is lifted for the test.
+    # the bytes, the run is built and runs to its end.
     if not _on_device():
         pytest.skip("the installed solprop-native build has no accelerator backend")
-    lift_the_device_refusal(monkeypatch)
     problem, request = make_crystal_problem("line")
     options = ExecutionOptions(node_chunk=7)
     needed = memory.crystal_device_bytes(problem, 7, integrator=request.stepper)
@@ -800,7 +797,6 @@ def test_a_device_low_storage_run_is_refused_one_byte_short(
     # be refused at 576 B a sample though it fits.
     if not _on_device():
         pytest.skip("the installed solprop-native build has no accelerator backend")
-    lift_the_device_refusal(monkeypatch)
     problem, request = make_crystal_problem("line")
     request = _low_storage(request, mode)
     integrator = request.stepper.integrator

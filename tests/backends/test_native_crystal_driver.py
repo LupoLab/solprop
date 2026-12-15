@@ -22,6 +22,7 @@ import math
 import warnings
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import h5py
@@ -919,66 +920,70 @@ def test_the_metadata_names_the_transform_provider_it_used(kind: CrystalKind):
 
 
 @pytest.mark.gpu
-def test_a_device_build_refuses_the_route_for_a_user():
-    """A device build refuses the crystal route by name, in the user's terms, before
-    anything is allocated; a CPU build runs it (every other test here)."""
+def test_a_cuda_build_runs_the_route_for_a_user():
+    """A CUDA build runs the crystal route through the driver, as installed and with
+    nothing patched, as a CPU build does (every other test here)."""
     if not _on_device():
         pytest.skip("the installed solprop-native build has no accelerator backend")
-    with pytest.raises(BackendError, match="does not run a device build"):
-        _run(_simulation(_case(LINE), "native"))
-
-
-def test_a_device_build_s_refusal_names_the_remedies_a_user_can_take(monkeypatch):
-    """Any build taken for a device build (its device test answering so): a run
-    through the driver stops at its start with the refusal, which names the remedies
-    a user with that build alone can take: a CPU build of solprop-native, or
-    ``backend='numpy_ref'``, which then runs the same simulation."""
-    native_backend = pytest.importorskip("solprop_native.backend")
-    monkeypatch.setattr(native_backend, "_on_device", lambda: True)
-    simulation = _simulation(_case(LINE), "native")
-    with pytest.raises(BackendError, match="does not run a device build") as error:
-        _run(simulation)
-    flat = " ".join(str(error.value).split())
-    assert "a CPU build of solprop-native" in flat
-    assert "backend='numpy_ref'" in flat
-    simulation.settings = dataclasses.replace(simulation.settings, backend="numpy_ref")
     # The launch plane and the one saved plane, at the crystal's end.
-    assert _run(simulation).n_saved == 2
+    assert _run(_simulation(_case(LINE), "native")).n_saved == 2
 
 
-def test_a_device_build_s_refusal_names_numpy_ref_for_an_unnamed_backend(monkeypatch):
-    """Any build taken for a device build (its device test answering so, and the
-    registry's): a default run with the backend left at ``"auto"`` is admitted at
-    construction, as the device's memory check counts it, and stops at its start
-    with native's refusal, which names ``backend='numpy_ref'`` whether or not the
-    backend was named; the copy given it runs."""
+def _as_hip_build(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the native backend take the installed build for a HIP device build."""
     native_backend = pytest.importorskip("solprop_native.backend")
+    facts = SimpleNamespace(info={**_build_facts().info, "device_backend": "hip"})
     monkeypatch.setattr(native_backend, "_on_device", lambda: True)
+    monkeypatch.setattr(native_backend, "_build_facts", lambda: facts)
+
+
+def test_a_hip_build_s_refusal_names_the_remedies_a_user_can_take(monkeypatch):
+    """Any build taken for a HIP device build (its device test and build facts
+    answering so): a run through the driver stops at its start with the refusal,
+    which names HIP and the remedies a user with that build alone can take: a CPU or
+    CUDA build of solprop-native, or ``backend='numpy_ref'``, which then runs the
+    same simulation."""
+    _as_hip_build(monkeypatch)
+    _assert_device_refusal(_simulation(_case(LINE), "native"))
+
+
+def test_a_hip_build_s_refusal_names_numpy_ref_for_an_unnamed_backend(monkeypatch):
+    """Any build taken for a HIP device build (its device test and build facts
+    answering so, and the registry's): a default run with the backend left at
+    ``"auto"`` is admitted at construction, as the device's memory check counts it,
+    and stops at its start with native's refusal, which names
+    ``backend='numpy_ref'`` whether or not the backend was named; the copy given it
+    runs."""
+    _as_hip_build(monkeypatch)
     monkeypatch.setattr(
         "solprop.driver.routes.crystal._device_build", lambda name: name == "native"
     )
-    _assert_device_refusal(_unnamed(_case(LINE)))
+    simulation = _unnamed(_case(LINE))
+    assert not simulation.settings.backend_named
+    _assert_device_refusal(simulation)
 
 
 @pytest.mark.gpu
-def test_a_device_build_refuses_an_unnamed_backend_by_name():
-    """On a device build, a default run with the backend left at ``"auto"`` stops at
-    its start with the refusal naming ``backend='numpy_ref'``; the copy given it
-    runs."""
+def test_a_cuda_build_runs_an_unnamed_backend():
+    """On a CUDA build, a default run with the backend left at ``"auto"`` resolves
+    to native and runs there."""
     if not _on_device():
         pytest.skip("the installed solprop-native build has no accelerator backend")
-    _assert_device_refusal(_unnamed(_case(LINE)))
+    simulation = _unnamed(_case(LINE))
+    assert simulation.settings.backend == "native"
+    assert _run(simulation).n_saved == 2
 
 
 def _assert_device_refusal(simulation: Any) -> None:
     assert simulation.settings.backend == "native"
-    assert not simulation.settings.backend_named
-    with pytest.raises(BackendError, match="does not run a device build") as error:
+    with pytest.raises(BackendError, match="does not run a HIP device build") as error:
         _run(simulation)
     flat = " ".join(str(error.value).split())
-    assert "a CPU build of solprop-native" in flat
+    assert "compile-checked only" in flat
+    assert "a CPU or CUDA build of solprop-native" in flat
     assert "backend='numpy_ref'" in flat
     simulation.settings = dataclasses.replace(simulation.settings, backend="numpy_ref")
+    # The launch plane and the one saved plane, at the crystal's end.
     assert _run(simulation).n_saved == 2
 
 

@@ -134,11 +134,12 @@ type RealArray = npt.NDArray[np.float64]
 
 logger = logging.getLogger(__name__)
 
-_CRYSTAL_ON_DEVICE = False
-"""Whether a device build runs the crystal route (solprop SEP 8 section 11).
+_CRYSTAL_DEVICES = ("cuda",)
+"""The device backends whose builds run the crystal route (solprop SEP 8 section 6.9).
 
-Its kernels are written for a device, but no device build has been qualified on the
-route, so a device build refuses it by name; a GPU test sets this to run it there.
+A CUDA build has passed the route's device parity rows on a device. A HIP build's
+kernels are compile-checked only and have never run on a device, so a HIP build
+refuses the route by name, as would any other device backend not listed here.
 """
 
 
@@ -1364,12 +1365,16 @@ def _crystal_refused(what: str) -> BackendError:
 
 
 def _refuse_crystal_device() -> None:
-    """Refuse a device build, which the crystal route does not run yet."""
-    if _on_device() and not _CRYSTAL_ON_DEVICE:
-        space = str(_build_facts().info["device_backend"]).upper()
+    """Refuse a device build whose backend is not in `_CRYSTAL_DEVICES`, by its name.
+
+    A host build is never refused here, and a CUDA build runs the route.
+    """
+    device = str(_build_facts().info["device_backend"])
+    if _on_device() and device not in _CRYSTAL_DEVICES:
         raise _crystal_refused(
-            f"a device build (this build is {space}): install a CPU build of "
-            "solprop-native, or give backend='numpy_ref'"
+            f"a {device.upper()} device build, compile-checked only and never run "
+            "on a device: install a CPU or CUDA build of solprop-native, or give "
+            "backend='numpy_ref'"
         )
 
 
