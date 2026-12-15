@@ -576,8 +576,8 @@ def atomic_continuation_source(
     Raises
     ------
     BackendError
-        If the descriptor is absent, the result is not this configuration's or has
-        no escaped norm, the fields have another shape, or the array is not finite.
+        If the descriptor is absent, the result is not this configuration's or these
+        fields', has no escaped norm, or the array is not finite.
     """
     descriptor = tdse_descriptor(problem.route)
     if descriptor is None:
@@ -586,6 +586,10 @@ def atomic_continuation_source(
     if weight is None:
         return None
     held = _held_norm(fields, result, descriptor)
+    # The term's field must be the one that drove the atom: under a drive band the
+    # whole field is another waveform, and the window's weights would not add to one.
+    if result.input_identity != waveform_identity(fields):
+        raise BackendError("TDSE result does not identify this configuration and field")
     scale = bundle.density * descriptor.remainder_scale * CHARGE_MASS_RATIO
     rate = scale * (weight * held * fields)[:, None, :]
     if not np.all(np.isfinite(rate)):

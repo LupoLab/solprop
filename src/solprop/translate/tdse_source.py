@@ -368,7 +368,7 @@ def continuation_node_record(
     -------
     dict
         The four lists, each of length ``n_nodes`` and JSON-compatible; a ratio is
-        None where its denominator is zero.
+        None where its denominator is not positive.
     """
     window = descriptor.atomic_window
     assert window is not None

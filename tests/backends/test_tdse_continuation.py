@@ -203,10 +203,14 @@ def test_t2_a_settled_norm_gives_the_windowless_source_for_every_window():
     """SEP 60 P2, with a norm that rises inside every plateau and then stays.
 
     The oracle is ``(e^2/m_e) DFT[g_L n E_d] / (i omega)``, the continuous source of
-    the same atom on the whole lattice. Each evaluation is held to twice its own
-    rounding budget, the factor covering the manufactured current's own transform
-    pair, plus its alias diagnostic; the windowless one has no term and no alias
-    entry.
+    the same atom on the whole lattice. Each evaluation is held to four of its own
+    rounding budgets plus its alias diagnostic (the windowless one has no term and
+    no alias entry): one budget for the evaluation, one for the oracle, a matched
+    computation of the same spectrum (SEP 25, class R), and two for the transform
+    pair that builds the manufactured current. The last two are an allowance, not
+    a bound: the pair acts on the ungated current, whose norm the evaluation's
+    budget does not bound. The measured error is four orders below the tolerance,
+    so the allowance does not decide the test.
     """
     whole = make_case()
     drive = field(whole)
@@ -215,7 +219,7 @@ def test_t2_a_settled_norm_gives_the_windowless_source_for_every_window():
     oracle = whole.to_source(over_i_omega(whole, K * collar * norm * drive))
     scale = band_norm(whole, collared(whole, oracle))
     windowless = evaluate(whole, windowed_atom(whole, norm, drive), fields=drive)
-    allowed = 2 * band_norm(whole, windowless.budget)
+    allowed = 4 * band_norm(whole, windowless.budget)
     assert band_norm(whole, collared(whole, windowless.source - oracle)) <= allowed
     sources = []
     for duration in (30e-15, 40e-15, 50e-15):
@@ -227,7 +231,7 @@ def test_t2_a_settled_norm_gives_the_windowless_source_for_every_window():
             case, windowed_atom(case, norm, drive), fields=drive, escaped=inside
         )
         entry = record(result)["bands"]["active"]
-        allowed = 2 * band_norm(case, result.budget) + entry["alias_difference"]
+        allowed = 4 * band_norm(case, result.budget) + entry["alias_difference"]
         error = band_norm(case, collared(case, result.source - oracle))
         assert error <= allowed
         # The tolerance is far below the term, which is most of the source.
@@ -253,7 +257,9 @@ def test_t4_the_term_is_linear_and_carries_density_and_scale_once():
     silent = np.zeros(case.grid.n_to)
     base = evaluate(case, silent, fields=drive, escaped=norm)
     oracle = case.to_source(over_i_omega(case, K * weight * norm * drive))
-    budget = band_norm(case, base.budget)
+    # Two rounding budgets: the evaluation's, and one for the oracle, a matched
+    # computation of the same expression from the same operands (SEP 25, class R).
+    budget = 2 * band_norm(case, base.budget)
     assert band_norm(case, collared(case, base.source - oracle)) <= budget
     assert budget < 1e-9 * band_norm(case, collared(case, oracle))
     # Powers of two scale every operand exactly.
@@ -321,7 +327,8 @@ def test_t5_a_constant_norm_gives_the_plasma_susceptibility_at_the_carrier():
     bin is the source of the polarisation ``-eps0 (omega_p^2 / omega_0^2) c E`` taken
     through the polarisation's prefactor, an independent path: ``omega_p^2 = rho n
     e^2 / (eps0 m_e)``. The identity is exact on the lattice at that bin, so the
-    tolerance is the term's rounding budget there.
+    tolerance is rounding alone: the term's budget there and as much again for the
+    oracle, one transform of the same samples (SEP 25, class R).
     """
     case = make_case(window=continued(40e-15))
     grids = case.problem.grids
@@ -347,7 +354,7 @@ def test_t5_a_constant_norm_gives_the_plasma_susceptibility_at_the_carrier():
     expected = case.prefactor * np.fft.rfft(projected, axis=-1)[..., grids.crop_index]
     error = abs(term.source[0, 0, index] - expected[0, 0, index])
     collar = float(grids.omega_window[index])
-    assert collar * error <= float(term.budget[0, 0, index])
+    assert collar * error <= 2 * float(term.budget[0, 0, index])
     assert error < 1e-12 * abs(expected[0, 0, index])
     # A quarter cycle behind the field: the current's spectrum at the carrier is
     # -i times a positive number times the field's, for a positive norm.
@@ -446,7 +453,7 @@ def test_t7_the_weight_bound_holds_against_extended_precision():
     collar = case.grid.t_collar
     worst = 0.0
     with mpmath.workprec(200):
-        for index in np.flatnonzero(case.times > one_high)[::7]:
+        for index in np.flatnonzero(case.times > one_high):
             time = float(case.times[index])
             gate = _mp_edge(time, zero_high, one_high) if time < zero_high else 0
             if time <= collar.one_high:
@@ -459,7 +466,8 @@ def test_t7_the_weight_bound_holds_against_extended_precision():
             worst = max(worst, error)
     assert np.all(bound[case.times <= one_high] == 0.0)
     assert np.all(weight[case.times <= one_high] == 0.0)
-    # Measured: under one unit of machine epsilon.
+    # Measured over every sample after the plateau: 1.3 units of machine epsilon
+    # at worst, against the bound of eight.
     assert 0.0 < worst < CONTINUATION_WEIGHT_ERROR
 
 
@@ -541,9 +549,10 @@ def test_t8_a_rising_norm_leaves_exactly_the_missing_rate_and_reports_it():
     """SEP 60 A1: the departure is ``(e^2/m_e) DFT[c (n - nbar) E_d] / (i omega)``.
 
     The term and this oracle use the same samples, so their sum is the transform of
-    ``c n E_d`` to rounding and the kink of ``nbar`` at the window's end cancels:
-    the tolerance is the two evaluations' rounding budgets, doubled for the
-    manufactured currents' transforms.
+    ``c n E_d`` to rounding and the kink of ``nbar`` at the window's end cancels.
+    The tolerance is four rounding budgets of each of the two evaluations, counted
+    as in T2: the evaluation, a matched computation for the oracle, and an
+    allowance of two for the transform pair behind its manufactured current.
     """
     whole, case = make_case(), make_case(window=continued(40e-15))
     drive = field(case)
@@ -562,7 +571,7 @@ def test_t8_a_rising_norm_leaves_exactly_the_missing_rate_and_reports_it():
         over_i_omega(case, K * weight * (norm - held_norm) * drive)
     )
     departure = windowless.source - term.source
-    allowed = 2 * (band_norm(case, windowless.budget) + band_norm(case, term.budget))
+    allowed = 4 * (band_norm(case, windowless.budget) + band_norm(case, term.budget))
     assert band_norm(case, collared(case, departure - missing)) <= allowed
     scale = band_norm(case, collared(case, windowless.source))
     assert band_norm(case, collared(case, missing)) > 1e-2 * scale
@@ -665,7 +674,12 @@ def test_the_continuation_assembly_refuses_what_it_cannot_use():
     rows, samples = case.problem.transform.n_nodes, case.grid.n_to
     norm = np.full((rows, samples), N0)
     fields, result, *_ = _seam(case, escaped=norm)
-    _, big_norm, *_ = _seam(case, escaped=np.full((rows, samples), 1e30))
+    huge = np.full((rows, samples), np.finfo(float).max)
+    big_norm = dataclasses.replace(
+        result,
+        input_identity=waveform_identity(huge),
+        escaped_norm=np.full((rows, samples), 1e30),
+    )
     bare = dataclasses.replace(
         case.problem, route=dataclasses.replace(case.problem.route, tdse=None)
     )
@@ -679,19 +693,30 @@ def test_the_continuation_assembly_refuses_what_it_cannot_use():
         atomic_continuation_source(fields, foreign, case.problem, case.bundle)
     with pytest.raises(BackendError, match="disagree with the escaped norm"):
         atomic_continuation_source(fields[:1], result, case.problem, case.bundle)
-    huge = np.full((rows, samples), np.finfo(float).max)
+    # A result of another field: under a drive band the whole field is one.
+    other = np.ones((rows, samples))
+    with pytest.raises(BackendError, match="this configuration and field"):
+        atomic_continuation_source(other, result, case.problem, case.bundle)
     # The product overflows: the guard refuses it (the overflow is expected here).
     with np.errstate(over="ignore"), pytest.raises(BackendError, match="non-finite"):
         atomic_continuation_source(huge, big_norm, case.problem, case.bundle)
 
 
-def test_a_silent_field_and_an_empty_norm_record_no_ratio():
+def test_a_silent_field_and_a_zero_norm_record_no_ratio():
     case = make_case(window=continued(40e-15))
     samples = case.grid.n_to
+    # No field: the two late-field ratios have no denominator; a constant norm has
+    # no rise.
     silent = evaluate(case, np.zeros(samples), escaped=np.full(samples, N0))
     nodes = record(silent)["nodes"]
     assert nodes["late_field_peak"] == [None] * 4
     assert nodes["late_field_energy"] == [None] * 4
     assert nodes["norm_rise"] == [0.0] * 4
+    # A zero norm at the window's end: the rise has no denominator either.
+    empty = evaluate(
+        case, np.zeros(samples), fields=field(case), escaped=np.zeros(samples)
+    )
+    assert record(empty)["nodes"]["norm_rise"] == [None] * 4
+    assert record(empty)["nodes"]["norm_at_window_end"] == [0.0] * 4
     assert record(silent)["coefficient"] == "escaped_electrons"
     assert set(record(silent)["bands"]) == {"active", "inband"}

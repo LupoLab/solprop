@@ -686,6 +686,66 @@ def test_the_continued_window_is_admitted_per_model_and_gauge(response):
     assert held.atomic_window == TDSEAtomicWindow(60e-15, continuation="none")
 
 
+def test_the_continued_window_needs_the_closure_sphere_of_its_record(response):
+    """The provider's rule for the closure sphere, read from the record: a gauge
+    radius at the third edge leaves no sphere, and the term is refused when the
+    response is declared, before any provider work."""
+    window = TDSEAtomicWindow(60e-15, continuation="escaped_electrons")
+    for refused in (
+        lambda: hacc_response(tiny_basis(gauge_radius=1.0 * A0), atomic_window=window),
+        lambda: hacc_cases.argon_response(
+            hacc_cases.tiny_argon_basis(gauge_radius=1.0 * A0),
+            kerr_model="tdse_native",
+            atomic_window=window,
+        ),
+    ):
+        with pytest.raises(MaterialError, match="fourth radial edge or beyond"):
+            refused()
+    # The fourth edge is enough, and the held source needs no sphere.
+    fourth = hacc_response(tiny_basis(gauge_radius=2.0 * A0), atomic_window=window)
+    assert fourth.escape_radius == 1.0 * A0
+    held = hacc_response(
+        tiny_basis(gauge_radius=1.0 * A0), atomic_window=TDSEAtomicWindow(60e-15)
+    )
+    # Without a sphere, and in the velocity gauge, the norm is counted beyond the box.
+    assert held.escape_radius == held.basis.scaling_radius == 12 * A0
+    velocity = hacc_response(
+        tiny_basis(gauge_radius=None), atomic_window=TDSEAtomicWindow(60e-15)
+    )
+    assert velocity.escape_radius == 12 * A0
+    # The largest edge strictly below the gauge radius, for both families.
+    assert hacc_response().escape_radius == 2.0 * A0
+    assert hacc_cases.argon_response().escape_radius == 2.0 * A0
+    # The single-active-electron model has one sphere, its box.
+    basis = response.basis
+    assert isinstance(basis, TDSEBasis)
+    scaled = dataclasses.replace(
+        basis,
+        scaling_radius=basis.radial_edges[-2],
+        scaling_angle=0.3,
+        infinite_order=8,
+        decay=1e9,
+        cuts=(),
+    )
+    bare = dataclasses.replace(
+        basis,
+        scaling_radius=None,
+        scaling_angle=None,
+        infinite_order=None,
+        decay=None,
+        cuts=(),
+    )
+    for record, radius in (
+        (scaled, basis.radial_edges[-2]),
+        (bare, basis.radial_edges[-1]),
+    ):
+        calibration = dataclasses.replace(
+            response.calibration, basis_identity=record.identity
+        )
+        declared = dataclasses.replace(response, basis=record, calibration=calibration)
+        assert declared.escape_radius == radius
+
+
 @pytest.mark.parametrize(
     ("values", "message"),
     [

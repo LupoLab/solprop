@@ -95,6 +95,8 @@ from solprop.translate.tdse import (
 from solprop.translate.tdse_source import continuation_node_record
 
 __all__ = [
+    "ESCAPED_NORM_ROUNDING",
+    "ESCAPE_RADIUS_TOLERANCE",
     "DiagnosticSession",
     "HaccPreset",
     "TDCISPreset",
@@ -120,6 +122,14 @@ the initial norm, by the rounding of those sums: a few times ``1e-13`` on the
 provider's models. This allowance is four orders above that and five below the
 escaped norms a continued source is used with. Each of today's models has one active
 electron, so the norm's upper limit is one.
+"""
+
+ESCAPE_RADIUS_TOLERANCE = 1e-9
+"""Relative agreement required of the provider's escape radius with the basis's.
+
+The provider converts the record's length to atomic units and back, a few units of
+machine epsilon. This allowance is far above that and far below the spacing of two
+element edges, so it tells the model's sphere from any other and metres from bohr.
 """
 # Native classes never reach this process; what the worker returns are records.
 _Native = Any
@@ -1367,7 +1377,9 @@ class _ProviderBinding:
         """Refuse a continued source once its basis is known to have no closure.
 
         The term continues the escaped part of the closed total current (SEP 60
-        section 3.1); a mixed gauge whose radius admits no closure has no such part.
+        section 4.2); a mixed gauge whose radius admits no closure has no such part.
+        A record's own gauge radius is checked when the response is declared; this
+        is the provider's answer for the model it built.
         """
         if (
             self._continued
@@ -1569,13 +1581,16 @@ class _ProviderBinding:
         The provider's contract (SEP 60 section 5): per row and on the samples of the
         current, the norm at the first sample less the norm inside the sphere beyond
         which the total current treats the electrons as free, with that sphere's
-        radius. The array is returned unchanged; values within
+        radius, which must be the one the basis implies
+        (:attr:`solprop.nonlinear.tdse.TDSEGasResponse.escape_radius`). The array is
+        returned unchanged; values within
         :data:`ESCAPED_NORM_ROUNDING` outside ``[0, 1]`` are admitted and not
         clipped, because the term is linear in them.
 
         - Returns: the norm on the retained samples, or None for a held source.
-        - Raises ``BackendError`` when the provider reports no escaped norm or the
-          array or radius is malformed, non-finite or out of range.
+        - Raises ``BackendError`` when the provider reports no escaped norm, the
+          array is malformed, non-finite or out of range, or the radius is not the
+          model's.
         """
         if not self._continued:
             return None
@@ -1603,13 +1618,15 @@ class _ProviderBinding:
                 f"TDSE escaped norm spans [{low:.6g}, {high:.6g}], outside [0, 1] by "
                 f"more than {ESCAPED_NORM_ROUNDING:g}"
             )
+        expected = self._descriptor.response.escape_radius
         if (
             isinstance(radius, bool)
             or not isinstance(radius, float | np.floating)
-            or not math.isfinite(radius)
-            or radius <= 0
+            or not abs(radius - expected) <= ESCAPE_RADIUS_TOLERANCE * expected
         ):
-            raise BackendError("TDSE escape radius must be a positive length in m")
+            raise BackendError(
+                f"TDSE escape radius {radius!r} is not the model's, {expected:.9g} m"
+            )
         return norm
 
     def _pad(
@@ -2009,7 +2026,13 @@ class _ProviderBinding:
         bound = self._bound(raw)
         absent_admitted = self._hacc is not None and not self._hacc.closure
         if bound is None and absent_admitted:
-            pass
+            if self._continued:
+                # Refused when the plans were built (``_require_continued_closure``);
+                # a record without the closure must not reach the term either.
+                raise BackendError(
+                    "continuation='escaped_electrons' needs the escaped-electron "
+                    "closure, which this result's plans do not carry"
+                )
         elif (
             not isinstance(bound, np.ndarray)
             or bound.dtype != np.dtype(np.float64)
@@ -2055,7 +2078,8 @@ class _ProviderBinding:
         }
         if self._continued:
             # The bound at the window's last sample, beside the held norm (SEP 60).
-            # A continued source has the closure, so its bound is never absent.
+            # A continued source has the closure (``_validate_diagnostics``), so its
+            # bound is never absent.
             assert bound is not None
             record["neglected_current_bound_at_end"] = bound[:, -1]
         if self._hacc is not None:

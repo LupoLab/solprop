@@ -1215,6 +1215,38 @@ class TDSEGasResponse:
                 "velocity gauge (gauge_radius=None) the provider has no "
                 "escaped-electron closure, whose escaped norm the term continues"
             )
+        if (
+            window.continuation == "escaped_electrons"
+            and isinstance(self.basis, HaccBasis | TDCISBasis)
+            and self.basis.radial_edges.index(self.basis.gauge_radius) < 3
+        ):
+            # The provider's rule for the closure sphere, stated on the record.
+            raise MaterialError(
+                "continuation='escaped_electrons' needs the escaped-electron "
+                "closure, whose sphere is the largest element edge below "
+                "gauge_radius with two elements inside it: gauge_radius must be "
+                "the fourth radial edge or beyond"
+            )
+
+    @property
+    def escape_radius(self) -> float:  # numpydoc ignore=RT01
+        """The radius in m beyond which the provider counts norm as escaped (SEP 60).
+
+        The sphere outside which the provider's total current treats the electrons as
+        free. For a coupled-channel model with the escaped-electron closure it is the
+        closure sphere, the largest element edge strictly below ``gauge_radius``
+        with two elements inside it; without the closure, and for the
+        single-active-electron model, it is the box: ``scaling_radius``, or the last
+        radial edge of a basis without exterior scaling.
+        """
+        basis = self.basis
+        if isinstance(basis, HaccBasis | TDCISBasis) and basis.gauge_radius is not None:
+            index = basis.radial_edges.index(basis.gauge_radius)
+            if index >= 3:
+                return basis.radial_edges[index - 1]
+        if basis.scaling_radius is not None:
+            return basis.scaling_radius
+        return basis.radial_edges[-1]
 
     def _require_native_window(self) -> None:
         """Require the native closure of an SAE window, whose gate is the source gate.

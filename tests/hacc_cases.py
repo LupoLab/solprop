@@ -619,6 +619,10 @@ class FakeHaccPlan:
     def close(self):
         self.fake.events.append(f"close-{self.name}")
 
+    def escape_radius(self):
+        """Return the closure radius with the closure, else the box radius."""
+        return _closure_radius(self.model) if self.closure else self.info.radius
+
     def evaluate(self, fields):
         fake = self.fake
         fake.calls.append(np.array(fields, copy=True))
@@ -660,10 +664,10 @@ class FakeHaccPlan:
             "total_current": total,
             "neglected_current_bound": bound if self.closure else None,
             # The norm beyond the closure's sphere, or beyond the box without one.
-            "escaped_norm": manufactured_norm(fields),
-            "escaped_radius": self.info.gauge_radius
-            if self.closure
-            else self.info.radius,
+            "escaped_norm": manufactured_norm(fields)
+            if fake.norm is None
+            else fake.norm(fields),
+            "escaped_radius": self.escape_radius(),
             "monitors": monitors,
             "outcomes": tuple(FakeOutcome() for _ in range(rows)),
             "valid": np.ones((rows, samples), dtype=bool),
@@ -695,6 +699,20 @@ class FakeHaccPlan:
         raw = inject(raw, failure)
         fake.responses.append(raw)
         return raw
+
+
+def _closure_radius(model):
+    """Return the provider's closure radius: the largest edge below the gauge's.
+
+    The provider's rule: among the edges from the third on, the largest strictly
+    below the gauge radius.
+    """
+    below = [
+        edge
+        for edge in model.basis.radial.edges[2:]
+        if edge < model.gauge.radius * (1 - 1e-12)
+    ]
+    return below[-1]
 
 
 def inject(raw, failure):  # noqa: PLR0912, PLR0915 - one malformation per branch
@@ -766,6 +784,10 @@ def inject(raw, failure):  # noqa: PLR0912, PLR0915 - one malformation per branc
             "integer": 1,
             "nonfinite": float("inf"),
             "zero": 0.0,
+            # The gauge radius, one edge outside the closure sphere.
+            "other_edge": raw.info.gauge_radius,
+            # The model's radius in bohr in place of metres.
+            "bohr": raw.escaped_radius / 5.29177210903e-11,
         }[failure.removeprefix("escaped_radius_")]
     elif failure == "labels_one":
         raw.shadow_orders = (1,)
@@ -957,6 +979,8 @@ class FakeHaccProvider:
     law: str = "pointwise"
     response: object = None
     bound_scale: float = 0.25
+    # A law for the escaped norm in place of ``manufactured_norm``.
+    norm: object = None
     closure_admitted: bool = True
     # A route for every plan's info to name instead of the one asked for.
     reported_route: str | None = None

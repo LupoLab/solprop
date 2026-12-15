@@ -35,7 +35,7 @@ import source_channel
 from solprop.driver import tdse
 from solprop.exceptions import BackendError, TDSEUnqualifiedModelWarning
 from solprop.grid import FieldGrid
-from solprop.nonlinear.tdse import TDSEAtomicWindow, TDSEExecution
+from solprop.nonlinear.tdse import HaccBasis, TDSEAtomicWindow, TDSEExecution
 from solprop.output import open_tdse_archive
 from solprop.output import tdse_archive as archive_module
 from solprop.translate.tdse import TDSEDescriptor
@@ -161,10 +161,12 @@ def test_a_continued_source_reserves_one_more_history_per_row(fake):
         ("escaped_nonfinite", "escaped norm is malformed or non-finite"),
         ("escaped_low", r"spans \[-1e-08, .*outside \[0, 1\] by more than 1e-09"),
         ("escaped_high", r"spans \[0, 1\], outside \[0, 1\] by more than 1e-09"),
-        ("escaped_radius_bool", "escape radius must be a positive length"),
-        ("escaped_radius_integer", "escape radius must be a positive length"),
-        ("escaped_radius_nonfinite", "escape radius must be a positive length"),
-        ("escaped_radius_zero", "escape radius must be a positive length"),
+        ("escaped_radius_bool", "escape radius True is not the model's"),
+        ("escaped_radius_integer", "escape radius 1 is not the model's"),
+        ("escaped_radius_nonfinite", "escape radius inf is not the model's"),
+        ("escaped_radius_zero", "escape radius 0.0 is not the model's"),
+        ("escaped_radius_other_edge", "is not the model's, "),
+        ("escaped_radius_bohr", "is not the model's, "),
     ],
 )
 def test_a_missing_or_malformed_norm_is_a_charged_contract_failure(
@@ -202,6 +204,38 @@ def test_rounding_outside_the_unit_interval_is_admitted_and_not_clipped(
     assert norm is not None and window is not None
     assert norm[0, window.first] == -3e-13
     assert norm[0, window.last] == 1 + 3e-13
+    binding.close()
+
+
+def test_the_radius_is_the_closure_sphere_s_or_the_box_s(fake):
+    # The provider's rule, stated on the record: the largest element edge strictly
+    # below the gauge radius; for the single-active-electron model, the box.
+    custom = _descriptor(tiny_basis())
+    basis = custom.response.basis
+    assert isinstance(basis, HaccBasis)
+    edges = basis.radial_edges
+    assert basis.gauge_radius == edges[4]
+    assert custom.response.escape_radius == edges[3]
+    binding = _bind(custom, n_nodes=1)
+    _evaluate(binding, _fields(1))
+    assert fake.responses[-1].escaped_radius == edges[3]
+    binding.close()
+    box = sae_descriptor("tdse_native", window=_window("escaped_electrons"))
+    assert box.response.escape_radius == box.response.basis.radial_edges[-1] == 1e-9
+
+
+def test_a_result_whose_plans_lost_the_closure_is_refused(fake, monkeypatch):
+    # The binding refuses a continued source when its plans report no closure. Were
+    # that refusal skipped, a record without the closure would still not reach the
+    # term: the evaluation refuses it.
+    binding_type = type(_bind(_descriptor(preset_basis(1)), n_nodes=1))
+    monkeypatch.setattr(binding_type, "_require_continued_closure", lambda self: None)
+    fake.closure_admitted = False
+    binding = _bind(_descriptor(tiny_basis()), n_nodes=1)
+    binding.reserve(1)
+    with pytest.raises(BackendError, match="which this result's plans do not carry"):
+        binding.evaluate(_fields(1), z=0.5, purpose="corrected")
+    assert binding.ledger.failed_calls == 1
     binding.close()
 
 
