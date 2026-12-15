@@ -60,7 +60,7 @@ _COMPONENTS = ("total_current", "current", "charge_dipole")
 # The provider's route for the orders of a cubic replacement: the packs marched alone
 # on the record truncated at the total angular momenta those orders involve.
 _CUBIC_ROUTE = "reduced"
-_PRESET_FIELDS = (
+_HACC_PRESET_FIELDS = (
     "identity",
     "variant",
     "step_margin",
@@ -72,6 +72,12 @@ _PRESET_FIELDS = (
     "window",
     "device_admissible",
     "source",
+)
+# The argon preset has no variant and also records the sensitivity of the cubic
+# replacement's remainder.
+_TDCIS_PRESET_FIELDS = (
+    *(name for name in _HACC_PRESET_FIELDS if name != "variant"),
+    "remainder_accuracy",
 )
 
 
@@ -299,7 +305,7 @@ def _hacc_objects(
     return atom, native, gauge
 
 
-def _argon_preset(hacc: _Native, variant: str | None) -> _Native:
+def _argon_preset(hacc: _Native) -> _Native:
     """Return the provider's argon preset, or refuse a provider without one."""
     factory = getattr(hacc, "argon_preset", None)
     if factory is None:
@@ -307,7 +313,7 @@ def _argon_preset(hacc: _Native, variant: str | None) -> _Native:
             "the installed Pyroraptor has no argon TDCIS preset; give the basis in "
             "full or install a provider that has hacc.argon_preset"
         )
-    return factory(variant)
+    return factory()
 
 
 def _closed(info: _Native) -> bool:
@@ -498,12 +504,10 @@ class _HaccModel:
         """
         preset = self.preset
         neutral = getattr(self.model, "neutral_cache", None)
-        # An argon preset also records the sensitivity of the cubic replacement's
-        # remainder, which the helium presets do not carry.
         names = (
-            (*_PRESET_FIELDS, "remainder_accuracy")
+            _TDCIS_PRESET_FIELDS
             if isinstance(self.basis, TDCISBasis)
-            else _PRESET_FIELDS
+            else _HACC_PRESET_FIELDS
         )
         return {
             "outputs": self.outputs,
@@ -634,13 +638,14 @@ class PyroraptorAdapter:
                 preset.cut_energy,
                 preset.max_step_au,
             ),
-            "preset": {name: getattr(preset, name) for name in _PRESET_FIELDS},
+            "preset": {name: getattr(preset, name) for name in _HACC_PRESET_FIELDS},
         }
 
     def _tdcis_preset(self, request: Mapping[str, Any]) -> object:
-        """Return a research argon TDCIS preset's basis fields and its records."""
+        """Return the argon TDCIS preset's basis fields and its records."""
+        del request
         hacc = _hacc_surface(self._provider)
-        preset = _argon_preset(hacc, request["variant"])
+        preset = _argon_preset(hacc)
         return {
             "fields": _tdcis_fields(
                 hacc,
@@ -650,10 +655,7 @@ class PyroraptorAdapter:
                 preset.cut_energy,
                 preset.max_step_au,
             ),
-            "preset": {
-                name: getattr(preset, name)
-                for name in (*_PRESET_FIELDS, "remainder_accuracy")
-            },
+            "preset": {name: getattr(preset, name) for name in _TDCIS_PRESET_FIELDS},
         }
 
     def _hacc_basis(self, request: Mapping[str, Any]) -> object:
@@ -834,7 +836,7 @@ class PyroraptorAdapter:
         """Refuse a preset the installed provider does not reproduce."""
         if isinstance(basis, TDCISBasis):
             kind, fields = "argon TDCIS", _tdcis_fields
-            preset = _argon_preset(hacc, basis.variant)
+            preset = _argon_preset(hacc)
         else:
             kind, fields = "haCC", _hacc_fields
             preset = hacc.helium_preset(basis.ions, basis.variant)

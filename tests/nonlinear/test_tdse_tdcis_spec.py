@@ -52,14 +52,11 @@ def test_the_basis_is_a_custom_unqualified_record_with_its_own_identity():
     assert tiny_argon_basis().identity == basis.identity
 
 
-@pytest.mark.parametrize(
-    ("variant", "label"),
-    [("standard", "argon TDCIS"), ("fast", "argon TDCIS fast")],
-)
-def test_a_provider_preset_is_named_and_stays_unqualified(variant, label):
-    basis = argon_preset_basis(variant)
-    assert (basis.label, basis.variant, basis.qualified) == (label, variant, False)
-    assert tiny_argon_basis().variant is None
+def test_the_provider_preset_is_named_and_stays_unqualified():
+    basis = argon_preset_basis()
+    assert (basis.label, basis.qualified) == ("argon TDCIS", False)
+    # The argon preset has no variant, so neither has a record.
+    assert not hasattr(basis, "variant")
     # The identity is a field: a custom copy of the preset's numbers is another basis.
     custom = dataclasses.replace(basis, preset=None)
     assert custom.identity != basis.identity
@@ -81,6 +78,8 @@ def test_a_provider_preset_is_named_and_stays_unqualified(variant, label):
         ({"max_step_au": -1.0}, "max_step_au"),
         ({"source": " "}, "basis source"),
         ({"preset": "tdcis-argon-v0-0123456789abcdef"}, "provider identity"),
+        # The removed fast variant's identity is no longer one.
+        ({"preset": "tdcis-argon-fast-v1-6743d5c46f54b2f6"}, "provider identity"),
         ({"preset": "hacc-helium-1-v1-28f0eae146b1d665"}, "provider identity"),
         ({"preset": 7}, "provider identity"),
         (

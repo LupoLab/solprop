@@ -1632,7 +1632,9 @@ acceptance. State on 2026-12-08:
     `TDCISBasis` that carries the preset's identity, its atomic step and the
     provider's recorded sensitivities. A run compares the identity and every
     numerical field with the installed preset and refuses a difference.
-    `basis.qualified` stays false.
+    `basis.qualified` stays false. Since 15 December 2026 the provider has one
+    argon preset, and `tdcis_preset()` takes no argument (the limitations
+    below).
   - The second refusal of section 5: the cubic replacement of a whole-atom model
     needs an atomic window and a closure sphere.
   - `tests/driver/test_tdse_tdcis_installed.py`, which is skipped without a
@@ -1883,6 +1885,16 @@ acceptance. State on 2026-12-08:
     current by at most 0.31% a step, on all five fields for the standard preset
     and on four for the fast one; it has not declared either qualified. The
     tests' copy follows this move too.
+  - On 15 December 2026 the provider's maintainer ruled the standard preset
+    qualified for the part of the current that the source keeps, and then had
+    the fast preset removed: on a 10 fs pulse above 10¹⁴ W/cm² it was not to
+    be relied on, and it saved about a quarter of a call's time. Section 3
+    names two provider presets; one remains. Here `tdcis_preset()` takes no
+    argument, `TDCISPreset` and `TDCISBasis` have no `variant`, an identity of
+    the form `tdcis-argon-fast-…` is refused as no preset identity, and a
+    run's record of the preset has no variant. The preset's identity changed
+    with the removal and its numerics did not. This package still records
+    every argon run as unqualified.
   - The controls are one case each, on the small basis, on one backend.
   - With the complement the third harmonic of an 800 nm pulse is 16% larger in
     field than optmat's Kerr term gives (check 5). Section 4.7 compares the
@@ -2044,6 +2056,12 @@ acceptance. State on 2026-12-08:
   Phases 3 and 4. The installed-provider tests, which now compare the limits
   too, pass with a provider at that ruling (223 tests with the argon tests, on
   an Intel Xeon Gold 6240).
+- 2026-12-15: the provider's maintainer had its fast argon preset removed, so
+  the provider has one argon preset, with a new identity and the numerics of
+  the standard one. `tdcis_preset()` loses its argument and the records their
+  `variant`; the tests' copy, the guide and the changelog fragment follow.
+  The installed-provider tests had not been run with that provider when this
+  was written.
 
 ### AI review — 2026-12-06 — Opus 5.5
 

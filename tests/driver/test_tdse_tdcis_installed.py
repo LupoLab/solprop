@@ -5,8 +5,8 @@
 """Exercise the real argon TDCIS provider surface when it is installed.
 
 Skipped unless Pyroraptor is importable. The check runs in a subprocess with one
-OpenMP thread, as the helium one does. It resolves the provider's two argon presets
-through ``tdcis_preset`` and compares them with the records the fake-provider tests
+OpenMP thread, as the helium one does. It resolves the provider's argon preset
+through ``tdcis_preset`` and compares it with the records the fake-provider tests
 use, and it evaluates one call of the tiny argon basis through the binding and again
 directly on the provider, with the rows and the plan the binding asked for, for the
 cubic replacement and for the complement. It qualifies nothing about the atomic
@@ -20,10 +20,9 @@ import sys
 import pytest
 from tests.driver.test_tdse_hacc_installed import _environment, _provider_installed
 from tests.hacc_cases import (
-    ARGON_GAUGE_SENSITIVITY,
     ARGON_MAX_PEAK_INTENSITY,
     ARGON_NUMERICS,
-    ARGON_PRESET_IDENTITIES,
+    ARGON_PRESET_IDENTITY,
     ARGON_RECORDS,
 )
 
@@ -39,11 +38,10 @@ from solprop.nonlinear.tdse import TDSEAtomicWindow, TDSEExecution
 from solprop.translate.tdse import TDSEDescriptor
 from tests.hacc_cases import argon_preset_basis, argon_response, tiny_argon_basis
 
-report = {"presets": {}}
-for variant in ("standard", "fast"):
-    preset = tdse.tdcis_preset(variant)
-    expected = argon_preset_basis(variant)
-    report["presets"][variant] = {
+preset = tdse.tdcis_preset()
+expected = argon_preset_basis()
+report = {
+    "preset": {
         "identity": preset.identity,
         "equal": dataclasses.replace(preset.basis, source=expected.source)
         == expected,
@@ -59,6 +57,7 @@ for variant in ("standard", "fast"):
             preset.gauge_sensitivity,
         ],
     }
+}
 grid = FieldGrid.from_limits(1e-3, 800e-9, (400e-9, 1600e-9), 10e-15)
 basis = tiny_argon_basis()
 t = grid.t_fine
@@ -129,7 +128,7 @@ print(json.dumps(report))
     not _provider_installed(),
     reason="Pyroraptor is not installed",
 )
-def test_installed_provider_serves_argon_presets_and_both_policies_calls():
+def test_installed_provider_serves_the_argon_preset_and_both_policies_calls():
     completed = subprocess.run(
         [sys.executable, "-W", "ignore::UserWarning", "-c", _SCRIPT],
         capture_output=True,
@@ -140,22 +139,20 @@ def test_installed_provider_serves_argon_presets_and_both_policies_calls():
     )
     assert completed.returncode == 0, completed.stderr
     report = json.loads(completed.stdout.strip().splitlines()[-1])
-    presets = report["presets"]
-    for variant, record in presets.items():
-        assert record["identity"] == ARGON_PRESET_IDENTITIES[variant]
-        assert record["equal"] and record["qualified"] is False
-        assert record["step_margin"] == ARGON_NUMERICS[2]
-        assert record["window"] == 90e-15
-        assert record["max_peak_intensity"] == ARGON_MAX_PEAK_INTENSITY[variant]
-        # The provider's own records against the copy the fake-provider tests use.
-        assert record["sensitivities"] == [
-            ARGON_RECORDS["accuracy"],
-            ARGON_RECORDS["remainder_accuracy"],
-            ARGON_RECORDS["box_sensitivity"],
-            ARGON_GAUGE_SENSITIVITY[variant],
-        ]
-    assert presets["standard"]["label"] == "argon TDCIS"
-    assert presets["fast"]["label"] == "argon TDCIS fast"
+    record = report["preset"]
+    assert record["identity"] == ARGON_PRESET_IDENTITY
+    assert record["equal"] and record["qualified"] is False
+    assert record["step_margin"] == ARGON_NUMERICS[2]
+    assert record["window"] == 90e-15
+    assert record["max_peak_intensity"] == ARGON_MAX_PEAK_INTENSITY
+    # The provider's own records against the copy the fake-provider tests use.
+    assert record["sensitivities"] == [
+        ARGON_RECORDS["accuracy"],
+        ARGON_RECORDS["remainder_accuracy"],
+        ARGON_RECORDS["box_sensitivity"],
+        ARGON_RECORDS["gauge_sensitivity"],
+    ]
+    assert record["label"] == "argon TDCIS"
     for name, order in (("cubic", 3), ("complement", 1)):
         record = report[name]
         assert record["warnings"] == ["TDSEUnqualifiedModelWarning"]

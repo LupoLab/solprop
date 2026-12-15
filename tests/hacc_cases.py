@@ -52,37 +52,32 @@ FAST_DELTA = 1.5e-4
 
 PRESET_EDGES_BOHR = (0.0, 0.5, 1.0, 2.0, 4.0, *(4.0 * k for k in range(2, 21)))
 
-ARGON_PRESET_IDENTITIES = {
-    "standard": "tdcis-argon-v1-d1183854202d0e0e",
-    "fast": "tdcis-argon-fast-v1-6743d5c46f54b2f6",
-}
-"""The provider's version-1 argon TDCIS preset identities."""
+ARGON_PRESET_IDENTITY = "tdcis-argon-v1-c5f5364e1bf41f42"
+"""The provider's version-1 argon TDCIS preset identity."""
 
-ARGON_ANGULAR_ORDER = {"standard": 30, "fast": 20}
-"""Each argon variant's largest angular momentum, the one field they differ in."""
+ARGON_ANGULAR_ORDER = 30
+"""The argon preset's largest angular momentum."""
 
 ARGON_NUMERICS = (125.0, 0.02045, 0.9)
-"""Both argon variants' cut (hartree), RK4 step ceiling (au) and step margin."""
+"""The argon preset's cut (hartree), RK4 step ceiling (au) and step margin."""
 
 ARGON_EDGES_BOHR = (
     0.0,
     *(2.0**k for k in range(-5, 3)),
     *(4.0 * k for k in range(2, 21)),
 )
-"""The argon presets' axis: eight short elements at the core, then 4 bohr each."""
+"""The argon preset's axis: eight short elements at the core, then 4 bohr each."""
 
 ARGON_RECORDS = {
     "accuracy": 0.0128,
     "remainder_accuracy": 0.0046,
     "box_sensitivity": 0.0123,
+    "gauge_sensitivity": 6.9e-5,
 }
-"""The argon presets' recorded sensitivities that the two variants share."""
+"""The argon preset's recorded sensitivities."""
 
-ARGON_GAUGE_SENSITIVITY = {"standard": 6.9e-5, "fast": 7.1e-5}
-"""Each argon variant's recorded change across one rung of the gauge radius."""
-
-ARGON_MAX_PEAK_INTENSITY = {"standard": 2.0e18, "fast": 1.0e18}
-"""Each argon variant's largest covered envelope intensity in W/m^2."""
+ARGON_MAX_PEAK_INTENSITY = 2.0e18
+"""The largest envelope intensity of the argon preset's qualification, in W/m^2."""
 
 
 def tiny_basis(**changes: object) -> HaccBasis:
@@ -153,13 +148,8 @@ def preset_basis(ions: int = 1, variant: str = "standard") -> HaccBasis:
     )
 
 
-def argon_preset_basis(variant: str = "standard") -> TDCISBasis:
+def argon_preset_basis() -> TDCISBasis:
     """Return a record equal to the provider's argon TDCIS preset at version 1.
-
-    Parameters
-    ----------
-    variant : {'standard', 'fast'}
-        The provider's numerics variant.
 
     Returns
     -------
@@ -170,7 +160,7 @@ def argon_preset_basis(variant: str = "standard") -> TDCISBasis:
         "experimental_holes",
         tuple(x * A0 for x in ARGON_EDGES_BOHR),
         (6,) * 8 + (10,) * (len(ARGON_EDGES_BOHR) - 9),
-        ARGON_ANGULAR_ORDER[variant],
+        ARGON_ANGULAR_ORDER,
         80.0 * A0,
         0.15,
         16,
@@ -179,7 +169,7 @@ def argon_preset_basis(variant: str = "standard") -> TDCISBasis:
         ARGON_NUMERICS[0] * AU_ENERGY,
         ARGON_NUMERICS[1],
         source="provider preset evidence (contract test copy)",
-        preset=ARGON_PRESET_IDENTITIES[variant],
+        preset=ARGON_PRESET_IDENTITY,
     )
 
 
@@ -854,15 +844,15 @@ class FakeHacc:
             setattr(preset, name, value)
         return preset
 
-    def argon_preset(self, variant="standard"):
-        self.fake.variant_requests.append(variant)
-        record = argon_preset_basis(variant)
+    def argon_preset(self):
+        self.fake.argon_preset_calls += 1
+        record = argon_preset_basis()
         atom, native, gauge = fake_objects(record)
         preset = FakePreset(
             name="argon TDCIS",
-            variant=variant,
+            variant="",
             step_margin=ARGON_NUMERICS[2],
-            identity=ARGON_PRESET_IDENTITIES[variant],
+            identity=ARGON_PRESET_IDENTITY,
             atom=atom,
             basis=native,
             gauge=gauge,
@@ -870,8 +860,8 @@ class FakeHacc:
             max_step_au=record.max_step_au,
             accuracy=ARGON_RECORDS["accuracy"],
             box_sensitivity=ARGON_RECORDS["box_sensitivity"],
-            gauge_sensitivity=ARGON_GAUGE_SENSITIVITY[variant],
-            max_peak_intensity=ARGON_MAX_PEAK_INTENSITY[variant],
+            gauge_sensitivity=ARGON_RECORDS["gauge_sensitivity"],
+            max_peak_intensity=ARGON_MAX_PEAK_INTENSITY,
             wavelength=800e-9,
             window=90e-15,
             inner_nodes=212,
@@ -880,6 +870,8 @@ class FakeHacc:
             fake=self.fake,
             remainder_accuracy=ARGON_RECORDS["remainder_accuracy"],
         )
+        # The provider's argon preset has no variant: reading one must fail.
+        del preset.variant
         for name, value in self.fake.preset_changes.items():
             setattr(preset, name, value)
         return preset
@@ -919,6 +911,7 @@ class FakeHaccProvider:
     plan_arguments: list = field(default_factory=list)
     preset_requests: list = field(default_factory=list)
     variant_requests: list = field(default_factory=list)
+    argon_preset_calls: int = 0
     work_done: int = 0
 
     DrivenError = FakeDrivenError

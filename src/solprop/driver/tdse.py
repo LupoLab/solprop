@@ -43,7 +43,12 @@ from jaxtyping import Float
 from solprop import exceptions
 from solprop._process import allowed_cpus, thread_budget
 from solprop.constants import AU_TIME, EPS0, C
-from solprop.driver._pyroraptor import _PRESET_FIELDS, _admit_memory, check_info
+from solprop.driver._pyroraptor import (
+    _HACC_PRESET_FIELDS,
+    _TDCIS_PRESET_FIELDS,
+    _admit_memory,
+    check_info,
+)
 from solprop.driver._source_worker import (
     CONTROL_LIMIT,
     Record,
@@ -119,8 +124,10 @@ _ARCHIVE_ROLES: dict[str, str] = {
 # presets' below-threshold bound, to 1.6 um, the band the 800 nm qualifying drive and
 # run_short's grid occupy (SEP 20 section 5.1). Not an independent qualification.
 _PRESET_WAVELENGTH_RANGE = (62e-9, 1.6e-6)
-# The preset records a run's provenance carries (the provider's evidence apart).
-_PRESET_RECORD = tuple(name for name in _PRESET_FIELDS if name != "source")
+# The preset records a run's provenance carries (the provider's evidence apart). The
+# argon preset has no variant and adds the remainder's sensitivity.
+_HACC_PRESET_RECORD = tuple(name for name in _HACC_PRESET_FIELDS if name != "source")
+_TDCIS_PRESET_RECORD = tuple(name for name in _TDCIS_PRESET_FIELDS if name != "source")
 
 
 @runtime_checkable
@@ -483,20 +490,18 @@ def hacc_preset(ions: Literal[1, 2], variant: _HaccVariant = "standard") -> Hacc
 
 @dataclass(frozen=True)
 class TDCISPreset:
-    """Hold one of the provider's argon TDCIS presets as solprop records.
+    """Hold the provider's argon TDCIS preset as solprop records.
 
-    Research status: the numbers state how far the model's current moved across
-    single rungs of its numerical parameters on one field. They are not a
-    qualification and say nothing about how well TDCIS describes the atom.
+    The provider qualifies the preset for the nonlinear part of the current in a
+    propagation's band; that status is not carried here. The numbers below state how
+    far the model's current moved across single rungs of its numerical parameters on
+    one field. They are not that qualification and say nothing about how well TDCIS
+    describes the atom.
 
     Attributes
     ----------
     basis : TDCISBasis
         Frozen copy of the preset's model and basis, with its provider identity.
-    variant : {'standard', 'fast'}
-        The provider's variant, each with its own identity: ``'standard'`` or
-        ``'fast'``, which has a lower angular limit on the same axis, gauge, cut
-        and step and costs less per call.
     step_margin : float
         The step ceiling over the RK4 stability limit at the preset's cut.
     max_atomic_step : float
@@ -529,7 +534,6 @@ class TDCISPreset:
     """
 
     basis: TDCISBasis
-    variant: _HaccVariant
     step_margin: float
     max_atomic_step: float
     accuracy: float
@@ -544,14 +548,10 @@ class TDCISPreset:
     source: str
 
 
-def tdcis_preset(variant: _HaccVariant = "standard") -> TDCISPreset:
-    """Resolve one of the provider's research argon TDCIS presets.
+def tdcis_preset() -> TDCISPreset:
+    """Resolve the provider's argon TDCIS preset.
 
-    Parameters
-    ----------
-    variant : {'standard', 'fast'}, optional
-        The provider's variant (``hacc.argon_preset(variant)``). ``'fast'`` has a
-        lower angular limit on the same axis, absorber, gauge, cut and step.
+    The provider has one argon preset (``hacc.argon_preset()``), without variants.
 
     Returns
     -------
@@ -563,23 +563,18 @@ def tdcis_preset(variant: _HaccVariant = "standard") -> TDCISPreset:
 
     Raises
     ------
-    MaterialError
-        If ``variant`` is not ``'standard'`` or ``'fast'``.
     BackendError
         If the optional provider is missing, has no haCC surface or no argon
-        preset, or its preset is not a valid record or its variant disagrees with
-        the request.
+        preset, or its preset is not a valid record.
 
     Examples
     --------
     >>> from solprop.driver.tdse import tdcis_preset
-    >>> preset = tdcis_preset("fast")  # doctest: +SKIP
+    >>> preset = tdcis_preset()  # doctest: +SKIP
     >>> preset.basis.label, preset.basis.qualified  # doctest: +SKIP
-    ('argon TDCIS fast', False)
+    ('argon TDCIS', False)
     """
-    if not isinstance(variant, str) or variant not in ("standard", "fast"):
-        raise MaterialError("tdcis_preset needs variant='standard' or variant='fast'")
-    reply, revision = _query("tdcis_preset", {"variant": variant})
+    reply, revision = _query("tdcis_preset", {})
     preset = cast("Mapping[str, Any]", reply["preset"])
     source = f"pyroraptor@{revision}: {preset['source']}"
     try:
@@ -592,14 +587,8 @@ def tdcis_preset(variant: _HaccVariant = "standard") -> TDCISPreset:
         raise BackendError(
             f"the provider's argon preset is not a valid record: {error}"
         ) from error
-    if preset["variant"] != variant or basis.variant != variant:
-        raise BackendError(
-            f"the provider returned the {preset['variant']!r} argon preset "
-            f"{preset['identity']!r} for the {variant!r} variant"
-        )
     return TDCISPreset(
         basis=basis,
-        variant=variant,
         step_margin=float(preset["step_margin"]),
         max_atomic_step=basis.max_step_au * AU_TIME,
         accuracy=float(preset["accuracy"]),
@@ -1019,7 +1008,7 @@ class _HaccView:
     closure_known : bool or None
         Whether the plans carry the escaped-electron closure; None until known.
     preset : mapping or None
-        The verified preset's records (its identity, variant, accuracy and domain), or
+        The verified preset's records (its identity, accuracy and domain), or
         None for a custom basis.
     neutral_cache : mapping or None
         The provider's setup-cache record of the helium neutral the latest worker
@@ -1096,9 +1085,10 @@ class _HaccView:
           setup-cache record (the kernel's is in each plan record's ``kernel_cache``).
         """
         preset = self.preset
-        # An argon preset also records the remainder's sensitivity.
-        names = _PRESET_RECORD + (
-            ("remainder_accuracy",) if isinstance(self.basis, TDCISBasis) else ()
+        names = (
+            _TDCIS_PRESET_RECORD
+            if isinstance(self.basis, TDCISBasis)
+            else _HACC_PRESET_RECORD
         )
         return {
             "label": self.basis.label,

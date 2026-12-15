@@ -307,32 +307,28 @@ necessarily bit for bit (Pyroraptor's haCC guide, "Caching the setup").
 :class: warning
 
 Argon TDCIS is at an earlier stage than the helium models. Here an argon basis is
-unqualified whether it names a preset or not, and a run warns of it. The provider has
-gone further for one preset. It tested its first presets on five fields and they did
-not pass, then moved them to a gauge radius of 16 bohr and split them by the largest
-angular momentum, 30 for the standard preset and 20 for the fast one:
+unqualified whether it names the provider's preset or not, and a run warns of it.
+The provider has gone further. It has one argon preset: a gauge radius of 16 bohr
+and a largest angular momentum of 30.
 
-- **The standard preset is qualified by the provider** for the part of the current
-  that the source keeps under the complement policy, between 0.4 and 10.9 eV: 800 nm
-  drives like its five fields up to 2 × 10¹⁴ W/cm², a drive band that ends at
-  9.96 eV, and an atomic window of at most 90 fs. A level with every numerical
-  parameter refined is 0.12% to 0.34% from it. On a 10 fs pulse at 2 × 10¹⁴ W/cm²
-  the part above 6 eV is 1.6% to 3.7% from that level.
-- **The fast preset has research status.** It agrees with the standard one within
-  0.06% on two compressed fields, a measured input pulse of 9 fs and a weak 10 fs
-  pulse. On a 10 fs pulse it is 0.9%, 2.4% and 4.6% away at 1.0, 1.3 and
-  1.6 × 10¹⁴ W/cm², and far more above 6 eV. It has no record for a pulse of a few
-  femtoseconds above 10¹⁴ W/cm², which a pulse passes on its way to compression.
-- **Use the standard preset for a propagation.** The fast one saves about a quarter
-  of a call's time, which is small beside what it leaves unknown.
+- **The preset is qualified by the provider** for the part of the current that the
+  source keeps under the complement policy, between 0.4 and 10.9 eV: 800 nm drives
+  like its five test fields up to 2 × 10¹⁴ W/cm², a drive band that ends at 9.96 eV,
+  and an atomic window of at most 90 fs. A level with every numerical parameter
+  refined is 0.12% to 0.34% from it. On a 10 fs pulse at 2 × 10¹⁴ W/cm² the part
+  above 6 eV is 1.6% to 3.7% from that level.
+- **There is no fast preset.** The provider had one, with a largest angular momentum
+  of 20 and about a quarter less time per call, and removed it: on a 10 fs pulse it
+  was 0.9%, 2.4% and 4.6% from this preset at 1.0, 1.3 and 1.6 × 10¹⁴ W/cm², and far
+  more above 6 eV.
 
 The provider's qualification is of the atom's numerics for that one quantity. It
 says nothing of how well TDCIS describes argon, and this package's own checks of the
 route in a propagation are not complete. Treat a result as a model study.
 
-The route needs a Pyroraptor that has those presets and reports its closure as
+The route needs a Pyroraptor that has that preset and reports its closure as
 `total_current_closed`. No release has them yet: the provider is built from source,
-at or after the change that split the presets. A provider from before the flag had
+at or after the change that left one argon preset. A provider from before the flag had
 that name is refused with a message that names it, for helium haCC runs as well.
 ```
 
@@ -448,19 +444,17 @@ The response goes to the capillary entry point as for helium, with an argon fill
 `TDSEExecution(hacc_cache=...)` is refused for it. The archive, the call budget, the
 window and the resume rules are those of haCC.
 
-With the provider installed, {func}`~solprop.driver.tdse.tdcis_preset` returns one of
-the provider's two argon presets, `tdcis_preset()` or `tdcis_preset("fast")` (a
-lower angular limit, about 1.3 times cheaper per call), as a
-`TDCISBasis` that carries the preset's identity, with its atomic step and the
-provider's recorded sensitivities. A run with such a basis compares the identity and
-every numerical field with the installed provider's preset and refuses a difference,
-naming both identities: a provider that has changed a preset gives it a new identity,
-so the record is made again. The recorded sensitivities are single changes of each
-numerical parameter on one field. This package does not yet carry the provider's
-status of a preset: `basis.qualified` is false for both, and the run gives the
-`TDSEUnqualifiedModelWarning` of a custom basis and flags a drive beyond the preset's
-intensity limit (2 × 10¹⁴ W/cm² for the standard preset, 10¹⁴ for the fast one) with
-a `TDSEDomainWarning`.
+With the provider installed, {func}`~solprop.driver.tdse.tdcis_preset` returns the
+provider's argon preset as a `TDCISBasis` that carries the preset's identity, with
+its atomic step and the provider's recorded sensitivities. A run with such a basis
+compares the identity and every numerical field with the installed provider's preset
+and refuses a difference, naming both identities: a provider that has changed its
+preset gives it a new identity, so the record is made again. The recorded
+sensitivities are single changes of each numerical parameter on one field. This
+package does not yet carry the provider's status of the preset: `basis.qualified` is
+false, and the run gives the `TDSEUnqualifiedModelWarning` of a custom basis and
+flags a drive beyond the preset's intensity limit (2 × 10¹⁴ W/cm²) with a
+`TDSEDomainWarning`.
 
 ### The grid and the model's first line
 
@@ -624,7 +618,7 @@ whether set or not, in the version-6 descriptor layout, as the drive band is: a 
 run started by an earlier version is not resumed by this one.
 
 ```python
-# 0.4682 is the ratio of the provider's argon presets at 800 nm. This small basis has
+# 0.4682 is the ratio of the provider's argon preset at 800 nm. This small basis has
 # its own, which was not measured.
 complement = dataclasses.replace(
     argon_response, kerr_model="optmat_complement", cubic_ratio=0.4682
@@ -632,9 +626,9 @@ complement = dataclasses.replace(
 assert complement.cubic_ratio == 0.4682 and argon_response.cubic_ratio is None
 ```
 
-Measured on single atoms, for the provider's argon presets: $r=0.4682$ at 800 nm
-(588.8 of optmat's 1257.7 atomic units). The two presets, and angular limits of
-$l\le 4$ and $l\le 14$ for the active electron, agree to four figures. At other
+Measured on single atoms, for the provider's argon preset: $r=0.4682$ at 800 nm
+(588.8 of optmat's 1257.7 atomic units). Angular limits of $l\le 4$, $l\le 14$,
+$l\le 20$ and the preset's $l\le 30$ for the active electron agree to four figures. At other
 frequencies the sum of the model's third order and the constant is compared with the
 fit of Shelton and Rice to measured second-harmonic coefficients (Chem. Rev. 94, 3
 (1994), [doi:10.1021/cr00025a001](https://doi.org/10.1021/cr00025a001), Table VII),
@@ -663,7 +657,7 @@ optmat's constant (14% more) and the fit to measurements has 1484. The larger
 third harmonic is the model's dispersion of the third order, which this policy is
 meant to keep. No longer propagation with this policy is reported.
 
-The ratio above belongs to those presets and to a reference wavelength of 800 nm,
+The ratio above belongs to that preset and to a reference wavelength of 800 nm,
 and solprop checks neither. A consistency diagnostic that measures $r$ and compares
 it with the declared number is planned and not implemented.
 
@@ -759,8 +753,8 @@ against an exact solution.
   exterior scaling are unqualified.
 - **The optical band** reaches 120 nm (SAE) or 90 nm (haCC) numerically; that is not a
   claim of validated ultraviolet accuracy.
-- **Argon TDCIS** is unqualified here, with a custom basis or with one of the
-  provider's presets: a total current that changes by about 1% between box radii of
+- **Argon TDCIS** is unqualified here, with a custom basis or with the provider's
+  preset: a total current that changes by about 1% between box radii of
   80 and 120 bohr, singlet configurations without spin-orbit coupling, and a static
   polarisability 18% above argon's. With the cubic
   replacement its source is not the model's response for drive content within about

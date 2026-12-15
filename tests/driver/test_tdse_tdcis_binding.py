@@ -10,7 +10,6 @@ polynomials of the drive, so every array comparison here is bitwise.
 """
 
 import dataclasses
-import inspect
 import json
 import warnings
 from types import SimpleNamespace
@@ -21,7 +20,7 @@ import pytest
 from numpy.testing import assert_array_equal
 from tests import hacc_cases
 from tests.hacc_cases import (
-    ARGON_PRESET_IDENTITIES,
+    ARGON_PRESET_IDENTITY,
     FakeArgon,
     FakeBuild,
     FakeHelium,
@@ -367,15 +366,14 @@ def test_the_standalone_check_compares_with_optmat_argon(fake, tmp_path):
 # --- the provider's presets by name ------------------------------------------------
 
 
-@pytest.mark.parametrize("variant", ["standard", "fast"])
-def test_a_preset_is_verified_against_the_provider_and_warns_unqualified(fake, variant):
-    basis = argon_preset_basis(variant)
+def test_the_preset_is_verified_against_the_provider_and_warns_unqualified(fake):
+    basis = argon_preset_basis()
     with pytest.warns(TDSEUnqualifiedModelWarning, match="recorded as unqualified"):
         binding = tdse.prepare_binding(
             _descriptor(basis), TDSEExecution(max_batch_rows=2), 3
         )
-    # The binding asks for the record's own variant and prepares the preset's model.
-    assert fake.variant_requests == [variant]
+    # The binding asks for the provider's preset once and prepares its model.
+    assert fake.argon_preset_calls == 1
     assert fake.prepared[0][0] == FakeArgon("experimental_holes")
     assert {arguments["max_step_au"] for arguments in fake.plan_arguments} == {
         basis.max_step_au
@@ -387,8 +385,10 @@ def test_a_preset_is_verified_against_the_provider_and_warns_unqualified(fake, v
         False,
         True,
     )
-    assert record["preset_record"]["identity"] == ARGON_PRESET_IDENTITIES[variant]
+    assert record["preset_record"]["identity"] == ARGON_PRESET_IDENTITY
     assert record["preset_record"]["window"] == 90e-15
+    # The argon preset has no variant, and its record none.
+    assert "variant" not in record["preset_record"]
     # The remainder's sensitivity belongs to the cubic replacement's record.
     assert record["preset_record"]["remainder_accuracy"] == 0.0046
     binding.close()
@@ -396,13 +396,13 @@ def test_a_preset_is_verified_against_the_provider_and_warns_unqualified(fake, v
 
 def test_a_preset_record_is_refused_by_a_provider_with_another_preset(fake):
     # A moved preset has a new identity: the refusal names it and the record's.
-    fake.preset_changes = {"identity": ARGON_PRESET_IDENTITIES["standard"]}
+    fake.preset_changes = {"identity": "tdcis-argon-v1-0123456789abcdef"}
     message = (
-        "argon TDCIS preset is 'tdcis-argon-v1-d1183854202d0e0e', not the "
-        "expected 'tdcis-argon-fast-v1-6743d5c46f54b2f6'"
+        "argon TDCIS preset is 'tdcis-argon-v1-0123456789abcdef', not the "
+        "expected 'tdcis-argon-v1-c5f5364e1bf41f42'"
     )
     with pytest.raises(BackendError, match=message):
-        _bind(_descriptor(argon_preset_basis("fast")))
+        _bind(_descriptor(argon_preset_basis()))
     fake.preset_changes = {}
     moved = dataclasses.replace(argon_preset_basis(), angular_order=40)
     with pytest.raises(BackendError, match="does not reproduce the record's fields"):
@@ -429,32 +429,26 @@ def test_a_provider_without_argon_presets_is_refused(fake, monkeypatch):
     assert fake.prepared == []
 
 
-@pytest.mark.parametrize("variant", ["standard", "fast"])
-def test_tdcis_preset_returns_si_records_of_a_research_preset(fake, variant):
-    preset = (
-        tdse.tdcis_preset() if variant == "standard" else tdse.tdcis_preset(variant)
-    )
-    expected = argon_preset_basis(variant)
-    assert fake.variant_requests == [variant]
+def test_tdcis_preset_returns_si_records_of_the_provider_preset(fake):
+    preset = tdse.tdcis_preset()
+    expected = argon_preset_basis()
+    assert fake.argon_preset_calls == 1
     assert preset.basis.preset == preset.identity == expected.preset
     assert dataclasses.replace(preset.basis, source=expected.source) == expected
     assert preset.basis.source.startswith(f"pyroraptor@{fake.build.source_revision}: ")
     assert preset.source == preset.basis.source
-    assert preset.variant == preset.basis.variant == variant
-    # The variants differ in the angular limit alone.
-    assert preset.basis.angular_order == (30 if variant == "standard" else 20)
+    assert not hasattr(preset, "variant") and not hasattr(preset.basis, "variant")
+    assert preset.basis.angular_order == 30
     assert (preset.step_margin, preset.basis.max_step_au) == (0.9, 0.02045)
     assert preset.max_atomic_step == expected.max_step_au * hacc_cases.AU_TIME
     assert (preset.accuracy, preset.box_sensitivity, preset.gauge_sensitivity) == (
         0.0128,
         0.0123,
-        6.9e-5 if variant == "standard" else 7.1e-5,
+        6.9e-5,
     )
     assert preset.remainder_accuracy == 0.0046
-    # The provider's limit: its qualification's for the standard preset, and the
-    # highest intensity at which the fast one agreed with it on a 10 fs pulse.
-    limit = 2.0e18 if variant == "standard" else 1.0e18
-    assert (preset.max_peak_intensity, preset.wavelength) == (limit, 800e-9)
+    # The provider's limit is that of its qualification.
+    assert (preset.max_peak_intensity, preset.wavelength) == (2.0e18, 800e-9)
     assert preset.window == 90e-15 and preset.device_admissible is True
     assert fake.prepared == []
     # The record admits the preset's own response and is not qualified by its name.
@@ -463,19 +457,12 @@ def test_tdcis_preset_returns_si_records_of_a_research_preset(fake, variant):
     assert response.basis.qualified is False
 
 
-@pytest.mark.parametrize("variant", ["slow", "Fast", "", 1, None])
-def test_tdcis_preset_refuses_other_variants_before_the_provider(fake, variant):
-    with pytest.raises(MaterialError, match="variant"):
-        inspect.unwrap(tdse.tdcis_preset)(variant)
-    assert fake.variant_requests == []
-
-
 @pytest.mark.parametrize(
     ("change", "message"),
     [
-        ({"variant": "standard"}, "returned the 'standard' argon preset"),
-        ({"identity": ARGON_PRESET_IDENTITIES["standard"]}, "for the 'fast' variant"),
-        ({"identity": "tdcis-argon-fast-v0-0123"}, "is not a valid record"),
+        # An identity of the removed fast variant, or a malformed one, is no record.
+        ({"identity": "tdcis-argon-fast-v1-6743d5c46f54b2f6"}, "is not a valid record"),
+        ({"identity": "tdcis-argon-v0-0123"}, "is not a valid record"),
         ({"atom": FakeHelium()}, "atom is not hacc.Argon"),
         ({"gauge": FakeVelocityGauge()}, "a particle limit and a mixed gauge"),
     ],
@@ -483,14 +470,14 @@ def test_tdcis_preset_refuses_other_variants_before_the_provider(fake, variant):
 def test_tdcis_preset_refuses_a_provider_serving_another_preset(fake, change, message):
     fake.preset_changes = change
     with pytest.raises(BackendError, match=message):
-        tdse.tdcis_preset("fast")
+        tdse.tdcis_preset()
 
 
 def test_the_consistency_record_of_an_argon_preset_cites_no_helium_evidence(fake):
     result = tdse_consistency.check_consistency(
-        argon_response(argon_preset_basis("fast")),
+        argon_response(argon_preset_basis()),
         TDSEExecution(max_atomic_calls=1),
         reference_wavelength=800e-9,
     )
-    assert result.model == "argon TDCIS fast"
+    assert result.model == "argon TDCIS"
     assert result.cubic_evidence is None
