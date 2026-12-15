@@ -8,33 +8,36 @@
 march with ``numpy_ref``'s; these tests hold what that comparison stands on, with
 ``numpy_ref`` alone: every row builds a valid problem with the features it claims and
 keeps the catalogue's variants, every rung runs on the reference and switching the
-row's term off moves it by more than ``parity_ladder.DETECTION`` of its bound, and the
-reference's step is RK4IP as written out here from the march's specification (SEP 24
-section 4.3): four passes, ``P = Q = exp(h D / 2)``. The Runge-Kutta rows' bounds,
-which share ``crystal_rows.field_bound`` with these, are the ones they were before
-the evaluation count became an argument, to the bit.
+row's term off moves it by more than ``parity_ladder.DETECTION`` of its bound, the
+statistics rows ask all twenty crystal statistics, and the reference's march is RK4IP
+as written out from the march's specification (SEP 24 section 4.3) in
+``backends/crystal_low_storage_faults.py``, which each of a low-storage march's faults
+moves by more than ``DETECTION`` bounds. The Runge-Kutta rows' bounds, which share
+``crystal_rows.field_bound`` with these, are the ones they were before the evaluation
+count became an argument, to the bit.
 """
 
 import dataclasses
+import math
 from functools import partial
 
 import numpy as np
 import pytest
 
 import parity_ladder
+from backends import crystal_low_storage_faults as faults
 from backends import crystal_low_storage_rows as low_storage
 from backends import crystal_remaining_rows, crystal_rows
 from backends import crystal_statistics_rows as statistics_rows
 from backends.crystal_cases import COLLAR_CARTESIAN, VARIANT_CARTESIAN, with_node_rate
-from builders import load_reference
 from parity_ladder import DETECTION, Built, Row
-from solprop.backends.low_storage import schedule_key, table_steps
+from solprop.backends.low_storage import table_steps
 from solprop.backends.numpy_ref import NumpyRefBackend
 from solprop.exceptions import TranslationError
 from solprop.stats import default_spec
-from solprop.stepper.low_storage import LOW_STORAGE_REAL_INTERVAL
+from solprop.stats.catalogue import CRYSTAL_STATISTICS
+from solprop.stepper.low_storage import LOW_STORAGE_REAL_INTERVAL, LowStorageRungeKutta
 from solprop.translate.problem import PropagationProblem
-from solprop.translate.routes import crystal_tables_of
 
 
 def _param(row: Row):
@@ -42,9 +45,53 @@ def _param(row: Row):
     return pytest.param(row, id=row.id, marks=marks)
 
 
-ROWS = [_param(row) for row in low_storage.low_storage_rows()]
+VARIANT_ROWS = low_storage.low_storage_rows()
+TWINS = low_storage.low_storage_statistics_rows()
+ROWS = [_param(row) for row in (*VARIANT_ROWS, *TWINS)]
+BY_ID = {row.id: row for row in (*VARIANT_ROWS, *TWINS)}
+
+
+def _holds(row: Row, built: Built) -> bool:
+    """Return whether the row's premises hold on its build."""
+    premises = row.expect[""]
+    assert callable(premises)
+    return bool(premises(built))
+
+
+PHASE_SLACK = 1e-12
+"""How far, rad, the launch's branch phase difference may be from the case's."""
 
 # --- the rows -------------------------------------------------------------------------
+
+
+def _steps(built: Built) -> int:
+    schedule = built.run_request.stepper.schedule
+    assert schedule is not None
+    return len(schedule.steps)
+
+
+def _variant_premises(row: Row, built: Built) -> None:
+    """Assert a variant row keeps the catalogue's variant: no power of two on the
+    plane, a chunk of seven that leaves a remainder off the plane wave, the launch's
+    branch phases (``PHASES``, or an absorber's launch's own 0 and 0.4 rad)."""
+    case = low_storage.case_of(row)
+    n_x, n_y = crystal_rows.transverse_shape(built.problem)
+    assert built.grid.n_to == case.oversampling * built.grid.n_t
+    assert case.oversampling in (2, 4)
+    if case.kind == "cartesian":
+        assert (n_x, n_y) == ((20, 22) if case.collar else (9, 12))
+        assert (n_x * n_y) & (n_x * n_y - 1) != 0
+    if case.kind == "plane_wave":
+        assert built.options is None
+    else:
+        assert built.options is not None
+        assert built.options.node_chunk == crystal_rows.NODE_CHUNK
+        assert (n_x * n_y) % crystal_rows.NODE_CHUNK != 0
+    if not case.cutoff:
+        phases = (0.0, 0.4) if case.absorbing else crystal_rows.PHASES
+        launch = np.asarray(built.problem.initial.field0)
+        apart = float(np.angle(np.vdot(launch[:, 0], launch[:, 1])))
+        assert abs(apart - (phases[1] - phases[0])) < PHASE_SLACK, apart
 
 
 @pytest.mark.parametrize("row", ROWS)
@@ -63,44 +110,23 @@ def test_a_low_storage_row_builds_a_valid_problem_with_the_features_it_claims(
         bound = bound_of(built)
         assert 0 < bound < 1e-10, f"{rung}: bound {bound:.3e}"
     # Four evaluations a step, where the Runge-Kutta rows count seven.
-    steps = len(low_storage.case_of(row).step_lengths)
+    steps = _steps(built)
     assert row.rungs["steps"](built) == crystal_rows.field_bound(steps, built, 4)
     assert row.rungs["steps"](built) < crystal_rows.field_bound(steps, built)
+    if row in VARIANT_ROWS:
+        _variant_premises(row, built)
 
 
-@pytest.mark.medium
-def test_the_low_storage_rows_keep_the_catalogue_s_variants():
-    """No power of two, no zero phase, a chunk that leaves a remainder, both
-    oversamplings: what would hide a lost scale, a conjugated flow or a lost chunk.
-
-    The plane's rows are the 9 x 12 variant or, with the node collar, the catalogue's
-    20 x 22 collar plane; the launch's branches at ``PHASES`` wherever the variant's
-    launch takes phases (an absorber's launch has its own, 0 and 0.4 rad); node chunks
-    of seven off the plane wave; ``n_to / n_t`` of 2 and 4 on every kind and absorber.
-    """
+def test_the_low_storage_rows_cover_every_kind_absorber_and_oversampling():
+    """The catalogue's constants the rows stand on, and a row for each kind, absorber
+    family and ``n_to / n_t`` of 2 and 4 (the collar off the plane wave)."""
     assert crystal_rows.PHASES == (0.3, -1.1)
     assert crystal_rows.NODE_CHUNK == 7
     assert (VARIANT_CARTESIAN.n_x, VARIANT_CARTESIAN.n_y) == (9, 12)
     assert (COLLAR_CARTESIAN.n_x, COLLAR_CARTESIAN.n_y) == (20, 22)
     seen: set[tuple[str, str, int]] = set()
-    for row in low_storage.low_storage_rows():
+    for row in VARIANT_ROWS:
         case = low_storage.case_of(row)
-        built = row.build()
-        n_x, n_y = crystal_rows.transverse_shape(built.problem)
-        assert built.grid.n_to == case.oversampling * built.grid.n_t
-        assert case.oversampling in (2, 4)
-        if case.kind == "cartesian":
-            expected = (20, 22) if case.collar else (9, 12)
-            assert (n_x, n_y) == expected, row.id
-            assert (n_x * n_y) & (n_x * n_y - 1) != 0, row.id
-        if case.kind == "plane_wave":
-            assert built.options is None, row.id
-        else:
-            assert built.options is not None, row.id
-            assert built.options.node_chunk == 7, row.id
-            assert (n_x * n_y) % 7 != 0, row.id
-        if not case.absorbing:
-            assert case.phases == (0.3, -1.1), row.id
         family = (
             "collar"
             if case.collar
@@ -122,8 +148,10 @@ def test_the_low_storage_rows_keep_the_catalogue_s_variants():
 @pytest.mark.parametrize("row", ROWS)
 def test_every_rung_runs_on_the_reference_and_the_term_moves_it(row: Row):
     """Each rung's reference is finite and non-zero, and switching the row's term off
-    moves it by more than ``DETECTION`` of the rung's bound. The run rung saves five
-    planes with the default statistics, each of whose bounds is positive."""
+    moves it by more than ``DETECTION`` of the rung's bound where the rung is guarded.
+    The run rung saves five planes (and a driver's the launch's) with the row's
+    statistics, each of whose bounds is
+    positive; only the cutoff row leaves ``mask_shares`` out of the defaults."""
     built = row.build()
     off = dataclasses.replace(built, problem=row.switch_off(built.problem))
     for rung, bound_of in row.rungs.items():
@@ -131,6 +159,8 @@ def test_every_rung_runs_on_the_reference_and_the_term_moves_it(row: Row):
         reference = parity_ladder._field(parity_ladder.reference(built, rung, row))
         assert np.all(np.isfinite(reference)), f"{rung}: the reference is not finite"
         assert np.max(np.abs(reference)) > 0, f"{rung}: the reference is zero"
+        if rung in row.unguarded:
+            continue
         moved = parity_ladder._field(parity_ladder.reference(off, rung, row))
         guard = parity_ladder._share(moved, reference, row.metric) / bound
         assert guard > DETECTION, (
@@ -138,22 +168,70 @@ def test_every_rung_runs_on_the_reference_and_the_term_moves_it(row: Row):
             f"bounds, not more than {DETECTION:g}"
         )
     run = parity_ladder.reference(built, "run", row)
-    assert run.field.shape[0] == len(low_storage.RUN_EDGES) + 1
-    names = set(low_storage.run_statistics(low_storage.case_of(row)).names)
+    # The driver's output keeps the launch's plane before the five it was asked for.
+    launch = 0 if built.simulation is None else 1
+    assert run.field.shape[0] == launch + len(low_storage.RUN_EDGES) + 1
+    names = set(built.run_request.observation.stats.names)
     assert set(run.statistics) == names
-    assert names >= set(default_spec("crystal").names) - {"mask_shares"}
+    if row in VARIANT_ROWS:
+        dropped = set(default_spec("crystal").names) - names
+        assert dropped == (
+            {"mask_shares"} if low_storage.case_of(row).cutoff else set()
+        )
     bound = row.rungs["run"](built)
     for name in run.statistics:
         rule = low_storage.low_storage_rule(built, name, bound)
         assert rule.absolute and 0.0 < rule.bound < np.inf, f"{name}: {rule}"
 
 
+def test_the_statistics_twins_ask_all_twenty_statistics():
+    """The two driver twins ask eleven and nine statistics, as the Runge-Kutta rows
+    split them, and all twenty crystal statistics between them; the off-mask twin
+    asks ``energy`` and ``mask_shares``."""
+    line, remaining, off_mask = (
+        BY_ID[f"crystal low-storage {name}"]
+        for name in (
+            "line driver statistics",
+            "line driver remaining statistics",
+            "off-mask line mask statistics",
+        )
+    )
+    asked = [low_storage.case_of_twin(row).stats for row in (line, remaining)]
+    assert asked[0] == statistics_rows.COMPARED_STATISTICS
+    assert asked[1] == crystal_remaining_rows.REMAINING
+    assert (len(asked[0]), len(asked[1])) == (11, 9)
+    assert set(asked[0]) | set(asked[1]) == CRYSTAL_STATISTICS
+    assert len(CRYSTAL_STATISTICS) == 20
+    assert _holds(off_mask, off_mask.build())
+    assert (line, remaining, off_mask) == TWINS
+
+
+@pytest.mark.medium
+def test_the_off_mask_twin_has_a_share_off_the_mask():
+    """The off-mask twin's ``mask_shares`` off the mask is more than ``DETECTION`` of
+    its element's bound after the steps and at each of the run's planes (measured:
+    0.21 against 5.6e-8 after the steps)."""
+    row = BY_ID["crystal low-storage off-mask line mask statistics"]
+    built = row.build()
+    for rung in ("steps", "run"):
+        bound = row.rungs[rung](built)
+        rule = low_storage.low_storage_rule(built, "mask_shares", bound)
+        assert rule.bounds is not None
+        shares = np.atleast_2d(
+            parity_ladder.reference(built, rung, row).statistics["mask_shares"]
+        )
+        assert np.all(shares[:, 2] > DETECTION * float(rule.bounds[2])), (
+            rung,
+            shares[:, 2],
+            float(rule.bounds[2]),
+        )
+
+
 def test_the_two_run_schedule_keys_two_tables_with_a_plane_at_the_change():
     """The schedule's steps are ``h`` and then ``h / 2``, keyed as two runs, and the
     run rung saves a plane where the second begins: a table built once and never
     rebuilt misses the second run's flows."""
-    (row,) = (row for row in low_storage.low_storage_rows() if "two runs" in row.id)
-    built = row.build()
+    built = BY_ID["crystal low-storage line n_to/n_t 2 chi2+kerr two runs"].build()
     schedule = built.run_request.stepper.schedule
     assert schedule is not None
     steps = np.asarray(schedule.steps)
@@ -163,104 +241,129 @@ def test_the_two_run_schedule_keys_two_tables_with_a_plane_at_the_change():
     assert len(steps) == long + short
     keys = table_steps(schedule)
     assert len(set(keys.tolist())) == 2
+    assert np.array_equal(faults.run_keys(schedule), keys)
     change = float(np.asarray(schedule.edges)[long])
     assert change in low_storage.run_planes(built)
 
 
+@pytest.mark.parametrize("mode", low_storage.PROPAGATOR_MODES)
+def test_a_low_storage_request_takes_each_propagator_mode(mode):
+    """:func:`low_storage_request` builds any assembled row under each mode."""
+    built = crystal_rows.built(crystal_rows.variant("line", "chi2+kerr"))
+    request = low_storage.low_storage_request(built, propagator_mode=mode)
+    assert request.stepper.propagator_mode == mode
+    assert request.stepper.integrator == LowStorageRungeKutta()
+    assert tuple(request.stepper.save_planes) == low_storage.run_planes(built)
+
+
 # --- the bounds -----------------------------------------------------------------------
+
+RUNGE_KUTTA_FAMILIES = {
+    "crystal rows": crystal_rows.rows,
+    "statistics rows": statistics_rows.statistics_rows,
+    "remaining rows": crystal_remaining_rows.remaining_rows,
+}
+
+
+def test_the_runge_kutta_bounds_cover_every_rung():
+    """:data:`START_BOUNDS` holds every rung of every crystal Runge-Kutta row."""
+    expected = {
+        (row.id, rung)
+        for rows in RUNGE_KUTTA_FAMILIES.values()
+        for row in rows()
+        for rung in row.rungs
+    }
+    assert expected == set(START_BOUNDS)
 
 
 @pytest.mark.medium
-def test_the_runge_kutta_bounds_are_unchanged():
+@pytest.mark.parametrize("family", list(RUNGE_KUTTA_FAMILIES))
+def test_the_runge_kutta_bounds_are_unchanged(family):
     """Every crystal Runge-Kutta row's rung bound is its value before
     ``crystal_rows.field_bound`` took the evaluation count, to the bit
     (:data:`START_BOUNDS`, ``float.hex``)."""
-    rows = (
-        *crystal_rows.rows(),
-        *statistics_rows.statistics_rows(),
-        *crystal_remaining_rows.remaining_rows(),
-    )
     found: dict[tuple[str, str], str] = {}
-    for row in rows:
+    for row in RUNGE_KUTTA_FAMILIES[family]():
         built = row.build()
         for rung, bound_of in row.rungs.items():
             found[(row.id, rung)] = bound_of(built).hex()
-    assert found == START_BOUNDS
+    assert found == {key: START_BOUNDS[key] for key in found}
 
 
-# --- the step written out -------------------------------------------------------------
+# --- the march written out ------------------------------------------------------------
+
+WRITTEN_OUT = (
+    ("crystal low-storage plane wave n_to/n_t 2 chi2+kerr", ("one_step", "steps")),
+    ("crystal low-storage line n_to/n_t 2 chi2+kerr", ("one_step", "steps")),
+    ("crystal low-storage cartesian 9x12 n_to/n_t 2 chi2+kerr", ("one_step", "steps")),
+    ("crystal low-storage line n_to/n_t 2 chi2 Re D", ("one_step", "steps")),
+    ("crystal low-storage line n_to/n_t 2 chi2+kerr two runs", ("steps",)),
+    ("crystal low-storage line n_to/n_t 2 temporal in-stage", ("steps", "run")),
+    ("crystal low-storage line n_to/n_t 2 temporal split", ("steps", "run")),
+    ("crystal low-storage line n_to/n_t 2 collar", ("steps", "run")),
+    ("crystal low-storage line n_to/n_t 2 collar + temporal split", ("steps", "run")),
+    ("crystal low-storage cutoff line temporal split", ("one_step",)),
+)
+"""Each row the written-out march is compared on, and its rungs: the field after one
+step or the schedule's, the account (``absorbed_energy``) at the run's planes."""
 
 
-def _written_out(built: Built, count: int) -> np.ndarray:
-    """Return the state after `count` RK4IP steps, written out from SEP 24 section 4.3.
-
-    The register form of ``solprop.backends.low_storage``'s docstring, its four
-    passes on the crystal's constant operator ``D``, ``P = Q = exp(h_t D / 2)`` with
-    ``h_t`` the step's table key (``table_steps``, ``schedule_key``); the source is
-    the reference's own pass (``workspace.lab_source``), the finish the sample mask
-    ``M``. The launch is loaded as the session loads it (masked to ``M``).
-    """
-    problem = built.problem
-    schedule = built.run_request.stepper.schedule
-    assert schedule is not None
-    tables = crystal_tables_of(problem.route)
-    assert tables is not None
-    admitted = np.asarray(tables.admitted)[:, None, :]
-    operator = np.asarray(problem.linear.phi_constant)
-    keys, edges = table_steps(schedule), np.asarray(schedule.edges)
-    backend = parity_ladder._backend(NumpyRefBackend, built)
-    try:
-        workspace = backend.workspace
-        state = np.array(load_reference(backend, parity_ladder.masked_launch(problem)))
-        for step in range(count):
-            z, h = float(edges[step]), float(schedule.steps[step])
-            middle, end = z + 0.5 * h, z + h
-            flow = np.exp(operator * (0.5 * schedule_key(keys, edges, z, h)))
-            # Pass 1: F1 at z_n; A <- P A, g <- P S, B <- A + h/6 g, C <- A + h/2 g.
-            source = np.asarray(workspace.lab_source(state, z))
-            state = flow * state
-            slope = flow * source
-            accumulator = state + (h / 6.0) * slope
-            stage = state + (0.5 * h) * slope
-            # Pass 2: F2 at z_m; B <- B + h/3 S, C <- A + h/2 S.
-            source = np.asarray(workspace.lab_source(stage, middle))
-            accumulator = accumulator + (h / 3.0) * source
-            stage = state + (0.5 * h) * source
-            # Pass 3: F3 at z_m; B <- B + h/3 S, C <- Q (A + h S).
-            source = np.asarray(workspace.lab_source(stage, middle))
-            accumulator = accumulator + (h / 3.0) * source
-            stage = flow * (state + h * source)
-            # Pass 4: F4 at z_n + h; A <- Q B + h/6 S; then the mask.
-            source = np.asarray(workspace.lab_source(stage, end))
-            state = flow * accumulator + (h / 6.0) * source
-            state = np.where(admitted, state, 0.0)
-    finally:
-        backend.close()
-    return state
+def test_the_written_out_rows_are_low_storage_rows():
+    assert len(WRITTEN_OUT) == 10
+    assert {row_id for row_id, _ in WRITTEN_OUT} <= set(BY_ID)
+    rows = {fault.row for fault in faults.FAULTS}
+    assert rows <= {row_id for row_id, _ in WRITTEN_OUT}
 
 
-WRITTEN_OUT = [
-    pytest.param(row, id=row.id, marks=[pytest.mark.medium] if row.medium else [])
-    for row in low_storage.low_storage_rows()
-    if "n_to/n_t 2 chi2+kerr" in row.id and "two runs" not in row.id
-]
-"""The plane wave's, the line's and the 9 x 12 plane's rows without an absorber."""
-
-
-@pytest.mark.parametrize("row", WRITTEN_OUT)
-def test_the_written_out_rk4ip_is_the_reference_s_step(row: Row):
-    """One step and the schedule's eight of the written-out march are the reference's
-    (``NumpyLowStorage`` through a session) within the rows' bounds."""
-    built = row.build()
-    for rung, count in (("one_step", 1), ("steps", 8)):
-        reference = parity_ladder._field(parity_ladder.reference(built, rung, row))
-        written = _written_out(built, count)
-        departure = parity_ladder.peak_departure(written, reference)
-        bound = low_storage.low_storage_bound(count, built)
-        assert departure < bound, (
-            f"{rung}: the written-out march departs by {departure:.3e}, bound "
-            f"{bound:.3e}"
+@pytest.mark.parametrize(
+    ("row_id", "rungs"),
+    [
+        pytest.param(
+            row_id,
+            rungs,
+            id=row_id,
+            marks=[pytest.mark.medium] if BY_ID[row_id].medium else [],
         )
+        for row_id, rungs in WRITTEN_OUT
+    ],
+)
+def test_the_written_out_rk4ip_is_the_reference_s_march(row_id, rungs):
+    """The written-out march (``crystal_low_storage_faults.march``: the passes, the
+    flows, the in-stage absorber's term, the mask, the split and the account) is the
+    reference's (``NumpyLowStorage`` through a session) within each rung's bound
+    (measured: at most 1.1e-4 of it, the split line after the steps)."""
+    row = BY_ID[row_id]
+    assert _holds(row, row.build())
+    for rung in rungs:
+        measured = faults.departure(row, rung)
+        assert measured < 1.0, f"{rung}: {measured:.3g} bounds"
+
+
+def test_the_fault_list_names_each_fault_once():
+    names = [fault.name for fault in faults.FAULTS]
+    assert len(names) == len(set(names)) == 12
+    assert all(fault.rung in low_storage.LOW_STORAGE_RUNGS for fault in faults.FAULTS)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        pytest.param(
+            fault,
+            id=fault.name,
+            marks=[pytest.mark.medium] if BY_ID[fault.row].medium else [],
+        )
+        for fault in faults.FAULTS
+    ],
+)
+def test_each_fault_moves_its_row_by_more_than_detection(fault):
+    """Each fault of :data:`FAULTS` moves its row's compared quantity by more than
+    ``DETECTION`` of the rung's bound (measured: 6.9e6 bounds at the least, the
+    account without its end powers); a march that diverges is infinitely far."""
+    row = faults.row_of(fault)
+    assert _holds(row, row.build())
+    measured = faults.factor(fault)
+    assert measured > DETECTION, f"{fault.name}: {measured:.3g} bounds"
 
 
 # --- a collar beyond RK4's interval ---------------------------------------------------
@@ -287,7 +390,7 @@ DOPRI5's, 3.3."""
 def _beyond(kind: str, built: Built) -> PropagationProblem:
     """Return the row's problem with an in-stage collar at ``h alpha_max / 2 =``
     :data:`BEYOND`: a hand-built node rate (``with_node_rate``) or the temporal
-    absorber's rates scaled."""
+    absorber's rates scaled, both by the same factor."""
     schedule = built.run_request.stepper.schedule
     assert schedule is not None
     step = float(np.max(schedule.steps))
@@ -297,6 +400,20 @@ def _beyond(kind: str, built: Built) -> PropagationProblem:
     temporal = built.problem.responses.temporal_absorber
     assert temporal is not None, "the row has no temporal absorber"
     return _scaled_temporal(built.problem, peak / float(np.max(temporal)))
+
+
+def _interval(kind: str, built: Built, problem: PropagationProblem) -> float:
+    """Return ``h alpha_max / 2`` of `problem`'s in-stage collar on the row's steps."""
+    schedule = built.run_request.stepper.schedule
+    assert schedule is not None
+    step = float(np.max(schedule.steps))
+    if kind == "node":
+        geometry = problem.transform.geometry
+        assert geometry is not None and geometry.absorber_rate is not None
+        return 0.5 * step * float(np.max(geometry.absorber_rate))
+    temporal = problem.responses.temporal_absorber
+    assert temporal is not None
+    return 0.5 * step * float(np.max(temporal))
 
 
 @pytest.mark.parametrize(
@@ -324,10 +441,27 @@ def test_a_collar_beyond_the_low_storage_interval_is_refused_by_the_reference(
     case = variant()
     low = low_storage.low_storage_built(case)
     problem = _beyond(kind, low)
+    assert math.isclose(_interval(kind, low, problem), BEYOND, rel_tol=1e-12)
+    if kind == "temporal":
+        before, after = low.problem.responses, problem.responses
+        assert before.temporal_absorber is not None
+        assert after.temporal_absorber is not None
+        assert before.temporal_absorber_fine is not None
+        assert after.temporal_absorber_fine is not None
+        factor = float(np.max(after.temporal_absorber)) / float(
+            np.max(before.temporal_absorber)
+        )
+        assert np.allclose(
+            after.temporal_absorber_fine,
+            factor * np.asarray(before.temporal_absorber_fine),
+            rtol=1e-12,
+            atol=0.0,
+        )
     with pytest.raises(TranslationError, match=message):
         NumpyRefBackend(problem, low.run_request, grid=low.grid, options=low.options)
     runge_kutta = crystal_rows.built(case)
     problem = _beyond(kind, runge_kutta)
+    assert math.isclose(_interval(kind, runge_kutta, problem), BEYOND, rel_tol=1e-12)
     field = parity_ladder.one_step(
         NumpyRefBackend, dataclasses.replace(runge_kutta, problem=problem)
     )

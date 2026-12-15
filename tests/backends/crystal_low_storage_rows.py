@@ -17,13 +17,29 @@ and 4.
 **The rows** (:func:`low_storage_rows`), on the plane wave, the line and the 9 x 12
 plane at ``n_to / n_t`` of 2 and 4: no absorber (the χ⁽²⁾ and Kerr terms, the guard
 switching the χ⁽²⁾ tensor off); the temporal absorber in-stage; the temporal absorber
-split after each step; on the line and the plane the designed node collar; the node
+split after each step; on the line (32 nodes) and the 20 x 22 plane the designed node
+collar; the node
 collar in-stage beside the split temporal absorber on the line; the line whose
 operator has ``Re D`` up to 1000 1/m (:func:`crystal_rows.loss_row`'s variant), where
 ``exp(+h D / 2)`` and ``exp(-h D / 2)`` differ by more than a conjugate; the line on a
 schedule of two runs (:func:`two_run_schedule`), whose flow table is built twice; and
 the cutoff line under the split, whose in-band samples off the mask take what the
 split moves there, so that a mask left out after the split shows.
+
+**The planes.** The 9 x 12 plane (108 columns, a remainder of 3 in chunks of seven)
+carries every absorber but the collar, whose rows are on the catalogue's 20 x 22
+collar plane (440 columns, a remainder of 6); neither is a power of two and neither is
+square. The 37 x 42 plane of the statistics rows has no low-storage row: seven divides
+its 1554 columns, so it would hide a lost remainder chunk, and its transverse
+transforms are the source pass the Runge-Kutta rows hold there. The lines (16 and 32
+nodes) and the ``n_to / n_t = 2`` grids (256 and 512 samples) are powers of two, as in
+the Runge-Kutta catalogue; the planes and ``n_to / n_t = 4`` (216 and 864) are not.
+
+**The statistics rows** (:func:`low_storage_statistics_rows`): the low-storage twins
+of the line's two rows built through the driver, which between them ask all twenty
+crystal statistics (eleven and nine, as the Runge-Kutta rows split them), and of the
+off-mask line, the one row whose ``mask_shares`` has a class off the mask that is not
+zero.
 
 **The rungs** (:data:`LOW_STORAGE_RUNGS`): the schedule's first step (``one_step``),
 all its steps (``steps``) and the complete run (``run``) with the crystal route's
@@ -46,13 +62,16 @@ from functools import partial
 import numpy as np
 
 from backends import crystal_remaining_rows, crystal_rows
-from backends.crystal_cases import LENGTH, CrystalVariant
+from backends import crystal_statistics_rows as statistics_rows
+from backends.crystal_cases import LENGTH, CrystalVariant, make_crystal_simulation
 from parity_ladder import Built, Row, Statistic
+from solprop.backends.session import ExecutionOptions
 from solprop.stats import StatsSpec, default_spec
 from solprop.stepper.low_storage import LowStorageRungeKutta
 from solprop.stepper.schedule import FixedSchedule
 from solprop.translate.problem import PropagationProblem
 from solprop.translate.routes import CrystalKind
+from solprop.translate.run_request import RunRequest
 from solprop.translate.validation import validate_run
 
 LOW_STORAGE_EVALUATIONS = LowStorageRungeKutta().evaluations
@@ -65,6 +84,10 @@ RUN_EDGES = (1, 2, 4, 6)
 """The schedule edges, by index, of the run rung's first four saved planes; the fifth
 is the request's last plane, the schedule's end. Index 4 is where
 :func:`two_run_schedule`'s second run begins."""
+
+PROPAGATOR_MODES = ("auto", "tabulate", "recompute")
+"""The propagator modes a low-storage row may be built under; ``"auto"`` by default,
+which tabulates on the crystal's constant operator."""
 
 TWO_RUNS = (4, 4)
 """The steps of each of :func:`two_run_schedule`'s runs, ``h`` and then ``h / 2``."""
@@ -104,23 +127,25 @@ def _two_run_steps() -> tuple[float, ...]:
 
 def run_planes(built: Built) -> tuple[float, ...]:
     """Return the run rung's five saved planes, m: :data:`RUN_EDGES`, then the end."""
-    request = built.run_request
-    schedule = request.stepper.schedule
+    stepper = built.run_request.stepper
+    return _planes(stepper.schedule, float(stepper.save_planes[-1]))
+
+
+def _planes(schedule: FixedSchedule | None, end: float) -> tuple[float, ...]:
+    """Return :data:`RUN_EDGES`' edges of `schedule` and then `end`, m."""
     assert schedule is not None, "a low-storage row replays a schedule"
     edges = np.asarray(schedule.edges)
-    return (
-        *(float(edges[index]) for index in RUN_EDGES),
-        float(request.stepper.save_planes[-1]),
-    )
+    return (*(float(edges[index]) for index in RUN_EDGES), end)
 
 
 def run_statistics(case: CrystalVariant) -> StatsSpec:
     """Return the statistics a row's request asks for: the crystal route's defaults.
 
     But for ``mask_shares`` on the cutoff configuration, whose crystal has no
-    nonlinearity: its polarisation, whose classes the shares divide, is zero, so the
-    rule's bound has no part on the mask to hold (``crystal_remaining_rows.
-    mask_bounds`` refuses it at every state from the 21st step on).
+    nonlinearity: its polarisation is zero, so are the four class sums the shares
+    divide, and the rule's bound has no part on the mask to hold
+    (``crystal_remaining_rows.mask_bounds`` refuses it). The off-mask statistics
+    row carries the share instead (:func:`low_storage_statistics_rows`).
     """
     names = default_spec("crystal").names
     if case.cutoff:
@@ -128,45 +153,128 @@ def run_statistics(case: CrystalVariant) -> StatsSpec:
     return StatsSpec(names=names)
 
 
-def low_storage_built(case: CrystalVariant) -> Built:
-    """Return a variant's row under the low-storage march.
+def low_storage_request(
+    built: Built, *, propagator_mode: str = "auto", stats: StatsSpec | None = None
+) -> RunRequest:
+    """Return the built row's request under the low-storage march.
 
-    ``crystal_rows.built``'s problem, grid and node chunks; its request's integrator
-    replaced by ``LowStorageRungeKutta()`` (``crystal_rows.built`` takes a tableau
-    alone), its propagators formed as ``"auto"`` resolves them (one table on the
-    crystal's constant operator), its save planes :func:`run_planes`, its statistics
-    :func:`run_statistics`, validated against the problem.
+    Its integrator ``LowStorageRungeKutta()`` (``crystal_rows.built`` takes a tableau
+    alone, so the method is replaced here), `propagator_mode` (one of
+    :data:`PROPAGATOR_MODES`), its save planes :func:`run_planes`, its statistics
+    `stats` or its own, its monitor kept; validated against the problem. Any
+    assembled ``Built``: a driver's row runs its simulation's own settings, so it is
+    built by :func:`low_storage_driver_built` instead.
     """
-    built = crystal_rows.built(case)
+    assert propagator_mode in PROPAGATOR_MODES, propagator_mode
     request = built.run_request
-    planes = run_planes(built)
     stepper = dataclasses.replace(
         request.stepper,
         integrator=LowStorageRungeKutta(),
+        propagator_mode=propagator_mode,
+        save_planes=np.asarray(run_planes(built), dtype=np.float64),
+    )
+    request = request.with_stepper(stepper)
+    if stats is not None:
+        request = request.for_run(stats=stats, monitor=request.boundary.monitor)
+    validate_run(built.problem, request)
+    return request
+
+
+def low_storage_of(
+    built: Built, *, propagator_mode: str = "auto", stats: StatsSpec | None = None
+) -> Built:
+    """Return an assembled ``Built`` under :func:`low_storage_request`'s request.
+
+    Its problem, grid, node chunks and mode set kept; a fresh ``Built`` (no readings).
+    """
+    assert built.simulation is None, (
+        "a driver's row runs its simulation's settings: low_storage_driver_built"
+    )
+    request = low_storage_request(built, propagator_mode=propagator_mode, stats=stats)
+    return Built(
+        built.problem, request, built.grid, options=built.options, modes=built.modes
+    )
+
+
+def low_storage_built(case: CrystalVariant, propagator_mode: str = "auto") -> Built:
+    """Return a variant's row under the low-storage march.
+
+    ``crystal_rows.built``'s problem, grid and node chunks, under
+    :func:`low_storage_request` with `propagator_mode` and :func:`run_statistics`.
+    """
+    return low_storage_of(
+        crystal_rows.built(case),
+        propagator_mode=propagator_mode,
+        stats=run_statistics(case),
+    )
+
+
+def low_storage_driver_built(
+    case: CrystalVariant, propagator_mode: str = "auto"
+) -> Built:
+    """Return a variant's run built through the driver, under the low-storage march.
+
+    ``crystal_statistics_rows.driver_built``'s run on a fresh
+    ``Simulation.from_crystal`` (``make_crystal_simulation``; a translated one takes
+    no new settings) whose settings name ``LowStorageRungeKutta()``,
+    `propagator_mode` and :func:`run_planes`' five planes, before it translates; its
+    request with the driver's own monitor when the variant asks one, the variant's
+    node chunk (seven unless it states one). Its ``run`` rung runs the simulation.
+    """
+    assert propagator_mode in PROPAGATOR_MODES, propagator_mode
+    simulation = make_crystal_simulation(case)
+    settings = simulation.settings
+    planes = _planes(settings.schedule, float(np.asarray(settings.save_planes)[-1]))
+    simulation.settings = dataclasses.replace(
+        settings,
+        integrator=LowStorageRungeKutta(),
+        propagator_mode=propagator_mode,
         save_planes=np.asarray(planes, dtype=np.float64),
     )
-    request = request.with_stepper(stepper).for_run(stats=run_statistics(case))
-    validate_run(built.problem, request)
-    return Built(built.problem, request, built.grid, options=built.options)
+    request = simulation.run_request()
+    if case.monitor:
+        request = request.for_run(monitor=simulation._boundary_monitor())
+    chunk = case.node_chunk or crystal_rows.NODE_CHUNK
+    problem = simulation.translate()
+    validate_run(problem, request)
+    return Built(
+        problem,
+        request,
+        simulation.grid,
+        options=None
+        if case.kind == "plane_wave"
+        else ExecutionOptions(node_chunk=chunk),
+        simulation=simulation,
+    )
 
 
-def low_storage_premises(
-    case: CrystalVariant, *, two_runs: bool = False
-) -> Callable[[Built], bool]:
-    """Return the predicate that the built row has what its case claims, marched low.
+def case_premises(case: CrystalVariant) -> Callable[[Built], bool]:
+    """Return the Runge-Kutta rows' predicate of a variant's features.
 
-    The Runge-Kutta rows' premises (``crystal_rows.premises``, or
-    ``crystal_rows.absorber_premises`` for a variant with an absorber or the cutoff
-    configuration), and: the integrator ``LowStorageRungeKutta()``, propagators
-    ``"auto"``, the five saved planes on the schedule's edges, the statistics of
-    :func:`run_statistics`; the schedule :func:`two_run_schedule` with `two_runs`,
-    else one of uniform steps.
+    ``crystal_rows.premises``, or ``crystal_rows.absorber_premises`` for a variant
+    with an absorber or the cutoff configuration.
     """
-    earlier = (
+    return (
         crystal_rows.absorber_premises(case)
         if case.absorbing
         else crystal_rows.premises(case)
     )
+
+
+def low_storage_premises(
+    earlier: Callable[[Built], bool],
+    names: tuple[str, ...],
+    *,
+    propagator_mode: str = "auto",
+    two_runs: bool = False,
+) -> Callable[[Built], bool]:
+    """Return the predicate that the built row has what it claims, marched low.
+
+    `earlier` (the Runge-Kutta row's predicate of its features), and: the
+    integrator ``LowStorageRungeKutta()``, `propagator_mode`, the five saved planes
+    on the schedule's edges, the statistics `names`; the schedule
+    :func:`two_run_schedule` with `two_runs`, else one of uniform steps.
+    """
 
     def holds(row: Built) -> bool:
         stepper = row.run_request.stepper
@@ -175,11 +283,11 @@ def low_storage_premises(
         checks = [
             earlier(row),
             stepper.integrator == LowStorageRungeKutta(),
-            stepper.propagator_mode == "auto",
+            stepper.propagator_mode == propagator_mode,
             schedule is not None,
             planes.size == len(RUN_EDGES) + 1,
             tuple(planes) == run_planes(row),
-            row.run_request.observation.stats.names == run_statistics(case).names,
+            row.run_request.observation.stats.names == names,
         ]
         if schedule is not None:
             steps = np.asarray(schedule.steps)
@@ -189,7 +297,7 @@ def low_storage_premises(
                 checks.append(np.ptp(steps) <= 1e-12 * float(steps.max()))
         return all(checks)
 
-    holds.__name__ = "the low-storage case's premises hold"
+    holds.__name__ = "the low-storage row's premises hold"
     return holds
 
 
@@ -226,13 +334,22 @@ def low_storage_row(
     switch_off: Callable[[PropagationProblem], PropagationProblem],
     medium: bool = False,
     two_runs: bool = False,
+    build: Callable[[], Built] | None = None,
+    earlier: Callable[[Built], bool] | None = None,
+    names: tuple[str, ...] | None = None,
+    unguarded: dict[str, str] | None = None,
 ) -> Row:
     """Return a low-storage row: each rung at :func:`low_storage_bound`.
 
-    ``one_step`` at one step, ``steps`` and ``run`` at the schedule's.
+    ``one_step`` at one step, ``steps`` and ``run`` at the schedule's. Built by
+    :func:`low_storage_built` of `case` unless `build` is given, with `earlier`
+    (default :func:`case_premises`) and the statistics `names` (default
+    :func:`run_statistics`) in its premises.
     """
     steps = len(case.step_lengths)
     counts = {"one_step": 1, "steps": steps, "run": steps}
+    earlier = case_premises(case) if earlier is None else earlier
+    names = run_statistics(case).names if names is None else names
     return Row(
         id=f"crystal low-storage {name}",
         why=why,
@@ -242,13 +359,14 @@ def low_storage_row(
             "response": response,
             "features": features,
         },
-        build=partial(low_storage_built, case),
+        build=partial(low_storage_built, case) if build is None else build,
         rungs={
             rung: partial(low_storage_bound, counts[rung]) for rung in LOW_STORAGE_RUNGS
         },
         switch_off=switch_off,
         bound_note=BOUND_NOTE,
-        expect={"": low_storage_premises(case, two_runs=two_runs)},
+        expect={"": low_storage_premises(earlier, names, two_runs=two_runs)},
+        unguarded={} if unguarded is None else unguarded,
         metric="peak",
         medium=medium,
         every_statistic=low_storage_rule,
@@ -299,13 +417,15 @@ def _kind_rows(kind: CrystalKind, oversampling: int) -> list[Row]:
         ),
     ]
     if not plane_wave:
+        # The collar's plane is the catalogue's 20 x 22 collar plane, not 9 x 12.
+        collar = "cartesian 20x22" if kind == "cartesian" else KIND_NAMES[kind]
         found.append(
             low_storage_row(
                 crystal_rows.collar_variant(kind, oversampling=oversampling),
-                name=f"{label} collar",
+                name=f"{collar} n_to/n_t {oversampling} collar",
                 response="chi2+kerr",
                 features=f"{ratio}, node collar in-stage, node chunk 7, a remainder",
-                why=f"On the crystal {KIND_NAMES[kind]} the designed node collar acts "
+                why=f"On the crystal {collar} the designed node collar acts "
                 "in each of the low-storage march's four evaluations as the "
                 "reference's does.",
                 switch_off=crystal_rows.without_absorber,
@@ -375,6 +495,132 @@ def low_storage_rows() -> tuple[Row, ...]:
         ),
     ]
     return tuple(found)
+
+
+DRIVER_LINE = "crystal line driver statistics"
+"""The Runge-Kutta row whose eleven statistics the first twin asks."""
+
+DRIVER_REMAINING = "crystal line driver remaining statistics"
+"""The Runge-Kutta row whose nine statistics the second twin asks."""
+
+OFF_MASK = "crystal off-mask line mask statistics"
+"""The Runge-Kutta row whose launch puts a share of the polarisation off the mask."""
+
+
+def _runge_kutta_rows() -> dict[str, Row]:
+    """Return the Runge-Kutta statistics rows the twins are of, by id."""
+    return {
+        row.id: row
+        for row in (
+            *statistics_rows.statistics_rows(),
+            *crystal_remaining_rows.remaining_rows(),
+        )
+        if row.id in {DRIVER_LINE, DRIVER_REMAINING, OFF_MASK}
+    }
+
+
+def _driver_case(row: Row) -> CrystalVariant:
+    """Return the variant a driver's statistics row builds, named or not."""
+    build = row.build
+    assert isinstance(build, partial)
+    if build.func is crystal_remaining_rows.named:
+        build = build.args[0]
+        assert isinstance(build, partial)
+    assert build.func is statistics_rows.driver_built
+    case = build.args[0]
+    assert isinstance(case, CrystalVariant)
+    return case
+
+
+def off_mask_built(propagator_mode: str = "auto") -> Built:
+    """Return the off-mask line (``crystal_remaining_rows.off_mask_built``), marched
+    low: its white launch, its eight steps and its statistics, ``energy`` and
+    ``mask_shares``."""
+    return low_storage_of(
+        crystal_remaining_rows.off_mask_built(), propagator_mode=propagator_mode
+    )
+
+
+@functools.cache
+def low_storage_statistics_rows() -> tuple[Row, ...]:
+    """Return the low-storage twins of three Runge-Kutta statistics rows.
+
+    The line's two rows built through the driver, which ask eleven and nine
+    statistics (all twenty between them) and run through the driver at the ``run``
+    rung, unguarded there for the Runge-Kutta rows' reason; and the off-mask line.
+    Each keeps its Runge-Kutta row's switch-off and predicate of its features.
+    """
+    found = _runge_kutta_rows()
+    twins: list[Row] = []
+    for row_id, name in (
+        (DRIVER_LINE, "line driver statistics"),
+        (DRIVER_REMAINING, "line driver remaining statistics"),
+    ):
+        row = found[row_id]
+        case = _driver_case(row)
+        twin_id = f"crystal low-storage {name}"
+        twins.append(
+            low_storage_row(
+                case,
+                name=name,
+                response="chi2+kerr",
+                features=row.axes["features"],
+                why=f"{row.why[:-1]}, under the low-storage march.",
+                switch_off=row.switch_off,
+                medium=True,
+                build=partial(
+                    crystal_remaining_rows.named,
+                    partial(low_storage_driver_built, case),
+                    twin_id,
+                ),
+                earlier=case_premises(case),
+                names=case.stats,
+                unguarded={"run": statistics_rows.DRIVER_UNGUARDED},
+            )
+        )
+    row = found[OFF_MASK]
+    twin_id = "crystal low-storage off-mask line mask statistics"
+    twins.append(
+        Row(
+            id=twin_id,
+            why="On the crystal off-mask line the mask diagnostic's off-mask class "
+            "is the reference's under the low-storage march.",
+            axes=dict(row.axes) | {"stepper": "low-storage rk4ip"},
+            build=partial(crystal_remaining_rows.named, off_mask_built, twin_id),
+            rungs={
+                rung: partial(low_storage_bound, 1 if rung == "one_step" else 8)
+                for rung in LOW_STORAGE_RUNGS
+            },
+            switch_off=row.switch_off,
+            bound_note=BOUND_NOTE,
+            expect={
+                "": low_storage_premises(
+                    crystal_remaining_rows.off_mask_premises,
+                    crystal_remaining_rows.OFF_MASK_STATISTICS,
+                )
+            },
+            metric="peak",
+            medium=True,
+            every_statistic=low_storage_rule,
+        )
+    )
+    return tuple(twins)
+
+
+def every_low_storage_row() -> tuple[Row, ...]:
+    """Return :func:`low_storage_rows` and :func:`low_storage_statistics_rows`."""
+    return (*low_storage_rows(), *low_storage_statistics_rows())
+
+
+def case_of_twin(row: Row) -> CrystalVariant:
+    """Return the variant a driver twin builds (:func:`low_storage_driver_built`)."""
+    build = row.build
+    assert isinstance(build, partial) and build.func is crystal_remaining_rows.named
+    inner = build.args[0]
+    assert isinstance(inner, partial) and inner.func is low_storage_driver_built
+    case = inner.args[0]
+    assert isinstance(case, CrystalVariant)
+    return case
 
 
 def case_of(row: Row) -> CrystalVariant:
