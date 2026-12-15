@@ -1771,8 +1771,8 @@ def _refuse_memory(
     fields = total - bound
     per_sample = fields // memory.samples
     msg = (
-        f"the crystal run on {backend} would exceed {machine} with the fields its output "
-        f"holds; its arrays fit: at least {_bytes_text(bound)} ({bound} B) on "
+        f"the crystal run on {backend} would exceed {machine} with the fields its "
+        f"output holds; its arrays fit: at least {_bytes_text(bound)} ({bound} B) on "
         f"{samples}, but its output does not: {hold.what}, {per_sample} B per "
         f"sample, {_bytes_text(fields)} ({fields} B), {_bytes_text(total)} "
         f"({total} B) in all. The arrays' figure is a lower bound ({left_out}): "
