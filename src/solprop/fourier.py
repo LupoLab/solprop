@@ -516,9 +516,9 @@ def spectrum_to_internal(
     >>> int(np.argmax(samples))
     4
     """
-    values = np.asarray(x_omega)
-    _check_spectrum(values, kind)
-    return _origin_shift(values.shape[-1]) * to_internal(values)
+    # Equal to the other direction, which makes one array the size of the spectrum
+    # where a conjugate and then a product would make two.
+    return spectrum_to_optics(x_omega, kind=kind)
 
 
 def _check_sizes(n_t: int, n_to: int) -> None:
