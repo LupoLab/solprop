@@ -134,6 +134,13 @@ void GeneralWorkspace::allocate() {
         "a separable geometry");
   const auto columns = problem_.n_columns();
   const auto n = problem_.dims.n_omega;
+  // The crystal route's tables first: uploaded, and their host copies released, before
+  // the march's registers and scratch are allocated, so that the two never coexist.
+  if (problem_.crystal.enabled) {
+    column_mask_ = ByteView("solprop_native.mask.columns", columns * n);
+    allocate_crystal();
+    upload_crystal();
+  }
   const auto chunk_rows = problem_.dims.node_chunk * problem_.effective_node_pol();
   const auto transform_rows =
       problem_.has_transverse_grid()
@@ -183,7 +190,7 @@ void GeneralWorkspace::allocate() {
   crop_index_ = IndexView("solprop_native.transform.crop_index", n);
   active_mask_ = ByteView("solprop_native.mask.active", n);
   norm_mask_ = ByteView("solprop_native.mask.norm", n);
-  if (problem_.general.enabled || problem_.crystal.enabled)
+  if (problem_.general.enabled)
     column_mask_ = ByteView("solprop_native.mask.columns", columns * n);
   omega_window_ = RealView("solprop_native.window.omega", n);
   omega_ = RealView("solprop_native.statistics.omega", problem_.grid.omega.size());
@@ -1168,8 +1175,6 @@ void GeneralWorkspace::allocate_parts() {
     std::vector<Complex>().swap(problem_.general.delayed_spectrum);
     std::vector<std::size_t>().swap(problem_.general.node_response);
   }
-  if (problem_.crystal.enabled)
-    allocate_crystal();
   if (problem_.free_geometry() && !problem_.spatial.spectral_weights.empty())
     far_field_ = std::make_unique<FarFieldPass>(problem_, execution_space_);
   if (problem_.spatial.far_field_launch)
@@ -1309,16 +1314,17 @@ std::size_t GeneralWorkspace::crystal_mask_passes() const {
 // route's statistics (`crystal_tables()`) and counted with the problem's host arrays.
 void GeneralWorkspace::upload_crystal() {
   auto& crystal = problem_.crystal;
-  copy_vector(execution_space_, crystal_phi_, crystal.phi);
+  upload_unmirrored(execution_space_, crystal_phi_, crystal.phi);
   copy_vector(execution_space_, crystal_prefactor_, crystal.prefactor);
   const auto n = problem_.dims.n_omega;
   const auto n_pol = problem_.dims.n_pol_state;
-  std::vector<unsigned char> rows(problem_.n_columns() * n);
+  // Formed in the mask's mirror, which on a host build is the mask itself.
+  const auto rows = Kokkos::create_mirror_view(column_mask_);
   for (std::size_t column = 0; column < problem_.n_columns(); ++column)
     for (std::size_t index = 0; index < n; ++index)
-      rows[column * n + index] = static_cast<unsigned char>(
+      rows(column * n + index) = static_cast<unsigned char>(
           crystal.admitted[column / n_pol * n + index] != 0U);
-  copy_vector(execution_space_, column_mask_, rows);
+  graph::deep_copy(execution_space_, column_mask_, rows);
   copy_vector(execution_space_, crystal_column_weights_, crystal.column_weight);
   execution_space_.fence("solprop_native crystal upload");
   std::vector<double>().swap(crystal.field_map);
@@ -1388,8 +1394,6 @@ void GeneralWorkspace::upload() {
   }
   copy_vector(execution_space_, active_mask_, problem_.grid.active_mask);
   copy_vector(execution_space_, norm_mask_, problem_.grid.norm_mask);
-  if (problem_.crystal.enabled)
-    upload_crystal();
   if (problem_.general.enabled) {
     // Each column takes its channel's row: column c is channel c / n_pol.
     const auto n = problem_.dims.n_omega;

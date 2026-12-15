@@ -243,7 +243,7 @@ CrystalSource::CrystalSource(const Problem& problem)
   gaps_ = IndexView("solprop_native.crystal.fine_gaps", gaps.size());
   spectrum_ = ComplexView2("solprop_native.crystal.node_spectrum", rows, n_to_ / 2 + 1);
   time_ = RealView2("solprop_native.crystal.node_time", rows, n_to_);
-  upload(kernels_, field_map_, crystal.field_map);
+  upload_unmirrored(kernels_, field_map_, crystal.field_map);
   upload(kernels_, time_window_, problem.grid.time_window);
   upload(kernels_, crop_, problem.grid.crop_index);
   upload(kernels_, gaps_, gaps);
