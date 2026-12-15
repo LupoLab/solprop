@@ -105,6 +105,7 @@ from solprop.physdata import _optmat
 from solprop.physdata.glasses import OptmatGlass
 from solprop.physdata.mixtures import Mixture
 from solprop.processing import crystal as processing_crystal
+from solprop.processing import scans
 from solprop.pulses import GaussianPulse, SpatialPulse
 from solprop.recipe.registry import REGISTRY
 from solprop.spatial import SpatialMedium
@@ -2755,46 +2756,100 @@ def _scan_point(point: ScanPoint) -> Simulation:
     return _simulation("line")
 
 
-# Two scans of the line: propagation tests, about 2 s.
-@pytest.mark.medium
-def test_a_scan_point_is_counted_by_the_scan_s_own_retention(limit, tmp_path):
-    # A scan's builder keeps fields='all', but the scan keeps the fields run_scan
-    # asks for: none by default. At a limit between the bound and the bound and one
-    # plane, the builder alone is refused at construction; inside the scan its
-    # construction counts no plane, a statistics-only scan completes, and a scan
-    # that keeps fields is refused when the point runs, with a remedy the scan
-    # admits.
-    memory = _checked(64)
-    limit.append(memory.bound + 16 * memory.samples)
-    with pytest.raises(DriverError, match="its output does not"):
-        _scan_point(Scan("crystal", phase=[0.0]).point(0))
-    scan = Scan("crystal", phase=[0.0])
+def _scan(scan_point, path, **keywords):
+    """Run the one-point scan of the line with `scan_point`, quietly."""
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", BoundaryWarning)
-        quiet = run_scan(
-            scan, _scan_point, output=tmp_path / "none.h5", progress="none"
-        )
-        kept = run_scan(
-            scan,
-            _scan_point,
-            output=tmp_path / "all.h5",
-            fields="all",
+        return run_scan(
+            Scan("crystal", phase=[0.0]),
+            scan_point,
+            output=path,
             progress="none",
+            **keywords,
         )
-    assert quiet.status.tolist() == ["done"]
-    assert kept.status.tolist() == ["failed"]
-    text = " ".join(str(kept.point(0)["error"]).split())
+
+
+def _scan_error(result) -> str:
+    """The first point's error, on one line."""
+    return " ".join(str(result.point(0)["error"]).split())
+
+
+_SCAN_REMEDY = (
+    "keep fewer fields in the scan (run_scan's fields='planes' with fewer "
+    "field_planes, or fields='none'), or reductions that read no field, or use "
+    "fewer transverse columns or frequency bins"
+)
+"""The remedy of a scan's point refused for its capture's fields."""
+
+
+# Scans of the line: propagation tests, about 4 s.
+@pytest.mark.medium
+def test_a_scan_point_is_counted_by_what_the_scan_s_capture_holds(limit, tmp_path):
+    # A scan's builder keeps fields='all', but the scan keeps what run_scan asks
+    # for. Built inside the scan, a point counts no plane at construction, and its
+    # run counts what the capture holds: a copy of each plane it selects and the
+    # plane being written, or, where it selects none but the run keeps fields for
+    # a reduction, the plane being written alone. The builder alone is refused at
+    # construction one plane short; the refusals give remedies the scan admits.
+    memory = _checked(64)
+    plane = 32 * memory.samples
+    limit.append(memory.bound + plane // 2)
+    with pytest.raises(DriverError, match="its output does not"):
+        _scan_point(Scan("crystal", phase=[0.0]).point(0))
+    assert _scan(_scan_point, tmp_path / "none.h5").status.tolist() == ["done"]
+    every = _scan(_scan_point, tmp_path / "all.h5", fields="all")
+    assert every.status.tolist() == ["failed"]
+    text = _scan_error(every)
     for words in (
         f"its arrays fit: at least 7.92 MiB ({memory.bound} B)",
         "2 of 2 saved planes keep their field and the scan's capture keeps a copy of "
-        "each and holds the plane being written",
-        "keep fewer fields in the scan (run_scan's fields='planes' with fewer "
-        "field_planes, or fields='none'), or use fewer transverse columns or "
-        "frequency bins",
+        "the 2 planes it selects and holds the plane being written, 96 B per sample",
+        _SCAN_REMEDY,
     ):
         assert words in text, words
     for forbidden in ("write to a file", "SimulationSettings", "keep no field"):
         assert forbidden not in text, forbidden
+    # Between one plane and two: a reduction that reads every field spools the run,
+    # one plane at a time, and the scan completes; one selected plane is two.
+    limit.append(memory.bound + 3 * plane // 2)
+    reading = scans.custom("total", lambda output: np.zeros(1), (1,), "1")
+    spooled = _scan(_scan_point, tmp_path / "spooled.h5", reductions=[reading])
+    assert spooled.status.tolist() == ["done"]
+    last = _scan(_scan_point, tmp_path / "last.h5", fields="planes", field_planes=[-1])
+    assert last.status.tolist() == ["failed"]
+    assert (
+        "1 of 2 saved planes keeps its field and the scan's capture keeps a copy of "
+        "the 1 plane it selects and holds the plane being written, 64 B per sample"
+    ) in _scan_error(last)
+
+
+# A scan and two runs of the line: propagation tests, about 3 s.
+@pytest.mark.medium
+def test_a_simulation_a_scan_built_is_counted_as_any_when_run_directly(limit, tmp_path):
+    # A builder may cache its simulation: built inside the scan, it counted no plane
+    # at construction. Run directly afterwards, its output is counted as any run's:
+    # a MemoryOutput by its kept planes, refused with the direct run's remedy, and a
+    # file by one plane, admitted.
+    memory = _checked(64)
+    plane = 32 * memory.samples
+    limit.append(memory.bound + 3 * plane // 2)
+    cache: list[Simulation] = []
+
+    def caching(point: ScanPoint) -> Simulation:
+        if not cache:
+            cache.append(_simulation("line"))
+        return cache[0]
+
+    assert _scan(caching, tmp_path / "scan.h5").status.tolist() == ["done"]
+    simulation = cache[0]
+    with pytest.raises(DriverError) as refused:
+        simulation.run()
+    text = " ".join(str(refused.value).split())
+    assert "the in-memory output (MemoryOutput) holds every one" in text
+    assert "run_scan" not in text
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", BoundaryWarning)
+        assert simulation.run(tmp_path / "direct.h5").n_saved == 2
 
 
 # A run, a crash and a resume of the plane wave: a propagation test.

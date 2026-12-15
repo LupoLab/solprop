@@ -317,11 +317,6 @@ class CrystalSpec:
         the lattice, which is kept as given. A carrier exactly half-way between two
         bins goes to the even one (NumPy's ``rint``). The default frame was resolved
         at its reference wavelength. ``None`` (the default) on a field grid.
-    scan_point : bool
-        Whether a scan's point builder built it (``_scan_point_build``): the
-        scan, not the settings, decides which fields its run keeps, so construction
-        and settings assigned later count no output plane, and the run counts the
-        scan's own. False by default.
     """
 
     space: PlaneWaveGrid | LineGrid | FreeGrid
@@ -340,7 +335,6 @@ class CrystalSpec:
     memory_limit: int | None = None
     memory_unknown: str = "the specification was not built by Simulation.from_crystal"
     requested_grid: EnvelopeGrid | None = None
-    scan_point: bool = False
 
 
 @dataclass(frozen=True)
@@ -1035,11 +1029,12 @@ class CrystalReport(Displayed):
         in-memory output holds `kept_planes` of them to the end of the run, a file
         or a callback one at a time.
     memory_output_counted : int
-        What construction counted of the output beside `memory`, bytes: one plane,
-        `memory_plane`, where the settings keep any field (every output that is
-        given fields holds the plane it is writing), and 0 where they keep none or
-        the simulation is a scan's point, whose fields the scan decides. The run
-        counts the output it is given again before the backend is selected.
+        What construction counts of the output beside `memory` for these settings,
+        bytes: one plane, `memory_plane`, where they keep any field (every output
+        that is given fields holds the plane it is writing), and 0 where they keep
+        none. A scan's point, whose fields the scan decides, is counted with none
+        when the scan builds it. The run counts the output it is given again
+        before the backend is selected.
     kerr_chi3 : float or None
         The coefficient of the medium's isotropic, instantaneous Kerr term
         ``P = eps0 chi3 (E.E) E``, m^2/V^2, either sign; ``None`` when the run has no
@@ -1404,9 +1399,6 @@ def _output_text(report: "CrystalReport") -> str:
     construction = (
         f"construction counted one plane, {_bytes_text(report.memory + counted)} "
         "with the bound"
-        if counted
-        else "construction counted none, as for a scan's point, whose run counts "
-        "the scan's fields"
     )
     return (
         f"{planes}: an in-memory output holds them all, "
@@ -1610,17 +1602,19 @@ def _check_memory(
 _SCAN_POINT: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "crystal_scan_point", default=False
 )
-"""Whether a scan's point builder runs in this context (``_scan_point_build``)."""
+"""Whether a scan is building or preparing its point in this context
+(:func:`_scan_point_build`)."""
 
 
 @contextmanager
 def _scan_point_build() -> Iterator[None]:
-    """Mark the crystal simulations built in this block as a scan's points.
+    """Mark the crystal simulations built, or given settings, in this block as points.
 
     The scan runs a point keeping the fields ``run_scan`` asks for, not those of
-    the builder's settings, which keep every field; a simulation built here counts
-    no output plane at construction (:attr:`CrystalSpec.scan_point`), and its run
-    counts the scan's capture.
+    the builder's settings, which keep every field: a simulation built here, or
+    given settings here, counts no output plane, and its run counts what the
+    scan's capture holds (:func:`_run_hold`). Nothing is kept on the simulation:
+    run outside a scan, it is counted as any run.
 
     Yields
     ------
@@ -1693,8 +1687,6 @@ def _run_hold(
     retention: FieldRetention,
     n_planes: int,
     next_plane: int | None,
-    *,
-    scan_point: bool = False,
 ) -> _OutputHold:
     """Return what a run's output holds of the fields of the planes it has left.
 
@@ -1711,8 +1703,8 @@ def _run_hold(
     output (a file, a callback, a store with its own ``save``, ``_append`` or
     ``_stored_field``) is counted with the plane it is writing: a file or a
     callback holds no more, and what another store keeps is its own code's choice.
-    On a scan's point (``scan_point``) the output is the scan's capture, which keeps
-    a copy of each kept plane and holds the plane being written.
+    An output that says what it holds of the fields (``held_fields``, a scan's
+    capture) is counted by its own answer.
     """
     first = 0 if next_plane is None else next_plane + 1
     left = n_planes - first
@@ -1722,16 +1714,15 @@ def _run_hold(
     name = type(output).__name__
     if kept == 0:
         return _OutputHold(0, planes, "")
-    if scan_point:
-        what = (
-            "the scan's capture keeps a copy of each and holds the plane being written"
-        )
+    held_fields = getattr(output, "held_fields", None)
+    if callable(held_fields):
+        held, what = cast("tuple[int, str]", held_fields(kept))
         return _OutputHold(
-            kept + 1,
+            held,
             f"{planes} and {what}",
             "keep fewer fields in the scan (run_scan's fields='planes' with fewer "
-            "field_planes, or fields='none'), or use fewer transverse columns or "
-            "frequency bins",
+            "field_planes, or fields='none'), or reductions that read no field, or "
+            "use fewer transverse columns or frequency bins",
         )
     fewer = (
         "keep fewer fields (fields='planes' or 'none'), or write to a file, which "
@@ -1768,7 +1759,7 @@ def check_output_memory(
     of the run, and the plane being written as well where it does not take exported
     fields; any other output (a file, a callback, a store with its own ``save``,
     ``_append`` or ``_stored_field``) is counted with the plane it is writing; a
-    scan's point, by the scan's capture. A run whose limit was unknown is not
+    scan's capture, by what it says it holds. A run whose limit was unknown is not
     checked.
 
     Parameters
@@ -1795,9 +1786,7 @@ def check_output_memory(
     if spec.memory_limit is None:
         return
     n_planes = request.observation.save_planes.size + 1
-    hold = _run_hold(
-        output, retention, n_planes, next_plane, scan_point=spec.scan_point
-    )
+    hold = _run_hold(output, retention, n_planes, next_plane)
     _refuse_memory(
         spec.space, simulation.grid, simulation.settings, spec.memory_limit, hold=hold
     )
@@ -2146,8 +2135,7 @@ def crystal_report(
     defaults = _takes_defaults(simulation.settings.stats, grid)
     envelope = _envelope_report(spec, grid, tables, defaults=defaults)
     settings = simulation.settings
-    hold = _construction_hold(settings, scan_point=spec.scan_point)
-    memory = _construction_memory(spec.space, grid, settings, hold.planes)
+    memory = _construction_memory(spec.space, grid, settings)
     request = simulation.run_request()
     saved = request.observation.save_planes.size + 1
     kept: int | None = None
@@ -3056,7 +3044,7 @@ def adopted_settings(
             settings,
             spec.memory_limit,
             assigned=True,
-            hold=_construction_hold(settings, scan_point=spec.scan_point),
+            hold=_construction_hold(settings, scan_point=_SCAN_POINT.get()),
         )
     boundary = _transverse_boundary(spec.space, settings)
     if _same_setting(spec.spatial_absorber, boundary):
@@ -3286,9 +3274,8 @@ def from_crystal(  # noqa: PLR0917 - called positionally, as the constructor is
         # At the physical carrier, the requested one: a frame at the moved carrier
         # would delay every output by beta2 times the shift times the length.
         frame = _default_frame(launch, grid if requested is None else requested)
-    scan_point = _SCAN_POINT.get()
     memory_limit, memory_unknown = _check_memory(
-        space, grid, settings=settings, scan_point=scan_point
+        space, grid, settings=settings, scan_point=_SCAN_POINT.get()
     )
     try:
         realised, tables = crystal_launch_state(
@@ -3327,7 +3314,6 @@ def from_crystal(  # noqa: PLR0917 - called positionally, as the constructor is
         memory_limit=memory_limit,
         memory_unknown=memory_unknown,
         requested_grid=requested,
-        scan_point=scan_point,
     )
     simulation = cls(
         grid,

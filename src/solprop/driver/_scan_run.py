@@ -225,6 +225,39 @@ class _Capture(MemoryOutput):
         if self.spool is not None:
             self.spool.retain(retention, field_shape)
 
+    def held_fields(self, kept: int) -> tuple[int, str]:
+        """Return the planes of field the capture holds at one time, at least, and why.
+
+        For the crystal route's memory check, before the run. The capture keeps a
+        copy of each plane it selects, to the end of the point, and holds the plane
+        in hand while it copies the last; a plane kept only for a reduction (the
+        spool, which writes one plane at a time, or a built-in reduction's target)
+        is held while it is in hand.
+
+        Parameters
+        ----------
+        kept : int
+            The planes left whose field the run keeps.
+
+        Returns
+        -------
+        tuple of (int, str)
+            The planes, and what holds them, in words.
+        """
+        selected = len(self.selected)
+        if selected:
+            noun = "plane" if selected == 1 else "planes"
+            return selected + 1, (
+                f"the scan's capture keeps a copy of the {selected} {noun} it selects "
+                "and holds the plane being written"
+            )
+        if kept:
+            return 1, (
+                "the scan's capture holds the plane being written, which its "
+                "reductions read"
+            )
+        return 0, "the scan's capture holds none"
+
     def open(self, metadata: RunMetadata, *, force: bool = False) -> None:
         """Initialize retained statistics and any temporary field spool."""
         super().open(metadata, force=force)
@@ -741,8 +774,11 @@ class _Work:
                 prefix="solprop-scan-", ignore_cleanup_errors=True
             ) as scratch:
                 capture = _Capture(self.options, simulation, Path(scratch))
+                with crystal_route._scan_point_build():
+                    # The scan's retention, assigned: counted as the builder's is.
+                    retained = _retained(simulation, capture)
                 self._run_point(
-                    _retained(simulation, capture),
+                    retained,
                     capture,
                     progress="none" if reporter is None else reporter,
                     stop=stop,
