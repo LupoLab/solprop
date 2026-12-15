@@ -21,6 +21,7 @@ import pytest
 from tests.driver.test_tdse_hacc_installed import _environment, _provider_installed
 from tests.hacc_cases import (
     ARGON_GAUGE_SENSITIVITY,
+    ARGON_MAX_PEAK_INTENSITY,
     ARGON_NUMERICS,
     ARGON_PRESET_IDENTITIES,
     ARGON_RECORDS,
@@ -50,6 +51,7 @@ for variant in ("standard", "fast"):
         "qualified": preset.basis.qualified,
         "step_margin": preset.step_margin,
         "window": preset.window,
+        "max_peak_intensity": preset.max_peak_intensity,
         "sensitivities": [
             preset.accuracy,
             preset.remainder_accuracy,
@@ -144,6 +146,7 @@ def test_installed_provider_serves_argon_presets_and_both_policies_calls():
         assert record["equal"] and record["qualified"] is False
         assert record["step_margin"] == ARGON_NUMERICS[2]
         assert record["window"] == 90e-15
+        assert record["max_peak_intensity"] == ARGON_MAX_PEAK_INTENSITY[variant]
         # The provider's own records against the copy the fake-provider tests use.
         assert record["sensitivities"] == [
             ARGON_RECORDS["accuracy"],
