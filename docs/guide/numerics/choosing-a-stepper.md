@@ -294,9 +294,8 @@ fourth order at fixed step too, so compare the two at equal error, not at equal 
 `interpolate_planes`, a coupled linear flow, the TDSE response, and a step past RK4's
 negative-real stability interval beside an in-stage collar, $h\alpha_\max/2 \le 2.785$
 against DOPRI5's 3.3 (about 45 steps over a run with the default temporal collar). A
-Every backend runs it, on every route it admits it on, except a χ⁽²⁾ crystal run,
-where the native backend refuses it by name and `backend="numpy_ref"` runs it
-([backends](../free-space/crystals.md#backends)). `backend="auto"` resolves
+Every backend runs it, on every route it admits it on, a χ⁽²⁾ crystal run on a field
+grid included ([backends](../free-space/crystals.md#backends)). `backend="auto"` resolves
 as for any integrator, to the native backend. On
 the native backend a step is one native call making the same four passes in
 the backend's own memory, and a plane that keeps no field holds its state there too.

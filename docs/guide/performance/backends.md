@@ -82,16 +82,13 @@ and what to use for scans are on [Performance tuning](tuning.md).
 feature native does not run yet. The list today is part of one route, the
 [χ⁽²⁾ crystal route](../free-space/crystals.md#backends) (SEP 8), which is still being
 brought to the native backend. The native CPU build runs a crystal run on a field grid
-under a Runge–Kutta integrator and an unweighted controller, with every statistic of the
-route and a mask-share warning level or none. These need `numpy_ref`:
+under a Runge–Kutta integrator or the low-storage march and a controller with or without
+weights, with every statistic of the route and a mask-share warning level or none, and
+it resumes such a run with its `absorbed_energy` account. One case needs `numpy_ref`:
 
-- a crystal run on an envelope grid;
-- a crystal run under a weighted controller;
-- a crystal run with the low-storage march;
-- resuming a crystal run that keeps the `absorbed_energy` account, which the route's
-  default statistics do.
+- a crystal run on an envelope grid.
 
-Each case is refused by name on the native backend, with `backend="numpy_ref"` as the
+It is refused by name on the native backend, with `backend="numpy_ref"` as the
 remedy, and so it is for a backend left at `"auto"`, which resolves to native on this
 route as on every other: nothing falls back to the reference backend. Nothing else is
 listed: the

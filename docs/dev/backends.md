@@ -355,10 +355,10 @@ the supported executor of any feature `native` does not run yet, of which there 
 since the TDSE response joined the native CPU build (SEP 49, ADR-078;
 [the list](../guide/performance/backends.md#features-that-run-on-the-reference-backend)),
 apart from part of the χ⁽²⁾ crystal route of SEP 8 while that proposal is built: the
-native CPU build runs a crystal run on a field grid with every statistic of the route
-and a mask-share warning level, and an envelope grid, a weighted controller, the
-low-storage march and a resume that keeps the absorbed-energy account run on `numpy_ref`
-alone (§9).
+native CPU build runs a crystal run on a field grid under the Runge–Kutta and
+low-storage marches and a controller with or without weights, with every statistic of
+the route and a mask-share warning level, and resumes it with its absorbed-energy
+account; an envelope grid runs on `numpy_ref` alone (§9).
 A new feature joins the list only as an accepted exception (§10).
 
 **The fused-pass route.** `backends/numpy_ref/passes/` holds one pure
@@ -2013,8 +2013,10 @@ subtracts its channel's `kappa_sq` last. Ten fixed steps agree with `numpy_ref` 
 those bounds.
 
 **The crystal route** ([SEP 8](seps/sep-0008-quadratic-crystal-optics.md) §6.4 to §6.9)
-runs on the CPU build on field grids, with its absorbers, its twenty statistics and
-the mask-share warning, the boundary monitor and the absorbed-energy account. Its source is
+runs on the CPU build on field grids, under the Runge–Kutta march (fixed or under a
+controller, weighted or not) and the low-storage march, with its absorbers, its twenty
+statistics and the mask-share warning, the boundary monitor and the absorbed-energy
+account, which a resumed start continues. Its source is
 `CrystalSource` (`src/response/crystal.cpp`), and its stage is `trial_crystal.inc`,
 dispatched from `evaluate_stage_source` after the separable branch and before the
 modal stage.
@@ -2060,6 +2062,36 @@ modal stage.
 - Both schemes run under a controller. Under the split the adapter passes the split
   collar's occupancy record at setup, as on every route; the crossing limit clamps a
   step only through a bound monitor, on both backends.
+- *The weighted controller.* `PIController(weights=...)` is lowered as on every route
+  (`stepper.weighted_controller`): the weighted norm reads the residual the crystal's
+  accept already writes, over the norm mask, and the ledger's `weighted_control` row
+  holds its per-bin scale and per-column partials, `8 n_omega + 8 n_columns slots` B
+  with `n_columns = 2 n_modes`. A weight on a bin outside the norm mask changes
+  nothing. Under the low-storage march, which takes no norm, the weights are accepted
+  and do nothing, as on the reference.
+- *The low-storage march* (`general/trial_low_storage_crystal.inc`; SEP 24). The march
+  is RK4 in the midpoint interaction picture, four evaluations of the pass a step, on
+  a schedule. Each pass synthesises its register at `1 / (n_x n_y)` (the state `A` for
+  the first, the stage register `C` for the others), runs the node pass and, under an
+  in-stage absorber, the absorber term beside it, and folds the source (the
+  projection times the prefactor and the window, plus the term) into the registers on
+  the mask, writing exactly zero off it. The crystal holds its stage register on
+  every kind (`low_storage_stage_register` is true): a statistic between steps
+  overwrites the scratch, so the next pass cannot read its input from there, and the
+  ledger holds `register_accumulator` and `register_stage`, 32 B a sample each, and
+  none of the Runge–Kutta march's views. The lowered `low_storage_tiled_input` is
+  admitted and ignored: the crystal pass keeps its own layout. The flows are
+  `exp(h_t D / 2)` of the dense constant operator. Tabulated (`"tabulate"`, and
+  `"auto"` on a host build) they are one volume, the ledger's `propagators` row, 32 B
+  a sample, built when the schedule's key changes: once on a uniform schedule, again
+  when the step changes. Recomputed (`"recompute"`, and `"auto"` on a device) they are
+  formed in the fold from the step's own intervals and nothing is held. More than one
+  flow volume is refused by name (`stepper.low_storage_flows`): a constant operator
+  never holds a second. The two modes agree within the rows' rounding bound and not
+  to the bit on a vectorised host, where the table's exponentials are the vector
+  maths' and the fold's the scalar ones. The metadata names the resolved mode and no
+  Runge–Kutta march. An in-stage collar beyond RK4's interval 2.785 is refused at
+  construction by the translation's `validate_run`, the reference's text.
 - *The statistics* (SEP 8 §6.5 and §6.6; `general/statistics_crystal.inc`,
   `session/statistics_crystal_plan.cpp`). The plan of `Route::crystal` evaluates the
   route's twenty names at the saved planes (`ADMITTED_CRYSTAL_STATISTICS` in
@@ -2185,10 +2217,12 @@ modal stage.
 - *Where the hooks sit in a step.* All run on the host between kernels, each behind one
   test, and none runs for a rejected trial: the finish is the accept on native.
   1. The load (`set_initial`) starts the account at zero from the loaded state's
-     powers, at every load, a probe's reload included.
-  2. The Runge–Kutta finish reads the account's end powers on the state being
-     finished, before its mask and its split (`crystal_account_end`), and adds the
-     step's trapezoids.
+     powers, at every load, a probe's reload included, unless the start carries a
+     resumed record (below): the load's launch then continues that record, its start
+     powers as recorded and not recomputed, and consumes it.
+  2. The finish of an accepted step, the Runge–Kutta march's and the low-storage
+     march's alike, reads the account's end powers on the state being finished, before
+     its mask and its split (`crystal_account_end`), and adds the step's trapezoids.
   3. In `crystal_split_step`: the monitor's split sums (when a monitor with a split is
      bound) and the account's energy before, both on the state as the step left it,
      each applying the mask itself; then the split's input, transforms and factor; the
@@ -2196,7 +2230,21 @@ modal stage.
      mask that ends the split; the output; and the account's energy and powers on the
      finished state, which are the next step's start powers.
   4. A monitor reading and a plane's statistics read the committed state.
-  The low-storage finish has no hook, and the route refuses that march.
+- *A resumed start continues the account* (SEP 8 §6.6). The record a run saves at a
+  plane travels in a resumed start's ledgers. The session validates it as the
+  reference does (`backends.records.absorbed_energy_record`) and, for a resumed start
+  of a run that keeps the account, hands its three energies and its start powers to
+  the workspace in the start (`RunStart.crystal_account`,
+  [kernel-contract.md §1](kernel-contract.md)); `Workspace::start` gives it to the
+  state between the account's bind, which would clear it, and the load, whose launch
+  continues it. A fresh start and a run that keeps no account drop a record they
+  carry, as the reference does, and a timing probe ignores it. A record either backend
+  wrote resumes on the other. Under a Runge–Kutta pair a resumed run is the unbroken
+  one within the steps' bound and the account's, not to the bit, since it evaluates
+  again the stage the unbroken run recycles. Under the low-storage march on a host
+  build, with the transforms' plans pinned, it is the unbroken run to the bit: the
+  table is keyed by the step's position in the whole schedule, which a resumed request
+  keeps, and the march recycles no stage.
 - *Cost of the hooks.* A run that asks for no account and binds no monitor pays
   nothing in a step. While the account is kept, each accepted step pays one absorber
   term and one reduction per channel held in-stage; under the split it pays three
@@ -2248,16 +2296,18 @@ modal stage.
 - *Refusals: one function a feature.* Each feature the route does not run is refused
   by name from a function of its own, so that building the feature changes that
   function alone. At a backend's construction `_refuse_crystal_route` refuses an
-  envelope grid, a device build, the multistep and low-storage marches and a weighted
-  controller. Where a request is lowered, `crystal_refusal` refuses an envelope grid, a
+  envelope grid, a device build and the multistep march. Where a request is lowered,
+  `crystal_refusal` refuses an envelope grid, a
   multistep march, dense output and a lattice, then asks
   `_crystal_statistics_refusal` (periodic statistics, and each name outside
-  `ADMITTED_CRYSTAL_STATISTICS`, which is every name of the route),
-  `_crystal_monitor_refusal` (above) and `_crystal_ledger_refusal`. The last refuses a
-  start that resumes a run keeping `absorbed_energy`, at a session's start and at a
-  timing probe, since a native start always loads and restores no account; its text
-  names `backend='numpy_ref'`, which continues the account a file records, a file
-  native wrote included. The workspace repeats the checks for a start that bypasses
+  `ADMITTED_CRYSTAL_STATISTICS`, which is every name of the route) and
+  `_crystal_monitor_refusal` (above). At a session's start, and not at a timing probe,
+  `_refuse_crystal_resume` refuses what the reference refuses of a start's account
+  record, in the reference's words and order: a record written at an interpolated
+  plane, incomplete or not finite, whether or not the run keeps the account; then a
+  resumed start of a run that keeps it with no record
+  (`backends.records.NO_ABSORBED_ENERGY_RECORD`). The native state refuses a record
+  handed to a problem on another route, by name. The workspace repeats the checks for a start that bypasses
   the adapter (`Workspace::refuse_crystal_run`: a lattice, dense output,
   `refuse_crystal_statistics`, `refuse_crystal_monitor` for a transverse edge). The
   driver refuses earlier and in the user's terms (`driver.routes.crystal.native_refusal`,
@@ -2552,7 +2602,7 @@ column (8 B each on a field grid, 16 B on an envelope grid); 0 without a split s
 The transforms' own temporaries, about as much again, are not counted.
 
 *The memory check has two halves.* `crystal.construction_memory(n_columns=, n_omega=,
-backend=, integrator=, device=, n_t=, n_to=)` is the host's half, which
+backend=, integrator=, device=, n_t=, n_to=, propagators=)` is the host's half, which
 `Simulation.from_crystal` checks against the machine's memory limit before it builds a
 table, and again when settings are assigned to a built simulation. It is a lower bound
 of rows the run holds whole at one time: the translated rows (the held arrays above,
@@ -2560,19 +2610,32 @@ the simulation's launch state and the problem's copy of it, 273 B per sample), a
 resolved backend's march beside them. On `numpy_ref` that is the stepper's registers,
 `32 (s + 2)` B per sample for a pair of `s` stages (288 B for seven) or 64 B for the
 low-storage march, and the pass's scratch, 48 B: 609 and 385 B per sample. On a native
-CPU build it is the march, `32 (s + 8)` B per sample (480 B for seven), the scratch
-and the pass's field map, 48 B each, 849 B per sample, and one node of the pass's
-buffers and the monitor's rows, `3 ((n_to/2 + 1) 16 + 8 n_to) + 32 n_t` B. On a device
+CPU build it is the march, `32 (s + 8)` B per sample (480 B for seven) or, under the
+low-storage march, `32 (4 + propagators)` B (the state, its two registers, the operator
+`D` and the propagator volumes its table holds: 128 B recomputing, 160 B with the one
+table), the scratch
+and the pass's field map, 48 B each: 849 B per sample under a seven-stage pair, 497 B
+under the low-storage march recomputing and 529 B with the table; and one node of the
+pass's buffers and the monitor's rows, `3 ((n_to/2 + 1) 16 + 8 n_to) + 32 n_t` B. The
+driver passes `propagators` as the native backend resolves the mode
+(`driver.routes.crystal._native_flows`): 1 under `"tabulate"`, and under `"auto"` on a
+host build, 0 otherwise. An integrator of `None` counts the least march the backend
+runs, the low-storage one with no table, so that a caller that does not know the
+integrator never over-counts: 385 B per sample on `numpy_ref` and 497 B and one node on
+a native host build. On a device
 build (`registry.device_build`) the march lies in the device's memory and the host's
-half is the 273 B alone. The device's half is native's own
+half is the 273 B alone; `CrystalReport.memory_device_march` then names the march the
+device's half counts, and is `None` on a host build. The device's half is native's own
 (`solprop_native/_memory.py`): `crystal_device_bytes` counts the march, the scratch
-and the tables, 576 B per sample under a seven-stage pair, and the node rows at the
-run's node chunk, and `crystal_device_refusal` compares it with
+and the tables, 576 B per sample under a seven-stage pair, 224 B under the low-storage
+march recomputing and 256 B with the table, and the node rows at the
+run's node chunk, and `crystal_device_refusal`, whose message names the march counted,
+compares it with
 `_core.available_device_memory()` (no figure read as zero) before the backend builds its workspace, on a device build
 only. Both leave out alignment, plans, statistics and transients, so neither refuses a
 run that would fit. Measured on a 64-column line and a 37 × 42 grid at 129 bins, a
-reference run's traced peak was 2.39 to 2.84 times its bound and a native run held
-1.43 to 2.00 times its bound at the first saved plane.
+reference run's traced peak was 2.39 to 2.84 times its bound and a native run under a
+seven-stage pair held 1.43 to 2.00 times its bound at the first saved plane.
 
 The native ledger (`memory_ledger()`) has eleven crystal rows, zero on every other route.
 The workspace holds `crystal_operator`, 32 B per sample (`D` alone; the stage forms its
@@ -2652,7 +2715,7 @@ that execution space.
 | field-free observation (a plane without its field, SEP 22), the runner, a transverse collar's rate and a set evanescent rate on the separable element | yes | yes (field-free observation needs no native change; the rate is one view in `SpatialCoefficients`) | compiles; not qualified |
 | materials from optmat: gas Raman leaves of many rows on gradients, rate tables, optmat walls, the silica bundles | yes | yes | not qualified |
 | coupling between runs (`field_plane`, `regrid`, `couple`, `Outcouple`, `transport`, `with_input`; SEP 31) | host-side: any source and receiving backend | host-side | receiving runs not qualified |
-| the χ⁽²⁾ crystal route (`CrystalRoute`, [SEP 8](seps/sep-0008-quadratic-crystal-optics.md)): plane wave, line and Cartesian, built by `Simulation.from_crystal` | yes: executes it with the Runge-Kutta and low-storage marches, the node collar and both temporal-absorber schemes, with the isotropic Kerr term when the medium states `chi3`, and collects the route's own statistics (§2); a multistep integrator and a periodic statistic are refused by name. The constructor takes no noise, and no default for the controller (the route has no qualified tolerance, SEP 8 Q9), the thresholds or the mask warning level (SEP 8 Appendix E); the launch budget defaults to the rounding share | field grids, below the driver: the Runge-Kutta march (fixed or adaptive), with the χ⁽²⁾ contraction and the isotropic Kerr term, a spectral-only absorber folded into `D`, the in-stage absorbers (the node collar, and the temporal absorber under the `"nonlinear"` scheme) and the split-step temporal absorber, after each accepted step at the laboratory nodes; the route's twenty statistics at the saved planes (the whole-plane sums, `analytic_flux`, `absorbed_energy`, the time-domain peaks, the real-space statistics and `mask_shares`) and the mask-share warning at a stated level, the boundary monitor of the time window's edges with its warning and stop and, under the split, the occupancy and the crossing limit, and the absorbed-energy account with its record in `metadata()`. Refused by name: an envelope grid, the multistep and low-storage marches, a weighted controller, dense output, a lattice, a transverse edge, periodic statistics, and a resumed start that keeps the account (a file native wrote resumes on `numpy_ref`). `Simulation.from_crystal` resolves a backend left at `"auto"` to native, as every route does, and admits native for a field-grid run under a Runge-Kutta integrator and an unweighted controller, with any statistics of the route, the default set included, and any mask-share warning level (`driver.routes.crystal.native_refusal` names anything else, with `backend='numpy_ref'` as the remedy; nothing falls back to `numpy_ref`) | refused by name until V-P2 has passed on a device (SEP 8 §6.9); the parity rows of the stage, the absorbers and the first eleven statistics, with the refusal lifted by the test, run on an NVIDIA A40; not yet qualified |
+| the χ⁽²⁾ crystal route (`CrystalRoute`, [SEP 8](seps/sep-0008-quadratic-crystal-optics.md)): plane wave, line and Cartesian, built by `Simulation.from_crystal` | yes: executes it with the Runge-Kutta and low-storage marches, the node collar and both temporal-absorber schemes, with the isotropic Kerr term when the medium states `chi3`, and collects the route's own statistics (§2); a multistep integrator and a periodic statistic are refused by name. The constructor takes no noise, and no default for the controller (the route has no qualified tolerance, SEP 8 Q9), the thresholds or the mask warning level (SEP 8 Appendix E); the launch budget defaults to the rounding share | field grids, below the driver: the Runge-Kutta march (fixed or adaptive, under a controller with or without weights) and the low-storage march (its flows tabulated or recomputed), with the χ⁽²⁾ contraction and the isotropic Kerr term, a spectral-only absorber folded into `D`, the in-stage absorbers (the node collar, and the temporal absorber under the `"nonlinear"` scheme) and the split-step temporal absorber, after each accepted step at the laboratory nodes; the route's twenty statistics at the saved planes (the whole-plane sums, `analytic_flux`, `absorbed_energy`, the time-domain peaks, the real-space statistics and `mask_shares`) and the mask-share warning at a stated level, the boundary monitor of the time window's edges with its warning and stop and, under the split, the occupancy and the crossing limit, and the absorbed-energy account with its record in `metadata()`, which a resumed start continues from the file's record, whichever backend wrote it. Refused by name: an envelope grid, the multistep march, dense output, a lattice, a transverse edge, periodic statistics, and a resumed start that keeps the account from a file with no record of it, as `numpy_ref` refuses it. `Simulation.from_crystal` resolves a backend left at `"auto"` to native, as every route does, and admits native for a field-grid run under `RungeKutta()` or `LowStorageRungeKutta()` and a controller with or without weights, with any statistics of the route, the default set included, and any mask-share warning level (`driver.routes.crystal.native_refusal` names anything else, with `backend='numpy_ref'` as the remedy; nothing falls back to `numpy_ref`) | refused by name until V-P2 has passed on a device (SEP 8 §6.9); the parity rows of the stage, the absorbers and the first eleven statistics, with the refusal lifted by the test, run on an NVIDIA A40; not yet qualified |
 
 **Materials from optmat** ([SEP 3](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0003-optmat-materials.md), a run under
 `MaterialSelection`) reach the backends as the arrays any other run carries: index and

@@ -1036,7 +1036,10 @@ controller = PIController(rtol=1e-6, atol=0.0, weights=weights)  # illustrative
 weighted = SimulationSettings(backend="numpy_ref", controller=controller)
 ```
 
-The settings are then given to `Simulation.from_crystal` as `settings=weighted`. Several
+The settings are then given to `Simulation.from_crystal` as `settings=weighted`. Both
+backends run a weighted controller under `RungeKutta()`. `LowStorageRungeKutta()` steps
+a fixed schedule and forms no error norm, so under it a controller's weights are accepted
+and change nothing, on either backend. Several
 bands take one weight each, `band_weights(grid, [band_1, band_2], [w_1, w_2])`; bands
 may overlap only where their weights agree. A bin is a frequency, not a branch or a
 transverse column: per-bin weights cannot treat the two branches at one frequency
@@ -1077,9 +1080,16 @@ the integrator:
 | `numpy_ref`, a seven-stage Runge–Kutta pair (`RungeKutta()`, the route's default) | the stepper's registers, nine state volumes (288 B), and the nonlinear pass's scratch (48 B) | 609 B per sample |
 | `numpy_ref`, `LowStorageRungeKutta()` | two registers (64 B) and the scratch (48 B) | 385 B per sample |
 | `native` on a CPU build, a seven-stage pair | the march's fifteen state volumes (480 B), the scratch (48 B) and the pass's field map (48 B); and, once for the run, one node of the pass's buffers and of the monitor's rows, `3 ((n_to/2 + 1) 16 + 8 n_to) + 32 n_t` B | 849 B per sample and one node |
+| `native` on a CPU build, `LowStorageRungeKutta()` with `propagator_mode="recompute"` | the march's four state volumes (128 B: the state, its two registers and the operator), the scratch (48 B) and the field map (48 B); and the same node of buffers and monitor rows | 497 B per sample and one node |
+| `native` on a CPU build, `LowStorageRungeKutta()` with `propagator_mode="auto"` or `"tabulate"` | as the row above, and the propagator table, one more state volume (32 B) | 529 B per sample and one node |
 
 A pair of `s` stages holds `32 (s + 2)` B per sample of registers on `numpy_ref` and
-`32 (s + 8)` B of march on native.
+`32 (s + 8)` B of march on native. Under the low-storage march the native backend's CPU
+build tabulates its propagator, one table of $\exp(hD/2)$ rebuilt when the step $h$
+changes, unless `propagator_mode="recompute"` is stated; the bound follows the mode.
+{py:func}`~solprop.crystal.memory.construction_memory` called with no integrator counts
+the least march the backend runs, the low-storage one without a table, so on native it
+returns 497 B per sample and one node.
 
 Construction refuses, by name, a run whose bound exceeds the machine's memory limit (the
 least of the physical memory, the control group's limit and the SLURM allocation). The
@@ -1088,7 +1098,7 @@ rows and the part held once translated; a bound equal to the limit is admitted. 
 the backend was left at `"auto"`, it says that `"auto"` resolves to native and gives the
 reference backend's bound beside the remedy of naming `backend="numpy_ref"`. Settings
 assigned to a built simulation are checked again, against the limit construction read,
-since the bound moves with the backend and the integrator; that refusal says that the
+since the bound moves with the backend, the integrator and the propagator mode; that refusal says that the
 assigned settings are refused, and that the simulation can keep the settings it holds. Every row is an array the run
 holds whole at one moment, so the check never refuses a run that would fit. It leaves
 out the transients of the table build and of the steps, the transforms' plans, the
@@ -1096,8 +1106,9 @@ statistics and the pass's node buffers (on native, those beyond one node); these
 peak, so an admitted run can still exceed the limit. Measured on a line of 64 columns
 and on a 37 × 42 Cartesian grid, each with 129 frequency bins: on `numpy_ref` the traced
 peak of a run was 2.39 to 2.48 times the bound under a seven-stage pair and 2.70 to 2.84
-times under the low-storage march; on native, what a run held at its first saved plane
-was 1.43 times the bound on the Cartesian grid and 2.00 times on the line. On the lines
+times under the low-storage march; on native under a seven-stage pair, what a run held
+at its first saved plane was 1.43 times the bound on the Cartesian grid and 2.00 times
+on the line. Native's low-storage march has not been measured against its bound. On the lines
 and Cartesian grids measured earlier on `numpy_ref`, the peak resident memory of a run
 was 6.7–9.2 times the translated 273 B per sample. Check the limit against the peak,
 not against the bound.
@@ -1108,9 +1119,13 @@ the bound and the limit construction checked it against.
 
 On a GPU build of the native backend the march's rows lie in the device's memory.
 Construction then counts the 273 B per sample alone against the host's limit, and the
-backend compares what the device would hold (576 B per sample under a seven-stage pair,
-and the node rows above at the run's node chunk) with the device's free memory before it
-builds its workspace. A GPU build refuses the route for now ([Backends](#backends)).
+backend compares what the device would hold (576 B per sample under a seven-stage pair;
+under the low-storage march 224 B recomputing its propagators, as `"auto"` does on a
+device, and 256 B with `propagator_mode="tabulate"`; and the node rows above at the
+run's node chunk) with the device's free memory before it builds its workspace. On such
+a build the construction report's `memory_device_march` names the march counted there;
+it is `None` on a CPU build. A GPU build refuses the route for now
+([Backends](#backends)).
 
 A Kerr term adds no held array and does not change the bound: its cubic is formed in the
 nonlinear pass's node buffers, whose peak the quadratic products already set. Its traced
@@ -1144,7 +1159,9 @@ are built, as on every route, and name `backend="numpy_ref"`.
 
 **The native backend's CPU build** runs a crystal run on a `FieldGrid` (a plane wave, a
 line or a Cartesian grid) under a Runge–Kutta integrator (`RungeKutta()`, the route's
-default) and a controller without weights. On such a run it evaluates every statistic
+default) or the low-storage march (`LowStorageRungeKutta()`, fourth order on a fixed
+schedule with no error estimate), and under a controller with or without weights
+([error control](#error-control)). On such a run it evaluates every statistic
 of the route, the default set (`stats=None`) included, and takes a `mask_warning` level
 or `None`. Settings that state the controller alone are enough:
 
@@ -1169,6 +1186,19 @@ the split steps), `start_powers` (the two in-stage absorbers' powers at the last
 committed state, in J/m³, J/m² or J/m) and `interpolated`, which is always `false` on
 the native backend.
 
+Under the low-storage march the native backend takes each `propagator_mode`:
+`"tabulate"` holds one table of $\exp(hD/2)$, built again when the step $h$ changes;
+`"recompute"` forms the factor in each pass and holds no table; `"auto"`, the default,
+tabulates on a CPU build. The two modes agree to rounding, not to the bit. The march
+keeps the `absorbed_energy` account and runs the boundary monitor as the Runge–Kutta
+march does. A step beyond the march's stability limit beside an in-stage absorber is
+refused on both backends with one message
+([choosing a stepper](../numerics/choosing-a-stepper.md)).
+
+A resumed run continues on the native backend with its `absorbed_energy` account: the
+backend restores the record the file holds at its last plane, whichever backend wrote
+it ([resuming](../results/resuming.md)).
+
 The mask-share warning is the same on both backends. With a level, the run takes the
 mask diagnostic at every plane it observes, the launch plane of a fresh run included,
 whether or not `mask_shares` is among the statistics, and logs one warning at the first
@@ -1177,33 +1207,22 @@ plane whose off-mask ratio (`mask_shares[2]`) exceeds the level. With
 diagnostic is one more evaluation of the nonlinear polarisation at each such plane.
 
 **`backend="numpy_ref"`**, the reference backend, runs everything this page describes.
-These need it:
+One thing needs it: an `EnvelopeGrid`.
 
-- an `EnvelopeGrid`;
-- a weighted controller (`PIController(weights=...)`, [error control](#error-control));
-- the low-storage march (`LowStorageRungeKutta()`);
-- resuming a run that keeps `absorbed_energy`, which the default statistics do.
-
-Construction refuses each of the first three on the native backend. For a backend left
-at `"auto"` the refusal reads, for example, "backend='auto' resolves to native, which
-does not yet run the crystal route with the low-storage march (settings.integrator =
-LowStorageRungeKutta()) (settings copied from ones left at 'auto' and given
-backend='native' read as left at 'auto'); for this run, give
+Construction refuses an envelope grid on the native backend. For a backend left
+at `"auto"` the refusal reads "backend='auto' resolves to native, which
+does not yet run the crystal route on an EnvelopeGrid (settings copied from ones left
+at 'auto' and given backend='native' read as left at 'auto'); for this run, give
 SimulationSettings(backend='numpy_ref')". For `backend="native"` it reads
-"backend='native' does not yet run the crystal route with the low-storage march
-(settings.integrator = LowStorageRungeKutta()). The native backend runs a FieldGrid with
-integrator=RungeKutta() under an unweighted controller, and every statistic of the
-route; for this run, give SimulationSettings(backend='numpy_ref')". As the first says,
+"backend='native' does not yet run the crystal route on an EnvelopeGrid. The native
+backend runs a FieldGrid with integrator=RungeKutta() or LowStorageRungeKutta() under a
+controller with or without weights, and every statistic of the route; for this run,
+give SimulationSettings(backend='numpy_ref')". As the first says,
 settings copied with `dataclasses.replace` from ones left at `"auto"` and given
 `backend="native"` still read as left at `"auto"`.
 
-The resume is refused when the run starts, before any step, and the file is left as it
-was: the native backend starts the account at zero and restores none. The file resumes
-with `backend="numpy_ref"`, which continues the account the native run recorded
-([resuming](../results/resuming.md)). Since the default statistics include
-`absorbed_energy`, this holds for every resumed run that left its statistics at the
-default. A GPU build of the native backend refuses the route by name whatever the
-settings, also when the run starts, and names the two remedies: a CPU build of
+A GPU build of the native backend refuses the route by name whatever the
+settings, when the run starts, and names the two remedies: a CPU build of
 solprop-native, or `backend='numpy_ref'`.
 
 On every backend, the multistep integrator, the polarisation taper and
@@ -1297,9 +1316,8 @@ profiles that way.
 
 A crystal run resumes as other runs do, with what is particular to it in
 [resuming](../results/resuming.md): a fixed-step resume is exact, an adaptive one
-restarts the controller, the `absorbed_energy` account is carried across (by
-`numpy_ref`; the native backend refuses to resume a run that keeps it, as a run with
-the default statistics does, [above](#backends)), and a different
+restarts the controller, the `absorbed_energy` account is carried across on either
+backend ([above](#backends)), and a different
 mask-warning level is refused. A crystal run cannot start a new run from a saved plane.
 An envelope run rebuilt from its file states its frame
 ([above](#rebuilding-a-run-from-its-file)).

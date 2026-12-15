@@ -121,15 +121,18 @@ resource, the atomic binding, is the driver's and crosses explicitly (§6).
 the two forward branches of each column, read through the route's tables. It carries no
 plane measure (`FluxPlan`): the equal-flux branches share the `epsilon_0 c/2` measure with
 the grid's own weights. `numpy_ref` executes the crystal route on field and envelope
-grids. The native CPU build executes it on field grids under the Runge–Kutta march, with
+grids. The native CPU build executes it on field grids under the Runge–Kutta march
+(under a controller with or without weights) and the low-storage march, with
 the route's absorbers, its twenty statistics
 (`solprop_native._statistics.ADMITTED_CRYSTAL_STATISTICS`), the mask-share warning,
 the boundary monitor of the time window's edges
-with a split collar's occupancy, and the absorbed-energy account. It refuses by name an
+with a split collar's occupancy, and the absorbed-energy account, which a resumed start
+continues. It refuses by name an
 envelope grid, a device build and every feature it does not
 yet run (SEP 8 §11; the list is in [backends.md §9](backends.md)).
-`Simulation.from_crystal` admits native for a field-grid run under a Runge–Kutta
-integrator and an unweighted controller, and a backend left at `"auto"` resolves to
+`Simulation.from_crystal` admits native for a field-grid run under `RungeKutta()` or
+`LowStorageRungeKutta()` and a controller with or without weights, and a backend left
+at `"auto"` resolves to
 native there as on every route, with no fallback. On native, the route is lowered as
 `Problem.Crystal`: the field map, the mask, the laboratory tensor, the Kerr coefficient,
 `D` held once, the prefactor as one row over frequency, the column weights, the node
@@ -148,6 +151,36 @@ the host); `inverse_mu0` (m/H, `1 / mu0` as solprop's `EPS0 * C**2`); and `imped
 a problem on another route refuses each that is set, by name. The route's statistic
 `mask_shares` has id 45 in the native plan's enumeration (width four: below, above and
 off the mask over on, and on over the total), which makes 46 ids.
+
+**The crystal route's march and start on native.** Three fields of the native problem
+and start are held to the route:
+
+- *`stepper.low_storage_flows`* is at most 1 on a crystal problem: 0 where the
+  low-storage march recomputes each flow in its fold, 1 where it holds the table of
+  `exp(h_t D / 2)` of the dense constant operator, which never needs a second volume.
+  A larger count is refused by name with the field and its value ("the low-storage
+  march", `stepper.low_storage_flows`). The lowering sets it as
+  `backends.memory.low_storage_flows` counts, and 0 under `"auto"` on a device build.
+- *`stepper.low_storage_tiled_input`*, which the lowering sets on a device build, is
+  admitted and ignored: the crystal pass keeps its own layout and reads its register
+  directly. `stepper.low_storage_stage_register` is true on every crystal kind
+  (`backends.memory.low_storage_stage_register`), so the stage register is held.
+  `stepper.weighted_controller` is admitted as on every route.
+- *`RunStart.crystal_account`* is the absorbed-energy account a resumed start
+  continues (SEP 8 §6.6): an optional record of `node_collar`, `temporal` and
+  `mask_after_split` (energies, in J/m², J/m or J by kind) and `start_powers` (the two
+  in-stage absorbers' powers at the last committed state, in J/m³, J/m² or J/m), each
+  the number the file's execution record holds, not recomputed. The adapter sets it
+  only for a resumed start of a crystal run whose statistics hold `absorbed_energy`
+  and whose ledgers carry the record, after
+  `backends.records.absorbed_energy_record` has accepted it; every other start
+  carries none, and its account begins at zero. `Workspace::start` hands the record
+  to the state after the account's bind and before the load, whose launch continues
+  it and consumes it; a timing probe ignores it. A crystal start that keeps no
+  account ignores a record it is handed, as the reference's workspace does. A start
+  on another route that carries one is refused by name ("a resumed start's
+  absorbed-energy account record is the crystal route's"). The field is optional, so
+  a start that does not use it is unchanged.
 
 **The crystal route's absorbers on native.** Every rate is a power rate in 1/m, finite
 and not negative, so an amplitude takes half of it. The absorbers act on the two branch
