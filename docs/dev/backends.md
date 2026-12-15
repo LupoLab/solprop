@@ -2709,26 +2709,18 @@ so neither refuses a run that would fit. Measured on a
 1.46 times its bound, and a native run held 1.09 to 1.43 times its bound at its saved
 planes, under a seven-stage pair and the low-storage march.
 
-*The host's half has two stages*, for the fields the output keeps, 32 B per sample a
-plane (the two branch amplitudes, complex128; `ConstructionMemory.plane`). They are a
-row of their own, `ConstructionMemory.output` (`construction_memory(output_planes=)`),
-outside `bound`, which stays the figure of the run's arrays; `with_output` is `bound`
-and that row. At construction the output is not known: a run whose settings keep any
-field (`fields="all"`, or `"planes"`) is counted with one plane, the plane an output is
-writing, which every output given fields holds, and one with `fields="none"` with none.
-That one plane is counted on a resumed run too, whose planes left may keep none:
-construction cannot know that a run will be resumed. A scan's point is the exception: its
-builder must keep `fields="all"`, but the scan runs it keeping the fields `run_scan`
-asks for (none by default), so a simulation built inside the scan's builder, or given
-the scan's retention there (`driver.routes.crystal._scan_point_build`, a context the
-scan sets around both), counts no plane; nothing is kept on the simulation, so one a
-builder caches and runs directly later is counted as any run at its run stage. At the
-run,
+*The output's fields are counted at the run's start*, 32 B per sample a plane (the two
+branch amplitudes, complex128; `ConstructionMemory.plane`). They are a row of their own,
+`ConstructionMemory.output` (`construction_memory(output_planes=)`), outside `bound`,
+which stays the figure of the run's arrays; `with_output` is `bound` and that row.
+Construction, and the re-check of settings assigned later and before translation, do not
+know the output and compare the bound alone, for every kind of simulation: they count
+no output row. The start of the run is the only place a run is refused for its output:
 `driver.routes.crystal.check_output_memory`, which `Simulation._execute` calls before
 the backend is selected or built, counts the output it is given against the limit
 construction read, for the saved planes the run has left (on a resume, those after the
-file's next plane): a `MemoryOutput` holds every kept plane in its field block to the end
-of the run, `32 k` B per sample for `k` kept planes; one that does not take exported
+file's next plane): a `MemoryOutput` holds every kept plane in its field block to the
+end of the run, `32 k` B per sample for `k` kept planes; one that does not take exported
 fields (`_takes_exports = False`) is handed each as a new array and copies it into its
 row, `32 (k + 1)` B; a scan's capture is counted by what it says it holds
 (`_Capture.held_fields`): a copy of each of the `s` planes it selects and the plane being
@@ -2737,25 +2729,26 @@ written, `32 (s + 1)` B; where it selects none but the run keeps fields for a re
 the plane being written, 32 B; and none where the run keeps no field; a file, a
 callback, or another store with its own `save`, `_append` or `_stored_field` is counted
 with the plane it is writing, 32 B, which is all a file or a callback holds, while what
-another store keeps is its own code's choice. A store that takes exports and overrides
-another method (`save_exported`, `field_destination`, `_allocate_fields`) is still
-counted as a `MemoryOutput`, whatever it keeps. A run whose bound exceeds the limit is
-refused as before; one whose bound fits and whose output does not is refused by its own
-message (`DriverError`), with the bound, the kept planes, what holds them, the figure
-and the total, and a remedy the run admits: keep fewer fields or write to a file, or, on
-a scan's point, keep fewer fields in the scan. A backend left at `"auto"` is named as
-that, and nothing falls back to another. A file run whose arrays fit is never refused
-for the planes an in-memory output would hold, and a scan's point is never refused for
-the fields of the builder's settings, only for those the scan keeps. Only `Simulation.run` and the runs it makes (a scan's points
-among them) pass the run stage: `run_problem` called directly, and a
-`SimulationRunner`'s runs (which the crystal route refuses), are checked at neither.
-`CrystalReport` states `saved_planes`, `kept_planes` (`None`, with `output_refusal`,
-where the run will refuse the settings' field planes), `memory_samples`, `memory_plane`
-and `memory_output_counted` (construction's one plane, or 0), and prints them as its
-`output` row. What is still not counted: the transients, the transforms' plans and the
-statistics, a noise phase stored beside the fields (none on this route, which has no
-noise model), the plane observer's copy of a plane, and, on a device build, the host
-copies the workspace build holds (below).
+another store keeps is its own code's choice. Every output is counted with none where no
+plane left keeps its field. A store that takes exports and overrides another method
+(`save_exported`, `field_destination`, `_allocate_fields`) is still counted as a
+`MemoryOutput`, whatever it keeps. A run whose bound exceeds the limit is refused at
+construction; one whose bound fits and whose output does not is refused at its start by
+its own message (`DriverError`), with the bound, the kept planes, what holds them, the
+figure and the total, and a remedy the run admits: keep fewer fields or write to a file,
+or, on a scan's point, keep fewer fields in the scan. A backend left at `"auto"` is
+named as that, and nothing falls back to another. Only `Simulation.run` and the runs it
+makes (a scan's points among them) pass the run stage: `run_problem` called directly,
+and a `SimulationRunner`'s runs (which the crystal route refuses), are not checked for
+their output. `CrystalReport` states `saved_planes`, `kept_planes` (`None`, with
+`output_refusal`, where the run will refuse the settings' field planes),
+`memory_samples`, `memory_plane` and `memory_kept_fields` (what an in-memory output
+holds for these settings, `kept_planes` times `memory_plane`), and prints them as its
+`output` row: what the start of the run will count, in memory and in a file or callback.
+What is still not counted: the transients, the transforms' plans and the statistics, a
+noise phase stored beside the fields (none on this route, which has no noise model),
+the plane observer's copy of a plane, and, on a device build, the host copies the
+workspace build holds (below).
 
 *What the host's bound leaves out on native*, measured on an arm64 macOS CPU build
 (Apple M5 Max, 64 GB, four threads, the allocator's cache of freed large blocks off,

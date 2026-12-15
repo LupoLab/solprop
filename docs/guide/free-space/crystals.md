@@ -1117,32 +1117,30 @@ statistics; these set the peak, so an admitted run can still exceed the limit. I
 leaves out, on a GPU build, the host copies of the tables while the workspace is built
 (81 B, not measured on a device).
 
-The fields the output keeps are counted beside the bound, 32 B per sample for each saved
-plane whose field is held, in two stages. Construction does not know the output: a run
-whose settings keep any field (`fields="all"`, the default, or `"planes"`) is counted
-with one plane, the plane an output is writing, and one with `fields="none"` with none.
-A resumed run is counted with that one plane at construction even when none of its
-planes left keeps its field, since construction cannot know the run will be resumed.
-The run itself, before it selects a backend, counts the output it is given for the
-planes it has left: a `MemoryOutput` (what `run()` writes to by default) holds every
-kept plane to the end of the run, `32 k` B per sample for `k` of them; a file or a
-callback holds one plane at a time, the plane it is writing; a `MemoryOutput` subclass
-that does not take exported fields holds the plane being written beside its `k` rows;
-an output class with its own `save` is counted with the one plane. A scan's point is
-counted by the scan's own fields, not by its builder's settings (which keep every
-field): its construction counts no plane, and its run counts what the scan's capture
-holds, a copy of each plane the scan selects and the plane being written; the plane
-being written alone where the scan selects none but a reduction reads the fields; and
-nothing where no field is kept, as for a statistics-only scan, `run_scan`'s default. A
-simulation a builder caches and then runs directly is counted as any run. A refused scan point's message suggests keeping
-fewer fields in the scan. Only `run()`, and the runs a scan makes through it, are
-checked when they start: a problem run directly with `run_problem` is not.
-A run whose bound fits and whose output does not is refused with its own message: the
-bound, how many planes keep their field, what holds them and their figure. Keep fewer
-fields (`fields="planes"` with `field_planes`, or `"none"`) or write to a file
-(`run("out.h5")`), which a run whose arrays fit is never refused for. The construction
-report's `output` row states the planes kept and the two figures, or, where the run
-will refuse the settings' field planes (one outside the run), why.
+The fields the output keeps, 32 B per sample for each saved plane whose field is held,
+are counted beside the bound, and only when the run starts: construction does not know
+the output, and checks the bound alone, whatever the settings keep. Before it selects a
+backend, `run()` counts the output it is given for the planes the run has left (on a
+resume, those after the plane it restarts from): a `MemoryOutput` (what `run()` writes
+to by default) holds every kept plane to the end of the run, `32 k` B per sample for `k`
+of them; a `MemoryOutput` subclass that does not take exported fields holds the plane
+being written beside its `k` rows; a file, a callback, or an output class with its own
+`save` is counted with one plane, the plane it is writing, where any plane left keeps
+its field, and with none where none does. A scan's point is counted by what the scan's
+capture holds, not by its builder's settings (which keep every field): a copy of each
+plane the scan selects and the plane being written; the plane being written alone where
+the scan selects none but a reduction reads the fields; and nothing where no field is
+kept, as for a statistics-only scan, `run_scan`'s default. A refused scan point's
+message suggests keeping fewer fields in the scan. Only `run()`, and the runs a scan
+makes through it, are checked when they start: a problem run directly with
+`run_problem` is not. A run whose bound fits and whose output does not is refused with
+its own message: the bound, how many planes keep their field, what holds them and their
+figure. Keep fewer fields (`fields="planes"` with `field_planes`, or `"none"`), or write
+to a file (`run("out.h5")`), which holds one plane at a time; a run that keeps no field
+is never refused for its output. The construction report's `output` row states the
+planes kept and what the start of the run will count for them, in memory and in a file
+or callback, or, where the run will refuse the settings' field planes (one outside the
+run), why.
 
 Measured on an arm64 macOS CPU build on a 64 × 64 grid at 1025
 bins, at the automatic node chunk of 2048 nodes, a native run held its bound plus 2.5
