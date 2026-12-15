@@ -520,26 +520,21 @@ def test_the_device_rule_budgets_a_share_of_the_free_device_bytes(native_device)
     """One chunk where a quarter of what is left holds it, else the largest that does,
     never below the host plan's chunk (solprop issues #361 and #991).
 
-    What is left: the free bytes less the run's own arrays, a fiftieth as headroom
-    and, on a Cartesian grid, an eighth of the rest for the planes' transforms.
+    What is left: the free bytes less the run's own arrays and a fiftieth as headroom.
     """
     rule = native_device.device_node_chunk
     share = native_device.DEVICE_BUDGET_SHARE
 
-    def budget(free, resident=0, *, cartesian):
+    def budget(free, resident=0):
         left = free - resident - free // native_device.DEVICE_HEADROOM_SHARE
-        if cartesian:
-            left -= left // native_device.DEVICE_PLANE_WORK_SHARE
         return left // share
 
-    for name, cartesian in (("collar-free", True), ("collar-radial", False)):
+    for name in ("collar-free", "collar-radial"):
         problem = BUILDERS[name]()
         n_nodes = problem.transform.n_nodes
 
-        def planned(free, resident=0, problem=problem, cartesian=cartesian):
-            options = ExecutionOptions(
-                node_budget=budget(free, resident, cartesian=cartesian)
-            )
+        def planned(free, resident=0, problem=problem):
+            options = ExecutionOptions(node_budget=budget(free, resident))
             try:
                 return plan_node_chunk(problem, options).chunk
             except BackendError:

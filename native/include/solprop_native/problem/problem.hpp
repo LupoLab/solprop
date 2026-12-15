@@ -106,10 +106,6 @@ struct Problem {
     // the whole state needs a work area of the state's size, and is held only within
     // this; past it the stage takes the planes' transforms and the chunked rows.
     std::size_t transform_work_limit{std::numeric_limits<std::size_t>::max()};
-    // The most bytes the planes' own transforms may take of that work area on a
-    // device, where no rank-3 plan is held: past it they run a slab of the state's
-    // planes at a time, the largest whole division of the planes that fits.
-    std::size_t plane_work_limit{std::numeric_limits<std::size_t>::max()};
     FieldFamily family{FieldFamily::field_real};
   };
   /** The frequency and time grids, their windows and masks. */
@@ -471,7 +467,6 @@ struct Problem {
       fields::value("n_nodes", &G::n_nodes),
       fields::value("node_chunk", &G::node_chunk),
       fields::value("transform_work_limit", &G::transform_work_limit),
-      fields::value("plane_work_limit", &G::plane_work_limit),
       fields::value("family", &G::family));
 }
 

@@ -177,9 +177,9 @@ def test_the_work_area_keeps_to_what_the_device_has_left(
     """A device short of memory holds a small work area and lands the same field.
 
     solprop issue #991. With room, this envelope Kerr run takes its rank-3 transform,
-    whose work area is a state or more. Told that the device has half a state left
-    beside the march's own arrays, the backend holds no rank-3 plan and transforms the
-    scratch's planes in slabs within their share, an eighth of what is left.
+    whose work area on cuFFT is a state or more. Told that the device has half a state
+    left beside the march's own arrays, the backend holds no rank-3 plan and takes the
+    planes' transforms, which need no work area to speak of.
     """
     del accelerator_backend
     native_device = pytest.importorskip("solprop_native._device")
@@ -218,10 +218,9 @@ def test_the_work_area_keeps_to_what_the_device_has_left(
     free = resident + left
     free += free // (native_device.DEVICE_HEADROOM_SHARE - 1) + 1
     tight_field, tight = landed(free)
-    share = (left + 2) // native_device.DEVICE_PLANE_WORK_SHARE
-    assert tight["transform_work"] <= share
-    # cuFFT needs a work area for either path, so there the two layouts differ; rocFFT
-    # needs none for the planes.
+    # No work area of the state's size is held, and less than with room wherever the
+    # rank-3 plans need one.
+    assert tight["transform_work"] < left
     if roomy["transform_work"] != 0:
         assert tight["transform_work"] < roomy["transform_work"]
     scale = float(np.linalg.norm(roomy_field))

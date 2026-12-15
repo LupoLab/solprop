@@ -72,8 +72,6 @@ class Problem:
 
         transform_work_limit: int
 
-        plane_work_limit: int
-
         family: FieldFamily
 
     class Grid:

@@ -412,7 +412,6 @@ public:
   void transverse_forward();
   void transverse_inverse();
   void transverse_inverse(const ComplexView3& scratch);
-  void transverse_execute(const TransversePlan& plan, const ComplexView3& volume);
   void flux_at(double z);
   void require_flux_closure();
   void fill_statistics_closure();
@@ -792,10 +791,6 @@ public:
   ComplexView3 flux_transverse_;
   ComplexView3 transverse_;
   std::unique_ptr<TransversePlan> transverse_forward_, transverse_inverse_;
-  // The planes one execution of those plans transforms on a device: every plane of
-  // the scratch, or a slab of them where the whole batch's work area passes solprop's
-  // limit (`plan_transverse`, solprop issue #991). Zero until planned.
-  std::size_t transverse_slab_ = 0;
   // On a device, a free-space envelope whose material response is the Kerr term alone,
   // on a time grid the spectrum fills (n_t = n_to = n_omega, the crop the identity),
   // with one polarisation: the stage core transforms the whole scratch volume in

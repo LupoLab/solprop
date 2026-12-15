@@ -107,7 +107,7 @@ from ._device import (
     _on_device,
     _resident_flows,
     native_node_chunk,
-    native_transform_limits,
+    native_transform_limit,
 )
 from ._execution import ExecutionRecord
 from ._helpers import NATIVE
@@ -241,9 +241,8 @@ class NativeBackend:
             problem, self.chunk_plan, device=_on_device(), stepper=stepper
         )
         # What a device has left for the transforms' shared work area (solprop issue
-        # #991): free space's rank-3 transform is held only within it, and the planes'
-        # transforms run in slabs past their share.
-        transform_work_limit, plane_work_limit = native_transform_limits(
+        # #991): free space's rank-3 transform is held only within it.
+        transform_work_limit = native_transform_limit(
             problem, self._node_chunk, device=_on_device(), stepper=stepper
         )
         self._general_chunk = (
@@ -292,7 +291,6 @@ class NativeBackend:
             tables=self._z_tables,
             node_chunk=self._node_chunk,
             transform_work_limit=transform_work_limit,
-            plane_work_limit=plane_work_limit,
             general_chunk=self._general_chunk,
             cpu_execution=cpu_execution,
             fft_planning=_planning(fft_planning, stored),

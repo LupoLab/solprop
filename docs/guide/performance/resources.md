@@ -104,21 +104,18 @@ the host.
 buffers of one node chunk and the transforms' work areas. The last two are sized when
 the run is built, from the device's free memory:
 
-- On a Cartesian grid every stage transforms the state's transverse planes, one plane
-  for each frequency bin. Transformed as one batch they need, on an NVIDIA device, a
-  work area as large as the state itself. solprop gives them an eighth of what will
-  be left once the state, the march's registers and the transverse scratch exist, and
-  the backend keeps to it by transforming a slab of the planes at a time. The slabs
-  cost no measurable time and change no number.
-- An automatic node chunk takes a quarter of the rest, since fewer and larger chunks
+- An automatic node chunk takes a quarter of what will be left once the state, the
+  march's registers and the transverse scratch exist, since fewer and larger chunks
   run faster. `SimulationSettings.node_budget` sets the budget explicitly, and a small
-  one saves memory at a few per cent of the speed.
+  one saves memory at a few per cent of the speed: at 256 by 256 points and 27 648
+  envelope bins on an AMD Instinct MI325X, a budget of 1 GiB took 4.10 s an interval
+  and one of 64 GiB 3.87 s.
 - An envelope run whose only response is the Kerr term, on a time grid no finer than
   its spectrum, evaluates each stage through one three-dimensional transform of the
-  whole state, which needs a work area of one more state whatever the device. It is
-  held where that fits beside the rest. Where it does not, the stage takes the planes'
+  whole state, which needs a work area of one more state. It is held where that fits
+  beside the rest. Where it does not, the stage takes the planes' two-dimensional
   transforms and the time transforms of a node chunk instead, with the same result to
-  rounding.
+  rounding. Those transforms need no work area to speak of, on NVIDIA or AMD devices.
 
 The backend's ledger names the work area (`transform_work`) and whatever else the
 transform plans took from the device (`fft_plan_device_growth`), so
