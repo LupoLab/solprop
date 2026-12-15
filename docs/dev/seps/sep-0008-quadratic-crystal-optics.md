@@ -13952,10 +13952,9 @@ as found.
    job `device-compile (HIP, ROCm 7.2)` (`device-compile-hip` in
    `.github/workflows/ci.yml`) compiles the HIP configuration, tests included, on a
    hosted runner with no device, for every push to the pull request that changes a
-   file under `native/` other than Markdown, or `ci.yml` itself. **The run of that
-   job on the push of this part, and the commit it compiled, are still to be entered
-   here: run [to be entered], commit [to be entered].** Nothing recorded for this
-   part compiled its commits for HIP.
+   file under `native/` other than Markdown, or `ci.yml` itself. On the push of this
+   part the job compiled commit 908cf4e8 and passed (CI run 49484003868, 2026-12-15),
+   as did the two CUDA compile jobs of the same run.
 2. **§6.4, item 3: under `"auto"` the route does not always recompute.** Under the
    low-storage march `"auto"` tabulates on the reference, as it has since Phase 1, and
    now on a native host build. Under a pair, and under the low-storage march on a
