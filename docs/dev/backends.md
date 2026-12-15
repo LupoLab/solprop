@@ -2719,18 +2719,22 @@ writing, which every output given fields holds, and one with `fields="none"` wit
 That one plane is counted on a resumed run too, whose planes left may keep none:
 construction cannot know that a run will be resumed. A scan's point is the exception: its
 builder must keep `fields="all"`, but the scan runs it keeping the fields `run_scan`
-asks for (none by default), so a simulation built inside the scan's builder
-(`driver.routes.crystal._scan_point_build`, a context the scan sets around it; the spec's
-`scan_point`) counts no plane at construction, nor when its settings are assigned
-later, and its run counts the scan's fields. At the run,
+asks for (none by default), so a simulation built inside the scan's builder, or given
+the scan's retention there (`driver.routes.crystal._scan_point_build`, a context the
+scan sets around both), counts no plane; nothing is kept on the simulation, so one a
+builder caches and runs directly later is counted as any run at its run stage. At the
+run,
 `driver.routes.crystal.check_output_memory`, which `Simulation._execute` calls before
 the backend is selected or built, counts the output it is given against the limit
 construction read, for the saved planes the run has left (on a resume, those after the
 file's next plane): a `MemoryOutput` holds every kept plane in its field block to the end
 of the run, `32 k` B per sample for `k` kept planes; one that does not take exported
 fields (`_takes_exports = False`) is handed each as a new array and copies it into its
-row, `32 (k + 1)` B; a scan's capture keeps a copy of each plane the scan keeps and holds
-the plane being written, `32 (k + 1)` B, and none where the scan keeps no field; a file, a
+row, `32 (k + 1)` B; a scan's capture is counted by what it says it holds
+(`_Capture.held_fields`): a copy of each of the `s` planes it selects and the plane being
+written, `32 (s + 1)` B; where it selects none but the run keeps fields for a reduction
+(a custom reduction that reads fields spools the run to a file, one plane at a time),
+the plane being written, 32 B; and none where the run keeps no field; a file, a
 callback, or another store with its own `save`, `_append` or `_stored_field` is counted
 with the plane it is writing, 32 B, which is all a file or a callback holds, while what
 another store keeps is its own code's choice. A store that takes exports and overrides
@@ -2741,8 +2745,8 @@ message (`DriverError`), with the bound, the kept planes, what holds them, the f
 and the total, and a remedy the run admits: keep fewer fields or write to a file, or, on
 a scan's point, keep fewer fields in the scan. A backend left at `"auto"` is named as
 that, and nothing falls back to another. A file run whose arrays fit is never refused
-for the planes an in-memory output would hold, and a scan that keeps no field is never
-refused for the builder's. Only `Simulation.run` and the runs it makes (a scan's points
+for the planes an in-memory output would hold, and a scan's point is never refused for
+the fields of the builder's settings, only for those the scan keeps. Only `Simulation.run` and the runs it makes (a scan's points
 among them) pass the run stage: `run_problem` called directly, and a
 `SimulationRunner`'s runs (which the crystal route refuses), are checked at neither.
 `CrystalReport` states `saved_planes`, `kept_planes` (`None`, with `output_refusal`,

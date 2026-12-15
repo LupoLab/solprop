@@ -1130,9 +1130,11 @@ callback holds one plane at a time, the plane it is writing; a `MemoryOutput` su
 that does not take exported fields holds the plane being written beside its `k` rows;
 an output class with its own `save` is counted with the one plane. A scan's point is
 counted by the scan's own fields, not by its builder's settings (which keep every
-field): its construction counts no plane, and its run counts what the scan keeps, a
-copy of each kept plane and the plane being written, and nothing for a scan that keeps
-no field, as `run_scan` does by default. A refused scan point's message suggests keeping
+field): its construction counts no plane, and its run counts what the scan's capture
+holds, a copy of each plane the scan selects and the plane being written; the plane
+being written alone where the scan selects none but a reduction reads the fields; and
+nothing where no field is kept, as for a statistics-only scan, `run_scan`'s default. A
+simulation a builder caches and then runs directly is counted as any run. A refused scan point's message suggests keeping
 fewer fields in the scan. Only `run()`, and the runs a scan makes through it, are
 checked when they start: a problem run directly with `run_problem` is not.
 A run whose bound fits and whose output does not is refused with its own message: the
