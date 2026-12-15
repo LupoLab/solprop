@@ -1023,6 +1023,29 @@ class SpatialFlux:
         numpy.ndarray
             :meth:`admittance` of every column, shape ``(n_modes, n_omega)``.
         """
+        rows, index = self.distinct_admittance()
+        return rows if index is None else _gathered(rows, index)
+
+    def distinct_admittance(
+        self,
+    ) -> tuple[Complex[np.ndarray, "n_distinct n_omega"], np.ndarray | None]:
+        """Return the admittance of each distinct column, and every column's row in it.
+
+        A Cartesian grid repeats each pair of transverse squares about eight times, so
+        the distinct columns are an eighth of :meth:`whole_admittance`'s array: a
+        launch of tens of gigabytes reads the admittance through the index, a block
+        of columns at a time, rather than hold it for every column (solprop issue
+        #991).
+
+        Returns
+        -------
+        rows : numpy.ndarray
+            :meth:`admittance` of the distinct columns, shape
+            ``(n_distinct, n_omega)``.
+        index : numpy.ndarray or None
+            Each column's row in `rows`, shape ``(n_modes,)``; ``None`` where the
+            columns are all distinct and `rows` is every column's, in order.
+        """
         coefficients = cast("SeparableOperator", self.coefficients)
         if coefficients.kappa_sq is None:
             # Without a slab's wall term a column's admittance depends on its two
@@ -1050,8 +1073,8 @@ class SpatialFlux:
                         kperp_rate=rate[index],
                     ),
                 )
-                return _gathered(distinct._admittance_of(index.size), np.ravel(inverse))
-        return self._admittance_of(self.space.spectral_weights.size)
+                return distinct._admittance_of(index.size), np.ravel(inverse)
+        return self._admittance_of(self.space.spectral_weights.size), None
 
     def _admittance_of(self, n_columns: int) -> Complex[np.ndarray, "n_modes n_omega"]:
         """Return the admittance of the coefficients' first `n_columns` columns."""
