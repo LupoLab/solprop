@@ -67,7 +67,7 @@ term and the route models no multiphoton absorption; at 100 GW/cm² neither woul
 negligible in a real crystal. The signal's own second harmonic, phase-matched inside
 the gain band in this geometry (below), lies outside the grid's band.
 
-The two runs take six to seven minutes on the native backend, which the settings choose
+The two runs take five to seven minutes on the native backend, which the settings choose
 by default (on an 18-core arm64 CPU). The reference backend runs them too, with
 ``backend="numpy_ref"`` added to ``settings`` below; its step on this grid took about
 8.5 times as long, so expect about 45 minutes (an estimate from that step time; the
@@ -501,7 +501,11 @@ and the launch's removed share.
       launch:          removed share 2.544e-15 of the band's norm, launch budget in force
                        6.988e-09; rescaled to the requested energy; 2 x 2 condition number 1
       phase matching:  not requested
-      memory:          holds at least 3.11 GiB (limit 64 GiB)
+      memory:          holds at least 3.65 GiB (limit 64 GiB)
+      output:          2 of 2 saved planes keep their field, counted when the run starts: an
+                       in-memory output holds them all, 64 B per sample (240 MiB), 3.88 GiB
+                       with the bound; a file or callback output one at a time, 32 B per
+                       sample (120 MiB), 3.76 GiB
 
 
 
@@ -854,7 +858,7 @@ Runtime
 
  .. code-block:: none
 
-    348 s for both runs; backend native
+    334 s for both runs; backend native
 
 
 
@@ -872,7 +876,7 @@ measurement of the walk-off. The model and its derivations are
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (5 minutes 49.087 seconds)
+   **Total running time of the script:** (5 minutes 35.894 seconds)
 
 
 .. _sphx_glr_download_auto_examples_crystals_plot_00_noncollinear_opa.py:
