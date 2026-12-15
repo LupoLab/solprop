@@ -218,6 +218,14 @@ class SessionFacts:
         """
         return self._session.in_flight
 
+    @property
+    def inside_unit(self) -> bool:  # numpydoc ignore=RT01
+        """Whether what is in flight is a unit of an index profile's lattice (SEP 57).
+
+        A session that runs no profile has none; one that does answers it.
+        """
+        return bool(getattr(self._session, "inside_unit", False))
+
     def metadata(self) -> dict[str, object]:
         """Return the session's execution record.
 

@@ -98,11 +98,8 @@ _MAX_NEUTRAL_SQUARE = 7
 _PRESET_IDENTITY = re.compile(
     r"hacc-helium-([15])(?:-(fast))?-v([1-9][0-9]*)-([0-9a-f]{16})"
 )
-# The provider's argon presets: ``tdcis-argon-v<n>-<digest>`` and
-# ``tdcis-argon-fast-v<n>-<digest>``, with the same two numerics variants.
-_TDCIS_PRESET_IDENTITY = re.compile(
-    r"tdcis-argon(?:-(fast))?-v([1-9][0-9]*)-([0-9a-f]{16})"
-)
+# The provider's argon preset, which has no variant: ``tdcis-argon-v<n>-<digest>``.
+_TDCIS_PRESET_IDENTITY = re.compile(r"tdcis-argon-v([1-9][0-9]*)-([0-9a-f]{16})")
 
 
 def _count(value: int, name: str, minimum: int = 1) -> None:
@@ -511,9 +508,11 @@ class TDCISBasis:
     except ``max_step_au``, an explicitly named exception that preserves the
     provider's exact binary step ceiling in atomic units of time.
 
-    No record is qualified. A record is custom, or it names one of the provider's argon
-    presets, which have research status: their numerical sensitivities are recorded as
-    single rungs and they carry no qualification. The
+    No record is qualified here. A record is custom, or it names the provider's argon
+    preset. The provider qualifies its preset for the nonlinear part of the current in
+    a propagation's band; this package does not carry that status yet, and records
+    every argon run as unqualified. The preset's numerical sensitivities are single
+    rungs. The
     escaped-electron closure of the total current, which the cubic replacement
     requires, needs a mixed gauge. The provider puts the closure sphere at the largest
     element edge strictly below ``gauge_radius`` and needs at least two elements inside
@@ -551,9 +550,8 @@ class TDCISBasis:
     source : str
         Provenance: the preset's evidence, or the user's reasons for a custom basis.
     preset : str or None
-        The provider's argon preset identity, ``tdcis-argon-v<version>-<16 hex>`` for
-        the standard numerics and ``tdcis-argon-fast-v<version>-<16 hex>`` for the
-        fast variant, or ``None`` for a custom basis. The binding refuses a record
+        The provider's argon preset identity, ``tdcis-argon-v<version>-<16 hex>``,
+        or ``None`` for a custom basis. The binding refuses a record
         whose identity or numerical fields the installed provider's preset does not
         reproduce. Build one with :func:`solprop.driver.tdse.tdcis_preset`.
 
@@ -607,7 +605,7 @@ class TDCISBasis:
             ):
                 raise MaterialError(
                     "preset must be a provider identity "
-                    "tdcis-argon[-fast]-v<version>-<16 hex digits> or None"
+                    "tdcis-argon-v<version>-<16 hex digits> or None"
                 )
             if self.gauge_radius is None:
                 raise MaterialError("a preset TDCIS basis requires a gauge radius")
@@ -625,25 +623,9 @@ class TDCISBasis:
     def label(self) -> str:  # numpydoc ignore=RT01
         """The model's name, with ``(custom)`` for a non-preset basis.
 
-        ``argon TDCIS``, followed by `` fast`` for the fast preset variant and by
-        `` (custom)`` when ``preset`` is ``None``.
+        ``argon TDCIS``, followed by `` (custom)`` when ``preset`` is ``None``.
         """
-        if self.preset is None:
-            return "argon TDCIS (custom)"
-        return "argon TDCIS fast" if self.variant == "fast" else "argon TDCIS"
-
-    @property
-    def variant(self) -> Literal["standard", "fast"] | None:  # numpydoc ignore=RT01
-        """The preset's numerics variant, read from its identity.
-
-        ``'fast'`` for a ``tdcis-argon-fast-...`` identity, ``'standard'`` for any
-        other preset, ``None`` for a custom basis.
-        """
-        if self.preset is None:
-            return None
-        match = _TDCIS_PRESET_IDENTITY.fullmatch(self.preset)
-        assert match is not None
-        return "fast" if match.group(1) else "standard"
+        return "argon TDCIS (custom)" if self.preset is None else "argon TDCIS"
 
     @property
     def first_line(self) -> float:  # numpydoc ignore=RT01
@@ -657,8 +639,9 @@ class TDCISBasis:
     def qualified(self) -> bool:  # numpydoc ignore=RT01
         """Whether the record claims a provider preset's qualification.
 
-        Always False: the provider's argon presets have research status, so naming
-        one does not qualify the record.
+        Always False: the provider's status of its preset, which it qualifies for
+        one quantity, is not carried here, so naming the preset does not qualify
+        the record.
         """
         return False
 

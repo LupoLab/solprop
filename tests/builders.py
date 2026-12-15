@@ -23,6 +23,7 @@ from march_bounds import FIXED_ORDER
 from solprop._helpers import PLAIN, Helpers
 from solprop.backends.numpy_ref import NumpyRefBackend
 from solprop.boundaries import DEFAULT_BOUNDARY_N, Absorber, absorber
+from solprop.constants import C
 from solprop.driver import Simulation
 from solprop.driver.scan import ScanPoint
 from solprop.exceptions import GridError
@@ -40,10 +41,12 @@ __all__ = [
     "launch_derivative",
     "live_nyquist",
     "load_reference",
+    "matched_grids",
     "numpy_ref_launch_derivative",
     "reference_trial",
     "run_python",
     "stage_helpers",
+    "to_envelope",
 ]
 
 HASH_PROBE = textwrap.dedent(
@@ -58,6 +61,61 @@ HASH_PROBE = textwrap.dedent(
     """
 )
 """A prefix for an exported script: its run prints the configuration hash and exits."""
+
+
+def matched_grids(
+    length: float,
+    reference_wavelength: float,
+    wavelength_limits: tuple[float, float],
+    trange: float,
+) -> tuple[FieldGrid, EnvelopeGrid, int]:
+    """Return a field grid and an envelope grid whose bins coincide, and the carrier's.
+
+    Both share the fine time step, so their fine axes have one length and one
+    spacing, and both are referenced to the field bin nearest `reference_wavelength`,
+    so the envelope's axis is that bin plus whole spacings and the two frames move at
+    one velocity. A field grid's axis does not depend on its reference, so moving the
+    reference onto a bin changes nothing else. Envelope and field runs on them are one
+    model in two layouts (:func:`to_envelope`).
+
+    - Returns: the field grid, the envelope grid and the carrier's field index.
+    """
+    first = FieldGrid.from_limits(
+        length, reference_wavelength, wavelength_limits, trange
+    )
+    carrier = int(np.argmin(np.abs(first.omega - first.omega0)))
+    wavelength = 2 * np.pi * C / float(first.omega[carrier])
+    field = dataclasses.replace(first, reference_wavelength=wavelength)
+    envelope = EnvelopeGrid.from_limits(
+        length, wavelength, wavelength_limits, trange, dt=field.dt_fine, thg=False
+    )
+    assert envelope.n_to == field.n_to
+    assert envelope.d_omega == field.d_omega
+    assert np.array_equal(field.omega, first.omega)
+    return field, envelope, carrier
+
+
+def to_envelope(
+    state: np.ndarray, field: FieldGrid, envelope: EnvelopeGrid, carrier: int
+) -> np.ndarray:
+    """Return a field state on :func:`matched_grids`' envelope grid, bin for bin.
+
+    The envelope is the analytic signal, twice the one-sided spectrum, without its
+    carrier; each layout's raw DFT carries its own ``1/n_t`` and its own ``(-1)^k``
+    phase origin on the storage index (``conventions.md`` sections 3 and 4), so a
+    field bin ``carrier + m`` is envelope bin ``m`` times ``2 (-1)^carrier`` and the
+    ratio of the two ``n_t``. Envelope bins with no field bin are zero.
+
+    - ``state``: shape ``(..., field.n_omega)``.
+    - Returns: shape ``(..., envelope.n_omega)``.
+    """
+    offset = np.rint((envelope.omega - field.omega[carrier]) / field.d_omega)
+    index = carrier + offset.astype(int)
+    inside = (index >= 0) & (index < field.n_omega)
+    out = np.zeros((*state.shape[:-1], envelope.n_omega), dtype=complex)
+    scale = 2.0 * (-1.0) ** carrier * envelope.n_t / field.n_t
+    out[..., inside] = scale * state[..., index[inside]]
+    return out
 
 
 def load_reference(

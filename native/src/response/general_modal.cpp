@@ -124,14 +124,34 @@ static_assert(symmetric_monomials(3) == 10 && symmetric_monomial(3, 2, 0, 1) == 
               symmetric_monomial(3, 2, 2, 2) == 9 &&
               symmetric_monomial(2, 1, 0, 1) == 2);
 
-bool general_crop_is_contiguous(const Problem& problem) {
+// The crop's runs, `general_fine_bin`'s offset, split and shift: one run from its
+// first bin (`split` the coarse length, `shift` the offset), or two, the first from
+// fine bin zero and the second at a constant shift. Empty when the crop is neither.
+struct GeneralCrop {
+  bool valid = false;
+  std::size_t offset = 0, split = 0, shift = 0;
+};
+
+GeneralCrop general_crop(const Problem& problem) {
   const auto& crop = problem.grid.crop_index;
-  if (crop.size() != problem.dims.n_omega || crop.empty())
-    return false;
-  for (std::size_t omega = 0; omega < crop.size(); ++omega)
-    if (crop[omega] != crop.front() + omega)
-      return false;
-  return true;
+  const auto size = crop.size();
+  if (size != problem.dims.n_omega || crop.empty())
+    return {};
+  const std::size_t offset = crop.front();
+  std::size_t split = 0;
+  while (split < size && crop[split] == offset + split)
+    ++split;
+  if (split == size)
+    return {.valid = true, .offset = offset, .split = size, .shift = offset};
+  if (offset != 0 || crop[split] < split)
+    return {};
+  const std::size_t shift = crop[split] - split;
+  for (std::size_t omega = split; omega < size; ++omega)
+    if (crop[omega] != shift + omega)
+      return {};
+  if (shift + size > problem.dims.n_to || shift < split)
+    return {};
+  return {.valid = true, .offset = 0, .split = split, .shift = shift};
 }
 
 // The vector length of the source's team kernels. A host build runs a team's vector
@@ -166,10 +186,16 @@ void require_general_modal(const Problem& problem) {
   if (nodes == 0 || problem.general.node_chunk == 0 ||
       problem.general.node_chunk > nodes)
     throw std::invalid_argument("general_node_chunk must lie in [1, general_nodes]");
-  if (problem.dims.family != FieldFamily::field_real || problem.dims.n_pol_state != 1 ||
-      problem.dims.n_pol_transform != 1 || problem.separable_geometry())
+  const bool envelope = problem.dims.family == FieldFamily::envelope;
+  if ((problem.dims.family != FieldFamily::field_real && !envelope) ||
+      problem.dims.n_pol_state != 1 || problem.dims.n_pol_transform != 1 ||
+      problem.separable_geometry())
     throw std::invalid_argument("the general modal route runs one channel axis on a "
-                                "field grid with no polarisation axis");
+                                "field or envelope grid with no polarisation axis");
+  if (envelope && problem.general.real_form)
+    throw std::invalid_argument("the general modal route's real cubic radiates the "
+                                "third harmonic, which an envelope grid of the "
+                                "fundamental band does not hold");
   if (problem.kerr.nonlinear || problem.plasma.enabled || problem.raman.enabled ||
       problem.plasma.envelope)
     throw std::invalid_argument("the general modal route carries its own regional "
@@ -177,11 +203,13 @@ void require_general_modal(const Problem& problem) {
   if (problem.dims.n_to == 0 || problem.dims.n_to % 2 != 0)
     throw std::invalid_argument("the general modal route needs an even fine grid");
   // A field grid's coarse bins are the leading bins of the fine spectrum (solprop
-  // `fourier.crop_index`), so the source reads and writes them as one contiguous
-  // block, which its vector loops need.
-  if (!general_crop_is_contiguous(problem))
+  // `fourier.crop_index`), one contiguous block; an envelope grid's, in FFT order
+  // about the carrier, are two (`general_fine_bin`).
+  const auto crop = general_crop(problem);
+  if (!crop.valid || (!envelope && crop.split != problem.dims.n_omega))
     throw std::invalid_argument("the general modal route needs the coarse bins to be "
-                                "one contiguous block of the fine spectrum");
+                                "one contiguous block of a field grid's fine spectrum, "
+                                "or an envelope grid's two");
   if (!std::isfinite(problem.general.pad_scale) || problem.general.pad_scale <= 0.0 ||
       !std::isfinite(problem.general.epsilon0) || problem.general.epsilon0 <= 0.0)
     throw std::invalid_argument(
@@ -255,9 +283,9 @@ GeneralModalSource::GeneralModalSource(const Problem& problem)
       terms_(problem.general.terms),
       map_terms_(problem.general.map_intervals * problem.general.map_n_deg),
       map_n_deg_(problem.general.map_n_deg), n_stages_(problem.stepper.n_stages),
-      crop_offset_(problem.grid.crop_index.empty() ? 0
-                                                   : problem.grid.crop_index.front()),
-      real_form_(problem.general.real_form), epsilon0_(problem.general.epsilon0),
+      real_form_(problem.general.real_form),
+      envelope_(problem.dims.family == FieldFamily::envelope),
+      epsilon0_(problem.general.epsilon0),
       kernel_pool_(CpuPool::kernels, problem.cpu_execution),
       fft_pool_(CpuPool::fft, problem.cpu_execution),
       raman_pool_(CpuPool::raman_fft, problem.cpu_execution),
@@ -266,6 +294,10 @@ GeneralModalSource::GeneralModalSource(const Problem& problem)
   require_cpu_execution(problem.cpu_execution);
   if (!problem.general.enabled)
     throw std::invalid_argument("the problem does not declare the general modal route");
+  const auto crop = general_crop(problem);
+  crop_offset_ = crop.offset;
+  crop_split_ = crop.split;
+  crop_shift_ = crop.shift;
   kernels_ = kernel_pool_.get(CpuOperation::stage, n_modes_ * n_omega_);
   response_ =
       kernel_pool_.get(CpuOperation::response, chunk_ * components_ * n_to_, n_to_);
@@ -314,18 +346,24 @@ GeneralModalSource::GeneralModalSource(const Problem& problem)
   node_spectrum_ =
       ComplexView2("solprop_native.general.node_spectrum", chunk_rows, n_to_);
   node_field_ = ComplexView2("solprop_native.general.node_field", chunk_rows, n_to_);
-  real_signal_ =
-      general_real_signal_enabled && real_form_ && !problem.dispersive.enabled;
+  real_signal_ = general_real_signal_enabled && real_form_ && !envelope_ &&
+                 !problem.dispersive.enabled;
   if (real_signal_) {
     half_spectrum_ =
         AliasComplexView2(node_spectrum_.data(), chunk_rows, n_to_ / 2 + 1);
     real_field_ = AliasRealView2(reinterpret_cast<double*>(node_field_.data()),
                                  chunk_rows, n_to_);
   }
-  node_polarisation_ =
-      RealView2("solprop_native.general.node_polarisation", chunk_rows, n_to_);
-  node_source_ =
-      ComplexView2("solprop_native.general.node_source", chunk_rows, n_to_ / 2 + 1);
+  // A field grid's polarisation is real and its forward transform one-sided; an
+  // envelope grid's is complex and its transform keeps every bin.
+  if (envelope_)
+    node_polarisation_complex_ =
+        ComplexView2("solprop_native.general.node_polarisation", chunk_rows, n_to_);
+  else
+    node_polarisation_ =
+        RealView2("solprop_native.general.node_polarisation", chunk_rows, n_to_);
+  node_source_ = ComplexView2("solprop_native.general.node_source", chunk_rows,
+                              envelope_ ? n_to_ : n_to_ / 2 + 1);
   if (terms_ != 0) {
     const auto pair_rows = chunk_ * general_pair_histories;
     delayed_tensor_ = RealView("solprop_native.general.delayed_tensor",
@@ -340,7 +378,12 @@ GeneralModalSource::GeneralModalSource(const Problem& problem)
         ComplexView2("solprop_native.general.node_product", pair_rows, n_to_ + 1);
     node_histories_ =
         RealView2("solprop_native.general.node_histories", pair_rows, 2 * n_to_);
-    node_delayed_ = RealView2("solprop_native.general.node_delayed", chunk_rows, n_to_);
+    if (envelope_)
+      node_delayed_complex_ =
+          ComplexView2("solprop_native.general.node_delayed", chunk_rows, n_to_);
+    else
+      node_delayed_ =
+          RealView2("solprop_native.general.node_delayed", chunk_rows, n_to_);
     upload(kernels_, delayed_tensor_, problem.general.delayed_tensor);
     upload(kernels_, delayed_spectrum_, problem.general.delayed_spectrum);
     upload(kernels_, node_response_, problem.general.node_response);
@@ -373,8 +416,12 @@ void GeneralModalSource::plan() {
   else
     seed_row_fft_wisdom(transforms_, node_spectrum_, node_field_,
                         KokkosFFT::Direction::backward);
-  seed_row_fft_wisdom(transforms_, node_polarisation_, node_source_,
-                      KokkosFFT::Direction::forward);
+  if (envelope_)
+    seed_row_fft_wisdom(transforms_, node_polarisation_complex_, node_source_,
+                        KokkosFFT::Direction::forward);
+  else
+    seed_row_fft_wisdom(transforms_, node_polarisation_, node_source_,
+                        KokkosFFT::Direction::forward);
 #endif
   if (real_signal_)
     signal_plan_ = std::make_unique<SignalPlan>(
@@ -382,9 +429,14 @@ void GeneralModalSource::plan() {
   else
     inverse_plan_ = std::make_unique<ComplexPlan>(
         transforms_, node_spectrum_, node_field_, KokkosFFT::Direction::backward, axis);
-  forward_plan_ =
-      std::make_unique<RealPlan>(transforms_, node_polarisation_, node_source_,
-                                 KokkosFFT::Direction::forward, axis);
+  if (envelope_)
+    forward_complex_plan_ = std::make_unique<ComplexPlan>(
+        transforms_, node_polarisation_complex_, node_source_,
+        KokkosFFT::Direction::forward, axis);
+  else
+    forward_plan_ =
+        std::make_unique<RealPlan>(transforms_, node_polarisation_, node_source_,
+                                   KokkosFFT::Direction::forward, axis);
   const auto tail = nodes_ % chunk_;
   if (tail != 0) {
     const auto& tail_transforms =
@@ -393,7 +445,11 @@ void GeneralModalSource::plan() {
     tail_spectrum_ = Kokkos::subview(node_spectrum_, rows, Kokkos::ALL());
     tail_field_ = Kokkos::subview(node_field_, rows, Kokkos::ALL());
     tail_source_ = Kokkos::subview(node_source_, rows, Kokkos::ALL());
-    tail_polarisation_ = Kokkos::subview(node_polarisation_, rows, Kokkos::ALL());
+    if (envelope_)
+      tail_polarisation_complex_ =
+          Kokkos::subview(node_polarisation_complex_, rows, Kokkos::ALL());
+    else
+      tail_polarisation_ = Kokkos::subview(node_polarisation_, rows, Kokkos::ALL());
     if (real_signal_) {
       tail_half_spectrum_ =
           AliasComplexView2(node_spectrum_.data(), tail * components_, n_to_ / 2 + 1);
@@ -407,8 +463,12 @@ void GeneralModalSource::plan() {
     else
       seed_row_fft_wisdom(tail_transforms, tail_spectrum_, tail_field_,
                           KokkosFFT::Direction::backward);
-    seed_row_fft_wisdom(tail_transforms, tail_polarisation_, tail_source_,
-                        KokkosFFT::Direction::forward);
+    if (envelope_)
+      seed_row_fft_wisdom(tail_transforms, tail_polarisation_complex_, tail_source_,
+                          KokkosFFT::Direction::forward);
+    else
+      seed_row_fft_wisdom(tail_transforms, tail_polarisation_, tail_source_,
+                          KokkosFFT::Direction::forward);
 #endif
     if (real_signal_)
       tail_signal_plan_ = std::make_unique<SignalPlan>(
@@ -418,9 +478,14 @@ void GeneralModalSource::plan() {
       tail_inverse_plan_ =
           std::make_unique<ComplexPlan>(tail_transforms, tail_spectrum_, tail_field_,
                                         KokkosFFT::Direction::backward, axis);
-    tail_forward_plan_ =
-        std::make_unique<RealPlan>(tail_transforms, tail_polarisation_, tail_source_,
-                                   KokkosFFT::Direction::forward, axis);
+    if (envelope_)
+      tail_forward_complex_plan_ = std::make_unique<ComplexPlan>(
+          tail_transforms, tail_polarisation_complex_, tail_source_,
+          KokkosFFT::Direction::forward, axis);
+    else
+      tail_forward_plan_ =
+          std::make_unique<RealPlan>(tail_transforms, tail_polarisation_, tail_source_,
+                                     KokkosFFT::Direction::forward, axis);
   }
   if (dispersive_)
     dispersive_->plan(fft_pool_);
@@ -483,7 +548,14 @@ void GeneralModalSource::evaluate() {
     }
     if (live)
       dispersive_->respond(chunk, first, count);
-    if (regional_) {
+    if (regional_ && envelope_) {
+      if (count < chunk_)
+        graph::execute(*tail_forward_complex_plan_, tail_polarisation_complex_,
+                       tail_source_, KokkosFFT::Normalization::none);
+      else
+        graph::execute(*forward_complex_plan_, node_polarisation_complex_, node_source_,
+                       KokkosFFT::Normalization::none);
+    } else if (regional_) {
       if (count < chunk_)
         graph::execute(*tail_forward_plan_, tail_polarisation_, tail_source_,
                        KokkosFFT::Normalization::none);
@@ -622,6 +694,8 @@ void GeneralModalSource::synthesise(const std::size_t first, const std::size_t c
   const auto n_omega = n_omega_;
   const auto rows = count * components;
   const auto crop = crop_offset_;
+  const auto split = crop_split_;
+  const auto shift = crop_shift_;
   const auto samples = static_cast<int>(spectrum.extent(1));
   const auto policy = TeamPolicy(
       dense_for(count), static_cast<int>(chunk_ * components), 1, general_team_lanes());
@@ -642,9 +716,13 @@ void GeneralModalSource::synthesise(const std::size_t first, const std::size_t c
             out[bin] = Complex{};
           return;
         }
+        // The fine bins outside the crop's runs (`general_fine_bin`): before the first,
+        // between the two, and after the last.
         for (std::size_t bin = 0; bin < crop; ++bin)
           out[bin] = Complex{};
-        for (std::size_t bin = crop + n_omega; bin < bins; ++bin)
+        for (std::size_t bin = crop + split; bin < shift + split; ++bin)
+          out[bin] = Complex{};
+        for (std::size_t bin = shift + n_omega; bin < bins; ++bin)
           out[bin] = Complex{};
         const auto base = ((first * components + row) * modes) * n_omega;
         for (std::size_t start = 0; start < n_omega; start += general_synthesis_block) {
@@ -683,7 +761,8 @@ void GeneralModalSource::synthesise(const std::size_t first, const std::size_t c
               }
           }
           for (std::size_t k = 0; k < width; ++k)
-            out[crop + start + k] = Complex(real[k], imag[k]);
+            out[general_fine_bin(start + k, crop, split, shift)] =
+                Complex(real[k], imag[k]);
         }
       });
 #else
@@ -714,7 +793,7 @@ void GeneralModalSource::synthesise(const std::size_t first, const std::size_t c
                     map_real * state_real - map_imag * state_imag;
                 const double product_imag =
                     map_real * state_imag + map_imag * state_real;
-                auto& bin = spectrum(row, crop + omega);
+                auto& bin = spectrum(row, general_fine_bin(omega, crop, split, shift));
                 bin = Complex(bin.real() + product_real, bin.imag() + product_imag);
               });
       });
@@ -759,6 +838,10 @@ void GeneralModalSource::respond_components(const std::size_t first,
   // lambda whose capture is first named inside an `if constexpr`.
   const UnmanagedView<const double**> signal = real_field_;
   const UnmanagedView<double**> polarisation = node_polarisation_;
+  // An envelope grid keeps the analytic cubic's complex value (its carrier phases
+  // cancel), where a field grid projects its real part.
+  const UnmanagedView<Complex**> polarisation_complex = node_polarisation_complex_;
+  const bool envelope = envelope_;
   const UnmanagedView<double**> drive = node_drive_;
   const auto tensor = tensor_;
   constexpr auto components = Components;
@@ -845,7 +928,10 @@ void GeneralModalSource::respond_components(const std::size_t first,
                                     pair[k][l];
                     value += weighted * local[j];
                   }
-                  polarisation(row + i, time) = (epsilon0 * value).real();
+                  if (envelope)
+                    polarisation_complex(row + i, time) = epsilon0 * value;
+                  else
+                    polarisation(row + i, time) = (epsilon0 * value).real();
                 });
           }
         }
@@ -886,11 +972,16 @@ void GeneralModalSource::delayed(const std::size_t first, const std::size_t coun
   else
     execute_raman(*tail_drive_plan_, tail_drive_, tail_drive_spectrum_,
                   KokkosFFT::Normalization::none);
-  graph::deep_copy(response_for(count), node_delayed_, 0.0);
+  if (envelope_)
+    graph::deep_copy(response_for(count), node_delayed_complex_, Complex{});
+  else
+    graph::deep_copy(response_for(count), node_delayed_, 0.0);
   const auto drive_spectrum = node_drive_spectrum_;
   const auto product_view = node_product_;
   const auto histories = node_histories_;
   const auto accumulated = node_delayed_;
+  const auto accumulated_complex = node_delayed_complex_;
+  const bool envelope = envelope_;
   const auto field = node_field_;
   const auto signal = real_field_;
   const bool real_signal = real_signal_;
@@ -921,6 +1012,44 @@ void GeneralModalSource::delayed(const std::size_t first, const std::size_t coun
     else
       execute_raman(*tail_history_plan_, tail_product_, tail_histories_,
                     KokkosFFT::Normalization::none);
+    if (envelope) {
+      // An envelope grid's history multiplies the complex envelope: the drive
+      // `Re(E_k conj(E_l)) / 2` carries no carrier, and `E_j` carries the one the
+      // polarisation keeps.
+      launch::parallel_for(
+          "solprop_native.general.delayed_contract_envelope",
+          Range2(response_for(count), {0, 0}, {count, n_to}),
+          KOKKOS_LAMBDA(const std::size_t node, const std::size_t time) {
+            const auto owner = response(first + node);
+            if (owner == 0)
+              return;
+            double history[components][components]{};
+            for (std::size_t entry = 0; entry < general_pair_histories; ++entry) {
+              const double value =
+                  histories(node * general_pair_histories + entry, time) *
+                  inverse_doubled;
+              history[pair_row(entry)][pair_column(entry)] = value;
+              history[pair_column(entry)][pair_row(entry)] = value;
+            }
+            Complex local[components]{};
+            for (std::size_t component = 0; component < components; ++component)
+              local[component] = field(node * components + component, time) * inverse;
+            const auto base = ((owner - 1) * terms + term) * stride;
+            for (std::size_t i = 0; i < components; ++i) {
+              Complex sum{};
+              for (std::size_t j = 0; j < components; ++j)
+                for (std::size_t k = 0; k < components; ++k)
+                  for (std::size_t l = 0; l < components; ++l) {
+                    const double entry = tensors(
+                        base + ((i * components + j) * components + k) * components +
+                        l);
+                    sum += entry * history[k][l] * local[j];
+                  }
+              accumulated_complex(node * components + i, time) += sum;
+            }
+          });
+      continue;
+    }
     launch::parallel_for(
         "solprop_native.general.delayed_contract",
         Range2(response_for(count), {0, 0}, {count, n_to}),
@@ -958,6 +1087,16 @@ void GeneralModalSource::delayed(const std::size_t first, const std::size_t coun
   }
   const auto polarisation = node_polarisation_;
   const double epsilon0 = epsilon0_;
+  if (envelope_) {
+    const auto polarisation_complex = node_polarisation_complex_;
+    launch::parallel_for(
+        "solprop_native.general.delayed_add_envelope",
+        Range2(response_for(count), {0, 0}, {count * components, n_to}),
+        KOKKOS_LAMBDA(const std::size_t row, const std::size_t time) {
+          polarisation_complex(row, time) += epsilon0 * accumulated_complex(row, time);
+        });
+    return;
+  }
   launch::parallel_for(
       "solprop_native.general.delayed_add",
       Range2(response_for(count), {0, 0}, {count * components, n_to}),
@@ -999,6 +1138,8 @@ void GeneralModalSource::project_device(const std::size_t first,
   const auto nodes = nodes_;
   const auto n_omega = n_omega_;
   const auto crop = crop_offset_;
+  const auto split = crop_split_;
+  const auto shift = crop_shift_;
   const auto rows = count * components;
   const auto lanes = static_cast<std::size_t>(TeamPolicy::vector_length_max());
   const auto threads = std::size_t{1024} / lanes;
@@ -1025,7 +1166,8 @@ void GeneralModalSource::project_device(const std::size_t first,
               for (std::size_t row = thread; row < rows; row += threads) {
                 const Complex map = projection(
                     ((mode * nodes + first) * components + row) * n_omega + bin);
-                const Complex value = spectrum(row, crop + bin);
+                const Complex value =
+                    spectrum(row, general_fine_bin(bin, crop, split, shift));
                 real += map.real() * value.real() - map.imag() * value.imag();
                 imag += map.real() * value.imag() + map.imag() * value.real();
               }
@@ -1073,6 +1215,8 @@ void GeneralModalSource::project_lanes(const std::size_t first,
   const auto nodes = nodes_;
   const auto n_omega = n_omega_;
   const auto crop = crop_offset_;
+  const auto split = crop_split_;
+  const auto shift = crop_shift_;
   const auto blocks = (n_omega + Lanes - 1) / Lanes;
   const auto policy =
       TeamPolicy(dense_for(count), static_cast<int>(n_modes_ * blocks), 1,
@@ -1085,25 +1229,37 @@ void GeneralModalSource::project_lanes(const std::size_t first,
         const auto width = static_cast<int>(Kokkos::min(Lanes, n_omega - start));
         Kokkos::Array<double, Lanes> real{};
         Kokkos::Array<double, Lanes> imag{};
+        // The block's lanes in the crop's first run, and those past it in the second
+        // (`general_fine_bin`): a field grid's crop is one run, so its blocks keep one
+        // contiguous vector loop; an envelope grid's block at the split takes two.
+        const int cut =
+            start < split ? static_cast<int>(Kokkos::min(Lanes, split - start)) : 0;
+        const int first_lanes = Kokkos::min(cut, width);
         for (std::size_t row = 0; row < count * components; ++row) {
           const auto map =
               ((mode * nodes + first) * components + row) * n_omega + start;
-          const auto fine = crop + start;
-          Kokkos::parallel_for(
-              Kokkos::ThreadVectorRange(team, width),
-              [=, &real, &imag](const int lane) {
-                const auto bin = static_cast<std::size_t>(lane);
-                const double map_real = projection(map + bin).real();
-                const double map_imag = projection(map + bin).imag();
-                const double spectrum_real = spectrum(row, fine + bin).real();
-                const double spectrum_imag = spectrum(row, fine + bin).imag();
-                const double product_real =
-                    map_real * spectrum_real - map_imag * spectrum_imag;
-                const double product_imag =
-                    map_real * spectrum_imag + map_imag * spectrum_real;
-                real[bin] += product_real;
-                imag[bin] += product_imag;
-              });
+          const auto accumulate = [&](const int begin, const int end,
+                                      const std::size_t fine) {
+            Kokkos::parallel_for(
+                Kokkos::ThreadVectorRange(team, begin, end),
+                [=, &real, &imag](const int lane) {
+                  const auto bin = static_cast<std::size_t>(lane);
+                  const double map_real = projection(map + bin).real();
+                  const double map_imag = projection(map + bin).imag();
+                  const double spectrum_real = spectrum(row, fine + bin).real();
+                  const double spectrum_imag = spectrum(row, fine + bin).imag();
+                  const double product_real =
+                      map_real * spectrum_real - map_imag * spectrum_imag;
+                  const double product_imag =
+                      map_real * spectrum_imag + map_imag * spectrum_real;
+                  real[bin] += product_real;
+                  imag[bin] += product_imag;
+                });
+          };
+          if (first_lanes > 0)
+            accumulate(0, first_lanes, crop + start);
+          if (first_lanes < width)
+            accumulate(first_lanes, width, shift + start);
         }
         Kokkos::parallel_for(
             Kokkos::ThreadVectorRange(team, width), [&](const int lane) {
@@ -1169,13 +1325,17 @@ std::map<std::string, std::size_t> GeneralModalSource::memory_ledger() const {
       {"general_source", source_.size() * complex_bytes},
       {"general_node_spectrum", node_spectrum_.size() * complex_bytes},
       {"general_node_field", node_field_.size() * complex_bytes},
-      {"general_node_polarisation", node_polarisation_.size() * real_bytes},
+      // One of the real (field) or complex (envelope) buffers is allocated.
+      {"general_node_polarisation",
+       node_polarisation_.size() * real_bytes +
+           node_polarisation_complex_.size() * complex_bytes},
       {"general_node_source", node_source_.size() * complex_bytes},
       {"general_node_drive", node_drive_.size() * real_bytes},
       {"general_node_drive_spectrum", node_drive_spectrum_.size() * complex_bytes},
       {"general_node_product", node_product_.size() * complex_bytes},
       {"general_node_histories", node_histories_.size() * real_bytes},
-      {"general_node_delayed", node_delayed_.size() * real_bytes},
+      {"general_node_delayed", node_delayed_.size() * real_bytes +
+                                   node_delayed_complex_.size() * complex_bytes},
       {"general_delayed_tensor", delayed_tensor_.size() * real_bytes},
       {"general_delayed_spectrum", delayed_spectrum_.size() * complex_bytes},
       {"general_node_response", node_response_.size() * index_bytes},

@@ -112,8 +112,9 @@ def grid_from_record(record: GridRecord) -> TimeGrid:
     >>> rebuilt.kind, bool((rebuilt.t == grid.t).all())
     ('envelope', True)
     """
-    t = (np.arange(record.n_t, dtype=float) - record.n_t / 2) * record.dt
     t_fine = (np.arange(record.n_to, dtype=float) - record.n_to / 2) * record.dt_fine
+    # Every ratio-th fine sample, as the grid's own constructors take the coarse axis.
+    t = t_fine[:: record.n_to // record.n_t].copy()
     if record.kind == "field":
         omega = np.arange(record.n_omega, dtype=float) * record.d_omega
         omega_fine = np.arange(record.n_omega_fine, dtype=float) * record.d_omega
@@ -143,7 +144,18 @@ def grid_from_record(record: GridRecord) -> TimeGrid:
             record.omega_max,
             record.omega_max_window,
         ),
-        t_collar=Collar(-half, record.t_window_min, record.t_window_max, half),
+        t_collar=Collar(-half, record.t_window_min, record.t_window_max, half)
+        # A collar's flat edge lies inside the axis, to an ulp of its half-width; a
+        # periodic one at twice that.
+        if record.t_window_min > -1.5 * half
+        # A periodic window (collar_fraction=0): its flat region reaches past both ends,
+        # and its zeros lie half as far again (`grid._temporal_collar`), bit for bit.
+        else Collar(
+            1.5 * record.t_window_min,
+            record.t_window_min,
+            record.t_window_max,
+            1.5 * record.t_window_max,
+        ),
     )
     grid.validate()
     return grid

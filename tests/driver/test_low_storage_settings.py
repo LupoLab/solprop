@@ -37,8 +37,12 @@ def test_auto_resolves_as_for_every_integrator():
 
 
 def test_the_march_needs_a_schedule_and_lands_on_it():
+    # The schedule is required once a route adopts the settings: a run with a
+    # transverse index profile replays its lattice's intervals instead (SEP 57).
     with pytest.raises(DriverError, match=r"replays a prescribed schedule.*uniform"):
-        settings(schedule=None)
+        settings(schedule=None, _route="gnlse")
+    assert settings(schedule=None, _route="radial guide").schedule is None
+    assert settings(schedule=None).schedule is None
     with pytest.raises(DriverError, match="drop interpolate_planes"):
         settings(interpolate_planes=True)
 

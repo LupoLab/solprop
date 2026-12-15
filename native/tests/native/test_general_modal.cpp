@@ -422,9 +422,18 @@ TEST(GeneralModal, MalformedDataIsRefusedBeforeAllocation) {
   auto channel_kerr = modal_problem(true, 2, false);
   channel_kerr.kerr.nonlinear = true;
   EXPECT_THROW(native::require_general_modal(channel_kerr), std::invalid_argument);
+  // An envelope grid holds no third harmonic, so the real cubic is refused there.
   auto envelope = modal_problem(true, 2, false);
   envelope.dims.family = native::FieldFamily::envelope;
   EXPECT_THROW(native::require_general_modal(envelope), std::invalid_argument);
+  // Its crop, in FFT order about the carrier, is two runs; a field grid's is one.
+  auto split_field = modal_problem(false, 2, false);
+  split_field.grid.crop_index = {0, 1, 7};
+  EXPECT_THROW(native::require_general_modal(split_field), std::invalid_argument);
+  auto torn = modal_problem(false, 2, false);
+  torn.dims.family = native::FieldFamily::envelope;
+  torn.grid.crop_index = {1, 2, 7};
+  EXPECT_THROW(native::require_general_modal(torn), std::invalid_argument);
   auto scattered = modal_problem(true, 2, false);
   scattered.grid.crop_index = {0, 2, 1};
   EXPECT_THROW(native::require_general_modal(scattered), std::invalid_argument);
@@ -434,6 +443,40 @@ TEST(GeneralModal, MalformedDataIsRefusedBeforeAllocation) {
   auto infinite = modal_problem(true, 2, false);
   infinite.general.tensor[3] = std::numeric_limits<double>::infinity();
   EXPECT_THROW(native::GeneralState state(infinite), std::invalid_argument);
+}
+
+// #208: the analytic cubic on an envelope grid, whose coarse bins are the fine grid's
+// first and last, in FFT order about the carrier; its numbers are qualified against
+// solprop's reference in tests/backends/test_general_envelope.py.
+TEST(GeneralModal, AnEnvelopeGridRunsTheAnalyticCubicOnTwoRuns) {
+  for (const bool delayed : {false, true}) {
+    auto problem = modal_problem(false, 2, delayed);
+    problem.dims.family = native::FieldFamily::envelope;
+    problem.grid.crop_index = {0, 1, 7};
+    EXPECT_NO_THROW(native::require_general_modal(problem));
+    native::GeneralModalSource source(problem);
+    source.plan();
+    auto scaled = Kokkos::create_mirror_view(source.scaled());
+    for (std::size_t mode = 0; mode < kModes; ++mode)
+      for (std::size_t w = 0; w < problem.dims.n_omega; ++w)
+        scaled(mode, w) = Complex(fill(mode * 7 + w, 1.0), fill(mode * 5 + w + 3, 0.5));
+    Kokkos::deep_copy(source.scaled(), scaled);
+    source.evaluate();
+    const auto values =
+        Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace{}, source.source());
+    bool nonzero = false;
+    for (std::size_t index = 0; index < values.size(); ++index) {
+      EXPECT_TRUE(std::isfinite(values.data()[index].real()) &&
+                  std::isfinite(values.data()[index].imag()));
+      nonzero = nonzero || values.data()[index] != Complex{};
+    }
+    EXPECT_TRUE(nonzero);
+    const auto ledger = source.memory_ledger();
+    EXPECT_EQ(ledger.at("general_node_polarisation"),
+              2 * kComponents * problem.dims.n_to * sizeof(Complex));
+    EXPECT_EQ(ledger.at("general_node_source"),
+              2 * kComponents * problem.dims.n_to * sizeof(Complex));
+  }
 }
 
 // solprop SEP 55: one row of bins per channel, and none outside the active band.

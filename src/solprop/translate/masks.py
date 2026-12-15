@@ -149,7 +149,7 @@ class Grids:
     >>> grid = EnvelopeGrid.from_limits(1.0, 835e-9, (500e-9, 2e-6), 4e-12)
     >>> masks = build_masks(grid)
     >>> masks.omega.shape == (grid.n_omega,), masks.pad_scale
-    (True, 1.0)
+    (True, 2.0)
     """
 
     omega: Float[np.ndarray, " n_omega"]

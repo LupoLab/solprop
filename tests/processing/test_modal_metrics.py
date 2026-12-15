@@ -29,21 +29,20 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from builders import held_collar
+from builders import held_collar, matched_grids, to_envelope
 from legacy_geometry import LEGACY_GRID
 from modal_provider_cases import GENERAL_Z_END, general_grid, general_guide
 from sessions.runs import run as run_session
 from sessions.runs import run_error
-from solprop import stats
+from solprop import fourier, stats
 from solprop.backends import select
 from solprop.driver import Simulation
 from solprop.exceptions import (
     BackendError,
     OutputError,
     ProcessingError,
-    TranslationError,
 )
-from solprop.grid import EnvelopeGrid, FieldGrid
+from solprop.grid import FieldGrid
 from solprop.output.capability import (
     GENERAL_MODAL_ACCESSORS,
     capability_of,
@@ -68,7 +67,6 @@ from solprop.processing.modal import (
     reference_tables,
 )
 from solprop.stats import StatsSpec
-from solprop.translate import general
 from solprop.translate.general import general_modal_route
 
 # The fixtures here launch noise-free into time windows kept tight for speed, which
@@ -621,11 +619,56 @@ def test_a_rebuild_from_a_guide_that_cannot_rebuild_is_refused_by_name(run, guid
         electric_field(run, guide=bare)
 
 
-def test_the_reference_is_rebuilt_on_a_field_grid_only(guide):
-    """An envelope grid has no general modal tables to rebuild."""
-    envelope = EnvelopeGrid.from_limits(SHORT_Z, 835e-9, (815e-9, 860e-9), 60e-15)
-    with pytest.raises(TranslationError, match="field grid"):
-        general.reference_tables(guide, envelope, z_end=SHORT_Z, gram_atol=1e-9)
+def twin_records():
+    """Return a field and an envelope record of one launch, and their two grids.
+
+    On grids whose bins coincide (``builders.matched_grids``), each launched with the
+    same spectrum in its own layout, confined to the bins both carry, through the
+    same guide; the launch plane holds no propagation at all.
+    """
+    field, envelope, carrier = matched_grids(SHORT_Z, 835e-9, (815e-9, 860e-9), 200e-15)
+    low, high = envelope.active_band
+    band = (min(low, field.active_band[0]), max(high, field.active_band[1]))
+    twin_guide = general_guide(band=band)
+    shared = field.active_mask & (field.omega >= low) & (field.omega <= high)
+    width = 0.02 * field.omega0
+    spectrum = np.exp(-(((field.omega - field.omega0) / width) ** 2)) * shared
+    # Zero spectral phase about the window's centre, in the stored convention.
+    state = fourier.spectrum_to_internal(
+        (1e3 * spectrum).astype(complex), kind="field"
+    )[None, None, :]
+    records = []
+    for grid, launch in (
+        (field, state),
+        (envelope, to_envelope(state, field, envelope, carrier)),
+    ):
+        collar = held_collar(grid, GENERAL_Z_END)
+        simulation = Simulation.from_waveguide(
+            (),
+            SHORT_Z,
+            provider=twin_guide,
+            grid=grid,
+            **({"noise": None, **PULSE | RUN, "absorber": collar}),
+        ).with_input(launch)
+        records.append(simulation.run(progress="none"))
+    return records, (field, envelope), twin_guide
+
+
+def test_an_envelope_record_reconstructs_its_field_twins_real_field():
+    """The envelope's carrier is restored: the real E, H and flux are the field run's.
+
+    An envelope grid samples every ``n_t(field) / n_t(envelope)``-th instant of the
+    field grid's window, and at those instants the two reconstructions are one sum of
+    the same reference columns against the same amplitudes, up to :data:`ROUNDING`.
+    """
+    (field_run, envelope_run), (field, envelope), twin_guide = twin_records()
+    ratio = field.n_t // envelope.n_t
+    assert np.allclose(field.t[::ratio], envelope.t, rtol=0, atol=1e-6 * field.dt)
+    for accessor in (electric_field, magnetic_field, instantaneous_flux):
+        expected = accessor(field_run, guide=twin_guide, plane=0)[..., ::ratio]
+        actual = accessor(envelope_run, guide=twin_guide, plane=0)
+        scale = float(np.max(np.abs(expected)))
+        assert float(np.max(np.abs(actual - expected))) <= ROUNDING * scale
 
 
 def test_an_ordinary_run_has_no_reference_to_rebuild(guide):

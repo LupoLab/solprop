@@ -51,7 +51,9 @@ from solprop.translate.general import (
     interpolated_gram,
     metric_departure,
     modal_identity,
+    node_kerr_form,
     occupancy_weight,
+    resolved_kerr_form,
 )
 from solprop.translate.modal import general_modal_transform
 from solprop.translate.problem import debug_summary
@@ -355,28 +357,22 @@ def test_a_static_quadrature_knob_beside_a_general_route_is_refused_by_name(
 
 
 @pytest.mark.parametrize(
-    ("envelope", "n_pol", "kerr", "message"),
+    ("n_pol", "kerr", "message"),
     [
-        (False, 1, True, "declared response"),
-        # A leaf is tabulated on the canonical coarse grid.
-        (True, 1, False, "field-grid route"),
-        (False, 2, False, "keeps n_pol = 1"),
+        (1, True, "declared response"),
+        (2, False, "keeps n_pol = 1"),
     ],
 )
 def test_assemble_refuses_what_a_general_route_does_not_carry(
-    case, envelope, n_pol, kerr, message
+    case, n_pol, kerr, message
 ):
-    """A declared response, an envelope grid or two polarisations beside the route.
+    """A declared response or two polarisations beside the route.
 
-    The state is one unit bin, at bin 3 of the envelope grid and bin 30 of the case's.
+    The state is one unit bin, at bin 30 of the case's grid.
     """
-    grid = (
-        EnvelopeGrid.from_limits(GENERAL_Z_END, 835e-9, (815e-9, 860e-9), 60e-15)
-        if envelope
-        else case.grid
-    )
+    grid = case.grid
     state = np.zeros((1, n_pol, grid.n_omega), dtype=complex)
-    state[0, :, 3 if envelope else 30] = 1.0
+    state[0, :, 30] = 1.0
     with pytest.raises(TranslationError, match=message):
         assemble(
             grid,
@@ -691,15 +687,113 @@ def test_a_guide_built_from_constructed_modes_cannot_be_propagated():
         )
 
 
-def test_the_route_constructor_refuses_an_envelope_grid(case):
-    envelope = EnvelopeGrid.from_limits(GENERAL_Z_END, 835e-9, (815e-9, 860e-9), 60e-15)
-    with pytest.raises(TranslationError, match="propagates on a field grid"):
+def envelope_case_grid():
+    """The case's band on an envelope grid, whose axis is in FFT order."""
+    return EnvelopeGrid.from_limits(GENERAL_Z_END, 835e-9, (815e-9, 860e-9), 60e-15)
+
+
+def test_the_route_is_tabulated_on_an_envelope_grids_own_axis():
+    """Every leaf carries the grid's FFT-ordered axis bin for bin, and its band.
+
+    The guide is sampled over the envelope grid's own active band, whose extremes
+    are not the axis's first and last bins.
+    """
+    envelope = envelope_case_grid()
+    assert np.any(np.diff(envelope.omega) < 0)
+    route = general_modal_route(
+        general_guide(grid=envelope),
+        envelope,
+        z_max=GENERAL_Z_END,
+        omega_reference=envelope.omega0,
+    )
+    np.testing.assert_array_equal(route.tables.omega, envelope.omega)
+    np.testing.assert_array_equal(route.tables.omega_fine, envelope.omega_fine)
+    assert node_kerr_form(route.responses) == "analytic"
+    identity = route.tables.identity
+    assert identity["omega_span"] == [
+        float(np.min(envelope.omega)),
+        float(np.max(envelope.omega)),
+    ]
+
+
+def test_a_guide_short_of_an_envelope_grids_band_is_refused():
+    """The band check reads the band's extremes, not the axis's ends.
+
+    The guide's knots start two per cent above the band's lowest bin (the builder
+    pads its band by one per cent), which an envelope grid stores in the second half
+    of its axis: read from the axis's ends, the band would be the carrier and the
+    bin below it, inside the guide.
+    """
+    envelope = envelope_case_grid()
+    low, high = envelope.active_band
+    guide = general_guide(grid=envelope, band=(1.03 * low, high))
+    assert guide.sampling is not None
+    assert guide.sampling.omega_span[0] > low
+    with pytest.raises(TranslationError, match="active band is"):
         general_modal_route(
-            case.guide,
+            guide, envelope, z_max=GENERAL_Z_END, omega_reference=envelope.omega0
+        )
+
+
+def test_the_real_cubic_is_refused_on_an_envelope_grid():
+    envelope = envelope_case_grid()
+    with pytest.raises(TranslationError, match="not implemented on an envelope"):
+        general_modal_route(
+            general_guide(grid=envelope),
             envelope,
             z_max=GENERAL_Z_END,
             omega_reference=envelope.omega0,
+            kerr_form="real",
         )
+
+
+def test_a_record_declaring_the_real_cubic_is_refused_on_an_envelope_problem():
+    """The seam refuses what the route constructor would never build.
+
+    The envelope route's own record, relabelled as the real cubic: the model
+    identity alone decides which cubic a backend sums.
+    """
+    envelope = envelope_case_grid()
+    guide = general_guide(grid=envelope)
+    route = general_modal_route(
+        guide, envelope, z_max=GENERAL_Z_END, omega_reference=envelope.omega0
+    )
+    assert route.responses is not None
+    relabelled = replace(
+        route,
+        responses=replace(
+            route.responses, model_id=instantaneous_model_id("real", delayed=False)
+        ),
+    )
+    state = np.zeros((1, 1, envelope.n_omega), dtype=complex)
+    state[0, 0, 0] = 1.0
+    with pytest.raises(TranslationError, match="declares the real cubic"):
+        assemble(
+            envelope,
+            list(guide.mode_collection),
+            [],
+            state,
+            controller=PIController(rtol=1e-8, atol=1e-14),
+            save_planes=[GENERAL_Z_END],
+            dz_max=GENERAL_Z_END / 10,
+            dz_init=GENERAL_Z_END / 20,
+            general=relabelled,
+        )
+
+
+@pytest.mark.parametrize(
+    ("kind", "asked", "expected"),
+    [
+        ("field", None, "real"),
+        ("field", "analytic", "analytic"),
+        ("field", "real", "real"),
+        ("envelope", None, "analytic"),
+        ("envelope", "analytic", "analytic"),
+    ],
+)
+def test_the_kerr_form_follows_the_grid_unless_asked(kind, asked, expected):
+    grid = general_grid() if kind == "field" else envelope_case_grid()
+    assert resolved_kerr_form(asked, grid) == expected
 
 
 def test_a_guide_narrower_than_the_active_band_is_refused_with_both_bands():
@@ -709,9 +803,7 @@ def test_a_guide_narrower_than_the_active_band_is_refused_with_both_bands():
     # the message is written for: half the frequencies the run will reach.
     declared = grid.omega[grid.inband_mask]
     narrow = general_guide(
-        grid=SimpleNamespace(
-            omega=grid.omega, active_mask=grid.inband_mask, omega0=grid.omega0
-        )
+        grid=grid, band=(float(np.min(declared)), float(np.max(declared)))
     )
     assert narrow.sampling is not None
     assert float(narrow.sampling.omega[0]) > float(declared[0]) * 0.98

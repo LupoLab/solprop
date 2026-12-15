@@ -43,7 +43,12 @@ from jaxtyping import Float
 from solprop import exceptions
 from solprop._process import allowed_cpus, thread_budget
 from solprop.constants import AU_TIME, EPS0, C
-from solprop.driver._pyroraptor import _PRESET_FIELDS, _admit_memory, check_info
+from solprop.driver._pyroraptor import (
+    _HACC_PRESET_FIELDS,
+    _TDCIS_PRESET_FIELDS,
+    _admit_memory,
+    check_info,
+)
 from solprop.driver._source_worker import (
     CONTROL_LIMIT,
     Record,
@@ -119,8 +124,10 @@ _ARCHIVE_ROLES: dict[str, str] = {
 # presets' below-threshold bound, to 1.6 um, the band the 800 nm qualifying drive and
 # run_short's grid occupy (SEP 20 section 5.1). Not an independent qualification.
 _PRESET_WAVELENGTH_RANGE = (62e-9, 1.6e-6)
-# The preset records a run's provenance carries (the provider's evidence apart).
-_PRESET_RECORD = tuple(name for name in _PRESET_FIELDS if name != "source")
+# The preset records a run's provenance carries (the provider's evidence apart). The
+# argon preset has no variant and adds the remainder's sensitivity.
+_HACC_PRESET_RECORD = tuple(name for name in _HACC_PRESET_FIELDS if name != "source")
+_TDCIS_PRESET_RECORD = tuple(name for name in _TDCIS_PRESET_FIELDS if name != "source")
 
 
 @runtime_checkable
@@ -483,20 +490,18 @@ def hacc_preset(ions: Literal[1, 2], variant: _HaccVariant = "standard") -> Hacc
 
 @dataclass(frozen=True)
 class TDCISPreset:
-    """Hold one of the provider's argon TDCIS presets as solprop records.
+    """Hold the provider's argon TDCIS preset as solprop records.
 
-    Research status: the numbers state how far the model's current moved across
-    single rungs of its numerical parameters on one field. They are not a
-    qualification and say nothing about how well TDCIS describes the atom.
+    The provider qualifies the preset for the nonlinear part of the current in a
+    propagation's band; that status is not carried here. The numbers below state how
+    far the model's current moved across single rungs of its numerical parameters on
+    one field. They are not that qualification and say nothing about how well TDCIS
+    describes the atom.
 
     Attributes
     ----------
     basis : TDCISBasis
         Frozen copy of the preset's model and basis, with its provider identity.
-    variant : {'standard', 'fast'}
-        The provider's numerics variant: ``'standard'`` (cut 200 hartree, RK4 step
-        at most 0.0088 au) or ``'fast'`` (cut 125 hartree, step at most 0.02045 au,
-        about 2.3 times fewer RK4 steps per call), each with its own identity.
     step_margin : float
         The step ceiling over the RK4 stability limit at the preset's cut.
     max_atomic_step : float
@@ -514,9 +519,10 @@ class TDCISPreset:
     gauge_sensitivity : float
         The same across one rung of Rg.
     max_peak_intensity : float
-        Peak intensity of the provider's field in W/m^2.
+        The largest envelope intensity the provider's evidence for the preset
+        covers, in W/m^2.
     wavelength : float
-        Carrier wavelength of that field in m.
+        Carrier wavelength of the records' field in m.
     window : float
         Duration of that field in s.
     device_admissible : bool
@@ -528,7 +534,6 @@ class TDCISPreset:
     """
 
     basis: TDCISBasis
-    variant: _HaccVariant
     step_margin: float
     max_atomic_step: float
     accuracy: float
@@ -543,56 +548,47 @@ class TDCISPreset:
     source: str
 
 
-def tdcis_preset(variant: _HaccVariant = "standard") -> TDCISPreset:
-    """Resolve one of the provider's research argon TDCIS presets.
+def tdcis_preset() -> TDCISPreset:
+    """Resolve the provider's argon TDCIS preset.
 
-    Parameters
-    ----------
-    variant : {'standard', 'fast'}, optional
-        The provider's numerics variant (``hacc.argon_preset(variant)``). ``'fast'``
-        lowers the cut to 125 hartree and raises the RK4 step ceiling to 0.02045 au
-        on the same axis, absorber and gauge.
+    The provider has one argon preset (``hacc.argon_preset()``), without variants.
 
     Returns
     -------
     TDCISPreset
         SI records of the preset's model and of the provider's single-rung
-        sensitivities. No model is prepared. The record is not qualified: a run
-        with it warns and is recorded as unqualified, as a custom basis is.
+        sensitivities. No model is prepared. The record is not qualified here,
+        whatever the provider's status of the preset: a run with it warns and
+        is recorded as unqualified, as a custom basis is.
 
     Raises
     ------
-    MaterialError
-        If ``variant`` is not ``'standard'`` or ``'fast'``.
     BackendError
         If the optional provider is missing, has no haCC surface or no argon
-        preset, or its preset's variant disagrees with the request.
+        preset, or its preset is not a valid record.
 
     Examples
     --------
     >>> from solprop.driver.tdse import tdcis_preset
-    >>> preset = tdcis_preset("fast")  # doctest: +SKIP
+    >>> preset = tdcis_preset()  # doctest: +SKIP
     >>> preset.basis.label, preset.basis.qualified  # doctest: +SKIP
-    ('argon TDCIS fast', False)
+    ('argon TDCIS', False)
     """
-    if not isinstance(variant, str) or variant not in ("standard", "fast"):
-        raise MaterialError("tdcis_preset needs variant='standard' or variant='fast'")
-    reply, revision = _query("tdcis_preset", {"variant": variant})
+    reply, revision = _query("tdcis_preset", {})
     preset = cast("Mapping[str, Any]", reply["preset"])
     source = f"pyroraptor@{revision}: {preset['source']}"
-    basis = TDCISBasis(
-        **cast("dict[str, Any]", reply["fields"]),
-        source=source,
-        preset=preset["identity"],
-    )
-    if preset["variant"] != variant or basis.variant != variant:
-        raise BackendError(
-            f"the provider returned the {preset['variant']!r} argon preset "
-            f"{preset['identity']!r} for the {variant!r} variant"
+    try:
+        basis = TDCISBasis(
+            **cast("dict[str, Any]", reply["fields"]),
+            source=source,
+            preset=preset["identity"],
         )
+    except MaterialError as error:
+        raise BackendError(
+            f"the provider's argon preset is not a valid record: {error}"
+        ) from error
     return TDCISPreset(
         basis=basis,
-        variant=variant,
         step_margin=float(preset["step_margin"]),
         max_atomic_step=basis.max_step_au * AU_TIME,
         accuracy=float(preset["accuracy"]),
@@ -1012,7 +1008,7 @@ class _HaccView:
     closure_known : bool or None
         Whether the plans carry the escaped-electron closure; None until known.
     preset : mapping or None
-        The verified preset's records (its identity, variant, accuracy and domain), or
+        The verified preset's records (its identity, accuracy and domain), or
         None for a custom basis.
     neutral_cache : mapping or None
         The provider's setup-cache record of the helium neutral the latest worker
@@ -1089,6 +1085,11 @@ class _HaccView:
           setup-cache record (the kernel's is in each plan record's ``kernel_cache``).
         """
         preset = self.preset
+        names = (
+            _TDCIS_PRESET_RECORD
+            if isinstance(self.basis, TDCISBasis)
+            else _HACC_PRESET_RECORD
+        )
         return {
             "label": self.basis.label,
             "basis_identity": self.basis.identity,
@@ -1100,7 +1101,7 @@ class _HaccView:
             "complement": "not_applicable",
             "preset_record": None
             if preset is None
-            else {name: preset[name] for name in _PRESET_RECORD},
+            else {name: preset[name] for name in names},
             "neutral_cache": self.neutral_cache,
         }
 
@@ -1353,9 +1354,10 @@ class _ProviderBinding:
         if basis.preset is not None:
             if not basis.qualified:
                 warnings.warn(
-                    f"{basis.label} is a provider preset at research status: its "
-                    "sensitivities are single rungs on one field and it has no "
-                    "qualified accuracy; it is recorded as unqualified",
+                    f"{basis.label} is a provider preset, and the provider's status "
+                    "of it is not carried here: its sensitivities are single rungs "
+                    "on one field and the route's own checks in a propagation are "
+                    "not complete; the run is recorded as unqualified",
                     TDSEUnqualifiedModelWarning,
                     stacklevel=5,
                 )
@@ -1444,8 +1446,9 @@ class _ProviderBinding:
             return
         self._domain_reasons[reason] = record
         assert self._hacc is not None
+        domain = "qualified" if self._hacc.basis.qualified else "recorded"
         warnings.warn(
-            f"{self._hacc.basis.label} preset outside its qualified domain: {message}; "
+            f"{self._hacc.basis.label} preset outside its {domain} domain: {message}; "
             "the run proceeds and the record is flagged",
             TDSEDomainWarning,
             stacklevel=4,

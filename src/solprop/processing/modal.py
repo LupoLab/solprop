@@ -31,16 +31,23 @@ These names are admitted on a general modal basis and refused on every other
 import logging
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from typing import cast
 
 import numpy as np
 from jaxtyping import Complex, Float, Inexact
+from scipy.special import j0
 
 from solprop import fourier, stats
 from solprop.exceptions import ModeError, OutputError, TranslationError
+from solprop.grid import TimeGrid
 from solprop.modes.guide import ModalGuide
 from solprop.modes.path import path_rule, path_snapshot
 from solprop.modes.protocol import ChannelLabel
-from solprop.modes.tables import DEFAULT_GRAM_ATOL
+from solprop.modes.tables import (
+    DEFAULT_GRAM_ATOL,
+    raised_supports,
+    sample_modal_table,
+)
 from solprop.modes.vector import ModalNodeRule
 from solprop.output.capability import capability_of, refusal_for, withheld_from
 from solprop.output.metadata import RunMetadata
@@ -49,7 +56,11 @@ from solprop.output.store import Output
 from solprop.processing.axes import _plane_field, _plane_index, grid_of
 from solprop.translate import general
 from solprop.translate.chebyshev import EDGE_SLACK_FRACTION
-from solprop.translate.modal_tables import ModalReference, ModalTransformTables
+from solprop.translate.modal_tables import (
+    ModalReference,
+    ModalTransformTables,
+    modal_reference,
+)
 
 __all__ = [
     "ReferenceTables",
@@ -59,6 +70,7 @@ __all__ = [
     "electric_field",
     "instantaneous_flux",
     "magnetic_field",
+    "mode_amplitudes",
     "physical_energy",
     "plane_nodes",
     "reconstructed_flux",
@@ -494,9 +506,9 @@ def _spectra(
     if not np.array_equal(grid.omega, omega):
         msg = (
             f"the reference is tabulated on {omega.size} frequencies from "
-            f"{omega[0]:.6e} to {omega[-1]:.6e} rad/s and the file's "
-            f"grid carries {grid.omega.size} from {grid.omega[0]:.6e} to "
-            f"{grid.omega[-1]:.6e}: rebuild the route on this run's own grid"
+            f"{np.min(omega):.6e} to {np.max(omega):.6e} rad/s and the file's "
+            f"grid carries {grid.omega.size} from {np.min(grid.omega):.6e} to "
+            f"{np.max(grid.omega):.6e}: rebuild the route on this run's own grid"
         )
         raise OutputError(msg)
     reference = _plane_reference(tables, guide, _plane_position(output, index))
@@ -609,6 +621,24 @@ def reference_tables(output: Output, *, guide: ModalGuide) -> ReferenceTables:
     return _reference(output, "electric_field", guide, None)
 
 
+def _carried(
+    grid: TimeGrid, spectrum: Complex[np.ndarray, "*batch n_omega"]
+) -> Complex[np.ndarray, "*batch n_t"]:
+    """Return the analytic signal of a stored spectrum with its carrier, internal sign.
+
+    :func:`solprop.stats.analytic_field` returns an envelope grid's carrier-free
+    envelope ``A``, which serves every power and every cycle-averaged product, where the
+    carrier cancels; a real field is ``Re E_a`` with ``E_a = A exp(i omega0 t)`` in the
+    internal convention, at the grid's own samples. Those are the real field's exact
+    values at those instants, and a narrow envelope grid's step may not resolve the
+    carrier between them (:func:`solprop.processing.fields.real_field_oversampling`).
+    """
+    signal = stats.analytic_field(grid, spectrum)
+    if grid.kind == "envelope":
+        signal = signal * np.exp(1j * grid.omega0 * grid.t)
+    return signal
+
+
 def electric_field(
     output: Output,
     *,
@@ -647,7 +677,9 @@ def electric_field(
     analytic : bool, optional
         Return the complex analytic signal instead of the real physical field. The
         real field is ``numpy.real`` of it, and the two flux accessors differ in
-        exactly this choice.
+        exactly this choice. On an envelope grid both carry the carrier the stored
+        envelope removed, sampled at the grid's own instants, which a narrow band's
+        step may not resolve between them.
     convention : {'optics', 'fft'}, optional
         Sign convention of the analytic signal, as every other accessor of
         :mod:`solprop.processing` takes it and with the same default: the optics
@@ -671,7 +703,7 @@ def electric_field(
     """
     index = _plane_index(output, plane, z)
     spectrum, _, _ = _spectra(output, index, "electric_field", guide, tables)
-    signal = stats.analytic_field(grid_of(output), spectrum)
+    signal = _carried(grid_of(output), spectrum)
     return _in_convention(signal, convention) if analytic else np.real(signal)
 
 
@@ -732,7 +764,7 @@ def magnetic_field(
     """
     index = _plane_index(output, plane, z)
     _, spectrum, _ = _spectra(output, index, "magnetic_field", guide, tables)
-    signal = stats.analytic_field(grid_of(output), spectrum)
+    signal = _carried(grid_of(output), spectrum)
     return _in_convention(signal, convention) if analytic else np.real(signal)
 
 
@@ -911,8 +943,8 @@ def instantaneous_flux(
     )
     grid = grid_of(output)
     flux = _longitudinal(
-        np.real(stats.analytic_field(grid, electric)),
-        np.real(stats.analytic_field(grid, magnetic)),
+        np.real(_carried(grid, electric)),
+        np.real(_carried(grid, magnetic)),
         cycle_averaged=False,
     )
     return flux if density else np.einsum("q,qt->t", weights, flux)
@@ -1214,3 +1246,153 @@ def channel_amplitudes(
         raise OutputError(msg)
     stacked = np.concatenate([electric, magnetic], axis=1)
     return np.einsum("mqcw,qcw->mw", reference.coordinate_dual(), stacked)
+
+
+def mode_amplitudes(
+    output: Output,
+    guide: ModalGuide,
+    *,
+    planes: Sequence[int] | None = None,
+) -> Complex[np.ndarray, "n_z n_modes n_pol n_omega"]:
+    """Project a free-space run's saved planes onto the channels of a modal guide.
+
+    The comparison of a run with a transverse index profile (SEP 57) and the general
+    modal route of the same fibre. The saved field is evaluated at the guide's
+    quadrature nodes spectrally, from the columns the state holds (the order-zero
+    Bessel series of a radial grid, the Fourier series of a Cartesian or line grid),
+    not by interpolating samples; at each frequency each polarisation is projected
+    onto the channels' scalar shapes with their own Gram matrix, ``a = G^-1 C`` with
+    ``G_mn = sum_q w_q conj(psi_m) psi_n`` and ``C_m = sum_q w_q conj(psi_m) E``,
+    where ``psi_m`` is the channel's dominant transverse electric component. The
+    modes of the scalar guide are orthogonal under these weights, so for a field that
+    the channels hold the projection returns their amplitudes, and a field's share
+    outside them projects onto none. A channel absent at a frequency, below its
+    limit (``cutoff="drop"``) or outside the guide's band, takes the identity's row
+    and column there and its amplitude is zero, as
+    :meth:`~solprop.translate.modal_tables.ModalReference.coordinate_dual` treats it.
+
+    The guide's modes are evaluated at the output's own frequencies, so a run on an
+    envelope grid, whose bins are in FFT order about the carrier, is projected bin
+    by bin; the modal route's translation, which takes a field grid only, is not used.
+    The guide must not move along z (a moving guide's planes are phase 5's of SEP 57).
+
+    Parameters
+    ----------
+    output : solprop.output.store.Output
+        A radial, Cartesian or line free-space run that kept its fields.
+    guide : solprop.modes.guide.ModalGuide
+        A guide built by :meth:`~solprop.modes.guide.ModalGuide.from_provider`, whose
+        band covers the run's active band and whose axis medium is the run's.
+    planes : sequence of int or None, optional
+        The saved planes, negative from the end; every saved plane by default.
+
+    Returns
+    -------
+    numpy.ndarray
+        Amplitudes in the internal convention and the square root of watts, shape
+        ``(n_z, n_modes, n_pol, n_omega)``, in the output's bin order; zero where a
+        channel is absent and off the active band.
+
+    Raises
+    ------
+    solprop.exceptions.OutputError
+        If the output is not a radial, Cartesian or line run, or the guide declares no
+        sampling or moves along z.
+    """
+    metadata = output.metadata
+    spatial = None if metadata is None else metadata.spatial
+    if spatial is None or spatial.get("kind") not in ("radial", "free"):
+        msg = "mode_amplitudes projects a radial, Cartesian or line free-space run"
+        raise OutputError(msg)
+    sampling = guide.sampling
+    if sampling is None or sampling.path is not None:
+        msg = (
+            "mode_amplitudes takes a guide built by ModalGuide.from_provider that does "
+            "not move along z"
+        )
+        raise OutputError(msg)
+    # The guide's E/H, sampled as the general route's reconstruction samples it
+    # (solprop.translate.general.reference_tables), its raised limits included.
+    try:
+        table = sample_modal_table(
+            guide.field_provider,
+            sampling.omega,
+            np.array([sampling.z]),
+            sampling.nodes,
+            degenerate_blocks=sampling.degenerate_blocks,
+            basis=sampling.basis,
+            partial=sampling.partial,
+        )
+    except ModeError as refused:  # pragma: no cover - from_provider sampled them once
+        msg = f"the guide's fields cannot be sampled again: {refused}"
+        raise OutputError(msg) from refused
+    if sampling.partial:
+        table = raised_supports(table, sampling.supports)
+    omega = np.asarray(grid_of(output).omega, dtype=np.float64)
+    order = np.argsort(omega)
+    reference = modal_reference(table, omega[order])
+    basis = _node_basis(spatial, reference.node_xy)
+    shapes = _scalar_shapes(reference.electric)
+    weights = reference.weights
+    present = reference.present
+    chosen = range(len(output["z"])) if planes is None else planes
+    results = []
+    for index in chosen:
+        field = _plane_field(output, int(index), None, convention="fft")
+        n_columns, n_pol, n_omega = field.shape
+        nodal = (basis @ field.reshape(n_columns, -1)).reshape(-1, n_pol, n_omega)
+        amplitudes = np.zeros((shapes.shape[1], n_pol, n_omega), np.complex128)
+        for sorted_bin in np.flatnonzero(reference.inside):
+            column = int(order[sorted_bin])
+            psi = shapes[:, :, sorted_bin]
+            gram = (psi.conj().T * weights) @ psi
+            absent = ~present[:, sorted_bin]
+            gram[absent, absent] = 1.0
+            overlap = (psi.conj().T * weights) @ nodal[:, :, column]
+            amplitudes[:, :, column] = np.linalg.solve(gram, overlap)
+        results.append(amplitudes)
+    return np.stack(results)
+
+
+def _node_basis(
+    spatial: Mapping[str, object], node_xy: Float[np.ndarray, "n_nodes 2"]
+) -> Complex[np.ndarray, "n_nodes n_columns"]:
+    """Return the map from a plane's columns to its field at points, spectrally.
+
+    Radially ``E(r) = sum_c E_c J0(k_c r) w_c / (2 pi)`` (the reconstruction whose
+    value at ``r = 0`` is the geometry's ``on_axis``); on a Cartesian grid the raw
+    DFT's inverse at the points, ``E = sum_c E_c exp(i k . (r - r_0)) / N``, exact at
+    the grid's own points.
+    """
+    axes = [
+        np.asarray(axis, dtype=np.float64)
+        for axis in cast("Sequence[object]", spatial["axes"])
+    ]
+    spectral = [
+        np.asarray(axis, dtype=np.float64)
+        for axis in cast("Sequence[object]", spatial["spectral_axes"])
+    ]
+    if spatial["kind"] == "radial":
+        weights = np.asarray(
+            cast("np.ndarray", spatial["spectral_weights"]), dtype=np.float64
+        )
+        radius = np.hypot(node_xy[:, 0], node_xy[:, 1])
+        return (j0(np.outer(radius, spectral[0])) * (weights / (2 * np.pi))).astype(
+            np.complex128
+        )
+    (x, y), (k_x, k_y) = axes, spectral
+    phase_x = np.exp(1j * np.outer(node_xy[:, 0] - x[0], k_x))
+    phase_y = np.exp(1j * np.outer(node_xy[:, 1] - y[0], k_y))
+    # Columns are ix + n_x*iy, x fastest.
+    basis = (phase_y[:, :, None] * phase_x[:, None, :]).reshape(len(node_xy), -1)
+    return basis / (x.size * y.size)
+
+
+def _scalar_shapes(
+    electric: Complex[np.ndarray, "n_nodes 3 n_modes n_omega"],
+) -> Complex[np.ndarray, "n_nodes n_modes n_omega"]:
+    """Return each channel's dominant transverse electric component at each bin."""
+    power = np.sum(np.abs(electric[:, :2]) ** 2, axis=(0, 3))
+    component = np.argmax(power, axis=0)
+    modes = np.arange(electric.shape[2])
+    return electric[:, component, modes, :]

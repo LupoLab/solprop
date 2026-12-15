@@ -26,6 +26,7 @@ from former_raman import (
     FORMER_SF6,
     former_response,
 )
+from legacy_geometry import LEGACY_ENVELOPE
 from sessions.runs import load_native, native_trial, saved
 from sessions.runs import run as run_session
 from solprop.backends.session import ExecutionOptions
@@ -82,14 +83,27 @@ def vector_problem(family="envelope", material="H2", route="axis", steps=8):
     return problem, grid, modes
 
 
+def _time_grid(family, length, limits):
+    """Return the family's 100 fs grid about 800 nm over ``limits``.
+
+    The envelope grid pins ffac 2: the stored node chunks and the rows' bounds were
+    derived on a fine grid of twice the band; the default (ffac 4) is tested in
+    ``test_envelope_alias.py``.
+    """
+    if family == "envelope":
+        return EnvelopeGrid.from_limits(
+            length, 800e-9, limits, 100e-15, **LEGACY_ENVELOPE
+        )
+    return FieldGrid.from_limits(length, 800e-9, limits, 100e-15)
+
+
 def vector_translation(family="envelope", material="H2", route="axis", steps=8):
     """Build a short constant-density run with a delayed oblique weak probe.
 
     :func:`result` runs it in :data:`CHUNK`'s partial chunks. Returns the problem, its
     run's request (SEP 47 section 5.2), the grid and the modes.
     """
-    grid_class = EnvelopeGrid if family == "envelope" else FieldGrid
-    grid = grid_class.from_limits(LENGTH, 800e-9, (300e-9, 2e-6), 100e-15)
+    grid = _time_grid(family, LENGTH, (300e-9, 2e-6))
     mode = MarcatiliMode(125e-6, cladding=1.45, loss_scale=0.0)
     pulse = GaussianPulse(wavelength=800e-9, fwhm=15e-15, energy=2e-7).build(grid)
     # A frequency-domain delay uses the pulse's internal FFT sign. Both helicities
@@ -256,8 +270,7 @@ def spatial_tails(geometry: str, family: str):
     the third harmonic kept on a real field. The actual-width tails of the
     convolution are exercised. Returns the problem, its run's request and the grid.
     """
-    constructor = EnvelopeGrid if family == "envelope" else FieldGrid
-    grid = constructor.from_limits(SPATIAL_LENGTH, 800e-9, (500e-9, 1.2e-6), 100e-15)
+    grid = _time_grid(family, SPATIAL_LENGTH, (500e-9, 1.2e-6))
     space = (
         RadialGrid(6e-4, 8, collar_fraction=0.0)
         if geometry == "radial"

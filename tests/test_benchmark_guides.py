@@ -88,6 +88,20 @@ def test_the_sep55_set_is_the_use_case_s_two_windows_and_not_tracked():
         assert case.length < np.pi * radius / np.sqrt(0.0176) / 10
 
 
+def test_the_general_envelope_set_is_each_sep55_window_s_two_twins():
+    cases = select(sets=("general-envelope",))
+    assert [case.name for case in cases] == [
+        "grin_long_envelope",
+        "grin_long_analytic",
+        "grin_wide_envelope",
+        "grin_wide_analytic",
+    ]
+    assert not any(case.tracked for case in cases)
+    for case in cases:
+        base = CASES[case.name.rpartition("_")[0]]
+        assert (case.length, case.dimensions[0]) == (base.length, base.dimensions[0])
+
+
 def test_scaled_cladding_preserves_the_material_identity_and_domain():
     law = IndexMaterial(1.45)
     scaled = ScaledPermittivity(law, 0.981)

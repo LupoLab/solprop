@@ -1616,6 +1616,317 @@ acceptance. State on 2026-12-08:
   cannot be mistaken for a decided-form run rests on its commit: both forms have
   the same version-6 descriptor.
 
+### Phase 2 — Installed-provider tests and controls
+
+- **Scope:** phase 2 of §11, 2026-12-08 to 2026-12-09, on
+  `feature/sep-0056-argon-tdcis-target`
+  ([#986](https://github.com/LupoLab/solprop/pull/986)). Implemented by Claude
+  Fable 5.2 for John Travers. The provider is Pyroraptor built from the branch of
+  phase 6 of its REP 6, which no release carries yet.
+- **Delivered:**
+  - The provider's closure flag is read by its new name, `total_current_closed`
+    (`src/solprop/driver/_pyroraptor.py`).
+  - The rule `tdse-helium` is now `tdse-target-gas` (Q9).
+  - The provider's argon presets by name (Q3):
+    `solprop.driver.tdse.tdcis_preset()` and `tdcis_preset("fast")` return a
+    `TDCISBasis` that carries the preset's identity, its atomic step and the
+    provider's recorded sensitivities. A run compares the identity and every
+    numerical field with the installed preset and refuses a difference.
+    `basis.qualified` stays false. Since 15 December 2026 the provider has one
+    argon preset, and `tdcis_preset()` takes no argument (the limitations
+    below).
+  - The second refusal of section 5: the cubic replacement of a whole-atom model
+    needs an atomic window and a closure sphere.
+  - `tests/driver/test_tdse_tdcis_installed.py`, which is skipped without a
+    provider: the presets by name, and one call of each policy against a direct
+    call of the provider (check 2).
+  - The guide's argon section: the presets, their status after the provider's
+    test of them, and the provider build the route needs.
+- **Deviations from the proposal:**
+  - *Check 8 with an installed provider is not run.* Phase 1 moved it here. The
+    controls below ran on one backend, the installation's default; the runs'
+    records do not name it.
+  - *Check 14 is not run for the complement.* Its two runs with the cubic
+    replacement predate the proposal and are in section 4.4.
+  - *The minimum provider version has no number* (Q10): no provider release
+    carries phase 6. The guide says the route needs a provider built from source,
+    at or after the change that moved its argon presets (since 15 December 2026,
+    the change that left one argon preset). No earlier provider is supported:
+    the maintainer keeps no compatibility with one (15 December 2026). The
+    package does not hold the provider's preset identity, so it cannot tell a
+    provider from the commits between the split of the argon presets and the
+    removal of the fast one, which answers with its standard preset under that
+    preset's earlier identity; those commits are inside the provider's pull
+    request 84 and its main branch never had them. The renamed flag is read
+    for helium haCC as well as for argon, so a helium run with a mixed gauge needs
+    the same provider. The review of this phase found that an older provider
+    failed there with an attribute error; it is now refused by a message that
+    names the flag, which a test with a fake provider covers and no run with an
+    older provider does. The provider's main branch did not have the name when
+    this was written: its pull requests 83 and 84 carry it and the presets.
+  - *One provider preset, and a removed identity is not named in its refusal.*
+    Section 3 has two provider presets; since 15 December 2026 the provider has
+    one, so `tdcis_preset()` takes no argument and the records have no
+    `variant`. Section 5 says that a configuration with an old identity is
+    refused with a message that names the new one. That holds for an identity
+    of the present form, which the binding refuses naming the installed preset's
+    identity and the record's. An identity of the removed fast preset's form is
+    refused earlier, when the record is built, with a message that gives the
+    form of a preset identity and not the present one.
+  - *Check 5 for the complement does not meet its criterion* in the narrow-band
+    form. A diagnosis made after the run puts the difference at the third
+    harmonic (below); it is a diagnosis and not an established cause. The check
+    is run in two forms. The broadband form, on the case of section 3 at a
+    hundredth of the energy, is reported and not scored: the proposal says the
+    two runs differ there and gives no size. The narrow-band form is the scored
+    one. Its criterion as written before the run added a term to the
+    proposal's, the fifth-order share of the atom's current, and that term was
+    replaced after the result (below). The maintainer has since ruled that the
+    difference is a result of the model and not a failure, and that the
+    criterion asked for an agreement the design does not intend (below).
+  - *Check 4 for the complement has another form and tolerance than the
+    proposal's.* The proposal asks that the run with the atom's current zeroed
+    equal a Kerr-only run with $1-r$ of the coefficient to rounding, with the
+    field's content in the tapers bounded in the test, and that a field outside
+    the window give the Kerr-only run itself. What ran is a comparison of
+    effects, $|(C_0-L)-(1-r)(K-L)|$ against the Kerr effect, with a tolerance of
+    second order in the Kerr coefficient plus $2\times10^{-3}$ for the tapers.
+    That $2\times10^{-3}$ was set and not derived. No Kerr-only run with a
+    scaled coefficient was made, and the case of a field outside the window was
+    not run.
+  - *Check 4's linear run is a Kerr-only run at a thousandth of the amplitude,*
+    scaled back: the driver refuses a capillary run with neither Kerr nor plasma.
+  - *Checks 4 and 5 were not run for the cubic replacement in this phase.*
+    Section 11 asks for checks 2 to 7 for both policies. For the cubic
+    replacement the numbers of checks 4 and 5 are the proposal's own
+    ($8\times10^{-17}$ and $2.5\times10^{-7}$), from before this phase.
+  - *Check 7's tolerance is wider than the proposal's.* The proposal's is the
+    energy error of check 6 alone. Before the run the difference of two
+    quadratures of the work over the calls was added to it. Against the
+    proposal's tolerance alone ($4.9\times10^{-6}$) the two differences,
+    $1.4\times10^{-5}$ and $6.8\times10^{-6}$, do not pass.
+  - *Check 2 compares the provider's currents, not the assembled source.* The
+    proposal asks that the rows, evaluated directly, reproduce the source of
+    the run. The test compares the total current and the first and third orders
+    that the binding returns with a direct call. The gate, the edge term and the
+    complement's subtraction are tested with a fake provider only (check 1 and
+    check 18), and no drive band is exercised with an installed provider.
+- **Verification.** The controls ran on 16 cores of an AMD EPYC 7763 with the
+  installed provider. "Small basis" is that of section 3 with particle
+  $l\le 3$ and a 40 bohr box. Tolerances and criteria were written down before
+  each run, with one exception: a term of check 5's criterion was replaced
+  after its result, as that check says.
+  - *Tests.* In an environment with the provider, the installed-provider tests
+    of argon and of helium haCC pass together with the argon tests of the
+    declaration, the translation, the binding, the source and the run (220
+    tests). The installed-provider test of the complement's call was added after
+    that run and passed on its own. That provider had the argon presets at a
+    largest angular momentum of 20. The tests' copy of the presets has since
+    followed the provider's moves (to 30, and then to a gauge radius of 16 bohr
+    with 30 and 20 for the two presets). On 14 December 2026 the same tests
+    were run again with a provider that has those presets (Intel Xeon Gold
+    6240): the installed-provider tests of argon and of helium haCC and the
+    argon tests of the declaration, the translation, the binding, the source
+    and the run pass together (223 tests). Until then the installed-provider
+    test of the presets expected the standard preset's earlier step margin and
+    would have failed, which a review of the provider's change found; it now
+    also compares the provider's records with the tests' copy. CI has no provider
+    and skips the installed-provider tests: its result on this branch is in the
+    pull request. Lint and the type check were run by CI, where the type check
+    found one error in a test of this phase, since corrected.
+  - *Check 2,* both policies: the total current and the first and third orders
+    that the binding returns on the rows of the window equal a direct call of
+    the provider's plan, bit for bit. The assembled source is not compared
+    (deviations).
+  - *Check 3.* One call through the binding on rows that are one two-colour
+    waveform (800 nm with 0.3 of its third harmonic, 6 fs) at peak fields halved
+    from 0.005 atomic units, on a grid to 95 nm so that the fifth order reaches
+    the line. A triplet of scales is scored where the next order's share is below
+    a tenth and the weakest is above ten floors of the subtraction, and passes
+    when its departure from the power law is no larger than that share.
+
+    | Current | Bins | Peak (a.u.) | Exponent | Departure | Share | |
+    |---|---|---|---|---|---|---|
+    | complement, $j_{\rm tot}-j_1$ | whole band | 0.0025 | 3.019 | $3.2\times10^{-2}$ | $4.7\times10^{-2}$ | pass |
+    | complement | within 1 eV of the line | 0.0025 | 3.033 | $5.3\times10^{-2}$ | $7.7\times10^{-2}$ | pass |
+    | cubic replacement, $j_{\rm tot}-j_1-j_3$ | within 1 eV of the line | 0.00125 | 4.973 | $2.3\times10^{-2}$ | $3.1\times10^{-2}$ | pass |
+    | cubic replacement | whole band | none scored | 4.68, 4.90, 4.95 | | | not scored |
+
+    A first run of the same waveform at peak fields from 0.02 to 0.00125
+    atomic units scored nothing, since no triplet met the rule for the next
+    order's share; the table is the rerun at weaker fields, under the same rules.
+    The cubic replacement's remainder over the whole band is not scored at any
+    scale: at 0.005 the next order's share is 0.46, and from 0.0025 down the
+    weakest scale is within ten floors (2.5 and 0.44 floors). Its exponents
+    approach five and are reported only. The results with and without the drive
+    band are identical, since this waveform has nothing above the band's pass edge.
+  - *The ratio on the small basis.* The model's Kerr coefficient is 588.83329
+    atomic units on the small basis and 588.83329 on the fast preset (they differ
+    in the tenth digit), so one ratio serves both. The controls declared
+    $r=0.4684$, the value of the first fit; section 4.7's is 0.4682. The
+    declared ratio leaves the complement's Kerr coefficient $2\times10^{-4}$
+    below optmat's at 800 nm, which is small beside what checks 4 and 5 measure.
+  - *Check 5, broadband form.* The measured pulse of section 3 at a hundredth of
+    its energy, 2 cm, 125 nm, seven steps in each run: the complement run against
+    the Kerr-only run $2.2\times10^{-5}$ at the exit. The proposal's number for
+    the cubic replacement, from before this phase, is $2.5\times10^{-7}$. A
+    default-rate relaunch equals the Kerr-only run to $2\times10^{-17}$ at this
+    energy.
+  - *Checks 4 and 5, narrow-band form.* Small basis, a 25 fs Gaussian pulse at
+    800 nm with 28 µJ (a peak field of about 0.011 atomic units), 2 cm from the
+    entrance, 125 nm, the drive band from 137 to 124.5 nm, a 90 fs window,
+    `rtol=1e-6`; 129 to 131 steps a run, 8,300 and 10,200 s for the two runs with
+    the atom.
+    Runs: Kerr only ($K$), the complement ($C$), the complement with the atom's
+    current replaced by zero ($C_0$), and the linear exit $L$. The unit is the Kerr
+    effect $|K-L|$ at the exit, which is $3.2\times10^{-3}$ of the field.
+  - *Check 5 does not meet its criterion as written, and the maintainer rules
+    the difference a result* (the last item here). Measured:
+    $|C-K|/|K-L|=0.106$.
+    - The proposal's criterion is the controller's tolerance plus the residual
+      of the fit that gives $r$, $7\times10^{-3}$ of the Kerr term. Against it
+      the check fails by a factor of fifteen.
+    - The criterion written before the run added to that "the fifth-order share
+      of the atom's current at 0.011 atomic units, from the order check" and the
+      relaunch error. Read as written, that share is 0.53 on the band and 0.84
+      near the line (the first run of check 3, at a peak of 0.01 atomic units),
+      and 0.106 would pass. That waveform is a two-colour pulse of 6 fs and its
+      share does not describe a 25 fs pulse at 800 nm; the term as written made
+      the criterion empty.
+    - After the result the term was replaced by the provider's measurement for
+      an 800 nm pulse: $8.7\times10^{-3}$ at a peak of 0.008 atomic units (its
+      REP 6, phase 6), scaled with the square of the field to
+      $1.6\times10^{-2}$ at 0.011. That gives $2.3\times10^{-2}$, and the check
+      fails against it as well. The replacement is the stricter reading, but it
+      was chosen after the result and is recorded as such.
+    - The "relaunch error" is $3\times10^{-13}$: a default-rate run against a
+      parent that the same run computed from the entrance. It is a replay and
+      does not measure the controller's error.
+
+    Split after the run, which is a diagnosis and not a pass: 99.5% of $|C-K|^2$
+    lies around the third harmonic (214 to 380 nm), where $C-K$ is $0.158$ of the
+    Kerr effect there and in phase with it. Within 40 bins of the pump (674 to
+    984 nm) it is $7.1\times10^{-3}$ of the Kerr effect there, at the fit's
+    residual of $7.0\times10^{-3}$ and not below it. So in this reading the
+    complement reproduces optmat's Kerr term at the pump about as well as the
+    fit allows, and generates 16% more third harmonic. Section 4.7 holds the
+    single-atom prediction: for the third harmonic of 800 nm the complement's
+    coefficient is 1438 atomic units against the 1258 of optmat's constant, 14%
+    more. The measured 16% is 1.5 points above that, and the gap is not
+    explained. The proposal's statement that at the reference wavelength
+    "the complement's third order is optmat's if $r$ is right" holds for the term
+    at the pump and not for the third harmonic, and the criterion took it for
+    both. The third harmonic is 44% of $|K-L|^2$ in this case. Against the fit
+    to measurements in section 4.7 (1484 atomic units) the complement's third
+    harmonic is 3% low and optmat's constant is 15% low, so at the third
+    harmonic the Kerr-only run is the less accurate of the two that the check
+    compares. Nothing was changed to make the check pass.
+    - *The maintainer's ruling, 12 December 2026:* this is a result and not a
+      failure. A larger response at the third harmonic than optmat's Kerr term
+      gives is expected of the atom's model and is part of why the complement
+      was made: the measured response in the ultraviolet is larger than that
+      term predicts (section 4.7, where the fit to measurements has 1484
+      atomic units for the third harmonic of 800 nm against the constant's
+      1258). The criterion asked the two runs to agree over the whole band,
+      which the design does not intend. The number against the criterion as
+      written stays in this record. The part of the check that the design does
+      intend is the agreement at the pump, $7.1\times10^{-3}$ of the Kerr
+      effect against a fit residual of $7.0\times10^{-3}$. It is reported and
+      not scored, since no criterion for the pump's band was written before the
+      run. A form of the check for the pump's band, with its tolerance written
+      first, is carried to Phase 3.
+  - *Check 4 passes in the form that was run* (deviations). Written before the run:
+    $|(C_0-L)-(1-r)(K-L)|/|K-L|\le|K-L|/|L|+2\times10^{-3}$ (the second order
+    in the Kerr coefficient, and the pulse's content in the tapers) plus the
+    relaunch error. Measured: $2.2\times10^{-3}$ against $5.2\times10^{-3}$.
+    The effect of the run without the atom's current is 0.5318 of the Kerr effect
+    and $1-r$ is 0.5316.
+  - *Check 6.* Small basis, 125 nm, the drive band from 137 to 124.5 nm, 2 cm
+    from 1.5 m at full energy, `rtol=1e-3`: the default-rate relaunch against its
+    parent is $4.8\times10^{-5}$ in the exit field and $4.9\times10^{-6}$ in the
+    pulse energy. The proposal's tolerance is the controller's, $10^{-3}$ here:
+    it passes.
+  - *Check 7,* same case. The source's work is summed over the calls, by the
+    left rule and by the trapezoid rule over the call positions, and compared with
+    the change of the exit energy against the Kerr-only run, which has the same
+    linear loss. Tolerance, written before the run: check 6's energy error plus
+    the difference of the two sums, which is wider than the proposal's
+    (deviations). The trapezoid sum is the one compared, as set before the run.
+
+    | Policy | Work, left | Work, trapezoid | Energy change | Difference | Tolerance |
+    |---|---|---|---|---|---|
+    | cubic replacement | $-4.770\times10^{-3}$ | $-4.710\times10^{-3}$ | $-4.696\times10^{-3}$ | $1.4\times10^{-5}$ | $6.5\times10^{-5}$ |
+    | complement | $-4.614\times10^{-3}$ | $-4.542\times10^{-3}$ | $-4.535\times10^{-3}$ | $6.8\times10^{-6}$ | $7.6\times10^{-5}$ |
+
+    Both pass against that tolerance. The left sum would not: it misses the
+    energy change by $7.4\times10^{-5}$ and $7.8\times10^{-5}$. The collars and
+    the flux out of the band, which the proposal names, are not accounted
+    separately: the Kerr-only run is taken to carry them. The work is negative:
+    the source absorbs 0.47% and 0.45% of the pulse energy in 2 cm. The atom's part of the source does all of it: with the
+    polarisation set to zero the work is the same to seven digits. Twelve calls,
+    eleven steps, none rejected; 1,189 s and 612 s. A 125 nm grid has no bin
+    within 1 eV of the line, so that part of the check has nothing to report.
+    At the exit the default-rate run differs from the cubic replacement by
+    $1.5\times10^{-2}$ and from the complement by $1.9\times10^{-2}$, and the two
+    policies differ by $4.3\times10^{-3}$.
+  - *Independent review,* 10 December 2026: a separate AI session with no part
+    in the work (Claude Opus) reviewed the phase's commits, this report and the
+    pulled data of the controls, and recomputed the measured numbers of checks
+    3 to 7 with its own code. They stand, and Part I is untouched. It found two
+    things that had to be fixed: an older provider failed with an attribute
+    error, for helium too, where the guide pointed at a branch that did not have
+    the flag; and a term of check 5's criterion was replaced after the result
+    without the report saying so. It also found the diagnosis of check 5 resting
+    on the wrong numbers and a limitation that section 4.7 contradicts, the
+    changed form of check 4, the checks not run for the cubic replacement, what
+    check 2 compares, the declared ratio, two wrong tolerances in check 7's
+    table, and smaller points. All are answered in this text and in the commits
+    after it. It could not run the installed-provider tests. The maintainer has
+    not yet reviewed the phase.
+- **Sources checked:** none in this phase.
+- **Limitations:**
+  - The provider's first test. The provider tested its presets on five fields and they did
+    not qualify (phase 7 of its REP 6): for pulses of about 10 fs the source's
+    current changed by 1.7% to 4.4% at one step of the largest angular momentum
+    or of the gauge radius.
+  - The provider then moved both presets from a largest angular momentum of 20
+    to 30, still at research status and not qualified (its pull request 84, not
+    merged when this was written). The tests' copy of the presets and their
+    identities follows the move, so the installed-provider tests of the presets
+    need a provider that has it. The controls ran on the small basis and do not
+    depend on it.
+  - On 14 December 2026 the provider moved the presets again, to a gauge radius
+    of 16 bohr with a largest angular momentum of 30 (standard) and 20 (fast),
+    both with the cut of 125 hartree. About them its ladders change the source's
+    current by at most 0.31% a step, on all five fields for the standard preset
+    and on four for the fast one; it has not declared either qualified. The
+    tests' copy follows this move too.
+  - On 15 December 2026 the provider's maintainer ruled the standard preset
+    qualified for the part of the current that the source keeps, and then had
+    the fast preset removed: on a 10 fs pulse above 10¹⁴ W/cm² it was not to
+    be relied on, and its call was only about 1.3 times faster. One preset
+    remains (the deviations above). Here `tdcis_preset()` takes no
+    argument, `TDCISPreset` and `TDCISBasis` have no `variant`, an identity of
+    the form `tdcis-argon-fast-…` is refused as no preset identity, and a
+    run's record of the preset has no variant. The preset's identity changed
+    with the removal and its numerics did not. This package still records
+    every argon run as unqualified.
+  - The controls are one case each, on the small basis, on one backend.
+  - With the complement the third harmonic of an 800 nm pulse is 16% larger in
+    field than optmat's Kerr term gives (check 5). Section 4.7 compares the
+    single-atom coefficient with a fit to measurements, where it is 3% low; the
+    propagated third harmonic itself is not compared with a measurement.
+  - Nothing compares the declared $r$ with the model in a run (check 17, Phase 3),
+    and the band rule is not enforced (Phase 3).
+- **Open questions:** none new.
+- **Cost:** 20 files, 778 lines added and 71 removed before this report: 318 and
+  30 under `src`, 427 and 30 under `tests`, 33 and 11 in pages and fragments.
+- **Handoff:** Phase 3 has a draft of the band rule on a branch from this one,
+  with the model's first line measured on the provider: 11.94 eV with measured
+  thresholds and 12.21 eV with Hartree-Fock ones. Check 8 with an installed
+  provider, check 14 for the complement and check 5 in a form for the pump's
+  band are carried to it.
+
 ## Part III — History
 
 - 2026-12-05: Drafted, after a first implementation
@@ -1718,6 +2029,77 @@ acceptance. State on 2026-12-08:
   whole runs. The maintainer accepted the correction the same day.
 - 2026-12-09: Accepted with the merge of #973. Phase 1 reported in Part II, after
   the merge of #969 and #977; status In progress.
+- 2026-12-09: Phase 2 implemented
+  ([#986](https://github.com/LupoLab/solprop/pull/986)): the presets by name,
+  the rule's new name, the renamed closure flag, the second refusal, and the
+  controls with an installed provider. Checks 2, 3, 4, 6 and 7 pass; check 5
+  for the complement does not meet its criterion, and a diagnosis after the run
+  puts the difference at the third harmonic; checks 8 and 14 were not run. No
+  independent review of the phase yet.
+- 2026-12-10: independent AI review of Phase 2 (Claude Opus, a separate session
+  with no part in the work). The measured numbers stand. Two findings had to be
+  fixed and are: an older provider is now refused by name, and the report says
+  that a term of check 5's criterion was replaced after the result. Checks 4
+  and 7 passed in forms wider than the proposal's, check 2 compares currents
+  and not the assembled source, and checks 4 and 5 were not run for the cubic
+  replacement: each is now a recorded deviation. The tests' copy of the
+  provider's presets follows their move to a largest angular momentum of 30.
+- 2026-12-12: the maintainer ruled on check 5 of Phase 2. The larger third
+  harmonic with the complement is a result of the model and not a failure:
+  the criterion asked for agreement with optmat's Kerr term over the whole
+  band, which the design does not intend. The record keeps the number against
+  the criterion as written, and a form of the check for the pump's band is
+  carried to Phase 3.
+- 2026-12-14: the provider moved its argon presets, on its maintainer's
+  decision, to a gauge radius of 16 bohr and split them by the largest angular
+  momentum (30 standard, 20 fast). Both now have the cut of 125 hartree. The
+  tests' copy of the presets, their identities and the guide follow. Phase 2's
+  runs used custom bases and the earlier numerics, and were not made again.
+- 2026-12-14: the provider's independent review of that change found the
+  installed-provider test of the presets stale, and its identities and one
+  record changed in answer to it. The tests' copy follows, the guide gives the
+  provider's steps as steps with the change band by band on the strong 10 fs
+  pulse, and the installed-provider tests pass with that provider (223 tests
+  with the argon tests, Phase 2's report).
+- 2026-12-15: the provider's maintainer ruled its standard argon preset
+  qualified for the part of the current that the source keeps under the
+  complement policy, between 0.4 and 10.9 eV and up to 2 × 10¹⁴ W/cm², and its
+  fast preset not. The provider's presets gain a `qualified` field, and their
+  intensity limits become 2 × 10¹⁴ and 10¹⁴ W/cm²; their identities do not
+  change. The tests' copy of the limits and the guide follow. This package
+  still records every argon run as unqualified: carrying the provider's status
+  needs the rule for the drive band and the checks in a propagation, which are
+  Phases 3 and 4. The installed-provider tests, which now compare the limits
+  too, pass with a provider at that ruling (223 tests with the argon tests, on
+  an Intel Xeon Gold 6240).
+- 2026-12-15: the provider's maintainer had its fast argon preset removed, so
+  the provider has one argon preset, with a new identity and the numerics of
+  the standard one. `tdcis_preset()` loses its argument and the records their
+  `variant`; the tests' copy, the guide and the changelog fragment follow.
+  The installed-provider tests pass with that provider (215 tests with the
+  argon tests, on an Intel Xeon Gold 6240; fewer than before because the tests
+  of the second variant are gone).
+- 2026-12-15: an independent AI review (a separate Claude Opus session with no
+  part in the work) of the provider's ruling and removal as this package
+  follows them: the sources, the tests, the guide and this record. It ran the
+  argon and haCC tests and the linters and found no error in the code: nothing
+  reads a variant of an argon preset, the helium records keep their fields
+  and order, and Part I is unchanged. Findings, answered in the commit after
+  it: the guide said "every numerical parameter refined" of a level that
+  refines four; the removal's departures from sections 3 and 5 were listed as
+  limitations and are now deviations, with the refusal message's limit stated;
+  a provider from just before the removal is accepted under its own identity,
+  which the guide and a new test now state; the fake provider's argon preset
+  was made by deleting a field and is now a record of its own; the guide tied
+  the domain warning to the envelope's intensity where the test is of the
+  largest field; and smaller wording. It could not run the installed-provider
+  tests.
+- 2026-12-15: the maintainer, on reading that answer, said that no
+  compatibility with an older provider is to be kept. The package had no
+  code for one: it takes the installed provider's preset and records the
+  identity that provider gives. The guide's sentence that such a provider is
+  accepted and the test that fixed it were removed, so nothing states it as
+  supported; the deviation of Phase 2 says what is left.
 
 ### AI review — 2026-12-06 — Opus 5.5
 

@@ -17,6 +17,7 @@ from solprop.constants import C
 from solprop.exceptions import GridError
 from solprop.grid import (
     DEFAULT_COLLAR_FRACTION,
+    ENVELOPE_FFAC,
     Collar,
     EnvelopeGrid,
     FieldGrid,
@@ -27,6 +28,8 @@ from solprop.grid import (
     fft_cost,
     planck_taper,
 )
+from solprop.output.records import GridRecord
+from solprop.processing.axes import grid_from_record
 
 EPS = np.finfo(np.float64).eps
 
@@ -227,11 +230,22 @@ def test_envelope_grid_frequency_axis_is_in_fft_order(envelope_grid):
     )
 
 
-def test_envelope_grid_does_not_oversample_without_third_harmonic():
-    grid = EnvelopeGrid.from_limits(**SCG)
-    assert grid.n_to == grid.n_t
-    assert grid.pad_scale == grid.crop_scale == 1.0
-    assert grid.ffac == 2.0
+def test_envelope_grid_oversamples_twice_without_third_harmonic():
+    # The default ffac is 4 (ENVELOPE_FFAC): the coarse grid, which holds the state,
+    # is cropped from a fine grid twice its size, so a cubic response's products do
+    # not alias into the band; ffac=2 rebuilds the coincident grids of solprop 0.4.
+    grid = EnvelopeGrid.from_limits(1.0, 835e-9, (400e-9, 2e-6), 2e-12)
+    assert grid.ffac == ENVELOPE_FFAC
+    assert grid.n_to == 2 * grid.n_t
+    assert grid.pad_scale == 2.0
+    assert grid.crop_scale == 0.5
+    coincident = EnvelopeGrid.from_limits(1.0, 835e-9, (400e-9, 2e-6), 2e-12, ffac=2.0)
+    assert coincident.n_to == coincident.n_t
+    assert coincident.pad_scale == 1.0
+    assert coincident.crop_scale == 1.0
+    assert coincident.ffac == 2.0
+    np.testing.assert_array_equal(coincident.omega_fine, coincident.omega)
+    np.testing.assert_array_equal(coincident.t_fine, coincident.t)
 
 
 def test_envelope_grid_oversamples_for_third_harmonic(envelope_grid):
@@ -775,3 +789,65 @@ def test_the_widening_fallback_keeps_the_oversampling():
     assert grid.n_to > grid.n_t
     assert is_smooth(grid.n_t) and is_smooth(grid.n_to)
     grid.validate()
+
+
+@pytest.mark.parametrize(
+    ("factory", "keywords", "reference", "limits", "trange", "sizes"),
+    [
+        (
+            FieldGrid,
+            {},
+            3.07110086259566e-06,
+            (1.902742381331814e-06, 5.019239235997061e-06),
+            1.4610111600443964e-14,
+            (18, 18),
+        ),
+        (
+            FieldGrid,
+            {},
+            1.5945496270507587e-06,
+            (1.765738608319935e-06, 2.1774731371068157e-06),
+            6.350529546680854e-15,
+            (10, 10),
+        ),
+        (
+            EnvelopeGrid,
+            {"thg": True},
+            6.713926846583096e-06,
+            (1.9752088794795247e-06, 7.807896721717195e-06),
+            6.651243160383627e-15,
+            (6, 6),
+        ),
+    ],
+    ids=["field-18", "field-10", "third-harmonic-6"],
+)
+def test_the_half_crop_bin_leaves_field_and_third_harmonic_grids_alone(
+    factory, keywords, reference, limits, trange, sizes
+):
+    # The size chooser admits one bin more before it widens the fine grid only for a
+    # half-size crop (an envelope grid without third harmonic). These grids need
+    # exactly n_to/2 + 1 bins: admitted for every grid, the extra bin changed them
+    # ((10, 20), (12, 12) and (4, 8)); their sizes are those of solprop 0.4.
+    grid = factory.from_limits(
+        1.0, reference, limits, trange, fft_size="smooth", **keywords
+    )
+    assert (grid.n_t, grid.n_to) == sizes
+
+
+def test_a_crop_by_three_takes_its_coarse_samples_from_the_fine_ones():
+    # An explicit ffac of 6 without third harmonic crops by three here. dt = 3 dt_fine
+    # is rounded, so a coarse axis formed from it lay an ulp from the fine samples; it
+    # is every third fine sample, exactly, and comes back so from its record.
+    grid = EnvelopeGrid.from_limits(
+        1.0,
+        800e-9,
+        (1e-7, 2e-7),
+        7.557550431728692e-13,
+        ffac=6.0,
+        fft_size="smooth",
+        collar_fraction=0.25,
+    )
+    assert grid.n_to == 3 * grid.n_t
+    assert np.array_equal(grid.t, grid.t_fine[::3])
+    rebuilt = grid_from_record(GridRecord.from_grid(grid))
+    assert np.array_equal(rebuilt.t, grid.t)

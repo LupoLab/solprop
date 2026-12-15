@@ -93,6 +93,7 @@ from solprop.translate.general import (
     interpolated_gram,
     metric_departure,
     modal_identity,
+    node_kerr_form,
     occupancy_weight,
 )
 from solprop.translate.modal_tables import project_transverse_field
@@ -208,7 +209,6 @@ GAS_KEYWORDS = {
     "n_theta": 9,
     "radial_rule": "gauss",
     "ionisation_field_range": (1e9, 1e11),
-    "envelope": True,
     "node_budget": 1024,
     "taper_coupling": False,
 }
@@ -222,7 +222,7 @@ are exactly the refusal table's.
 
 @pytest.mark.parametrize("keyword", sorted(GAS_KEYWORDS))
 def test_every_gas_keyword_is_refused_by_name_beside_a_provider(guide, grid, keyword):
-    """A guide owns its materials, responses, rule and grid kind (defence in depth)."""
+    """A guide owns its materials, responses and rule (defence in depth)."""
     with pytest.raises(DriverError, match=f"{keyword}="):
         build(guide, grid, **{keyword: GAS_KEYWORDS[keyword]})
 
@@ -285,14 +285,14 @@ def test_the_gas_route_still_needs_a_gas_and_refuses_the_guide_keywords():
             noise=None,
             integrator=Multistep(),
         )
-    # The default is not a value the gas route has to refuse: it names no model of
-    # its own, and `thg=` is where a gas-filled field run says the same thing.
+    # The default, which follows the grid, is not a value the gas route has to
+    # refuse: it names no model of its own.
     with pytest.raises(DriverError, match="needs a gas fill"):
         Simulation.from_waveguide(
             (),
             GENERAL_Z_END,
             wavelength=835e-9,
-            kerr_form="real",
+            kerr_form=None,
             noise=None,
             integrator=Multistep(),
         )
@@ -310,10 +310,48 @@ def test_modes_of_ones_own_are_refused_beside_a_guide(guide, grid):
         )
 
 
-def test_an_envelope_grid_is_refused_at_the_entry_point(guide):
-    envelope = EnvelopeGrid.from_limits(SHORT_Z, 835e-9, (815e-9, 860e-9), 60e-15)
-    with pytest.raises(DriverError, match="propagates on a field grid"):
-        build(guide, envelope)
+ENVELOPE_LIMITS = ((815e-9, 860e-9), 100e-15)
+"""The construction grid's wavelength limits, m, and time window, s.
+
+Wider in time than the field grid's 60 fs, which on an envelope grid is 32 bins and
+too few for the default spectral collar's taper."""
+
+
+def envelope_grid():
+    """The construction tests' band on an envelope grid."""
+    return EnvelopeGrid.from_limits(SHORT_Z, 835e-9, *ENVELOPE_LIMITS)
+
+
+def test_an_envelope_grid_builds_the_general_route_with_the_analytic_cubic():
+    """The kerr_form default follows the grid, and the run is an envelope one."""
+    envelope = envelope_grid()
+    simulation = build(general_guide(grid=envelope), envelope, absorber=None)
+    problem = simulation.translate()
+    assert problem.grid_kind == "envelope"
+    assert problem.transform.modal_tables is not None
+    np.testing.assert_array_equal(problem.transform.modal_tables.omega, envelope.omega)
+    assert node_kerr_form(problem.responses.regional_responses) == "analytic"
+
+
+def test_envelope_beside_a_provider_builds_an_envelope_grid():
+    envelope = envelope_grid()
+    simulation = build(
+        general_guide(grid=envelope),
+        None,
+        envelope=True,
+        wavelength_limits=ENVELOPE_LIMITS[0],
+        trange=ENVELOPE_LIMITS[1],
+        absorber=None,
+    )
+    assert simulation.grid.kind == "envelope"
+    np.testing.assert_array_equal(simulation.grid.omega, envelope.omega)
+
+
+def test_the_real_cubic_is_refused_beside_an_envelope_grid():
+    envelope = envelope_grid()
+    with pytest.raises(DriverError, match="kerr_form='real'") as caught:
+        build(general_guide(grid=envelope), envelope, absorber=None, kerr_form="real")
+    assert isinstance(caught.value.__cause__, TranslationError)
 
 
 def test_a_guide_narrower_than_the_active_band_is_refused_at_construction(grid):

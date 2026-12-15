@@ -26,6 +26,7 @@ from solprop.backends.numpy_ref.marches.host import (
     in_flight_refusal,
     replay_shortfall,
 )
+from solprop.backends.numpy_ref.marches.lattice import LatticeCursor
 from solprop.exceptions import BackendError, ConvergenceError
 from solprop.stepper.low_storage import LowStorageRungeKutta
 from solprop.stepper.schedule import FixedSchedule, replay_tolerance
@@ -57,6 +58,9 @@ class HostLowStorageMarch:
         The proposal it keeps, m, which a replay never updates.
     name : str, optional
         The backend's name, for messages.
+    lattice : solprop.backends.numpy_ref.marches.lattice.LatticeCursor or None
+        The phase planes of a transverse index profile (SEP 57), each an edge of the
+        schedule, applied inside the commits; ``None`` without a profile.
 
     Attributes
     ----------
@@ -74,8 +78,8 @@ class HostLowStorageMarch:
     (:attr:`~solprop.backends.engines.AcceptRecord.stiffness`) passes RK4's
     negative-real stability interval
     (:data:`~solprop.stepper.low_storage.LOW_STORAGE_REAL_INTERVAL`): an explicitly
-    integrated damping term the translation cannot bound in advance -- plasma loss --
-    is then near the step's stability limit.
+    integrated term the translation cannot bound in advance -- a strong nonlinear rate,
+    plasma loss, an in-stage collar -- is then near the step's stability limit.
     """
 
     def __init__(
@@ -87,8 +91,10 @@ class HostLowStorageMarch:
         schedule: FixedSchedule,
         proposal: float,
         name: str = "numpy_ref",
+        lattice: LatticeCursor | None = None,
     ) -> None:
         """Hold the engine; the march stands at the entrance."""
+        self._lattice = lattice
         self._engine = cast("RungeKuttaEngine", engine)
         self._method = method
         self._host = cast("MarchHost", host)
@@ -110,6 +116,15 @@ class HostLowStorageMarch:
         """The step a failure left in flight, its start and length, m; or ``None``."""
         return self._pending if self._engine.in_flight else None
 
+    @property
+    def open_unit(self) -> tuple[float, float] | None:  # numpydoc ignore=RT01
+        """The unit of an index profile's lattice the state is inside, or ``None``.
+
+        Its start and length, m. Inside a unit the state is not the field (SEP 57
+        section 4.4): it is neither checkpointed nor read as one.
+        """
+        return None if self._lattice is None else self._lattice.open_unit()
+
     def load(self, z: float, proposal: float, cursor: int) -> None:
         """Start afresh at a loaded position; a step left in flight is cleared.
 
@@ -124,6 +139,8 @@ class HostLowStorageMarch:
         """
         self.state.load(z, proposal, cursor)
         self._pending = None
+        if self._lattice is not None:
+            self._lattice.load(z, replay_tolerance(self._schedule, z))
         # Its count is the loaded run's, as the Adams ledger is (SEP 22 4.7).
         self.source_evaluations = 0
 
@@ -167,8 +184,14 @@ class HostLowStorageMarch:
         edges = schedule.edges
         slack = replay_tolerance(schedule, target)
         self._warned = False
+        lattice = self._lattice
         while state.cursor < schedule.n_steps and state.z < target - slack:
-            host.poll_stop()
+            if lattice is None or not lattice.opened:
+                # A stop is accepted only where the state is the field (SEP 57).
+                host.poll_stop()
+            if lattice is not None and not lattice.opened:
+                with committing():
+                    lattice.open()
             dz = float(schedule.steps[state.cursor])
             end = float(edges[state.cursor + 1])
             norm = self.replay_step(dz, end)
@@ -230,6 +253,8 @@ class HostLowStorageMarch:
             state.z = end
             self._pending = None
             self.source_evaluations += self._method.evaluations
+            if self._lattice is not None:
+                self._lattice.committed(end, replay_tolerance(self._schedule, end))
         self._host.absorb(record)
         self._check_stiffness(z, dz, record.stiffness)
         return 0.0
@@ -247,9 +272,9 @@ class HostLowStorageMarch:
         logger.warning(
             "%s: the %s march's stiffness indicator h rho = %.3g passed RK4's "
             "stability interval %.4g on the step of %.4g m from z = %.6g m; an "
-            "explicitly integrated damping term (plasma loss, an in-stage collar) is "
-            "near the step's stability limit and may make the replay diverge. Take "
-            "shorter steps",
+            "explicitly integrated term (a strong nonlinear rate, plasma loss, an "
+            "in-stage collar) is near the step's stability limit and may make the "
+            "replay diverge. Take shorter steps",
             self._name,
             self._method.name,
             stiffness,

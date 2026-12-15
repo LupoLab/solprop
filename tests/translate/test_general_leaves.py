@@ -23,7 +23,7 @@ import pytest
 from numpy.testing import assert_allclose
 
 from solprop.exceptions import MaterialRangeWarning, TranslationError
-from solprop.grid import FieldGrid
+from solprop.grid import EnvelopeGrid, FieldGrid
 from solprop.modes import MarcatiliMode
 from solprop.nonlinear.responses import KerrResponse
 from solprop.pulses import GaussianPulse
@@ -44,6 +44,15 @@ from solprop.translate.routes import GeneralRoute
 
 OMEGA = np.linspace(1.0e15, 2.0e15, 3)
 N_OMEGA = len(OMEGA)
+
+
+def envelope_axis():
+    """Three bins of an envelope grid's own axis: the carrier, above it, below it.
+
+    In FFT order about the carrier, so not increasing, as such a grid stores it.
+    """
+    grid = EnvelopeGrid.from_limits(1e-3, 800e-9, (700e-9, 900e-9), 1e-12)
+    return np.asarray(grid.omega)[[0, 1, -1]]
 
 
 def override(builder, name, value):
@@ -272,20 +281,20 @@ def test_a_metric_identity_must_be_non_empty(field):
 
 
 @pytest.mark.parametrize(
-    "omega",
+    ("omega", "message"),
     [
-        np.array([]),
-        np.array([1.0e15, np.inf, 2.0e15]),
-        np.array([2.0e15, 1.0e15, 3.0e15]),
+        (np.array([]), "finite, non-empty vector"),
+        (np.array([1.0e15, np.inf, 2.0e15]), "finite, non-empty vector"),
+        (np.array([1.0e15, 2.0e15, 1.0e15]), "repeats an entry"),
     ],
 )
-def test_a_metric_frequency_axis_must_be_a_finite_increasing_vector(omega):
-    with pytest.raises(TranslationError, match="increasing vector"):
+def test_a_metric_frequency_axis_must_be_finite_and_distinct(omega, message):
+    with pytest.raises(TranslationError, match=message):
         identity_metric(omega=omega)
 
 
 def test_a_metric_frequency_axis_must_be_one_dimensional():
-    with pytest.raises(TranslationError, match="increasing vector"):
+    with pytest.raises(TranslationError, match="finite, non-empty vector"):
         past_the_hook(identity_metric(), omega=np.array([[1.0e15, 2.0e15]]))
 
 
@@ -294,9 +303,11 @@ def test_a_metric_position_axis_must_be_increasing():
         identity_metric(z_edges=np.array([1.0, 0.0]))
 
 
-def test_a_metric_frequency_axis_must_be_non_negative():
-    with pytest.raises(TranslationError, match="non-negative"):
-        identity_metric(omega=np.array([-1.0e15, 1.0e15, 2.0e15]))
+def test_a_metric_frequency_axis_may_be_an_envelope_grids_own():
+    """An envelope grid's axis is in FFT order about its carrier, and is the leaf's."""
+    axis = envelope_axis()
+    metric = identity_metric(omega=axis)
+    np.testing.assert_array_equal(metric.omega, axis)
 
 
 def test_a_metric_frequency_axis_may_start_at_zero():
@@ -421,9 +432,16 @@ def test_a_flow_identity_must_be_non_empty(field):
         override(dense_flow, field, "")
 
 
-def test_a_flow_frequency_axis_must_be_non_negative():
-    with pytest.raises(TranslationError, match="non-negative"):
-        dense_flow(omega=np.array([-1.0e15, 1.0e15, 2.0e15]))
+def test_a_flow_frequency_axis_may_be_an_envelope_grids_own():
+    """A flow acts bin by bin, so the grid's own order is the leaf's."""
+    axis = envelope_axis()
+    flow = dense_flow(omega=axis)
+    np.testing.assert_array_equal(flow.omega, axis)
+
+
+def test_a_flow_frequency_axis_must_not_repeat_a_bin():
+    with pytest.raises(TranslationError, match=r"coupled_flow\.omega repeats"):
+        dense_flow(omega=np.array([1.0e15, 2.0e15, 1.0e15]))
 
 
 def test_a_flow_position_axis_must_be_increasing():

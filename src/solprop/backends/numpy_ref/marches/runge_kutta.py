@@ -32,9 +32,11 @@ from solprop.backends.numpy_ref.marches.host import (
     replay_divergence,
     replay_shortfall,
 )
+from solprop.backends.numpy_ref.marches.lattice import LatticeCursor
 from solprop.backends.records import RungeKuttaPolicy
 from solprop.exceptions import BackendError, ConvergenceError
 from solprop.stepper.schedule import (
+    LANDING_ULPS,
     FixedSchedule,
     StepTargets,
     landing,
@@ -62,6 +64,9 @@ class RungeKuttaMarch:
         The first proposal, m.
     name : str, optional
         The backend's name, for messages.
+    lattice : solprop.backends.numpy_ref.marches.lattice.LatticeCursor or None
+        The phase planes of a transverse index profile (SEP 57), landed on and applied
+        inside the commits; ``None`` without a profile.
 
     Attributes
     ----------
@@ -78,8 +83,10 @@ class RungeKuttaMarch:
         schedule: FixedSchedule | None,
         proposal: float,
         name: str = "numpy_ref",
+        lattice: LatticeCursor | None = None,
     ) -> None:
         """Hold the engine and the policy; the march stands at the entrance."""
+        self._lattice = lattice
         self._engine = cast("RungeKuttaEngine", engine)
         self._policy = policy
         self._host = cast("MarchHost", host)
@@ -102,6 +109,15 @@ class RungeKuttaMarch:
         """The step its engine left in flight, its start and length, m; or ``None``."""
         return self._trying if self._engine.in_flight else None
 
+    @property
+    def open_unit(self) -> tuple[float, float] | None:  # numpydoc ignore=RT01
+        """The unit of an index profile's lattice the state is inside, or ``None``.
+
+        Its start and length, m. Inside a unit the state is not the field (SEP 57
+        section 4.4): it is neither checkpointed nor read as one.
+        """
+        return None if self._lattice is None else self._lattice.open_unit()
+
     def load(self, z: float, proposal: float, cursor: int) -> None:
         """Start afresh at a loaded position.
 
@@ -115,6 +131,24 @@ class RungeKuttaMarch:
             The replay cursor at `z`.
         """
         self.state.load(z, proposal, cursor)
+        if self._lattice is not None:
+            span = max(abs(z), abs(self._lattice.lattice.z_end))
+            self._lattice.load(z, LANDING_ULPS * math.ulp(span))
+
+    def _open(self) -> None:
+        """Poll for a stop at a unit boundary, and open the next unit there.
+
+        A stop is accepted only where the state is the field (SEP 57 section 4.4).
+        """
+        lattice = self._lattice
+        if lattice is None:
+            self._host.poll_stop()
+            return
+        if lattice.opened:
+            return
+        self._host.poll_stop()
+        with committing():
+            lattice.open()
 
     def advance(self, target: float) -> None:
         """Replay the schedule, or step adaptively, towards `target`.
@@ -156,13 +190,19 @@ class RungeKuttaMarch:
             z_end=policy.z_end if dense else target,
             stretch=policy.stretch,
         )
+        lattice = self._lattice
         while not reached(state.z, target):
-            host.poll_stop()
+            self._open()
             # The controller's state is its own proposal, never the clipped or
             # stretched step that was executed: otherwise every save plane restarts it
             # from a sliver and it regrows at the growth cap, which over two hundred
             # planes costs more steps than the run needs between them (stepper.md 3).
-            stop = landing(state.z, host.cap(state.proposal, state.z), targets)
+            stop = landing(
+                state.z,
+                host.cap(state.proposal, state.z),
+                targets,
+                plane=None if lattice is None else lattice.next_position(),
+            )
             self._trying = (state.z, stop.dz)
             norm = engine.trial(state.z, stop.dz)
             # What the controller learns from, and what a rejection is scaled by, is the
@@ -183,6 +223,10 @@ class RungeKuttaMarch:
                 with committing():
                     record = engine.accept(stop.dz)
                     state.z = end
+                    if lattice is not None:
+                        # A step capped a few ulps short of a plane has reached it:
+                        # the landing rule would skip it as passed (LANDING_ULPS).
+                        lattice.committed(end, LANDING_ULPS * math.ulp(policy.z_end))
                 host.absorb(record)
                 state.norms.append(equivalent)
                 if policy.auto_init and len(state.norms) == 1:
@@ -241,8 +285,9 @@ class RungeKuttaMarch:
         host, state, engine = self._host, self.state, self._engine
         edges = schedule.edges
         slack = replay_tolerance(schedule, target)
+        lattice = self._lattice
         while state.cursor < schedule.n_steps and state.z < target - slack:
-            host.poll_stop()
+            self._open()
             dz = float(schedule.steps[state.cursor])
             self._trying = (state.z, dz)
             norm = engine.trial(state.z, dz)
@@ -257,6 +302,8 @@ class RungeKuttaMarch:
                 record = engine.accept(dz)
                 state.cursor += 1
                 state.z = end
+                if lattice is not None:
+                    lattice.committed(end, slack)
             host.absorb(record)
             host.record(state.z, dz, norm, accepted=True)
             state.norms.append(norm)

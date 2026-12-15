@@ -52,21 +52,32 @@ FAST_DELTA = 1.5e-4
 
 PRESET_EDGES_BOHR = (0.0, 0.5, 1.0, 2.0, 4.0, *(4.0 * k for k in range(2, 21)))
 
-ARGON_PRESET_IDENTITIES = {
-    "standard": "tdcis-argon-v1-ce69001107a990e2",
-    "fast": "tdcis-argon-fast-v1-2925f269fae1d064",
-}
-"""The provider's version-1 argon TDCIS preset identities."""
+ARGON_PRESET_IDENTITY = "tdcis-argon-v1-c5f5364e1bf41f42"
+"""The provider's version-1 argon TDCIS preset identity."""
+
+ARGON_ANGULAR_ORDER = 30
+"""The argon preset's largest angular momentum."""
+
+ARGON_NUMERICS = (125.0, 0.02045, 0.9)
+"""The argon preset's cut (hartree), RK4 step ceiling (au) and step margin."""
 
 ARGON_EDGES_BOHR = (
     0.0,
     *(2.0**k for k in range(-5, 3)),
     *(4.0 * k for k in range(2, 21)),
 )
-"""The argon presets' axis: eight short elements at the core, then 4 bohr each."""
+"""The argon preset's axis: eight short elements at the core, then 4 bohr each."""
 
-ARGON_FAST_DELTA = 2.7e-6
-"""The fast argon variant's addition to the standard records."""
+ARGON_RECORDS = {
+    "accuracy": 0.0128,
+    "remainder_accuracy": 0.0046,
+    "box_sensitivity": 0.0123,
+    "gauge_sensitivity": 6.9e-5,
+}
+"""The argon preset's recorded sensitivities."""
+
+ARGON_MAX_PEAK_INTENSITY = 2.0e18
+"""The largest envelope intensity of the argon preset's qualification, in W/m^2."""
 
 
 def tiny_basis(**changes: object) -> HaccBasis:
@@ -137,13 +148,8 @@ def preset_basis(ions: int = 1, variant: str = "standard") -> HaccBasis:
     )
 
 
-def argon_preset_basis(variant: str = "standard") -> TDCISBasis:
+def argon_preset_basis() -> TDCISBasis:
     """Return a record equal to the provider's argon TDCIS preset at version 1.
-
-    Parameters
-    ----------
-    variant : {'standard', 'fast'}
-        The provider's numerics variant.
 
     Returns
     -------
@@ -154,16 +160,16 @@ def argon_preset_basis(variant: str = "standard") -> TDCISBasis:
         "experimental_holes",
         tuple(x * A0 for x in ARGON_EDGES_BOHR),
         (6,) * 8 + (10,) * (len(ARGON_EDGES_BOHR) - 9),
-        20,
+        ARGON_ANGULAR_ORDER,
         80.0 * A0,
         0.15,
         16,
         1.0 / A0,
-        20.0 * A0,
-        PRESET_NUMERICS[variant][0] * AU_ENERGY,
-        PRESET_NUMERICS[variant][1],
+        16.0 * A0,
+        ARGON_NUMERICS[0] * AU_ENERGY,
+        ARGON_NUMERICS[1],
         source="provider preset evidence (contract test copy)",
-        preset=ARGON_PRESET_IDENTITIES[variant],
+        preset=ARGON_PRESET_IDENTITY,
     )
 
 
@@ -565,6 +571,14 @@ class FakeHaccPlan:
             self.info = dataclasses.replace(self.info, atom=FakeHelium(2, 6))
         elif fake.failure == "plan_unqualified":
             self.info = dataclasses.replace(self.info, total_current_closed=False)
+        elif fake.failure == "plan_old_flag":
+            # A provider from before the flag took its present name.
+            kept = {
+                field.name: getattr(self.info, field.name)
+                for field in dataclasses.fields(self.info)
+                if field.name != "total_current_closed"
+            }
+            self.info = SimpleNamespace(**kept, total_current_qualified=closure)
         self.name = f"plan-{values['rows']}-{values['samples']}"
 
     def memory_ledger(self):
@@ -747,11 +761,41 @@ class FakePreset:
     device_admissible: bool
     source: str
     fake: object = None
-    remainder_accuracy: float = 0.0
 
     def prepare(self, **options):
         return FakeHaccModel(
             self.fake, self.atom, self.basis, self.gauge, self.cut_energy, **options
+        )
+
+
+@dataclass
+class FakeArgonPreset:
+    """The provider's argon preset record: one preset, so no ``variant``."""
+
+    name: str
+    qualified: bool
+    identity: str
+    atom: object
+    basis: object
+    gauge: object
+    cut_energy: float
+    max_step_au: float
+    step_margin: float
+    accuracy: float
+    remainder_accuracy: float
+    box_sensitivity: float
+    gauge_sensitivity: float
+    max_peak_intensity: float
+    wavelength: float
+    window: float
+    inner_nodes: int
+    device_admissible: bool
+    source: str
+    fake: object = None
+
+    def prepare(self):
+        return FakeHaccModel(
+            self.fake, self.atom, self.basis, self.gauge, self.cut_energy
         )
 
 
@@ -830,32 +874,31 @@ class FakeHacc:
             setattr(preset, name, value)
         return preset
 
-    def argon_preset(self, variant="standard"):
-        self.fake.variant_requests.append(variant)
-        record = argon_preset_basis(variant)
+    def argon_preset(self):
+        self.fake.argon_preset_calls += 1
+        record = argon_preset_basis()
         atom, native, gauge = fake_objects(record)
-        delta = 0.0 if variant == "standard" else ARGON_FAST_DELTA
-        preset = FakePreset(
+        preset = FakeArgonPreset(
             name="argon TDCIS",
-            variant=variant,
-            step_margin=PRESET_NUMERICS[variant][2],
-            identity=ARGON_PRESET_IDENTITIES[variant],
+            qualified=True,
+            identity=ARGON_PRESET_IDENTITY,
             atom=atom,
             basis=native,
             gauge=gauge,
             cut_energy=record.cut_energy,
             max_step_au=record.max_step_au,
-            accuracy=0.0115 + delta,
-            box_sensitivity=0.0108 + delta,
-            gauge_sensitivity=0.00033 + delta,
-            max_peak_intensity=1.5e18,
+            step_margin=ARGON_NUMERICS[2],
+            accuracy=ARGON_RECORDS["accuracy"],
+            remainder_accuracy=ARGON_RECORDS["remainder_accuracy"],
+            box_sensitivity=ARGON_RECORDS["box_sensitivity"],
+            gauge_sensitivity=ARGON_RECORDS["gauge_sensitivity"],
+            max_peak_intensity=ARGON_MAX_PEAK_INTENSITY,
             wavelength=800e-9,
             window=90e-15,
             inner_nodes=212,
             device_admissible=self.fake.device_admissible,
             source="synthetic argon preset evidence",
             fake=self.fake,
-            remainder_accuracy=0.0029,
         )
         for name, value in self.fake.preset_changes.items():
             setattr(preset, name, value)
@@ -896,6 +939,7 @@ class FakeHaccProvider:
     plan_arguments: list = field(default_factory=list)
     preset_requests: list = field(default_factory=list)
     variant_requests: list = field(default_factory=list)
+    argon_preset_calls: int = 0
     work_done: int = 0
 
     DrivenError = FakeDrivenError

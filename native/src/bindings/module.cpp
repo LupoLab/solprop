@@ -301,6 +301,7 @@ public:
         edge;
     std::optional<double> cap;
     std::optional<double> peak;
+    std::optional<std::array<double, 3>> stiffness;
     {
       const nb::gil_scoped_release release;
       if (wanted("monitor"))
@@ -311,6 +312,8 @@ public:
         cap = session().monitor_cap();
       if (wanted("quadrature_peak"))
         peak = session().quadrature_peak();
+      if (wanted("stiffness_peak"))
+        stiffness = session().stiffness_peak();
     }
     nb::dict out;
     if (wanted("monitor"))
@@ -323,6 +326,9 @@ public:
       out["cap"] = cap ? nb::object(nb::float_(*cap)) : nb::none();
     if (peak)
       out["quadrature_peak"] = *peak;
+    if (stiffness)
+      out["stiffness_peak"] =
+          nb::make_tuple((*stiffness)[0], (*stiffness)[1], (*stiffness)[2]);
     return out;
   }
   // solprop SEP 47 section 5.5: the Adams march's state with the orders of its
@@ -596,6 +602,8 @@ nb::dict schemas() {
   records::collect<native::Problem::General>(tables);
   records::collect<native::Problem::Flow>(tables);
   records::collect<native::Problem::Dispersive>(tables);
+  records::collect<native::Problem::Profile>(tables);
+  records::collect<native::march::Lattice>(tables);
   records::collect<RuntimeRecord>(tables);
   return tables;
 }
@@ -722,6 +730,15 @@ NB_MODULE(_core, module_) {
       .def_prop_ro(
           "cursor",
           [](const native::session::Event& event) { return event.failure.cursor; })
+      .def_prop_ro(
+          "inside_unit",
+          [](const native::session::Event& event) { return event.failure.inside_unit; })
+      .def_prop_ro(
+          "unit_start",
+          [](const native::session::Event& event) { return event.failure.unit_start; })
+      .def_prop_ro(
+          "unit_length",
+          [](const native::session::Event& event) { return event.failure.unit_length; })
       .def_prop_ro("schedule_exhausted",
                    [](const native::session::Event& event) {
                      return event.failure.schedule_exhausted;

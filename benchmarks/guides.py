@@ -28,7 +28,7 @@ from solprop.constants import C
 from solprop.coupling import CouplingModel
 from solprop.driver import Simulation
 from solprop.driver.settings import default_collar
-from solprop.grid import FieldGrid
+from solprop.grid import EnvelopeGrid, FieldGrid, TimeGrid
 from solprop.modes import (
     CoherentWall,
     GradedIndexProvider,
@@ -46,6 +46,7 @@ from solprop.profiles import PiecewiseLinear
 from solprop.pulses import GaussianPulse, SpatialPulse
 
 __all__ = [
+    "GRIN_TWINS",
     "ScaledPermittivity",
     "advanced",
     "coupled",
@@ -356,9 +357,22 @@ GRIN_USE_CASE = {
 """Core radius in m, LP0m channels, declared time window and pulse FWHM in s, of SEP
 55's two benchmarks. The wide window holds four FWHM, as the boundary monitor asks."""
 
+GRIN_TWINS = {
+    "envelope": {"envelope": True},
+    "analytic": {"ffac": 2.2, "kerr_form": "analytic"},
+}
+"""The two twins of each SEP 55 benchmark, by name suffix: the envelope grid, which
+carries the analytic-signal cubic, and the field grid at its smallest ``ffac`` with the
+same cubic, the like-for-like field run (#208)."""
+
 
 def grin_use_case(
-    name: str, length: float, options: Mapping[str, Any] = MappingProxyType({})
+    name: str,
+    length: float,
+    options: Mapping[str, Any] = MappingProxyType({}),
+    *,
+    envelope: bool = False,
+    ffac: float | None = None,
 ) -> Simulation:
     """Build a ten-step window of SEP 55's graded-index use case (section 6.2).
 
@@ -371,6 +385,10 @@ def grin_use_case(
     (4.2 um), which Malitson's fit does not. 64 elements, ``extent=3.0``, 193 knots and
     two radial and two angular nodes per element, as the SEP measured. The grid keeps
     the collar of the 10 cm run the SEP timed, while the run stops at `length`.
+
+    `envelope` builds the envelope grid of the same limits and window instead, without
+    the third harmonic's room, and `ffac` overrides either grid's oversampling. Entries
+    of `options` override the case's own keywords.
     """
     radius, count, window, fwhm = GRIN_USE_CASE[name]
     contrast, wavelength, power = 0.0088, 1.064e-6, 50e3
@@ -385,10 +403,19 @@ def grin_use_case(
         extent=3.0,
         core_responses=(MaterialKerr(n2=2.7e-20, at=wavelength),),
     )
-    whole = FieldGrid.from_limits(0.1, wavelength, (600e-9, 2.1e-6), window)
+    band = (600e-9, 2.1e-6)
+    whole: TimeGrid
+    if envelope:
+        whole = EnvelopeGrid.from_limits(
+            0.1, wavelength, band, window, thg=False, ffac=ffac
+        )
+    elif ffac is None:
+        whole = FieldGrid.from_limits(0.1, wavelength, band, window)
+    else:
+        whole = FieldGrid.from_limits(0.1, wavelength, band, window, ffac=ffac)
     grid = dataclasses.replace(whole, length=length)
-    active = grid.omega[grid.active_mask]
-    low, high = 0.99 * float(active[0]), 1.01 * float(active[-1])
+    low, high = grid.active_band
+    low, high = 0.99 * low, 1.01 * high
     guide = ModalGuide.from_provider(
         provider,
         np.geomspace(low, high, 193),
@@ -414,20 +441,18 @@ def grin_use_case(
         ),
         10e-6,
     )
-    return Simulation.from_waveguide(
-        (),
-        length,
-        provider=guide,
-        grid=grid,
-        absorber=default_collar(whole),
-        incident=beam,
-        coupling=CouplingModel("vector_paraxial", model_error=0.13),
-        wavelength=wavelength,
-        noise="input",
-        seed=41,
-        dz_max=period / 10,
-        **options,
-    )
+    keywords: dict[str, Any] = {
+        "provider": guide,
+        "grid": grid,
+        "absorber": default_collar(whole),
+        "incident": beam,
+        "coupling": CouplingModel("vector_paraxial", model_error=0.13),
+        "wavelength": wavelength,
+        "noise": "input",
+        "seed": 41,
+        "dz_max": period / 10,
+    }
+    return Simulation.from_waveguide((), length, **(keywords | dict(options)))
 
 
 def moving() -> Simulation:
@@ -467,6 +492,19 @@ def moving() -> Simulation:
     )
 
 
+def _grin_case(name: str, length: float, options: Mapping[str, Any]) -> Simulation:
+    """Build a SEP 55 benchmark, or its twin named by suffix (:data:`GRIN_TWINS`)."""
+    if name in GRIN_USE_CASE:
+        return grin_use_case(name, length, options)
+    base, _, twin = name.rpartition("_")
+    if twin not in GRIN_TWINS:
+        raise SuiteError(f"advanced guide builder not implemented for {name}")
+    settings = dict(GRIN_TWINS[twin])
+    form = settings.pop("kerr_form", None)
+    extra = {} if form is None else {"kerr_form": form}
+    return grin_use_case(base, length, {**options, **extra}, **settings)
+
+
 def advanced(
     name: str, length: float, options: Mapping[str, Any] = MappingProxyType({})
 ) -> Simulation:
@@ -486,8 +524,8 @@ def advanced(
             if name == "grin_nonlinear"
             else grin(nonlinear=False)
         )
-    if name in GRIN_USE_CASE:
-        return grin_use_case(name, length, options)
+    if name in GRIN_USE_CASE or name.rpartition("_")[0] in GRIN_USE_CASE:
+        return _grin_case(name, length, options)
     if name == "moving_solid_guide":
         return moving()
     if name in ("taper_flow_4", "taper_flow_17"):

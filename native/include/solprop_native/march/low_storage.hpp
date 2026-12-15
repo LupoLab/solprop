@@ -119,6 +119,9 @@ public:
   double trial(double z, double dz) override;
   void accept(double dz) override;
   std::vector<double> reading() override;
+  /** A phase plane (solprop SEP 57) after the accept's finish and promotion. */
+  void plane(march::PlaneKind kind, double delta,
+             const std::optional<march::PlaneTaper>& taper) override;
   [[nodiscard]] bool in_flight() const noexcept override { return in_flight_; }
   /** The last trial's squared norm over the norm mask, from the passes' own threaded
       reduction, before the history's 0.0 replaces a finite one (a test's reading). */

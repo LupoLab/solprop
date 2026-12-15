@@ -66,6 +66,7 @@ from solprop.translate.linop import (
 )
 from solprop.translate.plasma_source import plasma_source_record
 from solprop.translate.problem import PropagationProblem, validate_run
+from solprop.translate.responses import ResponseStage
 from solprop.translate.routes import (
     GeneralRoute,
     ModalRoute,
@@ -1182,6 +1183,32 @@ def _refuse_unsupported(problem: PropagationProblem, stepper: StepperSettings) -
             raise BackendError(
                 f"solprop-native does not execute the {type(route).__name__} route"
             )
+    geometry = problem.transform.geometry
+    if (
+        geometry is not None
+        and geometry.profile is not None
+        and geometry.kind == "free"
+        and isinstance(stepper.integrator, LowStorageRungeKutta)
+        and any(
+            stage is not ResponseStage.ACCUMULATE
+            for stage in problem.responses.response_order
+        )
+        and (
+            bool(np.any(geometry.absorber_rate))
+            or (
+                problem.responses.temporal_absorber_fine is not None
+                and problem.responses.absorber_scheme == "nonlinear"
+            )
+        )
+    ):
+        # A separable pass re-forms its input once, at its exchange (SEP 24 section
+        # 4.3): it folds two in-stage terms, and these are three (SEP 57).
+        raise BackendError(
+            "solprop-native's low-storage march on a Cartesian or line grid folds at "
+            "most two in-stage terms, and a response, an in-stage absorber and a "
+            "transverse index profile's remainder are three: run it with "
+            "RungeKutta(), or with backend='numpy_ref'"
+        )
     # solprop SEP 35 phase 3: the scalar carrier shift on CPU builds; device builds
     # wait for their qualification.
     device = _on_device()

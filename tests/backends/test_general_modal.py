@@ -1215,18 +1215,26 @@ def test_the_static_profile_agrees_with_the_full_one_at_matched_accuracy(
     assert departure > 1e3 * ROUNDING
 
 
-def test_the_reference_refuses_a_general_route_on_an_envelope_grid(strand):
-    """A leaf is tabulated on a field grid's increasing coarse axis: refused by name."""
+def test_the_reference_source_refuses_the_real_cubic_on_an_envelope_grid(strand):
+    """Behind the translation's refusal, the source never sums the wrong cubic.
+
+    The strand's maps declare the real cubic, its field grid's default.
+    """
     _, state = continuous_wave(strand, [1.0])
-    problem, run_request = general_problem(strand, state)
-    spoiled = dataclasses.replace(problem, grid_kind="envelope")
-    with pytest.raises(
-        TranslationError,
-        match=r"^solprop executes a general modal guide \(transform\.modal_tables\) on "
-        r"a field grid, whose canonical axis is increasing, and this problem is "
-        r"envelope$",
-    ):
-        NumpyRefBackend(spoiled, run_request, grid=strand.grid)
+    problem, _ = general_problem(strand, state)
+    maps = _general_maps(problem)
+    assert maps is not None
+    assert maps.form == "real"
+    grids = problem.grids
+    with pytest.raises(BackendError, match="not executed on an envelope grid"):
+        general_source(
+            problem.initial.field0,
+            maps,
+            grids.crop_index,
+            n_to=grids.n_to,
+            pad_scale=grids.pad_scale,
+            kind="envelope",
+        )
 
 
 @pytest.mark.medium

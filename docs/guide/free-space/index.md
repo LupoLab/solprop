@@ -16,6 +16,7 @@ prepares a beam in a gas gap and couples its entrance field into a capillary.
 
 beams
 model
+guides
 flux
 hankel
 cartesian

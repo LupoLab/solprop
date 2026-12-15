@@ -417,7 +417,7 @@ def _taper_assembly(
     - ``block``: the contiguous ``HE_11`` to ``HE_1N`` set on a varying radius, from
       :func:`solprop.modes.wall.taper_coupling_block`.
     """
-    _check_taper_route(build, grid)
+    _check_taper_route(build)
     # The block's own door, before the generator differentiates the profiles: it
     # names an unslope-able radius or disagreeing channels, and the opt-out.
     taper_connection(block)
@@ -490,20 +490,8 @@ def _taper_assembly(
     return replace(linear, coupled_flow=flow)
 
 
-def _check_taper_route(build: _Assembly, grid: TimeGrid) -> None:
-    """Refuse, by name, a run the taper coupling cannot be carried in.
-
-    - ``grid``: the run's grid, which must be a field grid.
-    """
-    if grid.kind != "field":
-        msg = (
-            "the taper coupling of a multimode capillary is a coupled flow tabulated "
-            "on an increasing frequency axis, which a field grid has and an "
-            f"{grid.kind} grid, in FFT order about its carrier, does not; no coupled "
-            "flow is built on one in this package. Pass envelope=False, or "
-            "taper_coupling=False for the adiabatic route"
-        )
-        raise TranslationError(msg)
+def _check_taper_route(build: _Assembly) -> None:
+    """Refuse, by name, a run the taper coupling cannot be carried in."""
     if build.n_pol != 1:
         msg = (
             f"the taper coupling of a multimode capillary carries one field "
