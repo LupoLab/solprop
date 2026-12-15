@@ -13280,7 +13280,9 @@ identical.
 | `tests/parity_ladder.py` | Bounds per element; an element that is NaN on both sides is no departure, and a NaN on one side alone is an infinite one | Finite values compare as before, and a test holds that. A statistic that is NaN on both backends now passes under every absolute rule, on any route: this reaches other routes |
 | `native/CMakeLists.txt`, `_core_testing.pyi`, `native/ci/check_skips.py`, `tools/size_budget.toml` | Three test files in the build; the test entries' types; one expected skip, of the device's free-memory test on a host build; the budget of private imports across packages lowered from 75 to 74 | No source of another route |
 
-**Counts and checks.** All on the arm64 CPU build.
+**Counts and checks.** All on the arm64 CPU build. Each figure names its tree: that
+of c06e4a62, before the corrections, or that of the corrections, 953283cb, after
+which only documents changed.
 
 - The parity catalogue collects 619 items, 607 of them in the default lane and 63 of
   them the crystal route's. Before the part the default lane ran 600 and the route
@@ -13305,8 +13307,24 @@ identical.
   piece's run; the native package's Python is outside the measurement.
 - The type checker reported no error with native installed at the last commit, and
   without it on the files last changed.
-- The tiers: the two 37 × 42 rows took 15.4 s and 11.6 s on a quiet machine and are
-  in the medium tier.
+- The tiers: the two 37 × 42 rows took 15.4 s and 11.6 s on a development laptop
+  and are in the medium tier. These and the part's other test timings are figures
+  for placing tests in tiers, taken on a laptop that was at times under load, not
+  measurements. Whether the 37 × 42 rows belong in the medium tier is not yet
+  confirmed: the tier report of CI judges it.
+- The closing run on the tree of the corrections, on the development machine:
+  - the default lane: 26 362 passed, 59 skipped and 5 expected failures;
+  - the 38 cases of the other routes bit-identical, and the other routes' widths
+    identical;
+  - lint, the three type checks (no error), the docstring, spelling, changelog and
+    size checks and the documentation build passed, as did clang-tidy and the
+    sanitiser stages;
+  - the native package's own tests: 710 passed, 11 skipped and 1 failed,
+    `test_profile_import`, which fails on this machine at f8b1bbf5, the commit the
+    part started from, as well;
+  - the native check's lint stage could not run for want of `npx` on the machine.
+    Its formatter and ruff parts passed and the type checks were run apart; CI runs
+    the stage.
 
 **On a device.** Every kernel of the part is written to the native device rules, and
 each kernel family has a test that an evaluation allocates nothing; the binds
@@ -13315,6 +13333,18 @@ of *Findings*, 2. A device build
 still refuses the route by name, and lifting the refusal is the device
 qualification's (§6.9). The device's memory check is tested with a supplied free
 figure and is reached on a device build only with that refusal lifted.
+
+The tree of the corrections was built whole for CUDA under GCC 14, on a cluster with
+one NVIDIA A40. It compiled clean with warnings as errors, in 12 min 57 s. On it:
+
+- the route's device tests, the device-marked crystal, memory and width test files,
+  which set the build's switch to run the route there: 128 passed in 232 s. Among them is the test of repeated readings, with the bound
+  on the on-axis power that the corrections changed;
+- the repository's whole device lane: 417 of solprop's tests passed and 1 was
+  skipped, the standing skip of a device's transforms keeping no FFTW wisdom, in
+  505 s; of the native package's, 31 passed and 1 was skipped.
+
+The device run of *Findings*, 2 is of the tree before the corrections.
 
 **Row coverage of §7 after this part.**
 
@@ -13365,7 +13395,8 @@ the problem's copy of it 32, 273 in all.
   row is a lower bound by a factor near two (the transforms' own temporaries are not
   counted); a test holds the peak under 2.25 times the row.
 - The mask diagnostic's pass took a median of 0.46 ms on a 64-column line and 7.9 ms
-  on the 37 × 42 grid, on a machine that was not quiet. No other kernel was timed;
+  on the 37 × 42 grid, on a machine that was not quiet, so they are not
+  measurements. No other kernel was timed;
   tests were timed for their tiers only.
 
 **Size against §6.10.** Across f8b1bbf5..21c1c89e, `git diff --stat` gives +2721 and
@@ -13420,11 +13451,11 @@ and +11154 and −432 lines in 36 files under `tests` and `native/tests`.
     variables, not both through the shared helper.
   - The frequency step of `on_axis_spectrum` is read from the grid's first two
     frequencies; a test asserts the grid is uniform.
-  - The six rows are in the medium tier on timings taken on a quiet machine once.
+  - The six rows and the two 37 × 42 rows are in the medium tier on timings taken
+    on a laptop once; CI's tier report has not yet confirmed the tier.
 - **Not run:** Linux and Windows CPU builds and a HIP build of these commits, which
-  run on CI. As of this record, the corrections have not been compiled with GCC or
-  for CUDA, and the device test of repeated readings, whose bound on the on-axis
-  power the corrections changed, has not run on a device with that bound.
+  run on CI, and the lint stage of the native check on the corrected tree, which
+  CI runs too.
 
 ##### What later parts inherit
 
@@ -13433,8 +13464,9 @@ and +11154 and −432 lines in 36 files under `tests` and `native/tests`.
 - *The weighted controller on native.*
 - *The low-storage march*, with the account's hook in its finish and the memory
   bound's 385 B per sample for the reference already in place.
-- *The device qualification.* The device test at the last commit, the device's
-  memory check on a device, and the lifting of the build's refusal.
+- *The device qualification.* The device's memory check in a run on a device, and
+  the lifting of the build's refusal. The device tests passed on the tree of the
+  corrections (*On a device*).
 - *Dense output*, in its issue: the account at an interpolated plane, which the
   reference's workspace already forms and no driver run reaches.
 
