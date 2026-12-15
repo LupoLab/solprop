@@ -1,0 +1,327 @@
+# SPDX-FileCopyrightText: 2026 John C. Travers and contributors
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The binding's escaped norm for a continued source (SEP 60 sections 5 and 7.2).
+
+A fake provider returns a manufactured norm with its currents. The binding must hand
+that array to the source unchanged on the window's samples and zero outside them,
+refuse a provider that reports none or a malformed one, refuse a basis without the
+escaped-electron closure, and store the norm, its radius and the per-node record in
+the archive. Every comparison is a copy, so the arrays are compared exactly.
+"""
+
+import json
+import warnings
+from typing import Any
+
+import numpy as np
+import pytest
+from numpy.testing import assert_array_equal
+from tests.driver.test_tdse_archive_binding import _RichProvider
+from tests.driver.test_tdse_binding import _descriptor as sae_descriptor
+from tests.driver.test_tdse_binding import _norm as sae_norm
+from tests.hacc_cases import (
+    FakeHaccPlan,
+    hacc_response,
+    install,
+    manufactured_currents,
+    manufactured_norm,
+    preset_basis,
+    tiny_basis,
+)
+from tests.tdse_archive_cases import writer
+
+import source_channel
+from solprop.driver import tdse
+from solprop.exceptions import BackendError, TDSEUnqualifiedModelWarning
+from solprop.grid import FieldGrid
+from solprop.nonlinear.tdse import TDSEAtomicWindow, TDSEExecution
+from solprop.output import open_tdse_archive
+from solprop.output import tdse_archive as archive_module
+from solprop.translate.tdse import TDSEDescriptor
+from solprop.translate.tdse_source import continuation_node_record
+
+_GRID = FieldGrid.from_limits(1e-3, 800e-9, (400e-9, 1600e-9), 10e-15)
+_N = _GRID.n_to
+
+
+def _window(continuation):
+    return TDSEAtomicWindow(duration=8e-15, taper=1e-15, continuation=continuation)
+
+
+def _descriptor(basis=None, continuation="escaped_electrons"):
+    response = hacc_response(basis, atomic_window=_window(continuation))
+    return TDSEDescriptor.from_response(response, _GRID)
+
+
+def _fields(rows):
+    row = np.arange(rows, dtype=np.float64)[:, None]
+    sample = np.arange(_N, dtype=np.float64)[None, :]
+    return (((row + sample) % 7) - 3) / 4
+
+
+def _bind(descriptor, n_nodes=3, archive=None):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", TDSEUnqualifiedModelWarning)
+        return tdse.prepare_binding(
+            descriptor, TDSEExecution(max_batch_rows=2), n_nodes, archive=archive
+        )
+
+
+def _evaluate(binding, fields):
+    binding.reserve(1)
+    try:
+        return binding.evaluate(fields, z=0.1, purpose="startup", density=2.5e24)
+    finally:
+        binding.release_reservation()
+
+
+def _driven(descriptor, fields):
+    """Return the window's slice and the samples the provider is driven with."""
+    window, gate = descriptor.atomic_window, descriptor.source_gate()
+    span = slice(window.first, window.last + 1)
+    return span, fields[:, span] * gate[span]
+
+
+@pytest.fixture
+def fake(monkeypatch):
+    return install(monkeypatch)
+
+
+@pytest.fixture
+def sae(monkeypatch):
+    return source_channel.install(monkeypatch, _RichProvider())
+
+
+# --- the norm reaches the source unchanged --------------------------------------------
+
+
+@pytest.mark.parametrize("basis", ["preset", "custom"])
+def test_the_binding_returns_the_provider_s_norm_unchanged(fake, basis):
+    descriptor = _descriptor(preset_basis(1) if basis == "preset" else tiny_basis())
+    binding = _bind(descriptor)
+    fields = _fields(3)
+    result = _evaluate(binding, fields)
+    span, driven = _driven(descriptor, fields)
+    expected = np.zeros_like(fields)
+    expected[:, span] = manufactured_norm(driven)
+    norm = result.escaped_norm
+    assert norm is not None
+    # Two chunks, rows [0, 2) and [2, 3), recombined in row order.
+    assert [call.shape[0] for call in fake.calls] == [2, 1]
+    assert_array_equal(norm, expected, strict=True)
+    assert norm.flags.owndata and not norm.flags.writeable
+    # The provider's arrays are the ones returned: not rescaled, shifted or clipped.
+    returned = np.concatenate([raw.escaped_norm for raw in fake.responses], axis=0)
+    assert_array_equal(norm[:, span], returned, strict=True)
+    # The bound at the window's last sample rides in the call's record.
+    _, total = manufactured_currents(driven, descriptor.spacing)
+    chunks = json.loads(result.monitors_json)["chunks"]
+    at_end = [
+        value for chunk in chunks for value in chunk["neglected_current_bound_at_end"]
+    ]
+    assert at_end == list(fake.bound_scale * np.max(np.abs(total), axis=1))
+    binding.close()
+
+
+def test_a_held_source_asks_for_no_norm_and_tolerates_a_provider_without_one(fake):
+    descriptor = _descriptor(preset_basis(1), "none")
+    binding = _bind(descriptor, n_nodes=2)
+    fake.failure = "escaped_missing"
+    result = _evaluate(binding, _fields(2))
+    assert result.escaped_norm is None
+    chunk = json.loads(result.monitors_json)["chunks"][0]
+    assert "neglected_current_bound_at_end" not in chunk
+    binding.close()
+
+
+def test_a_continued_source_reserves_one_more_history_per_row(fake):
+    held = tdse.estimate_binding_memory(
+        _descriptor(preset_basis(1), "none"), TDSEExecution(max_batch_rows=2), 3
+    )
+    continued = tdse.estimate_binding_memory(
+        _descriptor(preset_basis(1)), TDSEExecution(max_batch_rows=2), 3
+    )
+    extra = {name: continued[name] - held[name] for name in held}
+    # One float64 history per node on the lattice, and per row of a chunk's records.
+    assert extra["estimate.host_histories"] == 8 * 3 * _N
+    assert all(value >= 0 for value in extra.values())
+
+
+# --- refusals -------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("failure", "message"),
+    [
+        ("escaped_missing", "needs a provider that reports the escaped norm"),
+        ("escaped_list", "escaped norm is malformed or non-finite"),
+        ("escaped_dtype", "escaped norm is malformed or non-finite"),
+        ("escaped_shape", "escaped norm is malformed or non-finite"),
+        ("escaped_nonfinite", "escaped norm is malformed or non-finite"),
+        ("escaped_low", r"spans \[-1e-08, .*outside \[0, 1\] by more than 1e-09"),
+        ("escaped_high", r"spans \[0, 1\], outside \[0, 1\] by more than 1e-09"),
+        ("escaped_radius_bool", "escape radius must be a positive length"),
+        ("escaped_radius_integer", "escape radius must be a positive length"),
+        ("escaped_radius_nonfinite", "escape radius must be a positive length"),
+        ("escaped_radius_zero", "escape radius must be a positive length"),
+    ],
+)
+def test_a_missing_or_malformed_norm_is_a_charged_contract_failure(
+    fake, failure, message
+):
+    binding = _bind(_descriptor(preset_basis(1)), n_nodes=2)
+    fake.failure = failure
+    binding.reserve(1)
+    with pytest.raises(BackendError, match=message):
+        binding.evaluate(_fields(2), z=0.5, purpose="corrected")
+    assert binding.ledger.attempted == binding.ledger.failed_calls == 1
+    assert binding.ledger.reserved == 0
+    failed = json.loads(json.dumps(binding.metadata(), allow_nan=False))["failures"]
+    assert failed[0]["classification"] == "contract"
+    binding.close()
+
+
+def test_rounding_outside_the_unit_interval_is_admitted_and_not_clipped(
+    fake, monkeypatch
+):
+    descriptor = _descriptor(preset_basis(1))
+    binding = _bind(descriptor, n_nodes=1)
+    original = FakeHaccPlan.evaluate
+
+    def rounded(plan, fields):
+        raw = original(plan, fields)
+        raw.escaped_norm[0, 0] = -3e-13
+        raw.escaped_norm[0, -1] = 1 + 3e-13
+        return raw
+
+    monkeypatch.setattr(FakeHaccPlan, "evaluate", rounded)
+    result = _evaluate(binding, _fields(1))
+    window = descriptor.atomic_window
+    norm = result.escaped_norm
+    assert norm is not None and window is not None
+    assert norm[0, window.first] == -3e-13
+    assert norm[0, window.last] == 1 + 3e-13
+    binding.close()
+
+
+def test_a_basis_without_the_closure_is_refused_when_its_plans_say_so(fake):
+    fake.closure_admitted = False
+    descriptor = _descriptor(tiny_basis())
+    with pytest.raises(BackendError, match="escaped-electron closure, and this basis"):
+        _bind(descriptor)
+    assert fake.calls == []
+    assert fake.events[-1] == "close-model"
+
+
+# --- the SAE records ------------------------------------------------------------------
+
+
+def test_the_sae_binding_reads_the_compact_record_s_norm(sae):
+    # A windowed SAE source is the native one, whose plans are compact.
+    descriptor = sae_descriptor("tdse_native", window=_window("escaped_electrons"))
+    binding = _bind(descriptor, n_nodes=3)
+    fields = _fields(3)
+    result = _evaluate(binding, fields)
+    assert {plan.info.outputs for plan in sae.created} == {"total_current"}
+    span, driven = _driven(descriptor, fields)
+    expected = np.zeros_like(fields)
+    expected[:, span] = sae_norm(driven)
+    assert_array_equal(result.escaped_norm, expected, strict=True)
+    binding.close()
+
+
+# --- the archive ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("outputs", ["required", "full"])
+def test_the_archive_keeps_the_norm_its_radius_and_the_node_record(
+    fake, tmp_path, outputs
+):
+    descriptor = _descriptor(preset_basis(1))
+    archive = writer(tmp_path / "a.h5", outputs=outputs)
+    binding: Any = _bind(descriptor, 3, archive)
+    fields = _fields(3)
+    result = _evaluate(binding, fields)
+    binding.close()
+    archive.close()
+    native = "full" if outputs == "full" else "total_current"
+    schema = archive_module.record_serializer("hacc", native, escaped=True)
+    assert schema.version == 2
+    with open_tdse_archive(tmp_path / "a.h5") as reader:
+        (evaluation,) = reader.evaluations()
+        assert evaluation.complete and evaluation.outcome == "returned"
+        for index, raw in enumerate(fake.responses):
+            assert evaluation.chunks[index].serializer == schema.serializer
+            stored: Any = reader.raw(evaluation, index)
+            assert_array_equal(stored["escaped_norm"], raw.escaped_norm, strict=True)
+            assert stored["escaped_radius"] == raw.escaped_radius
+        assert evaluation.continuation is not None
+        record = dict(evaluation.continuation)
+    assert result.escaped_norm is not None
+    expected = continuation_node_record(fields, result.escaped_norm, descriptor)
+    bound = record.pop("neglected_current_bound_at_window_end")
+    assert record == expected
+    _, driven = _driven(descriptor, fields)
+    _, total = manufactured_currents(driven, descriptor.spacing)
+    assert bound == list(fake.bound_scale * np.max(np.abs(total), axis=1))
+    assert record["norm_at_window_end"] == list(manufactured_norm(driven)[:, -1])
+
+
+def test_a_held_source_keeps_the_first_serializer_and_no_node_record(fake, tmp_path):
+    descriptor = _descriptor(preset_basis(1), "none")
+    archive = writer(tmp_path / "a.h5", outputs="required")
+    binding: Any = _bind(descriptor, 2, archive)
+    _evaluate(binding, _fields(2))
+    binding.close()
+    archive.close()
+    schema = archive_module.record_serializer("hacc", "total_current")
+    assert schema.version == 1
+    with open_tdse_archive(tmp_path / "a.h5") as reader:
+        (evaluation,) = reader.evaluations()
+        assert evaluation.continuation is None
+        assert evaluation.chunks[0].serializer == schema.serializer
+        assert "escaped_norm" not in reader.raw(evaluation, 0)
+
+
+@pytest.mark.parametrize("outputs", ["required", "full"])
+def test_the_sae_archive_keeps_the_norm_under_either_record(sae, tmp_path, outputs):
+    descriptor = sae_descriptor("tdse_native", window=_window("escaped_electrons"))
+    archive = writer(tmp_path / "a.h5", outputs=outputs)
+    binding: Any = _bind(descriptor, 2, archive)
+    fields = _fields(2)
+    result = _evaluate(binding, fields)
+    binding.close()
+    archive.close()
+    full = outputs == "full"
+    schema = archive_module.record_serializer(
+        "sae", "full" if full else "total_current", escaped=True
+    )
+    # The full record already stores the norm, as ``outside``, and the plasma's
+    # radius, so it keeps its first serializer; the binding reads it from there.
+    assert schema.version == (1 if full else 2)
+    span, driven = _driven(descriptor, fields)
+    assert_array_equal(result.escaped_norm[:, span], sae_norm(driven), strict=True)
+    with open_tdse_archive(tmp_path / "a.h5") as reader:
+        (evaluation,) = reader.evaluations()
+        assert evaluation.chunks[0].serializer == schema.serializer
+        stored: Any = reader.raw(evaluation, 0)
+        norm = stored["outside"] if full else stored["escaped_norm"]
+        radius = stored["plasma"]["radius"] if full else stored["escaped_radius"]
+        assert_array_equal(norm, sae_norm(driven), strict=True)
+        assert radius == 1e-9
+        assert evaluation.continuation is not None
+
+
+def test_a_record_without_the_norm_cannot_be_archived_as_continued(fake, tmp_path):
+    # The record is stored before its validation, so the archive is what refuses.
+    descriptor = _descriptor(preset_basis(1))
+    archive = writer(tmp_path / "a.h5", outputs="required")
+    binding: Any = _bind(descriptor, 1, archive)
+    fake.failure = "escaped_missing"
+    with pytest.raises(BackendError, match="reports the escaped norm") as error:
+        _evaluate(binding, _fields(1))
+    notes = "\n".join(error.value.__notes__)
+    assert "cannot serialize raw.escaped_norm: the record has no such field" in notes
+    binding.close()
+    archive.close()

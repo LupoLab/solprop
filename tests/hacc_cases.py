@@ -459,6 +459,16 @@ class FakeGridResponse(SimpleNamespace):
     pass
 
 
+def manufactured_norm(fields):
+    """Return a manufactured escaped norm: zero at first, rising, below one.
+
+    ``c / (1 + c)`` with ``c`` the running sum of ``E^2`` before each sample, so it
+    depends on the drive before each time only, as a provider's does.
+    """
+    before = np.cumsum(fields**2, axis=1) - fields**2
+    return before / (1 + before)
+
+
 def manufactured_currents(fields, spacing, law="pointwise"):
     """Return a manufactured (j1, j_total) with an exact order-one part.
 
@@ -649,6 +659,11 @@ class FakeHaccPlan:
             "time": np.arange(samples) * self.info.spacing,
             "total_current": total,
             "neglected_current_bound": bound if self.closure else None,
+            # The norm beyond the closure's sphere, or beyond the box without one.
+            "escaped_norm": manufactured_norm(fields),
+            "escaped_radius": self.info.gauge_radius
+            if self.closure
+            else self.info.radius,
             "monitors": monitors,
             "outcomes": tuple(FakeOutcome() for _ in range(rows)),
             "valid": np.ones((rows, samples), dtype=bool),
@@ -731,6 +746,27 @@ def inject(raw, failure):  # noqa: PLR0912, PLR0915 - one malformation per branc
         raw.shadow = None
     elif failure == "full_labels":
         raw.shadow = dataclasses.replace(raw.shadow, orders=(1, 3))
+    elif failure == "escaped_missing":
+        del raw.escaped_norm, raw.escaped_radius
+    elif failure == "escaped_list":
+        raw.escaped_norm = raw.escaped_norm.tolist()
+    elif failure == "escaped_dtype":
+        raw.escaped_norm = raw.escaped_norm.astype(np.float32)
+    elif failure == "escaped_shape":
+        raw.escaped_norm = raw.escaped_norm[:, :-1]
+    elif failure == "escaped_nonfinite":
+        raw.escaped_norm[0, -1] = np.nan
+    elif failure == "escaped_low":
+        raw.escaped_norm[0, 0] = -1e-8
+    elif failure == "escaped_high":
+        raw.escaped_norm[0, -1] = 1 + 1e-8
+    elif failure.startswith("escaped_radius_"):
+        raw.escaped_radius = {
+            "bool": True,
+            "integer": 1,
+            "nonfinite": float("inf"),
+            "zero": 0.0,
+        }[failure.removeprefix("escaped_radius_")]
     elif failure == "labels_one":
         raw.shadow_orders = (1,)
     elif failure == "extents_one":

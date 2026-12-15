@@ -16,13 +16,15 @@ error where it has one. T3, the weight's identity, is in
 
 import dataclasses
 import math
+from typing import Any
 
 import mpmath
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose, assert_array_equal
 from scipy import constants
-from tests.edge_source_cases import EPS, EdgeCase, evaluate, make_case
+from tests.edge_source_cases import EPS, EdgeCase, make_case
+from tests.edge_source_cases import evaluate as evaluate_case
 
 from solprop.backends.numpy_ref.passes.plasma import held_plasma_spectrum, plasma_scan
 from solprop.backends.numpy_ref.passes.transforms import project
@@ -41,6 +43,7 @@ from solprop.translate.responses import plasma_coefficients
 from solprop.translate.routes import TDSESource, tdse_of
 from solprop.translate.tdse import (
     CONTINUATION_WEIGHT_ERROR,
+    AtomicWindowRecord,
     TDSEDescriptor,
     TDSEResult,
     waveform_identity,
@@ -57,6 +60,32 @@ N0 = 7.0e-4
 
 OMEGA0 = 2 * math.pi * constants.c / 800e-9
 """Carrier angular frequency in rad/s."""
+
+
+def evaluate(*arguments: Any, **keywords: Any) -> Any:
+    """Assemble a case's source; the evaluation's optional parts are read untyped."""
+    return evaluate_case(*arguments, **keywords)
+
+
+def window_of(case: EdgeCase) -> AtomicWindowRecord:
+    """Return the case's atomic window, which every case here has."""
+    window = case.descriptor.atomic_window
+    assert window is not None
+    return window
+
+
+def gate_of(case: EdgeCase) -> np.ndarray:
+    """Return the case's source gate on the lattice."""
+    gate = case.descriptor.source_gate()
+    assert gate is not None
+    return gate
+
+
+def weight_of(case: EdgeCase) -> np.ndarray:
+    """Return the weight ``c`` of the case's continued source."""
+    weight = case.descriptor.continuation_weight()
+    assert weight is not None
+    return weight
 
 
 def continued(duration: float, taper: float = 5e-15) -> TDSEAtomicWindow:
@@ -191,7 +220,7 @@ def test_t2_a_settled_norm_gives_the_windowless_source_for_every_window():
     sources = []
     for duration in (30e-15, 40e-15, 50e-15):
         case = make_case(window=continued(duration))
-        window = case.descriptor.atomic_window
+        window = window_of(case)
         inside = np.zeros(case.grid.n_to)
         inside[window.first : window.last + 1] = norm[window.first : window.last + 1]
         result = evaluate(
@@ -220,7 +249,7 @@ def test_t4_the_term_is_linear_and_carries_density_and_scale_once():
     case = make_case(window=continued(40e-15))
     drive = field(case)
     norm = rising_norm(case, -8e-15, 6e-15)
-    weight = case.descriptor.continuation_weight()
+    weight = weight_of(case)
     silent = np.zeros(case.grid.n_to)
     base = evaluate(case, silent, fields=drive, escaped=norm)
     oracle = case.to_source(over_i_omega(case, K * weight * norm * drive))
@@ -268,6 +297,7 @@ def test_t4_the_remainder_scale_enters_once():
 def _with_scale(case: EdgeCase, scale: float):
     """Return the case's problem with another remainder scale in its descriptor."""
     source = tdse_of(case.problem.route)
+    assert source is not None
     response = dataclasses.replace(case.descriptor.response, remainder_scale=scale)
     descriptor = TDSEDescriptor.from_response(response, case.grid)
     return dataclasses.replace(
@@ -301,7 +331,7 @@ def test_t5_a_constant_norm_gives_the_plasma_susceptibility_at_the_carrier():
     drive = E0 * np.cos(omega * case.times)
     silent = np.zeros(case.grid.n_to)
     term = evaluate(case, silent, fields=drive, escaped=np.full(case.grid.n_to, N0))
-    weight = case.descriptor.continuation_weight()
+    weight = weight_of(case)
     density = case.bundle.density
     plasma_frequency_squared = (
         density * N0 * constants.e**2 / (constants.epsilon_0 * constants.m_e)
@@ -348,7 +378,7 @@ def test_t6_the_term_is_the_held_drude_current_of_a_frozen_fraction():
     breakpoints = (collar.zero_low, collar.one_low, collar.one_high, collar.zero_high)
     whole = planck_taper(case.times, *breakpoints)
     slope = planck_taper_derivative(case.times, *breakpoints)
-    gate = case.descriptor.source_gate()
+    gate = gate_of(case)
     centre = 0.0
     driven = np.where(case.times >= centre, (1.0 - gate * gate) * drive, 0.0)
     compiled = plasma_coefficients(
@@ -408,10 +438,11 @@ def test_t7_the_weight_bound_holds_against_extended_precision():
     case = make_case(window=continued(40e-15, 2e-15))
     descriptor = case.descriptor
     weight, bound = (
-        descriptor.continuation_weight(),
+        weight_of(case),
         descriptor.continuation_weight_error(),
     )
-    _, _, one_high, zero_high = descriptor.atomic_window.gate
+    assert bound is not None
+    _, _, one_high, zero_high = window_of(case).gate
     collar = case.grid.t_collar
     worst = 0.0
     with mpmath.workprec(200):
@@ -448,7 +479,7 @@ def test_t7_the_rounding_budget_bounds_the_term_at_every_checked_bin(fft_size):
     drive = field(case)
     norm = rising_norm(case, -8e-15, 6e-15)
     term = evaluate(case, np.zeros(samples), fields=drive, escaped=norm)
-    weight = case.descriptor.continuation_weight()
+    weight = weight_of(case)
     part = term.part
     bounds = part.continuation_bounds[0] + part.continuation_bounds[1]
     factor = term.source / np.where(part.continuation == 0, 1.0, part.continuation)
@@ -517,7 +548,7 @@ def test_t8_a_rising_norm_leaves_exactly_the_missing_rate_and_reports_it():
     whole, case = make_case(), make_case(window=continued(40e-15))
     drive = field(case)
     norm = rising_norm(case, 0.0, 40e-15)
-    window = case.descriptor.atomic_window
+    window = window_of(case)
     inside = np.zeros(case.grid.n_to)
     inside[window.first : window.last + 1] = norm[window.first : window.last + 1]
     held_norm = norm.copy()
@@ -526,7 +557,7 @@ def test_t8_a_rising_norm_leaves_exactly_the_missing_rate_and_reports_it():
     term = evaluate(
         case, windowed_atom(case, norm, drive), fields=drive, escaped=inside
     )
-    weight = case.descriptor.continuation_weight()
+    weight = weight_of(case)
     missing = case.to_source(
         over_i_omega(case, K * weight * (norm - held_norm) * drive)
     )

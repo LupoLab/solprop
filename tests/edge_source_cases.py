@@ -414,6 +414,15 @@ def steady_residual(case: EdgeCase) -> np.ndarray:
     return residual
 
 
+def rising_norm(times):
+    """A manufactured escaped norm: a logistic rise to 1e-2 about ``t = 0``, 2 fs wide.
+
+    At 1e-2 the continued current of a 1e6 V/m field is of the order of the fixtures'
+    1e-18 A m remainders, so a run's field holds the term far above its budgets.
+    """
+    return 1e-2 / (1 + np.exp(-times / 2e-15))
+
+
 class ManufacturedBinding:
     """Return a manufactured remainder ``S(t)`` beside a large linear shadow.
 
@@ -422,10 +431,16 @@ class ManufacturedBinding:
     the lattice, independent of the field, and two chunks are charged per call. The
     default ``linear = 2^-90`` keeps ``u |j_1|`` (about 1e-37 A m at 1e6 V/m) ten
     orders below a 1e-27 A m remainder, so the cancellation keeps ``S``.
+
+    For a descriptor whose window continues the escaped electrons, each result
+    carries the escaped norm ``norm(times)``, the same for every row.
     """
 
-    def __init__(self, descriptor, limit, law=None, *, linear=2.0**-90):
+    def __init__(
+        self, descriptor, limit, law=None, *, linear=2.0**-90, norm=rising_norm
+    ):
         self.linear = linear
+        self.norm = norm
         self.descriptor = descriptor
         self.budget = AtomicCallBudget(limit, 2)
         self.law = law
@@ -468,7 +483,15 @@ class ManufacturedBinding:
             configuration_identity=self.descriptor.identity,
             valid=np.ones(fields.shape, dtype=bool),
             shadow_orders=(1,),
+            escaped_norm=self.escaped(fields),
         )
+
+    def escaped(self, fields):
+        """Return the escaped norm of a continued source's result, else None."""
+        if self.descriptor.continuation != "escaped_electrons":
+            return None
+        times = lattice_times(self.descriptor.samples, self.descriptor.spacing)
+        return np.broadcast_to(self.norm(times), fields.shape)
 
     def metadata(self):
         return {"kind": "manufactured edge-free fixture", "closed": self.closed}

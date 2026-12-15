@@ -57,6 +57,7 @@ from solprop.translate.tdse import (
 )
 from solprop.translate.tdse_source import (
     STEADY_CURRENT_CERTIFICATE_LIMIT,
+    continuation_node_record,
     steady_current_certificate,
 )
 
@@ -1227,58 +1228,6 @@ def _refined_continuation(
     return raw * _inverse_i_omega(problem)
 
 
-def _per_node(
-    numerator: Float[np.ndarray, " n_nodes"], denominator: Float[np.ndarray, " n_nodes"]
-) -> list[float | None]:
-    """Return each node's ratio, None where its denominator is not positive."""
-    return [
-        float(above / below) if below > 0 else None
-        for above, below in zip(numerator, denominator, strict=True)
-    ]
-
-
-def _continuation_nodes(
-    fields: Float[np.ndarray, "n_nodes n_to"],
-    result: TDSEResult,
-    descriptor: TDSEDescriptor,
-) -> dict[str, object]:
-    r"""Record, per node, what the continuation assumes (SEP 60 section 4.5).
-
-    With ``o_+`` the end of the window's plateau and ``t_w`` its last sample:
-
-    * ``norm_at_window_end``: ``n(t_w)``, the held coefficient;
-    * ``norm_rise``: ``D_1 = [n(t_w) - n(o_+)] / n(t_w)``, the share of the norm that
-      arrived through the trailing taper, None where ``n(t_w)`` is not positive;
-    * ``late_field_peak``: ``D_2``, the largest ``|E_d|`` after ``o_+`` over the
-      largest on the plateau;
-    * ``late_field_energy``: ``D_3``, the share of ``sum E_d^2`` after ``t_w``.
-
-    - Returns: the four lists, each of length ``n_nodes``; a ratio is None where its
-      denominator is zero.
-    """
-    window = descriptor.atomic_window
-    assert window is not None and result.escaped_norm is not None
-    times = lattice_times(descriptor.samples, descriptor.spacing)
-    _, one_low, one_high, _ = window.gate
-    plateau = (times >= one_low) & (times <= one_high)
-    plateau_end = int(np.flatnonzero(plateau)[-1])
-    norm = result.escaped_norm
-    at_end = norm[:, window.last]
-    size = np.abs(fields)
-    energy = fields * fields
-    return {
-        "norm_at_window_end": [float(value) for value in at_end],
-        "norm_rise": _per_node(at_end - norm[:, plateau_end], at_end),
-        "late_field_peak": _per_node(
-            np.max(size[:, plateau_end + 1 :], axis=-1, initial=0.0),
-            np.max(size[:, plateau], axis=-1),
-        ),
-        "late_field_energy": _per_node(
-            np.sum(energy[:, window.last + 1 :], axis=-1), np.sum(energy, axis=-1)
-        ),
-    }
-
-
 def _continuation_diagnostic(  # noqa: PLR0917 - called positionally
     part: _CurrentPart,
     factor: Float[np.ndarray, "n_modes 1 n_omega"],
@@ -1304,6 +1253,7 @@ def _continuation_diagnostic(  # noqa: PLR0917 - called positionally
     assert descriptor is not None and part.edge is not None
     assert part.bounds is not None and part.continuation is not None
     assert part.continuation_bounds is not None
+    assert result.escaped_norm is not None
     weight = factor * grids.omega_window
     term = weight * part.continuation
     refined = weight * _refined_continuation(fields, result, problem, bundle)
@@ -1339,7 +1289,7 @@ def _continuation_diagnostic(  # noqa: PLR0917 - called positionally
         "units": "raw FFT modal current derivative after the spectral collar",
         "coefficient": descriptor.continuation,
         "bands": bands,
-        "nodes": _continuation_nodes(fields, result, descriptor),
+        "nodes": continuation_node_record(fields, result.escaped_norm, descriptor),
     }
 
 
@@ -1635,12 +1585,15 @@ def source_record(problem: PropagationProblem) -> dict[str, object]:
     Returns
     -------
     dict
-        ``gated``, and for a gated source the certificate, its limit and the taper
-        breakpoints in s.
+        ``gated``, the window's ``continuation`` (``"none"`` without a window), and
+        for a gated source the certificate, its limit and the taper breakpoints in s.
     """
     descriptor = tdse_descriptor(problem.route)
     assert descriptor is not None
-    record: dict[str, object] = {"gated": descriptor.gated}
+    record: dict[str, object] = {
+        "gated": descriptor.gated,
+        "continuation": descriptor.continuation,
+    }
     if descriptor.gated:
         record |= {
             "steady_current_certificate": steady_current_certificate(

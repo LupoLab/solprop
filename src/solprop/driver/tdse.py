@@ -92,6 +92,7 @@ from solprop.translate.tdse import (
     lattice_times,
     waveform_identity,
 )
+from solprop.translate.tdse_source import continuation_node_record
 
 __all__ = [
     "DiagnosticSession",
@@ -110,6 +111,16 @@ _Preset = Literal["production", "high_accuracy", "strong_field"]
 _HaccVariant = Literal["standard", "fast"]
 # The adapter module the worker runs (SEP 49 section 6.5).
 _ADAPTER = "solprop.driver._pyroraptor"
+
+ESCAPED_NORM_ROUNDING = 1e-9
+"""How far a provider's escaped norm may lie outside ``[0, 1]`` (SEP 60 section 5).
+
+The norm is a difference of two sums over the basis, so it can be negative, or exceed
+the initial norm, by the rounding of those sums: a few times ``1e-13`` on the
+provider's models. This allowance is four orders above that and five below the
+escaped norms a continued source is used with. Each of today's models has one active
+electron, so the norm's upper limit is one.
+"""
 # Native classes never reach this process; what the worker returns are records.
 _Native = Any
 # The archive role of each evaluation purpose (SEP 20 section 5.8); a predictor or
@@ -718,6 +729,8 @@ def _estimated_memory(
     samples = _atomic_samples(descriptor)
     outputs = descriptor.outputs if native_outputs is None else native_outputs
     histories = 48 if outputs == "full" else 20
+    # A continued source keeps one more history per row, the escaped norm (SEP 60).
+    histories += descriptor.continuation == "escaped_electrons"
     transport = _transport_bytes(
         descriptor, max(chunk.rows for chunk in chunks), outputs
     )
@@ -867,6 +880,8 @@ def _transport_bytes(descriptor: TDSEDescriptor, rows: int, outputs: str) -> int
     once (its arrays are read into their own buffers), in bytes.
     """
     histories = 48 if outputs == "full" else 20
+    # A continued source keeps one more history per row, the escaped norm (SEP 60).
+    histories += descriptor.continuation == "escaped_electrons"
     return 8 * rows * _atomic_samples(descriptor) * (2 + histories)
 
 
@@ -1263,6 +1278,7 @@ class _ProviderBinding:
         self._absorb(reply)
         if isinstance(basis, HaccBasis | TDCISBasis):
             self._hacc = _HaccView.from_reply(basis, reply["hacc"])
+            self._require_continued_closure()
             if basis.preset is not None:
                 self._preset_domain_at_start(self._hacc)
             if not self._defer_plans:
@@ -1345,6 +1361,25 @@ class _ProviderBinding:
         self._plan_records = dict(cast("Mapping[str, object]", reply["plans"]))
         if self._hacc is not None and reply["hacc"] is not None:
             self._hacc.update(reply["hacc"])
+        self._require_continued_closure()
+
+    def _require_continued_closure(self) -> None:
+        """Refuse a continued source once its basis is known to have no closure.
+
+        The term continues the escaped part of the closed total current (SEP 60
+        section 3.1); a mixed gauge whose radius admits no closure has no such part.
+        """
+        if (
+            self._continued
+            and self._hacc is not None
+            and self._hacc.closure_known is False
+        ):
+            raise BackendError(
+                "continuation='escaped_electrons' continues the current of the "
+                "provider's escaped-electron closure, and this basis has none: use "
+                "a mixed gauge with at least three elements inside the gauge "
+                "radius, or continuation='none'"
+            )
 
     def _warn_custom(self) -> None:
         """Warn of an unqualified basis, once its plans know the closure."""
@@ -1520,6 +1555,62 @@ class _ProviderBinding:
         assert self._gate is not None
         span = slice(window.first, window.last + 1)
         return np.ascontiguousarray(rows[:, span] * self._gate[span])
+
+    @property
+    def _continued(self) -> bool:
+        """Whether the source continues the escaped electrons (SEP 60)."""
+        return self._descriptor.continuation == "escaped_electrons"
+
+    def _escaped(
+        self, raw: _Native, rows: int
+    ) -> Float[np.ndarray, "n_rows n_samples"] | None:
+        """Return a result's escaped norm for a continued source, checked.
+
+        The provider's contract (SEP 60 section 5): per row and on the samples of the
+        current, the norm at the first sample less the norm inside the sphere beyond
+        which the total current treats the electrons as free, with that sphere's
+        radius. The array is returned unchanged; values within
+        :data:`ESCAPED_NORM_ROUNDING` outside ``[0, 1]`` are admitted and not
+        clipped, because the term is linear in them.
+
+        - Returns: the norm on the retained samples, or None for a held source.
+        - Raises ``BackendError`` when the provider reports no escaped norm or the
+          array or radius is malformed, non-finite or out of range.
+        """
+        if not self._continued:
+            return None
+        try:
+            if self._hacc is None and _kind(raw) == "sae.grid_response":
+                # The full SAE record: the norm lost from its box and that radius.
+                norm, radius = raw.outside, raw.plasma.radius
+            else:
+                norm, radius = raw.escaped_norm, raw.escaped_radius
+        except AttributeError as error:
+            raise BackendError(
+                "continuation='escaped_electrons' needs a provider that reports the "
+                "escaped norm with its currents; this one does not"
+            ) from error
+        if (
+            not isinstance(norm, np.ndarray)
+            or norm.dtype != np.dtype(np.float64)
+            or norm.shape != (rows, self._samples)
+            or not np.all(np.isfinite(norm))
+        ):
+            raise BackendError("TDSE escaped norm is malformed or non-finite")
+        low, high = float(np.min(norm)), float(np.max(norm))
+        if low < -ESCAPED_NORM_ROUNDING or high > 1 + ESCAPED_NORM_ROUNDING:
+            raise BackendError(
+                f"TDSE escaped norm spans [{low:.6g}, {high:.6g}], outside [0, 1] by "
+                f"more than {ESCAPED_NORM_ROUNDING:g}"
+            )
+        if (
+            isinstance(radius, bool)
+            or not isinstance(radius, float | np.floating)
+            or not math.isfinite(radius)
+            or radius <= 0
+        ):
+            raise BackendError("TDSE escape radius must be a positive length in m")
+        return norm
 
     def _pad(
         self, values: Float[np.ndarray, "n_rows n_samples"]
@@ -1710,7 +1801,11 @@ class _ProviderBinding:
         self._cached_fields.setflags(write=False)
         if archive is not None and evaluation is not None:
             try:
-                archive.finish_evaluation(evaluation, "returned")
+                archive.finish_evaluation(
+                    evaluation,
+                    "returned",
+                    continuation=self._continuation_record(fields, result),
+                )
             except TDSEArchiveError:
                 self._budget.release_reservation()
                 raise
@@ -1802,7 +1897,9 @@ class _ProviderBinding:
                 evaluation,
                 index,
                 raw,
-                record_serializer(self._descriptor.model, outputs),
+                record_serializer(
+                    self._descriptor.model, outputs, escaped=self._continued
+                ),
             )
         except TDSEArchiveError as error:
             return error
@@ -1956,6 +2053,11 @@ class _ProviderBinding:
             if bound is None
             else np.max(bound, axis=1),
         }
+        if self._continued:
+            # The bound at the window's last sample, beside the held norm (SEP 60).
+            # A continued source has the closure, so its bound is never absent.
+            assert bound is not None
+            record["neglected_current_bound_at_end"] = bound[:, -1]
         if self._hacc is not None:
             peaks = np.max(np.abs(raw.total_current), axis=1)
             maxima = None if bound is None else np.max(bound, axis=1)
@@ -2106,6 +2208,7 @@ class _ProviderBinding:
             raise BackendError("TDSE provider reported a failed atomic row")
         if total.shape != (chunk.rows, self._samples):
             raise BackendError("TDSE provider returned incorrect current extents")
+        escaped = self._escaped(raw, chunk.rows)
         # An SAE window admits tdse_native only, so its third-order products are
         # never padded: the dipole of tdse_shadow has no window. A TDCIS cubic
         # replacement's third-order current is padded as the other currents are.
@@ -2118,6 +2221,7 @@ class _ProviderBinding:
             shadow_orders=orders,
             third_order_current=None if third is None else self._pad(third),
             third_order_dipole=dipole,
+            escaped_norm=None if escaped is None else self._pad(escaped),
             monitors_json=_encoded(self._native_record(raw, chunk)),
             outcomes_json=_encoded(
                 [
@@ -2126,6 +2230,37 @@ class _ProviderBinding:
                 ]
             ),
         )
+
+    def _combined_norm(
+        self, results: list[TDSEResult]
+    ) -> Float[np.ndarray, "n_nodes n_to"] | None:
+        """Concatenate the chunks' escaped norms, for a continued source."""
+        if not self._continued:
+            return None
+        norms = [result.escaped_norm for result in results]
+        assert all(value is not None for value in norms)
+        return np.concatenate([value for value in norms if value is not None], axis=0)
+
+    def _continuation_record(
+        self, fields: Float[np.ndarray, "n_nodes n_to"], result: TDSEResult
+    ) -> dict[str, object] | None:
+        """Return an evaluation's per-node continuation record for the archive.
+
+        - Returns: :func:`solprop.translate.tdse_source.continuation_node_record`
+          with the provider's neglected-current bound at the window's last sample,
+          or None for a held source.
+        """
+        if not self._continued:
+            return None
+        assert result.escaped_norm is not None
+        record = continuation_node_record(fields, result.escaped_norm, self._descriptor)
+        chunks = json.loads(result.monitors_json)["chunks"]
+        record["neglected_current_bound_at_window_end"] = [
+            value
+            for chunk in chunks
+            for value in chunk["neglected_current_bound_at_end"]
+        ]
+        return record
 
     def _combine(self, results: list[TDSEResult], identity: str) -> TDSEResult:
         """Concatenate normalized chunks in the original radial row order."""
@@ -2152,6 +2287,7 @@ class _ProviderBinding:
             shadow_orders=results[0].shadow_orders,
             third_order_current=third,
             third_order_dipole=dipole,
+            escaped_norm=self._combined_norm(results),
             monitors_json=_encoded(
                 {"chunks": [json.loads(result.monitors_json) for result in results]}
             ),

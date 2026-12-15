@@ -146,8 +146,12 @@ def bindings(monkeypatch):
     return made
 
 
+_CONTINUED = TDSEAtomicWindow(40e-15, 5e-15, continuation="escaped_electrons")
+
 _SAE_GATES = pytest.mark.parametrize(
-    "window", [None, TDSEAtomicWindow(40e-15, 5e-15)], ids=["collar", "window"]
+    "window",
+    [None, TDSEAtomicWindow(40e-15, 5e-15), _CONTINUED],
+    ids=["collar", "window", "continued"],
 )
 
 
@@ -171,8 +175,27 @@ def test_sae_run_records_certificate_round_trips_and_resumes(
     record = execution["tdse_source"]
     assert record["gated"] is True
     assert record["steady_current_certificate"] <= STEADY_CURRENT_CERTIFICATE_LIMIT
-    edge = execution["tdse_last_evaluation"]["projection"]["edge"]
+    projection = execution["tdse_last_evaluation"]["projection"]
+    edge = projection["edge"]
     assert edge["steady_current_certificate"] == record["steady_current_certificate"]
+    # SEP 60: the configuration and the run record name the continuation, and a
+    # continued source's evaluation records the term and what it assumes.
+    continued = window is _CONTINUED
+    resolved = "escaped_electrons" if continued else "none"
+    assert record["continuation"] == resolved
+    lattice = descriptor["lattice"]
+    if window is None:
+        assert "continuation" not in lattice
+    else:
+        assert descriptor["response"]["atomic_window"]["continuation"] == resolved
+        assert (lattice["continuation"] is not None) is continued
+    assert ("continuation" in projection) is continued
+    if continued:
+        term = projection["continuation"]
+        assert term["bands"]["active"]["term_norm"] > 0
+        assert term["nodes"]["norm_at_window_end"] == [
+            pytest.approx(1e-2, rel=1e-3)
+        ] * len(term["nodes"]["norm_rise"])
     simulation.settings = dataclasses.replace(
         simulation.settings, tdse_execution=TDSEExecution(max_atomic_calls=1000)
     )
@@ -187,10 +210,12 @@ def test_sae_run_records_certificate_round_trips_and_resumes(
 
 
 def test_a_run_refuses_to_resume_under_another_gate(bindings, tmp_path):
-    # The gate is part of the source: the grid collar and a window are different runs.
+    # The gate is part of the source: the grid collar and a window are different runs,
+    # and so are a window's held and continued sources (SEP 60).
     window = TDSEAtomicWindow(40e-15, 5e-15)
-    for written, other in ((None, window), (window, None)):
-        path = tmp_path / f"{'collar' if written is None else 'window'}.h5"
+    pairs = ((None, window), (window, None), (window, _CONTINUED), (_CONTINUED, window))
+    for index, (written, other) in enumerate(pairs):
+        path = tmp_path / f"{index}.h5"
         with pytest.raises(ResponseBudgetError):
             _sae(written, limit=8).run(path, progress="none")
         with pytest.raises(OutputError):

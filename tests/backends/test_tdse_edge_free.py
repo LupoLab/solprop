@@ -685,4 +685,4 @@ def test_a_cubic_closure_records_an_ungated_source_and_no_certificate():
 
     case = make_case(kerr_model="optmat_cubic")
     assert not case.descriptor.gated
-    assert source_record(case.problem) == {"gated": False}
+    assert source_record(case.problem) == {"gated": False, "continuation": "none"}

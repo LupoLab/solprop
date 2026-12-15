@@ -43,6 +43,7 @@ __all__ = [
     "STEADY_CURRENT_CERTIFICATE_LIMIT",
     "TDSE_UNAVAILABLE_STATISTICS",
     "admit_tdse",
+    "continuation_node_record",
     "current_numerator",
     "steady_current_certificate",
 ]
@@ -324,3 +325,68 @@ def _steady_current_certificate(
     denominator = float(np.linalg.norm(spectrum))
     assert denominator > 0.0
     return float(np.linalg.norm(corrected)) / denominator
+
+
+def _per_node(
+    numerator: Float[np.ndarray, " n_nodes"], denominator: Float[np.ndarray, " n_nodes"]
+) -> list[float | None]:
+    """Return each node's ratio, None where its denominator is not positive."""
+    return [
+        float(above / below) if below > 0 else None
+        for above, below in zip(numerator, denominator, strict=True)
+    ]
+
+
+def continuation_node_record(
+    fields: Float[np.ndarray, "n_nodes n_to"],
+    escaped_norm: Float[np.ndarray, "n_nodes n_to"],
+    descriptor: TDSEDescriptor,
+) -> dict[str, object]:
+    r"""Record, per node, what a continued source assumes (SEP 60 section 4.5).
+
+    With ``o_+`` the end of the window's plateau and ``t_w`` its last sample:
+
+    * ``norm_at_window_end``: ``n(t_w)``, the held coefficient;
+    * ``norm_rise``: ``D_1 = [n(t_w) - n(o_+)] / n(t_w)``, the share of the norm that
+      arrived through the trailing taper, None where ``n(t_w)`` is not positive;
+    * ``late_field_peak``: ``D_2``, the largest ``|E_d|`` after ``o_+`` over the
+      largest on the plateau;
+    * ``late_field_energy``: ``D_3``, the share of ``sum E_d^2`` after ``t_w``.
+
+    Parameters
+    ----------
+    fields : numpy.ndarray
+        The fields in V/m that drove the atom, before the window's gate, on the
+        full lattice.
+    escaped_norm : numpy.ndarray
+        The provider's escaped norm on the full lattice, as
+        :class:`solprop.translate.tdse.TDSEResult` holds it.
+    descriptor : TDSEDescriptor
+        A descriptor with an atomic window.
+
+    Returns
+    -------
+    dict
+        The four lists, each of length ``n_nodes`` and JSON-compatible; a ratio is
+        None where its denominator is zero.
+    """
+    window = descriptor.atomic_window
+    assert window is not None
+    times = lattice_times(descriptor.samples, descriptor.spacing)
+    _, one_low, one_high, _ = window.gate
+    plateau = (times >= one_low) & (times <= one_high)
+    plateau_end = int(np.flatnonzero(plateau)[-1])
+    at_end = escaped_norm[:, window.last]
+    size = np.abs(fields)
+    energy = fields * fields
+    return {
+        "norm_at_window_end": [float(value) for value in at_end],
+        "norm_rise": _per_node(at_end - escaped_norm[:, plateau_end], at_end),
+        "late_field_peak": _per_node(
+            np.max(size[:, plateau_end + 1 :], axis=-1, initial=0.0),
+            np.max(size[:, plateau], axis=-1),
+        ),
+        "late_field_energy": _per_node(
+            np.sum(energy[:, window.last + 1 :], axis=-1), np.sum(energy, axis=-1)
+        ),
+    }

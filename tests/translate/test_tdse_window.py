@@ -212,7 +212,9 @@ def test_continuation_weight_completes_the_squared_gate(duration, taper):
     # Its rounding bound covers the samples after the plateau and no others.
     bound = descriptor.continuation_weight_error()
     assert bound is not None and not bound.flags.writeable
-    late = times > descriptor.atomic_window.gate[2]
+    window = descriptor.atomic_window
+    assert window is not None
+    late = times > window.gate[2]
     assert np.all(bound[late] == CONTINUATION_WEIGHT_ERROR)
     assert np.all(bound[~late] == 0) and np.all(weight[~late] == 0)
 
