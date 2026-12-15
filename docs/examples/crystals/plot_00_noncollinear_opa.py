@@ -52,7 +52,7 @@ term and the route models no multiphoton absorption; at 100 GW/cm² neither woul
 negligible in a real crystal. The signal's own second harmonic, phase-matched inside
 the gain band in this geometry (below), lies outside the grid's band.
 
-The two runs take six to seven minutes on the native backend, which the settings choose
+The two runs take five to seven minutes on the native backend, which the settings choose
 by default (on an 18-core arm64 CPU). The reference backend runs them too, with
 ``backend="numpy_ref"`` added to ``settings`` below; its step on this grid took about
 8.5 times as long, so expect about 45 minutes (an estimate from that step time; the
