@@ -29,6 +29,8 @@ from backends import crystal_low_storage_faults as faults
 from backends import crystal_low_storage_rows as low_storage
 from backends import crystal_remaining_rows, crystal_rows
 from backends import crystal_statistics_rows as statistics_rows
+from backends import test_crystal_remaining_reference as remaining_premises
+from backends import test_crystal_statistics_reference as statistics_premises
 from backends.crystal_cases import COLLAR_CARTESIAN, VARIANT_CARTESIAN, with_node_rate
 from parity_ladder import DETECTION, Built, Row
 from solprop.backends.low_storage import table_steps
@@ -227,6 +229,134 @@ def test_the_off_mask_twin_has_a_share_off_the_mask():
         )
 
 
+LINE_TWIN = "crystal low-storage line driver statistics"
+REMAINING_TWIN = "crystal low-storage line driver remaining statistics"
+OFF_MASK_TWIN = "crystal low-storage off-mask line mask statistics"
+
+STATISTIC_PREMISES = (
+    (statistics_premises, "test_the_branch_energies_differ", LINE_TWIN),
+    (
+        statistics_premises,
+        "test_the_two_boxes_spectra_differ_on_a_tilted_row",
+        LINE_TWIN,
+    ),
+    (statistics_premises, "test_the_margin_shares_clear_their_bound", LINE_TWIN),
+    (statistics_premises, "test_the_zero_and_nyquist_bins_are_off_the_band", LINE_TWIN),
+    (statistics_premises, "test_the_monitor_power_s_time_sum_is_the_energy", LINE_TWIN),
+    (statistics_premises, "test_the_account_s_channels_are_claimed_or_zero", LINE_TWIN),
+    (
+        statistics_premises,
+        "test_a_perturbation_aligned_at_the_peak_moves_the_flux_within_its_bound",
+        LINE_TWIN,
+    ),
+    (
+        statistics_premises,
+        "test_an_in_stage_absorber_s_power_is_at_most_its_rate_times_the_energy",
+        LINE_TWIN,
+    ),
+    (
+        statistics_premises,
+        "test_a_window_s_upper_edge_is_a_bin_that_holds_content",
+        None,
+    ),
+    (
+        statistics_premises,
+        "test_a_box_s_upper_edge_is_a_stored_q_that_holds_content",
+        None,
+    ),
+    (
+        remaining_premises,
+        "test_the_reference_is_the_written_out_formulas",
+        REMAINING_TWIN,
+    ),
+    (remaining_premises, "test_no_peak_is_a_tie", REMAINING_TWIN),
+    (remaining_premises, "test_on_a_line_the_peak_is_on_the_axis", REMAINING_TWIN),
+    (
+        remaining_premises,
+        "test_peak_power_total_is_not_the_analytic_flux_on_a_plane",
+        REMAINING_TWIN,
+    ),
+    (remaining_premises, "test_a_window_edge_is_a_bin", REMAINING_TWIN),
+    (
+        remaining_premises,
+        "test_each_mask_ratio_is_held_to_its_own_bound",
+        REMAINING_TWIN,
+    ),
+    (
+        remaining_premises,
+        "test_only_the_off_mask_row_has_a_share_off_the_mask",
+        REMAINING_TWIN,
+    ),
+    (
+        remaining_premises,
+        "test_the_reference_is_the_written_out_formulas",
+        OFF_MASK_TWIN,
+    ),
+    (
+        remaining_premises,
+        "test_each_mask_ratio_is_held_to_its_own_bound",
+        OFF_MASK_TWIN,
+    ),
+    (
+        remaining_premises,
+        "test_only_the_off_mask_row_has_a_share_off_the_mask",
+        OFF_MASK_TWIN,
+    ),
+)
+"""Each statistic's own premise on the Runge-Kutta rows the twins are of, by the
+Runge-Kutta tests' own checks, and the twin it is asserted on (``None``: a check
+that walks the statistics rows, run over the line twin alone). The monitor's
+guards are a split absorber's premise, which no twin has."""
+
+
+@pytest.fixture
+def as_twins(monkeypatch):
+    """Let the Runge-Kutta premise checks read the twins.
+
+    ``crystal_statistics_rows.case_of`` reads a twin's variant
+    (:func:`case_of_twin`); the remaining checks' rows and their off-mask row id
+    take the twins; the checks that walk the statistics rows walk the line twin.
+    Each is restored after the test.
+    """
+    runge_kutta_case_of = statistics_rows.case_of
+
+    def case_of(row: Row):
+        if row in TWINS[:2]:
+            return low_storage.case_of_twin(row)
+        return runge_kutta_case_of(row)
+
+    monkeypatch.setattr(statistics_rows, "case_of", case_of)
+    monkeypatch.setattr(statistics_premises, "STATISTICS_ROWS", (BY_ID[LINE_TWIN],))
+    for row_id in (REMAINING_TWIN, OFF_MASK_TWIN):
+        monkeypatch.setitem(remaining_premises.ROWS, row_id, BY_ID[row_id])
+    monkeypatch.setattr(remaining_premises, "OFF_MASK", OFF_MASK_TWIN)
+
+
+@pytest.mark.medium
+@pytest.mark.parametrize(
+    ("module", "check", "twin"),
+    [
+        pytest.param(module, check, twin, id=f"{check} {twin or LINE_TWIN}")
+        for module, check, twin in STATISTIC_PREMISES
+    ],
+)
+@pytest.mark.usefixtures("as_twins")
+def test_each_statistic_s_premise_holds_on_its_twin(module, check, twin):
+    """The Runge-Kutta statistics rows' premises hold on the low-storage twins: the
+    branch energies and the boxes differ, the margin shares and the account's
+    channels clear their bounds, the monitor power sums to the energy, the zero and
+    Nyquist bins are off the band, no peak is a tie and the line's is on the axis,
+    the window and box edges are bins that hold content, each mask ratio is held to
+    its own bound, and the reference is the written-out formulas."""
+    function = getattr(module, check)
+    if twin is None:
+        function()
+    elif module is statistics_premises:
+        function(BY_ID[twin])
+    else:
+        function(twin)
+
+
 def test_the_two_run_schedule_keys_two_tables_with_a_plane_at_the_change():
     """The schedule's steps are ``h`` and then ``h / 2``, keyed as two runs, and the
     run rung saves a plane where the second begins: a table built once and never
@@ -298,7 +428,10 @@ WRITTEN_OUT = (
     ("crystal low-storage cartesian 9x12 n_to/n_t 2 chi2+kerr", ("one_step", "steps")),
     ("crystal low-storage line n_to/n_t 2 chi2 Re D", ("one_step", "steps")),
     ("crystal low-storage line n_to/n_t 2 chi2+kerr two runs", ("steps",)),
-    ("crystal low-storage line n_to/n_t 2 temporal in-stage", ("steps", "run")),
+    (
+        "crystal low-storage line n_to/n_t 2 temporal in-stage",
+        ("one_step", "steps", "run"),
+    ),
     ("crystal low-storage line n_to/n_t 2 temporal split", ("steps", "run")),
     ("crystal low-storage line n_to/n_t 2 collar", ("steps", "run")),
     ("crystal low-storage line n_to/n_t 2 collar + temporal split", ("steps", "run")),
@@ -306,6 +439,17 @@ WRITTEN_OUT = (
 )
 """Each row the written-out march is compared on, and its rungs: the field after one
 step or the schedule's, the account (``absorbed_energy``) at the run's planes."""
+
+WRITTEN_OUT_MEDIUM = frozenset(
+    {
+        "crystal low-storage line n_to/n_t 2 temporal in-stage",
+        "crystal low-storage line n_to/n_t 2 temporal split",
+        "crystal low-storage line n_to/n_t 2 collar",
+        "crystal low-storage line n_to/n_t 2 collar + temporal split",
+    }
+)
+"""The line rows whose comparison, with the account at the run's planes, is near a
+second (``--durations``), past the fast tier's budget."""
 
 
 def test_the_written_out_rows_are_low_storage_rows():
@@ -322,7 +466,9 @@ def test_the_written_out_rows_are_low_storage_rows():
             row_id,
             rungs,
             id=row_id,
-            marks=[pytest.mark.medium] if BY_ID[row_id].medium else [],
+            marks=[pytest.mark.medium]
+            if BY_ID[row_id].medium or row_id in WRITTEN_OUT_MEDIUM
+            else [],
         )
         for row_id, rungs in WRITTEN_OUT
     ],
