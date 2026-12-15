@@ -10,7 +10,9 @@ native backend unless asked otherwise (SEP 38). The ``tracking`` set is what
 ``python -m benchmarks track`` times by default; every other case runs only when named.
 The ``sep47`` set is SEP 47 section 7.2's matrix of short windows: each case holds the
 events it measures (periodic rows, snapshots, repeated inputs, saved or field-free
-planes, a wide coupled flow) and finishes in seconds.
+planes, a wide coupled flow) and finishes in seconds. The ``sep8`` set is SEP 8
+section 6.8's crystal route on ten fixed steps; no test builds one of its cases at its
+declared size.
 """
 
 from __future__ import annotations
@@ -21,6 +23,9 @@ from benchmarks.records import Record, SuiteError, identity
 
 __all__ = [
     "CASES",
+    "CRYSTAL_LENGTH",
+    "CRYSTAL_MARCHES",
+    "CRYSTAL_VARIANTS",
     "SEED",
     "SETS",
     "STEPPERS",
@@ -41,6 +46,7 @@ SETS = (
     "sep55",
     "sep57",
     "general-envelope",
+    "sep8",
 )
 TRACKING = "tracking"
 STEPPERS = ("default", "multistep", "multistep-interaction", "rk")
@@ -831,6 +837,63 @@ _SEP55_TWINS = tuple(
     for twin, sizes in _TWIN_SIZES[case.name].items()
 )
 
+# SEP 8 section 6.8: the crystal route on ten equal steps over 0.1 mm, a line of 256
+# nodes and a 64 x 64 plane of the same spacing, each under the embedded Runge-Kutta
+# march and the low-storage one (the march in the name: the case sets its integrator).
+# bare: no absorber, no monitor, energy alone; default: the driver's defaults; planes:
+# default with a plane at every step; all: every statistic of the route and a
+# mask_warning level, a plane at every step. The envelope grid's row is the
+# reference's alone: native builds no envelope grid. The builder fixes the medium, the
+# launch and the schedule (benchmarks.builders.crystal_inputs).
+CRYSTAL_LENGTH = 1e-4
+"""The crystal cases' length, m: ten equal steps of 10 um."""
+CRYSTAL_VARIANTS = ("bare", "default", "planes", "all")
+CRYSTAL_MARCHES = ("rk", "ls")
+_CRYSTAL_SHAPES = {"line": (256, 4096, 8192), "cart": (64, 64, 2048, 4096)}
+_CRYSTAL_HOLDS = {
+    "bare": "no absorber, no monitor, energy alone, planes at the ends",
+    "default": "the driver's defaults, planes at the ends",
+    "planes": "the driver's defaults, a plane at every step",
+    "all": "every crystal statistic and a mask_warning level, a plane at every step",
+}
+_CRYSTAL_MARCH_NAMES = {"rk": "RungeKutta()", "ls": "LowStorageRungeKutta()"}
+_SEP8 = (
+    *(
+        Case(
+            f"crystal_{kind}_{variant}_{march}",
+            1,
+            ("sep8",),
+            "from_crystal",
+            "crystal",
+            CRYSTAL_LENGTH,
+            shape,
+            f"SEP 8 section 6.8: {'line' if kind == 'line' else 'Cartesian plane'}, "
+            f"ten fixed steps under {_CRYSTAL_MARCH_NAMES[march]}; "
+            f"{_CRYSTAL_HOLDS[variant]}",
+            planes=1 if variant in ("bare", "default") else 10,
+            fields="planes",
+            own_integrator=True,
+        )
+        for kind, shape in _CRYSTAL_SHAPES.items()
+        for variant in CRYSTAL_VARIANTS
+        for march in CRYSTAL_MARCHES
+    ),
+    Case(
+        "crystal_line_envelope_rk",
+        1,
+        ("sep8",),
+        "from_crystal",
+        "crystal",
+        CRYSTAL_LENGTH,
+        (256, 2048, 4096),
+        "SEP 8 section 6.8: the line's default case on an envelope grid, ten fixed "
+        "steps under RungeKutta(); numpy_ref only",
+        planes=1,
+        fields="planes",
+        own_integrator=True,
+    ),
+)
+
 CASES = {
     case.name: case
     for case in (
@@ -843,6 +906,7 @@ CASES = {
         *_SEP55,
         *_SEP57,
         *_SEP55_TWINS,
+        *_SEP8,
     )
 }
 CASES["smoke"] = Case(

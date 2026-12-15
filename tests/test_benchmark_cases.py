@@ -4,25 +4,74 @@
 
 """Check the benchmark cases' definitions without timing them (SEP 38)."""
 
+import dataclasses
 import math
 import warnings
 
 import numpy as np
 import pytest
-from benchmarks.builders import build, capillary, gnlse, spatial_grids
+from benchmarks import builders
+from benchmarks.builders import (
+    build,
+    capillary,
+    crystal,
+    crystal_boundaries,
+    crystal_inputs,
+    gnlse,
+    spatial_grids,
+)
 from benchmarks.index_profiles import guide_grids
 from benchmarks.records import SuiteError
-from benchmarks.registry import CASES, SEED, STEPPERS, select
+from benchmarks.registry import (
+    CASES,
+    CRYSTAL_LENGTH,
+    CRYSTAL_VARIANTS,
+    SEED,
+    STEPPERS,
+    select,
+)
 
+from solprop.driver import Simulation
 from solprop.driver.defaults import CAPILLARY_RTOL, DEFAULT_RTOL
 from solprop.exceptions import MaterialRangeWarning, SolpropWarning
 from solprop.nonlinear.responses import PlasmaResponse
 from solprop.pulses import SechPulse
+from solprop.stats.catalogue import CRYSTAL_STATISTICS
 from solprop.stepper import LowStorageRungeKutta, Multistep, RungeKutta
 
 
 def configuration(name, stepper="default", fraction=1.0):
     return CASES[name].configuration(stepper, 1, "numpy_ref", fraction)
+
+
+CRYSTAL_CASES = tuple(name for name, case in CASES.items() if case.builder == "crystal")
+"""Every registered crystal case (SEP 8 section 6.8)."""
+
+SMALL_COPY = (9, 65)
+"""The crystal cases' small copy: nine nodes (3 x 3 on the plane) and 65 bins."""
+
+_FROM_CRYSTAL = Simulation.__dict__["from_crystal"].__func__
+
+
+@pytest.fixture(autouse=True)
+def _no_large_crystal(monkeypatch):
+    """Fail any test of this file that would build a crystal larger than a small copy.
+
+    ``Simulation.from_crystal`` builds the branch tables at construction, so a
+    registered crystal case is never built here: a construction of more than
+    :data:`SMALL_COPY`'s nodes or bins fails before anything is built.
+    """
+
+    def guarded(cls, grid, space, *args, **keywords):
+        nodes, bins = SMALL_COPY
+        if space.n_columns > nodes or grid.n_omega > bins:
+            pytest.fail(
+                f"a test built a crystal of {space.n_columns} nodes x {grid.n_omega} "
+                f"bins, beyond the small copy's {nodes} x {bins}"
+            )
+        return _FROM_CRYSTAL(cls, grid, space, *args, **keywords)
+
+    monkeypatch.setattr(Simulation, "from_crystal", classmethod(guarded))
 
 
 @pytest.mark.parametrize(
@@ -157,7 +206,11 @@ def _solved(name):
 @pytest.mark.parametrize("name", [name for name in CASES if not _solved(name)])
 def test_declared_dimensions_follow_the_builders(name):
     case = CASES[name]
-    if case.builder in ("kerr", "spatial") and name != "planar":
+    if case.builder == "crystal":
+        # The inputs alone: construction builds the branch tables at the case's size.
+        grid, space, *_ = crystal_inputs(name)
+        columns, modes = space.n_columns, None
+    elif case.builder in ("kerr", "spatial") and name != "planar":
         grid, space = spatial_grids(name)
         columns, modes = space.n_columns, None
     elif case.builder == "guide":
@@ -341,3 +394,222 @@ def test_the_benchmark_node_budget_reaches_the_timed_backend(monkeypatch):
     with pytest.raises(BuiltError):
         measure(configuration("radial_filament_256"), 1, None)
     assert [one.node_budget for one in seen] == [2**24]
+
+
+# -- SEP 8 section 6.8: the crystal cases ------------------------------------------
+
+
+def test_no_test_builds_a_registered_crystal_case(monkeypatch):
+    """The file's parametrised builds read a crystal case's inputs, never construct it.
+
+    Every registered crystal case through ``test_declared_dimensions_follow_the_
+    builders`` with spies on ``builders.crystal`` and on ``Simulation.from_crystal``:
+    neither is called. And the file's guard refuses a registered case's construction
+    before anything is built, so a later test that built one would fail."""
+    calls = []
+
+    def spy(*args, **keywords):
+        calls.append((args, keywords))
+        raise AssertionError("a crystal case was constructed")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(builders, "crystal", spy)
+        patched.setattr(Simulation, "from_crystal", classmethod(spy))
+        for name in CRYSTAL_CASES:
+            test_declared_dimensions_follow_the_builders(name)
+    assert calls == []
+    with pytest.raises(pytest.fail.Exception, match="beyond the small copy"):
+        crystal("crystal_line_bare_rk", backend="numpy_ref")
+
+
+def test_the_crystal_cases_are_in_no_tracking_plan():
+    """Seventeen cases in a set of their own, out of the default selection; ``--all``
+    selects them, which is why no larger crystal case is registered."""
+    assert [case.name for case in select(sets=("sep8",))] == [
+        *(
+            f"crystal_{kind}_{variant}_{march}"
+            for kind in ("line", "cart")
+            for variant in ("bare", "default", "planes", "all")
+            for march in ("rk", "ls")
+        ),
+        "crystal_line_envelope_rk",
+    ]
+    assert len(CRYSTAL_CASES) == 17
+    assert not any(case.builder == "crystal" for case in select())
+    assert set(CRYSTAL_CASES) <= {case.name for case in select(all_cases=True)}
+    for name in CRYSTAL_CASES:
+        case = CASES[name]
+        assert case.sets == ("sep8",)
+        assert case.own_integrator and case.step is None
+        assert case.steppers == ("default",)
+    assert CASES["crystal_line_bare_rk"].dimensions == (256, 4096, 8192)
+    assert CASES["crystal_cart_bare_rk"].dimensions == (64, 64, 2048, 4096)
+
+
+@pytest.mark.parametrize("name", CRYSTAL_CASES)
+def test_every_crystal_case_takes_ten_steps(name):
+    """Ten equal steps over the case's length, the march its name says, the
+    propagators as a user gets them, the planes and fields its definition declares."""
+    case = CASES[name]
+    grid, space, _, _, settings = crystal_inputs(name)
+    schedule = settings.schedule
+    assert schedule is not None
+    assert len(schedule.steps) == 10
+    np.testing.assert_allclose(schedule.steps, CRYSTAL_LENGTH / 10, rtol=1e-12)
+    assert schedule.edges[-1] == pytest.approx(CRYSTAL_LENGTH, rel=1e-15)
+    assert grid.length == case.length == CRYSTAL_LENGTH
+    march = LowStorageRungeKutta if name.endswith("_ls") else RungeKutta
+    assert type(settings.integrator) is march
+    assert settings.propagator_mode == "auto"
+    planes = np.asarray(settings.save_planes)
+    assert planes.shape == (case.planes,)
+    assert planes[-1] == CRYSTAL_LENGTH
+    assert settings.fields == case.fields == "planes"
+    assert tuple(settings.field_planes) == (case.planes,)
+    envelope = name == "crystal_line_envelope_rk"
+    assert settings.backend == ("numpy_ref" if envelope else "native")
+    assert type(grid).__name__ == ("EnvelopeGrid" if envelope else "FieldGrid")
+    assert space.n_columns == (256 if "_line_" in name else 64 * 64)
+
+
+def _value(item):
+    """A comparable form of a setting: dataclasses and arrays by their contents."""
+    if dataclasses.is_dataclass(item) and not isinstance(item, type):
+        return (
+            type(item).__name__,
+            tuple(
+                (field.name, _value(getattr(item, field.name)))
+                for field in dataclasses.fields(item)
+            ),
+        )
+    if isinstance(item, np.ndarray | list | tuple):
+        array = np.asarray(item)
+        if array.dtype != object:
+            return (array.shape, tuple(array.ravel().tolist()))
+        return tuple(_value(one) for one in item)
+    return item
+
+
+def _differences(first, second):
+    """The settings fields and the boundary keywords two crystal cases differ in."""
+    (*_, one), (*_, two) = crystal_inputs(first), crystal_inputs(second)
+    fields = {
+        field.name
+        for field in dataclasses.fields(one)
+        if _value(getattr(one, field.name)) != _value(getattr(two, field.name))
+    }
+    left, right = crystal_boundaries(first), crystal_boundaries(second)
+    keywords = {key for key in left if _value(left[key]) != _value(right[key])}
+    return fields, keywords
+
+
+@pytest.mark.parametrize("kind", ["line", "cart"])
+@pytest.mark.parametrize("march", ["rk", "ls"])
+def test_the_crystal_cases_differ_only_in_what_their_names_say(kind, march):
+    """bare, default, planes, all: each differs from the next in its declared fields
+    and nothing else; the two marches in the integrator alone; the envelope case from
+    the line's default case in its grid alone."""
+    names = [f"crystal_{kind}_{variant}_{march}" for variant in CRYSTAL_VARIANTS]
+    bare, default, planes, every = names
+    assert _differences(bare, default) == (
+        {"stats"},
+        {"absorber", "spatial_absorber", "boundary_check"},
+    )
+    assert _differences(default, planes) == ({"save_planes", "field_planes"}, set())
+    assert _differences(planes, every) == ({"stats"}, {"mask_warning"})
+    other = "ls" if march == "rk" else "rk"
+    for name in names:
+        assert _differences(name, name.replace(f"_{march}", f"_{other}")) == (
+            {"integrator"},
+            set(),
+        )
+    # What each variant holds.
+    alone, twenty = crystal_inputs(bare)[-1].stats, crystal_inputs(every)[-1].stats
+    assert alone is not None and alone.names == ("energy",)
+    assert crystal_inputs(default)[-1].stats is None  # the route's defaults, at build
+    assert twenty is not None and set(twenty.names) == CRYSTAL_STATISTICS
+    keywords = crystal_boundaries(bare)
+    assert keywords["absorber"] is False and keywords["boundary_check"] is None
+    assert crystal_boundaries(default)["absorber"] is None
+    assert crystal_boundaries(every)["mask_warning"] == builders.CRYSTAL_MASK_WARNING
+    if (kind, march) == ("line", "rk"):
+        envelope = "crystal_line_envelope_rk"
+        assert _differences(envelope, default) == ({"backend"}, set())
+        assert type(crystal_inputs(envelope)[0]) is not type(crystal_inputs(default)[0])
+
+
+def test_a_shortened_crystal_window_is_refused(monkeypatch):
+    """A crystal case runs whole (no ``ab --length``): refused before it is built.
+    The whole length builds the case for the backend the configuration names."""
+    seen = []
+    monkeypatch.setattr(
+        builders, "crystal", lambda name, **keywords: seen.append((name, keywords))
+    )
+    for name in CRYSTAL_CASES:
+        with pytest.raises(SuiteError, match="run it whole"):
+            build(configuration(name, fraction=0.5))
+    assert seen == []
+    build(configuration("crystal_cart_all_ls"))
+    build(CASES["crystal_line_bare_rk"].configuration("default", 1, "native"))
+    assert seen == [
+        ("crystal_cart_all_ls", {"backend": "numpy_ref"}),
+        ("crystal_line_bare_rk", {"backend": "native"}),
+    ]
+
+
+def test_the_crystal_builder_refuses_what_it_cannot_build():
+    """Native for the envelope case (native builds no envelope grid), a bin count
+    that is not one more than a power of two, a plane whose nodes are not a square,
+    and a case that is not a crystal's."""
+    with pytest.raises(SuiteError, match="numpy_ref only"):
+        crystal_inputs("crystal_line_envelope_rk", backend="native")
+    with pytest.raises(SuiteError, match=r"2\*\*k \+ 1"):
+        crystal_inputs("crystal_line_bare_rk", (9, 64))
+    with pytest.raises(SuiteError, match="a square"):
+        crystal_inputs("crystal_cart_bare_rk", (8, 65))
+    with pytest.raises(SuiteError, match="not implemented"):
+        crystal_inputs("rdw")
+    grid, space, *_ = crystal_inputs("crystal_cart_bare_rk", SMALL_COPY)
+    assert (space.n_columns, grid.n_omega) == SMALL_COPY
+
+
+def test_a_crystal_case_s_node_chunk_reaches_the_execution_options():
+    """``node_chunk`` forces the backend's chunk through the options a run's backend is
+    prepared with; without it the settings are the driver's own and the plan is the
+    backend's."""
+    from solprop.backends.node_chunk import plan_node_chunk  # noqa: PLC0415
+    from solprop.driver import SimulationSettings  # noqa: PLC0415
+
+    assert type(crystal_inputs("crystal_line_bare_rk")[-1]) is SimulationSettings
+    chunked = crystal("crystal_line_bare_rk", SMALL_COPY, 2, backend="numpy_ref")
+    options = chunked.settings.execution_options()
+    assert options.node_chunk == 2
+    plan = plan_node_chunk(chunked.translate(), options)
+    assert (plan.chunk, plan.source) == (2, "forced")
+    assert crystal_inputs("crystal_line_bare_rk")[-1].execution_options() == (
+        dataclasses.replace(options, node_chunk=None)
+    )
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("name", CRYSTAL_CASES)
+@pytest.mark.filterwarnings("ignore:the temporal collar removed:Warning")
+def test_a_small_copy_of_each_crystal_case_runs(name):
+    """The case at nine nodes and 65 bins runs its ten steps on the reference.
+
+    The copy's window is too short for the case's pulse: it launches an eighth of the
+    window and its collar removes up to 2e-4 of the energy (measured), which warns.
+
+    Slow: it propagates a copy of a registered benchmark case (testing.md)."""
+    case = CASES[name]
+    simulation = crystal(name, SMALL_COPY, backend="numpy_ref")
+    output = simulation.run()
+    accepted = np.asarray(output["step_history/accepted"], dtype=bool)
+    assert int(accepted.sum()) == 10
+    assert not np.any(~accepted)
+    assert output.n_saved == case.planes + 1
+    assert np.all(np.isfinite(np.asarray(output["stats/energy"])))
+    if "_all_" in name:
+        assert set(output.stat_names) == CRYSTAL_STATISTICS
+    elif "_bare_" in name:
+        assert list(output.stat_names) == ["energy"]

@@ -43,8 +43,9 @@ selection it is the tracking set:
 
 The definitions are in `benchmarks/registry.py` and `benchmarks/builders.py`. Every
 other registered case (the remaining modal, free-space and advanced-guide cases, and
-the backend exercises, and the `sep47` set of short windows for
-[SEP 47's matrix](#sep-47s-matrix-and-the-structural-counters)) runs when named with `--case`, `--set` or `--all`;
+the backend exercises, the `sep47` set of short windows for
+[SEP 47's matrix](#sep-47s-matrix-and-the-structural-counters), and the `sep8` set of
+[crystal cases](#sep-8s-crystal-cases)) runs when named with `--case`, `--set` or `--all`;
 none is in the default selection. A case whose definition changes keeps its name and raises its
 revision, and the history compares rows only within one revision.
 
@@ -368,3 +369,47 @@ warms up with one whole untimed repetition. `scan_local` watches each point's ru
 count its steps. Where a repetition keeps no final field (field-free planes, a scan), finiteness is read from
 its last plane's statistics and the repeat difference is not defined; `track` treats
 either gap as unchecked, never as consistent.
+
+## SEP 8's crystal cases
+
+`--set sep8` selects SEP 8 section 6.8's cases for the crystal route
+(`Simulation.from_crystal`): seventeen complete runs of ten equal fixed steps over
+0.1 mm, each case setting its own integrator, so it admits the `default` stepper only.
+
+| Case | Grid | Holds |
+|---|---|---|
+| `crystal_line_bare_{rk,ls}` | line, 256 nodes × 2049 bins | no absorber, no boundary monitor, `energy` alone, planes at the launch and the end |
+| `crystal_line_default_{rk,ls}` | the same | the driver's defaults (temporal absorber, the route's default statistics, the monitor), planes at the launch and the end |
+| `crystal_line_planes_{rk,ls}` | the same | as `default`, with a plane after every step |
+| `crystal_line_all_{rk,ls}` | the same | every statistic of the route and a `mask_warning` level, a plane after every step |
+| `crystal_cart_{bare,default,planes,all}_{rk,ls}` | Cartesian, 64 × 64 nodes × 1025 bins | as the line's |
+| `crystal_line_envelope_rk` | line, 256 nodes, envelope grid of 2048 samples | the line's `default` case on an envelope grid; `numpy_ref` only |
+
+`_rk` runs `RungeKutta()` and `_ls` `LowStorageRungeKutta()`, both with
+`propagator_mode="auto"`: on a host the low-storage march tabulates its propagators,
+on a device it forms them in its pass. The builder (`benchmarks.builders.crystal`)
+fixes the rest: a uniaxial crystal of constant indices (1.66 and 1.55) with a
+Kleinman-symmetric χ⁽²⁾ tensor of order 1 pm/V, cut at 0.4 rad from its optic axis; a
+field grid over 0.5 to 2 µm about 1030 nm; nodes 9.375 µm apart; a 29.4 fs pulse in a
+75 µm beam on each branch, 1 mJ/m on the line and 0.1 µJ on the plane. Every case
+keeps the last plane's field only. At the step of 10 µm the low-storage march's
+stiffness indicator stays below 0.1 (measured on smaller copies of the cases).
+
+Each case is built whole for the backend `--backend` names; `ab --length` is refused,
+since construction builds the branch tables for the whole length. The envelope case
+is refused on native, which builds no envelope grid, so the set runs on native without
+it and the envelope case alone on the reference:
+
+```sh
+uv run python -m benchmarks track --set sep8 --threads 1,production --production 16 \
+    --timeout 14400
+uv run python -m benchmarks track --case crystal_line_envelope_rk --backend numpy_ref
+```
+
+`benchmarks.builders.crystal_inputs(name, size, node_chunk)` returns a case's grids,
+medium, launch and settings without building a table. `size=(nodes, bins)` builds a
+copy at another size (the plane's nodes a square; the bins one more than a power of
+two), with a launch budget for the few nodes of a small copy, and `node_chunk` forces
+the backend's node chunk through the execution options, for a measurement's sweep.
+The registered sizes are never built by a test: `tests/test_benchmark_cases.py` reads
+their inputs, and its small copies have nine nodes and 65 bins.

@@ -13,15 +13,20 @@ no warning filter hides model warnings.
 from __future__ import annotations
 
 import dataclasses
+import functools
+import math
 import os
 from typing import TYPE_CHECKING, Any
 
 from benchmarks.records import Record, SuiteError
-from benchmarks.registry import CASES, SEED
+from benchmarks.registry import CASES, CRYSTAL_LENGTH, SEED
 
 __all__ = [
     "build",
     "capillary",
+    "crystal",
+    "crystal_boundaries",
+    "crystal_inputs",
     "gnlse",
     "integrator",
     "kerr",
@@ -32,6 +37,8 @@ __all__ = [
 ]
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from solprop.driver import Simulation, SimulationSettings
     from solprop.grid import EnvelopeGrid, FieldGrid, FreeGrid, LineGrid, RadialGrid
     from solprop.stepper import Multistep, RungeKutta
@@ -537,6 +544,421 @@ def smoke() -> Simulation:
     )
 
 
+CRYSTAL_WAVELENGTH = 1030e-9
+"""The crystal cases' pulse, frame and reference wavelength, m."""
+CRYSTAL_BAND = (500e-9, 2e-6)
+"""The crystal cases' wavelength limits, m: the fundamental and its second harmonic."""
+CRYSTAL_SPACING = 9.375e-6
+"""The crystal cases' node spacing on each transverse axis, m: the window grows with
+the node count."""
+CRYSTAL_WAIST = 75e-6
+"""Each branch's beam's 1/e field radius, m: eight node spacings."""
+CRYSTAL_FWHM = 2.0 * math.sqrt(2.0 * math.log(2.0)) / 8e13
+"""Each branch's pulse's intensity FWHM, s (29.4 fs): a spectral amplitude of 1/e
+half-width 8e13 rad/s."""
+CRYSTAL_ENERGY = {"line": 1e-3, "cart": 1e-7}
+"""The launch's equal-flux energy, both branches together: J/m on the line, J on the
+plane."""
+CRYSTAL_AMPLITUDES = (1.0, 0.6)
+"""The slow and the fast branch's relative field amplitudes; each branch takes its
+amplitude's square's share of the energy."""
+CRYSTAL_SIZES = {"line": (256, 2049), "cart": (4096, 1025)}
+"""The registered cases' ``(nodes, bins)``: transverse nodes (on the plane a square,
+64 x 64) and the field grid's frequency bins."""
+CRYSTAL_STEPS = 10
+"""Equal steps in every crystal case's fixed schedule."""
+CRYSTAL_COPY_BUDGET = 1e-3
+"""The launch budget of a copy built at another size; the registered size takes none.
+
+A few nodes cannot hold the beam's transverse spectrum inside the product box: on
+nine nodes the launch puts 2e-4 to 4e-4 of its field norm outside it (measured), which
+the copy removes. At the cases' spacing a line of 64 nodes or more puts only rounding
+there (the spacing, not the node count, sets the box)."""
+CRYSTAL_MASK_WARNING = 0.1
+"""The ``all`` cases' ``mask_warning`` level."""
+CRYSTAL_WINDOWS = ((900e-9, 1200e-9), (490e-9, 560e-9))
+"""The ``all`` cases' spectral windows as vacuum wavelengths, m: the fundamental's
+band and the second harmonic's."""
+CRYSTAL_REGIONS = (
+    (-math.inf, 0.0, -math.inf, math.inf),
+    (-2e4, 2e4, -2e4, 2e4),
+)
+"""The ``all`` cases' transverse regions on the stored ``q``, 1/m: half the plane, and
+a box about the axis inside the beam's spectrum (1/e half-width 2.7e4 rad/m)."""
+
+
+def _crystal_name(name: str) -> tuple[str, str, str]:
+    """Return a crystal case's kind, variant and march from its name.
+
+    Raises
+    ------
+    SuiteError
+        When `name` is not a registered crystal case.
+    """
+    case = CASES.get(name)
+    if case is None or case.builder != "crystal":
+        raise SuiteError(f"crystal builder not implemented for {name}")
+    _, kind, variant, march = name.split("_")
+    return kind, variant, march
+
+
+def _crystal_backend(name: str, backend: str | None) -> str:
+    """Return the backend a crystal case is built for; refuse native on an envelope.
+
+    Raises
+    ------
+    SuiteError
+        When the envelope case is asked for any backend but ``numpy_ref``.
+    """
+    envelope = _crystal_name(name)[1] == "envelope"
+    chosen = backend or ("numpy_ref" if envelope else "native")
+    if envelope and chosen != "numpy_ref":
+        msg = (
+            f"{name} runs on numpy_ref only: native builds no envelope grid "
+            "(--backend numpy_ref)"
+        )
+        raise SuiteError(msg)
+    return chosen
+
+
+def _crystal_grids(
+    kind: str, size: tuple[int, int] | None, envelope: bool
+) -> tuple[Any, Any]:
+    """Return a crystal case's time grid and transverse grid at `size`.
+
+    Raises
+    ------
+    SuiteError
+        When the bins are not one more than a power of two, or the plane's nodes not
+        a square.
+    """
+    from solprop.constants import C  # noqa: PLC0415
+    from solprop.grid import (  # noqa: PLC0415
+        EnvelopeGrid,
+        FieldGrid,
+        FreeGrid,
+        LineGrid,
+    )
+
+    nodes, bins = CRYSTAL_SIZES[kind] if size is None else size
+    if bins < 3 or (bins - 1) & (bins - 2):
+        raise SuiteError(f"a crystal case's bins must be 2**k + 1, got {bins}")
+    # The fine grid at the default ffac of 6 above the band's highest frequency, two
+    # fine samples a coarse one; the request three quarters of the power-of-two window
+    # inside the collars, so that "pow2" lands on 2 (bins - 1) samples.
+    fine = 2.0 * math.pi / (6.0 * 2.0 * math.pi * C / CRYSTAL_BAND[0])
+    trange = 0.75 * 4 * (bins - 1) * fine * (1.0 - 2.0 * 0.1)
+    length = CRYSTAL_LENGTH
+    if envelope:
+        grid: Any = EnvelopeGrid.from_limits(
+            length, CRYSTAL_WAVELENGTH, CRYSTAL_BAND, trange, fft_size="pow2"
+        )
+    else:
+        grid = FieldGrid.from_limits(
+            length, CRYSTAL_WAVELENGTH, CRYSTAL_BAND, trange, fft_size="pow2"
+        )
+        if grid.n_omega != bins:  # pragma: no cover - the window's rule above
+            raise SuiteError(f"the crystal grid took {grid.n_omega} bins, not {bins}")
+    if kind == "line":
+        return grid, LineGrid(nodes * CRYSTAL_SPACING / 2.0, nodes)
+    side = math.isqrt(nodes)
+    if side * side != nodes:
+        raise SuiteError(f"a crystal plane's nodes must be a square, got {nodes}")
+    half = side * CRYSTAL_SPACING / 2.0
+    return grid, FreeGrid(half, side, half, side)
+
+
+@functools.cache
+def _chunked_settings() -> Callable[..., SimulationSettings]:
+    """Return the settings class whose execution options force a node chunk.
+
+    A run's node chunk is an execution option the driver does not set (it plans one
+    from the node budget); this subclass adds the chunk to the options a backend is
+    prepared with, as the worker and ``Simulation.run`` read them. It is a
+    measurement's control, never a user setting.
+    """
+    from solprop.backends.session import ExecutionOptions  # noqa: PLC0415
+    from solprop.driver import SimulationSettings  # noqa: PLC0415
+
+    @dataclasses.dataclass(frozen=True, eq=False)
+    class ChunkedSettings(SimulationSettings):
+        """Simulation settings whose execution options name a node chunk."""
+
+        node_chunk: int | None = dataclasses.field(
+            default=None, kw_only=True, repr=False, compare=False
+        )
+
+        def execution_options(self) -> ExecutionOptions:
+            """Return the node budget's options with the node chunk forced.
+
+            Returns
+            -------
+            solprop.backends.session.ExecutionOptions
+                The budget, and the chunk this case was built with.
+            """
+            return ExecutionOptions(
+                node_budget=self.node_budget, node_chunk=self.node_chunk
+            )
+
+    return ChunkedSettings
+
+
+def crystal_boundaries(name: str) -> dict[str, Any]:
+    """Return a crystal case's ``Simulation.from_crystal`` keywords beside its inputs.
+
+    ``bare`` states no temporal or spatial absorber and no boundary check; every other
+    case leaves the driver's defaults. ``all`` sets :data:`CRYSTAL_MASK_WARNING`; the
+    others none. The frame is the slow (ordinary) branch's at
+    :data:`CRYSTAL_WAVELENGTH`, and the orientation puts laboratory z at 0.4 rad from
+    the optic axis.
+
+    Parameters
+    ----------
+    name : str
+        A registered crystal case.
+
+    Returns
+    -------
+    dict
+        ``orientation``, ``thresholds``, ``frame``, ``mask_warning``, ``absorber``,
+        ``spatial_absorber`` and ``boundary_check``.
+    """
+    from solprop.crystal import (  # noqa: PLC0415
+        CrystalFrame,
+        CrystalOrientation,
+        CrystalThresholds,
+    )
+    from solprop.monitor import DEFAULT_BOUNDARY_CHECK  # noqa: PLC0415
+
+    variant = _crystal_name(name)[1]
+    bare = variant == "bare"
+    return {
+        "orientation": CrystalOrientation.from_wave_normal(0.4, 0.0),
+        # Illustrative values: SEP 8 Appendix E sets none.
+        "thresholds": CrystalThresholds(
+            cutoff_fraction=0.05,
+            separation_margin=1e-3,
+            angular_margin=0.05,
+            birefringence_tolerance=1e-4,
+            n_band_samples=16,
+            anchor_tolerance=1e-3,
+            sign_bound=0.5,
+            product_margin=0.5,
+        ),
+        "frame": CrystalFrame.branch("ordinary", wavelength=CRYSTAL_WAVELENGTH),
+        "mask_warning": CRYSTAL_MASK_WARNING if variant == "all" else None,
+        "absorber": False if bare else None,
+        "spatial_absorber": False if bare else None,
+        "boundary_check": None if bare else DEFAULT_BOUNDARY_CHECK,
+    }
+
+
+def crystal_inputs(
+    name: str,
+    size: tuple[int, int] | None = None,
+    node_chunk: int | None = None,
+    *,
+    backend: str | None = None,
+) -> tuple[Any, Any, Any, Any, SimulationSettings]:
+    """Return a crystal case's inputs without building a table or a launch.
+
+    The case (SEP 8 section 6.8): a uniaxial crystal of constant indices, ordinary
+    1.66 and extraordinary 1.55, with a Kleinman-symmetric ``d`` (``d31 = d32 = d15 =
+    d24`` = 1 pm/V, ``d33`` = 2 pm/V), cut with laboratory z at 0.4 rad from the optic
+    axis; a field grid over 0.5 to 2 um about 1030 nm; nodes
+    :data:`CRYSTAL_SPACING` apart (on the plane, a square of them), so that the window
+    grows with the node count; a launch of a 29.4 fs Gaussian pulse at 1030 nm in a
+    Gaussian beam of 75 um 1/e field radius on each branch, the slow at amplitude 1
+    and the fast at 0.6, together 1 mJ/m on the line and 0.1 uJ on the plane. Ten
+    equal steps over :data:`~benchmarks.registry.CRYSTAL_LENGTH` (0.1 mm), under
+    ``RungeKutta()`` (``_rk``) or ``LowStorageRungeKutta()`` (``_ls``), with
+    ``propagator_mode="auto"`` (on a host the low-storage march tabulates its
+    propagators; on a device it forms them in the pass). At the step of 10 um the
+    low-storage march's stiffness indicator ``h rho`` is 0.009 on a 64-node line
+    of 2049 bins and on a 16 x 16 plane of 513 bins, and at most 0.062 on the
+    nine-node copies (measured on the reference): far below 1. The controller
+    (``rtol`` 1e-5, ``atol`` 1e-14) only judges the fixed steps; the scaled error
+    norm stays below 1 on those grids at the case's pulse.
+
+    ``bare`` asks for the energy alone; ``default`` and ``planes`` for the route's
+    default statistics; ``all`` for every crystal statistic, with
+    :data:`CRYSTAL_WINDOWS` and :data:`CRYSTAL_REGIONS`. ``bare`` and ``default`` save
+    the launch and the last plane; ``planes`` and ``all`` a plane after every step.
+    Every case keeps the last plane's field only. The envelope case is the line's
+    ``default`` request on an envelope grid. :func:`crystal_boundaries` gives the
+    keywords beside these.
+
+    Parameters
+    ----------
+    name : str
+        A registered crystal case.
+    size : tuple of int or None, optional
+        ``(nodes, bins)`` in place of the case's: transverse nodes (a square on the
+        plane) and frequency bins, ``2**k + 1`` (the envelope case takes the field
+        grid's window of that many bins). ``None`` is the registered size.
+    node_chunk : int or None, optional
+        A node chunk forced in the execution options; ``None`` leaves the backend's
+        plan.
+    backend : str or None, optional
+        The backend the settings name; ``None`` is the case's own, ``native``, or
+        ``numpy_ref`` for the envelope case.
+
+    Returns
+    -------
+    tuple
+        The time grid, the transverse grid, the medium, the launch and the settings.
+
+    Raises
+    ------
+    SuiteError
+        For a name that is not a crystal case, a size the grids do not take, or the
+        envelope case on a backend other than ``numpy_ref``.
+    """
+    import numpy as np  # noqa: PLC0415
+
+    from solprop.crystal import CrystalLaunch, CrystalMedium  # noqa: PLC0415
+    from solprop.driver import SimulationSettings  # noqa: PLC0415
+    from solprop.physdata import SellmeierGlass  # noqa: PLC0415
+    from solprop.pulses import GaussianPulse, SpatialPulse  # noqa: PLC0415
+    from solprop.stats import StatsSpec  # noqa: PLC0415
+    from solprop.stepper import (  # noqa: PLC0415
+        FixedSchedule,
+        LowStorageRungeKutta,
+        PIController,
+        RungeKutta,
+    )
+
+    kind, variant, march = _crystal_name(name)
+    chosen = _crystal_backend(name, backend)
+    envelope = variant == "envelope"
+    grid, space = _crystal_grids(kind, size, envelope)
+
+    def constant(index: float) -> SellmeierGlass:
+        return SellmeierGlass(
+            name=f"n = {index}",
+            source="constant",
+            wavelength_range=(2e-7, 5e-6),
+            citation="a dispersionless index",
+            poles=((index**2 - 1.0, 0.0),),
+        )
+
+    d = np.zeros((3, 6))
+    d[2, 0] = d[2, 1] = d[0, 4] = d[1, 3] = 1e-12
+    d[2, 2] = 2e-12
+    medium = CrystalMedium.uniaxial(
+        ordinary=constant(1.66),
+        extraordinary=constant(1.55),
+        chi2=d,
+        form="d",
+        source="a Kleinman-symmetric d of order 1 pm/V (class 4mm or 6mm)",
+        symmetry_tolerance=1e-12,
+    )
+    squares = [amplitude**2 for amplitude in CRYSTAL_AMPLITUDES]
+    # A copy of few bins has a window too short for the pulse; it takes an eighth of it.
+    fwhm = min(CRYSTAL_FWHM, grid.n_t * grid.dt / 8.0)
+    launch = None
+    for label, square in zip(("slow", "fast"), squares, strict=True):
+        pulse = GaussianPulse(
+            wavelength=CRYSTAL_WAVELENGTH,
+            fwhm=fwhm,
+            energy=CRYSTAL_ENERGY[kind] * square / math.fsum(squares),
+        )
+        member = CrystalLaunch.branch(label, SpatialPulse(pulse, CRYSTAL_WAIST))
+        launch = member if launch is None else launch + member
+
+    schedule = FixedSchedule.uniform(
+        0.0, CRYSTAL_LENGTH, CRYSTAL_LENGTH / CRYSTAL_STEPS
+    )
+    case = CASES[name]
+    planes = (
+        [CRYSTAL_LENGTH] if case.planes == 1 else [float(z) for z in schedule.edges[1:]]
+    )
+    if variant == "bare":
+        stats: StatsSpec | None = StatsSpec(names=("energy",))
+    elif variant == "all":
+        from solprop.constants import C  # noqa: PLC0415
+        from solprop.stats.catalogue import CRYSTAL_STATISTICS  # noqa: PLC0415
+
+        stats = StatsSpec(
+            names=tuple(sorted(CRYSTAL_STATISTICS)),
+            energy_windows=np.array(
+                [
+                    (2.0 * math.pi * C / long, 2.0 * math.pi * C / short)
+                    for short, long in CRYSTAL_WINDOWS
+                ]
+            ),
+            spectral_regions=np.array(CRYSTAL_REGIONS),
+        )
+    else:
+        stats = None
+    keywords: dict[str, Any] = {
+        "controller": PIController(rtol=1e-5, atol=1e-14),
+        "schedule": schedule,
+        "save_planes": planes,
+        "dz_init": float(schedule.steps[0]),
+        "dz_max": CRYSTAL_LENGTH,
+        "integrator": RungeKutta() if march == "rk" else LowStorageRungeKutta(),
+        "propagator_mode": "auto",
+        "stats": stats,
+        "backend": chosen,
+        "fields": case.fields,
+        "field_planes": (len(planes),) if case.fields == "planes" else (),
+        "node_budget": _node_budget(),
+    }
+    if node_chunk is None:
+        return grid, space, medium, launch, SimulationSettings(**keywords)
+    return (
+        grid,
+        space,
+        medium,
+        launch,
+        _chunked_settings()(**keywords, node_chunk=node_chunk),
+    )
+
+
+def crystal(
+    name: str,
+    size: tuple[int, int] | None = None,
+    node_chunk: int | None = None,
+    *,
+    backend: str | None = None,
+) -> Simulation:
+    """Build a crystal case with ``Simulation.from_crystal``, its tables with it.
+
+    Construction builds the branch tables and realises the launch, so a registered
+    case's size is never built in a test: a test reads :func:`crystal_inputs`, or
+    builds a small copy with `size`.
+
+    Parameters
+    ----------
+    name : str
+        A registered crystal case.
+    size, node_chunk, backend : optional
+        As :func:`crystal_inputs`.
+
+    Returns
+    -------
+    solprop.driver.Simulation
+        The case, untranslated.
+    """
+    from solprop.driver import Simulation  # noqa: PLC0415
+
+    grid, space, medium, launch, settings = crystal_inputs(
+        name, size, node_chunk, backend=backend
+    )
+    boundaries = crystal_boundaries(name)
+    return Simulation.from_crystal(
+        grid,
+        space,
+        medium,
+        boundaries.pop("orientation"),
+        launch,
+        settings=settings,
+        launch_budget=0.0 if size is None else CRYSTAL_COPY_BUDGET,
+        **boundaries,
+    )
+
+
 def _fibre_or_capillary(
     name: str, stop: float, itinerary: list[float], options: Record
 ) -> Simulation:
@@ -652,6 +1074,18 @@ def _fixed_step(
     return settings, replay
 
 
+def _whole_crystal(name: str, stop: float, backend: str) -> Simulation:
+    """Build a crystal case whole for `backend`; refuse a shortened window.
+
+    The case sets its integrator, schedule, planes and statistics, and builds its
+    tables at construction for its whole length, so no ``ab --length`` runs it.
+    """
+    if stop < CASES[name].length:
+        msg = f"{name} builds its tables for its whole length; run it whole"
+        raise SuiteError(msg)
+    return crystal(name, backend=backend)
+
+
 def build(configuration: Record) -> Simulation:
     """Build a case for the configured backend, stepper and observations.
 
@@ -677,6 +1111,8 @@ def build(configuration: Record) -> Simulation:
     if case.workload == "scan":
         # A scan keeps the fields run_scan asks for; its points keep the default.
         del observed["fields"], observed["field_planes"]
+    if case.builder == "crystal":
+        return _whole_crystal(case.name, stop, configuration["backend"])
     chosen = integrator(configuration["stepper"])
     options = variant(configuration)
     if case.builder in ("kerr", "spatial", "guide"):
