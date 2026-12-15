@@ -492,9 +492,11 @@ class TDCISBasis:
     except ``max_step_au``, an explicitly named exception that preserves the
     provider's exact binary step ceiling in atomic units of time.
 
-    No record is qualified. A record is custom, or it names one of the provider's argon
-    presets, which have research status: their numerical sensitivities are recorded as
-    single rungs and they carry no qualification. The
+    No record is qualified here. A record is custom, or it names one of the provider's
+    argon presets. The provider qualifies its standard preset for the nonlinear part of
+    the current in a propagation's band and keeps its fast preset at research status;
+    this package does not carry either status yet, and records every argon run as
+    unqualified. The presets' numerical sensitivities are single rungs. The
     escaped-electron closure of the total current, which the cubic replacement
     requires, needs a mixed gauge. The provider puts the closure sphere at the largest
     element edge strictly below ``gauge_radius`` and needs at least two elements inside
@@ -630,8 +632,9 @@ class TDCISBasis:
     def qualified(self) -> bool:  # numpydoc ignore=RT01
         """Whether the record claims a provider preset's qualification.
 
-        Always False: the provider's argon presets have research status, so naming
-        one does not qualify the record.
+        Always False: the provider's status of a preset (its standard argon preset
+        is qualified for one quantity, its fast one is not) is not carried here,
+        so naming a preset does not qualify the record.
         """
         return False
 

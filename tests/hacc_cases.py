@@ -81,6 +81,9 @@ ARGON_RECORDS = {
 ARGON_GAUGE_SENSITIVITY = {"standard": 6.9e-5, "fast": 7.1e-5}
 """Each argon variant's recorded change across one rung of the gauge radius."""
 
+ARGON_MAX_PEAK_INTENSITY = {"standard": 2.0e18, "fast": 1.0e18}
+"""Each argon variant's largest covered envelope intensity in W/m^2."""
+
 
 def tiny_basis(**changes: object) -> HaccBasis:
     """Return the provider's tiny unconverged custom haCC(1) basis.
@@ -868,7 +871,7 @@ class FakeHacc:
             accuracy=ARGON_RECORDS["accuracy"],
             box_sensitivity=ARGON_RECORDS["box_sensitivity"],
             gauge_sensitivity=ARGON_GAUGE_SENSITIVITY[variant],
-            max_peak_intensity=1.5e18,
+            max_peak_intensity=ARGON_MAX_PEAK_INTENSITY[variant],
             wavelength=800e-9,
             window=90e-15,
             inner_nodes=212,

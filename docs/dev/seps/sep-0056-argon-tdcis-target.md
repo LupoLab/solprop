@@ -2033,6 +2033,16 @@ acceptance. State on 2026-12-08:
   provider's steps as steps with the change band by band on the strong 10 fs
   pulse, and the installed-provider tests pass with that provider (223 tests
   with the argon tests, Phase 2's report).
+- 2026-12-15: the provider's maintainer ruled its standard argon preset
+  qualified for the part of the current that the source keeps under the
+  complement policy, between 0.4 and 10.9 eV and up to 2 × 10¹⁴ W/cm², and its
+  fast preset not. The provider's presets gain a `qualified` field, and their
+  intensity limits become 2 × 10¹⁴ and 10¹⁴ W/cm²; their identities do not
+  change. The tests' copy of the limits and the guide follow. This package
+  still records every argon run as unqualified: carrying the provider's status
+  needs the rule for the drive band and the checks in a propagation, which are
+  Phases 3 and 4. The installed-provider tests were not run again with this
+  provider.
 
 ### AI review — 2026-12-06 — Opus 5.5
 

@@ -306,26 +306,29 @@ necessarily bit for bit (Pyroraptor's haCC guide, "Caching the setup").
 ```{admonition} Research status
 :class: warning
 
-Argon TDCIS is at an earlier stage than the helium models. The provider's argon
-presets are research records: a basis is unqualified whether it names a preset or
-not. The provider tested its first presets on five fields and they did not pass. It
-then moved them to a gauge radius of 16 bohr and split them by the largest angular
-momentum, 30 for the standard preset and 20 for the fast one. There the part of the
-current that the source keeps, between 0.4 and 10.9 eV, behaves as follows:
+Argon TDCIS is at an earlier stage than the helium models. Here an argon basis is
+unqualified whether it names a preset or not, and a run warns of it. The provider has
+gone further for one preset. It tested its first presets on five fields and they did
+not pass, then moved them to a gauge radius of 16 bohr and split them by the largest
+angular momentum, 30 for the standard preset and 20 for the fast one:
 
-- for the standard preset one step of a numerical parameter changes it by at most
-  0.31% on all five fields, the fifth being a 10 fs pulse at 2 × 10¹⁴ W/cm², and the
-  finest levels the provider ran are at most 0.36% away in each parameter;
-- the fast preset agrees with the standard one within 0.06% on two compressed
-  fields, a measured input pulse of 9 fs and a weak 10 fs pulse, and within 0.22%
-  in every part of the band;
-- on the 10 fs pulse at 2 × 10¹⁴ W/cm² the fast preset is 1.9% from the standard
-  one over the band and 8% to 57% above 3 eV, where that pulse's harmonics lie: do
-  not use it for a strong few-cycle pulse. The standard preset's own steps there are
-  1% to 3% above 6 eV.
+- **The standard preset is qualified by the provider** for the part of the current
+  that the source keeps under the complement policy, between 0.4 and 10.9 eV: 800 nm
+  drives like its five fields up to 2 × 10¹⁴ W/cm², a drive band that ends at
+  9.96 eV, and an atomic window of at most 90 fs. A level with every numerical
+  parameter refined is 0.12% to 0.34% from it. On a 10 fs pulse at 2 × 10¹⁴ W/cm²
+  the part above 6 eV is 1.6% to 3.7% from that level.
+- **The fast preset has research status.** It agrees with the standard one within
+  0.06% on two compressed fields, a measured input pulse of 9 fs and a weak 10 fs
+  pulse. On a 10 fs pulse it is 0.9%, 2.4% and 4.6% away at 1.0, 1.3 and
+  1.6 × 10¹⁴ W/cm², and far more above 6 eV. It has no record for a pulse of a few
+  femtoseconds above 10¹⁴ W/cm², which a pulse passes on its way to compression.
+- **Use the standard preset for a propagation.** The fast one saves about a quarter
+  of a call's time, which is small beside what it leaves unknown.
 
-The provider has not declared either preset qualified, and other fields are not
-covered. Treat a result as a model study.
+The provider's qualification is of the atom's numerics for that one quantity. It
+says nothing of how well TDCIS describes argon, and this package's own checks of the
+route in a propagation are not complete. Treat a result as a model study.
 
 The route needs a Pyroraptor that has those presets and reports its closure as
 `total_current_closed`. No release has them yet: the provider is built from source,
@@ -452,10 +455,12 @@ lower angular limit, about 1.3 times cheaper per call), as a
 provider's recorded sensitivities. A run with such a basis compares the identity and
 every numerical field with the installed provider's preset and refuses a difference,
 naming both identities: a provider that has changed a preset gives it a new identity,
-so the record is made again. The presets have research status. Their sensitivities are
-single changes of each numerical parameter on one field, not a qualification, so
-`basis.qualified` is false, and the run gives the `TDSEUnqualifiedModelWarning` of a
-custom basis and flags a drive beyond the preset's field with a `TDSEDomainWarning`.
+so the record is made again. The recorded sensitivities are single changes of each
+numerical parameter on one field. This package does not yet carry the provider's
+status of a preset: `basis.qualified` is false for both, and the run gives the
+`TDSEUnqualifiedModelWarning` of a custom basis and flags a drive beyond the preset's
+intensity limit (2 × 10¹⁴ W/cm² for the standard preset, 10¹⁴ for the fast one) with
+a `TDSEDomainWarning`.
 
 ### The grid and the model's first line
 
@@ -754,10 +759,10 @@ against an exact solution.
   exterior scaling are unqualified.
 - **The optical band** reaches 120 nm (SAE) or 90 nm (haCC) numerically; that is not a
   claim of validated ultraviolet accuracy.
-- **Argon TDCIS** is unqualified, with a custom basis or with one of the provider's
-  research presets: a total current that changes by
-  about 1% between box radii of 80 and 120 bohr, singlet configurations without
-  spin-orbit coupling, and a static polarisability 18% above argon's. With the cubic
+- **Argon TDCIS** is unqualified here, with a custom basis or with one of the
+  provider's presets: a total current that changes by about 1% between box radii of
+  80 and 120 bohr, singlet configurations without spin-orbit coupling, and a static
+  polarisability 18% above argon's. With the cubic
   replacement its source is not the model's response for drive content within about
   1 eV of the model's first line: use a drive band and a short-wavelength limit of
   125 nm or longer ([above](#argon-tdcis)).

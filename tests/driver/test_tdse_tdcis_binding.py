@@ -368,9 +368,9 @@ def test_the_standalone_check_compares_with_optmat_argon(fake, tmp_path):
 
 
 @pytest.mark.parametrize("variant", ["standard", "fast"])
-def test_a_preset_is_verified_against_the_provider_and_warns_as_research(fake, variant):
+def test_a_preset_is_verified_against_the_provider_and_warns_unqualified(fake, variant):
     basis = argon_preset_basis(variant)
-    with pytest.warns(TDSEUnqualifiedModelWarning, match="research status"):
+    with pytest.warns(TDSEUnqualifiedModelWarning, match="recorded as unqualified"):
         binding = tdse.prepare_binding(
             _descriptor(basis), TDSEExecution(max_batch_rows=2), 3
         )
@@ -451,7 +451,10 @@ def test_tdcis_preset_returns_si_records_of_a_research_preset(fake, variant):
         6.9e-5 if variant == "standard" else 7.1e-5,
     )
     assert preset.remainder_accuracy == 0.0046
-    assert (preset.max_peak_intensity, preset.wavelength) == (1.5e18, 800e-9)
+    # The provider's limit: its qualification's for the standard preset, and the
+    # highest intensity at which the fast one agreed with it on a 10 fs pulse.
+    limit = 2.0e18 if variant == "standard" else 1.0e18
+    assert (preset.max_peak_intensity, preset.wavelength) == (limit, 800e-9)
     assert preset.window == 90e-15 and preset.device_admissible is True
     assert fake.prepared == []
     # The record admits the preset's own response and is not qualified by its name.

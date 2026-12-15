@@ -514,8 +514,8 @@ class TDCISPreset:
     gauge_sensitivity : float
         The same across one rung of Rg.
     max_peak_intensity : float
-        The envelope intensity the provider states as the preset's limit, in
-        W/m^2. The field of its records peaks a little above it.
+        The largest envelope intensity the provider's evidence for the preset
+        covers, in W/m^2.
     wavelength : float
         Carrier wavelength of the records' field in m.
     window : float
@@ -557,8 +557,9 @@ def tdcis_preset(variant: _HaccVariant = "standard") -> TDCISPreset:
     -------
     TDCISPreset
         SI records of the preset's model and of the provider's single-rung
-        sensitivities. No model is prepared. The record is not qualified: a run
-        with it warns and is recorded as unqualified, as a custom basis is.
+        sensitivities. No model is prepared. The record is not qualified here,
+        whatever the provider's status of the preset: a run with it warns and
+        is recorded as unqualified, as a custom basis is.
 
     Raises
     ------
@@ -1363,9 +1364,10 @@ class _ProviderBinding:
         if basis.preset is not None:
             if not basis.qualified:
                 warnings.warn(
-                    f"{basis.label} is a provider preset at research status: its "
-                    "sensitivities are single rungs on one field and it has no "
-                    "qualified accuracy; it is recorded as unqualified",
+                    f"{basis.label} is a provider preset, and the provider's status "
+                    "of it is not carried here: its sensitivities are single rungs "
+                    "on one field and the route's own checks in a propagation are "
+                    "not complete; the run is recorded as unqualified",
                     TDSEUnqualifiedModelWarning,
                     stacklevel=5,
                 )
