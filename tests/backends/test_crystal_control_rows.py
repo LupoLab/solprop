@@ -202,19 +202,42 @@ def test_the_weights_move_a_checked_step_beyond_the_check_s_tolerance(
     than ``WEIGHT_MARGIN`` (10) times the march check's step tolerance there, or the
     tolerance there is bit equality and the steps differ: so a backend that dropped
     the weights, or applied ``rtol * 0.01`` uniformly, fails the check at that
-    attempt. The attempt and the figures are ``WEIGHT_DEPARTURES``' record (the
-    attempt exactly, the figures to ``1e-9`` relative).
+    attempt, which the check asserts with every other.
 
     Medium: three adaptive marches a row with a recording (2 to 20 s)."""
     found = control.weight_departures(row)
     recorded = control.WEIGHT_DEPARTURES[row.name]
     assert found.keys() == recorded.keys() == {"unweighted", "uniform"}
-    for name, departure in found.items():
-        record_property(f"{name} attempt", departure.attempt)
-        record_property(f"{name} ratio", departure.ratio)
+    for name, witness in found.items():
+        record_property(f"{name} attempt", witness.attempt)
+        record_property(f"{name} ratio", witness.ratio)
+        assert 0 <= witness.attempt < control.RECORDED_ATTEMPTS
+        assert witness.departure > control.DIFFERS
+        assert witness.ratio > control.WEIGHT_MARGIN, (name, witness)
+        # The recorded witness is one too, recomputed here: its attempt in the
+        # recorded range, its ratio above the margin.
         expected = recorded[name]
-        assert departure.attempt == expected.attempt, name
-        assert math.isclose(departure.departure, expected.departure, rel_tol=1e-9)
-        assert math.isclose(departure.tolerance, expected.tolerance, rel_tol=1e-9)
-        assert departure.departure > control.DIFFERS
-        assert departure.ratio > control.WEIGHT_MARGIN, (name, departure)
+        assert 0 <= expected.attempt < control.RECORDED_ATTEMPTS
+        assert expected.ratio > control.WEIGHT_MARGIN
+        if witness.attempt == expected.attempt:
+            # Rounding allowance on recorded values across platforms (the error
+            # norms behind a step are cancellations of the stages), not a bound of
+            # the comparison: 1e-6 relative on the departure, 1e-3 on the tolerance.
+            assert math.isclose(witness.departure, expected.departure, rel_tol=1e-6)
+            assert math.isclose(witness.tolerance, expected.tolerance, rel_tol=1e-3)
+
+
+@pytest.mark.medium
+@pytest.mark.parametrize("row", control.FAULT_ROWS)
+def test_start_powers_recomputed_at_the_resume_plane_are_the_saved_ones(row):
+    """A resume that recomputed the start powers from the loaded state, instead of
+    restoring the record's, would start from exactly the saved ones on the reference:
+    the record's powers are those of the step's finished state, which is the saved
+    field the resume loads. So that fault is not in ``RECORD_FAULTS``: on the
+    reference it changes nothing, and on another backend its powers of the same state
+    are held by ``start_power_bound`` at the start record.
+
+    Medium: the row's unbroken run (about a second)."""
+    built, whole = _unbroken(row)
+    saved = whole.records[control.RESUME_PLANE]["start_powers"]
+    assert list(control.recomputed_start_powers(built, whole)) == list(saved)

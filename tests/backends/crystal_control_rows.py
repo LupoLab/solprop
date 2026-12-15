@@ -741,8 +741,10 @@ WEIGHT_MARGIN = 10.0
 weighted march's departure from another march must exceed, fixed before measuring."""
 
 RECORDED_ATTEMPTS = 6
-"""The reference trials recorded for the tolerance, from the first: the first
-differing attempt is among them (asserted)."""
+"""The reference trials recorded for the tolerance, from the first. The march check
+asserts every attempt, so any attempt where the weighted march's step leaves another
+march's by more than the tolerance is a valid witness; six bound the replay's cost and
+hold a witness on each of the three rows (attempts 2 to 4), with two to spare."""
 
 
 class Trial(NamedTuple):
@@ -962,15 +964,9 @@ def step_tolerances(built: Built, march: March, trials: list[Trial]) -> np.ndarr
     return np.expm1(MODEL_MARGIN * tau)
 
 
-def first_differing_attempt(ours: March, theirs: March) -> int:
-    """Return the first attempt whose step differs by more than :data:`DIFFERS`."""
-    count = min(ours.dz.size, theirs.dz.size)
-    gaps = np.abs(ours.dz[:count] / theirs.dz[:count] - 1.0)
-    return int(np.flatnonzero(gaps > DIFFERS)[0])
-
-
 class Departure(NamedTuple):
-    """The weighted march's departure from another at one attempt, and the tolerance."""
+    """A witness attempt: the weighted march's departure from another march there,
+    and the march check's step tolerance there."""
 
     attempt: int
     """The attempt, from 0."""
@@ -987,12 +983,14 @@ class Departure(NamedTuple):
 
 
 def weight_departures(row: WeightedRow) -> dict[str, Departure]:
-    """Return where the weighted march departs most from each alternative.
+    """Return a witness attempt for each alternative to the weighted march.
 
-    For the unweighted and the uniform march, the recorded attempt (both marches
-    take it) whose departure over :func:`step_tolerances` of the weighted march is
-    largest, the first such where the tolerance is 0.0 (bit equality) and the steps
-    differ; attempts whose steps are equal are skipped.
+    For the unweighted and the uniform march, a recorded attempt (both marches take
+    it) whose departure over :func:`step_tolerances` of the weighted march is the
+    largest (where several tie, the first), infinite where the tolerance is 0.0 (bit
+    equality) and the steps differ; attempts whose steps are equal are skipped. Any
+    attempt whose ratio exceeds :data:`WEIGHT_MARGIN` is a witness: the attempt
+    returned is one, not a unique maximum.
     """
     built = row.build()
     weighted, trials = recorded_march(built)
@@ -1033,11 +1031,35 @@ WEIGHT_DEPARTURES: dict[str, dict[str, Departure]] = {
     },
 }
 """Measured on the reference (:func:`weight_departures`): per weighted row and
-alternative, the recorded attempt where the departure over the march check's
-tolerance is largest, the departure and the tolerance there. Ratios: in-stage line
-4.4e3 and 1.2e6; 20 x 22 collar bit equality (tolerance 0.0, departure 0.185) and
-3.3e3; split line 5.2e4 and 110. A native comparison that checks the attempt named
-here separates the weights from both alternatives by more than
-:data:`WEIGHT_MARGIN`. On the split row the first differing attempt alone would not:
-there (attempt 1) the departure from the uniform march is 2.67e-3 against a
-tolerance of 3.14e-3."""
+alternative, a witness attempt (the first of the largest ratios; on the in-stage
+line attempts 2 and 3 tie exactly), the departure and the tolerance there. Ratios:
+in-stage line 4.4e3 and 1.2e6; 20 x 22 collar bit equality (tolerance 0.0,
+departure 0.185) and 3.3e3; split line 5.2e4 and 110. A native comparison checks
+every attempt, the witness among them, so it separates the weights from both
+alternatives by more than :data:`WEIGHT_MARGIN` there. On the split row the first
+differing attempt alone would not: there (attempt 1) the departure from the uniform
+march is 2.67e-3 against a tolerance of 3.14e-3."""
+
+
+def recomputed_start_powers(built: Built, whole: PlaneRun) -> tuple[float, float]:
+    """Return the start powers the reference computes from the resume plane's state.
+
+    What a resume that recomputed the powers from the loaded state, instead of
+    restoring the record's, would start from: a reference workspace loads
+    `whole`'s field at :data:`RESUME_PLANE` as a launch and reads its account's
+    start powers. J/m^3, J/m^2 or J/m.
+    """
+    backend = parity_ladder._backend(NumpyRefBackend, built)  # pyright: ignore[reportPrivateUsage]
+    try:
+        workspace = backend.workspace
+        workspace.load(
+            np.array(whole.fields[RESUME_PLANE]),
+            None,
+            z=whole.z[RESUME_PLANE],
+            resume=False,
+        )
+        ledger = workspace.absorbed_ledger
+        assert ledger is not None
+        return ledger.start_powers
+    finally:
+        backend.close()
