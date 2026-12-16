@@ -303,6 +303,9 @@ def _rising_norm(fields):
     ).copy()
 
 
+# The manufactured norm rises with the field's running energy, through the taper too,
+# which the binding warns of: the test is of the seam, not of a pulse.
+@pytest.mark.filterwarnings("ignore::solprop.exceptions.TDSEContinuationWarning")
 @pytest.mark.parametrize("backend", ["numpy_ref", "native"])
 @pytest.mark.parametrize("policy", ["tdse_native", "optmat_cubic", "optmat_complement"])
 def test_a_continued_run_composes_with_each_kerr_policy_and_a_drive_band(

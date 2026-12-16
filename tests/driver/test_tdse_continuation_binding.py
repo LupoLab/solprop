@@ -35,16 +35,26 @@ from tests.tdse_archive_cases import writer
 
 import source_channel
 from solprop.driver import tdse
-from solprop.exceptions import BackendError, TDSEUnqualifiedModelWarning
+from solprop.exceptions import (
+    BackendError,
+    TDSEContinuationWarning,
+    TDSEUnqualifiedModelWarning,
+)
 from solprop.grid import FieldGrid
 from solprop.nonlinear.tdse import HaccBasis, TDSEAtomicWindow, TDSEExecution
 from solprop.output import open_tdse_archive
 from solprop.output import tdse_archive as archive_module
-from solprop.translate.tdse import TDSEDescriptor
+from solprop.translate.tdse import TDSEDescriptor, lattice_times
 from solprop.translate.tdse_source import continuation_node_record
 
 _GRID = FieldGrid.from_limits(1e-3, 800e-9, (400e-9, 1600e-9), 10e-15)
 _N = _GRID.n_to
+
+# The fields and norms here are patterns, not pulses: most do not end inside the window,
+# which the binding warns of. The tests of that warning assert it themselves.
+pytestmark = pytest.mark.filterwarnings(
+    "ignore::solprop.exceptions.TDSEContinuationWarning"
+)
 
 
 def _window(continuation):
@@ -161,8 +171,8 @@ def test_a_continued_source_reserves_one_more_history_per_row(fake):
         ("escaped_dtype", "escaped norm is malformed or non-finite"),
         ("escaped_shape", "escaped norm is malformed or non-finite"),
         ("escaped_nonfinite", "escaped norm is malformed or non-finite"),
-        ("escaped_low", r"spans \[-1e-08, .*outside \[0, 1\] by more than 1e-09"),
-        ("escaped_high", r"spans \[0, 1\], outside \[0, 1\] by more than 1e-09"),
+        ("escaped_low", r"spans \[-1e-06, .*outside \[0, 1\] by more than 1e-07"),
+        ("escaped_high", r"spans \[0, 1\], outside \[0, 1\] by more than 1e-07"),
         ("escaped_radius_bool", "escape radius True is not the model's"),
         ("escaped_radius_integer", "escape radius 1 is not the model's"),
         ("escaped_radius_nonfinite", "escape radius inf is not the model's"),
@@ -186,17 +196,19 @@ def test_a_missing_or_malformed_norm_is_a_charged_contract_failure(
     binding.close()
 
 
-def test_rounding_outside_the_unit_interval_is_admitted_and_not_clipped(
+def test_a_drift_outside_the_unit_interval_is_admitted_and_not_clipped(
     fake, monkeypatch
 ):
+    # The sizes are the argon preset's: a node that never ionises reaches -3.4e-9
+    # over an 80 fs window (SEP 60, Phase 2), which the first allowance refused.
     descriptor = _descriptor(preset_basis(1))
     binding = _bind(descriptor, n_nodes=1)
     original = FakeHaccPlan.evaluate
 
     def rounded(plan, fields):
         raw = original(plan, fields)
-        raw.escaped_norm[0, 0] = -3e-13
-        raw.escaped_norm[0, -1] = 1 + 3e-13
+        raw.escaped_norm[0, 0] = -3.4e-9
+        raw.escaped_norm[0, -1] = 1 + 3.4e-9
         return raw
 
     monkeypatch.setattr(FakeHaccPlan, "evaluate", rounded)
@@ -204,8 +216,8 @@ def test_rounding_outside_the_unit_interval_is_admitted_and_not_clipped(
     window = descriptor.atomic_window
     norm = result.escaped_norm
     assert norm is not None and window is not None
-    assert norm[0, window.first] == -3e-13
-    assert norm[0, window.last] == 1 + 3e-13
+    assert norm[0, window.first] == -3.4e-9
+    assert norm[0, window.last] == 1 + 3.4e-9
     binding.close()
 
 
@@ -416,3 +428,150 @@ def test_a_record_without_the_norm_cannot_be_archived_as_continued(fake, tmp_pat
     assert "cannot serialize raw.escaped_norm: the record has no such field" in notes
     binding.close()
     archive.close()
+
+
+# --- the warning of a window that ends too early (SEP 60, Q4) -------------------------
+
+
+def _plateau_end(descriptor):
+    """Return the index of the plateau's last sample, on the lattice."""
+    _, low, high, _ = descriptor.atomic_window.gate
+    times = lattice_times(descriptor.samples, descriptor.spacing)
+    return int(np.flatnonzero((times >= low) & (times <= high))[-1])
+
+
+def _rising(descriptor, rises, sizes=None):
+    """Return a norm law: flat to the plateau's end, then up by ``rises`` of the end."""
+    window = descriptor.atomic_window
+    turn = _plateau_end(descriptor) - window.first
+    sizes = [1e-3] * len(rises) if sizes is None else sizes
+
+    def law(fields):
+        norm = np.zeros_like(fields)
+        for row, (rise, size) in enumerate(zip(rises, sizes, strict=True)):
+            norm[row, 1:] = size * (1 - rise)
+            norm[row, turn + 1 :] = np.linspace(
+                size * (1 - rise), size, fields.shape[1] - turn - 1
+            )
+        return norm
+
+    return law
+
+
+def _late(descriptor, shares):
+    """Return fields of one on the plateau and ``shares`` after it, row by row."""
+    fields = np.ones((len(shares), _N))
+    for row, share in enumerate(shares):
+        fields[row, _plateau_end(descriptor) + 1 :] = share
+    return fields
+
+
+def _flags(binding) -> dict[str, Any]:
+    """Return the diagnostics the binding has warned of, by name."""
+    record: Any = binding.metadata()["continuation"]
+    assert list(record) == ["flags"]
+    return record["flags"]
+
+
+def _quiet(binding, fields):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", TDSEContinuationWarning)
+        return _evaluate(binding, fields)
+
+
+def test_a_norm_still_rising_in_the_taper_is_warned_of_once(fake):
+    descriptor = _descriptor(preset_basis(1))
+    rise = 1.25 * tdse.CONTINUATION_NORM_RISE_LIMIT
+    fake.norm = _rising(descriptor, [rise])
+    binding = _bind(descriptor, n_nodes=1)
+    quiet = 0.5 * tdse.CONTINUATION_LATE_FIELD_LIMIT
+    with pytest.warns(TDSEContinuationWarning, match="still ionising") as caught:
+        _evaluate(binding, _late(descriptor, [quiet]))
+    assert len(caught) == 1
+    assert "lengthen TDSEAtomicWindow" in str(caught[0].message)
+    # Once per run: a later evaluation over the limit is silent.
+    _quiet(binding, 2 * _late(descriptor, [quiet]))
+    flags = _flags(binding)
+    assert list(flags) == ["norm_rise"]
+    assert flags["norm_rise"]["value"] == pytest.approx(rise, rel=1e-12)
+    assert flags["norm_rise"]["limit"] == tdse.CONTINUATION_NORM_RISE_LIMIT
+    assert flags["norm_rise"]["z"] == 0.1
+    binding.close()
+
+
+def test_a_field_still_strong_after_the_plateau_is_warned_of_once(fake):
+    descriptor = _descriptor(preset_basis(1))
+    fake.norm = _rising(descriptor, [0.0])
+    binding = _bind(descriptor, n_nodes=1)
+    share = 1.25 * tdse.CONTINUATION_LATE_FIELD_LIMIT
+    with pytest.warns(TDSEContinuationWarning, match="inside the pulse") as caught:
+        _evaluate(binding, _late(descriptor, [share]))
+    assert len(caught) == 1
+    _quiet(binding, 2 * _late(descriptor, [share]))
+    flags = _flags(binding)
+    assert list(flags) == ["late_field_peak"]
+    assert flags["late_field_peak"]["value"] == pytest.approx(share, rel=1e-12)
+    binding.close()
+
+
+def test_both_diagnostics_are_warned_of_in_one_evaluation(fake):
+    descriptor = _descriptor(preset_basis(1))
+    fake.norm = _rising(descriptor, [2 * tdse.CONTINUATION_NORM_RISE_LIMIT])
+    binding = _bind(descriptor, n_nodes=1)
+    with pytest.warns(TDSEContinuationWarning) as caught:
+        _evaluate(binding, _late(descriptor, [1.0]))
+    assert len(caught) == 2
+    assert sorted(_flags(binding)) == ["late_field_peak", "norm_rise"]
+    binding.close()
+
+
+def test_a_window_inside_both_limits_is_not_warned_of(fake):
+    descriptor = _descriptor(preset_basis(1))
+    fake.norm = _rising(descriptor, [0.8 * tdse.CONTINUATION_NORM_RISE_LIMIT] * 2)
+    binding = _bind(descriptor, n_nodes=2)
+    _quiet(binding, _late(descriptor, [0.8 * tdse.CONTINUATION_LATE_FIELD_LIMIT] * 2))
+    assert _flags(binding) == {}
+    binding.close()
+
+
+def test_a_node_that_carries_none_of_the_term_is_not_judged(fake):
+    descriptor = _descriptor(preset_basis(1))
+    binding = _bind(descriptor, n_nodes=2)
+    quiet = 0.5 * tdse.CONTINUATION_LATE_FIELD_LIMIT
+    # The second node's norm rose wholly in the taper and its field stays on, but it
+    # holds less than the judged share of the first node's norm.
+    below = 0.5 * tdse.CONTINUATION_NODE_SHARE * 1e-3
+    fake.norm = _rising(descriptor, [0.0, 1.0], [1e-3, below])
+    _quiet(binding, _late(descriptor, [quiet, 1.0]))
+    # At twice the share it is judged.
+    fake.norm = _rising(descriptor, [0.0, 1.0], [1e-3, 4 * below])
+    with pytest.warns(TDSEContinuationWarning) as caught:
+        _evaluate(binding, 2 * _late(descriptor, [quiet, 1.0]))
+    assert len(caught) == 2
+    binding.close()
+
+
+def test_an_atom_that_frees_nothing_is_not_judged(fake):
+    descriptor = _descriptor(preset_basis(1))
+    fake.norm = np.zeros_like
+    binding = _bind(descriptor, n_nodes=1)
+    _quiet(binding, _late(descriptor, [1.0]))
+    assert _flags(binding) == {}
+    binding.close()
+
+
+def test_a_node_with_no_field_on_the_plateau_has_no_late_field_ratio(fake):
+    descriptor = _descriptor(preset_basis(1))
+    fake.norm = _rising(descriptor, [0.0])
+    binding = _bind(descriptor, n_nodes=1)
+    fields = np.zeros((1, _N))
+    fields[0, _plateau_end(descriptor) + 1 :] = 1.0
+    _quiet(binding, fields)
+    binding.close()
+
+
+def test_a_held_source_records_no_continuation_flags(fake):
+    binding = _bind(_descriptor(preset_basis(1), continuation="none"), n_nodes=1)
+    _quiet(binding, _fields(1))
+    assert "continuation" not in binding.metadata()
+    binding.close()

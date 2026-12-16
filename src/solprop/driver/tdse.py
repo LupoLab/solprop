@@ -64,6 +64,7 @@ from solprop.exceptions import (
     SolpropError,
     StopRequested,
     TDSEArchiveError,
+    TDSEContinuationWarning,
     TDSEDomainWarning,
     TDSEUnqualifiedModelWarning,
 )
@@ -95,6 +96,9 @@ from solprop.translate.tdse import (
 from solprop.translate.tdse_source import continuation_node_record
 
 __all__ = [
+    "CONTINUATION_LATE_FIELD_LIMIT",
+    "CONTINUATION_NODE_SHARE",
+    "CONTINUATION_NORM_RISE_LIMIT",
     "ESCAPED_NORM_ROUNDING",
     "ESCAPE_RADIUS_TOLERANCE",
     "DiagnosticSession",
@@ -114,14 +118,46 @@ _HaccVariant = Literal["standard", "fast"]
 # The adapter module the worker runs (SEP 49 section 6.5).
 _ADAPTER = "solprop.driver._pyroraptor"
 
-ESCAPED_NORM_ROUNDING = 1e-9
+ESCAPED_NORM_ROUNDING = 1e-7
 """How far a provider's escaped norm may lie outside ``[0, 1]`` (SEP 60 section 5).
 
-The norm is a difference of two sums over the basis, so it can be negative, or exceed
-the initial norm, by the rounding of those sums: a few times ``1e-13`` on the
-provider's models. This allowance is four orders above that and five below the
-escaped norms a continued source is used with. Each of today's models has one active
-electron, so the norm's upper limit is one.
+The norm is the initial norm less the norm inside a sphere, so it is negative
+wherever the march has let the norm inside grow. On the provider's argon preset it
+does, whatever the field: by ``3.4e-9`` over an 80 fs window, rising as the square
+of the time, which a node that never ionises shows undisguised (SEP 60, Phase 2).
+On the helium models it stays within a few times ``1e-13``. This allowance is
+thirty times the argon figure and three orders below the escaped norms a continued
+source is used with. Each of today's models has one active electron, so the norm's
+upper limit is one.
+"""
+
+CONTINUATION_NORM_RISE_LIMIT = 0.035
+"""Largest unwarned ``D_1`` of a continued source (SEP 60, Q4).
+
+``D_1`` is the share of the escaped norm at the window's last sample that arrived
+through the trailing taper. The limit is the largest value among the windows of the
+SEP's replay that met their criterion, 0.0338 (argon, a 40 fs window on a stored
+field), rounded up. Among the windows that did not, only the single-active-electron
+model's had more (0.042 to 0.13). For argon and haCC(1) this diagnostic scatters by
+a few thousandths of either sign, and it is the field's diagnostic that finds a
+window too short for them.
+"""
+
+CONTINUATION_LATE_FIELD_LIMIT = 0.25
+"""Largest unwarned ``D_2`` of a continued source (SEP 60, Q4).
+
+``D_2`` is the largest field after the window's plateau over the largest on it. The
+limit is the largest value among the windows of the SEP's replay that met their
+criterion, 0.241 (a 60 fs window on a 25 fs pulse), rounded up. The windows that
+failed for the infrared they dropped had 0.57 and more.
+"""
+
+CONTINUATION_NODE_SHARE = 1e-3
+"""The share of an evaluation's largest ``n(t_w)`` below which a node is not judged.
+
+The term is linear in the norm a node holds at the window's end, so a node with a
+thousandth of the largest carries a thousandth of the term per atom, and its ``D_1``
+is a ratio of two small differences.
 """
 
 ESCAPE_RADIUS_TOLERANCE = 1e-9
@@ -1232,6 +1268,7 @@ class _ProviderBinding:
         self._samples = _atomic_samples(descriptor)
         self._domain_reasons: dict[str, object] = {}
         self._domain_flags: list[object] = []
+        self._continuation_flags: dict[str, object] = {}
         self._consistency: object = None
         self._estimate = _estimated_memory(
             descriptor, self._chunks, self._native_outputs
@@ -1824,12 +1861,13 @@ class _ProviderBinding:
         self._cached = result
         self._cached_fields = np.array(fields, dtype=np.float64, order="C", copy=True)
         self._cached_fields.setflags(write=False)
+        continuation = self._continuation_record(fields, result)
+        if continuation is not None:
+            self._flag_continuation(continuation, z)
         if archive is not None and evaluation is not None:
             try:
                 archive.finish_evaluation(
-                    evaluation,
-                    "returned",
-                    continuation=self._continuation_record(fields, result),
+                    evaluation, "returned", continuation=continuation
                 )
             except TDSEArchiveError:
                 self._budget.release_reservation()
@@ -2294,6 +2332,60 @@ class _ProviderBinding:
         ]
         return record
 
+    def _flag_continuation(self, record: Mapping[str, object], z: float) -> None:
+        """Warn once per diagnostic when a window ends too early for the term.
+
+        SEP 60 (Q4): ``D_1`` and ``D_2`` of the nodes that carry the term, those
+        whose ``n(t_w)`` is at least :data:`CONTINUATION_NODE_SHARE` of the
+        evaluation's largest, against :data:`CONTINUATION_NORM_RISE_LIMIT` and
+        :data:`CONTINUATION_LATE_FIELD_LIMIT`. The first evaluation to exceed a
+        limit is recorded in the metadata and warned of; later ones are not.
+        """
+        norms = cast("list[float]", record["norm_at_window_end"])
+        floor = CONTINUATION_NODE_SHARE * max(norms)
+        if floor <= 0:
+            return
+        checks = (
+            (
+                "norm_rise",
+                CONTINUATION_NORM_RISE_LIMIT,
+                "{worst:.3g} of the escaped norm at the atomic window's end arrived "
+                "through its trailing taper: the atom was still ionising when the "
+                "window ended",
+            ),
+            (
+                "late_field_peak",
+                CONTINUATION_LATE_FIELD_LIMIT,
+                "the field after the atomic window's plateau reaches {worst:.3g} of "
+                "its largest value on the plateau: the window ends inside the pulse",
+            ),
+        )
+        for name, limit, text in checks:
+            if name in self._continuation_flags:
+                continue
+            values = cast("list[float | None]", record[name])
+            worst = max(
+                (
+                    value
+                    for value, norm in zip(values, norms, strict=True)
+                    if value is not None and norm >= floor
+                ),
+                default=0.0,
+            )
+            if worst > limit:
+                self._continuation_flags[name] = {
+                    "value": worst,
+                    "limit": limit,
+                    "z": z,
+                }
+                warnings.warn(
+                    f"{text.format(worst=worst)} (z={z:.6g} m, limit {limit:g}). A "
+                    "continued source omits what is freed after the window; "
+                    "lengthen TDSEAtomicWindow(duration=...)",
+                    TDSEContinuationWarning,
+                    stacklevel=3,
+                )
+
     def _combine(self, results: list[TDSEResult], identity: str) -> TDSEResult:
         """Concatenate normalized chunks in the original radial row order."""
         third = None
@@ -2407,6 +2499,8 @@ class _ProviderBinding:
         }
         if self._window is not None:
             record["atomic_window"] = self._window.to_json()
+        if self._continued:
+            record["continuation"] = {"flags": self._continuation_flags}
         if self._hacc is not None:
             record["model"] = self._hacc.family
             record["hacc"] = self._hacc.record()

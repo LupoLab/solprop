@@ -775,9 +775,9 @@ def inject(raw, failure):  # noqa: PLR0912, PLR0915 - one malformation per branc
     elif failure == "escaped_nonfinite":
         raw.escaped_norm[0, -1] = np.nan
     elif failure == "escaped_low":
-        raw.escaped_norm[0, 0] = -1e-8
+        raw.escaped_norm[0, 0] = -1e-6
     elif failure == "escaped_high":
-        raw.escaped_norm[0, -1] = 1 + 1e-8
+        raw.escaped_norm[0, -1] = 1 + 1e-6
     elif failure.startswith("escaped_radius_"):
         raw.escaped_radius = {
             "bool": True,
