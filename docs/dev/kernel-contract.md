@@ -639,11 +639,13 @@ and keeps it out of every identity and resume key. The native backend lowers the
 further (`solprop_native._device.native_node_chunk`: whole y rows on the planar kind, and
 `device_node_chunk` for a device build's automatic plan: the host rule at a quarter of the
 accelerator's free bytes less the run's own state-sized arrays
-(`device_resident_bytes`), a fiftieth as headroom and a rank-3 transform's work area of
-one state where one may apply and fits; never fewer nodes than the host plan; solprop
-issues #361 and #991). With the chunk it lowers `transform_work_limit`
-(`native_transform_limit`), the bytes the device has left for the transforms' shared
-work area: the engine holds free space's rank-3 plan only within it.
+(`device_resident_bytes`), a fiftieth as headroom and the transforms' shared work area
+(one state where a rank-3 transform may apply and fits, else an eighth of what is left,
+for the planes' transforms); never fewer nodes than the host plan; solprop issues #361
+and #991). With the chunk it lowers two limits (`native_transform_limits`):
+`transform_work_limit`, the bytes the device has left for that work area, within which
+alone the engine holds free space's rank-3 plan, and `plane_work_limit`, the planes'
+eighth, past which the engine transforms a slab of the planes at a time.
 
 For radial geometry, `synthesis` is the inverse raw QDHT times the temporal pad
 scale, `projection` is the forward QDHT, and `projection_coarse` equals
