@@ -31,13 +31,16 @@ varies along z. Every other route and response keeps binary64 and refuses the op
 `numpy_ref` gains no single-precision path.
 
 The use is the large Cartesian run: a graded-index fibre supercontinuum whose state
-decides whether the run fits on one GPU. A prototype measured the proposal before it
-was written (§3.3). It halved the device memory and ran a 256 × 256 grid of 27 648 bins
-on one 141 GB card, where binary64 cannot allocate. On the Cartesian grids it ran 1.5
-to 1.8 times faster on that card, 2.7 to 3.3 times faster on a card with slow binary64,
-and 1.3 to 1.5 times faster on CPU nodes. It also found that a single-precision
-transform pair is not energy-neutral, and that a gain measured at the phase planes
-removes the resulting drift (§4.3, §4.4).
+decides how fine a grid one GPU holds and how long the run takes. A prototype measured
+the proposal before it was written, and again after
+[#1027](https://github.com/LupoLab/solprop/pull/1027) reduced what binary64 holds on
+a device (§3.3). Binary64 now runs 256 × 256 points of 27 648 bins on one 141 GB card, so
+single precision is no longer needed for that grid to fit. What it gives is time and
+the next grid. On a 48 GB card with slow binary64 it ran the same grid 2.4 times faster
+(2.7 with Raman) and held twice the points: 224 × 224 against 160 × 160. Earlier
+measurements gave 1.5 to 1.8 times on a 141 GB card and 1.3 to 1.5 on CPU nodes. The
+prototype also found that a single-precision transform pair is not energy-neutral, and
+that a gain measured at the phase planes removes the resulting drift (§4.3, §4.4).
 
 Success is judged by the memory held, the end-to-end time against binary64 on the same
 build, agreement with binary64 inside an accuracy envelope fixed before the comparison,
@@ -49,18 +52,27 @@ phase carries a stop rule (§11).
 **The use case.** SEP 57 put a graded-index fibre on the Cartesian grid. Its production
 grid is 128 × 128 points on an envelope grid of 27 648 bins: a state of 7.2 GB in
 binary64. One metre of fibre is 32 484 lattice intervals. The same fibre at 256 × 256
-has a state of 29 GB. The engine holds between six and ten states on a device, so:
+has a state of 29 GB.
 
-| Grid (27 648 bins) | binary64 | single |
+When this SEP was first drafted the engine held between six and ten states on a device,
+and 256 × 256 did not fit a 141 GB card in binary64. That was its first motive.
+[#1027](https://github.com/LupoLab/solprop/pull/1027) has since brought binary64 to a
+little over four states (§3.3), and that grid runs. Single precision now gives two
+things: a grid of twice the points on the same card, and the same grid in less time.
+
+| Card | Largest grid in binary64 (27 648 bins) | In single |
 |---|---|---|
-| 128 × 128 | 62 GiB on a 141 GB card; 41 GiB on a 48 GB card | 32 GiB; 21 GiB on a 48 GB card |
-| 256 × 256 | does not allocate on a 141 GB card | 93 GiB on a 141 GB card |
+| 48 GB (NVIDIA A40) | 160 × 160, measured | 224 × 224, measured |
+| 141 GB (NVIDIA H200) | 288 × 288, measured in #1027 | about 400 × 400, estimated |
 
-A run that moves from a CPU node to one GPU gains far more than a factor of two: one
-interval of the 128 × 128 grid takes 8 s on 48 CPU cores in binary64 and 0.34 s on the
-141 GB card in single precision (§3.3). A run that already fits gains the ratios of
-§3.3. On CPU nodes the long runs are weeks, and the prototype's gain there is 1.3 to
-1.5, not two (§6.6).
+The estimate is twice the points of binary64's limit, which is what the 48 GB card
+measured (§3.3). It was not run. The host holds the launch and the outputs in binary64
+whatever the precision, and at these sizes that becomes a limit of its own (§6.5).
+
+In time, single precision ran the 128 × 128 grid 2.4 times faster on the 48 GB card,
+whose binary64 is slow, and the earlier measurements gave 1.5 to 1.8 on the 141 GB
+card (§3.3). On CPU nodes the long runs are weeks, and the prototype's gain there is
+1.3 to 1.5, not two (§6.6).
 
 **Noise.** The motivating runs carry quantum noise, so the proposal cannot assume a
 noiseless field. §4.7 sets the noise against the rounding, and §7 qualifies it with an
@@ -85,9 +97,8 @@ ensemble.
 - The `Multistep()` stepper (Q3).
 - A single-precision path in `numpy_ref` (§6.3).
 - Mixed precision as a user's choice. The option has two values.
-- The reductions of the Cartesian state listed in
-  [#991](https://github.com/LupoLab/solprop/issues/991). They are separate changes and
-  multiply with this one (§10).
+- Further reductions of the binary64 state: a state over the active bins alone, or a
+  launch symmetry. They are separate changes and multiply with this one (§10).
 
 ### 3. Context
 
@@ -131,13 +142,13 @@ This SEP differs from SEP 36 in five ways, each chosen to keep its cost down.
   carries both state data and phase arguments.
 - The build links double-precision FFTW only, and Kokkos Kernels is instantiated for
   `double` only.
-- [#991](https://github.com/LupoLab/solprop/issues/991) records the goal of 256 × 256 on
-  one device of 141 GB and three candidate reductions of the state. This SEP reaches
-  that goal by another means and leaves the issue open: its candidates still apply.
+- [#991](https://github.com/LupoLab/solprop/issues/991) set the goal of 256 × 256 on
+  one device of 141 GB in binary64. [#1027](https://github.com/LupoLab/solprop/pull/1027)
+  met it, and the issue is closed (§3.3). Two of its candidates, a state over the
+  active bins alone and a launch symmetry, were not needed and are not done (§10).
 - [#367](https://github.com/LupoLab/solprop/issues/367) tracks GPU performance leads.
-  The transform work area measured here (§3.3) belongs there.
 
-No open issue must be resolved first. SEP 57's implementation must be merged.
+No open issue must be resolved first. SEP 57's implementation is merged.
 
 #### 3.3 Measurements behind this proposal
 
@@ -158,7 +169,87 @@ planes (algorithm 4A of [4]):
 | E256 | 256 × 256 × 27 648 bins |
 | R200 | 200 radial points × 81 920 bins |
 
-**Device memory**, the peak a real run held:
+**Two sets of measurements.** The first (2026-12-10) is on SEP 57's implementation as
+it was merged. Main then changed in two ways that bear on it.
+
+- [SEP 59](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0059-band-filling-fields.md)
+  made the envelope grid sample time on twice its bins. E128 and E256 no longer take
+  the rank-3 Kerr transform that the first device measurements ran.
+- [#1027](https://github.com/LupoLab/solprop/pull/1027) reduced what a device run holds,
+  the subject of [#991](https://github.com/LupoLab/solprop/issues/991). The node
+  chunk's buffers are sized after the march's own arrays are counted. The planes'
+  transforms run in slabs where the library asks a work area of the state's size. The
+  in-stage absorber's buffers are held only when it is used. Loops over a whole state
+  take a 64-bit index, so a state above $2^{31}$ elements runs. The launch is built in
+  blocks, which took the host's peak at E256 from 116 GB to 47 GB.
+
+Binary64 after #1027, from its own record, with the flow recomputed:
+
+| Grid | Card | Device peak | Seconds an interval |
+|---|---|---|---|
+| E256 | NVIDIA H200 (141 GB, 140 GiB) | 111.1 GiB, 4.1 states | 2.70 |
+| E256 with Raman | NVIDIA H200 | 113.2 GiB | 3.90 |
+| 288 × 288 × 27 648 | NVIDIA H200 | 137.8 GiB | — |
+| 320 × 320 × 27 648 | AMD Instinct MI325X (256 GB) | 216.3 GiB | — |
+
+One metre of E256 on the H200 is 24 hours in binary64.
+
+The second set (2026-12-16) is the prototype rebased on main after #1027, on one
+NVIDIA A40. No other machine was measured again. Where the sets differ, the second
+stands.
+
+**Second set: one NVIDIA A40 (48 GB, 45 GiB).** Kerr and the profile, the flow
+recomputed (the device default), the node chunk chosen by the engine. Times are seconds
+for one lattice interval, from the difference of two run lengths.
+
+| E128 | binary64 | single | ratio |
+|---|---|---|---|
+| Seconds an interval | 7.07 | 2.92 | 2.42 |
+| The same, gain measured at every 16th plane | — | 2.95 | 2.40 |
+| Seconds an interval, with Raman | 10.64 | 3.97 | 2.68 |
+| Device peak | 28.7 GiB | 16.4 GiB | 0.57 |
+| Device peak, with Raman | 29.9 GiB | 18.7 GiB | 0.62 |
+| Host peak | 11.9 GiB | 11.9 GiB | 1.00 |
+
+- The binary64 column reproduces #1027's own figures for this card (28.7 GiB, 7.08 s).
+- The four arrays of the state's size (the state, two registers and the transverse
+  scratch) are exactly half in single precision: 3.375 GiB each against 6.75 GiB. The
+  peak is more than half because #1027's rule gives the node chunk a quarter of what
+  the march leaves, and single precision leaves more. The engine spends the spare
+  memory on larger chunks.
+
+The largest grid at 27 648 bins, stepping the points a side:
+
+| Points a side | Precision | Device peak | Seconds an interval | Host peak |
+|---|---|---|---|---|
+| 144 | binary64 | 35.3 GiB | 9.15 | 14.7 GiB |
+| 160 | binary64 | 42.9 GiB | 12.30 | 18.1 GiB |
+| 168 | binary64 | fails to allocate | | |
+| 192 | single | 31.9 GiB | 7.58 | 25.5 GiB |
+| 208 | single | 36.7 GiB | 8.21 | 29.9 GiB |
+| 224 | single | 41.9 GiB | 9.41 | 34.5 GiB |
+| 232 | single | fails to allocate | | |
+
+- Single precision holds 1.96 times the points of binary64 on this card, and at those
+  limits takes 0.39 of binary64's time a point. One metre is 85 hours at 224 × 224 in
+  single precision and 111 hours at 160 × 160 in binary64. At E128 it is 26 hours
+  against 64.
+- The host's peak is about 1.7 binary64 states in both precisions, because the launch
+  and the crossing are binary64 (§6.5).
+- On 768 × 768 points of 512 bins, a plane size at which cuFFT asks binary64 for a work
+  area of the state's size, binary64 held 22.2 GiB with that work area kept to half a
+  state by the slabs. Single precision held 11.4 GiB and its plans asked for no work
+  area. This is one size: the single-precision plans' work areas were not surveyed.
+- Each row of the largest-grid table is one pair of runs. E128's times repeated to
+  0.3 %.
+
+**First set (before SEP 59 and #1027).** These are what the proposal was first written
+from. Their binary64 device peaks are superseded by the tables above, and their E128
+and E256 device times are for a transform path those grids no longer take. They stay
+as the record, and as the only figures for the H200 in single precision, the CPU
+nodes, F128 and R200.
+
+Device memory, the peak a real run held:
 
 | Grid | Card | binary64 | single |
 |---|---|---|---|
@@ -171,19 +262,12 @@ planes (algorithm 4A of [4]):
 | E256 | NVIDIA H200 | fails to allocate | 92.7 GiB |
 | E256 with Raman | NVIDIA H200 | not run | 83.4 GiB |
 
-The engine's own ledger is five arrays of the state's size (the state, two registers,
-the propagators and the transverse scratch). The rest is the transforms' work area,
-which the engine sizes to the card: 9.2 states in all on the H200 at E128, 6.9 at E256.
+These peaks include a transform work area and node-chunk buffers that #1027 has since
+bounded: 9.2 states in all on the H200 at E128, 6.9 at E256. Every row but the one
+marked also used a tabulated half-step flow (`propagator_mode="tabulate"`), which is
+one more array of the state's size. A device build recomputes the flow by default.
 
-Every row but the one marked used a tabulated half-step flow
-(`propagator_mode="tabulate"`), which is one of the five arrays. A device build
-recomputes the flow by default and holds four. On the A40 that brought E128 to 40.6 GiB
-in binary64, where the tabulated run failed on one allocation of the state's size, and
-to 20.6 GiB in single: six states in all. The H200 rows were not measured again; each
-would fall by one state. At six states E256 in binary64 is about 160 GiB, still more
-than a 141 GB card holds.
-
-**Time for one lattice interval,** from the difference of two run lengths, in seconds:
+Time for one lattice interval, from the difference of two run lengths, in seconds:
 
 | Grid | Machine | binary64 | single | ratio |
 |---|---|---|---|---|
@@ -206,9 +290,12 @@ than a 141 GB card holds.
 | E128 | 36 cores, two Intel Xeon Gold 6240 | 21.5 | 14.6 | 1.47 |
 | F128 | 36 cores, two Intel Xeon Gold 6240 | 5.14 | 3.41 | 1.51 |
 
-One metre of E256 on one H200 is 12.4 hours in single precision. Recomputing the flow
-costs the single-precision run 27 % on the A40 (2.46 s against 1.93 s): the flow's
-argument, sine and cosine are binary64 work on a card with slow binary64.
+By these figures one metre of E256 on one H200 was 12.4 hours in single precision. It
+was not measured again, and binary64 now takes 24 hours there. Between the two sets the
+A40's interval at E128 went from 5.33 s to 7.07 s in binary64 and from 2.46 s to 2.92 s
+in single precision. Recomputing the flow cost the single-precision run 27 % on the A40
+(2.46 s against 1.93 s): the flow's argument, sine and cosine are binary64 work on a
+card with slow binary64.
 
 **Accuracy** is §4's subject. In short: after 20 intervals the two precisions differ by
 $1.2\times10^{-6}$ of the field. Beyond that the difference is governed by one effect,
@@ -216,7 +303,10 @@ an energy drift from the transforms of 0.15 to 1.4 % a metre, which a measured g
 plane removes.
 
 **Cost in code.** The prototype changed 55 files of `native/`, adding 1 215 lines and
-removing 764. §6.7 turns that into an estimate.
+removing 764. §6.7 turns that into an estimate. Rebasing it across about 120 commits of
+main, #1027 among them, met three conflicts of one or two lines each. One rule of #1027
+then had to follow the precision: the device's memory budget counts 16 bytes an element
+(§6.2).
 
 ### 4. Theory
 
@@ -348,8 +438,13 @@ $\psi \leftarrow \mathrm{fl}_{32}\bigl[(1+g)\,e^{-i\phi}\,\psi\bigr]$.
   intervals from $-1.4\times10^{-5}$ to $-4\times10^{-8}$ and the field error from
   $7.2\times10^{-6}$ to $1.7\times10^{-6}$. A second card of another model fitted the
   same constant.
-- Cost: none that could be measured. E128 took 5.38 s an interval with the gain
-  measured at every plane and 5.44 s without it, on 48 cores.
+- In the second set of §3.3, on cuFFT with the gain measured at every 16th plane,
+  E128's energy changed by $-3.6\times10^{-7}$ over 40 intervals against
+  $-1.4\times10^{-5}$ without a gain. On 96 × 96 points of 6 912 bins the field error
+  after 40 intervals was $2.2\times10^{-6}$ against $7.7\times10^{-6}$.
+- Cost: none that could be measured on a CPU. E128 took 5.38 s an interval with the
+  gain measured at every plane and 5.44 s without it, on 48 cores. On the A40,
+  measuring at every 16th plane took about 1 % of an interval (2.95 s against 2.92 s).
 - On a second case (1550 nm, 3 000 intervals) the field error fell from
   $5.2\times10^{-4}$ to $5.3\times10^{-5}$.
 
@@ -518,7 +613,9 @@ are not carried over.
   reductions and the crossing written against them; the plane gain of §4.4.
 - **Devices.** cuFFT and rocFFT have single-precision complex transforms, and the
   matrix products go through the vendor BLAS. The prototype's CUDA build ran every
-  case of §3.3. HIP was not built (Q7).
+  case of §3.3. HIP was not built (Q7). The device memory rules of #1027 (the bytes the
+  march holds, the node chunk's budget and the two limits on the transforms' work
+  area) count the state's element size in place of 16 bytes.
 
 #### 6.3 No single-precision reference
 
@@ -553,16 +650,25 @@ exception, as SEP 0 requires.
 #### 6.5 The crossing
 
 The prototype narrows and widens through unoptimised copies, and for a short run that
-costs more than the march saves. The implementation narrows on the host in chunks
+costs more than the march saves. The implementation narrows on the host in blocks
 before upload and widens after download, so that neither the device nor the host ever
-holds a binary64 copy of the whole state beside the binary32 one. The host's high-water
-mark is part of §7's memory test.
+holds a binary64 copy of the whole state beside the binary32 one. Since #1027 the
+launch is itself built in blocks, which is where the narrowing belongs.
+
+The host is the limit that single precision moves to. After #1027 the prototype's host
+peak is about 1.7 binary64 states in both precisions (§3.3): 18.1 GiB at binary64's
+largest grid on the 48 GB card and 34.5 GiB at single's. Scaled to 400 × 400 beside a
+141 GB card, that is about 110 GiB of host memory, and one saved plane of the field is
+66 GiB as complex128. The host's high-water mark is part of §7's memory test, and Q9
+asks whether the outputs keep their type at these sizes.
 
 #### 6.6 Cost in time and memory
 
-Memory is half of binary64's on a device (§3.3). On the host the prototype held 0.66
-of binary64's at E128, 29 GB against 44 GB: the engine's own arrays halve, and the
-binary64 launch and the crossing's copies do not (§6.5).
+On a device the arrays of the state's size halve. The peak fell to 0.57 of binary64's
+at E128 (0.62 with Raman), because the node chunk grows into what the march leaves
+(§3.3). At a card's limit the two precisions hold the same bytes, and single precision
+holds twice the points. On the host the two precisions peaked alike, 11.9 GiB at E128:
+since #1027 the host's peak is the binary64 launch and the crossing (§6.5).
 
 Time is §3.3's ratios. The plane gain adds two sums over the state for each measured
 plane and a binary64 product in place of a binary32 one; no cost could be measured
@@ -637,8 +743,9 @@ and recorded in the phase report (Q5).
    statistics (band energies and coherence) within their standard errors.
 7. **Refusals.** Every route, response and stepper outside the scope refuses by name,
    as does `numpy_ref`.
-8. **Memory.** The ledger and the measured peak on the host agree with half of
-   binary64's to a stated margin; on a device, the peak is recorded by the benchmark.
+8. **Memory.** The ledger's rows of the state's size are half of binary64's. The
+   benchmark records the measured peaks on the host and on a device, and the host's
+   stays within a stated multiple of the binary64 state (§6.5).
 9. **Benchmarks.** The performance suite's free-space cases gain a precision axis on
    short windows; the record states both precisions on a CPU node and on each device
    class.
@@ -671,15 +778,15 @@ and recorded in the phase report (Q5).
 
 ### 10. Alternatives considered
 
-- **Reduce the binary64 state instead** (#991): a state over the active bins alone (0.64
-  at the field grid's limits) and a launch symmetry (a half or a quarter). These keep
-  binary64's accuracy and are local changes. By §3.3's count binary64 holds six states
-  with the flow recomputed, and 256 × 256 on a 141 GB card needs about five: the
-  transform work area or the stage register would do it. They do not give the speed, and
-  active bins alone would leave 256 × 256 near the limit of a 141 GB card. They multiply
-  with single precision, and both are worth having; this SEP does not depend on them.
-- **A card with more memory.** A 256 GB device may hold 256 × 256 in binary64. It is
-  one vendor's card, and it does not change the time.
+- **Reduce the binary64 state instead** (#991). This is done, in #1027: binary64 holds
+  a little over four states, and 256 × 256 runs on a 141 GB card with about 29 GiB to
+  spare (§3.3). It removed this SEP's first motive, that the grid would not otherwise
+  fit, and it is why §2 now rests on time and on the next grid. The issue's other
+  candidates are not done: a state over the active bins alone (0.64 at the field grid's
+  limits) and a launch symmetry (a half or a quarter). They keep binary64's accuracy,
+  do not give the speed, and multiply with single precision.
+- **A card with more memory.** A 256 GB device holds 320 × 320 in binary64 (#1027).
+  More memory raises the grid in both precisions alike and does not change the time.
 - **Mixed precision** (§6.1, option D).
 - **A templated engine** (option B) and **a separate engine** (option C).
 - **Single-precision transforms corrected at their source,** with twiddle products in
@@ -690,9 +797,10 @@ and recorded in the phase report (Q5).
 - **Renormalising the energy** every plane without scaling the plane's factor. It
   hides the same error and would also hide a real loss; the gain is applied only
   across a step that is known to be unitary.
-- **Do nothing.** Binary64 stays the only precision, 128 × 128 stays the largest
-  envelope grid on a 141 GB card, and the cards with slow binary64 stay 3 to 6 times
-  slower than they need be.
+- **Do nothing.** Binary64 stays the only precision. At 27 648 bins the largest
+  envelope grid stays 288 × 288 on a 141 GB card and 160 × 160 on a 48 GB card, and a
+  card with slow binary64 stays 2.4 to 2.7 times slower than it need be on the
+  Cartesian grid.
 
 ### 11. Phases
 
@@ -704,8 +812,10 @@ and recorded in the phase report (Q5).
    element sizes. If the envelope of §7 cannot be met with the plane gain, the SEP is
    withdrawn. If the ratio is under 1.5 on both grids, the CPU case has failed, and
    the maintainers decide whether the device case alone carries the remaining phases.
-2. **Devices.** CUDA and HIP builds; the device crossing and the transform work area;
-   E256 on one 141 GB card as a recorded benchmark; the device rows of §7.
+2. **Devices.** CUDA and HIP builds; the device crossing and the memory rules of #1027
+   at the single element size; a grid beyond binary64's limit on one 141 GB card (about
+   384 × 384 points of 27 648 bins) as a recorded benchmark, with the host's peak; the
+   device rows of §7.
 3. **The radial grid** (if Q1 keeps it): single-precision matrix products and the
    radial plane matrices, with its own envelope rows and its own times.
 4. **Noise, documentation and Final.** The ensemble study of §7 item 6, the manual
@@ -727,8 +837,9 @@ and recorded in the phase report (Q5).
   single-precision Adams as a follow-up. Recommended: refused, with the radial default
   under `precision="single"` becoming `RungeKutta()`. To decide before acceptance.
 - **Q4. How often is the plane gain measured?** Every plane and every 256th gave the
-  same accuracy on a CPU, at no measurable cost (§4.4). Recommended: every plane, the
-  simplest rule. Deferred to phase 2, which measures the cost on a device.
+  same accuracy on a CPU, at no measurable cost, and every 16th plane cost about 1 % on
+  a device (§4.4). Recommended: every plane, the simplest rule. Deferred to phase 2,
+  which measures the cost of every plane on a device.
 - **Q5. The envelope's tolerances and the adaptive tolerance floor.** Deferred to
   phase 1, fixed before the first comparison.
 - **Q6. Where `precision` sits:** in `SimulationSettings` beside `backend`, or in
@@ -737,6 +848,11 @@ and recorded in the phase report (Q5).
 - **Q7. HIP.** Not built by the prototype. Deferred to phase 2.
 - **Q8. Gas and plasma on these grids** stay out. A later SEP may add them with a
   noise study of its own.
+- **Q9. Do outputs keep their type at the largest grids?** §5 keeps fields complex128.
+  At 400 × 400 points of 27 648 bins one saved plane is 66 GiB and the host's peak is
+  about 110 GiB (§6.5). The alternative is a complex64 field output under
+  `precision="single"`. Recommended: keep complex128, and decide from the host peak
+  that phase 2 measures. To decide before phase 2 ends.
 
 ### 13. References
 
@@ -761,3 +877,9 @@ and recorded in the phase report (Q5).
   maintainer set the scope beforehand: free-space grids only, Kerr, Raman and the index
   profile, no single-precision reference, and a prototype before the proposal.
   Tracking issue: [#996](https://github.com/LupoLab/solprop/issues/996).
+- 2026-12-16: Revised after [#1027](https://github.com/LupoLab/solprop/pull/1027)
+  reduced the binary64 device state and closed #991. The prototype was rebased on it
+  and measured again on one NVIDIA A40 (§3.3). The motive changed from fitting
+  256 × 256 on a 141 GB card, which binary64 now does, to time and a grid of twice the
+  points (§1, §2, §10). §6.5 and Q9 record the host's memory as the next limit, and
+  phase 2's benchmark is a grid beyond binary64's limit.
