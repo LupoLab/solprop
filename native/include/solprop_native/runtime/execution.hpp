@@ -8,7 +8,8 @@
 // complex type and the one-dimensional views every unit uses (`ExecutionSpace`,
 // `MemorySpace`, `Layout`, `Complex`, `ComplexView`, `RealView` and their const forms),
 // and the two-dimensional range whose last index runs fastest (`Range2Policy`, made by
-// `Range2`, which tiles it on the host by `host_range2_tile`). It also gives `Complex`
+// `Range2`, which tiles it on the host by `host_range2_tile`), and the range over a
+// whole state's elements (`WideRangePolicy`). It also gives `Complex`
 // its NumPy dtype for the field tables (`fields.hpp`) and fixes `general_vector_lanes`.
 
 #include "solprop_native/runtime/fields.hpp"
@@ -32,6 +33,17 @@ using Layout = Kokkos::LayoutRight;
     this order. */
 using Range2Policy = Kokkos::MDRangePolicy<
     ExecutionSpace, Kokkos::Rank<2, Kokkos::Iterate::Right, Kokkos::Iterate::Right>>;
+/** A flat range whose bound is a whole state's element count.
+
+    Kokkos's CUDA and HIP ranges index with `int` and abort on a bound past 2^31 - 1,
+    which a state of 288 x 288 points and 27 648 bins exceeds; a host's index is
+    already 64 bits wide, and keeps its default policy. */
+#if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
+using WideRangePolicy =
+    Kokkos::RangePolicy<ExecutionSpace, Kokkos::IndexType<std::int64_t>>;
+#else
+using WideRangePolicy = Kokkos::RangePolicy<ExecutionSpace>;
+#endif
 
 /** Samples in one host tile of a `Range2`. Swept from 64 to 1024 on the four-mode RDW
     at 16 threads (an Apple M5 Max and an AMD EPYC 7763): 64 to 256 were within 2 %

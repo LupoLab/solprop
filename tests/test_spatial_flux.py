@@ -293,9 +293,9 @@ def test_planar_metric_and_launch() -> None:
     assert np.sum(fluence * weights) == pytest.approx(np.sum(modes), rel=1e-6)
 
 
-def test_the_whole_admittance_is_every_column_s() -> None:
-    """Each distinct column's admittance once, copied to the columns sharing it, is
-    the admittance of every column, bit for bit; a slab's wall term forms them all."""
+def test_the_distinct_admittance_gathers_to_every_column_s() -> None:
+    """Each distinct column's admittance once, read through the index, is the
+    admittance of every column, bit for bit; a slab's wall term forms them all."""
     grid = _envelope()
     medium = SpatialMedium("Ar", pressure=1.0)
     planar = PlanarGrid(
@@ -304,7 +304,13 @@ def test_the_whole_admittance_is_every_column_s() -> None:
     cartesian = FreeGrid(radius_x=1.5e-3, n_x=48, radius_y=1.5e-3, n_y=48)
     for space in (planar, cartesian):
         flux = SpatialFlux.resolve(grid, space, medium)
-        np.testing.assert_array_equal(flux.whole_admittance(), flux.admittance())
+        rows, index = flux.distinct_admittance()
+        # A Cartesian grid repeats its columns; a slab's are all distinct.
+        assert (index is None) == (space is planar)
+        if index is not None:
+            assert rows.shape[0] < index.size / 4
+            rows = rows[index]
+        np.testing.assert_array_equal(rows, flux.admittance())
 
 
 def test_noise_is_one_photon_per_admitted_bin() -> None:

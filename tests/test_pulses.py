@@ -1330,8 +1330,9 @@ def test_energy_and_arrival_hold_for_any_pulse(fwhm, energy, gdd, t0, kind):
 def test_a_large_launch_is_the_same_on_any_number_of_threads(
     workers, jones, monkeypatch
 ):
-    # The passes over a large launch take threads, one block of rows each. The sum that
-    # scales the field stays one sum in one order, so no bit may depend on the blocks.
+    # The passes over a large launch run in blocks of rows, the same blocks whatever
+    # the thread count, and the sum that scales the field adds the blocks' sums
+    # exactly: no bit may depend on the threads.
     from solprop.grid import FreeGrid  # noqa: PLC0415
     from solprop.pulses import SpatialPulse  # noqa: PLC0415
     from solprop.spatial import SpatialMedium  # noqa: PLC0415
@@ -1344,12 +1345,54 @@ def test_a_large_launch_is_the_same_on_any_number_of_threads(
     medium = SpatialMedium("Ar", 1.0)
     pulse = SpatialPulse(temporal, 60e-6, jones=jones)
 
-    serial = pulse.build(grid, space, medium=medium)
-    assert serial.nbytes < _process.PARALLEL_BYTES
+    small = pulse.build(grid, space, medium=medium)
+    assert small.nbytes < _process.PARALLEL_BYTES
+    # As a large launch: many blocks, first on one thread and then on several.
     monkeypatch.setattr(_process, "PARALLEL_BYTES", 0)
-    budget = dataclasses.replace(_process.thread_budget(), threads=workers)
+    monkeypatch.setattr(_process, "BLOCK_BYTES", small.nbytes // 37)
+    budget = dataclasses.replace(_process.thread_budget(), threads=1)
     monkeypatch.setattr(_process, "thread_budget", lambda: budget)
+    serial = pulse.build(grid, space, medium=medium)
+    budget = dataclasses.replace(budget, threads=workers)
     assert pulse.build(grid, space, medium=medium).tobytes() == serial.tobytes()
+    # One pass over every row against the blocks: the factor's sum is grouped
+    # differently, so the fields agree to its rounding, a few units in the last place
+    # of a sum of positive terms.
+    scale = np.max(np.abs(small))
+    assert scale > 0
+    assert np.max(np.abs(serial - small)) <= 8 * EPS * scale
+
+
+def test_a_cartesian_launch_is_built_within_two_states_of_memory():
+    """A launch of tens of gigabytes must not need several times itself to build.
+
+    Building it held four states (solprop issue #991): the field, every column's
+    admittance, two real arrays of its columns and temporaries of a thread's share
+    of the rows. It now holds the field, the admittance of the distinct columns (an
+    eighth) and the columns' norms (a half): 1.75 states and a block's temporaries,
+    measured as 1.85 on this grid. The bound leaves room for what a test session
+    allocates besides, which is a tenth of this small state.
+    """
+    import tracemalloc  # noqa: PLC0415
+
+    from solprop.grid import FreeGrid  # noqa: PLC0415
+    from solprop.pulses import SpatialPulse  # noqa: PLC0415
+    from solprop.spatial import SpatialMedium  # noqa: PLC0415
+
+    grid = EnvelopeGrid.from_limits(1e-4, 800e-9, (600e-9, 1.2e-6), 2e-12, thg=False)
+    space = FreeGrid(3e-4, 64, 3e-4, 64, collar_fraction=0)
+    pulse = SpatialPulse(
+        GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=3e-9), 60e-6
+    )
+    tracemalloc.start()
+    try:
+        field = pulse.build(grid, space, medium=SpatialMedium())
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    # Large enough to run in blocks, as a production launch does.
+    assert field.nbytes >= _process.PARALLEL_BYTES
+    assert peak < 2.5 * field.nbytes
 
 
 @pytest.mark.parametrize("m", [1.5, True, 2.0], ids=["fraction", "bool", "float"])

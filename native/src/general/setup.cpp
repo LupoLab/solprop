@@ -713,11 +713,15 @@ void GeneralWorkspace::allocate_forward_rows(const std::size_t columns,
                                            Kokkos::ALL))
             : ComplexView2("solprop_native.fft.projected_coarse_spectrum", columns,
                            projected_spectrum_size());
+  // The in-stage absorber's rows, read by no other stage: without one they hold no
+  // row, and no plan is made for them (`plan`).
+  const std::size_t own_absorber_rows =
+      problem_.absorber.in_stage ? temporal_columns : 0;
   absorber_spectrum_ =
       absorber_rows != 0
           ? ComplexView2(Kokkos::subview(forward_pack_spectrum_,
                                          pack_slice(0, absorber_rows), Kokkos::ALL))
-          : ComplexView2("solprop_native.fft.absorber_spectrum", temporal_columns,
+          : ComplexView2("solprop_native.fft.absorber_spectrum", own_absorber_rows,
                          projected_spectrum_size());
   if (problem_.dims.family == FieldFamily::field_real) {
     modal_real_ = RealView2("solprop_native.fft.modal_time_real", temporal_columns,
@@ -762,7 +766,7 @@ void GeneralWorkspace::allocate_forward_rows(const std::size_t columns,
           ComplexView2("solprop_native.response.projected_coarse_complex",
                        temporal_columns, problem_.dims.n_to);
     absorber_complex_ = ComplexView2("solprop_native.absorber.fine_complex",
-                                     temporal_columns, problem_.dims.n_to);
+                                     own_absorber_rows, problem_.dims.n_to);
   } else {
     // A retained projection forms the projected spectrum without the modes' time rows.
     if (!retained_projection_)
@@ -787,7 +791,7 @@ void GeneralWorkspace::allocate_forward_rows(const std::size_t columns,
         absorber_rows != 0
             ? RealView2(Kokkos::subview(forward_pack_, pack_slice(0, absorber_rows),
                                         Kokkos::ALL))
-            : RealView2("solprop_native.absorber.fine_real", temporal_columns,
+            : RealView2("solprop_native.absorber.fine_real", own_absorber_rows,
                         problem_.dims.n_to);
   }
   if (held_plasma()) {
@@ -1557,9 +1561,10 @@ void GeneralWorkspace::plan() {
     forward_complex_plan_ = std::make_unique<ComplexPlan>(
         fft_space_for_rows(projected_complex_), projected_complex_, projected_spectrum_,
         KokkosFFT::Direction::forward, axis);
-    absorber_complex_plan_ = std::make_unique<ComplexPlan>(
-        fft_space_for_rows(absorber_complex_), absorber_complex_, absorber_spectrum_,
-        KokkosFFT::Direction::forward, axis);
+    if (problem_.absorber.in_stage)
+      absorber_complex_plan_ = std::make_unique<ComplexPlan>(
+          fft_space_for_rows(absorber_complex_), absorber_complex_, absorber_spectrum_,
+          KokkosFFT::Direction::forward, axis);
     if (!problem_.transform.projection_coarse_matrix.empty())
       forward_coarse_complex_plan_ = std::make_unique<ComplexPlan>(
           fft_space_for_rows(projected_coarse_complex_), projected_coarse_complex_,
@@ -1569,9 +1574,10 @@ void GeneralWorkspace::plan() {
       forward_real_plan_ = std::make_unique<ForwardRealPlan>(
           fft_space_for_rows(projected_real_), projected_real_, projected_spectrum_,
           KokkosFFT::Direction::forward, axis);
-    absorber_real_plan_ = std::make_unique<ForwardRealPlan>(
-        fft_space_for_rows(absorber_real_), absorber_real_, absorber_spectrum_,
-        KokkosFFT::Direction::forward, axis);
+    if (problem_.absorber.in_stage)
+      absorber_real_plan_ = std::make_unique<ForwardRealPlan>(
+          fft_space_for_rows(absorber_real_), absorber_real_, absorber_spectrum_,
+          KokkosFFT::Direction::forward, axis);
     if (!forward_pack_.empty())
       forward_pack_plan_ = std::make_unique<ForwardRealPlan>(
           fft_space_for_rows(forward_pack_), forward_pack_, forward_pack_spectrum_,
@@ -1704,9 +1710,50 @@ void GeneralWorkspace::plan_transverse() {
     }
     std::size_t work = KokkosFFT::compute_required_workspace_size<Complex>(
         *transverse_forward_, *transverse_inverse_);
-    if (volume_kerr_)
-      work = std::max(work, KokkosFFT::compute_required_workspace_size<Complex>(
-                                *volume_forward_, *volume_inverse_));
+    std::size_t volume_work = 0;
+    if (volume_kerr_) {
+      volume_work = KokkosFFT::compute_required_workspace_size<Complex>(
+          *volume_forward_, *volume_inverse_);
+      if (volume_work > problem_.dims.transform_work_limit / sizeof(Complex)) {
+        // solprop's limit on the shared work area (`transform_work_limit`): the
+        // rank-3 plans are not held, and the stage takes the planes' transforms.
+        volume_forward_.reset();
+        volume_inverse_.reset();
+        volume_scratch_ = ComplexView3();
+        volume_kerr_ = false;
+        volume_order_ = false;
+        volume_work = 0;
+      }
+    }
+    // The planes' transforms share the rank-3 plans' work area where those are held,
+    // and otherwise stay within solprop's limit for them (`plane_work_limit`): past
+    // it they are planned for a slab of the scratch's planes, the largest whole
+    // division of the planes whose work area fits, and run slab by slab
+    // (`transverse_execute`). cuFFT's work area for the whole batch is the state's
+    // size at some plane sizes (768 and 1000 points a side among them; solprop issue
+    // #991); a slab's is its share of that.
+    const std::size_t planes = transverse_.extent(0);
+    const std::size_t plane_limit =
+        std::max(volume_work, problem_.dims.plane_work_limit / sizeof(Complex));
+    transverse_slab_ = planes;
+    while (work > plane_limit && transverse_slab_ > 1) {
+      std::size_t slab = std::max<std::size_t>(
+          1, std::min(transverse_slab_ - 1, transverse_slab_ * plane_limit / work));
+      while (planes % slab != 0)
+        --slab;
+      transverse_slab_ = slab;
+      const ComplexView3 block = Kokkos::subview(
+          transverse_, std::make_pair(std::size_t{0}, slab), Kokkos::ALL, Kokkos::ALL);
+      transverse_forward_ =
+          std::make_unique<TransversePlan>(fft_space_for_rows(transverse_), block,
+                                           block, KokkosFFT::Direction::forward, axes);
+      transverse_inverse_ =
+          std::make_unique<TransversePlan>(fft_space_for_rows(transverse_), block,
+                                           block, KokkosFFT::Direction::backward, axes);
+      work = KokkosFFT::compute_required_workspace_size<Complex>(*transverse_forward_,
+                                                                 *transverse_inverse_);
+    }
+    work = std::max(work, volume_work);
     if (work != 0) {
       transform_work_ =
           ComplexView(Kokkos::view_alloc("solprop_native.free.transform_work",
@@ -1877,6 +1924,11 @@ std::map<std::string, std::size_t> GeneralWorkspace::base_memory_ledger() const 
     edge_plan_heap += batch.heap_growth;
     edge_plan_device += batch.device_growth;
   }
+#if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
+  const std::size_t transform_work = transform_work_.size() * sizeof(Complex);
+#else
+  const std::size_t transform_work = 0;
+#endif
   const auto real_bytes = sizeof(double);
   const auto field = problem_.n_columns() * problem_.dims.n_omega * sizeof(Complex);
   const auto modal = bytes(modal_real_, modal_complex_);
@@ -2110,7 +2162,12 @@ std::map<std::string, std::size_t> GeneralWorkspace::base_memory_ledger() const 
       {"statistics_outputs", bytes(statistics_total_power_, statistics_on_axis_,
                                    statistics_packed_, statistics_axis_row_)},
       {"fft_plan_heap_growth", plan_heap_growth_ + edge_plan_heap},
-      {"fft_plan_device_growth", plan_device_growth_ + edge_plan_device},
+      // The transverse and rank-3 plans' shared work area, allocated while planning:
+      // named here, and so taken out of the growth measured across the planning.
+      {"transform_work", transform_work},
+      {"fft_plan_device_growth", plan_device_growth_ -
+                                     std::min(plan_device_growth_, transform_work) +
+                                     edge_plan_device},
   };
 }
 

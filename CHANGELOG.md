@@ -94,6 +94,17 @@ All notable changes to solprop are recorded here. The format follows
 
 ### Changed
 
+- A GPU run sizes its transforms' work area and its automatic node chunk from the memory
+  left after the state, the march's registers and the transverse scratch; the chunk took a
+  quarter of the free memory before any of them existed, and an explicit `node_budget` is
+  unchanged. On a Cartesian grid the transverse planes are transformed a slab at a time
+  where the whole batch's work area would pass an eighth of what is left: on an NVIDIA
+  device that area is a full state at some plane sizes (768 and 1000 points a side among
+  them), and the slabs give the same numbers in less memory at the same speed. Free
+  space's three-dimensional Kerr transform is held only where its work area fits. The
+  backend ledger names the work area in a new row, `transform_work`, which
+  `fft_plan_device_growth` no longer includes, and the in-stage absorber's chunk buffers
+  are held only with an in-stage absorber (#991).
 - An envelope grid built without third harmonic is oversampled by default (SEP 59):
   `ffac` is 4
   (`solprop.grid.ENVELOPE_FFAC`) where it was 2, and its coarse grid, which holds the
@@ -123,6 +134,9 @@ All notable changes to solprop are recorded here. The format follows
   `n_to / n_t`-th sample: the two coincide exactly for any ratio, where a crop by three
   (an explicit `ffac` of 6, say) had left them an ulp apart; grids whose ratio is a power
   of two are unchanged bit for bit.
+- Building a Cartesian `SpatialPulse` launch takes about 1.8 times the field's memory on
+  the host, where it took about four times. Its normalising sum is now formed block by
+  block, so a launch differs from an earlier version's at the level of rounding (#991).
 - A free-space run's nonlinear source is switched off smoothly beyond a nonlinear
   aperture, 45° in the medium by default (SEP 59): a propagating column with
   `Re k_z < a = cos(aperture) sqrt(Re k²)` has its prefactor `-i ω²/(2 ε0 c² Re k_z)`
@@ -174,6 +188,10 @@ All notable changes to solprop are recorded here. The format follows
 
 ### Changed (breaking)
 
+- `SpatialFlux.whole_admittance()` is replaced by `SpatialFlux.distinct_admittance()`,
+  which returns the admittance of each distinct transverse column with every column's
+  index into it, an eighth of the array on a Cartesian grid. `rows if index is None else
+  rows[index]` is what `whole_admittance()` returned (#991).
 - A general modal run now propagates a guide whose channels cover different parts of the
   band (SEP 55). `GeneralRoute` carries a new leaf, `channel_mask`, a Boolean
   `(n_modes, n_omega)` array holding each channel's bins: the active band from its limit
@@ -243,6 +261,8 @@ All notable changes to solprop are recorded here. The format follows
 
 ### Fixed
 
+- Fixed a GPU run aborting with `Kokkos::RangePolicy bound type error` on a state of more
+  than 2³¹ elements, such as 288 × 288 points on 27 648 bins (#991).
 - A time grid built with `collar_fraction=0` is a periodic window: its window is one on
   every coarse and fine sample (`TimeGrid.periodic`). Before, the zero-width collar sat at
   the ends of the realised window, so the default absorber damped the slack the
