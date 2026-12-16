@@ -2121,9 +2121,12 @@ acceptance. State on 2026-12-08:
     ($7.1\times10^{-3}$), so it does not depend on the pulse's duration, and it
     sits at the fit's residual and not below it. Over the whole band the two
     runs differ by 0.106 of the Kerr effect, which is the complement's larger
-    third harmonic, ruled a result. Nothing was changed after the run. Whether
-    the complement stands with this figure, or the criterion's tolerance was
-    the wrong one, is the maintainer's to rule.
+    third harmonic, ruled a result. Nothing was changed after the run. The
+    maintainer ruled on 16 December 2026, with these figures before him: the
+    check stays recorded as not met against the tolerance as written, and the
+    figure is accepted as the route's stated accuracy at the pump, where the
+    complement reproduces optmat's Kerr term to the residual of the fit that
+    gives its ratio. Phase 4 runs the complement.
   - *Check 8 with an installed provider: passes, on a run without the time
     window's collar.* The small basis, the complement with its drive band on the
     125 nm grid, the 35 fs pulse of check 5 from the entrance, ten equal steps
@@ -2151,8 +2154,20 @@ acceptance. State on 2026-12-08:
     steps from there, and end $2.1\times10^{-9}$ apart. So parity of the atomic
     route is shown without the collar, and parity of a run with the collar is
     shown only to the controller's tolerance.
-- **Not yet done:** nothing of this phase. The run of check 5 at the pump did
-  not meet its criterion and waits for the maintainer's ruling.
+- **Not yet done:** nothing of this phase.
+- **Two criteria of check 10 ruled before the Phase 4 runs** (the maintainer, 16
+  December 2026; section 7 left the first to Phase 4, and the second follows
+  the provider's preset).
+  - *The denominator.* Check 10 calls a sensitivity acceptable when it is below
+    one fifth of the difference between the argon run and the default-rate run
+    on the same measure, and for the energy between 120 and 260 nm that
+    difference passes through zero at 2.52 m. The denominator is now, for each
+    measure, the largest difference between the argon run and the default-rate
+    run over all saved planes, and the sensitivity's own largest value over the
+    planes is compared with one fifth of it.
+  - *The gauge radius.* Check 10 names 20 against 28 bohr, the radii of the
+    preset as it then was. The preset's gauge radius is now 16 bohr, and the
+    comparison is 16 against 24 bohr.
 - **A criterion agreed before its run (check 5 at the pump).** The maintainer
   ruled on 12 December 2026 that the complement's larger third harmonic is a
   result, and that the part of check 5 the design intends is the agreement at
@@ -2164,8 +2179,8 @@ acceptance. State on 2026-12-08:
   Kerr coefficient on the run's basis, relative to the Kerr effect in that
   band. It is scored on a new run with a 35 fs pulse, because the 25 fs number
   of Phase 2 ($7.1\times10^{-3}$ against a residual of $7.0\times10^{-3}$)
-  was known when the criterion was written. Run on 16 December 2026: not met
-  (above).
+  was known when the criterion was written. Run on 16 December 2026: not met,
+  and accepted by the maintainer's ruling of that day (above).
 - **Review:** an independent AI review on 15 December 2026 (Opus 5.5, a
   separate agent in a clean context that took no part in the work) read the
   range from the Phase 2 head to the first form of this entry, with sections
@@ -2395,8 +2410,12 @@ acceptance. State on 2026-12-08:
   12 passes from the provider's repository. Check 14 is run for the complement.
   Check 8 with an installed provider passes on a run without the time window's
   collar, which is unstable at equal steps on a run that short. The run of
-  check 5 at the pump does not meet its criterion, by 1.2% of the tolerance,
-  and waits for the maintainer's ruling.
+  check 5 at the pump does not meet its criterion, by 1.2% of the tolerance.
+- 2026-12-16: the maintainer ruled on that run of check 5: recorded as not met
+  against the tolerance as written, and accepted as the route's stated accuracy
+  at the pump. He also ruled two criteria of check 10 before the Phase 4 runs:
+  its denominator is the largest difference over the saved planes, and its
+  gauge-radius comparison is 16 against 24 bohr (Part II, Phase 3).
 
 ### AI review — 2026-12-06 — Opus 5.5
 
