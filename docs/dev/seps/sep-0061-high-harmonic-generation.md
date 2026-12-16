@@ -1477,4 +1477,4 @@ copy before a verified library copy existed (Q11).
 ## Part III — History
 
 - 2026-12-16: Drafted.
-
+- 2026-12-16: Tracking issue [#1032](https://github.com/LupoLab/solprop/issues/1032).
