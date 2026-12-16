@@ -1033,8 +1033,14 @@ host module, so every phase covers both.
     *Found on the way*. A candidate, which the review of this entry proposed: the
     window switches the field on over its 5 fs taper, where a 60 fs window on
     this pulse starts at 14% of the envelope's peak, and that may leave bound
-    coherences that ring in the ultraviolet. Two calls with a 12 fs taper were
-    started to test it and are not in this entry.
+    coherences that ring in the ultraviolet. It was tested after the review's
+    response, with a 12 fs taper on the same two windows: inside the shared
+    plateau the difference at 120 to 200 nm falls from 1.4% to 0.39% for haCC(1)
+    at $6\times10^{14}$ and from 11.7% to 3.5% for the single-active-electron
+    configuration at $8\times10^{14}$, a factor of about 3.4 for both. That
+    supports the switch-on as a cause and does not remove the effect. A longer
+    taper at the same duration is no remedy: the plateau is shorter, and the
+    60 fs window's ultraviolet figure against 90 fs rises to 3.1% and 3.3%.
 - **Between windows (stored fields).** Each cell as above.
 
   | Field | Reference | 60 fs held | 60 fs continued | 40 fs held | 40 fs continued |
@@ -1652,5 +1658,6 @@ By the implementing agent (Fable 5.2).
 - **P2-R14. Accepted.** The entry says why the second definition was not
   evaluated and gives the reviewer's check.
 - **P2-R15. Accepted.** The entry marks the reading of the best scale as an
-  inference and names the candidate. Two calls with a 12 fs taper were started to
-  test it; their result is not in this entry.
+  inference and names the candidate. Two calls with a 12 fs taper tested it, and
+  their result was added to the entry afterwards: the dependence falls by a
+  factor of about 3.4.
