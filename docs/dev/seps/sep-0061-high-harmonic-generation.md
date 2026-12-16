@@ -1804,3 +1804,144 @@ $200\times4000$ complex band alone is 12.8 MB per plane in binary64, or
 histories are streamed, and what is the peak working set? Please distinguish
 independent qualification from separate merges under SEP 0 and include the
 docstring estimate in §6.8.
+
+### Additional AI review — 2026-12-16 — GPT-6
+
+I reviewed Part I at `d635372b` and checked the review added in `ad185af2`.
+I agree with retaining Draft status. R18–R25 add questions and independent
+checks to R1–R17. The numerical examples use prescribed fields and rates.
+I spot-checked [2], [14], [24], [26] and [43]. Q11 remains open.
+
+#### R18. Which frequency sets the plasma response during ionisation?
+
+**High · §§4.2, 4.9, V6, phase 4.** Take an on-axis probe at $\Omega$ and
+modulate $N_e$ at $\nu$. At the sideband $\omega=\Omega+\nu$, equation (2)
+filters the probe first, multiplies by the density, then differentiates the
+product. Its electron term is proportional to $\omega/\Omega^2$. The
+[field-plasma current](../../guide/media/field-plasma.md) instead obeys
+$\dot J_e=e^2N_e E_x/m_e$. Substituting in (1) gives $1/\omega$ with the
+same constants. The ratio is $(\omega/\Omega)^2$, even with no resonance.
+
+V6 checks transmission before and after the change, where these operators
+agree. Can the free electrons use the current law directly? Otherwise,
+please bound the error over the population bandwidth during the pulse.
+Test both complex sidebands against the current law, varying $\nu$ and
+keeping both sidebands inside the band.
+
+#### R19. Does a lossless transverse grating conserve axial energy?
+
+**High · §§4.1–4.2, 4.10–4.11, V5, phase 8.** Combining R4 and R8 gives
+a further test. In R4’s two orthonormal modes take the relative vacuum
+admittance $Y=\operatorname{diag}(1,0.8)$, corresponding to two different
+propagation angles. The squared-amplitude rates $(-2,2)$ now give
+
+$$
+\frac{d}{dz}(E^\dagger YE)=-2+0.8\times2=-0.4
+$$
+
+per unit length, despite a real, stationary index and no boundary loss.
+The angular factor from (1) replaces $M$ by $Y^{-1}M$ and gives zero.
+Please test the integrated flux as well as the individual bins. If the
+paraxial medium term is retained, which angular restriction and error
+allowance cover this drift in the detector yield?
+
+#### R20. How will V5 integrate gain across a long step?
+
+**High · §§4.4, 4.11, 5.4, V3, V5, phase 2.** Even with the balance in
+R4 settled, sampling the gain at source planes can miss all of it. Take
+the lossless, zero-seed slab with interaction-picture source
+$S=e^{i\Delta k z}$ and step $h=\pi/|\Delta k|$. The exact gain
+$2\sin(\Delta k z)/\Delta k$ vanishes at both endpoints, yet the increase
+in $|E|^2$ is $4/\Delta k^2$. Equation (6) is exact here and its
+amplitude estimator has no reason to shorten the step.
+
+Please specify what is integrated within each interval and retained for
+`gain`. Check the accumulated source work independently against the field
+increment for this step and for a lossy slab. Reconstructing work solely
+from the endpoint energy difference would make V5 pass by construction.
+
+#### R21. Can the rate correction amplify an arbitrarily weak birth field?
+
+**High · §4.5, R12, Q5, V10–V11, phase 3.** If the quasi-static denominator
+has a tunnelling exponential while the finite-frequency numerator falls
+as a power, the ratio can overwhelm the factor $\mathcal E(t-\tau)$ in
+(7) near every zero crossing, even for a pulse with a small Keldysh
+parameter at its peak. This can happen well before arithmetic underflow.
+
+As a sensitivity check I used optmat 0.10.0’s
+`gas.ionisation_rates.ionisation_rate_model` for helium and took the square
+root of the ratio of `instantaneous_rate` at 515 nm to the same model at
+infinite wavelength. It grew from $1.0\times10^9$ to $1.4\times10^{24}$
+as the field fell from $10^{10}$ to $5\times10^9$ V/m. The static rate
+here is only a proxy for the unspecified $w_\mathrm{SFA}$.
+Please derive the weak-field asymptote of the full birth factor for the
+proposed rate pair. How does applying it at each real sample relate to
+the continuum amplitude in [14], §2.5.1, and the return-time sum in [26],
+Eqs. (11)–(12)? Test convergence with a field zero on and between samples.
+
+#### R22. Separate excursion quadrature error from stationary-phase error
+
+**Medium · §§4.5, 6.3, V8, phase 3.** The integrand vanishes at zero
+excursion but generally has an unbounded first derivative there. V8’s
+momentum integral also changes the physical approximation. Can we first
+test (7) itself with a known one-dimensional integrand?
+
+In the atomic units of §4.5 take $\mathcal E=1$, $I_p=1/2$, $A=-t$,
+$d(k)=k/(1+k^2)^3$ and unit corrections on $0\le\tau\le1$.
+Then $k_b=-k_r=\tau/2$ and $S=\tau/2+\tau^3/24$. Dividing the real
+integrand including its conjugate by $(2\pi)^{3/2}/2$ gives
+
+$$
+f(\tau)=\frac{\sqrt{\tau}\cos(\pi/4+\tau/2+\tau^3/24)}
+                   {(1+\tau^2/4)^6}.
+$$
+
+Adaptive quadrature gave 0.197107729590391 for the integral. On 64, 128
+and 256 uniform panels I measured absolute trapezoid errors of
+$2.93\times10^{-4}$, $1.03\times10^{-4}$ and $3.62\times10^{-5}$,
+consistent with order $3/2$. After $\tau=u^2$ the errors fell by a
+factor of four per doubling. Please state the endpoint rule and verify
+its order. Adding a constant to $A$ supplies a separate cancellation
+test for the running integrals.
+
+#### R23. Which lattice does the shared atomic call return?
+
+**High · §§3.4, 4.4, 4.8, 6.1–6.3, 6.7, phases 5–7.** Today
+`translate.tdse.refine_response_grid` refines the driver’s fine grid,
+`TDSEDescriptor.samples` equals `grid.n_to` and `max_atomic_step` can
+subdivide an interval without adding returned samples. A converged
+atomic integration can therefore return a current too coarse for (4).
+Does the shared call refine that grid or introduce a separate output
+lattice? Please specify how the drive, gate, total current and discrete
+shadows move between the two grids, including cropping before any
+decimation. Keep live plan ownership in the driver as in the
+[binding contract](../kernel-contract.md#optional-tdse-source-binding).
+Test an unchanged coarse driver and two atomic spacings with a known
+line above the old fine Nyquist frequency. Check the harmonic amplitude
+and phase and the absence of a folded line in the driver.
+
+#### R24. When can an applied anchor change earlier planes?
+
+**Medium · §§4.7, 5.2–5.3, 6.1, Q7, phase 5.** Suppose the first
+emitting plane has an intensity bracketed by two anchors, one evaluated
+near the target exit. Its corrected source depends on a ratio unavailable
+when the live march passes that plane. A later complex correction cannot
+in general be applied to the accumulated field, since other planes have
+different weights and phases.
+
+If Q7 admits `apply=True`, will it require a preliminary pass, replay
+from saved planes or an explicitly causal interpolation policy? Please
+compare with a calculation that has every anchor before integration,
+including reversed evaluation order and restart before the last anchor.
+
+#### R25. Which plane is the experimental flux referred to?
+
+**Medium · §§4.10, 7.3–7.4, V19, phase 7.** In [2], Methods, Eq. (1),
+the authors infer generated flux from camera counts by dividing out the
+filter transmission, grazing-plate reflectivity, grating efficiency and
+detector response. Comparing that number with a prediction after the
+same losses would count them twice. Please identify the comparison
+plane, angular acceptance, bandwidth and repetition rate for V19.
+Can the validation report the inferred source flux and the corresponding
+detector signal separately, with the paper’s 21% experimental uncertainty
+kept separate from the calculation’s budget?
