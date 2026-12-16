@@ -200,7 +200,8 @@ def test_a_drift_outside_the_unit_interval_is_admitted_and_not_clipped(
     fake, monkeypatch
 ):
     # The sizes are the argon preset's: a node that never ionises reaches -3.4e-9
-    # over an 80 fs window (SEP 60, Phase 2), which the first allowance refused.
+    # to -4e-9 over an 80 fs window (SEP 60, Phase 2), which the first allowance
+    # refused.
     descriptor = _descriptor(preset_basis(1))
     binding = _bind(descriptor, n_nodes=1)
     original = FakeHaccPlan.evaluate

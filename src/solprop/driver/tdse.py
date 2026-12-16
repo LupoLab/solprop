@@ -123,12 +123,12 @@ ESCAPED_NORM_ROUNDING = 1e-7
 
 The norm is the initial norm less the norm inside a sphere, so it is negative
 wherever the march has let the norm inside grow. On the provider's argon preset it
-does, whatever the field: by ``3.4e-9`` over an 80 fs window, rising as the square
-of the time, which a node that never ionises shows undisguised (SEP 60, Phase 2).
-On the helium models it stays within a few times ``1e-13``. This allowance is
-thirty times the argon figure and three orders below the escaped norms a continued
-source is used with. Each of today's models has one active electron, so the norm's
-upper limit is one.
+does, with or without a field: by ``4e-9`` over an 80 fs window, rising about as
+the square of the time, which a node that never ionises shows undisguised (SEP 60,
+Phase 2). On the helium models it stays within a few times ``1e-13``. This
+allowance is twenty-five times the argon figure and three orders below the escaped
+norms a continued source is used with. Each of today's models has one active
+electron, so the norm's upper limit is one.
 """
 
 CONTINUATION_NORM_RISE_LIMIT = 0.035
