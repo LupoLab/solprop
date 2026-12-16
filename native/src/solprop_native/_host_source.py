@@ -99,6 +99,9 @@ class TDSEHostSource:
                     result, problem, bundle, fields=fields
                 ),
                 fields=fields,
+                continuation=tdse_source.atomic_continuation_source(
+                    fields, result, problem, bundle
+                ),
             )
             out[:] = source.reshape(-1)
             self.last = {"purpose": purpose, "z": bundle.z1, "projection": projection}

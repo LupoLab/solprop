@@ -109,7 +109,9 @@ so the same run digests to the same string in every process — a test runs it i
 subprocess with a different `PYTHONHASHSEED` and compares.
 
 For a TDSE response the identity includes the resolved atomic window, the source gate
-and its breakpoints, so a run never resumes under another gate or window
+and its breakpoints, and the window's resolved `continuation`, so a run never resumes
+under another gate or window, or from a held source to a
+[continued](../media/tdse.md#continuing-the-freed-electron-current) one
 ([the edge-free gated source](../media/tdse.md#the-edge-free-gated-source)).
 
 Four things are deliberately outside it: the wall-clock start time, the package

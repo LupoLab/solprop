@@ -24,6 +24,7 @@ import pytest
 from numpy.testing import assert_array_equal
 from tests.driver.test_tdse_binding import _Compact, _Full, _Handle, _Outcome
 from tests.driver.test_tdse_binding import _descriptor as sae_descriptor
+from tests.driver.test_tdse_binding import _norm as sae_norm
 from tests.driver.test_tdse_binding import _Provider as SaeProvider
 from tests.hacc_cases import (
     hacc_response,
@@ -111,7 +112,7 @@ class _RichPlan(_Handle):
                 charge_dipole=fields / 2,
                 current=first.copy(),
                 dipole_acceleration=-fields,
-                outside=zeros.copy(),
+                outside=sae_norm(fields),
                 plasma=SimpleNamespace(
                     radius=1e-9,
                     potential_slope_bound=1.0,
@@ -147,6 +148,8 @@ class _RichPlan(_Handle):
                 potential_slope_bound=1.0,
                 neglected_acceleration_bound=zeros.copy(),
                 neglected_current_bound=zeros.copy(),
+                escaped_norm=sae_norm(fields),
+                escaped_radius=1e-9,
             )
             if provider.failure == "nonfinite":
                 raw.total_current[0, -1] = np.nan
@@ -538,7 +541,7 @@ def test_an_outcome_that_cannot_be_written_stops_the_run(fake, tmp_path, monkeyp
     binding: Any = _bind(_hacc_descriptor(preset_basis(1)), 1, archive)
     original = archive_module.TDSEArchiveWriter.finish_evaluation
 
-    def broken(self, evaluation, outcome):
+    def broken(self, evaluation, outcome, **record):
         raise archive_module.TDSEArchiveError("synthetic outcome failure")
 
     monkeypatch.setattr(archive_module.TDSEArchiveWriter, "finish_evaluation", broken)
