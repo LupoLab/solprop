@@ -318,7 +318,10 @@ class _LowerPlan:
 
     `terms` are the fixed stage terms, `flow` a coupled flow's host factors and
     `tables` the z tables; the chunks are the backend's lowered execution choices
-    (solprop SEP 47 section 6.5), the automatic plan's when absent. `cpu_execution`
+    (solprop SEP 47 section 6.5), the automatic plan's when absent, and
+    `transform_work_limit` and `plane_work_limit` the bytes a device may give the
+    transforms' shared work area and the planes' own part of it (no limit when absent).
+    `cpu_execution`
     is the workspace's CPU record (the process's when absent) and `fft_planning` its
     FFT planning record (none on a device); `device` says the state is a device's, and
     `setup` holds the workspace's set-once data by part (`NativeBackend._setup`).
@@ -328,6 +331,8 @@ class _LowerPlan:
     flow: _HostFlow | None = None
     tables: _ZTables | None = None
     node_chunk: int | None = None
+    transform_work_limit: int | None = None
+    plane_work_limit: int | None = None
     general_chunk: int | None = None
     cpu_execution: ExecutionRecord | None = None
     fft_planning: Mapping[str, object] | None = None
@@ -343,7 +348,7 @@ def _lower(
     node_chunk = plan.node_chunk
     if node_chunk is None:
         node_chunk = native_node_chunk(
-            problem, plan_node_chunk(problem), device=_on_device()
+            problem, plan_node_chunk(problem), device=_on_device(), stepper=stepper
         )
     general_chunk = plan.general_chunk
     if general_chunk is None and problem.transform.modal_tables is not None:
@@ -381,6 +386,10 @@ def _lower(
     # solprop SEP 47 section 6.5: the backend's execution choice, lowered by
     # `native_node_chunk`.
     dims.node_chunk = node_chunk
+    if plan.transform_work_limit is not None:
+        dims.transform_work_limit = plan.transform_work_limit
+    if plan.plane_work_limit is not None:
+        dims.plane_work_limit = plan.plane_work_limit
     # solprop SEP 6's number-conserving sector is formed on analytic signals, of the
     # filtered fields and, for the polynomial, of the bare one; a Raman drive beside
     # it is the cycle-averaged one, which reads the analytic signal too. The general
@@ -454,6 +463,7 @@ def _lower(
     _lower_general(native, problem, general_chunk)
     _lower_flow(native, plan.flow)
     _lower_dispersive(native, problem)
+    _lower_profile(native, problem)
     _lower_flux(native, problem, request.observation.stats)
     if plan.setup is not None:
         # The set-once data, each part read through its record's table (SEP 52).
@@ -461,6 +471,45 @@ def _lower(
         for name, value in plan.setup.items():
             setattr(held, name, value)
     return native
+
+
+def _lower_profile(native: _core.Problem, problem: PropagationProblem) -> None:
+    """Fill a transverse index profile (solprop SEP 57), its lowered form as solprop's
+    reference reads it (``IndexPlanes``): the power law's parameters or the separable
+    arrays, the nodes' coordinates, the wavenumber and window, each column's
+    ``k_perp^2`` and, radially, the inverse of the projection, formed once."""
+    geometry = problem.transform.geometry
+    profile = None if geometry is None else geometry.profile
+    if geometry is None or profile is None:
+        return
+    out = native.profile
+    out.enabled = True
+    out.power_law = profile.form == "power_law"
+    # The remainder's own in-stage flag, beside the absorber's: it adds a term to every
+    # stage and to the low-storage march's passes.
+    out.remainder_in_stage = True
+    out.centre_x, out.centre_y = (float(value) for value in profile.centre)
+    out.exponent = float(profile.exponent)
+    out.radius = float(profile.radius)
+    out.contrast = float(profile.contrast)
+    out.aperture = float(profile.aperture)
+    out.window_multiple = float(profile.window_multiple)
+    out.window_rolloff = float(profile.window_rolloff)
+    out.coordinates = np.ascontiguousarray(geometry.coordinates, dtype=np.float64)
+    if profile.form == "separable":
+        out.shape = np.ascontiguousarray(profile.shape, dtype=np.float64)
+        out.gradient = np.ascontiguousarray(profile.gradient, dtype=np.float64)
+    out.wavenumber = np.ascontiguousarray(profile.wavenumber, dtype=np.complex128)
+    if geometry.kind == "radial":
+        out.kperp_sq = np.ascontiguousarray(geometry.spectral_axes[0] ** 2)
+        # The quasi-discrete Hankel pair is only approximately self-inverse: real space
+        # is the inverse of the projection, so that a constant phase stays a constant.
+        out.projection_inverse = np.ascontiguousarray(
+            np.linalg.inv(np.asarray(problem.transform.projection, dtype=np.float64))
+        )
+    else:
+        k_x, k_y = geometry.spectral_axes
+        out.kperp_sq = np.ascontiguousarray(np.add.outer(k_y**2, k_x**2).reshape(-1))
 
 
 def _lower_linear(
@@ -541,6 +590,9 @@ def _lower_spatial(
     spatial.absorber_rate = geometry.absorber_rate
     # A transverse collar's rate per column (solprop kernel schema 31).
     spatial.kperp_rate = separable.kperp_rate
+    # solprop's nonlinear aperture: the bound on the prefactor beyond it.
+    assert separable.aperture_edge is not None
+    spatial.aperture_edge = separable.aperture_edge
     if geometry.kind == "free":
         # solprop SEP 23: the stored axes and the slots of the problem's own
         # far-field request, which size the native band partials.

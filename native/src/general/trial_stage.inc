@@ -88,6 +88,13 @@ StageTerms GeneralWorkspace::stage_terms(const std::size_t stage) const {
   terms.host_input = host_input_;
   if (terms.hosted)
     terms.zero_response = false;
+  // solprop SEP 57's radial remainder: a term of its own, beside a source or alone.
+  terms.projects = !terms.zero_response;
+  terms.remainder = remainder();
+  terms.remainder_mixed = profile_mixed_;
+  terms.remainder_factor = profile_factor_;
+  if (terms.remainder)
+    terms.zero_response = false;
   return terms;
 }
 
@@ -268,7 +275,12 @@ void GeneralWorkspace::evaluate_stage_source(const std::size_t stage, const doub
     return;
   }
   stage_entry(stage, dz);
-  if (modal_core(stage))
+  // solprop SEP 57's radial remainder, from the input's bins before the stage's
+  // transforms consume them; it is finished beside the source, or alone.
+  const bool remainder_term = remainder();
+  if (remainder_term)
+    remainder_gather();
+  if (modal_core(stage) || remainder_term)
     finish_or_defer(stage);
 }
 
@@ -374,7 +386,8 @@ bool GeneralWorkspace::modal_core(const std::size_t stage) {
       if (forward_coarse_complex_plan_ && !defer_quadrature_)
         graph::execute(*forward_coarse_complex_plan_, projected_coarse_complex_,
                        projected_coarse_spectrum_, KokkosFFT::Normalization::none);
-    } else if (!packed) {
+    } else if (!packed && !retained_projection_) {
+      // A retained projection has written the projected spectrum itself.
       graph::execute(*forward_real_plan_, projected_real_, projected_spectrum_,
                      KokkosFFT::Normalization::none);
       if (forward_coarse_real_plan_ && !defer_quadrature_)

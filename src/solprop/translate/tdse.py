@@ -111,10 +111,18 @@ def refine_response_grid(grid: TimeGrid, sampling: TDSESampling) -> FieldGrid:
     Raises
     ------
     TranslationError
-        If an envelope or an inconsistent grid is supplied.
+        If an envelope, a periodic or an inconsistent grid is supplied.
     """
     if not isinstance(grid, FieldGrid):
         raise TranslationError("TDSE response sampling requires a FieldGrid")
+    if grid.periodic:
+        # The atom is switched on by the temporal collar, which a periodic window
+        # (collar_fraction=0) does not have; its state is time-ordered from the window's
+        # start, so a response that wraps around the window has no meaning.
+        raise TranslationError(
+            "a TDSE response needs a temporal collar to switch the atom on; give the "
+            "grid collar_fraction > 0 (collar_fraction=0 is a periodic window)"
+        )
     grid.validate()
     if sampling.refinement == 1:
         return grid

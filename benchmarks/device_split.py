@@ -106,11 +106,21 @@ def _simulation(
     planes: int,
     check: BoundaryCheck | None,
     stats: StatsSpec | None = None,
+    *,
+    ffac: float | None = None,
 ) -> Simulation:
+    # `ffac=2` puts the state on the fine time grid itself, as every envelope grid was
+    # before SEP 59: the grid on which a device takes the rank-3 transform.
     length = STEP * steps
     half = 183e-6 * nx / 384 * 1.1
     grid = EnvelopeGrid.from_limits(
-        length, 260e-9, (143e-9, 600e-9), 200e-15, thg=False, fft_size="smooth"
+        length,
+        260e-9,
+        (143e-9, 600e-9),
+        200e-15,
+        thg=False,
+        ffac=ffac,
+        fft_size="smooth",
     )
     positions = [length * (index + 1) / planes for index in range(planes)]
     settings = SimulationSettings(

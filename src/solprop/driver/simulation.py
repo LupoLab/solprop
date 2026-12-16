@@ -205,7 +205,7 @@ from solprop.physdata.selection import MaterialLog, MaterialManifest, MaterialSe
 from solprop.physdata.sellmeier import GasSusceptibility
 from solprop.profiles import ZProfile
 from solprop.pulses import PlanarPulse, Pulse, SpatialPulse, SpatialPulseSum
-from solprop.spatial import SpatialDispersion, SpatialMedium
+from solprop.spatial import NONLINEAR_APERTURE, SpatialDispersion, SpatialMedium
 from solprop.stats import StatsSpec, default_spec
 from solprop.stepper.controller import PIController
 from solprop.stepper.low_storage import LowStorageRungeKutta
@@ -875,6 +875,7 @@ class Simulation(Displayed):
                     interval_cap=settings.interval_cap,
                     interpolate_planes=settings.interpolate_planes,
                     step_planes=settings.step_planes,
+                    index_planes=settings.index_planes,
                     # The contract carries the Runge-Kutta march as its tableau and
                     # no integrator; an Adams method or the low-storage march as the
                     # integrator, beside an unused DOPRI5.
@@ -911,6 +912,7 @@ class Simulation(Displayed):
                     taper_coupling=self.taper_coupling,
                     reuse=self._reuse,
                     evanescent_rate=settings.evanescent_rate,
+                    nonlinear_aperture=settings.nonlinear_aperture,
                     spatial_absorber=_transverse_specification(
                         settings.spatial_absorber, self.spatial_grid
                     ),
@@ -1582,6 +1584,13 @@ class Simulation(Displayed):
         if _quiet_collar(self.settings):
             configuration["quiet_collar"] = True
         if self.spatial_grid is not None:
+            # Recorded at its default too: the default bound changed the source model of
+            # a run that left it unset, which the resume key must tell apart.
+            configuration["nonlinear_aperture"] = (
+                NONLINEAR_APERTURE
+                if self.settings.nonlinear_aperture is None
+                else self.settings.nonlinear_aperture
+            )
             configuration.update(
                 spatial_grid=self.spatial_grid, medium=self.medium, frame=self.frame
             )

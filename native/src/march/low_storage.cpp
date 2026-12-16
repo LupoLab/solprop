@@ -202,6 +202,9 @@ double ResidentLowStorage::trial(const double z, const double dz) {
       rk::low_storage::scalars(tables_, anchor_, config_, z, dz, rebuild, key);
   const double squared = state_.low_storage_step(dz, scalars, rebuild);
   squared_ = squared;
+  // The step's stiffness indicator, kept if it is the largest since the session's last
+  // read (`NumpyLowStorageMarch._check_stiffness`, read on the host).
+  state_.note_stiffness(z, dz);
   if (rebuild)
     table_step_ = key;
   // An injected failure after the passes, the state already overwritten.
@@ -221,6 +224,12 @@ void ResidentLowStorage::accept(const double dz) {
 }
 
 std::vector<double> ResidentLowStorage::reading() { return state_.monitor_reading(); }
+
+void ResidentLowStorage::plane(const march::PlaneKind kind, const double delta,
+                               const std::optional<march::PlaneTaper>& taper) {
+  phase_plane(state_, kind, delta, taper);
+  state_.clear_fsal();
+}
 
 void ResidentLowStorage::inject(const march::Stage stage) {
   // `ResidentEngine::inject`: the lifecycle tests' failure, after `after` passes.

@@ -24,6 +24,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <memory>
 #include <string>
@@ -100,6 +101,15 @@ struct Problem {
     std::size_t n_pol_transform{1};
     std::size_t n_nodes{1};
     std::size_t node_chunk{1};
+    // The most bytes a device build's shared transform work area may take, an
+    // execution choice of solprop's as the node chunk is: free space's rank-3 plan of
+    // the whole state needs a work area of the state's size, and is held only within
+    // this; past it the stage takes the planes' transforms and the chunked rows.
+    std::size_t transform_work_limit{std::numeric_limits<std::size_t>::max()};
+    // The most bytes the planes' own transforms may take of that work area on a
+    // device, where no rank-3 plan is held: past it they run a slab of the state's
+    // planes at a time, the largest whole division of the planes that fits.
+    std::size_t plane_work_limit{std::numeric_limits<std::size_t>::max()};
     FieldFamily family{FieldFamily::field_real};
   };
   /** The frequency and time grids, their windows and masks. */
@@ -129,6 +139,11 @@ struct Problem {
     // solprop kernel schema 31 (SEP 22 phase 2): a transverse collar's power rate per
     // column, added to the field attenuation on active bins; zeros leave the operator.
     std::vector<double> kperp_rate;
+    // solprop's nonlinear aperture: the longitudinal wavenumber `a` at its edge per
+    // bin, m^-1; a propagating column with Re k_z < a divides its prefactor by
+    // a^3 / (Re k_z (3 a - 2 Re k_z)), a smooth switch-off. Zeros leave the exact
+    // prefactor.
+    std::vector<double> aperture_edge;
     double evanescent_rate{};
     // solprop SEP 23 (free space only): the stored transverse axes k_x (n_x) and k_y
     // (n_y) in rad/m, FFT order, column ix + n_x iy, which the far-field statistics
@@ -354,6 +369,39 @@ struct Problem {
         group_keys, node_region;
   };
 
+  /** solprop SEP 57: a transverse index profile on a radial, Cartesian or line grid
+      (solprop's `translate.index_profile.IndexProfile`), lowered in one of its two
+      forms: a power law's centre, exponent, radius and contrast, from which the
+      workspace forms `Delta f` and its gradient at the nodes' `coordinates` (x, y),
+      `(n_nodes, 2)`; or a separable profile's `Delta f` (`shape`, `(n_nodes)`) and its
+      gradient (`gradient`, `(2, n_nodes)`). `wavenumber` is the medium's
+      `conj(sqrt(k^2))` on the active bins and exactly zero elsewhere, `(n_omega)`;
+      `kperp_sq` each column's transverse wavenumber squared, `(n_modes)`; the
+      remainder's window is `window_multiple` apertures with its roll-off. A radial
+      grid adds the inverse of its projection, `(n_nodes, n_modes)`, which takes the
+      state to real space (solprop's `IndexPlanes`). `remainder_in_stage` is the
+      remainder's own in-stage flag, beside the absorber's: it adds a term to every
+      stage and to the low-storage march's passes. Disabled, every field is empty. */
+  struct Profile {
+    bool enabled{};
+    bool power_law{};
+    bool remainder_in_stage{};
+    double centre_x{};
+    double centre_y{};
+    double exponent{2.0};
+    double radius{1.0};
+    double contrast{};
+    double aperture{};
+    double window_multiple{};
+    double window_rolloff{};
+    std::vector<double> coordinates;
+    std::vector<double> shape;
+    std::vector<double> gradient;
+    std::vector<Complex> wavenumber;
+    std::vector<double> kperp_sq;
+    std::vector<double> projection_inverse;
+  };
+
   Dims dims;
   Grid grid;
   Spatial spatial;
@@ -368,6 +416,7 @@ struct Problem {
   General general;
   Flow flow;
   Dispersive dispersive;
+  Profile profile;
   // How the workspace's CPU operations thread (solprop SEP 46): set by the caller,
   // refused when unset (`require_cpu_execution`).
   CpuExecution cpu_execution{};
@@ -420,7 +469,10 @@ struct Problem {
       fields::value("n_pol_state", &G::n_pol_state),
       fields::value("n_pol_transform", &G::n_pol_transform),
       fields::value("n_nodes", &G::n_nodes),
-      fields::value("node_chunk", &G::node_chunk), fields::value("family", &G::family));
+      fields::value("node_chunk", &G::node_chunk),
+      fields::value("transform_work_limit", &G::transform_work_limit),
+      fields::value("plane_work_limit", &G::plane_work_limit),
+      fields::value("family", &G::family));
 }
 
 [[nodiscard]] constexpr auto describe(const Problem::Grid* /*unused*/) {
@@ -452,6 +504,7 @@ struct Problem {
       fields::array("user_rate", &G::user_rate),
       fields::array("absorber_rate", &G::absorber_rate),
       fields::array("kperp_rate", &G::kperp_rate),
+      fields::array("aperture_edge", &G::aperture_edge),
       fields::value("evanescent_rate", &G::evanescent_rate),
       fields::array("k_x", &G::k_x), fields::array("k_y", &G::k_y),
       fields::value("far_field_slots", &G::far_field_slots),
@@ -628,6 +681,24 @@ struct Problem {
                           fields::array("group_members", &G::group_members),
                           fields::array("group_keys", &G::group_keys),
                           fields::array("node_region", &G::node_region));
+}
+
+[[nodiscard]] constexpr auto describe(const Problem::Profile* /*unused*/) {
+  using G = Problem::Profile;
+  return fields::table<G>(
+      "Problem.Profile", fields::value("enabled", &G::enabled),
+      fields::value("power_law", &G::power_law),
+      fields::value("remainder_in_stage", &G::remainder_in_stage),
+      fields::value("centre_x", &G::centre_x), fields::value("centre_y", &G::centre_y),
+      fields::value("exponent", &G::exponent), fields::value("radius", &G::radius),
+      fields::value("contrast", &G::contrast), fields::value("aperture", &G::aperture),
+      fields::value("window_multiple", &G::window_multiple),
+      fields::value("window_rolloff", &G::window_rolloff),
+      fields::array("coordinates", &G::coordinates), fields::array("shape", &G::shape),
+      fields::array("gradient", &G::gradient),
+      fields::array("wavenumber", &G::wavenumber),
+      fields::array("kperp_sq", &G::kperp_sq),
+      fields::array("projection_inverse", &G::projection_inverse));
 }
 
 /** Whether `problem` runs on a compact CPU team (`CpuExecution::compact_threads`): one

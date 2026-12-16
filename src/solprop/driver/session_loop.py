@@ -1297,11 +1297,15 @@ def _record_abandoned_step(
     plane: a resume continues from one that kept its field, to rounding, with
     ``step_planes`` bounding what is lost, and refuses one that did not.
 
-    - ``step``: where the abandoned step started and its length, m.
+    A run with a transverse index profile that fails inside a unit of its lattice is
+    recorded the same way: the state there is not the field (SEP 57 section 4.4).
+
+    - ``step``: where the abandoned step started and its length, m; or the open unit's.
     - Returns: the position of the checkpoint fallen back to, m, or ``None`` without
       one.
     """
     z, dz = step
+    inside_unit = backend.inside_unit
     fallback = output.terminal_checkpoint
     if fallback is not None:
         ending = (
@@ -1329,6 +1333,10 @@ def _record_abandoned_step(
         f"no terminal checkpoint is written: the low-storage step of {dz:.6g} m from "
         f"z = {z:.6g} m was abandoned in flight, so the state holds neither end of "
         f"it; {ending}"
+        if not inside_unit
+        else f"no terminal checkpoint is written: the run failed inside the unit of "
+        f"the index profile's lattice from z = {z:.6g} m, {dz:.6g} m long, where the "
+        f"state is not the field (SEP 57); {ending}"
     )
     failure.error.add_note(reason)
     logger.warning("%s", reason)

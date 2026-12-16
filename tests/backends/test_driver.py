@@ -843,9 +843,10 @@ SEPARABLE_OPERATOR_FIELDS = (
     "kappa_sq",
     "kperp_rate",
     "user_rate",
+    "aperture_edge",
 )
 """The separable leaf's fields; schema 15 appended ``kappa_sq``, 31 ``kperp_rate``, 45
-``user_rate``."""
+``user_rate``, and the nonlinear aperture ``aperture_edge``."""
 
 STAGE_TERMS_FIELDS = ("phi", "prefactor", "separable")
 STAGE_SCALARS_FIELDS = (
@@ -1039,6 +1040,8 @@ RUN_REQUEST_FIELDS = (
     "boundary",
     "history",
     "snapshots",
+    "lattice",
+    "profile_path",
 )
 """The fields of the run request a backend is built with, in order."""
 

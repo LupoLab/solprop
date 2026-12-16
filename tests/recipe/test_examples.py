@@ -91,6 +91,9 @@ _ARRAY_LAUNCH: Final = (
     "the beam is launched as an array the script builds (a transverse transform of a "
     "field it writes down), which no recipe holds"
 )
+_INDEX_PROFILE: Final = (
+    "the medium carries a transverse index profile, which recipe format 1 does not hold"
+)
 _COMPUTED_ENERGY: Final = (
     "the beam's energy is computed from the material functions (the critical power, "
     "the index and the Kerr coefficient through square roots and logarithms): a "
@@ -136,6 +139,9 @@ NO_RECIPE: Final[dict[str, str]] = {
         "from a coupled free-space plane"
     ),
     "docs/tutorials/free_space/plot_09_transverse_window.py": _COMPUTED_ENERGY,
+    "docs/tutorials/free_space/plot_13_graded_index_fibre.py": _INDEX_PROFILE,
+    "docs/tutorials/free_space/plot_14_graded_index_offset_launch.py": _INDEX_PROFILE,
+    "docs/tutorials/free_space/plot_15_graded_index_taper.py": _INDEX_PROFILE,
     "docs/tutorials/waveguides/plot_02_tabulated_modes.py": (
         "the capillary takes TabulatedHollowMode objects and the GNLSE fibre an "
         "IndexTable, neither registered"

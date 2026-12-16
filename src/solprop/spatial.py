@@ -8,7 +8,8 @@ The physics behind the free-space routes and the spatial statistics, in sections
 
 - Media and dispersion: :class:`SpatialMedium` (a gas, glass or constant complex
   index) and :class:`SpatialDispersion` (exact :math:`k_z` in the run's frame, with
-  the evanescent cap :data:`EVANESCENT_RATE`); :func:`attenuation_extremes` and
+  the evanescent cap :data:`EVANESCENT_RATE` and the nonlinear aperture
+  :data:`NONLINEAR_APERTURE`); :func:`attenuation_extremes` and
   :func:`physical_evanescent_rate` bound the field attenuation a grid holds.
 - The flux measure (SEP 34): :class:`SpatialFlux` resolves one plane's axial
   Poynting flux (:func:`plane_sample`; :data:`FluxSide` at an index jump), and the
@@ -60,6 +61,11 @@ from solprop.physdata.mixtures import Mixture
 from solprop.physdata.sellmeier import GasSusceptibility
 from solprop.physdata.species import fill_species
 from solprop.profiles import Constant, DensityPath, Sum, ZProfile, as_profile
+from solprop.transverse_profile import (
+    PowerLawProfile,
+    SeparableProfile,
+    TransverseProfile,
+)
 
 if TYPE_CHECKING:
     from solprop.translate.spatial import SeparableOperator
@@ -71,6 +77,7 @@ __all__ = [
     "EDGE_MOMENTS",
     "EVANESCENT_RATE",
     "FAR_FIELD_STATISTICS",
+    "NONLINEAR_APERTURE",
     "OPERATOR_STATISTICS",
     "ApertureOutline",
     "ApertureProfile",
@@ -125,6 +132,46 @@ This is a declared numerical model of the nonpropagating band, not a material
 absorption coefficient. Propagating material loss and gain are not clamped by it.
 """
 
+NONLINEAR_APERTURE = math.pi / 4
+"""Default nonlinear aperture in rad: 45 degrees from the axis, in the medium.
+
+Beyond it a column's nonlinear source is switched off smoothly (the exact ``1 / Re k_z``
+grows without bound at grazing incidence); ``math.pi / 2`` keeps the exact prefactor.
+"""
+
+
+def _aperture_divisor(kz: np.ndarray, edge: np.ndarray) -> np.ndarray:
+    """Return ``Re k_z`` (``kz``) for the nonlinear prefactor to divide by, in m^-1.
+
+    Beyond the edge ``a`` (zero for none) it is ``kz`` over the smooth step
+    ``x**2 (3 - 2 x)``, ``x = kz / a``: C1 at the edge, zero at grazing incidence, the
+    prefactor at most ``9 / (8 cos(aperture))`` axial ones. As ``separable_layout.hpp``.
+    """
+    with np.errstate(divide="ignore", invalid="ignore"):
+        beyond = edge * edge * edge / (kz * (3.0 * edge - 2.0 * kz))
+    return np.where(kz < edge, beyond, kz)
+
+
+def _check_profile(material: object, profile: object) -> None:
+    """Refuse a profile that is not one of the two forms, or beside a gas."""
+    if not isinstance(  # pragma: no cover - its annotation refuses it first
+        profile, PowerLawProfile | SeparableProfile
+    ):
+        msg = (
+            "profile must be a PowerLawProfile or a SeparableProfile, got "
+            f"{type(profile).__name__}"
+        )
+        raise MaterialError(msg, parameter="profile")
+    if isinstance(material, str | Gas | Mixture):
+        # SEP 57 section 4.8: a gas whose density varies needs the responses scaled
+        # by the density at each point, which is issue #371's and not this profile's.
+        msg = (
+            "a transverse index profile is admitted beside a glass or a constant "
+            "index only: a gas whose density varies across the beam is not modelled "
+            "(issue #371)"
+        )
+        raise MaterialError(msg, parameter="profile")
+
 
 @dataclass(frozen=True, eq=False)
 class SpatialMedium:
@@ -152,6 +199,12 @@ class SpatialMedium:
         Per-particle gas susceptibility; None selects the built-in gas's, optmat's
         (``solprop.physdata.species.default_species``). Not accepted for a glass or
         constant-index medium.
+    profile : solprop.transverse_profile.PowerLawProfile or SeparableProfile or None
+        A weak transverse index profile, ``eps = eps_ref (1 - 2 Delta f)`` with this
+        medium's index the reference ``eps_ref``, the value on a fibre's axis; ``None``
+        (the default) is a medium uniform across the beam (SEP 57). A glass or a
+        constant index only: a gas whose density varies across the beam is not
+        modelled.
     density : solprop.profiles.ZProfile
         Gas number density in m^-3; dimensionless 1 for nongas media whose nonlinear
         susceptibilities are absolute. Derived from optmat's equation of state of
@@ -167,11 +220,14 @@ class SpatialMedium:
     pressure: float | ZProfile | None = None
     temperature: float | None = None
     susceptibility: GasSusceptibility | None = None
+    profile: TransverseProfile | None = None
     density: ZProfile = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         """Resolve the material and its scalar density path."""
         self._resolve_temperature()
+        if self.profile is not None:
+            _check_profile(self.material, self.profile)
         given = self.pressure is not None and self.pressure != 1.0
         if not isinstance(self.material, str | Gas):
             # No gas, so no pressure applies; the field holds a placeholder 1, which
@@ -435,22 +491,33 @@ class SpatialDispersion:
     evanescent_rate : float
         Maximum evanescent field attenuation in m^-1, finite and positive.
         Default 200.
+    nonlinear_aperture : float
+        Angle from the axis in rad, in ``(0, pi/2]``, beyond which the nonlinear
+        source is switched off (:data:`NONLINEAR_APERTURE`, the default, and
+        :meth:`aperture_wavenumber`).
 
     Raises
     ------
     MaterialError
-        If the attenuation cap or frame reference is invalid.
+        If the attenuation cap, the aperture or the frame reference is invalid.
     """
 
     medium: SpatialMedium
     grid: TimeGrid
     frame: Frame
     evanescent_rate: float = EVANESCENT_RATE
+    nonlinear_aperture: float = NONLINEAR_APERTURE
 
     def __post_init__(self) -> None:
-        """Check the attenuation cap and the temporal reference."""
+        """Check the attenuation cap, the aperture and the temporal reference."""
         if not math.isfinite(self.evanescent_rate) or self.evanescent_rate <= 0:
             msg = "evanescent_rate must be finite and positive"
+            raise MaterialError(msg)
+        if not 0.0 < self.nonlinear_aperture <= math.pi / 2:
+            msg = (
+                "nonlinear_aperture must be an angle in (0, pi/2] rad, got "
+                f"{self.nonlinear_aperture!r}"
+            )
             raise MaterialError(msg)
         if not self.grid.omega.min() <= self.frame.omega0 <= self.grid.omega.max():
             msg = "spatial frame reference must lie inside the temporal frequency grid"
@@ -520,6 +587,32 @@ class SpatialDispersion:
         numerator[active] = -0.5j * omega**2 / (EPS0 * C**2)
         clamped[active] = -0.5j * omega
         return square, frame, numerator, clamped
+
+    def aperture_wavenumber(
+        self,
+        square: Complex[np.ndarray, " n_omega"],
+        square_low: Complex[np.ndarray, " n_omega"] | None = None,
+    ) -> Float[np.ndarray, " n_omega"]:
+        """Return ``a = cos(nonlinear_aperture) sqrt(Re k^2)``, at the aperture's edge.
+
+        A propagating column with ``Re k_z < a`` takes the tapered prefactor of
+        :func:`solprop.translate.spatial.separable_values`; ``a`` is zero at inactive
+        bins and at an aperture of ``pi/2``, which keeps the exact prefactor.
+
+        Parameters
+        ----------
+        square, square_low : numpy.ndarray
+            The material wavenumber square and its residual (None for none), m^-2.
+
+        Returns
+        -------
+        numpy.ndarray
+            ``a`` in m^-1, shape ``(n_omega,)``, nonnegative.
+        """
+        total = np.real(square) if square_low is None else np.real(square + square_low)
+        angle = self.nonlinear_aperture
+        cosine = 0.0 if angle == math.pi / 2 else math.cos(angle)
+        return cosine * np.sqrt(np.maximum(total, 0.0))
 
     def cartesian_squares(
         self, space: FreeGrid, z: float = 0.0
@@ -652,7 +745,8 @@ class SpatialDispersion:
         Returns
         -------
         numpy.ndarray
-            Purely imaginary ``-i*mu0*omega**2/(2*Re(k_z))``, shape
+            Purely imaginary ``-i*mu0*omega**2/(2*Re(k_z))``, switched off beyond
+            the nonlinear aperture (:data:`NONLINEAR_APERTURE`), shape
             ``(n_modes, n_omega)``. The literal evanescent norm of 1 gives
             ``-i*omega/2`` in that band; inactive frequencies are zero.
 
@@ -661,11 +755,13 @@ class SpatialDispersion:
         MaterialError
             If a transverse frequency is negative or nonfinite.
         """
-        _, _, numerator, clamped = self.shared_values(z)
+        square, _, numerator, clamped = self.shared_values(z)
         longitudinal_square = self._longitudinal_square(kperp_sq, z)
         propagating = np.real(longitudinal_square) > 0
         # The clamped branch never divides: a unit stands in for its denominator.
         denominator = np.where(propagating, np.real(np.sqrt(longitudinal_square)), 1.0)
+        edge = np.where(propagating, self.aperture_wavenumber(square)[None, :], 0.0)
+        denominator = _aperture_divisor(denominator, edge)
         result = np.where(propagating, numerator / denominator, clamped)
         return result * self.grid.active_mask
 
@@ -919,13 +1015,24 @@ class SpatialFlux:
             columns,
         )
 
-    def whole_admittance(self) -> Complex[np.ndarray, "n_modes n_omega"]:
-        """Return every column's admittance, its chunks formed in threads.
+    def distinct_admittance(
+        self,
+    ) -> tuple[Complex[np.ndarray, "n_distinct n_omega"], np.ndarray | None]:
+        """Return the admittance of each distinct column, and every column's row in it.
+
+        A Cartesian grid repeats each pair of transverse squares about eight times, so
+        the distinct columns are an eighth of every column's :meth:`admittance`: a
+        launch of tens of gigabytes reads it through the index, a block of columns at
+        a time, rather than hold it for every column (solprop issue #991).
 
         Returns
         -------
-        numpy.ndarray
-            :meth:`admittance` of every column, shape ``(n_modes, n_omega)``.
+        rows : numpy.ndarray
+            :meth:`admittance` of the distinct columns, shape
+            ``(n_distinct, n_omega)``.
+        index : numpy.ndarray or None
+            Each column's row in `rows`, shape ``(n_modes,)``; ``None`` where the
+            columns are all distinct and `rows` is every column's, in order.
         """
         coefficients = cast("SeparableOperator", self.coefficients)
         if coefficients.kappa_sq is None:
@@ -954,8 +1061,8 @@ class SpatialFlux:
                         kperp_rate=rate[index],
                     ),
                 )
-                return _gathered(distinct._admittance_of(index.size), np.ravel(inverse))
-        return self._admittance_of(self.space.spectral_weights.size)
+                return distinct._admittance_of(index.size), np.ravel(inverse)
+        return self._admittance_of(self.space.spectral_weights.size), None
 
     def _admittance_of(self, n_columns: int) -> Complex[np.ndarray, "n_modes n_omega"]:
         """Return the admittance of the coefficients' first `n_columns` columns."""
@@ -988,25 +1095,6 @@ class SpatialFlux:
             slice(start, min(start + size, n_columns))
             for start in range(0, n_columns, size)
         ]
-
-
-def _gathered(
-    rows: Complex[np.ndarray, "n_distinct n_omega"],
-    index: np.ndarray,
-) -> Complex[np.ndarray, "n_modes n_omega"]:
-    """Return ``rows[index]``, the copy made in threads.
-
-    A large launch's single gather, page faults and all, took 2 s of its build
-    (solprop issue #347).
-    """
-    gathered = np.empty((index.size, rows.shape[1]), dtype=rows.dtype)
-
-    def work(block: slice) -> None:
-        """Copy one block of rows."""
-        gathered[block] = rows[index[block]]
-
-    parallel_rows(index.size, gathered.nbytes, work)
-    return gathered
 
 
 def _exact_squares(

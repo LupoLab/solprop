@@ -23,8 +23,10 @@ from solprop.translate.routes import tdse_descriptor
 __all__ = [
     "LOCAL_FLUX_STATISTICS",
     "adams_memory",
+    "index_profile_memory",
     "low_storage_flows",
     "low_storage_stage_register",
+    "march_memory",
     "reference_base_memory",
     "z_table_slots",
 ]
@@ -84,7 +86,7 @@ def reference_base_memory(
     """
     n_modes, n_pol, n_omega = problem.shape
     field_bytes = n_modes * n_pol * n_omega * 16
-    stepping = _stepping_rows(problem, stepper, field_bytes, tabulating=tabulating)
+    stepping = march_memory(problem, stepper, tabulating=tabulating)
     transform = problem.transform
     n_to = problem.grids.n_to
     chunk_columns = node_chunk * transform.n_pol * n_pol
@@ -190,18 +192,118 @@ def reference_base_memory(
     }
 
 
-def _stepping_rows(
-    problem: PropagationProblem,
-    stepper: StepperSettings,
-    field_bytes: int,
-    *,
-    tabulating: bool,
-) -> dict[str, int]:
-    """Return the march's own field-sized rows: stages, accumulators, registers, flows.
+def index_profile_memory(problem: PropagationProblem, backend: str) -> dict[str, int]:
+    """Return a transverse index profile's rows of a backend's ledger (SEP 57).
 
-    - ``field_bytes``: one state's bytes.
-    - Returns: buffer name to bytes, every row named even when it is zero.
+    A radial profile holds its forward and inverse transforms ``F`` and ``F^-1`` and
+    the remainder's ``F diag(u) F^-1``, each ``n_r x n_r`` (native a taper's scaled
+    inverse beside them), and the remainder's column factor: ``numpy_ref`` on its
+    active bins, ``(n_r, n_active)``, native on every bin of every state column with
+    the stage input's scale folded in, ``(columns, n_omega)``. Native also holds two
+    state-sized buffers, the stage input's gathered bins and the remainder's mixed
+    bins. The Cartesian and line grids hold nothing of the state's size for it.
+
+    Parameters
+    ----------
+    problem : solprop.translate.problem.PropagationProblem
+        The translated problem.
+    backend : str
+        A registry name, ``"numpy_ref"`` or ``"native"``.
+
+    Returns
+    -------
+    dict
+        ``index_profile_matrices``, ``index_profile_column_factor`` and
+        ``index_profile_buffers`` in bytes, zero without a radial profile.
+
+    Examples
+    --------
+    >>> from solprop.backends.memory import index_profile_memory
+    >>> from solprop.nonlinear.gnlse import problem_from
+    >>> from solprop.grid import EnvelopeGrid
+    >>> from solprop.pulses import SechPulse
+    >>> from solprop.stepper import PIController
+    >>> from solprop.translate.assembly import assemble
+    >>> grid = EnvelopeGrid.from_limits(1.0, 835e-9, (500e-9, 2e-6), 1e-12)
+    >>> gnlse = problem_from([0.0, 0.0, -1.183e-26], omega_ref=grid.omega0,
+    ...                      gamma=0.11, shock=False)
+    >>> start = SechPulse(wavelength=835e-9, width=100e-15, peak_power=9.8).build(grid)
+    >>> problem, _ = assemble(grid, gnlse.mode, [gnlse.kerr], start,
+    ...                       controller=PIController(rtol=1e-8, atol=1e-16),
+    ...                       save_planes=[0.01], dz_max=0.01, dz_init=1e-3,
+    ...                       density=1.0, shock=False, prefactor_index=1.0)
+    >>> index_profile_memory(problem, "native")["index_profile_buffers"]
+    0
     """
+    geometry = problem.transform.geometry
+    rows: dict[str, int] = {
+        "index_profile_matrices": 0,
+        "index_profile_column_factor": 0,
+        "index_profile_buffers": 0,
+    }
+    if geometry is None or geometry.profile is None or geometry.kind != "radial":
+        return rows
+    n_modes, n_pol, n_omega = problem.shape
+    square = n_modes * n_modes * 8
+    if backend == "native":
+        rows["index_profile_matrices"] = 4 * square
+        rows["index_profile_column_factor"] = n_modes * n_pol * n_omega * 16
+        rows["index_profile_buffers"] = 2 * n_modes * n_pol * n_omega * 16
+    else:
+        active = int(np.count_nonzero(geometry.profile.active))
+        rows["index_profile_matrices"] = 3 * square
+        rows["index_profile_column_factor"] = n_modes * active * 16
+    return rows
+
+
+def march_memory(
+    problem: PropagationProblem, stepper: StepperSettings, *, tabulating: bool
+) -> dict[str, int]:
+    """Return the state-sized rows a one-step march holds beside the state.
+
+    The Runge-Kutta march holds its stage rows, two accumulators and its propagators;
+    the low-storage march two registers and its flow volumes
+    (:func:`low_storage_flows`). The Adams march's history is :func:`adams_memory`'s.
+    ``numpy_ref``'s ledger takes these rows as they are; the native adapter reads them
+    to know what a device has left for its node chunk.
+
+    Parameters
+    ----------
+    problem : solprop.translate.problem.PropagationProblem
+        The translated problem.
+    stepper : solprop.stepper.settings.StepperSettings
+        The run's stepper section, whose integrator decides the rows.
+    tabulating : bool
+        Whether a Runge-Kutta march holds a propagator pair for each distinct stage
+        fraction rather than one pair. The low-storage march reads the stepper's own
+        propagator mode instead.
+
+    Returns
+    -------
+    dict
+        Buffer name to bytes, every row named even when it is zero.
+
+    Examples
+    --------
+    >>> from solprop.backends.memory import march_memory
+    >>> from solprop.grid import EnvelopeGrid
+    >>> from solprop.nonlinear.gnlse import problem_from
+    >>> from solprop.pulses import SechPulse
+    >>> from solprop.stepper import PIController
+    >>> from solprop.translate.assembly import assemble
+    >>> grid = EnvelopeGrid.from_limits(1.0, 835e-9, (500e-9, 2e-6), 1e-12)
+    >>> gnlse = problem_from([0.0, 0.0, -1.183e-26], omega_ref=grid.omega0,
+    ...                      gamma=0.11, shock=False)
+    >>> start = SechPulse(wavelength=835e-9, width=100e-15, peak_power=9.8).build(grid)
+    >>> problem, request = assemble(grid, gnlse.mode, [gnlse.kerr], start,
+    ...                    controller=PIController(rtol=1e-8, atol=1e-16),
+    ...                    save_planes=[0.01], dz_max=0.01, dz_init=1e-3,
+    ...                    density=1.0, shock=False, prefactor_index=1.0)
+    >>> rows = march_memory(problem, request.stepper, tabulating=False)
+    >>> rows["stages"] // (16 * problem.shape[2])  # a state each
+    7
+    """
+    field_bytes = 16 * math.prod(problem.shape)
     if isinstance(stepper.integrator, LowStorageRungeKutta):
         return _low_storage_rows(problem, stepper, field_bytes)
     distinct = _distinct_fractions(stepper)
@@ -226,7 +328,7 @@ def _low_storage_rows(
     once per step, nothing when recomputing.
 
     - ``field_bytes``: one state's bytes.
-    - Returns: buffer name to bytes, every row of :func:`_stepping_rows` named.
+    - Returns: buffer name to bytes, every row of :func:`march_memory` named.
     """
     return {
         "stages": 0,
@@ -338,9 +440,14 @@ def low_storage_stage_register(problem: PropagationProblem, backend: str) -> boo
     )
     if backend != "native" or not free or geometry is None:
         return True
-    in_stage = bool(np.any(geometry.absorber_rate)) or (
-        responses.temporal_absorber_fine is not None
-        and responses.absorber_scheme == "nonlinear"
+    # A transverse index profile's remainder is a term of every stage (SEP 57).
+    in_stage = (
+        bool(np.any(geometry.absorber_rate))
+        or (
+            responses.temporal_absorber_fine is not None
+            and responses.absorber_scheme == "nonlinear"
+        )
+        or geometry.profile is not None
     )
     return in_stage or len(responses.response_order) <= 1
 

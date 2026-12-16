@@ -28,8 +28,7 @@ void GeneralWorkspace::transverse_forward() {
     graph::execute(*slab_forward_, transverse_, transverse_,
                    KokkosFFT::Normalization::none);
   else
-    graph::execute(*transverse_forward_, transverse_, transverse_,
-                   KokkosFFT::Normalization::none);
+    transverse_execute(*transverse_forward_, transverse_);
 }
 
 void GeneralWorkspace::transverse_inverse() { transverse_inverse(transverse_); }
@@ -40,8 +39,26 @@ void GeneralWorkspace::transverse_inverse(const ComplexView3& scratch) {
   if (slab_inverse_)
     graph::execute(*slab_inverse_, scratch, scratch, KokkosFFT::Normalization::none);
   else
-    graph::execute(*transverse_inverse_, scratch, scratch,
-                   KokkosFFT::Normalization::none);
+    transverse_execute(*transverse_inverse_, scratch);
+}
+
+// The planes' transform of a volume of the scratch's extents, in place: on a device a
+// slab of planes at a time where the plans were made for a slab (`plan_transverse`).
+void GeneralWorkspace::transverse_execute(const TransversePlan& plan,
+                                          const ComplexView3& volume) {
+#if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
+  const std::size_t planes = volume.extent(0);
+  if (transverse_slab_ != 0 && transverse_slab_ < planes) {
+    for (std::size_t first = 0; first < planes; first += transverse_slab_) {
+      const ComplexView3 slab =
+          Kokkos::subview(volume, std::make_pair(first, first + transverse_slab_),
+                          Kokkos::ALL, Kokkos::ALL);
+      graph::execute(plan, slab, slab, KokkosFFT::Normalization::none);
+    }
+    return;
+  }
+#endif
+  graph::execute(plan, volume, volume, KokkosFFT::Normalization::none);
 }
 
 void GeneralWorkspace::separable_stage_input(const std::size_t stage, const double dz) {
@@ -246,7 +263,7 @@ void GeneralWorkspace::slab_project(const TransverseChunk& chunk,
 }
 
 void GeneralWorkspace::separable_finish_transform(const std::size_t stage,
-                                                  const bool material) {
+                                                  const SeparableTerm term) {
   const auto scratch = transverse_;
   const auto spatial = spatial_;
   const auto stages = stages_;
@@ -254,12 +271,22 @@ void GeneralWorkspace::separable_finish_transform(const std::size_t stage,
   const auto active = active_mask_;
   const auto delta = stage_phi_delta_;
   const auto index = stage_index();
+  const bool material = term == SeparableTerm::material;
+  const bool remainder_term = term == SeparableTerm::remainder;
+  // solprop SEP 57's remainder: its column factor, zero off the band.
+  const auto factor = obliquity();
+  const auto kperp_sq = profile_kperp_sq_;
+  const auto kappa = profile_wavenumber_;
   // The finish at one element, given its prefactor and its inverse propagator.
   const auto finish = KOKKOS_LAMBDA(const std::size_t column, const std::size_t omega,
                                     const Complex prefactor, const Complex inverse) {
     Complex value = scratch.data()[index.cell(column, omega)];
-    value *=
-        material ? prefactor * window(omega) : Complex(active(omega) != 0U ? 1.0 : 0.0);
+    if (material)
+      value *= prefactor * window(omega);
+    else if (remainder_term)
+      value *= factor(kperp_sq(index.mode(column)), kappa(omega).real());
+    else
+      value *= Complex(active(omega) != 0U ? 1.0 : 0.0);
     value *= inverse;
     if (material)
       stages(stage, column, omega) = value;
@@ -309,7 +336,9 @@ void GeneralWorkspace::separable_finish_transform(const std::size_t stage,
 // the inverse transverse transform, then chunk by chunk the temporal rows to time, the
 // material response at the physical nodes (for the planar kind, synthesised from and
 // projected back onto the rows in time) or the in-stage absorber on the rows, and back;
-// the forward transverse transform and each column's prefactor and propagator.
+// the forward transverse transform and each column's prefactor and propagator; then,
+// from the input again, the in-stage absorber's and a transverse index profile's
+// remainder's terms (solprop SEP 57), each in a pass of its own.
 void GeneralWorkspace::evaluate_separable_stage(const std::size_t stage,
                                                 const double dz,
                                                 const bool accumulate) {
@@ -329,13 +358,25 @@ void GeneralWorkspace::evaluate_separable_stage(const std::size_t stage,
           stages(stage, column, omega) = Complex{};
         });
   separable_stage_input(stage, dz);
-  for (const bool material : {true, false}) {
-    if ((material && !nonlinear) || (!material && !problem_.absorber.in_stage))
+  // Each term from the same input, re-formed after the first: the material response
+  // (which assigns the stage row), the in-stage absorber's and solprop SEP 57's
+  // remainder (which accumulate into it).
+  bool formed = true;
+  for (const auto term :
+       {SeparableTerm::material, SeparableTerm::absorber, SeparableTerm::remainder}) {
+    const bool present = term == SeparableTerm::material   ? nonlinear
+                         : term == SeparableTerm::absorber ? problem_.absorber.in_stage
+                                                           : remainder();
+    if (!present)
       continue;
-    if (!material)
+    if (!formed)
       separable_stage_input(stage, dz);
-    separable_core(stage, material);
-    separable_finish_transform(stage, material);
+    formed = false;
+    if (term == SeparableTerm::remainder)
+      separable_remainder_core();
+    else
+      separable_core(stage, term == SeparableTerm::material);
+    separable_finish_transform(stage, term);
   }
   if (!accumulate)
     return;
@@ -412,7 +453,7 @@ void GeneralWorkspace::separable_volume_core(const std::size_t stage) {
   const auto n_t = problem_.dims.n_t;
   launch::parallel_for(
       "solprop_native.free.volume_kerr",
-      Kokkos::RangePolicy<ExecutionSpace>(execution_space_, 0, scratch.size()),
+      WideRangePolicy(execution_space_, 0, scratch.size()),
       KOKKOS_LAMBDA(const std::size_t item) {
         const std::size_t time = time_fastest ? item % n_t : item / plane;
         Complex& cell = scratch.data()[item];

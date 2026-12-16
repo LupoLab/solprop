@@ -733,6 +733,13 @@ def absorber(
         raise GridError(msg)
     length = _reference_length(grid, boundary_N, boundary_length)
     _check_collar("spectral", grid.omega_collar, grid.omega, "rad/s")
+    if temporal and grid.periodic:
+        msg = (
+            "the grid's time window is periodic (collar_fraction=0) and has no "
+            "temporal collar to absorb in; pass temporal=False for the spectral collar "
+            "alone"
+        )
+        raise GridError(msg)
     if temporal:
         # A spectral-only collar needs no room in time: its grid may have none.
         _check_collar("temporal", grid.t_collar, grid.t, "s")
@@ -1287,7 +1294,8 @@ def warn_walkoff(
         msg = f"group_delay_span must be finite, got {group_delay_span!r}"
         raise GridError(msg)
     length = _reference_length(grid, boundary_N, boundary_length)
-    if group_delay_span <= 0.0:
+    if group_delay_span <= 0.0 or grid.periodic:
+        # A periodic window wraps by design: nothing walks off it.
         return
     rate = temporal_collar_rate(grid.t, grid.t_collar, length)
     # The rectangle sum, not a trapezoid: the axis is periodic, and the sum is exact

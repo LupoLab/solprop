@@ -19,6 +19,9 @@ grids:
 | {py:class}`~solprop.grid.FreeGrid` | 2-D Fourier frequencies $(k_x, k_y)$, x fastest ([Cartesian free space](cartesian.md)) | nothing: periodic box | constant | `prop_free`, `Simulation.from_free` |
 | {py:class}`~solprop.grid.LineGrid` | $k_x$ alone | uniform in y ([the line](#the-line-uniform-in-y)) | constant | `prop_free`, `Simulation.from_free` |
 
+Each medium may also carry a weak transverse index profile, a graded-index fibre, slab or
+taper ([guides on a grid](guides.md), and [below](#a-transverse-index-profile)).
+
 The radial transform does not represent azimuthal structure: a tilted, astigmatic or
 multi-filament beam needs the Cartesian grid. Everything else is shared with fibre
 propagation: the temporal grid ([grids](../setup/grids.md)), the Kerr and plasma responses, the
@@ -94,6 +97,101 @@ $-i\omega^2/(2\varepsilon_0c^2\kappa)$, with the local $\kappa$. It uses the sam
 as the flux measure: independently rounded `mu_0` and `epsilon_0` table entries need not satisfy
 their defining relation to machine precision, so the coefficient is derived from
 `epsilon_0` and the exact `c`.
+
+**The nonlinear aperture.** $1/\kappa$ is the physics of the one-way equation almost to
+grazing incidence. A sheet of polarisation radiates into a plane wave at angle $\theta$
+with an amplitude proportional to $1/\cos\theta$. The backward wave the equation drops is
+of relative size about $\delta n/(2n\cos^2\theta)$ for a nonlinear index change
+$\delta n$: under 1 % out to within a few degrees of grazing for $\delta n \le 10^{-4}$,
+and out to 79° in glass even at $\delta n = 10^{-3}$.
+
+Two things make a regularisation necessary all the same, and place it at 45°. The first
+is numerical. A fine grid (small spacing, a long time window) puts columns ever closer to
+$\kappa=0$, at hundreds of times the axial rate. A fixed schedule, which cannot reject a
+step, then passes the explicit march's stability interval and diverges; an adaptive march
+is held to the step those columns allow. The second is the scalar field. The vector
+equation radiates into a plane wave only the part of the polarisation perpendicular to
+its wavevector; the scalar equation replaces that projector by the identity. For a
+polarisation along $x$ and a column at angle $\theta$ from the axis and azimuth
+$\varphi$ from $x$, the true source is $1-\sin^2\theta\cos^2\varphi$ of the scalar one:
+$\cos^2\theta$ for a column tilted in the plane of polarisation, whose true factor with
+the obliquity is $\cos\theta$ and *falls* to zero at grazing incidence, and one for a
+column tilted across it. On a line grid whose polarisation lies along its uniform axis
+every column is of the second kind, and the scalar equation is exact at every angle.
+The same wave has a longitudinal component of relative size
+$\tan\theta$, which the response neither sees nor drives. At 45°, where
+$\cos^2\theta=\tfrac12$, the scalar source for an in-plane column is wrong by a factor of
+two and the field the model does not carry equals the one it does. So the source is
+removed where the scalar model has no claim. Beyond the aperture
+$\theta_a$, where $\kappa < a = \cos\theta_a\sqrt{\operatorname{Re}k^2}$
+($\cos\theta_a\,k$ in a lossless medium), the source is switched off smoothly: the
+prefactor is multiplied by
+
+$$ w(x) = x^2(3 - 2x), \qquad x = \kappa / a, $$
+
+that is, it divides by $\kappa/w = a^3/[\kappa(3a - 2\kappa)]$ in place of $\kappa$. The
+step $w$ is one with zero slope at the edge, so a varying medium's parameter expansion
+sees a prefactor with a continuous derivative, and zero at grazing incidence. The
+prefactor $w/\kappa$ peaks at $\kappa = 3a/4$, so no column's source exceeds
+$9/(8\cos\theta_a)$ times the axial one. Inside the aperture the prefactor is exact, bit
+for bit. The default {py:data}`~solprop.spatial.NONLINEAR_APERTURE` is 45° in the medium,
+a bound of 1.59; `SimulationSettings(nonlinear_aperture=...)` sets another angle in rad,
+and `math.pi / 2` restores the exact $1/\kappa$ on every propagating column.
+
+**What it conserves.** A column beyond the aperture still propagates exactly; only its
+nonlinear source is reduced. With the factor $w \le 1$, a lossless instantaneous response
+conserves $\sum \kappa|E|^2/(\omega w)$ over the propagating columns, where the exact
+prefactor conserves the reported energy $\sum \kappa|E|^2/\omega$ (each up to the small
+share of the evanescent columns, which take the clamped prefactor). So for a launch
+inside the aperture the reported energy does not rise above its launch value: it lies
+below it by the weighted energy the response has sent beyond the aperture, which a
+resolved run keeps small. A rise above the launch value by more than the evanescent columns' share (a few parts
+in $10^4$ of the energy exchanged with the columns beyond the aperture) is numerical in
+a lossless run. The statement is for a medium uniform along z and a field inside the
+flat part of the time window, and for the nonlinear term alone: a real-space collar and
+the planes of an index profile do not conserve the weighted sum. A launch with content
+beyond the aperture (noise spread over the transverse wavenumbers) is outside it, since
+the weight $1/w$ is large there.
+
+**When to ask for the exact prefactor.** In two cases, each with
+`nonlinear_aperture=math.pi / 2` and an adaptive march.
+
+- *A source narrower than the wavelength,* which radiates mostly at steep angles. Of the
+  power such a source sends forward, a hard cone inside $\theta_a$ would hold the
+  fraction $1 - \cos\theta_a$ for the scalar equation's source, 29 % at 45°, and
+  $1-(3c+c^3)/4$ with $c=\cos\theta_a$ for a dipole along $x$, 38 %; the smooth step
+  keeps part of the source beyond the cone. Long-wavelength emission from a narrow
+  filament (terahertz, far infrared) is such a source.
+- *A steep field polarised across its plane of tilt.* There the scalar source is right
+  at every angle, and the default removes 2 %, 9 % and 21 % of it at 50°, 55° and 60°.
+  On a radial or Cartesian grid that is half of the steep content of a linearly
+  polarised field; on a line grid polarised along its uniform axis it is all of it, and
+  the aperture is then a numerical regularisation only.
+
+**The angle.** 45° is the angle of the argument above, $\cos^2\theta_a=\tfrac12$. In a
+medium of index $\sqrt2$ or more it is also at or beyond the critical angle, so all
+that a launch through a flat face from vacuum can put into the medium lies inside the
+aperture (43.6° in silica). Between 45° and 60° the aperture keeps 98 % to 79 % of the
+scalar source, where the true source, averaged over the azimuth, is 71 % to 63 % of it.
+The default is one angle for every route, chosen for that mixed case; the polarisation
+that pays for it is the second case above. In a wide-band continuous-wave run in a graded-index fibre, the source
+bounded beyond 45°, 30° or 20° gave the same energy to 2e-5, so the result does not
+depend on the angle there. An earlier form, which capped the source beyond 60° at up to
+four times the axial rate, stopped with rising energy in the same run. That run used a
+fixed march whose step was later found to gain energy by itself
+([#1004](https://github.com/LupoLab/solprop/issues/1004)); whether 60° fails on a
+converged step has not been measured.
+
+**With a transverse index profile.** The profile's obliquity correction acts only inside
+its own window, twice the guide's numerical aperture
+([a transverse index profile](#a-transverse-index-profile)). Between that window and the
+nonlinear aperture the linear and nonlinear terms conserve different quantities, so the
+reported energy of light there is not exactly conserved. The two quantities differ by
+the fraction $1/\cos\theta-1$ of that light's flux at angle $\theta$; how much the two
+terms exchange over a length is not bounded.
+
+The aperture, its angle and what it conserves are set out in
+[SEP 59](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0059-band-filling-fields.md).
 
 For $\Re q\le0$ the column is evanescent, and the declared numerical model uses the
 attenuation `min(abs(Im(sqrt(q))), 200)` in m⁻¹ and the clamped prefactor `-i*omega/2`.
@@ -521,6 +619,52 @@ modulational instability in y is outside the model.
 A line run is shown in [Cartesian and line beams](beams.md#cartesian-and-line-beams), and
 the [line tutorial](../../auto_tutorials/free_space/plot_03_line.rst) runs a Kerr line beam
 at the soliton power and at half of it.
+
+## A transverse index profile
+
+A {py:class}`~solprop.spatial.SpatialMedium` with a `profile` has the permittivity
+$\varepsilon(\mathbf r, \omega, z) = \varepsilon_{\rm ref}(\omega)[1 - 2\Delta f(\mathbf r, z)]$,
+$0 \le \Delta f \le 0.01$, its own index the reference. Each Cartesian component of the
+field obeys the scalar one-way equation $\partial_z E = -i\mathsf M^{1/2}E + \dots$ with
+$\mathsf M = \mathsf K_z^2 + V$ and $V = k^2(\varepsilon/\varepsilon_{\rm ref} - 1)$;
+the vector term of a guide is neglected, as the `LP` modes neglect it.
+
+**The local-wavenumber model.** The routes solve
+$\partial_z E = -i(\mathsf K_z + \mathsf K_z^{-1}kU)E + \dots$ with
+$U = k(\sqrt{\varepsilon/\varepsilon_{\rm ref}} - 1)$, the difference of the local
+wavenumber, in place of the susceptibility difference $V/2k$. Its propagation constants
+agree with those of $\mathsf M^{1/2}$ through second order in $V/k^2$, for any profile; the
+first-order form $V/2k$ gets the mode spacings wrong at second order, by more than a third
+of their physical non-uniformity for a typical graded-index fibre. The factor
+$(k/k_{\rm loc})^{1/2}$ between the model's variable and the field, under 1 % at a core's
+edge, is neglected: the launch, the responses and the output treat the variable as the
+field.
+
+**The lattice.** $\mathsf K_z + \mathsf K_z^{-1}kU = \mathsf K_z + U + \mathsf R$ with
+$\mathsf R = (k\mathsf K_z^{-1} - 1)U$. $U$, which reaches $k\Delta$ and would limit an
+explicit march to micrometre steps, is applied as a phase multiplication in real space at
+planes along z, in Chin and Chen's composition (algorithm 4A,
+doi:10.1063/1.1485725) over a unit of two intervals $\delta$:
+$e^{-i\delta U/3}\Phi(\delta)e^{-i4\delta\tilde U/3}\Phi(\delta)e^{-i\delta U/3}$,
+$\tilde U = U + (\delta^2/12)|\nabla_\perp U|^2/k$, where $\Phi$ is the route's own march.
+The boundary phase between units is two multiplications, so the state is the field at
+every unit boundary. On a paraxial flow the composition is of fourth order; on the
+routes' $\mathsf K_z$ its error falls steeply and then as $\delta^2$. The radial transform
+to real space for the planes is the inverse of the projection, so a plane's eigenvalues
+are its phases exactly.
+
+**The remainder.** $\mathsf R$, of second order on guided light, is carried in the stages
+as an in-stage term beside the responses, inside a smooth window of transverse
+wavenumber at each frequency, up to twice the guide's aperture $\sqrt{2\Delta}$, beyond
+which no guided light exists and the factor grows without bound. A step at which it would
+be integrated near the march's stability limit is refused.
+
+**What is conserved.** For a real profile the model conserves the axial flux with each
+column's admittance, the energy the routes report, whatever $U$ is and also when it
+changes along z; with the window, it conserves the flux inside the window and the plain
+norm outside it, so light outside the window (noise, a tight focus, light past cut-off)
+makes the reported energy oscillate, without drift, by at most its power. A complex index
+changes the amplitude by the difference in absorption across the profile.
 
 ## CPU execution settings
 

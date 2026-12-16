@@ -88,6 +88,7 @@ __all__ = [
     "cartesian_free",
     "general_modal",
     "graded_index",
+    "guide_on_grid",
     "line_free",
     "main",
     "mode_averaged",
@@ -2572,6 +2573,98 @@ def radial_free() -> drawsvg.Drawing:
     return drawing
 
 
+def guide_on_grid() -> drawsvg.Drawing:
+    """Draw a graded-index guide on a radial grid: the profile, its lattice and a beam.
+
+    Returns
+    -------
+    drawsvg.Drawing
+        The figure.
+    """
+    grid = RadialGrid(1e-3 / 1.1, 24, collar_fraction=0.1)
+    radius = grid.outer_radius
+    core = 0.45 * radius
+    waist = 0.4 * core
+
+    drawing = _canvas(
+        500,
+        "A guide on a free-space grid",
+        (
+            "RadialGrid(R, 24) with SpatialMedium(..., profile=PowerLawProfile(Δ, a)): "
+            "the grid's own",
+            "QDHT samples carry every mode they resolve; the profile is a phase in "
+            "real space, not a basis.",
+        ),
+    )
+    section = Section(CORE_CX, CORE_CY + 5, CORE_PX / radius)
+    _outline(drawing, geometry.outline(grid), section)
+    for r in grid.r:
+        _circle(drawing, section.cx, section.cy, r * section.scale, "ring")
+    for r in grid.r:
+        _circle(drawing, section.px(r), section.py(0.0), DOT, "node")
+    _circle(drawing, section.cx, section.cy, core * section.scale, "guide")
+    _circle(drawing, section.cx, section.cy, radius * section.scale, "boundary")
+    _axes_key(drawing, MARGIN + 8, 132)
+
+    _leader(
+        drawing,
+        (section.px(0.7071 * core), section.py(0.7071 * core)),
+        (LABEL_X, 92),
+        (
+            "core radius a: n² = n₀² [1 − 2Δ f(r)],",  # noqa: RUF001 - the glyph is what the figure prints
+            "f = (r/a)² inside, 1 outside;",
+            "Δ at most 0.01, f continuous",
+        ),
+    )
+    _label(
+        drawing,
+        (
+            "U = k(√(1 − 2Δf) − 1) applied in real",  # noqa: RUF001 - the glyph is what the figure prints
+            "space at planes a twentieth of the",
+            "ray period apart, a small windowed",
+            "remainder carried in the stages",
+        ),
+        LABEL_X,
+        160,
+    )
+
+    panel = Panel(
+        section.px(-radius),
+        section.px(radius),
+        372,
+        470,
+        (-radius, radius),
+        (-0.05, 1.1),
+    )
+    _guides(
+        drawing,
+        [section.px(-core), section.px(core)],
+        section.py(0) + 2,
+        panel.bottom,
+    )
+    _frame(drawing, panel, "x", "on the nodes", zero=False)
+    r = np.concatenate([-grid.r[::-1], grid.r])
+    shape = np.minimum((r / core) ** 2, 1.0)
+    beam = np.exp(-((r / waist) ** 2))
+    _curve(drawing, panel, r, 1.0 - shape, "curve-c")
+    _curve(drawing, panel, r, beam, "curve-a")
+    for position, value in zip(r, beam, strict=True):
+        _circle(drawing, panel.px(position), panel.py(value), DOT, "dot-curve-a")
+    _key(
+        drawing,
+        (("curve-a", "beam on the nodes"), ("curve-c", "index, 1 − f(r)")),  # noqa: RUF001 - the glyph is what the figure prints
+        LABEL_X,
+        392,
+    )
+    _label(
+        drawing,
+        ("light beyond the guide's aperture", "spreads to the edge as in free space"),
+        LABEL_X,
+        432,
+    )
+    return drawing
+
+
 def cartesian_free() -> drawsvg.Drawing:
     """Draw x-y free space: the periodic box, its collar and its FFT samples.
 
@@ -2939,6 +3032,7 @@ FIGURES = {
     "radial_free": Figure(radial_free, "Radial free space"),
     "cartesian_free": Figure(cartesian_free, "Cartesian free space"),
     "line_free": Figure(line_free, "Line free space: x only"),
+    "guide_on_grid": Figure(guide_on_grid, "A guide on a free-space grid"),
     "radial_azimuthal": Figure(
         radial_azimuthal, "Radial and azimuthal free space: considered, not built"
     ),

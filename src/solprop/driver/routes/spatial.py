@@ -119,7 +119,9 @@ def _from_spatial(  # noqa: PLR0917 - called positionally
         responses,
         initial,
         settings=_spatial_settings(
-            settings, "radial" if isinstance(space, RadialGrid) else "free"
+            settings,
+            "radial" if isinstance(space, RadialGrid) else "free",
+            guided=medium.profile is not None and not medium.profile.vanishes,
         ),
         profiles=mixture_profiles(medium.material)
         if isinstance(medium.material, Mixture)

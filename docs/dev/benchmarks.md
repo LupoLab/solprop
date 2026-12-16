@@ -417,6 +417,15 @@ spectrum only: `radial_filament_256` 0.928 at one thread, 0.954 at 16; the Raman
 over three-mode `ctc`'s modal products rather than its node drives: 0.884 at 16, at the cost
 of more FFT plans (a `ctc` worker's wall time, construction included, 16.3 → 17.7 s).
 
+The projection's mirror, on an Apple M5 Max at six threads (2026-12-09, `index_radial_plain`
+of the `sep57` set: 200 radial nodes in two chunks of 100, 40 961 bins, 163 840 fine
+samples, ten intervals; two interleaved runs a side on a shared machine): 11.6 → 9.3 s
+(0.80). Under the Kokkos region timer the projection and the modes' forward transform took
+4.59 + 0.81 s and the projection, its node transforms included, now 3.07 s; the projection
+GEMM about halves (2 `n_omega` interleaved columns against `n_to` real samples), and the
+crop, the scatter and the extra transform rows cost about 0.1 s. Peak RSS 6.49 → 6.39 GB:
+the modes' fine time rows (262 MB) go, a modal accumulator on the bins (131 MB) comes.
+
 ### Radial analytic chunk dispatch
 
 Partial radial node chunks through the interleaved real GEMM, instead of a scalar
@@ -462,6 +471,42 @@ At these lengths `dz_max` does not bind: the controller's growth from its first 
 covers the run in 27 steps at every `dz_max` from a fortieth to two fifths of the
 imaging period, with bit-identical fields. `Multistep` took 71 cheaper steps in 0.65 of
 `RungeKutta`'s time, 4e-6 from it.
+
+### A transverse index profile on the free-space grids (SEP 57)
+
+The `sep57` set times a graded-index fibre (26 µm core radius, contrast 0.0088, Kerr)
+on the free-space grids against the same run without the profile: ten intervals of a
+twentieth of the ray period, 30.8 µm, replayed on a fixed schedule by
+`LowStorageRungeKutta(scheme="rk4ip")`. `index_radial` has 200 radial points, `index_cartesian_128`
+128 × 128 points on a 6 ps field grid, and `index_cartesian_128_envelope` the same points
+on a 40 ps envelope grid of 27 648 bins. A Raman twin of the envelope case and a taper
+on the radial grid (26 to 22.5 µm) complete it. Each case's `_plain` twin has no
+profile.
+
+The profile's cost, the wall time of ten intervals against its twin's:
+
+| Case | AMD EPYC 9R45, 16 threads | 64 threads | AMD Instinct MI325X |
+|---|---:|---:|---:|
+| `index_radial` | 1.10 | 1.07 | 1.51 |
+| `index_cartesian_128` | 1.53 | 1.20 | 1.38 |
+| `index_cartesian_128_envelope` | 2.03 | 1.78 | 1.59 |
+| `index_cartesian_128_envelope_raman` | 1.65 | 1.48 | 1.41 |
+| `index_radial_taper`, against `index_radial` | 1.20 | 1.19 | 1.19 |
+
+The CPU rows are an AWS c8a.16xlarge on 2026-12-09, from the CI wheel; the device rows a
+DigitalOcean MI325X (HIP 7.15) the same day, where the Raman and field-grid cases ran
+with a scratch-array remainder that was later reverted. With the profile, ten intervals
+took 5.2 s, 31 s, 77 s and 98 s on the 64 cores, and 1.3 s, 1.7 s, 7.0 s and 7.9 s on
+the device. The envelope case costs most because its transverse transforms, which the
+profile adds, are bound by memory bandwidth: about 0.59 s for a set at 16 threads on its
+7.2 GB state, where its transforms in time are of the bins' own length.
+
+Folding the Cartesian remainder into the response's pass, with one forward transform and
+a scratch of the state's size in place of its own inverse and forward pair, was slower:
+on an Intel Xeon Gold 6240 at 18 threads `index_cartesian_128_envelope` took 339.8 s
+against 328.2 s in its own pass (medians of three, 2026-12-09), so the remainder keeps
+its own pass and the profile adds no state there beyond `LowStorageRungeKutta()`'s stage
+register.
 
 ### The general route on an envelope grid (#208)
 

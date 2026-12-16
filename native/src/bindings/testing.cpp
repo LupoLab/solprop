@@ -251,11 +251,19 @@ private:
 class ScriptedRkMarch {
 public:
   ScriptedRkMarch(const nb::object& policy, const RealInput norms, const double h0,
-                  const RealInput steps, const RealInput edges)
+                  const RealInput steps, const RealInput edges,
+                  const nb::handle lattice)
       : policy_(native::to_native(
             native::records::read<native::RungeKuttaPolicyRecord>(policy, "policy"))),
         norms_(real_vector(norms)), h0_(h0),
-        schedule_{.steps = real_vector(steps), .edges = real_vector(edges)} {}
+        schedule_{.steps = real_vector(steps), .edges = real_vector(edges)} {
+    // solprop SEP 57: a lattice of phase planes, which the march lands on and logs.
+    if (!lattice.is_none()) {
+      auto prepared = native::records::read<march::Lattice>(lattice, "lattice");
+      march::prepare(prepared);
+      policy_.lattice = std::move(prepared);
+    }
+  }
   nb::dict run(const nb::dict state_values, const nb::dict bounds_values) {
     auto state = native::records::read<native::rk::State>(state_values, "state");
     const auto bounds = march_bounds_from(bounds_values);
@@ -263,13 +271,19 @@ public:
     const auto result = native::rk::run(policy_, state, engine, bounds, schedule_);
     return rk_result_to(result, state);
   }
-  // Each trial's position and step, one dict a trial.
+  // Each trial's position and step, one dict a trial; and each phase plane's kind
+  // and interval, as `{"plane": kind, "delta": interval}`.
   [[nodiscard]] nb::list log() const {
     nb::list out;
     for (const auto& entry : log_) {
       nb::dict event;
-      event["z"] = entry.z;
-      event["dz"] = entry.dz;
+      if (entry.plane) {
+        event["plane"] = entry.plane_kind;
+        event["delta"] = entry.dz;
+      } else {
+        event["z"] = entry.z;
+        event["dz"] = entry.dz;
+      }
       out.append(event);
     }
     return out;
@@ -881,8 +895,9 @@ void bind_testing(nb::module_& testing) {
       .def("run", &ScriptedMarch::run, "state"_a, "bounds"_a)
       .def("log", &ScriptedMarch::log);
   nb::class_<ScriptedRkMarch>(testing, "ScriptedRkMarch")
-      .def(nb::init<nb::object, RealInput, double, RealInput, RealInput>(), "policy"_a,
-           "norms"_a.noconvert(), "h0"_a, "steps"_a.noconvert(), "edges"_a.noconvert())
+      .def(nb::init<nb::object, RealInput, double, RealInput, RealInput, nb::handle>(),
+           "policy"_a, "norms"_a.noconvert(), "h0"_a, "steps"_a.noconvert(),
+           "edges"_a.noconvert(), "lattice"_a.none() = nb::none())
       .def("run", &ScriptedRkMarch::run, "state"_a, "bounds"_a)
       .def("log", &ScriptedRkMarch::log)
       .def("used", &ScriptedRkMarch::used);

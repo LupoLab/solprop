@@ -134,8 +134,10 @@ These settings apply whatever the pool:
 plane's columns in node chunks, each paying a fixed cost for its launches, its temporal
 transforms and its gather and scatter. Their default budget is therefore 1 GiB, against
 64 MiB on modal routes; `SimulationSettings.node_budget` sets it explicitly. On a laptop
-short of memory a smaller budget saves memory at some speed; on a large device a larger
-one can still help. A device takes an envelope's split collar every row at once, whatever
+short of memory a smaller budget saves memory at some speed. A device's automatic budget
+is instead a quarter of the memory it will have free once the run's own arrays exist
+([execution resources](resources.md#memory)), so a large state on a small device gets a
+small chunk and a small state on a large device one chunk for every column. A device takes an envelope's split collar every row at once, whatever
 the budget: it transforms the state's own rows in place and holds no buffer for them.
 
 **Where a free-space step goes.** On the native backend the stages of a free-space

@@ -133,6 +133,49 @@ class FixedSchedule:  # numpydoc ignore=PR02
             raise StepperError(f"z_start must be finite, got {self.z_start}")
         steps.setflags(write=False)
         object.__setattr__(self, "steps", steps)
+        # The given edges of `from_edges`; not a field, so the schedule's record and
+        # the backends' field tables are a plain schedule's (its steps and start).
+        object.__setattr__(self, "_knots", None)
+
+    @classmethod
+    def from_edges(cls, edges: Float[np.ndarray, " n_edges"]) -> "FixedSchedule":
+        """Build a schedule whose edges are given positions, not a running sum.
+
+        The steps are the differences of the edges, and :attr:`edges` returns the
+        edges themselves, so a march that reads its position off them reaches each to
+        the bit however many steps precede it. The lattice of a transverse index
+        profile is replayed this way (SEP 57 section 4.4).
+
+        Parameters
+        ----------
+        edges : numpy.ndarray
+            Positions, m, shape ``(n_steps + 1,)``, finite and strictly increasing.
+
+        Returns
+        -------
+        FixedSchedule
+            The schedule.
+
+        Raises
+        ------
+        StepperError
+            If there are fewer than two edges or they do not increase.
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> from solprop.stepper import FixedSchedule
+        >>> edges = 0.1 * np.arange(4)
+        >>> FixedSchedule.from_edges(edges).z_end == float(edges[-1])
+        True
+        """
+        knots = np.array(edges, dtype=np.float64)
+        if knots.ndim != 1 or knots.size < 2:
+            raise StepperError("a schedule needs at least two edges")
+        schedule = cls(np.diff(knots), float(knots[0]))
+        knots.setflags(write=False)
+        object.__setattr__(schedule, "_knots", knots)
+        return schedule
 
     @classmethod
     def uniform(
@@ -338,9 +381,13 @@ class FixedSchedule:  # numpydoc ignore=PR02
     def edges(self) -> Float[np.ndarray, " n_edges"]:  # numpydoc ignore=RT01
         """The positions the steps start and end at, m.
 
-        Shape ``(n_steps + 1,)``, accumulated in step order so that they match what a
-        driver marching the schedule would reach.
+        Shape ``(n_steps + 1,)``: the given edges of :meth:`from_edges`, or else
+        accumulated in step order so that they match what a driver marching the
+        schedule would reach.
         """
+        knots: np.ndarray | None = getattr(self, "_knots", None)
+        if knots is not None:
+            return knots
         return self.z_start + np.concatenate(([0.0], np.cumsum(self.steps)))
 
     @property
@@ -817,14 +864,17 @@ class LandingTarget(StrEnum):
 
     ``NONE`` means the controller's own proposal stood. ``MAX_STEP`` and
     ``INTERVAL_WIDTH`` are *caps*: they shorten the step but the step ends nowhere in
-    particular. ``HARD_KINK``, ``SAVE_PLANE`` and ``END`` are *landings*: the step ends
-    exactly on that position. When several coincide the later member of this list wins,
-    so a save plane that sits on a kink is reported as the save plane.
+    particular. ``PHASE_PLANE``, ``HARD_KINK``, ``SAVE_PLANE`` and ``END`` are
+    *landings*: the step ends exactly on that position. When several coincide the later
+    member of this list wins, so a save plane that sits on a kink is reported as the
+    save plane. ``PHASE_PLANE`` is the next plane of a transverse index profile's
+    lattice (SEP 57), which every saved plane and the end coincide with.
     """
 
     NONE = "none"
     MAX_STEP = "max_step"
     INTERVAL_WIDTH = "interval_width"
+    PHASE_PLANE = "phase_plane"
     HARD_KINK = "hard_kink"
     SAVE_PLANE = "save_plane"
     END = "end"
@@ -956,7 +1006,9 @@ def _bound_order(
     return bound[0], -_LANDING_PRIORITY[bound[1]]
 
 
-def landing(z: float, dz: float, targets: StepTargets) -> Landing:
+def landing(
+    z: float, dz: float, targets: StepTargets, *, plane: float | None = None
+) -> Landing:
     """Clip a trial step to the caps and the next position it must land on.
 
     Two kinds of bound apply (``docs/dev/stepper.md`` section 3):
@@ -967,7 +1019,9 @@ def landing(z: float, dz: float, targets: StepTargets) -> Landing:
       globally by it would turn a metre that is smooth almost everywhere into over a
       million steps (section 10, trap 2).
     * **landings** -- the next hard kink, the next save plane and the end of the run,
-      each of which the step ends exactly on.
+      each of which the step ends exactly on; and with a transverse index profile, the
+      next phase plane of its lattice (SEP 57), which the march passes from its own
+      cursor rather than as a list searched every step.
 
     The nearest landing wins when it lies within the capped step. When it lies just
     beyond, within ``targets.stretch`` times the capped step and no further than
@@ -986,6 +1040,8 @@ def landing(z: float, dz: float, targets: StepTargets) -> Landing:
         Step the controller proposed, m, positive.
     targets : StepTargets
         The caps and landing positions.
+    plane : float or None, optional
+        The next phase plane, m, or ``None`` without a profile.
 
     Returns
     -------
@@ -1047,6 +1103,7 @@ def landing(z: float, dz: float, targets: StepTargets) -> Landing:
     # The first position of each set at or beyond `z + tolerance`; the end is a set
     # of one.
     for kind, positions in (
+        (LandingTarget.PHASE_PLANE, () if plane is None else (plane,)),
         (LandingTarget.HARD_KINK, targets.kinks),
         (LandingTarget.SAVE_PLANE, targets.planes),
         (LandingTarget.END, (float(targets.z_end),)),
