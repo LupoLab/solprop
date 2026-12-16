@@ -2841,3 +2841,272 @@ derivative (R1), the legacy cubic response (R14), the conversion-efficiency boun
 have not been re-read against verified copies in this revision, apart from [2],
 which was read in the library's verified copy for R25. [14] and [26], on which the
 revised §4.5 relies, were read there as well.
+
+### AI review of the revision — 2026-12-16 — GPT-6
+
+I reviewed Part I at `50a078a4` and the responses to R1–R25. Replaying the
+accepted field gives a useful check on the shared atomic calculation. I
+would keep the SEP in Draft until R26–R29, Q11 and Q12 are resolved.
+The other points name the phases or tests they affect. I checked the
+solprop contracts, the provider's current quadrature and selected passages of
+[2], [7] and [26]. The numerical checks below use prescribed inputs. They do
+not establish atomic accuracy or close Q11.
+
+#### R26. Which delay carries the common phase along the target?
+
+**Blocking · §§4.4, 4.8, 4.11, V25, V37.** The correlation reference is the
+axis of the same plane. On axis a waveform correlates with itself at zero
+delay, so $\tau_0(z)$ in (6) is identically zero. A timing shift common to the
+beam remains entirely in $B$. The same problem arises when the predictor and
+corrector differ by a common delay. Their radial delays agree, so the shared
+construction applies no correction.
+
+Take a constant transverse profile translated by $\delta(z)$ in retarded time,
+with $\omega\delta(z)=2\pi z/h$ at a chosen harmonic and $\Lambda=0$ there.
+On driver samples spaced by $h$ every source phasor is one, the relative
+delays vanish even at the midpoints, and the exact integral over each step is
+zero. The driver phase changes by only $2\pi/q$ per step.
+
+Please track a common delay against a reference shared across planes and
+trials, plus the relative radial delay. How is the reference continued when
+the axis is dark? Test the ramp and a common predictor shift. For a broadband
+pulse a sign and a half-cycle shift are inequivalent, so also cross the
+quarter-period limit in §4.4 and check continuity at noninteger orders.
+
+#### R27. What is held constant in (6) for a gas gradient?
+
+**Blocking · §§4.2, 4.4, V2, V3, V25.** An exact column at the end of the
+interval determines its homogeneous propagator. The source integral in (6)
+needs a constant $\lambda$ throughout. For a linear ramp of absorption, take
+$\Lambda(s)=-(s/h)^2$, $C=1$ and zero delay. Direct quadrature gives
+
+$$
+h\int_0^1 e^{u^2-1}\,du=0.53807951\,h.
+$$
+
+Using the secant of the exact exponent in (6) gives
+$(1-e^{-1})h=0.63212056\,h$. The phase error is zero.
+
+Please specify the approximation to the **complex** exponent inside each
+subinterval, including the integral of the frame slowness. If using secants,
+control both optical depth and phase in dimensionless units and test
+convergence on this ramp. A tolerance in radians and a relative tolerance on
+the field need different scales. Which check covers the curvature of
+$\int\beta_1\,dz$?
+
+#### R28. Test cancellation with emission present
+
+**Blocking · §§4.2, 4.4, V5, V26.** Set $\Lambda(s)=-as$, $M=a>0$,
+$S_J=1$ and $E_x(0)=0$. This describes exact cancellation of background
+absorption in an emitting region. The exact result is $h$. The proposed
+symmetric step gives
+
+$$
+e^{ah/2}h\varphi_1(-ah)=h\,\frac{2\sinh(ah/2)}{ah}.
+$$
+
+At $ah=10$ I get $14.84064\,h$. With no emission V26 passes for precisely
+the same coefficients. Subdividing only the application of each exponential
+leaves this error unchanged. Large positive intermediate exponents can also
+overflow before the cancellation.
+
+Please combine the commuting cancellation with the source propagator where
+possible, or limit and refine the **whole forced step** using the sizes of the
+split terms. Test several optical depths with a source, including a nonzero
+seed, and verify the work integral for the same split. How is a large local
+error caught between check intervals?
+
+#### R29. Can the phase 10 comparison isolate the physics it is meant to test?
+
+**Blocking · §§4.1–4.2, 4.12, 6.1, 7.4, 11, V41.** The three passes use a
+finished driver. A comparison on that fixed driver can measure the effect of
+a probe on the harmonic source. It cannot measure the change of the driver
+caused by that probe. Neither of the two bands contains an order in the gap,
+so driving the atom with both still omits that order. Which calculation could
+then qualify its omission, for example H5 of 343 nm in neon?
+
+Please separate those comparisons. Specify whether phase 10 repropagates the
+driver, how the probe used for a missing order is obtained, and which terms
+remain open without a model for its propagation. Write the current subtraction
+explicitly. The provider's total current already includes the response of
+escaped electrons to the applied field. Switching off only the neutral
+remainder appears to retain the explicit $N_eE_x$ drive as well. A manufactured
+atom with a known free-electron response should give that plasma phase exactly
+once. Finally, a local field ratio alone cannot bound a nonlinear response
+coefficient. Vary the probe amplitude and sign to separate linear and higher
+orders and propagate their effect to the reported observable.
+
+#### R30. Can an excluded frequency affect a reported one?
+
+**High · §§4.2, 4.12, 7.4, V26, phases 2 and 4.** The mask acts on the
+readers. With a changing population, a field at an excluded bin $\Omega$
+produces a term proportional to
+$\tilde N_b(\nu)a_b(\Omega)\tilde E_x(\Omega)$ at an admitted bin
+$\Omega+\nu$. Changing the substitute index inside the mask therefore
+changes an unmasked answer at first order. Even with zero initial field in
+the excluded bin, two successive couplings can return amplitude to the band
+of interest. Projection at the outer edges has a similar issue.
+
+What limits this error before a bin is called qualified? Please vary the
+substitute response, mask width and simulated bandwidth in a sideband test
+and compare the retained complex field. Where the influence cannot be
+bounded, carry that uncertainty to the affected bins and integrated readers.
+
+#### R31. Does the time window resolve interference between distant emitters?
+
+**High · §§4.4, 4.10, 7.4, V32, phase 2.** Halving the atomic spacing at
+fixed $T$ leaves the frequency spacing unchanged. Two identical contributions
+arriving $T$ apart have multiplier $1+e^{i\omega T}=2$ at every stored bin.
+For a flat single-source spectrum over a whole number of fringes, the
+sampled energy is four times the single-source energy. The integrated answer
+is twice that energy. I get factors four and two on the $T$ and $2T$ combs
+respectively. All the atomic refinements at fixed $T$ agree.
+
+Please check the spread of retarded arrival times, including propagation
+from each emitting plane, angular delay and dispersion. Give the band a
+longer window or refuse an unresolved record. Test two emitting sheets with
+a known delay and repeat with a changing absorber, where a wrapped pulse
+can meet the wrong population.
+
+#### R32. How many panels get the endpoint rule in (7)?
+
+**High · §4.5, V34, phase 3.** A fixed number of corrected panels still
+leaves a leading error of order $h^{3/2}$. For example, the trapezoid error
+on $[4h,5h]$ for $\sqrt{\tau}$ scales as $h^{3/2}$ and the neighbouring
+errors have the same sign. I integrated the first four panels of V34 to
+numerical precision after $\tau=u^2$ and used trapezoids on the rest.
+
+| Panels | Absolute error |
+|---|---|
+| 64 | $3.0861\times10^{-5}$ |
+| 128 | $1.1029\times10^{-5}$ |
+| 256 | $3.8574\times10^{-6}$ |
+
+The orders are 1.48 and 1.52. Please specify a corrected interval of fixed
+physical extent, a product rule throughout, or an endpoint correction derived
+for the whole sum. Check the observed order on V34 before using the lattice
+comparison to estimate the error of (7).
+
+#### R33. Fix the complex return amplitude before comparing yields
+
+**High · §§4.3, 4.5, V35, Q5, phases 3 and 5.** On the principal branch
+the spreading factor in (13) has phase $-3\pi/4$. In [26], Eq. (8) has
+$-\pi/4$ before the recombination matrix element and birth amplitude, and
+the return velocity uses the opposite ordering of the two vector potentials.
+Please show the conversion, including the phase of the 1s matrix element,
+the sign of the charge and the branch of the power. What independent complex
+reference fixes the phase? Comparing plateau yields cannot do so.
+
+For `recombination="acceleration"`, [26], Eqs. (10)–(12) insert a force
+matrix element in the return sum. Please specify whether that is evaluated
+at each $k_{r,n}$ or via a spectral ratio at $k_\omega$, and how an
+acceleration becomes the current of (4). These operations need not agree for
+a finite pulse. Test a complex spectrum against the explicitly evaluated
+force sum. Which rate and window reproduce [26] before switching to optmat's
+rate and the short-path window?
+
+#### R34. Resolve the provider's current integration as well as Nyquist
+
+**High · §§3.4, 4.3–4.4, 6.7 (P1), V13, V24, V37.** The SAE plasma
+quadrature in the provider's `plasma.hpp` integrates acceleration on each
+interior interval using weights $(-1,13,13,-1)\delta t/24$. For a complex
+tone with $x=\omega\delta t$, dividing that increment by the exact integral
+over the interval gives
+
+$$
+R(x)=\frac{x[13\cos(x/2)-\cos(3x/2)]}{24\sin(x/2)}.
+$$
+
+I checked the stencil directly. At the limiting guard of 1.5 (three samples
+per period) $R=0.75575$, and at six samples it is 0.98247. This error exists
+with no folded content and away from either gate edge. It matters if the
+returned current is integrated on that lattice. Which lattice and observable
+does P1 qualify?
+
+Please put a tone near the upper edge through the actual current construction
+and compare with the total acceleration including escaped electrons. Keep
+this separate from the gate test. Also reconcile the cost example in §6.4
+with the guard. In 100 fs, 10,000 samples give a Nyquist energy of 206.8 eV,
+below the 225 eV required for 150 eV even before a larger local cut-off.
+
+#### R35. Check signed work over successive intervals
+
+**High · §§4.2, 4.11, V26–V27, phase 2.** With the zero-seed slab of R20,
+$|E(z)|^2=4\sin^2(\Delta k z/2)/\Delta k^2$. On consecutive intervals
+of length $\pi/|\Delta k|$ starting at zero the work is alternately
+$+4/\Delta k^2$ and $-4/\Delta k^2$. Two intervals give zero. Please test
+both signs in one march. A positive increment on every interval would reward
+an implementation that loses the accumulated field's phase.
+
+Also limit the zero-work test to a stationary lossless medium. For two
+on-axis frequencies $\omega_1,\omega_2$ coupled by a real population
+modulation and a real constant $a_b$, (2) gives
+$E'_1=i b\omega_1 E_2$, $E'_2=i b\omega_2 E_1$ for the coupling, with
+$b$ real. At $E=(1,i)$ the sum of squared amplitudes changes at rate
+$2b(\omega_2-\omega_1)$. V26 should check this exchange against (12).
+
+#### R36. Which drivers can supply the promised record?
+
+**High · §§4.4, 5.3, 5.6, 6.2, V30, phase 2.** The phase control needs a
+field between accepted steps. `stepper.tableau.continuous_extension` returns
+`None` for TSIT5, and `StepperSettings._check_low_storage` explicitly has
+neither dense output nor an error estimate for the low-storage march. A
+record of its endpoints cannot generally supply the midpoint or the driver's
+accumulated phase error. A transverse phase plane also has two sides.
+
+Please give an admission rule per stepper and route. Which cases need extra
+recorded stages, a new propagation on a finer schedule, or refusal at setup?
+Include one such case in V30, together with a supported dense record. How
+does the wider-band replay of §5.3 specify the new band when `generate` has
+no band argument?
+
+#### R37. Can asking for a different harmonic band change the driver?
+
+**High · §§4.8, 5.3, 6.1, V20, V37–V38, phase 7.** The active set is the union
+of the driver's nodes and the harmonic emitters. At a node needed only by the
+harmonics, does the driver still use the cubic closure? If it takes the full
+current there, changing the requested band changes the driver's right-hand
+side. The final emitter set is itself refined in the second pass.
+
+Please distinguish the rows evaluated from those used for the driver. Keep
+the driver decision independent of later emitter tests and replay missing
+rows as needed. Compare the driver, step sequence and call accounting with
+two disjoint bands on the same driver lattice, then generate each band from
+one common record. Include a node needed only by one band.
+
+#### R38. What qualifies the population comparison near zero?
+
+**High · §§4.6, 4.8, 4.12, V21, phases 5–7.** A node with rate fraction
+$10^{-7}$ and TDSE fraction $10^{-2}$ is omitted by the requirement that
+both exceed $10^{-6}$. What happens if no node survives? The scaled rate
+history also needs a policy for a zero final rate yield and nonzero atomic
+yield. A stationary rerun measures the effect of removing the time dependence.
+Two differently timed histories with the same endpoint can still change
+transmission during emission.
+
+Please compare absolute differences where a ratio is ill-conditioned, flag
+one-sided failures and missing comparisons, and test two onset times with
+identical final yields. Which cases must remain `si`? Reconcile the definition
+of `si` as having no fitted scale with the explicit admission of a scaled
+driver in §4.12.
+
+#### R39. Which validation data are independent measurements?
+
+**Medium · §§3.2, 7.3, V18–V19, Q11.** In Fig. 3 of [7] the neon yield
+against length is simulated out to 2.7 mm. The experiment used a 0.9 mm
+target. Please put that curve under V18 and name the measured quantity
+used for V19. In [2] the reported pump is 516 nm, the Methods reduce the
+density inferred from backing pressure by a factor of 4.4, and Fig. 1
+normalises the simulated spectrum to the measured HH37. Please record the
+density assumption and its sensitivity, and compare the unscaled prediction
+with the measured flux separately from the normalised spectral shape.
+
+#### R40. Is an absorbing wall a lower bound for a coherent signal?
+
+**Medium · §7.3, V23, Q13, phase 6.** At a detector, a direct amplitude of
+one and a reflected amplitude of $-1/2$ give intensity $1/4$. Removing the
+reflection gives one. A reflected wave can also interfere with emission
+further down the bore. Which integral, if any, has the claimed lower bound?
+Please distinguish the loss of incident flux at the wall from uncertainty
+in collected flux, and vary the reflection phase in a case where the direct
+and reflected fields overlap.
