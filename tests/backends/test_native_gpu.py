@@ -142,9 +142,11 @@ def test_a_large_state_crosses_both_ways_through_the_ring_bit_for_bit(
 def test_the_plans_of_the_scratch_hold_one_work_area(accelerator_backend):
     # A forward and an inverse rank-3 plan take a state's work area each at this size,
     # on their own (solprop #529). Run a step on it, so that a shared area can't be
-    # one no transform has used, and read the field the transforms left.
+    # one no transform has used, and read the field the transforms left. The rank-3
+    # transform needs the state on the fine time grid, an explicit `ffac` of 2 since
+    # SEP 59.
     del accelerator_backend
-    simulation = _simulation(512, 2, 1, None)
+    simulation = _simulation(512, 2, 1, None, ffac=2)
     problem = simulation.translate()
     run_request = simulation.run_request()
     engine = cast(
@@ -176,14 +178,15 @@ def test_the_work_area_keeps_to_what_the_device_has_left(
 ):
     """A device short of memory holds a small work area and lands the same field.
 
-    solprop issue #991. With room, this envelope Kerr run takes its rank-3 transform,
-    whose work area on cuFFT is a state or more. Told that the device has half a state
-    left beside the march's own arrays, the backend holds no rank-3 plan and takes the
-    planes' transforms, which need no work area to speak of.
+    solprop issue #991. With room, this envelope Kerr run on its fine time grid (an
+    explicit `ffac` of 2) takes its rank-3 transform, whose work area on cuFFT is a
+    state or more. Told that the device has half a state left beside the march's own
+    arrays, the backend holds no rank-3 plan and takes the planes' transforms, which
+    need no work area to speak of.
     """
     del accelerator_backend
     native_device = pytest.importorskip("solprop_native._device")
-    simulation = _simulation(96, 2, 1, None)
+    simulation = _simulation(96, 2, 1, None, ffac=2)
     problem = simulation.translate()
     run_request = simulation.run_request()
     state = int(np.prod(problem.shape)) * 16
@@ -213,16 +216,17 @@ def test_the_work_area_keeps_to_what_the_device_has_left(
         finally:
             engine.close()
 
+    assert native_device._volume_transform_candidate(problem)
     roomy_field, roomy = landed(None)
+    if roomy["transform_work"] == 0:
+        pytest.skip("this device's rank-3 plans ask no work area: nothing to refuse")
     left = state // 2
     free = resident + left
     free += free // (native_device.DEVICE_HEADROOM_SHARE - 1) + 1
     tight_field, tight = landed(free)
-    # No work area of the state's size is held, and less than with room wherever the
-    # rank-3 plans need one.
+    # No work area of the state's size is held, and less than the rank-3 plans'.
     assert tight["transform_work"] < left
-    if roomy["transform_work"] != 0:
-        assert tight["transform_work"] < roomy["transform_work"]
+    assert tight["transform_work"] < roomy["transform_work"]
     scale = float(np.linalg.norm(roomy_field))
     assert scale > 0
     # Two steps of four stages, each through a few transforms of the volume in another

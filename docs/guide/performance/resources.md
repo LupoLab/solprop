@@ -110,12 +110,13 @@ the run is built, from the device's free memory:
   one saves memory at a few per cent of the speed: at 256 by 256 points and 27 648
   envelope bins on an AMD Instinct MI325X, a budget of 1 GiB took 4.10 s an interval
   and one of 64 GiB 3.87 s.
-- An envelope run whose only response is the Kerr term, on a time grid no finer than
-  its spectrum, evaluates each stage through one three-dimensional transform of the
-  whole state, which needs a work area of one more state. It is held where that fits
-  beside the rest. Where it does not, the stage takes the planes' two-dimensional
-  transforms and the time transforms of a node chunk instead, with the same result to
-  rounding. Those transforms need no work area to speak of, on NVIDIA or AMD devices.
+- An envelope run whose only response is the Kerr term, with its state on the fine
+  time grid itself (an explicit `ffac` below 4), evaluates each stage through one
+  three-dimensional transform of the whole state, which needs a work area of one more
+  state. It is held where that fits beside the rest. Where it does not, the stage
+  takes the planes' two-dimensional transforms and the time transforms of a node
+  chunk instead, as every other run does, with the same result to rounding. Those
+  transforms need no work area to speak of, on NVIDIA or AMD devices.
 
 The backend's ledger names the work area (`transform_work`) and whatever else the
 transform plans took from the device (`fft_plan_device_growth`), so
