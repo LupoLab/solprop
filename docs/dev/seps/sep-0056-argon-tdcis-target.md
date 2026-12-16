@@ -2076,9 +2076,83 @@ acceptance. State on 2026-12-08:
     which holds this phase's code as reviewed. An earlier run on the cluster
     failed for a reason of the job: the test's subprocess imported an older
     installed solprop.
-- **Not yet done:** check 12 run from the provider's repository (its script
-  is in the provider's pull request 88), check 8 with an installed provider,
-  check 14 for the complement, and the run of check 5 at the pump (below).
+- **Checks run after the first form of this entry** (16 December 2026, with the
+  provider at the merge of its pull request 87):
+  - *Check 12 from the provider's repository.* The script of the provider's pull
+    request 88 (`scripts/research/hacc/argon_near_line.py`), run unchanged on 16
+    cores of an AMD EPYC 7763 node (5.6 minutes a call of six rows). The closed
+    against the in-box current for the weak pulse alone, over the linear
+    response: $1.51\times10^{-8}$ at a gauge radius of 20 bohr,
+    $3.07\times10^{-13}$ at 28 and $3.05\times10^{-13}$ at 36, against a tolerance
+    of $1.6\times10^{-6}$. It passes, and these are the figures of section 7. The
+    table of section 4.4 is reproduced as well: $X$ of the closed current 0.971,
+    0.970 and 0.971 at the three radii at $a=0.045$ and 1.010 at a tenth of the
+    intensity; $X$ of $j_3$ 107.4 and 10.74 at every radius; and $X$ of the closed
+    less $X$ of the in-box current $9.8\times10^{-4}$, $1.3\times10^{-3}$ and
+    $1.1\times10^{-3}$ at $a=0.045$, and $3.3\times10^{-7}$, $3.1\times10^{-7}$
+    and $3.1\times10^{-7}$ at a tenth of the intensity.
+  - *Check 14 for the complement.* The small basis, the 110 nm grid, no drive
+    band, 2 cm from 1.5 m at `rtol=1e-3`, a budget of 40 calls, on 12 cores of two
+    Intel Xeon Gold 6240. The band rule refuses this grid without a band, so the
+    run switches the rule off (`TDSEConsistency(band_rule=False)`), as a
+    diagnostic may. The cubic replacement was rerun beside it and repeats
+    section 4.4: at a tenth of the amplitude 7 steps with none rejected and an
+    exit field $8.4\times10^{-6}$ from the default-rate run; at 0.316 of the
+    amplitude 10 of 38 trial steps rejected and a stop on the budget 0.8 mm short
+    of the end. The complement, with the ratio measured on this basis (0.46818),
+    takes 7 steps with none rejected at a tenth of the amplitude and 8 steps with
+    none rejected at 0.316, its largest step 5.2 mm. Its exit field is
+    $7.7\times10^{-5}$ and $9.4\times10^{-4}$ from the default-rate run. So at a
+    tenth of the intensity the complement is not limited on this grid where the
+    cubic replacement is. At the full amplitude both are (sections 4.4 and 4.7),
+    and the complement was not rerun there. No tolerance: a diagnostic.
+  - *Check 5 at the pump: not met, by 1.2% of its tolerance.* The run the
+    criterion below was written for: the small basis ($l\le3$, a 40 bohr box,
+    three radial nodes), a 35 fs pulse at 800 nm at the 25 fs run's peak
+    intensity, 2 cm from the entrance on the 125 nm grid with the drive band, a
+    90 fs window, `rtol=1e-6`, the ratio measured on this basis (0.46818), on 12
+    cores of two Intel Xeon Gold 6240. The complement took 129 steps with none
+    rejected in 3.4 hours. Within 0.5 eV of the pump its exit field differs from
+    the Kerr-only run's by $7.112\times10^{-3}$ of the Kerr effect in that band.
+    The tolerance is $7.028\times10^{-3}$: the fit's residual on this basis, with
+    a controller term of $7\times10^{-13}$ (the default-rate run against its
+    parent). So the difference exceeds the tolerance by $8\times10^{-5}$ of the
+    Kerr effect. It is the same figure as the 25 fs run of Phase 2
+    ($7.1\times10^{-3}$), so it does not depend on the pulse's duration, and it
+    sits at the fit's residual and not below it. Over the whole band the two
+    runs differ by 0.106 of the Kerr effect, which is the complement's larger
+    third harmonic, ruled a result. Nothing was changed after the run. Whether
+    the complement stands with this figure, or the criterion's tolerance was
+    the wrong one, is the maintainer's to rule.
+  - *Check 8 with an installed provider: passes, on a run without the time
+    window's collar.* The small basis, the complement with its drive band on the
+    125 nm grid, the 35 fs pulse of check 5 from the entrance, ten equal steps
+    of $2^{-16}$ m (15 µm), on 12 cores of two Intel Xeon Gold 6240. `numpy_ref`
+    and the native CPU build take the same ten steps and their exit fields differ
+    by $3.0\times10^{-14}$ of the field's norm ($1.5\times10^{-14}$ in the
+    largest bin), against the summation bound of $3.6\times10^{-14}$ (16 units
+    of rounding a step). The entrance fields are equal. Beside it: the atom's
+    remainder changes the exit field by $1.4\times10^{-5}$ and the propagation
+    by $7.4\times10^{-3}$.
+
+    The run has `absorber=False`, and that is a departure from a production run
+    which the check as written did not foresee. solprop sizes the collar from
+    the run's length, so a ten-step run has a very strong one, and in the
+    in-stage scheme, which a TDSE run requires, equal steps are then unstable at
+    the edge of the time window: with the collar on, the two backends' fields
+    differ by $8.4\times10^{-4}$ after ten steps at 1, 4 and 15 µm alike, having
+    grown eighteenfold a step from rounding. This is not the atomic route's: the
+    same growth appears with no atom (plain argon, the same pulse and grid), and
+    with no atom and no collar the two backends agree to $6\times10^{-16}$ after
+    16 steps. It is solprop's documented limit of that scheme
+    (`solprop.boundaries.stable_step`), which an adaptive run finds for itself
+    and a replayed schedule is refused for. With the default step control on the
+    same run, the two backends reject a step at the seventh, take different
+    steps from there, and end $2.1\times10^{-9}$ apart. So parity of the atomic
+    route is shown without the collar, and parity of a run with the collar is
+    shown only to the controller's tolerance.
+- **Not yet done:** nothing of this phase. The run of check 5 at the pump did
+  not meet its criterion and waits for the maintainer's ruling.
 - **A criterion agreed before its run (check 5 at the pump).** The maintainer
   ruled on 12 December 2026 that the complement's larger third harmonic is a
   result, and that the part of check 5 the design intends is the agreement at
@@ -2090,7 +2164,8 @@ acceptance. State on 2026-12-08:
   Kerr coefficient on the run's basis, relative to the Kerr effect in that
   band. It is scored on a new run with a 35 fs pulse, because the 25 fs number
   of Phase 2 ($7.1\times10^{-3}$ against a residual of $7.0\times10^{-3}$)
-  was known when the criterion was written. Not yet run.
+  was known when the criterion was written. Run on 16 December 2026: not met
+  (above).
 - **Review:** an independent AI review on 15 December 2026 (Opus 5.5, a
   separate agent in a clean context that took no part in the work) read the
   range from the Phase 2 head to the first form of this entry, with sections
@@ -2316,6 +2391,12 @@ acceptance. State on 2026-12-08:
   identity that provider gives. The guide's sentence that such a provider is
   accepted and the test that fixed it were removed, so nothing states it as
   supported; the deviation of Phase 2 says what is left.
+- 2026-12-16: the four checks that Phase 3 had left were run (Part II). Check
+  12 passes from the provider's repository. Check 14 is run for the complement.
+  Check 8 with an installed provider passes on a run without the time window's
+  collar, which is unstable at equal steps on a run that short. The run of
+  check 5 at the pump does not meet its criterion, by 1.2% of the tolerance,
+  and waits for the maintainer's ruling.
 
 ### AI review — 2026-12-06 — Opus 5.5
 
