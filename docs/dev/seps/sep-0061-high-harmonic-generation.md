@@ -7,8 +7,8 @@
 | **Author** | John Travers |
 | **Drafting agent** | Claude Fable 5.2 |
 | **Status** | Draft |
-| **Review status** | Not reviewed |
-| **Reviewers** | — |
+| **Review status** | In review |
+| **Reviewers** | GPT-6 (AI) |
 | **Type** | Feature |
 | **Created** | 2026-12-16 |
 | **Resolution** | — |
@@ -1478,3 +1478,329 @@ copy before a verified library copy existed (Q11).
 
 - 2026-12-16: Drafted.
 - 2026-12-16: Tracking issue [#1032](https://github.com/LupoLab/solprop/issues/1032).
+- 2026-12-16 — GPT-6 (AI) reviewed Part I at `d635372b` for PR #1033.
+
+### AI review — 2026-12-16
+
+The separate harmonic band and a common march for live and saved sources are worth
+pursuing. I would keep the proposal in Draft. The first test I would run is a
+prescribed complex source with a curved phase, followed by the same test with a
+changing medium. These isolate the two hardest parts of the march without any
+uncertainty from the atomic model.
+
+R1–R7 block acceptance in my assessment. The remaining points give the priority
+and the phase in which I would resolve them. I checked the equations, the existing
+solprop contracts and small manufactured examples. I did not run an atomic solver
+or independently verify the provider's performance figures or the full bibliography.
+Q11 and Q12 remain open.
+
+#### R1. Which sign will the current implementation use?
+
+**Blocking · §§4.3, 4.6, 7.2 (V7, V13).** Equation (4) has the right sign. Its
+expansion in the next sentence has the internal FFT sign. With the stated optics
+transform and zero endpoint values of $gj$, integration by parts gives
+
+$$
+\frac{i}{\omega}\mathcal F[g\dot j]
+=\mathcal F[gj]+\frac{\mathcal F[g'j]}{i\omega}.
+$$
+
+For $j=1$ and $g=\sin^2(\pi t)$ on $[0,1]$, the first Fourier coefficient must
+vanish. I get zero to rounding with the plus sign and $-1/2$ with the minus sign
+on 1024 equally spaced samples. Please specify the current-only path using the
+analytic gate derivative as in SEP 26. A periodic spectral derivative of a current
+with unequal endpoints introduces a jump before gating. Test a constant, a smooth
+rise to a nonzero final current and a supplied acceleration against the same
+complex answer. Also measure leakage from a purely linear atom. Even a band-limited
+$j_1$ can contribute to (4) after multiplication by a finite gate.
+
+#### R2. The plane error estimate can vanish while the field is wrong
+
+**Blocking · §4.4, §5.2, §7.1 (V3, V4), Q3.** Equation (6) checks out for its
+affine assumptions, with $C_1$ the slope. The two estimates share the same phase
+approximation. Take $\Lambda=0$, $C=1$ and
+$\omega\tau_0(s)=2\pi\sin^2(\pi s/h)$ repeated every step. All plane delays are
+zero, both estimates give $h$, and the exact integral is
+$-hJ_0(\pi)=0.30424218\,h$. I reproduced this by direct quadrature. Even the
+midpoint phasor is one. A small phase excursion at the driver frequency can
+produce this error at a high harmonic.
+
+Please control the phase independently, including curvature of the integrated
+density and frame, with interior driver samples or a bound on the unwrapped phase
+error at $\omega_b$. Split at known profile breaks. How is the complex field
+error scaled near a cancellation? Test this case and a chirped mismatch on three
+spacings, including a dark output. A common delay also leaves the relative phase
+of two emitting rings in $C$.
+
+#### R3. How is the field-dependent part of the source advanced?
+
+**Blocking · §§4.2, 4.4, 5.2, 6.1, 7.1 (V2, V6).** Write the residual source as
+$S_J(z)+M(z)E_x$. A linear interpolant through its two endpoint values in (6)
+needs $E_x(z+h)$ to compute the second one. The description calls this explicit.
+Which predictor, iteration or separate update supplies it, and what limits its
+step? A purely real refractivity gives zero inverse absorption length and a
+nonzero $M$. Even the scalar split $E'=-aE+aE$ can have arbitrarily large
+individual terms while the exact field is constant.
+
+Please give a stability and convergence test for that cancellation and for pure
+phase modulation. Specify the time lattice, padding and projection for the
+population product, which generates frequencies outside the stored band. Test
+against a resolved time-domain calculation with a smooth population change.
+V2's equal-column identity applies to the homogeneous background propagator.
+An emitting sheet behind an absorber and one in front of it give different exits.
+
+#### R4. Equation (12) cannot locate generation for the proposed medium
+
+**Blocking · §§4.2, 4.11, 5.4, 7.1 (V5).** A spatially varying density couples
+transverse columns and a changing population couples frequencies. The residual
+term in a bin's balance is $2\operatorname{Re}[E_x^*(ME_x)]$. For example, let
+$M$ be $i$ times the matrix that exchanges two columns. At $E_x=(1,i)$ their
+squared magnitudes change at rates $(-2,2)$ with no emission or absorption.
+Equation (12) predicts zero for each. In real space even vacuum diffraction
+moves energy between radii.
+
+Please separate work by the emitting current, material exchange and transport.
+Derive the integrated balance in the chosen flux metric, with boundary losses,
+and define the quantity plotted locally. Which source data survive for
+`gain` and `mismatch`? A source–field phase difference alone is also insufficient
+for the mismatch. With a constant source magnitude, no loss and zero input,
+the accumulated field in the rotating frame is proportional to
+$e^{i\Delta k z/2}\,2\sin(\Delta k z/2)/\Delta k$. The relative phase
+slope before the first zero is $\Delta k/2$. Test the inferred mismatch against
+this known $\Delta k$ and mask the zeros.
+
+#### R5. Which waveform and which trial own a TDSE source plane?
+
+**Blocking · §§4.4, 4.8, 5.6, 6.1–6.2, 9.** The single call in the default
+Adams PEC trial evaluates the **predictor** (`workspace.lab_source` in
+`backends/numpy_ref/multistep.py`). The saved accepted endpoint is the corrected
+field. Pairing the cached current with delays and populations of that endpoint
+mixes two different waveforms. Evaluating there again changes the call budget.
+
+I would retain the predictor waveform identity, delays and current together,
+then measure the harmonic error against an extra corrected-field evaluation in a
+qualification run. When can a failed harmonic estimate veto a step? An event
+sent only after irrevocable acceptance is too late. Define the joint acceptance
+point, startup and last interval, disposal of rejected samples, charging of all
+calls, and the history needed for restart, including the phase branch and pending
+quadrature data. Force a harmonic-only rejection, retry and take a snapshot
+at the next accepted boundary. Compare the resumed complex field, source-plane
+sequence and call ledger with uninterrupted execution.
+
+#### R6. Where do the time-resolved populations come from?
+
+**Blocking · §§3.4, 4.2, 4.6, 4.8–4.9, 5.2, 6.7, 7.3 (V20, V21).**
+`translate.tdse.TDSEResult` has no contract for $p_Z(r,t)$.
+`translate.tdse_source.TDSE_UNAVAILABLE_STATISTICS` explicitly excludes the
+rate-model electron densities. Norm that has crossed a finite surface has a
+flight time and depends on the surface. It cannot by itself give instantaneous
+neutral depletion or distinguish charge states. Nor does the final ionised
+fraction determine the work done on the atom, which can include excitation and
+electron kinetic energy.
+
+Please name the population owner for each mode, including the one-way run when
+the two estimates disagree, and extend the provider requirements or restrict the
+admitted model accordingly. Define when `"auto"` decides, including a late
+threshold crossing and the effect on earlier planes. Check charge and population
+balance, sensitivity to the observation radius and a work integral against an
+independent energy balance. Compare final yields at a defined time with a floor
+for zero ionisation. For phase 9, how is an ion born during the pulse prevented
+from radiating as though it had seen the entire earlier field?
+
+#### R7. What evidence authorises an absolute flux?
+
+**Blocking · §§2.1, 4.1, 4.12, 5.1–5.4, 7.4, 11, Q6.** Conversion efficiency is
+an integrated energy ratio. It bounds neither the local field ratio at a
+particular atom nor the sensitivity of that atom. For example, the linearisation
+$J[E_d+E_x]=J[E_d]+J'[E_d]E_x+\cdots$ contains a term of the same order in
+$E_x$ as the retained linear propagation. The omitted part depends on the
+difference between the driven and field-free responses. Phase 10 measures this
+effect, yet phase 5 promises absolute results. The driver can also use an
+empirical `remainder_scale` even when the harmonic current is unscaled.
+
+Please distinguish an SI prediction from a prediction with a qualified error
+budget. Define a decision table covering missing bounds, out-of-range atomic
+presets, a scaled driver, anchoring and research runs. I would withhold the
+qualified claim until the relevant comparisons exist. Carry that status through
+export, transport, regridding and reload. The example currently returns joules
+for a relative SFA run, and the detector guard mentions only `"relative"`. Test
+that a filter cannot promote an anchored result and that a relative pressure
+scan retains a common normalisation across points.
+
+#### R8. Choose one angular approximation for propagation and detection
+
+**High · §§4.1–4.2, 4.10, 5.4, 7.1, phase 2.** Put $k=\omega/c$,
+$b=\sqrt{k^2-k_\perp^2}$ and $\delta=n-1$. The derivative of the uniform-medium
+axial wavenumber at $\delta=0$ is $k^2/b$. Equation (2) uses $k$. It misses
+$k\delta(\sec\theta-1)$ at first order off axis. On axis the exact forward
+wavenumber is $kn$, so the quoted quadratic error needs its reference model
+identified. Similarly, (8) gives the paraxial fluence. A tilted vacuum column
+carries the axial factor $\cos\theta$ (conventions §4, `SpatialFlux`).
+
+Please either bound the angular approximation over admitted columns or use
+the corresponding obliquity and admittance consistently. Define the treatment
+of grazing and evanescent columns. How does a compact slice of the frequency
+comb become a `FieldPlane`, which requires a complete `TimeGrid` and a centred
+raw DFT? Test one tilted column and one delayed pulse on two atomic lattices
+through export and vacuum transport. Check absolute phase, energy and photon
+number, including the time-step conversion in (8). The line route also needs
+a per-unit-width result or a stated width.
+
+#### R9. Check the band split for the priority ultraviolet case
+
+**High · §§2.1, 2.3, 4.1–4.2, 5.1–5.2, 5.6, Q9.** At 343 nm in neon, H5
+is at 68.6 nm (18.07 eV), above a ground-state resonance at 74.37 nm and
+below the 21.56 eV threshold ([NIST Ne I lines](https://physics.nist.gov/PhysRefData/Handbook/Tables/neontable3.htm),
+[ionisation energy](https://physics.nist.gov/PhysRefData/Handbook/Tables/neontable1.htm)).
+The proposed split therefore omits one of the orders invoked to justify it.
+Also, the 8–50 nm helium example includes the
+[He II resonance near 30.38 nm](https://physics.nist.gov/PhysRefData/Handbook/Tables/heliumtable4.htm)
+and straddles the [He⁺ ionisation edge](https://physics.nist.gov/PhysRefData/Handbook/Tables/heliumtable1.htm).
+Depleting the neutral need not make the gas transparent.
+
+Please specify allowed intervals for every absorbing species, including ions and
+buffers, and check actual active bins including the driver's collar. Reconcile
+the below-threshold override with §2.3 and missing line widths. Which low orders
+remain in the driver for each target? Include 343 nm in the qualification plan
+or explicitly mark that use case as extrapolation.
+
+#### R10. The sampling monitors can miss a folded signal
+
+**High · §§4.4, 5.2, 7.2–7.3 (V7, V13, V14), phases 2–3.** Sample a cosine
+with 86 cycles in $T$ at 96 points. I measured a peak at bin 10 and a power
+fraction of about $10^{-28}$ in the upper third. At 192 points the peak is at
+86. Likewise $B(r)=\exp(2\pi i r/\Delta r)$ has zero measured phase step on a
+uniform mesh of pitch $\Delta r$. Neither monitor bounds the error. Focusing
+inside the gas can also raise the cut-off beyond the launch estimate.
+
+Please add independent refinement checks of the **complex in-band source**,
+including an off-grid atom, and recheck the cut-off for the local field and
+each emitter. How is $\tau$ obtained if $\omega_0$ is off the DFT comb or its
+amplitude crosses zero? A one-cycle unwrap error changes the interpolated
+factor for noninteger orders. Test a spectral null, a radial node and a
+fractional delay. For V7 distinguish translation of the entire gated problem
+from sliding a pulse through a fixed taper. Only the former has the symmetry
+of (5), and fractional shifts still have discretisation error.
+
+#### R11. What can a deferred run actually refine?
+
+**High · §§4.4, 5.3, 5.6, 6.1–6.2, phase 3.** An unknown future source cannot
+set the accepted driver steps, choose the atom nodes or certify their spacing
+while the driver runs. Two possible source histories can agree at every stored
+plane and differ by the error in R2. Interpolating those same samples cannot
+detect it.
+
+Please specify the minimum saved field representation and metadata, how to
+request an independently finer sample in radius or distance, and when
+`generate` must refuse or report insufficient resolution. Compare live and
+deferred results on a common prescribed grid, then require a detectable failure
+when an intentionally sparse file cannot resolve a second source. Define which
+layer owns the file and readers, consistent with architecture §3, and how an
+out-of-order batch is put back in physical order before phase unwrapping.
+
+#### R12. Define an independent test of the ionisation correction
+
+**High · §§4.5, 5.2, 7.2 (V8–V11), Q5, phase 3.** Equation (7) gives the
+returning dipole. It does not define the irreversible rate $w_\mathrm{SFA}$.
+With $p_Z$ and $w_Z$ supplied by the rate equations, the depletion in V10
+would pass unchanged if $C_\mathrm{ion}$ were set to one or doubled.
+
+Please specify how the continuum amplitude gives the reference rate, including
+normalisation, the static limit and the limiting product at a field zero or
+when the denominator underflows. Give a test that fails when the correction
+is disabled, keeping depletion fixed. Compare corrected and uncorrected complex
+emission on the same waveforms with all other corrections held fixed. Which
+observable and tolerance decide Q5? V11 currently records results only, in
+phase 5, after phase 3 is meant to decide. I would leave this correction
+experimental until that comparison.
+
+#### R13. Fix the phase convention and support of the recombination ratio
+
+**High · §§4.5, 4.7, 6.6 (O5), V12, phases 3 and 5.** Equation (7) uses
+$d^*(k_r)$ for return but $Q$ divides by the ionisation matrix element $d$.
+Which continuum normalisation, direction, conjugation and scattering phase
+does optmat supply? An angle-integrated partial cross-section alone does not
+fix the directional complex amplitude required here (see [29]). These choices
+matter when adding charge states coherently. Also $d(k_\omega)=0$ at the
+threshold, precisely the default lower edge. A taper below it does not
+define that bin.
+
+Please require identity for a like-for-like model dipole and test a known
+complex phase, the exact threshold and both sides of a minimum. Define a
+support mask for the anchor ratio near zeros and a held-out check before
+applying it. Two waveforms of equal peak intensity can have quite different
+return histories. Should an explicitly requested table ever select the
+acceleration model when the table is missing?
+
+#### R14. Reconcile multiple ionisation with the unchanged driver
+
+**High · §§4.9, 5.1–5.2, 9, phase 4.** The current reference Kerr pass in
+`backends/numpy_ref/passes/responses.py` takes the stage density, independently
+of the plasma scan. Weighting the neutral cubic by $p_0(t)$ changes even a
+one-stage calculation. Conversely, setting the second rate to zero should
+recover a well-defined first-stage limit. What happens to the neutral linear
+dispersion already in the driver when an ion replaces it?
+
+Please make the depletion policy explicit, specify how `stages` and
+`charge_states` relate, and test the zero-second-rate limit both with and
+without depletion. For equal constant rates $w$ and an initially neutral
+two-stage system, $p_0=e^{-wt}$, $p_1=wt\,e^{-wt}$ and
+$p_2=1-p_0-p_1$ give a check of positivity, electron count and ionisation work.
+Include a regression for a legacy run with substantial depletion.
+
+#### R15. Qualify the spatial shortcuts against the harmonic observable
+
+**High · §§4.4, 4.8, 7.3 (V20, V23), Q8, Q13, phases 6–7.** A remainder small
+relative to the cubic driver source can be the entire plateau signal. A hard
+cut at $E_\mathrm{act}$ can also insert a radial edge as a node crosses it.
+In a capillary, SEP 19 controls a projection onto the driver mode. A good value
+of that one integral does not determine a radial field for every harmonic
+Hankel column.
+
+What source is assigned to inactive nodes? Compare complex near and far fields
+and flux through a small aperture against all nodes active or a dense bore
+sampling, while sweeping the active boundary across a node. Include a case
+with an off-axis emitting annulus. State a separate harmonic tolerance and
+what happens to the one-call cost if the driver quadrature fails it. For V23,
+specify the wall boundary and test an incident field that actually reaches it.
+
+#### R16. Give the design tools and the propagation independent reference cases
+
+**Medium · §§4.11, 5.5, 7.1–7.3 (V1, V4, V16, V17), phases 1–2.** In (11)
+let $u=L/L_\mathrm{abs}$ and $v=L_\mathrm{coh}/L_\mathrm{abs}$. For a constant
+source the yield relative to the perfectly matched, infinite-medium limit is
+
+$$
+\frac{1+e^{-u}-2e^{-u/2}\cos(\pi u/v)}{1+(2\pi/v)^2}.
+$$
+
+At $u=3.1$, $v=5.1$ both quoted inequalities hold but this gives 0.4711.
+Please identify the reference maximum and treat those guidelines as approximate.
+Also define the result of `phase_matching_pressure` at and above critical
+ionisation when (9) has no finite positive solution.
+
+For V4 the on-axis far field needs a transverse integral. For example, raising
+$E_d=D^{-1}\exp[-r^2/(w_0^2D)]$, $D=1+iz/z_R$, to power $q$ and integrating
+over the plane gives $(\pi w_0^2/q)D^{1-q}$. Using only the axial driver gives
+$D^{-q}$ and a different Gouy phase. Please specify that reference and include
+the paraxial approximation error in V1 if using the Gaussian closed form.
+
+#### R17. Which evidence is required to finish each phase?
+
+**Medium · §§3.6, 6.4–6.8, 7, 9, 11–12.** Phase 1 promises the filter tool
+before O2, and phase 2 assigns V5 and V22 before the changing medium and
+most kernels exist. Phases 8–10 have no assigned verification cases.
+Please identify which tests recur as the physics changes, and give each
+later phase its own acceptance criterion. Which public single-atom reference
+provides a complex spectrum for a short test of #279 without the optional
+provider? For phase 10 specify how the feedback
+comparison avoids counting the population-dependent response twice and what
+observable decides whether the one-way approximation was adequate.
+
+I would also measure the cost of one attempted step, including startup and
+retries in the run total, before committing to the day-long target. The
+$200\times4000$ complex band alone is 12.8 MB per plane in binary64, or
+2.56 GB for 200 retained planes before any source records. Which fields and
+histories are streamed, and what is the peak working set? Please distinguish
+independent qualification from separate merges under SEP 0 and include the
+docstring estimate in §6.8.
