@@ -94,6 +94,48 @@ problem = Simulation.from_free(
 print(problem.initial.field0.strides[1])  # 0: one column held, not a state
 ```
 
+Building a Cartesian `SpatialPulse` launch takes about 1.8 states at its peak, on the
+host: the field, the squared norms of its columns (half a state) and the admittance of
+its distinct transverse wave numbers (an eighth). A device run holds no other state on
+the host.
+
+**On an accelerator.** A GPU run holds the march's own arrays (the table in
+[choosing a stepper](../numerics/choosing-a-stepper.md#large-problems-memory)), the
+buffers of one node chunk and the transforms' work areas. The last two are sized when
+the run is built, from the device's free memory:
+
+- On a Cartesian grid every stage transforms the state's transverse planes, one plane
+  for each frequency bin. Transformed as one batch they need, on an NVIDIA device, a
+  work area as large as the state itself. solprop gives them an eighth of what will
+  be left once the state, the march's registers and the transverse scratch exist, and
+  the backend keeps to it by transforming a slab of the planes at a time. The slabs
+  cost no measurable time and change no number.
+- An automatic node chunk takes a quarter of the rest, since fewer and larger chunks
+  run faster. `SimulationSettings.node_budget` sets the budget explicitly, and a small
+- On a Cartesian grid every stage transforms the state's transverse planes, one plane
+  for each frequency bin. Transformed as one batch they need, on an NVIDIA device and
+  at some plane sizes (500, 600, 640, 768, 1000 and 1280 points a side among them, but
+  not 256, 512 or 1024), a work area as large as the state itself. solprop gives them
+  an eighth of what will be left once the state, the march's registers and the
+  transverse scratch exist, and the backend keeps to it by transforming a slab of the
+  planes at a time. The slabs cost no measurable time and change no number.
+- An automatic node chunk takes a quarter of the rest, since fewer and larger chunks
+  run faster. `SimulationSettings.node_budget` sets the budget explicitly, and a small
+  one saves memory at a few per cent of the speed: at 256 by 256 points and 27 648
+  envelope bins on an AMD Instinct MI325X, a budget of 1 GiB took 4.10 s an interval
+  and one of 64 GiB 3.87 s.
+- An envelope run whose only response is the Kerr term, with its state on the fine
+  time grid itself (an explicit `ffac` below 4), evaluates each stage through one
+  three-dimensional transform of the whole state, whose work area can also be a state.
+  It is held where that fits beside the rest. Where it does not, the stage takes the
+  planes' transforms and the time transforms of a node chunk instead, as every other
+  run does, with the same result to rounding.
+
+The backend's ledger names the work area (`transform_work`) and whatever else the
+transform plans took from the device (`fft_plan_device_growth`), so
+{py:meth}`~solprop.driver.simulation.Simulation.estimate` on the device shows the
+layout a run will have. A state of more than 2³¹ elements runs on a device as on a CPU.
+
 **The output.** A run kept in memory (`output=None` or a
 {py:class}`~solprop.output.memory.MemoryOutput`) holds every plane it saves: the field,
 the noise phase and the statistics of each. 201 saved planes of a large grid is not

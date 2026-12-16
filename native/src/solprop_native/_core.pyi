@@ -70,6 +70,10 @@ class Problem:
 
         node_chunk: int
 
+        transform_work_limit: int
+
+        plane_work_limit: int
+
         family: FieldFamily
 
     class Grid:

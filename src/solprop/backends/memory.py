@@ -26,6 +26,7 @@ __all__ = [
     "index_profile_memory",
     "low_storage_flows",
     "low_storage_stage_register",
+    "march_memory",
     "reference_base_memory",
     "z_table_slots",
 ]
@@ -85,7 +86,7 @@ def reference_base_memory(
     """
     n_modes, n_pol, n_omega = problem.shape
     field_bytes = n_modes * n_pol * n_omega * 16
-    stepping = _stepping_rows(problem, stepper, field_bytes, tabulating=tabulating)
+    stepping = march_memory(problem, stepper, tabulating=tabulating)
     transform = problem.transform
     n_to = problem.grids.n_to
     chunk_columns = node_chunk * transform.n_pol * n_pol
@@ -255,18 +256,54 @@ def index_profile_memory(problem: PropagationProblem, backend: str) -> dict[str,
     return rows
 
 
-def _stepping_rows(
-    problem: PropagationProblem,
-    stepper: StepperSettings,
-    field_bytes: int,
-    *,
-    tabulating: bool,
+def march_memory(
+    problem: PropagationProblem, stepper: StepperSettings, *, tabulating: bool
 ) -> dict[str, int]:
-    """Return the march's own field-sized rows: stages, accumulators, registers, flows.
+    """Return the state-sized rows a one-step march holds beside the state.
 
-    - ``field_bytes``: one state's bytes.
-    - Returns: buffer name to bytes, every row named even when it is zero.
+    The Runge-Kutta march holds its stage rows, two accumulators and its propagators;
+    the low-storage march two registers and its flow volumes
+    (:func:`low_storage_flows`). The Adams march's history is :func:`adams_memory`'s.
+    ``numpy_ref``'s ledger takes these rows as they are; the native adapter reads them
+    to know what a device has left for its node chunk.
+
+    Parameters
+    ----------
+    problem : solprop.translate.problem.PropagationProblem
+        The translated problem.
+    stepper : solprop.stepper.settings.StepperSettings
+        The run's stepper section, whose integrator decides the rows.
+    tabulating : bool
+        Whether a Runge-Kutta march holds a propagator pair for each distinct stage
+        fraction rather than one pair. The low-storage march reads the stepper's own
+        propagator mode instead.
+
+    Returns
+    -------
+    dict
+        Buffer name to bytes, every row named even when it is zero.
+
+    Examples
+    --------
+    >>> from solprop.backends.memory import march_memory
+    >>> from solprop.grid import EnvelopeGrid
+    >>> from solprop.nonlinear.gnlse import problem_from
+    >>> from solprop.pulses import SechPulse
+    >>> from solprop.stepper import PIController
+    >>> from solprop.translate.assembly import assemble
+    >>> grid = EnvelopeGrid.from_limits(1.0, 835e-9, (500e-9, 2e-6), 1e-12)
+    >>> gnlse = problem_from([0.0, 0.0, -1.183e-26], omega_ref=grid.omega0,
+    ...                      gamma=0.11, shock=False)
+    >>> start = SechPulse(wavelength=835e-9, width=100e-15, peak_power=9.8).build(grid)
+    >>> problem, request = assemble(grid, gnlse.mode, [gnlse.kerr], start,
+    ...                    controller=PIController(rtol=1e-8, atol=1e-16),
+    ...                    save_planes=[0.01], dz_max=0.01, dz_init=1e-3,
+    ...                    density=1.0, shock=False, prefactor_index=1.0)
+    >>> rows = march_memory(problem, request.stepper, tabulating=False)
+    >>> rows["stages"] // (16 * problem.shape[2])  # a state each
+    7
     """
+    field_bytes = 16 * math.prod(problem.shape)
     if isinstance(stepper.integrator, LowStorageRungeKutta):
         return _low_storage_rows(problem, stepper, field_bytes)
     distinct = _distinct_fractions(stepper)
@@ -291,7 +328,7 @@ def _low_storage_rows(
     once per step, nothing when recomputing.
 
     - ``field_bytes``: one state's bytes.
-    - Returns: buffer name to bytes, every row of :func:`_stepping_rows` named.
+    - Returns: buffer name to bytes, every row of :func:`march_memory` named.
     """
     return {
         "stages": 0,

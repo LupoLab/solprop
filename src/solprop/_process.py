@@ -705,28 +705,48 @@ def thread_count(name: str) -> int | None:
 PARALLEL_BYTES = 2**26
 """The fewest bytes a host pass over a state threads (:func:`parallel_rows`)."""
 
+BLOCK_BYTES = 2**22
+"""The bytes of a large pass one call of its work reads (:func:`parallel_rows`).
+
+A NumPy expression over a block makes temporaries of the block's size. With a block a
+thread, the temporaries of a pass over a state of tens of gigabytes were together as
+large as the state (solprop issue #991): 4 MiB keeps them in a core's cache."""
+
 
 def parallel_rows[T](n_rows: int, nbytes: int, work: Callable[[slice], T]) -> list[T]:
     """Run `work` over slices covering `n_rows` rows, in threads if it is worth it.
 
     For a NumPy pass over a state too large for one thread's page faults and memory
-    bandwidth: ufuncs release the GIL, and a state's rows are independent.
+    bandwidth: ufuncs release the GIL, and a state's rows are independent. A large
+    pass is cut into blocks of :data:`BLOCK_BYTES`, the same blocks whatever the
+    thread count, and each thread takes a contiguous run of them in order.
 
     - ``n_rows``: the rows to cover; positive.
     - ``nbytes``: the bytes the pass reads. Below :data:`PARALLEL_BYTES` one call takes
       every row.
     - ``work``: called with each slice of rows; it must touch nothing the others do.
+    - Returns: each call's result, in the rows' order.
     """
     # A small pass never threads, so it reads no budget: the topology walk behind it
     # cost 60 ms of a 0.36 s window in host statistics (solprop issue #556).
     if nbytes < PARALLEL_BYTES or n_rows <= 1:
         return [work(slice(0, n_rows))]
-    workers = min(thread_budget().threads, n_rows)
+    step = max(1, n_rows * BLOCK_BYTES // nbytes)
+    blocks = [
+        slice(first, min(first + step, n_rows)) for first in range(0, n_rows, step)
+    ]
+
+    def run(some: slice) -> list[T]:
+        """Take a run of blocks in order."""
+        return [work(block) for block in blocks[some]]
+
+    workers = min(thread_budget().threads, len(blocks))
     if workers <= 1:
-        return [work(slice(0, n_rows))]
-    edges = [n_rows * index // workers for index in range(workers + 1)]
+        return run(slice(0, len(blocks)))
+    edges = [len(blocks) * index // workers for index in range(workers + 1)]
     with ThreadPoolExecutor(workers) as pool:
-        return list(pool.map(work, (slice(a, b) for a, b in itertools.pairwise(edges))))
+        runs = pool.map(run, (slice(a, b) for a, b in itertools.pairwise(edges)))
+        return [result for part in runs for result in part]
 
 
 def thread_budget() -> ThreadBudget:
