@@ -782,8 +782,10 @@ holds both ratios, both coefficients, the residual and the provider's protocol u
 refused the run or when `enforce=False` skips the whole check; the skipped run's
 warning says that the ratio is unchecked. The provider's own pulse and record define
 the coefficient, so the call is not written to a
-[raw response archive](#the-raw-response-archive). Its cost on the argon preset is
-estimated at one to three minutes on 16 cores and has not been measured here. The
+[raw response archive](#the-raw-response-archive). On the argon preset the
+call took 73 s on 16 cores of a cluster node; the whole check, with the linear call
+and the model's preparation, took 17 minutes the first time and under a minute from
+the cache. The
 provider measures the coefficient for wavelengths from 400 nm to 1,600 nm: a run with
 this policy at a reference wavelength outside that range is refused before any
 provider call, and needs `enforce=False`, which also skips the linear check.
