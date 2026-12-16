@@ -25,19 +25,23 @@
 This SEP adds the modelling of high-harmonic generation (HHG) in gases to solprop: the
 propagation of the driving pulse through a gas target, the harmonic source of each
 atom, the build-up, absorption and diffraction of the harmonic field inside the target,
-and its transport to a detector, where the photon flux is reported in absolute units.
-The harmonic field is carried as a second band, on compact grids of its own, beside
-the driver and coupled to it through the atomic current alone, so that a run to
+and its transport to a detector, where the photon flux is reported. A run is three
+passes. The driver is propagated and its field recorded; the atomic sources are
+evaluated from the record, every atom independent of the others; and the harmonic
+field is integrated as a second band, on compact grids of its own, so that a run to
 several hundred electronvolts does not refine the driver's grids. Two families of
-source are specified. A strong-field-approximation (SFA) source is re-derived here
-with the corrections the literature has established; it is fast, and its results are
-documented as relative. A source from the time-dependent Schrödinger equation (TDSE),
-supplied by the atomic provider that already drives solprop's capillary TDSE response,
-gives the current in absolute units. It is used one-way, on a driver propagated with
-rate models, and, as the main line, "TDSE-driven": the atoms whose current drives the
-field are the atoms that emit the harmonics, so that ionisation, plasma, depletion,
-the Kerr response and the harmonic emission come from one calculation, in free space
-as well as in a capillary. The gas density may vary along the axis and, weakly, across
+source are specified. A strong-field-approximation (SFA) source, with the corrections
+the literature has established, is fast, and its results are relative. A source from
+the time-dependent Schrödinger equation (TDSE), supplied by the atomic provider that
+already drives solprop's capillary TDSE response, gives the current in SI units with
+nothing fitted. It is used one-way, on a driver propagated with rate models, where
+all the atoms of a run are solved at once on as many devices as are to hand, and, as
+the main line, "TDSE-driven": the atoms whose current drives the field are the atoms
+that emit the harmonics, so that ionisation, plasma, depletion, the Kerr response and
+the harmonic emission come from one calculation, in free space as well as in a
+capillary. Every result says what it may claim: relative, in SI units with an error
+budget that names its open terms, or qualified; the last waits for a measurement
+that this SEP defines. The gas density may vary along the axis and, weakly, across
 the beam. A set of design tools for phase matching, absorption, transmission and
 optimal pressure and length, built on optmat's data, serves the design of a source
 before any propagation is run. The work is in ten phases, each qualified on its own.
@@ -72,15 +76,19 @@ order of priority:
 4. **Conventional loosely focused, phase-matched generation,** as the benchmark
    against published work, not as a target in itself.
 
-Two levels of claim are wanted, and the interface keeps them apart (§4.12):
+Three levels of claim are wanted, and the interface keeps them apart (§4.12):
 
-- **Absolute.** A run whose source is the TDSE reports the photon flux and the
-  conversion efficiency at a detector plane, with the absorption of the gas, of
-  filters and of apertures included, and with the provider's recorded error for the
-  atom stated beside the result.
+- **In SI units.** A run whose source is the TDSE reports the photon flux and the
+  conversion efficiency at a detector plane in SI units, with nothing scaled to
+  data, with the absorption of the gas, of filters and of apertures included, and
+  with a budget that lists each approximation, its measured or recorded bound, and
+  the bounds that are still open.
+- **Qualified.** The same, with every term of the budget bounded by a named
+  comparison. This is the goal for the cases above, and it needs a measurement
+  (§4.1) that comes late in the work.
 - **Relative.** A run whose source is the SFA reports spectral shape, phase matching,
   beam and time structure, and the dependence on the parameters of a design. Its
-  absolute scale is not claimed.
+  scale is not claimed.
 
 A third product stands on its own: tools that answer a designer's questions (the
 cut-off, the critical ionisation, the coherence and absorption lengths, the pressure
@@ -94,6 +102,8 @@ the target and the detector) without a propagation.
   optmat, and with a source; on the radial grid first.
 - **Sources:** the SFA source with its corrections; the TDSE source, one-way and
   TDSE-driven; a comparison of the two at points of a run ("anchoring").
+- A **recorded driver,** from which the sources of a one-way run are evaluated
+  afterwards, all atoms at once, on one device or many, and as often as wanted.
 - The **TDSE response on the radial free-space route**, which today is confined to one
   mode of a capillary.
 - **Gas targets:** density profiles along the axis (jets, cells, differential
@@ -102,7 +112,7 @@ the target and the detector) without a propagation.
   source.
 - **Capillaries,** with the modal driver and the harmonic band inside the bore.
 - **The detector:** transport of the harmonic field through vacuum, residual gas,
-  apertures and filters, and the absolute spectral photon flux.
+  apertures and filters, and the spectral photon flux in SI units.
 - **Design tools** for phase matching, absorption and transmission, and diagnostics
   that locate, in a finished run, where a harmonic was generated.
 - The **requirements on optmat and on the atomic provider,** stated here and to be
@@ -305,7 +315,11 @@ state today.
   same lattice: the current inside the simulation volume plus that of the electrons
   that have left it, driven on by the field. It can return the first and third
   perturbative orders of the same discrete propagation, the norm that has left, and,
-  for the SAE solver, the dipole acceleration.
+  for the SAE solver, the dipole acceleration. The lattice is the run's fine time
+  grid, refined by a power of two; a shorter atomic step subdivides the integration
+  and returns no more samples. The response returns no population against time:
+  the norm that has left is a monitor of each row, and its history is in the
+  provider's full record only.
 - **Harmonics.** The SAE solver has a documented single-atom harmonic analysis, with
   the acceleration form recommended, and recorded convergence of the complex
   harmonic spectrum for helium at 800 nm: about $10^{-3}$ at $3\times10^{14}$ W/cm²
@@ -367,11 +381,12 @@ and D6).
 - **Needs #206** (the Cartesian and line grids need a medium constant along z) before
   a gas profile can be used on those grids in phase 8.
 - **Bears on #259** (which error norm controls an observable far below the pump): the
-  harmonic band is such an observable and is given its own error control (§4.4).
+  harmonic band is such an observable. It has its own error controls, and the
+  driver's phase error times the harmonic order is a term of its budget (§4.4).
 - **Builds on** the TDSE response (SEP 12, 20, 26, 49, 56), the field-scale rule
   (SEP 19), the gas path (SEP 34), the transport of planes (SEP 31), the far-field
   readers (SEP 23, SEP 53) and the extension procedure of the kernel contract (§10
-  there), whose set of auxiliary evolving states is empty today.
+  there), whose set of auxiliary evolving states is empty today and stays empty (§6.2).
 
 ### 4. Theory
 
@@ -392,9 +407,9 @@ $$\partial_z\tilde E=i\,k_z^{(0)}\tilde E-\frac{\omega}{2\varepsilon_0c^2k_z^{(0
 \qquad k_z^{(0)}=\sqrt{\omega^2/c^2-k_\perp^2}.\tag{1}$$
 
 With $\tilde J=-i\omega\varepsilon_0\chi\tilde E$ the last term is the linear
-dispersion, $i(\omega/c)(n-1)\tilde E$ to first order in $n-1$. solprop's driver
-equation is (1) with the linear part of the current taken into the operator and the
-rest kept as the source.
+dispersion, $i(\omega/c)(n-1)\tilde E$ on the axis and to first order in $n-1$.
+solprop's driver equation is (1) with the linear part of the current taken into the
+operator and the rest kept as the source.
 
 The field is split by frequency, $E=E_d+E_x$. The **driver band** $\mathfrak B_d$ is
 the active band of the run's frequency grid. The **harmonic band**
@@ -408,78 +423,170 @@ this SEP is (1) projected on each band with three statements about the current:
    TDSE response with its first order removed (SEP 12).
 3. **In $\mathfrak B_x$** the source is the projection of $J[E_d]$, and the response
    of the medium to $E_x$ itself is linear, with the refractive index and absorption
-   of optmat.
+   of optmat for the species present at each time.
 
-What this neglects, and why:
+Write the current of an atom in both fields as
+$J[E_d+E_x]=J[E_d]+J'[E_d]\,E_x+\dots$ The model keeps the first term exactly and
+the second with $J'[0]$, the response of the undriven species. What that neglects,
+and what bounds each part (the bounds are the entries of the budget of §7.4):
 
-- **The nonlinear action of the harmonics on the atoms:** ionisation of the gas by
-  the harmonics it has generated, recollision assisted by them, and their mixing with
-  the driver. The harmonic field is smaller than the driver by the square root of the
-  conversion efficiency, $10^{-3}$ at most, and these terms are of that relative
-  order. Phase 10 measures them.
+- **The terms of second and higher order in the harmonic field:** ionisation of the
+  gas by the harmonics it has generated, and their mixing with one another. They are
+  small by the ratio $|E_x|/|E_d|$ at the atom, which the run measures at every
+  source plane and reports. An integrated conversion efficiency does not bound a
+  local field ratio and is not used as a bound.
+- **The change of an atom's linear response to the harmonics while the driver acts
+  on it,** $(J'[E_d]-J'[0])\,E_x$. This term is of first order in $E_x$, like the
+  propagation that is kept, and is not small by any field ratio. Part of it is kept:
+  the loss of absorbers as the gas ionises enters through the populations (§4.2).
+  The rest, the dressing of the continuum by the driver and the sidebands of a
+  harmonic at $\omega\pm2\omega_0$, is dropped. Nothing a run computes bounds it. It
+  is measured on single atoms (V41, phase 10), and until that measurement exists no
+  result of this SEP is called qualified (§4.12).
 - **The feedback of harmonics on the driver.** The feedback found in the
   self-consistent calculations is that of the third, fifth and neighbouring harmonics
-  [24], [9]. In a TDSE-driven run those lie inside $\mathfrak B_d$, whose upper edge
-  is set just below the first resonance of the gas, and are part of the field the
-  atoms see. The split is placed so that the known feedback is kept and only that of
-  the plateau is dropped.
+  [24], [9]. In a TDSE-driven run the driver band reaches up to a margin below the
+  first resonance of the gas, and the orders inside it are part of the field the
+  atoms see. Which orders those are depends on the gas and the wavelength, and the
+  table below gives them for the cases of §2.1.
 - **The current between the bands,** from the first resonance to the ionisation
   threshold. The atomic models do not damp the resonances there [9], optmat has no
-  absorption model for the interval (§3.5), and harmonics in it are reabsorbed within
-  micrometres at the pressures of interest. $\omega_a$ is the ionisation threshold by
-  default and may not be set below the first resonance.
+  absorption model for the interval (§3.5), and a harmonic in it is reabsorbed within
+  micrometres at the pressures of interest. Neither band covers it, and
+  $\omega_a$ is never below the threshold. An order that falls in the interval is
+  neither propagated nor fed back, and the run names it.
 - **The atom's own linear response in $\mathfrak B_x$.** Because the atoms are not
   driven by $E_x$ their current holds none, so nothing has to be subtracted, and the
   wrong absorption of a one-electron atom [25] never enters.
 
+| Gas (first resonance, threshold) | Driver | Last order in $\mathfrak B_d$ | Orders in the interval | First order in $\mathfrak B_x$ |
+|---|---|---|---|---|
+| Helium (21.2 eV, 24.6 eV) | 343 nm | 5 | none | 7 |
+| | 515 nm | 7 | 9 | 11 |
+| | 800 nm | 13 | 15 | 17 |
+| | 1030 nm | 17 | 19 | 21 |
+| Neon (16.7 eV, 21.6 eV) | 343 nm | 3 | 5 | 7 |
+| | 515 nm | 5 | 7 | 9 |
+| | 800 nm | 9 | 11, 13 | 15 |
+| | 1030 nm | 13 | 15, 17 | 19 |
+| Argon (11.6 eV, 15.8 eV) | 343 nm | 3 | none | 5 |
+| | 515 nm | 3 | 5 | 7 |
+| | 800 nm | 7 | 9 | 11 |
+| | 1030 nm | 9 | 11, 13 | 15 |
+
+The table is for orientation; a run takes the line positions and thresholds from
+optmat. It shows that the split is clean for helium at 343 nm and for argon at
+343 nm, and that for the other short-wavelength cases one low order lies in the
+interval: the fifth harmonic of 343 nm in neon, and the ninth and seventh of 515 nm
+in helium and neon, the latter on the 73.6 nm line of neon. For those cases the
+action of that order on the driver is outside the model, the run says so, and the
+result is an extrapolation of the split until phase 10 has measured the term. An
+order of the driver band within 1 eV of the first resonance (the seventeenth of
+1030 nm in helium, the seventh of 800 nm in argon) is reported as well, because the
+response there depends on where the atomic model puts the line.
+
 #### 4.2 The equation of the harmonic band
 
-Let $N_s(r,z,t)$ be the number density of species $s$ (the neutral atom, its ions,
-the free electrons) and $a_s(\omega)$ its complex refractivity per particle, so that
-$n-1=\sum_sN_sa_s$. In the harmonic band optmat supplies $a_s$; where it comes from
-atomic scattering factors [39],
-$a_s=-(r_e\lambda^2/2\pi)\,(f_1-if_2)$, the photoabsorption cross-section is
-$\sigma_s=(2\omega/c)\operatorname{Im}a_s=2r_e\lambda f_2$, and for free electrons
-$a_e=-r_e\lambda^2/2\pi=-e^2/(2\varepsilon_0m_e\omega^2)$. In the driver's retarded
-time, whose frame slowness is $\beta_1(z)$, the band obeys
+Let $N_b(r,z,t)$ be the number density of a bound species $b$ (the neutral atom, an
+ion, a buffer gas) and $a_b(\omega)$ half its complex susceptibility per particle,
+which is its refractivity per particle to first order: $n-1=\sum_bN_ba_b$. In the
+harmonic band optmat supplies $a_b$; where it comes from atomic scattering factors
+[39], $a_b=-(r_e\lambda^2/2\pi)\,(f_1-if_2)$ and the photoabsorption cross-section is
+$\sigma_b=(2\omega/c)\operatorname{Im}a_b=2r_e\lambda f_2$. The polarisation of the
+bound species is $\varepsilon_0N_b(t)\,(2a_b\star E_x)(t)$, the response of the
+particles present at time $t$, and the current of the free electrons, of density
+$N_e(r,z,t)$, obeys $\partial_tJ_e=e^2N_eE_x/m_e$, the law of solprop's plasma
+response. Putting both currents into (1), in the driver's retarded time with frame
+slowness $\beta_1(z)$,
 
 $$\partial_z\tilde E_x=i\big[k_z^{(0)}-\omega\beta_1\big]\tilde E_x
-+i\frac{\omega}{c}\,\mathcal F\Big[\sum_sN_s\,\big(a_s\star E_x\big)\Big]
++\frac{i\,\omega^2}{c^2k_z^{(0)}}\,\mathcal F\Big[\sum_bN_b\,\big(a_b\star E_x\big)\Big]
+-\frac{i\,e^2}{2\varepsilon_0m_ec^2k_z^{(0)}}\,\mathcal F\big[N_e\,E_x\big]
 -\frac{\omega}{2\varepsilon_0c^2k_z^{(0)}}\,\tilde J_x,\tag{2}$$
 
-where $a_s\star E_x$ is the field filtered by $a_s(\omega)$ and $\mathcal F$ is the
-transform to $(k_\perp,\omega)$. The diffraction term is exact and not paraxial, at
-no cost. The medium term is of first order in $n-1$; its error is a phase
-$(\omega/2c)(n-1)^2$ per unit length, $4\times10^{-4}$ rad/mm for helium at 10 bar
-and 13.5 nm, and is recorded in the run's error budget.
+where $a_b\star E_x$ is the field filtered by $a_b(\omega)$, $\mathcal F$ is the
+transform to $(k_\perp,\omega)$, and $\omega$ and $k_z^{(0)}$ outside a transform are
+those of the bin the term is written to. For a stationary electron density the third
+term is $i(\omega^2/c^2k_z^{(0)})\,N_ea_e$ with
+$a_e=-r_e\lambda^2/2\pi=-e^2/(2\varepsilon_0m_e\omega^2)$. The order of the
+operations matters when a density changes during the pulse: a bound species filters
+the field and is then multiplied by its density, and the free electrons are
+multiplied by their density and then take the factor of the bin they arrive in. For
+a probe at $\Omega$ and a density modulated at $\nu$ the two orders differ at the
+sideband $\Omega+\nu$ by the factor $(1+\nu/\Omega)^2$, and only the second is the
+plasma current law.
 
-**A density that varies along z.** Write $N_s=N_0(z)\,p_s^0+\Delta N_s(r,z,t)$,
-with $N_0(z)$ the gas density on the axis and $p_s^0$ the populations before the
+Three statements fix the approximations of (2).
+
+- **Diffraction is exact and not paraxial,** and every medium term carries the
+  obliquity factor $\omega/(c\,k_z^{(0)})=1/\cos\theta$ that (1) gives it. With it
+  the axial energy flux (§4.10) is conserved by a lossless medium, uniform or not;
+  without it a real, stationary index that varies across the beam changes the flux
+  at first order in the refractivity.
+- **The medium terms are of first order in the susceptibility.** Against the exact
+  one-way wave number of a uniform medium,
+  $\sqrt{(\omega/c)^2(1+\chi)-k_\perp^2}$, the error is a phase
+  $(\omega/2c)(n-1)^2/\cos^3\theta$ per unit length: $4\times10^{-4}$ rad/mm for
+  helium at 10 bar and 13.5 nm on the axis. It is recorded in the budget.
+- **The band's grid holds propagating columns only.** Its largest transverse wave
+  number is far below $\omega_a/c$; a grid on which $\cos\theta$ would fall below
+  0.95 is refused, and no evanescent or grazing column exists in the band.
+
+**A density that varies along z.** Write $N_b=N_0(z)\,p_b^0+\Delta N_b(r,z,t)$,
+with $N_0(z)$ the gas density on the axis and $p_b^0$ the populations before the
 pulse. The first part commutes with the diffraction term, and (2) has the exact
 solution over a step $h$
 
 $$\tilde E_x(z+h)=e^{\Lambda(h)}\Big[\tilde E_x(z)+\int_0^he^{-\Lambda(s)}\,
 \tilde S(z+s)\,ds\Big],\qquad
 \Lambda(s)=i\big[k_z^{(0)}s-\omega\!\int\!\beta_1\big]
-+i\frac{\omega}{c}\sum_sp_s^0a_s\!\int_z^{z+s}\!\!N_0\,dz',\tag{3}$$
++\frac{i\,\omega^2}{c^2k_z^{(0)}}\sum_bp_b^0a_b\!\int_z^{z+s}\!\!N_0\,dz',\tag{3}$$
 
-with $\tilde S$ the remaining terms. The gas enters through its column density
-alone, for any profile and any absorption. The adiabatic certificate and the refusal
-of a lossy varying path, which the driver's operator needs because it keeps $n$
-inside the square root (#193), do not arise.
+with $\tilde S$ the remaining terms. The gas enters the homogeneous propagator
+through its column density alone, for any profile and any absorption. The adiabatic
+certificate and the refusal of a lossy varying path, which the driver's operator
+needs because it keeps $n$ inside the square root (#193), do not arise. The
+statement is about the propagator: a source behind an absorber and the same source
+in front of it give different fields at the exit, through the integral.
 
 **Populations that change during the pulse, and a density that varies across the
-beam,** are the remainder $\Delta N_s$. It is applied in real space and time,
-$i(\omega/c)\,\mathcal F[\sum_s\Delta N_s\,(a_s\star E_x)]$, as an explicit term of
-$\tilde S$. It is linear in $E_x$ and not stiff: its size is at most the inverse
-absorption length. It carries two effects that matter in an overdriven target. The
-absorption of the neutral gas disappears as the gas ionises, so that the fully
-ionised core of a helium target is transparent, and the free electrons shift the
-phase of the harmonics. The form assumes that a population changes slowly on the
-scale of the memory of $a_s$, which fails only at a narrow resonance; the band's
-lower limit keeps the bound resonances out, and autoionising lines are the stated
-exception. The transverse term treats the variation of the density across the
-harmonic beam, which is small because that beam is much narrower than a jet.
+beam,** are the remainder: the terms of (2) in $\Delta N_b$ and in $N_e$. Together
+they are a bounded linear operator $M(z)$ on the band, and $M\tilde E_x$ is not part
+of a source that can be interpolated between planes, because it needs the field it
+acts on. The step is a symmetric splitting,
+
+$$\tilde E_x(z+h)=e^{\frac h2M(z+h)}\Big\{e^{\Lambda(h)}\Big[e^{\frac h2M(z)}\tilde E_x(z)
++\int_0^he^{-\Lambda(s)}\,\tilde S_J(z+s)\,ds\Big]\Big\},$$
+
+with $\tilde S_J$ the atomic source alone. Each exponential of $M$ is applied by a
+truncated Taylor series of an order that puts its remainder below rounding, on
+sub-steps for which $\lVert M\rVert h\le\tfrac12$. Both factors are exponentials, so
+a remainder that cancels part of the background (a neutral gas whose absorption is
+taken out again as it ionises) is stable at any size of the two terms, and a purely
+real remainder conserves the flux to the truncation. The splitting error is of
+second order in $h$ and is measured by repeating check intervals at half the step
+(§4.4).
+
+The product of a density and the field is formed on the band's own time lattice,
+the envelope of the band about its centre frequency, padded on both sides by the
+bandwidth kept of the populations, and projected back on the band. What the product
+puts outside the band is dropped and its power recorded. The remainder carries two
+effects that matter in an overdriven target: the absorption and dispersion of the
+neutral gas are replaced by those of its ions as the gas ionises, and the free
+electrons shift the phase of the harmonics. Ionised helium is not transparent:
+He⁺ has its Lyman lines from 40.8 eV and absorbs in its continuum above 54.4 eV,
+inside a typical band. The form for the bound species assumes that a population
+changes slowly on the scale of the memory of $a_b$, which fails at a narrow line.
+
+**Where the linear data do not hold.** Each species has intervals for which optmat
+declares no model: between its first resonance and its threshold, and at the lines
+of an ion. The band is checked bin by bin against those intervals for every species
+whose population passes a floor anywhere in the run, a buffer gas included. Bins
+inside one are propagated with the background index of that species, marked in the
+output, and masked by the readers. The driver's active band and its collar are
+checked in the same way against the interval between the bands.
+
+**Who owns the populations** is fixed for each mode in §4.6, §4.8 and §4.9.
 
 #### 4.3 The source
 
@@ -491,69 +598,139 @@ $$\tilde J_x(r,\omega,z)=\frac{i}{\omega}\,N_\mathrm{at}\;
 \mathcal P_x\int g(t)\,\dot j(t)\,e^{i\omega t}\,dt,\tag{4}$$
 
 with $\mathcal P_x$ the projection on $\mathfrak B_x$ and $g$ the gate of the atomic
-window. Transforming the derivative is the edge-free rule of SEP 26 in the optics
-convention: it equals the transform of $g\,j$ less that of $g'j$ over $i\omega$, the
-spectrum of a current held at its final value. The current of the freed electrons
-does not vanish at the end of the window; transformed as it stands, its step would
-put a tail falling as $1/\omega$ across the harmonic band, far above the harmonics.
-$\dot j$ vanishes with the field at both ends. Where the provider returns the total
-acceleration, $\dot j$ is that; otherwise it is the spectral derivative of the
-returned current.
+window. This is the edge-free rule of SEP 26, which is written there in the internal
+convention; in the optics convention, with $g\,j$ zero at both ends of the window,
+integration by parts gives
+
+$$\frac{i}{\omega}\,\mathcal F[g\,\dot j]=\mathcal F[g\,j]+\frac{\mathcal F[g'j]}{i\omega}.$$
+
+The current of the freed electrons does not vanish at the end of the window.
+Transformed as it stands, $\mathcal F[g\,j]$ carries the spectrum of the gate
+across the harmonic band, far above the harmonics; the second term removes it,
+because $\dot j$ of a free electron follows the field and has no content in the
+band.
+
+- **Where the provider returns the total acceleration,** $\dot j$ is that and (4)
+  is used as written.
+- **Where it returns the current alone,** (4) has two discretisations: the
+  right-hand side above with the analytic derivative of the gate, as SEP 26 has it
+  for the driver, and the left-hand side with a spectral derivative of the samples.
+  For a gate that is a trigonometric polynomial they are the same numbers, because
+  the product rule holds exactly on the lattice. Neither is safe by construction.
+  The sampled current is not periodic, its values at the two ends of the lattice
+  differ, and what it holds above the Nyquist frequency folds through the gate into
+  the band: for $j=3t^2-2t^3$ on $[0,1)$ with $g=\sin^2\pi t$ on 256 samples both
+  forms give the twentieth bin eight times its value, and both converge as the
+  inverse square of the number of samples. The requirements are therefore on the
+  gate and on a measurement. The ramps of the gate vanish with at least three
+  derivatives at both ends and are resolved by the lattice; the error of the path
+  is measured against a supplied acceleration and on the finer lattice of §4.4
+  (V24); and phase 5 fixes the discretisation by that test. The acceleration, which
+  needs none of this, is asked of the provider for that reason (§6.7, P1).
+- **For the SFA** the dipole and its derivatives vanish at both ends of the window
+  and $\tilde J_x=-i\omega\,N_\mathrm{at}\,\mathcal P_x\tilde D$.
+
+The first-order current $j_1$ of the atom is confined to the driver band, but its
+product with a gate of finite length is not, and its leakage is compared with
+harmonics many orders below it. Where the provider returns $j_1$, as it does for the
+driver's source, (4) is formed from $j-j_1$ in the harmonic band as well: the
+physical content of $j_1$ there is zero, and the subtraction removes the largest
+leaking term. In every case the leakage of a purely linear atom through the gate is
+measured (V24) and bounded in the budget.
 
 #### 4.4 Sampling without refining the driver's grids
 
 The driver's grids resolve the driver. The harmonic field has $10^2$ to $10^3$ times
 the frequency and, where the driver's wave front is curved, that many times the
-transverse phase gradient. Three devices keep the cost of the harmonic band small
-and leave the driver's grids as they are.
+transverse phase gradient. The harmonic band is therefore not a state of the
+driver's march. A run is three passes (§6.1): the driver is propagated and its field
+recorded; sources are evaluated at **source planes** chosen from the record; and the
+band is integrated from the sources. Nothing flows back from the second and third
+passes to the first, so they can choose their own samples, and refine them, with the
+whole driver known. Three factorisations keep the number of atoms small, and each
+is controlled by a measured error, not by a monitor of a spectral tail.
 
-**Time.** The atoms are driven on a lattice of spacing $\delta t_a=T/M$, with $T$ the
-time window of the run, on which the driver is evaluated by exact trigonometric
-interpolation of its band-limited spectrum. The harmonic band's frequencies are a
-contiguous subset of the comb $2\pi k/T$, and the band is held as that many complex
-amplitudes, a few thousand for 100 eV of bandwidth in a 100 fs window. The Nyquist
-frequency of the atomic lattice must exceed $1.5\,\omega_b$ and the classical
-cut-off at the highest intensity of the launch, $I_p+3.17\,U_p$, by the same factor.
-An atom emits above any chosen band, so an **alias monitor** measures the power of
-$\dot j$ in the upper third of its lattice band at every source evaluation and stops
-the run above a tolerance.
+**Time.** The atoms of a source plane are driven on a lattice of spacing
+$\delta t_a=T/M$, with $T$ the time window of the run, on which the driver is
+evaluated by exact trigonometric interpolation of its band-limited spectrum. The
+harmonic band's frequencies are a contiguous subset of the comb $2\pi k/T$, and the
+band is held as that many complex amplitudes, a few thousand for 100 eV of bandwidth
+in a 100 fs window. $M$ is chosen plane by plane from the field of that plane: the
+Nyquist frequency must exceed, by the factor `guard`, the upper edge of the band and
+the classical cut-off $I_p+3.17\,U_p$ of every emitter at the largest field of the
+plane, so that a beam that reaches its focus inside the target is covered where it
+is strongest. An atom emits above any band, and the power in the upper third of the
+lattice's spectrum does not bound what has folded: a line at 86 cycles of the window
+sampled at 96 points appears at bin 10 and leaves $10^{-28}$ of its power in the
+upper third. The bound is a comparison. On **check planes** (the first, the last,
+the plane of highest field and every `check_every`-th) the atom in the strongest
+field is evaluated again on a lattice of half the spacing, and the difference of the
+two complex sources inside the band, over the norm of the source, must be below
+`lattice_tolerance`.
 
-**Radius.** The response of an atom is equivariant under translation in time. For any
-functional $\mathcal R$ that maps the field at an atom to its current,
+**Radius.** The response of an atom is equivariant under translation in time and
+odd under reversal of the field. For any functional $\mathcal R$ that maps the field
+at an atom to its current, and $s=\pm1$,
 
-$$\mathcal R\big[E(\cdot-\tau)\big](\omega)=e^{i\omega\tau}\,\mathcal R[E](\omega).\tag{5}$$
+$$\mathcal R\big[s\,E(\cdot-\tau)\big](\omega)=s\,e^{i\omega\tau}\,\mathcal R[E](\omega).\tag{5}$$
 
-This is exact for the SFA and for the TDSE. Define the **local delay** of the driver
-as its phase delay at the reference frequency of the grid,
-$\tau(r,z)=\arg\tilde E_d(r,\omega_0,z)/\omega_0$, unwrapped in $r$ and $z$, which
-the driver's grids resolve. The source at a set of **atom nodes** $r_j$ is factored
-as $\tilde J_j=e^{i\omega\tau_j}B_j$, the smooth factor $B_j(\omega)$ is interpolated
-in $r$, and the source on the harmonic band's own radial nodes is
-$e^{i\omega\tau(r)}B(r,\omega)$. A curved wave front is a delay
-$r^2/2cR_c$ and is removed exactly: 20 rad across a 50 µm beam with $R_c=30$ mm at
-13.5 nm, where the driver's own phase varies by half a radian. What remains in $B$
-is the intrinsic phase of the dipole, $-\alpha_qI(r)$, with
-$\alpha\approx1\times10^{-14}$ rad cm²/W for the short path,
-$24\times10^{-14}$ for the long path and $14\times10^{-14}$ at the cut-off at 800 nm
-[14], scaling as $\lambda^3$. The spacing of the atom nodes is checked against the
-measured phase of $B$ between neighbours (one radian by default), so the count of
-atoms follows the physics of the dipole and not the wave front. The harmonic band's
-radial grid is a Hankel grid of $N_x$ nodes on a radius $R_x$ no larger than the
-driver's, sized from $\max(\omega\,|\partial_r\tau|+|\partial_r\arg B|)$ of the
-launch and watched during the run by the power in the upper fifth of its transverse
-spectrum.
+This is exact for the SFA and for the TDSE of an atom. The source at a set of
+**atom nodes** $r_j$ is factored as $\tilde J_j=s_j\,e^{i\omega\tau_j}B_j$, the
+factor $B_j(\omega)$ is interpolated in $r$ by a cubic, and the source on the
+harmonic band's own radial nodes is $s(r)\,e^{i\omega\tau(r)}B(r,\omega)$. The
+factorisation is exact for any $\tau$ and $s$; they are chosen to make $B$ smooth.
+The **local delay** $\tau(r,z)$ and sign are those that maximise the correlation of
+the driver's waveform at $(r,z)$ with its waveform on the axis of the same plane,
+followed continuously outwards from the axis and from one plane to the next in the
+order of $z$, with $|\tau|$ kept below a quarter of the local period and the sign
+taking up the rest. A correlation of the whole waveform exists when one frequency
+component has a zero, does not need the reference frequency to lie on the comb, and
+turns a node of the beam, where the field changes sign, into a change of $s$. An
+error of one period in $\tau$ would not be an error of the source, but it would
+make $B$ jump at every frequency that is not a multiple of the driver's, which the
+check below would report. A curved wave front is a delay $r^2/2cR_c$ and is removed
+exactly: 20 rad across a 50 µm beam with $R_c=30$ mm at 13.5 nm, where the driver's
+own phase varies by half a radian. What remains in $B$ is the intrinsic phase of the
+dipole, $-\alpha_qI(r)$, with $\alpha\approx1\times10^{-14}$ rad cm²/W for the short
+path, $24\times10^{-14}$ for the long path and $14\times10^{-14}$ at the cut-off at
+800 nm [14], scaling as $\lambda^3$. The nodes are placed from that estimate, and
+the interpolation is then measured: on the check planes atoms are evaluated at
+radii between the nodes, and the difference between their sources and the
+interpolant, in the norm of the band weighted by $r\,dr$, must be below
+`node_tolerance`. Where it is not, nodes are added on that plane and its neighbours.
+A phase step between neighbouring nodes is not used as the test, since a factor
+that turns by a whole number of cycles per node shows none. The count of atoms
+follows the physics of the dipole and not the wave front.
+
+The atoms of a plane are those nodes at which the source in the band can exceed
+`emitter_tolerance` of its largest value on the plane. The set is found from the
+field, not from a radius, so that an emitting annulus is a set like any other, and
+it is closed by one node beyond its edge whose source is computed and must be below
+the tolerance. Outside the set the source is zero.
+
+The harmonic band's radial grid is a Hankel grid of $N_x$ nodes on a radius $R_x$ no
+larger than the driver's. It is sized after the sources exist, from the largest
+$\omega\,|\partial_r\tau|+|\partial_r\arg B|$ found on any source plane, and the
+harmonic march, which costs little, is repeated on a grid of half as many nodes
+again as a convergence check of the whole band.
 
 **Distance.** In (3) the source in the interaction picture,
-$e^{-\Lambda(s)}\tilde S(z+s)$, rotates at the phase mismatch of §4.11, and a
+$e^{-\Lambda(s)}\tilde S_J(z+s)$, rotates at the phase mismatch of §4.11, and a
 quadrature that samples it must resolve the coherence length, micrometres for a
-strongly mismatched harmonic. The same factorisation removes the rotation. With
-$\tau_0(z)$ the local delay averaged over the emitting region,
-$\tilde S=C\,e^{i\omega\tau_0(z)}$ and $C$ changes on the scale on which the driver's
-intensity and shape change. Between two **source planes** $\tau_0$ and the column
-density are taken linear in $s$ and $C$ linear (or quadratic through three planes),
-and the integral in (3) is done in closed form:
+strongly mismatched harmonic. Two kinds of position are distinguished. **Driver
+samples** $z_m$ are the accepted steps of the driver, at which the record holds its
+field and therefore $\tau(r,z_m)$ and $s(r,z_m)$ at no atomic cost. **Source
+planes** are the subset at which atoms are evaluated. Between source planes
+$B(r,\omega,z)$ is interpolated node by node, and at every driver sample the source
+is rebuilt as $s\,e^{i\omega\tau(r,z_m)}B$ and transformed to $(k_\perp,\omega)$,
+which costs one Hankel transform. Delays are applied node by node before the
+transform, so that two rings whose delays change at different rates keep their
+relative phase. On each interval between driver samples the transformed source is
+written $\tilde S_J=C\,e^{i\omega\tau_0(z)}$, with $\tau_0$ the delay on the axis,
+linear over the interval, $C$ linear, and the column density in $\Lambda$ exact from
+the profile. The integral is then closed:
 
-$$e^{\Lambda(h)}\!\int_0^he^{-\Lambda(s)}\,\tilde S(z+s)\,ds
+$$e^{\Lambda(h)}\!\int_0^he^{-\Lambda(s)}\,\tilde S_J(z+s)\,ds
 =e^{i\omega\tau_0(z+h)}\big[h\,\varphi_1(\lambda h)\,C_0+h^2\varphi_2(\lambda h)\,C_1\big],
 \qquad\lambda=\Lambda'-i\omega\tau_0',\tag{6}$$
 
@@ -561,12 +738,44 @@ for $C(s)=C_0+C_1s$, with $\varphi_1(x)=(e^x-1)/x$ and
 $\varphi_2(x)=(e^x-1-x)/x^2$. The imaginary part of $-\lambda$ is the local phase
 mismatch for that $(k_\perp,\omega)$ and its real part the absorption coefficient
 of the amplitude, half that of the intensity: (6) is the phase-matching integral of
-a slab,
-done exactly, and a step may span many coherence lengths while $C$ changes little.
-The spacing of the source planes is controlled by the change of $C$: the difference
-between the linear and quadratic forms is the error estimate, with its own
-tolerance, and it bounds the driver's step from above. The driver's own error norm
-does not see the harmonic band (#259) and is not asked to.
+a slab, done exactly, and an interval may span many coherence lengths.
+
+Equation (6) is exact for its assumptions and says nothing about whether they hold.
+A source of constant amplitude whose delay swings by one period of the harmonic
+between two samples and returns, $\omega\tau_0=2\pi\sin^2(\pi s/h)$, has the same
+values at both ends and at the middle as a constant, and its integral is
+$-J_0(\pi)\,h=0.304\,h$ and not $h$. Four controls are therefore independent of one
+another, each with its own tolerance (§5.2).
+
+1. **The atomic factor.** Source planes are added by bisection. An interval between
+   two planes is accepted when $B$ computed at the driver sample nearest its middle
+   agrees with the interpolant through the neighbouring planes, in the norm of the
+   band, to `plane_tolerance`; the computed plane then joins the set. The test
+   compares an interpolant with atoms that it did not use.
+2. **The phase.** On every interval between driver samples the departure of the
+   delay from a straight line is measured at the frequency $\omega_b$, from the
+   driver's dense output at the middle of the interval, and the departure of the
+   column density from a straight line is computed from the profile. An interval is
+   divided until both are below `phase_tolerance`, and always at the breaks of the
+   profile. Structure of the delay inside one driver step can come from two places
+   only. The gas density is a known function and is never interpolated. The
+   driver's own phase is resolved to the driver's tolerance, and an error
+   $\delta\phi$ of the driver's phase is an error $q\,\delta\phi$ of the phase of
+   harmonic $q$: the accumulated estimate of the driver's phase error, times the
+   highest order of the band, is an entry of the budget, and a driver whose
+   tolerance leaves it above `phase_tolerance` is reported as too loose for the
+   band (#259 asks which norm controls such an observable; this is the answer for
+   this one).
+3. **The amplitude within an interval.** The difference between (6) with $C$
+   linear and with $C$ quadratic through three driver samples, which needs no atoms.
+4. **The remainder of the medium.** The splitting of §4.2, by repeating check
+   intervals at half the step.
+
+Every tolerance is relative to the scale $\int|\tilde S_J|\,dz$ accumulated for
+each frequency, the size the field would have if every contribution added in
+phase, and not to the field itself. A harmonic that has cancelled is then
+integrated to the same absolute accuracy as a bright one, and where the estimate of
+the error exceeds the field the readers mark the bin as below the error floor.
 
 #### 4.5 The strong-field-approximation source
 
@@ -587,52 +796,105 @@ after an excursion $\tau=t-t'$:
 
 $$x(t)=-i\int_0^\infty d\tau\Big(\frac{2\pi}{i\tau}\Big)^{3/2}
 d^*(k_r)\;\mathcal E(t-\tau)\,d(k_b)\;e^{-iS(t,\tau)}\;
-\mathcal A(t,\tau)\,C_\mathrm{ion}\,W(\tau)+\mathrm{c.c.},\tag{7}$$
+\mathcal A(t,\tau)\,W(\tau)+\mathrm{c.c.},\tag{7}$$
 
 $$k_r=p_s+A(t),\quad k_b=p_s+A(t-\tau),\quad
 S=I_p\tau+\tfrac12\!\int_{t-\tau}^tA^2\,dt''-\tfrac12p_s^2\tau.$$
 
 With the running integrals of $A$ and $A^2$ each pair $(t,\tau)$ costs a fixed number
-of operations. The integrand vanishes as $\tau^{1/2}$ at $\tau\to0$ for a dipole odd
-in $k$, and no regularisation is used. The integral over $\tau$ is done numerically
-and not by stationary phase: the waveforms of a propagation are arbitrary, and the
-cut-off, where two stationary points merge, is then uniform. The factors
-$\mathcal A$, $C_\mathrm{ion}$ and $W$ are one in the plain model.
+of operations. Adding a constant to $A$ leaves $k_r$, $k_b$ and $S$ unchanged, which
+tests the cancellations of those integrals. The integral over $\tau$ is done
+numerically and not by stationary phase: the waveforms of a propagation are
+arbitrary, and the cut-off, where two stationary points merge, is then uniform. The
+integrand vanishes as $\tau^{1/2}$ at $\tau\to0$ for a dipole odd in $k$, so that no
+regularisation is needed, but its derivative is unbounded there and the trapezoidal
+rule is of order $3/2$ only. The first panels use a product rule, the exact
+integral of $\tau^{1/2}$ times the polynomial through the smooth factor, and the
+rest the trapezoidal rule; the order, at least two, is verified on a known
+integrand (V34). The factors $\mathcal A$ and $W$ are one in the plain model.
 
 **The model dipole** is the hydrogen-like $d(k)\propto k/(k^2+2I_p)^3$ with the
 normalisation of the 1s state, for every gas. It fixes the shape of the wave packet
-that returns. Its absolute scale and its dependence on photon energy are then
-replaced by the three corrections that follow.
+that returns. Its dependence on photon energy is replaced by the recombination
+factor below.
 
 **Depletion.** $\mathcal A(t,\tau)=p_Z(t-\tau)\exp[-\tfrac12\int_{t-\tau}^tw_Z\,dt'']$
 for an emitter of charge $Z$: its population when the electron leaves, times the
 decay of the amplitude of its ground state until the electron returns, with $w_Z$ its
 ionisation rate. For the neutral this is $\sqrt{p_0(t)\,p_0(t-\tau)}$, the product of
-amplitudes, not of populations.
+amplitudes, not of populations. The populations and rates are those of the rate
+equations of §4.9 on the same waveform.
 
 **The ionisation step.** The rate at which (7) removes electrons from the ground
-state is not the atom's: it lacks the Coulomb correction to the tunnelling exponent's
-prefactor and it knows nothing of the barrier-suppression regime [14], [26], [27].
-$C_\mathrm{ion}(|\mathcal E(t-\tau)|)=\sqrt{w_\mathrm{cal}/w_\mathrm{SFA}}$
-renormalises each ionisation event: $w_\mathrm{cal}$ is optmat's calibrated rate for
-the field at the time of birth and $w_\mathrm{SFA}$ the quasi-static rate of the
-model itself, tabulated once per gas from (7)'s own ionisation amplitude. This is the
-normalisation of the returning wave packet in the quantitative rescattering theory
-[14], applied half-cycle by half-cycle so that it follows a field that changes from
-one cycle to the next. It is an approximation of this SEP, exact only where the rate
-correction varies slowly with the field, and its error at Keldysh parameters above
-one is an open question (Q5) that the anchoring of §4.7 measures.
+state is not the atom's: it lacks the Coulomb correction to the prefactor of the
+tunnelling exponent and knows nothing of the barrier-suppression regime, and the
+SFA's rates have to be rescaled to be used [14], [26], [27]. The first draft of this
+SEP multiplied the integrand of (7), at each real time of birth, by the square root
+of the ratio of a calibrated rate to the model's own. That is withdrawn. The
+tunnelling exponent of (7) arises from the oscillating integral, not from the size
+of its integrand at a real time, and a ratio of a rate with a multiphoton tail to a
+tunnelling exponential grows without bound as the field falls towards each of its
+zeros: with optmat's default model for helium at 515 nm it passes $10^9$ at a field
+a ninth of the peak field of $10^{15}$ W/cm².
 
-**Recombination.** The spectrum of (7) is multiplied by
-$Q(\omega)=d_\mathrm{rec}(\omega)/d(k_\omega)$, $k_\omega=\sqrt{2(\omega-I_p)}$: the
-ratio of the atom's complex photorecombination dipole to the model's. This is the
+The rate enters instead where the published models put it, at the classical time of
+birth of each returning trajectory [26], [27]. Doing the integral over the time of
+birth first, at fixed momentum, replaces the factor
+$-i\!\int\!d\tau\,\mathcal E(t-\tau)\,d(k_b)$ of (7) by a sum over the real
+excursions $\tau_n(t)$ of the electrons that were born at rest and are back at the
+origin at $t$, the roots of $k_b(t,\tau)=0$:
+
+$$x(t)=\sum_n\Big(\frac{2\pi}{i\tau_n}\Big)^{3/2}d^*(k_{r,n})\;
+f\big(\mathcal E(t-\tau_n)\big)\;e^{-iS(t,\tau_n)}\;\mathcal A(t,\tau_n)\,W(\tau_n)
++\mathrm{c.c.},\qquad
+f(\mathcal E)=-\frac{(2I_p)^{1/4}}{|\mathcal E|}\sqrt{\frac{w(|\mathcal E|)}{\pi}},\tag{13}$$
+
+with $k_{r,n}=A(t)-A(t-\tau_n)$ and $w$ the ionisation rate in the field at the time
+of birth ([26], Eqs. (6), (8) and (11), in the notation of (7); the constant phase
+between (7) and (13) is fixed by V35). The roots are found on the lattice of $\tau$
+from the changes of sign of $k_b$, which the running integrals give, and refined by
+interpolation; no complex saddle point is sought, and the transform to frequency is
+numerical, so that the cut-off is again uniform. The birth factor $f$ is bounded:
+it vanishes with the field for any rate that falls faster than
+$\mathcal E^2$, a tunnelling exponential or a multiphoton law of two or more
+photons, and no rate of the model is divided by. Roots appear and disappear in
+pairs where the field at birth is zero, with zero weight. $w$ is optmat's rate
+(SEP 3): the form is derived in the quasi-static regime, and [26] confines itself to
+Keldysh parameters well below one, where it reports agreement with the TDSE for
+hydrogen to a factor of two in the plateau.
+
+The source therefore has two **forms**. `"integral"` is (7), with the ionisation of
+the model itself; with $\mathcal A=W=1$ and no recombination factor it is the plain
+Lewenstein source of the published codes. `"returns"` is (13) with optmat's rate.
+The second is experimental until it has been compared with the TDSE over the range
+of §2.1 (V11, V35, Q5), and the first is the default until then.
+
+**Recombination.** The spectrum of either form is multiplied by
+$Q(\omega)=D_\mathrm{rec}(\omega)/d^*(k_\omega)$, $k_\omega=\sqrt{2(\omega-I_p)}$:
+the ratio of the atom's recombination amplitude to the model's. This is the
 quantitative rescattering factorisation [29], [14], [30]. It restores the Cooper
 minimum of argon and the fall of the plateau towards high energy, which a plane wave
-gets wrong by up to two orders [28]. $d_\mathrm{rec}$ comes from optmat (§6.6): its
-magnitude from the measured partial photoionisation cross-section by detailed
-balance, its phase from calculation. Where optmat has none the acceleration form of
-the model dipole is used [26] and the run records the weaker choice. $Q$ is tapered
-to one below $I_p$.
+gets wrong by up to two orders [28].
+$D_\mathrm{rec}(\omega)=\langle0|x|\psi^{(-)}_{k_\omega\hat z}\rangle$ is the amplitude for an electron that returns along the axis of polarisation with
+momentum $k_\omega$ to recombine into the ground state: the complex conjugate of the
+photoionisation amplitude into the scattering state with incoming-wave boundary
+conditions, normalised per unit momentum like the plane wave it replaces, and for
+the magnetic sublevel $m=0$ of a p shell. An angle-integrated cross-section does not
+fix that amplitude where two partial waves contribute, as they do for neon and
+argon, so optmat supplies it from the radial dipoles and phase shifts of each
+partial wave, with the sum of their squares tied to the measured partial
+cross-section and their ratio and relative phase checked against the measured
+asymmetry parameter (§6.6, O5). For helium one partial wave contributes and the
+cross-section fixes the modulus exactly. The phase includes the Coulomb phase of
+the ion's charge, which is what makes the sum over charge states coherent. With the
+model's own dipole in place of the table $Q$ is one identically (V36).
+
+$Q$ is defined at photon energies above the threshold by a margin
+(`threshold_margin`, 0.5 eV by default): $k_\omega$ and the model dipole vanish at
+the threshold, and the Coulomb phase diverges there. Bins of the band below the
+margin carry no SFA source. `recombination="tabulated"` with no table in optmat for
+the gas is refused; it does not fall back. `"acceleration"`, the acceleration form
+of the model dipole [26], is a separate setting that the user chooses.
 
 **The excursion window** $W(\tau/T_\mathrm{loc})$ selects quantum paths, with
 $T_\mathrm{loc}$ the period at the centroid of the driver's spectrum at that node,
@@ -643,17 +905,17 @@ flat to 0.70 periods and zero at 0.85, which keeps the cut-off, whose excursion 
 window is the default for a design calculation and the first-return window the
 choice when the divergent, long-path emission is itself of interest.
 
-**Ions.** The source is the sum of (7) over the charge states present, each with its
-ionisation potential, its population and its rate from the rate equations of §4.9,
-and with the dipole of the hydrogen-like ion of that potential. An open-shell ion is
-treated as its statistical average. Emission from ions is the cut-off extension of
-ultraviolet-driven sources [3].
+**Ions.** The source is the sum of (7) or (13) over the charge states present, each
+with its ionisation potential, its population and its rate from the rate equations
+of §4.9, and with the dipole of the hydrogen-like ion of that potential. An
+open-shell ion is treated as its statistical average. Emission from ions is the
+cut-off extension of ultraviolet-driven sources [3].
 
-**Range.** The corrected model is expected to hold for the plateau and the cut-off
-above the ionisation potential, at Keldysh parameters below about one and fields
-below about twice the barrier-suppression field, for one dominant quantum path.
-Each limit is checked at translation and reported as a warning with the measured
-value. Outside them the source still runs, and its results are labelled unqualified.
+**Range.** The model is expected to hold for the plateau and the cut-off above the
+ionisation potential, at Keldysh parameters below about one and fields below about
+twice the barrier-suppression field, for one dominant quantum path. Each limit is
+checked at translation and reported as a warning with the measured value. Outside
+them the source still runs, and its results are labelled unqualified.
 
 #### 4.6 The TDSE source
 
@@ -668,84 +930,199 @@ whose yield is known to be low is reported as such, with its calibration evidenc
 not corrected.
 
 In a **one-way** run the driver is propagated with the rate models and the atoms are
-spectators of it. The ionisation that shaped the driver is then not the ionisation of
-the atoms that emit. The run compares the two at every plane, the norm that has left
-each atom against the ionised fraction of the rate equations at the same node, and
-reports the ratio; beyond a tolerance it warns that the driver and the source
-disagree about the plasma. Planes are independent in a one-way run and can be
-evaluated in any order and on several devices.
+spectators of it. No atom depends on any other, in the plane or along the target:
+once the driver is recorded, every atom of every plane can be solved at once. This
+is the cheapest way to a current in SI units. The provider's device throughput is
+best in large batches (§3.4), the planes spread over as many devices as are to hand
+in any order, and a second atomic model or a finer preset is a second pass over the
+same record (§5.3). The bisection of §4.4 then runs in rounds, each round one batch.
+
+The price is that the ionisation that shaped the driver is not the ionisation of
+the atoms that emit. **The populations of a one-way run are those of the rate
+equations** (§4.9) on the recorded waveform, for the depletion of the emitters seen
+by the band's medium and for the electrons: they are the populations of the driver
+that was propagated, and the atoms are not asked for any. The run compares the two
+descriptions at every plane. At the end of the atomic window, when the field is
+off, it forms the ratio of the atom's ionised norm to the ionised fraction of the
+rate equations at the same node, for nodes where both exceed a floor of $10^{-6}$,
+and reports its range. Beyond a tolerance the run warns that the driver and the
+source disagree about the plasma, and the result cannot be qualified (§4.12).
 
 #### 4.7 Anchoring an SFA run to the TDSE
 
 At chosen nodes and planes of an SFA run the TDSE source is evaluated on the same
-waveforms and the complex ratio
-$\rho(\omega)=\tilde J^\mathrm{TDSE}/\tilde J^\mathrm{SFA}$ is formed. Its summary
-is reported with the run: the ratio of the powers in bands of photon energy, the
-spread of $\arg\rho$ within each band, and their variation over the nodes. A ratio
-that is flat in modulus and phase over the emitting region means that the SFA run
-has the right phase matching and a known scale; a ratio that varies means it does
-not, and says where. This is the measurement asked for in §3.3. Optionally the ratio,
-smoothed in photon energy and interpolated between the anchors in the local peak
-intensity, multiplies the SFA source. That use is admitted only with the short-path
-window, because the two models weight the paths differently and their ratio is not
-smooth where two paths interfere, and its result is labelled "anchored", not
-absolute.
+waveforms. The comparison is made in bands of photon energy, not bin by bin, since
+between the harmonics of a long pulse both sources pass through zero: for each band
+the least-squares complex factor
+$\rho=\langle\tilde J^\mathrm{SFA},\tilde J^\mathrm{TDSE}\rangle/
+\langle\tilde J^\mathrm{SFA},\tilde J^\mathrm{SFA}\rangle$ and the coherence
+$|\langle\tilde J^\mathrm{SFA},\tilde J^\mathrm{TDSE}\rangle|^2$ over the product of
+the two norms. Bands whose coherence or whose SFA power is below a floor are masked.
+The summary reported with the run is the modulus and phase of $\rho$ by band, the
+coherence, and their variation over the anchors. A factor that is flat over the
+emitting region with a coherence near one means that the SFA run has the right
+phase matching and a known scale; one that varies means it does not, and says where.
+This is the measurement asked for in §3.3.
+
+Optionally the factor multiplies the SFA source. It is then interpolated between
+anchors in position, over the planes and nodes of the run, where neighbouring
+waveforms are alike; the peak intensity is not the key, because two waveforms of
+one peak intensity can have different histories of return. Three conditions hold.
+The short-path window only, because the two models weight the paths differently and
+their ratio is not smooth where two paths interfere. A held-out test: each anchor in
+turn is predicted from the others, and the factor is applied only if the predicted
+TDSE source agrees with the computed one to a stated tolerance. And every anchor is
+computed before the band is integrated, which the passes of §6.1 make the rule, so
+that no plane is integrated with a factor that a later anchor would change, in any
+order of evaluation. The result is labelled "anchored" (§4.12).
 
 #### 4.8 TDSE-driven propagation in free space
 
 The TDSE response of a capillary mode (SEP 12, SEP 19) evaluates atoms at a few radii
 of one mode shape. On the radial grid every node has its own waveform, and the
-response is evaluated node by node, with three rules that bound the cost.
+response is evaluated node by node.
 
-- **The active region.** Atoms are solved at the nodes where the peak field of the
-  current plane exceeds a threshold $E_\mathrm{act}$. Elsewhere the nonlinear
-  response is the cubic term that the response's Kerr policy implies: optmat's, or
-  the model's own measured coefficient for a policy that keeps the model's cubic
-  part. $E_\mathrm{act}$ is set at translation so that the remainder of the atom
-  beyond that cubic term, measured on a ladder of field scales, is below a tolerance
-  of the cubic term itself. The active region is a small part of the grid: a beam of
-  30 µm radius on a grid of 2 µm spacing has 20 to 40 active nodes.
-- **One evaluation serves both bands.** The current of each atom gives the driver's
-  source, $N_\mathrm{at}\,\mathcal P_d\,[\,j_\mathrm{tot}-j_1\,]$ with the cubic
-  policy, exactly as in SEP 12, and the harmonic source (4). The harmonic band costs
-  no further atomic work.
-- **One evaluation per step.** The response is admitted with `Multistep()` alone, as
-  in the capillary, and the source planes of §4.4 are its accepted steps.
+- **The active set.** Atoms are solved at the nodes that either band needs. The
+  driver needs those where the remainder of the atom beyond the cubic term of the
+  response's Kerr policy, measured on a ladder of field scales at translation,
+  exceeds `active_tolerance` of that cubic term. The harmonic band needs the
+  emitters of §4.4. The two criteria are independent, because a remainder that is
+  negligible beside the cubic source of the driver can be the whole of the plateau,
+  and the set is their union. Elsewhere the driver's source is the cubic term
+  (optmat's, or the model's own measured coefficient for a policy that keeps the
+  model's cubic part) and the harmonic source is zero. At the edge of the set the
+  two descriptions agree to the tolerances by construction, so a node that enters
+  or leaves the set changes the sources by no more. A beam of 30 µm radius on a
+  grid of 2 µm spacing has 20 to 40 active nodes.
+- **One evaluation per trial, as today.** The response is admitted with
+  `Multistep()` alone. Its default scheme evaluates the source once per trial, on
+  the *predicted* field at the end of the step, and makes no evaluation on the
+  corrected field that is accepted.
+- **The driver's source** is $N_\mathrm{at}\,\mathcal P_d\,[\,j_\mathrm{tot}-j_1\,]$
+  with the cubic policy, exactly as in SEP 12.
+- **The lattice.** The atoms are driven and their currents returned on the run's
+  fine time grid, refined by the factor of `TDSESampling`; an atomic step shorter
+  than that subdivides the integration and returns no more samples. In a run with
+  a harmonic band the refinement must put the Nyquist frequency of the returned
+  lattice above the guard of §4.4, and translation refuses one that does not and
+  names the factor needed. Both bands are cut from one transform of the gated
+  current on that lattice, and no current is decimated in time.
 
-The first-order current $j_1$ is subtracted in the driver band only, where the atoms
-are driven. The model is then self-consistent for the driver in the sense of §3.2:
-the ionisation, the plasma current, the loss, the Kerr response beyond the cubic
-policy and the depletion of the emitters are the atom's. It is one-way for the
-plateau harmonics, in the sense of §4.1.
+The harmonic source has two constructions, and the second is the measure of the
+first.
+
+- **Shared.** The currents that the driver's response has computed are projected
+  on the harmonic band and recorded with the identity of the waveform that
+  produced them: the predicted field of that trial, its delays and signs. Records
+  of rejected trials are discarded. The source of the plane at the accepted
+  position is the recorded factor $B$ with the delay and sign of the *accepted*
+  field, by (5): the two fields differ by the predictor's error, the greater part
+  of whose effect on a harmonic is a shift of delay, and the shift is applied
+  exactly. No atomic call is added, and no harmonic estimate can veto a step of the
+  driver. The source planes are the accepted steps, and the plane at the launch is
+  the evaluation that starts the multistep history.
+- **Replay.** The driver's field is recorded as in any run, and the harmonic atoms
+  are solved in the source pass on the accepted field, at the nodes, on the lattice
+  and with the preset that the harmonic band needs, exactly as in a one-way run.
+  The driver is the self-consistent one; only the harmonic atoms are solved twice.
+  Replay is the reference construction: it is independent of the stepper, it can
+  place planes between the driver's steps, add nodes and repeat with a finer preset
+  (§5.3), and it runs in parallel.
+
+A shared run replays its check planes. The difference between the shared and the
+replayed source on them is an entry of the budget, and where it exceeds
+`plane_tolerance`, or where the controls of §4.4 ask for planes or nodes that the
+driver did not evaluate, the source pass replays those too. The atomic calls of a
+replay are charged to the ledger under their own heading, and the driver's own
+budget of calls is unchanged.
+
+**The populations of a TDSE-driven run** are the atoms', and the atoms do not yet
+supply them: the provider's response carries no population resolved in time, and
+the norm that has left a finite volume is delayed by a time of flight, depends on
+the volume, and is not a population of the neutral. Two sources are admitted. Where
+the provider returns the norm inside a stated radius against time, with its
+sensitivity to that radius (§6.7, P8), that is used and the sensitivity enters the
+budget. Otherwise the time dependence is that of the rate equations on the same
+waveform, scaled at each node so that the ionised fraction at the end of the window
+is the atom's; the scale factors and their range are reported. A single-active-electron
+atom has two species only, the neutral and its first ion. In both cases the band is
+integrated a second time with stationary populations, and the difference is the
+recorded size of the effect.
+
+The model is then self-consistent for the driver in the sense of §3.2: the
+ionisation, the plasma current, the loss, the Kerr response beyond the cubic policy
+and the depletion of the emitters are the atom's. It is one-way for the plateau
+harmonics, in the sense of §4.1.
+
+**In a capillary** the atoms of the driver are those of the field-scale rule (SEP
+19), a few radii that give the projection on the driver's mode. That one integral
+does not give the source at every radius of the bore. Since the waveform at radius
+$r$ is the waveform on the axis times a real scale, $B$ is interpolated in the
+scale, and the interpolation is measured with check atoms as in §4.4. The dipole
+phase across the bore is tens of radians for the long path, so the harmonic band
+needs more scales than the driver. The added rows are evaluated in the driver's
+batch, or in a replay, and take no part in the driver's quadrature, whose result is
+unchanged.
 
 #### 4.9 Multiple ionisation in the rate-based driver
 
 For a driver propagated with rate models the populations of the charge states at
 each node obey $\dot p_Z=w_{Z-1}p_{Z-1}-w_Zp_Z$, with $w_Z$ the rate of the ion of
 charge $Z$ from optmat for the field at that time, and the electron density is
-$N_e=N_\mathrm{at}\sum_ZZ\,p_Z$. The plasma current and the ionisation loss of
-`PlasmaResponse` take $N_e$ and the sum of the losses of the stages; the cubic
-response is that of the neutral weighted by $p_0$, plus that of the ions where optmat
-has it. The populations feed the SFA source (§4.5) and the harmonic band's
-time-dependent index (§4.2). The first stage alone is today's model, and a run
-without the higher stages is unchanged.
+$N_e=N_\mathrm{at}\sum_ZZ\,p_Z$. With `PlasmaResponse(stages=k)` the plasma current
+and the ionisation loss take $N_e$ and the sum of the losses of the $k$ stages. With
+the rate of the second stage set to zero the equations are those of one stage, and
+`stages=1` is today's model to the last bit.
+
+Today the cubic response and the linear dispersion of the driver are those of the
+whole gas density at every time: neither is reduced as the gas ionises. Changing
+that changes a run with one stage as well, so it is a separate, explicit policy,
+`KerrResponse(depletion=True)`, off by default. With it the cubic response is that
+of the neutral weighted by $p_0(t)$ plus that of the ions where optmat has it, and
+the driver gains the linear polarisation of the missing bound electrons,
+$\varepsilon_0N_\mathrm{at}\sum_Zp_Z(t)\,[\alpha_Z-\alpha_0]\,E$, with $\alpha_Z$ the
+polarisability of each ion from optmat (O4). The second term is small beside the
+plasma term for helium in the near infrared, 0.4 % at 800 nm, and is not for argon
+with an ultraviolet driver, about a fifth at 343 nm. In a TDSE-driven run both
+effects are in the atom's current and the policy has no meaning.
+
+The populations feed the SFA source (§4.5) and the medium of the harmonic band
+(§4.2). An SFA source with emitters up to charge $Z$ needs the rate of the stage
+above each of them, so `charge_states` may not exceed `stages`.
 
 #### 4.10 The detector plane
 
-At the end of the target the harmonic band is a `FieldPlane` and is carried on by
-`transport`: through vacuum to the far field; through a column of residual gas,
-which multiplies the spectrum by $\exp[i(\omega/c)\,a\int N\,dz]$; through an
-aperture; through a filter, whose complex transmission is that of a thin film of
-optmat's material with its oxide layers; and off a mirror with optmat's reflectance.
-The spectral fluence of a real field in vacuum is
+The energy that crosses a plane is measured with the axial flux of
+[conventions.md](../conventions.md) §4, as for every spatial plane in solprop: a
+column of transverse wave number $k_\perp$ carries the factor
+$\cos\theta=c\operatorname{Re}k_z^{(0)}/\omega$. For a real field in vacuum the
+energy per unit angular frequency is
 
-$$F(r,\omega)=\frac{\varepsilon_0c}{\pi}\,\big|\tilde E_x(r,\omega)\big|^2,\qquad
-\omega>0,\tag{8}$$
+$$U(\omega)=\frac{\varepsilon_0c}{\pi}\int\!\frac{d^2k_\perp}{(2\pi)^2}\;
+\cos\theta\;\big|\tilde E_x(k_\perp,\omega)\big|^2,\qquad\omega>0,\tag{8}$$
 
-in J m⁻² per rad/s. The photon number per pulse and unit angular frequency is
-$\hbar^{-1}\omega^{-1}\!\int F\,dA$ over the detector's area, the photon flux that
-times the repetition rate, and the conversion efficiency the energy of a harmonic,
-or of a stated bandwidth, over the energy of the launched driver.
+in J per rad/s, with $\tilde E_x(k_\perp,\omega)$ the transverse transform of the
+spectrum. The photon number per pulse and unit angular frequency is
+$U/\hbar\omega$, restricted to the columns a detector accepts; the photon flux is
+that times the repetition rate; and the conversion efficiency is the energy of a
+harmonic, or of a stated bandwidth, over the energy of the launched driver. The
+local quantity $(\varepsilon_0c/\pi)|\tilde E_x(r,\omega)|^2$ is the paraxial
+fluence. It is offered for maps of a beam, exceeds the flux by terms of order
+$\theta^2$, and is not what the photon numbers are computed from. On a line grid
+every energy is per unit length of the unresolved direction, and the readers say
+so in the units they return.
+
+At the end of the target the harmonic band becomes a `FieldPlane`. A field plane
+holds the centred spectrum on every bin of a complete time grid, and the band is a
+slice of a comb. The band is therefore exported on an envelope grid about its centre
+frequency whose bins are the bins of the band: no value is resampled, and the
+plane's time step is that of the envelope, not of the atomic lattice (Q2). The
+plane is carried on by `transport`: through vacuum to the far field; through a
+column of residual gas, which multiplies the spectrum by
+$\exp[i(\omega/c)\,a\int N\,dz]$; through an aperture; through a filter, whose
+complex transmission is that of a thin film of optmat's material with its oxide
+layers; and off a mirror with optmat's reflectance. The plane carries the claim of
+the run that made it (§4.12) through every one of these.
 
 #### 4.11 Phase matching: formulae and diagnostics
 
@@ -771,7 +1148,9 @@ $$\eta_c=\Big[1+\frac{r_e\lambda_0^2}{2\pi\,\Delta a}\Big(1-\frac1{q^2}\Big)\Big
 
 and in a capillary the three first terms cancel at the density
 $N_0\,[(1-\eta)\Delta a-\eta\,(1-q^{-2})\,r_e\lambda_0^2/2\pi]
-=u_{11}^2\lambda_0^2/(8\pi^2a^2)$ [41], [42].
+=u_{11}^2\lambda_0^2/(8\pi^2a^2)$ [41], [42]. The bracket is positive only below the
+critical ionisation. At and above it no pressure phase-matches the mode, and the
+tool returns no number and says why.
 
 **Build-up in one dimension.** The field of the harmonic at the end of a target of
 length $L$ is
@@ -780,29 +1159,63 @@ $$E_q(L)\propto\int_0^LN_0(z)\,d_q(z)\,
 \exp\Big[i\!\int_0^z\!\Delta k\,dz'-\frac12\!\int_z^L\!N_0\sigma\,dz'\Big]dz,\tag{11}$$
 
 with $d_q$ the amplitude of the atomic source at the local intensity. For a uniform
-medium and constant $\Delta k$ this is the formula of Constant et al. [43], with its
-conditions $L>3L_\mathrm{abs}$ and $L_\mathrm{coh}>5L_\mathrm{abs}$ for half of the
-asymptotic yield; with a density, a mismatch and an absorption linear in $z$ it is
-the extension of Major and Varjú [44]; and the analysis of Weissenbilder et al. [45]
-is (9) to (11) for a Gaussian focus with the ionisation at the peak of the pulse.
-The tools of §5.5 evaluate (9) to (11) for any `ZProfile`, with optmat's
-refractivities and rates and no fitted constant.
+medium and constant $\Delta k$ this is the formula of Constant et al. [43]. With
+$u=L/L_\mathrm{abs}$ and $v=L_\mathrm{coh}/L_\mathrm{abs}$ the yield, relative to
+that of a perfectly matched medium of infinite length, is
 
-**Diagnostics of a finished run.** A propagation makes the approximations of (9)
-unnecessary. From (2), the power of the harmonic band changes as
+$$\frac{1+e^{-u}-2\,e^{-u/2}\cos(\pi u/v)}{1+(2\pi/v)^2},\tag{14}$$
 
-$$\partial_z\big|\tilde E_x\big|^2=
--2\operatorname{Re}\Big[\tilde E_x^*\,\frac{\omega\,\tilde J_x}{2\varepsilon_0c^2k_z^{(0)}}\Big]
--\frac{2\omega}{c}\operatorname{Im}(n)\,\big|\tilde E_x\big|^2,\tag{12}$$
+and the familiar conditions $L>3L_\mathrm{abs}$ and $L_\mathrm{coh}>5L_\mathrm{abs}$
+are a rule of thumb: at $u=3$, $v=5$ the value is 0.46. With a density, a mismatch
+and an absorption linear in $z$ (11) is the extension of Major and Varjú [44]; and
+the analysis of Weissenbilder et al. [45] is (9) to (11) for a Gaussian focus with
+the ionisation at the peak of the pulse. The tools of §5.5 evaluate (9) to (11) for
+any `ZProfile`, with optmat's refractivities and rates and no fitted constant.
 
-for each $(k_\perp,\omega)$. The first term, the **gain density**, is positive where
-the source adds to the field and negative where it takes from it. Integrated over
-$z$ with the absorption it is the yield exactly, so its map over $(r,z)$ and photon
-energy shows where a harmonic was made and where it was lost. The phase of the
-source against that of the field it drives gives the local mismatch and the
-coherence length directly, with no model of the dipole phase or of the reshaped
-driver: this is how the phase matching of the overdriven regime has been analysed in
-the calculations that prompted this SEP [2], [5].
+**The energy balance of a finished run.** A propagation makes the approximations of
+(9) unnecessary. Equation (1) holds for the whole current, whatever produced it, so
+that with the flux of (8) the obliquity factors cancel and, for each frequency,
+
+$$\partial_zU(\omega)=\int\!d^2r\,\big[g_J+g_M\big]-b(\omega),\qquad
+g_J=-\frac1\pi\operatorname{Re}\big[\tilde E_x^*\tilde J_x\big],\quad
+g_M=-\frac1\pi\operatorname{Re}\big[\tilde E_x^*\tilde J_M\big],\tag{12}$$
+
+with every quantity at $(r,\omega,z)$, $\tilde J_M$ the current of the medium, bound
+and free, that (2) contains, and $b$ the flux absorbed at the edge of the band's
+grid. This is Poynting's theorem for the band. $g_J$ is the **work of the atomic
+source** on the field, positive where the source adds to the field and negative
+where it takes from it; $g_M$ is the work of the medium, which is absorption where
+the medium is stationary and also carries the exchange between frequencies where a
+population changes in time. A real, stationary index does no work at any point,
+uniform or not. The balance is exact for each frequency, because it does not
+assume that the medium is diagonal in frequency or in transverse wave number.
+
+Two cautions go with the map of $g_J$ over $(r,z)$. It shows where work was done
+on the field, not where the photons that reach the detector came from: diffraction
+carries energy between radii, and later absorption removes some of it. And it
+cannot be sampled at planes. In a slab without loss and with a source
+$e^{i\Delta kz}$ the work density vanishes at the ends of every interval of length
+$\pi/|\Delta k|$, across which the energy grows by $4/\Delta k^2$. The work is
+accumulated inside each interval of (6), from the closed forms of the field and the
+source in that interval, at Gauss nodes that resolve its rotation, with no further
+evaluation of a source. The totals for each frequency are always accumulated; the
+map over radius needs transforms at those nodes and is made on request.
+
+**The local mismatch** is read from the source and from the propagator, not from the
+field:
+
+$$\Delta k(r,\omega,z)=\partial_z\arg\tilde J_x(r,\omega,z)-\operatorname{Re}\kappa(\omega,z),$$
+
+with $\kappa$ the wave number of the free band on the axis in the same frame, from
+(2), and the phase of the source from its delay and its factor,
+$\omega\,\partial_z\tau+\partial_z\arg B$. It needs no model of the dipole phase or
+of the reshaped driver, and the coherence length is $\pi/|\Delta k|$. The phase of
+the source against that of the accumulated field is not the mismatch: for a
+constant source and no loss the field is proportional to
+$e^{i\Delta kz/2}\sin(\Delta kz/2)$ and the relative phase turns at half the rate.
+Where the source is below a floor the readers mask the value. Maps of emission and
+of coherence length of this kind are how the phase matching of the overdriven
+regime has been analysed in the calculations that prompted this SEP [2], [5].
 
 **Scale invariance.** The paraxial equations of the driver and of the harmonic
 field, with a response that is local in space, are unchanged when every transverse
@@ -813,19 +1226,52 @@ every source of this SEP and is the strongest test of the whole chain (§7).
 
 #### 4.12 What each mode may claim
 
+A result carries one of five claims. The claim belongs to the harmonic field, is
+written into every plane and file made from it, and survives transport, filters,
+regridding and reloading. No element can raise it, and a quantity made from two
+planes takes the weaker.
+
+| Claim | Meaning |
+|---|---|
+| `relative` | The numbers are in the units of the model. They may be compared between runs with the same gas, source and source settings, and nothing is claimed of their scale. |
+| `anchored` | A relative result multiplied by a ratio to the TDSE measured in the run (§4.7). |
+| `si` | Every quantity is in SI units and nothing in the chain is scaled to data. The error budget of §7.4 is incomplete: at least one of its terms is unbounded or outside the range in which it was qualified, and the result lists which. |
+| `qualified` | `si`, and every term of the budget is present and bounded by a named comparison, within the range of that comparison. |
+| `research` | The run uses a phase of research status (9 or 10). |
+
 | Mode | Driver response | Harmonic source | Claim |
 |---|---|---|---|
 | Design tools | none | formula (11) | Trends and the orders of magnitude of lengths and pressures |
-| SFA | rate models | SFA (§4.5) | Relative: shape, phase matching, beam and time structure, parameter dependence |
-| SFA, anchored | rate models | SFA times the measured ratio (§4.7) | The above, with a scale measured at the anchors; labelled "anchored" |
-| TDSE, one-way | rate models | atoms (§4.6) | Absolute source on a driver whose plasma is a rate's; the disagreement is reported |
-| TDSE-driven | atoms | the same atoms | Absolute, with the provider's recorded error for the atom and the budget of §7.4 |
-| Harmonic feedback | atoms driven by both bands | the same atoms | Research status (phase 10) |
+| SFA | rate models | SFA (§4.5) | `relative` |
+| SFA, factor applied | rate models | SFA times the measured factor | `anchored` |
+| TDSE, one-way | rate models | atoms (§4.6) | `si`; `qualified` under the conditions below |
+| TDSE-driven | atoms | the same atoms | `si`; `qualified` under the conditions below |
+| Ions in the TDSE, harmonic feedback | | | `research` |
 
-"Absolute" means that no quantity in the chain is scaled to data and that each
-approximation has a recorded bound: the one-way split (§4.1), the first-order medium
-term (§4.2), the sampling monitors (§4.4), the provider's convergence record for the
-atom, and the uncertainty of optmat's refractivities.
+A TDSE result is `qualified` only when all of these hold; any that fails leaves it
+`si` with the reason recorded.
+
+- The atomic preset lies inside the provider's recorded qualification of the
+  *harmonic* spectrum for that gas, wavelength and peak vector potential. A preset
+  that the response's `calibration` marks unqualified gives `si` and a warning.
+- The dressed-response term of §4.1 has a measured bound for the conditions of the
+  run, and no order lies in the interval between the bands, or its effect has been
+  measured. Neither measurement exists before phase 10.
+- The driver is not scaled: a `remainder_scale` other than one, or any empirical
+  calibration of the driver's response, gives `si`.
+- In a one-way run the ratio of §4.6 between the atoms' ionisation and the rate
+  model's is within its tolerance.
+- The owner of the populations is qualified: the provider's population against
+  time with its recorded sensitivity, or the measured effect of the populations on
+  the result is below a tolerance.
+- Every control of §4.4 has passed, the driver's phase error is within the band's
+  tolerance, and no reported bin is marked as outside the linear data or below the
+  error floor.
+- optmat's uncertainty for each refractivity, cross-section and filter is present.
+
+Phases 5 to 7 therefore deliver `si` results. The first `qualified` result needs
+phase 10's measurement and the decision of Q6, and this SEP does not promise one
+earlier.
 
 ### 5. Proposed interface
 
@@ -838,13 +1284,14 @@ with `constants.EV` for those who think in electronvolts.
 #### 5.1 A run
 
 The entry points `prop_free` and `prop_capillary`, and the `Simulation` constructors
-behind them, gain one keyword, `harmonics`.
+behind them, gain one keyword, `harmonics`. With it the call runs the three passes
+of §6.1 one after another and returns when the band is integrated.
 
 ```text
 from solprop import hhg
 
 jet = PiecewiseLinear.from_stages(...)                 # pressure along z, bar
-band = hhg.HarmonicBand(wavelength_limits=(8e-9, 50e-9))
+band = hhg.HarmonicBand(wavelength_limits=(8e-9, 48e-9))
 out = prop_free(
     grid, RadialGrid(radius=400e-6, n_r=256),
     SpatialMedium("He", pressure=jet),
@@ -855,89 +1302,134 @@ out = prop_free(
 )
 h = out.harmonics
 h.claim                                                 # "relative"
-h.energy(wavelength_limits=(13.3e-9, 13.7e-9))          # J against z: the build-up
+h.energy(wavelength_limits=(13.3e-9, 13.7e-9))          # model units against z
 plane = h.field_plane()                                 # the band at the exit
 ```
 
-A TDSE-driven run names the response once and takes the harmonic source from it:
+A one-way TDSE run names the atoms, and a TDSE-driven run names the response once
+and takes the harmonic source from it:
 
 ```text
+atoms = hhg.TDSESource("helium", model="sae", basis=..., ...)
+out = prop_free(grid, space, medium, [KerrResponse(), PlasmaResponse()], pulse,
+                settings=settings, harmonics=hhg.Harmonics(band, source=atoms))
+
 response = TDSEGasResponse(target="helium", model="sae", basis=..., ...)
 out = prop_free(grid, space, medium, [response], pulse, settings=settings,
                 harmonics=hhg.Harmonics(band, source=hhg.ResponseSource()))
+out.harmonics.claim                                     # "si"
+out.harmonics.budget                                    # the terms, and which are open
 ```
 
 #### 5.2 The records
 
 - **`hhg.HarmonicBand(wavelength_limits, *, radius=None, n_r=None, guard=1.5)`**.
   The band's shortest and longest wavelengths. The long limit may not exceed the
-  wavelength of the ionisation threshold of the gas unless stated, and never that of
-  its first resonance. `radius` and `n_r` are the band's radial grid; left as `None`
-  they are sized from the launch (§4.4) and recorded. `guard` is the factor by which
-  the Nyquist frequency of the atomic lattice exceeds the band.
-- **`hhg.Harmonics(band, source, *, sampling=None, populations="auto",
-  anchoring=None, planes=None)`**. `source` is one of the three below, or
-  `"deferred"`, which saves the source planes of the driver and computes nothing
-  (§5.3). `populations` switches the time-dependent index of §4.2: `"auto"` turns it
-  on when the ionised fraction passes 1 % anywhere. `planes` names the positions at
-  which the band is saved, as `field_planes` does for the driver.
-- **`hhg.SourceSampling(node_phase=1.0, plane_rtol=1e-3, alias_tolerance=1e-6,
-  max_plane_spacing=None)`**. The monitors of §4.4: the largest phase step of the
-  factored source between atom nodes, in radians; the tolerance of the source-plane
-  controller; the share of power admitted in the upper third of the atomic band.
-- **`hhg.SFASource(*, recombination="tabulated", ionisation="calibrated",
-  excursion="short", charge_states=1)`**. `recombination` is `"tabulated"`
-  (optmat's dipole, §4.5), `"acceleration"` or `"model"`; `ionisation` is
-  `"calibrated"` or `"model"`; `excursion` is `"short"`, `"first_return"` or a
-  number of periods. `SFASource(recombination="model", ionisation="model",
-  excursion=1.25)` is the plain Lewenstein source of the published codes, kept for
-  comparison with them.
+  wavelength of the ionisation threshold of the gas. `radius` and `n_r` are the
+  band's radial grid; left as `None` they are sized from the sources (§4.4) and
+  recorded. `guard` is the factor by which the Nyquist frequency of the atomic
+  lattice exceeds the band and the local cut-off.
+- **`hhg.Harmonics(band, source=None, *, sampling=None, populations="auto",
+  anchoring=None, planes=None, maps=False)`**. `source` is one of the three below.
+  With `None` the run records the driver and computes no band (§5.3).
+  `populations` switches the time-dependent medium of §4.2: `"auto"` turns it on
+  for the whole run when the ionised fraction passes 1 % anywhere in the driver's
+  record, which is known before the band is integrated. `planes` names the
+  positions at which the band is saved; the default is the exit alone. `maps` asks
+  for the work density over radius (§4.11).
+- **`hhg.SourceSampling(node_tolerance=1e-2, plane_tolerance=1e-2,
+  phase_tolerance=0.05, lattice_tolerance=1e-3, emitter_tolerance=1e-4,
+  check_every=8, max_plane_spacing=None)`**. The controls of §4.4: the relative
+  error of the radial interpolation, of the interpolation between source planes and
+  of the atomic lattice, measured on check atoms; the largest departure of the
+  phase from a straight line inside an interval, in radians at the upper edge of
+  the band; the level that closes the set of emitters; and how often a plane is a
+  check plane. The defaults are placeholders for phase 2 and 3 to set (Q3).
+- **`hhg.SFASource(*, form="integral", recombination="tabulated",
+  excursion="short", charge_states=1, threshold_margin=0.5 * EV)`**. `form` is
+  `"integral"` (7) or `"returns"` (13), the second experimental until phase 5.
+  `recombination` is `"tabulated"` (optmat's amplitude; refused where optmat has
+  none), `"acceleration"` or `"model"`; `excursion` is `"short"`, `"first_return"`
+  or a number of periods. `SFASource(recombination="model", excursion=1.25)` is the
+  plain Lewenstein source of the published codes, kept for comparison with them.
 - **`hhg.TDSESource(target, *, model, basis, max_atomic_step, calibration,
   atomic_window="auto", execution=None)`**. Atoms as spectators of a rate-based
   driver (§4.6). The fields are those of `TDSEGasResponse` with the same meanings;
   there is no Kerr policy and no scale.
-- **`hhg.ResponseSource()`**. The harmonic source of the run's own
-  `TDSEGasResponse` (§4.8). Refused when the run has none.
+- **`hhg.ResponseSource(*, construction="shared")`**. The harmonic source of the
+  run's own `TDSEGasResponse` (§4.8): `"shared"`, with its check planes replayed,
+  or `"replay"`. Refused when the run has no such response.
 - **`hhg.Anchoring(source, *, nodes=3, planes=5, apply=False)`**. A `TDSESource`
   evaluated at that many nodes of that many planes of an SFA run (§4.7).
-- **`PlasmaResponse(stages=1)`**. The number of ionisation stages of §4.9, limited to
-  those optmat has rates for.
-- **`TDSESampling(active_tolerance=1e-3)`**. The tolerance that sets the active
-  region of §4.8 on a spatial grid. It has no effect in a capillary.
+- **`PlasmaResponse(stages=1)`** and **`KerrResponse(depletion=False)`**. The
+  number of ionisation stages and the depletion policy of §4.9. The defaults are
+  today's model.
+- **`TDSESampling(..., active_tolerance=1e-3)`**. The tolerance of the driver's
+  part of the active set of §4.8 on a spatial grid. It has no effect in a
+  capillary.
 
-#### 5.3 Deferred sources
+#### 5.3 A recorded driver, and what can be made from it
 
-`hhg.generate(out, source, *, anchoring=None, execution=None, output=None)` computes
-the harmonic band of a finished run that was made with `source="deferred"`, from its
-saved source planes, with any one-way source. Several sources can then be compared
-on one driver, and the planes of a `TDSESource` can be spread over several devices or
-nodes. A `ResponseSource` cannot be deferred.
+Every run with `harmonics` writes the **driver record**: the driver's field inside
+the target at every accepted step, with its positions, frame, medium, grids and
+tolerance, the dense-output data that let the field be evaluated between steps,
+and an identity. A record is not thinned unless asked, and one that has been says
+so.
+
+`hhg.generate(out, source, *, sampling=None, anchoring=None, execution=None,
+output=None)` runs the source pass and the harmonic march on the record of a
+finished run, with any one-way source. It is the same code that `prop_free` runs
+in process, so a band generated from a record equals the band of the run that made
+it to rounding. Its uses:
+
+- several sources on one driver: the two SFA forms, an SFA source and a TDSE
+  source, two atomic models or two presets;
+- a one-way TDSE source spread over several devices or nodes of a cluster, all
+  planes at once (§4.6);
+- on the record of a TDSE-driven run, a replay with a finer preset, more nodes or
+  a wider band, without propagating the driver again.
+
+Because the record holds the field and not a set of chosen samples, `generate` can
+evaluate the driver at any radius, exactly, and at any position between two steps,
+to the order of the dense output, and the controls of §4.4 ask for what they need.
+What it cannot do is go beyond the record. Where a control cannot be met from it,
+because the record was thinned or the driver's tolerance was too loose for the
+band, `generate` stops and reports which control failed and where; it does not
+return a band that it could not verify. Batches may be evaluated in any order: the
+delays and signs come from the record, in the order of $z$, before any atom is
+dispatched, and the results are put back in that order by the index each carries.
 
 #### 5.4 Results and the detector
 
 `out.harmonics` holds the band, its grids, the saved planes and the statistics of
-every source plane: the energy in the band and on the axis, the monitors, and the
-anchors.
+every source plane: the energy in the band and on the axis, the measured errors of
+the controls, the ratio of field strengths of §4.1, and the anchors.
 
-- `field_plane(z=None)` returns the band as a `FieldPlane`, which `transport` and
-  every element of SEP 31 accept.
+- `field_plane(z=None)` returns the band as a `FieldPlane` on an envelope grid
+  (§4.10), which `transport` and every element of SEP 31 accept.
 - `energy(...)`, `spectrum(...)` and `beam(...)` give the build-up along z, the
-  spectral fluence (8) and the near-field profile.
-- `gain(...)` and `mismatch(...)` give the gain density (12) and the local phase
-  mismatch on $(r,z)$ for a band of wavelengths.
-- `budget` lists the recorded error terms of §7.4; `claim` is one of `"relative"`,
-  `"anchored"`, `"absolute"` and `"research"` (§4.12).
+  energy per unit frequency (8) and the near-field profile.
+- `work(...)` and `mismatch(...)` give the balance (12), by frequency along z and,
+  with `maps`, over $(r,z)$, and the local phase mismatch.
+- `budget` lists the terms of §7.4 with their values and which are open; `claim`
+  is one of `"relative"`, `"anchored"`, `"si"`, `"qualified"` and `"research"`
+  (§4.12).
 
 For the path to the detector:
 
 - `hhg.GasPath(gas, *, column=None, pressure=None, length=None)` and
   `hhg.Filter(material, thickness, *, oxide=None)` are transport elements;
-- `hhg.photon_number(plane, *, wavelength_limits)`,
+- `hhg.photon_number(plane, *, wavelength_limits, acceptance=None)`,
   `hhg.photon_flux(plane, *, repetition_rate, wavelength, bandwidth)`,
   `hhg.conversion_efficiency(plane, launched_energy, ...)` and
-  `hhg.temporal_profile(plane, *, wavelength_limits)` read a plane. They refuse to
-  return absolute numbers for a plane whose claim is `"relative"` unless
-  `relative=True` is passed, and then return values normalised to their maximum.
+  `hhg.temporal_profile(plane, *, wavelength_limits)` read a plane.
+
+Every reader that returns a dimensional quantity of the harmonic field, those of
+`out.harmonics` included, consults the claim. For a `relative` plane it returns a
+value typed as relative, in the units of the model, and refuses a conversion to
+photons or joules. Relative values are not divided by the maximum of the run, so
+the points of a scan keep one common normalisation. An `anchored` value is
+returned in SI and labelled.
 
 #### 5.5 Design tools
 
@@ -947,13 +1439,13 @@ propagation.
 
 | Function | Returns |
 |---|---|
-| `hhg_params(gas, pressure, *, wavelength, intensity, fwhm, harmonic_wavelength, ...)` | One record: ponderomotive energy, Keldysh parameter, cut-off, barrier-suppression intensity, ionised fraction at the peak and after the pulse, critical ionisation, refractivities, absorption cross-section and length, each term of (9), coherence length, dipole-phase coefficients |
+| `hhg_params(gas, pressure, *, wavelength, intensity, fwhm, harmonic_wavelength, ...)` | One record: ponderomotive energy, Keldysh parameter, cut-off, barrier-suppression intensity, ionised fraction at the peak and after the pulse, critical ionisation, refractivities, absorption cross-section and length, each term of (9), coherence length, dipole-phase coefficients, and the orders that fall in each band and between them (§4.1) |
 | `xuv_index`, `absorption_length`, `gas_transmission` | The complex index, $L_\mathrm{abs}$ and the transmission of a column or of a `ZProfile` |
-| `filter_transmission(material, thickness, wavelength, *, oxide=None)` | The transmission of a foil |
+| `filter_transmission(material, thickness, wavelength, *, oxide=None)` | The transmission of a foil (phase 2, with optmat's thin films) |
 | `critical_ionisation`, `critical_intensity` | (10), and the peak intensity at which a pulse of given duration reaches it [47] |
 | `phase_mismatch`, `coherence_length` | (9), term by term, on the axis of a focus or in a capillary mode |
-| `phase_matching_pressure(radius, gas, *, wavelength, harmonic_wavelength, ionisation)` | The capillary pressure at which (9) vanishes [41] |
-| `harmonic_buildup(profile, gas, *, ...)` | (11) along a `ZProfile`: amplitude and yield against z |
+| `phase_matching_pressure(radius, gas, *, wavelength, harmonic_wavelength, ionisation)` | The capillary pressure at which (9) vanishes [41]; no number at or above the critical ionisation |
+| `harmonic_buildup(profile, gas, *, ...)` | (11) along a `ZProfile`: amplitude and yield against z, and (14) for a uniform target |
 | `optimal_target(gas, *, ...)` | The pressure and length, or pressure and focus position, that maximise (11), as a map |
 | `scale_target(..., factor)` | The scaled set of parameters of §4.11 [46] |
 | `dipole_phase(gas, *, wavelength, intensity, harmonic_wavelength, path)` | $\alpha_q$ from the classical action of the model of §4.5 |
@@ -964,76 +1456,98 @@ propagation.
   capillary bore with a modal driver (phase 6), and on the Cartesian and line grids
   with an SFA source (phase 8). Elsewhere `harmonics` is refused by name.
 - **Steppers.** With a `TDSEGasResponse`, `Multistep()` only, as today. With rate
-  models any stepper; the source planes are then the accepted steps thinned or
-  bounded by the plane controller.
+  models any stepper. The band never bounds or vetoes a step of the driver; a
+  driver whose tolerance is too loose for the band is reported after the fact
+  (§4.4), and `max_plane_spacing` is the one setting that limits its step.
 - **Backends.** `numpy_ref` and native CPU, at parity, for a phase to be final.
   Device builds are a later step for the SFA kernel; the atomic provider chooses its
   own device through `TDSEExecution`, as today.
-- **Scans, resume and snapshots** work as for any run: the harmonic band is part of
-  the state that a snapshot holds.
-- **Refused:** a band that reaches below the first resonance of the gas; an atomic
-  lattice whose Nyquist frequency is below the guard; a `TDSESource` for a model
-  with no harmonic qualification in the provider's record, unless
-  `calibration` marks it unqualified, when a `TDSEUnqualifiedModelWarning` is
-  raised instead; `populations` with a gas whose ions optmat lacks; a mixture as the
-  emitting gas (the buffer gas of a mixture may absorb, and does); a field that is
-  not linearly polarised; an envelope grid.
+- **Scans, resume and snapshots.** The driver resumes as any run does and appends
+  to its record. The source planes are results in the output, each complete or
+  absent, and a resumed source pass computes those that are missing. The band is
+  integrated when every source plane and every anchor exists.
+- **Refused:** a band that reaches below the ionisation threshold of the gas; a
+  band grid with columns beyond the angle of §4.2; a response lattice whose Nyquist
+  frequency is below the guard; `recombination="tabulated"` for a gas with no
+  table; `charge_states` above `stages`; a `TDSESource` for a model with no
+  harmonic qualification in the provider's record, unless `calibration` marks it
+  unqualified, when a `TDSEUnqualifiedModelWarning` is raised instead and the
+  claim stays `si`; `populations` with a gas whose ions optmat lacks; a mixture as
+  the emitting gas (the buffer gas of a mixture may absorb, and does); a field that
+  is not linearly polarised; an envelope grid for the driver.
 
 ### 6. Implementation strategies
 
 #### 6.1 Structure
 
-The work belongs to three layers (architecture.md §3). **Physics:** the records of
-§5, the SFA model, the design tools and the readers. **Translation:** the band's
-grids, the tables of $a_s(\omega)$, the plans of the SFA kernel and of the atomic
-provider, the monitors. **Backends:** the harmonic march, the SFA kernel and the
-interpolation of §4.4.
+The work belongs to five layers (architecture.md §3). **Physics:** the records of
+§5, the SFA model and the design tools. **Translation:** the band's grids, the
+tables of $a_b(\omega)$, the plans of the SFA kernel and of the atomic provider, the
+choice of planes and nodes. **Backends:** the harmonic march, the SFA kernel and the
+interpolations of §4.4. **Driver:** the three passes, the writers of the driver
+record and of the source planes, `generate`. **Processing:** the readers of §5.4.
 
-One object is central: the **source plane**, the driver's field at the atom nodes of
-one position, with its local delays, its populations and its position. Everything
-downstream consumes source planes and nothing else: the SFA kernel, the atomic
-provider's plan, the anchoring, and the harmonic march. Two options follow for how
-the planes are produced and used.
+A run is three passes, and the second and third never act on the first.
 
-- **Option A, in the march.** The harmonic band is an auxiliary evolving state of
-  the driver's march, advanced at each accepted step.
-- **Option B, after the march.** The driver saves source planes and a separate
-  march integrates the band.
+1. **The driver** is propagated as any run and writes the driver record (§5.3). A
+   TDSE-driven run also writes, for each accepted step, the harmonic projection of
+   the currents its response computed (§4.8).
+2. **The source pass** chooses source planes and atom nodes from the record and
+   evaluates the atoms, in rounds: a first set, then the planes and nodes that the
+   controls of §4.4 ask for. Each round is one batch of independent atoms. Its
+   product is the **source plane**: the factor $B$ at the atom nodes of one
+   position, with the identity of the waveforms behind it.
+3. **The harmonic march** integrates the band from the source planes, the delays
+   of the record and the medium, and accumulates the balance of §4.11.
 
-Both are needed: B is the only form that lets several sources share a driver and
-spreads a one-way TDSE over devices, and A is the only form in which the TDSE-driven
-source exists, since the atoms are solved inside the driver's step. The recommended
-design is one harmonic march that consumes a stream of source planes and does not
-know where they come from. In A the stream is the driver's accepted steps, in
-process; in B it is a file. The march, the monitors and the results are then one
-implementation, verified once.
+This is the chain of the published calculations (§3.2), made of the passes they
+use. The first draft of this SEP made the harmonic band an evolving state of the
+driver's march, advanced at every accepted step. That is given up (§10.12): it
+bought nothing, since no information flows back to the driver, and it cost a
+controller that would have had to bound or veto the driver's steps, an
+interpolation of a source that included the field being advanced, and a state to
+carry through rejected trials and restarts. With separate passes the driver's
+march is as it is today, the second pass can refine wherever the third finds an
+error, an anchor exists before it is used, and one implementation serves a run in
+process and a run from a file.
+
+The passes may overlap in time, the source pass following the driver as steps are
+accepted. The result does not depend on it.
 
 #### 6.2 The kernel contract
 
-Three additions, each through the extension procedure of the kernel contract (§10
-there) with its frozen tables:
+The harmonic band adds no auxiliary evolving state: the set that the kernel
+contract foresees stays empty. Three additions are made through its extension
+procedure (§10 there), with its frozen tables:
 
-1. **An auxiliary evolving state,** the first of its kind: the harmonic band's
-   spectrum on its grids, advanced by (3) and (6), saved in snapshots and planes.
-2. **A source-plane event** of the march: at an accepted step the backend hands out
-   the driver's field at the atom nodes. The TDSE response already does this for a
-   capillary's quadrature nodes; the event generalises it and gives it a controller
-   that can bound the step.
-3. **The TDSE source on the spatial route** (`SpatialRoute` with a TDSE source,
-   refused today), with the active region and the cubic closure outside it.
+1. **The driver record:** the observation of the field at every accepted step in a
+   stated interval, with what the dense output needs. Save planes, landed on or
+   interpolated from the multistep history, exist today; the addition is the
+   observation at every accepted step and the dense-output data.
+2. **The TDSE source on the spatial route** (`SpatialRoute` with a TDSE source,
+   refused today), with the active set and the cubic term outside it. The live
+   atomic plans stay with the driver, constructed and closed outside the backend,
+   as the binding contract has them.
+3. **The harmonic projection of an accepted trial:** in a TDSE-driven run the
+   backend hands the driver, with each accepted step, the projection on the
+   harmonic band of the currents of that step's one evaluation, labelled with the
+   purpose of the evaluation (predictor or start-up). Rejected trials hand out
+   nothing. No call is added and the ledgers are unchanged.
 
-The SFA kernel is a response that produces a source for the auxiliary state and
-none for the driver. It is the "memory response of the fused time-domain column" the
-roadmap foresaw, with one difference: its lattice is the atomic lattice of §4.4, not
-the driver's.
+The harmonic march and the SFA kernel are backend engines of their own, with
+`numpy_ref` and native implementations, and are not responses of the driver's
+kernel. The SFA kernel is close to the "memory response of the fused time-domain
+column" the roadmap foresaw, with two differences: its lattice is the atomic
+lattice of §4.4, and it produces no source for the driver.
 
 #### 6.3 Backends
 
 `numpy_ref` first for every phase: it is the oracle, and nothing here is hard in
 NumPy. On native CPU three kernels are new: the SFA integral, a double loop over $t$
 and $\tau$ with running integrals, threaded over atom nodes and vectorised over
-$\tau$; the delay-factored interpolation; and the harmonic march, which reuses the
-dense Hankel transform. The provider's worker process and handshake (SEP 49) are
+$\tau$, with the search for returns of (13) on the same lattice; the delay-factored
+interpolation; and the harmonic march, which reuses the dense Hankel transform. The
+provider's worker process and handshake (SEP 49) are
 used as they are, with larger batches. The SFA integral is a good candidate for a
 device kernel, and the phases leave that to a later step.
 
@@ -1044,15 +1558,30 @@ record (§3.4). None is measured in solprop.
 
 | Part | Count | Estimate |
 |---|---|---|
-| Harmonic march | a few Hankel transforms of $N_x\times N_\omega$ per plane; $200\times4000$ | Under a second a plane on one core; negligible in every mode |
+| Harmonic march | a few Hankel transforms of $N_x\times N_\omega$ per driver sample, more with a changing medium; $200\times4000$ | Seconds a sample on one core; small in every mode |
 | SFA source | $N_t\times N_\tau$ per atom; $10^4\times300$ for 800 nm to 150 eV in a 100 fs window | About 0.1 s an atom on one core; $3\times10^4$ atoms (100 nodes, 300 planes) in minutes on a workstation |
-| TDSE source, helium SAE | one batch of 20 to 60 atoms per plane | 1 s (coarser preset) to 8 s (strong-field preset) an atom on one data-centre GPU; 200 planes of 40 atoms in 2 to 18 hours |
-| TDSE-driven | the same atoms, already paid for | The cost of the driver's TDSE response on the radial grid, as the line above |
+| TDSE source, one-way, helium SAE | all atoms of all planes, in batches of hundreds | 1 s (coarser preset) to 8 s (strong-field preset) an atom on one data-centre GPU: $8\times10^3$ atoms (200 planes of 40) in 2 to 18 GPU-hours, divided by the number of devices |
+| TDSE-driven, shared | the driver's atoms, already paid for, and the replay of the check planes | The driver's TDSE response on the radial grid, plus about an eighth |
+| TDSE-driven, replay | the harmonic atoms again | The line of the one-way source, in parallel, after the driver |
 
 The design target, set with the maintainers, is that a flagship TDSE-driven helium
 run fits **one data-centre GPU for about a day**, and that an SFA run takes minutes
-to an hour on a workstation. Memory is not a constraint: the band is tens of
-megabytes and the provider's tables a few gigabytes for a hundred atoms.
+to an hour on a workstation. The target is not yet a measurement. A step of the
+driver costs one atomic evaluation of every active node, a rejected trial costs the
+same, and the multistep history starts at first order after every restart. The
+first deliverable of phase 7 is the measured cost of one attempted step and of the
+start-up and rejections of a short target, and the target is confirmed or revised
+on it before the rest of the phase is built.
+
+**Memory and files.** A band of $200\times4000$ complex numbers is 12.8 MB, and
+the march holds one such state and the sources of three planes. Bands are saved at
+the positions named in `planes`, the exit by default, and not at every source
+plane: 200 retained bands would be 2.6 GB. The per-plane statistics and the
+balance by frequency are kilobytes a plane. A source plane of 40 nodes is 2.6 MB
+and is streamed to the output. The driver record is the driver's field inside the
+target at every accepted step, megabytes a step for the radii the band uses, and
+is streamed. The peak working set is under a gigabyte besides the provider's own
+tables, a few gigabytes for a hundred atoms.
 
 #### 6.5 Longer driving wavelengths
 
@@ -1066,7 +1595,7 @@ number of angular momenta grows with the peak vector potential, the provider has
 recorded convergence beyond 800 nm, and whether its absorbing boundary keeps the
 radial box fixed as the quiver radius grows is not established. The phases therefore
 qualify 400 to 1030 nm and leave 1.5 µm and beyond to the provider's qualification
-(§6.7, R4), after which nothing in solprop changes.
+(§6.7, P4), after which nothing in solprop changes.
 
 #### 6.6 What this SEP needs from optmat
 
@@ -1075,8 +1604,8 @@ To be raised as one optmat proposal, coupled to this SEP (optmat's
 
 - **O1. A registry-grade complex index of the rare gases** from the first resonance
   to the soft X-ray, as a refractivity per atom, vectorised over $10^4$
-  frequencies, with its uncertainty and an explicit statement of where it is not an
-  absorption model. Needed by phase 1.
+  frequencies, with its uncertainty, the positions of the first resonance and the
+  threshold, and the intervals in which it is not a model. Needed by phase 1.
 - **O2. Thin films:** the optical constants of the usual filter materials
   (aluminium with its oxide, zirconium, tin, indium, titanium, silicon, silicon
   nitride, beryllium, carbon and polymers), the transmission of a film with surface
@@ -1085,43 +1614,56 @@ To be raised as one optmat proposal, coupled to this SEP (optmat's
   ions of helium, neon and argon, with the same calibration policy as the first
   stage. Needed by phase 4.
 - **O4. The optics of ions:** the refractivity and photoabsorption of the same ions
-  in the harmonic band (hydrogen-like He⁺ exactly), and their polarisability and
-  cubic response at the driver. Needed by phase 4.
-- **O5. Photorecombination dipoles:** the complex dipole of the valence shell of
-  helium, neon, argon, krypton and xenon against photon energy, its magnitude tied to
-  measured partial cross-sections. Needed by phase 3; without it the SFA source runs
-  with the acceleration form.
+  in the harmonic band (hydrogen-like He⁺ exactly), with their lines or the
+  intervals excluded around them, and their polarisability and cubic response at
+  the driver. Needed by phase 4.
+- **O5. Recombination amplitudes:** for the valence shell of helium, neon, argon,
+  krypton and xenon, the radial dipole and the phase shift of each partial wave
+  against photon energy, in a stated normalisation and phase convention, from which
+  the amplitude along the axis of §4.5 follows; the sum of squares tied to measured
+  partial cross-sections and the ratio and relative phase checked against measured
+  asymmetry parameters. Needed by phase 3; without it the SFA source runs with a
+  setting the user names.
 
 #### 6.7 What this SEP needs from the atomic provider
 
 To be raised as proposals in the provider's repository, in step with the phases.
 
-- **R1. A qualified harmonic output of the response plan** for SAE helium: the total
-  current or the total acceleration of each row on the atomic lattice, with recorded
-  convergence of the complex spectrum in the harmonic band (not of the current as a
-  whole, whose error is dominated by the fundamental), for 400, 515, 800 and
-  1030 nm, in presets indexed by wavelength and peak vector potential. Needed by
-  phase 5.
-- **R2. Batches of tens to hundreds of rows** in one call on a device, which the
-  provider's record shows but solprop has not used. Needed by phase 5.
-- **R3. Neon and argon:** SAE presets with the sublevel sum and the electron count
+- **P1. A qualified harmonic output of the response plan** for SAE helium: the total
+  acceleration of each row, or its total current, on the returned lattice, with
+  recorded convergence of the complex spectrum in the harmonic band (not of the
+  current as a whole, whose error is dominated by the fundamental), for 343, 400,
+  515, 800 and 1030 nm, in presets indexed by wavelength and peak vector
+  potential, and with the returned lattice free of content folded from the atomic
+  integration's finer steps. Needed by phase 5.
+- **P2. Batches of hundreds to thousands of rows** in one call and over several
+  devices, which the provider's record shows in part and solprop has not used.
+  Needed by phase 5.
+- **P3. Neon and argon:** SAE presets with the sublevel sum and the electron count
   stated, or the argon configuration-interaction model qualified in the harmonic
   band, including the Cooper minimum. Needed for those gases in phases 5 to 7.
-- **R4. Wavelengths beyond 1030 nm,** to 1.8 µm first. Needed by §6.5 only.
-- **R5. The harmonic content of the correlated helium model,** whose ionisation is
+- **P4. Wavelengths beyond 1030 nm,** to 1.8 µm first. Needed by §6.5 only.
+- **P5. The harmonic content of the correlated helium model,** whose ionisation is
   right to a few per cent where the SAE atom's is not: a closed total current, or an
-  acceleration-form observable, qualified above the threshold. Wanted for the
-  absolute claim of phase 7 in helium.
-- **R6. Ionic targets,** He⁺ first. Needed by phase 9.
-- **R7. A first-order response valid above the ionisation threshold.** Needed by
-  phase 10 only.
+  acceleration-form observable, qualified above the threshold. Wanted for a
+  qualified result in helium (Q6).
+- **P6. Ionic targets,** He⁺ first. Needed by phase 9.
+- **P7. A first-order response valid above the ionisation threshold,** and rows
+  driven by a field with content in the harmonic band. Needed by phase 10 and by
+  the single-atom measurement V41.
+- **P8. A population against time:** for each row the norm inside a stated radius
+  on the returned lattice, with its definition and its recorded sensitivity to
+  the radius, and the ionised norm at the end of the window. The provider's full
+  record holds such arrays; its response does not return them. Needed by phase 7;
+  until then the scaled rate shape of §4.8 is used.
 
 #### 6.8 Cost in code and dependencies
 
-**Estimates, to compare at Final.** About 4500 lines of source in Python and 3000 in
-native code, 6500 of tests and 2500 of documentation, over the ten phases; phases 1
-to 3 are about two fifths of it. The estimate is rough: nothing has been prototyped
-inside the package.
+**Estimates, to compare at Final.** About 5000 lines of source in Python and 3000 in
+native code, of which about 1200 are docstrings, 8000 of tests and 2500 of
+documentation, over the ten phases; phases 1 to 3 are about two fifths of it. The
+estimate is rough: nothing has been prototyped inside the package. The review of
+this proposal added about a fifth to the tests.
 
 **Dependencies.** None new. The atomic provider stays optional, and phases 1 to 4
 do not use it.
@@ -1130,59 +1672,115 @@ do not use it.
 
 No test runs a full-length propagation. Analytic cases run on a few planes; chain
 tests on targets a few steps long; comparisons with publications and experiments
-are worked examples and recorded benchmarks, run outside the test suite.
+are worked examples and recorded benchmarks, run outside the test suite. A case
+that needs the atomic provider has a twin on a manufactured provider with a known
+current, which runs everywhere.
 
 #### 7.1 The harmonic band
 
 | # | Case | Compared | Tolerance set by |
 |---|---|---|---|
-| V1 | A Gaussian harmonic beam diffracting in vacuum | Field against the closed form | Rounding, and the Hankel grid's aperture |
-| V2 | Two density profiles of equal column, with absorption | Exit field | Rounding: (3) depends on the column alone |
-| V3 | A prescribed plane-wave source with constant $\Delta k$ and absorption | Yield against the formula of [43], with steps of many coherence lengths | Rounding for constant amplitude; second and third order in the plane spacing for a varying one |
-| V4 | The $q$-th power of a focused Gaussian beam as source | Far field and yield against the one-dimensional phase-matching integral with the Gouy phase | Quadrature of the reference |
-| V5 | Any run | The $z$-integral of the gain density (12) against the change of the band's energy | The plane controller's tolerance |
+| V1 | A Gaussian harmonic beam diffracting in vacuum | Field against the angular-spectrum integral done by quadrature, and against the paraxial closed form with its error stated | Rounding, and the Hankel grid's aperture |
+| V2 | Two density profiles of equal column, with absorption, and no source; then an emitting sheet behind the absorber and in front of it | Exit field: equal in the first pair, and the known ratio in the second | Rounding: the propagator of (3) depends on the column alone, the integral does not |
+| V3 | A prescribed plane-wave source with constant $\Delta k$ and absorption | Yield against (14), with intervals of many coherence lengths | Rounding for constant amplitude; second and third order in the spacing for a varying one |
+| V4 | The $q$-th power of a focused Gaussian beam as source | Far field on the axis against the transverse integral of the source, $(\pi w_0^2/q)\,D^{1-q}$ with $D=1+iz/z_R$, integrated along z; not the axial value $D^{-q}$ alone | Quadrature of the reference |
+| V5 | Every run, and the cases of V27 | The accumulated work of the source and of the medium, and the edge loss, against the change of the flux (12); the work accumulated inside the intervals, not from the energies at their ends | The tolerances of §4.4 |
 | V6 | A population stepped in time | Transmission before and after against $e^{-N\sigma L}$ of each state | The slow-population assumption, stated |
+| V24 | The gate: a constant current, a smooth rise to a non-zero final current, and the same with a supplied acceleration; a purely linear atom | One complex answer from all three; the leakage of the linear atom into the band against the smallest source of interest | The order of the gate's ramps; this case fixes the discretisation of the current-only path |
+| V25 | The phase controls: a constant source whose delay swings by $2\pi\sin^2(\pi s/h)$ of harmonic phase inside each interval; a chirped mismatch on three spacings; a source arranged to cancel at the exit | The field against $-J_0(\pi)\,h$ per interval and against quadrature; the reported error floor for the dark output | `phase_tolerance`; an integration with the phase control off must fail |
+| V26 | The remainder of the medium: a background absorption cancelled exactly by the remainder at several sizes of the two terms; a purely real remainder; a smooth population change against a time-domain calculation that resolves the carrier; an electron density modulated at $\nu$ | A constant field; the flux; the field; both sidebands against the current law, with $\nu$ varied and the sidebands inside the band | Rounding for the first two; the splitting's order for the others |
+| V27 | The balance: a lossless index grating across the beam, two columns of unequal angle; the lossless slab with intervals of $\pi/\lvert\Delta k\rvert$; a lossy slab | The total flux, constant for the grating; the accumulated work against $4/\Delta k^2$ per interval and against the closed form | Rounding; the test of the grating must fail without the obliquity factor |
+| V28 | The mismatch reader on a prescribed source of known $\Delta k$ | The value read, with its mask at the zeros of the source | Rounding |
 
 #### 7.2 The sources
 
 | # | Case | Compared | Tolerance set by |
 |---|---|---|---|
-| V7 | A waveform delayed by $\tau$; a waveform with its sign reversed | (5): the spectrum times $e^{i\omega\tau}$; the current with its sign reversed | Rounding (SFA); the provider's recorded tolerance (TDSE) |
-| V8 | The SFA integral for a short pulse | Against direct integration over momentum without stationary phase, and for a monochromatic field against the series of [11] | The stationary-phase error, reported |
+| V7 | A whole atomic problem translated by $\tau$, window, gate and field together; the field reversed; a pulse slid through a fixed gate | (5) for the first two: the spectrum times $e^{i\omega\tau}$ for a shift of whole samples, and the current reversed. The third is not a symmetry and measures the gate | Rounding (SFA, whole samples); the lattice's interpolation error for a fractional shift; the provider's recorded tolerance (TDSE) |
+| V8 | The stationary-phase step of the SFA integral, for a short pulse | Against direct integration over momentum, and for a monochromatic field against the series of [11] | The stationary-phase error, reported |
 | V9 | Cut-off and dipole phase | The cut-off law of [11]; $\alpha_q$ for the short path, the long path and the cut-off against [48], [49], [14] | 5 % of the published values |
-| V10 | The ionisation step | The model's own rate table against a direct evaluation; the depletion of a corrected source against optmat's rate | 1 % |
-| V11 | SFA against the TDSE for helium, 400 to 1030 nm, $10^{14}$ to $10^{15}$ W/cm² | Power in bands of the plateau and cut-off; emission time against photon energy; the scaling with wavelength [1], [35] | Recorded, not asserted: this table is the stated range of the SFA source |
+| V10 | Depletion | The amplitude factor of §4.5 against a direct solution of the rate equations; the yield of a depleted source against the product of amplitudes | Rounding |
+| V11 | SFA, both forms, against the TDSE for helium, 343 to 1030 nm, $10^{14}$ to $10^{15}$ W/cm² | Power in bands of the plateau and cut-off; emission time against photon energy; the scaling with wavelength [1], [35]; each correction switched alone, the others fixed | Recorded, not asserted: this table is the stated range of the SFA source. It decides Q5 by the rule stated there |
 | V12 | Recombination | The Cooper minimum of argon in the corrected spectrum against optmat's cross-section and [28] | Position within the data's resolution |
-| V13 | The TDSE source | Change of the source between the provider's presets; the alias monitor on an under-sampled lattice | The provider's record (R1) |
+| V13 | The TDSE source | Change of the source between the provider's presets; the complex source in the band on the returned lattice against a lattice of half the spacing | The provider's record (P1); `lattice_tolerance` |
+| V34 | The quadrature of (7) on a known integrand: $\mathcal E=1$, $I_p=\tfrac12$, $A=-t$, $d=k/(1+k^2)^3$ on $0\le\tau\le1$, for which the integrand is $\sqrt\tau\cos(\pi/4+\tau/2+\tau^3/24)/(1+\tau^2/4)^6$; a constant added to $A$ | The integral, 0.197107729590391, on 64, 128 and 256 panels; the invariance | Order at least two, verified; rounding for the invariance at constants up to $10^3$ atomic units |
+| V35 | The return form (13) | With the static rate of the model itself, against the stationary-phase limit of (7) as the Keldysh parameter falls; the dipole against $\sqrt w$ with the depletion held fixed (a doubled rate gives $\sqrt2$); hydrogen in the one-cycle pulse of [26], with the acceleration form as there, against the TDSE; a field zero on a sample and between two | The asymptotic order; rounding; a factor of two in the plateau, the agreement [26] reports; convergence with the lattice |
+| V36 | The recombination factor | $Q=1$ for the model's own dipole; a table with a known complex phase; the bins at and beside the threshold margin; both sides of a minimum; the asymmetry parameter of neon and argon from optmat's partial waves | Rounding; the data's uncertainty |
 
 #### 7.3 The chain
 
 | # | Case | Compared | Tolerance set by |
 |---|---|---|---|
-| V14 | A driver with a curved wave front and a steep dipole phase | The source on $N$, $2N$ and all atom nodes, with and without the delay factor | `node_phase`; the undelayed form must fail, to show the test has power |
+| V14 | A driver with a curved wave front and a steep dipole phase | The source on $N$, $2N$ and all atom nodes, with and without the delay factor | `node_tolerance`; the undelayed form must fail, to show the test has power |
 | V15 | Scale invariance: two short targets with $s=1$ and $s=2$ | Efficiency and normalised spectra, for the SFA and for the TDSE source [46], [50] | The paraxial error of the smaller target |
 | V16 | A wide beam in a uniform target | The band's yield against `harmonic_buildup` (11) | The plane-wave limit |
-| V17 | Published design numbers | Critical ionisation, absorption cross-sections and the intensity window of [45] for argon and neon; the capillary pressures of [41], [42]; the formulae of [51] | The differences between optmat's data and each paper's, itemised |
+| V17 | Published design numbers | Critical ionisation, absorption cross-sections and the intensity window of [45] for argon and neon; the capillary pressures of [41], [42]; the formulae of [51]; (14) at the limits of [43] | The differences between optmat's data and each paper's, itemised |
 | V18 | Published calculations | The neon-jet examples of the open program [16], on its published inputs, with the plain source of §5.2; an argon case of [19] | A comparison with the differences explained; no tolerance |
-| V19 | Published measurements | Absolute flux of a visible-driven helium jet [2]; absorption-limited generation [52], [43]; the pressure curve of a capillary [42]; saturation with length in an overdriven target [7] | Reported with the budget of §7.4 |
-| V20 | TDSE-driven on the radial grid | All nodes active against the default active region; the weak-field limit against a Kerr run with the same cubic term; the energy lost by the driver against the atoms' ionisation | `active_tolerance`; rounding; the provider's norm record |
+| V19 | Published measurements | The visible-driven helium jet of [2]; absorption-limited generation [52], [43]; the pressure curve of a capillary [42]; saturation with length in an overdriven target [7] | Reported with the budget of §7.4, on the rules below |
+| V20 | TDSE-driven on the radial grid | All nodes active against the default active set; the weak-field limit against a Kerr run with the same cubic term; the energy lost by the driver over a step against the work $\int E\,j\,dt$ of its atoms | `active_tolerance`; rounding; the driver's tolerance |
 | V21 | One-way against TDSE-driven where the rate model is good | Harmonic spectra and the ratio of §4.6 | Recorded |
-| V22 | Every kernel | `numpy_ref` against native | Rounding-level parity, by the rules of SEP 25 |
-| V23 | A capillary | The band in the bore against the band in free space for the same driver field; per-node atoms against the field-scale nodes | The bore's Fresnel number; `node_phase` |
+| V22 | Every kernel, in the phase that adds it | `numpy_ref` against native | Rounding-level parity, by the rules of SEP 25 |
+| V23 | A capillary | The band in the bore against the band in free space for the same driver field, on a field that does not reach the wall and on one that does; atoms at every node against the field-scale interpolation | The bore's Fresnel number; `node_tolerance`; the flux that reaches the wall against the flux the absorbing edge removes |
+| V29 | The controls have power: a line folded by the lattice (86 cycles on 96 samples); a factor $B$ that turns by a whole cycle per node; a driver with a spectral zero at the reference frequency, with a node of the beam, and with a delay of a fraction of a sample | Each must be caught by the check atoms, or handled by the delay and sign, and each is missed by the spectral-tail and phase-step monitors it replaces | Pass or fail |
+| V30 | The record: a run in process against `generate` on its file; a file thinned until a control cannot be met; batches returned out of order; a driver interrupted and resumed, and a source pass interrupted before its last anchor | Equal bands; a refusal that names the control and the place; equal bands; equal bands, plane sequences and call ledgers | Rounding |
+| V31 | Claims: a relative plane through a filter and a reload; an anchored plane through a filter; a pressure scan of a relative source | The claim unchanged; no conversion to photons for the relative plane; one normalisation across the scan | Pass or fail |
+| V32 | Export: a tilted column and a delayed pulse, from two atomic lattices, through `field_plane` and vacuum transport | Absolute phase, energy and photon number | Rounding; the time step of the envelope grid is the conversion under test |
+| V33 | The rate equations: two stages with equal constant rates $w$; the second rate set to zero; a run of today's model with strong depletion | $p_0=e^{-wt}$, $p_1=wt\,e^{-wt}$, $p_2=1-p_0-p_1$, with positivity, the electron count and the ionisation work; one stage, with and without the depletion policy; the stored result of today, bit for bit | Rounding |
+| V37 | The shared construction: against a replay of every plane; an unchanged driver on two refinements of the lattice with a line above the Nyquist frequency of the coarser | The harmonic source and field; the amplitude and phase of the line, and no folded line in the driver's band | Recorded as the budget term; `lattice_tolerance` |
+| V38 | The active set: its edge swept across a node; an emitting annulus | Near and far field and the flux through a small aperture against all nodes active | `emitter_tolerance` and `active_tolerance` |
+| V39 | Gas across the beam (phase 8): a weak wedge of density; a periodic density | The deflection of the harmonic beam against the wedge's gradient of column; the total flux | Rounding |
+| V40 | Ions in the TDSE (phase 9): He⁺ against the provider's hydrogen under the scaling of a hydrogen-like ion; the number of times of birth | The current; the convergence of the ion's emission | The provider's tolerance; recorded |
+| V41 | The dressed response (phase 10): single atoms driven by the driver and a weak harmonic probe, against the driver alone | The current linear in the probe against the response of the undriven species weighted by the populations; then the band with feedback against the band without | Recorded: this is the bound of §4.1 |
 
 Benchmarks are recorded on short windows by the rules of
 [benchmarking.md](../benchmarking.md): the SFA kernel per atom, the harmonic march
-per plane, and a source plane of forty atoms end to end.
+per driver sample, and a source plane of forty atoms end to end.
 
-#### 7.4 The error budget of an absolute result
+**Comparisons with measurements (V19).** A published flux is usually the flux at
+the source, inferred from the detector's counts by dividing out the beamline. The
+authors of [2] divide their camera counts by the responsivity, the exposure, the
+grating efficiency, the filter transmission and the reflectivity of their
+grazing-incidence plates, and state a relative uncertainty of 21 % for the result.
+Comparing such a number with a calculation carried through the same filter would
+count the filter twice. Each comparison therefore states its plane: the calculated
+flux at the exit of the target within the stated angular acceptance, bandwidth and
+repetition rate against the published source flux; and, separately, the calculated
+signal after the modelled beamline against the published signal where that is
+given. The experimental uncertainty and the budget of the calculation are reported
+side by side and are not combined.
 
-Each term is computed or looked up by the run and listed in `out.harmonics.budget`:
-the one-way split (bounded by the conversion efficiency, measured in phase 10); the
-first-order medium term (§4.2); the three sampling monitors (§4.4); the active
-region (§4.8); the provider's recorded convergence and its model error for the atom
-(the ionisation yield above all); the uncertainty of optmat's refractivities and of
-the filter data; and the linear polarisation and symmetry assumed. A result is
-labelled absolute only when every term is present.
+**Without the atomic provider.** The SFA source is tested against the analytic
+cases above, against direct integration over momentum, against the published
+program [16], and against complex spectra of the provider for a few waveforms of
+hydrogen and helium that are stored with the tests, with the script and the
+provider version that made them. This is the reference that #279 asks for.
+
+#### 7.4 The error budget
+
+Each term is computed or looked up by the run and listed in `out.harmonics.budget`
+with its value, how it was bounded, and whether it is open.
+
+| Term | Bounded by |
+|---|---|
+| Higher orders in the harmonic field | The measured ratio of field strengths at the atoms (§4.1) |
+| The dressed response | V41, for the conditions of the run; open before phase 10 |
+| Orders between the bands | None lies there, or V41 has measured its effect; otherwise open |
+| The first-order medium terms | The phase of §4.2 over the length of the target |
+| Bins outside the linear data | Listed; a result that reports one is not qualified |
+| The atomic lattice, the atom nodes, the source planes | The measured errors of the check atoms and of the bisection (§4.4) |
+| The phase inside an interval; the splitting | The measured departures (§4.4) |
+| The driver's phase | The driver's accumulated error estimate times the highest order of the band, and a run at a tighter tolerance |
+| The gate | The leakage measured in V24 for the gate of the run |
+| The emitters and the active set | The source at the node beyond the edge (§4.4, §4.8) |
+| Shared against replayed sources | The measured difference on the check planes (§4.8) |
+| The populations | The owner of §4.6 or §4.8, and the band recomputed with stationary populations |
+| One-way plasma consistency | The ratio of §4.6 |
+| The atom | The provider's recorded convergence of the harmonic spectrum and its model error, the ionisation yield above all |
+| A scaled driver | Present or absent; present leaves the result `si` |
+| optmat's data | The uncertainty of each refractivity, cross-section and filter |
+| Symmetry and polarisation | Assumed, and stated |
+
+The claim follows from the table by the rules of §4.12.
 
 ### 8. Documentation
 
@@ -1190,31 +1788,36 @@ labelled absolute only when every term is present.
   sources and what each may claim; gas targets; the detector and photon flux; the
   design tools; a page on validity that carries the tables of V11 and §7.4.
 - **Extended pages:** [the TDSE response](../../guide/media/tdse.md) (free space,
-  the active region), [the free-space model](../../guide/free-space/model.md),
+  the active set, the shared and replayed sources),
+  [the free-space model](../../guide/free-space/model.md),
   [design tools](../../guide/workflows/design-tools.md),
   [coupling](../../guide/workflows/coupling.md) (the detector elements), the
   [kernel contract](../kernel-contract.md), and the Luna differences page.
 - **Worked examples** in the gallery: a design study with the tools alone; an SFA
-  run of a jet with its gain map; an anchored run; a capillary; and, as long
-  tutorials outside the gallery's time budget, the TDSE-driven flagship and the
-  comparison with a measured flux.
+  run of a jet with its map of work and mismatch; an anchored run; a capillary; a
+  one-way TDSE run generated from a recorded driver; and, as long tutorials outside
+  the gallery's time budget, the TDSE-driven flagship and the comparison with a
+  measured flux.
 - Docstrings for every public name of §5, with units and ranges.
 
 ### 9. Compatibility and impact
 
 - **Additive.** No default changes and no existing run changes: without `harmonics`
-  nothing new executes, and `PlasmaResponse(stages=1)` is today's model.
+  nothing new executes, `PlasmaResponse(stages=1)` is today's model bit for bit, and
+  the depletion of the cubic response is off unless asked for (§4.9).
 - **A refusal lifted.** `TDSEGasResponse` becomes admissible on the radial grid. Its
   capillary behaviour is unchanged.
-- **Output schema.** A new group for the harmonic band, its planes, statistics and
-  budget, and a new version of the TDSE descriptor for the active region. Files
-  without the group read as before.
-- **Kernel contract.** The three additions of §6.2, with the frozen tables.
+- **Output schema.** New groups for the driver record, the source planes and the
+  harmonic band with its planes, statistics and budget; a claim on every field
+  plane made from a band; and a new version of the TDSE descriptor for the active
+  set. Files without the groups read as before.
+- **Kernel contract.** The three additions of §6.2, with the frozen tables. No
+  auxiliary evolving state is added.
 - **Validated results.** None is affected.
 - **Luna.jl.** Luna has a single-atom SFA dipole that is not coupled to propagation.
   The differences page records that solprop's source uses the product of amplitudes
-  for depletion, a window on the local period, the corrections of §4.5 and the
-  current form (4), so that its plain mode is the comparable one.
+  for depletion, a window on the local period, the recombination factor of §4.5 and
+  the current form (4), so that its plain mode is the comparable one.
 - **Dependencies between repositories.** Phases 1 to 4 need optmat releases (§6.6);
   phases 5 to 7, 9 and 10 need provider changes (§6.7). A phase does not start until
   what it needs is released or, for the provider, on its main branch.
@@ -1273,41 +1876,76 @@ labelled absolute only when every term is present.
     a separate object at all. A keyword keeps the two roles apart.
 11. **A separate package.** The TDSE-driven mode lives inside the driver's march and
     cannot be outside it; the rest shares its grids, its transport and its tools.
+12. **The harmonic band as an evolving state of the driver's march,** advanced at
+    each accepted step, with a controller that bounds the step. This was the design
+    of the first draft and was given up in review. No information flows from the
+    band to the driver, so the coupling bought nothing. It cost a harmonic error
+    estimate that would have had to veto steps already taken, an interpolated
+    source that contained the field being advanced, a source tied to a predictor's
+    waveform, and a state to carry through rejected trials and restarts. Separate
+    passes (§6.1) do the same work with the driver's march as it is.
+13. **The ionisation step corrected at each real time of birth** by the ratio of a
+    calibrated rate to the model's own. Withdrawn (§4.5): the ratio is unbounded
+    near the zeros of the field.
 
 ### 11. Phases
 
-Each phase is mergeable on its own, on `numpy_ref` and native CPU, with its tests and
-its manual page.
+Every phase is qualified and reported on its own, on `numpy_ref` and native CPU,
+with its tests and its manual page. All of them are made on the SEP's one branch
+and reach `main` in its one pull request (SEP 0 §6); "on its own" means that the
+evidence of a phase does not wait for a later one, not that it merges separately.
+V5 (the balance) and V22 (parity) recur in every phase that adds a term or a
+kernel, V30 (the record) in every phase that adds a pass, and V31 (the claims) in
+every phase that adds a reader.
 
-1. **Design tools.** The functions of §5.5 on optmat's harmonic-band index (O1).
-   Verifies V17 and the tool half of V16. Decides Q1.
+1. **Design tools.** The functions of §5.5 on optmat's harmonic-band index (O1),
+   without the filter tool. Verifies V17 and the tool half of V16. Decides Q1.
 2. **The harmonic band.** Its grids, the march of §4.2 and §4.4 with prescribed
-   sources, the kernel-contract additions 1 and 2, the output group, the detector
-   elements and readers (O2), the diagnostics of §4.11. Verifies V1 to V5, V16 and
-   V22. Decides Q2 and Q3.
-3. **The SFA source,** one-way on the radial grid, in the march and deferred, with
-   gas profiles along z: the integral, the corrections (O5), the delay-factored
-   interpolation and its monitors. Verifies V7 to V10, V12, V14, V15 (SFA) and V18.
-   Decides Q4 and Q5. Closes #279.
+   sources and a prescribed medium, the driver record, the balance and the readers,
+   the export, the detector elements and the filter tool (O2). Verifies V1 to V5,
+   V16, V22, V24 on a manufactured current, V25, V26 with prescribed populations,
+   V27, V28, V30 to V32. Decides Q2 and Q3.
+3. **The SFA source,** one-way on the radial grid, with gas profiles along z: the
+   integral form, the recombination factor (O5), the delay-factored interpolation
+   and its controls, and the return form as an experimental setting. Verifies V7
+   to V10, V12, V14, V15 (SFA), V18, V29, V34, V36 and the parts of V35 that need
+   no TDSE. Decides Q4. Closes #279.
 4. **Multiple ionisation and ions** in the rate-based driver and the SFA source,
-   and the time-dependent index (O3, O4). Verifies V6 and the ion parts of V10.
-5. **The one-way TDSE source and anchoring** (R1, R2). Verifies V7 (TDSE), V11, V13
-   and V15 (TDSE). Decides Q6 and Q7. First absolute numbers, for helium.
+   the depletion policy and the time-dependent medium (O3, O4). Verifies V6, V33
+   and V26 with the populations of the rate equations.
+5. **The one-way TDSE source and anchoring** (P1, P2). Verifies V7 (TDSE), V11,
+   V13, V15 (TDSE), V24 on the provider's currents and the rest of V35. Decides
+   Q5, Q6 and Q7. First results in SI units, for helium, with the claim `si`.
 6. **Capillaries.** The harmonic band in the bore with the modal driver: the SFA
-   source, and the harmonic source of the existing capillary TDSE response.
-   Verifies V23 and the capillary part of V19. This is the first TDSE-driven
-   result, at the smallest cost in new code.
-7. **TDSE-driven propagation in free space.** The TDSE response on the radial grid
-   with the active region, contract addition 3, and `ResponseSource`. Verifies
-   V20, V21 and the flagship of V19. Decides Q8 and Q9.
+   source, and the harmonic source of the existing capillary TDSE response, shared
+   and replayed. Verifies V23, V37 and the capillary part of V19. This is the first
+   TDSE-driven result, at the smallest cost in new code.
+7. **TDSE-driven propagation in free space.** First the measured cost of a step
+   (§6.4); then the TDSE response on the radial grid with the active set, contract
+   additions 2 and 3, `ResponseSource` and the populations (P8). Verifies V20,
+   V21, V37, V38 and the flagship of V19. Decides Q8 and Q9.
 8. **Gas across the beam, and other grids.** The transverse density term of §4.2
    for both bands, taking up #371; the harmonic band on the Cartesian and line
-   grids with the SFA source (needs #206). Decides Q10.
-9. **Ions in the TDSE** (R6): He⁺ as a second emitter weighted by its population.
-   Research status until validated.
-10. **Harmonic feedback** (R7): atoms driven by both bands, with the atom's linear
-    response in the harmonic band replaced by optmat's. Research status. Its
-    deliverable is a measurement of the terms dropped in §4.1, and a recommendation.
+   grids with the SFA source (needs #206). Verifies V39 and V27 on those grids.
+   Decides Q10.
+9. **Ions in the TDSE** (P6): He⁺ as a second emitter. An ion born during the
+   pulse has not radiated before its birth, and an ion solved from the start of the
+   window and weighted by its population afterwards would count electrons that left
+   it before it existed. The phase solves the ion from several times of birth and
+   weights each solution by the population born in its interval; the simple
+   weighting is admitted only where the population changes little within a period.
+   Verifies V40. Research status until validated.
+10. **Harmonic feedback** (P7). First the single-atom measurement of the dressed
+    response (V41), which may be brought forward to any time after phase 5 and is
+    what the claim `qualified` waits for. Then atoms driven by both bands. In that
+    mode the atom's response to the harmonic field replaces the neutral's terms in
+    the remainder of §4.2, which are switched off so that the dependence on the
+    populations is not counted twice; the atom's own field-free linear response in
+    the band is replaced by optmat's; and the ions keep optmat's response with
+    their populations. The observable that decides whether the one-way split was
+    adequate is the change of the complex field of the band at the exit, in energy
+    and in the far field on the axis, against the budget's tolerance. Research
+    status. Its deliverable is that measurement and a recommendation.
 
 Phases 6 and 7 are independent of each other and may be taken in either order;
 phase 8 depends only on phase 3.
@@ -1319,27 +1957,33 @@ phase 8 depends only on phase 3.
   carried into a result.
 - **Q2 (phase 2).** The default radius and node count of the band's radial grid, and
   whether the band may use a grid narrower than the driver's without an absorbing
-  collar of its own.
+  collar of its own. And whether `transport` and the elements of SEP 31 take a
+  spatial plane on an envelope grid as they stand, or the export of §4.10 needs an
+  extension of the plane.
 - **Q3 (phase 2).** The order of the amplitude model in (6), linear or quadratic,
-  and the default tolerance of the plane controller.
+  and the defaults of the tolerances of `SourceSampling`.
 - **Q4 (phase 3).** The default excursion window, and whether the first-return
   window should carry a stated correction of the long path's weight.
-- **Q5 (phase 3).** The ionisation-step correction $C_\mathrm{ion}$ at Keldysh
-  parameters above one: whether a correction evaluated at the real time of birth is
-  adequate for 343 to 515 nm drivers, or the corrected model should be confined to
-  smaller parameters there. V11 decides.
-- **Q6 (phase 5).** Which helium model carries the absolute claim: the SAE atom,
+- **Q5 (phase 5).** Whether the return form (13) with optmat's rate becomes the
+  default SFA source. It does if, in V11, the ratio of the SFA to the TDSE power in
+  the plateau varies over the ladder of intensity by less with (13) than with (7)
+  at each wavelength, and within a factor of two at Keldysh parameters below
+  two-thirds; otherwise (7) stays the default and (13) stays experimental with its
+  measured range. Whether it has any use at 343 to 515 nm, where the Keldysh
+  parameter is of order one and [26] makes no claim, is part of the answer.
+- **Q6 (phase 5).** Which helium model carries a qualified result: the SAE atom,
   whose harmonics are qualified and whose ionisation is 35 to 41 % low, or the
   correlated model, whose ionisation is right and whose harmonics are not yet
-  qualified (R5). And whether an SAE result is reported with a stated ionisation
-  bias or refused as absolute.
-- **Q7 (phase 5).** Whether applying the anchoring ratio is admitted at all, or the
-  ratio is a report only.
-- **Q8 (phase 7).** The cubic closure outside the active region for a response
-  whose policy keeps the model's own cubic term, and the seam between the regions.
-- **Q9 (phase 7).** Whether the driver band of a TDSE-driven run should be widened
-  towards the first resonance by default, to keep more of the low harmonics'
-  feedback, and what that costs on the driver's grid.
+  qualified (P5). And whether an SAE result is reported with a stated ionisation
+  bias or stays `si`.
+- **Q7 (phase 5).** Whether applying the anchoring factor is admitted at all, or the
+  factor is a report only.
+- **Q8 (phase 7).** The cubic term outside the active set for a response whose
+  policy keeps the model's own cubic term.
+- **Q9 (phase 7).** How far below the first resonance the driver band of a
+  TDSE-driven run ends by default, what its orders near the resonance cost on the
+  driver's grid, and whether a case with an order between the bands (§4.1) should
+  warn or be refused as qualified.
 - **Q10 (phase 8).** Whether the transverse density term is this SEP's phase or a
   SEP of its own, as SEP 57 left it; and which jets are far enough from axial
   symmetry to need the Cartesian grid.
@@ -1350,11 +1994,18 @@ phase 8 depends only on phase 3.
   proposals of §6.6 and §6.7, and which of them must be accepted before this SEP
   is.
 - **Q13 (phase 6).** Whether harmonics that reach the wall of a capillary are
-  absorbed, as proposed, or reflected at grazing incidence with optmat's
-  reflectance.
+  absorbed, as proposed, or reflected. At the grazing angles of a harmonic beam in
+  a bore the reflectance of glass is high, so the proposed absorber is a lower
+  bound of the transmitted flux; the run reports the flux that reaches the wall,
+  which says when the choice matters.
 - **Q14 (any phase).** Molecular gases and elliptical polarisation are excluded
   here; whether either is wanted next decides what is asked of the provider after
-  R7.
+  P8.
+- **Q15 (phase 5).** Whether a one-way run should be iterated: the yields of its
+  atoms against the local waveform correct the rate model, and the driver is
+  propagated again. Each iteration is as parallel as the first, and it may bring a
+  one-way run close to a TDSE-driven one at a fraction of the sequential cost, or
+  fail to converge where the plasma reshapes the driver. Not designed here.
 
 ### 13. References
 
@@ -1479,6 +2130,11 @@ copy before a verified library copy existed (Q11).
 - 2026-12-16: Drafted.
 - 2026-12-16: Tracking issue [#1032](https://github.com/LupoLab/solprop/issues/1032).
 - 2026-12-16 — GPT-6 (AI) reviewed Part I at `d635372b` for PR #1033.
+- 2026-12-16: Revised after review (R1–R25 and the automated review of PR #1033).
+  The run becomes three passes and the harmonic band is no longer a state of the
+  driver's march; the ionisation correction of the SFA source is replaced by the
+  return-time form; a claim `si` is separated from `qualified`. The answers are
+  in *Response to review* below.
 
 ### AI review — 2026-12-16
 
@@ -1945,3 +2601,243 @@ plane, angular acceptance, bandwidth and repetition rate for V19.
 Can the validation report the inferred source flux and the corresponding
 detector signal separately, with the paper’s 21% experimental uncertainty
 kept separate from the calculation’s budget?
+
+### Response to review — 2026-12-16
+
+By the drafting agent (Claude Fable 5.2), to R1–R25 above and to the eleven comments
+of the automated review of pull request #1033, which are listed at the end. Part I
+was revised in the same commit; section numbers below are those of the revised
+text.
+
+**What was checked before answering.** Every numerical example of the reviews was
+recomputed independently: the sign test of R1, $-J_0(\pi)$ of R2, the exchange of
+R4 and its drift under unequal admittances (R19), the folded line of R10, 0.4711
+of R16 and its Gaussian integral, the sideband ratio of R18, $4/\Delta k^2$ of
+R20, the rate ratios $1.0\times10^9$ and $1.4\times10^{24}$ of R21 with optmat
+0.10.0, and the integral and trapezoidal errors of R22. All reproduce. The
+statements about the code were checked in the tree at `0c901bbf`: the multistep
+scheme evaluates the source on the predicted field only; the TDSE result carries no
+population against time; the cubic response takes the stage density with no
+population; the response lattice is the run's refined fine grid; planes are measured
+with the axial admittance; SEP 26 is written in the internal convention with the
+analytic gate derivative. All hold. One recommendation did not survive its own
+example (R1, the current-only path) and is answered there.
+
+**Two changes of design** answer several points at once.
+
+- *The harmonic band is no longer a state of the driver's march.* A run is three
+  passes: the driver, with its field recorded; the sources; the harmonic march
+  (§4.4, §6.1). Nothing flows back to the driver, so nothing was gained by
+  advancing the band inside its steps, and R2, R3, R5, R11 and R24 each found a
+  cost of doing so.
+- *The ionisation correction applied at each real time of birth is withdrawn*
+  (R12, R21) and replaced by the published return-time form (13), as an
+  experimental setting.
+
+The provider's needs are renumbered P1 to P8, so that "R" means a review point
+throughout.
+
+**R1. Taken; the recommended current-only path is not prescribed.** The expansion
+under (4) had the internal sign; it is corrected and written out (§4.3). On the
+current-only path the review asks for the analytic gate derivative in place of a
+spectral derivative. For a gate that is a trigonometric polynomial the two are the
+same numbers on the lattice, and for the automated review's example
+($j=3t^2-2t^3$, $g=\sin^2\pi t$, 256 samples) both give the twentieth bin eight
+times its value: relative error 8.99 in each, falling as the inverse square of the
+number of samples. With a flat-top gate whose ramps are once differentiable the
+spectral derivative was the more accurate of the two in the same test (0.08
+against 2.2 at 256 samples), because the gate-derivative form is a difference of
+two larger terms. The cause is the folding of a sampled current that is not
+periodic, and the remedy is a gate of stated smoothness and a measured error.
+§4.3 now requires both, asks the provider for the acceleration (P1), and leaves
+the choice of discretisation to V24, which holds the three currents of the review
+to one answer. The leakage of a linear atom is measured there too, and $j_1$ is
+subtracted in the harmonic band where the provider returns it.
+
+**R2. Taken.** §4.4, *Distance*, is rewritten. Atoms are evaluated at source
+planes; delays are taken from the driver's record at every accepted step, node by
+node, before the transform, so two rings keep their relative phase; the column
+density is exact from the profile and intervals are split at its breaks. Four
+controls are independent: the atomic factor by bisection against atoms the
+interpolant did not use, the phase by its departure from a straight line at
+$\omega_b$, the amplitude, and the splitting. Every tolerance is relative to
+$\int|\tilde S_J|dz$, so a dark output is integrated to the same absolute accuracy
+and marked. The driver's own phase error times the harmonic order is a budget
+term. The review's example and its variants are V25. One limit is stated and not
+removed: structure of the delay inside a driver step is resolved only as far as
+the driver resolves its own phase.
+
+**R3. Taken.** The field-dependent terms are not in the interpolated source. The
+step is a symmetric splitting between the background propagator with the atomic
+source and the exponential of the remainder, applied by a Taylor series on bounded
+sub-steps (§4.2). Both factors are exponentials, so the cancellation of the review
+is stable at any size, and a real remainder conserves the flux. The time lattice,
+padding and projection of the population product are specified. V2 is restated for
+the propagator and gains the emitting sheet; V26 has the cancellation, the phase
+modulation and the comparison in time.
+
+**R4. Taken.** (12) is replaced by the balance in the axial-flux metric with the
+work of the actual medium current, which is exact for each frequency whatever the
+medium couples (§4.11). The map is described as the work done on the field, with
+the transport between radii stated. `gain` becomes `work`. The mismatch is read
+from the phase of the source and the free wave number, not from the field, with
+the review's $\Delta k/2$ noted and the zeros masked; V28 tests it. What is
+retained: totals by frequency always, the map over radius on request.
+
+**R5. Taken.** No joint acceptance exists any more. In the shared construction the
+recorded current keeps the identity of the predictor waveform, as recommended, and
+the source of the accepted plane takes the delay and sign of the accepted field
+through (5), which removes the part of the predictor's error that a harmonic
+amplifies. Replay, an evaluation on the accepted field in the source pass, is the
+reference, and a shared run replays its check planes; the difference is a budget
+term (§4.8, V37). Rejected trials hand out nothing, start-up evaluations are
+labelled, replay calls have their own heading in the ledger, and source planes are
+results that are complete or absent, so a restart carries no pending quadrature
+(§5.6, V30).
+
+**R6. Taken.** The owner of the populations is named for each mode. Rate-based
+driver and one-way TDSE: the rate equations, which are the populations of the
+driver that was propagated; the comparison with the atoms is at the end of the
+window with a floor (§4.6). TDSE-driven: the provider's norm inside a stated
+radius with its sensitivity, a new requirement (P8), or until then the rate shape
+scaled to the atom's final yield, with the band recomputed with stationary
+populations as the measure (§4.8). `"auto"` is decided for the whole run before
+the band is integrated. V20's balance is against the work integral of the atoms,
+not the ionised fraction. The ion born during the pulse is answered in phase 9:
+several times of birth.
+
+**R7. Taken.** Five claims replace four: `si` is separated from `qualified`, with
+a decision table (§4.12). The dressed-response term is identified as first order
+in the harmonic field and unbounded by anything a run computes (§4.1); the
+conversion efficiency is removed as a bound; the measured local field ratio bounds
+the higher orders only. No result is `qualified` before the single-atom
+measurement V41, and phases 5 to 7 are stated to deliver `si`. A scaled driver
+leaves a result `si`. The claim is carried by planes and files; readers consult it;
+relative values keep one normalisation across a scan; the example no longer
+returns joules for an SFA run (§5.1, §5.4, V31).
+
+**R8. Taken.** The medium terms carry the obliquity factor that (1) gives them,
+the quadratic error is stated against the exact one-way wave number of a uniform
+medium, and columns beyond a stated angle are refused (§4.2). Energies and photon
+numbers use the axial flux of conventions §4, with the paraxial fluence kept for
+maps only (§4.10). The band is exported as a field plane on an envelope grid whose
+bins are the band's; whether transport takes such a plane as it stands is Q2. V1
+uses a non-paraxial reference, V32 is the export test, and line-grid results are
+per unit length.
+
+**R9. Taken.** The claim that the low orders lie in the driver band was wrong for
+the priority case and is replaced by a table of where each order falls for helium,
+neon and argon at four wavelengths (§4.1). An order between the bands is named by
+the run and keeps a result from being qualified. The override of the lower limit is
+removed, so §2.3 and §5.2 agree. Species have excluded intervals, ions and buffers
+included, checked bin by bin and masked; the statement that ionised helium is
+transparent is corrected. 343 nm joins the provider's qualification (P1). The
+default margin of the driver band below the resonance is Q9.
+
+**R10. Taken.** The spectral-tail and phase-step monitors are no longer bounds.
+Check atoms on a lattice of half the spacing and at radii between the nodes
+measure the error of the complex source in the band; the lattice is chosen plane by
+plane from the local field and every emitter; the delay is defined by correlation
+of the waveform, with a sign for a node of the beam, and (5) includes the reversal
+(§4.4). V29 holds the review's cases and requires that the old monitors miss them;
+V7 separates the symmetry from the sliding pulse.
+
+**R11. Taken.** A record holds the driver's field, not chosen samples, so a later
+pass can evaluate it at any radius and between steps; what it holds, and when
+`generate` must refuse, is §5.3. The writers belong to the driver layer and the
+readers to processing. Order is restored by index before any phase is tracked.
+V30 has the comparison, the sparse file and the batches out of order.
+
+**R12. Taken.** The independent test asked for is V35: with the depletion fixed,
+doubling the rate multiplies the dipole by $\sqrt2$; with the model's own static
+rate the return form meets the stationary-phase limit of the integral; and
+hydrogen in the pulse of [26] is held to the factor of two that paper reports. V10
+is now the depletion alone. Q5 moves to phase 5 with a stated rule, and the form
+is experimental until then, as recommended.
+
+**R13. Taken.** The factor is the ratio of recombination amplitudes in one stated
+convention, with conjugation, normalisation, direction and the Coulomb phase fixed
+(§4.5). O5 asks optmat for partial-wave dipoles and phases, checked against
+asymmetry parameters, since a cross-section does not fix the amplitude for neon
+and argon. The threshold bin is excluded by a margin and no taper is used. The
+anchor ratio is formed by bands with a coherence and a mask, interpolated in
+position, and applied only after a held-out test (§4.7). A requested table that is
+missing is refused. V36.
+
+**R14. Taken.** Depletion of the cubic response, and the linear polarisation of
+the missing bound electrons, are one explicit policy, off by default, so a
+one-stage run is today's bit for bit. `charge_states` may not exceed `stages`. V33
+has the analytic two-stage case, the zero-second-rate limit and the regression
+(§4.9).
+
+**R15. Taken.** The active set is the union of a driver criterion and a harmonic
+one; emitters are a set found from the field, closed by a computed node, so an
+annulus is covered; a capillary interpolates in the field scale with check atoms,
+and rows added for the band take no part in the driver's quadrature (§4.4, §4.8).
+V38 and V23, the latter with a field that reaches the wall. The wall itself stays
+Q13, now with the note that an absorber is a lower bound.
+
+**R16. Taken.** (14) is written out, the two conditions are called a rule of
+thumb with the value at their limit, the pressure tool returns no number at or
+above critical ionisation, V4 uses the transverse integral and V1 a non-paraxial
+reference.
+
+**R17. Taken.** The filter tool moves to phase 2; the recurring cases are named;
+phases 8 to 10 have V39 to V41; phase 10 says what is switched off to avoid
+counting the populations twice and which observable decides. The reference without
+the provider is stated (§7.3). The cost of one attempted step is the first
+deliverable of phase 7, and §6.4 has the memory and what is streamed. Phases are
+qualified separately and merged together, as SEP 0 has it, and §6.8 counts the
+docstrings.
+
+**R18. Taken.** Free electrons use the current law: the density multiplies the
+field and the factor is that of the bin written to (§4.2). V26 has both sidebands.
+
+**R19. Taken.** With the obliquity factor the lossless grating conserves the
+total flux; V27 tests it and requires failure without the factor.
+
+**R20. Taken.** The work is accumulated inside each interval from the closed
+forms, at nodes that resolve the rotation, and V5 compares it with the flux
+without using the energies at the ends (§4.11, V27).
+
+**R21. Taken; the construction is withdrawn.** The ratio is unbounded as the
+review shows, and the reason is that the tunnelling exponent of (7) comes from the
+oscillating integral and not from its integrand at a real time. In [26] the rate
+is applied at the classical time of birth inside a sum over returns (its Eqs. (8),
+(11) and (12)), and [14] §2.5 speaks of rescaling the SFA's rates as a whole; a
+factor on each real sample is neither. (13) is the form of [26]. Its birth factor
+$\sqrt w/|\mathcal E|$ falls with the field for the rate pair of the review
+($9.6\times10^{-5}$ at the peak field of $10^{15}$ W/cm², $1.6\times10^{-10}$ at
+$10^{10}$ V/m, in SI), and V35 tests a zero on and between samples.
+
+**R22. Taken.** The first panels use a product rule for $\tau^{1/2}$; V34 is the
+review's integrand, whose value and errors were reproduced, and the constant added
+to $A$; V8 keeps the stationary-phase error separate.
+
+**R23. Taken.** There is one lattice, the run's refined fine grid; a band needs a
+refinement that clears the guard, checked at translation; both bands are cut from
+one transform and nothing is decimated (§4.8). The plans stay with the driver
+(§6.2). The provider is asked for a returned lattice free of folded content (P1).
+V37 has the two refinements and the line.
+
+**R24. Taken.** Every anchor is computed before the band is integrated (§4.7),
+which the passes make the rule. V30 includes the interrupted source pass. Whether
+the factor is applied at all remains Q7.
+
+**R25. Taken.** §7.3 states the plane of each comparison and keeps the
+experimental uncertainty apart from the calculation's budget. The 21 % and the
+division of the counts by the beamline were confirmed in the library's copy of
+[2].
+
+**The automated review of pull request #1033** made eleven comments, each on a
+matter above: the edge-term sign (R1), the angular factor of the medium (R8), mode
+coupling in the balance (R4), the phase between planes (R2), the periodic
+derivative (R1), the legacy cubic response (R14), the conversion-efficiency bound
+(R7), the recombination factor at the threshold (R13), the free-electron response
+(R18), the axial flux at the detector (R8), and sampling against the local cut-off
+(R10). Each is answered on the pull request with a pointer to the section revised.
+
+**Not changed.** Q11 and Q12 remain open before acceptance. The citations marked †
+have not been re-read against verified copies in this revision, apart from [2],
+which was read in the library's verified copy for R25. [14] and [26], on which the
+revised §4.5 relies, were read there as well.
