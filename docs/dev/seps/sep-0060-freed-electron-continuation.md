@@ -915,7 +915,9 @@ host module, so every phase covers both.
 ### Phase 2 — The provider's norm and the replay
 
 - **Scope:** phase 2 of §11, 2026-12-16. Implemented by Claude Fable 5.2 for
-  John Travers on the same branch, which now also holds SEP 56's Phase 3. The
+  John Travers on the same branch, which now also holds SEP 56's Phase 3, in
+  commits `4f289353`, `2358e3c4`, `39d79277`, `8c9dac7e` and the commit that
+  answers the review of this entry (Part III). The
   criteria of section 7.3 are not all met. *Criteria* below says which, and by how
   much. The default of each model is Phase 3's to set (Q2), and it needs the
   maintainer's ruling there because a criterion failed.
@@ -931,12 +933,13 @@ host module, so every phase covers both.
     call, if they do not). The single-active-electron model's full record, which
     holds the norm beyond its box under another name, is still admitted.
   - The warning of Q4: `TDSEContinuationWarning` in `src/solprop/exceptions.py`;
-    `CONTINUATION_NORM_RISE_LIMIT`, `CONTINUATION_LATE_FIELD_LIMIT` and
-    `CONTINUATION_NODE_SHARE` in `src/solprop/driver/tdse.py`; and the first
-    evaluation to exceed each limit, under `continuation.flags` of the run's
-    execution metadata.
-  - The allowance on the norm's range, `ESCAPED_NORM_ROUNDING`, raised from
-    $10^{-9}$ to $10^{-7}$ (*The binding's allowance*, below).
+    `CONTINUATION_NORM_RISE_LIMIT`, `CONTINUATION_LATE_FIELD_LIMIT`,
+    `CONTINUATION_NODE_SHARE` and `CONTINUATION_NORM_FLOOR` in
+    `src/solprop/driver/tdse.py`; and the first evaluation to exceed each limit,
+    under `continuation.flags` of the run's execution metadata.
+  - The allowance on the norm's range, raised from $10^{-9}$ to $10^{-7}$ and
+    renamed from `ESCAPED_NORM_ROUNDING` to `ESCAPED_NORM_ALLOWANCE`, since what it
+    admits is not rounding (*The binding's allowance*, below).
   - Tests: `tests/driver/test_tdse_continuation_binding.py` (the refusal at
     preparation, the warning and the admitted drift) and
     `tests/driver/test_tdse_continuation_installed.py` (new: the installed
@@ -954,7 +957,14 @@ host module, so every phase covers both.
   collared source spectrum, and the reference is the longest window with the term.
   The provider is its main branch at `302e6de`. The reference check ran on 12 cores
   of two Intel Xeon Gold 6240, the stored fields on 16 cores of an AMD EPYC 7763
-  node.
+  node. The measuring script is not in the public tree, and neither are the
+  stored fields. It uses only public interfaces: `Simulation.from_capillary` with
+  one radial node, `solprop.driver.tdse.prepare_binding`, the binding's
+  `evaluate`, and `atomic_sources`, `project_atomic_sources`,
+  `atomic_edge_source` and `atomic_continuation_source` of
+  `solprop.backends.tdse_source`. The reference check can be remade from this
+  entry, since its field is analytic. Whether a public copy belongs in the tree,
+  and where, is an open question below.
 - **Against the reference** (a 25 fs pulse at 800 nm, windows against 90 fs; each
   cell is the difference over the active band / over the ultraviolet band):
 
@@ -975,22 +985,29 @@ host module, so every phase covers both.
   reference's end is $7.4\times10^{-3}$ and 0.176 for argon, $1.3\times10^{-3}$ and
   $1.5\times10^{-2}$ for haCC(1), and $7.5\times10^{-4}$ and $4.1\times10^{-2}$ for the
   single-active-electron model. The reference's own term is 0.9 to 1.0% of its
-  source over the band.
+  source over the band. Without the term the 30 fs window differs by 56 to 58%
+  over the band and by 12 to 29% in the ultraviolet. After a 60, 40 and 30 fs
+  window the pulse holds 0.23%, 3.0% and 7.6% of its energy ($D_3$), the same in
+  every case; $D_1$ and $D_2$ are under *The warning thresholds*.
   - *The term does what it was added for.* At 60 fs it takes the difference over
     the band from 11 to 12% down to 0.10 to 0.47%, in all six cases, and at 40 fs
     from 36 to 39% down to 0.4 to 2.9%.
-  - *The term has almost no ultraviolet content.* In the ultraviolet band it is at
-    most 0.12% of the reference's source at 60 fs and 0.43% at 30 fs, and the
-    ultraviolet figures with and without it differ by at most 0.06 points. Every
-    ultraviolet figure above is a property of the window and holds for the held
-    source as well.
+  - *On this pulse the term has almost no ultraviolet content.* In the
+    ultraviolet band it is at most 0.12% of the reference's source at 60 fs and
+    0.43% at 30 fs, and the ultraviolet figures with and without it differ by at
+    most 0.06 points. Every ultraviolet figure above is a property of the window
+    and holds for the held source as well. This belongs to a drive with no
+    ultraviolet of its own: the term is the escaped norm times the field after the
+    window, and on the stored helium planes, whose fields carry ultraviolet, it
+    does change that band (*Between windows*).
   - *What a short window loses in the ultraviolet is emission after the peak.* For
-    argon, and for haCC(1) at 40 fs, the reference's own current under the shorter
-    window's gate gives most of the ultraviolet figure (1.9% against the 2.24% of
+    argon, and for haCC(1) at 40 fs, the reference's own remainder under the shorter
+    window's gate (formed here without the collar, so an approximation of a few
+    per cent) gives most of the ultraviolet figure (1.9% against the 2.24% of
     argon at $2\times10^{14}$ and 60 fs; for the 40 fs windows 12.2% against 10.5%
     for argon at $1\times10^{14}$, and 4.9% against 7.9% and 10.2% against 11.4%
-    for haCC(1)), and 65 to 93% of the difference's energy lies 10 to 35 fs after
-    the peak, where the atom still emits and the gate has closed. No term of this
+    for haCC(1)), and more than 85% of that difference's ultraviolet energy lies 10
+    to 35 fs after the peak, where the atom still emits and the gate has closed. No term of this
     kind restores it; a longer window does.
   - *At the higher helium intensities the calls themselves depend on the window.*
     For haCC(1) at $6\times10^{14}$ W/cm² and 60 fs the gate gives 0.21% of the
@@ -1009,10 +1026,15 @@ host module, so every phase covers both.
     window there, and the 60 fs figure does not depend on which is taken. At
     $4\times10^{14}$ the same comparison between 60 and 90 fs gives 0.36%, and
     for argon 0.19% and 0.57%. What makes these ultraviolet currents depend on
-    where the window starts is not established. It is a property of each
-    configuration at that intensity, with or without the term, and for haCC(1)
-    it appears one step in intensity below the failure reported under *Found on
-    the way*.
+    where the window starts is not established
+    ([#1030](https://github.com/LupoLab/solprop/issues/1030)). It is a property of
+    each configuration at that intensity, with or without the term, and for
+    haCC(1) it appears one step in intensity below the failure reported under
+    *Found on the way*. A candidate, which the review of this entry proposed: the
+    window switches the field on over its 5 fs taper, where a 60 fs window on
+    this pulse starts at 14% of the envelope's peak, and that may leave bound
+    coherences that ring in the ultraviolet. Two calls with a 12 fs taper were
+    started to test it and are not in this entry.
 - **Between windows (stored fields).** Each cell as above.
 
   | Field | Reference | 60 fs held | 60 fs continued | 40 fs held | 40 fs continued |
@@ -1027,16 +1049,38 @@ host module, so every phase covers both.
   | helium haCC(1), SEP 20's ultraviolet plane | 100 fs | 1.51% / 0.36% | **0.069% / 0.14%** | 9.4% / 0.45% | 0.11% / 0.17% |
 
   The escaped norms at the window's end are $7.3\times10^{-4}$,
-  $1.4\times10^{-4}$, $4.5\times10^{-6}$ and $5\times10^{-9}$ on the four argon
-  nodes, and $8.4\times10^{-3}$ and $4.7\times10^{-3}$ on the helium planes. The
+  $1.4\times10^{-4}$ and $4.5\times10^{-6}$ on the first three argon nodes, and
+  $8.4\times10^{-3}$ and $4.7\times10^{-3}$ on the helium planes. On the fourth
+  argon node it is 4 to $7\times10^{-9}$, the size of the provider's drift
+  (below), so that node holds no measurable escaped norm either. The
   fifth and sixth argon nodes hold no escaped norm, so the term does nothing
   there, and were first refused by the binding (*The binding's allowance*, below);
   their rows were measured with the allowance raised in the measuring script,
   before the constant was changed. The hold's 1.28% and
-  1.51% on the helium planes are SEP 20's 1.23% and 1.44% again, measured here
-  through the embedding described under *Deviations*. On these fields, which a 40 fs window holds better than it holds
-  the 25 fs test pulse, a 40 fs window with the term is within the 40 fs
-  tolerances of the reference check.
+  1.51% on the helium planes are close to SEP 20's 1.23% and 1.44%, measured here
+  through the embedding described under *Deviations*.
+  - *Above 900 nm* (reported, not gated). Argon on axis: 24.1% held and 1.5%
+    continued at 60 fs, 26.5% and 2.2% at 40 fs; on the second node 9.2% and
+    0.5%, 10.2% and 1.3%; on the others 0.2 to 0.6% either way. Helium: 3.6% and
+    4.7% held and 0.16% and 0.10% continued at 60 fs; 24% and 25% held and 0.29%
+    and 0.20% continued at 40 fs.
+  - *Over all six argon nodes*, each counted once: 14.0% held and 0.69% continued
+    over the band at 60 fs, 15.7% and 1.04% at 40 fs; 1.6% and 2.4% in the
+    ultraviolet with or without the term; 22% and 1.4%, and 24% and 2.0%, above
+    900 nm.
+  - *On the helium planes the term improves the ultraviolet as well:* from 0.40%
+    and 0.36% to 0.14% at 60 fs. Their fields carry ultraviolet after the window,
+    and the term is 0.2 to 0.3% of the source in that band.
+  - *The field after the window* ($D_3$): the argon plane holds 6.2% of its
+    energy after a 60 fs window, 7.6% after a 40 fs one and 5.5% after the 80 fs
+    reference itself, against 0.23% and 3.0% for the test pulse. So neither argon
+    window holds this field, the reference included, and the comparison shows
+    agreement between windows and nothing more, as section 7.3 says. The helium
+    planes hold $3\times10^{-5}$ to $3\times10^{-4}$. $D_2$ is 0.17 and 0.22 for
+    argon and 0.01 and 0.10 for helium.
+  - *The 40 fs windows have no criterion here.* Section 7.3 reports them. Beside
+    the 40 fs tolerances of the reference check (1.5% and 3%) they would lie
+    within them on every row, which is given for comparison and decides nothing.
 - **The assumptions, in the time domain** (60, 40 and 30 fs windows, over the
   six cases of the reference check):
   - *A1.* The reference's norm at its end over its norm at the shorter window's
@@ -1048,70 +1092,101 @@ host module, so every phase covers both.
   - *The best coefficient over $n(t_w)$.* The scale of the term that reproduces
     the reference best in 400 nm to the band's long edge: 1.003 to 1.038, 0.991 to
     1.044 and 0.968 to 1.072. At 60 fs the term at $n(t_w)$ is therefore 0.3 to
-    3.8% short, which is A2 and the loosely bound electrons together (section 4.4
-    estimated 4 to 6%). With that scale the 60 fs difference over the band would
+    3.8% short. Section 7.3 reads this as A2 and the loosely bound electrons
+    together (section 4.4 estimated 4 to 6%). That is an inference: with the
+    atom's own remainder as the gated quantity, the reference also holds the
+    bound response to the field between the two windows' ends (A3), which
+    projects on the term with the opposite sign and is not separated here. With that scale the 60 fs difference over the band would
     be 0.05 to 0.36%.
 - **The coefficient (Q1): the recommended definition stands.** With the norm
   beyond the closure sphere at the window's last sample the 60 fs window meets the
-  band tolerance in all six cases, and the three cases that miss the ultraviolet
-  tolerance cannot be changed by any coefficient. The fit of section 4.4 (the
+  band tolerance in all six cases, and no coefficient changes the three cases
+  that miss the ultraviolet tolerance: with the scale of the term that is best
+  for the ultraviolet band they stay at 2.24%, 2.61% and 11.3%. The fit of section 4.4 (the
   third definition) was evaluated on the same calls: over $n(t_w)$ it is 0.977 to
   1.033 at 60 fs, 0.87 to 0.98 at 40 fs and 0.68 to 0.83 at 30 fs, where its span
   reaches the ionising part of the pulse. Used as the coefficient it gives 0.06 to
   0.43% over the band at 60 fs (better than $n(t_w)$ in five cases and worse for
   haCC(1) at $4\times10^{14}$, 0.33% against 0.10%) and 1.5 to 6.1% at 40 fs
   (worse in all six). The
-  second definition, the norm beyond the box radius, was not evaluated: the binding
-  returns one norm per call, and for the single-active-electron model the two
-  definitions are the same sphere.
-- **The warning thresholds (Q4).** Among the windows of section 7.3 that met the
-  tolerances written for their duration, the largest $D_1$ is 0.0338 (argon, the
-  40 fs window on the second node of the stored plane) and the largest $D_2$ is
-  0.241 (the 60 fs window on the 25 fs pulse). The limits are those values rounded
-  up: `CONTINUATION_NORM_RISE_LIMIT = 0.035` and
-  `CONTINUATION_LATE_FIELD_LIMIT = 0.25`. A node is judged when its $n(t_w)$ is at
-  least a thousandth of the evaluation's largest (`CONTINUATION_NODE_SHARE`), and
-  each diagnostic warns once per run.
+  second definition, the norm beyond the box radius, was not evaluated. The
+  provider's full output reports it, but the replay ran through the binding with
+  compact outputs, which return one norm per call. For the
+  single-active-electron model the two definitions are the same sphere.
+- **The warning thresholds (Q4).** Q4's rule is the largest value among the
+  windows of section 7.3 that met their criterion. Those windows are the 60 fs
+  windows of the reference check at the lower intensities and the 60 fs windows
+  on the stored fields. Among them the largest $D_1$ is 0.0079 (the
+  single-active-electron model at $4\times10^{14}$ W/cm²) and the largest $D_2$
+  is 0.241 (the 60 fs window on the 25 fs pulse). The limits are those values
+  rounded up: `CONTINUATION_NORM_RISE_LIMIT = 0.008` and
+  `CONTINUATION_LATE_FIELD_LIMIT = 0.25`.
+  - *The 40 fs windows on the stored fields do not count.* They have no criterion
+    in section 7.3. An earlier form of this entry counted them, which gave a
+    $D_1$ limit of 0.035, and the review of this entry objected (Part III). With
+    the literal reading a 40 fs window on the stored argon plane is warned of
+    ($D_1$ of 0.016, 0.034 and 0.016 on its first three nodes), in line with Q6,
+    by which 40 fs is not an accepted window on this evidence. The 40 fs windows
+    on the helium planes are not ($D_1$ at most 0.005, $D_2$ 0.10). Counting them
+    is the maintainer's to rule (*Open questions*).
+  - *Which nodes are judged* (a choice of this phase; section 5 says only that a
+    run warns). A node is judged when its $n(t_w)$ is at least a thousandth of
+    the evaluation's largest (`CONTINUATION_NODE_SHARE`) and at least
+    $10^{-5}$ (`CONTINUATION_NORM_FLOOR`, a hundred times the allowance on the
+    norm). Below that floor a norm may be the provider's drift: $D_1$ was
+    $-0.027$ on the fourth argon node, which holds $7\times10^{-9}$.
+  - *How often.* Each diagnostic warns once per binding, so a run can warn twice,
+    where section 5 says "a run warns once", and a resumed run warns again. The
+    first evaluation over each limit is recorded under `continuation.flags` of
+    the execution metadata, which Part I did not specify. The warning is raised
+    after the evaluation is archived.
   - *The windows that did not meet their criterion, and what the warning says of
     them.* The 40 fs windows on the 25 fs pulse (six cases, band 0.4 to 2.9%,
     ultraviolet 2.7 to 14.7%) have $D_2=0.57$ and warn; the 30 fs windows have
-    0.77. Their $D_1$ is $-4.5\times10^{-3}$ to $3\times10^{-4}$ for argon and
-    haCC(1), which does not tell them from the windows that passed, and 0.021 and
-    0.042 for the single-active-electron model. $D_1$ therefore finds only that
-    model's short windows (0.094 and 0.126 at 30 fs), as section 4.5 expected of
-    its large sphere, and for the closure-sphere models it scatters by a few
-    $10^{-3}$ of either sign. The three 60 fs windows that miss the ultraviolet
+    0.78. On that pulse $D_1$ of the 40 fs windows is $-4.5\times10^{-3}$ to
+    $3\times10^{-4}$ for argon and haCC(1), which does not tell them from the
+    windows that passed, and 0.021 and 0.042 for the single-active-electron
+    model, which it does. At 30 fs it is 0.006 to 0.017 for argon and haCC(1)
+    (0.070 for the haCC(1) call at $8\times10^{14}$ that completed) and 0.094
+    and 0.126 for the single-active-electron model, as section 4.5 expected of
+    its large sphere. The three 60 fs windows that miss the ultraviolet
     tolerance (argon at $2\times10^{14}$, haCC(1) at $6\times10^{14}$, the
     single-active-electron model at $8\times10^{14}$) have $D_2=0.24$ and raise
     no warning: what they miss is not the term's, and neither diagnostic measures
     it.
   - *The alias diagnostic* is at most $2.1\times10^{-6}$ of the term for argon
-    (refinement 1), $1.7\times10^{-8}$ for haCC(1) (refinement 8) and
-    $6\times10^{-9}$ for the single-active-electron model (refinement 32), so it
+    (refinement 1) on every call whose node holds an escaped norm, and up to
+    $1.2\times10^{-5}$ of a term that is itself nothing on the nodes that hold
+    none. It is $1.7\times10^{-8}$ for haCC(1) (refinement 8) and
+    $6\times10^{-9}$ for the single-active-electron model (refinement 32). It
     gets no threshold.
 - **The binding's allowance on the norm is corrected.** Phase 1 admitted a norm
   within $10^{-9}$ of $[0,1]$, set from the rounding seen at the first sample. On
   the fifth and sixth nodes of the stored argon plane the binding refused the
   call: the provider's norm reached $-3.4\times10^{-9}$ there. The norm inside the
   closure sphere of the argon preset grows during the march, about as the square
-  of the time ($2.4\times10^{-10}$ after 20 fs, $8.8\times10^{-10}$ after 40 fs,
+  of the time ($2.4\times10^{-10}$ after 20 fs, $8.6\times10^{-10}$ after 40 fs,
   $2.2\times10^{-9}$ after 60 fs and $3.4\times10^{-9}$ after 80 fs on the sixth
   node), and a node that never ionises shows it undisguised. At the end of a
   60 fs window it is $1.8\times10^{-9}$, so the default window was refused as
   well. The growth needs no field: a call with a pulse of $10^{6}$ W/cm², whose
-  field is four orders below that node's, ends an 80 fs window at
+  peak field is 660 times below that node's, ends an 80 fs window at
   $-4.0\times10^{-9}$, and the first 15 fs of every call with a weak early field
   show the same $-1\times10^{-10}$. Nor does it depend on the sphere: the weak
   row of SEP 56's check 12 ends a 40 fs record at $-4.4\times10^{-10}$ for closure
   spheres of 16, 24 and 32 bohr alike, so it is the model's whole norm that
   grows. Its cause is the provider's to find (its issue 90). On the helium
-  models the same figure is at most $2.4\times10^{-13}$. A continued six-node
-  run on this plane would have been refused at its first call.
-  `ESCAPED_NORM_ROUNDING` is now $10^{-7}$: twenty-five times the largest
-  measured figure and three orders below the norms the term is used with. A norm of that size is harmless to the source: the term
-  is linear in it, and the nodes it appears on carry less than $10^{-5}$ of the
-  on-axis term. The per-node ratios are `None` where the norm is not positive,
-  and the warning does not judge such a node.
+  models the same figure is at most $2.9\times10^{-13}$. A continued six-node
+  run on this plane would have been refused at its first call. The allowance,
+  now `ESCAPED_NORM_ALLOWANCE`, is $10^{-7}$: twenty-five times the largest
+  measured figure and three orders below the norms the term is used with. It
+  is provisional, and returns towards the helium figure when the provider's
+  growth is removed (*Handoff*). A norm of that size is harmless to the source:
+  the assembly is linear in the norm and takes either sign, the nodes it appears
+  on carry $10^{-6}$ of the on-axis term, and at the 90 fs limit of the argon
+  march the drift extrapolates to $5\times10^{-9}$. The per-node ratios are
+  `None` where the norm is not positive, and no node below the floor above is
+  judged.
 - **Criteria** (section 7.3, as written):
   - *60 fs against the reference.* Met by argon at $1\times10^{14}$, haCC(1) at
     $4\times10^{14}$ and the single-active-electron model at $4\times10^{14}$ W/cm².
@@ -1130,8 +1205,7 @@ host module, so every phase covers both.
     otherwise in Phase 3. Two things bear on that ruling. Every 60 fs failure is in
     the ultraviolet, where the continued and the held source are the same source;
     and by Q6 a 40 fs window is not an accepted window for any model on this
-    evidence, although on the stored fields it agrees with the longer window and
-    raises no warning.
+    evidence, although on the stored fields it agrees with the longer window.
 - **Deviations from the proposal:**
   - *The helium comparison between windows is a substitute.* Section 7.3 asks for
     60 fs against 100 fs on SEP 20's two L5 planes. A continued 100 fs window is
@@ -1141,18 +1215,16 @@ host module, so every phase covers both.
     spectra, ramped to zero over 1 fs at their two ends and set at the centre of a
     150 fs lattice with the same sample spacing, where the 100 fs window is
     admitted.
-  - *The 40 fs tolerances are applied to the stored fields.* Section 7.3 says only
-    that the 40 fs window is reported for the stored argon plane. Its figures are
-    scored here against the 40 fs tolerances of the reference check, and those
-    windows count among the ones that set the thresholds. Without them the
-    largest $D_1$ of a window that met its criterion is 0.0079, and that limit
-    would warn of every 40 fs window on the stored plane.
   - *One Kerr policy and one node.* Every model was run with `tdse_native`, so the
     gated quantity is the atom's own remainder $J-j_1$ and no optmat term enters
-    the comparison; argon's two production policies differ from it in terms that
-    the window does not touch. Each call has one node, so the figures "over all
-    nodes" of section 7.3 do not exist; the stored argon plane was run node by
-    node instead.
+    the comparison. Argon's two production policies gate another remainder (the
+    cubic replacement gates $J-j_1-j_3$), and the term under them was not
+    measured. Each call has one node. The stored argon plane was run node by
+    node, and its figure over all nodes is formed from those six calls; the
+    reference check has one node by construction.
+  - *The warning's node rule, its floor, its frequency and its record* are choices
+    of this phase (*The warning thresholds*).
+  - *The measuring script is not public* (*How the replay was run*).
   - *The models' numerics.* Argon and haCC(1) use the provider's presets, as
     section 7.3 says, with the response lattice refined once and eightfold. The
     single-active-electron configuration is the guide's research configuration,
@@ -1182,26 +1254,66 @@ host module, so every phase covers both.
     of the smallest test basis) the provider's norm falls below zero, by up to
     $8\times10^{-6}$, as the field polarises the ground state. The binding refuses
     it, as section 5 says. On the presets' spheres (16 bohr) the helium norm is
-    never below $-2.4\times10^{-13}$, and the argon norm drifts as described
+    never below $-2.9\times10^{-13}$, and the argon norm drifts as described
     under *The binding's allowance*.
   - A coupled-channel helium result depends on the provider's thread count at
-    $10^{-10}$, so the installed test compares at one thread count.
-  - For argon and haCC(1), preparing the binding takes three to five times as
-    long as the atomic call it prepares, and grows with the window (argon: 12 to
+    $10^{-10}$, so the installed test compares at one thread count. The provider
+    knows it (its issues 40 and 59).
+  - For argon and haCC(1), preparing the binding takes three to six times as
+    long as the atomic call it prepares, and grows with the window (argon: 9 to
     35 minutes for 30 to 90 fs on the 12 cores above). It is paid once per run.
+    Recorded in [#247](https://github.com/LupoLab/solprop/issues/247).
+  - The ultraviolet current's dependence on where the window starts, above:
+    [#1030](https://github.com/LupoLab/solprop/issues/1030).
 - **Verification:**
   - The replay and the stored-field comparisons above: run, on the hardware named.
     Every number in the tables was recomputed on a laptop from the stored currents
-    by the same script.
+    by the same script, and again by the reviewer of this entry.
   - The default-lane tests of the files this phase touches: run on an Apple
     M-series laptop on both backends. The installed-provider test: run on the AMD
     node above with the provider at `302e6de`. The whole suite and its coverage:
     left to CI.
+  - The installed-provider test was last run before the review's changes to it
+    (one assertion removed) and to the allowance's name; it is not rerun.
   - *Not verified in this phase:* a propagated result (section 7.4, Phase 3); any
     field other than the 25 fs pulse and the two stored planes; the term under
-    argon's two production Kerr policies with a real provider; and the second
+    argon's two production Kerr policies with a real provider; the warning on a
+    real run; and the second
     intensity of section 7.3 for haCC(1) ($8\times10^{14}$ W/cm²), nor a window
     longer than 90 fs for haCC(1) at $6\times10^{14}$.
+- **Decisions:**
+  - Q1: the recommended coefficient, by Part I's rule (it meets the band tolerance
+    at 60 fs, so no other definition is needed).
+  - Q4: the two limits, by the literal rule.
+  - Not decided here: the default of each model (Q2), which Phase 3 sets and
+    which now needs the maintainer's ruling.
+- **Sources checked:** none in this phase.
+- **Cost:** 10 files. Counted over the phase's commits, so a line rewritten
+  twice counts twice: 189 lines added and 36 removed under `src`, 437 and 33
+  under `tests`, 98 and 35 in the guide and the changelog fragment. The atomic
+  calls ran on shared machines at no charge.
+- **Open questions:**
+  1. *The default of each model* (the maintainer; Phase 3). By section 7.3's rule
+     none passes. Every 60 fs miss is in the ultraviolet, where on the test pulse
+     the continued and the held source are the same.
+  2. *Whether the 40 fs windows on the stored fields count for the $D_1$ limit*
+     (the maintainer). Counting them gives 0.035 and no warning for a 40 fs
+     window on the stored argon plane; not counting them gives the 0.008 of this
+     entry.
+  3. *What makes the ultraviolet current depend on where the window starts*
+     ([#1030](https://github.com/LupoLab/solprop/issues/1030); the implementer,
+     with the provider for haCC(1)).
+  4. *Whether the measuring script goes into the public tree, and where* (the
+     maintainer). The tree has no place for a research script today.
+  5. *The term under argon's production Kerr policies* (Phase 3's propagated
+     checks).
+- **Handoff:** Phase 3 starts from an opt-in term with a warning. It needs the
+  ruling of question 1 before it sets a default. The allowance on the norm is
+  provisional: when the provider's issue 90 is closed it goes back towards the
+  helium figure, and `CONTINUATION_NORM_FLOOR` follows it. The haCC(1) preset
+  does not complete a 25 fs pulse at $8\times10^{14}$ W/cm² (the provider's
+  issue 89), which limits the propagated helium check of section 7.4 to fields
+  it completes.
 
 ## Part III — History
 
@@ -1226,6 +1338,9 @@ host module, so every phase covers both.
 - 2026-12-16: Phase 2 implemented (Part II): the provider's norm, the replay of
   section 7.3 and the warning. The criteria of section 7.3 are not all met, and
   the default of each model waits for the maintainer's ruling in Phase 3.
+- 2026-12-16: Independent AI review of Phase 2 by Opus 5.5 (P2-R1 to P2-R15,
+  below) and the implementing agent's response. Not yet reviewed by the
+  maintainer.
 
 ### AI review — 2026-12-15
 
@@ -1426,3 +1541,116 @@ By the implementing agent (Fable 5.2). Every point is taken; none changes Part I
   denominator.
 - **I15.** Recorded as a deviation. Not timed in this phase; assigned to Phase 3's
   benchmark.
+
+### AI review — 2026-12-16 — Opus 5.5 (Phase 2)
+
+Reviewer: Opus 5.5 (AI), a separate agent in a clean context that took no part in
+the work. It read Part I, the Phase 2 entry, the phase's four commits, the guide,
+the changelog fragment, the contributor rules and SEP 0. It ran no test, as
+instructed. On copies of the stored currents it reran the measuring script's
+report for every case and made checks of its own. It changed nothing.
+
+What it reproduced: every cell of both tables; the figures above 900 nm, the
+escaped norms and the term's shares; A1, the taper's effect, the best scale and
+the fitted coefficient with their band figures; the $D_1$ and $D_2$ behind both
+thresholds, and those quoted for the windows that failed; the differences inside
+shared plateaus; and the drift of the argon norm. It found every verdict of
+*Criteria* right by section 7.3 as written, nothing failing reported as passing,
+and no private detail in the record, the pages or the commit messages. Its points,
+condensed:
+
+- **P2-R1 (blocking).** The $D_1$ limit of 0.035 rested on the 40 fs windows of the
+  stored argon plane, which section 7.3 reports without a criterion. Q4's rule
+  gives 0.008. With 0.035 a 40 fs window on that plane raised no warning, against
+  the entry's own verdict under Q6.
+- **P2-R2 (should fix).** The warning judged nodes whose norm is the provider's
+  drift whenever the evaluation's largest norm is small. An absolute floor was
+  recommended, with tests.
+- **P2-R3 (should fix).** "The term does not change the ultraviolet" holds for a
+  drive with no ultraviolet. On the stored helium planes the term moves that band
+  from 0.40% and 0.36% to 0.14%.
+- **P2-R4 (should fix).** The guide's "a window that holds the pulse is short
+  enough" was unsupported: the stored argon field holds 5.5% of its energy after
+  the 80 fs reference itself, and agreement between two such windows is not
+  sufficiency.
+- **P2-R5 (should fix).** The docstrings of the two limits contradicted the data
+  (the scatter of $D_1$, which windows had more, and why the 40 fs windows fail).
+- **P2-R6 (should fix).** "Argon's two production policies differ in terms that the
+  window does not touch" is unverified: the cubic replacement gates $J-j_1-j_3$.
+- **P2-R7 (should fix).** The report lacked its commits, cost, decisions, sources,
+  open questions and handoff, and did not declare the node-share rule, the
+  warning's frequency or the metadata record as choices.
+- **P2-R8 (should fix).** Missing from what section 7.3 asks: $D_3$ per window, the
+  held 30 fs figures, the figures above 900 nm for the stored fields, and the
+  figures over all nodes for the stored argon plane.
+- **P2-R9 (should fix).** The measurements cannot be remade from the public tree:
+  the script is not in it.
+- **P2-R10 (should fix).** Three findings had no issue (the ultraviolet's
+  dependence on where the window starts, the thread-count dependence, the cost of
+  preparing the binding), and `ESCAPED_NORM_ROUNDING` now admits a drift, not
+  rounding. It found $10^{-7}$ safe for the source.
+- **P2-R11 (minor).** Figures it could not reproduce: the drift after 40 fs
+  ($8.6\times10^{-10}$, not 8.8), "four orders" for a field 660 times weaker, the
+  helium norm's minimum ($2.9\times10^{-13}$), the fourth node's norm, the alias
+  diagnostic on nodes without a norm, the preparation times and their ratio, "SEP
+  20's figures again" for figures 4 to 5% higher, and the share of the gate's
+  difference after the peak, whose definition was not stated.
+- **P2-R12 (minor).** The warning was raised before the evaluation was archived,
+  and "once per run" resets on a resume.
+- **P2-R13 (minor).** Three weak tests: one asserted only silence, one had a
+  comment that did not describe its line, and the installed test's range
+  assertion repeated the binding's own refusal. Its argon case still uses a 2 bohr
+  sphere.
+- **P2-R14 (minor).** The second coefficient of Q1 could have been evaluated from
+  the provider's full output. The conclusion holds: the scale that is best for the
+  ultraviolet leaves the three misses unchanged.
+- **P2-R15 (minor).** The best scale also contains the bound response between the
+  windows' ends, so reading it as A2 is an inference. A candidate for the
+  ultraviolet's dependence on the window's start: the field switched on over the
+  5 fs taper.
+
+### Response to review — 2026-12-16 (Phase 2)
+
+By the implementing agent (Fable 5.2).
+
+- **P2-R1. Accepted.** The limit is 0.008, by Q4's rule as written, and the 40 fs
+  windows of the stored fields no longer count. The entry says so in the
+  thresholds themselves, and whether to count them is an open question for the
+  maintainer.
+- **P2-R2. Accepted.** `CONTINUATION_NORM_FLOOR`, a hundred times the allowance,
+  with tests of a norm at the drift of either sign and of the floor itself.
+- **P2-R3. Accepted.** The entry, the guide and the changelog scope the statement
+  to a drive without ultraviolet, and give the helium planes' figure.
+- **P2-R4. Accepted.** The guide's bullet is rewritten as agreement between
+  windows, with the energy the argon field holds after its reference.
+- **P2-R5. Accepted.** Both docstrings are rewritten from the data.
+- **P2-R6. Accepted.** The entry says the term under those policies was not
+  measured.
+- **P2-R7. Accepted.** The entry has its commits, cost, decisions, sources, open
+  questions and handoff, and declares the three choices.
+- **P2-R8. Accepted.** All four are in the entry. The figure over all nodes counts
+  each node once: section 7.3 names no weighting.
+- **P2-R9. Accepted in part.** The entry says plainly that the script and the
+  stored fields are not public, names the public interfaces the script uses, and
+  asks the maintainer whether and where a public copy belongs. No script was
+  added: the tree has no place for one, and choosing it is his.
+- **P2-R10. Accepted.** The ultraviolet's dependence is
+  [#1030](https://github.com/LupoLab/solprop/issues/1030); the cost of preparing
+  the binding is recorded in [#247](https://github.com/LupoLab/solprop/issues/247);
+  the thread-count dependence was already the provider's (its issues 40 and 59).
+  The constant is `ESCAPED_NORM_ALLOWANCE`, documented as provisional, and the
+  handoff names what lowers it.
+- **P2-R11. Accepted.** Each figure is corrected or its definition stated. The
+  gate figure for the single-active-electron model stays at 0.29%: it is the
+  reference's remainder under the 60 fs gate without the collar, which the entry
+  now says, and the reviewer's 0.08% came from another approximation.
+- **P2-R12. Accepted.** The warning is raised after the archive is finished, and
+  the docstring and the guide say that a resumed run warns again.
+- **P2-R13. Accepted, with one limit.** The three tests are fixed. The argon case
+  of the installed test keeps its small basis: a physical sphere for argon needs
+  the preset's box and minutes per call, and the replay exercised that sphere.
+- **P2-R14. Accepted.** The entry says why the second definition was not
+  evaluated and gives the reviewer's check.
+- **P2-R15. Accepted.** The entry marks the reading of the best scale as an
+  inference and names the candidate. Two calls with a 12 fs taper were started to
+  test it; their result is not in this entry.

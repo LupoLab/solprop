@@ -24,7 +24,7 @@ import sys
 import pytest
 from tests.driver.test_tdse_hacc_installed import _environment, _provider_installed
 
-from solprop.driver.tdse import ESCAPE_RADIUS_TOLERANCE, ESCAPED_NORM_ROUNDING
+from solprop.driver.tdse import ESCAPE_RADIUS_TOLERANCE
 
 pytestmark = pytest.mark.medium
 
@@ -145,8 +145,6 @@ def test_installed_provider_s_escaped_norm_reaches_a_continued_source_unchanged(
         # bits.
         assert record["same"] and record["current"]
         assert record["outside"] == 0.0
-        low, high = record["range"]
-        assert -ESCAPED_NORM_ROUNDING <= low <= high <= 1 + ESCAPED_NORM_ROUNDING
         # The stronger row frees more of the atom than the row at half its field.
         assert record["last"][0] > record["last"][1] > 0
         assert record["radius"] == pytest.approx(

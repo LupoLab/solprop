@@ -297,8 +297,9 @@ def test_a_provider_whose_records_lack_the_norm_is_refused_when_prepared(
     assert fake.calls == []
     # The held source asks for no norm and is prepared with the same provider.
     _bind(_descriptor(preset_basis(1), "none")).close()
-    # Record types that declare the norm are admitted, and so are the fake's own,
-    # which are no dataclasses: their records are read to find out.
+    # With both record types declaring the norm the run is prepared. (The fake's own
+    # types are no dataclasses, and every other test of this file prepares with
+    # them: their records are read to find out.)
     monkeypatch.setattr(FakeHacc, lacking, _Since)
     _bind(_descriptor(preset_basis(1))).close()
 
@@ -541,11 +542,12 @@ def test_a_node_that_carries_none_of_the_term_is_not_judged(fake):
     quiet = 0.5 * tdse.CONTINUATION_LATE_FIELD_LIMIT
     # The second node's norm rose wholly in the taper and its field stays on, but it
     # holds less than the judged share of the first node's norm.
-    below = 0.5 * tdse.CONTINUATION_NODE_SHARE * 1e-3
-    fake.norm = _rising(descriptor, [0.0, 1.0], [1e-3, below])
+    below = 0.5 * tdse.CONTINUATION_NODE_SHARE * 0.1
+    assert below > tdse.CONTINUATION_NORM_FLOOR
+    fake.norm = _rising(descriptor, [0.0, 1.0], [0.1, below])
     _quiet(binding, _late(descriptor, [quiet, 1.0]))
     # At twice the share it is judged.
-    fake.norm = _rising(descriptor, [0.0, 1.0], [1e-3, 4 * below])
+    fake.norm = _rising(descriptor, [0.0, 1.0], [0.1, 4 * below])
     with pytest.warns(TDSEContinuationWarning) as caught:
         _evaluate(binding, 2 * _late(descriptor, [quiet, 1.0]))
     assert len(caught) == 2
@@ -561,13 +563,41 @@ def test_an_atom_that_frees_nothing_is_not_judged(fake):
     binding.close()
 
 
+@pytest.mark.parametrize("size", [-3.4e-9, 7e-9])
+def test_a_norm_at_the_provider_s_drift_is_not_judged(fake, size):
+    # The argon preset's norm drifts by a few 1e-9 of either sign where nothing is
+    # freed (SEP 60, Phase 2). Such a node has no escaped electrons to judge, even
+    # when it holds the evaluation's largest norm.
+    descriptor = _descriptor(preset_basis(1))
+    fake.norm = _rising(descriptor, [1.0, 1.0], [size, 0.5 * size])
+    binding = _bind(descriptor, n_nodes=2)
+    _quiet(binding, _late(descriptor, [1.0, 1.0]))
+    assert _flags(binding) == {}
+    binding.close()
+
+
+def test_the_absolute_floor_is_where_a_node_starts_to_be_judged(fake):
+    descriptor = _descriptor(preset_basis(1))
+    quiet = 0.5 * tdse.CONTINUATION_LATE_FIELD_LIMIT
+    binding = _bind(descriptor, n_nodes=1)
+    fake.norm = _rising(descriptor, [1.0], [0.5 * tdse.CONTINUATION_NORM_FLOOR])
+    _quiet(binding, _late(descriptor, [quiet]))
+    fake.norm = _rising(descriptor, [1.0], [2 * tdse.CONTINUATION_NORM_FLOOR])
+    with pytest.warns(TDSEContinuationWarning, match="still ionising"):
+        _evaluate(binding, 2 * _late(descriptor, [quiet]))
+    binding.close()
+
+
 def test_a_node_with_no_field_on_the_plateau_has_no_late_field_ratio(fake):
     descriptor = _descriptor(preset_basis(1))
     fake.norm = _rising(descriptor, [0.0])
     binding = _bind(descriptor, n_nodes=1)
     fields = np.zeros((1, _N))
     fields[0, _plateau_end(descriptor) + 1 :] = 1.0
-    _quiet(binding, fields)
+    result = _quiet(binding, fields)
+    record = continuation_node_record(fields, result.escaped_norm, descriptor)
+    assert record["late_field_peak"] == [None]
+    assert _flags(binding) == {}
     binding.close()
 
 

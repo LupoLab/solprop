@@ -195,10 +195,11 @@ trailing taper, when the electrons were still leaving; `late_field_peak`, the la
 field after the plateau over the largest on it; and `late_field_energy`, the share of
 the field's energy after the window. A large value of any of the three says that the
 window ends too early for the term to be trusted. The first evaluation in which
-`late_field_peak` exceeds 0.25, or `norm_rise` 0.035, on a node that holds at least a
-thousandth of the evaluation's largest escaped norm raises a `TDSEContinuationWarning`
-and is recorded under `continuation.flags` of the run's execution metadata. Each
-warns once per run, and the remedy for both is a longer window.
+`late_field_peak` exceeds 0.25, or `norm_rise` 0.008, on a node that holds at least a
+thousandth of the evaluation's largest escaped norm, and at least $10^{-5}$, raises a
+`TDSEContinuationWarning` and is recorded under `continuation.flags` of the run's
+execution metadata. Each warns once per run (again after a resume), and the remedy
+for both is a longer window.
 
 The term has been checked against atomic calculations on single calls, not yet in a
 propagation. A 25 fs pulse at 800 nm was driven through windows of 30 to 90 fs, with
@@ -219,31 +220,37 @@ over its ultraviolet band (125 to 200 nm for argon, 90 to 200 nm for haCC, 120 t
 
 Three things follow for choosing a window.
 
-- The term repairs the infrared and nothing else. Over the band it brings a 60 fs
-  window within half a per cent of the 90 fs one, where the held source is 11 to 12%
-  away. It has almost no content below 200 nm, so the ultraviolet figure is the same
-  with and without it.
+- On this pulse the term repairs the infrared and nothing else. Over the band it
+  brings a 60 fs window within half a per cent of the 90 fs one, where the held
+  source is 11 to 12% away. The term is the escaped norm times the field after the
+  window, and this pulse has no ultraviolet of its own, so the term has almost no
+  content below 200 nm and the ultraviolet figure is the same with and without it.
 - The ultraviolet figure is the window's own. The atom goes on emitting ultraviolet
   for tens of femtoseconds after the pulse's peak, and a window that has closed by
-  then drops it: that is the 8 to 15% of the 40 fs windows above, and the 2.2% of
+  then drops it: that is the 3 to 15% of the 40 fs windows above, and the 2.2% of
   argon at $2\times10^{14}$ W/cm² and 60 fs. Only a longer window recovers it. These
   40 fs windows end inside the pulse (`late_field_peak` 0.57), and the warning says
   so.
-- A window that holds the pulse is short enough. On fields taken from propagations,
-  which are shorter than this test pulse (an argon plane with `late_field_peak` 0.17
-  and 0.22 at 60 and 40 fs, two helium planes with 0.01 and 0.1), a continued 60 fs
-  window differs from an 80 or 100 fs one by 0.07 to 0.76% over the band and 0.08
-  to 1.6% in the ultraviolet, and a continued 40 fs window by 0.11 to 1.2% and 0.11
-  to 2.5%. The held source differs by up to 16% and 18% there.
+- On fields taken from propagations the windows agree with each other. An argon
+  plane and two helium planes were run with windows of 40, 60 and 80 or 100 fs. A
+  continued 60 fs window differs from the longest by 0.07 to 0.76% over the band and
+  0.08 to 1.6% in the ultraviolet, and a continued 40 fs window by 0.11 to 1.2% and
+  0.11 to 2.5%, where the held source differs by up to 16% and 18%. This is
+  agreement between windows and not a check against a reference: the argon field
+  still holds 5.5% of its energy after the 80 fs window. The helium fields carry
+  ultraviolet after the window, and there the term improves that band too (0.4% to
+  0.14% at 60 fs). The 40 fs window on the argon plane raises the `norm_rise`
+  warning (0.016 to 0.034).
 
 The two helium models at their higher intensity are a separate case: the ultraviolet
 current depends on where the window starts, with the same field inside both windows.
-For the SAE configuration at $8\times10^{14}$ W/cm² it differs by 11% between 60 and
+For the SAE configuration at $8\times10^{14}$ W/cm² it differs by 12% between 60 and
 90 fs and still by 2% between 90 and 120 fs. For haCC(1) at $6\times10^{14}$ W/cm² it
 differs by 1.4% at 120 to 200 nm and 3.6% at 90 to 120 nm between 60 and 90 fs, where
 at $4\times10^{14}$ it differs by 0.02%. That holds with and without the term, and
-its cause is not established. At $8\times10^{14}$ W/cm² the haCC(1) preset does not
-complete this pulse (see the limitations).
+its cause is not established
+([#1030](https://github.com/LupoLab/solprop/issues/1030)). At $8\times10^{14}$ W/cm²
+the haCC(1) preset does not complete this pulse (see the limitations).
 
 ### The weak-field consistency check
 
@@ -933,8 +940,8 @@ against an exact solution.
   record's history sensitivity is larger (above). The
   [continued source](#continuing-the-freed-electron-current) restores the infrared
   part of this loss: on single calls, for those two planes, it leaves 0.07 and
-  0.08% over the band and 0.10 and 0.16% above 900 nm. It is opt-in and has not yet
-  been checked in a propagation.
+  0.08% over the band, 0.10 and 0.16% above 900 nm and 0.14% at 90 to 200 nm. It is
+  opt-in and has not yet been checked in a propagation.
 - **A long pulse at the helium presets' highest intensity.** With a 25 fs pulse at
   800 nm and $8\times10^{14}$ W/cm² the haCC(1) preset's atomic call fails for 60 and
   90 fs windows: the provider reports that the norm inside its box has grown past

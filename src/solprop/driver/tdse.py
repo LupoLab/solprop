@@ -98,8 +98,9 @@ from solprop.translate.tdse_source import continuation_node_record
 __all__ = [
     "CONTINUATION_LATE_FIELD_LIMIT",
     "CONTINUATION_NODE_SHARE",
+    "CONTINUATION_NORM_FLOOR",
     "CONTINUATION_NORM_RISE_LIMIT",
-    "ESCAPED_NORM_ROUNDING",
+    "ESCAPED_NORM_ALLOWANCE",
     "ESCAPE_RADIUS_TOLERANCE",
     "DiagnosticSession",
     "HaccPreset",
@@ -118,7 +119,7 @@ _HaccVariant = Literal["standard", "fast"]
 # The adapter module the worker runs (SEP 49 section 6.5).
 _ADAPTER = "solprop.driver._pyroraptor"
 
-ESCAPED_NORM_ROUNDING = 1e-7
+ESCAPED_NORM_ALLOWANCE = 1e-7
 """How far a provider's escaped norm may lie outside ``[0, 1]`` (SEP 60 section 5).
 
 The norm is the initial norm less the norm inside a sphere, so it is negative
@@ -129,18 +130,24 @@ Phase 2). On the helium models it stays within a few times ``1e-13``. This
 allowance is twenty-five times the argon figure and three orders below the escaped
 norms a continued source is used with. Each of today's models has one active
 electron, so the norm's upper limit is one.
+
+It is provisional: it admits a defect of the provider (the growth is reported to
+it) and not rounding, and it goes back towards the helium figure when the growth
+is removed.
 """
 
-CONTINUATION_NORM_RISE_LIMIT = 0.035
+CONTINUATION_NORM_RISE_LIMIT = 0.008
 """Largest unwarned ``D_1`` of a continued source (SEP 60, Q4).
 
 ``D_1`` is the share of the escaped norm at the window's last sample that arrived
 through the trailing taper. The limit is the largest value among the windows of the
-SEP's replay that met their criterion, 0.0338 (argon, a 40 fs window on a stored
-field), rounded up. Among the windows that did not, only the single-active-electron
-model's had more (0.042 to 0.13). For argon and haCC(1) this diagnostic scatters by
-a few thousandths of either sign, and it is the field's diagnostic that finds a
-window too short for them.
+SEP's replay that met a criterion written for them, 0.0079 (the
+single-active-electron model, a 60 fs window on a 25 fs pulse), rounded up. On
+that pulse the diagnostic finds only that model's short windows (0.021 to 0.13
+at 40 and 30 fs): for argon and haCC(1) it stays within 0.005 of zero down to a
+40 fs window, and it is the field's diagnostic that finds theirs. On a stored
+argon field, whose 40 fs window has no criterion in the SEP, it is 0.016 to
+0.034, so that window is warned of.
 """
 
 CONTINUATION_LATE_FIELD_LIMIT = 0.25
@@ -148,8 +155,8 @@ CONTINUATION_LATE_FIELD_LIMIT = 0.25
 
 ``D_2`` is the largest field after the window's plateau over the largest on it. The
 limit is the largest value among the windows of the SEP's replay that met their
-criterion, 0.241 (a 60 fs window on a 25 fs pulse), rounded up. The windows that
-failed for the infrared they dropped had 0.57 and more.
+criterion, 0.241 (a 60 fs window on a 25 fs pulse), rounded up. The 40 and 30 fs
+windows on that pulse, none of which met theirs, had 0.57 and 0.78.
 """
 
 CONTINUATION_NODE_SHARE = 1e-3
@@ -158,6 +165,15 @@ CONTINUATION_NODE_SHARE = 1e-3
 The term is linear in the norm a node holds at the window's end, so a node with a
 thousandth of the largest carries a thousandth of the term per atom, and its ``D_1``
 is a ratio of two small differences.
+"""
+
+CONTINUATION_NORM_FLOOR = 100 * ESCAPED_NORM_ALLOWANCE
+"""The ``n(t_w)`` below which no node is judged, whatever its share.
+
+A norm near :data:`ESCAPED_NORM_ALLOWANCE` may be the provider's drift and not
+freed electrons, and ``D_1`` of such a node is a ratio of noise: -0.03 was
+measured on an argon node holding ``7e-9``. A hundred times the allowance keeps
+that noise below a hundredth of ``D_1``.
 """
 
 ESCAPE_RADIUS_TOLERANCE = 1e-9
@@ -1629,7 +1645,7 @@ class _ProviderBinding:
         radius, which must be the one the basis implies
         (:attr:`solprop.nonlinear.tdse.TDSEGasResponse.escape_radius`). The array is
         returned unchanged; values within
-        :data:`ESCAPED_NORM_ROUNDING` outside ``[0, 1]`` are admitted and not
+        :data:`ESCAPED_NORM_ALLOWANCE` outside ``[0, 1]`` are admitted and not
         clipped, because the term is linear in them.
 
         - Returns: the norm on the retained samples, or None for a held source.
@@ -1658,10 +1674,10 @@ class _ProviderBinding:
         ):
             raise BackendError("TDSE escaped norm is malformed or non-finite")
         low, high = float(np.min(norm)), float(np.max(norm))
-        if low < -ESCAPED_NORM_ROUNDING or high > 1 + ESCAPED_NORM_ROUNDING:
+        if low < -ESCAPED_NORM_ALLOWANCE or high > 1 + ESCAPED_NORM_ALLOWANCE:
             raise BackendError(
                 f"TDSE escaped norm spans [{low:.6g}, {high:.6g}], outside [0, 1] by "
-                f"more than {ESCAPED_NORM_ROUNDING:g}"
+                f"more than {ESCAPED_NORM_ALLOWANCE:g}"
             )
         expected = self._descriptor.response.escape_radius
         if (
@@ -1862,8 +1878,6 @@ class _ProviderBinding:
         self._cached_fields = np.array(fields, dtype=np.float64, order="C", copy=True)
         self._cached_fields.setflags(write=False)
         continuation = self._continuation_record(fields, result)
-        if continuation is not None:
-            self._flag_continuation(continuation, z)
         if archive is not None and evaluation is not None:
             try:
                 archive.finish_evaluation(
@@ -1872,6 +1886,9 @@ class _ProviderBinding:
             except TDSEArchiveError:
                 self._budget.release_reservation()
                 raise
+        if continuation is not None:
+            # After the archive: a warning raised as an error leaves a whole record.
+            self._flag_continuation(continuation, z)
         return result
 
     # -- archive -------------------------------------------------------------------
@@ -2337,14 +2354,14 @@ class _ProviderBinding:
 
         SEP 60 (Q4): ``D_1`` and ``D_2`` of the nodes that carry the term, those
         whose ``n(t_w)`` is at least :data:`CONTINUATION_NODE_SHARE` of the
-        evaluation's largest, against :data:`CONTINUATION_NORM_RISE_LIMIT` and
-        :data:`CONTINUATION_LATE_FIELD_LIMIT`. The first evaluation to exceed a
-        limit is recorded in the metadata and warned of; later ones are not.
+        evaluation's largest and at least :data:`CONTINUATION_NORM_FLOOR`, against
+        :data:`CONTINUATION_NORM_RISE_LIMIT` and
+        :data:`CONTINUATION_LATE_FIELD_LIMIT`. The first evaluation of this binding
+        to exceed a limit is recorded in the metadata and warned of; later ones are
+        not. A resumed run has a new binding and warns again.
         """
         norms = cast("list[float]", record["norm_at_window_end"])
-        floor = CONTINUATION_NODE_SHARE * max(norms)
-        if floor <= 0:
-            return
+        floor = max(CONTINUATION_NODE_SHARE * max(norms), CONTINUATION_NORM_FLOOR)
         checks = (
             (
                 "norm_rise",
