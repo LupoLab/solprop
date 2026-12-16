@@ -916,11 +916,12 @@ host module, so every phase covers both.
 
 - **Scope:** phase 2 of §11, 2026-12-16. Implemented by Claude Fable 5.2 for
   John Travers on the same branch, which now also holds SEP 56's Phase 3, in
-  commits `4f289353`, `2358e3c4`, `39d79277`, `8c9dac7e` and the commit that
-  answers the review of this entry (Part III). The
-  criteria of section 7.3 are not all met. *Criteria* below says which, and by how
-  much. The default of each model is Phase 3's to set (Q2), and it needs the
-  maintainer's ruling there because a criterion failed.
+  commits `4f289353`, `2358e3c4`, `39d79277` and `8c9dac7e`, `00df97cf` (the
+  answer to the review of this entry, Part III), `016df24e` and the commit that
+  records the maintainer's rulings. The
+  criteria of section 7.3 are not all met. *Criteria* below says which, by how
+  much, and how the maintainer ruled on them. The default of each model is
+  Phase 3's to set (Q2).
 - **Delivered:**
   - The precondition. The provider returns the escaped norm and its radius with
     its compact records from the merge of its pull request 87 (15 December 2026;
@@ -957,14 +958,19 @@ host module, so every phase covers both.
   collared source spectrum, and the reference is the longest window with the term.
   The provider is its main branch at `302e6de`. The reference check ran on 12 cores
   of two Intel Xeon Gold 6240, the stored fields on 16 cores of an AMD EPYC 7763
-  node. The measuring script is not in the public tree, and neither are the
-  stored fields. It uses only public interfaces: `Simulation.from_capillary` with
-  one radial node, `solprop.driver.tdse.prepare_binding`, the binding's
-  `evaluate`, and `atomic_sources`, `project_atomic_sources`,
-  `atomic_edge_source` and `atomic_continuation_source` of
-  `solprop.backends.tdse_source`. The reference check can be remade from this
-  entry, since its field is analytic. Whether a public copy belongs in the tree,
-  and where, is an open question below.
+  node. The measuring script uses only public interfaces:
+  `Simulation.from_capillary` with one radial node,
+  `solprop.driver.tdse.prepare_binding`, the binding's `evaluate`, and
+  `atomic_sources`, `project_atomic_sources`, `atomic_edge_source` and
+  `atomic_continuation_source` of `solprop.backends.tdse_source`. By the
+  maintainer's ruling of 16 December 2026 its part for the reference check, whose
+  field is analytic, is in the tree as `scripts/research/sep60_window_replay.py`:
+  on the stored currents of three cases its report equals the measuring script's
+  figure for figure, and run with an installed provider on the
+  single-active-electron case at $4\times10^{14}$ W/cm² it gives that case's
+  figures again (at 60 fs, 0.469% and 0.356% with the term, 12.391% and 0.358%
+  under the hold). The stored fields are not public, and neither is the part
+  that embeds them.
 - **Against the reference** (a 25 fs pulse at 800 nm, windows against 90 fs; each
   cell is the difference over the active band / over the ultraviolet band):
 
@@ -1212,6 +1218,18 @@ host module, so every phase covers both.
     the ultraviolet, where the continued and the held source are the same source;
     and by Q6 a 40 fs window is not an accepted window for any model on this
     evidence, although on the stored fields it agrees with the longer window.
+  - *The maintainer's rulings on these criteria* (16 December 2026, with the
+    figures above before him; section 7.3 records such a departure as his
+    ruling). The band criterion decides a model's default, and the ultraviolet
+    figures are reported beside it as the window's limit
+    ([#1030](https://github.com/LupoLab/solprop/issues/1030)): on the test pulse
+    they are the same with the term and without it. All three models meet the
+    band tolerance at 60 fs at both intensities, so each may take the continued
+    source as its default once its propagated check of section 7.4 passes; the
+    default itself is still set in Phase 3. The 40 fs windows on the stored
+    fields do not count for the $D_1$ limit, which stays at 0.008: a 40 fs window
+    can be used and is warned of where its diagnostics exceed the limits, and it
+    is not an accepted window on this evidence.
 - **Deviations from the proposal:**
   - *The helium comparison between windows is a substitute.* Section 7.3 asks for
     60 fs against 100 fs on SEP 20's two L5 planes. A continued 100 fs window is
@@ -1230,7 +1248,8 @@ host module, so every phase covers both.
     reference check has one node by construction.
   - *The warning's node rule, its floor, its frequency and its record* are choices
     of this phase (*The warning thresholds*).
-  - *The measuring script is not public* (*How the replay was run*).
+  - *Only the reference check's part of the measuring script is public* (*How the
+    replay was run*).
   - *The models' numerics.* Argon and haCC(1) use the provider's presets, as
     section 7.3 says, with the response lattice refined once and eightfold. The
     single-active-electron configuration is the guide's research configuration,
@@ -1259,7 +1278,8 @@ host module, so every phase covers both.
   - On a haCC basis whose closure sphere lies inside the atom (the 2 bohr sphere
     of the smallest test basis) the provider's norm falls below zero, by up to
     $8\times10^{-6}$, as the field polarises the ground state. The binding refuses
-    it, as section 5 says. On the presets' spheres (16 bohr) the helium norm is
+    it, as section 5 says. On the presets' spheres (16 bohr for haCC(1), 12 bohr
+    for argon) the helium norm is
     never below $-2.9\times10^{-13}$, and the argon norm drifts as described
     under *The binding's allowance*.
   - A coupled-channel helium result depends on the provider's thread count at
@@ -1291,35 +1311,63 @@ host module, so every phase covers both.
   - Q1: the recommended coefficient, by Part I's rule (it meets the band tolerance
     at 60 fs, so no other definition is needed).
   - Q4: the two limits, by the literal rule.
-  - Not decided here: the default of each model (Q2), which Phase 3 sets and
-    which now needs the maintainer's ruling.
+  - By the maintainer, 16 December 2026: the band criterion decides a model's
+    default; the $D_1$ limit stays at 0.008; and the reference check's part of
+    the measuring script goes into the tree (*Criteria* and *How the replay was
+    run*).
+  - Not decided here: the default of each model (Q2), which Phase 3 sets after
+    the propagated checks.
 - **Sources checked:** none in this phase.
-- **Cost:** 10 files. Counted over the phase's commits, so a line rewritten
+- **Cost:** 11 files. Counted over the phase's commits, so a line rewritten
   twice counts twice: 189 lines added and 36 removed under `src`, 437 and 33
-  under `tests`, 98 and 35 in the guide and the changelog fragment. The atomic
-  calls ran on shared machines at no charge.
+  under `tests`, 98 and 35 in the guide and the changelog fragment, and the
+  research script of 578 lines. The atomic calls ran on shared machines at no
+  charge.
 - **Open questions:**
-  1. *The default of each model* (the maintainer; Phase 3). By section 7.3's rule
-     none passes. Every 60 fs miss is in the ultraviolet, where on the test pulse
-     the continued and the held source are the same.
-  2. *Whether the 40 fs windows on the stored fields count for the $D_1$ limit*
-     (the maintainer). Counting them gives 0.035 and no warning for a 40 fs
-     window on the stored argon plane; not counting them gives the 0.008 of this
-     entry.
+  1. *The default of each model.* Ruled on 16 December 2026: the band criterion
+     decides it (*Criteria*). What is left is the propagated check of each model
+     (Phase 3).
+  2. *Whether the 40 fs windows on the stored fields count for the $D_1$ limit.*
+     Ruled on 16 December 2026: they do not, and the limit stays at 0.008.
   3. *What makes the ultraviolet current depend on where the window starts*
      ([#1030](https://github.com/LupoLab/solprop/issues/1030); the implementer,
      with the provider for haCC(1)).
-  4. *Whether the measuring script goes into the public tree, and where* (the
-     maintainer). The tree has no place for a research script today.
+  4. *Whether the measuring script goes into the public tree, and where.* Ruled
+     on 16 December 2026: the reference check's part does, under
+     `scripts/research/`.
   5. *The term under argon's production Kerr policies* (Phase 3's propagated
      checks).
-- **Handoff:** Phase 3 starts from an opt-in term with a warning. It needs the
-  ruling of question 1 before it sets a default. The allowance on the norm is
+- **Handoff:** Phase 3 starts from an opt-in term with a warning, and from the
+  ruling that the band criterion decides each model's default once its
+  propagated check passes. The allowance on the norm is
   provisional: when the provider's issue 90 is closed it goes back towards the
   helium figure, and `CONTINUATION_NORM_FLOOR` follows it. The haCC(1) preset
   does not complete a 25 fs pulse at $8\times10^{14}$ W/cm² (the provider's
   issue 89), which limits the propagated helium check of section 7.4 to fields
   it completes.
+
+### Phase 3 — Propagation and the default (argon runs set, no result yet)
+
+- **Scope:** phase 3 of §11, from 2026-12-16. Implemented by Claude Fable 5.2 for
+  John Travers, who authorised the argon runs that day. This entry is written
+  before any of them has produced a number.
+- **The argon runs** are those of SEP 56's Phase 4, whose record lists them with
+  their segment, versions and hardware: windows of 40, 60 and 80 fs with the term
+  off and on, and the 60 fs run with the term at half the controller's tolerance
+  ($5\times10^{-4}$). They are scored as section 7.4 says: the relative
+  difference of the exit spectra over the band, over 125 to 200 nm and above
+  900 nm; for 60 fs against 80 fs, in each band, the sensitivity with the term
+  must not be above its value without by more than the noise floor. The 40 fs
+  runs and the source work of SEP 56's check 7, with the term off and on, are
+  reported.
+- **Deviations:** section 7.4 has the noise floor measured first. It is run beside
+  the others, 75 hours each, and all were fixed before any result. It is one
+  pair, at 60 fs with the term.
+- **Not yet done:** every result. The propagated checks for helium (SEP 26's L6
+  segment) and for the single-active-electron model (its control segment) are
+  not started: their cost on the hardware at hand has not been measured, and
+  starting them is the maintainer's decision. The benchmark of section 7.5, each
+  model's default and the manual follow the results.
 
 ## Part III — History
 
@@ -1347,6 +1395,14 @@ host module, so every phase covers both.
 - 2026-12-16: Independent AI review of Phase 2 by Opus 5.5 (P2-R1 to P2-R15,
   below) and the implementing agent's response. Not yet reviewed by the
   maintainer.
+- 2026-12-16: The maintainer ruled on the three questions that Phase 2 left him
+  (Part II, *Criteria* and *Open questions*): the band criterion decides a
+  model's default, with the ultraviolet figures reported beside it; the 40 fs
+  windows on stored fields do not count for the norm-rise limit, which stays at
+  0.008; and the reference check's part of the measuring script goes into the
+  tree. He has not yet reviewed the implementation.
+- 2026-12-16: The maintainer authorised the propagated argon runs. They were
+  fixed before any produced a number (Part II, Phase 3, and SEP 56's Phase 4).
 
 ### AI review — 2026-12-15
 
@@ -1639,7 +1695,8 @@ By the implementing agent (Fable 5.2).
 - **P2-R9. Accepted in part.** The entry says plainly that the script and the
   stored fields are not public, names the public interfaces the script uses, and
   asks the maintainer whether and where a public copy belongs. No script was
-  added: the tree has no place for one, and choosing it is his.
+  added with this response: the tree had no place for one, and choosing it was
+  his. He ruled the same day, and the reference check's part was added then.
 - **P2-R10. Accepted.** The ultraviolet's dependence is
   [#1030](https://github.com/LupoLab/solprop/issues/1030); the cost of preparing
   the binding is recorded in [#247](https://github.com/LupoLab/solprop/issues/247);
