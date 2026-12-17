@@ -529,13 +529,15 @@ and a 64 × 64 Cartesian plane, under `RungeKutta()` (a pair) and
 plane at every step; with every crystal statistic as well), and the line's default case
 on an envelope grid for `numpy_ref` alone. A host build of e48dfb41 on a node with two
 AMD EPYC 7513 CPUs (2026-12-17; GCC 14.4, FFTW and OpenBLAS with OpenMP, SLEEF at AVX2;
-Python 3.14.9). **The node was shared, not exclusive:** the job held 8 cores in two
-memory domains, the threads confined to them and not bound, while other users' jobs held
-52 to 56 of the other 56 cores. One thorough calibration (it kept the built-in rules),
-then three interleaved rounds of the set, three repeats a case; a drift row timed five
-times spanned 6.9 %, and a case's round medians spread by 0.1 to 28.9 %. Read the
-absolute times as indicative and the ratios within the job as the result. Medians of
-the three round medians, seconds:
+Python 3.14.9). **The node was shared, not exclusive**, which departs from [a quiet
+machine](#benchmark-reporting): the job held 8 cores in two memory domains, the threads
+confined to them and not bound, while other users' jobs held 52 to 56 of the other 56
+cores. One thorough calibration ran first and kept the built-in rules; three interleaved
+rounds of the set followed, three repeats a case. A drift row timed five times spanned
+6.9 % (one 8-thread row, not a noise floor), and a case's round medians spread by 0.1 to
+28.9 %. Read the absolute times as indicative and the ratios within the job as the
+result; the 8-thread times are the ones the neighbours affect most. Medians of the three
+round medians, seconds:
 
 | Case | Line, 1 thread | Line, 8 threads | Cartesian, 1 thread | Cartesian, 8 threads |
 |---|---:|---:|---:|---:|
@@ -548,20 +550,24 @@ the three round medians, seconds:
 | all, a pair | 25.3 | 5.15 | 194 | 40.0 |
 | all, low-storage | 21.3 | 4.75 | 148 | 31.7 |
 
-- 8 threads ran 4.2 to 5.1 times faster than one on the line and 4.7 to 5.4 times on the
-  Cartesian plane. The low-storage march took 0.47 to 0.92 of a pair's time, rising from
-  bare to all; that is cost at ten fixed steps, not at equal accuracy. Each variant cost
-  more than the one before it in every round.
+- 8 threads on these 8 cores (two 4-core domains) ran 4.2 to 5.1 times faster than one
+  on the line and 4.7 to 5.4 times on the Cartesian plane, an indicative speed-up. The
+  low-storage march took 0.47 to 0.92 of a pair's time, rising from bare to all; that is
+  cost at ten fixed steps, not at equal accuracy. Each variant cost more than the one
+  before it in every round.
 - `numpy_ref` at the same width took 6.7 to 11.7 times native's time on the eight bare
   and default cases; the envelope case took 33.1 s.
 - The node chunk on the Cartesian bare case under a pair at 8 threads: 512 nodes took
   0.925 of the automatic chunk's (2048) time and 4096 nodes 0.964 (medians over rounds),
-  each faster in every round but neither beyond 5 % plus the drift row's span, so the
-  automatic chunk stays. The crystal's tables were 5.8 to 7.9 % of the memory held.
+  each faster in every round. 512 meets the plan's gain of more than 5 %, fixed before
+  timing; neither is beyond 5 % plus the drift row's span, a threshold chosen after
+  timing for the shared node, so the automatic chunk stays. The crystal's tables were
+  5.8 to 7.9 % of the memory held.
 - The vectorised propagators of a pair's stage were declined by the
   [aggregate rule](#benchmark-rules) on an exclusive node of the same model (2026-12-16;
-  8 threads): per-case ratios 0.913 to 1.016, geometric mean 0.953, conservative
-  geometric mean 1.066, A/A spread 0.973 to 1.015.
+  baseline c8741286; 8 threads): per-case ratios 0.913 to 1.016, geometric mean 0.953,
+  conservative geometric mean 1.066, A/A spread 0.973 to 1.015. The standard calibration
+  was inconclusive in both arms, so both ran on the built-in rules.
 
 The full record is in SEP 8's Part II.
 

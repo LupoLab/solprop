@@ -10083,29 +10083,31 @@ comparison; the last record says what it leaves out. Outstanding:
 - counting in the memory bound the terms it leaves out, and a measurement of the
   host's memory on a device build (the last record's *Corrections after this part was
   first recorded*);
-- CI's run of the last commits, and the medium test tier's time with the new tests,
-  which has not been measured.
+- the medium test tier, which CI's report shows over its budget at the head (the last
+  record's *Corrections after this part was first recorded*, 2026-12-17).
 
 Taken in the closing phase (the last record's *Corrections after this part was first
 recorded*, 2026-12-17): the comparison that decides whether the vectorised propagators
 of the pair's stage are merged, on an exclusive node, which declined them; the CPU
 benchmark rows and the sweep of the node chunk, on a shared node, so that their
-absolute times are indicative; and CI's HIP compile of the last commits, which passed.
+absolute times are indicative; CI's HIP compile of the last commits, which passed; and
+CI's run of the head, which passed, with the medium tier's time measured.
 
 Dense output on the route, and with it the absorbed-energy account at an interpolated
 plane, goes to an issue (decided on 2026-12-14, in the fourth part); the route refuses
 dense output on every backend.
 
 This opening was corrected on 2026-12-14, with the fourth part, and rewritten on
-2026-12-15, with the last, and its list of what is outstanding again that day with
-the last record's corrections. On 2026-12-17 the three measurements that waited for
-an exclusive node, which were its list's first item, and the HIP compile left that
-list for the paragraph after it. Until the rewriting it listed what was still to come: a resume on
-native with the account, the weighted controller, the low-storage march and the
-device qualification, which the last part built, and the phase-plane lattice, which
-was listed in error (Part I asks for none on this route, and no part builds one).
-Each earlier record stands as written, with what later parts changed under its
-*Corrections after this part was first recorded*.
+2026-12-15, with the last, and its list of what is outstanding again that day with the
+last record's corrections. On 2026-12-17 the three measurements that waited for an
+exclusive node, which were its list's first item, the HIP compile and CI's run of the
+head left that list for the paragraph after it, and the medium tier stayed in it as
+measured and over its budget. Until the rewriting it listed what was still to come: a
+resume on native with the account, the weighted controller, the low-storage march and
+the device qualification, which the last part built, and the phase-plane lattice, which
+was listed in error (Part I asks for none on this route, and no part builds one). Each
+earlier record stands as written, with what later parts changed under its *Corrections
+after this part was first recorded*.
 
 Envelope grids on native are deferred beyond this proposal (§11).
 
@@ -14642,9 +14644,12 @@ present text and what the code and the records now say.
     tier's budget is 3500 s, set with about 200 s to spare, and the tier has not been
     timed with them. CI's tier report shows the time and gates nothing. The budget
     may only go down (`docs/dev/testing.md`), so if the tier is over it the remedy
-    is to trim tests or move them to the slow tier.
+    is to trim tests or move them to the slow tier. (2026-12-17: timed by CI at
+    e48dfb41, 7752.4 s on the macOS arm64 lane against 3500 s, over it; runs of
+    branches without this route's tests were over it too: *Corrections after this
+    part was first recorded*.)
   - The slow lane at the head, and the one failure of the default lane traced
-    (*Counts and checks*).
+    (*Counts and checks*). (2026-12-17: both slow lanes passed at e48dfb41.)
   - Dense output on the route, with the account at an interpolated plane: an issue
     (decided on 2026-12-14).
   - An envelope grid on native: deferred beyond this proposal (§11).
@@ -14728,8 +14733,9 @@ present text and what the code and the records now say.
   - `AGENTS.md` says native implements every feature; on this route it runs no
     envelope grid.
 - **Not run:** Windows and aarch64 Linux CPU builds and a HIP build of these commits,
-  which run on CI; the slow lane. (2026-12-17: CI's HIP compile passed at e16fa44c and
-  e48dfb41.)
+  which run on CI; the slow lane. (2026-12-17: all passed at e48dfb41, the aarch64
+  Linux tests on a wheel in the wheels workflow; CI's HIP compile passed at e16fa44c as
+  well.)
 
 ##### What the parts before asked of this one
 
@@ -14759,6 +14765,8 @@ present text and what the code and the records now say.
 - The HIP compile's run and commit (departure 1). (2026-12-17: passed at e16fa44c and
   e48dfb41.)
 - CI's first run of these commits: the medium tier, the other platforms, the gate.
+  (2026-12-17: the run at e48dfb41 passed on every platform and the gate; the medium
+  tier is over its budget: *Corrections after this part was first recorded*.)
 - Counting in the memory bound the terms it still leaves out, and a measurement of
   the host's memory on a device build (*Corrections after this part was first
   recorded*).
@@ -14907,10 +14915,10 @@ of the cluster (*Not done and not covered*) were taken in the closing phase: the
 comparison that decides the vectorised propagators on 2026-12-16, on an exclusive node,
 and the CPU benchmark rows and the sweep of the node chunk on 2026-12-17, on a shared
 node, which departs from how the measurement was defined. The HIP compile of the last
-commits passed. Recorded by Claude (Opus 5.5), an AI, from the records of the runs;
+commits passed, and so did CI's run of the head, whose tier report shows the medium
+tier over its budget. Recorded by Claude (Opus 5.5), an AI, from the records of the runs;
 figures are rounded from them and not sharpened. No source changed, and Part I is not
-changed.
-The statements of the record that this changes are marked where they stand.
+changed. The statements of the record that this changes are marked where they stand.
 
 - **The HIP compile.** CI's job `device-compile (HIP, ROCm 7.2)` compiled the HIP
   configuration, tests included, at e16fa44c and at e48dfb41 and passed both times (CI
@@ -14919,6 +14927,21 @@ The statements of the record that this changes are marked where they stand.
   below were taken, adds one test file. This meets "a HIP compile of this part's
   commits" (*Not done and not covered*) and the paragraph above's "no HIP compile of
   these commits is recorded". It is still a compile on a runner with no device.
+- **CI at e48dfb41.** The run passed as a whole (CI run 49659316471): the coverage
+  lane and its report, the default tests on macOS arm64 and on Windows x86-64 and
+  arm64, both slow lanes (macOS arm64 and Ubuntu x86-64) and the tier report. The
+  wheels workflow of the same commit (CI run 49659316723) built a linux-aarch64 wheel
+  and ran the default tests on it: 26 819 passed, 60 skipped and 5 expected failures.
+- **The medium tier is over its budget.** CI's tier report gates nothing. On the macOS
+  arm64 lane, where the budget is judged (`docs/dev/testing.md`), it gives 7752.4 s
+  for 2675 medium tests at e48dfb41 against the ratchet's 3500 s, and 6812.9 s for the
+  same tests at e16fa44c; the Windows lanes gave 10 210.3 s (x86-64) and 6319.3 s
+  (arm64) at e48dfb41. Two runs of other branches the same night, which hold none of
+  this route's tests, gave 5045.4 and 5929.8 s for 1826 medium tests on the macOS
+  lane, so the ratchet is exceeded off this branch too. On these pairs of runs the
+  branch adds 849 medium tests and between about 900 and 2700 s. The budget may only
+  go down, so the remedy is to trim tests or move them to the slow tier (question 8);
+  this note does neither.
 - **The vectorised propagators of the pair's stage: measured and declined** (choice
   19). The comparison ran on an exclusive node of the cluster with two 32-core AMD EPYC
   7513 CPUs: the baseline at c8741286, the candidate the same commit with the change,
@@ -14930,7 +14953,8 @@ The statements of the record that this changes are marked where they stand.
   0.9529, where the rule asks for less than 0.95, and the geometric mean of the
   conservative ratios is 1.0660, where it asks for less than 1. Both conditions failed,
   so the change is recorded as measured and declined, and it is not on this branch. At
-  one thread, reported and not decisive: 0.958 and 0.969. The control's ratios ranged
+  one thread, reported and not decisive, the geometric mean of the ratios was 0.958 and
+  that of the conservative ratios 0.969. The control's ratios ranged
   from 0.973 to 1.015. The standard calibration was inconclusive in both arms (its A/A
   noise above its limit), so both arms ran on the built-in rules; they ran alike, and
   the verdict stands.
@@ -14946,16 +14970,18 @@ The statements of the record that this changes are marked where they stand.
     34), this job's threads included. The 8 threads were confined to the job's cores
     and not bound to them.
   - **Why it departs.** The measurement was defined for an exclusive node (*Not done
-    and not covered*). The exclusive job had waited in the queue since 2026-12-16 with
-    its start estimated days ahead; on 2026-12-17 Chris Brahms, the contributor
-    revising this SEP, decided to take the rows and the sweep on a shared node. The
-    exclusive job was withdrawn, unstarted, once they were in.
-  - **What protects them.** One thorough calibration at the start, which kept the
+    and not covered*), and `docs/dev/benchmarks.md` takes absolute numbers only on a
+    quiet machine, a dedicated workstation or an exclusively allocated node. An
+    exclusive node was not expected for days; on 2026-12-17 Chris Brahms, the
+    contributor revising this SEP, decided to take the rows and the sweep on a shared
+    node.
+  - **What protects them.** One thorough calibration ran at the start and kept the
     built-in rules (no candidate won every round); every timed part used it, and its
-    label was the same at the end. Three interleaved rounds of the full set, each
-    case three repeats after a warm-up, each round preceded by the sweep. A drift row,
-    the Cartesian bare case under a pair at 8 threads, timed five times: before the
-    first round, between the rounds, after the last and after the reference's rows.
+    label was the same at the end. The full set ran in three interleaved rounds, each
+    case three repeats after a warm-up, and the sweep ran before each round. A drift
+    row, the Cartesian bare case under a pair at 8 threads, was timed five times:
+    before the first round, between the rounds, after the last and after the
+    reference's rows.
     As for the A40 rows, a run is ten fixed steps over 0.1 mm, timed from the return
     of the load to the end of the run. Every repeat took ten accepted steps and none
     rejected, and no row's repeats differed in their results.
@@ -14965,7 +14991,9 @@ The statements of the record that this changes are marked where they stand.
     6.9 %, with no trend (−0.08 % an hour); it is one 8-thread row, not a noise floor
     for the others. The three round medians of a row spread by 0.1 to 28.9 % (largest
     over smallest). Ten of the 32 rows spread by more than the drift row, eight of them
-    at 8 threads; the one-thread Cartesian rows spread by at most 1.1 %.
+    at 8 threads; the one-thread Cartesian rows spread by at most 1.1 %. The 8-thread
+    times are the ones the neighbours affect most, so the speed-ups below are
+    indicative too.
   - On the four cases the exclusive comparison's control timed (at c8741286, on the
     built-in rules, its 8 threads free over 64 cores), this job's medians are 1.025 to
     1.040 of the control's at one thread and 1.013 to 1.163 at eight. The commits and
@@ -14978,27 +15006,27 @@ The statements of the record that this changes are marked where they stand.
   | Case | 1 thread, s | Spread | 8 threads, s | Spread | Speed-up |
   |---|---|---|---|---|---|
   | line, bare, a pair | 6.103 | 1.035 | 1.385 | 1.194 | 4.41 |
-  | line, bare, low-storage | 3.124 | 1.025 | 0.656 | 1.154 | 4.76 |
-  | line, default, a pair | 10.207 | 1.039 | 1.993 | 1.073 | 5.12 |
+  | line, bare, low-storage | 3.124 | 1.025 | 0.6558 | 1.154 | 4.76 |
+  | line, default, a pair | 10.21 | 1.039 | 1.993 | 1.073 | 5.12 |
   | line, default, low-storage | 6.483 | 1.042 | 1.346 | 1.084 | 4.82 |
-  | line, planes, a pair | 12.249 | 1.035 | 2.906 | 1.289 | 4.22 |
+  | line, planes, a pair | 12.25 | 1.035 | 2.906 | 1.289 | 4.22 |
   | line, planes, low-storage | 8.758 | 1.070 | 1.996 | 1.161 | 4.39 |
-  | line, all, a pair | 25.344 | 1.088 | 5.148 | 1.030 | 4.92 |
-  | line, all, low-storage | 21.330 | 1.064 | 4.749 | 1.008 | 4.49 |
-  | Cartesian, bare, a pair | 82.081 | 1.001 | 16.085 | 1.150 | 5.10 |
-  | Cartesian, bare, low-storage | 48.579 | 1.005 | 9.007 | 1.048 | 5.39 |
-  | Cartesian, default, a pair | 116.010 | 1.009 | 22.381 | 1.020 | 5.18 |
-  | Cartesian, default, low-storage | 70.612 | 1.007 | 13.312 | 1.041 | 5.30 |
-  | Cartesian, planes, a pair | 132.572 | 1.011 | 25.997 | 1.020 | 5.10 |
-  | Cartesian, planes, low-storage | 87.258 | 1.011 | 17.106 | 1.016 | 5.10 |
-  | Cartesian, all, a pair | 194.448 | 1.004 | 40.048 | 1.152 | 4.86 |
-  | Cartesian, all, low-storage | 148.398 | 1.007 | 31.696 | 1.062 | 4.68 |
+  | line, all, a pair | 25.34 | 1.088 | 5.148 | 1.030 | 4.92 |
+  | line, all, low-storage | 21.33 | 1.064 | 4.749 | 1.008 | 4.49 |
+  | Cartesian, bare, a pair | 82.08 | 1.001 | 16.09 | 1.150 | 5.10 |
+  | Cartesian, bare, low-storage | 48.58 | 1.005 | 9.007 | 1.048 | 5.39 |
+  | Cartesian, default, a pair | 116.0 | 1.009 | 22.38 | 1.020 | 5.18 |
+  | Cartesian, default, low-storage | 70.61 | 1.007 | 13.31 | 1.041 | 5.30 |
+  | Cartesian, planes, a pair | 132.6 | 1.011 | 26.00 | 1.020 | 5.10 |
+  | Cartesian, planes, low-storage | 87.26 | 1.011 | 17.11 | 1.016 | 5.10 |
+  | Cartesian, all, a pair | 194.4 | 1.004 | 40.05 | 1.152 | 4.86 |
+  | Cartesian, all, low-storage | 148.4 | 1.007 | 31.70 | 1.062 | 4.68 |
 
   - Eight threads on these 8 cores ran 4.2 to 5.1 times faster than one on the line
     and 4.7 to 5.4 times on the Cartesian grid.
-  - Construction and translation, outside the timed window: 3.4 to 3.6 s on the line
-    and 28.5 to 30.9 s on the Cartesian grid. Peak resident: 0.62 to 0.84 GiB on the
-    line and 3.42 to 5.15 GiB on the Cartesian grid.
+  - Construction and translation, outside the timed window, took 3.4 to 3.6 s on the
+    line and 28.5 to 30.9 s on the Cartesian grid. The peak resident memory was 0.62 to
+    0.84 GiB on the line and 3.42 to 5.15 GiB on the Cartesian grid.
   - What each variant adds to the one before it, in per cent of the one before, at one
     thread and at 8:
 
@@ -15023,13 +15051,13 @@ The statements of the record that this changes are marked where they stand.
   | Case | Reference, s | Native, s | Reference over native | Reference's peak resident, GiB |
   |---|---|---|---|---|
   | line, bare, a pair | 15.89 | 1.385 | 11.47 | 1.29 |
-  | line, bare, low-storage | 7.69 | 0.656 | 11.73 | 0.87 |
+  | line, bare, low-storage | 7.690 | 0.6558 | 11.73 | 0.87 |
   | line, default, a pair | 17.54 | 1.993 | 8.80 | 1.30 |
-  | line, default, low-storage | 9.74 | 1.346 | 7.24 | 0.84 |
-  | Cartesian, bare, a pair | 153.93 | 16.085 | 9.57 | 9.36 |
+  | line, default, low-storage | 9.745 | 1.346 | 7.24 | 0.84 |
+  | Cartesian, bare, a pair | 153.9 | 16.09 | 9.57 | 9.36 |
   | Cartesian, bare, low-storage | 73.23 | 9.007 | 8.13 | 5.11 |
-  | Cartesian, default, a pair | 170.65 | 22.381 | 7.63 | 8.44 |
-  | Cartesian, default, low-storage | 89.54 | 13.312 | 6.73 | 4.82 |
+  | Cartesian, default, a pair | 170.7 | 22.38 | 7.63 | 8.44 |
+  | Cartesian, default, low-storage | 89.54 | 13.31 | 6.73 | 4.82 |
   | line, default, a pair, envelope grid | 33.14 | — | — | 1.42 |
 
   The envelope row is the reference's alone (departure 3): native builds no envelope
@@ -15047,10 +15075,14 @@ The statements of the record that this changes are marked where they stand.
 
   - The automatic chunk's median is 0.997 of the benchmark row of the same case.
   - Both other chunks were faster in every round, 512 by 7.5 % and 4096 by 3.6 % at
-    the median ratio. Read against a gain of 5 % beyond the drift row's span, a ratio
-    below 0.881, neither is shown on this node. The chunk stays the reference's plan.
-    The smaller chunk also held 13.6 % less. Whether it is faster on an exclusive node
-    and on other grids is left for an issue.
+    the median ratio. The measurement's plan, fixed before the timing, asked for a
+    gain of more than 5 %; 512 meets that plainly (0.925). Adding the drift row's span
+    to the 5 % was chosen in the analysis, after the timing, because on a shared node
+    the drift row, the same case at the same width as the sweep, measures how far that
+    case moves between rounds. At that threshold, a ratio below 0.881, neither chunk is
+    shown on this node, and the chunk stays the reference's plan. The smaller chunk
+    also held 13.6 % less. Whether it is faster on an exclusive node and on other grids
+    is left for an issue, to be filed.
   - **The tables' share of held memory** (§11, Q8): the crystal's tables are
     201 572 360 B (192 MiB) at every chunk, 6.8 % of the ledger's total under the
     automatic chunk, 7.9 % at 512 and 5.8 % at 4096.
@@ -15458,8 +15490,10 @@ The statements of the record that this changes are marked where they stand.
   comparison that decides the vectorised propagators, on an exclusive node, declined
   them; the CPU benchmark rows and the sweep of the node chunk were taken on a shared
   node, so their absolute times are indicative; the chunk stays the reference's plan.
-  CI's HIP compile passed at e16fa44c and e48dfb41. The header and the statements the
-  note changes are marked. Part I is not changed. Recorded by Claude (Opus 5.5), an AI.
+  CI's HIP compile passed at e16fa44c and e48dfb41, and CI's run of e48dfb41 passed,
+  its tier report showing the medium tier over its budget. The header and the
+  statements the note changes are marked. Part I is not changed. Recorded by Claude
+  (Opus 5.5), an AI.
 
 ### AI review — 2026-12-01
 
