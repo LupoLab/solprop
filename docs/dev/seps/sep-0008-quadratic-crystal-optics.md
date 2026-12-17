@@ -14907,8 +14907,9 @@ of the cluster (*Not done and not covered*) were taken in the closing phase: the
 comparison that decides the vectorised propagators on 2026-12-16, on an exclusive node,
 and the CPU benchmark rows and the sweep of the node chunk on 2026-12-17, on a shared
 node, which departs from how the measurement was defined. The HIP compile of the last
-commits passed. Recorded by Opus 5.5 (AI) from the records of the runs; figures are
-rounded from them and not sharpened. No source changed, and Part I is not changed.
+commits passed. Recorded by Claude (Opus 5.5), an AI, from the records of the runs;
+figures are rounded from them and not sharpened. No source changed, and Part I is not
+changed.
 The statements of the record that this changes are marked where they stand.
 
 - **The HIP compile.** CI's job `device-compile (HIP, ROCm 7.2)` compiled the HIP
@@ -15458,7 +15459,7 @@ The statements of the record that this changes are marked where they stand.
   them; the CPU benchmark rows and the sweep of the node chunk were taken on a shared
   node, so their absolute times are indicative; the chunk stays the reference's plan.
   CI's HIP compile passed at e16fa44c and e48dfb41. The header and the statements the
-  note changes are marked. Part I is not changed. Recorded by Opus 5.5 (AI).
+  note changes are marked. Part I is not changed. Recorded by Claude (Opus 5.5), an AI.
 
 ### AI review — 2026-12-01
 
