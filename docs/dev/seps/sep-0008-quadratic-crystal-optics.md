@@ -15,7 +15,7 @@
 | **Requires** | SEP 3 (optmat materials and identities) |
 | **Supersedes** | — |
 | **Superseded-by** | — |
-| **Implementation** | Chris Brahms with Opus 5.5 and Fable 5.2 (AI), on `feature/sep-0008-quadratic-crystal-optics`, pull request [#1014](https://github.com/LupoLab/solprop/pull/1014); Phases 0 to 2 and the five parts of Phase 3 (native on field grids: the stage, the absorbers, the statistics with the monitor and the account, the remaining statistics with the default run and the memory check, and the low-storage march, the weighted controller, a resumed start and the CUDA device build, qualified on one NVIDIA A40; a HIP build is compile-checked only and refuses the route) reported in Part II; the three timings Phase 3 left waiting for an exclusive node were taken in the closing phase and are recorded in Part II (2026-12-17): the comparison that decides the vectorised propagators, on an exclusive node, declined them, and the CPU benchmark rows and the sweep of the node chunk were taken on a shared node; outstanding from Phase 3 are others its report lists; Phase 4 under way |
+| **Implementation** | Chris Brahms with Opus 5.5 and Fable 5.2 (AI), on `feature/sep-0008-quadratic-crystal-optics`, pull request [#1014](https://github.com/LupoLab/solprop/pull/1014); Phases 0 to 2 and the five parts of Phase 3 (native on field grids: the stage, the absorbers, the statistics with the monitor and the account, the remaining statistics with the default run and the memory check, and the low-storage march, the weighted controller, a resumed start and the CUDA device build, qualified on one NVIDIA A40; a HIP build is compile-checked only and refuses the route) reported in Part II; the three timings Phase 3 left waiting for an exclusive node were taken in Phase 4 (closure), which is under way, and are recorded in Part II (2026-12-17): the comparison that decides the vectorised propagators, on an exclusive node, declined them, and the CPU benchmark rows and the sweep of the node chunk were taken on a shared node; other items its report lists remain outstanding |
 | **Manual pages** | — |
 
 ## Part I — Proposal
@@ -10101,8 +10101,8 @@ This opening was corrected on 2026-12-14, with the fourth part, and rewritten on
 2026-12-15, with the last, and its list of what is outstanding again that day with the
 last record's corrections. On 2026-12-17 the three measurements that waited for an
 exclusive node, which were its list's first item, the HIP compile and CI's run of the
-head left that list for the paragraph after it, and the medium tier stayed in it as
-measured and over its budget. Until the rewriting it listed what was still to come: a
+head moved from that list to the paragraph after it, and the medium tier stayed in it
+as measured and over its budget. Until the rewriting it listed what was still to come: a
 resume on native with the account, the weighted controller, the low-storage march and
 the device qualification, which the last part built, and the phase-plane lattice, which
 was listed in error (Part I asks for none on this route, and no part builds one). Each

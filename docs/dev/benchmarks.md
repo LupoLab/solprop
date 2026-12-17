@@ -527,9 +527,9 @@ The `sep8` set: the crystal route over ten fixed steps of 10 µm on a line of 25
 and a 64 × 64 Cartesian plane, under `RungeKutta()` (a pair) and
 `LowStorageRungeKutta()`, each in four variants (bare; the driver's defaults; with a
 plane at every step; with every crystal statistic as well), and the line's default case
-on an envelope grid for `numpy_ref` alone. A host build of e48dfb41 on a node with two
-AMD EPYC 7513 CPUs (2026-12-17; GCC 14.4, FFTW and OpenBLAS with OpenMP, SLEEF at AVX2;
-Python 3.14.9). **The node was shared, not exclusive**, which departs from [a quiet
+on an envelope grid for `numpy_ref` alone. Timed on a host build of e48dfb41 on a node
+with two AMD EPYC 7513 CPUs (2026-12-17; GCC 14.4, FFTW and OpenBLAS with OpenMP, SLEEF
+at AVX2; Python 3.14.9). **The node was shared, not exclusive**, which departs from [a quiet
 machine](#benchmark-reporting): the job held 8 cores in two memory domains, the threads
 confined to them and not bound, while other users' jobs held 52 to 56 of the other 56
 cores. One thorough calibration ran first and kept the built-in rules; three interleaved
