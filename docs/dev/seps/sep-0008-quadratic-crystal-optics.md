@@ -15,7 +15,7 @@
 | **Requires** | SEP 3 (optmat materials and identities) |
 | **Supersedes** | — |
 | **Superseded-by** | — |
-| **Implementation** | Chris Brahms with Opus 5.5 and Fable 5.2 (AI), on `feature/sep-0008-quadratic-crystal-optics`, pull request [#1014](https://github.com/LupoLab/solprop/pull/1014); Phases 0 to 2 and the five parts of Phase 3 (native on field grids: the stage, the absorbers, the statistics with the monitor and the account, the remaining statistics with the default run and the memory check, and the low-storage march, the weighted controller, a resumed start and the CUDA device build, qualified on one NVIDIA A40; a HIP build is compile-checked only and refuses the route) reported in Part II; outstanding from Phase 3 are, among others its report lists, the CPU benchmark rows, the sweep of the node chunk and the comparison that decides the vectorised propagators; Phase 4 next |
+| **Implementation** | Chris Brahms with Opus 5.5 and Fable 5.2 (AI), on `feature/sep-0008-quadratic-crystal-optics`, pull request [#1014](https://github.com/LupoLab/solprop/pull/1014); Phases 0 to 2 and the five parts of Phase 3 (native on field grids: the stage, the absorbers, the statistics with the monitor and the account, the remaining statistics with the default run and the memory check, and the low-storage march, the weighted controller, a resumed start and the CUDA device build, qualified on one NVIDIA A40; a HIP build is compile-checked only and refuses the route) reported in Part II; the three timings Phase 3 left waiting for an exclusive node were taken in the closing phase and are recorded in Part II (2026-12-17): the comparison that decides the vectorised propagators, on an exclusive node, declined them, and the CPU benchmark rows and the sweep of the node chunk were taken on a shared node; outstanding from Phase 3 are others its report lists; Phase 4 under way |
 | **Manual pages** | — |
 
 ## Part I — Proposal
@@ -10078,17 +10078,19 @@ weighted controller and a resumed start, on a CPU build and on a CUDA device bui
 The device comparison was run on one NVIDIA A40 and is narrower than the CPU
 comparison; the last record says what it leaves out. Outstanding:
 
-- the CPU benchmark rows, the sweep of the node chunk, and the comparison that
-  decides whether the vectorised propagators of the pair's stage are merged: all
-  three wait for an exclusive node of the cluster, and the change they decide is not
-  on the branch;
 - a HIP build on a device: it is compile-checked only (decided on 2026-12-14), has
   never run on a device, and refuses the route by name;
-- counting in the memory bound the terms it leaves out, a measurement of the host's
-  memory on a device build, and a HIP compile of the last commits (the last record's
-  *Corrections after this part was first recorded*);
+- counting in the memory bound the terms it leaves out, and a measurement of the
+  host's memory on a device build (the last record's *Corrections after this part was
+  first recorded*);
 - CI's run of the last commits, and the medium test tier's time with the new tests,
   which has not been measured.
+
+Taken in the closing phase (the last record's *Corrections after this part was first
+recorded*, 2026-12-17): the comparison that decides whether the vectorised propagators
+of the pair's stage are merged, on an exclusive node, which declined them; the CPU
+benchmark rows and the sweep of the node chunk, on a shared node, so that their
+absolute times are indicative; and CI's HIP compile of the last commits, which passed.
 
 Dense output on the route, and with it the absorbed-energy account at an interpolated
 plane, goes to an issue (decided on 2026-12-14, in the fourth part); the route refuses
@@ -10096,7 +10098,9 @@ dense output on every backend.
 
 This opening was corrected on 2026-12-14, with the fourth part, and rewritten on
 2026-12-15, with the last, and its list of what is outstanding again that day with
-the last record's corrections. Until the rewriting it listed what was still to come: a resume on
+the last record's corrections. On 2026-12-17 the three measurements that waited for
+an exclusive node, which were its list's first item, and the HIP compile left that
+list for the paragraph after it. Until the rewriting it listed what was still to come: a resume on
 native with the account, the weighted controller, the low-storage march and the
 device qualification, which the last part built, and the phase-plane lattice, which
 was listed in error (Part I asks for none on this route, and no part builds one).
@@ -13703,7 +13707,8 @@ GiB is $2^{30}$ B and MiB $2^{20}$ B.
 - Seventeen benchmark cases for §6.8, and the measurements of §11 that could be taken:
   the ten-step rows on the A40, and where the memory check's limit falls on a host and
   on the A40 (*Measurements*). The CPU benchmark rows were not taken (*Not done and not
-  covered*).
+  covered*). (2026-12-17: they were since taken, on a shared node: *Corrections after
+  this part was first recorded*.)
 - Not in this part: an envelope grid on native (§11); dense output on the route (an
   issue, decided on 2026-12-14); a multistep integrator, which no backend runs on the
   route.
@@ -13898,7 +13903,8 @@ if required. They are listed again under *Questions*.
    beforehand: they join it only if their growth exceeds a tenth of the device bound at
    the largest admitted grid. It was 6 291 456 B, 0.014 to 0.016 % (*Measurements*).
 8. **The node chunk stays the reference's plan.** The sweep that would test it has not
-   run.
+   run. (2026-12-17: it has, on a shared node, and the chunk stays: *Corrections after
+   this part was first recorded*.)
 9. **Qualify, lift, run again, then measure.** The device comparison ran at d1289b60
    with the refusal in force and the tests lifting it for themselves. The commit that
    admits CUDA (37a44923) is Python and tests only. The device tests then ran again
@@ -13951,10 +13957,12 @@ if required. They are listed again under *Questions*.
     geometric mean of the time ratio is below 0.95 and the mean of the ratio with two
     median absolute deviations against it is below 1; otherwise it is recorded as
     measured and declined. The comparison has not run and the change is not on this
-    branch (*Not done and not covered*).
+    branch (*Not done and not covered*). (2026-12-17: it ran on 2026-12-16 and the
+    change was declined: *Corrections after this part was first recorded*.)
 20. **Two measurements were not built for**: a Parseval form of the account's power
     and a second pair of time-domain rows. Their cost was to be read from the CPU
-    measurements, which have not run.
+    measurements, which have not run. (2026-12-17: the CPU rows have run, on a shared
+    node; the two measurements are still not built.)
 
 *Departures from Part I.* Each is a difference between Part I and the code, recorded
 as found.
@@ -13972,8 +13980,12 @@ as found.
    device, it recomputes.
 3. **The benchmarks of §6.8 on an envelope grid are the reference's alone**, since
    native refuses an envelope grid. That case has not been run on the cluster.
+   (2026-12-17: it has, on a shared node: *Corrections after this part was first
+   recorded*.)
 4. **The measurements of §11 are partly taken**: the A40 rows and the memory limits
-   are; the CPU rows are not.
+   are; the CPU rows are not. (2026-12-17: the CPU rows and the tables' share of held
+   memory are taken, on a shared node: *Corrections after this part was first
+   recorded*.)
 5. **The device comparison is not the whole of the CPU comparison** (*What the device
    comparison leaves out*). §6.9 and §11 say that V-P2 passes on a device.
 6. The departures of the part before stand: the device's memory is checked by the
@@ -14556,7 +14568,8 @@ be.
 
 They are not benchmark rows, and **no ratio of them to the A40 rows is a measured
 speed-up**: the CPU model, the commit, the build and the number of repeats differ,
-and neither job held a whole node.
+and neither job held a whole node. (2026-12-17: the CPU benchmark rows were since
+taken at e48dfb41, on a shared node: *Corrections after this part was first recorded*.)
 
 **Size against §6.10.** Across 2321af63..1cbf9bd9, `git diff --stat` gives +753 and
 −250 lines in 19 files under `src/solprop` and `native/src`, +32 and −5 in 2 files
@@ -14613,6 +14626,9 @@ present text and what the code and the records now say.
 
 - **Not done, and waiting for an exclusive node of the cluster.** Each is a timing,
   and the measurement was defined for an exclusive node; that was not relaxed.
+  (2026-12-17: all three are done. The comparison ran on an exclusive node and
+  declined the change; for the rows and the sweep the definition was relaxed, and they
+  were taken on a shared node: *Corrections after this part was first recorded*.)
   - The CPU benchmark rows: the sixteen cases on a host build with repeats, and the
     reference's envelope case.
   - The sweep of the node chunk on the Cartesian bare case (choice 8).
@@ -14620,7 +14636,8 @@ present text and what the code and the records now say.
     stage are merged, with its control of the baseline against itself (choice 19).
     The change is not on this branch.
 - **Not done, other.**
-  - **A HIP compile of this part's commits** (departure 1).
+  - **A HIP compile of this part's commits** (departure 1). (2026-12-17: passed at
+    e16fa44c and e48dfb41.)
   - **The medium test tier's budget.** The part adds about 190 medium tests. The
     tier's budget is 3500 s, set with about 200 s to spare, and the tier has not been
     timed with them. CI's tier report shows the time and gates nothing. The budget
@@ -14711,7 +14728,8 @@ present text and what the code and the records now say.
   - `AGENTS.md` says native implements every feature; on this route it runs no
     envelope grid.
 - **Not run:** Windows and aarch64 Linux CPU builds and a HIP build of these commits,
-  which run on CI; the slow lane.
+  which run on CI; the slow lane. (2026-12-17: CI's HIP compile passed at e16fa44c and
+  e48dfb41.)
 
 ##### What the parts before asked of this one
 
@@ -14726,15 +14744,20 @@ present text and what the code and the records now say.
 - *Tabulated propagators* (the first): built for the low-storage march; under a pair
   none is tabulated (choice 3).
 - *The node chunk measured against the reference's plan*, and the traversal of the
-  frequency-major scratch (the first): not done.
+  frequency-major scratch (the first): not done. (2026-12-17: the node chunk was since
+  measured, on a shared node; the traversal was not.)
 - *Dense output* (the fourth): in its issue.
 
 ##### What the closing phase inherits
 
 - The three measurements that wait for an exclusive node, and with the comparison's
   verdict either the merge of the vectorised propagators, followed by a CUDA build
-  and the device tests again, or its record as measured and declined.
-- The HIP compile's run and commit (departure 1).
+  and the device tests again, or its record as measured and declined. (2026-12-17:
+  taken; the comparison declined the change, so no build follows, and the rows and the
+  sweep were taken on a shared node: *Corrections after this part was first
+  recorded*.)
+- The HIP compile's run and commit (departure 1). (2026-12-17: passed at e16fa44c and
+  e48dfb41.)
 - CI's first run of these commits: the medium tier, the other platforms, the gate.
 - Counting in the memory bound the terms it still leaves out, and a measurement of
   the host's memory on a device build (*Corrections after this part was first
@@ -14878,6 +14901,161 @@ none was taken again. `docs/dev/backends.md` (the memory check) and
   refusal follows the early upload. The initial field's second copy (32 B), the
   operator's coefficients (64 B) and the prefactor's two broadcast arrays (64 B) are
   counted and held, and could be saved by a change of design.
+
+*2026-12-17.* The three measurements this record left waiting for an exclusive node
+of the cluster (*Not done and not covered*) were taken in the closing phase: the
+comparison that decides the vectorised propagators on 2026-12-16, on an exclusive node,
+and the CPU benchmark rows and the sweep of the node chunk on 2026-12-17, on a shared
+node, which departs from how the measurement was defined. The HIP compile of the last
+commits passed. Recorded by Opus 5.5 (AI) from the records of the runs; figures are
+rounded from them and not sharpened. No source changed, and Part I is not changed.
+The statements of the record that this changes are marked where they stand.
+
+- **The HIP compile.** CI's job `device-compile (HIP, ROCm 7.2)` compiled the HIP
+  configuration, tests included, at e16fa44c and at e48dfb41 and passed both times (CI
+  runs 49634843610 and 49659316471, 2026-12-15). e16fa44c holds the seven commits above
+  and the closing phase's commits up to it; e48dfb41, the head at which the CPU rows
+  below were taken, adds one test file. This meets "a HIP compile of this part's
+  commits" (*Not done and not covered*) and the paragraph above's "no HIP compile of
+  these commits is recorded". It is still a compile on a runner with no device.
+- **The vectorised propagators of the pair's stage: measured and declined** (choice
+  19). The comparison ran on an exclusive node of the cluster with two 32-core AMD EPYC
+  7513 CPUs: the baseline at c8741286, the candidate the same commit with the change,
+  four cases (the line and the Cartesian grid, bare and default, under a pair) at one
+  thread and at the production width of 8, three interleaved rounds of three repeats,
+  after a control of the baseline against itself. At 8 threads the ratios of the
+  candidate's time to the baseline's were 0.959 (line, bare), 0.927 (line, default),
+  0.913 (Cartesian, bare) and 1.016 (Cartesian, default). Their geometric mean is
+  0.9529, where the rule asks for less than 0.95, and the geometric mean of the
+  conservative ratios is 1.0660, where it asks for less than 1. Both conditions failed,
+  so the change is recorded as measured and declined, and it is not on this branch. At
+  one thread, reported and not decisive: 0.958 and 0.969. The control's ratios ranged
+  from 0.973 to 1.015. The standard calibration was inconclusive in both arms (its A/A
+  noise above its limit), so both arms ran on the built-in rules; they ran alike, and
+  the verdict stands.
+- **The CPU benchmark rows and the sweep: the conditions.**
+  - A host build of e48dfb41 from a clean tree: a local release build (GCC 14.4,
+    Kokkos 5.2.1 on OpenMP, FFTW with OpenMP threads, OpenBLAS, SLEEF 3.9.0 vector
+    maths at AVX2), Python 3.14.9, NumPy 2.5.2. The node of the shared cluster has two
+    32-core AMD EPYC 7513 CPUs: 64 cores in eight memory domains of 8 cores, each
+    domain with its own L3 cache.
+  - **Not an exclusive node.** The job held 8 cores, in two blocks of 4 in two memory
+    domains of one socket, and 64 GiB. Other users' jobs held 52 to 56 of the node's
+    other 56 cores throughout, and the node's load average ranged from 26 to 43 (mean
+    34), this job's threads included. The 8 threads were confined to the job's cores
+    and not bound to them.
+  - **Why it departs.** The measurement was defined for an exclusive node (*Not done
+    and not covered*). The exclusive job had waited in the queue since 2026-12-16 with
+    its start estimated days ahead; on 2026-12-17 Chris Brahms, the contributor
+    revising this SEP, decided to take the rows and the sweep on a shared node. The
+    exclusive job was withdrawn, unstarted, once they were in.
+  - **What protects them.** One thorough calibration at the start, which kept the
+    built-in rules (no candidate won every round); every timed part used it, and its
+    label was the same at the end. Three interleaved rounds of the full set, each
+    case three repeats after a warm-up, each round preceded by the sweep. A drift row,
+    the Cartesian bare case under a pair at 8 threads, timed five times: before the
+    first round, between the rounds, after the last and after the reference's rows.
+    As for the A40 rows, a run is ten fixed steps over 0.1 mm, timed from the return
+    of the load to the end of the run. Every repeat took ten accepted steps and none
+    rejected, and no row's repeats differed in their results.
+  - **How far they can be trusted.** The absolute times are indicative only: they
+    depend on the neighbours' load. What the rounds protect are the differences and
+    ratios within the job. The drift row's medians ran from 15.09 to 16.12 s, a span of
+    6.9 %, with no trend (−0.08 % an hour); it is one 8-thread row, not a noise floor
+    for the others. The three round medians of a row spread by 0.1 to 28.9 % (largest
+    over smallest). Ten of the 32 rows spread by more than the drift row, eight of them
+    at 8 threads; the one-thread Cartesian rows spread by at most 1.1 %.
+  - On the four cases the exclusive comparison's control timed (at c8741286, on the
+    built-in rules, its 8 threads free over 64 cores), this job's medians are 1.025 to
+    1.040 of the control's at one thread and 1.013 to 1.163 at eight. The commits and
+    the placement differ, so this is no measured change; it sizes what the shared node
+    may have cost.
+- **The rows.** The median of a row's three round medians, in seconds, with the
+  largest round median over the smallest; the speed-up is the one-thread median over
+  the 8-thread one.
+
+  | Case | 1 thread, s | Spread | 8 threads, s | Spread | Speed-up |
+  |---|---|---|---|---|---|
+  | line, bare, a pair | 6.103 | 1.035 | 1.385 | 1.194 | 4.41 |
+  | line, bare, low-storage | 3.124 | 1.025 | 0.656 | 1.154 | 4.76 |
+  | line, default, a pair | 10.207 | 1.039 | 1.993 | 1.073 | 5.12 |
+  | line, default, low-storage | 6.483 | 1.042 | 1.346 | 1.084 | 4.82 |
+  | line, planes, a pair | 12.249 | 1.035 | 2.906 | 1.289 | 4.22 |
+  | line, planes, low-storage | 8.758 | 1.070 | 1.996 | 1.161 | 4.39 |
+  | line, all, a pair | 25.344 | 1.088 | 5.148 | 1.030 | 4.92 |
+  | line, all, low-storage | 21.330 | 1.064 | 4.749 | 1.008 | 4.49 |
+  | Cartesian, bare, a pair | 82.081 | 1.001 | 16.085 | 1.150 | 5.10 |
+  | Cartesian, bare, low-storage | 48.579 | 1.005 | 9.007 | 1.048 | 5.39 |
+  | Cartesian, default, a pair | 116.010 | 1.009 | 22.381 | 1.020 | 5.18 |
+  | Cartesian, default, low-storage | 70.612 | 1.007 | 13.312 | 1.041 | 5.30 |
+  | Cartesian, planes, a pair | 132.572 | 1.011 | 25.997 | 1.020 | 5.10 |
+  | Cartesian, planes, low-storage | 87.258 | 1.011 | 17.106 | 1.016 | 5.10 |
+  | Cartesian, all, a pair | 194.448 | 1.004 | 40.048 | 1.152 | 4.86 |
+  | Cartesian, all, low-storage | 148.398 | 1.007 | 31.696 | 1.062 | 4.68 |
+
+  - Eight threads on these 8 cores ran 4.2 to 5.1 times faster than one on the line
+    and 4.7 to 5.4 times on the Cartesian grid.
+  - Construction and translation, outside the timed window: 3.4 to 3.6 s on the line
+    and 28.5 to 30.9 s on the Cartesian grid. Peak resident: 0.62 to 0.84 GiB on the
+    line and 3.42 to 5.15 GiB on the Cartesian grid.
+  - What each variant adds to the one before it, in per cent of the one before, at one
+    thread and at 8:
+
+    | Grid and march | default − bare | planes − default | all − planes |
+    |---|---|---|---|
+    | line, a pair | +67.3 / +43.9 | +20.0 / +45.8 | +106.9 / +77.1 |
+    | line, low-storage | +107.5 / +105.2 | +35.1 / +48.3 | +143.5 / +137.9 |
+    | Cartesian, a pair | +41.3 / +39.1 | +14.3 / +16.2 | +46.7 / +54.0 |
+    | Cartesian, low-storage | +45.4 / +47.8 | +23.6 / +28.5 | +70.1 / +85.3 |
+
+    Each of the 24 differences is positive in every round. At one thread on the
+    Cartesian grid the three steps cost 33.9, 16.6 and 61.9 s under a pair and 22.0,
+    16.6 and 61.1 s under the low-storage march.
+  - The low-storage march took 0.51 to 0.84 of a pair's time at one thread on the line
+    and 0.59 to 0.76 on the Cartesian grid, and 0.47 to 0.92 and 0.56 to 0.79 at 8
+    threads, rising from bare to all in each. As for the A40 rows, this is a ratio of
+    cost at ten fixed steps, not a speed-up at equal accuracy.
+- **The reference** (`numpy_ref`), at the harness's width of 8 (the reference does not
+  thread its own work), one round of three repeats after the last native round,
+  against native's median at 8 threads:
+
+  | Case | Reference, s | Native, s | Reference over native | Reference's peak resident, GiB |
+  |---|---|---|---|---|
+  | line, bare, a pair | 15.89 | 1.385 | 11.47 | 1.29 |
+  | line, bare, low-storage | 7.69 | 0.656 | 11.73 | 0.87 |
+  | line, default, a pair | 17.54 | 1.993 | 8.80 | 1.30 |
+  | line, default, low-storage | 9.74 | 1.346 | 7.24 | 0.84 |
+  | Cartesian, bare, a pair | 153.93 | 16.085 | 9.57 | 9.36 |
+  | Cartesian, bare, low-storage | 73.23 | 9.007 | 8.13 | 5.11 |
+  | Cartesian, default, a pair | 170.65 | 22.381 | 7.63 | 8.44 |
+  | Cartesian, default, low-storage | 89.54 | 13.312 | 6.73 | 4.82 |
+  | line, default, a pair, envelope grid | 33.14 | — | — | 1.42 |
+
+  The envelope row is the reference's alone (departure 3): native builds no envelope
+  grid.
+- **The sweep of the node chunk** (choice 8), on the Cartesian bare case under a pair
+  at 8 threads (64 × 64 = 4096 nodes), timed by a separate script on the same build
+  from the return of the load, three repeats a chunk in each round. The automatic
+  chunk, the reference's plan, is 2048 nodes here.
+
+  | Chunk, nodes | Median of round medians, s | Spread | Ratio to the automatic chunk, by round | Median ratio | Held by the ledger, GiB |
+  |---|---|---|---|---|---|
+  | 2048 (automatic) | 16.03 | 1.041 | — | — | 2.76 |
+  | 512 | 14.83 | 1.084 | 0.844 / 0.925 / 0.953 | 0.925 | 2.39 |
+  | 4096 | 15.46 | 1.042 | 0.950 / 0.986 / 0.970 | 0.964 | 3.26 |
+
+  - The automatic chunk's median is 0.997 of the benchmark row of the same case.
+  - Both other chunks were faster in every round, 512 by 7.5 % and 4096 by 3.6 % at
+    the median ratio. Read against a gain of 5 % beyond the drift row's span, a ratio
+    below 0.881, neither is shown on this node. The chunk stays the reference's plan.
+    The smaller chunk also held 13.6 % less. Whether it is faster on an exclusive node
+    and on other grids is left for an issue.
+  - **The tables' share of held memory** (§11, Q8): the crystal's tables are
+    201 572 360 B (192 MiB) at every chunk, 6.8 % of the ledger's total under the
+    automatic chunk, 7.9 % at 512 and 5.8 % at 4096.
+- **Choice 20.** The two measurements it left unbuilt, a Parseval form of the
+  account's power and a second pair of time-domain rows, are still not built; this
+  note does not weigh their cost against the rows.
 
 ## Part III — History
 
@@ -15274,6 +15452,13 @@ none was taken again. `docs/dev/backends.md` (the memory check) and
   bound still leaves out go to the closing phase; the device tests passed again on an
   NVIDIA A40 at 55fe98a0. Chaining crystal runs with other stages is issue #1018.
   Part I is not changed. Recorded by Claude (Fable 5.2), an AI.
+- 2026-12-17: Part II's last Phase 3 record gains a dated note on the three
+  measurements it left waiting for an exclusive node, taken in the closing phase: the
+  comparison that decides the vectorised propagators, on an exclusive node, declined
+  them; the CPU benchmark rows and the sweep of the node chunk were taken on a shared
+  node, so their absolute times are indicative; the chunk stays the reference's plan.
+  CI's HIP compile passed at e16fa44c and e48dfb41. The header and the statements the
+  note changes are marked. Part I is not changed. Recorded by Opus 5.5 (AI).
 
 ### AI review — 2026-12-01
 

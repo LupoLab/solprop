@@ -521,6 +521,50 @@ field run, and those of `grin_wide` 2.73 s, 2.83 s and 3.94 s. The like-for-like
 small where per-bin work dominates: the two grids have about the same number of active
 bins.
 
+### Quadratic crystal optics (SEP 8)
+
+The `sep8` set: the crystal route over ten fixed steps of 10 µm on a line of 256 nodes
+and a 64 × 64 Cartesian plane, under `RungeKutta()` (a pair) and
+`LowStorageRungeKutta()`, each in four variants (bare; the driver's defaults; with a
+plane at every step; with every crystal statistic as well), and the line's default case
+on an envelope grid for `numpy_ref` alone. A host build of e48dfb41 on a node with two
+AMD EPYC 7513 CPUs (2026-12-17; GCC 14.4, FFTW and OpenBLAS with OpenMP, SLEEF at AVX2;
+Python 3.14.9). **The node was shared, not exclusive:** the job held 8 cores in two
+memory domains, the threads confined to them and not bound, while other users' jobs held
+52 to 56 of the other 56 cores. One thorough calibration (it kept the built-in rules),
+then three interleaved rounds of the set, three repeats a case; a drift row timed five
+times spanned 6.9 %, and a case's round medians spread by 0.1 to 28.9 %. Read the
+absolute times as indicative and the ratios within the job as the result. Medians of
+the three round medians, seconds:
+
+| Case | Line, 1 thread | Line, 8 threads | Cartesian, 1 thread | Cartesian, 8 threads |
+|---|---:|---:|---:|---:|
+| bare, a pair | 6.10 | 1.39 | 82.1 | 16.1 |
+| bare, low-storage | 3.12 | 0.656 | 48.6 | 9.01 |
+| default, a pair | 10.2 | 1.99 | 116 | 22.4 |
+| default, low-storage | 6.48 | 1.35 | 70.6 | 13.3 |
+| planes, a pair | 12.2 | 2.91 | 133 | 26.0 |
+| planes, low-storage | 8.76 | 2.00 | 87.3 | 17.1 |
+| all, a pair | 25.3 | 5.15 | 194 | 40.0 |
+| all, low-storage | 21.3 | 4.75 | 148 | 31.7 |
+
+- 8 threads ran 4.2 to 5.1 times faster than one on the line and 4.7 to 5.4 times on the
+  Cartesian plane. The low-storage march took 0.47 to 0.92 of a pair's time, rising from
+  bare to all; that is cost at ten fixed steps, not at equal accuracy. Each variant cost
+  more than the one before it in every round.
+- `numpy_ref` at the same width took 6.7 to 11.7 times native's time on the eight bare
+  and default cases; the envelope case took 33.1 s.
+- The node chunk on the Cartesian bare case under a pair at 8 threads: 512 nodes took
+  0.925 of the automatic chunk's (2048) time and 4096 nodes 0.964 (medians over rounds),
+  each faster in every round but neither beyond 5 % plus the drift row's span, so the
+  automatic chunk stays. The crystal's tables were 5.8 to 7.9 % of the memory held.
+- The vectorised propagators of a pair's stage were declined by the
+  [aggregate rule](#benchmark-rules) on an exclusive node of the same model (2026-12-16;
+  8 threads): per-case ratios 0.913 to 1.016, geometric mean 0.953, conservative
+  geometric mean 1.066, A/A spread 0.973 to 1.015.
+
+The full record is in SEP 8's Part II.
+
 ### General-route symmetric contraction
 
 The real cubic over its ten symmetric monomials instead of 81 + 3 dense products
