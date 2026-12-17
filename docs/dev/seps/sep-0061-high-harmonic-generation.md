@@ -137,6 +137,8 @@ the target and the detector) without a propagation.
 - **Harmonics between the first resonance of the gas and its ionisation threshold.**
   Neither band covers that interval (§4.1), and the linear data for it do not exist
   (§3.5).
+- **Drivers in the deep and vacuum ultraviolet,** 140 to 300 nm (Q16), and a TDSE
+  for ions of charge above one (§3.7).
 - **Enhancement cavities,** and the build-up of plasma between the pulses of a
   high-repetition-rate train. Each run is one pulse in a fresh gas.
 - **Backward and reflected waves.** The model is one-way, as all of solprop is.
@@ -359,8 +361,10 @@ For this SEP it has:
   aluminium.
 - Ionisation rates for first ionisation, with a default model valid across the
   Keldysh parameter, a barrier-suppression correction [33] and calibration
-  to calculations; second ionisation potentials; nothing for the rates or the optical
-  response of ions.
+  to calculations; second ionisation potentials; and, as data, the static
+  polarisabilities of He⁺, Ne⁺ and Ar⁺ [56] and the one-electron potentials and
+  barrier-suppression constants of Ne⁺ and Ar⁺ [33]. It has no rate model for an
+  ion and no optical response of one beyond those static values (§3.7).
 - No photorecombination dipoles.
 
 What this SEP needs beyond that is in §6.6 and goes to optmat as its own proposal:
@@ -387,6 +391,85 @@ and D6).
   (SEP 19), the gas path (SEP 34), the transport of planes (SEP 31), the far-field
   readers (SEP 23, SEP 53) and the extension procedure of the kernel contract (§10
   there), whose set of auxiliary evolving states is empty today and stays empty (§6.2).
+
+#### 3.7 What is published for ions
+
+The overdriven cases of §2.1 ionise the gas more than once, and at the intensities
+that do so the ions emit as well [3]. What can be built for them depends on what is
+published. The survey below was made for this SEP in the maintainers' library and by
+a search of the literature; it lists what was found, not all that exists.
+
+| | He⁺ | Ne⁺, Ar⁺ | Ar²⁺ to Ar⁶⁺ |
+|---|---|---|---|
+| Ionisation rate | Exact, from hydrogen by scaling | Tunnelling formulae, with a barrier-suppression constant fitted to one-electron calculations [33] | Tunnelling formulae with spectroscopic ionisation energies; nothing calibrated |
+| One-electron potential | The Coulomb potential | Tabulated [33] | None tabulated |
+| Many-electron calculation | Not needed | R-matrix with time dependence, for Ar⁺ [57], [58] | None found |
+| Polarisability at the driver | Exact at every frequency | Static [56]; Ar⁺ at 270 nm [3]; the cubic response against wavelength [55] | At 270 nm, without Ar⁴⁺ [3]; the cubic response against wavelength [55] |
+| Index and absorption in the harmonic band | Exact | Photoionisation of Ar⁺ calculated [57], of Ne⁺ measured [61] | An opacity code [3] |
+
+**He⁺ and He²⁺.** He²⁺ has no electron and is only the end of the rate equations.
+He⁺ is hydrogen with every length divided by $Z=2$ and every time by $Z^2$, the
+field multiplied by $Z^3$ and every frequency by $Z^2$. Its rate, its
+polarisability, $\alpha_\mathrm{H}(\omega/Z^2)/Z^4$ and so 9/32 atomic units in the
+static limit, its photoionisation and its solution of the TDSE all follow from
+hydrogen's. The scaling also sets the cost. He⁺ in a driver of wavelength $\lambda$
+and intensity $I$ is hydrogen at $4\lambda$ and $I/64$: at 343 nm and $10^{16}$ W/cm²
+it is hydrogen at 1.37 µm and $1.6\times10^{14}$ W/cm², and at 800 nm hydrogen at
+3.2 µm. For drivers longer than about 260 nm the ion is a long-wavelength problem
+for the provider (§6.5).
+
+**Ne⁺ and Ar⁺.** Tong and Lin tabulate a one-electron potential and a
+barrier-suppression constant for both ions [33]. Whether one electron is enough is
+another matter. Ar²⁺ has three terms of its ground configuration within about 4 eV,
+each a threshold of Ar⁺ [58]. R-matrix calculations find the harmonic yield of Ar⁺
+a hundred times greater for $M_L=1$ than for $M_L=0$, and its Cooper minimum at
+55 eV in photoionisation and at 60 eV in the harmonic spectrum [57]. An ion made by
+tunnelling is aligned: the tunnelling formulae favour the orbital along the field
+by the factor $2\kappa^3/F$, ten or more at the fields of interest, so the hole is
+mostly there, which is $M_L=0$. The weights of the sublevels of the ion are
+therefore not statistical and come from the first ionisation step. The calculations
+of [57] and [58] are the benchmark for a one-electron Ar⁺ (V40). Time-dependent
+configuration interaction with single excitations is restricted to closed shells
+[57], which excludes Ar⁺ to Ar⁵⁺, and no coupled-channels calculation of a
+rare-gas ion was found.
+
+**Ar²⁺ to Ar⁶⁺.** The one published treatment takes the potential form of [33] with
+the charge of the ion and fits its parameters to the ground-state energy of each
+ion [3]. The parameters are not printed. It gives the populations and the spectra
+of single ions, and states that a macroscopic model of harmonic generation in a gas
+of several ionising species was beyond the computing of its day. No calibrated rate
+exists for these stages. Measured yields of Ar⁺ to Ar⁶⁺ across a focus agree fairly
+well with the tunnelling formula [59], and the appearance intensities of the charge
+states of the five rare gases at 1053 nm are described by the suppression of the
+barrier [60]. Both test a rate model (V42).
+
+**Polarisabilities at the driver.** Multiconfiguration calculations give 12.06,
+7.18, 5.01, 3.03, 2.46 and 2.21 atomic units at 270 nm for Ar, Ar⁺, Ar²⁺, Ar³⁺,
+Ar⁵⁺ and Ar⁶⁺ [3]. That is one wavelength, without Ar⁴⁺, and one component of the
+tensor where an open-shell ion needs the mean over its sublevels. The cubic
+response is better known: its dispersion is calculated for He⁺ and for neon, argon
+and krypton to the sixth stage, and it falls by a factor of about six from Ar to
+Ar⁺ [55]. The authors of [55] note that no optical property of these ions, linear
+or nonlinear, had been measured. How much the linear values matter depends on the
+driver. Against the polarisability $-e^2/m_e\omega^2$ of the electron it set free,
+that of Ar⁺ is 20 % at 270 nm, 13 % at 343 nm, 6 % at 515 nm, 2 % at 800 nm and
+1.4 % at 1030 nm, and that of He⁺ is below 1 % throughout. For the drivers of this
+SEP a model with one resonance frequency, through the static value where one is
+published [56] and the value at 270 nm, is accurate enough, with the missing stage
+interpolated and an uncertainty stated.
+
+**The harmonic band.** No index of an ion has been measured. The photoionisation of
+ions is measured in merged beams; a review of 2006 lists He⁺, Ne⁺, Ne³⁺ and Ne⁴⁺
+and reports no measurement for an ion of argon at that date [61], and later
+measurements were not read for this SEP. The absorption of the argon ions in [3]
+is from an opacity code with screened hydrogenic levels, and mattered little there
+because the coherence length was far below the absorption length.
+
+**What follows.** He⁺ can be treated completely. Ne⁺ and Ar⁺ have a rate, a
+potential and a benchmark. The higher stages of argon can enter the rate equations
+and the SFA source, with uncalibrated rates and a relative claim, and no more: a
+TDSE for them needs potentials that would have to be made and validated first,
+which is not proposed here. The needs of §6.6 and §6.7 are graded accordingly.
 
 ### 4. Theory
 
@@ -1610,13 +1693,21 @@ To be raised as one optmat proposal, coupled to this SEP (optmat's
   (aluminium with its oxide, zirconium, tin, indium, titanium, silicon, silicon
   nitride, beryllium, carbon and polymers), the transmission of a film with surface
   layers, and the reflectance of a mirror at grazing incidence. Needed by phase 2.
-- **O3. Higher ionisation stages:** the ionisation potentials and rate models of the
-  ions of helium, neon and argon, with the same calibration policy as the first
-  stage. Needed by phase 4.
-- **O4. The optics of ions:** the refractivity and photoabsorption of the same ions
-  in the harmonic band (hydrogen-like He⁺ exactly), with their lines or the
-  intervals excluded around them, and their polarisability and cubic response at
-  the driver. Needed by phase 4.
+- **O3. Higher ionisation stages,** graded as §3.7 finds the data: the ionisation
+  energies of helium, neon and argon to the sixth stage, with the terms of the
+  residual ion; the rate of He⁺ from hydrogen's by scaling; the rates of Ne⁺ and
+  Ar⁺ with the barrier-suppression constants of [33] and the calibration policy of
+  the first stage; and for the higher stages the tunnelling formulae with a wider,
+  stated uncertainty, compared with the measured yields of [59] and [60]. Needed by
+  phase 4.
+- **O4. The optics of ions,** in the same three grades. He⁺ exactly, at the driver
+  and in the harmonic band, with its lines. Ne⁺ and Ar⁺: the polarisability at the
+  driver from a model with one resonance through the published static [56] and
+  ultraviolet [3] values, the cubic response of [55], and a calculated
+  photoabsorption in the harmonic band with the lines or the intervals excluded
+  around them. The higher ions of argon: the same model from the values at 270 nm,
+  the missing stage interpolated, an uncertainty on each, and an absorption from an
+  atomic-structure calculation that optmat names. Needed by phase 4.
 - **O5. Recombination amplitudes:** for the valence shell of helium, neon, argon,
   krypton and xenon, the radial dipole and the phase shift of each partial wave
   against photon energy, in a stated normalisation and phase convention, from which
@@ -1647,7 +1738,12 @@ To be raised as proposals in the provider's repository, in step with the phases.
   right to a few per cent where the SAE atom's is not: a closed total current, or an
   acceleration-form observable, qualified above the threshold. Wanted for a
   qualified result in helium (Q6).
-- **P6. Ionic targets,** He⁺ first. Needed by phase 9.
+- **P6. Ionic targets.** He⁺ first: it is the provider's hydrogen under the scaling
+  of §3.7, at four times the driver's wavelength, and so needs P4 for drivers longer
+  than about 260 nm. Then Ne⁺ and Ar⁺ in the one-electron potentials of [33], with
+  the weights of the sublevels as an input and a comparison with the published
+  many-electron spectra of Ar⁺ [57], [58]. Ions of higher charge are not asked for.
+  Needed by phase 9.
 - **P7. A first-order response valid above the ionisation threshold,** and rows
   driven by a field with content in the harmonic band. Needed by phase 10 and by
   the single-atom measurement V41.
@@ -1729,8 +1825,9 @@ current, which runs everywhere.
 | V37 | The shared construction: against a replay of every plane; an unchanged driver on two refinements of the lattice with a line above the Nyquist frequency of the coarser | The harmonic source and field; the amplitude and phase of the line, and no folded line in the driver's band | Recorded as the budget term; `lattice_tolerance` |
 | V38 | The active set: its edge swept across a node; an emitting annulus | Near and far field and the flux through a small aperture against all nodes active | `emitter_tolerance` and `active_tolerance` |
 | V39 | Gas across the beam (phase 8): a weak wedge of density; a periodic density | The deflection of the harmonic beam against the wedge's gradient of column; the total flux | Rounding |
-| V40 | Ions in the TDSE (phase 9): He⁺ against the provider's hydrogen under the scaling of a hydrogen-like ion; the number of times of birth | The current; the convergence of the ion's emission | The provider's tolerance; recorded |
+| V40 | Ions in the TDSE (phase 9): He⁺ against the provider's hydrogen under the scaling of a hydrogen-like ion; the number of times of birth; Ar⁺ in the one-electron potential, sublevel by sublevel, against the published many-electron spectra [57], [58] | The current; the convergence of the ion's emission; the position of the Cooper minimum and the ratio of the yields of the sublevels | The provider's tolerance; recorded; recorded, and it decides whether a one-electron Ar⁺ is admitted |
 | V41 | The dressed response (phase 10): single atoms driven by the driver and a weak harmonic probe, against the driver alone | The current linear in the probe against the response of the undriven species weighted by the populations; then the band with feedback against the band without | Recorded: this is the bound of §4.1 |
+| V42 | The rates of ions (phase 4): He⁺ against hydrogen under the scaling; the rate equations against the measured yields of Ar⁺ to Ar⁶⁺ across a focus [59] and the appearance intensities of [60] | The rate; the yields and the intensities | Rounding; recorded beside the uncertainty of the measurements |
 
 Benchmarks are recorded on short windows by the rules of
 [benchmarking.md](../benchmarking.md): the SFA kernel per atom, the harmonic march
@@ -1911,8 +2008,10 @@ every phase that adds a reader.
    to V10, V12, V14, V15 (SFA), V18, V29, V34, V36 and the parts of V35 that need
    no TDSE. Decides Q4. Closes #279.
 4. **Multiple ionisation and ions** in the rate-based driver and the SFA source,
-   the depletion policy and the time-dependent medium (O3, O4). Verifies V6, V33
-   and V26 with the populations of the rate equations.
+   the depletion policy and the time-dependent medium (O3, O4). The rates above
+   Ne⁺ and Ar⁺ are uncalibrated (§3.7), and a result that depends on one says so in
+   its budget. Verifies V6, V33, V42 and V26 with the populations of the rate
+   equations.
 5. **The one-way TDSE source and anchoring** (P1, P2). Verifies V7 (TDSE), V11,
    V13, V15 (TDSE), V24 on the provider's currents and the rest of V35. Decides
    Q5, Q6 and Q7. First results in SI units, for helium, with the claim `si`.
@@ -1928,7 +2027,8 @@ every phase that adds a reader.
    for both bands, taking up #371; the harmonic band on the Cartesian and line
    grids with the SFA source (needs #206). Verifies V39 and V27 on those grids.
    Decides Q10.
-9. **Ions in the TDSE** (P6): He⁺ as a second emitter. An ion born during the
+9. **Ions in the TDSE** (P6): He⁺ as a second emitter, then Ne⁺ and Ar⁺ in
+   one-electron potentials if V40 admits them. An ion born during the
    pulse has not radiated before its birth, and an ion solved from the start of the
    window and weighted by its population afterwards would count electrons that left
    it before it existed. The phase solves the ion from several times of birth and
@@ -2006,6 +2106,26 @@ phase 8 depends only on phase 3.
   propagated again. Each iteration is as parallel as the first, and it may bring a
   one-way run close to a TDSE-driven one at a fraction of the sequential cost, or
   fail to converge where the plasma reshapes the driver. Not designed here.
+- **Q16 (after phase 7).** Drivers of 140 to 300 nm, tunable, such as resonant
+  dispersive-wave emission in a gas-filled hollow fibre provides. The maintainers
+  want them and this SEP does not reach them; the reasons are a list of what a
+  later proposal must settle.
+  - A tunable driver sweeps its orders through the interval between the first
+    resonance and the threshold, which §2.3 excludes. In helium the third harmonic
+    lies there for drivers of 151 to 175 nm and the fifth for 252 to 292 nm; in
+    argon the third does for 236 to 320 nm. A linear model of that interval, with
+    the widths of its lines, comes first.
+  - The Keldysh parameter of helium exceeds one below $1.5\times10^{15}$ W/cm² at
+    300 nm and below $7\times10^{15}$ W/cm² at 140 nm. The tunnelling rates and both
+    forms of the SFA source are then outside their range, and the atoms must be
+    solved.
+  - The polarisability of a free electron falls to 9.4 atomic units in magnitude at
+    140 nm, below that of neutral argon and near that of Ar⁺. The dispersion of the
+    atoms and ions then decides the phase matching, as [3] found at 270 nm, and the
+    single values of §3.7 no longer suffice.
+  - The atoms themselves become cheap: the quiver radius and the number of angular
+    momenta are small, and He⁺ under a driver of 140 to 300 nm is hydrogen at 560
+    to 1200 nm. Helium with its ion, TDSE-driven, is the place to begin.
 
 ### 13. References
 
@@ -2119,6 +2239,21 @@ copy before a verified library copy existed (Q11).
     doi:10.1103/physreva.57.r2285
 54. † Amini et al., "Symphony on strong field approximation," *Rep. Prog. Phys.* (2019).
     doi:10.1088/1361-6633/ab2bb1
+55. Tarazkar et al., *Phys. Rev. A* **94**, 012514 (2016).
+    doi:10.1103/physreva.94.012514
+56. Wang et al., *Eur. Phys. J. D* **75** (2021). doi:10.1140/epjd/s10053-021-00054-2
+57. Hassouneh et al., *Phys. Rev. A* **98**, 043419 (2018).
+    doi:10.1103/physreva.98.043419
+58. † Brown and van der Hart, "Influence of multiple ionization thresholds on harmonic
+    generation from Ar⁺," *Phys. Rev. A* **86**, 063416 (2012).
+    doi:10.1103/physreva.86.063416
+59. Schultze et al., *New J. Phys.* **13**, 033001 (2011).
+    doi:10.1088/1367-2630/13/3/033001
+60. Augst et al., *Phys. Rev. Lett.* **63**, 2212 (1989).
+    doi:10.1103/physrevlett.63.2212
+61. † Kjeldsen, "Photoionization cross sections of atomic ions from merged-beam
+    experiments," *J. Phys. B: At. Mol. Opt. Phys.* **39**, R325 (2006).
+    doi:10.1088/0953-4075/39/21/r01
 
 ## Part II — Implementation record
 
@@ -2135,6 +2270,10 @@ copy before a verified library copy existed (Q11).
   driver's march; the ionisation correction of the SFA source is replaced by the
   return-time form; a claim `si` is separated from `qualified`. The answers are
   in *Response to review* below.
+- 2026-12-17: Added §3.7, a survey of what is published for ions, at a maintainer's
+  request. O3, O4 and P6 are graded by it; phases 4 and 9 and V40 follow; V42,
+  Q16 (drivers of 140 to 300 nm) and references [55] to [61] are new. This
+  revision does not answer R26–R40.
 
 ### AI review — 2026-12-16
 
