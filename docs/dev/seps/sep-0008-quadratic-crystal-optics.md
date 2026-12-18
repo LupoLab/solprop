@@ -6,12 +6,12 @@
 | **Title** | Second-order nonlinearity and birefringent crystal optics |
 | **Author** | John Travers |
 | **Drafting agent** | GPT-6 Astra; GPT-6 (2026-10-22 coordination with SEP 31; 2026-10-23 split to SEP 34); Opus 5.5 (2026-12-01 narrowed to the core route); Fable 5.2 (2026-12-09 focused-beam verification case); Fable 5.2 (2026-12-10 restructure of Part I for readability); Opus 5.5 (2026-12-11 Phase 0 findings applied to Part I); Opus 5.5 (2026-12-11 decisions for the Phase 1 build recorded in Part I) |
-| **Status** | Draft |
+| **Status** | Accepted |
 | **Review status** | Reviewed |
 | **Reviewers** | Fable 5.2 (AI); GPT-6 (AI); Chris Brahms (human) |
 | **Type** | Feature |
 | **Created** | 2026-09-27 |
-| **Resolution** | — |
+| **Resolution** | Accepted by Chris Brahms, 2026-12-18, in pull request [#1015](https://github.com/LupoLab/solprop/pull/1015); Part I is frozen from here |
 | **Requires** | SEP 3 (optmat materials and identities) |
 | **Supersedes** | — |
 | **Superseded-by** | — |
@@ -45,14 +45,16 @@ the true axial (E × H) energy, which the route reports.
 
 The route runs on real-field grids and analytic-envelope grids (called field grids and
 envelope grids below), in plane-wave, line (one transverse dimension) and Cartesian
-geometries, on the reference backend `numpy_ref` and on the native CPU build. In the code
-it needs a new route variant. On the line and Cartesian geometries it also needs a linear
+geometries, on the reference backend `numpy_ref` and on the native CPU build, and on the
+native device builds once qualified on a device (§6.9); native runs field grids only, and
+of the device builds CUDA is qualified and HIP compile-checked only. In the code it needs
+a new route variant. On the line and Cartesian geometries it also needs a linear
 operator that holds a separate phase factor for each branch at each grid sample (a dense
-operator, §6.4), which they do not carry today. Success is judged against analytic mixing
-limits, an independent coupled-wave solution, checks of the branches against Maxwell's
-equations, conservation laws, and parity between field and envelope grids and between the
-two backends. Optical parametric generation (OPG) from vacuum, interfaces, dispersive
-χ⁽²⁾, domain reversal and loss are left to later proposals (§2.4).
+operator, §6.4), which they do not carry today. Success is judged against analytic
+mixing limits, an independent coupled-wave solution, checks of the branches against
+Maxwell's equations, conservation laws, and parity between field and envelope grids and
+between the two backends. Optical parametric generation (OPG) from vacuum, interfaces,
+dispersive χ⁽²⁾, domain reversal and loss are left to later proposals (§2.4).
 
 ### 2. Motivation and scope
 
@@ -95,7 +97,7 @@ A run has five parts. The equations are collected in §4.12.
 - A constant (instantaneous, dispersionless) χ⁽²⁾ tensor supplied by the user with its
   provenance, in a declared frame. The conservative (fully index-symmetric) form is the
   model. A measured tensor that is not symmetric is symmetrised only on explicit request
-  (§4.1; open question Q2, §12).
+  (§4.1; Q2, resolved, §12).
 - An optional isotropic, instantaneous Kerr term with a user-supplied intrinsic χ⁽³⁾,
   acting on the three-component physical field alongside χ⁽²⁾, as an explicitly labelled
   approximation to the crystal's anisotropic third-order response (§4.10).
@@ -107,7 +109,9 @@ A run has five parts. The equations are collected in §4.12.
 - True axial E × H energy and fluence, and per-branch diagnostics.
 - A phase-matching helper that finds every zero of the phase mismatch in an interval of
   angle and returns the branches, mismatch, walk-off and group-velocity mismatch.
-- `numpy_ref` and the native CPU build, with parity.
+- `numpy_ref` and the native CPU build, with parity; the native device builds (CUDA,
+  HIP), supported once that parity has passed on a device (§6.9): CUDA has passed it,
+  and HIP is compile-checked only and refuses the route.
 
 #### 2.4 Not in scope
 
@@ -386,8 +390,8 @@ A tensor with only the intrinsic symmetry of its two input indices need not cons
 [1]. Measured tensors are not fully symmetric: for BBO, Shoji et al. report $d_{31}$ and
 $d_{15}$ that differ [6]. The route's model is the symmetric tensor. An input that is not
 symmetric within a stated tolerance (Appendix E) is refused, unless the user asks for its
-symmetric part, which is then recorded with the size of the discarded part (open question
-Q2, §12).
+symmetric part, which is then recorded with the size of the discarded part (Q2,
+resolved, §12).
 
 The material inputs that the route needs for a given crystal (the principal
 permittivities, the tensor with its provenance, and the orientation) are listed in §5.3.
@@ -779,10 +783,43 @@ Kleinman-symmetric χ⁽²⁾ (§4.1) and for the isotropic Kerr term (§4.10). 
 $\mathbf P$ to be evaluated on the same field $\mathbf E=F_Ea$ that appears in the
 identity.
 
+**The temporal collar on the polarisation.** On a grid with a temporal collar the route
+does not project $\mathbf P$ as it stands. It multiplies the polarisation in time by the
+collar's profile $W(t)$, which is one inside the time window and falls to zero across the
+collar at each end. The identity above holds per sample for whatever polarisation is
+projected, so it holds with $W\mathbf P$ in place of $\mathbf P$. Its sum does not vanish,
+because the premise of the last paragraph fails inside the collar. By Poynting's theorem
+(§4.1, step 3) the energy changes as
+$dU/dz=-\int dA\,dt\,\mathbf E\cdot\partial_t(W\mathbf P)$. With
+$\mathbf E\cdot\mathbf P^{(2)}=3V_3$ and
+$\mathbf E\cdot\partial_t\mathbf P^{(2)}=2\,\partial_tV_3$ (§4.1), the integrand is
+$3\,\tfrac{dW}{dt}V_3+2W\,\partial_tV_3$, and one integration by parts over the time grid,
+which is periodic, leaves
+
+$$
+\frac{dU}{dz}=-\int dA\,dt\,\frac{dW}{dt}\,V_3(\mathbf E).
+$$
+
+The Kerr term gives the same form with its quartic density: from
+$\mathbf E\cdot\mathbf P^{(3)}=4V_4$ and
+$\mathbf E\cdot\partial_t\mathbf P^{(3)}=3\,\partial_tV_4$ (§4.10), $V_4$ stands in place
+of $V_3$. The change is not zero only where the field overlaps the collar, where
+$dW/dt\ne0$. It is of third order in the field for χ⁽²⁾ and of fourth order for the
+Kerr term, and its sign is not fixed. It vanishes on a periodic window, which has no temporal
+collar ($W\equiv1$). Where it acts, the temporal absorber is already removing energy, at
+second order in the field. Part II records its measurement.
+
+The premise of Kleinman symmetry is held to the medium's `symmetry_tolerance` (§4.1,
+Appendix E). A tensor admitted with a defect within a tolerance that is not zero is used as
+given, and for it the pulse integral of $\mathbf E\cdot\partial_t\mathbf P$ does not
+vanish, in proportion to the tensor's non-symmetric part.
+
 Energy conservation is therefore exact for the forward model with $\mathbf P$ evaluated on
-$F_Ea$, with the mask, up to two named departures: aliasing of the products (§6.7,
-resolution) and the absorbers (§6.5). The identity is a test row in §7 (*Energy
-identity*, V-M6), per sample and in total.
+$F_Ea$, with the mask, up to three named departures: aliasing of the products (§6.7,
+resolution), the absorbers (§6.5), and the temporal collar's profile on the polarisation
+(above). The identity is a test row in §7 (*Energy identity*, V-M6), per sample and in
+total; the total vanishes for a field that is clear of the temporal collar, or with
+$W\equiv1$.
 
 #### 4.5 The sample mask, the domain and degeneracy
 
@@ -1390,8 +1427,9 @@ This subsection collects the equations that §5 to §7 rely on. It adds nothing 
 
 This section is what a user sees: the objects and their fields, the material inputs, the
 phase-matching helper, what construction adjusts or refuses, and what the output holds.
-Names are provisional. The implementation follows the existing frozen-dataclass and
-`Simulation` patterns, and acceptance settles the names.
+The implementation follows the existing frozen-dataclass and `Simulation` patterns. The
+names are those built in Phases 1 to 3, confirmed on 2026-12-18 by Chris Brahms, the
+contributor revising this SEP and a maintainer.
 
 #### 5.1 Objects
 
@@ -1410,14 +1448,21 @@ helper function.
 
 ```text
 medium = CrystalMedium(
-    permittivity=(eps_o, eps_o, eps_e),          # per-axis models, principal frame
+    permittivity=(n_o, n_o, n_e),                # per-axis index models, principal frame
     chi2=d_bbo, form="d", source=bbo_reference,  # 3x6, m/V, cited
+    symmetry_tolerance=...,                      # Appendix E, no default
 )
 orientation = CrystalOrientation.from_wave_normal(theta=0.51, phi=0.52, psi=0.0)
-field_grid = FieldGrid.from_limits(1e-3, 800e-9, ...)  # the length, m
+thresholds = CrystalThresholds(
+    cutoff_fraction=..., separation_margin=..., angular_margin=...,
+    birefringence_tolerance=..., n_band_samples=..., anchor_tolerance=...,
+    sign_bound=..., product_margin=...,
+)  # every field required, no default (Appendix E)
+field_grid = FieldGrid.from_limits(1e-3, 800e-9, (350e-9, 1.2e-6), 600e-15)  # m, m, m, s
+line_grid = LineGrid(1e-3, 128)  # the window, m, and the samples
 launch = CrystalLaunch.ordinary(
-    SpatialPulse(GaussianPulse(..., energy=2e-6), w0)  # J/m on a line; the waist
-)
+    SpatialPulse(GaussianPulse(wavelength=800e-9, fwhm=100e-15, energy=2e-6), 100e-6)
+)  # J/m on a line; the waist, m
 simulation = Simulation.from_crystal(
     field_grid, line_grid, medium, orientation, launch,
     thresholds=thresholds,
@@ -1632,6 +1677,22 @@ frequency derivative of the reference group delay per length (s²/m).
 - the statistics, absorbers and options that §6.5 and §6.6 list as refused, and on an
   envelope grid the statistics and boundary checks that §6.5 lists for it.
 
+*Settings, statistics and readers of other routes*
+
+- each setting the route does not take, unless left at its default: `stretch`,
+  `interval_cap`, `interpolate_planes`, `step_planes`, `density`, `shock`,
+  `prefactor_index`, `quadrature`, `components`, `ionisation_field_range`,
+  `polarisation_taper`, `evanescent_rate`, `adiabatic_accuracy`, `tdse_execution`,
+  `nonlinear_aperture` and `index_planes`; and a boundary check that sets
+  `transverse_budget` (§6.5);
+- besides those of §6.5, the statistics of modes, guides and gases: `omega0`, `fwhm_t`,
+  `fwhm_t_outer`, `physical_energy`, `edge_energy`, `zdw`, `density`, `pressure`,
+  `core_radius`, `quadrature_error`, and the species and ionisation statistics;
+- not at construction but on reading: a crystal file, refused by every processing and
+  plotting reader but the file's own readers and those of its layout (§5.6), which the
+  manual's page on output names (`docs/guide/results/output.md`, *A crystal run's
+  record*).
+
 The route has no third-harmonic switch to refuse (§4.10). On an envelope grid the Kerr
 term's carrier groups are formed or skipped by the band's span, and `thg=True` on the grid
 is accepted and sets only the grid's sampling (its default `ffac` of 6).
@@ -1679,15 +1740,17 @@ Four rules govern reading:
 - Older processing refuses a crystal file rather than computing a scalar energy from it.
   The file's simulation kind for this route is `"crystal"`, so that older readers refuse
   the file by name; today a file of an unknown kind would be read as a modal one. This was
-  taken forward on 2026-12-11 by Chris Brahms, the contributor revising this SEP, as
-  decided for this build, to be re-worked if required; the maintainers' confirmation is
-  still to come.
+  decided on 2026-12-11 by Chris Brahms, the contributor revising this SEP, built in
+  Phase 1, and confirmed as built on 2026-12-18 by Chris Brahms as a maintainer.
 
 **Mask diagnostic.** What the mask changes is reported, not policed (§4.5). The run
 records a diagnostic of $\widetilde{\mathbf P}$ alone, split by where it lands (below the
 active band, above it, beyond the cutoff in $\mathbf q$), relative to the part on $M$.
-Whether the diagnostic warns, and at what level, is decided from the Phase 1 measurements
-on the use cases of §2.1. Nothing stops a run on it.
+Whether it warns is the caller's choice: `Simulation.from_crystal` takes the warning
+level, `mask_warning`, as a required argument with no default (Appendix E), a finite
+positive level of the in-band part off the mask relative to the part on it, or `None`
+for no warning. Above the level the run logs one warning, the first time it is
+exceeded. Phase 1 recorded readings and set no level. Nothing stops a run on it.
 
 **Construction report.** `Simulation.crystal_report` gives, when called, the feedback
 estimate (the total and its longitudinal and cascade parts) with its limits, the admitted
@@ -1939,13 +2002,15 @@ eight changes to `kernel-contract.md` §1 and §3. They are items C2 to C9 of th
    kinds. The refusal names the crystal operator.
 3. *The propagator mode (C4).* The setting `propagator_mode` says whether a backend keeps
    a table of the exponential (`"tabulate"`) or forms it again when it is needed
-   (`"recompute"`). With `"auto"` the backend chooses. On this route `"auto"` resolves to
-   `"recompute"`, which forms $\exp(D\,\Delta z)$ from `phi_constant` per stage. Today the
-   reference backend resolves `"auto"` to `"tabulate"` for any dense operator under the
-   Runge–Kutta march (`numpy_ref/backend.py`), which would hold six exponent volumes. That
-   rule changes for this route. `"tabulate"` is admitted only under the low-storage march
-   (the integrator `LowStorageRungeKutta`, `stepper.md` §2), as on the existing line and
-   Cartesian kinds (the "free" kinds, `translate/problem.py`).
+   (`"recompute"`). With `"auto"` the backend chooses. On this route, under a Runge–Kutta
+   pair, `"auto"` resolves to `"recompute"`, which forms $\exp(D\,\Delta z)$ from
+   `phi_constant` per stage. Under the low-storage march it tabulates the march's one
+   flow on `numpy_ref` and on a native host build, and recomputes on a native device
+   build. Today the reference backend resolves `"auto"` to `"tabulate"` for any dense
+   operator under the Runge–Kutta march (`numpy_ref/backend.py`), which would hold six
+   exponent volumes. That rule changes for this route. `"tabulate"` is admitted only
+   under the low-storage march (the integrator `LowStorageRungeKutta`, `stepper.md` §2),
+   as on the existing line and Cartesian kinds (the "free" kinds, `translate/problem.py`).
 4. *The transverse ramp (C5).* There is no `kperp_rate` field on the crystal route. The
    ramp is in $D$.
 5. *Free geometry without a separable operator (C6).* Both backends use the condition
@@ -1974,8 +2039,7 @@ eight changes to `kernel-contract.md` §1 and §3. They are items C2 to C9 of th
    grid is refused in four places in the code, its single coordinate is not zero, the
    transverse ramp divides zero by zero on it, and about ten diagnostics take the spacing
    of the first two columns. A separate grid keeps these special cases out of the shared
-   line-grid code. The choice is taken forward for this build, to be re-worked if
-   required, with the maintainers' confirmation still to come (Q1, §12).
+   line-grid code. The class is `PlaneWaveGrid`, built in Phase 1 (Q1, resolved, §12).
 8. *The backends' admission (C9).* In both backends `_refuse_unsupported` admits
    `phi_constant` beside a crystal route on a line or Cartesian geometry. The indexing of
    the dense operator is checked for the order of the transverse columns ($x$ fastest).
@@ -1996,18 +2060,25 @@ carries:
 - the transverse absorber design;
 - a leaf, `CrystalTables`.
 
-`CrystalTables` is defined here, and §6.7 and §9 refer to this list. It holds:
+`CrystalTables` is defined here, and §6.7 and §9 refer to this list. The list groups the
+seventeen fields of `CrystalTables` in `kernel-contract.md` into seven items, each naming
+the fields it covers:
 
 1. the field table, that is, the field map $F_E$ as a stored array (real, 3×2 per sample,
-   §4.4);
-2. the mask $M$;
-3. the frame's $\beta_1$;
-4. the spectral collar's and the ramp's rate vectors;
-5. the identifier of the gauge and labelling rule;
-6. the laboratory tensor (3×6, real);
-7. `chi3`, the Kerr coefficient in m²/V², a float, 0.0 for none (a medium's `None` is
-   carried as 0.0); the fifteenth field of `CrystalTables` in `kernel-contract.md`,
-   followed by the envelope grid's `carrier` and `kerr_harmonics`.
+   §4.4): `field_map`;
+2. the mask $M$ and the transverse columns it is defined on: `admitted`, with each
+   column's wavevector, weight and place in the product box, `q`, `column_weight` and
+   `product_box`;
+3. the frame's $\beta_1$, with the frame as requested: `beta1`, `frame`;
+4. the spectral collar's and the ramp's rate vectors, with the rate of the samples off
+   the mask: `spectral_rate`, `transverse_rate`, `evanescent_rate`;
+5. the identifier of the gauge and labelling rule, its anchor, and the thresholds the
+   tables were built with: `gauge_rule`, `anchor_bin`, `thresholds`;
+6. the laboratory tensor (3×6, real): `d_lab`;
+7. the Kerr term and the envelope grid's carrier: `chi3`, the Kerr coefficient in m²/V²,
+   a float, 0.0 for none (a medium's `None` is carried as 0.0); `carrier`, the carrier
+   factor of an envelope grid's products (`None` on a field grid); and `kerr_harmonics`,
+   whether the Kerr term's carrier-harmonic groups are formed on an envelope grid.
 
 The two $k_{z,j}$ are not stored: they are $-{\rm Im}\,D+\beta_1\omega$.
 
@@ -2026,8 +2097,9 @@ monitor act on $a_j$ across samples, so they depend on the gauge and labelling r
 
 | Statistic | On the crystal route | Status |
 |---|---|---|
-| `energy`, `spectral_flux`, `beam_spectrum`, `region_spectrum` (boxes of transverse wavevector); new per-branch energy and spectrum | $\tfrac{\varepsilon_0c}2\sum\lvert a_j\rvert^2$ with Parseval weights, per sample | Exact (equal flux) |
-| `energy_window`, `peak_power`, `peak_power_window`, `peak_power_total`, `analytic_flux` | Time-domain synthesis per transverse column (note 1) | Exact for the analytic fields |
+| `energy`, `energy_window`, `spectral_flux`, `beam_spectrum`, `region_spectrum` (boxes of transverse wavevector); new per-branch energy and spectrum | $\tfrac{\varepsilon_0c}2\sum\lvert a_j\rvert^2$ with Parseval weights, per sample. `energy_window` is this sum per branch over the frequencies of each window, $\omega_{\rm lo}\le\omega<\omega_{\rm hi}$, and over the transverse columns; nothing is synthesised in time | Exact (equal flux) |
+| `peak_power`, `peak_power_window`, `peak_power_total` | Time-domain synthesis per transverse column (note 1) | Exact for the analytic fields |
+| `analytic_flux` | $\varepsilon_0c$ times the largest cycle-averaged power of the state's analytic signal (note 4). It is diagonal in the branches | Exact for the equal-flux measure in time; not the peak of $S_z$ |
 | `aperture_spectrum`, `aperture_on_axis_spectrum` | Refused by name (note 2) | Refused |
 | `peak_intensity`, `on_axis_intensity`, `on_axis_spectrum`, `fwhm_r`, `beam_radius` | Real-space synthesis (note 3) | Exact for the analytic fields |
 | `absorbed_power`; new `absorbed_energy` | §6.6 | Exact (equal flux) |
@@ -2044,6 +2116,12 @@ Notes to the table:
 3. Synthesise $\boldsymbol{\mathcal E}$ and $\boldsymbol{\mathcal H}$ in real space. The
    intensity is the local $S_z$, not $\varepsilon_0cn|E|^2/2$. "Axis" is the laboratory
    $z$ axis through the window centre.
+4. With $z_{j,c}(t)$ the analytic signal in time of branch $j$'s amplitude in transverse
+   column $c$, and $w_c$ the column's weight, `analytic_flux` is
+   $\max_t\tfrac{\varepsilon_0c}2\sum_cw_c\sum_j\lvert z_{j,c}(t)\rvert^2$. No field is
+   synthesised through $F_E$ and $F_H$, and no product of the two branches enters. It
+   differs from `peak_power_total` by the flux of the cross-branch and cross-frequency
+   terms, which integrate to zero over the pulse (§4.4) but not at one time.
 
 $F_H$ is the map from the amplitudes to the magnetic field, with matrix columns
 $\mathbf h_j$ (§4.3). It is never tabulated: it is formed from $F_E$ and $k_{z,j}$ where a
@@ -2069,8 +2147,14 @@ The absorbers (defined in Appendix B) are treated in three groups.
    not a local field absorber, since $a_j(x)$ is not the field. Its reflection is
    qualified as SEP 40's is.
 3. *Temporal absorber, either scheme.* It is applied to each branch's amplitude in time,
-   per transverse column. The full mask $M$ is then applied, in place of the
-   frequency-only active mask that the free-space routes re-apply. It is passive in the
+   at each node of the transverse grid: after the inverse transverse transform and before
+   the forward one, as the node collar is. It is not applied to the stored transverse
+   columns one by one. A real factor in time couples a column at $(\omega,\mathbf q)$ to
+   the real signal's negative frequencies, which belong to the column at $-\mathbf q$, so
+   the two operations differ unless the amplitudes are symmetric in $\mathbf q$. On a
+   plane wave there is one column and the two are the same. The full mask $M$ is then
+   applied, in place of the frequency-only active mask that the free-space routes
+   re-apply. It is passive in the
    energy norm by Parseval, with the same caveat. On an envelope grid the temporal rate
    multiplies each branch's envelope on the fine time grid. The real field's term would
    also couple, through the rate's content near $2\omega_0$, the field's negative
@@ -2080,9 +2164,9 @@ The absorbers (defined in Appendix B) are treated in three groups.
 
 | Consumer | On the crystal route | Status |
 |---|---|---|
-| Boundary monitor, temporal and transverse edges | Reads $\tfrac{\varepsilon_0c}2\lvert a_j\rvert^2$ in the edge cells, under the gauge and labelling rule | A guard, not a statistic |
+| Boundary monitor, on a field grid: the time window's edges | Reads the cycle-averaged power of the analytic signal of each branch amplitude in time, $P(t)=\tfrac12\sum_cw_c\sum_j\lvert z_{j,c}(t)\rvert^2$ (the symbols of note 4 above), in the time window's edge cells, against the boundary check's `budget`. It is not the square of the real signal, which the other routes' monitor reads. $P$ carries no factor $\varepsilon_0c$: the budgets are ratios of such sums, so the factor would change no reading. It watches no transverse edge, since that sum over transverse wavevectors has none in node space: a check that sets `transverse_budget` is refused by name. On an envelope grid no boundary monitor runs (below) | A guard, not a statistic |
 | Mask diagnostic (§5.6) | Recorded share of $\widetilde{\mathbf P}$ landing below the band, above it, and beyond the cutoff in $\mathbf q$ | A diagnostic; no stop |
-| Noise, dense observation | Noise refused (Q6). Dense observation admitted with the conversion of the next row | — |
+| Noise, dense observation | Noise refused (Q6). Dense observation refused by name (`interpolate_planes`, §5.5); dense output on this route is left to an issue, [#1037](https://github.com/LupoLab/solprop/issues/1037) | — |
 | `Observation` and saved fields | Branch amplitudes are the raw output. Laboratory fields are formed on the host by the output layer through $F_E$ (§5.6) | Exact |
 
 **On an envelope grid.** The route forms nine statistics (`energy`, `branch_energy`,
@@ -2114,9 +2198,9 @@ metre). Each is formed from per-sample power rates in 1/m.
 The node collar and the temporal absorber remove energy in finite steps, not at a rate at
 a plane. They are not folded into any entry. A new statistic, `absorbed_energy`, reports
 the energy that each has removed since the launch, in J, J/m or J/m² as the geometry
-gives. The new statistic was confirmed for the build on 2026-12-11 by Chris Brahms, the
-contributor revising this SEP: taken forward as decided for this build, to be re-worked if
-required; the maintainers' confirmation is still to come.
+gives. The new statistic was decided on 2026-12-11 by Chris Brahms, the contributor
+revising this SEP, built in Phase 1, and confirmed as built on 2026-12-18 by Chris Brahms
+as a maintainer.
 
 Both statistics are exact with equal flux. One single-channel excitation per mechanism
 checks its slot and its normalisation (test V-E3, §7).
@@ -2163,13 +2247,13 @@ Construction refuses a launch with content beyond the margin (§5.5). Light gene
 during the run that leaves the margin cannot be refused in advance. A reading reports it:
 the share of the branch energy outside the margin box (the transverse wavevectors within
 the margin on each axis), the crystal route's counterpart of the aliasing reading of the
-free-space manual. The margin's exact value is a threshold of Appendix E, set from the
-Phase 1 measurements; 2/3 (quadratic) and 1/2 (cubic) are the limits of exact
-dealiasing. Issue #216 was closed with that reading and a test, and no
-padding scheme, and left padding to this SEP. This answers the Phase 1 part of Q4 (§12),
-taken forward on 2026-12-11 by Chris Brahms, the contributor revising this SEP, as
-decided for this build, to be re-worked if required; the maintainers' confirmation is
-still to come.
+free-space manual. The margin is a threshold of Appendix E, a required field of
+`CrystalThresholds`, `product_margin`, with no default; Phase 1 recorded readings and set
+no value. 2/3 (quadratic) and 1/2 (cubic) are the limits of exact dealiasing. Issue #216
+was closed with that reading and a test, and no padding scheme, and left padding to this
+SEP. This answers the Phase 1 part of Q4 (§12):
+decided on 2026-12-11 by Chris Brahms, the contributor revising this SEP, built in
+Phase 1, and confirmed as built on 2026-12-18 by Chris Brahms as a maintainer.
 
 **The polarisation taper is refused.** The existing taper of the nonlinear polarisation in
 the spectral collar (`omega_window`, `assemble(..., polarisation_taper=True)`) is refused
@@ -2199,31 +2283,51 @@ and adds a release-note fragment, in the phase that introduces it. Each backend'
 ($k_{z,j}$ is not stored, §6.5). The state is 32 B. The dense $D$ is 96 B, three state
 volumes: 32 B for the operator itself and 64 B for the coefficient arrays that the
 existing constructor of the dense constant operator stores beside it, as the radial route
-already does. This is accepted for Phase 1, taken forward on 2026-12-11 by Chris Brahms,
-the contributor revising this SEP, as decided for this build, to be re-worked if required;
-the maintainers' confirmation is still to come. A representation without the coefficients
-would be a contract change that touches the radial route, and is left. The default
-Runge–Kutta march (a seven-stage 5(4) pair) holds about nine state volumes (stages, state
-and error). This is an estimate, to be read from the memory ledger in Phase 1.
+already does. This was decided on 2026-12-11 by Chris Brahms, the contributor revising
+this SEP, built in Phase 1, and confirmed as built on 2026-12-18 by Chris Brahms as a
+maintainer. A representation without the coefficients would be a contract change that
+touches the radial route, and is left. On native, $D$ is held alone, 32 B, one state
+volume, with the prefactor as one row over frequency; under a Runge–Kutta pair the stage
+forms its exponentials of $D$ at each stage. The default
+Runge–Kutta march (a seven-stage 5(4) pair) holds, beside the state, eleven state volumes
+on `numpy_ref` (seven stages, two accumulators and two propagators; read from the memory
+ledger in Phase 0) and thirteen on native (seven stages, and the advanced state, the
+solution, the error, the residual, the recycled stage and the whole step's propagator;
+read from the allocations of the native workspace). An earlier estimate of about nine,
+made before either was read, is superseded.
 
 The pass of the nonlinear evaluation follows the free-space pattern of §6.7. It never
 holds a fine-grid volume. It holds only the three electric components on the coarse
 grid, overwritten in place by the polarisation one node chunk at a time, plus a bounded
 chunk. The transverse products are not padded (§6.7), so that is one and a half state
-volumes on a line and on a Cartesian grid.
+volumes on a line and on a Cartesian grid. A node collar, or a temporal absorber in the
+in-stage scheme, adds one state volume to this: the two branch amplitudes on the coarse
+grid, held while the absorber acts on them at the nodes (row `crystal_absorber` of the
+memory ledger, 32 B per sample). The table's last column is for a run without them; with
+them it is two and a half state volumes. Under the split-step temporal absorber, on a
+line and on a Cartesian grid, the split works on the amplitudes at the nodes. Native
+holds one state volume for this from construction and counts it in the same row.
+`numpy_ref` forms two state-sized arrays for the length of each split, the amplitudes at
+the nodes and their transform back to the columns, and counts them in its own row of the
+memory ledger, `crystal_split_transient` (64 B per sample; zero without the split-step
+absorber), not in `crystal_absorber`; the transforms' own temporaries, about as much
+again, are not counted.
 
-| Grid (transverse columns × frequencies) | State | Tables | $D$ (3 states) | Stepper (≈9 states) | Nonlinear scratch (1.5 states) |
+| Grid (transverse columns × frequencies) | State | Tables | $D$ (3 states) | Stepper (11 states, `numpy_ref`) | Nonlinear scratch (1.5 states) |
 |---|---|---|---|---|---|
-| line, 256 × 2049 | 16 MiB | 24 MiB | 48 MiB | 144 MiB | 24 MiB |
-| Cartesian, 64 × 64 × 1025 | 128 MiB | 192 MiB | 384 MiB | 1.1 GiB | 192 MiB |
-| Cartesian, 256 × 256 × 2049 | 4 GiB | 6 GiB | 12 GiB | 36 GiB | 6 GiB |
+| line, 256 × 2049 | 16 MiB | 24 MiB | 48 MiB | 176 MiB | 24 MiB |
+| Cartesian, 64 × 64 × 1025 | 128 MiB | 192 MiB | 384 MiB | 1.4 GiB | 192 MiB |
+| Cartesian, 256 × 256 × 2049 | 4 GiB | 6 GiB | 12 GiB | 44 GiB | 6 GiB |
 
-The table is allocation arithmetic on that pattern, not a set of recommended grids. Line
+The table is allocation arithmetic on that pattern, not a set of recommended grids. On
+native the stepper's column is thirteen state volumes: 208 MiB, 1.6 GiB and 52 GiB. Line
 and small Cartesian problems fit a workstation. The stepper's registers dominate large
 Cartesian ones, then $D$ with its coefficient arrays, then the tables and the scratch,
 which are equal in size. Large Cartesian runs are
-admitted or refused by the memory ledger. Q8 is about the tables alone. The tables are
-built in bounded tiles at translation and counted in the ledger.
+admitted or refused by the memory ledger. Q8 is about the tables alone; in Phase 3 the
+tables stay dense, and a run that does not fit is refused by the memory check (Q8,
+resolved, §12). The tables are built in bounded tiles at translation and counted in
+the ledger.
 
 Before the launch is realised, construction refuses a problem whose itemised lower bound
 on held memory exceeds the machine's memory limit, naming the bound, the limit and the
@@ -2232,10 +2336,26 @@ query fails, or reports zero or less) the check is skipped and the report says s
 envelope grid every fine signal of the pass is complex: 36 $n_{to}$ reals per node. The
 construction check adds one node and the carrier.
 
+The bound is a lower bound on what the run holds at one time, and a run's peak can
+exceed it. It counts the arrays held between construction and the run, the rows the
+backend's march holds on the host (on native also its tables, its column mask and its
+node chunk's buffers) and the run record's axial wavenumbers. It leaves out every
+transient, among them the translation's, which Phase 3 measured (Part II). The fields
+that a run's output keeps are counted apart from the bound, when the run starts and its
+output is known. For the
+stepper the bound counts the registers held together while the last stage is evaluated:
+nine state volumes on `numpy_ref` under the default pair, fewer than the eleven above,
+as a lower bound may; on native fifteen, the thirteen above with the state and $D$. On a
+device build construction checks the host's memory, and native checks the device's free
+memory when its workspace is about to be built, after the translation, so a run the
+device refuses has first held its translated arrays on the host.
+
 **Translation time.** Translation solves one 4×4 eigenproblem per sample in the domain:
 from about $5\times10^5$ (line) to $1.3\times10^8$ (large Cartesian). They are solved
 batched with NumPy in tiles. The degeneracy and sign checks of §4.5 and §6.3 are added.
-Phase 0 measures the rate. Until then the cost of the largest case is not known.
+Phase 0 measured the rate: 1.3e5 samples/s on one thread, so about 4 s for the line
+and 17 min for the large Cartesian case, without the degeneracy check and the gauge
+(Part II).
 
 **Steps.** On a carrier-resolved grid (a field grid, §3.1) every product is present, not
 only the phase-matched one. In the interaction picture (the form of the equation that the
@@ -2255,8 +2375,10 @@ $\pi/\Delta k$ in BBO, computed from optmat's BBO model (Tamošauskas et al. [12
 The last two rows are the cascaded products that are present when the grid holds the third
 harmonic. The cascaded phase that §4.11 says "emerges from the propagated harmonic"
 requires these products to be resolved. Steps are therefore of the order of a micrometre
-or less, $10^3$ or more per millimetre. Each step has seven evaluations of the pass (six
-on native, which reuses the last stage, `stepper.md` §2).
+or less, $10^3$ or more per millimetre. Each step has seven evaluations of the pass.
+Native reuses the last stage as the next step's first (`stepper.md` §2) and so has six,
+except under the split-step temporal absorber, where the state changes after the step and
+the stage is evaluated again: seven.
 
 This is independent of how the controller's norm is chosen (Q9). A norm that does not see
 the weak mismatched bands takes longer steps and gets their phase wrong, which the
@@ -2270,17 +2392,31 @@ and on a Cartesian grid; the products are not padded transversely (§6.7). The p
 adds to it in three ways: the harmonic or idler band widens the grid, walk-off and
 noncollinearity widen the transverse window, and the mismatched products shorten steps.
 Benchmarks follow `benchmarks.md`: ten steps, field and envelope grids, line and small
-Cartesian, with translation reported separately.
+Cartesian, with translation reported separately. Native runs field grids only (§11), so
+for native this is met on field grids; the envelope case is the reference's alone.
 
 #### 6.9 Backends
 
-`numpy_ref` comes first, as the oracle. Native CPU comes after, with the same route and
-the same order of operations. It is validated against `numpy_ref` within summation bounds,
-the tolerances that `testing.md` derives from the rounding of sums. The comparisons are
+`numpy_ref` comes first, as the oracle. Native CPU comes after, with the same route, and
+the same order of operations up to where each backend applies its transforms' scale
+factors. It is validated against `numpy_ref` within summation bounds, the tolerances
+that `testing.md` derives from the rounding of sums. The comparisons are
 one linear application, one nonlinear evaluation, one step, eight steps, each statistic,
 and a short run. The eigenproblems run at translation, in Python, for both backends.
-Qualification on a graphics processing unit (GPU) follows the standing policy of
-`backends.md`, later.
+
+Phase 3 also builds the route for the native device builds on a graphics processing unit
+(GPU), CUDA and HIP. Its kernels are written to the native device rules from the start
+and compile-checked in CI. A device path is supported once its tests pass on that device
+(`native/AGENTS.md`): until the parity matrix (V-P2) has passed on a device, a device
+build refuses the crystal route by name. That qualification run is made on a cluster and
+recorded in Part II. In Phase 3 it passed for CUDA, on one NVIDIA A40, with a narrower
+set of comparisons than on CPU (Part II records what it leaves out), and a CUDA build
+runs the route. A HIP build is compile-checked only, by a decision of Chris Brahms of
+2026-12-14, and refuses the route by name. The condition for `Final` is unchanged: parity
+on `numpy_ref` and the native CPU build, on the grids native builds, which are field
+grids (§11). This was decided on 2026-12-13 by Chris Brahms, the contributor revising
+this SEP, built in Phase 3, and confirmed as built on 2026-12-18 by Chris Brahms as a
+maintainer.
 
 #### 6.10 Cost
 
@@ -2300,6 +2436,11 @@ To this are added 1600–2400 lines of docstrings and 4000–6000 lines of tests
 isotropic Kerr term accounts for about 150–300 lines of code and 300–500 of tests. The
 main uncertainties are the native route and the statistics.
 
+The native estimate was exceeded in Phase 3 (Part II): its first part alone added 1330
+lines of native code, and its first three parts 3711, by a count made once, 3.5 times the
+top of the range. Its last two parts were counted by lines changed only; the revised
+figure for the phase is carried into Phase 4's report in Part II.
+
 ### 7. Verification and validation
 
 Three questions stay separate: whether the discrete code solves its equations (parity,
@@ -2307,33 +2448,32 @@ convergence), whether the forward model is adequate (Maxwell checks), and whethe
 material record describes a crystal (data validation, mostly optmat's).
 
 The tests are listed in eight tables by subject. Each test, also called a test row, has
-an identifier and a name. Longer set-ups are in the notes under each table. A dash under
-"Tolerance set by" means that the proposal does not yet say what sets the tolerance (nine
-tests). The column "Phase" is a reading of §11: a dash means that no phase names the test,
-and an asterisk that the assignment rests on a reading of a group word. Section 11 lists
-every test whose phase is to be confirmed. The tolerance "Stepper envelope" is the
-stepper's accuracy envelope of `testing.md`.
+an identifier and a name. Longer set-ups are in the notes under each table. The column
+"Tolerance set by" names the source of each test's error budget; the values are set in
+qualification. The column "Phase" names the phases that built the test, as Part II
+records them; §11 lists them by phase. The tolerance "Stepper envelope" is the stepper's
+accuracy envelope of `testing.md`.
 
 **Tensor and medium.**
 
 | ID | Test | Reference or invariant | Quantity compared | Tolerance set by | Phase |
 |---|---|---|---|---|---|
-| V-A1 | Contraction | Explicit 3×3×3 sum; one- and two-tone expansions | Full $\mathbf P$ with mixed factors | Operation-count rounding | 0, 1* |
-| V-A2 | Rotations | Rotating fields, tensor and geometry together | Laboratory observables, which must be invariant | Norm and conditioning bound; each branch's own $\mathbf e$ and $\mathbf h$ with the further factor $\max(1,\lVert K\rVert/{\rm gap})$ (§6.1) | 0, 1* |
-| V-A3 | Symmetry | Point-group operations on the user tensor | Forbidden entries; the Kleinman check | The Kleinman check's tolerance | 0, 1* |
-| V-A4 | Non-Kleinman tensor | A tensor with $d_{31}\ne d_{15}$ | Refused by name; with `symmetrise=True`, the symmetric part and the recorded size of the discarded part | — | 0, 1* |
-| V-A5 | Material-name independence | A generic supplied tensor and permittivity | Same results as a named crystal with the same numbers | — | — |
+| V-A1 | Contraction | Explicit 3×3×3 sum; one- and two-tone expansions | Full $\mathbf P$ with mixed factors | Operation-count rounding | 0, 1 |
+| V-A2 | Rotations | Rotating fields, tensor and geometry together | Laboratory observables, which must be invariant | Norm and conditioning bound; each branch's own $\mathbf e$ and $\mathbf h$ with the further factor $\max(1,\lVert K\rVert/{\rm gap})$ (§6.1) | 0 |
+| V-A3 | Symmetry | Point-group operations on the user tensor | Forbidden entries; the Kleinman check | The Kleinman check's tolerance | 0 |
+| V-A4 | Non-Kleinman tensor | A tensor with $d_{31}\ne d_{15}$ | Refused by name; with `symmetrise=True`, the symmetric part and the recorded size of the discarded part | Exact refusal; operation-count rounding for the symmetric part and the size of the discarded part | 0 |
+| V-A5 | Material-name independence | A generic supplied tensor and permittivity | Same results as a named crystal with the same numbers | Exact for the tables, which are equal bit for bit. The run on them repeats the same arithmetic: it is compared exactly on `numpy_ref`, and within the parity bound of V-P2 on a backend whose transform plans can differ between runs | 1 |
 
 **Branches, maps and identities.**
 
 | ID | Test | Reference or invariant | Quantity compared | Tolerance set by | Phase |
 |---|---|---|---|---|---|
 | V-M1 | Modes | The Berreman system against $Q\varepsilon^{-1}Q$ and the Maxwell nullspace (note 1) | Roots, E/H residuals, flux sign, and the forward subspace where roots coincide | Rounding times condition number, for the flux-orthonormal forward pair of §6.1 (rule 4) | 0, 1 |
-| V-M2 | Near degeneracy | Samples just inside the degeneracy margin of the gauge and labelling rule (§6.3) | Left vectors from the flux form $G$ against the inverted eigenvector matrix | Rounding times condition number, for the flux-orthonormal forward pair of §6.1 (rule 4) | — |
-| V-M3 | Scalar limit | The scalar equation of §4.3, in two set-ups (note 3) | The source prefactor $i\omega/(2\varepsilon_0cn)$ and $\lvert\mathbf e\rvert^2=1/n$, together | Exact to rounding | — |
-| V-M4 | Real maps | Random rotated biaxial samples at oblique $\mathbf q$ | The imaginary part of $F_E$, which must be zero | Rounding | — |
+| V-M2 | Near degeneracy | Samples just inside the degeneracy margin of the gauge and labelling rule (§6.3) | Left vectors from the flux form $G$ against the inverted eigenvector matrix | Rounding times condition number, for the flux-orthonormal forward pair of §6.1 (rule 4) | 0 |
+| V-M3 | Scalar limit | The scalar equation of §4.3, in two set-ups (note 3) | The source prefactor $i\omega/(2\varepsilon_0cn)$ and $\lvert\mathbf e\rvert^2=1/n$, together | Exact to rounding | 0, 1 |
+| V-M4 | Real maps | Random rotated biaxial samples at oblique $\mathbf q$ | The imaginary part of $F_E$, which must be zero | Rounding | 0, 1 |
 | V-M5 | Source identity | $\tfrac{\omega}{2\varepsilon_0c}F_E^T$ for a random rotated biaxial $\boldsymbol\varepsilon$ at oblique $\mathbf q$ (§4.4); the directly projected Maxwell system | The forward rows of $L_+C$ after the equal-flux normalisation; one complex source evaluation in both conventions (note 2) | Rounding times condition number, for the flux-orthonormal forward pair of §6.1 (rule 4); backward error times condition number does not bound it for a general eigensolver | 0, 1 |
-| V-M6 | Energy identity | $-\tfrac\omega2{\rm Im}(\widetilde{\mathbf E}^*\cdot\widetilde{\mathbf P})$ per sample, for one evaluation (§4.4) | $\partial_z\tfrac{\varepsilon_0c}2\sum\lvert a_j\rvert^2$, per sample and in total | Rounding | 0, 1 |
+| V-M6 | Energy identity | $-\tfrac\omega2{\rm Im}(\widetilde{\mathbf E}^*\cdot\widetilde{\mathbf P})$ per sample, for one evaluation (§4.4) | $\partial_z\tfrac{\varepsilon_0c}2\sum\lvert a_j\rvert^2$, per sample and in total; the total for a field clear of the temporal collar, or with the temporal collar's profile on the polarisation set to one (§4.4) | Rounding | 0, 1, 2 |
 
 Notes:
 
@@ -2351,9 +2491,9 @@ Notes:
 | ID | Test | Reference or invariant | Quantity compared | Tolerance set by | Phase |
 |---|---|---|---|---|---|
 | V-L1 | Walk-off and diffraction | $-\nabla_{\mathbf q}k_zL$ for the centroid; $\mathbf S_\perp/S_z$ from the eigenvectors for its direction (§6.4, kernel convention); the Hessian for the width | Centroid of a Gaussian beam, its direction in laboratory coordinates, and its width | Taylor remainder plus window and sampling error | 1 |
-| V-L2 | Delay | $\partial_\omega k_zL$ | Arrival of a narrowband pulse | Taylor and window error | — |
+| V-L2 | Delay | $\partial_\omega k_zL$ | Arrival of a narrowband pulse | Taylor and window error | 1 |
 | V-L3 | Frame | A narrowband pulse on the reference branch stays centred; changing the reference shifts every band by the group-delay difference | Position of the pulse and of every band in time | Taylor and window error | 1 |
-| V-L4 | Geometry | Line against a $y$-invariant Cartesian problem; both transverse axes | Per-width units; parity of axes | — | 1 |
+| V-L4 | Geometry | Line against a $y$-invariant Cartesian problem; both transverse axes | Per-width units; parity of axes | Rounding of the transforms, by a count of transforms | 1 |
 
 **Nonlinear limits.**
 
@@ -2363,11 +2503,11 @@ Notes:
 | V-N2 | Focused SHG | The Gaussian-beam integral $J$ of Appendix A [5], by quadrature over the crystal's own length (note 1) | Harmonic energy, and the complex on-axis amplitude with its Gouy phase | The terms listed in note 1 | 1 |
 | V-N3 | Focused SHG with walk-off | Boyd and Kleinman's $h(\sigma,B,\xi)$ of Appendix A [18], by quadrature (note 2) | Harmonic energy; at $B=0$ equal to V-N2 | The terms listed in note 2 | 1 |
 | V-N4 | Depletion | High-accuracy coupled-wave ordinary differential equation (ODE) [1] | Amplitudes, phases and Manley–Rowe invariants | ODE tolerance below the tested error | 1 |
-| V-N5 | OPA | Analytic gain with mismatch; phase-sensitive degenerate case | Signal gain, idler phase | — | 1 |
-| V-N6 | Cascading | Large-mismatch asymptotic phase, both signs | Phase and its $1/\Delta k$ scaling | — | 1 |
-| V-N7 | Mixed processes | A phase-matched and a strongly mismatched process in one carrier-resolved run (type I SHG with the o + o → o product present) | Conversion of the matched process, and the mismatched phase against its $1/\Delta k$ value (note 3) | — | 1 |
-| V-N8 | Noncollinear SFG | Transverse momentum sum and spatial separation | Centroids and mismatch | — | — |
-| V-N9 | Longitudinal feedback | The $\chi^{(2)}_{zxx}$-only case of §4.6 at $\mathbf q=0$, against the Phase 0 slab reference | The route's fundamental phase | The stated absolute phase-error bound (Appendix E), or the stated limitation (Q3) | 1* |
+| V-N5 | OPA | On the plane wave: the analytic gain $1+(\Gamma/g)^2\sinh^2(gL)$, with $g$ of §4.11 in equal-flux form and $\Gamma^2=g^2+\Delta k^2/4$, at $\Delta k=0$ ($\cosh^2gL$) and with a dispersive mismatch; the idler's phase $\arg A_p-\arg A_s+\arg(iC)$, with $C=\sum_{jkl}d_{jkl}e^{(p)}_je^{(s)}_ke^{(i)}_l$ the branch coupling of §4.11; in the phase-sensitive degenerate case, the coupled-wave equations integrated from the seeded start | The seeded signal's intensity gain at the pulse's peak, with and without mismatch; the idler's phase at the peak, phase-matched; in the degenerate case, the gain of the amplified and of the de-amplified quadrature | The departure of a finite pulse from the continuous-wave reference, of the order of the squared ratio of bandwidth to carrier frequency, with the group-delay mismatch where $\Delta k\ne0$ | 1 |
+| V-N6 | Cascading | On the plane wave, o + o → e at $\lvert\Delta k\rvert L$ from 39 to 67, both signs of $\Delta k$: the coupled-wave equations integrated over the length; the asymptotic rate of §4.11 times $L(1-\sin\Delta kL/\Delta kL)$, the finite-length law | The fundamental's nonlinear phase at the pulse's peak, against both references; its sign, that of $-\Delta k$; and $\varphi\,\Delta k/C^2$, with $\varphi$ that phase, $C$ the branch coupling of §4.11 and the finite-length factor divided out, equal at two mismatches | The walk-off of the free harmonic and the conversion term, of the order of the squared ratio of coupling rate to mismatch; the sign is exact | 1 |
+| V-N7 | Mixed processes | A phase-matched and a strongly mismatched process in one carrier-resolved run on the plane wave (type I o + o → e beside o + o → o at $\lvert\Delta k\rvert L=15\pi$); the undepleted solution of $a_2'=i(\omega_1/c)C\,a_1^2e^{-i\Delta kz}$ (§4.11, $C$ the branch coupling), integrated over the length with the harmonic's group delay per length relative to the fundamental | Each harmonic's $A_2/A_1^2$ at the fundamental's peak: the matched harmonic's magnitude and phase, and the mismatched harmonic's complex amplitude, against the integral (note 3) | Estimates of what the undepleted reference omits (group-delay dispersion, and the change of the coupling across the band); estimates, not derived bounds | 1 |
+| V-N8 | Noncollinear SFG | Two ordinary beams on a line, tilted by $\pm0.01$ rad, o + o → o: each input's mean $k_x=n\omega\sin(\text{tilt})/c$; the transverse momentum sum; light made uniformly along the crystal and carried at its own angle | Each input's mean $k_x$; the generated band's mean $k_x$ against the sum of the inputs'; its centroid, which must lie between the inputs', against $(L/2)\langle k_x/k_z\rangle$ of its own exit spectrum; the energy driven on the other branch | Rounding for the other branch; the truncation of the launch for the input wavevectors; $(\max\lvert\Delta k\rvert L)^2$ and depletion for the momentum sum; overlap and order estimates for the centroids; the ordering is exact | 1 |
+| V-N9 | Longitudinal feedback | The $\chi^{(2)}_{zxx}$-only case of §4.6 at $\mathbf q=0$, against the Phase 0 slab reference | The route's fundamental phase | The stated absolute phase-error bound (Appendix E), or the stated limitation (Q3) | 0, 1 |
 
 Notes:
 
@@ -2407,7 +2547,12 @@ Notes:
    non-paraxial correction is that of note 1, derived in Appendix A.5 in the limit
    $\xi\to0$ for V-N2's set-up; the remainder that depends on $\xi$ is measured, not
    derived, and depletion is bounded as in note 1.
-3. V-N7 detects a step controller that does not resolve the weak band (§6.8).
+3. V-N7 detects a step that does not resolve the weak band (§6.8). On fixed steps, four
+   steps over the length leave the matched harmonic right and the mismatched one wrong
+   (measured: by a factor of about eleven). Through `Simulation.from_crystal` under the
+   step controller, a tight tolerance resolves the mismatched harmonic to the row's
+   bounds, and a loose one (rtol $10^{-2}$) does not, while the matched harmonic stays
+   right.
 
 **Kerr term.**
 
@@ -2415,8 +2560,8 @@ Notes:
 |---|---|---|---|---|---|
 | V-K1 | Isotropic Kerr | With χ⁽²⁾ off, the existing scalar Kerr response at $\mathbf q=0$; the self-phase $B$-integral of a narrowband pulse (note 1) | Phase and spectrum | Stepper envelope | 2 |
 | V-K2 | Kerr pairing | The seeded two-tone case of §4.10 and Appendix C.2 ($\omega$ and $3\omega$, the full cubic), on field and envelope grids; then the same with the third-harmonic product removed by hand | $\sum\omega\,{\rm Im}(\widetilde{\mathbf E}^*\cdot\widetilde{\mathbf P})$: zero in the first case, and the $+3/4$ imbalance reproduced in the second | Rounding; in a run, note 3 | 0, 2 |
-| V-K3 | Octave-spanning Kerr | Field against envelope grid with a fundamental and its harmonic populated, Kerr on | Complex spectra (note 2) | — | 2 |
-| V-K4 | Kerr with cascading | χ⁽³⁾ alone, χ⁽²⁾ alone at large mismatch, and both: the nonlinear phases add at first order in the intensity; the residual is second order, with the leading term $-\varphi_c(\delta/\Delta k)(2+\cos\Delta kL)$ (the Kerr shift of the mismatch acting on the cascade, the harmonic's cross-phase on the fundamental and the self-phase lost to depletion; note 4) | Phase versus intensity | The third order in the intensity and the walk-off | 2* |
+| V-K3 | Octave-spanning Kerr | Field against envelope grid with a fundamental and its harmonic populated, Kerr on | Complex spectra (note 2) | A count of roundings per step times the growth over the propagation, with the measured difference of the two grids' windows | 2 |
+| V-K4 | Kerr with cascading | χ⁽³⁾ alone, χ⁽²⁾ alone at large mismatch, and both: the nonlinear phases add at first order in the intensity; the residual is second order, with the leading term $-\varphi_c(\delta/\Delta k)(2+\cos\Delta kL)$ (the Kerr shift of the mismatch acting on the cascade, the harmonic's cross-phase on the fundamental and the self-phase lost to depletion; note 4) | Phase versus intensity | The third order in the intensity and the walk-off | 2 |
 
 Notes:
 
@@ -2448,8 +2593,8 @@ Notes:
 | V-E1 | Mask | Content placed off the mask is not driven and decays; the diagnostic's shares against a direct sum | The off-mask content; the diagnostic's shares | Exact; rounding | 1 |
 | V-E2 | Absorbers and mask | A populated sample next to the cutoff with the node collar and the temporal absorber on | Raw $\tfrac{\varepsilon_0c}2\sum\lvert a_j\rvert^2$ against reconstructed E × H energy at an accepted plane; the energy removed by the mask counted in `absorbed_energy` | Rounding | 1 |
 | V-E3 | Absorbed power | One single-channel excitation per mechanism (spectral collar, ramp, node collar, temporal absorber) | Its slot in `absorbed_power` or `absorbed_energy`, its normalisation in J/m, J/m² or J/m³, and zero in the others | Rounding; quadrature | 1 |
-| V-E4 | Polarisation taper | A seeded SHG case with `polarisation_taper=True` | Refused by name | — | — |
-| V-E5 | Energy | A lossless run, with and without the Kerr term, absorbers off, mask on with a large share of the source off it (note 1) | Total E × H energy | Conservation to the stepper's accuracy envelope | 1 |
+| V-E4 | Polarisation taper | A seeded SHG case with `polarisation_taper=True` | Refused by name | Exact refusal | 1 |
+| V-E5 | Energy | A lossless run, with and without the Kerr term, absorbers off, mask on with a large share of the source off it (note 1) | Total E × H energy | Conservation to the stepper's accuracy envelope | 1, 2 |
 | V-E6 | Statistics | Each statistic of §6.5: whole-plane ones against $\tfrac{\varepsilon_0c}2\sum\lvert a\rvert^2$, real-space ones against a direct E × H synthesis on a small grid; each refused one refused by name | Each statistic, or its refusal | Rounding; Parseval | 1 |
 
 Note:
@@ -2462,11 +2607,11 @@ Note:
 | ID | Test | Reference or invariant | Quantity compared | Tolerance set by | Phase |
 |---|---|---|---|---|---|
 | V-G1 | Gauge and labelling | Tables re-signed per sample at random; the rule's tables rebuilt from the file | Laboratory output with absorbers off, which must be unchanged; the rebuilt tables, which must equal the run's | Exact (the rule is sign-symmetric bit for bit) | 0, 1 |
-| V-G2 | Anchor | Saved amplitudes held fixed and the eigensolver's signs reversed on read, at the anchor included; both frame options (note 1) | Complex laboratory fields and the relative phase of a coherent two-branch launch, which must be unchanged | Rounding | 0* |
-| V-G3 | Degeneracy refusal | Four cases through the public constructor (note 2) | The refusal, naming direction and frequency | Exact refusal | — |
+| V-G2 | Anchor | Saved amplitudes held fixed and the eigensolver's signs reversed on read, at the anchor included; both frame options (note 1) | Complex laboratory fields and the relative phase of a coherent two-branch launch, which must be unchanged | Rounding | 0, 1 |
+| V-G3 | Degeneracy refusal | Four cases through the public constructor (note 2) | The refusal, naming direction and frequency | Exact refusal | 0, 1 |
 | V-G4 | Launch round trip | Laboratory fields → branches → laboratory fields; requested energy against $\tfrac{\varepsilon_0c}2\sum\lvert a\rvert^2$ and against $\int S_z$ from synthesised E and H | The fields after the round trip; the energy | Rounding; the transverse 2×2 inverse's condition number | 1 |
 | V-G5 | Output round trip | Saved branch amplitudes and permittivity tables → rebuilt $F_E$ under the recorded gauge and labelling rule → laboratory fields, against the run's own conversion; a file with another rule's identifier refused | The laboratory fields; the refusal | Rounding (the rule makes the rebuild independent of the eigensolver's signs) | 1 |
-| V-G6 | Phase-matching helper | The closed-form uniaxial type I angle (unrounded); three special cases (note 3); BBO type I SHG at 800 nm against optmat's pinned value | The returned angle and the mismatch residual at the returned zero; how each special case is reported | Note 4 | 0* |
+| V-G6 | Phase-matching helper | The closed-form uniaxial type I angle (unrounded); three special cases (note 3); BBO type I SHG at 800 nm against optmat's pinned value | The returned angle and the mismatch residual at the returned zero; how each special case is reported | Note 4 | 0, 1 |
 
 Notes:
 
@@ -2487,9 +2632,9 @@ Notes:
 | ID | Test | Reference or invariant | Quantity compared | Tolerance set by | Phase |
 |---|---|---|---|---|---|
 | V-P1 | Field/envelope | The same physical problem on a field grid and on an envelope grid, in two forms (note 1) | Complex spectra and conversion, not harmonic magnitudes alone | A count of roundings; a sum of measured terms (note 1) | 2 |
-| V-P2 | Backends | `numpy_ref` against native | The comparisons of §6.9 | Summation bounds, `testing.md` | 3 |
+| V-P2 | Backends | `numpy_ref` against native, on CPU and on a device (note 2) | The comparisons of §6.9 | Summation bounds, `testing.md` | 3 |
 
-Note:
+Notes:
 
 1. V-P1 is in two forms. The first: a field grid and an envelope grid on one window and
    lattice, the same launch realised on each, fixed steps, held to a count of roundings;
@@ -2499,6 +2644,13 @@ Note:
    scheme on the Cartesian grid, compared through regridding and held to a sum of
    measured terms, among them the transverse ramp's difference between time lattices.
    Neither tests the temporal absorber.
+2. V-P2 runs on the native CPU build in CI. On a device build (CUDA, HIP) it runs in a
+   qualification run on a cluster, recorded in Part II; until it has passed there, a
+   device build refuses the crystal route by name (§6.9). It passed in Phase 3 on one
+   CUDA device, an NVIDIA A40, with fewer comparisons than on CPU (no adaptive march,
+   among others; Part II lists them). A HIP build is compile-checked only and refuses
+   the route. `Final` needs V-P2 on `numpy_ref` and the native CPU build only, on field
+   grids: native does not build envelope grids on this route (§11).
 
 **The slab reference.** The forward approximation (Q3) is bounded against a small
 independent Maxwell calculation, built in Phase 0. It is a resolved, weakly nonlinear
@@ -2564,8 +2716,9 @@ single list. Each item is explained in the section named.
   admitted beside the crystal route on the line and Cartesian kinds, in the kernel's sign
   convention and on its stored transverse axis (§6.4, item 1).
 - **C3, the exponent budget.** Its bounds are read off the dense table (§6.4, item 2).
-- **C4, the propagator mode.** `"auto"` resolves to `"recompute"` on this route (§6.4,
-  item 3).
+- **C4, the propagator mode.** `"auto"` resolves to `"recompute"` on this route under a
+  Runge–Kutta pair; under the low-storage march it tabulates on a host and recomputes
+  on a device build (§6.4, item 3).
 - **C5, the transverse ramp.** It is folded into $D$, and the route has no `kperp_rate`
   field (§6.4, item 4).
 - **C6, free geometry without a separable operator.** Every backend test of
@@ -2575,17 +2728,17 @@ single list. Each item is explained in the section named.
   the dense operator's $\partial_\omega{\rm Im}\,D$ (§6.4, item 6).
 - **C8, the plane-wave case** (Q1). A separate plane-wave grid at $\mathbf q=0$, not a
   one-column line geometry, admitted on the crystal route only, with no transverse ramp,
-  node collar or edge monitor (§6.4, item 7). Taken forward on 2026-12-11 by Chris
-  Brahms, the contributor revising this SEP, as decided for this build, to be re-worked
-  if required; the maintainers' confirmation is still to come.
+  node collar or edge monitor (§6.4, item 7). Decided on 2026-12-11 by Chris Brahms, the
+  contributor revising this SEP, built in Phase 1 as `PlaneWaveGrid`, and confirmed as
+  built on 2026-12-18 by Chris Brahms as a maintainer (Q1).
 - **C9, the backends' admission.** `_refuse_unsupported` admits `phi_constant` beside a
   crystal route (§6.4, item 8).
 - **C10, the meaning of the state and its consumers.** On this route only, `n_pol = 2`
   indexes forward branches (§6.2). The statistics, absorbers and monitor act as §6.5 and
   §6.6 say: the full mask is re-applied after every absorber update, the polarisation
   taper is refused (§6.7), and a new statistic, `absorbed_energy`, reports the energy
-  removed by the node collar, the temporal absorber and the mask after them (confirmed for
-  the build, §6.6).
+  removed by the node collar, the temporal absorber and the mask after them (confirmed
+  as built, §6.6).
 
 **Changes to `conventions.md`.** On this route the internal amplitude is in the equal-flux
 normalisation: each branch carries the flux of a unit vacuum plane wave. This is a
@@ -2595,18 +2748,18 @@ amplitude at the interface. On this route the interface's true-power amplitude i
 internal one, with a conversion factor of one, as on the route of the generalised
 nonlinear Schrödinger equation (GNLSE). The common $\varepsilon_0c/2$ measure and the
 Parseval weights are unchanged. The two branch entries of the state follow the gauge and
-labelling rule of §6.3. The equal-flux normalisation was taken forward on 2026-12-11 by
-Chris Brahms, the contributor revising this SEP, as decided for this build, to be
-re-worked if required; the maintainers' confirmation is still to come.
+labelling rule of §6.3. The equal-flux normalisation was decided on 2026-12-11 by Chris
+Brahms, the contributor revising this SEP, built in Phase 1, and confirmed as built on
+2026-12-18 by Chris Brahms as a maintainer.
 
 **The output schema.** The output schema gains the crystal record of §5.6, with the
 simulation kind `"crystal"`, which raises `output.SCHEMA_VERSION`. A release reads only its
 own schema (`output/metadata.py`, ADR-058). The release that ships the crystal route
 therefore cannot read files written by earlier releases, as with any schema change. No
 other schema change is planned, so the change rides with the crystal route alone, and the
-release notes say so. This was taken forward on 2026-12-11 by Chris Brahms, the
-contributor revising this SEP, as decided for this build, to be re-worked if required;
-the maintainers' confirmation is still to come. The branch amplitudes are the
+release notes say so. This was decided on 2026-12-11 by Chris Brahms, the contributor
+revising this SEP, built in Phase 1 (schema 4), and confirmed as built on 2026-12-18 by
+Chris Brahms as a maintainer. The branch amplitudes are the
 raw field, and the interface returns laboratory fields through $F_E$.
 
 **Differences from Luna.jl.** The deliberate differences from Luna.jl's crystal
@@ -2659,8 +2812,9 @@ in one draft pull request (SEP 0, the process document), each with targeted chec
 locally, a report in Part II and the full gate on CI.
 
 The phases name their tests by group words, which are quoted below. The identifiers are
-a reading of those words, and the list at the end of this section says which assignments
-are to be confirmed.
+a reading of those words. The list at the end of this section gives, from Part II, the
+phases that built each test that the words did not settle, and the column "Phase" of §7
+gives them for every test.
 
 **Phase 0 — Mathematical qualification.** Everything here is qualifiable without a crystal
 route. Phase 0 has been implemented; its report is Part II.
@@ -2684,7 +2838,9 @@ route. Phase 0 has been implemented; its report is Part II.
   plane-wave grid (C8); the plane-wave, line and Cartesian geometries; launch,
   frame and output; the statistics, absorbers and monitor of §6.5 and §6.6; the
   phase-matching helper; refusal by name on native, including `backend="auto"`, which
-  resolves to it.
+  resolves to it. That refusal held until Phase 3, which runs the route on native's
+  field grids; `"auto"` then resolves to native, and an envelope grid under it is
+  refused by name, with no fallback to `numpy_ref`.
 - *Also builds, from the Phase 0 findings:* the estimate of the omitted feedback, the
   longitudinal part and the backward-harmonic cascade, as an equivalent nonlinear index
   (§4.6, §5.6); in the phase-matching helper,
@@ -2694,16 +2850,18 @@ route. Phase 0 has been implemented; its report is Part II.
   `CrystalMedium.uniaxial` (§5.2); and the anchor's refusal restricted to the components
   up to the deciding one (§6.3, part 3).
 - *Measures:* the forward-approximation bounds (Q3), the weak-band controller measurement
-  (Q9) and the step counts (§6.8). All three need the propagator.
+  (Q9) and the step counts (§6.8). All three need the propagator. As built, Phase 1
+  narrowed Q3 and set no bounds, which are deferred to [#1038](https://github.com/LupoLab/solprop/issues/1038) (§12).
 - *Tests:* "the tensor, mode, identity, mask, walk-off, SHG, SFG, focused-SHG, depletion,
   OPA, cascading, mixed-process, energy, gauge, geometry, round-trip, frame and statistics
   rows of §7". In the order of §7 these are read as V-A1 to V-A4, V-M1, V-M5, V-M6, V-L1,
-  V-L3, V-L4, V-N1 to V-N7, V-E1, V-E5, V-E6, V-G1, V-G4 and V-G5. V-N9 (longitudinal
+  V-L3, V-L4, V-N1 to V-N7, V-E1, V-E5, V-E6, V-G1, V-G4 and V-G5; as built, V-A2 to V-A4
+  are Phase 0's alone (item 2 of the list below). V-N9 (longitudinal
   feedback) is added, because §4.6 has Phase 1 compare the route with the Phase 0 bound.
   V-E2 and V-E3 are added, because they are the only tests of `absorbed_energy` (§6.6).
-  This was taken forward on 2026-12-11 by Chris Brahms, the contributor revising this
-  SEP, as decided for this build, to be re-worked if required; the maintainers'
-  confirmation is still to come.
+  This was decided on 2026-12-11 by Chris Brahms, the contributor revising this SEP,
+  built in Phase 1, and confirmed as built on 2026-12-18 by Chris Brahms as a
+  maintainer.
 - *Documents:* the manual page and the SHG tutorial.
 
 **Phase 2 — `numpy_ref` envelope grid and isotropic Kerr.**
@@ -2716,12 +2874,25 @@ route. Phase 0 has been implemented; its report is Part II.
 - *Tests:* field/envelope parity in complex spectra, conversion and back-conversion
   (V-P1); the Kerr tests V-K1 to V-K4, including the octave-spanning one.
 
-**Phase 3 — native CPU.**
+**Phase 3 — native, CPU and device builds.**
 
-- *Builds:* the same route and passes; the memory ledger.
-- *Measures:* benchmarks on ten steps.
-- *Decides:* the storage of the tables for large Cartesian runs (Q8).
-- *Tests:* the backend parity matrix (V-P2).
+- *Builds:* the same route and passes on native, for CPU and for the device builds (CUDA,
+  HIP), with kernels written to the native device rules from the start and
+  compile-checked in CI (§6.9); the memory ledger, with the memory check extended to
+  native and to device memory (construction checks the host's memory, and native checks
+  the device's when its workspace is about to be built, §6.8). Native builds the route
+  on field grids only: envelope grids on native are deferred beyond this proposal and
+  tracked in an issue, and native refuses an envelope grid on the crystal route by name.
+  A device build refuses the crystal route by name until V-P2 has passed on a device:
+  as built, a CUDA build runs it, and a HIP build, compile-checked only, refuses it.
+- *Measures:* benchmarks on ten steps; where the memory limit falls for large Cartesian
+  runs, and the tables' share of held memory (Q8).
+- *Tests:* the backend parity matrix (V-P2) on CPU; on a device, in a qualification run
+  made on a cluster and recorded in Part II, which passed on one CUDA device (§7,
+  note 2).
+- These were decided on 2026-12-13 by Chris Brahms, the contributor revising this SEP,
+  built in Phase 3, and confirmed as built on 2026-12-18 by Chris Brahms as a
+  maintainer.
 
 **Phase 4 — Closure.**
 
@@ -2729,64 +2900,80 @@ route. Phase 0 has been implemented; its report is Part II.
   updates.
 - *Closes:* open questions are moved to issues, and the status becomes Final.
 
-**Tests whose phase is to be confirmed.** The proposal does not yet settle the following.
+**The phases that built the tests the group words did not settle.** Taken from Part II
+(the reports of Phases 0 and 1, and their record of which part validated each row).
 
-1. *No phase.* Eight tests match no group word: V-A5, V-M2, V-M3, V-M4, V-L2, V-N8, V-E4
-   and V-G3. V-M2, V-M4 and the first part of V-M3 run on the physics module
-   and may fall under Phase 0's "with their tests". A plural group word of Phase 1 could
-   cover V-M2 ("mode") and V-N8 ("SFG"). V-E2 and V-E3, formerly in this list, are
-   adopted in Phase 1 (2026-12-11, above).
-2. *A reading of a group word* (asterisk in §7). V-A1 to V-A4 are read as the "tensor"
-   rows of Phase 1 and the tests of "tensor handling" in Phase 0. V-G2 and V-G6 are read
-   as Phase 0 only. V-N9 is placed in Phase 1 from §4.6, not from a group word. V-K4 is
-   read as a Kerr row of Phase 2, though "cascading" in Phase 1 could cover it.
-3. *Two phases.* V-A1 to V-A4, V-M1, V-M5, V-M6 and V-G1 are named in Phases 0 and 1, and
-   V-K2 in Phases 0 and 2. The proposal does not say whether such a test runs twice or
-   which phase owns it, except for V-K2: Phase 0 owns V-K2's identities; Phase 2 owns
-   V-K2 in a run, on field grids in its first part and on envelope grids in its second.
-4. *Order.* V-G1 and V-G2 are in Phase 0 but read saved files or laboratory output, which
-   Phase 1 builds. V-E5 runs without the Kerr term in Phase 1 and with it in Phase 2.
-   The phase-matching helper is built in Phase 0 and listed again in Phase 1.
+1. *No group word.* Eight tests match no group word. Phase 0 built V-M2 (its physics
+   part; an end-to-end form would compare the same matrices). Phase 0 built V-M3's
+   physics set-up and Phase 1 its end-to-end set-up. Phase 0 built V-M4 and Phase 1
+   revised it. Phase 0 built V-G3 on the physics module and Phase 1 through the public
+   constructor. Phase 1 built V-A5, V-L2, V-N8 and V-E4 (V-E4 at translation and through
+   `Simulation.from_crystal`). V-E2 and V-E3 are adopted in Phase 1 (2026-12-11, above).
+2. *A reading of a group word.* Phase 0 built V-A2 to V-A4 on the physics module, and
+   no route form of them was built; V-A1 was built in Phase 0 and run end to end in
+   Phase 1. V-G2 and V-G6 were built in Phase 0, V-G2's output part and V-G6's revision
+   in Phase 1. V-N9 compares a Phase 1 run with the Phase 0 slab reference. V-K4 was
+   built in Phase 2, in its first part.
+3. *More than one phase.* A test named in more than one phase was built in parts, each
+   phase building the part it names: V-A1, V-M1, V-M5 and V-G1 in Phases 0 and 1; V-M6 in
+   Phases 0, 1 and 2; V-E5 in Phases 1 and 2; and V-K2 in Phases 0 and 2. Phase 0 owns
+   V-K2's identities; Phase 2 owns V-K2 in a run, on field grids in its first part and
+   on envelope grids in its second. V-E5 and V-M6 without the Kerr term are Phase 1's
+   (V-M6 also Phase 0's), and with it Phase 2's, in its first part.
+4. *Order.* V-G1 and V-G2 were built on the physics module in Phase 0, and their parts
+   that read saved files or laboratory output in Phase 1, which built those. The
+   phase-matching helper was built in Phase 0 and extended in Phase 1.
+5. *Phase 3.* V-P2 was built in Phase 3, on native's CPU build and on one CUDA device
+   (§6.9, §7 note 2).
 
 ### 12. Open questions
 
-Q1, Q2, Q5 and Q6 are for the maintainers, at or before acceptance. For Q3, Q4, Q8 and Q9
-the proposal names a phase and does not say who decides.
+Q1, Q2, Q5 and Q6 were for the maintainers, at or before acceptance; each is resolved, as
+built, by the decision of Chris Brahms, the contributor revising this SEP and a
+maintainer, of 2026-12-18. Q4's Phase 1 part and Q8 are resolved as built, in Phases 1
+and 3. Q4's $r^3$ case and Q9's broader controller change are deferred beyond this
+proposal, each to an issue, and so are Q3's bounds on angle, intensity and branch
+separation, by the decision of Chris Brahms of 2026-12-18. Q7 is resolved.
 
-**Q1 — Plane waves; at acceptance.** Which grid carries the plane-wave case? The proposal
+**Q1 — Plane waves. Resolved.** Which grid carries the plane-wave case? The proposal
 is a separate, small plane-wave grid class at $\mathbf q=0$, admitted on the crystal route
 only, not a one-column line geometry. It reports fluence (J/m²), with the measure recorded
 in the output, so that no box area becomes a pulse energy. It has no transverse ramp,
 node collar or edge monitor. It is a grid and contract change listed in §9 and built
-first in Phase 1. To confirm at acceptance.
+first in Phase 1.
 
 Superseded recommendation of Chris Brahms, the contributor revising this SEP
 (2026-12-10): the one-column grid.
 
-Decision of Chris Brahms (2026-12-11), taken forward as decided for this build, to be
-re-worked if required: the separate plane-wave grid, which reverses the recommendation of
-2026-12-10. An examination of the code for Phase 1 found that a one-column line grid is
-refused in four places, that its single coordinate is not zero, that the transverse ramp
-divides zero by zero on it, and that about ten diagnostics take the spacing of the first
-two columns. A separate grid keeps these special cases out of the shared line-grid code
-(§6.4, item 7). The maintainers' confirmation is still to come.
+Decision of Chris Brahms (2026-12-11): the separate plane-wave grid, which reverses the
+recommendation of 2026-12-10. An examination of the code for Phase 1 found that a
+one-column line grid is refused in four places, that its single coordinate is not zero,
+that the transverse ramp divides zero by zero on it, and that about ten diagnostics take
+the spacing of the first two columns. A separate grid keeps these special cases out of
+the shared line-grid code (§6.4, item 7).
 
-**Q2 — Non-symmetric tensors; before acceptance, maintainers' decision.** Is a tensor that
-is not fully symmetric refused unless the user asks for its symmetric part (recommended),
-or is the non-conservative tensor admitted as given? The latter breaks energy conservation
-in lossless runs and the energy identity of §4.4.
+Resolved on 2026-12-18 by Chris Brahms as a maintainer, as built: the class
+`PlaneWaveGrid`, built in Phase 1.
+
+**Q2 — Non-symmetric tensors. Resolved.** Is a tensor that is not fully symmetric refused
+unless the user asks for its symmetric part (recommended), or is the non-conservative
+tensor admitted as given? The latter breaks energy conservation in lossless runs and the
+energy identity of §4.4.
 
 Recommendation of Chris Brahms, the contributor revising this SEP (2026-12-10):
-keep the refusal. The maintainers' decision is still to come.
+keep the refusal. On 2026-12-11 he took it forward for the build.
 
-On 2026-12-11 Chris Brahms took this recommendation forward as decided for this build, to
-be re-worked if required. The maintainers' confirmation is still to come.
+Resolved on 2026-12-18 by Chris Brahms as a maintainer, as built: a tensor that is not
+symmetric within the medium's `symmetry_tolerance` is refused by name, and with
+`symmetrise=True` its symmetric part is used and the size of the discarded part recorded
+(V-A3, V-A4).
 
-**Q3 — Forward accuracy; Phase 1.** What bounds on angle, intensity and branch separation
-make the omitted backward and longitudinal feedback negligible? The proposal is admission
-limits (the mask's margins, §4.5) measured against the Maxwell slab reference of Phase 0,
-not promised in advance. For tensors whose driven $P_z$ projects away (§4.6), the
-longitudinal feedback can be the whole weak nonlinear phase.
+**Q3 — Forward accuracy; Phase 1. Deferred beyond this proposal.** What bounds on
+angle, intensity and branch separation make the omitted backward and longitudinal
+feedback negligible? The proposal is admission limits (the mask's margins, §4.5)
+measured against the Maxwell slab reference of Phase 0, not promised in advance. For
+tensors whose driven $P_z$ projects away (§4.6), the longitudinal feedback can be the
+whole weak nonlinear phase.
 
 Answered in part (2026-12-11), for the longitudinal feedback: it stays a stated
 limitation. Phase 0 measured it as a local rate proportional to $\gamma^2IL$:
@@ -2798,8 +2985,15 @@ closed-form estimate of the omitted term for the actual tensor and orientation (
 Including the feedback is the follow-up
 [#1008](https://github.com/LupoLab/solprop/issues/1008). The slab reference includes the
 field driven by the rectified (zero-frequency) part of $P_z$ only on request, and only at
-$\mathbf q=0$ (§7). Still open, for Phase 1: the admission limits for the backward
+$\mathbf q=0$ (§7). Still open after Phase 0: the admission limits for the backward
 feedback, that is, the mask's margins.
+
+Narrowed in Phase 1 (Part II, Phase 1, *Measurements*): at $\mathbf q=0$ the omitted
+feedback is the closed form plus the backward-harmonic cascade, to 1.5e-3 over 22
+tensors; away from $\mathbf q=0$ the phase error was measured along one path to cutoff.
+The bounds on angle, intensity and branch separation were not set. On 2026-12-18 Chris
+Brahms, the contributor revising this SEP and a maintainer, deferred them beyond this
+proposal, to [#1038](https://github.com/LupoLab/solprop/issues/1038).
 
 **Q4 — Carrier lattice and transverse support.** There are two parts.
 
@@ -2811,52 +3005,54 @@ feedback, that is, the mask's margins.
   construction moves $\omega_0$ there and refuses an envelope grid without one, and the
   frame's reference stays the physical carrier (§4.9, §5.5). The jump at the wrap is of
   order $r^2$ for a quadratic term and $r^3$ for the third-harmonic carrier term; this
-  is derived, Phase 0 could not resolve the $r^3$ case, and Phase 2 measures the $r^2$
-  case. Measured for χ⁽²⁾ in one case (Part II, *Envelope grids*, *Measurements*): off
-  the lattice, without collar or absorber, the carrier's jump adds about
-  $(0.024\text{–}0.043)\,|1-e^{2\pi i\delta}|\,r^2$ of the state's norm, with $\delta$
-  the carrier's offset from the lattice in bins; with the collar and absorber its part
-  is not resolved. The Kerr term's $r^3$ case is not measured.
+  is derived. Phase 2 measured the $r^2$ case for χ⁽²⁾, in one case (Part II, *Envelope
+  grids*, *Measurements*): off the lattice, without collar or absorber, the carrier's
+  jump adds about $(0.024\text{–}0.043)\,|1-e^{2\pi i\delta}|\,r^2$ of the state's norm,
+  with $\delta$ the carrier's offset from the lattice in bins; with the collar and
+  absorber its part is not resolved. The Kerr term's $r^3$ case is not measured; Phase 0
+  could not resolve it either. Its measurement is deferred beyond this proposal, to
+  [#1035](https://github.com/LupoLab/solprop/issues/1035).
 - Phase 1: transverse product padding, or admission with a measured margin (§6.7)?
-  Taken forward on 2026-12-11 by Chris Brahms, the contributor revising this SEP, as
-  decided for this build, to be re-worked if required: no transverse padding. The
-  populated band is admitted with a margin, a launch with content beyond it is refused,
-  and a reading reports the share of the branch energy that leaves it during the run. The
-  margin's value is set from the Phase 1 measurements (Appendix E), with $2k_{\max}/3$
-  (quadratic) and $k_{\max}/2$ (cubic) as the limits of exact dealiasing (§6.7); the
-  cubic limit is strict and applies on every kind, the plane wave included, and it
-  bounds the launch and the reading, not the run (§6.7). The maintainers' confirmation
-  is still to come.
+  Resolved. Decided on 2026-12-11 by Chris Brahms, the contributor revising this SEP,
+  built in Phase 1, and confirmed as built on 2026-12-18 by Chris Brahms as a
+  maintainer: no transverse padding. The populated band is admitted with a margin, a
+  launch with content beyond it is refused, and a reading reports the share of the
+  branch energy that leaves it during the run. The margin is a required argument,
+  `product_margin`, with no default; Phase 1 recorded readings and set no value
+  (Appendix E). $2k_{\max}/3$ (quadratic) and $k_{\max}/2$ (cubic) are the limits of
+  exact dealiasing (§6.7); the cubic limit is strict and applies on every kind, the plane
+  wave included, and it bounds the launch and the reading, not the run (§6.7).
 
-**Q5 — Other responses; before acceptance, maintainers' confirmation.** The proposal
-admits one isotropic intrinsic Kerr term on the three-component field, as a labelled
-approximation (§4.10), and refuses every other response. The maintainers have still to
-confirm that it is wanted in the core, and that anisotropic crystal Kerr remains a
-follow-up (#277).
-
-Recommendation of Chris Brahms, the contributor revising this SEP (2026-12-10):
-keep the isotropic Kerr term. The maintainers' confirmation is still to come.
-
-On 2026-12-11 Chris Brahms took this recommendation forward as decided for this build, to
-be re-worked if required. The maintainers' confirmation is still to come.
-
-**Q6 — Noise; before acceptance, maintainers' decision.** Is noise refused on the crystal
-route? The proposal is to refuse it (recommended). Input shot noise in a crystal is the
-subject of the OPG follow-up (#954).
+**Q5 — Other responses. Resolved.** The proposal admits one isotropic intrinsic Kerr term
+on the three-component field, as a labelled approximation (§4.10), and refuses every other
+response. The question was whether it is wanted in the core, and whether anisotropic
+crystal Kerr remains a follow-up (#277).
 
 Recommendation of Chris Brahms, the contributor revising this SEP (2026-12-10):
-refuse noise. The maintainers' decision is still to come.
+keep the isotropic Kerr term. On 2026-12-11 he took it forward for the build.
 
-On 2026-12-11 Chris Brahms took this recommendation forward as decided for this build, to
-be re-worked if required. The maintainers' confirmation is still to come.
+Resolved on 2026-12-18 by Chris Brahms as a maintainer, as built: the isotropic Kerr term
+is in the core, built in Phase 2 on field and envelope grids; every other response is
+refused by name (§5.5); anisotropic crystal Kerr remains a follow-up.
+
+**Q6 — Noise. Resolved.** Is noise refused on the crystal route? The proposal is to
+refuse it (recommended). Input shot noise in a crystal is the subject of the OPG
+follow-up (#954).
+
+Recommendation of Chris Brahms, the contributor revising this SEP (2026-12-10):
+refuse noise. On 2026-12-11 he took it forward for the build.
+
+Resolved on 2026-12-18 by Chris Brahms as a maintainer, as built: the crystal route
+carries no noise, and a noise model is refused by name (§5.5).
 
 **Q7 — Seam shape. Resolved.** A new route variant, `CrystalRoute`, not a component on
 `SpatialRoute`, because the latter's mandatory `FluxPlan` and separable operator do not
 describe a crystal (§6.5, §9).
 
-**Q8 — Table storage; Phase 3.** How are the tables stored for large Cartesian runs? The
-proposal is dense real tables for the sizes that the memory ledger admits. Phases 1 and 2
-use them as they are. In Phase 3 there are three options for large Cartesian runs:
+**Q8 — Table storage; Phase 3. Resolved.** How are the tables stored for large Cartesian
+runs? The proposal is dense real tables for the sizes that the memory ledger admits.
+Phases 1 and 2 use them as they are. In Phase 3 there are three options for large
+Cartesian runs:
 
 - compression of the tables;
 - tiled recomputation of the tables;
@@ -2866,16 +3062,39 @@ For the first two, the proposal requires "errors bounded in $L\,\delta k_z$, sou
 flux, never by relative index error alone", where $\delta k_z$ is the error in a root. The
 products are already chunked by the free-space pattern (§6.8).
 
-**Q9 — Weak-band error control; Phase 1.** Is the global norm, or the provisional weighted
-norm, adequate for small conversion and for the mismatched products (§6.8)? Phase 1
-measures the weak-band error (§7). A broader controller change needs its own agreement.
+Decision for Phase 3, taken on 2026-12-13 by Chris Brahms, the contributor revising this
+SEP: dense tables, with a run that does not fit refused by the memory check at
+construction, extended to native and to device memory. Compression and tiled
+recomputation are not built, and go to an issue if a use case needs them. Phase 3
+measures where the limit falls and the tables' share of held memory. The reason is in the
+table of §6.8: the tables are about a tenth of held memory, behind the stepper's
+registers and the dense operator, so compressing them would not move the limit much.
+
+Resolved on 2026-12-18 by Chris Brahms as a maintainer, as built in Phase 3: dense
+tables. Construction checks the host's memory; on a device build native checks the
+device's free memory when its workspace is about to be built, after the translation
+(§6.8). Phase 3 measured where the limit falls, on a CPU build and on one CUDA device,
+and the tables' share of held memory: 6.8 % of the memory ledger's total in a Cartesian
+case of 64 × 64 nodes under a Runge–Kutta pair, at the automatic node chunk (Part II,
+Phase 3).
+
+**Q9 — Weak-band error control; Phase 1. Resolved for this proposal.** Is the global
+norm, or the provisional weighted norm, adequate for small conversion and for the
+mismatched products (§6.8)? Phase 1 measures the weak-band error (§7). A broader
+controller change needs its own agreement.
+
+Measured in Phase 1: the controller holds the error of the whole state over the active
+bins within rtol, and a band that holds a share $r$ of the norm only to about rtol$/r$
+relative to itself (Part II, Phase 1, *Measurements*).
 
 Answered for Phase 2 without a controller change: `band_weights` gives per-band weights
 for the norm. A weight $w$ on a band whose share of the squared error estimate is $f$ acts
 as a tolerance of rtol$/\sqrt{1-f+f/w^2}$: rtol × $w$ when the band carries nearly all of
 the estimate. There is one step size for all bins, so weights state the tolerance on a
 band but save no steps against the equivalent rtol, and cannot separate two branches at
-one frequency.
+one frequency. Phase 3 built the weighted norm on native too, under a Runge–Kutta pair.
+A broader controller change (a weight per branch, or a separate control of a weak band)
+is deferred beyond this proposal, to [#1036](https://github.com/LupoLab/solprop/issues/1036).
 
 ### 13. References
 
@@ -3462,10 +3681,13 @@ giving its value; most are called "stated" in the text. None has a value yet. Th
 says so.
 
 Phase 0's physics functions take every threshold as a required argument with no default.
-Phase 1's public constructor takes every threshold, the mask diagnostic's warning level
-and the settings, with a stated step controller, as required arguments with no default;
-the launch budget defaults to 0.0, which leaves the rounding share in force. Phase 1
-records readings and the ranges tested; defaults are set when the maintainers choose
+Phase 1's public interface does the same: the eight fields of `CrystalThresholds`, the
+medium's `symmetry_tolerance`, the phase-matching helper's `tangential_fraction` and
+`Simulation.from_crystal`'s `mask_warning` (a level, or `None` for no warning) are each
+required, with no default, as are the settings with a stated step controller. The launch
+budget alone has a default, 0.0, which leaves the rounding share in force. The
+longitudinal feedback's bound is not an argument. Phase 1 records readings and the
+ranges tested; no reading sets a value, and defaults are set when the maintainers choose
 values. Tolerances that are rounding detail, such as the tolerance on ${\rm Im}\,k_z$ that
 decides whether a root is real, are internal constants and are not listed here.
 
@@ -3480,8 +3702,8 @@ decides whether a root is real, are internal constants and are not listed here.
 | Tangential tolerance | Whether a critical point of $\Delta k$ is a tangential zero or a near miss, and whether an interval end is an endpoint zero. It does not decide the sign of $\Delta k$, which is decided against the rounding bound $\sigma$; a tolerance at or below $\sigma$ is refused | §5.4 | From Phase 1 derived from the scale $\pi/L$, with $L$ the crystal length given to the helper; the fraction is not yet set |
 | Birefringence tolerance and sampling density | When a critical point of a principal-index difference counts as a zero of the birefringence, and how finely the band is sampled to bracket the zeros | §6.3 part 1 | Not yet set |
 | Phase-error bound of the longitudinal feedback | The absolute error of the weak cascaded phase | §4.6, V-N9 | Phase 0 measured the omitted rate (§4.6); it is stated as a limitation, with the absolute rate, rather than set as a bound (Q3) |
-| Transverse product margin | The margin with which a populated band is admitted; the transverse products are not padded | §5.5, §6.7 | From the Phase 1 measurements (Q4). The limits of exact dealiasing are $2k_{\max}/3$ on each axis for the quadratic product and $k_{\max}/2$ for the cubic Kerr product (Phase 2), the latter strict, on every kind (§6.7) |
-| Warning level of the mask diagnostic | Whether, and when, the diagnostic warns | §5.6 | From the Phase 1 measurements |
+| Transverse product margin | The margin with which a populated band is admitted; the transverse products are not padded | §5.5, §6.7 | Not yet set; a required argument, `product_margin`, with readings from Phase 1 (Q4). The limits of exact dealiasing are $2k_{\max}/3$ on each axis for the quadratic product and $k_{\max}/2$ for the cubic Kerr product (Phase 2), the latter strict, on every kind (§6.7) |
+| Warning level of the mask diagnostic | Whether, and when, the diagnostic warns | §5.6 | Not yet set; a required argument, `mask_warning`, a level or `None` for no warning |
 
 ## Part II — Implementation record
 
@@ -3709,6 +3931,90 @@ decides whether a root is real, are internal constants and are not listed here.
   A.3, A.5), D and E. Drafted by Claude (Opus 5.5), an AI; the derivation of Appendix
   A.5 by Claude (Fable 5.2), an AI. These revisions follow the human review recorded
   above, which read Part I before them.
+- 2026-12-13: Part I brought into line with itself and the implementation in seven
+  places, with no change of design: the example of §5.1 states the medium's
+  `symmetry_tolerance`, the thresholds and the grids; the list of `CrystalTables` in
+  §6.5 names the seventeen fields each item covers; the Phase column of §7 and the list
+  of §11 give V-E5 and V-M6 their part in Phase 2; Q4 (§12) says once what was measured;
+  Appendix E names the thresholds that are required arguments and the one with a
+  default; the monitor table of §6.5 says the boundary monitor watches the time
+  window's edges on a field grid and none runs on an envelope grid; and §5.5 lists the
+  settings, statistics and readers that refuse a crystal run or its file. Drafted by
+  Claude (Opus 5.5), an AI.
+- 2026-12-13: Part I records three decisions for Phase 3, taken forward by Chris Brahms,
+  the contributor revising this SEP, as decided for this build, to be re-worked if
+  required; the maintainers' confirmation is still to come. They belong to the text
+  accepted in the same pull request. Phase 3 builds the route on native for CPU and for
+  the device builds (CUDA, HIP), a device build refusing the route by name until V-P2
+  has passed on a device in a qualification run on a cluster; `Final`'s condition is
+  unchanged (§1, §2.3, §6.9, §7 V-P2 and its note 2, §11). Phase 3 builds field grids
+  first, native refusing an envelope grid on the route by name until a later part of the
+  phase (§11). Q8: dense tables, a run that does not fit refused by the memory check at
+  construction, compression and tiled recomputation not built (§6.8, §11, Q8 in §12).
+  Drafted by Claude (Opus 5.5), an AI.
+- 2026-12-13: The second of those decisions is corrected in §11, §6.9 and note 2 of §7:
+  envelope grids on native are deferred beyond this proposal and tracked in an issue,
+  not built in a later part of Phase 3. Native builds the crystal route on field grids
+  and refuses an envelope grid on it by name, and `Final` needs backend parity on field
+  grids only. The earlier wording misstated the decision of Chris Brahms; the
+  maintainers' confirmation is still to come. Drafted by Claude (Fable 5.2), an AI.
+- 2026-12-13: §6.8's count of the state volumes held by the default Runge–Kutta march is
+  corrected from an estimate of about nine to the counts read from the two backends,
+  eleven beside the state on `numpy_ref` (Phase 0's memory ledger) and thirteen on
+  native (its workspace's allocations), and the stepper column of the table follows.
+  Drafted by Claude (Fable 5.2), an AI.
+- 2026-12-13: §7 names what sets the tolerance of the nine tests whose entry was a dash
+  (V-A4, V-A5, V-L4, V-N5, V-N6, V-N7, V-N8, V-K3, V-E4), as SEP 0 requires of an accepted
+  proposal. Each entry is the source that the test built in Phases 0 to 2 uses. The
+  omission was raised in review of pull request #1015. Drafted by Claude (Fable 5.2), an AI.
+- 2026-12-13: V-A5's tolerance is exact for the tables and, for the run on them, exact on
+  `numpy_ref` only; a backend whose transform plans can differ between runs is held to
+  V-P2's parity bound (§7). Raised in review of pull request #1015. Drafted by Claude
+  (Fable 5.2), an AI.
+- 2026-12-13: §6.5 and §6.8 corrected against the implementation as built. The temporal
+  absorber acts at each node of the transverse grid, not per transverse column (§6.5,
+  group 3), as Part II's Phase 1 report already says; a step under the split-step
+  temporal absorber has seven evaluations on native too (§6.8); and an absorber that acts
+  inside the stage holds one more state volume, which the memory paragraph now counts
+  (§6.8). Found while designing the native absorbers. Drafted by Claude (Fable 5.2), an
+  AI.
+- 2026-12-14: Part I brought into line with the implementation in five places, with no
+  change of design: the temporal collar's profile on the polarisation is a third named
+  departure from exact energy conservation, with its form; a tensor admitted within a
+  `symmetry_tolerance` that is not zero keeps its defect; and V-M6's total is for a
+  field clear of the temporal collar (§4.4, §7); `energy_window` is a whole-plane
+  spectral sum over half-open frequency windows, not a synthesis in time (§6.5,
+  statistics); `analytic_flux` is the branch-diagonal cycle-averaged power of the
+  analytic signal, with its own row and note (§6.5, statistics); the boundary monitor
+  reads that power, without $\varepsilon_0c$, not
+  $\tfrac{\varepsilon_0c}2\lvert a_j\rvert^2$ (§6.5, monitors); and the split-step
+  temporal absorber's work volumes are stated, one on native and two transient on
+  `numpy_ref`, which its memory ledger does not count (§6.8). Part II records the
+  evidence. Drafted by Claude (Fable 5.2), an AI.
+- 2026-12-18: Part I brought into line with the code of Phases 0 to 3 before its
+  acceptance merges, with no change of design. Q1, Q2, Q5 and Q6 and the decisions
+  taken forward for the build (§5, §5.6, §6.4 item 7, §6.6, §6.7, §6.8, §9, §11 and the
+  three Phase 3 decisions) are resolved as built, by the decision of Chris Brahms, the
+  contributor revising this SEP and a maintainer, of 2026-12-18; Q8 and Q4's Phase 1
+  part are resolved as built; Q4's $r^3$ case and Q9's broader controller change are
+  deferred beyond this proposal to issues, and Q3's bounds, which Phase 1 narrowed and
+  did not set, to [#1038](https://github.com/LupoLab/solprop/issues/1038) (§12).
+  §7's V-N5 to V-N8 describe the tests as built, and §7 and §11 give the phases that
+  built every test. §5.6's mask diagnostic and §6.7's product margin agree with
+  Appendix E, and §6.5 says that dense observation is refused, as §5.5 does. Phase 3's
+  proposed corrections are applied, checked against the code: §6.4 item 3 and C4, the
+  device-build sentences of §1, §2.3, §6.9, §7 note 2 and §11, and §6.8, §6.9, §6.10 and
+  §11 Phase 1. §6.8 says that `numpy_ref`'s memory ledger counts the split-step
+  absorber's two arrays, in the row `crystal_split_transient`, correcting the statement of
+  2026-12-14 that it did not (raised in review of pull request #1015). Drafted by Claude
+  (Opus 5.5), an AI.
+- 2026-12-18: Human review by Chris Brahms of Part I as it stands after the revisions of
+  2026-12-13, 2026-12-14 and 2026-12-18: read and approved, with no findings recorded.
+  Recorded by Claude (Opus 5.5), an AI, at the reviewer's instruction.
+- 2026-12-18: Accepted by Chris Brahms, a maintainer, in pull request
+  [#1015](https://github.com/LupoLab/solprop/pull/1015); Part I is frozen from here. Status
+  `Accepted`; review status `Reviewed`, by Fable 5.2 and GPT-6 (AI) and Chris Brahms
+  (human). Recorded by Claude (Opus 5.5), an AI.
 
 ### AI review — 2026-12-01
 
