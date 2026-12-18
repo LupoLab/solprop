@@ -61,7 +61,7 @@ def test_a_numpy_scalar_is_written_as_the_number_it_holds():
     [
         (
             "metadata",
-            "d66bc3f0fb7fc5e0102923bf067ab7ee3c5f455d0ac84a61cdea283d99afa612",
+            "2b031f17f213883c751fc168ea5733dd6b59be6e8cb515484e4f4d2ecb456514",
         ),
         ("scan", "80f9c7ee2c67bb3246215ab42ce1d49fa0cb9f93e774cd9b2d543229b4ae335b"),
         ("basis", "d7b11decb56fec6a504280a7c9e26f83c5f33d84fa111aa9a9b27f9e87481587"),

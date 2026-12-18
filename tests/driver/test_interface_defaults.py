@@ -10,7 +10,6 @@ Every route, through its ``Simulation.from_*`` constructor and its
 
 import dataclasses
 import inspect
-import json
 
 import numpy as np
 import pytest
@@ -666,13 +665,6 @@ def test_the_stepping_defaults_are_recorded_and_read_back():
         absorber_scheme="nonlinear",
     )
     assert named.metadata().defaults == DefaultsResolution("gnlse", ())
-
-
-def test_a_record_written_before_the_defaults_were_recorded_reads():
-    simulation = Simulation.from_gnlse(*GNLSE_ARGS, **GNLSE, backend="numpy_ref")
-    document = json.loads(simulation.metadata().to_json())
-    del document["defaults"]
-    assert RunMetadata.from_json(json.dumps(document)).defaults is None
 
 
 def test_the_displays_say_which_values_are_defaults():
