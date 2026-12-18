@@ -83,6 +83,7 @@ __all__ = [
     "native_source",
     "native_stage_rows",
     "native_trial",
+    "pin_plans",
     "run",
     "run_error",
     "saved",
@@ -722,6 +723,21 @@ def watched_run(
         return result.fields[-1], record, backend.memory_ledger()
     finally:
         backend.close()
+
+
+def pin_plans(monkeypatch: Any) -> None:
+    """Pin the native FFT plans of every workspace a test builds after this call.
+
+    Two native workspaces round alike only under the same FFTW plans: ESTIMATE
+    planning (``SOLPROP_FFTW_PLAN=estimate``), no calibration
+    (``SOLPROP_CALIBRATION=off``: no stored plan file) and no named wisdom file
+    (``SOLPROP_FFTW_WISDOM`` removed), which a build would load and apply even under
+    ESTIMATE. Each is set before any workspace is built, through `monkeypatch`
+    (``pytest.MonkeyPatch``), which restores them after the test.
+    """
+    monkeypatch.setenv("SOLPROP_FFTW_PLAN", "estimate")
+    monkeypatch.setenv("SOLPROP_CALIBRATION", "off")
+    monkeypatch.delenv("SOLPROP_FFTW_WISDOM", raising=False)
 
 
 def load_native(

@@ -22,14 +22,17 @@ section 14. The manual page is
 ``docs/guide/setup/running.md``.
 """
 
+import enum
+import functools
 import logging
 import warnings
-from collections.abc import Mapping, Sequence
-from typing import cast
+from collections.abc import Callable, Mapping, Sequence
+from typing import Literal, cast
 
 import numpy as np
 
 from solprop._interrupts import handled
+from solprop.backends.crystal_statistics import check_mask_warning
 from solprop.backends.populations import axis_refusal
 from solprop.backends.protocol import Backend, BackendHistory, Observation
 from solprop.backends.session import RunSession, Start, statistics_unavailable
@@ -78,7 +81,7 @@ from solprop.stats import StatsSpec
 from solprop.stepper.low_storage import LowStorageRungeKutta
 from solprop.stepper.multistep import Multistep
 from solprop.translate.problem import PropagationProblem
-from solprop.translate.routes import tdse_descriptor
+from solprop.translate.routes import crystal_tables_of, route_name, tdse_descriptor
 from solprop.translate.run_request import HistoryPolicy, RunRequest
 from solprop.translate.tdse import TDSEBinding
 
@@ -98,6 +101,17 @@ logger = logging.getLogger(__name__)
 
 # Refused here and, before the atomic provider is started, by Simulation.run.
 _TDSE_OUTPUT_REFUSAL = "TDSE output must support terminal checkpoints and call ledgers"
+
+
+class _Unstated(enum.Enum):
+    """The marker of a ``mask_warning`` the caller did not pass."""
+
+    UNSTATED = "unstated"
+
+
+# Not None: None is a crystal caller's explicit "no warning" (SEP 8 Appendix E sets no
+# level), which must not be mistaken for a level left out.
+_UNSTATED = _Unstated.UNSTATED
 
 
 def history_of(history: BackendHistory) -> StepHistory:
@@ -284,6 +298,7 @@ def run_problem(
     recipe: RecipeRecord | None = None,
     restoration: Mapping[str, object] | None = None,
     interpolated_resume: bool = False,
+    mask_warning: float | Literal[_Unstated.UNSTATED] | None = _UNSTATED,
 ) -> None:
     """Run one translated problem to its save planes, writing each one out.
 
@@ -400,11 +415,34 @@ def run_problem(
         to the annotation
         :data:`~solprop.output.metadata.INTERPOLATED_RESUMES_ANNOTATION` before the
         first step, so a run stopped or failed later still records it.
+    mask_warning : float or None, optional
+        A crystal problem's mask-share warning level (SEP 8 section 5.6): the run
+        logs one warning the first time ``mask_shares[2]``, the in-band part of the
+        polarisation off the sample mask relative to its part on it, exceeds it.
+        Finite and positive, or ``None`` for no warning. Required on a crystal
+        problem whose run collects statistics, since SEP 8 Appendix E sets no level;
+        refused on any other problem. When `metadata` carries a crystal record, the
+        level must be the one the record states (``None`` for ``None``; left out,
+        only beside a record that states none), so that the file never records a
+        level the run did not use. It is checked before anything of the run starts,
+        reaches the backend's ``bind_crystal_statistics`` just before the session
+        starts, and is forgotten when the session closes, whether the run ends, stops or
+        raises, or when the session fails to start. A stated level takes the mask
+        diagnostic at every saved plane, whether or not ``mask_shares`` is among the
+        statistics: one more pass of the quadratic source on the fine grid per plane,
+        about 30 times the cost of ``energy`` (measured 2.6 ms against 0.09 ms per plane
+        on 16 x 8 columns with 256 time samples); ``None`` takes it only for
+        ``mask_shares``. On the plane wave the off-mask ratio is identically 0 (its one
+        column admits the whole active band), so the warning cannot fire there.
 
     Raises
     ------
     DriverError
-        If the statistics given here disagree with the request's own about the
+        If `mask_warning` is given for a problem that is not a crystal problem, or
+        left out on a crystal problem whose run collects statistics, or the backend
+        cannot take it, or it is not the level the crystal record in `metadata`
+        states; if the statistics given here disagree with the request's
+        own about the
         between-planes channel; if the record and the problem disagree about
         whether this is a general modal run; if the start's ``plane_index`` is not a
         plane of this problem; or if the field retention is not valid, names a plane
@@ -443,6 +481,9 @@ def run_problem(
     """
     prepared = backend.request
     spec = prepared.observation.stats if stats_spec is None else stats_spec
+    bind_level = _crystal_binding(
+        problem, backend, spec, metadata, mask_warning=mask_warning
+    )
     planes = np.asarray(prepared.observation.save_planes, dtype=np.float64)
     start_plane = start.plane_index
     _refuse_unrunnable(
@@ -490,15 +531,26 @@ def run_problem(
         len(spec.names),
     )
     march = start.march
-    session = start_session(
-        backend,
-        problem,
-        request,
-        start,
-        started=reporter.started,
-        stop=stop,
-        owns=False,
-    )
+    # Bound just before the session starts, which plans its statistics from it; the
+    # session's close forgets it, and a bind or start that fails forgets it here (an
+    # interrupt between the two included): a refusal above, or a failure to start,
+    # leaves no level for a later run to inherit.
+    try:
+        if bind_level is not None:
+            bind_level()
+        session = start_session(
+            backend,
+            problem,
+            request,
+            start,
+            started=reporter.started,
+            stop=stop,
+            owns=False,
+        )
+    except BaseException:
+        if bind_level is not None:
+            _forget_crystal_binding(backend)
+        raise
     try:
         if march is not None and restoration is not None:
             restoration = _restored(march, restoration, session.march_refusal)
@@ -524,6 +576,99 @@ def run_problem(
         )
     finally:
         session.close()
+
+
+def _crystal_binding(
+    problem: PropagationProblem,
+    backend: Backend,
+    spec: StatsSpec,
+    metadata: RunMetadata,
+    *,
+    mask_warning: float | Literal[_Unstated.UNSTATED] | None = _UNSTATED,
+) -> Callable[[], None] | None:
+    """Check a crystal run's mask-share warning level; return the call that binds it.
+
+    The level travels beside the boundary monitor's path, not in the run's request,
+    whose sections every route's record shares. Every refusal is raised here, by name,
+    before anything of the run starts; the returned call hands the level to the
+    backend's ``bind_crystal_statistics``, and the caller makes it just before the
+    run's session starts, whose close forgets it (:func:`_forget_crystal_binding`
+    where the start fails). ``None`` when there is nothing to bind: a
+    problem of another route, or a crystal run that states no level. A scan's memory
+    probe binds through it too, so that its launch reads the run's statistics.
+    """
+    route = route_name(problem.route)
+    if crystal_tables_of(problem.route) is None:
+        if mask_warning is not _UNSTATED:
+            msg = (
+                "mask_warning is the crystal route's mask-share warning level (SEP 8 "
+                f"section 5.6), and the {route} route has none; got {mask_warning!r}"
+            )
+            raise DriverError(msg)
+        return None
+    bind = None
+    level = None
+    if mask_warning is _UNSTATED:
+        if spec.names or spec.periodic:
+            msg = (
+                f"statistics {[*spec.names, *spec.periodic]!r} on the {route} route "
+                "need mask_warning, the level of mask_shares[2] above which the run "
+                "warns once, or None for no warning: SEP 8 Appendix E sets no value, "
+                "so there is no default"
+            )
+            raise DriverError(msg)
+    else:
+        bind = getattr(backend, "bind_crystal_statistics", None)
+        if bind is None or not hasattr(backend, "forget_crystal_statistics"):
+            msg = (
+                f"the {backend.name} backend takes no mask_warning, which the {route} "
+                "route's statistics need"
+            )
+            raise DriverError(msg)
+        level = check_mask_warning(mask_warning)
+    _refuse_another_recorded_level(metadata, mask_warning, level)
+    return None if bind is None else functools.partial(bind, mask_warning=level)
+
+
+def _forget_crystal_binding(backend: Backend) -> None:
+    """Forget a crystal run's bound warning level on `backend`.
+
+    As a session's close does: for a session that failed to start after
+    :func:`_crystal_binding`'s call was made. A backend that binds a level
+    (``bind_crystal_statistics``) forgets it with ``forget_crystal_statistics``.
+    """
+    getattr(backend, "forget_crystal_statistics")()  # noqa: B009 - not on Backend
+
+
+def _refuse_another_recorded_level(
+    metadata: RunMetadata,
+    mask_warning: float | Literal[_Unstated.UNSTATED] | None,
+    level: float | None,
+) -> None:
+    """Refuse a run whose warning level is not the one its crystal record states.
+
+    The record is written into the file as it is given, so a level that differs from
+    the run's would be recorded for a run that did not use it. ``None`` stated beside
+    ``None`` recorded agrees; a level left out agrees only with a record that states
+    none, since the run then warns at no level.
+    """
+    if metadata.crystal is None:
+        return
+    recorded = metadata.crystal.get("mask_warning")
+    if mask_warning is _UNSTATED and recorded is not None:
+        msg = (
+            "mask_warning was not stated, and the crystal record states the "
+            f"mask-share warning level {recorded!r}: the file would record a level "
+            "the run did not use; state the record's level, or record None"
+        )
+        raise DriverError(msg)
+    if level != recorded:
+        msg = (
+            f"mask_warning = {level!r} is not the mask-share warning level the "
+            f"crystal record states, {recorded!r}: the file would record a level the "
+            "run did not use; state the same level to both"
+        )
+        raise DriverError(msg)
 
 
 def _restored(
@@ -708,13 +853,14 @@ def open_run(
         The handler's checkpoint interface, or ``None`` for a handler without one.
     """
     # A session that holds its monitor from the start (the native session) reports
-    # the launch's zeros here. The execution record carries the monitor instead
-    # (`_record_execution`); a scan writes the opening record into every point's
-    # metadata.
+    # the launch's zeros here, and a crystal workspace its absorbed-energy account at
+    # the launch. The execution record carries both instead (`_record_execution`,
+    # the outcome a resume reads the account from); a scan writes the opening record
+    # into every point's metadata.
     executed = {
         name: value
         for name, value in backend.metadata().items()
-        if name != "boundary_monitor"
+        if name not in {"boundary_monitor", "absorbed_energy"}
     }
     if binding is not None:
         executed = {**executed, "tdse": dict(binding.metadata())}
@@ -885,12 +1031,14 @@ def _refuse_unrunnable(
         declared_capability(
             general_modal=problem.transform.modal_tables is not None,
             spatial=problem.transform.geometry is not None,
+            crystal=crystal_tables_of(problem.route) is not None,
         ),
         [*spec.names, *spec.periodic],
         withheld=withheld_accessors(
             general_modal=problem.transform.modal_tables is not None,
             coupled_flow=problem.linear.coupled_flow is not None,
         ),
+        grid_kind=problem.grid_kind,
     )
     if refusal is not None:
         raise DriverError(refusal)

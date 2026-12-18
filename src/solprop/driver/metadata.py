@@ -116,6 +116,7 @@ def metadata_for(
     frame: Frame | None = None,
     noise_resolution: NoiseResolution | None = None,
     defaults: DefaultsResolution | None = None,
+    crystal: Mapping[str, object] | None = None,
 ) -> RunMetadata:
     """Build the record that says what produced a run, and whether it may be resumed.
 
@@ -169,6 +170,12 @@ def metadata_for(
         How the noise model was chosen (SEP 37). Outside the hash.
     defaults : solprop.output.records.DefaultsResolution or None, optional
         Which stepping choices took the route's default. Outside the hash.
+    crystal : collections.abc.Mapping or None, optional
+        The record of a crystal run, as
+        :func:`solprop.driver.crystal_record.crystal_record` writes it. Given, the run
+        is of kind ``"crystal"``, has no spatial record, and its transverse measure is
+        the record's. ``None`` for every other route. Part of the resume key but for
+        its field map, mask and wavenumbers.
 
     Returns
     -------
@@ -211,7 +218,11 @@ def metadata_for(
     record["statistics"] = request.observation.stats
     measure = transverse_measure(modes) if modes else "area"
     geometry = problem.transform.geometry
-    if geometry is not None and geometry.kind == "free" and geometry.shape[1] == 1:
+    if crystal is not None:
+        # The crystal record states its grid's measure, the plane wave's
+        # "per_unit_area" included, and has no spatial record.
+        measure = str(crystal["transverse_measure"])
+    elif geometry is not None and geometry.kind == "free" and geometry.shape[1] == 1:
         # A Cartesian line (one y row of unit measure) is per metre of y however the
         # simulation was built, not only through from_free.
         measure = "per_unit_width"
@@ -250,7 +261,7 @@ def metadata_for(
         )
     geometry = problem.transform.geometry
     spatial_record: dict[str, object] | None = None
-    if geometry is not None:
+    if geometry is not None and crystal is None:
         # A hybrid planar column is a slab amplitude per y frequency: its x axis is the
         # slab rule's nodes, its spectrum the mode index and k_y, and its stored unit a
         # modal amplitude's.
@@ -308,7 +319,9 @@ def metadata_for(
         grid=GridRecord.from_grid(grid),
         modes=tuple(ModeRecord.from_mode(mode) for mode in modes),
         simulation_kind=(
-            geometry.kind
+            "crystal"
+            if crystal is not None
+            else geometry.kind
             if geometry is not None
             else "mode_averaged"
             if problem.flags.mode_averaged
@@ -327,6 +340,7 @@ def metadata_for(
         materials=MaterialManifest() if materials is None else materials,
         initial_z=problem.initial.z,
         tdse=tdse_record,
+        crystal=None if crystal is None else dict(crystal),
     )
 
 

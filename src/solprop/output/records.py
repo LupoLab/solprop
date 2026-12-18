@@ -88,7 +88,9 @@ INTERNAL_CONVENTION = "fft"
 FIELD_LAYOUT = "(n_z, n_modes, n_pol, n_omega)"
 """Axis order of the stored field, as ``docs/dev/conventions.md`` §6 fixes it."""
 
-SimulationKind = Literal["mode_averaged", "multimode", "radial", "free", "slab"]
+SimulationKind = Literal[
+    "mode_averaged", "multimode", "radial", "free", "slab", "crystal"
+]
 """Which transform the run used."""
 
 Convention = Literal["optics", "fft"]

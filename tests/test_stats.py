@@ -4,6 +4,8 @@
 
 """Tests for the plane-statistics catalogue, its definitions and the collector."""
 
+import dataclasses
+import json
 import re
 from pathlib import Path
 from typing import Any, cast
@@ -16,10 +18,17 @@ from legacy_geometry import LEGACY_GRID
 from runtime_types import unchecked
 from solprop import fourier, stats
 from solprop.constants import C
-from solprop.exceptions import ModeError, OutputError, ProcessingError, SolpropWarning
+from solprop.exceptions import (
+    GridError,
+    ModeError,
+    OutputError,
+    ProcessingError,
+    SolpropWarning,
+)
 from solprop.grid import EnvelopeGrid, FieldGrid
 from solprop.modes import MarcatiliMode, StepIndexMode
 from solprop.output.records import SavedPlane
+from solprop.output.serialisation import serialise
 from solprop.profiles import Constant, PressureGradient
 from solprop.pulses import GaussianPulse
 from solprop.stats import (
@@ -27,6 +36,7 @@ from solprop.stats import (
     METRIC_WEIGHTED_STATISTICS,
     PROFILE_STATISTICS,
     StatsSpec,
+    catalogue,
     collect,
     default_spec,
     energy,
@@ -881,6 +891,407 @@ def test_collect_hands_the_metric_only_to_the_statistics_that_take_one(field_gri
     for name in ("physical_energy", "analytic_flux"):
         assert_allclose(weighted[name], 0.8 * plain[name], rtol=1e-12, atol=0.0)
     assert "zdw" not in METRIC_WEIGHTED_STATISTICS
+
+
+# ------------------------------------------------------------- the crystal route
+
+_CRYSTAL_ROWS = {
+    # name: (shape, units, between planes), SEP 8 sections 6.5 and 6.6.
+    "branch_energy": ("(2,)", "J/m^2, J/m or J", True),
+    "branch_spectrum": ("(2, n_omega)", "J s/(rad m^2), J s/(rad m) or J s/rad", False),
+    "absorbed_energy": ("(2,)", "J/m^2, J/m or J", True),
+    "mask_shares": ("(4,)", "1", False),
+    "product_margin_share": ("(2,)", "1", False),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_CRYSTAL_ROWS))
+def test_the_crystal_rows_are_backend_statistics_of_the_crystal_route(
+    envelope_grid, name
+):
+    # SEP 8 sections 6.5 and 6.6: the new per-branch, absorber and reading rows.
+    entry = CATALOGUE[name]
+    assert (entry.shape, entry.units, entry.between_planes) == _CRYSTAL_ROWS[name]
+    assert entry.requires == ("crystal_route",)
+    assert entry.backend
+    assert entry.evaluate is None
+    # A saved plane does not carry what they read: refused as a backend statistic.
+    with pytest.raises(OutputError, match=rf"{name}.*computed by the backend"):
+        collect(
+            StatsSpec(names=(name,)),
+            envelope_grid,
+            plane_of(gaussian(envelope_grid, energy_j=ENERGY)),
+        )
+
+
+def test_the_absorbed_energy_row_says_which_absorbers_it_integrates():
+    # SEP 8 section 6.6: the node collar and the temporal absorber, in that order;
+    # the spectral collar and the ramp are rates in absorbed_power.
+    assert catalogue.ABSORBED_ENERGY_CHANNELS == ("node_collar", "temporal")
+    summary = CATALOGUE["absorbed_energy"].summary
+    for part in ("node collar", "temporal absorber", "absorbed_power"):
+        assert part in summary
+
+
+def test_the_mask_shares_row_says_what_the_four_shares_are():
+    # SEP 8 section 5.6: shares of sum |P|^2 over the fine grid; no warning level.
+    summary = CATALOGUE["mask_shares"].summary
+    for part in ("below the band", "above", "off the mask", "on the mask", "|P|^2"):
+        assert part in summary
+    assert "warn" not in summary
+
+
+def test_crystal_admission_is_the_sep_list():
+    # SEP 8 section 6.5's table, written out, with the two readings of sections 5.6
+    # and 6.7: a name moved between the sets must change this test too.
+    assert (
+        frozenset(
+            {
+                "energy",
+                "spectral_flux",
+                "beam_spectrum",
+                "region_spectrum",
+                "branch_energy",
+                "branch_spectrum",
+                "energy_window",
+                "peak_power",
+                "peak_power_window",
+                "peak_power_total",
+                "analytic_flux",
+                "peak_intensity",
+                "on_axis_intensity",
+                "on_axis_spectrum",
+                "fwhm_r",
+                "beam_radius",
+                "absorbed_power",
+                "absorbed_energy",
+                "mask_shares",
+                "product_margin_share",
+            }
+        )
+        == catalogue.CRYSTAL_STATISTICS
+    )
+    assert set(catalogue.CRYSTAL_REFUSALS) == {
+        "omega0",
+        "fwhm_t",
+        "fwhm_t_outer",
+        "physical_energy",
+        "zdw",
+        "density",
+        "pressure",
+        "core_radius",
+        "species_ionisation",
+        "species_electron_density",
+        "species_peak_ionisation_rate",
+        "species_density",
+        "species_ionisation_energy",
+        "electron_density",
+        "peak_ionisation_rate",
+        "on_axis_electron_density",
+        "on_axis_peak_ionisation_rate",
+        "on_axis_species_electron_density",
+        "on_axis_species_peak_ionisation_rate",
+        "plasma_undershoot",
+        "plasma_work_defect",
+        "plasma_boundary_level",
+        "aperture_spectrum",
+        "aperture_on_axis_spectrum",
+        "quadrature_error",
+        # SEP 55's statistic, added to the catalogue after section 6.5 was written.
+        "edge_energy",
+    }
+    assert {"fwhm_r", "beam_radius"} == catalogue.CRYSTAL_PLANE_WAVE_REFUSED
+
+
+def test_crystal_admission_partitions_the_catalogue():
+    # SEP 8 section 6.5: every catalogued name is admitted or refused by name.
+    refused = set(catalogue.CRYSTAL_REFUSALS)
+    assert refused | catalogue.CRYSTAL_STATISTICS == set(CATALOGUE)
+    assert not refused & catalogue.CRYSTAL_STATISTICS
+    assert catalogue.CRYSTAL_PLANE_WAVE_REFUSED <= catalogue.CRYSTAL_STATISTICS
+    for name in sorted(refused):
+        for kind in ("plane_wave", "line", "cartesian"):
+            message = catalogue.crystal_refusal([name], kind)
+            assert message is not None
+            assert message.startswith(f"{name} is unavailable on the")
+            assert "crystal route" in message
+    admitted = sorted(catalogue.CRYSTAL_STATISTICS)
+    assert catalogue.crystal_refusal(admitted, "line") is None
+
+
+@pytest.mark.parametrize(
+    ("name", "reason"),
+    [
+        ("omega0", "use branch_spectrum"),
+        ("fwhm_t", "peak_power per branch"),
+        ("fwhm_t_outer", "peak_power per branch"),
+        ("physical_energy", "their energy is the energy statistic"),
+        ("zdw", "no modes"),
+        ("density", "no gas fill"),
+        ("pressure", "no gas fill"),
+        ("electron_density", "no gas, no plasma"),
+        ("species_density", "no gas, no plasma"),
+        ("on_axis_electron_density", "no gas, no plasma"),
+        ("plasma_undershoot", "no gas, no plasma"),
+        ("aperture_spectrum", "#955"),
+        ("aperture_on_axis_spectrum", "#955"),
+        ("quadrature_error", "no modal quadrature"),
+        ("edge_energy", "no such limit"),
+    ],
+)
+def test_crystal_refusal_names_each_group(name, reason):
+    # SEP 8 section 6.5 and V-E6: each group of refused names says its own reason.
+    message = catalogue.crystal_refusal(["energy", name, "omega0"], "cartesian")
+    assert message is not None
+    assert message.startswith(f"{name} is unavailable on the crystal route: ")
+    assert reason in message
+    assert catalogue.CRYSTAL_REFUSALS[name] in message
+
+
+@pytest.mark.parametrize(
+    ("name", "reason"),
+    [
+        ("reconstructed_flux", "nodes and stored E/H reference"),
+        ("plane_nodes", "nodes and stored E/H reference"),
+        ("electric_field", "solprop.processing.crystal"),
+        ("channel_labels", "two forward branches per transverse sample"),
+        ("get_power", "not a statistic of the crystal route"),
+    ],
+)
+def test_crystal_refusal_names_an_uncatalogued_accessor(name, reason):
+    message = catalogue.crystal_refusal([name], "line")
+    assert message is not None
+    assert message.startswith(f"{name} is unavailable on the crystal route: ")
+    assert reason in message
+
+
+@pytest.mark.parametrize("name", ["fwhm_r", "beam_radius"])
+def test_crystal_plane_wave_refuses_radial_widths(name):
+    # The plane wave's one column has no transverse profile, so no width.
+    message = catalogue.crystal_refusal(["energy", name], "plane_wave")
+    assert message is not None
+    assert message.startswith(f"{name} is unavailable on the plane-wave crystal")
+    assert "plane wave" in message
+    for kind in ("line", "cartesian"):
+        assert catalogue.crystal_refusal([name], kind) is None
+    # The plane wave admits the rest of the real-space family on its one column.
+    for admitted in ("peak_intensity", "on_axis_intensity", "on_axis_spectrum"):
+        assert catalogue.crystal_refusal([admitted], "plane_wave") is None
+
+
+def test_the_crystal_default_spec_is_admitted_on_the_crystal_route():
+    spec = default_spec("crystal")
+    assert spec.names == (
+        "energy",
+        "branch_energy",
+        "peak_power_total",
+        "absorbed_power",
+        "absorbed_energy",
+        "mask_shares",
+        "product_margin_share",
+    )
+    for kind in ("plane_wave", "line", "cartesian"):
+        assert catalogue.crystal_refusal(spec.names, kind) is None
+    for flags in ({"with_profiles": True}, {"with_zdw": True}):
+        with pytest.raises(OutputError, match="no gas profile and no modal zdw"):
+            default_spec("crystal", **flags)
+
+
+_ENVELOPE_REFUSED = (
+    "peak_power",
+    "peak_power_window",
+    "peak_power_total",
+    "analytic_flux",
+    "peak_intensity",
+    "on_axis_intensity",
+    "on_axis_spectrum",
+    "fwhm_r",
+    "beam_radius",
+    "absorbed_power",
+    "absorbed_energy",
+)
+"""The crystal statistics an envelope grid refuses, written out."""
+
+_ENVELOPE_ADMITTED = (
+    "energy",
+    "branch_energy",
+    "energy_window",
+    "spectral_flux",
+    "beam_spectrum",
+    "branch_spectrum",
+    "region_spectrum",
+    "mask_shares",
+    "product_margin_share",
+)
+"""The crystal statistics an envelope grid admits, written out."""
+
+_CRYSTAL_KINDS = ("plane_wave", "line", "cartesian")
+
+
+@pytest.mark.parametrize("name", _ENVELOPE_REFUSED)
+def test_envelope_refused_statistics_are_named(name):
+    # Each is refused on an envelope grid by name, as a field grid's statistic, on
+    # every kind that admits it on a field grid; the plane wave's own refusal of the
+    # widths comes first there.
+    for kind in _CRYSTAL_KINDS:
+        message = catalogue.crystal_refusal(["energy", name], kind, "envelope")
+        assert message is not None
+        if kind == "plane_wave" and name in catalogue.CRYSTAL_PLANE_WAVE_REFUSED:
+            assert message.startswith(f"{name} is unavailable on the plane-wave")
+            continue
+        assert message.startswith(
+            f"{name} is unavailable on an envelope grid of the crystal route: "
+        )
+        assert message.endswith("; it is available on a field grid")
+        assert catalogue.crystal_refusal(["energy", name], kind, "field") is None
+        assert catalogue.crystal_refusal(["energy", name], kind) is None
+
+
+@pytest.mark.parametrize(
+    ("name", "reason"),
+    [
+        ("peak_power_total", "laboratory fields in time"),
+        ("analytic_flux", "laboratory fields in time"),
+        ("on_axis_spectrum", "laboratory fields at the transverse nodes"),
+        ("beam_radius", "laboratory fields at the transverse nodes"),
+        ("absorbed_power", "absorbers' removal"),
+        ("absorbed_energy", "absorbers' removal"),
+    ],
+)
+def test_envelope_refusal_names_each_group(name, reason):
+    message = catalogue.crystal_refusal([name], "line", "envelope")
+    assert message is not None
+    assert reason in message
+
+
+def test_envelope_admitted_statistics_pass():
+    for kind in _CRYSTAL_KINDS:
+        assert catalogue.crystal_refusal(_ENVELOPE_ADMITTED, kind, "envelope") is None
+        for name in _ENVELOPE_ADMITTED:
+            assert catalogue.crystal_refusal([name], kind, "envelope") is None
+
+
+def test_refused_and_admitted_partition_the_catalogue():
+    # The crystal statistics split 9 + 11 by grid kind, and the envelope grid's
+    # refusals are crystal statistics, never names already refused on the route.
+    refused = catalogue.CRYSTAL_ENVELOPE_REFUSED
+    assert refused == frozenset(_ENVELOPE_REFUSED)
+    assert len(_ENVELOPE_REFUSED) == 11
+    assert len(_ENVELOPE_ADMITTED) == 9
+    assert not refused & frozenset(_ENVELOPE_ADMITTED)
+    assert refused | frozenset(_ENVELOPE_ADMITTED) == catalogue.CRYSTAL_STATISTICS
+
+
+def test_envelope_grid_reads_the_route_refusals_first():
+    # The route's reasons come first, for every name asked, then the envelope's: a
+    # refused name later in the list is still reported before an envelope refusal.
+    for kind in _CRYSTAL_KINDS:
+        message = catalogue.crystal_refusal(["peak_power", "omega0"], kind, "envelope")
+        assert message is not None
+        assert message.startswith("omega0 is unavailable on the crystal route: ")
+        for field in ("field", "envelope"):
+            assert catalogue.crystal_refusal(
+                ["peak_power", "omega0"], kind, field
+            ) == catalogue.crystal_refusal(["omega0"], kind)
+    message = catalogue.crystal_refusal(
+        ["peak_power", "fwhm_r"], "plane_wave", "envelope"
+    )
+    assert message is not None
+    assert message.startswith("fwhm_r is unavailable on the plane-wave crystal route")
+    # The first envelope refusal in the order asked.
+    message = catalogue.crystal_refusal(
+        ["energy", "absorbed_energy", "peak_power"], "line", "envelope"
+    )
+    assert message is not None
+    assert message.startswith("absorbed_energy is unavailable on an envelope grid")
+
+
+def test_field_refusals_unchanged():
+    # On a field grid, by default or named, every crystal statistic is admitted on
+    # a line and a Cartesian grid, and the plane wave refuses its two beam widths
+    # only, with its own reason.
+    for grid_kind in ("field", None):
+        extra = () if grid_kind is None else (grid_kind,)
+        for kind in ("line", "cartesian"):
+            for name in sorted(catalogue.CRYSTAL_STATISTICS):
+                assert catalogue.crystal_refusal([name], kind, *extra) is None
+        for name in sorted(catalogue.CRYSTAL_STATISTICS):
+            message = catalogue.crystal_refusal([name], "plane_wave", *extra)
+            if name in ("fwhm_r", "beam_radius"):
+                assert message is not None
+                assert message.startswith(
+                    f"{name} is unavailable on the plane-wave crystal route: "
+                )
+            else:
+                assert message is None
+
+
+def test_a_generator_reaches_the_envelope_pass():
+    # The names are read once for both passes: a generator whose only refusal is an
+    # envelope grid's is still refused, naming it.
+    for kind in _CRYSTAL_KINDS:
+        names = (name for name in ("energy", "peak_power"))
+        message = catalogue.crystal_refusal(names, kind, "envelope")
+        assert message is not None
+        assert message.startswith("peak_power is unavailable on an envelope grid")
+
+
+def test_envelope_reasons_say_what_the_envelope_grid_lacks():
+    # The reasons say what an envelope grid does not form, and that a field grid
+    # admits the name; none claims the field grid is the only possible one.
+    for name in _ENVELOPE_REFUSED:
+        message = catalogue.crystal_refusal([name], "line", "envelope")
+        assert message is not None
+        assert "on an envelope grid" in message.split(": ", 1)[1]
+        assert message.endswith("; it is available on a field grid")
+        assert "only" not in message
+
+
+@pytest.mark.parametrize("grid_kind", ["fields", "", "Envelope"])
+def test_an_unknown_grid_kind_is_refused(grid_kind):
+    # As production calls it, past the import hook's own check of the literal type.
+    refusal = unchecked(catalogue.crystal_refusal)
+    with pytest.raises(GridError, match=rf"got {grid_kind!r}"):
+        refusal(["energy"], "line", grid_kind)
+
+
+# Written from the tree at 79266277, before the crystal rows, and extended with the
+# edge-band fields from main at 369467e3, before the crystal rows were merged onto it:
+# a StatsSpec is part of every run's record and hash, so the rows must not move a
+# byte of it.
+_SPEC_RECORD = (
+    '{"__class__": "solprop.stats.StatsSpec", "names": ["energy", "peak_power"], '
+    '"energy_windows": {"dtype": "float64", "shape": [0, 2], "__ndarray__": []}, '
+    '"periodic": ["energy"], "period": 1, "apertures": null, '
+    '"spectral_regions": {"dtype": "float64", "shape": [0, 4], "__ndarray__": []}, '
+    '"edge_bands": {"dtype": "float64", "shape": [0, 2], "__ndarray__": []}, '
+    '"edge_labels": [], "edge_threshold": 0.001}'
+)
+_EMPTY_SPEC_RECORD = (
+    '{"__class__": "solprop.stats.StatsSpec", "names": [], '
+    '"energy_windows": {"dtype": "float64", "shape": [0, 2], "__ndarray__": []}, '
+    '"periodic": [], "period": 1, "apertures": null, '
+    '"spectral_regions": {"dtype": "float64", "shape": [0, 4], "__ndarray__": []}, '
+    '"edge_bands": {"dtype": "float64", "shape": [0, 2], "__ndarray__": []}, '
+    '"edge_labels": [], "edge_threshold": 0.001}'
+)
+
+
+def test_stats_spec_record_is_unchanged():
+    spec = StatsSpec(names=("energy", "peak_power"), periodic=("energy",))
+    assert json.dumps(serialise(spec)) == _SPEC_RECORD
+    assert json.dumps(serialise(StatsSpec())) == _EMPTY_SPEC_RECORD
+    assert [field.name for field in dataclasses.fields(StatsSpec)] == [
+        "names",
+        "energy_windows",
+        "periodic",
+        "period",
+        "apertures",
+        "spectral_regions",
+        "edge_bands",
+        "edge_labels",
+        "edge_threshold",
+    ]
 
 
 # ------------------------------------------------------- the edge bands (SEP 55)

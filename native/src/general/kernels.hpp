@@ -57,10 +57,6 @@
 #include <Kokkos_Profiling_ScopedRegion.hpp>
 #if !defined(KOKKOS_ENABLE_CUDA) && !defined(KOKKOS_ENABLE_HIP)
 #include <fftw3.h>
-#ifdef __SSE2__
-#include <immintrin.h>
-#define SOLPROP_NATIVE_STREAMING_STORES 1
-#endif
 #endif
 
 #include <algorithm>

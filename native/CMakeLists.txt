@@ -476,9 +476,9 @@ endif()
 
 add_library(solprop_native_core STATIC src/runtime/cpu_execution.cpp src/runtime/crossing.cpp
   src/general/checks.cpp src/general/setup.cpp src/general/trial.cpp
-  src/general/statistics.cpp src/general/state.cpp src/general/memory.cpp src/response/general_modal.cpp src/response/coupled_flow.cpp src/response/dispersive.cpp src/response/far_field.cpp
+  src/general/statistics.cpp src/general/state.cpp src/general/memory.cpp src/response/general_modal.cpp src/response/coupled_flow.cpp src/response/dispersive.cpp src/response/far_field.cpp src/response/crystal.cpp
   src/march/adams_march.cpp src/session/watch.cpp src/march/rk_march.cpp src/march/engines.cpp src/session/session.cpp
-  src/session/statistics_plan.cpp src/session/session_widths.cpp src/march/low_storage.cpp src/session/transverse.cpp
+  src/session/statistics_plan.cpp src/session/statistics_crystal_plan.cpp src/session/session_widths.cpp src/march/low_storage.cpp src/session/transverse.cpp
   src/session/session_edge.cpp src/march/dense.cpp src/problem/problem.cpp
   src/workspace/workspace.cpp src/workspace/run_records.cpp
   src/transforms/reference_timing.cpp src/transforms/fftw_wisdom.cpp)
@@ -492,7 +492,8 @@ add_library(solprop_native_core STATIC src/runtime/cpu_execution.cpp src/runtime
 # SOLPROP_NATIVE_STRICT_TU marks them, so that the general workspace's contracting
 # headers (src/general/) refuse to be included there.
 set(SOLPROP_NATIVE_STRICT_SOURCES src/march/adams_march.cpp src/session/watch.cpp src/march/rk_march.cpp
-  src/session/session.cpp src/session/statistics_plan.cpp src/session/session_widths.cpp src/march/low_storage.cpp
+  src/session/session.cpp src/session/statistics_plan.cpp src/session/statistics_crystal_plan.cpp
+  src/session/session_widths.cpp src/march/low_storage.cpp
   src/session/transverse.cpp src/session/session_edge.cpp src/march/dense.cpp)
 set_source_files_properties(${SOLPROP_NATIVE_STRICT_SOURCES}
   PROPERTIES COMPILE_DEFINITIONS SOLPROP_NATIVE_STRICT_TU)
@@ -631,6 +632,14 @@ if(BUILD_TESTING)
     tests/native/test_coupled_flow.cpp
     tests/native/test_dispersive.cpp
     tests/native/test_far_field.cpp
+    tests/native/test_crystal.cpp
+    tests/native/test_crystal_checks.cpp
+    tests/native/test_crystal_statistics.cpp
+    tests/native/test_crystal_monitor.cpp
+    tests/native/test_crystal_ledger.cpp
+    tests/native/test_crystal_time_domain.cpp
+    tests/native/test_crystal_real_space.cpp
+    tests/native/test_crystal_mask.cpp
     tests/native/test_vmath.cpp
     tests/native/test_workspace.cpp
   )

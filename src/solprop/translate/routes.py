@@ -4,7 +4,7 @@
 
 """The closed union of route descriptions a propagation problem carries (SEP 47 6.2).
 
-What differs between routes is carried by exactly one of three frozen variants, each
+What differs between routes is carried by exactly one of four frozen variants, each
 holding the fields its executor needs and checking them on construction:
 
 - :class:`ModalRoute`: modal amplitudes through the transform's static synthesis and
@@ -15,12 +15,15 @@ holding the fields its executor needs and checking them on construction:
 - :class:`SpatialRoute`: free space on a radial, Cartesian, planar or line grid
   (:data:`SPATIAL_KINDS`, :func:`spatial_kind`), with its plane measure and transverse
   boundary.
+- :class:`CrystalRoute`: a second-order crystal on the plane wave, a line or a
+  Cartesian grid (:data:`CRYSTAL_KINDS`, SEP 8 section 6.5), with its tables
+  (:class:`solprop.translate.crystal_tables.CrystalTables`) and transverse boundary.
 
 :func:`route_name` names a route in a refusal; :func:`tdse_of`, :func:`flux_of`,
-:func:`transverse_of` and :func:`tdse_descriptor` read a variant's optional parts. A
-backend visits ``problem.route`` with ``match`` and refuses, by name and before it
-allocates, what it does not execute (``docs/dev/kernel-contract.md``, "The route
-union", and section 10 for extending it).
+:func:`transverse_of`, :func:`crystal_tables_of` and :func:`tdse_descriptor` read a
+variant's optional parts. A backend visits ``problem.route`` with ``match`` and
+refuses, by name and before it allocates, what it does not execute
+(``docs/dev/kernel-contract.md``, "The route union", and section 10 for extending it).
 """
 
 from dataclasses import dataclass
@@ -31,18 +34,23 @@ from jaxtyping import Bool, Complex, Float
 
 from solprop.exceptions import TranslationError
 from solprop.spatial_absorber import SpatialAbsorberDesign
+from solprop.translate.crystal_tables import CrystalTables
 from solprop.translate.modal import Transform
 from solprop.translate.spatial import FluxPlan, SpatialGeometry
 from solprop.translate.tdse import TDSEDescriptor
 
 __all__ = [
+    "CRYSTAL_KINDS",
     "SPATIAL_KINDS",
+    "CrystalKind",
+    "CrystalRoute",
     "GeneralRoute",
     "ModalRoute",
     "Route",
     "SpatialKind",
     "SpatialRoute",
     "TDSESource",
+    "crystal_tables_of",
     "flux_of",
     "route_name",
     "spatial_kind",
@@ -56,6 +64,19 @@ type SpatialKind = Literal["radial", "cartesian", "planar", "line"]
 
 SPATIAL_KINDS: tuple[SpatialKind, ...] = ("radial", "cartesian", "planar", "line")
 """Every spatial kind, in the order the manual lists them."""
+
+type CrystalKind = Literal["plane_wave", "line", "cartesian"]
+"""The three kinds of transverse grid a crystal route runs on (SEP 8 section 6.4)."""
+
+CRYSTAL_KINDS: tuple[CrystalKind, ...] = ("plane_wave", "line", "cartesian")
+"""Every crystal kind: the plane wave, a line and a Cartesian plane."""
+
+_CRYSTAL_NAMES: dict[CrystalKind, str] = {
+    "plane_wave": "plane-wave crystal",
+    "line": "line crystal",
+    "cartesian": "Cartesian crystal",
+}
+"""The name a refusal gives each crystal kind."""
 
 
 def spatial_kind(geometry: SpatialGeometry) -> SpatialKind:
@@ -345,7 +366,181 @@ class SpatialRoute:
             raise TranslationError(msg)
 
 
-type Route = ModalRoute | GeneralRoute | SpatialRoute
+@dataclass(frozen=True, eq=False)
+class CrystalRoute:
+    """A second-order crystal: forward branch amplitudes on a crystal's tables.
+
+    SEP 8 section 6.5. The state's two polarisation slots are the two forward branches
+    of each column, and every reader of the state goes through `tables`. There is no
+    plane measure (``FluxPlan``): the equal-flux branches carry the common
+    ``epsilon_0 c / 2`` measure with the grid's own weights.
+
+    Attributes
+    ----------
+    kind : {'plane_wave', 'line', 'cartesian'}
+        The transverse grid: the one-node plane wave
+        (:func:`solprop.translate.crystal_tables.plane_wave_transform`), a Cartesian
+        grid one sample wide in y, or a two-dimensional Cartesian grid. It is read off
+        the transform: no geometry is the plane wave, a free geometry one sample wide
+        in y a line, and any other free geometry Cartesian.
+    transform : solprop.translate.modal.Transform
+        The plane wave's one-node modal transform, or a free transform.
+    tables : solprop.translate.crystal_tables.CrystalTables
+        The branch field map, mask and the rest of the route's leaf; column ``c`` is
+        solved at ``q = 0.0 - k^(s)_c`` of the transform's stored axes, ``x`` fastest.
+    transverse : solprop.spatial_absorber.SpatialAbsorberDesign or None, optional
+        The resolved transverse boundary (SEP 40) of a line or Cartesian grid;
+        ``None`` for none, and always on the plane wave, which has no transverse axis.
+
+    Raises
+    ------
+    TranslationError
+        If the transform is not one a crystal runs on, the kind is not the
+        transform's, the tables are invalid or were solved elsewhere than at
+        ``0.0 - k^(s)``, or the plane wave carries a transverse design.
+    """
+
+    kind: CrystalKind
+    transform: Transform
+    tables: CrystalTables
+    transverse: SpatialAbsorberDesign | None = None
+
+    def __post_init__(self) -> None:
+        """Check the record on construction (:meth:`validate`).
+
+        Raises
+        ------
+        TranslationError
+            As :meth:`validate` does.
+        """
+        self.validate()
+
+    def validate(self) -> None:
+        """Check the kind, the tables and their columns against the transform.
+
+        Raises
+        ------
+        TranslationError
+            Naming the disagreement.
+        """
+        actual = _crystal_kind(self.transform)
+        if self.kind != actual:
+            msg = f"a {self.kind!r} crystal route carries a {actual!r} transform"
+            raise TranslationError(msg)
+        self.tables.validate()
+        if actual == "plane_wave" and self.transverse is not None:
+            raise TranslationError(
+                "a plane-wave crystal route has no transverse axis for a boundary to "
+                "act on; transverse must be None"
+            )
+        self._check_q()
+        self._check_weights()
+
+    def _check_q(self) -> None:
+        """Check each column was solved at ``q = 0.0 - k^(s)`` (SEP 8 section 6.4).
+
+        Exactly, sign bits included: the anchor column is solved at +0.0, and a table
+        built at +k^(s) differs from one at -k^(s) for a tilted biaxial crystal and at
+        the Nyquist column, which has no +k^(s) partner on the grid.
+        """
+        expected = _solved_q(self.transform)
+        q = self.tables.q
+        if q.shape != expected.shape:
+            msg = (
+                f"the crystal route's tables.q has shape {q.shape}, and the transform "
+                f"has {expected.shape[0]} columns, expected {expected.shape}"
+            )
+            raise TranslationError(msg)
+        differs = np.any(
+            (q != expected) | (np.signbit(q) != np.signbit(expected)), axis=1
+        )
+        if np.any(differs):
+            column = int(np.flatnonzero(differs)[0])
+            got = tuple(float(v) for v in q[column])
+            want = tuple(float(v) for v in expected[column])
+            sign = " (the sign of zero)" if np.array_equal(q[column], want) else ""
+            msg = (
+                "the crystal route's tables.q must be 0.0 - k^(s) of the transform's "
+                f"stored axes, x fastest; column {column} holds {got!r} and must hold "
+                f"{want!r}{sign}"
+            )
+            raise TranslationError(msg)
+
+    def _check_weights(self) -> None:
+        """Check the column weights and ramp rates are the grid's and the design's.
+
+        The column weight is the grid's spectral weight (1 on the plane wave), and
+        the transverse rate is the design's ramp rate on the columns, or zero without
+        a design: each exactly, as the tables are built from them.
+        """
+        geometry = self.transform.geometry
+        weight = np.ones(1) if geometry is None else geometry.spectral_weights
+        if not np.array_equal(self.tables.column_weight, weight):
+            msg = (
+                "the crystal route's tables.column_weight must equal the grid's "
+                f"spectral weights over its {weight.size} columns"
+            )
+            raise TranslationError(msg)
+        design = self.transverse
+        rate = (
+            np.zeros(self.tables.transverse_rate.shape)
+            if design is None
+            else design.ramp_rate
+        )
+        if not np.array_equal(self.tables.transverse_rate, rate):
+            source = (
+                "zero without a transverse design"
+                if design is None
+                else ("the transverse design's ramp_rate")
+            )
+            msg = f"the crystal route's tables.transverse_rate must be {source}"
+            raise TranslationError(msg)
+
+
+def _crystal_kind(transform: Transform) -> CrystalKind:
+    """Return the crystal kind a transform is (SEP 8 sections 6.4, 6.5), or refuse it.
+
+    No geometry is the plane wave's one-node transform; a free geometry one sample wide
+    in y is a line, and any other free geometry Cartesian.
+    """
+    geometry = transform.geometry
+    if geometry is None:
+        if transform.kind != "modal" or transform.modal_tables is not None:
+            msg = (
+                "a crystal route carries a free transform or the plane wave's "
+                f"one-node modal one, not a {transform.kind!r} one"
+            )
+            raise TranslationError(msg)
+        if transform.n_nodes != 1 or transform.n_modes != 1:
+            msg = (
+                "the plane wave's transform has one node and one mode, got "
+                f"{transform.n_nodes} node(s) and {transform.n_modes} mode(s)"
+            )
+            raise TranslationError(msg)
+        return "plane_wave"
+    if geometry.kind != "free":
+        msg = (
+            "a crystal route carries a free transform or the plane wave's one-node "
+            f"modal one, not a {geometry.kind!r} one"
+        )
+        raise TranslationError(msg)
+    return "line" if geometry.shape[1] == 1 else "cartesian"
+
+
+def _solved_q(transform: Transform) -> Float[np.ndarray, "n_modes 2"]:
+    """Return where each column is solved, ``0.0 - k^(s)``, ``x`` fastest (SEP 8 6.4).
+
+    ``0.0 - k`` rather than ``-k``: it gives ``+0.0`` for ``k = 0``, never ``-0.0``.
+    """
+    geometry = transform.geometry
+    if geometry is None:
+        return np.zeros((1, 2))
+    k_x, k_y = geometry.spectral_axes
+    n_x, n_y = geometry.shape
+    return np.column_stack((0.0 - np.tile(k_x, n_y), 0.0 - np.repeat(k_y, n_x)))
+
+
+type Route = ModalRoute | GeneralRoute | SpatialRoute | CrystalRoute
 """The closed union of route descriptions."""
 
 
@@ -360,8 +555,10 @@ def route_name(route: object) -> str:
     Returns
     -------
     str
-        ``"modal"``, ``"general modal"`` or ``"<kind> spatial"``, with ``" with TDSE"``
-        for the modal route's extension; any other object's type name.
+        ``"modal"``, ``"general modal"``, ``"<kind> spatial"`` or, for a crystal route,
+        ``"plane-wave crystal"``, ``"line crystal"`` or ``"Cartesian crystal"``, with
+        ``" with TDSE"`` for the modal route's extension; any other object's type
+        name.
     """
     match route:
         case ModalRoute(tdse=None):
@@ -372,6 +569,8 @@ def route_name(route: object) -> str:
             return "general modal"
         case SpatialRoute(kind=kind):
             return f"{kind} spatial"
+        case CrystalRoute(kind=kind):
+            return _CRYSTAL_NAMES[kind]
         case _:
             # A variant this release does not know, named by its type for a refusal.
             return type(route).__name__
@@ -398,7 +597,7 @@ def tdse_of(route: Route) -> TDSESource | None:
 
 
 def flux_of(route: Route) -> FluxPlan | None:
-    """Return a spatial route's plane measure, or ``None`` on a modal route.
+    """Return a spatial route's plane measure, or ``None`` on every other route.
 
     Parameters
     ----------
@@ -408,7 +607,8 @@ def flux_of(route: Route) -> FluxPlan | None:
     Returns
     -------
     solprop.translate.spatial.FluxPlan or None
-        The plane measure, which every spatial route carries.
+        The plane measure, which every spatial route carries; a crystal route has
+        none.
     """
     match route:
         case SpatialRoute(flux=flux):
@@ -418,7 +618,7 @@ def flux_of(route: Route) -> FluxPlan | None:
 
 
 def transverse_of(route: Route) -> SpatialAbsorberDesign | None:
-    """Return a spatial route's transverse boundary, or ``None``.
+    """Return a spatial or crystal route's transverse boundary, or ``None``.
 
     Parameters
     ----------
@@ -431,8 +631,28 @@ def transverse_of(route: Route) -> SpatialAbsorberDesign | None:
         The resolved design, ``None`` on a modal route or without a boundary.
     """
     match route:
-        case SpatialRoute(transverse=design):
+        case SpatialRoute(transverse=design) | CrystalRoute(transverse=design):
             return design
+        case _:
+            return None
+
+
+def crystal_tables_of(route: Route) -> CrystalTables | None:
+    """Return a crystal route's tables, or ``None`` on every other route.
+
+    Parameters
+    ----------
+    route : Route
+        The route.
+
+    Returns
+    -------
+    solprop.translate.crystal_tables.CrystalTables or None
+        The crystal route's leaf.
+    """
+    match route:
+        case CrystalRoute(tables=tables):
+            return tables
         case _:
             return None
 

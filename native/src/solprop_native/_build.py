@@ -96,8 +96,10 @@ class BuildInfo:
         Whether the host build enables OpenMP.
     requested_threads, runtime_threads
         Requested process cap and the resolved host-runtime concurrency limit.
+        `runtime_threads` is 1 on a CUDA or HIP build, whose host execution space is
+        Serial, whatever was requested.
     thread_count
-        Resolved kernel concurrency within the process cap.
+        Resolved kernel concurrency within the process cap; 1 on a CUDA or HIP build.
     fftw_threads
         Resolved modal FFT concurrency; zero for device FFTs.
     raman_fft_threads, raman_tail_fft_threads

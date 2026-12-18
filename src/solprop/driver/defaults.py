@@ -6,10 +6,10 @@
 
 Each interface (``prop_gnlse``, ``prop_capillary``, ``prop_waveguide``, ``prop_free`` on
 a radial or a Cartesian grid, and ``prop_planar``, and their ``Simulation.from_*``
-constructors) steps with its own integrator and tolerances, carries its own noise and
-applies the temporal collar in its own scheme, each qualified separately (SEP 37,
-SEP 21). :data:`ROUTE_DEFAULTS` holds those choices as one frozen
-:class:`RouteDefaults` row per route (:func:`route_row` picks a run's row,
+constructors, with the crystal route of SEP 8) steps with its own integrator and
+tolerances, carries its own noise and applies the temporal collar in its own scheme,
+each qualified separately (SEP 37, SEP 21). :data:`ROUTE_DEFAULTS` holds those choices
+as one frozen :class:`RouteDefaults` row per route (:func:`route_row` picks a run's row,
 :func:`route_defaults` reads it), so that the constructors, the metadata a front end
 reads (SEP 41) and the tests cannot disagree. :func:`default_rtol`,
 :func:`default_controller`, :func:`default_integrator`, :func:`default_scheme`,
@@ -37,6 +37,7 @@ from solprop.translate.masks import AbsorberScheme
 
 __all__ = [
     "CAPILLARY_RTOL",
+    "CRYSTAL_NOISE",
     "DEFAULT_ATOL",
     "DEFAULT_RTOL",
     "FREE_ATOL",
@@ -164,6 +165,22 @@ INTERIOR_LAUNCH_NOISE = (
 )
 """Why a default noise is dropped at an interior launch (SEP 37)."""
 
+CRYSTAL_NOISE = (
+    "SEP 8 refuses noise in a crystal; optical parametric generation from vacuum "
+    "is #954"
+)
+"""Why a crystal run carries no noise and refuses a model (SEP 8 section 5.5, Q6)."""
+
+
+def _no_tolerance(route: str) -> str:
+    """Return why a row holds no tolerance: none is qualified for its route yet.
+
+    The crystal route's is open until SEP 8's Q9 is measured.
+    """
+    reason = " (SEP 8 Q9)" if route == "crystal" else ""
+    return f"the {route} route has no qualified tolerance yet{reason}"
+
+
 NoiseModel = Literal["input", "modified"]
 """Which shot-noise model a run carries; ``None`` carries none.
 
@@ -181,6 +198,7 @@ RouteName = Literal[
     "free",
     "free guide",
     "planar",
+    "crystal",
 ]
 """A row of :data:`ROUTE_DEFAULTS`.
 
@@ -189,6 +207,7 @@ response, and a waveguide of slab modes. The Cartesian and line grids share ``fr
 A free-space medium with a transverse index profile (SEP 57) takes its grid's
 ``guide`` row: ``RungeKutta()`` on every grid, because a phase plane is a jump that an
 Adams history cannot be carried across.
+``crystal`` is the quadratic crystal route of SEP 8, on any of its transverse grids.
 """
 
 NoisePolicy = Literal["input", "quiet", "unmeasured"]
@@ -208,10 +227,12 @@ class RouteDefaults:
     ----------
     integrator : {'Multistep', 'RungeKutta'}
         The method a run steps with when none is named.
-    rtol : float
-        The relative tolerance.
-    atol : float
-        The absolute tolerance, in the route's field unit.
+    rtol : float or None
+        The relative tolerance; ``None`` where none is qualified for the route, which
+        then takes no default controller (:func:`default_controller`).
+    atol : float or None
+        The absolute tolerance, in the route's field unit; ``None`` beside a ``None``
+        `rtol`.
     noise : {'input', 'quiet', 'unmeasured'}
         What ``noise="default"`` resolves to (:data:`NoisePolicy`).
     noise_reason : str or None
@@ -228,8 +249,8 @@ class RouteDefaults:
     """
 
     integrator: Literal["Multistep", "RungeKutta"]
-    rtol: float
-    atol: float
+    rtol: float | None
+    atol: float | None
     noise: NoisePolicy
     noise_reason: str | None
     absorber_scheme: AbsorberScheme
@@ -282,12 +303,20 @@ ROUTE_DEFAULTS: Mapping[str, RouteDefaults] = MappingProxyType(
             PLANAR_NOISE,
             "split_step",
         ),
+        "crystal": RouteDefaults(
+            "RungeKutta", None, None, "unmeasured", CRYSTAL_NOISE, "split_step"
+        ),
     }
 )
 """The defaults of every route, keyed by :data:`RouteName`.
 
 The binary64 tolerances and integrators were qualified per route by SEP 37's convergence
 protocol and are deliberately not aligned (SEP 41, Q3); the collar schemes are SEP 21's.
+The crystal route (SEP 8) has no qualified tolerance: SEP 37's protocol has not been run
+on it and its weak-band error control is open (SEP 8 Q9), so its row holds none and a
+crystal run states its controller. It steps with the Runge-Kutta march (the multistep
+integrator is refused on that route), applies its temporal collar as a split step, and
+refuses noise (SEP 8 section 5.5, Q6).
 """
 
 
@@ -339,6 +368,24 @@ def route_defaults(route: str) -> RouteDefaults:
         raise DriverError(msg) from None
 
 
+def _qualified(route: str) -> tuple[float, float]:
+    """Return a route's default tolerances, refusing a route that has none.
+
+    - Returns: the relative and the absolute tolerance.
+    - Raises: :class:`~solprop.exceptions.DriverError` naming the controller the
+      caller must state, for a row that holds no tolerance (the crystal route's),
+      naming the route.
+    """
+    row = route_defaults(route)
+    if row.rtol is None or row.atol is None:
+        msg = (
+            f"{_no_tolerance(route)}: give "
+            "SimulationSettings(controller=PIController(rtol=..., atol=...))"
+        )
+        raise DriverError(msg, parameter="controller")
+    return row.rtol, row.atol
+
+
 def default_rtol(route: str) -> float:
     """Return a route's default relative tolerance.
 
@@ -352,13 +399,18 @@ def default_rtol(route: str) -> float:
     float
         The default relative tolerance.
 
+    Raises
+    ------
+    DriverError
+        If the route has no qualified tolerance (``"crystal"``, SEP 8 Q9).
+
     Examples
     --------
     >>> from solprop.driver.defaults import default_rtol
     >>> [default_rtol(route) for route in ("gnlse", "capillary", "free")]
     [1e-07, 1e-06, 0.0001]
     """
-    return route_defaults(route).rtol
+    return _qualified(route)[0]
 
 
 def default_controller(route: str) -> PIController:
@@ -374,6 +426,13 @@ def default_controller(route: str) -> PIController:
     solprop.stepper.controller.PIController
         :func:`default_rtol` and the route's ``atol``, at the controller's own gains.
 
+    Raises
+    ------
+    DriverError
+        If the route has no qualified tolerance (``"crystal"``, SEP 8 Q9): its run
+        states a controller, so a routed settings object that leaves it ``None`` is
+        refused where it is resolved.
+
     Examples
     --------
     >>> from solprop.driver.defaults import default_controller
@@ -381,7 +440,8 @@ def default_controller(route: str) -> PIController:
     >>> controller.rtol, controller.atol
     (1e-05, 0.0)
     """
-    return PIController(rtol=default_rtol(route), atol=route_defaults(route).atol)
+    rtol, atol = _qualified(route)
+    return PIController(rtol=rtol, atol=atol)
 
 
 def default_integrator(route: str | None) -> Multistep | RungeKutta:
@@ -597,17 +657,22 @@ def describe_default(
     -------
     tuple
         The value (a tolerance, an integrator, a noise model or ``None``, or a step in
-        m) and its rule.
+        m) and its rule. A route with no qualified tolerance answers ``None`` for
+        ``"rtol"``, with the reason.
 
     Examples
     --------
     >>> from solprop.driver.defaults import describe_default
     >>> describe_default("capillary", "rtol")
     (1e-06, "the capillary route's default (solprop.driver.defaults.ROUTE_DEFAULTS)")
+    >>> describe_default("crystal", "rtol")
+    (None, 'no default: the crystal route has no qualified tolerance yet (SEP 8 Q9)')
     >>> describe_default("gnlse", "dz_max", 0.4)
     (0.2, 'half the length')
     """
     if keyword == "rtol":
+        if route_defaults(row).rtol is None:
+            return None, f"no default: {_no_tolerance(row)}"
         rule = f"the {row} route's default (solprop.driver.defaults.ROUTE_DEFAULTS)"
         return default_rtol(row), rule
     if keyword == "integrator":

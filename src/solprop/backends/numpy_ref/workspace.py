@@ -36,6 +36,17 @@ from jaxtyping import Complex, Float
 
 from solprop._helpers import PLAIN
 from solprop.backends import tdse_source
+from solprop.backends.crystal_statistics import (
+    CrystalReadings,
+    check_mask_warning,
+    crystal_boundary_energies,
+    crystal_energy,
+    crystal_monitor_refusal,
+    crystal_split_sums,
+    mask_share_ratios,
+    off_mask_energy,
+    warn_mask_share,
+)
 from solprop.backends.engines import AcceptRecord, BoundaryReading
 from solprop.backends.memory import (
     adams_memory,
@@ -55,11 +66,13 @@ from solprop.backends.numpy_ref.coupled_flow import (
     residual_action,
     residual_drive,
 )
+from solprop.backends.numpy_ref.crystal_pass import CrystalPass, crystal_ledger
 from solprop.backends.numpy_ref.general_modal import (
     general_memory,
 )
 from solprop.backends.numpy_ref.passes.stepping import (
     apply_hard_mask,
+    apply_sample_mask,
     apply_temporal_rate,
     band_mask,
     error_norm,
@@ -67,13 +80,15 @@ from solprop.backends.numpy_ref.passes.stepping import (
 from solprop.backends.numpy_ref.planes import IndexPlanes
 from solprop.backends.numpy_ref.source import StageSource
 from solprop.backends.numpy_ref.statistics import ReferenceStatistics
+from solprop.backends.records import NO_ABSORBED_ENERGY_RECORD, absorbed_energy_record
 from solprop.backends.spatial import (
     holds_launch,
     slab_columns,
     slab_rows,
 )
+from solprop.constants import EPS0, C
 from solprop.exceptions import BackendError
-from solprop.fourier import GridKind
+from solprop.fourier import GridKind, energy_weights
 from solprop.grid import TimeGrid
 from solprop.modes.protocol import Mode
 from solprop.monitor import BoundaryMonitor
@@ -84,11 +99,14 @@ from solprop.stats import (
 )
 from solprop.stepper.lattice import PlaneKind
 from solprop.stepper.settings import PropagatorMode, StepperSettings
+from solprop.translate.crystal_tables import CrystalTables
 from solprop.translate.linop import delta_phi, unitary_phase
 from solprop.translate.masks import noise_spectrum
 from solprop.translate.problem import PropagationProblem
 from solprop.translate.responses import prefactor_at
 from solprop.translate.routes import (
+    crystal_tables_of,
+    route_name,
     transverse_of,
 )
 from solprop.translate.run_request import RunRequest
@@ -103,11 +121,41 @@ from solprop.translate.stage import (
 from solprop.translate.tdse import AtomicCallLedger, TDSEBinding, TDSEPurpose
 from solprop.transverse_monitor import TransverseEdge, _EdgeReading
 
-__all__ = ["NumpyWorkspace"]
+__all__ = ["AbsorbedLedger", "NumpyWorkspace"]
 
 logger = logging.getLogger(__name__)
 
 _State = Complex[np.ndarray, "n_modes n_pol n_omega"]
+
+
+@dataclasses.dataclass(frozen=True)
+class AbsorbedLedger:
+    """The crystal route's account of what its absorbers removed (SEP 8 section 6.6).
+
+    Energies since the launch, J/m^2, J/m or J by kind, and powers, the energies per
+    metre of propagation, J/m^3, J/m^2 or J/m: the order of ``absorbed_energy``'s
+    entries, ``("node_collar", "temporal")``, throughout.
+
+    Attributes
+    ----------
+    node_collar : float
+        What the node collar has removed: the trapezoid rule over each accepted step
+        of its power at the step's two ends.
+    temporal : float
+        What the temporal absorber has removed: the same rule in-stage; under the
+        split scheme each step's energy before the split less the energy after the
+        split and the mask, the mask's removal included.
+    mask_after_split : float
+        The part of `temporal` that the mask removed after the splits.
+    start_powers : tuple of float
+        The in-stage absorbers' powers at the committed state, the start of the next
+        step; 0.0 for an absorber that does not act in-stage.
+    """
+
+    node_collar: float = 0.0
+    temporal: float = 0.0
+    mask_after_split: float = 0.0
+    start_powers: tuple[float, float] = (0.0, 0.0)
 
 
 class NumpyWorkspace:
@@ -201,6 +249,42 @@ class NumpyWorkspace:
         self._wants_launch = holds_launch(request.observation.stats)
         self._launch: _State | None = None
         self._launch_z = 0.0
+        tables = crystal_tables_of(problem.route)
+        # A crystal route's sample mask M, which takes the active band's place.
+        self._admitted = None if tables is None else tables.admitted
+        self._crystal = (
+            None
+            if tables is None
+            else CrystalPass(problem, node_chunk=chunk_plan.chunk)
+        )
+        # The crystal statistics' mask-share warning level: the caller's to state
+        # (bind_crystal_statistics), since SEP 8 Appendix E sets no value.
+        self._mask_warning: float | None = None
+        self._mask_warning_bound = False
+        # Whether this run has logged the mask-share warning, which it does once;
+        # forgotten at every load, where a run starts.
+        self._mask_warned = False
+        # The absorbers' energy account (SEP 8 section 6.6), kept only for a run that
+        # asks for absorbed_energy: each accepted step then pays one absorber term per
+        # in-stage absorber and, under the split scheme, two energy sums. A finished
+        # step's account waits beside its state until that state is installed, so a
+        # trial that is finished and never committed (a timing probe) adds nothing.
+        self._ledger: AbsorbedLedger | None = None
+        # A resumed run's account, handed in before its state is loaded.
+        self._restored: AbsorbedLedger | None = None
+        self._pending: tuple[_State, AbsorbedLedger, float] | None = None
+        # The account as it stood at the start of the last committed step, and that
+        # step's length, m: what a plane interpolated inside the step reads from.
+        self._step_start: tuple[AbsorbedLedger, float] | None = None
+        # A dense observation's interpolated state, its distance from the start of
+        # the step that crossed it, m, and that step's length, while it is the state.
+        self._interpolated: tuple[_State, float, float] | None = None
+        self._energy_weights: Float[np.ndarray, " n_omega"] | None = None
+        if tables is not None and "absorbed_energy" in request.observation.stats.names:
+            self._ledger = AbsorbedLedger()
+            self._energy_weights = energy_weights(
+                problem.grids.n_omega, problem.grids.dt, kind="field"
+            )
         geometry = problem.transform.geometry
         # A transverse index profile's planes and remainder (SEP 57), or None.
         self.index_planes = (
@@ -213,6 +297,7 @@ class NumpyWorkspace:
             chunk_plan=chunk_plan,
             prefactor=self.prefactor,
             tdse_binding=tdse_binding,
+            crystal=self._crystal,
             remainder=None
             if self.index_planes is None
             else self.index_planes.remainder,
@@ -325,11 +410,29 @@ class NumpyWorkspace:
                     values, drawn, self._problem.grids.active_mask
                 )
             values = values + drawn
+        restored, self._restored = self._restored, None
+        if self._ledger is not None and resume and restored is None:
+            # The account is kept from a run's launch; a resumed start would restart
+            # it at zero and report the resumed leg's removal as the run's.
+            msg = NO_ABSORBED_ENERGY_RECORD
+            raise BackendError(msg)
         self._state = self.mask(values)
+        if self._ledger is not None:
+            # The account starts at the loaded state, the run's launch, or continues
+            # the account of the run a resumed start continues.
+            self._ledger = (
+                AbsorbedLedger(start_powers=self._absorber_powers(self._state))
+                if restored is None or not resume
+                else restored
+            )
+            self._pending = None
+            self._step_start = None
+            self._interpolated = None
         self._noise = drawn if model == "modified" else None
         self._input_floor = drawn if model == "input" else None
         self.stage_source.reset_alarm()
         self._launch = None
+        self._mask_warned = False
 
     def hold_launch(self, z: float, *, resume: bool) -> None:
         """Keep the loaded state as the launch field nonlinear apertures subtract.
@@ -388,24 +491,125 @@ class NumpyWorkspace:
         A dense observation's interpolated field and the accepted state it restores
         afterwards, and a resumed snapshot's state, go in here; nothing is masked.
 
+        A crystal run's absorbed-energy account takes the step :meth:`finish` last
+        accounted when the state installed is the one it returned; any other state
+        leaves the account where it is, and forgets an interpolated state
+        (:meth:`hold_interpolated`) that is no longer the state.
+
         Parameters
         ----------
         state : numpy.ndarray
             The state, shape ``(n_modes, n_pol, n_omega)``.
         """
+        pending = self._pending
+        if pending is not None and state is pending[0]:
+            self._step_start = (
+                None if self._ledger is None else (self._ledger, pending[2])
+            )
+            self._ledger = pending[1]
+            self._pending = None
+        interpolated = self._interpolated
+        if interpolated is not None and state is not interpolated[0]:
+            self._interpolated = None
         self._state = state
+
+    def drop_pending(self) -> None:
+        """Drop the account :meth:`finish` holds for a state that is not installed.
+
+        A trial read back and never committed (a timing probe) leaves its finished
+        state held with its account until the next :meth:`finish`; this releases it.
+        The committed account is unchanged.
+        """
+        self._pending = None
+
+    def hold_interpolated(
+        self, state: _State, *, start: float, dz: float, position: float
+    ) -> None:
+        """Note that the state is a dense observation's, inside the last step.
+
+        A dense observation installs the crossing step's interpolated field as the
+        state and calls this, so that :meth:`absorbed_energy` reads the account at
+        the plane rather than at the step's end. Nothing is kept without the account.
+
+        Parameters
+        ----------
+        state : numpy.ndarray
+            The interpolated state, already installed.
+        start : float
+            Where the crossing step started, m.
+        dz : float
+            Its length, m.
+        position : float
+            The plane, m, inside ``[start, start + dz]``.
+        """
+        if self._ledger is None:
+            return
+        self._interpolated = (state, position - start, dz)
+
+    def _warn_mask(self, ratios: Float[np.ndarray, "4"], z: float) -> None:
+        """Log the mask-share warning at the first plane above the level, once."""
+        if not self._mask_warned:
+            self._mask_warned = warn_mask_share(ratios, self._mask_warning, z=z)
+
+    def bind_crystal_statistics(self, *, mask_warning: float | None) -> None:
+        """State the crystal statistics' mask-share warning level, for :meth:`stats`.
+
+        Until it is called, :meth:`stats` refuses a crystal problem's statistics:
+        SEP 8 Appendix E sets no level, so the crystal entry point states one.
+
+        Parameters
+        ----------
+        mask_warning : float or None
+            The level of the off-mask share of the polarisation, relative to its part
+            on the mask, finite and positive; ``None`` for no warning.
+
+        Raises
+        ------
+        BackendError
+            If the problem is not a crystal problem, or the level is invalid.
+        """
+        if self._crystal is None:
+            msg = (
+                "bind_crystal_statistics states the crystal statistics' warning "
+                f"level, and the {route_name(self._problem.route)} route has none"
+            )
+            raise BackendError(msg)
+        self._mask_warning = check_mask_warning(mask_warning)
+        self._mask_warning_bound = True
+
+    def forget_crystal_statistics(self) -> None:
+        """Forget the bound warning level, as before :meth:`bind_crystal_statistics`.
+
+        A session calls this when it ends, so that a level bound for one run never
+        serves another: the next run's crystal statistics are refused until a level
+        is stated again.
+        """
+        self._mask_warning = None
+        self._mask_warning_bound = False
 
     def bind_monitor(self, monitor: BoundaryMonitor | None) -> None:
         """Read a boundary monitor's energies from now on, or stop with ``None``.
 
         A monitor of the ``"split_step"`` scheme also has each accepted step's
-        :meth:`finish` take the split collar's sums.
+        :meth:`finish` take the split collar's sums. On a crystal problem the monitor
+        reads the branch amplitudes with the tables' column weights, and one that
+        cannot is refused here, where every session binds its monitor
+        (:func:`~solprop.backends.crystal_statistics.crystal_monitor_refusal`).
 
         Parameters
         ----------
         monitor : solprop.monitor.BoundaryMonitor or None
             The run's monitor.
+
+        Raises
+        ------
+        BackendError
+            If the problem is a crystal problem and the monitor was not built for it.
         """
+        if monitor is not None:
+            refusal = crystal_monitor_refusal(monitor, self._problem)
+            if refusal is not None:
+                raise BackendError(f"{self.name}: {refusal}")
         self._monitor = monitor
 
     def reading(self) -> BoundaryReading:
@@ -429,7 +633,12 @@ class NumpyWorkspace:
         if monitor is None:
             raise BackendError(f"{self.name}: no boundary monitor is attached")
         field = self.committed()
-        energies = monitor.energies(field)
+        # The crystal route reads the cycle-averaged power (SEP 8 section 6.5).
+        energies = (
+            monitor.energies(field)
+            if self._admitted is None
+            else crystal_boundary_energies(monitor, field)
+        )
         crossing = monitor.crossing
         return BoundaryReading(
             total=energies.total,
@@ -501,7 +710,10 @@ class NumpyWorkspace:
         return edge.reduction.column_power(state - np.asarray(floor))
 
     def mask(self, state: _State) -> _State:
-        """Zero a state outside the active band.
+        """Zero a state outside the active band, or off the sample mask of a crystal.
+
+        On a crystal route the mask ``M`` of SEP 8 section 4.5 is applied instead,
+        sample by sample; it implies the active band.
 
         Parameters
         ----------
@@ -513,7 +725,175 @@ class NumpyWorkspace:
         numpy.ndarray
             A new masked array.
         """
+        if self._admitted is not None:
+            return self._crystal_mask(state)
         return apply_hard_mask(state, self._band_mask)
+
+    def _crystal_mask(
+        self, state: _State, *, removed: list[float] | None = None
+    ) -> _State:
+        """Zero a crystal state off its sample mask ``M`` (SEP 8 section 4.5).
+
+        The one place a crystal state is masked: at load, at the finish of an
+        accepted step and at the end of every branch of the split collar, each through
+        :meth:`mask`, so what ``M`` removes from the state can be counted here: with
+        `removed`, its energy off ``M`` is appended to it. The other place ``M``
+        removes content is the in-stage absorber term, whose part off ``M`` is zeroed
+        inside
+        :meth:`~solprop.backends.numpy_ref.crystal_pass.CrystalPass.absorber_term`.
+        That part removes no energy from the state: a state is zero off ``M``, so the
+        masked term's energy rate is the whole term's (SEP 8 section 6.6).
+        """
+        assert self._admitted is not None
+        if removed is not None:
+            removed.append(
+                off_mask_energy(state, self._crystal_tables(), self._weights())
+            )
+        return apply_sample_mask(state, self._admitted)
+
+    def _crystal_tables(self) -> CrystalTables:
+        """Return the crystal route's tables; the caller is on that route."""
+        tables = crystal_tables_of(self._problem.route)
+        assert tables is not None
+        return tables
+
+    def _weights(self) -> Float[np.ndarray, " n_omega"]:
+        """Return the temporal energy weights the absorbed-energy account uses."""
+        assert self._energy_weights is not None
+        return self._energy_weights
+
+    def _absorber_powers(self, state: _State) -> tuple[float, float]:
+        """Return the in-stage absorbers' powers at a state, J/m^3, J/m^2 or J/m.
+
+        ``-eps0 c sum_{c, j, b} w_c w_b Re(a* T)``, with ``T`` each absorber's term
+        alone (:meth:`CrystalPass.absorber_term
+        <solprop.backends.numpy_ref.crystal_pass.CrystalPass.absorber_term>`): the
+        energy per metre it removes; 0.0 for one that does not act in-stage. The term
+        is zero off ``M``, where the state is too, so masking it changes no power.
+        """
+        crystal = self._crystal
+        assert crystal is not None
+        column = self._crystal_tables().column_weight
+        weights = self._weights()
+        powers = []
+        for channel in ("node_collar", "temporal"):
+            term = crystal.absorber_term(state, channel=channel)
+            if term is None:
+                powers.append(0.0)
+                continue
+            inner = np.einsum(
+                "cjb,cjb,c,b->", np.real(state), np.real(term), column, weights
+            ) + np.einsum(
+                "cjb,cjb,c,b->", np.imag(state), np.imag(term), column, weights
+            )
+            powers.append(-EPS0 * C * float(inner))
+        return powers[0], powers[1]
+
+    @property
+    def absorbed_ledger(self) -> AbsorbedLedger | None:  # numpydoc ignore=RT01
+        """The committed absorbed-energy account; ``None`` when the run keeps none."""
+        return self._ledger
+
+    def absorbed_energy(self) -> Float[np.ndarray, "2"]:
+        """Return what the node collar and the temporal absorber removed since launch.
+
+        SEP 8 section 6.6, at the committed state's last accepted step, in the order
+        of :data:`solprop.stats.catalogue.ABSORBED_ENERGY_CHANNELS`. The node collar
+        and an in-stage temporal absorber are each the trapezoid rule over the
+        accepted steps of the absorber's exact power at the step's two ends: for a
+        constant rate ``alpha`` it overestimates a step's removal by the factor
+        ``(x / 2) coth(x / 2) = 1 + x^2 / 12 + O(x^4)``, ``x = alpha dz``, and for a
+        rate that varies over the nodes or in time the largest rate bounds it. The end
+        of a step is the state before the split and the mask. A split temporal
+        absorber is exact: each step's energy before the split less the energy after
+        it and after the mask, whose removal is counted there. The spectral collar
+        and the transverse ramp are rates at a plane (``absorbed_power``), not
+        integrated here, so the launch energy is the state's energy plus this sum
+        only while they remove nothing.
+
+        At a plane a dense observation interpolates inside a step
+        (:meth:`hold_interpolated`), the account is the one at the step's start plus
+        the trapezoid from there to the plane, ``(z_p - z_s) / 2 (P(z_s) + P(z_p))``,
+        with ``P(z_p)`` each in-stage absorber's power at the interpolated state: the
+        same rule over a shorter last interval, its error the trapezoid's plus the
+        interpolant's. A split temporal absorber's channel is the account at the
+        step's start: the interpolated state has not been through the step's split.
+
+        Returns
+        -------
+        numpy.ndarray
+            The two energies, float64, shape ``(2,)``: J/m^2 (plane wave), J/m
+            (line) or J (Cartesian).
+
+        Raises
+        ------
+        BackendError
+            If the run keeps no account: the problem is not a crystal problem or its
+            request does not ask for ``absorbed_energy``.
+            At an interpolated plane whose step is not the last one committed.
+        """
+        ledger = self._ledger
+        if ledger is None:
+            msg = (
+                "absorbed_energy is kept only on the crystal route for a run whose "
+                "request asks for it; this run's "
+                f"{route_name(self._problem.route)} workspace keeps no account"
+            )
+            raise BackendError(msg)
+        interpolated = self._interpolated
+        if interpolated is None or self._state is not interpolated[0]:
+            return np.array([ledger.node_collar, ledger.temporal])
+        state, offset, dz = interpolated
+        step_start = self._step_start
+        if step_start is None or step_start[1] != dz:
+            msg = (
+                "absorbed_energy at an interpolated plane reads the account at the "
+                "start of the step that crossed it, and the last committed step "
+                "(length "
+                f"{'none' if step_start is None else f'{step_start[1]:.6g} m'}) is "
+                f"not the interpolated one ({dz:.6g} m)"
+            )
+            raise BackendError(msg)
+        before = step_start[0]
+        # The trapezoid from the step's start to the plane; a split temporal
+        # absorber has no in-stage power, so its channel stays at the start's.
+        powers = self._absorber_powers(state)
+        return np.array(
+            [
+                before.node_collar
+                + 0.5 * offset * (before.start_powers[0] + powers[0]),
+                before.temporal + 0.5 * offset * (before.start_powers[1] + powers[1]),
+            ]
+        )
+
+    def restore_absorbed_ledger(self, record: Mapping[str, object]) -> None:
+        """Hand a resumed run the absorbed-energy account of the run it continues.
+
+        The account leaves a run in its execution record (:meth:`metadata`'s
+        ``absorbed_energy``) and comes back here, before the resumed state is loaded:
+        the next :meth:`load` of a resumed start continues it, where without it the
+        load refuses a run that keeps the account. A workspace whose run keeps none
+        ignores it. The account is the one committed with the state the record was
+        written at, its start-of-step powers included, so a resume from a saved plane
+        continues it exactly as the unbroken run would.
+
+        Parameters
+        ----------
+        record : collections.abc.Mapping
+            ``node_collar``, ``temporal`` and ``mask_after_split``, J/m^2, J/m or J,
+            and ``start_powers``, two powers, J/m^3, J/m^2 or J/m; and
+            ``interpolated``, whether the record was written at a plane interpolated
+            inside a step.
+
+        Raises
+        ------
+        BackendError
+            If the record was written at an interpolated plane, where the account is
+            not one a step committed, or an entry is missing or not finite.
+        """
+        # The record's numbers in the account's order, validated where every backend
+        # reads them.
+        self._restored = AbsorbedLedger(*absorbed_energy_record(record))
 
     def committed(self) -> _State:
         """Return the committed state, refusing an unloaded workspace.
@@ -594,6 +974,17 @@ class NumpyWorkspace:
             otherwise. JSON-serialisable.
         """
         record: dict[str, object] = {}
+        ledger = self._ledger
+        if ledger is not None:
+            # The crystal route's account, which a resumed run continues
+            # (restore_absorbed_ledger): JSON floats, which round-trip exactly.
+            interpolated = self._interpolated
+            record["absorbed_energy"] = {
+                **dataclasses.asdict(ledger),
+                "start_powers": list(ledger.start_powers),
+                "interpolated": interpolated is not None
+                and self._state is interpolated[0],
+            }
         if self._tdse_binding is not None:
             record["atomic_calls"] = dataclasses.asdict(self._tdse_binding.ledger)
             record["tdse_execution"] = dict(self._tdse_binding.metadata())
@@ -1105,12 +1496,29 @@ class NumpyWorkspace:
 
         The hard band mask and, when the ``"split_step"`` absorber scheme is active,
         the temporal collar, followed by the mask again: its product in time spreads
-        content into every bin, so the band is imposed last. Applied only to a step
+        content into every bin, so the band is imposed last. On a crystal route the
+        mask is the sample mask ``M`` (:meth:`mask`). Applied only to a step
         that is kept, never to one about to be thrown away. While a monitor of that
         scheme is bound, the split collar's sums are taken here from the masked field
         **before** the split, the field the removal and the occupancies describe
         (SEP 52 section 4): what the split removes, ``P (1 - exp(-alpha h))``, and
         the energies of ``P exp(-alpha h / 2)``.
+
+        On a crystal run that keeps the absorbed-energy account (SEP 8 section 6.6;
+        :meth:`absorbed_energy`), the step's removal is accounted here and committed
+        when the returned state is installed: the in-stage absorbers' powers at
+        `state`, before the mask and the split, close the step's trapezoid; a split
+        temporal absorber's removal is the energy before the split less the energy
+        after it and the mask; and the in-stage powers of the returned state open the
+        next step's trapezoid.
+
+        The account costs memory while it runs: each in-stage absorber's power forms
+        that absorber's term, a state-sized array with the transverse transforms'
+        temporaries beside it, twice per step (at `state` and at the returned state),
+        and the returned state is held with the step's account until it is installed.
+        Measured on a 32-node line, the local peak above the call's inputs is about
+        7.0 states with an in-stage absorber against 1.1 without the account, and 5.8
+        against 5.0 under the split scheme.
 
         Parameters
         ----------
@@ -1128,30 +1536,100 @@ class NumpyWorkspace:
             The split collar's sums; the defaults (nothing removed, nothing found)
             without a split collar or a bound monitor of its scheme.
         """
+        ledger = self._ledger
+        # The trapezoid's end: the state as the step left it, before the split.
+        end = None if ledger is None else self._absorber_powers(state)
         masked = self.mask(state)
         responses = self._problem.responses
         rate = responses.temporal_absorber
         if rate is None or responses.absorber_scheme != "split_step":
             # Either there is no collar, or ADR-025's other scheme applied it inside
             # every stage, where it is already in the accepted state.
+            if ledger is not None and end is not None:
+                # The masked state is the state itself (a stage leaves nothing off
+                # M), so its powers open the next step as they closed this one.
+                self._hold_account(masked, ledger, dz, end, end)
             return masked, AcceptRecord()
         record = AcceptRecord()
         monitor = self._monitor
         if monitor is not None and monitor.split:
             # The time factor acts alike on every column of any transverse basis, so
             # the stored state's power is what the split takes of, wherever it acts.
-            # What it finds is what the occupancies are judged on.
-            sums = monitor.split_sums(masked, dz)
+            # What it finds is what the occupancies are judged on. On a crystal
+            # problem `removed` is the cycle-averaged removal (crystal_split_sums),
+            # not the account's below, which differences the real signal's energies.
+            sums = (
+                monitor.split_sums(masked, dz)
+                if self._admitted is None
+                else crystal_split_sums(monitor, masked, dz)
+            )
             record = AcceptRecord(removed=float(sums[0]), found=sums[1:])
-        return self._split(masked, rate, dz), record
+        if ledger is None or end is None:
+            return self._split(masked, rate, dz), record
+        # Exact: the energies around the split, the mask's removal after it included.
+        tables, weights = self._crystal_tables(), self._weights()
+        removed: list[float] = []
+        before = crystal_energy(masked, tables, weights)
+        finished = self._split(masked, rate, dz, removed=removed)
+        split = before - crystal_energy(finished, tables, weights)
+        self._hold_account(
+            finished,
+            ledger,
+            dz,
+            end,
+            self._absorber_powers(finished),
+            split=(split, math.fsum(removed)),
+        )
+        return finished, record
+
+    def _hold_account(
+        self,
+        finished: _State,
+        ledger: AbsorbedLedger,
+        dz: float,
+        end: tuple[float, float],
+        start: tuple[float, float],
+        *,
+        split: tuple[float, float] | None = None,
+    ) -> None:
+        """Hold a step's absorbed-energy account until `finished` is installed.
+
+        `end` closes the step's trapezoid, `start` opens the next one's, and `split`
+        is the split's removal and the mask's part of it.
+        """
+        node_collar = ledger.node_collar + 0.5 * dz * (ledger.start_powers[0] + end[0])
+        temporal = ledger.temporal + 0.5 * dz * (ledger.start_powers[1] + end[1])
+        after_split = ledger.mask_after_split
+        if split is not None:
+            temporal += split[0]
+            after_split += split[1]
+        self._pending = (
+            finished,
+            AbsorbedLedger(
+                node_collar=node_collar,
+                temporal=temporal,
+                mask_after_split=after_split,
+                start_powers=start,
+            ),
+            dz,
+        )
 
     def _split(
         self,
         masked: Complex[np.ndarray, "n_modes n_pol n_omega"],
         rate: np.ndarray,
         dz: float,
+        *,
+        removed: list[float] | None = None,
     ) -> Complex[np.ndarray, "n_modes n_pol n_omega"]:
-        """Apply the split temporal collar to a masked state, and the mask after it."""
+        """Apply the split temporal collar to a masked state, and the mask after it.
+
+        On a crystal route the line and Cartesian kinds take the free branch and the
+        plane wave the last one, each ending in the sample mask, whose removal is
+        appended to `removed` when it is given. The free branch applies the temporal
+        rate at each laboratory node alone: the node collar is an in-stage term under
+        both schemes, so applying it here too would apply it twice.
+        """
         geometry = self._problem.transform.geometry
         if geometry is not None and geometry.kind == "slab":
             # A (p, y) row is a modal amplitude whose time signal is a real field's,
@@ -1180,10 +1658,18 @@ class NumpyWorkspace:
             result = np.fft.fft2(physical.reshape(shape), axes=(0, 1)).reshape(
                 masked.shape
             )
-            return self.mask(result)
+            return self._split_mask(result, removed)
         # The product in time spreads content across every bin, the DC among them, so
         # the band is imposed again after it, as the in-stage term is masked.
-        return self.mask(apply_temporal_rate(masked, rate, dz, kind=self._kind))
+        return self._split_mask(
+            apply_temporal_rate(masked, rate, dz, kind=self._kind), removed
+        )
+
+    def _split_mask(self, state: _State, removed: list[float] | None) -> _State:
+        """Apply the mask that ends the split, counting its removal when asked."""
+        if removed is None:
+            return self.mask(state)
+        return self._crystal_mask(state, removed=removed)
 
     def score_quadrature(self) -> tuple[float, float]:
         """Score the quadrature from the last stage of an accepted step.
@@ -1234,6 +1720,14 @@ class NumpyWorkspace:
     def stats(self, spec: StatsSpec, z: float) -> dict[str, np.ndarray]:
         """Collect the requested statistics of the committed state at a position.
 
+        On a crystal problem the level bound by :meth:`bind_crystal_statistics` is
+        passed on. With a level stated (not ``None``) the mask diagnostic is taken at
+        every plane, whether or not ``mask_shares`` is asked, and the first plane whose
+        off-mask ratio (``mask_shares[2]``) exceeds the level since the last
+        :meth:`load` logs the warning
+        (:func:`~solprop.backends.crystal_statistics.warn_mask_share`); later planes
+        do not. With ``None`` the diagnostic is taken only for ``mask_shares``.
+
         Parameters
         ----------
         spec : solprop.stats.StatsSpec
@@ -1248,6 +1742,43 @@ class NumpyWorkspace:
             (:meth:`~solprop.backends.numpy_ref.statistics.ReferenceStatistics.collect`).
         """
         state = self.committed()
+        crystal = self._crystal
+        if crystal is not None and not spec.names and self._mask_warning is not None:
+            # The warning stated for the run reads the diagnostic at every plane.
+            self._warn_mask(mask_share_ratios(crystal.mask_shares(state)), z)
+        if crystal is not None and spec.names:
+            if not self._mask_warning_bound:
+                msg = (
+                    f"statistics {list(spec.names)!r} on the "
+                    f"{route_name(self._problem.route)} route need "
+                    "NumpyWorkspace.bind_crystal_statistics(mask_warning=...) first: "
+                    "the crystal entry point states the mask-share warning level, or "
+                    "None for no warning; SEP 8 Appendix E sets no value"
+                )
+                raise BackendError(msg)
+            # The absorbed-energy account where the run keeps one; a statistic that
+            # reads a reading not kept is refused by name. The mask diagnostic is one
+            # more pass of the quadratic source, taken where it is asked or a warning
+            # level is stated.
+            diagnose = "mask_shares" in spec.names or self._mask_warning is not None
+            shares = crystal.mask_shares(state) if diagnose else None
+            readings = CrystalReadings(
+                absorbed_energy=None
+                if self._ledger is None
+                else self.absorbed_energy(),
+                mask_shares=shares,
+            )
+            values = self.statistics.collect(
+                spec,
+                state,
+                z,
+                alarm=self.stage_source.alarm,
+                mask_warning=self._mask_warning,
+                readings=readings,
+            )
+            if shares is not None:
+                self._warn_mask(mask_share_ratios(shares), z)
+            return values
         nonlinear = None
         if self._launch is not None and holds_launch(spec):
             # N = E - U(z, z0) E0: at the launch U is exp(0) = 1 and the state is the
@@ -1362,6 +1893,7 @@ class NumpyWorkspace:
         maps = self.stage_source.general
         if maps is not None:
             general = general_memory(maps, problem.grids.n_to, problem.grid_kind)
+        crystal = self._crystal
         return adams_memory(problem, self._stepper) | {
             # The rows' one definition, in `solprop.backends.memory`.
             **reference_base_memory(
@@ -1405,6 +1937,13 @@ class NumpyWorkspace:
             # one or two and real. Every row is zero on every
             # other route.
             **general,
+            # The crystal pass's buffers and the route's held tables, operator and
+            # prefactor (SEP 8 section 6.8); every row is zero on every other route.
+            **crystal_ledger(
+                problem,
+                node_chunk=self.node_chunk,
+                absorbing=crystal is not None and crystal.absorbing,
+            ),
             # A low-storage march's state at its last field-free plane (SEP 22, Q14),
             # held from the first such plane; the admission charges it beforehand.
             **(

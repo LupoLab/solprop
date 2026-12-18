@@ -13,11 +13,24 @@ import warnings
 
 import pytest
 
-from solprop import nonlinear, optics, plotting, processing, profiles, sol, tools
+from solprop import (
+    crystal,
+    grid,
+    nonlinear,
+    optics,
+    plotting,
+    processing,
+    profiles,
+    sol,
+    stepper,
+    tools,
+)
 from solprop.driver import interface
+from solprop.driver.routes import crystal as crystal_route
 from solprop.exceptions import MaterialRangeWarning
 from solprop.nonlinear import ionisation
 from solprop.processing import compression
+from solprop.processing import crystal as crystal_readers
 
 # Public names of the home modules that the session namespace deliberately leaves out,
 # each with its reason. Anything else public in these modules must be in `sol`.
@@ -126,6 +139,11 @@ EXCLUDED = {
         "undamped_dephasing",
         "uppe_prefactor",
         "vibrational",
+        # Pointwise physics of the crystal route; a session builds a crystal through
+        # Simulation.from_crystal.
+        "contract_quadratic",
+        "kerr_polarisation",
+        "quadratic_polarisation",
     },
     "ionisation": {
         # Constants, protocols and the rate helpers behind a rate (the rate itself is
@@ -223,6 +241,37 @@ def test_every_name_is_the_object_its_home_module_defines():
     assert sol.capillary_params is tools.capillary_params
     assert sol.compress_taylor is compression.compress_taylor
     assert sol.ChirpedMirror is optics.ChirpedMirror
+
+
+def test_the_crystal_session_names_are_exported_as_their_homes_define_them():
+    # SEP 8 section 5: what a session types to build a crystal run. The rest of
+    # solprop.crystal is physics, reached from its home. Each name must be in
+    # `__all__`, or `from solprop.sol import *` loses it.
+    homes = {
+        "CrystalMedium": crystal,
+        "CrystalOrientation": crystal,
+        "CrystalFrame": crystal,
+        "CrystalLaunch": crystal,
+        "CrystalThresholds": crystal,
+        "crystal_phase_matching": crystal,
+        "PlaneWaveGrid": grid,
+        "cutoff_fraction_for_angle": crystal_route,
+        "cone_report": crystal_route,
+        "ConeReport": crystal_route,
+    }
+    # A crystal file's readers come through solprop.processing.
+    homes |= dict.fromkeys(crystal_readers.__all__, crystal_readers)
+    for name, home in homes.items():
+        assert name in sol.__all__, name
+        assert getattr(sol, name) is getattr(home, name), name
+    # The crystal route takes no default controller; its refusal names this class.
+    assert "PIController" in sol.__all__
+    assert sol.PIController is stepper.PIController
+    # So is the helper that weights its norm per band.
+    assert "band_weights" in sol.__all__
+    assert sol.band_weights is stepper.band_weights
+    for name in crystal_readers.__all__:
+        assert getattr(processing, name) is getattr(crystal_readers, name), name
 
 
 @pytest.mark.parametrize("home", HOMES)

@@ -276,6 +276,18 @@ its plane in the medium there; a plane at a declared index jump names its side
 `w = c Re q/omega`, `q = sqrt((omega n_eff/c)² - k_y²)`, on its vacuum-normalised slab
 amplitudes, without a second `eps0 c/2`.
 
+**Crystal branches** (SEP 8). A χ⁽²⁾ crystal run's state holds, per transverse column and
+bin, the **equal-flux amplitudes** `a_j` of the crystal's two forward branches in V/m,
+on the `n_pol` axis: branch `j` carries the cycle-averaged axial Poynting flux
+`eps0 c/2 |a_j|²`, so its energy is `U = (eps0 c/2) dt/n_t sum_{c,j,k} w_c gamma_k
+|a_jck|²` with the column weights `w_c` of the grid's measure (unit on the plane wave)
+and no admittance row. The branches are ordered **slow first**: index 0 is the root with
+the larger `k_z`. The laboratory field is `E = F_E a` with the real, gauged field map
+`F_E` (three components, `E_z` included). The kernel's column `s` holds the physical
+transverse wavevector `q = -k^(s)`: the seam's FFT convention conjugates the optics
+plane wave `exp(+i q.r)` into `exp(-i q.r)`, so the stored grid wavenumbers are `-q`,
+while the file's column `c` holds `q_c` in the optics convention like every route's.
+
 **Varying radial medium.** A radial gas path adds the endpoint term
 `-1/2 ln[Y_z(omega,k_r,z)/Y_z(omega,k_r,z0)]` to the cumulative linear exponent, the
 spatial counterpart of `Phi_w`, so `Y_z |E|²` is invariant under the linear flow. It is
@@ -394,7 +406,7 @@ Standard axis names, reused verbatim in every jaxtyping annotation and docstring
 | name | meaning |
 |---|---|
 | `n_modes` | modes (1 for mode-averaged) |
-| `n_pol` | polarisation components of the kernel state (1 or 2) |
+| `n_pol` | polarisation components of the kernel state (1 or 2); on the crystal route the two forward branches, slow first (SEP 8) |
 | `n_components` | Cartesian components of a local physical field (1, 2 or 3); a general modal guide carries `n_pol = 1` and the `n_components` its field occupies |
 | `n_omega` | coarse spectral bins |
 | `n_omega_fine` | fine spectral bins |
@@ -418,6 +430,7 @@ Standard axis names, reused verbatim in every jaxtyping annotation and docstring
 | `n_to_doubled`, `n_omega_doubled` | the doubled, zero-padded convolution grid of a Raman kernel (`2 n_to`) and its one-sided spectrum (`n_to + 1`) |
 | `n_terms` | independently damped terms of a Raman response |
 | `n_levels`, `n_lines` | rotational levels of a Raman ladder and its `J → J + 2` transitions (`n_levels − 2`) |
+| `n_optic_axes` | optic axes of a crystal: 1 uniaxial, 2 biaxial (`crystal.gauge.optic_axes`, SEP 8) |
 
 A self-validating dataclass whose `__post_init__` relates its arrays gives each array
 its own name (`n_energies`, `n_populations`, `n_amplitudes` beside `n_levels` and

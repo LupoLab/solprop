@@ -62,27 +62,44 @@ from solprop.spatial_absorber import (
     SpatialAbsorberDesign,
 )
 from solprop.stats import StatsSpec
+from solprop.stats.catalogue import CATALOGUE, crystal_refusal
 from solprop.stepper.low_storage import LowStorageRungeKutta
 from solprop.stepper.multistep import Multistep
 from solprop.stepper.settings import StepperSettings
 from solprop.translate.admission import check_general_route, check_leaf_types
 from solprop.translate.chebyshev import PiecewiseChebyshev
 from solprop.translate.coupled import flow_edge_slack
+from solprop.translate.crystal import crystal_prefactor_values
+from solprop.translate.crystal_envelope import (
+    LATTICE_TOLERANCE,
+    _axis_lattice,
+    _bins,
+    _edges,
+    _lattice_carrier,
+    _temporal_rules_refusal,
+    _Window,
+    kerr_harmonics_on_band,
+)
+from solprop.translate.crystal_tables import CrystalTables, _kerr_temporal_refusal
 from solprop.translate.expansion import ParameterExpansion
 from solprop.translate.linop import LinearOperator
 from solprop.translate.masks import Grids
 from solprop.translate.modal import Transform
 from solprop.translate.plasma_source import plasma_source_record
 from solprop.translate.radial import radial_rate_bounds
-from solprop.translate.responses import CompiledResponses
+from solprop.translate.responses import CompiledResponses, ResponseStage
 from solprop.translate.routes import (
+    CrystalKind,
+    CrystalRoute,
     GeneralRoute,
     ModalRoute,
     Route,
     SpatialRoute,
     TDSESource,
+    crystal_tables_of,
     route_name,
     tdse_of,
+    transverse_of,
 )
 from solprop.translate.spatial import (
     RateBounds,
@@ -494,7 +511,8 @@ class PropagationProblem:
         The compiled nonlinear term (section 5).
     initial : Initial
         Initial state and noise (section 6).
-    route : solprop.translate.routes.ModalRoute, GeneralRoute or SpatialRoute
+    route : solprop.translate.routes.Route
+        ``ModalRoute``, ``GeneralRoute``, ``SpatialRoute`` or ``CrystalRoute``.
         What differs between routes, in exactly one variant of a closed union, each
         with the fields its executor needs (SEP 47 section 6.2): the transform
         (section 4) and the route's own leaves (:mod:`solprop.translate.routes`).
@@ -646,6 +664,9 @@ class PropagationProblem:
             raise TranslationError("save planes must follow the initial position")
         self._check_arrays(run)
         self._check_shapes()
+        tables = crystal_tables_of(self.route)
+        if tables is not None:
+            self._check_crystal_contract(tables, run)
         self._check_power_weight()
         self._check_spatial(run)
         self._check_carrier()
@@ -746,9 +767,294 @@ class PropagationProblem:
                 if not np.array_equal(flux.base.active, self.grids.active_mask):
                     msg = "the plane measure's active mask must match the temporal grid"
                     raise TranslationError(msg)
+            case CrystalRoute(tables=tables):
+                self._check_crystal(tables)
             case _:  # pragma: no cover - the union is closed and every variant is above
                 msg = f"a problem carries a route of type {type(self.route).__name__}"
                 raise TranslationError(msg)
+
+    def _check_crystal(self, tables: CrystalTables) -> None:
+        """Check a crystal route's tables against the state (SEP 8 section 6.5, C1).
+
+        Before the shapes' own check, which runs later: the state's two polarisation
+        slots are the two forward branches, and the field map and mask index the
+        state's columns and bins. The tables' carrier follows the grid kind: an
+        envelope grid needs one of ``grids.n_to`` samples (SEP 8 section 4.9); a field
+        grid carries none and forms the Kerr term's harmonics whole
+        (``tables.kerr_harmonics``). Without a Kerr term ``tables.kerr_harmonics`` keeps
+        its default, True, on either kind. What the route admits beside its tables, the
+        run's statistics included, is checked once the shapes are
+        (:meth:`_check_crystal_contract`).
+        """
+        n_modes, n_pol, n_omega = self.shape
+        if n_pol != 2:
+            msg = (
+                "a crystal route's state carries its two forward branches as n_pol = "
+                f"2, got shape {self.shape}"
+            )
+            raise TranslationError(msg)
+        if self.initial.field0.shape != self.shape:
+            msg = (
+                f"initial.field0 has shape {self.initial.field0.shape}, expected "
+                f"{self.shape} on a crystal route"
+            )
+            raise TranslationError(msg)
+        if (tables.field_map.shape, tables.admitted.shape) != (
+            (n_modes, 3, 2, n_omega),
+            (n_modes, n_omega),
+        ):
+            msg = (
+                f"tables.field_map has shape {tables.field_map.shape} and "
+                f"tables.admitted {tables.admitted.shape}, expected "
+                f"{(n_modes, 3, 2, n_omega)} and {(n_modes, n_omega)} for a state of "
+                f"shape {self.shape}"
+            )
+            raise TranslationError(msg)
+        carrier = tables.carrier
+        n_to = self.grids.n_to
+        if self.grid_kind == "envelope":
+            if carrier is None:
+                msg = (
+                    "the crystal route on an envelope grid needs tables.carrier, the "
+                    "kernel's carrier factor exp(+i omega0 t) on the fine time axis "
+                    f"of grids.n_to = {n_to} samples (SEP 8 section 4.9); got None"
+                )
+                raise TranslationError(msg)
+            if carrier.shape != (n_to,):
+                msg = (
+                    f"tables.carrier has {carrier.size} samples; an envelope grid's "
+                    "carrier is sampled on the fine time axis, grids.n_to = "
+                    f"{n_to} (SEP 8 section 4.9)"
+                )
+                raise TranslationError(msg)
+            wrong = _carrier_value_refusal(self.grids, carrier)
+            if wrong is not None:
+                raise TranslationError(wrong)
+            if tables.chi3 == 0.0 and not tables.kerr_harmonics:
+                msg = (
+                    "tables.kerr_harmonics must be True without a Kerr term "
+                    "(tables.chi3 = 0.0): it says whether the Kerr term's "
+                    "carrier-harmonic groups are formed, and tables without one "
+                    "carry the default"
+                )
+                raise TranslationError(msg)
+        else:
+            if carrier is not None:
+                msg = (
+                    "a field grid carries no carrier: tables.carrier must be None on "
+                    f"grid_kind {self.grid_kind!r}, got an array of {carrier.size} "
+                    "samples"
+                )
+                raise TranslationError(msg)
+            if not tables.kerr_harmonics:
+                msg = (
+                    "tables.kerr_harmonics must be True on a field grid, whose real "
+                    "cubic is evaluated whole; the Kerr term's carrier-harmonic "
+                    "groups are skipped only on an envelope grid"
+                )
+                raise TranslationError(msg)
+
+    def _check_crystal_contract(
+        self, tables: CrystalTables, run: _RunPolicy | None
+    ) -> None:
+        """Refuse what a crystal route admits not beside its tables (SEP 8 6.4, 6.7).
+
+        After the shapes, which every check here indexes by. The field map's zeros off
+        the mask are the tables' own check (:meth:`CrystalTables.validate`).
+
+        The temporal rules follow the grid kind. On a field grid a Kerr term
+        (``tables.chi3`` nonzero) needs the fine grid's Nyquist bin above twice the
+        highest active bin, the assembly's strict rule in its words (SEP 8 section
+        6.7). On an envelope grid the crop index places each coarse bin at its offset
+        from the carrier (:func:`_envelope_crop_refusal`), and the products obey the
+        assembly's rules in absolute bins (:func:`_envelope_product_refusal`). The
+        one-half rule on the margin is the tables' own.
+
+        - ``run``: a statistic the route does not admit is refused by name, and any
+          periodic one; ``None`` leaves them to :func:`validate_run`.
+        """
+        if self.grid_kind == "field":
+            if tables.chi3 != 0.0:
+                grids = self.grids
+                kerr = _kerr_temporal_refusal(
+                    tables.chi3,
+                    n_to=grids.n_to,
+                    crop_index=grids.crop_index,
+                    active_mask=grids.active_mask,
+                    ffac=grids.ffac,
+                )
+                if kerr is not None:
+                    raise TranslationError(kerr)
+        else:
+            refusal = _envelope_crop_refusal(self.grids) or _envelope_product_refusal(
+                self.grids, tables.chi3, kerr_harmonics=tables.kerr_harmonics
+            )
+            if refusal is not None:
+                raise TranslationError(refusal)
+        initial = self.initial
+        if initial.noise0 is not None or initial.noise_model != "none":
+            msg = (
+                "the crystal route carries no noise; got noise_model "
+                f"{initial.noise_model!r}"
+            )
+            raise TranslationError(msg)
+        order = self.responses.response_order
+        if order != (ResponseStage.ACCUMULATE,):
+            stages = [str(stage) for stage in order[:-1]]
+            msg = (
+                "the crystal route admits only the χ⁽²⁾ tensor of its tables; got the "
+                f"response stages {stages}"
+            )
+            raise TranslationError(msg)
+        window = self.grids.omega_window
+        tapered = np.flatnonzero(window != 1.0)
+        if tapered.size:
+            first = int(tapered[0])
+            msg = (
+                "the crystal route refuses the polarisation taper: grids.omega_window "
+                f"must be 1 at every bin; {tapered.size} bin(s) are not, the first "
+                f"bin {first} holds {float(window[first])!r}"
+            )
+            raise TranslationError(msg)
+        linear = self.linear
+        if (
+            linear.phi_representation != "constant"
+            or linear.separable is not None
+            or self.responses.separable is not None
+        ):
+            msg = (
+                "the crystal route's operator is dense and constant: "
+                "linear.phi_representation must be 'constant' and linear.separable "
+                "and responses.separable None, got "
+                f"{linear.phi_representation!r}, a "
+                f"{type(linear.separable).__name__} and a "
+                f"{type(self.responses.separable).__name__}"
+            )
+            raise TranslationError(msg)
+        self._check_crystal_prefactor()
+        stray = int(np.count_nonzero(tables.admitted & ~self.grids.active_mask))
+        if stray:
+            msg = (
+                "the crystal route's tables.admitted must be false outside "
+                f"grids.active_mask; {stray} sample(s) are admitted at inactive bins"
+            )
+            raise TranslationError(msg)
+        self._check_crystal_operator(tables)
+        self._check_crystal_launch(tables)
+        if run is not None and isinstance(self.route, CrystalRoute):
+            _refuse_crystal_statistics(run.stats, self.route.kind, self.grid_kind)
+
+    def _check_crystal_operator(self, tables: CrystalTables) -> None:
+        """Check the operator carries its tables' rates and group delay (SEP 8 6.4).
+
+        Exactly what the tables fix, in the bits
+        :func:`~solprop.translate.crystal.crystal_operator` builds from them: ``D =
+        -alpha_E - (alpha_T[c] + alpha_S[b]) / 2`` in the active band off the mask,
+        ``-alpha_S[b] / 2`` outside it, and on the mask the real part ``-(alpha_T[c] +
+        alpha_S[b]) / 2``, which is exact there because the frame's difference is real
+        and its product with ``-i`` has a real part of zero. On the mask the imaginary
+        part, ``-(k_z - beta1 omega)``, is not in the tables. ``linear.beta1`` is a
+        constant table of ``tables.beta1``.
+        """
+        linear = self.linear
+        beta1 = linear.beta1
+        if beta1 is None:
+            msg = (
+                "the crystal route's linear.beta1 is None; it must be a constant table "
+                f"of tables.beta1 = {tables.beta1!r} s/m"
+            )
+            raise TranslationError(msg)
+        coefficients = beta1.coefficients
+        if np.any(coefficients[:, 1:] != 0.0):
+            msg = (
+                "the crystal route's linear.beta1 must be constant along z, a table of "
+                f"tables.beta1 = {tables.beta1!r} s/m; it has coefficients of degree "
+                "1 or more that are not zero"
+            )
+            raise TranslationError(msg)
+        differ = np.flatnonzero(coefficients[:, 0] != tables.beta1)
+        if differ.size:
+            msg = (
+                "the crystal route's linear.beta1 must equal tables.beta1 = "
+                f"{tables.beta1!r} s/m; interval {int(differ[0])} holds "
+                f"{float(coefficients[differ[0], 0])!r}"
+            )
+            raise TranslationError(msg)
+        phi = linear.phi_constant
+        assert phi is not None
+        active = self.grids.active_mask
+        # (n_modes, 1, n_omega) over the branches, as crystal_operator forms it.
+        half = ((tables.transverse_rate[:, None] + tables.spectral_rate[None, :]) / 2)[
+            :, None, :
+        ]
+        admitted = tables.admitted[:, None, :]
+        real = np.where(admitted, -half, -tables.evanescent_rate - half)
+        real = np.where(active, real, -tables.spectral_rate / 2)
+        differ = (np.real(phi) != real) | (~admitted & (np.imag(phi) != 0.0))
+        if not np.any(differ):
+            return
+        column, branch, bin_ = (int(index) for index in np.argwhere(differ)[0])
+        expected = complex(real[column, 0, bin_])
+        if not active[bin_]:
+            place, shown = "outside the active band", repr(expected)
+        elif tables.admitted[column, bin_]:
+            place, shown = "on the mask", f"a real part of {expected.real!r}"
+        else:
+            place, shown = "in the active band off the mask", repr(expected)
+        msg = (
+            "the crystal route's linear.phi_constant must be what its tables give, "
+            "exactly: -evanescent_rate - (transverse_rate[c] + spectral_rate[b]) / 2 "
+            "in the active band off the mask, -spectral_rate[b] / 2 outside it, and a "
+            "real part of -(transverse_rate[c] + spectral_rate[b]) / 2 on the mask; "
+            f"{int(np.count_nonzero(differ))} sample(s) are not, the first (column "
+            f"{column}, branch {branch}, bin {bin_}, {place}) holds "
+            f"{complex(phi[column, branch, bin_])!r}, expected {shown}"
+        )
+        raise TranslationError(msg)
+
+    def _check_crystal_prefactor(self) -> None:
+        """Check the crystal prefactor is the one of its bins, exactly (SEP 8 6.4).
+
+        ``-i omega crop / (2 eps0 c)`` on the active band and 0 outside it, at every
+        column and branch: the constant the translation builds from the same bits.
+        """
+        grids = self.grids
+        expected = crystal_prefactor_values(
+            grids.omega, grids.active_mask, grids.crop_scale
+        )
+        constant = self.responses.prefactor_constant
+        if constant is None:
+            msg = (
+                "the crystal route needs its constant prefactor, "
+                "responses.prefactor_constant, -i omega crop / (2 eps0 c) per bin; "
+                "responses.prefactor_representation is "
+                f"{self.responses.prefactor_representation!r} with none"
+            )
+            raise TranslationError(msg)
+        differ = constant != expected
+        if np.any(differ):
+            column, branch, bin_ = (int(index) for index in np.argwhere(differ)[0])
+            msg = (
+                "the crystal route's responses.prefactor_constant must be -i omega "
+                "crop / (2 eps0 c) on the active band and 0 outside it, exactly, at "
+                f"every column and branch; {int(np.count_nonzero(differ))} sample(s) "
+                f"are not, the first (column {column}, branch {branch}, bin {bin_}) "
+                f"holds {complex(constant[column, branch, bin_])!r}, expected "
+                f"{complex(expected[bin_])!r}"
+            )
+            raise TranslationError(msg)
+
+    def _check_crystal_launch(self, tables: CrystalTables) -> None:
+        """Refuse a launch with any sample off the mask or outside the product box.
+
+        Exactly zero there (SEP 8 sections 4.5 and 6.7), as
+        :func:`_refuse_crystal_launch` states it.
+        """
+        allowed = (
+            tables.admitted[:, np.newaxis, :]
+            & tables.product_box[:, np.newaxis, np.newaxis]
+        )
+        _refuse_crystal_launch(self.initial.field0, allowed)
 
     def _check_channel_mask(self, mask: Bool[np.ndarray, "n_modes n_omega"]) -> None:
         """Refuse a general route's channel mask that is not inside the active band.
@@ -1024,6 +1330,14 @@ class PropagationProblem:
         table = linear.power_weight
         expansion = linear.power_weight_expansion
         constant = linear.power_weight_constant
+        if isinstance(self.route, CrystalRoute):
+            if any(value is not None for value in (kind, table, expansion, constant)):
+                msg = (
+                    "power_weight must be absent on a crystal route, whose branches "
+                    f"carry the equal-flux measure; got representation {kind!r}"
+                )
+                raise TranslationError(msg)
+            return
         if self.transform.geometry is not None:
             if any(value is not None for value in (kind, table, expansion, constant)):
                 msg = "power_weight must be absent for spatial geometry"
@@ -1087,26 +1401,63 @@ class PropagationProblem:
                         "fastest"
                     )
                     raise TranslationError(msg)
-        if geometry is not None and geometry.kind in ("free", "slab"):
-            if separable is None:
-                msg = (
-                    f"{geometry.kind} propagation requires a constant separable "
-                    "operator; varying media are unsupported"
-                )
-                raise TranslationError(msg)
-            # The low-storage march tabulates one volume, exp(h D / 2), which every
-            # step of a fixed schedule reuses (SEP 24 section 4.3); the Runge-Kutta
-            # march's six fractions would need twelve.
-            if (
-                run is not None
-                and run.stepper.propagator_mode == "tabulate"
-                and not isinstance(run.stepper.integrator, LowStorageRungeKutta)
-            ):
-                msg = (
-                    f"{geometry.kind} propagation refuses propagator_mode='tabulate' "
-                    "except under LowStorageRungeKutta(); use 'recompute'"
-                )
-                raise TranslationError(msg)
+        # A crystal route's dense operator is checked with its tables
+        # (_check_crystal_contract); it takes the free kinds' propagator rule, on every
+        # kind (SEP 8 section 6.4 item 3).
+        kind = None if geometry is None else geometry.kind
+        spatial = kind in ("free", "slab")
+        crystal = isinstance(self.route, CrystalRoute)
+        if spatial and not crystal and separable is None:
+            msg = (
+                f"{kind} propagation requires a constant separable "
+                "operator; varying media are unsupported"
+            )
+            raise TranslationError(msg)
+        if run is not None and (spatial or crystal):
+            self.check_propagator_mode("crystal" if crystal else str(kind), run.stepper)
+
+    @staticmethod
+    def check_propagator_mode(name: str, stepper: StepperSettings) -> None:
+        """Refuse ``"tabulate"`` on a free, slab or crystal route but under low storage.
+
+        Parameters
+        ----------
+        name : str
+            The route's kind, as the refusal names it: ``"free"``, ``"slab"`` or
+            ``"crystal"``.
+        stepper : solprop.stepper.settings.StepperSettings
+            The run's stepper settings.
+
+        Raises
+        ------
+        TranslationError
+            If `stepper` asks for ``propagator_mode="tabulate"`` with an integrator
+            other than :class:`~solprop.stepper.low_storage.LowStorageRungeKutta`.
+
+        Examples
+        --------
+        >>> from solprop.stepper import DOPRI5, PIController
+        >>> from solprop.stepper.settings import StepperSettings
+        >>> from solprop.translate.problem import PropagationProblem
+        >>> stepper = StepperSettings(
+        ...     DOPRI5, PIController(rtol=1e-6, atol=1e-12), 1e-9, 1e-4, 1e-5, 1.1,
+        ...     None, [1e-3], "tabulate")
+        >>> PropagationProblem.check_propagator_mode("crystal", stepper)
+        Traceback (most recent call last):
+        ...
+        solprop.exceptions.TranslationError: crystal propagation refuses ...
+        """
+        # The low-storage march tabulates one volume, exp(h D / 2), which every
+        # step of a fixed schedule reuses (SEP 24 section 4.3); the Runge-Kutta
+        # march's six fractions would need twelve.
+        if stepper.propagator_mode == "tabulate" and not isinstance(
+            stepper.integrator, LowStorageRungeKutta
+        ):
+            msg = (
+                f"{name} propagation refuses propagator_mode='tabulate' "
+                "except under LowStorageRungeKutta(); use 'recompute'"
+            )
+            raise TranslationError(msg)
 
     def _check_slab(self, separable: SeparableOperator) -> None:
         """Check the hybrid planar operator against its geometry and transform.
@@ -1168,7 +1519,14 @@ class PropagationProblem:
             if expansion is not None
             else cast("PiecewiseChebyshev", table)(low)
         )
-        if not np.allclose(sampled, constant, rtol=1e-12, atol=0.0):
+        # The same object means agreement: the constant was taken from this table's
+        # own evaluation at the start of its span, which the table keeps and returns
+        # again. A non-finite constant was refused by `_check_arrays`, which runs
+        # before this, so `allclose` of the array with itself could only say yes, at
+        # the cost of temporaries of its size.
+        if sampled is not constant and not np.allclose(
+            sampled, constant, rtol=1e-12, atol=0.0
+        ):
             msg = (
                 "responses.prefactor_constant does not agree with the prefactor "
                 "representation it stands in for"
@@ -1241,7 +1599,8 @@ class PropagationProblem:
         the budget only at its floor ``dz_min``; above it, its controller rejects a
         non-finite trial and shrinks. The radial kind carries a dense operator and
         forms the same inverse factor from it, so it is bounded by
-        :func:`solprop.translate.radial.radial_rate_bounds` instead (SEP 22, Q16).
+        :func:`solprop.translate.radial.radial_rate_bounds` instead (SEP 22, Q16), as
+        is a crystal route's dense operator on every kind (SEP 8 section 6.4 item 2).
 
         The modal kinds are not checked because they need no check: a mode's loss
         reaches ``D`` through :func:`solprop.linear.dispersion_operator`, whose default
@@ -1254,7 +1613,10 @@ class PropagationProblem:
         """
         operator = self.linear.separable
         geometry = self.transform.geometry
-        if operator is not None:
+        if isinstance(self.route, CrystalRoute):
+            bounds = radial_rate_bounds(self.linear)
+            attenuation = "the crystal operator's attenuation"
+        elif operator is not None:
             bounds = rate_bounds(operator)
             attenuation = "the medium's attenuation"
         elif geometry is not None and geometry.kind == "radial":
@@ -1375,8 +1737,7 @@ class PropagationProblem:
         (:data:`solprop.spatial_absorber.DAMPING_BOUND`). An adaptive run is held to
         the crossing limit through ``dz_max`` instead (:func:`assemble`).
         """
-        route = self.route
-        design = route.transverse if isinstance(route, SpatialRoute) else None
+        design = transverse_of(self.route)
         schedule = stepper.schedule
         if design is None or not design.has_collar or schedule is None:
             return
@@ -2142,6 +2503,194 @@ def _walk_tables(problem: PropagationProblem) -> list[tuple[str, PiecewiseChebys
             for j, table in enumerate(term.decay_rates)
         )
     return [(name, table) for name, table in candidates if table is not None]
+
+
+def _carrier_value_refusal(
+    grids: Grids, carrier: Complex[np.ndarray, " n_to"]
+) -> str | None:
+    """Return why an envelope grid's carrier is not ``exp(+i omega0 t)``, or None.
+
+    The samples are compared with those
+    :func:`~solprop.translate.crystal_envelope.carrier_samples` builds from the same
+    numbers: on lattice bin ``m`` (``omega0 / d_omega`` within
+    :data:`~solprop.translate.crystal_envelope.LATTICE_TOLERANCE` of it, ``d_omega = 2
+    pi / (n_to dt_fine)``) from integers, otherwise ``exp(1j omega0 t_n)`` on the
+    centred axis ``t_n = (n - n_to / 2) dt_fine``. Two correct constructions differ by
+    the rounding of a phase of at most ``pi |mu|`` and of the exponential, a few units
+    of ``eps (1 + pi |mu|)``; the bound below is eight. A conjugated carrier or another
+    bin's departs by order one wherever its phase is not a multiple of ``pi``.
+    """
+    n_to = grids.n_to
+    mu = grids.omega0 / (2.0 * math.pi / (n_to * grids.dt_fine))
+    nearest = int(np.rint(mu))
+    if abs(mu - nearest) <= LATTICE_TOLERANCE:
+        expected = _lattice_carrier(nearest, n_to)
+    else:
+        times = (np.arange(n_to, dtype=float) - n_to / 2) * grids.dt_fine
+        expected = np.exp(1j * grids.omega0 * times)
+    bound = 8.0 * float(np.finfo(np.float64).eps) * (1.0 + math.pi * abs(mu))
+    departure = np.abs(carrier - expected)
+    wrong = np.flatnonzero(departure > bound)
+    if not wrong.size:
+        return None
+    first = int(wrong[0])
+    return (
+        "tables.carrier is not the kernel's carrier exp(+i omega0 t) on the fine time "
+        f"axis t_n = (n - n_to / 2) dt_fine, omega0 = {grids.omega0!r} rad/s at "
+        f"{mu!r} bins: {wrong.size} of {n_to} samples depart by more than "
+        f"{bound:.3g}; sample {first} is {complex(carrier[first])!r}, not "
+        f"{complex(expected[first])!r} (SEP 8 section 4.9)"
+    )
+
+
+def _envelope_crop_refusal(grids: Grids) -> str | None:
+    """Return why an envelope grid's coarse axis or crop index is wrong, or None.
+
+    An envelope grid stores the whole two-sided spectrum of its ``n_t`` coarse samples,
+    ``n_omega == n_t`` bins at the offsets ``j = rint((omega - omega0) / d_omega)``,
+    ``d_omega = 2 pi / (n_to dt_fine)``, of ``0, 1, ..., n_t/2 - 1, -n_t/2, ..., -1``
+    in FFT order (:class:`~solprop.grid.EnvelopeGrid`). Its fine spectrum is in FFT
+    order about the carrier too, so the coarse bin at the offset ``j`` sits at the fine
+    bin ``j mod n_to`` (:func:`~solprop.fourier.crop_index`): the pass's temporal
+    transforms put each bin there, and the temporal rules read the band from the same
+    offsets. The offsets are counted from ``omega0``, not from the zero frequency, so
+    the checks are the same whether the carrier is on the frequency lattice or not.
+    They run in that order, the axis's size, its offsets, the crop index: a field
+    grid's one-sided axis is refused on a problem declared envelope whatever its crop
+    index, and a field grid's crop index, the leading bins of a one-sided spectrum, on
+    an envelope grid's axis.
+    """
+    n_t, n_to = grids.n_t, grids.n_to
+    if grids.n_omega != n_t:
+        return (
+            "an envelope grid stores the whole two-sided spectrum of its coarse "
+            f"samples, n_omega == n_t bins; got n_omega = {grids.n_omega} with "
+            f"n_t = {n_t} (a field grid's one-sided spectrum has n_t // 2 + 1 = "
+            f"{n_t // 2 + 1}) (SEP 8 section 4.9)"
+        )
+    d_omega = 2.0 * math.pi / (n_to * grids.dt_fine)
+    offsets = np.rint((grids.omega - grids.omega0) / d_omega).astype(np.int64)
+    order = np.arange(n_t, dtype=np.int64)
+    order[n_t // 2 :] -= n_t
+    misplaced = np.flatnonzero(offsets != order)
+    if misplaced.size:
+        first = int(misplaced[0])
+        return (
+            "grids.omega is not an envelope grid's coarse axis, whose bins lie at the "
+            f"offsets 0, 1, ..., n_t/2 - 1, -n_t/2, ..., -1 from omega0 in FFT order "
+            f"(n_t = {n_t}): {misplaced.size} of {n_t} bins differ; bin {first} is "
+            f"{int(offsets[first])} bins from omega0 (rint((omega - omega0) / "
+            f"d_omega), d_omega = 2 pi / (n_to dt_fine)), not {int(order[first])} "
+            "(SEP 8 section 4.9)"
+        )
+    expected = offsets % n_to
+    wrong = np.flatnonzero(grids.crop_index != expected)
+    if not wrong.size:
+        return None
+    first = int(wrong[0])
+    return (
+        "grids.crop_index does not place an envelope grid's coarse bins at their "
+        f"offsets from the carrier: {wrong.size} of {grids.n_omega} bins differ; bin "
+        f"{first}, {int(offsets[first])} bins from omega0 (rint((omega - omega0) / "
+        f"d_omega), d_omega = 2 pi / (n_to dt_fine)), is at fine bin "
+        f"{int(grids.crop_index[first])}, not at the offset modulo n_to = {n_to}, "
+        f"{int(expected[first])} (SEP 8 section 4.9; solprop.fourier.crop_index)"
+    )
+
+
+def _envelope_product_refusal(
+    grids: Grids, chi3: float, *, kerr_harmonics: bool
+) -> str | None:
+    """Return why an envelope grid cannot hold a crystal route's products, or None.
+
+    The assembly's temporal rules
+    (:func:`~solprop.translate.crystal_envelope.envelope_support_refusal`, SEP 8
+    sections 4.9, 4.10 and 6.7), applied from the grids alone: with ``l`` and ``h``
+    the lowest and highest active bins in absolute bins ``omega / d_omega``, ``d_omega
+    = 2 pi / (n_to dt_fine)``, the quadratic products need ``n_to > 2 h - l`` always,
+    and the Kerr term's ``+/- 2 omega0`` groups, when ``chi3`` is nonzero and
+    ``kerr_harmonics`` says they are evaluated, ``n_to > 3 h - l``. They may be
+    skipped (``kerr_harmonics`` False) only when they lie wholly off the band,
+    ``3 l > h``. On a grid whose carrier is on the lattice the edges are integers;
+    off it they are the real bins the assembly compares, so an incommensurate grid is
+    held to the same, necessary, rules and is not refused for its carrier. No active
+    bin leaves nothing to alias onto.
+    """
+    if not grids.active_mask.any():
+        return None
+    d_omega = 2.0 * math.pi / (grids.n_to * grids.dt_fine)
+    lattice = _axis_lattice(grids.omega, grids.omega0, d_omega, grids.active_mask)
+    if not kerr_harmonics and kerr_harmonics_on_band(lattice):
+        lowest, highest = _edges(lattice)
+        return (
+            "tables.kerr_harmonics is False, but the Kerr term's groups at +/- 2 "
+            "omega0 reach the active band, absolute bins "
+            f"{_bins(lowest)} to {_bins(highest)} (omega / d_omega): "
+            "three times the lowest is not above the highest; they may be skipped "
+            "only when they lie off the band (SEP 8 section 4.10)"
+        )
+    return _temporal_rules_refusal(
+        _Window(grids.n_t, grids.n_to, grids.ffac),
+        lattice,
+        chi3,
+        harmonics=chi3 != 0.0 and kerr_harmonics,
+    )
+
+
+def _refuse_crystal_statistics(
+    stats: StatsSpec, kind: CrystalKind, grid_kind: GridKind = "field"
+) -> None:
+    """Refuse a statistic the crystal route does not admit (SEP 8 section 6.5), by name.
+
+    On the route's `kind` and the problem's `grid_kind` (an envelope grid refuses
+    :data:`~solprop.stats.catalogue.CRYSTAL_ENVELOPE_REFUSED` besides). And a windowed
+    statistic asked for with no energy window: the other routes refuse it as they
+    collect it, with this text, and the crystal route's collector is its own. And any
+    periodic statistic: nothing routes the between-planes channel to the crystal
+    statistics yet.
+    """
+    refusal = crystal_refusal(stats.names, kind, grid_kind)
+    if refusal is not None:
+        raise TranslationError(refusal)
+    for name in stats.names:
+        if "windows" in CATALOGUE[name].requires and stats.n_windows == 0:
+            msg = (
+                f"the {name!r} statistic needs at least one energy window: give "
+                "StatsSpec(energy_windows=...) a row (omega_low, omega_high) in rad/s"
+            )
+            raise TranslationError(msg)
+    if stats.periodic:
+        msg = (
+            "the crystal route takes no periodic statistics (StatsSpec.periodic): "
+            "its statistics are taken at the planes alone, so give them in "
+            f"StatsSpec.names; got periodic {stats.periodic!r}"
+        )
+        raise TranslationError(msg)
+
+
+def _refuse_crystal_launch(
+    field0: Complex[np.ndarray, "n_modes n_pol n_omega"],
+    allowed: Bool[np.ndarray, "..."],
+) -> None:
+    """Refuse a crystal launch with any nonzero sample where `allowed` is false.
+
+    Exactly zero there (SEP 8 sections 4.5 and 6.7); `allowed` broadcasts against the
+    launch. The share of ``sum |a|^2`` is formed on the launch scaled by its largest
+    magnitude, so that a launch whose square underflows still states it.
+    """
+    stray = (field0 != 0.0) & ~allowed
+    count = int(np.count_nonzero(stray))
+    if not count:
+        return
+    magnitude = np.abs(field0)
+    power = (magnitude / np.max(magnitude)) ** 2
+    share = float(np.sum(power[stray]) / np.sum(power))
+    msg = (
+        "initial.field0 must be exactly zero off the crystal tables' mask and "
+        f"outside their product box; {count} sample(s) are not, share "
+        f"{share:.3e} of the launch's sum |a|^2"
+    )
+    raise TranslationError(msg)
 
 
 def _state(

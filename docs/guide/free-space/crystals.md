@@ -1,0 +1,1392 @@
+# χ⁽²⁾ crystals
+
+A crystal run propagates light through a birefringent crystal with a second-order
+(χ⁽²⁾) nonlinear tensor: second-harmonic generation (SHG), sum-frequency generation
+(SFG), parametric amplification
+and the cascaded phase, with walk-off, group-velocity mismatch and diffraction in one
+calculation. It is built with {py:meth}`Simulation.from_crystal
+<solprop.driver.simulation.Simulation.from_crystal>` on a plane wave, a line or a
+Cartesian grid. On a field grid it runs on the native backend's CPU build, which the
+settings choose by default, and the reference backend, `numpy_ref`, runs everything this
+page describes ([Backends](#backends)). A medium may add an isotropic,
+instantaneous Kerr term beside the tensor ([below](#the-kerr-term)). The model and its
+derivations are
+[SEP 8](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0008-quadratic-crystal-optics.md); this page states how to set
+up a run, what the run reports, and the limits of the model as built. The
+[type I SHG tutorial](../../auto_tutorials/free_space/plot_13_crystal_shg.rst) runs a
+complete case on a line and compares the harmonic's walk-off with its closed form, and
+the [noncollinear amplifier example](../../auto_examples/crystals/plot_00_noncollinear_opa.rst)
+runs a parametric amplifier at full length against the collinear one.
+
+Every threshold of the route, the controller's tolerance and the mask-warning level are
+stated by the caller: **none has a default**. The launch budget has one, the rounding
+level the free-space route's launch allows ([below](#the-launch)). The values in the
+examples on this page are illustrative for those examples, not recommendations.
+
+## What the route solves
+
+At each transverse wavevector $\mathbf q$ and frequency $\omega$ a crystal has two
+forward plane waves, the roots of its linear eigenproblem with forward axial flux
+(SEP 8 §4.2). The state holds the two **equal-flux amplitudes** $a_j$ of those branches,
+in V/m, such that branch $j$ carries the cycle-averaged axial Poynting flux
+$\tfrac12\varepsilon_0c\lvert a_j\rvert^2$ (§4.4). The branches are ordered **slow
+first**, the larger axial wavenumber $k_z$ before the smaller, and the laboratory
+electric field of a column is $\mathbf E=F_E\,a$, its longitudinal component included.
+The nonlinear polarisation is formed from that field with the crystal's tensor and
+projected back onto the two forward branches (§4.3). Each branch's polarisation turns
+with frequency and with $\mathbf q$, as the crystal's eigenmodes do; nothing is carried
+as a fixed Jones vector.
+
+The transverse grid sets the geometry and the measure of every energy:
+
+| grid | columns | energies | powers |
+|---|---|---|---|
+| {py:class}`~solprop.grid.PlaneWaveGrid` | one, $\mathbf q=0$ | J/m² (a fluence) | W/m² |
+| {py:class}`~solprop.grid.LineGrid` | $q_x$, uniform in $y$ | J/m, per metre of $y$ | W/m |
+| {py:class}`~solprop.grid.FreeGrid` | $(q_x, q_y)$ | J | W |
+
+The time axis is a field grid ({py:class}`~solprop.grid.FieldGrid`) or an envelope grid
+({py:class}`~solprop.grid.EnvelopeGrid`), which needs more than a field grid does
+([below](#envelope-grids)).
+
+The run's moving frame, {py:class}`~solprop.crystal.frame.CrystalFrame`, is the group
+delay per length of a branch at a wavelength, `CrystalFrame.branch(label,
+wavelength=...)`, or one given directly in s/m, `CrystalFrame.direct(group_delay)`. With
+`frame=None` the run takes the branch of a launch of one labelled member at the grid's
+reference wavelength, as requested (an envelope grid's carrier moves, the frame does
+not); a launch of laboratory fields, or of several members, is refused
+until it states `frame=`. The operator advances each sample by $k_z-\beta_1\omega$, with
+$\beta_1$ the frame's group delay per length, so light at that group delay stays put in
+the time window and other light drifts by its difference in group delay times the
+length. The window must hold that drift, the group-velocity mismatch over the crystal;
+the `group_delay` of each wave of a phase match gives it.
+
+## Stating a run
+
+A run needs a medium, an orientation, the grids, a launch and the thresholds:
+
+- **The medium**, {py:class}`~solprop.crystal.medium.CrystalMedium`: the three principal index
+  models, each one model per axis, and the tensor in the principal frame.
+  {py:meth}`~solprop.crystal.medium.CrystalMedium.uniaxial` takes the ordinary and extraordinary
+  models, with the optic axis along principal axis 3; the general constructor takes three
+  models for a biaxial crystal. optmat's crystal models are per ray (`axis="o"` or
+  `"e"`; [materials](../media/materials.md)). The tensor is contracted, a 3 × 6 matrix in
+  m/V whose columns are the products (xx, yy, zz, yz, xz, xy); `form="d"` or
+  `form="chi2"` says whether it holds $d$ or $\chi^{(2)}=2d$, and `source` its
+  citation. solprop ships no χ⁽²⁾ data: take a measured tensor from its cited source,
+  with the frame and signs that source states (SEP 8 §5.3).
+- **The orientation**, {py:class}`~solprop.crystal.medium.CrystalOrientation`:
+  `from_wave_normal(theta, phi, psi)` puts the laboratory $z$ axis at polar angle `theta`
+  from principal axis 3 and azimuth `phi` from axis 1; at `psi = 0` the laboratory $x$
+  axis lies in the plane of $z$ and axis 3, and `psi` rolls $x$ and $y$ about $z$.
+- **The launch**, {py:class}`~solprop.crystal.launch.CrystalLaunch`, below.
+- **The thresholds**, {py:class}`~solprop.crystal.thresholds.CrystalThresholds`, every field stated
+  ([below](#thresholds-have-no-defaults)).
+- **The settings**: a stated `controller`. The backend may be left at its default,
+  `"auto"`, which is the native backend; what the native backend does not run on this
+  route is refused by name, and `backend="numpy_ref"` runs it
+  ([Backends](#backends)). The crystal row of
+  the [route defaults](../numerics/choosing-a-stepper.md#the-defaults) holds no tolerance.
+  `mask_warning` (a level, or `None` for never) is a required keyword; `launch_budget`
+  is optional ([below](#the-launch)).
+
+This builds and runs type I second-harmonic generation on a plane wave, with optmat's
+BBO indices (Tamošauskas *et al.*,
+[doi:10.1364/OME.8.001410](https://doi.org/10.1364/OME.8.001410)) and a model tensor:
+
+```python
+import math
+
+import numpy as np
+from optmat.solid.models.registry import default_model
+
+from solprop.constants import C
+from solprop.crystal import (
+    CrystalLaunch,
+    CrystalMedium,
+    CrystalOrientation,
+    CrystalThresholds,
+    crystal_phase_matching,
+)
+from solprop.driver import Simulation, SimulationSettings
+from solprop.grid import FieldGrid, PlaneWaveGrid
+from solprop.physdata.glasses import OptmatGlass
+from solprop.pulses import GaussianPulse
+from solprop.stats import StatsSpec
+from solprop.stepper import PIController
+
+ordinary = OptmatGlass.from_model(default_model("BBO", axis="o"))
+extraordinary = OptmatGlass.from_model(default_model("BBO", axis="e"))
+
+# A model tensor, not BBO's measured coefficients: d22 = 1 pm/V, d21 = d16 = -d22.
+d = np.zeros((3, 6))
+d[1, 1] = 1e-12
+d[1, 0] = d[0, 5] = -1e-12
+medium = CrystalMedium.uniaxial(
+    ordinary=ordinary,
+    extraordinary=extraordinary,
+    chi2=d,
+    form="d",
+    source="model tensor for illustration, not a crystal's measured coefficients",
+    symmetry_tolerance=1e-15,  # illustrative
+)
+
+wavelength, length = 800e-9, 100e-6
+omega = 2 * math.pi * C / wavelength
+(match,) = crystal_phase_matching(
+    medium,
+    omega_pair=(omega, omega),
+    branches=("ordinary", "ordinary", "extraordinary"),
+    interval=(0.3, 0.7),
+    phi=math.pi / 2,
+    length=length,
+    tangential_fraction=0.1,  # illustrative
+    n_scan=16,
+)
+
+thresholds = CrystalThresholds(  # illustrative values for this example, not advice
+    cutoff_fraction=1.0,
+    separation_margin=1e-3,
+    angular_margin=0.05,
+    birefringence_tolerance=1e-4,
+    n_band_samples=16,
+    anchor_tolerance=1e-3,
+    sign_bound=0.5,
+    product_margin=0.5,
+)
+simulation = Simulation.from_crystal(
+    FieldGrid.from_limits(length, wavelength, (350e-9, 1.2e-6), 600e-15),
+    PlaneWaveGrid(),
+    medium,
+    CrystalOrientation.from_wave_normal(match.theta, math.pi / 2),
+    CrystalLaunch.ordinary(
+        GaussianPulse(wavelength=wavelength, fwhm=100e-15, energy=1.0)  # 1 J/m^2
+    ),
+    thresholds=thresholds,
+    settings=SimulationSettings(
+        backend="numpy_ref",
+        controller=PIController(rtol=1e-6, atol=0.0),  # illustrative tolerance
+        save_planes=[0.0, length],
+        stats=StatsSpec(names=("energy", "branch_energy", "mask_shares")),
+    ),
+    mask_warning=1e-3,  # illustrative
+)
+output = simulation.run(progress="none")
+print(f"theta {math.degrees(match.theta):.2f} deg")
+print("branch energies at the exit, J/m^2:", output["stats/branch_energy"][-1])
+```
+
+The launch sits on the ordinary branch, which is the slow one here, and the harmonic
+grows on the extraordinary, fast branch. Every index model must cover the whole active
+band, which reaches beyond the requested wavelengths: a frequency of the band outside a
+model's range is refused by name.
+
+### The launch
+
+A {py:class}`~solprop.crystal.launch.CrystalLaunch` member is one beam, launched either way:
+
+- **On a branch, by label**: `CrystalLaunch.ordinary(beam)`, `.extraordinary`, `.slow`,
+  `.fast`, or `.branch(label, beam)` with `"in_plane"` and `"out_of_plane"` for a biaxial
+  crystal. The beam's scalar shape goes on that branch at every sample and keeps the
+  branch's own polarisation. A label is turned into a root at each frequency at
+  $\mathbf q=0$. In a biaxial crystal whose wave normal lies along a principal axis,
+  two principal planes contain it, so a label is ambiguous; the frame names the plane by
+  its normal axis (`CrystalFrame.branch(label, wavelength=..., plane_normal_axis=...)`),
+  and without it the build is refused with
+  {py:class}`~solprop.exceptions.PlaneNormalRequiredError`.
+- **As laboratory fields**: `CrystalLaunch.fields(beam)`. The beam's two Jones components
+  are the laboratory $x$ and $y$ fields inside the crystal, projected on the two branches
+  at each sample by a 2 × 2 solve; a temporal pulse on the plane wave gives them as
+  `jones=`. A laboratory-field member takes no tilt.
+
+Members combine with `+`, and a launch of several members states its frame. Each is
+scaled alone to its requested energy in the grid's
+measure (J/m², J/m or J), read from its temporal pulse as
+{py:class}`~solprop.pulses.SpatialPulse` reads it: the equal-flux energy, the
+time-integrated axial flux. The beam is a temporal pulse on the plane wave and a
+{py:class}`~solprop.pulses.SpatialPulse` on a line or a Cartesian grid. Its `tilt` and
+`displacement` apply at the launch plane, after `propz`, as on the free-space route: a
+negative `propz` puts the waist inside the crystal, carried there by each branch's own
+operator, so that an extraordinary beam's waist lands displaced by its walk-off over
+the distance between the waist and the launch plane. `tilt` is the internal wave-normal
+angle, applied with each branch's own $k_z$. The launch lies inside the crystal: no Fresnel factor is applied.
+
+**The launch budget.** The launch is built as the free-space route builds
+{py:class}`~solprop.pulses.SpatialPulse`: what the grid and the mask cannot hold is
+zeroed, and then each member is rescaled to its requested energy. Spectrum outside the
+active band is cut and rescaled away, as on the free-space route, and not judged: a
+member is rescaled to its requested energy from its in-band part, however small. A
+420 nm, 30 fs pulse on a grid whose active band is 459 to 3879 nm has, as sampled on a
+100 fs window, 4.9e-9 of its energy in band; construction builds it with no warning at
+its full requested energy, as a spectrum peaked at the band's edge, and
+`launch_removed_share` does not show it. A run with the default boundary check then
+stops at the launch with a `BoundaryError`: the edge-peaked spectrum is long in time,
+and 0.535 of the energy lies in the time window's guards. Put
+each member's carrier inside the active band. The
+transverse content off the sample mask or outside the product box is judged: its share of
+the member's in-band norm may not exceed the budget in force, the larger of
+`launch_budget` and the rounding share $8\,n_{\rm columns}n_\omega\epsilon$ the forming
+transforms leave ({py:func}`~solprop.pulses.rounding_share`, the free-space route's own
+allowance). The default, `launch_budget=0.0`, admits that rounding only; a member above
+the budget is refused, with a remedy that names the transverse sampling or the mask, and
+a larger budget may be stated. The
+[construction report](#the-construction-report) gives the largest share as
+`launch_removed_share`, and the budget in force. For a Gaussian, if the share of its
+squared norm beyond the box, and beyond the window, is $\operatorname{erfc}(a)$ on each
+axis, the grid needs about $2a^2/(f\pi)$ samples per axis at product margin $f$: for
+example about 32 at $f=0.5$ for a share of 1e-12. On a 16-sample line no Gaussian fits
+the default: a 120 µm waist on a 600 µm window leaves 2.5e-7 outside the box. The window
+is checked separately: a beam whose launch-plane fluence exceeds 1e-6 of its peak at the
+window's edge is refused. The launch cuts at the **active** band, which reaches beyond
+the requested wavelength limits: content between a requested limit and the active
+band's edge is launched, then removed in flight by the spectral collar, whose removal
+`absorbed_energy` does not integrate. A 390 nm, 30 fs
+pulse on a grid requested from 400 nm to 2 µm, almost wholly inside the active band, is
+admitted and then kept 0.236 of its energy over 100 µm (measured as the launch was first
+built). Keep the pulse's spectrum inside the
+requested limits.
+
+## Thresholds have no defaults
+
+SEP 8's Appendix E lists the tolerances, margins and bounds its rules use without giving
+a value, and none has one yet. A crystal run states each; the launch budget alone has a
+default, the free-space route's rounding level. The construction report prints
+the cutoff fraction, angular margin, sign bound, band samples, birefringence tolerance and
+launch budget beside the readings they limit; the table's last column says where each
+other one shows. What each decides:
+
+| threshold | what it decides | units | where it shows |
+|---|---|---|---|
+| `cutoff_fraction` | A sample whose smaller forward root is at most this fraction of $\omega/c$ is off the mask (§4.5, condition 2). It also bounds the admitted wave normals, $\arccos(f_c/n_{hi})$ | dimensionless | the cone's mask term, each branch's reach, the fraction that would clear the nearest optic axis |
+| `separation_margin` | The least admitted separation of the forward from the backward roots (§4.5, condition 3) | $\omega/c$ | not printed; its effect is in the admitted share |
+| `angular_margin` | How close an optic axis may come to the cone of admitted wave normals (§6.3) | rad | each axis's angle from $z$ and its clearance |
+| `birefringence_tolerance` | When a principal-index difference counts as a zero of the birefringence (§6.3) | dimensionless | the least birefringence over the band samples |
+| `n_band_samples` | How many frequencies the degeneracy check samples; they also set the cone's index bounds | count | beside the least birefringence |
+| `anchor_tolerance` | When the sign rule's anchor component is too close to its threshold (§6.3) | relative | — (a refusal names the component) |
+| `sign_bound` | The least cosine between a branch's field and its anchor's (§6.3) | dimensionless | the gauge's tilt limit, $\arccos b$, and the cutoff fraction $n_{hi}b$ |
+| `product_margin` | The share $f$ of the largest transverse wavenumber within which a launch may put light (§5.5, §6.7); at most 2/3, and below 1/2 with a Kerr term | dimensionless | not printed; its effect is in the launch's removed share and the `product_margin_share` statistic |
+| `symmetry_tolerance` (of the medium) | The largest departure from full symmetry accepted in the tensor | relative | not in the report; a tensor beyond it is refused |
+| `tangential_fraction` (of phase matching) | Whether a critical point of $\Delta k$ is a tangential zero, as a fraction of $\pi/L$ (§5.4) | dimensionless | the kind of each zero |
+| `mask_warning` | The level of the in-band off-mask ratio $r_2$ of the polarisation above which the run warns once, in its log, or `None` | dimensionless | not in the report; the `mask_shares` statistic |
+| `launch_budget` | The share of a launch member's in-band norm that may be zeroed off the mask or outside the box; default 0.0, leaving the rounding share in force | dimensionless | `launch_removed_share` and the budget in force |
+| the controller's `rtol`, `atol` | The step error; no tolerance is qualified on this route (SEP 8 Q9) | — | not in the report; the run's step history |
+
+`mask_shares` ([statistics](../results/statistics-catalogue.md#the-crystal-route)) is the
+reading for the mask: where the nonlinear polarisation's $\sum|\widetilde P|^2$ lands
+(the quadratic part, and the cubic one too with a [Kerr term](#the-kerr-term)), as three
+ratios to the part on the mask (below the band, above it, in band but off the mask) and
+the on-mask part's share of the total. The first two follow the source's own physics, not
+the mask. Without a Kerr term optical rectification dominates the total: for one carrier
+the part below the band is twice the part on the mask. Where the cubic dominates the
+source, the part on the mask does instead, about 0.9 of the total. Only $r_2$, the
+in-band part off the mask over the part on it, reads the mask; it is identically zero on
+a plane wave. The warning reads
+$r_2$ at every saved plane once a level is stated, even when `mask_shares` is not asked
+for. Nothing stops a run on it. The ratios below and above the band, and the on-mask
+share of the total, count only what the run's fine time grid holds: a product beyond it
+folds, on an [envelope grid](#envelope-grids) from above the window to below zero
+frequency, where it is not counted, and on a field grid onto other bins. They therefore
+depend on `n_to`: two grids of either kind with different fine sizes can report
+different shares for the same state, and grids whose fine grids both hold the products
+report the same shares. $r_2$ does not depend on this.
+
+### What has been measured
+
+The thresholds were measured on seven cases inside the crystal, all with model tensors,
+not a crystal's measured coefficients, and optmat's BBO indices: type I second-harmonic
+generation in BBO at 800 nm (30 and 100 fs) and at 1030 nm, type II SHG in BBO at 800 nm,
+type I SFG of 800 and 400 nm to 267 nm in BBO, a collinear optical parametric amplifier
+(OPA) in BBO pumped at 400 nm and seeded at 1.3 µm, type I SHG in a model biaxial crystal
+at 1030 nm, and 8 fs SHG in BBO at 800 nm. None of the readings below is a recommended
+value. The values marked *rule output* are what a rule chosen for these measurements
+gives on these cases, not proposals: SEP 8's Appendix E lists the thresholds without a
+rule, and the rule and its factor of 2 are choices the SEP's record states. The detail
+is in the SEP's
+[measurements](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0008-quadratic-crystal-optics.md?plain=1#L7458)
+(its Phase 1 report).
+
+| threshold | what was measured, on what | status |
+|---|---|---|
+| `cutoff_fraction` | The forward model's phase error against an exact slab reference, in the 800 nm type I case, at internal angles whose root fraction falls from 1.6 to 0.05: −2.6e-7 to −1.2e-5 rad. The window of usable wave-normal angles on all seven cases ([below](#the-admitted-cone-and-the-gauges-tilt-limit)) | open; the window narrowed |
+| `separation_margin` | — | open |
+| `angular_margin` | The change of the branch fields under a 1e-12 perturbation of the permittivity near an optic axis: in BBO at 800 nm 0.35, 2.4e-2 and 2.6e-6 at 1e-7, 1e-5 and 1e-3 rad from the axis; in the model biaxial crystal 2.5e-5 to 2.5e-9 over the same range. A left-eigenvector check cannot detect it | open |
+| `birefringence_tolerance` | rule output 9.4e-6 on the seven cases' bands | rule output on the tested cases |
+| `n_band_samples` | rule output 8; on the seven cases the least birefringence lies at a band edge, which any density finds, so the value rests on one synthetic dip | rule output on the tested cases; trivial on them |
+| `anchor_tolerance` | rule output 7.1e-12: twice a computed rounding scale over 4320 orientations in two media, not a measurement | rule output |
+| `sign_bound` | not measured | open |
+| `product_margin` | One case, type I SHG in BBO at 1030 nm on a line, 50 µm long: the on-axis error is 1.5–2 times the harmonic's share outside the product box, and reaches 1e-6 where $f\,q_{\max}w_0$ is between about 5 and 10 | narrowed, one case |
+| `tangential_fraction` | rule output 0.1; one reading, a near miss over 1 mm, changes kind between fractions 0.056 and 0.1 | rule output |
+| `mask_warning` | No level can be read: in a fine line run of the 800 nm type I case the in-flight off-mask ratio stayed at or below 5e-6 | open |
+| the controller's `rtol` | The error over the requested band stayed within 0.28 × rtol of the state's norm: the 800 nm type I case at rtol 1e-3 to 1e-9 and 0.27–100 GW/cm², the other six at rtol 1e-9 (0.067–1.08 GW/cm²). The whole state's error over the active bins, relative to its norm, reached 0.96 × rtol in the 800 nm type I case at 0.11 GW/cm² and rtol 1e-4. A weak band is held only relative to the whole state, and at loose tolerances is lost ([error control](#error-control)) | no value chosen |
+
+What to watch: the launch budget. Test beams of waist 2.5 grid spacings had a removed share
+of at least 4.6e-6 on a line and 1.4e-6 on a Cartesian grid, more than a budget of 1e-6
+admits, and far more than the default: a narrow beam needs a wider margin or a finer
+grid. (Those shares were measured as the launch was first built, when the share also
+counted spectrum outside the band.) The medium's
+`symmetry_tolerance` has not been measured.
+
+## The construction report
+
+`simulation.crystal_report()` states what construction found, each reading beside the
+threshold stated for it, with units on every number:
+
+```python
+report = simulation.crystal_report(
+    phase_matching={
+        "omega_pair": (omega, omega),
+        "branches": ("ordinary", "ordinary", "extraordinary"),
+        "interval": (0.3, 0.7),
+        "phi": math.pi / 2,
+        "tangential_fraction": 0.1,  # illustrative
+        "n_scan": 16,
+    }
+)
+print(report)
+```
+
+- **Feedback index**, m²/W, one per forward branch, slow first: an estimate of the
+  $2\omega$ self-phase the forward model omits ([below](#longitudinal-feedback)), at the
+  grid's reference wavelength, the longitudinal feedback plus the backward-harmonic
+  cascade; the **feedback parts** give each. An estimate at normal incidence, not an
+  error bar.
+- **Degeneracy cone**: a half-angle from laboratory $z$, the lesser of the grid term and
+  the mask term; each optic axis's least angle from $z$ over the band samples and its
+  clearance after `angular_margin`; each branch's reach under the mask; and, to clear the
+  nearest axis, the cutoff fraction and the spacing that would each do it alone. The cone
+  is conservative ([below](#the-admitted-cone-and-the-gauges-tilt-limit)).
+- **Least birefringence** over the band samples, beside `birefringence_tolerance`. The
+  degeneracy check also searches between the samples; this reading does not.
+- **Admitted share**: the share of the active band's samples on the mask.
+- **Launch**: the removed share of the band's norm, the largest of any member, and the
+  budget in force; each member was rescaled to its requested energy. Also the largest
+  2 × 2 condition number of a laboratory-field member's projection, 1 when every member
+  is labelled.
+- **Kerr term**, when the medium has one: its `chi3` in m²/V² with its source, and the
+  **Kerr index** the model applies to each forward branch, slow first, in m²/W
+  ([below](#the-kerr-term)). This index is part of the model; the feedback index beside
+  it estimates what the forward model omits.
+- **Memory**: the lower bound on what the run holds that construction checked, and the
+  machine's memory limit, or that the limit is unknown ([below](#memory)).
+- **Phase matching**, when asked: the zeros of
+  {py:func}`~solprop.crystal.phase_matching.crystal_phase_matching` over the run's length, with their
+  angle `theta` from principal axis 3 at the given `phi`, whatever the run's orientation,
+  each zero's kind under the tangential fraction stated; the report object's entries
+  also hold each wave's walk-off and group delay, which the printed report leaves out.
+
+The report reads the run's own branch tables. On a fresh simulation the first report
+costs a full translation, in time and memory, which the run then reuses.
+
+## Envelope grids
+
+On an {py:class}`~solprop.grid.EnvelopeGrid` the state holds each branch's complex
+envelope about one carrier $\omega_0$, on the bins $\omega_0+p\,\delta\omega$ about it,
+and every frequency of the band, the harmonics and the difference frequencies included,
+lies inside that one envelope (SEP 8 §4.9). The products are those of the real field:
+on the fine time grid the field is $\mathbf E=\mathrm{Re}(\mathbf A\,e^{i\omega_0t})$ (in
+the kernel's convention), and the χ⁽²⁾ and Kerr products keep every term the real field's
+would, each with its power of the carrier, before the projection keeps the active band.
+The grid stores the bins about the band, where a field grid stores every frequency
+from zero up.
+
+The first example on an envelope grid, its file, and a simulation rebuilt from that
+file:
+
+```python
+from solprop.crystal import CrystalFrame
+from solprop.grid import EnvelopeGrid
+from solprop.output import open_file
+from solprop.processing import grid_of
+from solprop.processing.crystal import requested_frame_wavelength
+
+
+def envelope_run(grid, frame=None):
+    return Simulation.from_crystal(
+        grid,
+        PlaneWaveGrid(),
+        medium,
+        CrystalOrientation.from_wave_normal(match.theta, math.pi / 2),
+        CrystalLaunch.ordinary(
+            GaussianPulse(wavelength=wavelength, fwhm=100e-15, energy=1.0)  # 1 J/m^2
+        ),
+        thresholds=thresholds,
+        settings=SimulationSettings(
+            backend="numpy_ref",
+            controller=PIController(rtol=1e-6, atol=0.0),  # illustrative tolerance
+            save_planes=[0.0, length],
+        ),
+        mask_warning=1e-3,  # illustrative
+        frame=frame,
+    )
+
+
+# thg=True samples the fine time grid finely enough for the products.
+requested = EnvelopeGrid.from_limits(
+    length, wavelength, (350e-9, 1.2e-6), 600e-15, thg=True
+)
+envelope = envelope_run(requested)
+moved = envelope.crystal_report()
+print(
+    f"carrier moved {moved.carrier_shift / moved.bin_spacing:+.4f} bin, "
+    f"to {envelope.grid.reference_wavelength * 1e9:.3f} nm"
+)
+envelope_output = envelope.run("envelope.h5", progress="none")
+print("branch energies at the exit, J/m^2:", envelope_output["stats/branch_energy"][-1])
+
+# Rebuilt from the file: its grid is the moved one, so pass the file's frame.
+with open_file("envelope.h5") as handler:
+    stored = grid_of(handler)
+    record = handler.metadata.crystal
+again = envelope_run(
+    stored,
+    CrystalFrame.branch(
+        record["frame"]["label"],
+        wavelength=requested_frame_wavelength(record),
+        plane_normal_axis=record["frame"]["plane_normal_axis"],
+    ),
+)
+print(f"frame of the rebuilt run: {requested_frame_wavelength(record) * 1e9:.1f} nm")
+```
+
+The carrier moves by +0.3333 of a bin, from 800 to 799.108 nm, the run's branch
+energies at the exit are the field grid's to 1.3e-14 and 3.2e-14 of each, and the
+rebuilt run is framed at 800 nm, as the file's run was.
+
+### The carrier moves onto the lattice
+
+The fine time grid's window, of length $T$, is periodic for the transforms, and the
+carrier factor $e^{i\omega_0t}$ is periodic in $T$ only when $\omega_0$ is a whole
+number of bins of the lattice $\delta\omega=2\pi/T$. Otherwise the carrier jumps where
+the window wraps, and the products carry that jump. Construction therefore moves the
+grid's carrier to the nearest lattice bin, by at most half a bin (a tie goes to the even
+bin), and builds the tables, the launch, the absorber and the run on the moved grid.
+The time axes and the bin spacing are unchanged; the frequency axis shifts by the move.
+
+- **Where it shows.** `simulation.grid` is the moved grid, and the printed simulation
+  shows its reference wavelength (799.1 nm above). The construction report's *carrier*
+  row prints the requested and the used carrier, the shift in rad/s and in bins, and the
+  used bin, or says that the carrier was not moved for a grid already on the lattice (a
+  tie, half a bin from two bins, goes to the even one); the report's repr ends with the
+  move; {py:class}`~solprop.driver.routes.crystal.CrystalReport` holds them as
+  `requested_reference_wavelength`, `carrier_shift` (rad/s, used less requested),
+  `bin_spacing` and `carrier_bin`. The file holds them in `/crystal/carrier`
+  ([a crystal run's record](../results/output.md#a-crystal-runs-record)).
+- **What stays at the requested carrier.** The default frame: the branch's group delay
+  at the requested wavelength, so that light at the requested carrier stays put in the
+  window. A frame at the moved carrier would make a pulse walk by 0.2 to 1.0 fs per mm in
+  the cases measured. The launch's pulses keep their own carrier, so the launched light
+  is where it was asked for.
+- **What it avoids.** On one plane-wave χ⁽²⁾ case, without collar or absorber, a
+  carrier a fraction $\delta$ of a bin off the lattice added an error of about
+  $(0.024\text{–}0.043)\,|1-e^{2\pi i\delta}|\,r^2$ of the state's norm, $r$ the
+  envelope's relative amplitude where the window wraps, and up to 57 to 291 times the
+  on-lattice error for a pulse 16 fs off the centre of a 128 fs window; on the lattice the
+  run is exact to rounding against a $T$-periodic reference. The measurement and its
+  limits are in SEP 8's record.
+
+### What an envelope grid needs
+
+Each of these is refused by name, with the parameter, before any table is built:
+
+- **A temporal collar** of at least 0.1 of the window $T$ on each side, the collar the
+  products were measured with in SEP 8's Phase 0. The default `collar_fraction` of
+  `EnvelopeGrid.from_limits` gives one; the realised collar is what is checked, so a
+  grid asked for with a smaller `collar_fraction` can still qualify.
+- **A temporal absorber**: the default absorber has one. `absorber=False`, or an absorber
+  without a temporal rate, is refused.
+- **A collar long enough for that absorber**: each edge of the temporal collar must span
+  at least 4 coarse samples, or the default absorber has no temporal part. Such a grid
+  (an 800 nm, 700 to 900 nm, 60 fs grid with `thg=True` has 3) is refused as `grid`,
+  before the absorber, with a longer time window (`trange`) as the remedy; at the same
+  band 90 fs is enough.
+- **Fine sampling for the products.** With $l$ and $h$ the lowest and highest active
+  bins in absolute frequency, $\omega/\delta\omega$, the fine grid's `n_to` samples must
+  exceed $2h-l$, and with a Kerr term whose groups at $\pm2\omega_0$ are formed (below),
+  $3h-l$ too: the window stores bins modulo `n_to`, and a product nearer the band than
+  that would alias onto it. `EnvelopeGrid.from_limits` at its default `ffac` is too
+  coarse for most crystal runs: 87 of 108 default grids scanned were refused, the 800 nm,
+  400 nm to 1 µm, 100 fs grid among them (`n_to` 128 against 210). With `thg=True`, whose
+  oversampling is 6, none was refused without a Kerr term, and 15 of the 108 were refused
+  with one; each was admitted at an `ffac` of 7 or less. The refusal names an `ffac` that
+  admits the grid when it is built again with no `dt` requested: on 2630 refused grids,
+  every one was admitted at the factor named, which was at most 1.24 times the least
+  that works without a Kerr term and 1.94 times with one.
+- **With a Kerr term**, `product_margin` below 1/2, as on a field grid; it is checked
+  first.
+
+Fixed steps longer than the temporal absorber's stable step are safe only while no light
+reaches the collar.
+
+The report's *temporal rules* row prints `n_to`, the band's bins and each rule's bound.
+
+A `CrystalSpec` built by hand whose `requested_grid` is not the grid the run's grid was
+moved from, or that has one on a field grid, is refused as `crystal` when settings are
+assigned. The message names both reference wavelengths and then each field in which the
+moved request and the run's grid differ, with its two values ("The requested grid,
+moved, and the run's grid differ in: ..."; an array by its first differing sample or its
+two shapes), or says "A field grid is never moved". Build the run with
+`Simulation.from_crystal`, which keeps the pair.
+
+### The Kerr term's carrier groups
+
+The Kerr term on an envelope grid has four groups: the self and cross terms at the
+carrier, the third harmonic $\tfrac14(\mathbf A\cdot\mathbf A)\mathbf A\,e^{2i\omega_0t}$, and
+the doubly conjugated group at $e^{-2i\omega_0t}$, which carries the exchange between a
+wave and its third harmonic and without which the term does not conserve energy
+(SEP 8 Appendix C). The run forms all four. When the band spans less than a factor of 3,
+$3l>h$, the two carrier groups lie wholly off it, and the run skips them; the report
+names each, with its support. The [mask diagnostic](#the-sample-mask-and-its-diagnostic)
+then lacks the third harmonic: its share above the band no longer shows it (on a 700 to
+900 nm pair, 0.101 of the field grid's total against 6e-4 of the envelope's). Where the
+doubly conjugated group reaches above zero frequency ($h\ge2l$), its share below the
+band also lacks that group's part at bins 0 to $h-2l$. The report says both. The in-band
+shares, which the warning reads, are unaffected.
+
+### What is refused, and the defaults
+
+- **Statistics.** Nine are formed: `energy`, `branch_energy`, `energy_window`,
+  `spectral_flux`, `beam_spectrum`, `branch_spectrum`, `region_spectrum`, `mask_shares`
+  and `product_margin_share`. The other eleven of the route
+  ({py:data}`~solprop.stats.catalogue.CRYSTAL_ENVELOPE_REFUSED`: the peak powers and
+  intensities, `analytic_flux`, the on-axis readings, the widths and the absorbed power
+  and energy) are refused by name on an envelope grid, and a field grid forms them.
+- **Defaults.** The default statistics are `energy`, `branch_energy`, `mask_shares` and
+  `product_margin_share`: `peak_power_total`, `absorbed_power` and `absorbed_energy` are
+  dropped. When a run takes these defaults, the report's *left out* row names the
+  dropped ones; otherwise it says only that no boundary monitor runs.
+- **Boundary monitor.** None runs: the default `boundary_check` is accepted and any
+  other is refused, so nothing watches the time window's edges during the run. Read the
+  energy statistics instead.
+- **The file.** Its capability statement admits `energy` among the reductions that read
+  statistics.
+
+### The absorber and the field grid's twin
+
+The temporal absorber multiplies each branch's envelope by its rate on the fine time
+grid, the form SEP 8 §6.5 states. The same absorber on the real field would also couple,
+through the rate's content near $2\omega_0$, the field's negative frequencies into the
+band; the envelope form leaves that out. Both are passive, and restoring the coupling
+would not make the two runs agree exactly. With the default absorber the part left out is
+7e-6 to 3.3e-3 of the absorber's term, and it sets how closely an envelope run follows a
+field run on the same window and lattice, by how much light reaches the collar:
+
+- through the driver, with the default (split) scheme, over 20 µm in 40 fixed steps on
+  an 800 nm, 400 nm to 1 µm, 100 fs grid: 8.4e-13 of the peak for a linear run of a
+  10 fs pulse at 700 nm; with χ⁽²⁾, 2.8e-7 at 700 nm to 1.2e-5 for a 10 fs pulse at
+  1100 nm (the latter also without χ⁽²⁾), the difference lying in the collars (cutting
+  the absorber's rates twentyfold cut it thirteenfold);
+- on a plane wave with χ⁽²⁾ and Kerr, 10 fs pulses and 40 fixed steps on the same
+  band, with `absorber_scheme="nonlinear"`: 6.0e-11 for a pulse at 700 nm, well inside
+  the band; for pulses at 1100 nm, 2.3e-6 for one centred in the window whose band-edge
+  spectrum rings into the collar, 1.4e-4 with 1.5e-3 of its energy in the collar, and
+  1.3e-3 with most of it there;
+- the same four with the default split scheme, whose factor the two grids also sample
+  differently: 2.7e-6, 1.2e-5, 1.0e-3 and 1.0e-2.
+
+Keep the light away from the temporal collar.
+
+### Memory
+
+The memory check counts the pass's node buffers on the fine grid as complex signals,
+twelve per node of the chunk (192 B per fine sample a node, against 96 B on a field
+grid), and adds the carrier, 16 B per fine sample. The sum stays a lower bound, further
+below the peak than on a field grid: on `numpy_ref` under the default pair, with 128
+bins and `n_to` = 256, 133 kB against a traced peak of 1.41 MB on a plane wave, and
+8.27 MB against 12.4 MB on a 64-column line. A refusal names a smaller `ffac` as a
+remedy beside fewer columns or bins.
+
+### Rebuilding a run from its file
+
+The grid a file records, and {py:func}`~solprop.processing.axes.grid_of` rebuilds, is the
+moved grid. Given to `from_crystal` with the default frame, it frames the run at the
+moved carrier, not at the one the file's run was framed at; the configuration hash holds
+the frame as requested, so resuming the file with it is refused, naming
+`crystal.frame.wavelength`. Pass the file's frame, as the example above does:
+`CrystalFrame.branch(record["frame"]["label"], wavelength=requested_frame_wavelength(record),
+plane_normal_axis=record["frame"]["plane_normal_axis"])`.
+{py:func}`~solprop.processing.crystal.requested_frame_wavelength` returns the record's
+`frame/wavelength`, the frame the file's run was built with: the requested carrier when
+the frame was left to its default. A run rebuilt this way records the same frame, so the
+value holds over any chain of rebuilds. It returns `None` for a field grid's record, and
+refuses a direct frame, which a rebuild passes as
+`CrystalFrame.direct(record["frame"]["group_delay"])`. Do not use the carrier group's
+`requested_reference_wavelength` as the frame: it is the reference wavelength of the grid
+the run was built from, so a run rebuilt on a file's grid records that grid's own
+carrier, with a shift of 0.
+
+### Forming the field from the file
+
+An envelope file's `/crystal/synthesis` holds the carrier `omega0` and its sign, and its
+recipe forms the laboratory field at the transverse nodes as on a field grid, then sums
+the envelope: $E(\mathbf r,t_n)=\mathrm{Re}\big(\mathrm{ifft}(E)[n]\,e^{i\omega_0t_n}\big)$,
+the full sum over every bin with weight 1, at $t_n=(n-n_t/2)\,dt$, the bins in FFT order
+about $\omega_0$ ([a crystal run's record](../results/output.md#a-crystal-runs-record)).
+
+## Limits
+
+### The forward model
+
+Only the two forward branches are propagated: the nonlinear driving of the backward pair
+is dropped (§4.6). Near a backward degeneracy or at grazing propagation a small tensor
+alone does not make this valid; the separation margin and the cutoff fraction keep such
+samples off the mask.
+
+### Longitudinal feedback
+
+The polarisation is evaluated on the linear field, and only the forward branches are
+kept. Two fields the harmonic polarisation drives are therefore not fed back into it:
+the longitudinal field $E_z=-P_z/(\varepsilon_0\varepsilon_{zz})$ and the backward
+harmonic waves; the run omits the self-phase their mixing back makes (§4.6). The route
+does not include the longitudinal feedback
+([#1008](https://github.com/LupoLab/solprop/issues/1008)); the report estimates both:
+
+- The **feedback index** includes the **backward-harmonic cascade**: it is the sum of
+  the longitudinal part, $-2D_z^2/(\varepsilon_0c\,\varepsilon_{zz}(2\omega))$, and the
+  cascade part, $-\sum_mG_m^2/(\varepsilon_0c\,(n_1+n_{2,m}))$, with $G_m$ the
+  harmonic polarisation of the pump branch projected on the harmonic branch $m$; the
+  report prints each part. The two have the same sign. On a model tensor of the 3m form
+  in BBO the cascade part was 0.8 to 56 times the longitudinal part at the measured
+  type I and type II angles; at type I phase matching of 800 nm ($\theta=29.2256°$,
+  $\phi=75°$) the total is 4.155 times the longitudinal part on the slow branch.
+- It is an **estimate at normal incidence**, not an error bar: for one branch carrying
+  the whole pump at the reference wavelength, with the harmonic driven but not
+  converted, and the backward waves in their steady state (within about a wavelength of
+  the exit face they are not). It is an omitted local index, not the material's Kerr
+  $n_2$, and it does not depend on whether the tensor was given as $d$ or $\chi^{(2)}$.
+  It omits the cross terms between the branches, the feedback on the harmonic and
+  $\mathbf q\ne0$.
+- The **rectified part**, from $E_z$ at zero frequency, adds
+  $2\varepsilon_{zz}(2\omega)/\varepsilon_{zz}(0)$ times the longitudinal part, with the
+  same sign.
+  The report evaluates it only when `static_permittivity_zz` is given: the laboratory
+  $zz$ static permittivity in the run's orientation, lattice response included, which the
+  optical models do not give. It assumes an open circuit at zero frequency ($D_z=0$, as
+  in an isolated slab) and mixes through the optical tensor, so any ionic (electro-optic)
+  part of the quasi-static response is left out.
+- Against the Maxwell slab reference, on the $\chi^{(2)}_{zxx}$-only
+  case of §4.6 at $\mathbf q=0$ and a phase of 1e-4 rad, the slab's phase and the phase
+  the report's index predicts differ by 3.1e-6 relative, within the second-order term
+  the estimate leaves out, and the route's own fundamental phase equals that of a run without the
+  tensor (validation row V-N9; not covered: $\mathbf q\ne0$, the rectified field). In
+  Phase 0 the omitted rate at $\chi^{(2)}=1$ pm/V and 10 GW/cm² was 1.9–2.5e-5 rad/mm for
+  that case, and at most 3.0e-5 rad/mm over 300 random symmetric tensors in one uniaxial
+  geometry; four times larger at $d=1$ pm/V (§4.6).
+- Against the same slab less the forward coupled waves (whose own cascade the route
+  keeps), on the 3m-form tensor above and on random symmetric tensors in BBO at
+  $\mathbf q=0$, 800 nm and a phase of 1e-6 rad, the total agrees to 7e-5 relative or
+  better once the backward waves' end transient is written out, the rest being the next
+  order in the intensity; without that transient, the steady-state estimate agreed to
+  1.5e-3 over 22 tensors.
+
+### No noise
+
+A crystal run carries no noise and refuses a noise model: optical parametric generation
+from vacuum is not modelled ([#954](https://github.com/LupoLab/solprop/issues/954)).
+
+### Symmetric tensors only
+
+The model is a fully (Kleinman) symmetric tensor, whose interaction conserves energy. A
+tensor whose departure from full symmetry exceeds `symmetry_tolerance` is refused;
+`symmetrise=True` takes its symmetric part on request and records the size of what was
+discarded.
+
+### The Kerr term
+
+A medium with `chi3` adds the isotropic, instantaneous Kerr term
+$\mathbf P=\varepsilon_0\chi^{(3)}(\mathbf E\cdot\mathbf E)\mathbf E$ on the real
+three-component field to the χ⁽²⁾ source (SEP 8 §4.10). It is an approximation to the
+crystal's anisotropic third-order response, and the run says so: the run summary lists
+an "isotropic instantaneous Kerr term (an approximation)" among its responses, and the
+printed simulation, the summary's medium row and the construction report give `chi3`
+with its source. `chi3` is in m²/V² and may have either sign; a negative value
+defocuses. Neither a Raman response nor the anisotropic third-order tensor is modelled.
+
+For a field transverse to its wave vector the term is the familiar nonlinear index
+$n_2=3\chi^{(3)}/(4\varepsilon_0c\,n^2)$, with $n$ the wave's phase index
+({py:func}`~solprop.crystal.limits.kerr_index_transverse`). An extraordinary wave's
+field is tilted out of the transverse plane by the walk-off angle $\rho$, and the index
+the model applies to it is larger by $1/\cos^4\rho$
+({py:func}`~solprop.crystal.limits.kerr_index` takes a branch's field).
+
+**Which value to give.** A measured $n_2$ of a χ⁽²⁾ crystal can contain the cascaded
+quadratic phase, which the run already models through the tensor: give the intrinsic,
+electronic value, or the cascade is counted twice. For β-BaB₂O₄ (BBO),
+$\chi^{(3)}=5.0\times10^{-22}$ m²/V² (± 15 %) at 800 nm (Bache *et al.*, Opt. Mater.
+Express 3, 357 (2013),
+[doi:10.1364/ome.3.000357](https://doi.org/10.1364/ome.3.000357)). It is the tensor
+component $c_{11}$, which governs the ordinary wave's self-phase modulation at any
+angle, electronic only, from a Miller's-rule fit valid from 532 to 1064 nm; do not use
+it below 400 nm. With the ordinary index 1.66 it gives $n_2=5.1\times10^{-20}$ m²/W. For
+the extraordinary wave near $\theta\approx29°$ this manual estimates that the
+isotropic approximation overestimates the self-phase modulation by roughly 5–20 %; that
+figure is this page's estimate, not the paper's.
+
+`chi3=None` and `chi3=0.0` both mean no Kerr term and give the same fields, but they
+are different stated inputs, with different configuration hashes: a file written with
+one does not resume under the other. `chi3=-0.0` is held as `0.0`.
+
+The first example's crystal with BBO's Kerr term, on the same grid:
+
+```python
+import dataclasses
+
+kerr_medium = CrystalMedium.uniaxial(
+    ordinary=ordinary,
+    extraordinary=extraordinary,
+    chi2=d,
+    form="d",
+    source="model tensor for illustration, not a crystal's measured coefficients",
+    symmetry_tolerance=1e-15,  # illustrative
+    chi3=5.0e-22,  # BBO, electronic, at 800 nm
+    chi3_source="Bache et al., Opt. Mater. Express 3, 357 (2013), "
+    "doi:10.1364/ome.3.000357",
+)
+kerr_simulation = Simulation.from_crystal(
+    FieldGrid.from_limits(length, wavelength, (350e-9, 1.2e-6), 600e-15),
+    PlaneWaveGrid(),
+    kerr_medium,
+    CrystalOrientation.from_wave_normal(match.theta, math.pi / 2),
+    CrystalLaunch.ordinary(
+        GaussianPulse(wavelength=wavelength, fwhm=100e-15, energy=1.0)  # 1 J/m^2
+    ),
+    # The first example's thresholds with the margin below 1/2, as the Kerr term needs.
+    thresholds=dataclasses.replace(thresholds, product_margin=0.45),
+    settings=SimulationSettings(
+        backend="numpy_ref",
+        controller=PIController(rtol=1e-6, atol=0.0),  # illustrative tolerance
+        save_planes=[0.0, length],
+    ),
+    mask_warning=1e-3,  # illustrative
+)
+slow, fast = kerr_simulation.crystal_report().kerr_index
+print(f"Kerr index {slow:.3g} (ordinary, slow), {fast:.3g} (fast) m^2/W")
+kerr_output = kerr_simulation.run(progress="none")
+```
+
+The ordinary branch's index is the $n_2$ above at BBO's ordinary index at 800 nm; the
+extraordinary branch's differs by its index and its walk-off.
+
+**Room for the cubic products.** A cubic product reaches further than a quadratic one,
+and construction refuses, by name, a grid that lacks the room:
+
+- in time, the fine grid's Nyquist bin must lie strictly above twice the highest
+  active bin. A cubic product of the highest active bin $h$ reaches $3h$ and folds back
+  to $2N-3h$, onto the band itself at $N=2h$. `FieldGrid.from_limits` meets the rule
+  for `ffac` above 4.4, and the default oversampling, 6, does;
+- across, `product_margin` must lie below 1/2, not at it. Three fields within
+  $|q|\le f\,q_{\max}$ make a product reaching $3f\,q_{\max}$, which folds back
+  into the box unless $f<1/2$. The box includes its edge and 0.5 is exact, so at
+  $f=1/2$ an axis of an even number of samples holds the column at half the Nyquist
+  index, whose cube folds onto the opposite edge column, inside the box. The rule
+  applies on every kind, the plane wave included, where the margin is still a stated
+  threshold.
+
+The one-half rule bounds the launch and the product-margin reading, not the run. Light
+the run generates can leave the box: self-focusing narrows a beam and moves its light
+to larger $|\mathbf q|$. The `product_margin_share` statistic, each branch's share of
+energy in the columns outside the box, reads it at every saved plane; a share that grows
+along the crystal is light whose products may fold, and the check is a finer
+transverse grid ([below](#margins-instead-of-padding)).
+
+**Steps.** Where the pump's third harmonic falls on the sample mask, the Kerr term
+drives it with a fast phase, its large mismatch with the pump, which an adaptive step
+must follow: it can shorten the steps against the same run without the term.
+
+**The mask reading.** The cube of one tone, $\cos^3\omega t=\tfrac34\cos\omega t+
+\tfrac14\cos3\omega t$, puts a quarter of its amplitude at $3\omega$ and three quarters
+at $\omega$: the third harmonic carries $(1/4)^2/(3/4)^2=1/9$ of the power at the
+tone's own frequency. Where $3\omega$ lies above the band and the cubic dominates the
+source, the `mask_shares` ratio above the band therefore tends to 1/9: 0.111 in runs like
+the example above (θ = 0.5 rad, 100 µm) on the plane wave and on a line, with a test value
+`chi3=1e-18` m²/V². At BBO's own value and 1 J/m² the quadratic source still dominates
+and the ratio stays at its χ⁽²⁾ size: at the exit of the Kerr example above, 1.50e-3
+without the term and 1.55e-3 with it; in the θ = 0.5 rad case, off phase matching,
+1.2e-3 and 8.5e-4. The term can move the ratio either way. A level read off χ⁽²⁾ runs for that ratio does not carry over to runs
+whose cubic dominates. The `mask_warning` level is not affected by it: the warning reads
+only $r_2$, the in-band part off the mask, and a third harmonic above the band is not in
+band.
+
+### Margins instead of padding
+
+The transverse products are not padded. A quadratic product of two fields within
+$|q|\le f\,q_{\max}$ on each axis reaches $2f\,q_{\max}$ and folds back to land no closer
+to the band than its edge when $f\le2/3$: Orszag's two-thirds rule
+([doi:10.1175/1520-0469(1971)028<1074:OTEOAI>2.0.CO;2](https://doi.org/10.1175/1520-0469(1971)028<1074:OTEOAI>2.0.CO;2)).
+That region is the **product box**, and `product_margin` is $f$, at most 2/3 (below 1/2
+with a Kerr term, [above](#the-kerr-term)). The launch
+is held inside it (above); what the run puts outside it later is read by the
+`product_margin_share` statistic, each branch's share of energy in the columns outside
+the box. The [Cartesian page](cartesian.md#reading-the-risk-of-aliasing) explains why a
+fold, once it lands, is ordinary light: refining the grid is the check.
+
+### The sample mask and its diagnostic
+
+Samples outside the active band, and samples where a branch is evanescent, below the
+cutoff fraction, or too close to a backward root, are off the mask, and the state is held at zero there (§4.5). The
+polarisation that would drive them is reported, not policed: `mask_shares` and the
+`mask_warning` level above.
+
+### Optic axes and zeros of birefringence
+
+Where the two forward branches coincide, along an optic axis or where two principal
+indices cross in the band, their order and labels are undefined. Construction refuses a
+grid whose admitted cone of wave normals holds an optic axis within `angular_margin`, and
+a band in which the birefringence vanishes within `birefringence_tolerance`, naming the
+frequency and the direction. The sign rule refuses an anchor whose polarisation azimuth
+lies near $\arctan(1/2)$ or $\arctan 2$ from laboratory $x$, where rounding could decide
+its sign; turning the laboratory axes about $z$ with `psi` moves it away (SEP 8 Part II,
+*Physics follow-ups*).
+
+### The admitted cone and the gauge's tilt limit
+
+The degeneracy check covers every wave normal the run admits, a cone about laboratory
+$z$ of half-angle
+
+$$\theta_c=\min\!\left(\arcsin\frac{\hat q\,c}{n_{lo}\,\omega_{lo}},\ \arccos\frac{f_c}{n_{hi}}\right),$$
+
+with $\hat q$ the grid's largest transverse wavenumber (its corner), $\omega_{lo}$ the
+lowest **active** frequency, which lies below the pulse's band, $n_{lo}$ and $n_{hi}$ the
+least and greatest principal indices over the band samples, and $f_c$ the cutoff fraction.
+The bound is conservative: it pairs the smallest index with the lowest frequency. A fine
+grid admits wave normals to grazing, and then the cutoff fraction alone sets the cone:
+choose it as a largest wave-normal angle, with the orientation, so that the optic axes
+lie outside. {py:func}`~solprop.driver.routes.crystal.cutoff_fraction_for_angle` returns
+$n_{hi}\cos\theta_{\max}$ for an angle and, given the orientation, refuses a fraction at
+or above the least forward index at normal incidence, which would leave bins with no
+sample on the mask.
+The cone bounds the admitted wave normals; each branch reaches its own angle under the
+mask, $\arccos(f_c/n_f)$ for the smaller root of index $n_f$ and less for the larger.
+
+The gauge's sign rule (§6.3) adds a second limit: an in-plane branch, whose field turns
+with the tilt, is refused beyond about $\arccos b$ of tilt, $b$ the `sign_bound`; a
+cutoff fraction at or above $n_{hi}b$ keeps the cone inside it in principal-plane
+geometry.
+
+A model type I case, constant indices 1.66 and 1.55, its optic axis 29° from $z$, a
+0.4–2 µm request on an 800 nm grid, on a 2 µm line:
+
+```python
+import dataclasses
+
+from solprop.driver.routes.crystal import cone_report, cutoff_fraction_for_angle
+from solprop.exceptions import DriverError
+from solprop.grid import FreeGrid, LineGrid
+from solprop.physdata import SellmeierGlass
+from solprop.pulses import SpatialPulse
+
+
+def constant(n):
+    return SellmeierGlass(
+        name=f"n = {n}",
+        source="constant",
+        wavelength_range=(2e-7, 1e-5),
+        citation="a dispersionless model index",
+        poles=((n**2 - 1.0, 0.0),),
+    )
+
+
+model = CrystalMedium.uniaxial(
+    ordinary=constant(1.66),
+    extraordinary=constant(1.55),
+    chi2=np.zeros((3, 6)),
+    form="d",
+    source="no tensor: a linear model",
+    symmetry_tolerance=0.0,
+)
+tilted = CrystalOrientation.from_wave_normal(math.radians(29.0), 0.0)
+request = FieldGrid.from_limits(1e-3, 800e-9, (400e-9, 2e-6), 200e-15)
+limits = dataclasses.replace(thresholds, cutoff_fraction=0.05)  # illustrative
+beam = SpatialPulse(GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-3), 15e-6)
+
+
+def build(space, thresholds):
+    return Simulation.from_crystal(
+        request,
+        space,
+        model,
+        tilted,
+        CrystalLaunch.ordinary(beam),
+        thresholds=thresholds,
+        settings=SimulationSettings(
+            backend="numpy_ref",
+            controller=PIController(rtol=1e-6, atol=0.0),  # illustrative
+        ),
+        mask_warning=None,
+    )
+
+
+try:
+    build(LineGrid(64e-6, 64), limits)
+except DriverError as refusal:
+    print(refusal)
+
+for space in (LineGrid(64e-6, 64), FreeGrid(64e-6, 64, 64e-6, 64)):
+    cone = cone_report(model, tilted, request, space, thresholds=limits)
+    print(
+        f"{type(space).__name__}: cone {math.degrees(cone.cone):.0f} deg; clear with "
+        f"a spacing above {cone.spacing_to_clear[0] * 1e6:.2f} um, or "
+        f"cutoff_fraction above {cone.cutoff_to_clear:.3f}"
+    )
+
+fraction = cutoff_fraction_for_angle(
+    model,
+    request,
+    math.radians(29.0) - limits.angular_margin - 0.01,
+    n_band_samples=limits.n_band_samples,
+    orientation=tilted,
+)
+cleared = build(
+    LineGrid(64e-6, 64), dataclasses.replace(limits, cutoff_fraction=fraction)
+)
+print(
+    f"cutoff_fraction {fraction:.4f}: cone {cleared.crystal_report().cone.cone:.3f} rad"
+)
+```
+
+On the 2 µm line the grid term sets a cone of 38°, past the axis at 29°, and the build is
+refused with the cone, the axis and both remedies. On a square Cartesian grid of the same
+spacing the corner is $\sqrt2$ further out and the cone is 61°. The run builds with a
+spacing above 2.81 µm on the line or 3.98 µm on the Cartesian grid, or with a cutoff
+fraction above 1.490 and below 1.632, the least forward index, on either;
+`cutoff_fraction_for_angle` gives one for an angle 0.01 rad inside the margin.
+
+`cutoff_fraction_for_angle` cannot give a cone narrower than
+$\arccos(n_{s,\min}/n_{hi})$, with $n_{s,\min}$ the least forward index at normal
+incidence over the band, since the mask term uses the band-wide $n_{hi}$. The usable
+`max_angle` therefore runs from there to the optic axis's angle less the angular margin.
+For the model case above that window is 10.5° to 26.1° ($\arccos(1.632/1.66)$, and
+$29°$ less 0.05 rad). On the seven measured cases, which took an angular margin of
+1e-3 rad, its lower end lay at 19.5–30°; the windows were, for example, 21.0–29.2° for
+type I SHG in BBO at 800 nm, 19.5–23.4° at 1030 nm, 0.31° wide for 8 fs SHG at 800 nm,
+and empty for the model biaxial crystal, whose optic axis lies 8.6° from $z$. With that
+margin the model case's window is 10.5° to 28.9°; the 0.05 rad above narrows it. Inside the window the cone check passes; the window
+is necessary, not sufficient, since the launch budget and the sign rule can still refuse
+(in the model case above, at 10.6° the launch puts a third of its norm off the mask).
+
+### The transverse window and walk-off
+
+On a line or Cartesian grid the transverse window is periodic: the operator acts on the
+columns' transverse wavenumbers, so light that leaves one side of the window comes back
+at the other. An extraordinary wave's energy flows at the walk-off angle $\rho$ to its
+wave normal, so over a length $L$ a harmonic made along the pump's path spreads up to
+$L\tan\rho$ sideways, centred near $\tfrac12L\tan\rho$ when diffraction is small, as in
+the [tutorial](../../auto_tutorials/free_space/plot_13_crystal_shg.rst).
+Each match that {py:func}`~solprop.crystal.phase_matching.crystal_phase_matching` returns,
+and so each entry of the report's `phase_matching`, holds each wave's $\rho$ as
+`walk_off`. Size the window for the beam, its
+diffraction and that walk over the whole crystal.
+
+By default a line or Cartesian run carries only the safety ramp in transverse wavenumber
+([Cartesian grids](cartesian.md#grid-sizing-and-the-transverse-safety-ramp)), which
+removes no light that walks to the window's edge. A real-space collar,
+`spatial_absorber=SpatialAbsorber()`, needs a grid built with room outside its requested
+size (`collar_fraction > 0`, wide enough for the collar's band; a narrower one is refused
+when the run is translated, with the fraction that would do), and the `absorbed_energy` statistic reports what it
+removes. An aligned launch is refused if its own fluence reaches the window's edge, and the
+boundary monitor watches only the time window's edges
+([below](#reading-the-output)): nothing watches the transverse edge during the run.
+Check that the beam stays clear by forming its fluence at the saved planes, as the
+tutorial does, and by widening the window: `beam_radius` and `fwhm_r` are taken about the
+fluence centroid, so they do not show a beam walking towards the edge.
+
+### Error control
+
+The adaptive controller scores one norm of the whole state over the active bins
+(`PIController(region="active")`, the default; `region="band"` scores the requested band
+only) and holds that norm's error to the stated tolerance: on the seven measured cases the
+error over the requested band stayed within 0.28 × rtol of the state's norm. The
+whole state's error over the active bins, relative to its norm, came closer to rtol: in the
+800 nm type I case at 0.11 GW/cm² and rtol 1e-4 it was 0.84 × rtol, and 0.96 × rtol
+with `dz_init` $=L/100$. A weak generated band that holds a fraction $r$ of the state's
+norm (the square root of its share of the energy) is therefore held only to about
+rtol$/r$ relative to itself. In the 800 nm type I case at $\varphi=75°$ a weak
+o + o → o band held 2.7e-4 of the norm, and its own error was 35–75 times rtol at rtol
+1e-6 and below.
+
+At loose tolerances that bound is reached. With 1.7e-4 of the norm and rtol 1e-4 the
+same band was wrong by about half in field, while the whole state's error stayed below
+rtol and the phase-matched harmonic and the fundamental were good to parts in $10^7$.
+One step size serves every bin, and a phase-mismatched band fails abruptly once the step
+exceeds about two-thirds of its mismatch period $2\pi/\Delta k$ (12 µm there): the
+band's step error, small beside the whole state's norm, gives the controller no reason
+to refuse such steps. Keep rtol well below the norm share of any band that matters, or
+hold the step under half the band's mismatch period with `dz_max` in the settings: on
+that case `dz_max` $=6.2$ µm took 84 steps instead of 76 and brought the band's error
+to about 1e-3.
+
+Per-bin weights state the tolerance on a chosen band.
+{py:func}`~solprop.stepper.controller.band_weights` returns them for a run's grid: 1
+on every frequency bin and the weight $w$ on the bins whose vacuum wavelength
+$2\pi c/\omega$ lies inside each band, given in metres with both ends included. Given to
+`PIController(weights=...)`, a weight $w$ holds those bins to rtol × $w$ instead of
+rtol, still relative to the whole state's norm. A weight saves no steps against the
+tolerance it is equivalent to: one step sequence sets the error of every band, and with
+$f$ the band's share of the squared error estimate, a weight $w$ acts as a tolerance of
+rtol$/\sqrt{1-f+f/w^2}$. On the case above the harmonic bins carried nearly all of the
+estimate, through the mismatched o + o → o wave rather than the phase-matched harmonic,
+so a weight $w$ on them acted as a tolerance of rtol × $w$, with the same steps and the
+same errors (rtol 1e-3 to 1e-7, $w$ 0.1 to 1e-3), and a weight on the fundamental
+changed nothing until $w^2$ fell to its share of the estimate. That is the whole of
+what was measured: one plane-wave case, χ⁽²⁾ only. A band's
+ends may come in either order. The controller scores only the active bins (with
+`region="band"`, only the requested band's), so a weight elsewhere has no effect: a
+band with no active bin is refused, and the part of a band beyond the active band is
+weighted to no effect.
+
+```python
+from solprop.stepper import band_weights
+
+# The harmonic band, 364 to 444 nm, held 100 times tighter than the rest.
+weights = band_weights(simulation.grid, [(364e-9, 444e-9)], 1e-2)  # illustrative
+controller = PIController(rtol=1e-6, atol=0.0, weights=weights)  # illustrative
+weighted = SimulationSettings(controller=controller)
+```
+
+The settings are then given to `Simulation.from_crystal` as `settings=weighted`. Both
+backends run a weighted controller under `RungeKutta()`. `LowStorageRungeKutta()` steps
+a fixed schedule and forms no error norm, so under it a controller's weights are accepted
+and change nothing, on either backend. Several
+bands take one weight each, `band_weights(grid, [band_1, band_2], [w_1, w_2])`; bands
+may overlap only where their weights agree. A bin is a frequency, not a branch or a
+transverse column: per-bin weights cannot treat the two branches at one frequency
+differently, so a weak wave on one branch and a strong one on the other at the same
+frequencies are tightened together: on the case above, the weight that holds the
+phase-matched harmonic also holds the mismatched o + o → o wave.
+
+The same holds for the active bins beyond the requested band: they are scored, but only
+relative to the whole state. In the 8 fs case they carried 3.1e-6 of the norm, with an
+error of 4.27 × rtol of the norm, 1.4e-3 relative to themselves. At loose tolerances
+(rtol 1e-4 and above on the measured cases) a short run's step count is set by the
+start-up ramp, not by the tolerance: the crystal route has no start-up rule, so the
+first step is $L/10^4$ and the controller grows each step by at most a factor 1.1, which
+takes about 73 steps to cover $L$. State `dz_init` in the settings to shorten the ramp.
+
+### Memory
+
+A crystal run holds dense operators. Section 6.8 of SEP 8 gives the allocation arithmetic
+(state, field-map tables, the dense operator with its coefficients, the stepper's
+registers and the nonlinear scratch), which
+{py:func}`~solprop.crystal.memory.crystal_memory` evaluates for a grid, with the operator
+at 96 B per transverse column and frequency bin, as a run holds it.
+`simulation.estimate().memory` reports the backend's memory ledger, in bytes, before
+running; nothing refuses a run on it.
+
+Construction checks memory before it builds any table. It forms a lower bound on what
+the run holds at one time ({py:func}`~solprop.crystal.memory.construction_memory`), in
+two parts, each per transverse column and frequency bin (a sample). The first is what
+the run holds once it is translated, on either backend: the field map (48 B), the sample
+mask (1 B), the operator (96 B), the prefactor (64 B), the launch state the simulation
+keeps and the problem's copy of it (32 B each), 273 B in all. While the launch is
+realised the run holds less, the branch tables (65 B) and the launch state (32 B). Beside
+them, on either backend, the run's record holds the axial wavenumbers of its crystal
+group (16 B), from before the backend is built to the end of the run; the bounds below
+include it. The second part is
+what the backend's march holds beside them, which depends on the backend and the
+integrator, and the pass's buffers at its node chunk, the nodes it transforms at once:
+
+| Backend and integrator | What the march holds | Bound |
+|---|---|---|
+| `numpy_ref`, a seven-stage Runge–Kutta pair (`RungeKutta()`, the route's default) | the stepper's registers, nine state volumes (288 B), and the nonlinear pass's scratch (48 B); and at each node of the chunk the pass's twelve fine signals, `96 n_to` B | 625 B per sample and the node buffers |
+| `numpy_ref`, `LowStorageRungeKutta()` | two registers (64 B) and the scratch (48 B); and the same node buffers | 401 B per sample and the node buffers |
+| `native` on a CPU build, a seven-stage pair | the march's fifteen state volumes (480 B), the scratch (48 B), the pass's field map (48 B) and its column mask (2 B); and at each node of the chunk the pass's buffers and the monitor's rows, `3 ((n_to/2 + 1) 16 + 8 n_to) + 32 n_t` B | 867 B per sample and the node rows |
+| `native` on a CPU build, `LowStorageRungeKutta()` with `propagator_mode="recompute"` | the march's four state volumes (128 B: the state, its two registers and the operator), the scratch (48 B), the field map (48 B) and the column mask (2 B); and the same node rows | 515 B per sample and the node rows |
+| `native` on a CPU build, `LowStorageRungeKutta()` with `propagator_mode="auto"` or `"tabulate"` | as the row above, and the propagator table, one more state volume (32 B) | 547 B per sample and the node rows |
+
+A pair of `s` stages holds `32 (s + 2)` B per sample of registers on `numpy_ref` and
+`32 (s + 8)` B of march on native. Under the low-storage march the native backend's CPU
+build tabulates its propagator, one table of $\exp(hD/2)$ rebuilt when the step $h$
+changes, unless `propagator_mode="recompute"` is stated; the bound follows the mode.
+The node chunk is the one the backend will plan, read before anything is translated
+from the grid's counts and the settings' node budget: on a 64 × 64 grid with
+`n_to` = 4096 the default budget takes 2048 nodes, whose rows add 128 B per sample at
+1025 bins on native and 192 B on `numpy_ref`.
+{py:func}`~solprop.crystal.memory.construction_memory` called with no integrator counts
+the least march the backend runs, the low-storage one without a table, so on native it
+returns 515 B per sample and the node rows; called without a chunk, it counts one node.
+
+Construction refuses, by name, a run whose bound exceeds the machine's memory limit (the
+least of the physical memory, the control group's limit and the SLURM allocation). The
+refusal states the backend, the bound, the limit, the number of samples, the two largest
+rows and the part held once translated; a bound equal to the limit is admitted. Where
+the backend was left at `"auto"`, it says that `"auto"` resolves to native and gives the
+reference backend's bound beside the remedy of naming `backend="numpy_ref"`. Settings
+assigned to a built simulation are checked again, against the limit construction read,
+since the bound moves with the backend, the integrator and the propagator mode; that refusal says that the
+assigned settings are refused, and that the simulation can keep the settings it holds. Every row is an array the run
+holds whole at one moment, so the check never refuses a run that would fit. It leaves
+out the transients of the table build and of the steps, the transforms' plans and the
+statistics; these set the peak, so an admitted run can still exceed the limit. It also
+leaves out, on a GPU build, the host copies of the tables while the workspace is built
+(81 B, not measured on a device).
+
+The fields the output keeps, 32 B per sample for each saved plane whose field is held,
+are counted beside the bound, and only when the run starts: construction does not know
+the output, and checks the bound alone, whatever the settings keep. Before it selects a
+backend, `run()` counts the output it is given for the planes the run has left (on a
+resume, those after the plane it restarts from): a `MemoryOutput` (what `run()` writes
+to by default) holds every kept plane to the end of the run, `32 k` B per sample for `k`
+of them; a `MemoryOutput` subclass that does not take exported fields holds the plane
+being written beside its `k` rows; a file, a callback, or an output class with its own
+`save` is counted with one plane, the plane it is writing, where any plane left keeps
+its field, and with none where none does. A scan's point is counted by what the scan's
+capture holds, not by its builder's settings (which keep every field): a copy of each
+plane the scan selects and the plane being written; the plane being written alone where
+the scan selects none but a reduction reads the fields; and nothing where no field is
+kept, as for a statistics-only scan, `run_scan`'s default. A refused scan point's
+message suggests keeping fewer fields in the scan. Only `run()`, and the runs a scan
+makes through it, are checked when they start: a problem run directly with
+`run_problem` is not. A run whose bound fits and whose output does not is refused with
+its own message: the bound, how many planes keep their field, what holds them and their
+figure. Keep fewer fields (`fields="planes"` with `field_planes`, or `"none"`), or write
+to a file (`run("out.h5")`), which holds one plane at a time; a run that keeps no field
+is never refused for its output. The construction report's `output` row states the
+planes kept and what the start of the run will count for them, in memory and in a file
+or callback, or, where the run will refuse the settings' field planes (one outside the
+run), why.
+
+Measured on an arm64 macOS CPU build on a 64 × 64 grid at 1025
+bins, at the automatic node chunk of 2048 nodes, a native run held its bound plus 2.5
+to 2.8 B per sample above its memory after imports once its workspace was built, and
+at its peak its bound plus 2.7 to 3.0 B keeping no field, plus 34.9 B keeping one plane's field
+and plus 195 B keeping six, 32 B per kept plane. Measured on a line of 64 columns
+and on a 37 × 42 Cartesian grid, each with 129 frequency bins: on `numpy_ref` the traced
+peak of a run was 1.37 to 1.46 times the bound under a seven-stage pair and 1.23 to 1.29
+times under the low-storage march; on native, what a run held at its saved planes was
+1.09 (Cartesian grid) and 1.43 (line) times the bound under a seven-stage pair, and 1.12
+and 1.17 times under the low-storage march. On the lines
+and Cartesian grids measured earlier on `numpy_ref`, the peak resident memory of a run
+was 6.7–9.2 times the translated 273 B per sample. Check the limit against the peak,
+not against the bound.
+When the memory query fails (the operating system refuses it, or an environment variable
+it reads is malformed) or returns no positive limit, the check is skipped and the
+construction report says that the limit is unknown, and why, and the run's stage is
+skipped too; otherwise the report prints the bound and the limit construction checked it
+against.
+
+On a GPU build of the native backend the march's rows lie in the device's memory.
+Construction then counts the 273 B per sample and the record's 16 B against the host's
+limit, and the backend compares what the device would hold (578 B per sample under a
+seven-stage pair; under the low-storage march 226 B recomputing its propagators, as
+`"auto"` does on a device, and 258 B with `propagator_mode="tabulate"`; each with the
+column mask; and the node rows above at the node chunk it chooses from the device's free
+memory) with the device's free memory before it builds its workspace. A run
+that would not fit is refused there by name: the refusal states both figures, the march
+counted and the node chunk, and suggests fewer transverse columns or frequency bins, or
+`backend='numpy_ref'`. Like the host's bound, the device's is a lower bound that leaves
+out alignment, plans and statistics. On such a build the construction report's
+`memory_device_march` names the march counted there (for example "low-storage march
+with no propagator table"); it is `None` on a CPU build. A CUDA build runs the route;
+any other GPU build refuses it ([Backends](#backends)).
+
+A Kerr term adds no held array and does not change the bound: its cubic is formed in the
+nonlinear pass's node buffers, whose peak the quadratic products already set. Its traced
+memory, held or peak, was unchanged on the lines and Cartesian grids measured (within
+0.14 B per column and bin), but the process's peak resident memory rose with it by 15 to
+33 B per column and bin (1 to 1.5 %) on the lines and on the 16² Cartesian grid, and
+not on the 32² one.
+
+Constructing the simulation realises the launch: it builds the branch tables, about
+1.2 kB per column and bin at a measured 32 × 32 × 433 size, before any estimate can be
+asked for, and the first translation takes those tables rather than build them again (a
+pickled copy of an untranslated simulation builds its own). Until then a constructed
+simulation holds them, 65 B per column and bin beside its 32 B launch state, and only
+translating it (which the construction report does) releases them; this counts when
+many simulations are built before any is run. The peak resident memory, measured
+one build per process with a baseline process subtracted, was about 2.4 kB per column
+and bin on lines of 32–512 columns and about 1.9 kB per column and bin plus 0.14 GB on
+Cartesian grids of 16² to 88² columns:
+1.7–2.3 times the ledger. A step took about 1.35 µs per column and bin, on one machine
+under some load from other work. These are measurements, not laws: size a large
+Cartesian run from a short run of its own.
+
+### Backends
+
+The settings' backend is `"auto"` by default, which resolves to the native backend, as
+on every route. Nothing falls back to the reference backend: a crystal run the native
+backend does not take is refused by name, whether the backend was named or left at
+`"auto"`, and the refusal gives `SimulationSettings(backend='numpy_ref')` as the remedy.
+Where solprop-native is not installed, settings left at `"auto"` are refused when they
+are built, as on every route, and name `backend="numpy_ref"`.
+
+**The native backend's CPU build** runs a crystal run on a `FieldGrid` (a plane wave, a
+line or a Cartesian grid) under a Runge–Kutta integrator (`RungeKutta()`, the route's
+default) or the low-storage march (`LowStorageRungeKutta()`, fourth order on a fixed
+schedule with no error estimate), and under a controller with or without weights
+([error control](#error-control)). On such a run it evaluates every statistic
+of the route, the default set (`stats=None`) included, and takes a `mask_warning` level
+or `None`. Settings that state the controller alone are enough:
+
+```text
+settings = SimulationSettings(
+    controller=PIController(rtol=1e-6, atol=0.0),  # illustrative tolerance
+)
+Simulation.from_crystal(grid, space, medium, orientation, launch,
+                        thresholds=thresholds, settings=settings, mask_warning=1e-3)
+```
+
+The native backend steps at a fixed schedule or under the controller, with
+the Kerr term, the node collar and the temporal absorber under either scheme, as the
+reference does. It runs the boundary monitor of the time window's edges with the same
+record, warning and stop, and under the split-step scheme the monitor's crossing limit
+shortens an adaptive step and refuses a fixed step beyond it. It keeps the
+`absorbed_energy` account when the statistic is asked, and writes it with the run's
+outcome in the reference's form: the `execution` record of `/meta/outcome` holds
+`absorbed_energy`, with `node_collar`, `temporal` and `mask_after_split` (energies in
+J/m², J/m or J by kind; the last is the part of `temporal` that the mask removed after
+the split steps), `start_powers` (the two in-stage absorbers' powers at the last
+committed state, in J/m³, J/m² or J/m) and `interpolated`, which is always `false` on
+the native backend.
+
+Under the low-storage march the native backend takes each `propagator_mode`:
+`"tabulate"` holds one table of $\exp(hD/2)$, built again when the step $h$ changes;
+`"recompute"` forms the factor in each pass and holds no table; `"auto"`, the default,
+tabulates on a CPU build and recomputes on a GPU build, which holds the table only
+under `"tabulate"`. The two modes agree to rounding, not to the bit. The march
+keeps the `absorbed_energy` account and runs the boundary monitor as the Runge–Kutta
+march does. A step beyond the march's stability limit beside an in-stage absorber is
+refused on both backends with one message
+([choosing a stepper](../numerics/choosing-a-stepper.md)).
+
+A resumed run continues on the native backend with its `absorbed_energy` account: the
+backend restores the record the file holds at its last plane, whichever backend wrote
+it ([resuming](../results/resuming.md)).
+
+The mask-share warning is the same on both backends. With a level, the run takes the
+mask diagnostic at every plane it observes, the launch plane of a fresh run included,
+whether or not `mask_shares` is among the statistics, and logs one warning at the first
+plane whose off-mask ratio (`mask_shares[2]`) exceeds the level. With
+`mask_warning=None` the diagnostic is taken only where `mask_shares` is asked. The
+diagnostic is one more evaluation of the nonlinear polarisation at each such plane.
+
+**`backend="numpy_ref"`**, the reference backend, runs everything this page describes.
+One thing needs it: an `EnvelopeGrid`.
+
+Construction refuses an envelope grid on the native backend. For a backend left
+at `"auto"` the refusal reads "backend='auto' resolves to native, which
+does not run the crystal route on an EnvelopeGrid (settings copied from ones left
+at 'auto' and given backend='native' read as left at 'auto'); for this run, give
+SimulationSettings(backend='numpy_ref')". For `backend="native"` it reads
+"backend='native' does not run the crystal route on an EnvelopeGrid. The native
+backend runs a FieldGrid with integrator=RungeKutta() or LowStorageRungeKutta() under a
+controller with or without weights, and every statistic of the route; for this run,
+give SimulationSettings(backend='numpy_ref')". As the first says,
+settings copied with `dataclasses.replace` from ones left at `"auto"` and given
+`backend="native"` still read as left at `"auto"`.
+
+**The native backend's CUDA build** (NVIDIA GPUs) runs what the CPU build runs on this
+route: both marches, a controller with or without weights, the absorbers under either
+scheme, every statistic, the boundary monitor, the `absorbed_energy` account and a
+resumed run that continues it. An envelope grid is refused there as on the CPU build.
+Before it builds its workspace the backend checks the run against the device's free
+memory (the memory check above). A CUDA build has been compared with the reference backend
+on one device, an NVIDIA A40, within the bounds of the route's comparison cases: runs
+of fixed steps under both marches, one weighted error norm per weighted case, and
+resumed starts from a record the reference wrote. An adaptive march, a resumed start
+under the split-step temporal absorber and a resume from a record a CUDA run wrote
+have been compared with the reference on CPU builds only.
+
+Any other GPU build of the native backend refuses the route by name whatever the
+settings, when the run starts and before any step. Today that is a HIP build (AMD
+GPUs), whose crystal kernels are compiled but have never run on a device. The refusal
+names the build and the two remedies: a CPU or CUDA build of solprop-native, or
+`backend='numpy_ref'`.
+
+On every backend, the multistep integrator, the polarisation taper and
+`Simulation.runner()`, `input_port`, `with_input` and `with_mixture` are refused by name
+on this route, and so is every setting the route does not take, such as
+`interpolate_planes`, `step_planes`, `stretch` and `interval_cap`, unless left at its
+default.
+
+### What is validated
+
+SEP 8 §7 defines the validation rows, and the SEP's implementation record (Part II) is
+where their results are kept. What has been measured so far:
+
+- **Plane wave** (Part II, *The reference pass*): the sinc² law of undepleted SHG and SFG,
+  depleted SHG against the coupled-wave equations, parametric gain, the cascaded phase
+  and a mixed process with a mismatched harmonic (V-N1, V-N4 to V-N7), each with the
+  measured departure and what it does not cover, such as group-velocity dispersion and
+  $\mathbf q\ne0$.
+- **Focused SHG without walk-off** (V-N2), line and Cartesian, through `from_crystal`:
+  to 3.4e-5 against an independent pulsed paraxial reference, and to at most 3.4e-4
+  against the focused-beam solutions of SEP 8 Appendix A. Not covered: off-centre focus,
+  dispersive media within a band, a Cartesian run at Appendix A's $\xi=6$.
+- **Focused SHG with walk-off** (V-N3), through `from_crystal`: to 4e-6 on the line and
+  5.7e-5 in one Cartesian case ($\xi=1$, $B=2$) against a pulsed paraxial reference that
+  includes the walk-off's coupling term, and to about 4e-3 against Boyd and Kleinman's
+  $h$, a difference dominated by that coupling term, which note 2 of SEP 8 §7 (the V-N3
+  set-up) does not list; on the line at $\xi=2.84$ and $B=0$ to 4 only. Not covered: $\sigma=0$
+  with $B<4$, other $\xi$ with walk-off on the line, walk-off along $y$, a real dispersive
+  crystal.
+- **Envelope grids against field grids** (V-P1, Part II, *Envelope grids*), in two forms.
+  On one window and lattice, with fixed steps, the spectral absorber only and no temporal
+  absorber, the two runs agree on every active bin to 2.5e-15 to 1.3e-12 of the state,
+  against budgets of 5.7e-13 to 1.1e-10 built from rounding counts, the strongest case
+  converting 2.8 % with a Kerr phase of 0.15 rad in a dispersive test crystal. Through
+  `from_crystal`, on different windows and lattices with the default absorbers under
+  both absorber schemes, the laboratory fields agree to 5.4e-11 to 7.5e-9 of the peak
+  against a sum of measured terms. Neither form tests the temporal absorber: the pulses
+  stay clear of the collars (see [above](#the-absorber-and-the-field-grids-twin)).
+- **The Kerr term's carrier groups on an envelope grid** (V-K2, V-K3): the energy
+  exchange between a wave and its third harmonic, and the doubly conjugated group on
+  the mask, against the field grid's pass and run.
+
+## Reading the output
+
+A crystal file stores the two branch amplitudes per column in the optics convention, with
+the field map the run used and a synthesis recipe ([a crystal run's
+record](../results/output.md#a-crystal-runs-record)). Its readers are
+{py:mod}`solprop.processing.crystal`'s: `branch_amplitudes`, `laboratory_field`,
+`crystal_field_map`, `rebuilt_field_map` and `crystal_statistic`, beside `grid_of`,
+`nearest_plane` and `layout`. Every other processing and plotting reader refuses a crystal
+file by name, and `solprop.capabilities.output(handler).admitted_readers` lists the ones
+that read it:
+
+```python
+from solprop.capabilities import output as statement
+from solprop.processing.crystal import crystal_statistic
+
+z, energy = crystal_statistic(output, "branch_energy")  # J/m^2 here, slow first
+print(sorted(statement(output).admitted_readers))
+```
+
+The statistics a crystal run admits, their units on each kind (J/m², J/m, J for
+energies) and their widths about the fluence centroid are in the
+[statistics catalogue](../results/statistics-catalogue.md#the-crystal-route), with
+`absorbed_energy`, `absorbed_power` and the mask shares; an envelope grid forms nine of
+them ([above](#what-is-refused-and-the-defaults)). The boundary monitor watches the
+time window's edges only: a transverse edge is refused, as the monitor reads each column's
+cycle-averaged power, which has no edge in node space. It does not run on an envelope
+grid. What a live view of a running
+crystal run reads is in [a crystal run's record](../results/output.md#a-crystal-runs-record).
+
+`absorbed_energy` and the fall in `energy` over a run are not an exact balance, on
+either backend. The account integrates the node collar and the temporal absorber only,
+with the error of its rule. Beside that, the nonlinear stages themselves change the
+energy a little: a pulse that reaches the ramp of the time window exchanges energy with
+the windowed nonlinear polarisation, at third order in the field; a tensor within
+`symmetry_tolerance` of full symmetry keeps what it has of its asymmetry, which need
+not conserve energy; and products the grids do not resolve alias. On the run where the
+difference was measured, a line with a split-step temporal absorber, its pulse launched
+onto the window's ramp and a test tensor that is deliberately not symmetric, it is
+5.8e-8 of the account
+([backend design](../../dev/backends.md#4-native-the-compiled-cpu-and-gpu-backend-a-second-distribution),
+*The account is not an energy balance of the stages*).
+
+No reader forms the real-space field $E(x, y, t)$ of a crystal file:
+`laboratory_field` returns $\mathbf E_c=F_E\,a_c$ per transverse column, and the
+record's synthesis recipe ([a crystal run's record](../results/output.md#a-crystal-runs-record))
+states how to form the field at the transverse nodes from it. The
+[tutorial](../../auto_tutorials/free_space/plot_13_crystal_shg.rst) forms fluence
+profiles that way.
+
+A crystal run resumes as other runs do, with what is particular to it in
+[resuming](../results/resuming.md): a fixed-step resume is exact, an adaptive one
+restarts the controller, the `absorbed_energy` account is carried across on either
+backend ([above](#backends)), and a different
+mask-warning level is refused. A crystal run cannot start a new run from a saved plane.
+An envelope run rebuilt from its file states its frame
+([above](#rebuilding-a-run-from-its-file)).
+
+The model, its derivations and the record of how the route was built and verified are
+[SEP 8](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0008-quadratic-crystal-optics.md).

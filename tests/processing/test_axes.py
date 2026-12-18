@@ -33,6 +33,45 @@ def test_grid_from_record_rebuilds_every_axis_exactly(kind, synthetic):
     assert rebuilt.omega0 == grid.omega0
 
 
+_ROUND_TRIP_GRIDS = {
+    # Two whose realised half-window n_t dt / 2 is an ulp from n_to dt_fine / 2, the
+    # builders' edge: an oversampled envelope grid and a field grid at ffac 7.
+    "envelope-thg-790nm": lambda: EnvelopeGrid.from_limits(
+        1e-4, 790e-9, (6.9e-7, 9.1e-7), 2.5e-13, thg=True
+    ),
+    "field-ffac7-800nm": lambda: FieldGrid.from_limits(
+        1e-4, 800e-9, (6.96e-7, 9.2e-7), 2.5e-13, ffac=7.0
+    ),
+    # And grids whose two halves agree, of each kind and collar.
+    "envelope-default": lambda: EnvelopeGrid.from_limits(
+        1e-4, 1030e-9, (5e-7, 2e-6), 1e-13
+    ),
+    "envelope-no-collar": lambda: EnvelopeGrid.from_limits(
+        1e-4, 1030e-9, (5e-7, 2e-6), 1e-13, collar_fraction=0.0
+    ),
+    "field-default": lambda: FieldGrid.from_limits(1e-4, 800e-9, (4e-7, 2e-6), 1e-13),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_ROUND_TRIP_GRIDS))
+def test_grid_from_record_returns_the_written_grid_bit_for_bit(name):
+    # Every field of the grid, the temporal collar's outer edges included, comes back
+    # equal: a rebuilt run's absorber, and so its configuration hash, depend on them.
+    grid = _ROUND_TRIP_GRIDS[name]()
+    record = GridRecord.from_grid(grid)
+    if name in ("envelope-thg-790nm", "field-ffac7-800nm"):
+        # The premise: half of n_t dt is not the written edge on these grids.
+        assert 0.5 * record.n_t * record.dt != grid.t_collar.zero_high
+    rebuilt = axes.grid_from_record(record)
+    assert type(rebuilt) is type(grid)
+    for one in dataclasses.fields(grid):
+        written, read = getattr(grid, one.name), getattr(rebuilt, one.name)
+        if isinstance(written, np.ndarray):
+            assert np.array_equal(read, written), one.name
+        else:
+            assert read == written, one.name
+
+
 @pytest.mark.parametrize("kind", ["envelope", "field"])
 def test_grid_from_record_keeps_the_spectral_collar(kind, synthetic):
     grid = synthetic.build_grid(kind)

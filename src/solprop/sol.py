@@ -28,6 +28,14 @@ import logging
 import warnings
 from typing import cast
 
+from solprop.crystal import (
+    CrystalFrame,
+    CrystalLaunch,
+    CrystalMedium,
+    CrystalOrientation,
+    CrystalThresholds,
+    crystal_phase_matching,
+)
 from solprop.driver.executors import Local, Pool, Queue, Slurm
 from solprop.driver.interface import (
     prop_capillary,
@@ -36,13 +44,25 @@ from solprop.driver.interface import (
     prop_planar,
     prop_waveguide,
 )
+from solprop.driver.routes.crystal import (
+    ConeReport,
+    cone_report,
+    cutoff_fraction_for_angle,
+)
 from solprop.driver.scan import Scan, ScanPoint, run_scan
 from solprop.driver.settings import SimulationSettings
 from solprop.driver.simulation import Simulation
 from solprop.driver.tdse import HaccPreset, hacc_basis, hacc_preset
 from solprop.driver.tdse_consistency import ConsistencyResult, check_consistency
 from solprop.exceptions import MaterialRangeWarning
-from solprop.grid import EnvelopeGrid, FieldGrid, FreeGrid, LineGrid, RadialGrid
+from solprop.grid import (
+    EnvelopeGrid,
+    FieldGrid,
+    FreeGrid,
+    LineGrid,
+    PlaneWaveGrid,
+    RadialGrid,
+)
 from solprop.log import PACKAGE_LOGGER, configure_logging
 from solprop.modes import (
     IndexTable,
@@ -150,6 +170,7 @@ from solprop.processing import (
     arrival_time,
     band_coherence,
     bandpass,
+    branch_amplitudes,
     channel_amplitudes,
     channel_labels,
     coherence_time,
@@ -159,6 +180,8 @@ from solprop.processing import (
     compress_prisms,
     compress_taylor,
     coordinate_intensity,
+    crystal_field_map,
+    crystal_statistic,
     electric_field,
     energy,
     example_output,
@@ -183,6 +206,7 @@ from solprop.processing import (
     half_max_range,
     instantaneous_flux,
     intensity_autocorrelation,
+    laboratory_field,
     magnetic_field,
     mode_amplitudes,
     moment,
@@ -196,7 +220,9 @@ from solprop.processing import (
     radial_intensity,
     radial_spectrum,
     real_field_oversampling,
+    rebuilt_field_map,
     reconstructed_flux,
+    requested_frame_wavelength,
     spatial_grid_of,
     specres,
     spectral_bands,
@@ -224,7 +250,7 @@ from solprop.pulses import (
     TimeDataPulse,
 )
 from solprop.stats import StatsSpec
-from solprop.stepper import Multistep, RungeKutta
+from solprop.stepper import Multistep, PIController, RungeKutta, band_weights
 from solprop.tools import (
     RDW,
     ZDW,
@@ -273,8 +299,14 @@ __all__ = [
     "Chain",
     "ChirpedMirror",
     "Compression",
+    "ConeReport",
     "ConsistencyResult",
     "Constant",
+    "CrystalFrame",
+    "CrystalLaunch",
+    "CrystalMedium",
+    "CrystalOrientation",
+    "CrystalThresholds",
     "CustomPulse",
     "DampedOscillator",
     "DataPulse",
@@ -307,11 +339,13 @@ __all__ = [
     "Multistep",
     "NonlinearPhase",
     "OptmatRate",
+    "PIController",
     "Passband",
     "PathVariation",
     "PiecewiseLinear",
     "PlanarGrid",
     "PlanarPulse",
+    "PlaneWaveGrid",
     "PlasmaResponse",
     "Pool",
     "PressureGradient",
@@ -361,6 +395,7 @@ __all__ = [
     "apply_transfer",
     "arrival_time",
     "band_coherence",
+    "band_weights",
     "bandpass",
     "barium_fluoride",
     "beam_params",
@@ -369,6 +404,7 @@ __all__ = [
     "beta1",
     "beta2",
     "bk7",
+    "branch_amplitudes",
     "brewster_angle",
     "brewster_apex",
     "calcium_fluoride",
@@ -384,8 +420,13 @@ __all__ = [
     "compress_mirrors",
     "compress_prisms",
     "compress_taylor",
+    "cone_report",
     "configure_logging",
     "coordinate_intensity",
+    "crystal_field_map",
+    "crystal_phase_matching",
+    "crystal_statistic",
+    "cutoff_fraction_for_angle",
     "db_per_m",
     "density",
     "dispersion_length",
@@ -425,6 +466,7 @@ __all__ = [
     "instantaneous_flux",
     "intensity_autocorrelation",
     "intensity_to_field",
+    "laboratory_field",
     "lambda_rdw",
     "lambda_rdw_all",
     "littrow_angle",
@@ -466,8 +508,10 @@ __all__ = [
     "radial_spectrum",
     "radius_zdw",
     "real_field_oversampling",
+    "rebuilt_field_map",
     "reconstructed_flux",
     "refractive_index",
+    "requested_frame_wavelength",
     "run_scan",
     "sapphire",
     "self_focusing_power",

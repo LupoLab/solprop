@@ -161,9 +161,14 @@ def test_a_lock_failure_naming_another_writer_is_no_live_writer(tmp_path, monkey
     assert not resumable_module._writer_alive(directory / "file.h5")
 
 
-@pytest.mark.parametrize("declared", [1, 2], ids=["0.1.0", "0.2.0"])
-def test_a_file_of_another_schema_is_named(tmp_path, declared):
-    # A file 0.1.0 or 0.2.0 wrote is not resumed, and the answer names its release.
+@pytest.mark.parametrize(
+    ("declared", "release"),
+    [(1, "0.1"), (2, "0.2"), (3, "0.3 or 0.4")],
+    ids=["0.1.0", "0.2.0", "0.3.0 or 0.4.0"],
+)
+def test_a_file_of_another_schema_is_named(tmp_path, declared, release):
+    # A file 0.1.0, 0.2.0, 0.3.0 or 0.4.0 wrote is not resumed, and the answer names
+    # its release.
     path = tmp_path / "old.h5"
     _stopped(path)
     with h5py.File(path, "r+") as file:
@@ -171,9 +176,9 @@ def test_a_file_of_another_schema_is_named(tmp_path, declared):
     answer = resumability(path)
     assert not answer.resumable
     assert answer.reason == (
-        f"the file is of output schema {declared}, and this solprop reads 3 only; "
-        f"output schema {declared} is solprop 0.{declared}.x's: read it with that "
-        "release"
+        f"the file is of output schema {declared}, and this solprop reads 4 only; "
+        f"output schema {declared} was written by solprop {release}: read it with "
+        "that release"
     )
 
 

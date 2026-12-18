@@ -869,7 +869,11 @@ void GeneralWorkspace::finish(const double dz) {
   if (problem_.stepper.low_storage) {
     // The march accepted the step in place (solprop SEP 24 section 6.2): the
     // boundary treatments act on the state itself, and the stash a response pass
-    // left is the last evaluation's, at a predicted field, not this one's.
+    // left is the last evaluation's, at a predicted field, not this one's. The
+    // crystal's account takes the step's end powers first, as the Runge-Kutta finish's
+    // below.
+    if (crystal_account_)
+      crystal_account_end(dz, current_);
     if (problem_.absorber.split_step)
       split_step(dz, current_);
     else
@@ -878,6 +882,10 @@ void GeneralWorkspace::finish(const double dz) {
     execution_space_.fence("solprop_native accepted-step boundary");
     return;
   }
+  // The crystal route's absorbed-energy account (ledger_crystal.inc): the step's end
+  // powers, of the state being finished before its mask and its split.
+  if (crystal_account_)
+    crystal_account_end(dz, advanced_);
   if (problem_.absorber.split_step)
     split_step(dz, advanced_);
   else

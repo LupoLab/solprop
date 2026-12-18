@@ -1,0 +1,1 @@
+Add `kerr_cross_phase_rate` to `solprop.crystal`: the phase rate of a weak wave under a strong one of another frequency through the isotropic Kerr term, `w chi3 |a_p|^2 [|e_p|^2 |e|^2 + 2 (e_p . e)^2] / (4 c)` for the two waves' equal-flux branch fields, twice the self-phase rate for one field and a third of the parallel value for orthogonal fields (SEP 8).

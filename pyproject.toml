@@ -326,9 +326,10 @@ exclude = ['\.__init__$', '^test_', '(^|\.)_[^_]']
 # Reference PDFs contain compressed binary streams, not spelling-checkable text.
 skip = "uv.lock,*.json,*.csv,*.h5,*.pdf,*.map,*.js,*.css,*/_build/*,*/auto_tutorials/*,*/introduction/lessons/*,*/auto_examples/*,*/generated/*,*/.venv/*,*/.git/*,*.inv,*/_inventories/*,./build/*,./native/build/*,./native/dist*"
 quiet-level = 3
-# "commun" is the standard abbreviation of Optics Communications in a citation; "RIN" is
-# relative intensity noise; "Hart" is a surname (McKenna and van der Hart).
-ignore-words-list = "te,nd,ket,dout,ans,eto,towin,pto,ther,commun,rin,hart"
+# "commun" is the standard abbreviation of Optics Communications in a citation, as
+# "mater" is of Optical Materials Express; "RIN" is relative intensity noise; "Hart" is a
+# surname (McKenna and van der Hart).
+ignore-words-list = "te,nd,ket,dout,ans,eto,towin,pto,ther,commun,mater,rin,hart"
 
 # --------------------------------------------------------------------------- task runner
 # A task runs in the environment poe itself runs in. Poe's default, on a uv project, starts
