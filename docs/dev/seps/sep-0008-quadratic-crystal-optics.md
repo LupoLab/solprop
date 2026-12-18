@@ -50,11 +50,11 @@ native device builds once qualified on a device (§6.9); native runs field grids
 of the device builds CUDA is qualified and HIP compile-checked only. In the code it needs
 a new route variant. On the line and Cartesian geometries it also needs a linear
 operator that holds a separate phase factor for each branch at each grid sample (a dense
-operator, §6.4), which they do not carry today. Success is judged against analytic mixing limits, an independent
-coupled-wave solution, checks of the branches against Maxwell's equations, conservation
-laws, and parity between field and envelope grids and between the two backends. Optical
-parametric generation (OPG) from vacuum, interfaces, dispersive χ⁽²⁾, domain reversal and
-loss are left to later proposals (§2.4).
+operator, §6.4), which they do not carry today. Success is judged against analytic
+mixing limits, an independent coupled-wave solution, checks of the branches against
+Maxwell's equations, conservation laws, and parity between field and envelope grids and
+between the two backends. Optical parametric generation (OPG) from vacuum, interfaces,
+dispersive χ⁽²⁾, domain reversal and loss are left to later proposals (§2.4).
 
 ### 2. Motivation and scope
 
@@ -3035,8 +3035,9 @@ carries no noise, and a noise model is refused by name (§5.5).
 describe a crystal (§6.5, §9).
 
 **Q8 — Table storage; Phase 3. Resolved.** How are the tables stored for large Cartesian
-runs? The proposal is dense real tables for the sizes that the memory ledger admits. Phases 1 and 2
-use them as they are. In Phase 3 there are three options for large Cartesian runs:
+runs? The proposal is dense real tables for the sizes that the memory ledger admits.
+Phases 1 and 2 use them as they are. In Phase 3 there are three options for large
+Cartesian runs:
 
 - compression of the tables;
 - tiled recomputation of the tables;
@@ -3063,8 +3064,9 @@ case of 64 × 64 nodes under a Runge–Kutta pair, at the automatic node chunk (
 Phase 3).
 
 **Q9 — Weak-band error control; Phase 1. Resolved for this proposal.** Is the global
-norm, or the provisional weighted norm, adequate for small conversion and for the mismatched products (§6.8)? Phase 1
-measures the weak-band error (§7). A broader controller change needs its own agreement.
+norm, or the provisional weighted norm, adequate for small conversion and for the
+mismatched products (§6.8)? Phase 1 measures the weak-band error (§7). A broader
+controller change needs its own agreement.
 
 Measured in Phase 1: the controller holds the error of the whole state over the active
 bins within rtol, and a band that holds a share $r$ of the norm only to about rtol$/r$
@@ -3979,17 +3981,17 @@ decides whether a root is real, are internal constants and are not listed here.
   `numpy_ref`, which its memory ledger does not count (§6.8). Part II records the
   evidence. Drafted by Claude (Fable 5.2), an AI.
 - 2026-12-18: Part I brought into line with the code of Phases 0 to 3 before its
-  acceptance merges, with no change of design. Q1, Q2, Q5 and Q6 and the decisions taken
-  forward for the build (§5, §5.6, §6.4 item 7, §6.6, §6.7, §6.8, §9, §11 and the three
-  Phase 3 decisions) are resolved as built, by the decision of Chris Brahms, the
+  acceptance merges, with no change of design. Q1, Q2, Q5 and Q6 and the decisions
+  taken forward for the build (§5, §5.6, §6.4 item 7, §6.6, §6.7, §6.8, §9, §11 and the
+  three Phase 3 decisions) are resolved as built, by the decision of Chris Brahms, the
   contributor revising this SEP and a maintainer, of 2026-12-18; Q8 and Q4's Phase 1
   part are resolved as built; Q4's $r^3$ case and Q9's broader controller change are
   deferred beyond this proposal to issues; Q3 stays with its phase (§12). §7's V-N5 to
   V-N8 describe the tests as built, and §7 and §11 give the phases that built every
   test. §5.6's mask diagnostic agrees with Appendix E. Phase 3's proposed corrections
-  are applied, checked against the code: §6.4 item 3 and C4, the device-build sentences
-  of §1, §2.3, §6.9, §7 note 2 and §11, and §6.8, §6.9, §6.10 and §11 Phase 1. Drafted
-  by Claude (Opus 5.5), an AI.
+  are applied, checked against the code: §6.4 item 3 and C4, the device-build
+  sentences of §1, §2.3, §6.9, §7 note 2 and §11, and §6.8, §6.9, §6.10 and §11
+  Phase 1. Drafted by Claude (Opus 5.5), an AI.
 
 ### AI review — 2026-12-01
 
