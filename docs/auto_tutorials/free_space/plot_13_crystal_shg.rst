@@ -361,18 +361,19 @@ pump does not move.
 
 
 
-.. GENERATED FROM PYTHON SOURCE LINES 204-209
+.. GENERATED FROM PYTHON SOURCE LINES 204-210
 
 Related reading
 ---------------
 :doc:`/guide/free-space/crystals` states the route's inputs, its thresholds (none
 has a default) and its limits; :doc:`/guide/results/output` describes the crystal
-file and its readers.
+file and its readers. The model and its derivations are
+`SEP 8 <https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0008-quadratic-crystal-optics.md>`_.
 
 
 .. rst-class:: sphx-glr-timing
 
-   **Total running time of the script:** (0 minutes 7.894 seconds)
+   **Total running time of the script:** (0 minutes 7.387 seconds)
 
 
 .. _sphx_glr_download_auto_tutorials_free_space_plot_13_crystal_shg.py:

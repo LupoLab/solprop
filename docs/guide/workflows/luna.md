@@ -355,7 +355,7 @@ error.
 ## χ⁽²⁾ crystals
 
 solprop's crystal route ([χ⁽²⁾ crystals](../free-space/crystals.md)) differs by design
-from Luna.jl's crystal propagation, as [SEP 8](../../dev/seps/sep-0008-quadratic-crystal-optics.md)
+from Luna.jl's crystal propagation, as [SEP 8](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0008-quadratic-crystal-optics.md)
 §9 records. In what is built now:
 
 - the field has three components, the longitudinal $E_z$ included, and the nonlinear

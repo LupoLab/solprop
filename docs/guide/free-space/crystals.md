@@ -11,7 +11,7 @@ settings choose by default, and the reference backend, `numpy_ref`, runs everyth
 page describes ([Backends](#backends)). A medium may add an isotropic,
 instantaneous Kerr term beside the tensor ([below](#the-kerr-term)). The model and its
 derivations are
-[SEP 8](../../dev/seps/sep-0008-quadratic-crystal-optics.md); this page states how to set
+[SEP 8](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0008-quadratic-crystal-optics.md); this page states how to set
 up a run, what the run reports, and the limits of the model as built. The
 [type I SHG tutorial](../../auto_tutorials/free_space/plot_13_crystal_shg.rst) runs a
 complete case on a line and compares the harmonic's walk-off with its closed form, and
@@ -301,7 +301,9 @@ at 1030 nm, and 8 fs SHG in BBO at 800 nm. None of the readings below is a recom
 value. The values marked *rule output* are what a rule chosen for these measurements
 gives on these cases, not proposals: SEP 8's Appendix E lists the thresholds without a
 rule, and the rule and its factor of 2 are choices the SEP's record states. The detail
-is in {ref}`the SEP's measurements <sep-0008-measurements>`.
+is in the SEP's
+[measurements](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0008-quadratic-crystal-optics.md#measurements)
+(its Phase 1 report).
 
 | threshold | what was measured, on what | status |
 |---|---|---|
@@ -1385,3 +1387,6 @@ backend ([above](#backends)), and a different
 mask-warning level is refused. A crystal run cannot start a new run from a saved plane.
 An envelope run rebuilt from its file states its frame
 ([above](#rebuilding-a-run-from-its-file)).
+
+The model, its derivations and the record of how the route was built and verified are
+[SEP 8](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0008-quadratic-crystal-optics.md).

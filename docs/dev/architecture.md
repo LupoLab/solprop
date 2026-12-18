@@ -580,7 +580,7 @@ spatial geometry, the collars' step limits), `translate/walls.py` the coupled fl
 capillary's mode set (the coherent wall and the taper coupling), and
 `translate/validation.py` what assembly refuses and warns about beyond the contract's own
 checks; the `solprop.translate` package docstring maps the rest. The crystal route
-([SEP 8](seps/sep-0008-quadratic-crystal-optics.md)) has its own entry point,
+([SEP 8](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0008-quadratic-crystal-optics.md)) has its own entry point,
 `assemble_crystal` (`translate/crystal_assembly.py`), which reuses `assemble`'s pieces
 (the masks, the compiled responses, the step limits and the validation) rather than the
 function, which is built around scalar media. What the layer computes, once per

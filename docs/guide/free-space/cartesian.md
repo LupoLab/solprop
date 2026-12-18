@@ -181,7 +181,7 @@ It is a proxy, and it says less than a measurement would:
 - A box of fixed $\kappa$ is not a fixed angle, since the angle goes as $c\kappa/\omega$. So it says
   nothing about the populated angle against the margin of the scalar forward model.
 - It is the cubic limit. A quadratic product has the limit above, with `fraction=2/3`, and
-  [SEP 8](../../dev/seps/sep-0008-quadratic-crystal-optics.md) owns padding and projection for such
+  [SEP 8](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0008-quadratic-crystal-optics.md) owns padding and projection for such
   products, which this chapter does not provide.
 - Plasma and ionisation sources are not polynomial in the field, so no box bounds them, and only
   refinement judges their grid, as above. A reading near 0 does not clear them.

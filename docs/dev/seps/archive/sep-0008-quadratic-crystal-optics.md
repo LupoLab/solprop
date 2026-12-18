@@ -6,7 +6,7 @@
 | **Title** | Second-order nonlinearity and birefringent crystal optics |
 | **Author** | John Travers |
 | **Drafting agent** | GPT-6 Astra; GPT-6 (2026-10-22 coordination with SEP 31; 2026-10-23 split to SEP 34); Opus 5.5 (2026-12-01 narrowed to the core route); Fable 5.2 (2026-12-09 focused-beam verification case); Fable 5.2 (2026-12-10 restructure of Part I for readability); Opus 5.5 (2026-12-11 Phase 0 findings applied to Part I); Opus 5.5 (2026-12-11 decisions for the Phase 1 build recorded in Part I) |
-| **Status** | In progress |
+| **Status** | Final |
 | **Review status** | Reviewed |
 | **Reviewers** | Fable 5.2 (AI); GPT-6 (AI); Chris Brahms (human) |
 | **Type** | Feature |
@@ -15,8 +15,8 @@
 | **Requires** | SEP 3 (optmat materials and identities) |
 | **Supersedes** | — |
 | **Superseded-by** | — |
-| **Implementation** | Chris Brahms with Opus 5.5 and Fable 5.2 (AI), on `feature/sep-0008-quadratic-crystal-optics`, pull request [#1014](https://github.com/LupoLab/solprop/pull/1014); Phases 0 to 2 and the five parts of Phase 3 (native on field grids: the stage, the absorbers, the statistics with the monitor and the account, the remaining statistics with the default run and the memory check, and the low-storage march, the weighted controller, a resumed start and the CUDA device build, qualified on one NVIDIA A40; a HIP build is compile-checked only and refuses the route) reported in Part II; the three timings Phase 3 left waiting for an exclusive node were taken in Phase 4 (closure), which is under way, and are recorded in Part II (2026-12-17): the comparison that decides the vectorised propagators, on an exclusive node, declined them, and the CPU benchmark rows and the sweep of the node chunk were taken on a shared node; other items its report lists remain outstanding |
-| **Manual pages** | — |
+| **Implementation** | Chris Brahms with Opus 5.5 and Fable 5.2 (AI), on `feature/sep-0008-quadratic-crystal-optics`, pull request [#1014](https://github.com/LupoLab/solprop/pull/1014); complete 2026-12-18. Phases 0 to 2, the five parts of Phase 3 (native on field grids: the stage, the absorbers, the statistics with the monitor and the account, the remaining statistics with the default run and the memory check, and the low-storage march, the weighted controller, a resumed start and the CUDA device build, qualified on one NVIDIA A40; a HIP build is compile-checked only and refuses the route) and Phase 4 (closure: the gallery worked example, the Luna differences and the remaining manual updates, the memory check's remaining terms, the timings Phase 3 left for an exclusive node, and the open questions moved to issues) are reported in Part II. Native runs field grids only; an envelope grid on native is [#1053](https://github.com/LupoLab/solprop/issues/1053). Left over: the issues named in the Phase 4 report's *Limitations*, *Open questions* and *Handoff* |
+| **Manual pages** | [χ⁽²⁾ crystals](../../../guide/free-space/crystals.md), the page this SEP produced, with the tutorial `plot_13_crystal_shg` (type I SHG with walk-off) and the gallery example `plot_00_noncollinear_opa` (a noncollinear parametric amplifier); the route's parts of [Free-space propagation](../../../guide/free-space/index.md), [Cartesian free-space propagation](../../../guide/free-space/cartesian.md), [Grids and Fourier conventions](../../../guide/setup/grids.md), [Polarisation and azimuthal modes](../../../guide/setup/polarisation.md), [Materials](../../../guide/media/materials.md), [Nonlinear responses](../../../guide/media/nonlinear.md), [Choosing a stepper](../../../guide/numerics/choosing-a-stepper.md), [Choosing a backend](../../../guide/performance/backends.md), [Output](../../../guide/results/output.md#a-crystal-runs-record), [Plane statistics](../../../guide/results/statistics.md), [Statistics catalogue](../../../guide/results/statistics-catalogue.md#the-crystal-route), [Provenance](../../../guide/results/provenance.md), [Resuming](../../../guide/results/resuming.md), [Interactive use](../../../guide/workflows/interactive.md) and [Differences from Luna](../../../guide/workflows/luna.md); developer pages [Architecture](../../architecture.md), [Kernel contract](../../kernel-contract.md), [Conventions](../../conventions.md), [Backends](../../backends.md) and [Benchmarks](../../benchmarks.md) |
 
 ## Part I — Proposal
 
@@ -145,9 +145,9 @@ propagation, terahertz generation and optical rectification.
 #### 3.1 Terms used in this proposal
 
 The terms below are solprop's own and are needed from here on. Each is defined in the
-design pages named in brackets: [architecture.md](../architecture.md),
-[kernel-contract.md](../kernel-contract.md), [conventions.md](../conventions.md) and
-[decisions.md](../decisions.md). Terms that are first needed in §5 or later are in the
+design pages named in brackets: [architecture.md](../../architecture.md),
+[kernel-contract.md](../../kernel-contract.md), [conventions.md](../../conventions.md) and
+[decisions.md](../../decisions.md). Terms that are first needed in §5 or later are in the
 glossary of Appendix B.1. The mathematical symbols are in Appendix D.
 
 | Term | Meaning |
@@ -236,7 +236,7 @@ Kerr products and Appendix D the notation.
 
 #### 4.0 Conventions and notation
 
-All equations use the optics convention of [conventions §2](../conventions.md): spectra
+All equations use the optics convention of [conventions §2](../../conventions.md): spectra
 are $\widetilde E(\omega)=\int E(t)e^{+i\omega t}\,dt$ and plane waves are
 $e^{i(\mathbf k\cdot\mathbf r-\omega t)}$. The kernel uses the opposite sign convention
 internally. It is reached through the named boundary conversions of conventions §2, which
@@ -2237,7 +2237,7 @@ at $2K-2k_{\max}$. It folds back into the band when $2K-2k_{\max}\ge-K$, so the 
 stay out of the band when $K<2k_{\max}/3$ on each axis: the two-thirds rule. For the cubic
 Kerr product (Phase 2) the corresponding limit is $k_{\max}/2$, the one-half rule that
 the Cartesian chapter of the manual already states
-([Reading the risk of aliasing](../../guide/free-space/cartesian.md#reading-the-risk-of-aliasing)).
+([Reading the risk of aliasing](../../../guide/free-space/cartesian.md#reading-the-risk-of-aliasing)).
 The limit is strict: the box includes its edge, and at exactly one half an even axis's
 edge column folds onto the opposite edge, inside the box. The rule applies on every kind,
 the plane wave included, where the margin is a stated threshold. It bounds the launch and
@@ -2696,7 +2696,7 @@ examples of the manual.
   pages; `architecture.md`; `conventions.md` (the branch meaning of `n_pol` and the
   equal-flux internal amplitude on this route); and `kernel-contract.md` (§9).
 - **Luna.** Differences from Luna.jl's crystal propagation go on
-  [Differences from Luna](../../guide/workflows/luna.md).
+  [Differences from Luna](../../../guide/workflows/luna.md).
 
 Each manual page ends with a link to this SEP when the SEP is Final.
 
@@ -3499,7 +3499,7 @@ $\xi$ ($-2.575/(k_1w_0)^2$ at $\xi=1$ on the line) is measured, not derived.
 
 These are solprop's terms that are first needed in §5 or later. The terms needed from the
 start are in §3.1. The design pages named are those of §3.1, with
-[backends.md](../backends.md) and [stepper.md](../stepper.md).
+[backends.md](../../backends.md) and [stepper.md](../../stepper.md).
 
 *Layers and the contract*
 
@@ -15412,6 +15412,36 @@ No decision of this phase is of the architectural weight that needs an ADR.
   it is recorded here; its result at the head is recorded with the commit that sets
   Final (*Handoff*). The size workflow's growth job fails by design of its budget:
   "src/solprop grew by 24682 lines (budget 1500, merge base 8de4f838)" (*Cost*).
+- *2026-12-18, with the commit that sets Final.* **CI on 364fd9fd**, the last commit
+  before it, whose code is 677c75e6's (the commits between change this file alone); the
+  commit that sets Final changes documents and release notes only. Read with
+  `gh pr checks 1014` at 15:28 UTC: 63 checks passed, 3 were skipped by their workflows'
+  conditions (`cpu-floor`, `docs-tests`, `qualify-published`), 1 failed and 1 was
+  pending.
+  - Passed: the build of the wheels on the five platforms (linux-aarch64, linux-x86_64,
+    macos-arm64, windows-amd64, windows-arm64) and the native wheels on four; `static`;
+    the three native quality jobs (lint and tests, sanitizers, clang-tidy); the three
+    device compilations (CUDA 12.8 for Ampere and Hopper, HIP on ROCm 7.2); `no-native`;
+    the test lanes on linux-aarch64, linux-x86_64, linux-x86_64-v2, macos-arm64 (whole
+    and in three shards), windows-amd64 (in three shards), windows-amd64-v2 and
+    windows-arm64 (whole and in three shards); the three lowest-dependency shards; the
+    two slow lanes (macos-arm64, ubuntu-24.04); the six coverage shards, the coverage
+    report and Codecov's patch check; `tier-budget`; `docs`; the three front-end lanes;
+    the three minimum-install lanes; the Python 3.15 lanes on five platforms and their
+    tests; `solprop-dist`; `changes` and `ci-passed`.
+  - The Read the Docs build of the pull request passed. Its build at 677c75e6 was
+    reported to GitHub as failed; Read the Docs records it as cancelled after 303 s,
+    with no error; why it was cancelled was not found.
+  - Failed: `growth`, the size check, because `src/solprop` grew far past its budget
+    (*Cost*); whether that growth is accepted is the maintainers' question (Q80).
+  - Pending when this was written: `test (windows-amd64)`, the whole-platform test lane.
+  - At 677c75e6, one earlier run had one failure, in `test (windows-arm64, 2/3)`:
+    `tests/output/test_callback.py::test_a_reducing_run_keeps_no_more_alive_as_it_goes[numpy_ref]`
+    measured 297 482 B against its bound of 294 912 B; the growth was allocated in the
+    package's registry of held arrays, `_ownership._HELD`, a weak-value dictionary, when
+    `hold()` added an entry. The same lane passed at 364fd9fd. The test and
+    `solprop._ownership` are `main`'s and unchanged on this branch. It is taken as
+    intermittent; no issue has been filed for it yet.
 - **On the development machine** (arm64 macOS, a CPU build): after the merge,
   `tests/test_seps.py` and the documentation build with no warning; after 677c75e6, the
   route's native tests (`tests/backends/test_native_crystal_*.py`, 894 passed) and the
@@ -15741,8 +15771,10 @@ built page turned into a link to its file on GitHub, and the relative links into
 the archived SEPs; a closing link to the SEP at the end of the manual page and of the
 tutorial (the gallery example has one); a release-note fragment citing the SEP, into
 which the route's fragments that describe changes to it, which no release has carried,
-are folded; and CI's result at the head, with each lane's outcome, recorded with it
-(*Verification*). #118 closes when the pull request merges.
+are folded; and CI's result at the head, with each lane's outcome, and the outcome of
+the pull request's Read the Docs build, recorded with it (*Verification*). #118 closes
+when the pull request merges. *2026-12-18:* done by the commit that sets Final; CI's
+result and the Read the Docs build are under *Verification*.
 
 **Known and left, with no issue.** Each was found and recorded and is not moved to an
 issue.
@@ -16255,6 +16287,12 @@ table above and of *Limitations*.
   notes, the open questions numbered through the SEP with their issues or decisions,
   the cost against §6.10 and the hand-off. Part I is unchanged. Drafted by Claude
   (Opus 5.5), an AI.
+- 2026-12-18: Final. Implementation and Manual pages filled in; CI's result at the head
+  recorded in the Phase 4 report; the file moved to the archive with its index row,
+  and the links to it from the manual, the design pages and the archived SEPs follow
+  it. In Part I only the targets of its relative links to other files changed, one
+  level deeper for the move; its text is unchanged. Recorded by Claude (Opus 5.5), an
+  AI.
 
 ### AI review — 2026-12-01
 

@@ -28,7 +28,6 @@ Proposals that are active, in draft, accepted, in progress or deferred.
 | [2](sep-0002-two-photon-absorption.md) | Two-photon absorption | Draft | Feature |
 | [5](sep-0005-solid-ionisation.md) | Solid ionisation and bulk filamentation | Draft | Feature |
 | [7](sep-0007-laser-gain-dynamics.md) | Laser gain dynamics in solid-core fibres | Draft | Feature |
-| [8](sep-0008-quadratic-crystal-optics.md) | Second-order nonlinearity and birefringent crystal optics | In progress | Feature |
 | [9](sep-0009-propagation-statistics.md) | Broadband beam measurements and propagation statistics | Draft | Feature |
 | [10](sep-0010-low-rank-raman.md) | Low-rank Raman kernels along density paths | Draft | Feature |
 | [11](sep-0011-finite-density-gas-index.md) | Finite-density gas index and mixture optics | Draft | Change |
@@ -48,6 +47,7 @@ links the SEP's file on GitHub.
 | [3](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0003-optmat-materials.md) | Materials, Raman responses and ionisation rates from optmat | Final | Change |
 | [4](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0004-execution-autotuning.md) | Bounded execution autotuning | Superseded | Feature |
 | [6](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0006-dispersive-nonlinearity.md) | Frequency-dependent electronic third-order response | Final | Feature |
+| [8](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0008-quadratic-crystal-optics.md) | Second-order nonlinearity and birefringent crystal optics | Final | Feature |
 | [12](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0012-tdse-nonlinear-response.md) | TDSE-driven nonlinear response for gas-filled capillaries | Final | Feature |
 | [13](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0013-expensive-response-steppers.md) | Low-call integration for expensive nonlinear responses | Final | Feature |
 | [14](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0014-stepper-efficiency.md) | Step efficiency across routes: limits, collars, tables and dense output | Final | Change |
@@ -100,7 +100,6 @@ sep-0001-raman-response
 sep-0002-two-photon-absorption
 sep-0005-solid-ionisation
 sep-0007-laser-gain-dynamics
-sep-0008-quadratic-crystal-optics
 sep-0009-propagation-statistics
 sep-0010-low-rank-raman
 sep-0011-finite-density-gas-index

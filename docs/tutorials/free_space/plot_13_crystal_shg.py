@@ -205,4 +205,5 @@ figure.tight_layout()
 # ---------------
 # :doc:`/guide/free-space/crystals` states the route's inputs, its thresholds (none
 # has a default) and its limits; :doc:`/guide/results/output` describes the crystal
-# file and its readers.
+# file and its readers. The model and its derivations are
+# `SEP 8 <https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0008-quadratic-crystal-optics.md>`_.
