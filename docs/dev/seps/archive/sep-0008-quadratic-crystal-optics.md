@@ -15416,9 +15416,10 @@ No decision of this phase is of the architectural weight that needs an ADR.
   before it, whose code is 677c75e6's (the commits between change this file alone); the
   commit that sets Final changes documents and release notes only. Read with
   `gh pr checks 1014` at 15:28 UTC and once more after the last lane finished at
-  15:37 UTC: every lane passed except `growth`; 64 checks passed, 3 were skipped by
-  their workflows' conditions (`cpu-floor`, `docs-tests`, `qualify-published`) and 1
-  failed.
+  15:37 UTC: every lane passed except `growth`; 64 checks passed, 8 were skipped by
+  their workflows' conditions (`cpu-floor`, `docs-tests`, `qualify-published`,
+  `publish`, `publish-gui`, `publish-native`, `published-install`,
+  `published-install-gui`) and 1 failed.
   - Passed: the build of the wheels on the five platforms (linux-aarch64, linux-x86_64,
     macos-arm64, windows-amd64, windows-arm64) and the native wheels on four; `static`;
     the three native quality jobs (lint and tests, sanitizers, clang-tidy); the three

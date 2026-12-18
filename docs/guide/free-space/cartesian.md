@@ -181,9 +181,9 @@ It is a proxy, and it says less than a measurement would:
 - A box of fixed $\kappa$ is not a fixed angle, since the angle goes as $c\kappa/\omega$. So it says
   nothing about the populated angle against the margin of the scalar forward model.
 - It is the cubic limit. A quadratic product has the limit above, with `fraction=2/3`. The
-  χ⁽²⁾ crystal route does not pad its transverse products: it holds its launch inside that
-  margin and reports the share of energy beyond it
-  ([margins instead of padding](crystals.md#margins-instead-of-padding)).
+  χ⁽²⁾ crystal route does not pad its transverse products: it holds its launch inside a
+  stated margin of at most that fraction (below one half with a Kerr term) and reports the
+  share of energy beyond it ([margins instead of padding](crystals.md#margins-instead-of-padding)).
 - Plasma and ionisation sources are not polynomial in the field, so no box bounds them, and only
   refinement judges their grid, as above. A reading near 0 does not clear them.
 
