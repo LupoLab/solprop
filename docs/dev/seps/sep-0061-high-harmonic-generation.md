@@ -326,18 +326,23 @@ state today.
   perturbative orders of the same discrete propagation, the norm that has left, and,
   for the SAE solver, the dipole acceleration. The lattice is the run's fine time
   grid, refined by a power of two; a shorter atomic step subdivides the integration
-  and returns no more samples. The response returns no population against time:
-  the norm that has left is a monitor of each row, and its history is in the
-  provider's full record only.
+  and returns no more samples. The response also returns, against time, the norm
+  that has left the simulation volume. That norm lags the ionisation by the time an
+  electron takes to reach the boundary; no norm at a smaller radius and no
+  population of the bound states is returned.
 - **Harmonics.** The SAE solver has a documented single-atom harmonic analysis, with
   the acceleration form recommended, and recorded convergence of the complex
   harmonic spectrum for helium at 800 nm: about $10^{-3}$ at $3\times10^{14}$ W/cm²
   on its finer preset and $8\times10^{-3}$ at $10^{15}$ W/cm² on its strong-field
   preset, with the angular-momentum limit growing with the peak vector potential.
   Nothing is recorded beyond 800 nm, for neon or argon at production accuracy, or for
-  the harmonic content of the haCC and argon models, which are qualified below the
-  ionisation threshold only. No harmonic spectrum has been compared with another
-  code's or with experiment.
+  the harmonic content of the haCC and argon models: their presets are qualified for
+  the current as a whole and a driver whose spectrum lies below the ionisation
+  threshold, and nothing of them is recorded above about 14 eV. A p shell is run as
+  one row for each magnetic sublevel and the signals are added with their weights,
+  so that complex spectra add. The argon potential is that of [33], for which
+  published calculations give a Cooper minimum near 42 eV [29]. No harmonic spectrum
+  has been compared with another code's or with experiment.
 - **Ionisation.** The yield of SAE helium is 35 to 41 % below a two-electron
   reference at 800 nm between $4\times10^{14}$ and $1.4\times10^{15}$ W/cm²; the
   haCC models are within 2 % (five ionic states) and 5 % (one).
@@ -1057,8 +1062,10 @@ order, and V34 asserts the order. The factors $\mathcal A$ and $W$ are one in th
 **The model dipole** is the hydrogen-like $d(k)=i\,\hat d(k)$,
 $\hat d(k)=2^{7/2}(2I_p)^{5/4}\,k/[\pi\,(k^2+2I_p)^3]$, the 1s state against a plane
 wave in the phase convention of [11], for every gas. $\hat d$ is real and odd. The
-other convention for the plane wave gives $d=-i\,\hat d$, and nothing below depends
-on the choice: (7) holds the product $d^*(k_r)\,d(k_b)$. The dipole fixes the shape
+other convention for the plane wave gives $d=-i\,\hat d$. Neither (7) nor (13)
+depends on the choice, since both hold the product $d^*(k_r)\,d(k_b)$; the
+recombination factor below does, and is formed in one convention. The dipole fixes
+the shape
 of the wave packet that returns. Its dependence on photon energy is replaced by
 the recombination factor below.
 
@@ -1136,22 +1143,37 @@ The second is experimental until it has been compared with the TDSE over the ran
 of §2.1 (V11, V35, Q5), and the first is the default until then.
 
 **Recombination.** The spectrum of either form is multiplied by
-$Q(\omega)=D_\mathrm{rec}(\omega)/d^*(k_\omega)$, $k_\omega=\sqrt{2(\omega-I_p)}$:
-the ratio of the atom's recombination amplitude to the model's. This is the
+$Q(\omega)=D_\mathrm{rec}(\omega)/D_\mathrm{pw}(\omega)$,
+$k_\omega=\sqrt{2(\omega-I_p)}$: the ratio of the atom's recombination amplitude to
+the model's. This is the
 quantitative rescattering factorisation [29], [14]; [30] derives a factorisation of
 the same kind analytically for the harmonics near the cut-off. It restores the
 Cooper minimum of argon, near which the squared amplitude of a plane wave is wrong
 by almost two orders [28].
-$D_\mathrm{rec}(\omega)=\langle0|x|\psi^{(-)}_{k_\omega\hat z}\rangle$ is the amplitude for an electron that returns along the axis of polarisation with
-momentum $k_\omega$ to recombine into the ground state: the complex conjugate of the
-photoionisation amplitude into the scattering state with incoming-wave boundary
-conditions, normalised per unit momentum like the plane wave it replaces, and for
-the magnetic sublevel $m=0$ of a p shell. An angle-integrated cross-section does not
+$D_\mathrm{rec}(\omega)=\langle0|x|\psi^{(+)}_{k_\omega\hat z}\rangle$ is the
+amplitude for an electron that returns along the axis of polarisation with
+momentum $k_\omega$ to recombine into the ground state. The state is the
+scattering state with outgoing-wave boundary conditions, which is a plane wave of
+that momentum before it meets the ion [29]. The amplitude equals the
+photoionisation amplitude for emission in the opposite direction: it has the
+modulus of the photoionisation amplitude into the incoming-wave state and
+scattering phases of the opposite sign, and with them the opposite group delay. It
+is normalised per unit momentum like the plane wave it replaces, and is for the
+magnetic sublevel $m=0$ of a p shell.
+$D_\mathrm{pw}(\omega)=\langle0|x|k_\omega\hat z\rangle=+i\,\hat d(k_\omega)$ is
+the same matrix element of the model, with the plane wave
+$e^{i\mathbf k\cdot\mathbf r}/(2\pi)^{3/2}$; optmat supplies it beside the table,
+so that the ratio is formed in the table's convention whatever sign $d$ carries in
+(7). Both amplitudes are taken for return along $+\hat z$ and the one factor
+multiplies the whole spectrum: the change of sign of the emission between
+successive half-cycles follows from the inversion symmetry of the atom and is the
+model's, whichever step of the model carries it. The constant phase of $Q$ differs
+between an s shell and a p shell and matters only where species or charge states
+add coherently. An angle-integrated cross-section does not
 fix that amplitude where two partial waves contribute, as they do for neon and
 argon, so optmat supplies it from the radial dipoles and phase shifts of each
-partial wave, with the sum of their squares tied to the measured partial
-cross-section and their ratio and relative phase checked against the measured
-asymmetry parameter (§6.6, O5). For helium one partial wave contributes and the
+partial wave, tied to the measured partial cross-section and asymmetry parameter
+(§6.6, O5). For helium one partial wave contributes and the
 cross-section fixes the modulus exactly. The phase includes the Coulomb phase of
 the ion's charge, which is what makes the sum over charge states coherent. With the
 model's own dipole in place of the table $Q$ is one identically (V36).
@@ -1953,16 +1975,21 @@ about 60 times more at 1.8 µm than at 800 nm; the atom nodes grow with the dipo
 phase, by up to an order of magnitude for the long path and little for the short.
 An SFA run at 1.8 µm therefore remains a workstation calculation. For the TDSE the
 number of angular momenta grows with the peak vector potential, the provider has no
-recorded convergence beyond 800 nm, and whether its absorbing boundary keeps the
-radial box fixed as the quiver radius grows is not established. The phases therefore
+recorded convergence beyond 800 nm, and that its absorbing boundary keeps the
+radial box fixed as the quiver radius grows is recorded for one case only, a
+boundary at 0.54 of the quiver radius. The phases therefore
 qualify 400 to 1030 nm and leave 1.5 µm and beyond to the provider's qualification
 (§6.7, P4), after which nothing in solprop changes.
 
 #### 6.6 What this SEP needs from optmat
 
-To be raised as three proposals in optmat, by its own proposal process, coupled to
-this SEP: O1 and O2, the harmonic-band index and thin films; O3 and O4, ions; and
-O5, recombination amplitudes. solprop adds no data and no rate formula of its own.
+Drafted as three proposals in optmat, by its own proposal process, coupled to this
+SEP: OEP 10 for O1 and O2, the harmonic-band index and thin films; OEP 11 for O3
+and O4, ions; and OEP 12 for O5, recombination amplitudes. Their tracking issues
+are optmat [56](https://github.com/LupoLab/optmat/issues/56),
+[57](https://github.com/LupoLab/optmat/issues/57) and
+[58](https://github.com/LupoLab/optmat/issues/58). solprop adds no data and no
+rate formula of its own.
 
 - **O1. The complex index of the rare gases in optmat's registry.** The index
   exists and is public (§3.5). What is asked is its entry in the registry of
@@ -1979,8 +2006,10 @@ O5, recombination amplitudes. solprop adds no data and no rate formula of its ow
   residual ion; the rate of He⁺ from hydrogen's by scaling; the rates of Ne⁺ and
   Ar⁺ with the barrier-suppression constants of [33] and the calibration policy of
   the first stage; and for the higher stages the tunnelling formulae with a wider,
-  stated uncertainty, compared with the measured yields of [59] and [60]. Needed by
-  phase 4.
+  stated uncertainty, compared with the measured yields of [59] and [60]. The
+  alignment of an ion is an input of its rate: by angular momentum alone, the
+  electron left along the field in a newly made Ne⁺ or Ar⁺ cannot leave the next
+  ion in its ground term (OEP 11). Needed by phase 4.
 - **O4. The optics of ions,** in the same three grades. He⁺ exactly, at the driver
   and in the harmonic band, with its lines. Ne⁺ and Ar⁺: the polarisability at the
   driver from a model with one resonance through the published static [56] and
@@ -1992,16 +2021,20 @@ O5, recombination amplitudes. solprop adds no data and no rate formula of its ow
 - **O5. Recombination amplitudes:** for the valence shell of helium, neon, argon,
   krypton and xenon, the radial dipole and the phase shift of each partial wave
   against photon energy, in a stated normalisation and phase convention, from which
-  the amplitude along the axis of §4.5 follows; the sum of squares tied to measured
-  partial cross-sections and the ratio and relative phase checked against measured
-  asymmetry parameters. Needed by phase 3; without it the SFA source runs with a
-  setting the user names.
+  the amplitude along the axis of §4.5 follows, for either boundary condition of
+  the continuum state; the plane-wave amplitude of the model in the same convention;
+  and the whole tied to measured partial cross-sections and asymmetry parameters.
+  Whether the asymmetry parameter is an input of the table or a check held out of
+  it is decided in OEP 12, which recommends the first because the minimum of a
+  one-electron amplitude of argon moves by 10 eV with the potential. Needed by
+  phase 3; without it the SFA source runs with a setting the user names.
 
 #### 6.7 What this SEP needs from the atomic provider
 
-To be raised as proposals in the provider's repository, by its own proposal
-process and in step with the phases: P1, P2 and P8, the harmonic output of the
-response plan; P3; P4 and P6; P5; and P7. This SEP is accepted when the first
+Drafted as five proposals in the provider's repository, by its own proposal
+process and in step with the phases: REP 7 for P1, P2 and P8, the harmonic output
+of the response plan; REP 8 for P5; REP 9 for P3; REP 10 for P4 and P6; and REP 11
+for P7. This SEP is accepted when the first
 optmat proposal and the first provider proposal are drafted and numbered. Neither
 has to be accepted first, and each phase waits only for what it names (§9).
 
@@ -2022,26 +2055,39 @@ has to be accepted first, and each phase waits only for what it names (§9).
   Needed by phase 5.
 - **P3. Neon and argon:** SAE presets with the sublevel sum and the electron count
   stated, or the argon configuration-interaction model qualified in the harmonic
-  band, including the Cooper minimum. Needed for those gases in phases 5 to 7.
+  band, including the Cooper minimum, which the provider's argon potential is
+  expected to misplace (§3.4): the proposal measures it, adds a second potential,
+  and decides the argon source by a stated comparison. Needed for those gases in
+  phases 5 to 7.
 - **P4. Wavelengths beyond 1030 nm,** to 1.8 µm first. Needed by §6.5 only.
 - **P5. The harmonic content of the correlated helium model,** whose ionisation is
-  right to a few per cent where the SAE atom's is not: a closed total current, or an
-  acceleration-form observable, qualified above the threshold. Needed for a
+  right to a few per cent where the SAE atom's is not. The model returns a closed
+  total current, of which nothing is recorded above the threshold. What is asked is
+  that record, and an acceleration that is the rate of the model's own velocity:
+  the force of the nucleus evaluated on the model's state is not that rate when
+  ionic states are frozen. Needed for a
   qualified result in helium, which the SAE atom does not carry (§4.12); it is
   next in priority after P1.
 - **P6. Ionic targets.** He⁺ first: it is the provider's hydrogen under the scaling
-  of §3.7, at four times the driver's wavelength, and so needs P4 for drivers longer
-  than about 260 nm. Then Ne⁺ and Ar⁺ in the one-electron potentials of [33], with
+  of §3.7, at four times the driver's wavelength. Hydrogen has no strong-field
+  record at any wavelength, so its qualification is part of this need, and for
+  drivers longer than about 260 nm it is the problem of P4. Then Ne⁺ and Ar⁺ in the one-electron potentials of [33], with
   the weights of the sublevels as an input and a comparison with the published
   many-electron spectra of Ar⁺ [57], [58]. Ions of higher charge are not asked for.
   Needed by phase 9.
-- **P7. A first-order response valid above the ionisation threshold,** and rows
-  driven by a field with content in the harmonic band. Needed by phase 10 and by
-  the single-atom measurement V41.
+- **P7. The first-order response above the ionisation threshold,** and rows
+  driven by a field with content in the harmonic band. The provider's first
+  perturbative order is exact for its discrete propagation at any frequency, and
+  a plan accepts any field; neither is qualified above the threshold. A field on
+  the band's lattice cannot be handed to the present plan, which forms the vector
+  potential from cubics through the samples and is wrong by more than half of a
+  component at three samples a period. What is asked is the qualification and a
+  band-limited route for the field. Needed by phase 10 and by the single-atom
+  measurement V41.
 - **P8. A population against time:** for each row the norm inside a stated radius
   on the returned lattice, with its definition and its recorded sensitivity to
-  the radius, and the ionised norm at the end of the window. The provider's full
-  record holds such arrays; its response does not return them. Needed by phase 7;
+  the radius, and the ionised norm at the end of the window. The response returns
+  the norm outside its boundary only (§3.4). Needed by phase 7;
   until then the scaled rate shape of §4.8 is used.
 
 #### 6.8 Cost in code and dependencies
@@ -2371,7 +2417,9 @@ every phase that adds a reader.
     in which $\tilde J_\mathrm{opt}$ is the bound current of (2) with optmat's
     response, for the neutral at its density before the pulse and for the ions with
     their populations, and $j_1^{(0)}[E_x]$ is the first-order response of the same
-    atom to $E_x$ with no driver (P7). Each response is counted once. The
+    atom to $E_x$ with no driver (P7). The first order is linear in the whole
+    field, so the bracket is the difference of two rows, each less its own first
+    order, and no third run is made. Each response is counted once. The
     field-free response of the neutral is optmat's, and the atom's own is taken
     out. The loss of that response as the neutral ionises, the response of the
     freed electrons, those that have left the provider's volume and are still
@@ -2447,8 +2495,8 @@ phase 8 depends only on phase 3.
   [34] the verified copy is a preprint.
 - **Q12 (decided, 2026-12-18).** Three optmat proposals and five provider
   proposals, grouped as §6.6 and §6.7 say. This SEP is accepted when the first of
-  each is drafted and numbered; none has to be accepted first. The numbers are
-  entered here when they exist.
+  each is drafted and numbered; none has to be accepted first. They are OEP 10, 11
+  and 12 in optmat and REP 7 to 11 in the provider's repository.
 - **Q13 (decided, 2026-12-18).** Harmonics that reach the wall of a capillary are
   absorbed, as proposed. At the grazing angles of a harmonic beam in a bore the
   reflectance of glass is high, and an absorbing wall is not a lower bound of what
@@ -2660,6 +2708,20 @@ copy is a preprint.
   [24], [27], [30] and [34] establish; the driver models of [2] and [12]; the
   regime of [8]; the option of [16]; the method and the findings of [58]; the
   minima of [28] in V12.
+- 2026-12-18: Companion proposals drafted: OEP 10, 11 and 12 in optmat and REP 7 to
+  11 in the provider's repository (§6.6, §6.7, Q12). Their drafting corrected this
+  text in six places. The recombination amplitude is taken with the outgoing-wave
+  scattering state, not the incoming-wave one, and the ratio $Q$ is formed against
+  the model's plane-wave amplitude in the table's convention, since $Q$ does
+  depend on the sign of the model dipole (§4.6). The provider's response does
+  return the norm that has left its volume against time (§3.4, P8). The correlated
+  helium model has a closed total current already; what it lacks is a record above
+  the threshold and an acceleration of its own (P5). The first perturbative order
+  exists at every frequency and lacks qualification, and the band's lattice needs
+  a band-limited route into the provider (P7, phase 10). Hydrogen has no
+  strong-field record, so He⁺ is not only a long-wavelength problem (P6). And the
+  provider's argon potential is expected to put the Cooper minimum near 42 eV
+  (§3.4, P3).
 
 ### AI review — 2026-12-16
 
