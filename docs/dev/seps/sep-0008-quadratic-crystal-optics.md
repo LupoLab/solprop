@@ -2308,8 +2308,10 @@ them it is two and a half state volumes. Under the split-step temporal absorber,
 line and on a Cartesian grid, the split works on the amplitudes at the nodes. Native
 holds one state volume for this from construction and counts it in the same row.
 `numpy_ref` forms two state-sized arrays for the length of each split, the amplitudes at
-the nodes and their transform back to the columns, and its memory ledger does not count
-them.
+the nodes and their transform back to the columns, and counts them in its own row of the
+memory ledger, `crystal_split_transient` (64 B per sample; zero without the split-step
+absorber), not in `crystal_absorber`; the transforms' own temporaries, about as much
+again, are not counted.
 
 | Grid (transverse columns × frequencies) | State | Tables | $D$ (3 states) | Stepper (11 states, `numpy_ref`) | Nonlinear scratch (1.5 states) |
 |---|---|---|---|---|---|
@@ -4002,7 +4004,10 @@ decides whether a root is real, are internal constants and are not listed here.
   Appendix E, and §6.5 says that dense observation is refused, as §5.5 does. Phase 3's
   proposed corrections are applied, checked against the code: §6.4 item 3 and C4, the
   device-build sentences of §1, §2.3, §6.9, §7 note 2 and §11, and §6.8, §6.9, §6.10 and
-  §11 Phase 1. Drafted by Claude (Opus 5.5), an AI.
+  §11 Phase 1. §6.8 says that `numpy_ref`'s memory ledger counts the split-step
+  absorber's two arrays, in the row `crystal_split_transient`, correcting the statement of
+  2026-12-14 that it did not (raised in review of pull request #1015). Drafted by Claude
+  (Opus 5.5), an AI.
 - 2026-12-18: Human review by Chris Brahms of Part I as it stands after the revisions of
   2026-12-13, 2026-12-14 and 2026-12-18: read and approved, with no findings recorded.
   Recorded by Claude (Opus 5.5), an AI, at the reviewer's instruction.
