@@ -2008,9 +2008,9 @@ eight changes to `kernel-contract.md` §1 and §3. They are items C2 to C9 of th
    flow on `numpy_ref` and on a native host build, and recomputes on a native device
    build. Today the reference backend resolves `"auto"` to `"tabulate"` for any dense
    operator under the Runge–Kutta march (`numpy_ref/backend.py`), which would hold six
-   exponent volumes. That rule changes for this route. `"tabulate"` is admitted only under the low-storage march
-   (the integrator `LowStorageRungeKutta`, `stepper.md` §2), as on the existing line and
-   Cartesian kinds (the "free" kinds, `translate/problem.py`).
+   exponent volumes. That rule changes for this route. `"tabulate"` is admitted only
+   under the low-storage march (the integrator `LowStorageRungeKutta`, `stepper.md` §2),
+   as on the existing line and Cartesian kinds (the "free" kinds, `translate/problem.py`).
 4. *The transverse ramp (C5).* There is no `kperp_rate` field on the crystal route. The
    ramp is in $D$.
 5. *Free geometry without a separable operator (C6).* Both backends use the condition
@@ -2249,8 +2249,9 @@ the share of the branch energy outside the margin box (the transverse wavevector
 the margin on each axis), the crystal route's counterpart of the aliasing reading of the
 free-space manual. The margin is a threshold of Appendix E, a required field of
 `CrystalThresholds`, `product_margin`, with no default; Phase 1 recorded readings and set
-no value. 2/3 (quadratic) and 1/2 (cubic) are the limits of exact dealiasing. Issue #216 was closed with that reading and a test, and no
-padding scheme, and left padding to this SEP. This answers the Phase 1 part of Q4 (§12):
+no value. 2/3 (quadratic) and 1/2 (cubic) are the limits of exact dealiasing. Issue #216
+was closed with that reading and a test, and no padding scheme, and left padding to this
+SEP. This answers the Phase 1 part of Q4 (§12):
 decided on 2026-12-11 by Chris Brahms, the contributor revising this SEP, built in
 Phase 1, and confirmed as built on 2026-12-18 by Chris Brahms as a maintainer.
 
@@ -2410,9 +2411,10 @@ recorded in Part II. In Phase 3 it passed for CUDA, on one NVIDIA A40, with a na
 set of comparisons than on CPU (Part II records what it leaves out), and a CUDA build
 runs the route. A HIP build is compile-checked only, by a decision of Chris Brahms of
 2026-12-14, and refuses the route by name. The condition for `Final` is unchanged: parity
-on `numpy_ref` and the native CPU build, on the grids native builds, which are field grids (§11). This was
-decided on 2026-12-13 by Chris Brahms, the contributor revising this SEP, built in
-Phase 3, and confirmed as built on 2026-12-18 by Chris Brahms as a maintainer.
+on `numpy_ref` and the native CPU build, on the grids native builds, which are field
+grids (§11). This was decided on 2026-12-13 by Chris Brahms, the contributor revising
+this SEP, built in Phase 3, and confirmed as built on 2026-12-18 by Chris Brahms as a
+maintainer.
 
 #### 6.10 Cost
 
@@ -2846,7 +2848,8 @@ route. Phase 0 has been implemented; its report is Part II.
   `CrystalMedium.uniaxial` (§5.2); and the anchor's refusal restricted to the components
   up to the deciding one (§6.3, part 3).
 - *Measures:* the forward-approximation bounds (Q3), the weak-band controller measurement
-  (Q9) and the step counts (§6.8). All three need the propagator.
+  (Q9) and the step counts (§6.8). All three need the propagator. As built, Phase 1
+  narrowed Q3 and set no bounds, which are deferred to [#1038](https://github.com/LupoLab/solprop/issues/1038) (§12).
 - *Tests:* "the tensor, mode, identity, mask, walk-off, SHG, SFG, focused-SHG, depletion,
   OPA, cascading, mixed-process, energy, gauge, geometry, round-trip, frame and statistics
   rows of §7". In the order of §7 these are read as V-A1 to V-A4, V-M1, V-M5, V-M6, V-L1,
@@ -2927,7 +2930,8 @@ Q1, Q2, Q5 and Q6 were for the maintainers, at or before acceptance; each is res
 built, by the decision of Chris Brahms, the contributor revising this SEP and a
 maintainer, of 2026-12-18. Q4's Phase 1 part and Q8 are resolved as built, in Phases 1
 and 3. Q4's $r^3$ case and Q9's broader controller change are deferred beyond this
-proposal, each to an issue. Q3 is deferred to its named phase; Q7 is resolved.
+proposal, each to an issue, and so are Q3's bounds on angle, intensity and branch
+separation, by the decision of Chris Brahms of 2026-12-18. Q7 is resolved.
 
 **Q1 — Plane waves. Resolved.** Which grid carries the plane-wave case? The proposal
 is a separate, small plane-wave grid class at $\mathbf q=0$, admitted on the crystal route
@@ -2962,11 +2966,12 @@ symmetric within the medium's `symmetry_tolerance` is refused by name, and with
 `symmetrise=True` its symmetric part is used and the size of the discarded part recorded
 (V-A3, V-A4).
 
-**Q3 — Forward accuracy; Phase 1.** What bounds on angle, intensity and branch separation
-make the omitted backward and longitudinal feedback negligible? The proposal is admission
-limits (the mask's margins, §4.5) measured against the Maxwell slab reference of Phase 0,
-not promised in advance. For tensors whose driven $P_z$ projects away (§4.6), the
-longitudinal feedback can be the whole weak nonlinear phase.
+**Q3 — Forward accuracy; Phase 1. Deferred beyond this proposal.** What bounds on
+angle, intensity and branch separation make the omitted backward and longitudinal
+feedback negligible? The proposal is admission limits (the mask's margins, §4.5)
+measured against the Maxwell slab reference of Phase 0, not promised in advance. For
+tensors whose driven $P_z$ projects away (§4.6), the longitudinal feedback can be the
+whole weak nonlinear phase.
 
 Answered in part (2026-12-11), for the longitudinal feedback: it stays a stated
 limitation. Phase 0 measured it as a local rate proportional to $\gamma^2IL$:
@@ -2978,8 +2983,15 @@ closed-form estimate of the omitted term for the actual tensor and orientation (
 Including the feedback is the follow-up
 [#1008](https://github.com/LupoLab/solprop/issues/1008). The slab reference includes the
 field driven by the rectified (zero-frequency) part of $P_z$ only on request, and only at
-$\mathbf q=0$ (§7). Still open, for Phase 1: the admission limits for the backward
+$\mathbf q=0$ (§7). Still open after Phase 0: the admission limits for the backward
 feedback, that is, the mask's margins.
+
+Narrowed in Phase 1 (Part II, Phase 1, *Measurements*): at $\mathbf q=0$ the omitted
+feedback is the closed form plus the backward-harmonic cascade, to 1.5e-3 over 22
+tensors; away from $\mathbf q=0$ the phase error was measured along one path to cutoff.
+The bounds on angle, intensity and branch separation were not set. On 2026-12-18 Chris
+Brahms, the contributor revising this SEP and a maintainer, deferred them beyond this
+proposal, to [#1038](https://github.com/LupoLab/solprop/issues/1038).
 
 **Q4 — Carrier lattice and transverse support.** There are two parts.
 
@@ -3987,11 +3999,12 @@ decides whether a root is real, are internal constants and are not listed here.
   three Phase 3 decisions) are resolved as built, by the decision of Chris Brahms, the
   contributor revising this SEP and a maintainer, of 2026-12-18; Q8 and Q4's Phase 1
   part are resolved as built; Q4's $r^3$ case and Q9's broader controller change are
-  deferred beyond this proposal to issues; Q3 stays with its phase (§12). §7's V-N5 to
-  V-N8 describe the tests as built, and §7 and §11 give the phases that built every
-  test. §5.6's mask diagnostic and §6.7's product margin agree with Appendix E, and
-  §6.5 says that dense observation is refused, as §5.5 does. Phase 3's proposed
-  corrections are applied, checked against the code: §6.4 item 3 and C4, the
+  deferred beyond this proposal to issues, and Q3's bounds, which Phase 1 narrowed and
+  did not set, to [#1038](https://github.com/LupoLab/solprop/issues/1038) (§12).
+  §7's V-N5 to V-N8 describe the tests as built, and §7 and §11 give the phases that
+  built every test. §5.6's mask diagnostic and §6.7's product margin agree with
+  Appendix E, and §6.5 says that dense observation is refused, as §5.5 does. Phase 3's
+  proposed corrections are applied, checked against the code: §6.4 item 3 and C4, the
   device-build sentences of §1, §2.3, §6.9, §7 note 2 and §11, and §6.8, §6.9, §6.10 and
   §11 Phase 1. Drafted by Claude (Opus 5.5), an AI.
 
