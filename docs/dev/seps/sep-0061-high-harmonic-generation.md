@@ -66,10 +66,11 @@ order of priority:
    [4]. This is where a TDSE source is most needed and, the pulse and the
    electron excursion being short, where it is cheapest.
 2. **Overdriven generation in jets and cells** with near-infrared drivers, 1030 nm and
-   shorter at first. The driver is reshaped in space and time by the plasma it makes,
-   the harmonics of interest are generated transiently and often off the axis, and
-   the usual phase-matching formulae do not apply [5],
-   [6], [7], [8]. Longer driving wavelengths are
+   shorter at first. The driver is reshaped in space and time by the plasma it makes.
+   The harmonics of interest are then generated transiently and often off the axis
+   [5], [6], [7], or along the length over which the plasma holds the intensity
+   steady [8], and the phase matching has to be read from the propagated field and
+   not from the formulae for an undisturbed beam. Longer driving wavelengths are
    of interest later and are costed in §6.5.
 3. **Capillaries and hollow fibres,** where solprop's driver model is already
    strongest and the literature is thinnest.
@@ -107,7 +108,7 @@ the target and the detector) without a propagation.
 - The **TDSE response on the radial free-space route**, which today is confined to one
   mode of a capillary.
 - **Gas targets:** density profiles along the axis (jets, cells, differential
-  pumping), and a weak variation across the beam.
+  pumping).
 - **Multiple ionisation** in the rate-based driver, and emission from ions in the SFA
   source.
 - **Capillaries,** with the modal driver and the harmonic band inside the bore.
@@ -128,9 +129,9 @@ the target and the detector) without a propagation.
 - **Solids and liquids,** surface harmonics, and relativistic or non-dipole effects.
   The magnetic drift of the returning electron limits the dipole approximation for
   intense drivers beyond about 3 µm, which no phase here reaches.
-- **One field for everything.** A single field from the infrared to the soft X-ray on
-  one grid, with every atom driven by all of it, is the method of the self-consistent
-  calculations in the literature [9], [10]. It is the
+- **One field for everything.** A single field for the driver and all its harmonics
+  on one grid, with every atom driven by all of it, is the method of the
+  self-consistent calculations in the literature [9], [10], [53]. It is the
   alternative of §10.1 and is not proposed. The last phase measures what it would add.
 - **A one-dimensional TDSE** inside solprop (§10.3), tabulated dipoles as the source
   (§10.4) and learned surrogates (§10.5).
@@ -139,6 +140,10 @@ the target and the detector) without a propagation.
   (§3.5).
 - **Drivers in the deep and vacuum ultraviolet,** 140 to 300 nm (Q16), and a TDSE
   for ions of charge above one (§3.7).
+- **A gas density that varies across the beam.** It changes the driver's equation
+  for every free-space run, not only for harmonics, and is left to a proposal of
+  its own (#371). The equation of the harmonic band is written for it (§4.2) and
+  takes the same density when that proposal has added it to the driver.
 - **Enhancement cavities,** and the build-up of plasma between the pulses of a
   high-repetition-rate train. Each run is one pulse in a fresh gas.
 - **Backward and reflected waves.** The model is one-way, as all of solprop is.
@@ -207,22 +212,20 @@ A model of HHG in a gas makes four choices: how the driver is propagated, what t
 microscopic response is, how the harmonics are propagated, and how the three are
 coupled. The codes and calculations in the literature fall into three groups.
 
-**One-way chains with an SFA source** are the working method of the field. The driver
-is propagated with a Kerr term, a rate-equation plasma and, often, the paraxial and
-slowly-evolving-wave approximations in cylindrical symmetry; the Lewenstein dipole
-[11] is evaluated at every point; and each harmonic is propagated with
-absorption and diffraction, or summed in a far-field integral [12],
-[13], [14], [6], [5], [15],
-[8]. The two calculations that prompted this SEP are of this kind: a
-three-dimensional nonadiabatic model with a corrected tunnelling rate for an overdriven
-sub-millimetre target [7], and a radial field-resolved propagation with a
-Lewenstein dipole and a split-step harmonic propagation for a 515 nm driver in a dense
-helium jet [2]. An open program of the same design, with a
-Crank–Nicolson march of both fields side by side, was published in 2025
-[16].
+**One-way chains with an SFA source** are the working method of the field. The driver is
+propagated with a rate-equation plasma, in most codes a Kerr term, and often the
+paraxial and slowly-evolving-wave approximations in cylindrical symmetry; the Lewenstein
+dipole [11] is evaluated at every point; and each harmonic is propagated with absorption
+and diffraction, or summed in a far-field integral [12], [13], [14], [6], [5], [15],
+[8]. The two calculations that prompted this SEP are of this kind: a three-dimensional
+nonadiabatic model with a corrected tunnelling rate for an overdriven sub-millimetre
+target [7], and a radially symmetric propagation of the driver with an SFA dipole and a
+split-step harmonic propagation for a 516 nm driver in a dense helium jet [2]. An open
+program of the same design, with a Crank–Nicolson march of both fields side by side, was
+published in 2025 [16].
 
 **One-way chains with a TDSE source** replace the dipole. The first used dipoles and
-rates from a single-active-electron (SAE) TDSE, tabulated against intensity
+rates from a single-active-electron (SAE) TDSE as functions of the local intensity
 [17], [18], and a recent open code does the same with
 three-dimensional SAE tables [19]; another solves a one-dimensional TDSE
 at every point of the driver's grid on a cluster [20]. Groups with their
@@ -231,16 +234,20 @@ particular studies [21], [22]. In all of these the driver
 knows nothing of the quantum atom: its ionisation and its plasma come from a rate.
 
 **Self-consistent calculations** take the polarisation and the current that drive the
-field from the TDSE at every point, with no separate Kerr, plasma or rate model.
-They exist for restricted settings: one transverse dimension or none, hydrogen,
-millimetres at an atmosphere, and spectra cut at low harmonic orders
-[23], [9], [10]. They establish three things
-this SEP uses. The low harmonics act back on the driver: the third and fifth
-harmonics change the ionisation and the nonlinear index [24],
-[9]. The linear response must be taken out of the atomic current and
-propagated by the linear operator [10], [9]. And an SAE atom
-has the wrong absorption in the extreme ultraviolet [25], so the
-absorption of the harmonics cannot be left to it.
+field from a quantum model of the atom at every point, with no separate Kerr, plasma
+or rate model. They exist for restricted settings. Two solve a TDSE for hydrogen at
+an atmosphere: one with no transverse dimension, over 5 mm, with the spectrum cut at
+the twelfth harmonic [9]; the other with one transverse dimension [10]. A third
+resolves the transverse dimensions for a xenon jet and its harmonics near the
+threshold, with a one-dimensional model atom whose response has a closed form [23].
+Three things that this SEP uses come from these and from the works beside them. The
+low harmonics act back on the driver: in a single atom, and in an experiment with
+two beams, a third harmonic of a hundredth of the driver's intensity, or less of the
+fifth or the seventh, changes the ionisation and the nonlinear index [24], and in a
+propagation the harmonics up to the ninth change the ionisation [9]. The linear
+response must be taken out of the atomic current and propagated by the linear
+operator [10], [23]. And an SAE atom has the wrong absorption in the extreme
+ultraviolet [25], so the absorption of the harmonics cannot be left to it.
 
 No published calculation propagates a driver whose whole response is a
 three-dimensional TDSE through a target of experimental size in two or three spatial
@@ -259,12 +266,12 @@ with the TDSE, is this.
 
 | Deficiency | Evidence | Remedy in the literature |
 |---|---|---|
-| **Absolute yield.** The plain three-step dipole is wrong in scale by one to two orders of magnitude. | The standard model overestimates the yield of hydrogen by about two orders; a form based on the Ehrenfest theorem agrees with the TDSE within a factor of two [26]. The SFA does not give the ionisation rate correctly, and its wave packet must be renormalised [14]. | The acceleration form of the recombination amplitude [26]; an ionisation step taken from a calibrated rate [27], [26], [14]. |
-| **Recombination.** The plane-wave recombination dipole has the wrong dependence on photon energy, and no Cooper minimum where the atom has one. | The plane wave is the largest single error of the model [14]; squared recombination amplitudes from plane waves and from scattering states differ by up to two orders near the minima of argon and krypton [28]. | Quantitative rescattering: the returning wave packet of the SFA times the exact photorecombination dipole [29], [14]; the factorisation has an analytic basis [30]. |
+| **Absolute yield.** The plain three-step dipole is wrong in scale by one to two orders of magnitude. | The standard model overestimates the yield of hydrogen by about two orders; a form based on the Ehrenfest theorem agrees with the TDSE within a factor of two [26]. The SFA does not give the ionisation rate correctly, and its wave packet must be renormalised [14]. | The acceleration form of the recombination amplitude [26]; an ionisation step with a Coulomb factor [27], or taken from a rate [26], [14]. |
+| **Recombination.** The plane-wave recombination dipole has the wrong dependence on photon energy, and no Cooper minimum where the atom has one. | The plane wave is the largest single error of the model [14]; squared recombination amplitudes from plane waves and from scattering states differ by almost two orders near the measured minima of argon and krypton [28]. | Quantitative rescattering: the returning wave packet of the SFA times the exact photorecombination dipole [29], [14]; an analytic factorisation of the same kind is derived for the harmonics near the cut-off [30]. |
 | **Quantum-path weights.** The long trajectory is too strong against the short one. | In the SFA the long path dominates where the TDSE favours the short one, and plateau harmonics can be a factor of ten too weak [31]. | Select the path by phase matching or by a window on the excursion time [6]; state the limit [31], [5]. |
 | **Ionisation rate at short wavelength and high field.** Tunnelling formulae fail when the Keldysh parameter is not small and above the barrier-suppression field. | For 400 nm drivers a tunnelling rate fails and a nonadiabatic rate agrees with experiment [4], [32]; above the barrier the tunnelling rate is too large and an empirical correction is used [33], [7]. | A rate valid across the Keldysh parameter, with a barrier-suppression correction and calibration to calculations. optmat's default model is of this kind. |
 | **Depletion and ions.** The neutral is exhausted in an overdriven target, and ions emit. | Multi-species phase matching with emission from ions for ultraviolet drivers [3]; calculations with multiple ionisation limited in intensity and pressure "to keep the calculations feasible", with qualitative agreement only and emission from ions found negligible for neon in the near infrared [15]. | Ground-state amplitudes from the rate equations; a sum over charge states. |
-| **Low orders.** Near and below the ionisation potential the neglected Coulomb potential matters. | Stated as a limitation by every code [16], [14]. | Coulomb corrections [27], [34]; none is used in propagation codes. |
+| **Low orders.** Near and below the ionisation potential the neglected Coulomb potential matters. | Stated as a limitation by every code [16], [14]. | A Coulomb correction of the action, which accounts for the harmonics near the threshold [27]; Coulomb factors for the ionisation step, valid above a lowest order [34]. None is used in propagation codes. |
 | **Dressing of the ground state** and its effect on the scaling with wavelength. | A model that keeps the field dressing of the ground state reproduces the wavelength scaling of the TDSE where the standard saddle-point SFA does not [35]; the scaling is set by the sub-cycle ionisation rate [36]. | The same: a correct sub-cycle rate. |
 
 The assessments of those who use the model agree. Gaarde, Tate and Schafer conclude
@@ -281,11 +288,11 @@ SAE calculations for neon finds the spectra alike and the efficiencies different
 What is available publicly as a fast source is narrower than the literature. The open
 programs known to the authors of this SEP that propagate harmonics from an SFA source
 use the plain Lewenstein integral with a hydrogen-like dipole and a tunnelling rate
-[16]; the corrections of the table are published as methods and are not in
-any of them. Luna.jl, the predecessor of solprop, has a single-atom Lewenstein dipole
-that is not connected to its propagation. The published results that go furthest
-towards absolute numbers do so with the quantitative rescattering theory [14]
-or with a TDSE [19], [22].
+[16], to which that program can add a nonadiabatic correction of the rate; the other
+corrections of the table are published as methods and are not in any of them. Luna.jl,
+the predecessor of solprop, has a single-atom Lewenstein dipole that is not connected to
+its propagation. The published results that go furthest towards absolute numbers do so
+with the quantitative rescattering theory [14] or with a TDSE [19], [22].
 
 The consequences for this SEP are four. First, an SFA source is worth having only
 with the corrections, and they are specified together in §4.5. Second, even
@@ -349,12 +356,15 @@ optmat supplies every material quantity solprop uses
 ([SEP 3](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0003-optmat-materials.md)).
 For this SEP it has:
 
-- A complex refractive index of helium, neon, argon, krypton and xenon from the
-  ultraviolet to 30 keV, built from measured photoabsorption, tabulated atomic
-  scattering factors [39] and a Kramers–Kronig transform. It is not yet in
-  optmat's registry or public interface, it is not vectorised, and between the first
-  resonance line and the ionisation threshold, where its lines have no widths, it is
-  not an absorption model.
+- A complex refractive index of helium, neon, argon, krypton and xenon above the
+  first resonance, in its public interface and manual (version 0.10.0). It is built
+  from the discrete lines, the measured photoabsorption continuum and tabulated
+  atomic scattering factors [39], constrained to the static polarisability, and it
+  is vectorised: $10^4$ wavelengths take half a second. It is not in optmat's
+  registry of models. Its uncertainty and the intervals in which it is not a model
+  are stated in prose and not in the interface; between the first resonance line
+  and the ionisation threshold, where its lines have no widths, it is not an
+  absorption model.
 - Scattering factors for a few elements and optical constants for a few solids
   (aluminium, silver, gold, copper, silica, silicon), with no model of a thin film,
   of an oxide layer or of a multilayer, and none of the usual filter materials beyond
@@ -376,8 +386,9 @@ and D6).
 - **Answers #279** (no strong-field-approximation dipole response), which asks for
   this SEP and for the name of the independent single-atom reference: it is the
   atomic provider, and §7 says what can be repeated without it.
-- **Takes up #371** (no transverse index structure in free space, waiting on a use
-  case): the gas jet is the use case, in phase 8, with that issue's design notes.
+- **Gives #371 its use case** (no transverse index structure in free space, waiting
+  on one): the gas jet. The term itself is left to a proposal of its own (§2.3),
+  which the harmonic band of this SEP is written to use.
 - **Does not need #193** (a varying path with loss is refused). The harmonic band
   has its own linear operator, for which a density that varies along z is exact with
   any absorption (§4.2). The refusal stays for the driver, whose band lies below the
@@ -403,7 +414,7 @@ a search of the literature; it lists what was found, not all that exists.
 |---|---|---|---|
 | Ionisation rate | Exact, from hydrogen by scaling | Tunnelling formulae, with a barrier-suppression constant fitted to one-electron calculations [33] | Tunnelling formulae with spectroscopic ionisation energies; nothing calibrated |
 | One-electron potential | The Coulomb potential | Tabulated [33] | None tabulated |
-| Many-electron calculation | Not needed | R-matrix with time dependence, for Ar⁺ [57], [58] | None found |
+| Many-electron calculation | Not needed | Time-dependent R-matrix calculations, for Ar⁺ [57], [58] | None found |
 | Polarisability at the driver | Exact at every frequency | Static [56]; Ar⁺ at 270 nm [3]; the cubic response against wavelength [55] | At 270 nm, without Ar⁴⁺ [3]; the cubic response against wavelength [55] |
 | Index and absorption in the harmonic band | Exact | Photoionisation of Ar⁺ calculated [57], of Ne⁺ measured [61] | An opacity code [3] |
 
@@ -427,8 +438,12 @@ a hundred times greater for $M_L=1$ than for $M_L=0$, and its Cooper minimum at
 tunnelling is aligned: the tunnelling formulae favour the orbital along the field
 by the factor $2\kappa^3/F$, ten or more at the fields of interest, so the hole is
 mostly there, which is $M_L=0$. The weights of the sublevels of the ion are
-therefore not statistical and come from the first ionisation step. The calculations
-of [57] and [58] are the benchmark for a one-electron Ar⁺ (V40). Time-dependent
+therefore not statistical and come from the first ionisation step. For $M=0$ at
+390 nm, the channels of the ¹D threshold dominate the spectrum, and interference
+between the channels of the three thresholds changes single harmonics by up to two
+orders of magnitude [58]; a one-electron ion has one channel. The calculations
+of [57] and [58] are the benchmark for a one-electron Ar⁺ (V40): [57] for the
+sublevels and the minimum, [58] for the thresholds. Time-dependent
 configuration interaction with single excitations is restricted to closed shells
 [57], which excludes Ar⁺ to Ar⁵⁺, and no coupled-channels calculation of a
 rare-gas ion was found.
@@ -460,8 +475,9 @@ interpolated and an uncertainty stated.
 
 **The harmonic band.** No index of an ion has been measured. The photoionisation of
 ions is measured in merged beams; a review of 2006 lists He⁺, Ne⁺, Ne³⁺ and Ne⁴⁺
-and reports no measurement for an ion of argon at that date [61], and later
-measurements were not read for this SEP. The absorption of the argon ions in [3]
+and reports no measurement for an ion of argon at that date [61]. A later
+experiment on Ar⁺ is cited in [58]; it and other later measurements were not read
+for this SEP. The absorption of the argon ions in [3]
 is from an opacity code with screened hydrogenic levels, and mattered little there
 because the coherence length was far below the absorption length.
 
@@ -534,7 +550,7 @@ and what bounds each part (the bounds are the entries of the budget of §7.4):
   the driver, so the second step does not stand for the third. Until the first
   exists no result of this SEP is called qualified (§4.12).
 - **The feedback of harmonics on the driver.** The feedback found in the
-  self-consistent calculations is that of the third, fifth and neighbouring harmonics
+  literature is that of the low harmonics, from the third to the ninth
   [24], [9]. In a TDSE-driven run the driver band reaches up to a margin below the
   first resonance of the gas, and the orders inside it are part of the field the
   atoms see. Which orders those are depends on the gas and the wavelength, and the
@@ -1055,8 +1071,8 @@ equations of §4.9 on the same waveform.
 
 **The ionisation step.** The rate at which (7) removes electrons from the ground
 state is not the atom's: it lacks the Coulomb correction to the prefactor of the
-tunnelling exponent and knows nothing of the barrier-suppression regime, and the
-SFA's rates have to be rescaled to be used [14], [26], [27]. The first draft of this
+tunnelling exponent [27] and knows nothing of the barrier-suppression regime, and
+the SFA's rates have to be rescaled to be used [14], [26]. The first draft of this
 SEP multiplied the integrand of (7), at each real time of birth, by the square root
 of the ratio of a calibrated rate to the model's own. That is withdrawn. The
 tunnelling exponent of (7) arises from the oscillating integral, not from the size
@@ -1122,9 +1138,10 @@ of §2.1 (V11, V35, Q5), and the first is the default until then.
 **Recombination.** The spectrum of either form is multiplied by
 $Q(\omega)=D_\mathrm{rec}(\omega)/d^*(k_\omega)$, $k_\omega=\sqrt{2(\omega-I_p)}$:
 the ratio of the atom's recombination amplitude to the model's. This is the
-quantitative rescattering factorisation [29], [14], [30]. It restores the Cooper
-minimum of argon and the fall of the plateau towards high energy, which a plane wave
-gets wrong by up to two orders [28].
+quantitative rescattering factorisation [29], [14]; [30] derives a factorisation of
+the same kind analytically for the harmonics near the cut-off. It restores the
+Cooper minimum of argon, near which the squared amplitude of a plane wave is wrong
+by almost two orders [28].
 $D_\mathrm{rec}(\omega)=\langle0|x|\psi^{(-)}_{k_\omega\hat z}\rangle$ is the amplitude for an electron that returns along the axis of polarisation with
 momentum $k_\omega$ to recombine into the ground state: the complex conjugate of the
 photoionisation amplitude into the scattering state with incoming-wave boundary
@@ -1524,8 +1541,8 @@ the source against that of the accumulated field is not the mismatch: for a
 constant source and no loss the field is proportional to
 $e^{i\Delta kz/2}\sin(\Delta kz/2)$ and the relative phase turns at half the rate.
 Where the source is below a floor the readers mask the value. Maps of emission and
-of coherence length of this kind are how the phase matching of the overdriven
-regime has been analysed in the calculations that prompted this SEP [2], [5].
+of coherence length of this kind are how the phase matching in a reshaped driver
+has been analysed in the calculations that prompted this SEP [2], [5].
 
 **Scale invariance.** The paraxial equations of the driver and of the harmonic
 field, with a response that is local in space, are unchanged when every transverse
@@ -1583,8 +1600,11 @@ A TDSE result is `qualified` only when all of these hold; any that fails leaves 
 - optmat's uncertainty for each refractivity, cross-section and filter is present.
 
 Phases 5 to 7 therefore deliver `si` results. The first `qualified` result needs
-phase 10's measurement and the decision of Q6, and this SEP does not promise one
-earlier.
+phase 10's measurement and, for helium, the harmonic output of the correlated
+model (P5): a result from the SAE atom, whose ionisation is 35 to 41 % low,
+states that bias and stays `si`, because in an overdriven target the ionisation
+sets the plasma and with it the phase matching. This SEP does not promise a
+`qualified` result earlier.
 
 ### 5. Proposed interface
 
@@ -1940,13 +1960,16 @@ qualify 400 to 1030 nm and leave 1.5 µm and beyond to the provider's qualificat
 
 #### 6.6 What this SEP needs from optmat
 
-To be raised as one optmat proposal, coupled to this SEP (optmat's
-`docs/wanted.md` procedure). solprop adds no data and no rate formula of its own.
+To be raised as three proposals in optmat, by its own proposal process, coupled to
+this SEP: O1 and O2, the harmonic-band index and thin films; O3 and O4, ions; and
+O5, recombination amplitudes. solprop adds no data and no rate formula of its own.
 
-- **O1. A registry-grade complex index of the rare gases** from the first resonance
-  to the soft X-ray, as a refractivity per atom, vectorised over $10^4$
-  frequencies, with its uncertainty, the positions of the first resonance and the
-  threshold, and the intervals in which it is not a model. Needed by phase 1.
+- **O1. The complex index of the rare gases in optmat's registry.** The index
+  exists and is public (§3.5). What is asked is its entry in the registry of
+  models, as a refractivity per atom, with its uncertainty, the positions of the
+  first resonance and the threshold, and the intervals in which it is not a model,
+  all in the interface and not in prose. Phase 1 is built on the index as released
+  and is not Final until this is.
 - **O2. Thin films:** the optical constants of the usual filter materials
   (aluminium with its oxide, zirconium, tin, indium, titanium, silicon, silicon
   nitride, beryllium, carbon and polymers), the transmission of a film with surface
@@ -1976,7 +1999,11 @@ To be raised as one optmat proposal, coupled to this SEP (optmat's
 
 #### 6.7 What this SEP needs from the atomic provider
 
-To be raised as proposals in the provider's repository, in step with the phases.
+To be raised as proposals in the provider's repository, by its own proposal
+process and in step with the phases: P1, P2 and P8, the harmonic output of the
+response plan; P3; P4 and P6; P5; and P7. This SEP is accepted when the first
+optmat proposal and the first provider proposal are drafted and numbered. Neither
+has to be accepted first, and each phase waits only for what it names (§9).
 
 - **P1. A qualified harmonic output of the response plan** for SAE helium: the total
   acceleration of each row on the returned lattice. That is the observable, and
@@ -1999,8 +2026,9 @@ To be raised as proposals in the provider's repository, in step with the phases.
 - **P4. Wavelengths beyond 1030 nm,** to 1.8 µm first. Needed by §6.5 only.
 - **P5. The harmonic content of the correlated helium model,** whose ionisation is
   right to a few per cent where the SAE atom's is not: a closed total current, or an
-  acceleration-form observable, qualified above the threshold. Wanted for a
-  qualified result in helium (Q6).
+  acceleration-form observable, qualified above the threshold. Needed for a
+  qualified result in helium, which the SAE atom does not carry (§4.12); it is
+  next in priority after P1.
 - **P6. Ionic targets.** He⁺ first: it is the provider's hydrogen under the scaling
   of §3.7, at four times the driver's wavelength, and so needs P4 for drivers longer
   than about 260 nm. Then Ne⁺ and Ar⁺ in the one-electron potentials of [33], with
@@ -2060,7 +2088,7 @@ current, which runs everywhere.
 | V9 | Cut-off and dipole phase | The cut-off law of [11]; $\alpha_q$ for the short path, the long path and the cut-off against [48], [49], [14] | 5 % of the published values |
 | V10 | Depletion; two charge states that emit | The amplitude factor of §4.5 against a direct solution of the rate equations; the yield of a depleted source against the product of amplitudes; the share of each charge state by bin, and the mark on the bins where an open-shell ion passes a tenth | Rounding |
 | V11 | SFA, both forms, against the TDSE for helium, 343 to 1030 nm, $10^{14}$ to $10^{15}$ W/cm² | Power in bands of the plateau and cut-off; emission time against photon energy; the scaling with wavelength [1], [35]; each correction switched alone, the others fixed | Recorded, not asserted: this table is the stated range of the SFA source. It decides Q5 by the rule stated there |
-| V12 | Recombination | The Cooper minimum of argon in the corrected spectrum against optmat's cross-section and [28] | Position within the data's resolution |
+| V12 | Recombination | The Cooper minimum of argon in the corrected spectrum against optmat's cross-section, whose minimum is the measured one near 50 eV. The one-electron amplitudes of [28], with their minimum at 44 eV in the length form and at 86 eV in the acceleration form, are a comparison and not the reference | Position within the data's resolution |
 | V13 | The TDSE source | Change of the source between the provider's presets; the complex source in the band on the returned lattice against a lattice of half the spacing; a tone at 0.9 of the upper edge of the band, through the acceleration and through a current made by quadrature on the returned lattice | The provider's record (P1); `lattice_tolerance`; the tone exact through the acceleration, and through the current reduced by the factor of §4.3, which the comparison at half the spacing must report |
 | V34 | The quadrature of (7) on a known integrand: $\mathcal E=1$, $I_p=\tfrac12$, $A=-t$, $d=k/(1+k^2)^3$ on $0\le\tau\le1$, for which the integrand is $\sqrt\tau\cos(\pi/4+\tau/2+\tau^3/24)/(1+\tau^2/4)^6$; a constant added to $A$ | The integral, 0.197107729590391, on 64, 128 and 256 panels; the invariance | Order two observed between each pair of lattices, with errors near $6.0\times10^{-6}$, $1.5\times10^{-6}$ and $3.7\times10^{-7}$; a rule that corrects a fixed number of panels has order 3/2 and must fail; rounding for the invariance at constants up to $10^3$ atomic units |
 | V35 | The return form (13) | With the integral over the time of birth done by quadrature in place of $f$, against (7) as complex spectra in bands, as the Keldysh parameter falls; the same with the static rate of the model itself; the dipole against $\sqrt w$ with the depletion held fixed (a doubled rate gives $\sqrt2$); the acceleration form against a sum of the force element over the classical returns of a monochromatic field, written independently, as a complex spectrum; hydrogen in the one-cycle pulse of [26], of amplitude 0.18 and frequency 0.057 atomic units, with the acceleration form, the static rate that paper used, supplied as a table, and every return of the cycle, against the TDSE; a field zero on a sample and between two | The phase, within the asymptotic error and falling with it; the asymptotic order; rounding; rounding; a factor of two in the plateau, the agreement [26] reports; convergence with the lattice |
@@ -2087,7 +2115,7 @@ current, which runs everywhere.
 | V33 | The rate equations: two stages with equal constant rates $w$; the second rate set to zero; a run of today's model with strong depletion | $p_0=e^{-wt}$, $p_1=wt\,e^{-wt}$, $p_2=1-p_0-p_1$, with positivity, the electron count and the ionisation work; one stage, with and without the depletion policy; the stored result of today, bit for bit | Rounding |
 | V37 | The shared construction: against a replay of every plane; a predictor whose field is the accepted field shifted in time as a whole; an unchanged driver on two refinements of the lattice with a line above the Nyquist frequency of the coarser | The harmonic source and field; the shared source equal to the replayed one, the shift being a delay; the amplitude and phase of the line, and no folded line in the driver's band | Recorded as the budget term; the lattice's interpolation error; `lattice_tolerance` |
 | V38 | The active set and the spectators: the edge of the active set swept across a node; an emitting annulus; a node that the band alone needs | Near and far field and the flux through a small aperture against all nodes active; at the spectator, the driver's source equal to the cubic term and the current present in the band | `emitter_tolerance` and `active_tolerance`; rounding |
-| V39 | Gas across the beam (phase 8): a weak wedge of density; a periodic density | The deflection of the harmonic beam against the wedge's gradient of column; the total flux | Rounding |
+| V39 | Gas across the beam (with the proposal of §2.3, not a phase of this SEP): a weak wedge of density; a periodic density | The deflection of the harmonic beam against the wedge's gradient of column; the total flux | Rounding |
 | V40 | Ions in the TDSE (phase 9): He⁺ against the provider's hydrogen under the scaling of a hydrogen-like ion; the number of times of birth; Ar⁺ in the one-electron potential, sublevel by sublevel, against the published many-electron spectra [57], [58] | The current; the convergence of the ion's emission; the position of the Cooper minimum and the ratio of the yields of the sublevels | The provider's tolerance; recorded; recorded, and it decides whether a one-electron Ar⁺ is admitted |
 | V41 | The dressed response (phase 10): single atoms driven by the driver and a weak probe in the harmonic band, at two amplitudes and both signs, against the driver alone; a manufactured atom whose freed electrons obey the current law with a prescribed density; then the band with the current (15) against the band without, on one driver record; then the driver propagated again | The part of the current odd in the probe, and linear in its amplitude, against the response of the undriven species weighted by the populations, with the even part as the second order; the plasma phase of the band, present once; the change of the band; the change of the driver's record | Recorded: the first is the bound of §4.1, the others the measurements of phase 10 |
 | V42 | The rates of ions (phase 4): He⁺ against hydrogen under the scaling; the rate equations against the measured yields of Ar⁺ to Ar⁶⁺ across a focus [59] and the appearance intensities of [60] | The rate; the yields and the intensities | Rounding; recorded beside the uncertainty of the measurements |
@@ -2198,19 +2226,20 @@ The claim follows from the table by the rules of §4.12.
   the current form (4), so that its plain mode is the comparable one.
 - **Dependencies between repositories.** Phases 1 to 4 need optmat releases (§6.6);
   phases 5 to 7, 9 and 10 need provider changes (§6.7). A phase does not start until
-  what it needs is released or, for the provider, on its main branch.
+  what it needs is released or, for the provider, on its main branch. Phase 1 is
+  the exception: it starts on optmat's index as released and is Final when O1 is.
 
 ### 10. Alternatives considered
 
-1. **One field on one grid, every atom driven by all of it** [9], [10], [53]. This
-   is the complete model. Its cost is set by the harmonics: steps of a fraction of
-   the shortest coherence length, a transverse grid that resolves the harmonics'
-   phase fronts, an atom at every node of that grid at every step, and the linear
-   response of the atom subtracted across the whole spectrum with resonances damped
-   by hand [9]. For a target of experimental size in two transverse dimensions
-   that is two to three orders of magnitude more atomic work than §4.8. The split of
-   §4.1 keeps the feedback that those calculations found to matter. Phase 10
-   measures the rest.
+1. **One field on one grid, every atom driven by all of it** [9], [10], [53]. This is
+   the complete model. Its cost is set by the harmonics: steps of a fraction of the
+   shortest coherence length, a transverse grid that resolves the harmonics' phase
+   fronts, an atom at every node of that grid at every step, and the linear response of
+   the atom taken out across the whole spectrum [10], with the field at the resonances
+   filtered by hand where the atom does not damp them [9]. For a target of experimental
+   size in two transverse dimensions that is two to three orders of magnitude more
+   atomic work than §4.8. The split of §4.1 keeps the feedback that those calculations
+   found to matter. Phase 10 measures the rest.
 2. **Harmonics on the driver's grids, one-way.** Widening the driver's frequency
    grid to the soft X-ray is arithmetically possible, but the driver's linear
    operator, absorber, error norm and plasma rules are built for the driver's band,
@@ -2246,7 +2275,7 @@ The claim follows from the table by the rules of §4.12.
    points and a uniform approximation at every cut-off of an arbitrary waveform, and
    root-finding that fails quietly. The numerical integral is robust and fast
    enough (§6.4).
-9. **A Crank–Nicolson march on a uniform radial grid** [16], [19], as most published
+9. **A Crank–Nicolson march on a radial grid of points** [16], [19], as most published
    codes use. solprop's Hankel grids give the exact diffraction operator and the far
    field for free.
 10. **The harmonic source as an entry of the `responses` list.** A response acts on
@@ -2277,7 +2306,8 @@ kernel, V30 (the record) in every phase that adds a pass, and V31 (the claims) i
 every phase that adds a reader.
 
 1. **Design tools.** The functions of §5.5 on optmat's harmonic-band index (O1),
-   without the filter tool. Verifies V17 and the tool half of V16. Decides Q1.
+   without the filter tool. Verifies V17 and the tool half of V16. It starts on the
+   index as optmat has released it, and is Final when O1 is released.
 2. **The harmonic band.** Its grids, the march of §4.2 and §4.4 with prescribed
    sources and a prescribed medium, the driver record, the balance and the readers,
    the export, the detector elements and the filter tool (O2). Verifies V1 to V5,
@@ -2295,7 +2325,7 @@ every phase that adds a reader.
    equations.
 5. **The one-way TDSE source and anchoring** (P1, P2). Verifies V7 (TDSE), V11,
    V13, V15 (TDSE), V24 on the provider's currents and the rest of V35. Decides
-   Q5, Q6 and Q7. First results in SI units, for helium, with the claim `si`.
+   Q5 and Q7. First results in SI units, for helium, with the claim `si`.
 6. **Capillaries.** The harmonic band in the bore with the modal driver: the SFA
    source, and the harmonic source of the existing capillary TDSE response, shared
    and replayed. Verifies V23, V37 and the capillary part of V19. This is the first
@@ -2304,10 +2334,11 @@ every phase that adds a reader.
    (§6.4); then the TDSE response on the radial grid with the active set, contract
    additions 2 and 3, `ResponseSource` and the populations (P8). Verifies V20,
    V21, V37, V38 and the flagship of V19. Decides Q8 and Q9.
-8. **Gas across the beam, and other grids.** The transverse density term of §4.2
-   for both bands, taking up #371; the harmonic band on the Cartesian and line
-   grids with the SFA source (needs #206). Verifies V39 and V27 on those grids.
-   Decides Q10.
+8. **Other grids.** The harmonic band on the Cartesian and line grids with the SFA
+   source (needs #206). Verifies V27 on those grids. A gas density that varies
+   across the beam is not part of this SEP (§2.3). When the proposal that adds it
+   to the driver exists, the remainder of §4.2 takes the same density, and V39 is
+   the test of the band's half.
 9. **Ions in the TDSE** (P6): He⁺ as a second emitter, then Ne⁺ and Ar⁺ in
    one-electron potentials if V40 admits them. An ion born during the
    pulse has not radiated before its birth, and an ion solved from the start of the
@@ -2372,14 +2403,17 @@ phase 8 depends only on phase 3.
 
 ### 12. Open questions
 
-- **Q1 (phase 1).** Whether optmat's harmonic-band index is ready for the registry as
-  it stands or phase 1 must wait for O1; and the form in which its uncertainty is
-  carried into a result.
+- **Q1 (decided, 2026-12-18).** Phase 1 starts on optmat's harmonic-band index as
+  released, which is public and vectorised (§3.5), and is Final when O1 is
+  released. The uncertainty of the index is carried into a result as an entry of
+  its own in the budget and is not combined with the others.
 - **Q2 (phase 2).** The default radius and node count of the band's radial grid, and
   whether the band may use a grid narrower than the driver's without an absorbing
   collar of its own. And whether `transport` and the elements of SEP 31 take a
   spatial plane on an envelope grid as they stand, or the export of §4.10 needs an
-  extension of the plane.
+  extension of the plane: the plane and `transport` carry an envelope layout of
+  the time grid today, and no element was found to refuse one, so V32 is expected
+  to answer this without a change.
 - **Q3 (phase 2).** The order of the amplitude model in (6), linear or quadratic,
   and the defaults of the tolerances of `SourceSampling`.
 - **Q4 (phase 3).** The default excursion window, and whether the first-return
@@ -2391,46 +2425,51 @@ phase 8 depends only on phase 3.
   two-thirds; otherwise (7) stays the default and (13) stays experimental with its
   measured range. Whether it has any use at 343 to 515 nm, where the Keldysh
   parameter is of order one and [26] makes no claim, is part of the answer.
-- **Q6 (phase 5).** Which helium model carries a qualified result: the SAE atom,
-  whose harmonics are qualified and whose ionisation is 35 to 41 % low, or the
-  correlated model, whose ionisation is right and whose harmonics are not yet
-  qualified (P5). And whether an SAE result is reported with a stated ionisation
-  bias or stays `si`.
+- **Q6 (decided, 2026-12-18).** The correlated helium model carries the first
+  qualified result, through P5. A result from the SAE atom is reported in SI units
+  with its ionisation bias stated and stays `si` (§4.12).
 - **Q7 (phase 5).** Whether applying the anchoring factor is admitted at all, or the
   factor is a report only.
 - **Q8 (phase 7).** The cubic term outside the active set for a response whose
   policy keeps the model's own cubic term.
 - **Q9 (phase 7).** How far below the first resonance the driver band of a
-  TDSE-driven run ends by default, what its orders near the resonance cost on the
-  driver's grid, and whether a case with an order between the bands (§4.1) should
-  warn or be refused as qualified.
-- **Q10 (phase 8).** Whether the transverse density term is this SEP's phase or a
-  SEP of its own, as SEP 57 left it; and which jets are far enough from axial
-  symmetry to need the Cartesian grid.
-- **Q11 (before acceptance).** The citations of this draft marked in the list of
-  §13 as read from the publisher's copy before the library's verified copy existed
-  are to be checked against the verified copies.
-- **Q12 (before acceptance).** The numbering and scope of the optmat and provider
-  proposals of §6.6 and §6.7, and which of them must be accepted before this SEP
-  is.
-- **Q13 (phase 6).** Whether harmonics that reach the wall of a capillary are
-  absorbed, as proposed, or reflected. At the grazing angles of a harmonic beam in
-  a bore the reflectance of glass is high. An absorbing wall is not a lower bound
-  of what a detector collects: the field is coherent, and a reflected part can
-  cancel the direct one (a direct amplitude of one and a reflected one of minus a
-  half leave a quarter of the direct signal). The run reports the flux incident on
-  the wall, which is what the absorber removes, and, separately, the range of the
-  collected flux when the wall reflects with optmat's reflectance and a phase that
-  is varied (V23). The first says when the choice matters and the second by how
-  much.
-- **Q14 (any phase).** Molecular gases and elliptical polarisation are excluded
-  here; whether either is wanted next decides what is asked of the provider after
-  P8.
-- **Q15 (phase 5).** Whether a one-way run should be iterated: the yields of its
-  atoms against the local waveform correct the rate model, and the driver is
+  TDSE-driven run ends by default, and what its orders near the resonance cost on
+  the driver's grid. One part is decided (2026-12-18): a case with an order between
+  the bands, which includes helium at 515 nm and neon at 343 nm, runs with a
+  warning that names the order and is never `qualified` under this SEP (§4.1,
+  §4.12). It is not refused.
+- **Q10 (decided, 2026-12-18).** The transverse density term is a proposal of its
+  own and not a phase of this SEP (§2.3, phase 8). Which jets are far enough from
+  axial symmetry to need the Cartesian grid goes with that proposal.
+- **Q11 (done, 2026-12-18).** The citations first read from the publisher's or the
+  author's copy have been checked against the library's verified copies, and the
+  text corrected where a paper says less than was attributed to it. For [29] and
+  [34] the verified copy is a preprint.
+- **Q12 (decided, 2026-12-18).** Three optmat proposals and five provider
+  proposals, grouped as §6.6 and §6.7 say. This SEP is accepted when the first of
+  each is drafted and numbered; none has to be accepted first. The numbers are
+  entered here when they exist.
+- **Q13 (decided, 2026-12-18).** Harmonics that reach the wall of a capillary are
+  absorbed, as proposed. At the grazing angles of a harmonic beam in a bore the
+  reflectance of glass is high, and an absorbing wall is not a lower bound of what
+  a detector collects: the field is coherent, and a reflected part can cancel the
+  direct one (a direct amplitude of one and a reflected one of minus a half leave
+  a quarter of the direct signal). The run therefore reports the flux incident on
+  the wall, which is what the absorber removes, and V23 gives the range of the
+  collected flux when the wall reflects with a phase that is varied. A model of
+  the reflecting wall is added later only if that range proves large in the cases
+  of §2.1.
+- **Q14 (decided, 2026-12-18).** Neither molecular gases nor elliptical polarisation
+  is wanted next. The next work on harmonics after this SEP is the tunable
+  ultraviolet driver of Q16, and nothing is asked of the provider for the other
+  two.
+- **Q15 (deferred, 2026-12-18, to the report of phase 5).** Whether a one-way run
+  should be iterated: the yields of its atoms against the local waveform correct
+  the rate model, and the driver is
   propagated again. Each iteration is as parallel as the first, and it may bring a
   one-way run close to a TDSE-driven one at a fraction of the sequential cost, or
-  fail to converge where the plasma reshapes the driver. Not designed here.
+  fail to converge where the plasma reshapes the driver. It is not designed here,
+  and V21 will show whether it is worth designing.
 - **Q16 (after phase 7).** Drivers of 140 to 300 nm, tunable, such as resonant
   dispersive-wave emission in a gas-filled hollow fibre provides. The maintainers
   want them and this SEP does not reach them; the reasons are a list of what a
@@ -2454,68 +2493,68 @@ phase 8 depends only on phase 3.
 
 ### 13. References
 
-References marked † were read for this draft from the publisher's or the author's
-copy before a verified library copy existed (Q11).
+The citations were checked against verified copies (Q11); for [29] and [34] that
+copy is a preprint.
 
 1. Tate et al., *Phys. Rev. Lett.* **98**, 013901 (2007).
    doi:10.1103/physrevlett.98.013901
-2. † Karst et al., "Visible light drives bright extreme-ultraviolet high harmonics,"
+2. Karst et al., "Visible light drives bright extreme-ultraviolet high harmonics,"
    *Nat. Commun.* **17** (2026). doi:10.1038/s41467-026-79615-1
 3. Popmintchev et al., *Science* **350**, 1225 (2015). doi:10.1126/science.aac9755
 4. Gkortsas et al., *Phys. Rev. A* **84**, 013427 (2011). doi:10.1103/physreva.84.013427
 5. Schötz et al., *Phys. Rev. X* **10**, 041011 (2020). doi:10.1103/physrevx.10.041011
 6. Johnson et al., *Sci. Adv.* **4**, eaar3761 (2018). doi:10.1126/sciadv.aar3761
-7. † Azzolin et al., "Engineering high-order harmonic generation through gas confinement
+7. Azzolin et al., "Engineering high-order harmonic generation through gas confinement
    at sub-millimeter lengths," *J. Phys. Photonics* **8**, 015057 (2026).
    doi:10.1088/2515-7647/ae4080
-8. † Major et al., "Effect of plasma-core-induced self-guiding on phase matching of
+8. Major et al., "Effect of plasma-core-induced self-guiding on phase matching of
    high-order harmonic generation in gases," *J. Opt. Soc. Am. B* **36**, 1594 (2019).
    doi:10.1364/josab.36.001594
-9. † Berti et al., "Ab initio calculations of laser-atom interactions revealing
+9. Berti et al., "Ab initio calculations of laser-atom interactions revealing
    harmonics feedback during macroscopic propagation," *Phys. Rev. A* **99**, 061401
    (2019). doi:10.1103/physreva.99.061401
-10. † Richter et al., "Simulation of spatiotemporal light dynamics based on the
+10. Richter et al., "Simulation of spatiotemporal light dynamics based on the
     time-dependent Schrödinger equation," *Opt. Express* (2023). doi:10.1364/oe.499406
 11. Lewenstein et al., *Phys. Rev. A* **49**, 2117 (1994). doi:10.1103/physreva.49.2117
-12. † Priori et al., *Phys. Rev. A* **61**, 063801 (2000).
+12. Priori et al., *Phys. Rev. A* **61**, 063801 (2000).
     doi:10.1103/physreva.61.063801
 13. Tosa et al., *Phys. Rev. A* **79**, 043828 (2009). doi:10.1103/physreva.79.043828
 14. Le et al., *J. Phys. B: At. Mol. Opt. Phys.* **49**, 053001 (2016).
     doi:10.1088/0953-4075/49/5/053001
 15. Major et al., *Phys. Rev. A* **107**, 023514 (2023). doi:10.1103/physreva.107.023514
-16. † Schröder et al., "Open-source simulation program for extreme ultraviolet and soft
+16. Schröder et al., "Open-source simulation program for extreme ultraviolet and soft
     x-ray sources based on high-harmonic generation," *Opt. Express* **33**, 48214
     (2025). doi:10.1364/oe.578336
 17. L'Huillier et al., *J. Phys. B: At. Mol. Opt. Phys.* **24**, 3315 (1991).
     doi:10.1088/0953-4075/24/15/004
-18. † L'Huillier et al., "Calculations of high-order harmonic-generation processes in
+18. L'Huillier et al., "Calculations of high-order harmonic-generation processes in
     xenon at 1064 nm," *Phys. Rev. A* **46**, 2778 (1992). doi:10.1103/physreva.46.2778
 19. Pouyez et al., arXiv:2610.35440 (2026). doi:10.48550/arxiv.2610.35440
 20. Vábek et al., *Comput. Phys. Commun.* **330**, 110417 (2027).
     doi:10.1016/j.cpc.2026.110417
 21. Vismarra et al., *Light Sci. Appl.* **13** (2024). doi:10.1038/s41377-024-01564-5
 22. Westerberg et al., arXiv:2502.20058 (2025). doi:10.48550/arxiv.2502.20058
-23. † Kolesik et al., "Space-time resolved simulation of femtosecond nonlinear
+23. Kolesik et al., "Space-time resolved simulation of femtosecond nonlinear
     light-matter interactions using a holistic quantum atomic model," *Opt. Express*
     **20**, 16113 (2012). doi:10.1364/oe.20.016113
-24. † Béjot et al., "Harmonic generation and nonlinear propagation: when secondary
+24. Béjot et al., "Harmonic generation and nonlinear propagation: when secondary
     radiations have primary consequences," *Phys. Rev. Lett.* **112**, 203902 (2014).
     doi:10.1103/physrevlett.112.203902
-25. † Birulia, Khokhlova and Strelkov, "Macroscopic effects in generation of attosecond
+25. Birulia, Khokhlova and Strelkov, "Macroscopic effects in generation of attosecond
     XUV pulses via high-order frequency mixing in gases and plasma," *New J. Phys.*
     (2024). doi:10.1088/1367-2630/ad2130
 26. Gordon and Kärtner, *Phys. Rev. Lett.* **95**, 223901 (2005).
     doi:10.1103/physrevlett.95.223901
-27. † Ivanov, Brabec and Burnett, "Coulomb corrections and polarization effects in
+27. Ivanov, Brabec and Burnett, "Coulomb corrections and polarization effects in
     high-intensity high-harmonic emission," *Phys. Rev. A* **54**, 742 (1996).
     doi:10.1103/physreva.54.742
-28. † Bhardwaj et al., "Recombination-amplitude calculations of noble gases, in both
+28. Bhardwaj et al., "Recombination-amplitude calculations of noble gases, in both
     length and acceleration forms, beyond the strong-field approximation," *Phys. Rev.
     A* **88**, 053405 (2013). doi:10.1103/physreva.88.053405
-29. † Le et al., "Quantitative rescattering theory for high-order harmonic generation
+29. Le et al., "Quantitative rescattering theory for high-order harmonic generation
     from molecules," *Phys. Rev. A* **80**, 013401 (2009).
     doi:10.1103/physreva.80.013401
-30. † Frolov et al., "Analytic description of the high-energy plateau in harmonic
+30. Frolov et al., "Analytic description of the high-energy plateau in harmonic
     generation by atoms: can the harmonic power increase with increasing laser
     wavelengths?," *Phys. Rev. Lett.* **102**, 243901 (2009).
     doi:10.1103/physrevlett.102.243901
@@ -2525,7 +2564,7 @@ copy before a verified library copy existed (Q11).
     doi:10.1103/physreva.64.013409
 33. Tong and Lin, *J. Phys. B: At. Mol. Opt. Phys.* **38**, 2593 (2005).
     doi:10.1088/0953-4075/38/15/001
-34. † Smirnova and Ivanov, "Multielectron high harmonic generation: simple man on a
+34. Smirnova and Ivanov, "Multielectron high harmonic generation: simple man on a
     complex plane," arXiv:1304.2413 (2013). doi:10.48550/arxiv.1304.2413
 35. Pérez-Hernández et al., *Opt. Express* **17**, 9891 (2009). doi:10.1364/oe.17.009891
 36. Austin and Biegert, *Phys. Rev. A* **86**, 023813 (2012).
@@ -2548,35 +2587,35 @@ copy before a verified library copy existed (Q11).
 45. Weissenbilder et al., *Nat. Rev. Phys.* **4**, 713 (2022).
     doi:10.1038/s42254-022-00522-7
 46. Heyl et al., *Optica* **3**, 75 (2016). doi:10.1364/optica.3.000075
-47. † Minneker et al., "Critical laser intensity of phase-matched high-order harmonic
+47. Minneker et al., "Critical laser intensity of phase-matched high-order harmonic
     generation in noble gases," *Photonics* (2022). doi:10.3390/photonics10010024
 48. Lewenstein et al., *Phys. Rev. A* **52**, 4747 (1995). doi:10.1103/physreva.52.4747
 49. Balcou et al., *Phys. Rev. A* **55**, 3204 (1997). doi:10.1103/physreva.55.3204
 50. Heyl et al., *J. Phys. B: At. Mol. Opt. Phys.* **50**, 013001 (2016).
     doi:10.1088/1361-6455/50/1/013001
-51. † Hareli et al., "Phase matching and quasi-phase matching of high-order harmonic
+51. Hareli et al., "Phase matching and quasi-phase matching of high-order harmonic
     generation—a tutorial," *J. Phys. B: At. Mol. Opt. Phys.* (2020).
     doi:10.1088/1361-6455/abb937
 52. Rothhardt et al., *New J. Phys.* **16**, 033022 (2014).
     doi:10.1088/1367-2630/16/3/033022
-53. † Christov, Murnane and Kapteyn, "Generation and propagation of attosecond x-ray
+53. Christov, Murnane and Kapteyn, "Generation and propagation of attosecond x-ray
     pulses in gaseous media," *Phys. Rev. A* **57**, R2285 (1998).
     doi:10.1103/physreva.57.r2285
-54. † Amini et al., "Symphony on strong field approximation," *Rep. Prog. Phys.* (2019).
+54. Amini et al., "Symphony on strong field approximation," *Rep. Prog. Phys.* (2019).
     doi:10.1088/1361-6633/ab2bb1
 55. Tarazkar et al., *Phys. Rev. A* **94**, 012514 (2016).
     doi:10.1103/physreva.94.012514
 56. Wang et al., *Eur. Phys. J. D* **75** (2021). doi:10.1140/epjd/s10053-021-00054-2
 57. Hassouneh et al., *Phys. Rev. A* **98**, 043419 (2018).
     doi:10.1103/physreva.98.043419
-58. † Brown and van der Hart, "Influence of multiple ionization thresholds on harmonic
+58. Brown and van der Hart, "Influence of multiple ionization thresholds on harmonic
     generation from Ar⁺," *Phys. Rev. A* **86**, 063416 (2012).
     doi:10.1103/physreva.86.063416
 59. Schultze et al., *New J. Phys.* **13**, 033001 (2011).
     doi:10.1088/1367-2630/13/3/033001
 60. Augst et al., *Phys. Rev. Lett.* **63**, 2212 (1989).
     doi:10.1103/physrevlett.63.2212
-61. † Kjeldsen, "Photoionization cross sections of atomic ions from merged-beam
+61. Kjeldsen, "Photoionization cross sections of atomic ions from merged-beam
     experiments," *J. Phys. B: At. Mol. Opt. Phys.* **39**, R325 (2006).
     doi:10.1088/0953-4075/39/21/r01
 
@@ -2606,6 +2645,21 @@ copy before a verified library copy existed (Q11).
   phase; the driver's active set no longer depends on the band; phase 10 is three
   separate measurements. The answers are in *Response to review — 2026-12-18*
   below.
+- 2026-12-18: Open questions decided by a maintainer. Phase 1 starts on optmat's
+  released index and is Final with O1 (Q1); the correlated helium model carries
+  the first qualified result and the SAE atom stays `si` (Q6); a case with an
+  order between the bands runs with a warning and is never qualified (Q9, in
+  part); gas across the beam leaves this SEP for a proposal of its own, and phase
+  8 is the other grids (Q10); the optmat and provider proposals are grouped, and
+  the first of each is drafted before acceptance (Q12); the capillary wall absorbs
+  (Q13); neither molecules nor elliptical polarisation is next (Q14); the
+  iterated one-way run waits for phase 5 (Q15). §3.5 is corrected: optmat's
+  harmonic-band index is public and vectorised.
+- 2026-12-18: Citations checked against the library's verified copies (Q11).
+  Corrected: the settings of the self-consistent calculations [9], [10], [23]; what
+  [24], [27], [30] and [34] establish; the driver models of [2] and [12]; the
+  regime of [8]; the option of [16]; the method and the findings of [58]; the
+  minima of [28] in V12.
 
 ### AI review — 2026-12-16
 
