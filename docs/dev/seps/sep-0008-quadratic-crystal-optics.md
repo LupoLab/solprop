@@ -96,7 +96,7 @@ A run has five parts. The equations are collected in §4.12.
 - A constant (instantaneous, dispersionless) χ⁽²⁾ tensor supplied by the user with its
   provenance, in a declared frame. The conservative (fully index-symmetric) form is the
   model. A measured tensor that is not symmetric is symmetrised only on explicit request
-  (§4.1; open question Q2, §12).
+  (§4.1; Q2, resolved, §12).
 - An optional isotropic, instantaneous Kerr term with a user-supplied intrinsic χ⁽³⁾,
   acting on the three-component physical field alongside χ⁽²⁾, as an explicitly labelled
   approximation to the crystal's anisotropic third-order response (§4.10).
@@ -388,8 +388,8 @@ A tensor with only the intrinsic symmetry of its two input indices need not cons
 [1]. Measured tensors are not fully symmetric: for BBO, Shoji et al. report $d_{31}$ and
 $d_{15}$ that differ [6]. The route's model is the symmetric tensor. An input that is not
 symmetric within a stated tolerance (Appendix E) is refused, unless the user asks for its
-symmetric part, which is then recorded with the size of the discarded part (open question
-Q2, §12).
+symmetric part, which is then recorded with the size of the discarded part (Q2,
+resolved, §12).
 
 The material inputs that the route needs for a given crystal (the principal
 permittivities, the tensor with its provenance, and the orientation) are listed in §5.3.
@@ -1425,8 +1425,9 @@ This subsection collects the equations that §5 to §7 rely on. It adds nothing 
 
 This section is what a user sees: the objects and their fields, the material inputs, the
 phase-matching helper, what construction adjusts or refuses, and what the output holds.
-Names are provisional. The implementation follows the existing frozen-dataclass and
-`Simulation` patterns, and acceptance settles the names.
+The implementation follows the existing frozen-dataclass and `Simulation` patterns. The
+names are those built in Phases 1 to 3, confirmed on 2026-12-18 by Chris Brahms, the
+contributor revising this SEP and a maintainer.
 
 #### 5.1 Objects
 
@@ -1737,9 +1738,8 @@ Four rules govern reading:
 - Older processing refuses a crystal file rather than computing a scalar energy from it.
   The file's simulation kind for this route is `"crystal"`, so that older readers refuse
   the file by name; today a file of an unknown kind would be read as a modal one. This was
-  taken forward on 2026-12-11 by Chris Brahms, the contributor revising this SEP, as
-  decided for this build, to be re-worked if required; the maintainers' confirmation is
-  still to come.
+  decided on 2026-12-11 by Chris Brahms, the contributor revising this SEP, built in
+  Phase 1, and confirmed as built on 2026-12-18 by Chris Brahms as a maintainer.
 
 **Mask diagnostic.** What the mask changes is reported, not policed (§4.5). The run
 records a diagnostic of $\widetilde{\mathbf P}$ alone, split by where it lands (below the
@@ -2032,8 +2032,7 @@ eight changes to `kernel-contract.md` §1 and §3. They are items C2 to C9 of th
    grid is refused in four places in the code, its single coordinate is not zero, the
    transverse ramp divides zero by zero on it, and about ten diagnostics take the spacing
    of the first two columns. A separate grid keeps these special cases out of the shared
-   line-grid code. The choice is taken forward for this build, to be re-worked if
-   required, with the maintainers' confirmation still to come (Q1, §12).
+   line-grid code. The class is `PlaneWaveGrid`, built in Phase 1 (Q1, resolved, §12).
 8. *The backends' admission (C9).* In both backends `_refuse_unsupported` admits
    `phi_constant` beside a crystal route on a line or Cartesian geometry. The indexing of
    the dense operator is checked for the order of the transverse columns ($x$ fastest).
@@ -2192,9 +2191,9 @@ metre). Each is formed from per-sample power rates in 1/m.
 The node collar and the temporal absorber remove energy in finite steps, not at a rate at
 a plane. They are not folded into any entry. A new statistic, `absorbed_energy`, reports
 the energy that each has removed since the launch, in J, J/m or J/m² as the geometry
-gives. The new statistic was confirmed for the build on 2026-12-11 by Chris Brahms, the
-contributor revising this SEP: taken forward as decided for this build, to be re-worked if
-required; the maintainers' confirmation is still to come.
+gives. The new statistic was decided on 2026-12-11 by Chris Brahms, the contributor
+revising this SEP, built in Phase 1, and confirmed as built on 2026-12-18 by Chris Brahms
+as a maintainer.
 
 Both statistics are exact with equal flux. One single-channel excitation per mechanism
 checks its slot and its normalisation (test V-E3, §7).
@@ -2244,10 +2243,9 @@ the margin on each axis), the crystal route's counterpart of the aliasing readin
 free-space manual. The margin's exact value is a threshold of Appendix E, set from the
 Phase 1 measurements; 2/3 (quadratic) and 1/2 (cubic) are the limits of exact
 dealiasing. Issue #216 was closed with that reading and a test, and no
-padding scheme, and left padding to this SEP. This answers the Phase 1 part of Q4 (§12),
-taken forward on 2026-12-11 by Chris Brahms, the contributor revising this SEP, as
-decided for this build, to be re-worked if required; the maintainers' confirmation is
-still to come.
+padding scheme, and left padding to this SEP. This answers the Phase 1 part of Q4 (§12):
+decided on 2026-12-11 by Chris Brahms, the contributor revising this SEP, built in
+Phase 1, and confirmed as built on 2026-12-18 by Chris Brahms as a maintainer.
 
 **The polarisation taper is refused.** The existing taper of the nonlinear polarisation in
 the spectral collar (`omega_window`, `assemble(..., polarisation_taper=True)`) is refused
@@ -2277,9 +2275,9 @@ and adds a release-note fragment, in the phase that introduces it. Each backend'
 ($k_{z,j}$ is not stored, §6.5). The state is 32 B. The dense $D$ is 96 B, three state
 volumes: 32 B for the operator itself and 64 B for the coefficient arrays that the
 existing constructor of the dense constant operator stores beside it, as the radial route
-already does. This is accepted for Phase 1, taken forward on 2026-12-11 by Chris Brahms,
-the contributor revising this SEP, as decided for this build, to be re-worked if required;
-the maintainers' confirmation is still to come. A representation without the coefficients
+already does. This was decided on 2026-12-11 by Chris Brahms, the contributor revising
+this SEP, built in Phase 1, and confirmed as built on 2026-12-18 by Chris Brahms as a
+maintainer. A representation without the coefficients
 would be a contract change that touches the radial route, and is left. The default
 Runge–Kutta march (a seven-stage 5(4) pair) holds, beside the state, eleven state volumes
 on `numpy_ref` (seven stages, two accumulators and two propagators; read from the memory
@@ -2314,9 +2312,9 @@ native the stepper's column is thirteen state volumes: 208 MiB, 1.6 GiB and 52 G
 and small Cartesian problems fit a workstation. The stepper's registers dominate large
 Cartesian ones, then $D$ with its coefficient arrays, then the tables and the scratch,
 which are equal in size. Large Cartesian runs are
-admitted or refused by the memory ledger. Q8 is about the tables alone; for Phase 3 the
-tables stay dense, and a run that does not fit is refused by the memory check at
-construction (§12). The tables are built in bounded tiles at translation and counted in
+admitted or refused by the memory ledger. Q8 is about the tables alone; in Phase 3 the
+tables stay dense, and a run that does not fit is refused by the memory check (Q8,
+resolved, §12). The tables are built in bounded tiles at translation and counted in
 the ledger.
 
 Before the launch is realised, construction refuses a problem whose itemised lower bound
@@ -2383,9 +2381,8 @@ and compile-checked in CI. A device path is supported once its tests pass on tha
 build refuses the crystal route by name. That qualification run is made on a cluster and
 recorded in Part II. The condition for `Final` is unchanged: parity on `numpy_ref` and
 the native CPU build, on the grids native builds, which are field grids (§11). This was
-taken forward on 2026-12-13 by Chris Brahms, the
-contributor revising this SEP, as decided for this build, to be re-worked if required;
-the maintainers' confirmation is still to come.
+decided on 2026-12-13 by Chris Brahms, the contributor revising this SEP, built in
+Phase 3, and confirmed as built on 2026-12-18 by Chris Brahms as a maintainer.
 
 #### 6.10 Cost
 
@@ -2685,9 +2682,9 @@ single list. Each item is explained in the section named.
   the dense operator's $\partial_\omega{\rm Im}\,D$ (§6.4, item 6).
 - **C8, the plane-wave case** (Q1). A separate plane-wave grid at $\mathbf q=0$, not a
   one-column line geometry, admitted on the crystal route only, with no transverse ramp,
-  node collar or edge monitor (§6.4, item 7). Taken forward on 2026-12-11 by Chris
-  Brahms, the contributor revising this SEP, as decided for this build, to be re-worked
-  if required; the maintainers' confirmation is still to come.
+  node collar or edge monitor (§6.4, item 7). Decided on 2026-12-11 by Chris Brahms, the
+  contributor revising this SEP, built in Phase 1 as `PlaneWaveGrid`, and confirmed as
+  built on 2026-12-18 by Chris Brahms as a maintainer (Q1).
 - **C9, the backends' admission.** `_refuse_unsupported` admits `phi_constant` beside a
   crystal route (§6.4, item 8).
 - **C10, the meaning of the state and its consumers.** On this route only, `n_pol = 2`
@@ -2705,18 +2702,18 @@ amplitude at the interface. On this route the interface's true-power amplitude i
 internal one, with a conversion factor of one, as on the route of the generalised
 nonlinear Schrödinger equation (GNLSE). The common $\varepsilon_0c/2$ measure and the
 Parseval weights are unchanged. The two branch entries of the state follow the gauge and
-labelling rule of §6.3. The equal-flux normalisation was taken forward on 2026-12-11 by
-Chris Brahms, the contributor revising this SEP, as decided for this build, to be
-re-worked if required; the maintainers' confirmation is still to come.
+labelling rule of §6.3. The equal-flux normalisation was decided on 2026-12-11 by Chris
+Brahms, the contributor revising this SEP, built in Phase 1, and confirmed as built on
+2026-12-18 by Chris Brahms as a maintainer.
 
 **The output schema.** The output schema gains the crystal record of §5.6, with the
 simulation kind `"crystal"`, which raises `output.SCHEMA_VERSION`. A release reads only its
 own schema (`output/metadata.py`, ADR-058). The release that ships the crystal route
 therefore cannot read files written by earlier releases, as with any schema change. No
 other schema change is planned, so the change rides with the crystal route alone, and the
-release notes say so. This was taken forward on 2026-12-11 by Chris Brahms, the
-contributor revising this SEP, as decided for this build, to be re-worked if required;
-the maintainers' confirmation is still to come. The branch amplitudes are the
+release notes say so. This was decided on 2026-12-11 by Chris Brahms, the contributor
+revising this SEP, built in Phase 1 (schema 4), and confirmed as built on 2026-12-18 by
+Chris Brahms as a maintainer. The branch amplitudes are the
 raw field, and the interface returns laboratory fields through $F_E$.
 
 **Differences from Luna.jl.** The deliberate differences from Luna.jl's crystal
@@ -2811,9 +2808,9 @@ route. Phase 0 has been implemented; its report is Part II.
   V-L3, V-L4, V-N1 to V-N7, V-E1, V-E5, V-E6, V-G1, V-G4 and V-G5. V-N9 (longitudinal
   feedback) is added, because §4.6 has Phase 1 compare the route with the Phase 0 bound.
   V-E2 and V-E3 are added, because they are the only tests of `absorbed_energy` (§6.6).
-  This was taken forward on 2026-12-11 by Chris Brahms, the contributor revising this
-  SEP, as decided for this build, to be re-worked if required; the maintainers'
-  confirmation is still to come.
+  This was decided on 2026-12-11 by Chris Brahms, the contributor revising this SEP,
+  built in Phase 1, and confirmed as built on 2026-12-18 by Chris Brahms as a
+  maintainer.
 - *Documents:* the manual page and the SHG tutorial.
 
 **Phase 2 — `numpy_ref` envelope grid and isotropic Kerr.**
@@ -2839,9 +2836,9 @@ route. Phase 0 has been implemented; its report is Part II.
   runs, and the tables' share of held memory (Q8).
 - *Tests:* the backend parity matrix (V-P2) on CPU; on a device, in a qualification run
   made on a cluster and recorded in Part II.
-- These were taken forward on 2026-12-13 by Chris Brahms, the contributor revising this
-  SEP, as decided for this build, to be re-worked if required; the maintainers'
-  confirmation is still to come.
+- These were decided on 2026-12-13 by Chris Brahms, the contributor revising this SEP,
+  built in Phase 3, and confirmed as built on 2026-12-18 by Chris Brahms as a
+  maintainer.
 
 **Phase 4 — Closure.**
 
@@ -2873,37 +2870,44 @@ route. Phase 0 has been implemented; its report is Part II.
 
 ### 12. Open questions
 
-Q1, Q2, Q5 and Q6 are for the maintainers, at or before acceptance. For Q3, Q4, Q8 and Q9
-the proposal names a phase and does not say who decides.
+Q1, Q2, Q5 and Q6 were for the maintainers, at or before acceptance; each is resolved, as
+built, by the decision of Chris Brahms, the contributor revising this SEP and a
+maintainer, of 2026-12-18. Q4's Phase 1 part and Q8 are resolved as built, in Phases 1
+and 3. Q4's $r^3$ case and Q9's broader controller change are deferred beyond this
+proposal, each to an issue. Q3 is deferred to its named phase; Q7 is resolved.
 
-**Q1 — Plane waves; at acceptance.** Which grid carries the plane-wave case? The proposal
+**Q1 — Plane waves. Resolved.** Which grid carries the plane-wave case? The proposal
 is a separate, small plane-wave grid class at $\mathbf q=0$, admitted on the crystal route
 only, not a one-column line geometry. It reports fluence (J/m²), with the measure recorded
 in the output, so that no box area becomes a pulse energy. It has no transverse ramp,
 node collar or edge monitor. It is a grid and contract change listed in §9 and built
-first in Phase 1. To confirm at acceptance.
+first in Phase 1.
 
 Superseded recommendation of Chris Brahms, the contributor revising this SEP
 (2026-12-10): the one-column grid.
 
-Decision of Chris Brahms (2026-12-11), taken forward as decided for this build, to be
-re-worked if required: the separate plane-wave grid, which reverses the recommendation of
-2026-12-10. An examination of the code for Phase 1 found that a one-column line grid is
-refused in four places, that its single coordinate is not zero, that the transverse ramp
-divides zero by zero on it, and that about ten diagnostics take the spacing of the first
-two columns. A separate grid keeps these special cases out of the shared line-grid code
-(§6.4, item 7). The maintainers' confirmation is still to come.
+Decision of Chris Brahms (2026-12-11): the separate plane-wave grid, which reverses the
+recommendation of 2026-12-10. An examination of the code for Phase 1 found that a
+one-column line grid is refused in four places, that its single coordinate is not zero,
+that the transverse ramp divides zero by zero on it, and that about ten diagnostics take
+the spacing of the first two columns. A separate grid keeps these special cases out of
+the shared line-grid code (§6.4, item 7).
 
-**Q2 — Non-symmetric tensors; before acceptance, maintainers' decision.** Is a tensor that
-is not fully symmetric refused unless the user asks for its symmetric part (recommended),
-or is the non-conservative tensor admitted as given? The latter breaks energy conservation
-in lossless runs and the energy identity of §4.4.
+Resolved on 2026-12-18 by Chris Brahms as a maintainer, as built: the class
+`PlaneWaveGrid`, built in Phase 1.
+
+**Q2 — Non-symmetric tensors. Resolved.** Is a tensor that is not fully symmetric refused
+unless the user asks for its symmetric part (recommended), or is the non-conservative
+tensor admitted as given? The latter breaks energy conservation in lossless runs and the
+energy identity of §4.4.
 
 Recommendation of Chris Brahms, the contributor revising this SEP (2026-12-10):
-keep the refusal. The maintainers' decision is still to come.
+keep the refusal. On 2026-12-11 he took it forward for the build.
 
-On 2026-12-11 Chris Brahms took this recommendation forward as decided for this build, to
-be re-worked if required. The maintainers' confirmation is still to come.
+Resolved on 2026-12-18 by Chris Brahms as a maintainer, as built: a tensor that is not
+symmetric within the medium's `symmetry_tolerance` is refused by name, and with
+`symmetrise=True` its symmetric part is used and the size of the discarded part recorded
+(V-A3, V-A4).
 
 **Q3 — Forward accuracy; Phase 1.** What bounds on angle, intensity and branch separation
 make the omitted backward and longitudinal feedback negligible? The proposal is admission
@@ -2939,46 +2943,47 @@ feedback, that is, the mask's margins.
   jump adds about $(0.024\text{–}0.043)\,|1-e^{2\pi i\delta}|\,r^2$ of the state's norm,
   with $\delta$ the carrier's offset from the lattice in bins; with the collar and
   absorber its part is not resolved. The Kerr term's $r^3$ case is not measured; Phase 0
-  could not resolve it either.
+  could not resolve it either. Its measurement is deferred beyond this proposal, to
+  #ISSUE-Q4.
 - Phase 1: transverse product padding, or admission with a measured margin (§6.7)?
-  Taken forward on 2026-12-11 by Chris Brahms, the contributor revising this SEP, as
-  decided for this build, to be re-worked if required: no transverse padding. The
-  populated band is admitted with a margin, a launch with content beyond it is refused,
-  and a reading reports the share of the branch energy that leaves it during the run. The
-  margin's value is set from the Phase 1 measurements (Appendix E), with $2k_{\max}/3$
-  (quadratic) and $k_{\max}/2$ (cubic) as the limits of exact dealiasing (§6.7); the
-  cubic limit is strict and applies on every kind, the plane wave included, and it
-  bounds the launch and the reading, not the run (§6.7). The maintainers' confirmation
-  is still to come.
+  Resolved. Decided on 2026-12-11 by Chris Brahms, the contributor revising this SEP,
+  built in Phase 1, and confirmed as built on 2026-12-18 by Chris Brahms as a
+  maintainer: no transverse padding. The populated band is admitted with a margin, a
+  launch with content beyond it is refused, and a reading reports the share of the
+  branch energy that leaves it during the run. The margin is a required argument,
+  `product_margin`, with no default; Phase 1 recorded readings and set no value
+  (Appendix E). $2k_{\max}/3$ (quadratic) and $k_{\max}/2$ (cubic) are the limits of
+  exact dealiasing (§6.7); the cubic limit is strict and applies on every kind, the plane
+  wave included, and it bounds the launch and the reading, not the run (§6.7).
 
-**Q5 — Other responses; before acceptance, maintainers' confirmation.** The proposal
-admits one isotropic intrinsic Kerr term on the three-component field, as a labelled
-approximation (§4.10), and refuses every other response. The maintainers have still to
-confirm that it is wanted in the core, and that anisotropic crystal Kerr remains a
-follow-up (#277).
-
-Recommendation of Chris Brahms, the contributor revising this SEP (2026-12-10):
-keep the isotropic Kerr term. The maintainers' confirmation is still to come.
-
-On 2026-12-11 Chris Brahms took this recommendation forward as decided for this build, to
-be re-worked if required. The maintainers' confirmation is still to come.
-
-**Q6 — Noise; before acceptance, maintainers' decision.** Is noise refused on the crystal
-route? The proposal is to refuse it (recommended). Input shot noise in a crystal is the
-subject of the OPG follow-up (#954).
+**Q5 — Other responses. Resolved.** The proposal admits one isotropic intrinsic Kerr term
+on the three-component field, as a labelled approximation (§4.10), and refuses every other
+response. The question was whether it is wanted in the core, and whether anisotropic
+crystal Kerr remains a follow-up (#277).
 
 Recommendation of Chris Brahms, the contributor revising this SEP (2026-12-10):
-refuse noise. The maintainers' decision is still to come.
+keep the isotropic Kerr term. On 2026-12-11 he took it forward for the build.
 
-On 2026-12-11 Chris Brahms took this recommendation forward as decided for this build, to
-be re-worked if required. The maintainers' confirmation is still to come.
+Resolved on 2026-12-18 by Chris Brahms as a maintainer, as built: the isotropic Kerr term
+is in the core, built in Phase 2 on field and envelope grids; every other response is
+refused by name (§5.5); anisotropic crystal Kerr remains a follow-up.
+
+**Q6 — Noise. Resolved.** Is noise refused on the crystal route? The proposal is to
+refuse it (recommended). Input shot noise in a crystal is the subject of the OPG
+follow-up (#954).
+
+Recommendation of Chris Brahms, the contributor revising this SEP (2026-12-10):
+refuse noise. On 2026-12-11 he took it forward for the build.
+
+Resolved on 2026-12-18 by Chris Brahms as a maintainer, as built: the crystal route
+carries no noise, and a noise model is refused by name (§5.5).
 
 **Q7 — Seam shape. Resolved.** A new route variant, `CrystalRoute`, not a component on
 `SpatialRoute`, because the latter's mandatory `FluxPlan` and separable operator do not
 describe a crystal (§6.5, §9).
 
-**Q8 — Table storage; Phase 3.** How are the tables stored for large Cartesian runs? The
-proposal is dense real tables for the sizes that the memory ledger admits. Phases 1 and 2
+**Q8 — Table storage; Phase 3. Resolved.** How are the tables stored for large Cartesian
+runs? The proposal is dense real tables for the sizes that the memory ledger admits. Phases 1 and 2
 use them as they are. In Phase 3 there are three options for large Cartesian runs:
 
 - compression of the tables;
@@ -2989,25 +2994,38 @@ For the first two, the proposal requires "errors bounded in $L\,\delta k_z$, sou
 flux, never by relative index error alone", where $\delta k_z$ is the error in a root. The
 products are already chunked by the free-space pattern (§6.8).
 
-Decision for Phase 3, taken forward on 2026-12-13 by Chris Brahms, the contributor
-revising this SEP, as decided for this build, to be re-worked if required: dense tables,
-with a run that does not fit refused by the memory check at construction, extended to
-native and to device memory. Compression and tiled recomputation are not built, and go to
-an issue if a use case needs them. Phase 3 measures where the limit falls and the tables'
-share of held memory. The reason is in the table of §6.8: the tables are about a tenth of
-held memory, behind the stepper's registers and the dense operator, so compressing them
-would not move the limit much. The maintainers' confirmation is still to come.
+Decision for Phase 3, taken on 2026-12-13 by Chris Brahms, the contributor revising this
+SEP: dense tables, with a run that does not fit refused by the memory check at
+construction, extended to native and to device memory. Compression and tiled
+recomputation are not built, and go to an issue if a use case needs them. Phase 3
+measures where the limit falls and the tables' share of held memory. The reason is in the
+table of §6.8: the tables are about a tenth of held memory, behind the stepper's
+registers and the dense operator, so compressing them would not move the limit much.
 
-**Q9 — Weak-band error control; Phase 1.** Is the global norm, or the provisional weighted
-norm, adequate for small conversion and for the mismatched products (§6.8)? Phase 1
+Resolved on 2026-12-18 by Chris Brahms as a maintainer, as built in Phase 3: dense
+tables. Construction checks the host's memory; on a device build native checks the
+device's free memory when its workspace is about to be built, after the translation
+(§6.8). Phase 3 measured where the limit falls, on a CPU build and on one CUDA device,
+and the tables' share of held memory: 6.8 % of the memory ledger's total in a Cartesian
+case of 64 × 64 nodes under a Runge–Kutta pair, at the automatic node chunk (Part II,
+Phase 3).
+
+**Q9 — Weak-band error control; Phase 1. Resolved for this proposal.** Is the global
+norm, or the provisional weighted norm, adequate for small conversion and for the mismatched products (§6.8)? Phase 1
 measures the weak-band error (§7). A broader controller change needs its own agreement.
+
+Measured in Phase 1: the controller holds the error of the whole state over the active
+bins within rtol, and a band that holds a share $r$ of the norm only to about rtol$/r$
+relative to itself (Part II, Phase 1, *Measurements*).
 
 Answered for Phase 2 without a controller change: `band_weights` gives per-band weights
 for the norm. A weight $w$ on a band whose share of the squared error estimate is $f$ acts
 as a tolerance of rtol$/\sqrt{1-f+f/w^2}$: rtol × $w$ when the band carries nearly all of
 the estimate. There is one step size for all bins, so weights state the tolerance on a
 band but save no steps against the equivalent rtol, and cannot separate two branches at
-one frequency.
+one frequency. Phase 3 built the weighted norm on native too, under a Runge–Kutta pair.
+A broader controller change (a weight per branch, or a separate control of a weak band)
+is deferred beyond this proposal, to #ISSUE-Q9.
 
 ### 13. References
 
