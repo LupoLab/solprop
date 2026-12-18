@@ -4220,7 +4220,8 @@ questions*).
     2e-14 m (1e-10 of the run's length). It is intermittent: it failed once in the full
     run and once in 15 runs on its own. This branch changes nothing under `native/`,
     `src/solprop/backends` or `tests/backends`; it is reported, not changed, and an issue
-    is owed for it (*Handoff*).
+    is owed for it (*Handoff*). (2026-12-18: filed as [#1060](https://github.com/LupoLab/solprop/issues/1060);
+    *Phase 4 report*, *Handoff*.)
 
 `uv run poe check`, the gate that continuous integration runs, was not run locally, as
 `AGENTS.md` prescribes. The slow lane and a GPU were not run: Phase 0 adds no route.
@@ -4246,7 +4247,9 @@ corrections:
 - The full suite, once, by Claude (AI) on a loaded laptop, as `pytest -n auto -q` with
   the repository's default options (the slow, GPU and benchmark lanes deselected): 21733
   passed, 58 skipped, 5 expected failures, none failed, in 10 min 51 s. The intermittent
-  native row test passed in this run; it remains intermittent and an issue is owed. A
+  native row test passed in this run; it remains intermittent and an issue is owed
+  (2026-12-18: filed as [#1060](https://github.com/LupoLab/solprop/issues/1060);
+  *Phase 4 report*, *Handoff*). A
   commit changing only this document was made during that run.
 
 **During development.** Each part was written test first: its tests failed before the
@@ -4674,7 +4677,9 @@ above the upper end of its 4000–6000, in Phase 0 alone.
 - **For the maintainers:** whether `benchmarks/sep0008_phase0/` stays in the tree, since
   the benchmarks README keeps campaign harnesses outside the repository; the scripts
   import the slab reference from `tests`.
-- **Issues owed now:** the intermittent native row test (*Verification*). The native
+- **Issues owed now:** the intermittent native row test (*Verification*) (2026-12-18:
+  filed as [#1060](https://github.com/LupoLab/solprop/issues/1060);
+  *Phase 4 report*, *Handoff*). The native
   build in the environment used needed a workaround for its Fortran toolchain, for which
   issue #999 is open.
 
@@ -14211,7 +14216,8 @@ as found.
    the driver differs from the unbroken run by an ulp a sample. With the read-only
    branch's operands swapped in an experiment, every such resume is bit-equal. It
    predates this part, is shared by every route, and is left unpatched (choice 18);
-   an issue is to be opened.
+   an issue is to be opened. (2026-12-18: filed as [#1058](https://github.com/LupoLab/solprop/issues/1058);
+   *Phase 4 report*, *Handoff*.)
 6. **On a device the one-step rung does not tell the propagator modes apart.** Its
    residual is the same to every printed digit under the three modes on all 26
    variants. At the first step the table's interval and the recomputed ones are
@@ -14250,6 +14256,8 @@ as found.
     start is inside native's window. Its warm-up was shorter than one timed run in
     every case, where `docs/dev/benchmarking.md` says it is a whole run for the bare
     and default cases. None is changed here; an issue is to be opened for the count.
+    (2026-12-18: filed as [#1059](https://github.com/LupoLab/solprop/issues/1059);
+    *Phase 4 report*, *Handoff*.)
 13. **A fault found no test: the account's end of step taken after the split, under
     the low-storage march.** On the catalogue's row it moved the account by 884
     bounds, under the 1000 a planted fault must reach. A test was added on a row with
@@ -14823,7 +14831,9 @@ present text and what the code and the records now say.
     (decided on 2026-12-14).
   - An envelope grid on native: deferred beyond this proposal (§11).
   - Two issues to be opened: the reference's operand order (*Findings*, 5) and the
-    benchmark worker's count of evaluations on native (*Findings*, 12).
+    benchmark worker's count of evaluations on native (*Findings*, 12). (2026-12-18:
+    filed as [#1058](https://github.com/LupoLab/solprop/issues/1058) and [#1059](https://github.com/LupoLab/solprop/issues/1059);
+    *Phase 4 report*, *Handoff*.)
 - **Not covered by this part's evidence.**
   - On a device: *What the device comparison leaves out*.
   - That the fold reads the table (*Findings*, 6).
@@ -14940,7 +14950,9 @@ present text and what the code and the records now say.
   the host's memory on a device build (*Corrections after this part was first
   recorded*).
 - The phase's size against §6.10.
-- The two issues to open, and the issue for dense output.
+- The two issues to open, and the issue for dense output. (2026-12-18: filed as
+  [#1058](https://github.com/LupoLab/solprop/issues/1058), [#1059](https://github.com/LupoLab/solprop/issues/1059) and [#1037](https://github.com/LupoLab/solprop/issues/1037);
+  *Phase 4 report*, *Handoff*.)
 
 ##### Questions for the SEP's authors and the maintainers
 
@@ -15382,8 +15394,10 @@ phase, unless another source is named:
 - 2026-12-15: `numpy_ref`'s traced peak is left above its bound by the factors the
   manual gives (*Limitations*); counting the terms the bound still left out is this
   phase's (*Corrections to the earlier records*, item 3).
-- The open questions left go to issues (SEP 0, *Completion*); items found and recorded
-  that are not moved to an issue are listed as known and left (*Handoff*).
+- The open questions left go to issues (SEP 0, *Completion*), and so does every item
+  an earlier record said an issue would be opened for. Items found and recorded that
+  no record promised an issue for, and that are not moved to one, are listed as known
+  and left (*Handoff*).
 - The device build's single host thread is by design: the native build refuses OpenMP
   with CUDA or HIP, and a device build's host execution space is serial
   (`native/CMakeLists.txt`). The documents now say so; no issue is opened.
@@ -15500,9 +15514,10 @@ head. The earlier text stands as written; where it stands, a dated mark points h
    allocate their work area for a whole component volume (`native/src/response/crystal.cpp`)
    and are not held to the limit on plane work that `main` gave the general workspace;
    the statistics; on a device build the host copies of the lowered tables while the
-   workspace is built (81 B per sample, not measured on a device). No issue names the
-   crystal source's plans alone; [#1042](https://github.com/LupoLab/solprop/issues/1042)
-   asks for the device's excess over its bound to be attributed.
+   workspace is built (81 B per sample, not measured on a device). The crystal source's
+   plans are [#1061](https://github.com/LupoLab/solprop/issues/1061);
+   [#1042](https://github.com/LupoLab/solprop/issues/1042) asks for the device's excess over its
+   bound to be attributed.
 6. **The reference's split-step row.** `crystal_split_transient` (64 B per sample) is a
    lower bound by about a factor of two on the traced peak of a split finish (15 832,
    266 784 and 1 777 528 B against rows of 8 192, 132 096 and 891 648 B, the
@@ -15623,7 +15638,7 @@ accepted Part I, at the section named.
 | Q72 | Last Phase 3 part, 1 | Defaults taken without a decision | [#1051](https://github.com/LupoLab/solprop/issues/1051); its `"auto"` item settled, §11 |
 | Q73 | Last part, 2 | The device qualification with its gaps | Settled, §6.9 and §7 note 2; the gaps, [#1044](https://github.com/LupoLab/solprop/issues/1044) |
 | Q74 | Last part, 3 | How far the peak exceeds the bound; the device check before translation | [#1042](https://github.com/LupoLab/solprop/issues/1042); [#1043](https://github.com/LupoLab/solprop/issues/1043) |
-| Q75 | Last part, 4 | The reference's low-storage operand order | No issue: known and left (*Handoff*) |
+| Q75 | Last part, 4 | The reference's low-storage operand order | [#1058](https://github.com/LupoLab/solprop/issues/1058) |
 | Q76 | Last part, 5 | A test that the fold reads the table | Done in this phase (04a00d6d) |
 | Q77 | Last part, 6 | Refuse a HIP build at construction | [#1043](https://github.com/LupoLab/solprop/issues/1043) |
 | Q78 | Last part, 7 | Correct Part I as proposed | Applied on 2026-12-18 (Part III) |
@@ -15735,9 +15750,6 @@ issue.
 - Statistic datasets in output files carry no units or channel names (every route).
 - The focused-SHG tests bound a calibrated allowance, not the remainder after the
   signed non-paraxial term that Appendix A.5 derives.
-- `numpy_ref`'s low-storage step multiplies its operands in an order that depends on
-  whether an observation holds the state, so its last bits do (Q75).
-- The benchmark worker records a wrong count of source evaluations for native rows.
 - The native crystal stage's frequency-major scratch traversal and its plain launches,
   for speed.
 - Small native items: the test switch for element-by-element propagators; the
@@ -15767,8 +15779,6 @@ issue.
   biaxial zero, whole arrays printed in refusals.
 - V-M4 is not sampled near a degeneracy off the optic axis, and its second half tests
   the library.
-- `tests/backends/test_native_march_rows.py::test_rows_every_third_step_are_the_reference_s`
-  fails now and then by 2.5e-14 m against 2e-14 m.
 - `numpy_ref`'s Runge–Kutta engine keeps the previous trial's states while the next is
   computed.
 - Crystal files in the front end, processing and plotting: views, `PlaneWaveGrid` in
@@ -15781,13 +15791,22 @@ issue.
   parameter.
 - An example's exported script builds a different configuration hash when
   `tests/backends/test_node_chunk.py` is collected in the same process (on `main` too).
-- The reference's split peak and the crystal source's device plans (*Corrections*,
-  items 5 and 6).
+- The reference's split peak (*Corrections*, item 6).
 
 **With an issue.** Whether a smaller node chunk is faster on an exclusive node and on
 other grids (the sweep of 2026-12-17) is
-[#1057](https://github.com/LupoLab/solprop/issues/1057).
-The weighted norm's host mirror at each trial on a device is
+[#1057](https://github.com/LupoLab/solprop/issues/1057). `numpy_ref`'s low-storage step
+multiplies its operands in an order that depends on whether an observation holds the
+state, so its last bits do (Q75):
+[#1058](https://github.com/LupoLab/solprop/issues/1058). The benchmark worker records a
+wrong count of source evaluations for native rows:
+[#1059](https://github.com/LupoLab/solprop/issues/1059).
+`tests/backends/test_native_march_rows.py::test_rows_every_third_step_are_the_reference_s`
+fails now and then by 2.5e-14 m against 2e-14 m:
+[#1060](https://github.com/LupoLab/solprop/issues/1060). The crystal source's own
+transverse plans on a device, whose work area is neither limited nor counted
+(*Corrections*, item 5): [#1061](https://github.com/LupoLab/solprop/issues/1061). The
+weighted norm's host mirror at each trial on a device is
 [#103](https://github.com/LupoLab/solprop/issues/103); the interface follow-ups,
 [#1028](https://github.com/LupoLab/solprop/issues/1028); the parity bounds' depth on a
 device, [#1045](https://github.com/LupoLab/solprop/issues/1045); the grid test's exact
