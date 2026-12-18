@@ -2166,7 +2166,7 @@ The absorbers (defined in Appendix B) are treated in three groups.
 |---|---|---|
 | Boundary monitor, on a field grid: the time window's edges | Reads the cycle-averaged power of the analytic signal of each branch amplitude in time, $P(t)=\tfrac12\sum_cw_c\sum_j\lvert z_{j,c}(t)\rvert^2$ (the symbols of note 4 above), in the time window's edge cells, against the boundary check's `budget`. It is not the square of the real signal, which the other routes' monitor reads. $P$ carries no factor $\varepsilon_0c$: the budgets are ratios of such sums, so the factor would change no reading. It watches no transverse edge, since that sum over transverse wavevectors has none in node space: a check that sets `transverse_budget` is refused by name. On an envelope grid no boundary monitor runs (below) | A guard, not a statistic |
 | Mask diagnostic (§5.6) | Recorded share of $\widetilde{\mathbf P}$ landing below the band, above it, and beyond the cutoff in $\mathbf q$ | A diagnostic; no stop |
-| Noise, dense observation | Noise refused (Q6). Dense observation refused by name (`interpolate_planes`, §5.5); dense output on this route is left to an issue, #ISSUE-DENSE | — |
+| Noise, dense observation | Noise refused (Q6). Dense observation refused by name (`interpolate_planes`, §5.5); dense output on this route is left to an issue, [#1037](https://github.com/LupoLab/solprop/issues/1037) | — |
 | `Observation` and saved fields | Branch amplitudes are the raw output. Laboratory fields are formed on the host by the output layer through $F_E$ (§5.6) | Exact |
 
 **On an envelope grid.** The route forms nine statistics (`energy`, `branch_energy`,
@@ -2997,7 +2997,7 @@ feedback, that is, the mask's margins.
   with $\delta$ the carrier's offset from the lattice in bins; with the collar and
   absorber its part is not resolved. The Kerr term's $r^3$ case is not measured; Phase 0
   could not resolve it either. Its measurement is deferred beyond this proposal, to
-  #ISSUE-Q4.
+  [#1035](https://github.com/LupoLab/solprop/issues/1035).
 - Phase 1: transverse product padding, or admission with a measured margin (§6.7)?
   Resolved. Decided on 2026-12-11 by Chris Brahms, the contributor revising this SEP,
   built in Phase 1, and confirmed as built on 2026-12-18 by Chris Brahms as a
@@ -3080,7 +3080,7 @@ the estimate. There is one step size for all bins, so weights state the toleranc
 band but save no steps against the equivalent rtol, and cannot separate two branches at
 one frequency. Phase 3 built the weighted norm on native too, under a Runge–Kutta pair.
 A broader controller change (a weight per branch, or a separate control of a weak band)
-is deferred beyond this proposal, to #ISSUE-Q9.
+is deferred beyond this proposal, to [#1036](https://github.com/LupoLab/solprop/issues/1036).
 
 ### 13. References
 
