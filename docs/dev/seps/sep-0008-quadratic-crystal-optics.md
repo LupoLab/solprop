@@ -3978,6 +3978,18 @@ decides whether a root is real, are internal constants and are not listed here.
   temporal absorber's work volumes are stated, one on native and two transient on
   `numpy_ref`, which its memory ledger does not count (§6.8). Part II records the
   evidence. Drafted by Claude (Fable 5.2), an AI.
+- 2026-12-18: Part I brought into line with the code of Phases 0 to 3 before its
+  acceptance merges, with no change of design. Q1, Q2, Q5 and Q6 and the decisions taken
+  forward for the build (§5, §5.6, §6.4 item 7, §6.6, §6.7, §6.8, §9, §11 and the three
+  Phase 3 decisions) are resolved as built, by the decision of Chris Brahms, the
+  contributor revising this SEP and a maintainer, of 2026-12-18; Q8 and Q4's Phase 1
+  part are resolved as built; Q4's $r^3$ case and Q9's broader controller change are
+  deferred beyond this proposal to issues; Q3 stays with its phase (§12). §7's V-N5 to
+  V-N8 describe the tests as built, and §7 and §11 give the phases that built every
+  test. §5.6's mask diagnostic agrees with Appendix E. Phase 3's proposed corrections
+  are applied, checked against the code: §6.4 item 3 and C4, the device-build sentences
+  of §1, §2.3, §6.9, §7 note 2 and §11, and §6.8, §6.9, §6.10 and §11 Phase 1. Drafted
+  by Claude (Opus 5.5), an AI.
 
 ### AI review — 2026-12-01
 
