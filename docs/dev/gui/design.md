@@ -975,7 +975,7 @@ pressure = { target = "zdw", wavelength = "600 nm", search = ["0.1 bar", "10 bar
   converts them exactly and checks their dimension.
 - Data a recipe refers to (a measured spectrum, an n_eff table) is copied next to it and
   referred to by a relative path, and its hash recorded.
-- `format` is versioned; the loader upgrades old formats.
+- `format` is versioned; a recipe of another format is refused (ADR-083).
 - **Python export** writes a plain solprop script with the route's keyword call
   (`prop_capillary(radius=125e-6, …)`), any pin's solver call before it, and a comment
   per non-default choice, so it runs

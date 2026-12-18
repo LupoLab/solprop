@@ -64,6 +64,13 @@ terminals or resume behaviour (`output`, `progress`, `progress_period`, `resume`
 `snapshots`, `tdse_archive`) are refused in a recipe: the caller or the command line
 supplies them. An unknown key is refused with the nearest valid one.
 
+**Until solprop 1.0, a recipe is written for one release series.** A minor release may
+rename or remove a keyword, and a recipe that uses it is refused by that name. A change to
+the recipe format itself takes a new `format` number, and a recipe of any other format is
+refused. solprop does not upgrade recipes: the [changelog](../../changelog.md) says, under
+"Changed (breaking)", what to edit. Set `solprop` in `[recipe]` to the version you
+wrote a recipe for, so that you can go back to it.
+
 ## Values
 
 - **Quantities.** A number is read in the keyword's own unit, which is SI except for

@@ -8,7 +8,8 @@ solprop's own keyword names stay behind an **Advanced** section.
 
 **The front end is experimental.** Its window, its workflow and the files it writes for
 itself may change between releases before 1.0; the recipes and results files it makes
-are solprop's own, and keep solprop's guarantees.
+are solprop's own, and follow [solprop's rule for files](../results/output.md#the-schema-version)
+and [for recipes](../setup/recipes.md).
 
 The window holds no physics of its own. Every number it shows, from a soliton order on
 the setup sheet to a pulse's width on a results page, is computed by solprop; every

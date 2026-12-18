@@ -82,8 +82,8 @@ _ELEMENT_INDICES = re.compile(r"(?:\[\d+\])+$")
 _ARRAY_PART = re.compile(r"\.__(?:ndarray|imaginary)__$")
 """The key of an array record's real or imaginary part, dropped from its stem."""
 
-SCHEMA_VERSION = 3
-"""Version of the saved-output layout; incremented when a stored field changes meaning.
+SCHEMA_VERSION = 4
+"""Version of the saved-output layout; each minor release series takes a new one.
 
 Schema 1 is the first released layout, 0.1.0's: the record types of this module, written
 by :class:`solprop.output.memory.MemoryOutput` and
@@ -91,13 +91,15 @@ by :class:`solprop.output.memory.MemoryOutput` and
 them. Schema 2, 0.2.0's, records ``DataPulse.spectral_phase``. Schema 3 stores a march
 snapshot's state and engine rows without the leading axis of one they kept before, and
 records no basis identities in the plane reference: a plane's basis is derived when it
-is read. A record that declares any other version is refused by name
-(:class:`RunMetadata`): files written by an earlier release or by development versions
-of solprop before 0.1.0, which declared output schemas up to 28, are not read, and nor
-is a file from a later release. Read such a file with the solprop version that wrote it.
+is read. Schema 4 follows 0.4's series, and its general modal record names the guide's
+maps and not its E/H reference. A record that declares any other version is refused by
+name (:class:`RunMetadata`, ADR-083): files written by an earlier release or by
+development versions of solprop before 0.1.0, which declared output schemas up to 28,
+are not read, and nor is a file from a later release. Read such a file with the solprop
+version that wrote it.
 """
 
-_WRITTEN_BY = {1: "0.1", 2: "0.2"}
+_WRITTEN_BY = {1: "0.1.x", 2: "0.2.x", 3: "0.3.x or 0.4.x"}
 """The release series that wrote each earlier output schema, which its refusal names."""
 
 PEAK_FIELDS_ANNOTATION = "material_peak_fields"
@@ -184,7 +186,8 @@ def _schema_remedy(declared: object) -> str:
     if release is None:
         return "read it with the solprop version that wrote it"
     return (
-        f"output schema {declared} is solprop {release}.x's: read it with that release"
+        f"solprop {release} wrote output schema {declared}: read it with the version "
+        "that wrote it"
     )
 
 
@@ -193,18 +196,14 @@ def _stored_hashed(document: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
 
     The entries :meth:`RunMetadata.hashed` covers, taken from the document rather than
     from the objects rebuilt from it, with the material manifest's hashed part
-    (:func:`solprop.physdata.selection.hashed_document`). An entry the document lacks
-    stays absent, so the record digests to the stamp its writer computed.
+    (:func:`solprop.physdata.selection.hashed_document`), so the record digests to the
+    stamp its writer computed.
     """
-    hashed = {name: document[name] for name in _HASHED_ENTRIES if name in document}
-    if "materials" in hashed:
-        materials = hashed["materials"]
-        hashed["materials"] = cast(
-            "JsonValue",
-            hashed_document(
-                None if materials is None else cast("dict[str, object]", materials)
-            ),
-        )
+    hashed = {name: document[name] for name in _HASHED_ENTRIES}
+    hashed["materials"] = cast(
+        "JsonValue",
+        hashed_document(cast("dict[str, object] | None", hashed["materials"])),
+    )
     return hashed
 
 
@@ -528,9 +527,8 @@ class RunMetadata(Displayed):
 
     # Each field is stored under its own name, serialised (to_json); `hashed` puts it
     # in the resume key, `key` gives it a hashed form of its own and `store` a stored
-    # one, `read` rebuilds it from the stored form (from_json), and `absent` is what a
-    # record written without it reads as, where that is not the field's default. A
-    # field without a default is required in a stored record.
+    # one, and `read` rebuilds it from the stored form (from_json). Every field is
+    # required in a stored record, whatever its default here (ADR-083).
     grid: GridRecord = dataclasses.field(
         metadata={
             **_HASHED,
@@ -551,12 +549,10 @@ class RunMetadata(Displayed):
     backend: BackendRecord | None = dataclasses.field(
         default=None, metadata={"read": _optional(BackendRecord)}
     )
-    versions: Mapping[str, str] = dataclasses.field(
-        default_factory=package_versions, metadata={"absent": {}}
-    )
+    versions: Mapping[str, str] = dataclasses.field(default_factory=package_versions)
     git: GitProvenance | None = dataclasses.field(
         default_factory=GitProvenance.detect,
-        metadata={"absent": None, "read": _optional(GitProvenance)},
+        metadata={"read": _optional(GitProvenance)},
     )
     created: str = dataclasses.field(default="", metadata={"read": str})
     schema_version: int = dataclasses.field(default=SCHEMA_VERSION, metadata=_HASHED)
@@ -578,7 +574,6 @@ class RunMetadata(Displayed):
             **_HASHED,
             "key": lambda manifest: serialise(manifest.hashed()),
             "store": lambda manifest: serialise(manifest.to_dict()),
-            "absent": None,
             "read": MaterialManifest.from_dict,
         },
     )
@@ -1097,16 +1092,7 @@ class RunMetadata(Displayed):
             for entry in dataclasses.fields(cls):
                 if not entry.init:
                     continue
-                if entry.name in document:
-                    value = document[entry.name]
-                elif (
-                    entry.default is dataclasses.MISSING
-                    and entry.default_factory is dataclasses.MISSING
-                ):
-                    raise KeyError(entry.name)
-                else:
-                    # Another build of this schema may lack a top-level entry.
-                    value = entry.metadata.get("absent", entry.default)
+                value = document[entry.name]
                 read = entry.metadata.get("read")
                 values[entry.name] = value if read is None else read(value)
             metadata = cls(**values)

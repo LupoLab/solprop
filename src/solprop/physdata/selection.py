@@ -576,11 +576,8 @@ def _keyed(
 def _stored_entries(
     document: Mapping[str, object], name: str
 ) -> list[Mapping[str, object]]:
-    """Return a stored manifest field's entries, keyed or listed.
-
-    - Returns: its entries; none when it is absent.
-    """
-    stored = document.get(name) or {}
+    """Return a stored manifest field's entries, keyed or listed."""
+    stored = document[name]
     items = stored.values() if isinstance(stored, Mapping) else stored
     return list(cast("Iterable[Mapping[str, object]]", items))
 
@@ -604,8 +601,7 @@ def hashed_document(document: Mapping[str, object] | None) -> dict[str, object] 
     """Return the hashed part of a stored manifest, as the stored text holds it.
 
     :meth:`MaterialManifest.hashed` of the manifest :meth:`MaterialManifest.to_dict`
-    wrote, taken from the stored document without rebuilding its records, so that a
-    record written by another build of the same output schema hashes as it was written.
+    wrote, taken from the stored document without rebuilding its records.
 
     Parameters
     ----------
@@ -632,7 +628,6 @@ def hashed_document(document: Mapping[str, object] | None) -> dict[str, object] 
     hashed = {
         name: document[name]
         for name in ("optmat_version", "records", "species", "compositions", "policies")
-        if name in document
     }
     hashed["solids"] = _keyed(
         [_solid_identity(solid) for solid in _stored_entries(document, "solids")],
@@ -890,26 +885,24 @@ class MaterialManifest:
                 )
                 for entry in _stored_entries(document, "records")
             )
+            return cls(
+                optmat_version=str(document["optmat_version"]),
+                selection=cast("Mapping[str, object] | None", document["selection"]),
+                records=records,
+                species=tuple(_stored_entries(document, "species")),
+                compositions=tuple(_stored_entries(document, "compositions")),
+                solids=tuple(_stored_entries(document, "solids")),
+                policies=cast("Mapping[str, object] | None", document["policies"]),
+                dilute_scaling=tuple(_stored_entries(document, "dilute_scaling")),
+                ranges=tuple(_stored_entries(document, "ranges")),
+                citations=tuple(_stored_entries(document, "citations")),
+                electronic=tuple(_stored_entries(document, "electronic")),
+                peak_fields=tuple(_stored_entries(document, "peak_fields")),
+                raman=tuple(_stored_entries(document, "raman")),
+            )
         except (KeyError, TypeError) as error:
             msg = f"a stored material record is malformed: {error}"
             raise MaterialError(msg) from error
-        selection = document.get("selection")
-        policies = document.get("policies")
-        return cls(
-            optmat_version=str(document.get("optmat_version", "")),
-            selection=cast("Mapping[str, object] | None", selection),
-            records=records,
-            species=tuple(_stored_entries(document, "species")),
-            compositions=tuple(_stored_entries(document, "compositions")),
-            solids=tuple(_stored_entries(document, "solids")),
-            policies=cast("Mapping[str, object] | None", policies),
-            dilute_scaling=tuple(_stored_entries(document, "dilute_scaling")),
-            ranges=tuple(_stored_entries(document, "ranges")),
-            citations=tuple(_stored_entries(document, "citations")),
-            electronic=tuple(_stored_entries(document, "electronic")),
-            peak_fields=tuple(_stored_entries(document, "peak_fields")),
-            raman=tuple(_stored_entries(document, "raman")),
-        )
 
 
 @dataclass(eq=False)

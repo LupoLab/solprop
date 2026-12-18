@@ -100,9 +100,13 @@ validity range is cited to its primary source; say what you verified and what yo
   deliberate differences from Luna.jl go in `docs/guide/workflows/luna.md`.
 - **Refactor what the task touches;** unrelated cleanup goes in its own commit or pull request.
 - **Scope resume support to restarting the same run.** Record new configuration fields
-  even at their defaults, and allow the hash to change across versions. Reading older
-  files of the current output schema is a separate guarantee under
-  [ADR-066](docs/dev/decisions.md#adr-066--a-resume-continues-on-an-exact-configuration-hash).
+  even at their defaults, and allow the hash to change across versions
+  ([ADR-066](docs/dev/decisions.md#adr-066--a-resume-continues-on-an-exact-configuration-hash)).
+- **No compatibility code before 1.0** ([ADR-083](docs/dev/decisions.md#adr-083--before-10-files-and-recipes-are-read-by-the-release-series-they-were-written-for)).
+  A results file opens only in the minor series that wrote it; a recipe format that
+  changes is refused, not upgraded. Write no reader, default, shim or upgrade for an older
+  file, recipe or API: refuse it clearly, and say in a `breaking` fragment how to update a
+  recipe or a script.
 - **Open an issue for what you find and do not fix** — a bug, a wrong statement, a missing
   test, a slow path — straight away, searching first ([`CONTRIBUTING.md`](CONTRIBUTING.md)).
   A fix says `Closes #N` in a pull request based on `main`, or comments on the issue.

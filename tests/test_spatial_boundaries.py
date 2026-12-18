@@ -150,7 +150,7 @@ def test_direct_spatial_constructor_derives_a_default_frame(case):
 @pytest.mark.parametrize(
     ("changes", "refusal"),
     [
-        ({"schema_version": 5}, "reads output schema 3 only"),
+        ({"schema_version": 2}, "reads output schema 4 only"),
         ({"spatial": None}, "requires a spatial geometry record"),
     ],
 )

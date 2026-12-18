@@ -479,27 +479,6 @@ def test_the_processing_rebuild_is_the_run_s_tables_and_refuses_an_older_identit
         reference_tables(older, guide=raised)
 
 
-def test_a_0_4_record_is_refused_by_name_where_its_fields_are_reconstructed(raised):
-    """A general modal file written by solprop 0.4 records `has_*` entries for the
-    reference it held; the reconstruction refuses it by name, naming 0.4.x."""
-    output = cast("MemoryOutput", _simulation(raised).run(progress="none"))
-    metadata = output.metadata
-    assert metadata is not None and metadata.modal is not None
-    modal: dict[str, Any] = dict(metadata.modal)
-    stored = dict(modal["tables"])
-    del stored["reference"]
-    modal["tables"] = stored | {
-        "has_synthesis": True,
-        "has_projection": True,
-        "has_reciprocal": True,
-        "has_coordinate_dual": True,
-    }
-    older = copy.copy(output)
-    older._metadata = dataclasses.replace(metadata, modal=modal)
-    with pytest.raises(OutputError, match=r"solprop 0\.4 or earlier.*0\.4\.x"):
-        reference_tables(older, guide=raised)
-
-
 def test_amplitudes_are_recovered_where_a_channel_is_absent(raised):
     """The coordinate dual of a partial guide: a channel absent at a bin has zero
     fields there, so its flux Gram row and column are zero and the dual inverts the

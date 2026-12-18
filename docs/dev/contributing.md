@@ -100,9 +100,10 @@ complete when they pass there. A change to the documentation alone needs less; s
 ## Add a field to the run record
 
 A run record holds every field of every dataclass it serialises, at its default too. Add
-the field and nothing else: the configuration hash moves, and a file written before it
-reads but is not resumed (ADR-066). Whether the output schema is bumped follows
-[the schema rule](../guide/results/output.md#the-schema-version).
+the field and nothing else: the configuration hash moves, and a file written before it is
+neither read nor resumed (ADR-066, ADR-083). The output schema is bumped once per minor
+release series and not per change
+([the schema rule](../guide/results/output.md#the-schema-version)).
 
 ## Work on the documentation
 

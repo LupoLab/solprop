@@ -56,9 +56,9 @@ class Resumability:
         inside a step.
     reason : str or None
         Why it cannot continue; ``None`` when it can.
-    recipe : {'stored', 'none', 'newer'}
+    recipe : {'stored', 'none', 'other'}
         Whether it records a recipe this solprop reads, none (a file from a script),
-        or one of a newer format.
+        or one of another format.
     recipe_format : int or None
         The format of the recipe it records.
     differences : str or None
@@ -74,7 +74,7 @@ class Resumability:
     z: float | None
     mode: ResumeMode | None
     reason: str | None
-    recipe: Literal["stored", "none", "newer"]
+    recipe: Literal["stored", "none", "other"]
     recipe_format: int | None = None
     differences: str | None = None
     gate_error: str | None = None
@@ -168,8 +168,8 @@ def resumability(path: str | Path | Output, *, gate: bool = False) -> Resumabili
     except OSError as error:
         msg = f"cannot read {path}: {error}"
         raise OutputError(msg) from error
-    recipe: Literal["stored", "none", "newer"] = (
-        "none" if found is None else "newer" if found > FORMAT else "stored"
+    recipe: Literal["stored", "none", "other"] = (
+        "none" if found is None else "stored" if found == FORMAT else "other"
     )
 
     def _refused(reason: str) -> Resumability:

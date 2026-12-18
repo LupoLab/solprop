@@ -285,10 +285,10 @@ def _declare_schema(path, index, version):
         group.attrs["metadata_refs"] = json.dumps(references)
 
 
-@pytest.mark.parametrize("declared", [1, 2], ids=["0.1.0", "0.2.0"])
+@pytest.mark.parametrize("declared", [1, 2, 3], ids=["0.1", "0.2", "0.4"])
 def test_scan_of_another_output_schema_is_refused_by_every_route(tmp_path, declared):
-    # A released scan: the same container, records declaring the output schema 0.1.0
-    # or 0.2.0 wrote, and a refusal naming the release to read it with.
+    # A released scan: the same container, records declaring the output schema an
+    # earlier series wrote, and a refusal naming that series.
     path = tmp_path / "scan.h5"
     scan = Scan("scan", x=[1, 2, 3])
     writer = ScanWriter(path, scan, {})
@@ -298,8 +298,8 @@ def test_scan_of_another_output_schema_is_refused_by_every_route(tmp_path, decla
     _declare_schema(path, 1, declared)
     refusal = (
         rf"{re.escape(str(path))}, scan point 1: this record declares output "
-        rf"schema_version {declared}, and this.*; output schema {declared} is solprop "
-        rf"0\.{declared}\.x's: read it with that release$"
+        rf"schema_version {declared}, and this.*; solprop 0\.{declared}\.x.* wrote "
+        rf"output schema {declared}: read it with the version that wrote it$"
     )
     with pytest.raises(OutputError, match=refusal):
         ScanOutput(path)
@@ -312,7 +312,10 @@ def test_scan_of_another_output_schema_is_refused_by_every_route(tmp_path, decla
         status = np.asarray(_dataset(file, "points/status").asstr()[...])
     assert status.tolist() == ["done", "failed", "todo"]
     # The point of this release's schema is still read alone.
-    assert cast(Mapping, read_point(path, 0)["metadata"])["schema_version"] == 3
+    assert (
+        cast(Mapping, read_point(path, 0)["metadata"])["schema_version"]
+        == SCHEMA_VERSION
+    )
 
 
 def test_scan_of_this_output_schema_reads_as_before(tmp_path):

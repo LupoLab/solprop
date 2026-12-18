@@ -77,7 +77,7 @@ def selected():
 
 
 def test_the_current_schema_carries_the_manifest_through_memory_and_json(selected):
-    assert SCHEMA_VERSION == 3 == selected.schema_version
+    assert selected.schema_version == SCHEMA_VERSION
     memory = MemoryOutput()
     memory.open(selected)
     stored: Any = memory.metadata
@@ -230,8 +230,9 @@ def test_a_stored_stepper_without_its_tableau_is_refused(selected):
         RunMetadata.from_json(json.dumps(document))
 
 
-def test_a_stored_stepper_without_an_optional_entry_reads_its_default(selected):
-    # Another build of the schema may not write it; absent reads as the default.
+def test_a_stored_stepper_without_an_optional_entry_is_refused(selected):
+    # Every field is recorded at its default too, so an absent one is a damaged record.
     document = json.loads(selected.to_json())
     del document["stepper"]["method"]
-    assert RunMetadata.from_json(json.dumps(document)).stepper.method is None
+    with pytest.raises(OutputError, match=r"^stored metadata lacks stepper\.method$"):
+        RunMetadata.from_json(json.dumps(document))

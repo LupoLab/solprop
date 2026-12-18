@@ -25,7 +25,7 @@ from solprop.nonlinear import EnvelopePlasmaResponse, responses_for
 from solprop.nonlinear.optmat_rates import OptmatRate
 from solprop.nonlinear.raman import RamanResponse
 from solprop.nonlinear.responses import KerrResponse
-from solprop.output import open_file
+from solprop.output import SCHEMA_VERSION, open_file
 from solprop.output.hdf5 import read_resume_state
 from solprop.physdata import Mixture
 from solprop.processing import node_fluence, species_ionisation
@@ -254,7 +254,7 @@ def test_envelope_hdf5_resume_and_reconstruction(
             budget = max(budget, fresh)
             np.testing.assert_allclose(actual, expected, rtol=0, atol=budget * scale)
         assert restored.metadata is not None
-        assert restored.metadata.schema_version == 3
+        assert restored.metadata.schema_version == SCHEMA_VERSION
         assert restored.metadata.configuration["statistic_rate_conventions"] == {
             "peak_ionisation_rate": "cycle-averaged",
             "species_peak_ionisation_rate": "cycle-averaged",

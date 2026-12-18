@@ -114,13 +114,13 @@ def test_a_file_from_a_script_continues_only_from_its_script(tmp_path):
         resume_file(tmp_path / "script.h5")
 
 
-def test_a_newer_recipe_format_is_named(tmp_path):
-    path = tmp_path / "newer.h5"
+def test_a_recipe_of_another_format_is_named(tmp_path):
+    path = tmp_path / "other.h5"
     _stopped(path)
     with h5py.File(path, "r+") as file:
         file["recipe"].attrs["format"] = 99
     answer = resumability(path)
-    assert answer.recipe == "newer" and answer.recipe_format == 99
+    assert answer.recipe == "other" and answer.recipe_format == 99
     assert answer.resumable
 
 
@@ -161,9 +161,11 @@ def test_a_lock_failure_naming_another_writer_is_no_live_writer(tmp_path, monkey
     assert not resumable_module._writer_alive(directory / "file.h5")
 
 
-@pytest.mark.parametrize("declared", [1, 2], ids=["0.1.0", "0.2.0"])
-def test_a_file_of_another_schema_is_named(tmp_path, declared):
-    # A file 0.1.0 or 0.2.0 wrote is not resumed, and the answer names its release.
+@pytest.mark.parametrize(
+    ("declared", "series"), [(1, "0.1.x"), (2, "0.2.x"), (3, "0.3.x or 0.4.x")]
+)
+def test_a_file_of_another_schema_is_named(tmp_path, declared, series):
+    # A file an earlier series wrote is not resumed, and the answer names the series.
     path = tmp_path / "old.h5"
     _stopped(path)
     with h5py.File(path, "r+") as file:
@@ -171,9 +173,9 @@ def test_a_file_of_another_schema_is_named(tmp_path, declared):
     answer = resumability(path)
     assert not answer.resumable
     assert answer.reason == (
-        f"the file is of output schema {declared}, and this solprop reads 3 only; "
-        f"output schema {declared} is solprop 0.{declared}.x's: read it with that "
-        "release"
+        f"the file is of output schema {declared}, and this solprop reads "
+        f"{SCHEMA_VERSION} only; solprop {series} wrote output schema {declared}: read "
+        "it with the version that wrote it"
     )
 
 

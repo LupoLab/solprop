@@ -20,6 +20,7 @@ from solprop.exceptions import DriverError, NoiseError, OutputError
 from solprop.fourier import spectral_density
 from solprop.grid import EnvelopeGrid, FieldGrid, RadialGrid
 from solprop.noise import spatial_noise
+from solprop.output import SCHEMA_VERSION
 from solprop.output.hdf5 import check_cache
 from solprop.output.metadata import RunMetadata
 from solprop.pulses import GaussianPulse, SpatialPulse
@@ -73,7 +74,7 @@ def test_radial_interface_caches_and_saves_geometry(case, backend, request):
     # Preserve the compact pulse specification; serializing the built transverse
     # volume here would duplicate the input and make Cartesian metadata enormous.
     assert metadata.configuration["initial"] is pulse
-    assert metadata.schema_version == 3
+    assert metadata.schema_version == SCHEMA_VERSION
     assert metadata.simulation_kind == "radial"
     assert metadata.spatial is not None
     assert metadata.spatial["stored_field_units"] == "V m"

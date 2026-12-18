@@ -9,7 +9,7 @@ history was retained, omitted or is not applicable, and why; a resumed execution
 what it restored (``restored``, ``reset`` or ``not_applicable``) and how its boundary
 monitor was rebuilt. A resume warns once when an Adams history it expected was omitted
 by the automatic size limit or cannot be restored, and not when it was set aside on
-request. A file written before the record says nothing, and is read as unknown.
+request. A record that states no retention is read as unknown.
 """
 
 import json

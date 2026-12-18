@@ -395,7 +395,7 @@ class Recipe:
         ------
         RecipeError
             If the file records no recipe, being a file from a script, or its recipe
-            is of a newer format.
+            is of another format.
         """
         from solprop.processing.scans import ScanOutput  # noqa: PLC0415 - layer above
 
@@ -1354,7 +1354,7 @@ def resume_file(
     Raises
     ------
     RecipeError
-        If the file records no recipe, or one of a newer format, or its recipe refers
+        If the file records no recipe, or one of another format, or its recipe refers
         to a data file the file does not hold.
     """
     rebuilt = Recipe.from_output(path, resolved=True)._copy(())

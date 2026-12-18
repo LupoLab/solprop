@@ -182,7 +182,7 @@ answer = resumability("run.h5")
 print(answer.resumable, answer.z, answer.mode)
 # Why not: complete, no state, another schema, a live writer.
 print(answer.reason)
-# "stored", "none" (a file from a script) or "newer".
+# "stored", "none" (a file from a script) or "other" (of another recipe format).
 print(answer.recipe)
 # What a resume would refuse over, at the cost of a rebuild: empty if nothing.
 print(resumability("run.h5", gate=True).differences)

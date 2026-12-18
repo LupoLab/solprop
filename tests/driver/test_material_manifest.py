@@ -47,7 +47,7 @@ from solprop.modes.guide import ModalGuide
 from solprop.modes.material import IndexMaterial, MaterialKerr, MaterialRegion
 from solprop.nonlinear.optmat_raman import OptmatRamanResponse
 from solprop.nonlinear.raman import SilicaTensorResponse
-from solprop.output import open_file
+from solprop.output import SCHEMA_VERSION, open_file
 from solprop.output.hdf5 import check_cache
 from solprop.physdata import Gas, Mixture, fused_silica, gamma, species
 from solprop.physdata.glasses import (
@@ -567,7 +567,7 @@ def test_ten_steps_write_the_manifest_and_a_changed_identity_is_refused(tmp_path
         **{"noise": None, **options},
     )
     stored: Any = open_file(path).metadata
-    assert stored.schema_version == 3
+    assert stored.schema_version == SCHEMA_VERSION
     assert names(stored.materials) == [
         "eos/Ar",
         "fit/Ar",

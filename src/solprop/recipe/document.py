@@ -8,8 +8,8 @@ This layer knows the document's shape (the five tables of :data:`TABLES`, the
 ``[recipe]`` and ``[execution]`` keys, the keys refused in ``[build]``) and nothing of
 a route's keywords, which, with the form each value takes, are the parameter
 metadata's. :func:`parse_text` reads text with :mod:`tomllib` and
-:func:`validate_document` and :func:`upgrade` check the tables and the format version
-(:data:`FORMAT`) into a ``Document``; :func:`dump_text` writes canonical text with
+:func:`validate_document` checks the tables and the format version (:data:`FORMAT`)
+into a ``Document``; :func:`dump_text` writes canonical text with
 ``tomli_w``. The ``decode_*`` and ``encode_*`` pairs are the value forms the metadata
 calls: the ``"none"`` spelling (:data:`NONE`), complex numbers, integers beyond 64
 bits (written as decimal strings, since other TOML readers refuse them), numeric
@@ -61,12 +61,11 @@ __all__ = [
     "resolve_data_file",
     "sha256_digest",
     "unknown_key",
-    "upgrade",
     "validate_document",
 ]
 
 FORMAT = 1
-"""The recipe format this solprop writes, and the newest it reads."""
+"""The recipe format this solprop writes, and the only one it reads (ADR-083)."""
 
 TABLES = ("recipe", "build", "execution", "pins", "scan")
 """The top-level tables, in the order they are written."""
@@ -180,52 +179,8 @@ def _check_values(node: object, table: str, keys: tuple[str | int, ...]) -> None
             )
 
 
-def upgrade(document: Mapping[str, Mapping[str, object]]) -> Document:
-    """Return a document upgraded from its format to :data:`FORMAT`.
-
-    Each format after the first adds one step, from format ``n`` to ``n + 1``, which
-    rewrites what changed; a document is passed through the steps from its own
-    format. Format 1 is the first, so for now this returns the document unchanged (as
-    a new document).
-
-    Parameters
-    ----------
-    document : Mapping
-        A document whose ``[recipe] format`` is an integer between 1 and
-        :data:`FORMAT`.
-
-    Returns
-    -------
-    Document
-        The document in format :data:`FORMAT`.
-
-    Raises
-    ------
-    RecipeError
-        If the format is not one this solprop reads.
-
-    Examples
-    --------
-    >>> upgrade({"recipe": {"format": 1, "route": "gnlse"}})
-    {'recipe': {'format': 1, 'route': 'gnlse'}}
-    """
-    upgraded: Document = {name: dict(table) for name, table in document.items()}
-    version = upgraded["recipe"]["format"]
-    if not isinstance(version, int) or not 1 <= version <= FORMAT:
-        raise RecipeError(f"cannot upgrade a recipe of format {version!r}")
-    while version < FORMAT:  # pragma: no cover - format 1 is the only format yet
-        upgraded = _UPGRADES[version](upgraded)
-        version += 1
-        upgraded["recipe"]["format"] = version
-    return upgraded
-
-
-# format n -> the function that rewrites a format-n document as format n + 1.
-_UPGRADES: dict[int, Callable[[Document], Document]] = {}
-
-
 def _check_format(document: Mapping[str, object]) -> None:
-    """Check ``[recipe] format`` first, so a newer recipe is refused as newer."""
+    """Check ``[recipe] format`` first, so another format is refused as one."""
     table = document.get("recipe")
     if table is None:
         raise RecipeError("a recipe needs a [recipe] table with format and route")
@@ -236,13 +191,12 @@ def _check_format(document: Mapping[str, object]) -> None:
         raise RecipeError(f"[recipe] needs format, the recipe format ({FORMAT} now)")
     if isinstance(version, bool) or not isinstance(version, int):
         raise RecipeError(f"[recipe] format is an integer, not {version!r}")
-    if version > FORMAT:
+    if version != FORMAT:
         raise RecipeError(
-            f"this recipe is in format {version}, newer than this solprop reads "
-            f"(format {FORMAT}); update solprop to read it"
+            f"this recipe is in format {version}, and this solprop reads format "
+            f"{FORMAT} only: run it with the solprop version it was written for, or "
+            "update it as that format's entry in the changelog says"
         )
-    if version < 1:
-        raise RecipeError(f"[recipe] format is at least 1, not {version}")
 
 
 def _check_recipe_table(table: Mapping[str, object]) -> None:
@@ -261,7 +215,7 @@ def _check_recipe_table(table: Mapping[str, object]) -> None:
 
 
 def validate_document(document: Mapping[str, object]) -> Document:
-    """Check a recipe document's tables and format, and upgrade it to this format.
+    """Check a recipe document's tables and format.
 
     Parameters
     ----------
@@ -277,7 +231,7 @@ def validate_document(document: Mapping[str, object]) -> Document:
     ------
     RecipeError
         If a top-level name is not one of :data:`TABLES`, a table is not a table,
-        ``[recipe]`` is missing or wrong, the format is newer than :data:`FORMAT`,
+        ``[recipe]`` is missing or wrong, the format is not :data:`FORMAT`,
         ``[build]`` holds one of :data:`REFUSED_BUILD_KEYS`, ``[execution]`` holds a
         key not in :data:`EXECUTION_KEYS`, or a value is not a recipe value.
 
@@ -300,18 +254,18 @@ def validate_document(document: Mapping[str, object]) -> Document:
     _check_recipe_table(tables["recipe"])
     for name, table in tables.items():
         _check_values(table, name, ())
-    upgraded = upgrade(tables)
-    for key in upgraded.get("build", {}):
+    checked = {name: dict(table) for name, table in tables.items()}
+    for key in checked.get("build", {}):
         if key in REFUSED_BUILD_KEYS:
             raise RecipeError(
                 f"[build] may not hold {key!r}: it chooses files, terminals or resume "
                 f"behaviour, which the caller or the command line supplies",
                 path=key,
             )
-    for key in upgraded.get("execution", {}):
+    for key in checked.get("execution", {}):
         if key not in EXECUTION_KEYS:
             raise unknown_key(key, EXECUTION_KEYS, where="[execution]")
-    return upgraded
+    return checked
 
 
 def parse_text(text: str) -> Document:
@@ -325,7 +279,7 @@ def parse_text(text: str) -> Document:
     Returns
     -------
     Document
-        The document, checked and upgraded by :func:`validate_document`.
+        The document, checked by :func:`validate_document`.
 
     Raises
     ------
