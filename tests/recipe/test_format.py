@@ -35,7 +35,6 @@ from solprop.recipe.document import (
     read_data_file,
     resolve_data_file,
     sha256_digest,
-    upgrade,
     validate_document,
 )
 from solprop.recipe.errors import RecipeError
@@ -170,7 +169,6 @@ def test_refused_build_keys_are_named(key):
         ({"format": True, "route": "gnlse"}, "format is an integer"),
         ({"format": 1.0, "route": "gnlse"}, "format is an integer"),
         ({"format": "1", "route": "gnlse"}, "format is an integer"),
-        ({"format": 0, "route": "gnlse"}, "at least 1"),
         ({"format": 1, "route": 3}, "route is a string"),
         ({"format": 1, "route": "gnlse", "solprop": 0.2}, "solprop is a string"),
     ],
@@ -189,22 +187,21 @@ def test_missing_or_malformed_tables_are_refused():
         validate_document({"recipe": {"format": 1, "route": "g"}, "build": [1]})
 
 
-def test_newer_format_is_refused_naming_it():
-    # Refused as newer before anything a newer format might add is judged unknown.
-    text = '[recipe]\nformat = 2\nroute = "gnlse"\nnew = 1\n[newtable]\nx = 1\n'
-    with pytest.raises(RecipeError, match=r"format 2, newer.*format 1"):
+@pytest.mark.parametrize("declared", [0, FORMAT + 1])
+def test_another_format_is_refused_naming_it(declared):
+    # Refused by its format before anything that format might hold is judged unknown.
+    text = f'[recipe]\nformat = {declared}\nroute = "gnlse"\nnew = 1\n[new]\nx = 1\n'
+    refusal = rf"format {declared}, .*reads format {FORMAT} only.*changelog"
+    with pytest.raises(RecipeError, match=refusal):
         parse_text(text)
 
 
-def test_upgrade_is_the_identity_for_format_one():
+def test_validation_copies_the_tables():
     document = full_document()
-    upgraded = upgrade(document)
-    assert upgraded == document
-    assert upgraded is not document
-    assert upgraded["recipe"] is not document["recipe"]
-    assert FORMAT == 1
-    with pytest.raises(RecipeError, match="cannot upgrade"):
-        upgrade({"recipe": {"format": 2, "route": "g"}})
+    checked = validate_document(document)
+    assert checked == document
+    assert checked is not document
+    assert checked["recipe"] is not document["recipe"]
 
 
 @pytest.mark.parametrize(

@@ -13,9 +13,10 @@ the `v*` git tag; no other tag affects it
 - **`solprop-gui`**, the desktop front end built from `gui/`, pure Python: a source
   distribution and one universal wheel, installed as `solprop[gui]`.
 
-Versions are 0.x for now: a minor release may break the API, the output schema or the
-resume key, and every break is listed under "Changed (breaking)" in the changelog
-(ADR-058 in [decisions](decisions.md)). The first release was 0.1.0.
+Versions are 0.x for now: a minor release may break the API, recipes or the resume key,
+and always takes a new output schema. Every break is listed under "Changed (breaking)" in
+the changelog (ADR-058 and ADR-083 in [decisions](decisions.md)). The first release was
+0.1.0.
 
 The wheels are built, repaired, qualified and published by
 `.github/workflows/wheels.yml`. cibuildwheel's configuration is the
@@ -232,10 +233,11 @@ Then, for every release:
 
 6. In the rolling release PR, marked ready to freeze refreshes, check that every pending
    fragment has been collected and the changelog's `Unreleased` section describes the
-   release. Check that the output schema the release writes,
-   `solprop.output.SCHEMA_VERSION`, is at most one above the last release's: it is bumped
-   at most once between two releases
-   ([the schema version](../guide/results/output.md#the-schema-version)). Move the
+   release. For a minor release, check that the output schema it writes,
+   `solprop.output.SCHEMA_VERSION`, is one above the last minor series', and that
+   `_WRITTEN_BY` beside it names that series; a patch release keeps its series' schema
+   ([the schema version](../guide/results/output.md#the-schema-version)). If the recipe
+   format changed, check that its breaking entry says how to update a recipe. Move the
    section under the new version, `## [X.Y.Z] - YYYY-MM-DD`, retaining an empty
    `## Unreleased` section above it, and give `CITATION.cff` the same `version` and `date-released`
    (`tests/test_release_metadata.py` checks that they agree). The commit that does so

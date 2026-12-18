@@ -52,6 +52,7 @@ from solprop.log import NullReporter
 from solprop.modes import MarcatiliMode, SlabMode
 from solprop.modes.collection import transverse_measure
 from solprop.nonlinear.gnlse import SpecifiedMode
+from solprop.output import SCHEMA_VERSION
 from solprop.output.hdf5 import open_file
 from solprop.output.metadata import RunMetadata
 from solprop.physdata import n2
@@ -240,7 +241,7 @@ def test_the_run_records_its_measure_and_labels_per_unit_width():
     back = RunMetadata.from_json(metadata.to_json())
     assert back.transverse_measure == "per_unit_width"
     assert back.configuration_hash() == metadata.configuration_hash()
-    assert json.loads(metadata.to_json())["schema_version"] == 3
+    assert json.loads(metadata.to_json())["schema_version"] == SCHEMA_VERSION
     units = transverse_units(output)
     assert (units.power, units.energy, units.intensity) == ("W/m", "J/m", "W/m^2")
     figures = plot_stats(output)

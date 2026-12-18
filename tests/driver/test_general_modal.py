@@ -80,6 +80,7 @@ from solprop.modes.tables import (
 from solprop.noise import photons_per_bin
 from solprop.nonlinear.normalisation import modal_kerr_coefficient
 from solprop.nonlinear.raman import SilicaTensorResponse
+from solprop.output import SCHEMA_VERSION
 from solprop.output.hdf5 import read_resume_state
 from solprop.output.memory import MemoryOutput
 from solprop.physdata import n2_from_chi3
@@ -1209,7 +1210,7 @@ def test_an_hdf5_file_carries_the_labels_and_the_identities(guide, grid, tmp_pat
     simulation = build(guide, grid)
     simulation.run(path, progress="none")
     stored = read_resume_state(path).metadata
-    assert stored.schema_version == 3
+    assert stored.schema_version == SCHEMA_VERSION
     assert stored.modal is not None
     assert dict(stored.modal)["basis"] == "general_modal"
     labels = [dict(one.label) for one in stored.modes if one.label is not None]

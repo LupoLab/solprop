@@ -547,36 +547,41 @@ def test_metadata_hash_changes_with_any_physics_field(
 
 
 def test_the_output_schema_is_the_current_one(envelope_grid, stepper):
-    assert SCHEMA_VERSION == 3
+    assert SCHEMA_VERSION == 4
     metadata = make_metadata(envelope_grid, stepper)
-    assert metadata.schema_version == 3
-    assert metadata.hashed()["schema_version"] == 3
-    assert json.loads(metadata.to_json())["schema_version"] == 3
+    assert metadata.schema_version == SCHEMA_VERSION
+    assert metadata.hashed()["schema_version"] == SCHEMA_VERSION
+    assert json.loads(metadata.to_json())["schema_version"] == SCHEMA_VERSION
 
 
 @pytest.mark.parametrize(
     "declared",
-    [0, 1, 2, 10, 28, SCHEMA_VERSION + 1, True],
-    ids=["zero", "0.1.0", "0.2.0", "ten", "last", "later", "bool"],
+    [0, 1, 2, 3, 10, 28, SCHEMA_VERSION + 1, True],
+    ids=["zero", "0.1", "0.2", "0.3-0.4", "ten", "last", "later", "bool"],
 )
 def test_a_record_of_another_output_schema_is_refused_by_name(
     envelope_grid, stepper, declared
 ):
-    # One rule for every case (ADR-058): 0.1.0 wrote schema 1, 0.2.0 schema 2 and
+    # One rule for every case (ADR-083): each release series wrote its own schema, and
     # development versions schemas up to 28, which this release does not read, and a
     # later release's file is not read either. The refusal names the release that wrote
     # a released schema. A boolean is not an integer, whatever it equals.
     remedy = {
-        1: r"output schema 1 is solprop 0\.1\.x's: read it with that release",
-        2: r"output schema 2 is solprop 0\.2\.x's: read it with that release",
+        number: rf"solprop {series} wrote output schema {number}: read it with the "
+        "version that wrote it"
+        for number, series in (
+            (1, r"0\.1\.x"),
+            (2, r"0\.2\.x"),
+            (3, r"0\.3\.x or 0\.4\.x"),
+        )
     }.get(
         declared if type(declared) is int else -1,
         "read it with the solprop version that wrote it",
     )
     refusal = (
         rf"schema_version {re.escape(repr(declared))}, and this release of solprop "
-        r"reads output schema 3 only: .*earlier release.*development version.*"
-        r"later release.*"
+        rf"reads output schema {SCHEMA_VERSION} only: .*earlier release.*"
+        r"development version.*later release.*"
         rf"; {remedy}$"
     )
     with pytest.raises(OutputError, match=refusal):
@@ -593,28 +598,30 @@ def test_a_record_of_another_output_schema_is_refused_by_name(
         RunMetadata.from_json(json.dumps(document))
 
 
-def test_a_stored_record_missing_an_entry_reads_and_differs_by_path(
-    envelope_grid, stepper
+@pytest.mark.parametrize(
+    "name", [entry.name for entry in dataclasses.fields(RunMetadata) if entry.init]
+)
+def test_a_stored_record_missing_any_entry_is_refused_by_name(
+    envelope_grid, stepper, name
 ):
-    # Another build of this schema may lack an entry: the record reads, as written, and
-    # a resume refuses it by the path it lacks, not by the first rebuild that trips
-    # over it.
+    # Every field is recorded at its default too, so an absent one is a damaged record
+    # and never reads as a default (ADR-083).
+    document = json.loads(make_metadata(envelope_grid, stepper).to_json())
+    del document[name]
+    with pytest.raises(OutputError, match=rf"malformed: .*{name}"):
+        RunMetadata.from_json(json.dumps(document))
+
+
+def test_a_stored_record_holds_exactly_its_classes_fields(envelope_grid, stepper):
     metadata = make_metadata(envelope_grid, stepper)
-    document = json.loads(metadata.to_json())
-    del document["initial_z"]
-    stored = RunMetadata.from_json(json.dumps(document))
-    assert stored.initial_z == 0.0
-    assert "initial_z" not in stored.hashed()
-    assert stored.differences(metadata) == ("initial_z",)
-    # A record with no material manifest reads as one of solprop's own materials.
-    document = json.loads(metadata.to_json())
-    del document["materials"]
-    bare = RunMetadata.from_json(json.dumps(document))
-    assert bare.materials.empty and "materials" not in bare.hashed()
-    # A required field of a record class is refused by path.
+    # A field of a record class is refused by path, absent or unknown.
     document = json.loads(metadata.to_json())
     del document["grid"]["n_t"]
     with pytest.raises(OutputError, match=r"lacks grid\.n_t"):
+        RunMetadata.from_json(json.dumps(document))
+    document = json.loads(metadata.to_json())
+    document["grid"]["later"] = 1
+    with pytest.raises(OutputError, match=r"unknown entry grid\.later"):
         RunMetadata.from_json(json.dumps(document))
     document = json.loads(metadata.to_json())
     del document["stepper"]["tableau"]
@@ -1040,7 +1047,7 @@ def test_raman_tensor_identity_survives_metadata_round_trip_and_controls_resume(
         assert original.configuration_hash() != other.configuration_hash()
         with pytest.raises(OutputError, match=r"configuration\.raman"):
             resolve_metadata_write(restored, other)
-    assert original.schema_version == 3
+    assert original.schema_version == SCHEMA_VERSION
 
 
 def test_spatial_metadata_names_its_flux_model(envelope_grid, stepper):

@@ -83,6 +83,7 @@ from solprop.modes import (
 from solprop.modes.antiresonant import TubeLattice, VincettiMode
 from solprop.modes.protocol import Mode
 from solprop.modes.wall import wall_connection, worst_wall_limits
+from solprop.output import SCHEMA_VERSION
 from solprop.output.capability import capability_of
 from solprop.output.hdf5 import open_file
 from solprop.output.memory import MemoryOutput
@@ -444,7 +445,7 @@ def test_the_route_records_its_flow_on_the_modal_identity():
     assert record["residual_norm_bound"] == 0.0
     assert record["radius"] == RADIUS
     assert 0.0 < float(cast("float", record["quasi_static"])) < 0.25
-    assert metadata.schema_version == 3
+    assert metadata.schema_version == SCHEMA_VERSION
     assert capability_of(metadata) == "modal"
     assert "mean impedance coherent wall" in str(metadata)
     # Nothing that is not a scalar reaches the resume key.

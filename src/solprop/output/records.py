@@ -25,14 +25,13 @@ is ``docs/guide/results/output.md``.
 
 import copy
 import dataclasses
-import functools
 import hashlib
 import json
 import math
 import weakref
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal, cast
+from typing import Literal, cast
 
 import numpy as np
 from jaxtyping import Bool, Complex, Float, Int
@@ -44,13 +43,7 @@ from solprop.grid import TimeGrid
 from solprop.modes.material import JsonValue
 from solprop.modes.protocol import Mode
 from solprop.noise import NoiseRealisation
-from solprop.output.serialisation import (
-    _optional_text,
-    _rebuild,
-    _stored_entry,
-    deserialise,
-    serialise,
-)
+from solprop.output.serialisation import _rebuild, serialise
 from solprop.stepper import FixedSchedule, PIController, Tableau
 
 __all__ = [
@@ -611,27 +604,9 @@ class StepperRecord:
         >>> StepperRecord.from_record(serialise(one)).tableau
         'Tsit5'
         """
-        # Another build of this schema may lack an optional field.
-        stored = cast(
-            "Callable[..., Any]",
-            functools.partial(_stored_entry, document, path=("stepper",)),
-        )
-
-        schedule = deserialise(stored("schedule"))
-        limits = stored("limits")
-        return cls(
-            tableau=str(stored("tableau", required=True)),
-            controller=cast(
-                "dict[str, JsonValue]", stored("controller", required=True)
-            ),
-            limits=StepLimits()
-            if limits is None
-            else _rebuild(
-                StepLimits, cast("dict[str, JsonValue]", limits), ("stepper", "limits")
-            ),
-            schedule=None if schedule is None else np.asarray(schedule, dtype=float),
-            method=_optional_text(stored("method")),
-        )
+        limits = cast("dict[str, JsonValue]", document["limits"])
+        rebuilt = _rebuild(StepLimits, limits, ("stepper", "limits"))
+        return _rebuild(cls, {**document, "limits": rebuilt}, ("stepper",))
 
 
 HISTORY_FIELDS: Mapping[str, type] = {

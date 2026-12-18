@@ -439,16 +439,23 @@ it with `open_tdse_archive` ([the TDSE response](../media/tdse.md#the-raw-respon
 ## The schema version
 
 Every file records its `schema_version`; this release writes and reads output
-schema **3** (`solprop.output.SCHEMA_VERSION`). Schema 1 was the first released layout,
-that of 0.1.0; schema 2, that of 0.2.0, adds `spectral_phase` to the record of a
-{py:class}`~solprop.pulses.DataPulse`; schema 3 makes two changes. It stores a march
-snapshot's `state` and its engine `rows` without the leading axis of one they kept
-before, and it records no basis identity in the plane-reference record, whose
-`basis` entry is gone: a plane's basis is derived when it is read
-([coupling simulations](../workflows/coupling.md)). A file of any other schema is
-refused by name wherever it is opened, read or resumed, and the refusal names the file:
-a file of an earlier or a later release is not read. Read such a file with the solprop version that wrote it: a 0.1.0 file (schema 1) with
-solprop 0.1.x, a 0.2.0 file (schema 2) with solprop 0.2.x. A scan file is refused the
+schema **4** (`solprop.output.SCHEMA_VERSION`). **Until solprop 1.0, a file opens only in
+the minor release series that wrote it**: 0.5.1 reads a file 0.5.0 wrote, and 0.6 does not.
+Each minor series takes a new number, even when the layout did not change, and a file of
+any other is refused by name wherever it is opened, read or resumed, with the series that
+wrote it. solprop neither converts old files nor guesses at what they lack. Files written
+by a development build between two releases carry no guarantee.
+
+| Schema | Written by |
+|---|---|
+| 1 | 0.1.x |
+| 2 | 0.2.x |
+| 3 | 0.3.x and 0.4.x, before this rule |
+
+To read an old file, install the solprop that wrote it in an environment of its own, for
+example `uv run --no-project --with "solprop==0.4.0" python plot.py`. The file names that
+version in its record's `versions`. Keep that version with any data behind a paper, or
+export the arrays you will need. A scan file is refused the
 same way, by the output schema each point's run record declares, whether it is read or
 resumed; its own `scan_schema_version` versions the scan container, not the records in
 it, and is still 1. A resume needs the file's schema to be this one, and checks that
@@ -477,7 +484,7 @@ How a run resumes from its last plane depends on what that plane is:
 
 **Every field is recorded.** A record holds every field of every dataclass it
 serialises, at its default too, so a change that adds a field to a recorded dataclass
-moves the configuration hash, and a file written before it can be read but not resumed
+moves the configuration hash, and a file written before it is neither read nor resumed
 ([what a resume compares](resuming.md#what-a-resume-compares)).
 An array input of more than 2²⁰ elements is recorded by the SHA-256 of its bytes, with
 its dtype and shape (`ArrayDigest`), rather than inline; one whose caller states its

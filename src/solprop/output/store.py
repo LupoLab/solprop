@@ -773,8 +773,7 @@ class PlaneStore(Displayed, ABC):
         description for a person, such as the start-of-run summary
         (:data:`~solprop.output.metadata.RUN_SUMMARY_ANNOTATION`), written when the run
         starts. It is not part of the record: the configuration hash, a resume and a
-        scan's reuse never see it. A store without any, a file written before
-        annotations existed included, answers with an empty mapping.
+        scan's reuse never see it. A store without any answers with an empty mapping.
 
         Each annotation's plain JSON values, by name; a copy.
 

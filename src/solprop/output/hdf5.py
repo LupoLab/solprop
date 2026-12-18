@@ -102,9 +102,7 @@ _MARCH_KEY = "march_snapshot"
 def _read_outcome(file: h5py.File) -> RunOutcome | None:
     """Read the execution status a file records, if it records one.
 
-    Read as the record is (:func:`~solprop.output.serialisation._rebuild`), so that
-    another build's status reads: an entry this build lacks is dropped and an absent
-    one takes its default.
+    Read as the record is (:func:`~solprop.output.serialisation._rebuild`).
 
     - Returns: validated execution status; ``None`` when the file records none.
     """
@@ -114,9 +112,9 @@ def _read_outcome(file: h5py.File) -> RunOutcome | None:
         record = json.loads(_text(_dataset(file, _OUTCOME_KEY)[()]))
         if not isinstance(record, dict):
             raise OutputError("it is not a JSON object")
-        record["previous_executions"] = tuple(record.get("previous_executions", ()))
+        record["previous_executions"] = tuple(record["previous_executions"])
         return _rebuild(RunOutcome, record, ("outcome",))
-    except (ValueError, TypeError, OutputError) as error:
+    except (KeyError, ValueError, TypeError, OutputError) as error:
         msg = f"{file.filename}: cannot read the execution status it records: {error}"
         raise OutputError(msg) from error
 

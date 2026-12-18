@@ -568,23 +568,6 @@ def _dotted(path: Sequence[str | int]) -> str:
     return text
 
 
-def _stored_entry(
-    document: Mapping[str, object],
-    name: str,
-    path: tuple[str, ...],
-    *,
-    default: object = None,
-    required: bool = False,
-) -> object:
-    """Return one entry of a stored record, reading an absent one as `default`."""
-    if name in document:
-        return document[name]
-    if required:
-        msg = f"stored metadata lacks {_dotted((*path, name))}"
-        raise OutputError(msg)
-    return default
-
-
 def _rebuild[T](
     build: type[T],
     record: Mapping[str, object],
@@ -592,29 +575,21 @@ def _rebuild[T](
 ) -> T:
     """Return a record instance from the dictionary :func:`serialise` made of it.
 
-    The instance is for reading, so a file another build of the same output schema wrote
-    stays readable: a field the class no longer has is dropped, and an absent field
-    takes the field's default. A resume never compares the rebuilt instance: it compares
-    the stored text (:meth:`~solprop.output.metadata.RunMetadata.configuration_hash`).
+    The record holds exactly the fields :func:`serialise` writes: one that lacks a field
+    or has another is refused, as no other release series' record is read (ADR-083).
     """
-    fields = {entry.name: entry for entry in dataclasses.fields(build) if entry.init}  # pyright: ignore[reportArgumentType] - a record dataclass
-    arguments = {
-        name: deserialise(item) for name, item in record.items() if name in fields
-    }
-    for name, entry in fields.items():
-        if (
-            name not in arguments
-            and entry.default is dataclasses.MISSING
-            and entry.default_factory is dataclasses.MISSING
-        ):
-            msg = (
-                f"stored metadata lacks {_dotted((*path, name))}, which this build "
-                "requires"
-            )
+    # The class name serialise writes beside the fields is not one of them.
+    stored = {name: item for name, item in record.items() if name != "__class__"}
+    expected = [
+        entry.name
+        for entry in dataclasses.fields(build)  # pyright: ignore[reportArgumentType] - a record dataclass
+        if entry.init and entry.metadata.get("record", True)
+    ]
+    for name in expected:
+        if name not in stored:
+            raise OutputError(f"stored metadata lacks {_dotted((*path, name))}")
+    for name in stored:
+        if name not in expected:
+            msg = f"stored metadata has an unknown entry {_dotted((*path, name))}"
             raise OutputError(msg)
-    return build(**arguments)
-
-
-def _optional_text(value: JsonValue) -> str | None:
-    """Return a stored optional string, ``None`` when null."""
-    return None if value is None else str(value)
+    return build(**{name: deserialise(item) for name, item in stored.items()})

@@ -111,6 +111,14 @@ def test_the_whole_manifest_round_trips_through_plain_values():
     assert back.hashed() == original.hashed()
 
 
+def test_a_stored_manifest_without_an_entry_is_refused():
+    # Every entry is written, empty or not, so an absent one is a damaged manifest.
+    document = manifest().to_dict()
+    del document["species"]
+    with pytest.raises(MaterialError, match="malformed: 'species'"):
+        MaterialManifest.from_dict(document)
+
+
 def test_a_malformed_stored_record_is_refused_by_name():
     document = manifest().to_dict()
     key = next(iter(document["records"]))

@@ -1604,7 +1604,7 @@ Withdrawn (development-process record, not a design decision).
 ## ADR-058 — The 0.x releases are unstable; the first output schema is 1
 
 - **Status:** accepted (maintainer, 2026-10-28); `KERNEL_SCHEMA_VERSION` removed by ADR-068,
-  and the reserved batch axis by ADR-079
+  and the reserved batch axis by ADR-079; ADR-083 says which files and recipes a release reads
 - **Context:** ADR-021 promised nothing about stability until a first release, and
   nothing said what the first release promises. The exported surface is large
   (`solprop.translate` alone exports 61 names), and some internal seams are known to be
@@ -1966,7 +1966,8 @@ Withdrawn (development-process record, not a design decision).
 
 - **Status:** accepted, 2026-11-04. Supersedes ADR-063 and the design of
   [SEP 42](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0042-tolerant-resume.md), except ADR-063's amendment on how often
-  the schema is bumped. Restores ADR-051's rule that every field is recorded.
+  the schema is bumped. Restores ADR-051's rule that every field is recorded. ADR-083
+  replaces that amendment and the rule here on reading another build's file.
 - **Context:** restarting a run is rare, and restarting from an earlier version essentially
   never happens. SEP 42's path-by-path comparison cost a classification for each new recorded
   field, frozen records at each release, and a decision in every pull request that touched
@@ -2623,3 +2624,39 @@ Withdrawn (development-process record, not a design decision).
   and H calls `modal_reference` or `reference_tables`, and does not read them from the
   record. A moving guide's sections rebuild their reference per position in the same
   way.
+
+## ADR-083 — Before 1.0, files and recipes are read by the release series they were written for
+
+- **Status:** accepted, decided by John Travers, 2026-12-18. Replaces ADR-066's rule that a
+  file of the current output schema written by another build still reads, and ADR-063's
+  amendment on how often the schema is bumped.
+- **Context:** ADR-058 lets a minor release break anything, and ADR-066 limits a resume to
+  an exact hash. Reading was left between the two: any file of the same schema number was
+  read, with defaults for what it lacked, and 0.3, 0.4 and the development builds after
+  them all wrote schema 3. So each change to a record needed a decision about older files,
+  and code for them grew: defaults for absent entries, a refusal for one route's 0.4
+  records, and an upgrade path for recipe formats that had no second format.
+- **Decision:**
+  - Until 1.0, a results file is read only by the minor release series that wrote it. Each
+    minor series takes a new output schema number, whether or not the layout changed, and a
+    file of any other is refused with the series that wrote it. A patch release keeps its
+    series' number and reads its files.
+  - The number is bumped by the first change after a minor release that touches a record,
+    or in the release PR at the latest. Development builds between releases are not
+    compatible with one another.
+  - A stored record holds exactly the entries this build writes. One that lacks an entry,
+    or a record class's document with an unknown one, is refused as malformed.
+  - A recipe is read in the current format only. The format number changes only when the
+    recipe format does, not with each series; a recipe of another format is refused. A
+    renamed or removed keyword is refused by name, as any unknown key is. There is no
+    upgrade code: the breaking entry in the changelog says what to edit.
+  - The field-plane, snapshot and TDSE archive files keep their own schema numbers, each
+    read at its current number only, as before.
+- **Why a number and not the version string:** a build after v0.4.0 calls itself
+  `0.4.1.devN`, so comparing versions would let it read 0.4.0's files as its own series'.
+- **Why recipes do not take a number per series:** a recipe is text a person wrote and can
+  edit, and most releases change nothing in it. Refusing every one at each release would
+  cost users an edit for no change.
+- **Consequences:** replotting an old file takes an environment with the version that wrote
+  it, which the file names. A change to a record needs no thought for older files. At 1.0
+  this rule is replaced by one that says what stays readable.

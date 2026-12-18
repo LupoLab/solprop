@@ -451,20 +451,25 @@ def _restamp_outcome(path, change):
         )
 
 
-def test_an_outcome_from_another_build_reads_tolerantly(grid, metadata, tmp_path):
-    # As the record does: an entry this build lacks is dropped, an absent one defaults.
+@pytest.mark.parametrize(
+    ("change", "refusal"),
+    [
+        (lambda record: record.pop("message"), r"lacks outcome\.message"),
+        (lambda record: record.pop("previous_executions"), "previous_executions"),
+        (lambda record: record.update(later=1), r"unknown entry outcome\.later"),
+    ],
+    ids=["absent", "absent-executions", "unknown"],
+)
+def test_an_outcome_holds_exactly_the_entries_this_release_writes(
+    grid, metadata, tmp_path, change, refusal
+):
     path = tmp_path / "run.h5"
     with HDF5Output(path) as handler:
         run_into(handler, grid, metadata, 1)
         handler.record_outcome(RunOutcome("complete", 0.25, message="done"))
-
-    def change(record):
-        record["entry_of_a_later_build"] = 1
-        del record["message"]
-
     _restamp_outcome(path, change)
-    with open_file(path) as stored:
-        assert stored.outcome == RunOutcome("complete", 0.25)
+    with pytest.raises(OutputError, match=refusal):
+        open_file(path)
 
 
 def test_an_unreadable_outcome_is_refused_by_name_and_releases_the_file(
@@ -1425,12 +1430,6 @@ def test_a_plane_whose_channel_changes_its_statistics_is_refused(grid, metadata)
         memory.save(spoiled)
 
 
-def test_a_run_record_declares_the_current_output_schema(metadata):
-    """Schema 3 is schema 1, the first released layout, plus three changes."""
-    assert SCHEMA_VERSION == 3
-    assert metadata.schema_version == 3
-
-
 def test_five_columns_continue_as_before(grid, metadata, tmp_path):
     path = tmp_path / "now.h5"
     power = np.ones(len(ABSORBED_CHANNELS))
@@ -1444,8 +1443,8 @@ def test_five_columns_continue_as_before(grid, metadata, tmp_path):
 
 @pytest.mark.parametrize(
     "declared",
-    [1, 2, 10, 28, SCHEMA_VERSION + 1],
-    ids=["0.1.0", "0.2.0", "ten", "last", "later"],
+    [1, 2, 3, 10, 28, SCHEMA_VERSION + 1],
+    ids=["0.1", "0.2", "0.4", "ten", "last", "later"],
 )
 def test_a_file_of_another_output_schema_is_refused_by_name(
     grid, metadata, tmp_path, declared
@@ -1473,11 +1472,11 @@ def test_a_file_of_another_output_schema_is_refused_by_name(
     # Every door names the file, and the refusal the release that wrote a released one.
     refusal = (
         rf"^{re.escape(str(path))}: this record declares output schema_version "
-        rf"{declared}.*reads output schema 3 only.*"
+        rf"{declared}.*reads output schema {SCHEMA_VERSION} only.*"
         + (
-            rf"; output schema {declared} is solprop 0\.{declared}\.x's: read it with "
-            "that release$"
-            if declared in {1, 2}
+            rf"; solprop 0\.{declared}\.x.* wrote output schema {declared}: read it "
+            "with the version that wrote it$"
+            if declared in {1, 2, 3}
             else "; read it with the solprop version that wrote it$"
         )
     )
