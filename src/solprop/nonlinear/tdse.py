@@ -21,17 +21,20 @@ SEP 20 the haCC model, the window and the consistency policy; the manual page is
 import math
 import os
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import KW_ONLY, asdict, dataclass, field
-from typing import Literal
+from types import MappingProxyType
+from typing import Final, Literal
 
 from solprop._identity import canonical_digest
 from solprop._validation import positive
-from solprop.constants import AU_TIME
+from solprop.constants import AU_TIME, E_CHARGE
 from solprop.exceptions import MaterialError
 from solprop.nonlinear.responses import ResponseTraits
 
 __all__ = [
+    "TDCIS_FIRST_LINE",
+    "TDCIS_LINE_MARGIN",
     "HaccBasis",
     "TDCISBasis",
     "TDSEAtomicWindow",
@@ -57,6 +60,22 @@ and the declared share of that term that the model already holds is taken out of
 atom's current (SEP 56).
 """
 
+TDCIS_FIRST_LINE: Final[Mapping[str, float]] = MappingProxyType(
+    {"experimental_holes": 11.94 * E_CHARGE, "hf": 12.21 * E_CHARGE}
+)
+"""First bound line of the argon TDCIS model in J, by its ``thresholds`` option.
+
+The line is the model's, not argon's: with the measured thresholds it lies at
+11.94 eV, where argon's 4s levels are at 11.62 and 11.83 eV, and with Hartree-Fock
+hole energies at 12.21 eV. The values were measured on the provider (SEP 56,
+Phase 3): the strongest low peak of the first-order current that rings after a weak
+1 fs pulse at 11.9 eV, on the axis of the provider's fast preset, read to 0.005 eV
+(11.940 and 12.209 eV). The provider does not report the line.
+"""
+
+TDCIS_LINE_MARGIN: Final[float] = 1.0 * E_CHARGE
+"""Distance in J that the band rule keeps between the atom's drive and the line."""
+
 TDSEModel = Literal["sae", "hacc", "tdcis"]
 """The atomic model family.
 
@@ -79,6 +98,8 @@ _MAX_NEUTRAL_SQUARE = 7
 _PRESET_IDENTITY = re.compile(
     r"hacc-helium-([15])(?:-(fast))?-v([1-9][0-9]*)-([0-9a-f]{16})"
 )
+# The provider's argon preset, which has no variant: ``tdcis-argon-v<n>-<digest>``.
+_TDCIS_PRESET_IDENTITY = re.compile(r"tdcis-argon-v([1-9][0-9]*)-([0-9a-f]{16})")
 
 
 def _count(value: int, name: str, minimum: int = 1) -> None:
@@ -487,7 +508,11 @@ class TDCISBasis:
     except ``max_step_au``, an explicitly named exception that preserves the
     provider's exact binary step ceiling in atomic units of time.
 
-    The provider has no argon preset, so every record is custom and unqualified. The
+    No record is qualified here. A record is custom, or it names the provider's argon
+    preset. The provider qualifies its preset for the nonlinear part of the current in
+    a propagation's band; this package does not carry that status yet, and records
+    every argon run as unqualified. The preset's numerical sensitivities are single
+    rungs. The
     escaped-electron closure of the total current, which the cubic replacement
     requires, needs a mixed gauge. The provider puts the closure sphere at the largest
     element edge strictly below ``gauge_radius`` and needs at least two elements inside
@@ -523,9 +548,12 @@ class TDCISBasis:
     max_step_au : float
         Positive largest RK4 step in atomic units of time.
     source : str
-        Provenance: the user's reasons for this basis.
+        Provenance: the preset's evidence, or the user's reasons for a custom basis.
     preset : str or None
-        Reserved for a provider preset identity; only ``None`` is admitted.
+        The provider's argon preset identity, ``tdcis-argon-v<version>-<16 hex>``,
+        or ``None`` for a custom basis. The binding refuses a record
+        whose identity or numerical fields the installed provider's preset does not
+        reproduce. Build one with :func:`solprop.driver.tdse.tdcis_preset`.
 
     Raises
     ------
@@ -561,7 +589,7 @@ class TDCISBasis:
     preset: str | None = None
 
     def __post_init__(self) -> None:
-        """Validate the thresholds, axis, absorber, gauge and absent preset."""
+        """Validate the thresholds, axis, absorber, gauge and preset identity."""
         if self.thresholds not in ("experimental_holes", "hf"):
             raise MaterialError(
                 "TDCISBasis thresholds must be experimental_holes or hf"
@@ -572,9 +600,15 @@ class TDCISBasis:
             raise MaterialError("angular_order must be <= 120")
         _absorber_and_gauge(self)
         if self.preset is not None:
-            raise MaterialError(
-                "TDCISBasis admits preset=None only: the provider has no argon preset"
-            )
+            if not isinstance(self.preset, str) or not _TDCIS_PRESET_IDENTITY.fullmatch(
+                self.preset
+            ):
+                raise MaterialError(
+                    "preset must be a provider identity "
+                    "tdcis-argon-v<version>-<16 hex digits> or None"
+                )
+            if self.gauge_radius is None:
+                raise MaterialError("a preset TDCIS basis requires a gauge radius")
         _coerce_floats(self)
 
     @property
@@ -589,15 +623,25 @@ class TDCISBasis:
     def label(self) -> str:  # numpydoc ignore=RT01
         """The model's name, with ``(custom)`` for a non-preset basis.
 
-        ``argon TDCIS (custom)``: every record is custom.
+        ``argon TDCIS``, followed by `` (custom)`` when ``preset`` is ``None``.
         """
-        return "argon TDCIS (custom)"
+        return "argon TDCIS (custom)" if self.preset is None else "argon TDCIS"
+
+    @property
+    def first_line(self) -> float:  # numpydoc ignore=RT01
+        """Photon energy in J of the model's first bound line.
+
+        Read from :data:`TDCIS_FIRST_LINE` by the ``thresholds`` option.
+        """
+        return TDCIS_FIRST_LINE[self.thresholds]
 
     @property
     def qualified(self) -> bool:  # numpydoc ignore=RT01
         """Whether the record claims a provider preset's qualification.
 
-        Always False: the provider has no argon preset.
+        Always False: the provider's status of its preset, which it qualifies for
+        one quantity, is not carried here, so naming the preset does not qualify
+        the record.
         """
         return False
 
@@ -721,6 +765,19 @@ class TDSEConsistency:
         errors (an electron count applied twice, a sign, a unit).
     enforce : bool
         False skips the check entirely, with a warning: no atomic call, no cache.
+    band_rule : bool
+        The band rule of argon TDCIS (SEP 56): the stop of the drive band, or the
+        foot of the frequency window when there is no band, must lie at least
+        :data:`TDCIS_LINE_MARGIN` below the model's first line. True refuses a run
+        that breaks it; False admits the run with a warning, for a study of the
+        line. It applies to no other model.
+    ratio_rule : bool
+        The measured ratio of the Kerr complement (SEP 56, check 17): the declared
+        ``cubic_ratio`` must agree with the ratio the check measures from the
+        provider's Kerr coefficient, within that measurement's residual. True
+        refuses a run that disagrees; False admits it with a warning. The
+        measurement is made either way, except when ``enforce`` is False or the
+        linear check has already refused the run.
 
     Raises
     ------
@@ -731,15 +788,21 @@ class TDSEConsistency:
     warn: float = 0.1
     refuse: float = 0.3
     enforce: bool = True
+    band_rule: bool = True
+    ratio_rule: bool = True
 
     def __post_init__(self) -> None:
-        """Validate the bounds and the switch."""
+        """Validate the bounds and the switches."""
         positive(self.warn, "consistency warn", MaterialError, reject_bool=True)
         positive(self.refuse, "consistency refuse", MaterialError, reject_bool=True)
         if self.warn > self.refuse:
             raise MaterialError("consistency warn must not exceed refuse")
         if type(self.enforce) is not bool:
             raise MaterialError("consistency enforce must be a bool")
+        if type(self.band_rule) is not bool:
+            raise MaterialError("consistency band_rule must be a bool")
+        if type(self.ratio_rule) is not bool:
+            raise MaterialError("consistency ratio_rule must be a bool")
         object.__setattr__(self, "warn", float(self.warn))
         object.__setattr__(self, "refuse", float(self.refuse))
 
@@ -1016,6 +1079,7 @@ class TDSEGasResponse:
         self._validate_cubic_ratio()
         self._resolve_window()
         self._require_native_window()
+        self._require_cubic_window_and_sphere()
         if self.drive_band is not None:
             if not isinstance(self.drive_band, TDSEDriveBand):
                 raise MaterialError("drive_band must be a TDSEDriveBand record or None")
@@ -1160,6 +1224,30 @@ class TDSEGasResponse:
             raise MaterialError(
                 "an atomic window requires kerr_model='tdse_native': the window's "
                 "gate is the gate of the native source"
+            )
+
+    def _require_cubic_window_and_sphere(self) -> None:
+        """Require the window and the closure sphere of an argon cubic replacement."""
+        basis = self.basis
+        if not isinstance(basis, TDCISBasis) or self.kerr_model != "optmat_cubic":
+            return
+        if self.atomic_window is None:
+            raise MaterialError(
+                "TDCIS with kerr_model='optmat_cubic' requires an atomic window: "
+                "without one the remainder is ungated and has no edge term, and a "
+                "current that still rings at the end of the lattice is cut by the "
+                "collar alone; leave atomic_window='auto' or give a TDSEAtomicWindow"
+            )
+        # The provider's rule for the closure sphere, stated on the record: the
+        # largest element edge strictly below the gauge radius, with two elements
+        # inside it. The velocity gauge is refused before this.
+        assert basis.gauge_radius is not None
+        if basis.radial_edges.index(basis.gauge_radius) < 3:
+            raise MaterialError(
+                "TDCIS with kerr_model='optmat_cubic' needs the escaped-electron "
+                "closure, whose sphere is the largest element edge below "
+                "gauge_radius with two elements inside it: gauge_radius must be "
+                "the fourth radial edge or beyond"
             )
 
     @property

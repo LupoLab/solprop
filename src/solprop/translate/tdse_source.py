@@ -97,14 +97,14 @@ def _material(mode: MarcatiliMode, target: str) -> Species:
             raise TranslationError(
                 "TDSE refuses gas mixtures",
                 parameter=("tdse", "gas"),
-                rule="tdse-helium",
+                rule="tdse-target-gas",
             )
         component = mode.mixture.components[0]
         if component.preionisation != 0.0:
             raise TranslationError(
                 "TDSE refuses preionised populations",
                 parameter=("tdse", "gas"),
-                rule="tdse-helium",
+                rule="tdse-target-gas",
             )
         material = component.species
     elif mode.gas == gas:
@@ -113,13 +113,13 @@ def _material(mode: MarcatiliMode, target: str) -> Species:
         raise TranslationError(
             f"TDSE requires a declared {target} fill",
             parameter=("tdse", "gas"),
-            rule="tdse-helium",
+            rule="tdse-target-gas",
         )
     if material.name != name or not isinstance(material.kerr, OptmatKerr):
         raise TranslationError(
             f"TDSE requires the selected optmat {target} material",
             parameter=("tdse", "gas"),
-            rule="tdse-helium",
+            rule="tdse-target-gas",
         )
     return material
 

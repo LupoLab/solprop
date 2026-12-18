@@ -23,7 +23,7 @@ import json
 import sys
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, fields, is_dataclass
 from importlib.metadata import PackageNotFoundError, distribution
 from typing import Any, Literal, Protocol, cast, runtime_checkable
 
@@ -60,7 +60,7 @@ _COMPONENTS = ("total_current", "current", "charge_dipole")
 # The provider's route for the orders of a cubic replacement: the packs marched alone
 # on the record truncated at the total angular momenta those orders involve.
 _CUBIC_ROUTE = "reduced"
-_PRESET_FIELDS = (
+_HACC_PRESET_FIELDS = (
     "identity",
     "variant",
     "step_margin",
@@ -72,6 +72,12 @@ _PRESET_FIELDS = (
     "window",
     "device_admissible",
     "source",
+)
+# The argon preset has no variant and also records the sensitivity of the cubic
+# replacement's remainder.
+_TDCIS_PRESET_FIELDS = (
+    *(name for name in _HACC_PRESET_FIELDS if name != "variant"),
+    "remainder_accuracy",
 )
 
 
@@ -220,8 +226,48 @@ def _hacc_fields(  # noqa: PLR0917 - called positionally
     }
 
 
-def _numeric_fields(basis: HaccBasis) -> dict[str, object]:
-    """Return a ``HaccBasis``'s fields without its provenance and preset identity."""
+def _tdcis_fields(  # noqa: PLR0917 - called positionally
+    hacc: _Native,
+    atom: _Native,
+    basis: _Native,
+    gauge: _Native,
+    cut_energy: float,
+    max_step_au: float,
+) -> dict[str, object]:
+    """Convert a provider argon preset's objects into the fields of a ``TDCISBasis``.
+
+    - ``atom``, ``basis``, ``gauge``: the preset's provider objects.
+    - ``cut_energy``: spectral cut in J.
+    - ``max_step_au``: RK4 step ceiling in atomic units of time.
+    - Returns: every ``TDCISBasis`` field but ``source`` and ``preset``.
+    """
+    if not _is(atom, hacc.Argon):
+        raise BackendError(
+            "provider contract violation: an argon preset's atom is not hacc.Argon"
+        )
+    angular, scaling = basis.angular, basis.scaling
+    if angular.particle is None or not _is(gauge, hacc.MixedGauge):
+        raise BackendError(
+            "provider contract violation: an argon preset needs a particle limit "
+            "and a mixed gauge"
+        )
+    return {
+        "thresholds": atom.thresholds,
+        "radial_edges": tuple(float(edge) for edge in basis.radial.edges),
+        "radial_orders": tuple(basis.radial.orders),
+        "angular_order": angular.particle,
+        "scaling_radius": float(scaling.radius),
+        "scaling_angle": float(scaling.angle),
+        "infinite_order": scaling.infinite_order,
+        "decay": float(scaling.decay),
+        "gauge_radius": float(gauge.radius),
+        "cut_energy": float(cut_energy),
+        "max_step_au": float(max_step_au),
+    }
+
+
+def _numeric_fields(basis: HaccBasis | TDCISBasis) -> dict[str, object]:
+    """Return a basis record's fields without its provenance and preset identity."""
     record = asdict(basis)
     del record["source"], record["preset"]
     return record
@@ -259,6 +305,33 @@ def _hacc_objects(
     return atom, native, gauge
 
 
+def _argon_preset(hacc: _Native) -> _Native:
+    """Return the provider's argon preset, or refuse a provider without one."""
+    factory = getattr(hacc, "argon_preset", None)
+    if factory is None:
+        raise BackendError(
+            "the installed Pyroraptor has no argon TDCIS preset; give the basis in "
+            "full or install a provider that has hacc.argon_preset"
+        )
+    return factory()
+
+
+def _closed(info: _Native) -> bool:
+    """Return whether a plan's total current carries the escaped-electron closure.
+
+    A provider whose ``info`` has no ``total_current_closed`` predates the flag's
+    present name and is refused with a ``BackendError``.
+    """
+    try:
+        return bool(info.total_current_closed)
+    except AttributeError:
+        raise BackendError(
+            "the installed Pyroraptor does not report total_current_closed, which "
+            "the haCC and TDCIS routes read: it predates that name; install a "
+            "provider that has it"
+        ) from None
+
+
 def check_info(
     info: _Native,
     *,
@@ -293,7 +366,7 @@ def check_info(
         raise BackendError(
             "haCC plan metadata disagree with the prepared model or contract"
         )
-    if bool(info.total_current_qualified) != closure:
+    if _closed(info) != closure:
         if preset:
             raise BackendError(
                 "provider contract violation: a haCC preset reports no "
@@ -340,7 +413,7 @@ class _HaccModel:
         provider refuses it with ``ValueError`` when the gauge radius admits no closure,
         and the full record is then used, as for the velocity gauge. For a full archive
         every plan is full, and a custom mixed-gauge basis takes its closure from the
-        first plan's ``total_current_qualified``. Order three is the third order of
+        first plan's ``total_current_closed``. Order three is the third order of
         the closed total current, asked for on the reduced route and refused without
         the closure.
         """
@@ -373,7 +446,7 @@ class _HaccModel:
         self._require_closure(shadow_order)
         plan = self.hacc.ResponsePlan(self.model, outputs=self.outputs, **arguments)
         if self.closure is None:
-            self.closure = bool(plan.info.total_current_qualified)
+            self.closure = _closed(plan.info)
             try:
                 self._require_closure(shadow_order)
             except BackendError:
@@ -431,12 +504,17 @@ class _HaccModel:
         """
         preset = self.preset
         neutral = getattr(self.model, "neutral_cache", None)
+        names = (
+            _TDCIS_PRESET_FIELDS
+            if isinstance(self.basis, TDCISBasis)
+            else _HACC_PRESET_FIELDS
+        )
         return {
             "outputs": self.outputs,
             "closure": self.closure,
             "preset": None
             if preset is None
-            else {name: getattr(preset, name) for name in _PRESET_FIELDS},
+            else {name: getattr(preset, name) for name in names},
             "neutral_cache": None if neutral is None else asdict(neutral),
         }
 
@@ -505,6 +583,7 @@ class PyroraptorAdapter:
         handlers: dict[str, Callable[[Mapping[str, Any]], object]] = {
             "basis_from_preset": self._basis_from_preset,
             "hacc_preset": self._hacc_preset,
+            "tdcis_preset": self._tdcis_preset,
             "hacc_basis": self._hacc_basis,
             "prepare": self._prepare,
             "build_plans": self._build_plans,
@@ -512,6 +591,7 @@ class PyroraptorAdapter:
             "diagnostic_plan": self._diagnostic_plan,
             "diagnostic_evaluate": self._diagnostic_evaluate,
             "diagnostic_close": self._diagnostic_close,
+            "kerr_coefficient": self._kerr_coefficient,
         }
         if kind not in handlers:
             raise BackendError(f"the TDSE provider adapter has no request {kind!r}")
@@ -559,7 +639,24 @@ class PyroraptorAdapter:
                 preset.cut_energy,
                 preset.max_step_au,
             ),
-            "preset": {name: getattr(preset, name) for name in _PRESET_FIELDS},
+            "preset": {name: getattr(preset, name) for name in _HACC_PRESET_FIELDS},
+        }
+
+    def _tdcis_preset(self, request: Mapping[str, Any]) -> object:
+        """Return the argon TDCIS preset's basis fields and its records."""
+        del request
+        hacc = _hacc_surface(self._provider)
+        preset = _argon_preset(hacc)
+        return {
+            "fields": _tdcis_fields(
+                hacc,
+                preset.atom,
+                preset.basis,
+                preset.gauge,
+                preset.cut_energy,
+                preset.max_step_au,
+            ),
+            "preset": {name: getattr(preset, name) for name in _TDCIS_PRESET_FIELDS},
         }
 
     def _hacc_basis(self, request: Mapping[str, Any]) -> object:
@@ -699,7 +796,7 @@ class PyroraptorAdapter:
             )
         cache = {} if directory is None else {"cache": directory}
         preset: _Native = None
-        if isinstance(basis, HaccBasis) and basis.preset is not None:
+        if basis.preset is not None:
             preset = self._verified_preset(hacc, basis)
             prepared = preset.prepare(**cache)
         else:
@@ -736,15 +833,20 @@ class PyroraptorAdapter:
         )
         return self._hacc
 
-    def _verified_preset(self, hacc: _Native, basis: HaccBasis) -> _Native:
+    def _verified_preset(self, hacc: _Native, basis: HaccBasis | TDCISBasis) -> _Native:
         """Refuse a preset the installed provider does not reproduce."""
-        preset = hacc.helium_preset(basis.ions, basis.variant)
+        if isinstance(basis, TDCISBasis):
+            kind, fields = "argon TDCIS", _tdcis_fields
+            preset = _argon_preset(hacc)
+        else:
+            kind, fields = "haCC", _hacc_fields
+            preset = hacc.helium_preset(basis.ions, basis.variant)
         if preset.identity != basis.preset:
             raise BackendError(
-                f"the installed provider's haCC preset is {preset.identity!r}, not "
+                f"the installed provider's {kind} preset is {preset.identity!r}, not "
                 f"the expected {basis.preset!r}; regenerate the record"
             )
-        found = _hacc_fields(
+        found = fields(
             hacc,
             preset.atom,
             preset.basis,
@@ -759,7 +861,7 @@ class PyroraptorAdapter:
             )
         if self._request["device"] != "cpu" and not preset.device_admissible:
             raise BackendError(
-                f"the haCC preset {preset.identity!r} is not admitted on the "
+                f"the {kind} preset {preset.identity!r} is not admitted on the "
                 f"{self._request['device']} device route"
             )
         return preset
@@ -870,6 +972,37 @@ class PyroraptorAdapter:
         if self._diagnostic is None:
             raise BackendError("no consistency diagnostic plan is open")
         return self._result(self._diagnostic[1].evaluate(request["drive"]))
+
+    def _kerr_coefficient(self, request: Mapping[str, Any]) -> object:
+        """Measure the prepared model's Kerr coefficient by the provider's protocol.
+
+        The provider marches the model's first and third orders in its own pulse at
+        the wavelength asked for, on the model's reduced record and at the basis's
+        step, and returns the coefficient with its residual and protocol. The record
+        is returned as plain data.
+        """
+        model = self._hacc
+        if model is None:
+            raise BackendError("the measured Kerr ratio needs a haCC or TDCIS binding")
+        measure = getattr(model.hacc, "kerr_coefficient", None)
+        if measure is None:
+            raise BackendError(
+                "the installed TDSE provider has no hacc.kerr_coefficient, which the "
+                "measured ratio of the Kerr complement needs; install a Pyroraptor "
+                "build with it, or skip the measurement with "
+                "TDSEConsistency(enforce=False)"
+            )
+        result = measure(
+            model.model,
+            wavelength=float(request["wavelength"]),
+            max_step_au=float(model.basis.max_step_au),
+            **model.cache,
+        )
+        if not is_dataclass(result) or isinstance(result, type):
+            raise BackendError(
+                f"the TDSE provider returned no Kerr coefficient record: {result!r}"
+            )
+        return asdict(result)
 
     def _diagnostic_close(self, request: Mapping[str, Any]) -> object:
         """Close the temporary plan, if one is open."""

@@ -52,6 +52,33 @@ FAST_DELTA = 1.5e-4
 
 PRESET_EDGES_BOHR = (0.0, 0.5, 1.0, 2.0, 4.0, *(4.0 * k for k in range(2, 21)))
 
+ARGON_PRESET_IDENTITY = "tdcis-argon-v1-c5f5364e1bf41f42"
+"""The provider's version-1 argon TDCIS preset identity."""
+
+ARGON_ANGULAR_ORDER = 30
+"""The argon preset's largest angular momentum."""
+
+ARGON_NUMERICS = (125.0, 0.02045, 0.9)
+"""The argon preset's cut (hartree), RK4 step ceiling (au) and step margin."""
+
+ARGON_EDGES_BOHR = (
+    0.0,
+    *(2.0**k for k in range(-5, 3)),
+    *(4.0 * k for k in range(2, 21)),
+)
+"""The argon preset's axis: eight short elements at the core, then 4 bohr each."""
+
+ARGON_RECORDS = {
+    "accuracy": 0.0128,
+    "remainder_accuracy": 0.0046,
+    "box_sensitivity": 0.0123,
+    "gauge_sensitivity": 6.9e-5,
+}
+"""The argon preset's recorded sensitivities."""
+
+ARGON_MAX_PEAK_INTENSITY = 2.0e18
+"""The largest envelope intensity of the argon preset's qualification, in W/m^2."""
+
 
 def tiny_basis(**changes: object) -> HaccBasis:
     """Return the provider's tiny unconverged custom haCC(1) basis.
@@ -118,6 +145,31 @@ def preset_basis(ions: int = 1, variant: str = "standard") -> HaccBasis:
         preset=(PRESET_IDENTITIES if variant == "standard" else FAST_PRESET_IDENTITIES)[
             ions
         ],
+    )
+
+
+def argon_preset_basis() -> TDCISBasis:
+    """Return a record equal to the provider's argon TDCIS preset at version 1.
+
+    Returns
+    -------
+    TDCISBasis
+        Preset record with the provider's identity.
+    """
+    return TDCISBasis(
+        "experimental_holes",
+        tuple(x * A0 for x in ARGON_EDGES_BOHR),
+        (6,) * 8 + (10,) * (len(ARGON_EDGES_BOHR) - 9),
+        ARGON_ANGULAR_ORDER,
+        80.0 * A0,
+        0.15,
+        16,
+        1.0 / A0,
+        16.0 * A0,
+        ARGON_NUMERICS[0] * AU_ENERGY,
+        ARGON_NUMERICS[1],
+        source="provider preset evidence (contract test copy)",
+        preset=ARGON_PRESET_IDENTITY,
     )
 
 
@@ -322,7 +374,7 @@ class FakeInfo:
     dimension: int
     monitor_interval: int
     norm_growth_limit: float
-    total_current_qualified: bool
+    total_current_closed: bool
     build: FakeBuild
     shadow_order: int = 0
     outputs: str = "full"
@@ -504,7 +556,7 @@ class FakeHaccPlan:
             dimension=10,
             monitor_interval=1,
             norm_growth_limit=values["norm_growth_limit"],
-            total_current_qualified=closure,
+            total_current_closed=closure,
             build=fake.build,
             shadow_order=values["shadow_order"],
             outputs=values["outputs"],
@@ -518,7 +570,15 @@ class FakeHaccPlan:
         if fake.failure == "plan_info":
             self.info = dataclasses.replace(self.info, atom=FakeHelium(2, 6))
         elif fake.failure == "plan_unqualified":
-            self.info = dataclasses.replace(self.info, total_current_qualified=False)
+            self.info = dataclasses.replace(self.info, total_current_closed=False)
+        elif fake.failure == "plan_old_flag":
+            # A provider from before the flag took its present name.
+            kept = {
+                field.name: getattr(self.info, field.name)
+                for field in dataclasses.fields(self.info)
+                if field.name != "total_current_closed"
+            }
+            self.info = SimpleNamespace(**kept, total_current_qualified=closure)
         self.name = f"plan-{values['rows']}-{values['samples']}"
 
     def memory_ledger(self):
@@ -708,6 +768,37 @@ class FakePreset:
         )
 
 
+@dataclass
+class FakeArgonPreset:
+    """The provider's argon preset record: one preset, so no ``variant``."""
+
+    name: str
+    qualified: bool
+    identity: str
+    atom: object
+    basis: object
+    gauge: object
+    cut_energy: float
+    max_step_au: float
+    step_margin: float
+    accuracy: float
+    remainder_accuracy: float
+    box_sensitivity: float
+    gauge_sensitivity: float
+    max_peak_intensity: float
+    wavelength: float
+    window: float
+    inner_nodes: int
+    device_admissible: bool
+    source: str
+    fake: object = None
+
+    def prepare(self):
+        return FakeHaccModel(
+            self.fake, self.atom, self.basis, self.gauge, self.cut_energy
+        )
+
+
 def fake_objects(basis: HaccBasis | TDCISBasis):
     """Return the fake provider objects describing a haCC or TDCIS basis."""
     angular = (
@@ -735,6 +826,45 @@ def fake_objects(basis: HaccBasis | TDCISBasis):
     return FakeHelium(basis.ions, basis.neutral_square), native, gauge
 
 
+@dataclass(frozen=True)
+class FakeKerrProtocol:
+    """The provider's record of what defines a Kerr coefficient."""
+
+    wavelength: float
+    step_au: float
+    angular: FakeAngularLimit
+    duration: float = 1654 * AU_TIME
+    samples: int = 1655
+    envelope: str = "sin^4"
+    window: str = "hann"
+    pump_energy: float = 2.48e-19
+    alpha_band: float = 0.4 * 1.602176634e-19
+    gamma_band: float = 0.5 * 1.602176634e-19
+    alpha_bins: int = 9
+    gamma_bins: int = 11
+    alpha_imaginary_au: float = 0.0
+    gamma_imaginary_au: float = 0.0
+
+
+@dataclass(frozen=True)
+class FakeKerrCoefficient:
+    """The provider's Kerr coefficient record."""
+
+    gamma_au: float
+    alpha_au: float
+    residual: float
+    protocol: FakeKerrProtocol
+
+
+def optmat_gamma_au(material, wavelength):
+    """Return optmat's Kerr coefficient of a gas in atomic units (``d = g E^3 / 6``)."""
+    from solprop.constants import E_CHARGE, EPS0  # noqa: PLC0415
+    from solprop.physdata import gamma3  # noqa: PLC0415
+
+    unit = (E_CHARGE * BOHR_RADIUS) ** 4 / AU_ENERGY**3
+    return 6 * EPS0 * gamma3(material, wavelength=wavelength) / unit
+
+
 class FakeHacc:
     """The ``pyroraptor.hacc`` namespace of the fake."""
 
@@ -749,6 +879,33 @@ class FakeHacc:
 
     def __init__(self, fake):
         self.fake = fake
+
+    @property
+    def kerr_coefficient(self):
+        """The provider's Kerr measurement; absent from a build without it."""
+        if not self.fake.kerr_function:
+            raise AttributeError("kerr_coefficient")
+        return self._kerr_coefficient
+
+    def _kerr_coefficient(self, model, *, wavelength, max_step_au, cache=None):
+        fake = self.fake
+        fake.kerr_calls.append(
+            {"wavelength": wavelength, "max_step_au": max_step_au, "cache": cache}
+        )
+        fake.events.append("kerr-coefficient")
+        if isinstance(fake.kerr, BaseException):
+            raise fake.kerr
+        if fake.kerr is not None:
+            return fake.kerr
+        material = "Ar" if isinstance(model.atom, FakeArgon) else "He"
+        return FakeKerrCoefficient(
+            gamma_au=fake.kerr_ratio * optmat_gamma_au(material, wavelength),
+            alpha_au=11.9 if material == "Ar" else 1.39,
+            residual=fake.kerr_residual,
+            protocol=FakeKerrProtocol(
+                wavelength, 1.0 / np.ceil(1.0 / max_step_au), model.basis.angular
+            ),
+        )
 
     def helium_preset(self, ions, variant="standard"):
         self.fake.preset_requests.append(ions)
@@ -783,6 +940,36 @@ class FakeHacc:
             setattr(preset, name, value)
         return preset
 
+    def argon_preset(self):
+        self.fake.argon_preset_calls += 1
+        record = argon_preset_basis()
+        atom, native, gauge = fake_objects(record)
+        preset = FakeArgonPreset(
+            name="argon TDCIS",
+            qualified=True,
+            identity=ARGON_PRESET_IDENTITY,
+            atom=atom,
+            basis=native,
+            gauge=gauge,
+            cut_energy=record.cut_energy,
+            max_step_au=record.max_step_au,
+            step_margin=ARGON_NUMERICS[2],
+            accuracy=ARGON_RECORDS["accuracy"],
+            remainder_accuracy=ARGON_RECORDS["remainder_accuracy"],
+            box_sensitivity=ARGON_RECORDS["box_sensitivity"],
+            gauge_sensitivity=ARGON_RECORDS["gauge_sensitivity"],
+            max_peak_intensity=ARGON_MAX_PEAK_INTENSITY,
+            wavelength=800e-9,
+            window=90e-15,
+            inner_nodes=212,
+            device_admissible=self.fake.device_admissible,
+            source="synthetic argon preset evidence",
+            fake=self.fake,
+        )
+        for name, value in self.fake.preset_changes.items():
+            setattr(preset, name, value)
+        return preset
+
     def prepare(self, atom, basis, *, gauge, cut_energy=None, **options):
         return FakeHaccModel(self.fake, atom, basis, gauge, cut_energy, **options)
 
@@ -800,6 +987,15 @@ class FakeHaccProvider:
     law: str = "pointwise"
     response: object = None
     bound_scale: float = 0.25
+    # The measured Kerr ratio (the model's coefficient over optmat's), by default the
+    # argon ratio the tests declare, and its residual; ``kerr`` replaces the record,
+    # or is an exception to raise; a build without the function has
+    # ``kerr_function`` false.
+    kerr_ratio: float = 0.4685
+    kerr_residual: float = 0.007
+    kerr: object = None
+    kerr_function: bool = True
+    kerr_calls: list = field(default_factory=list)
     closure_admitted: bool = True
     # A route for every plan's info to name instead of the one asked for.
     reported_route: str | None = None
@@ -818,6 +1014,7 @@ class FakeHaccProvider:
     plan_arguments: list = field(default_factory=list)
     preset_requests: list = field(default_factory=list)
     variant_requests: list = field(default_factory=list)
+    argon_preset_calls: int = 0
     work_done: int = 0
 
     DrivenError = FakeDrivenError

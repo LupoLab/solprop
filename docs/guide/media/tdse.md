@@ -143,7 +143,9 @@ polarisabilities over the pulse's band and reduces it to the largest $|\kappa_1-
 to `warn` (0.1) the run proceeds; up to `refuse` (0.3) it warns once with a
 `TDSEConsistencyWarning`; beyond that, or for an invalid measurement, it raises a
 `TDSEConsistencyError` before any propagation call. `TDSEConsistency(warn, refuse,
-enforce)` sets this policy, which is never part of an identity. The result is cached per
+enforce)` sets this policy, which is never part of an identity. For argon's Kerr
+complement the same check also measures the declared ratio
+([below](#the-cubic-complement)). The result is cached per
 configuration and provider revision under `$SOLPROP_CACHE_DIR/tdse-consistency/` (by
 default under `$XDG_CACHE_HOME/solprop/` or `~/.cache/solprop/`); deleting the cache is
 always safe. {func}`~solprop.driver.tdse_consistency.check_consistency` runs the check on
@@ -165,7 +167,7 @@ frozen and carries a stable identity digest of its resolved fields.
 | `TDSECalibration` | the evidence: identity, matching basis identity, wavelength domain, source, and `status="research"` with its limitations or `"qualified"` with an uncertainty |
 | `TDSESampling` | a power-of-two refinement of the fine time lattice for the atomic drive |
 | `TDSEAtomicWindow` | the driven interval and its taper |
-| `TDSEConsistency` | the haCC check's bounds and its `enforce` switch |
+| `TDSEConsistency` | the haCC check's bounds, its `enforce` switch, argon's `band_rule` switch and the Kerr complement's `ratio_rule` switch |
 | `TDSEExecution` | the atomic resources: `device` (`"cpu"`, `"cuda"` or `"hip"`, matching the installed build, with no fallback), `memory_limit`, `max_batch_rows`, `max_atomic_calls`, `complement` and, for haCC, the setup cache directory `hacc_cache` |
 
 Execution resources are not part of the scientific identity. With the provider installed,
@@ -306,10 +308,33 @@ necessarily bit for bit (Pyroraptor's haCC guide, "Caching the setup").
 ```{admonition} Research status
 :class: warning
 
-Argon TDCIS is at an earlier stage than the helium models. The provider's argon
-presets are research records of single rungs on one field, and this binding does not
-name them: every basis is custom and unqualified. The total current still changes by
-about 1% between box radii of 80 and 120 bohr. Treat a result as a model study.
+Argon TDCIS is at an earlier stage than the helium models. Here an argon basis is
+unqualified whether it names the provider's preset or not, and a run warns of it.
+The provider has gone further. It has one argon preset: a gauge radius of 16 bohr
+and a largest angular momentum of 30.
+
+- **The preset is qualified by the provider** for the part of the current that the
+  source keeps under the complement policy, between 0.4 and 10.9 eV: 800 nm drives
+  like its five test fields up to 2 × 10¹⁴ W/cm², a drive band that ends at 9.96 eV,
+  and an atomic window of at most 90 fs. A level with the largest angular
+  momentum, the gauge radius, the box and the absorber's order refined together is
+  0.12% to 0.34% from it. On a 10 fs pulse at 2 × 10¹⁴ W/cm² the part above 6 eV is
+  1.6% to 3.7% from that level. The qualification is not of the whole current, nor
+  of the remainder that the cubic replacement feeds to the field.
+- **There is no fast preset.** The provider had one, with a largest angular momentum
+  of 20 and a call about 1.3 times faster, and removed it: on a 10 fs pulse it
+  was 0.9%, 2.4% and 4.6% from this preset at 1.0, 1.3 and 1.6 × 10¹⁴ W/cm², and far
+  more above 6 eV.
+
+The provider's qualification is of the atom's numerics for that one quantity. It
+says nothing of how well TDCIS describes argon, and this package's own checks of the
+route in a propagation are not complete. Treat a result as a model study.
+
+The route needs a Pyroraptor that has that preset and reports its closure as
+`total_current_closed`. No release has them yet: the provider is built from source,
+at or after the change that left one argon preset. No earlier provider is
+supported. A provider from before the flag had that name is refused with a message
+that names it, for helium haCC runs as well.
 ```
 
 `model="tdcis"` with `target="argon"` and a `TDCISBasis` drives argon atoms with
@@ -347,11 +372,13 @@ inside the box. They equal the closed current's orders while the field has no co
 near or above the ionisation threshold; near the model's bound lines the difference
 has not been measured. The provider puts the closure sphere at the largest element edge strictly below
 the gauge radius and needs at least two elements inside it, so the gauge radius must be
-the fourth edge of the axis or beyond. The velocity gauge is refused with the cubic
-replacement when the response is declared (`MaterialError`); a mixed gauge whose radius
-is too small is refused when the propagation plans are built (`BackendError`), after
-the model is prepared and the consistency check has run. The native control still runs
-in both cases and is recorded as lacking the closure. The closure takes the frozen 3s
+the fourth edge of the axis or beyond. The velocity gauge and a mixed gauge whose
+radius is too small are both refused with the cubic replacement when the response is
+declared (`MaterialError`). The native control still runs in both cases and is recorded
+as lacking the closure. The cubic replacement also needs an
+[atomic window](#the-atomic-window), which is the default: without one its remainder
+would have no gate, and a current that still rings at the end of the lattice would be
+cut by the grid's collar alone. The closure takes the frozen 3s
 and 3p orbitals to lie inside its sphere. The provider returns a loose estimate of what
 the closure neglects with every call (about a tenth of the peak current on the strongest
 row of the first runs); it has no term for the orbitals' tails. The provider computes the two orders on a record truncated at the
@@ -422,11 +449,40 @@ The response goes to the capillary entry point as for helium, with an argon fill
 `TDSEExecution(hacc_cache=...)` is refused for it. The archive, the call budget, the
 window and the resume rules are those of haCC.
 
+With the provider installed, {func}`~solprop.driver.tdse.tdcis_preset` returns the
+provider's argon preset as a `TDCISPreset`: its `basis` is a `TDCISBasis` that
+carries the preset's identity, and beside it are the atomic step and the provider's
+recorded sensitivities. A run with such a basis
+compares the identity and every numerical field with the installed provider's preset
+and refuses a difference, naming both identities: a provider that has changed its
+preset gives it a new identity, so the record is made again. The recorded
+sensitivities are single changes of each numerical parameter on one field. This
+package does not yet carry the provider's status of the preset: `basis.qualified` is
+false, and the run gives the `TDSEUnqualifiedModelWarning` of a custom basis and
+flags with a `TDSEDomainWarning` a drive whose largest field is above that of the
+preset's intensity limit (0.0755 atomic units, the peak field of an envelope at
+2 × 10¹⁴ W/cm²). The test is of the field's largest value and not of its envelope.
+
 ### The grid and the model's first line
 
 Give an argon TDCIS run a [drive band](#the-drive-band) that stops below the model's
 first line and a short-wavelength limit of 125 nm or longer. Without a drive band, use
 a limit of 137 nm or longer; a 125 nm limit runs, with steps about half as long.
+
+solprop enforces part of this, the band rule: the atom must not be driven within 1 eV
+of the model's first line. The line is at 11.94 eV with the measured hole energies
+(`thresholds="experimental_holes"`) and at 12.21 eV with the Hartree-Fock ones
+(`TDCIS_FIRST_LINE`). The atom is driven up to the top of the grid's frequency window,
+1.1 times the highest frequency of the grid, or up to the stop of the drive band where
+that is lower. A run that breaks the rule is refused when it is set up, with a
+`TranslationError` that names both energies and a drive band that keeps the rule. So,
+with the measured hole energies, a run without a band needs a short-wavelength limit
+of 124.7 nm or longer (125 nm in round numbers), and a run on a grid that reaches
+further needs a band whose stop wavelength is 113.4 nm or longer. With the
+Hartree-Fock hole energies the two figures are 121.7 nm and 110.7 nm. The rule
+holds for every Kerr policy. `TDSEConsistency(band_rule=False)` admits such a run with
+a `TDSEConsistencyWarning`, for a study of the line; it does not change the run's
+identity.
 
 TDCIS argon has its first bound line at 11.94 eV (the 4s ¹P level; argon's is at
 11.83 eV), and the remainder rings there for as long as the atomic window lasts.
@@ -533,8 +589,8 @@ end where the roll-off starts.
 :class: warning
 
 `kerr_model="optmat_complement"` is a research policy. Its design is SEP 56,
-section 4.7. Its ratio is a declared number that solprop does not measure, and no
-propagation with it is reported here.
+section 4.7. Its ratio is a declared number that solprop does not measure. Two
+controls in a propagation over 2 cm are reported below; no longer propagation is.
 ```
 
 The cubic replacement uses optmat's Kerr coefficient at the grid's reference wavelength
@@ -584,7 +640,7 @@ whether set or not, in the version-6 descriptor layout, as the drive band is: a 
 run started by an earlier version is not resumed by this one.
 
 ```python
-# 0.4682 is the ratio of the provider's argon presets at 800 nm. This small basis has
+# 0.4682 is the ratio of the provider's argon preset at 800 nm. This small basis has
 # its own, which was not measured.
 complement = dataclasses.replace(
     argon_response, kerr_model="optmat_complement", cubic_ratio=0.4682
@@ -592,9 +648,9 @@ complement = dataclasses.replace(
 assert complement.cubic_ratio == 0.4682 and argon_response.cubic_ratio is None
 ```
 
-Measured on single atoms, for the provider's argon presets: $r=0.4682$ at 800 nm
-(588.8 of optmat's 1257.7 atomic units). The two presets, and angular limits of
-$l\le 4$ and $l\le 14$ for the active electron, agree to four figures. At other
+Measured on single atoms, for the provider's argon preset: $r=0.4682$ at 800 nm
+(588.8 of optmat's 1257.7 atomic units). Angular limits of $l\le 4$, $l\le 14$,
+$l\le 20$ and the preset's $l\le 30$ for the active electron agree to four figures. At other
 frequencies the sum of the model's third order and the constant is compared with the
 fit of Shelton and Rice to measured second-harmonic coefficients (Chem. Rev. 94, 3
 (1994), [doi:10.1021/cr00025a001](https://doi.org/10.1021/cr00025a001), Table VII),
@@ -613,10 +669,58 @@ extrapolation.
 - The fits that give the model's coefficients leave residuals of 2 to 8% for a pump
   acting on a wave, which is the size of the agreement in those rows.
 
-No propagation with this policy is reported here. The ratio above belongs to those
-presets and to a reference wavelength of 800 nm, and solprop checks neither. A
-consistency diagnostic that measures $r$ and compares it with the declared number is
-planned and not implemented.
+**In a propagation,** two controls over 2 cm with a weak 25 fs pulse at 800 nm, on
+a small basis (SEP 56, Phase 2). With the atom's current set to zero the run shows
+0.5318 of the Kerr-only run's effect, where $1-r$ is 0.5316. With the atom, the run
+agrees with the Kerr-only run at the pump to 0.7% of the Kerr effect, and its third
+harmonic is 16% larger in field. That is near what the single-atom numbers above
+give, where the third harmonic of 800 nm has 1438 atomic units against the 1258 of
+optmat's constant (14% more) and the fit to measurements has 1484. The larger
+third harmonic is the model's dispersion of the third order, which this policy is
+meant to keep. No longer propagation with this policy is reported.
+
+**The declared ratio is measured at the start of each run.** The ratio above belongs
+to that preset and to a reference wavelength of 800 nm, so the
+[consistency check](#the-weak-field-consistency-check) of a run with this policy also
+asks the provider for the Kerr coefficient of the run's own basis at the run's
+reference wavelength (`hacc.kerr_coefficient`, one more provider call, charged to
+`max_atomic_calls` as a diagnostic). It divides the coefficient by optmat's at that
+wavelength, in the same units and convention, and compares the result with
+`cubic_ratio`. The tolerance is the residual that the provider returns with the
+coefficient, relative to the measured ratio: the misfit of an instantaneous cubic
+over the band of the provider's pulse, 0.70% at 800 nm for the preset. One
+coefficient describes the model's Kerr term across a pulse's band no better than
+that. A declared ratio outside the tolerance is refused with a `TDSEConsistencyError`
+that gives both ratios, both coefficients and the residual;
+`TDSEConsistency(ratio_rule=False)` admits the run with a `TDSEConsistencyWarning`
+that gives the same numbers. A ratio taken at another pump wavelength is 4% or more
+away and is refused.
+
+{func}`~solprop.driver.tdse_consistency.check_consistency` makes the same
+measurement without a propagation, and returns the decision without raising. Its
+`ratio` holds the outcome, the declared and measured ratios and the tolerance:
+
+```
+result = check_consistency(complement, TDSEExecution(), reference_wavelength=800e-9)
+ratio = result.ratio
+print(ratio.outcome, ratio.declared, ratio.measured, ratio.tolerance)
+```
+
+The provider's record is cached with the linear check's, per basis, provider
+revision and reference wavelength, so a second run of the same model makes no call;
+the comparison with the declared number is repeated on every run. A run's record
+holds both ratios, both coefficients, the residual and the provider's protocol under
+`tdse.consistency.ratio`. The measurement is not made when the linear check has
+refused the run or when `enforce=False` skips the whole check; the skipped run's
+warning says that the ratio is unchecked. The provider's own pulse and record define
+the coefficient, so the call is not written to a
+[raw response archive](#the-raw-response-archive). On the argon preset the
+call took 73 s on 16 cores of a cluster node; the whole check, with the linear call
+and the model's preparation, took 17 minutes the first time and under a minute from
+the cache. The
+provider measures the coefficient for wavelengths from 400 nm to 1,600 nm: a run with
+this policy at a reference wavelength outside that range is refused before any
+provider call, and needs `enforce=False`, which also skips the linear check.
 
 ## The raw response archive
 
@@ -710,12 +814,14 @@ against an exact solution.
   exterior scaling are unqualified.
 - **The optical band** reaches 120 nm (SAE) or 90 nm (haCC) numerically; that is not a
   claim of validated ultraviolet accuracy.
-- **Argon TDCIS** is unqualified: custom bases only, a total current that changes by
-  about 1% between box radii of 80 and 120 bohr, singlet configurations without
-  spin-orbit coupling, and a static polarisability 18% above argon's. With the cubic
+- **Argon TDCIS** is unqualified here, with a custom basis or with the provider's
+  preset: a total current that changes by about 1% between box radii of
+  80 and 120 bohr, singlet configurations without spin-orbit coupling, and a static
+  polarisability 18% above argon's. With the cubic
   replacement its source is not the model's response for drive content within about
   1 eV of the model's first line: use a drive band and a short-wavelength limit of
-  125 nm or longer ([above](#argon-tdcis)).
+  125 nm or longer ([above](#argon-tdcis)). A run that drives the atom closer to the
+  line is refused for every policy unless `TDSEConsistency(band_rule=False)`.
 - **Scope.** Helium, and argon at research status, one scalar HE₁₁ mode on the uncoupled modal capillary route,
   `numpy_ref` and the native CPU build (a native GPU build refuses it by name). Double ionisation, ionic
   channels beyond $n=2$, ion motion, collisions, recombination and space charge are
