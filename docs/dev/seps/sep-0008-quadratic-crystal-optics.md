@@ -15251,6 +15251,517 @@ changed. The statements of the record that this changes are marked where they st
   account's power and a second pair of time-domain rows, are still not built; this
   note does not weigh their cost against the rows.
 
+### Phase 4 report — closure
+
+Written by Claude (Opus 5.5), an AI, on 2026-12-18, from the phase's commits, the code
+and tests at the head, the records of the runs, the issues on GitHub and the commands
+named where they are used. It is the last report of this SEP. It is for the maintainers
+to check. Section numbers (§) and test identifiers are those of Part I as accepted on
+2026-12-18.
+
+#### Scope
+
+- Phase 4 of §11, *Closure*, from 2026-12-15 to 2026-12-18, built by Opus 5.5 (AI) for
+  Chris Brahms, the contributor revising this SEP; each part was reviewed by another
+  AI session before it joined the branch.
+- Branch `feature/sep-0008-quadratic-crystal-optics`, pull request
+  [#1014](https://github.com/LupoLab/solprop/pull/1014). The phase's commits are
+  b1ccecde to 4e5d66a5 on top of 3be8c8d9, the merge of `main` 84f25c18, and 677c75e6;
+  this record follows them. The code it describes is at 677c75e6.
+- **The proposal is accepted.** Chris Brahms, a maintainer, accepted it on 2026-12-18 in
+  pull request [#1015](https://github.com/LupoLab/solprop/pull/1015), merged into
+  `main` as 8de4f838, which 84f25c18 merges into the branch. `MAINTAINERS.md` names
+  John Travers and Chris Brahms; either decides alone. Part I is byte-identical to
+  `main`'s at 8de4f838 and is not changed by this phase.
+- What Part I gives this phase (§11): the gallery worked example, the Luna differences
+  and the remaining manual updates; the open questions moved to issues; the status
+  Final. This record covers all but the last, which a later commit sets (*Handoff*).
+  The measurements Phase 3 left waiting for an exclusive node were taken in this phase
+  and are recorded in the last Phase 3 record (*Corrections after this part was first
+  recorded*, 2026-12-17); they are not repeated here.
+
+#### Delivered
+
+- **The gallery worked example** (291b5983, acd7c6d8, fd3db0d1, 398d1505, e16fa44c):
+  `docs/examples/crystals/plot_00_noncollinear_opa.py` and `README.rst`, its generated
+  page under `docs/auto_examples/crystals/`, a row in `docs/examples/index.md`, the
+  section's place in `docs/conf.py`, a sentence on `docs/guide/free-space/crystals.md`
+  and a release-note fragment. A 400 nm pump on BBO's extraordinary branch amplifies a
+  visible seed on the ordinary branch (type I) on a line, once collinear and once at
+  the noncollinear angle where the signal's group velocity equals the projection of
+  the idler's (Cerullo and De Silvestri, Eqs. (33) and (34)). The tensor is the
+  tutorial's model tensor ($d_{22}$ = 1 pm/V), labelled as not BBO's coefficients, so
+  no BBO gain is quoted. The committed page prints, at 600.1 nm, a gain of 33.8
+  against a plane-wave estimate of 35.2 (noncollinear) and 42.2 against 42.7
+  (collinear); the noncollinear gain is above half its peak from 550 to 712 nm; no
+  warning was logged; both runs took 334 s on native. It ends with a link to this SEP
+  in its archived place, which resolves once the SEP is archived.
+- **The Luna differences and other manual corrections** (b1ccecde):
+  `docs/guide/workflows/luna.md` gains the two of §9's five differences it lacked (the
+  carrier moved onto the lattice on an envelope grid; the Kerr term on the
+  three-component field); `docs/guide/results/statistics-catalogue.md` attributes the
+  Cartesian radius excess about nine tenths to the field map's dependence on
+  $\mathbf q$ and one tenth to $k_z$, as the Phase 1 record found; `AGENTS.md` says
+  native runs the crystal route on field grids only; `docs/guide/performance/backends.md`
+  no longer says the route is "still being brought" to native; `docs/dev/benchmarking.md`
+  and `solprop_native._build`'s `BuildInfo` say that a device build runs one host
+  thread, its host execution space being serial by design.
+- **Two tests** (04a00d6d, 5702c53e; 8e42a080, 6606f9b9):
+  `tests/backends/test_native_crystal_low_storage.py::test_the_fold_reads_the_table_not_its_own_step`
+  holds that under a held table the low-storage fold applies the table's interval and
+  not its own step's, with `"recompute"` as the control (the last Phase 3 record's
+  *Findings*, 6). `tests/translate/test_crystal_translation.py`'s tile-memory test, which
+  failed twice on Windows, takes each peak as the least of two alternated builds; it
+  names the source of such an outlier: the package's registry of held arrays rebuilding
+  its table inside a measured window.
+- **The memory check's remaining terms** (6f0ce66e to 85632631, and the test e48dfb41),
+  in `src/solprop/crystal/memory.py`, `src/solprop/backends/node_chunk.py`
+  (`crystal_planned_chunk`), `src/solprop/driver/routes/crystal.py`,
+  `src/solprop/driver/simulation.py`, `src/solprop/driver/_scan_run.py` and
+  `native/src/solprop_native/_memory.py`, with `docs/dev/backends.md`, the manual's
+  *Memory* and the route's release notes. What changed is under *Corrections to the
+  earlier records*, item 3.
+- **The benchmark records** (5de25089, 1537fa2c, bf63a56e, 4e5d66a5): the dated note of
+  2026-12-17 in the last Phase 3 record and the SEP 8 entry of `docs/dev/benchmarks.md`.
+- **The merge of `main`** (84f25c18), which brings the acceptance, and **the crystal
+  route's whole-state device ranges on 64-bit indices** (677c75e6): the launches over
+  state-sized counts in `native/src/general/statistics_crystal.inc`,
+  `ledger_crystal.inc` and `native/src/response/crystal.cpp` take the wide range policy
+  that `main` introduced for its own whole-state loops. Their functors already index
+  with `std::size_t`; no bound or numeric changed.
+- **Issues** for the open questions and the follow-ups, listed under *Open questions*
+  and *Handoff*.
+
+#### Deviations from the proposal
+
+1. **§6.8, the envelope term of the memory check.** §6.8 reads: "On an envelope grid every
+   fine signal of the pass is complex: 36 $n_{to}$ reals per node. The construction check
+   adds one node and the carrier." As built since 6f0ce66e, `numpy_ref`'s bound counts
+   the pass's node buffers at the node chunk the backend will plan, not at one node:
+   twelve signals a node (the three field components, the six products and the three
+   components of the polarisation), $12\,n_{to}$ float64 (96 $n_{to}$ B) on a field grid
+   and $12\,n_{to}$ complex128 (192 $n_{to}$ B) on an envelope grid, with the carrier,
+   $n_{to}$ complex128, once: the signals the pass holds at each node while it
+   contracts (`construction_memory`'s docstring). §6.8's sentence on
+   what the bound counts names the node chunk's buffers for native only; the reference
+   counts them too.
+2. **§6.8, the fields the output keeps.** Counted apart from the bound, when the run
+   starts, as §6.8 says. The refusal for them is made at the run's start only, by a
+   decision of Chris Brahms of 2026-12-15: construction, which does not know the output,
+   refuses on the bound alone and reports the output's figure, so that it cannot refuse
+   a run that fits, such as a scan's point, whose capture keeps fewer fields than its
+   builder's settings. A problem run directly with `run_problem` is not checked at its
+   start.
+3. Phase 3's departures stand as recorded; its proposed corrections were applied to
+   Part I before the acceptance (Part III, 2026-12-18).
+
+#### Decisions
+
+Taken by Chris Brahms, the contributor revising this SEP and a maintainer, during this
+phase, unless another source is named:
+
+- 2026-12-15: the gallery example is a 400 nm noncollinear amplifier in BBO against the
+  collinear case, with the model tensor.
+- 2026-12-15: the memory check counts the fields an output keeps where they are known,
+  and refuses for them at the run's start only (Deviation 2).
+- 2026-12-15: `numpy_ref`'s traced peak is left above its bound by the factors the
+  manual gives (*Limitations*); counting the terms the bound still left out is this
+  phase's (*Corrections to the earlier records*, item 3).
+- The open questions left go to issues (SEP 0, *Completion*); items found and recorded
+  that are not moved to an issue are listed as known and left (*Handoff*).
+- The device build's single host thread is by design: the native build refuses OpenMP
+  with CUDA or HIP, and a device build's host execution space is serial
+  (`native/CMakeLists.txt`). The documents now say so; no issue is opened.
+- The vectorised propagators are declined, by the comparison on an exclusive node of
+  2026-12-17 (last Phase 3 record, *Corrections after this part was first recorded*).
+
+No decision of this phase is of the architectural weight that needs an ADR.
+
+#### Verification
+
+- **CI on 677c75e6**, read with `gh pr checks 1014` when this record was written: 25
+  checks passed, among them the static checks, the native quality jobs (lint,
+  sanitizers, clang-tidy), the CUDA device compiles for Ampere and Hopper, the HIP
+  compile (ROCm 7.2) and the wheel builds; 34, among them the test lanes, were still
+  running. The size
+  workflow's growth job failed: "src/solprop grew by 24682 lines (budget 1500, merge
+  base 8de4f838)" (*Cost*). The Read the Docs build of the pull request was cancelled,
+  and was not examined.
+- **On the development machine** (arm64 macOS, a CPU build): after the merge,
+  `tests/test_seps.py` and the documentation build with no warning; after 677c75e6, the
+  route's native tests (`tests/backends/test_native_crystal_*.py`, 894 passed) and the
+  native C++ tests whose names hold "crystal" (156 passed). After this record:
+  `git diff --check`, codespell on this file, `tests/test_seps.py` and the
+  documentation build, and Part I compared with `main`'s at 8de4f838: identical.
+- **On a device: nothing at this head.** The last device test this SEP records ran at
+  55fe98a0 (the last Phase 3 record). Device code changed since: `main`'s merge brought
+  its device node-chunk budget and 64-bit loop indices, and 677c75e6 the crystal
+  ranges above. These are compile-checked by CI only.
+- **The medium test tier** is over its budget, as the last Phase 3 record's note of
+  2026-12-17 measured: 7752.4 s on CI's macOS arm64 lane at e48dfb41 against 3500 s;
+  two runs of other branches that night, holding none of this route's tests, gave
+  5045.4 and 5929.8 s; the branch adds 849 medium tests. Nothing was moved and nothing
+  was timed again.
+
+#### Sources checked
+
+- Cerullo and De Silvestri, Rev. Sci. Instrum. 74, 1 (2003),
+  doi:[10.1063/1.1523642](https://doi.org/10.1063/1.1523642), which the gallery example
+  cites: Eqs. (33) and (34), $v_{gs}=v_{gi}\cos\Omega$, were checked for this record in
+  the group's library copy (p. 13). The paper's own example, a type I BBO amplifier
+  pumped at 0.4 µm for a 0.6 µm signal, gives $\alpha=3.7°$ and $\theta\cong31.3°$; the
+  example solves 3.836° and 31.522° from optmat's indices, a difference of the size
+  expected between dispersion models (not checked further). The gain law, Eqs. (9a),
+  (10) and (11), was not re-read for this record. The paper was not read in full.
+- BBO's indices: optmat's record, Tamošauskas *et al.*,
+  doi:[10.1364/OME.8.001410](https://doi.org/10.1364/OME.8.001410), as §6.8 already
+  cites ([12]); not re-read.
+- No constant or coefficient of the route changed in this phase.
+
+#### Corrections to the earlier records
+
+*2026-12-18.* Each item says what an earlier record states and what is true at this
+head. The earlier text stands as written; where it stands, a dated mark points here.
+
+1. **Statements the acceptance made false.**
+   - Phase 0, *Scope* ("The proposal is not accepted. Its Status is Draft"), the Phase 1
+     parts' "still not accepted (Q12)", and Phase 0's Q12: the proposal was accepted on
+     2026-12-18 (*Scope* above), which settles Q12.
+   - Phase 0's *Resolution after the report* and the questions of the two Phase 2
+     parts: "The (author's and the) maintainers' confirmation is still to come". Chris
+     Brahms, a maintainer, resolved the decisions taken forward for the build as built,
+     on 2026-12-18 (§12 and the Part III entry of that date); no further confirmation
+     is owed.
+   - The Phase 3 records' "Part I as accepted on 2026-12-13" and the first part's
+     "corrections from its acceptance". On 2026-12-13 Part I was reviewed, and its
+     status stayed Draft (Part III, that date); it was accepted on 2026-12-18. Those
+     records' section numbers are of Part I as it stood when each was written; they
+     were not checked against the revision of 2026-12-18.
+   - Phase 3's *Proposed corrections to Part I* ("Part I is frozen and is not edited",
+     and the questions that ask whether Part I is to be corrected): the revision of
+     2026-12-18, before the acceptance, applied them (Part III).
+2. **"The session's exported copy" and "+93 B" are wrong, not only stale.** The last
+   Phase 3 record's corrections of 2026-12-15 and its proposed correction 3 say that at
+   the end of a run the session holds an exported copy of each saved plane beside the
+   output's stored copy, and that an admitted run exceeds its bound by about 93 B per
+   sample. A plain `MemoryOutput` takes the exported field straight into its stored row
+   (`solprop.driver.session_loop`, through the store's `field_destination`): there is no
+   session's exported copy. The figure was an artefact of the measuring script's own
+   subclass of `MemoryOutput`, which does not take exported fields
+   (`PlaneStore.takes_exports`) and is therefore handed a separate exported array that
+   it copies. Measured again after the terms of item 3 were counted, on an arm64 macOS
+   CPU build on a 64 × 64 grid at 1025 bins and the automatic node chunk of 2048 nodes,
+   a native run held its bound plus 2.5 to 2.8 B per sample once its workspace was
+   built, and at its peak its bound plus 2.7 to 3.0 B keeping no field, plus 34.9 B
+   keeping one plane's field and plus 195 B keeping six: 32 B per kept plane, with no
+   second copy (the manual's *Memory*). The cluster's figures of that record stand as
+   measured at their commits.
+3. **The memory check's terms counted after the last Phase 3 record** (6f0ce66e to
+   85632631). This supersedes that record's proposed correction 3 and its list *What
+   the bound still leaves out*, whose counting Chris Brahms assigned to this phase on
+   2026-12-15.
+   - Counted in the bound on every backend: the run record's axial wavenumbers, 16 B
+     per sample, held from before the backend is built to the end of the run.
+   - On native's host build: the column mask, 2 B per sample, and the node buffers and
+     the monitor's rows at the node chunk the backend will plan
+     (`crystal_planned_chunk`, read from the grid's counts and the settings' node
+     budget), not at one node. The device check counts the column mask and its own
+     chunk once.
+   - On `numpy_ref`: the pass's node buffers at the planned chunk (Deviation 1), which
+     the reference's traced peak holds.
+   - The bounds are now, per sample: on `numpy_ref` 625 B under a seven-stage pair and
+     401 B under the low-storage march, and the node buffers; on native's CPU build
+     867 B, 515 B and 547 B (a pair; the low-storage march recomputing; tabulating),
+     and the node rows; on a device build 289 B against the host's limit, and against
+     the device's free memory 578 B, 226 B and 258 B and the node rows at the device's
+     chunk. The tables under the last Phase 3 record's *Measurements* (609, 385, 849,
+     497, 529, 273, 576, 224 and 256 B) are of the code before these commits; the four
+     verdicts on the A40 are unchanged by arithmetic and were not run again.
+   - The fields the output keeps are counted when the run starts (Deviation 2): 32 B
+     per sample for each plane a `MemoryOutput` keeps; one plane for a file, a callback
+     or a store with its own `save`; for a scan's point, what the scan's capture holds.
+     `run_problem` called directly is not checked at its start.
+4. **§6.8's "one node and the carrier"** is recorded as Deviation 1.
+5. **Left out of the bound, at this head** (the manual's *Memory* and `docs/dev/backends.md`
+   state them): the transients of translation and of the steps; the transforms' plans,
+   among them, on a device build, the crystal source's own transverse plans, which
+   allocate their work area for a whole component volume (`native/src/response/crystal.cpp`)
+   and are not held to the limit on plane work that `main` gave the general workspace;
+   the statistics; on a device build the host copies of the lowered tables while the
+   workspace is built (81 B per sample, not measured on a device). No issue names the
+   crystal source's plans alone; [#1042](https://github.com/LupoLab/solprop/issues/1042)
+   asks for the device's excess over its bound to be attributed.
+6. **The reference's split-step row.** `crystal_split_transient` (64 B per sample) is a
+   lower bound by about a factor of two on the traced peak of a split finish (15 832,
+   266 784 and 1 777 528 B against rows of 8 192, 132 096 and 891 648 B, the
+   remaining-statistics record). Part of the excess can be avoided: the amplitudes at
+   the nodes stay referenced while the mask is applied to their transform, so three
+   state-sized arrays coexist at the end of the split
+   (`solprop.backends.numpy_ref.workspace`). Not changed, and no issue was opened.
+7. **The device ranges after `main`'s 64-bit indices** (677c75e6): compiled for CUDA and
+   HIP by CI at 677c75e6; not run on a device.
+
+#### Limitations
+
+The route at Final, as built and qualified, in brief; each earlier record gives the
+detail.
+
+- Native runs field grids only; an envelope grid on native is refused by name
+  ([#1053](https://github.com/LupoLab/solprop/issues/1053)).
+- A CUDA build runs the route, qualified on one NVIDIA A40 with fewer comparisons than
+  on CPU; a HIP build is compile-checked only and refuses the route
+  ([#1044](https://github.com/LupoLab/solprop/issues/1044)). No device test ran after
+  55fe98a0.
+- The memory check is a lower bound (*Corrections*, items 3, 5 and 6). `numpy_ref`'s
+  traced peak is 1.37 to 1.46 times its bound under a seven-stage pair and 1.23 to 1.29
+  times under the low-storage march, as the manual gives them; the gap is left as it
+  is, by a decision of Chris Brahms of 2026-12-15.
+- Dense output is refused ([#1037](https://github.com/LupoLab/solprop/issues/1037)); no
+  noise ([#954](https://github.com/LupoLab/solprop/issues/954)); no faces
+  ([#955](https://github.com/LupoLab/solprop/issues/955)); no quasi-phase matching
+  ([#956](https://github.com/LupoLab/solprop/issues/956)); no linear loss
+  ([#957](https://github.com/LupoLab/solprop/issues/957)); the longitudinal feedback is
+  omitted ([#1008](https://github.com/LupoLab/solprop/issues/1008)); every threshold is a
+  required argument ([#1046](https://github.com/LupoLab/solprop/issues/1046)); crystal
+  runs are not chained with other stages
+  ([#1018](https://github.com/LupoLab/solprop/issues/1018)).
+- Every conversion tested uses a model tensor; the tutorial and the gallery example
+  wait for optmat's tensors ([#1049](https://github.com/LupoLab/solprop/issues/1049)).
+  No run is compared with an experiment.
+- The CPU benchmark rows and the node-chunk sweep were taken on a shared node, so their
+  absolute times are indicative (last Phase 3 record, 2026-12-17).
+- The medium test tier is over its budget (*Verification*).
+
+#### Open questions
+
+Numbered through the whole SEP. Q1 to Q9 are Part I's (§12), Q10 to Q15 the Phase 0
+report's. From Q16 on, each record's numbered questions are given numbers in order; the
+column *Raised* names the record and its own number. "Settled" means settled by the
+accepted Part I, at the section named.
+
+| Q | Raised | Question, in short | Issue or decision |
+|---|---|---|---|
+| Q1 | §12 | Which grid carries the plane wave | Settled, §12 Q1: `PlaneWaveGrid` |
+| Q2 | §12 | Non-symmetric tensors | Settled, §12 Q2: refused unless symmetrised |
+| Q3 | §12; Phases 0 and 1 | Forward accuracy | Longitudinal feedback [#1008](https://github.com/LupoLab/solprop/issues/1008); bounds deferred, [#1038](https://github.com/LupoLab/solprop/issues/1038) (§12 Q3) |
+| Q4 | §12; Phases 0 to 2 | Carrier lattice; transverse support | Phase 1 part settled, §12 Q4; the Kerr term's $r^3$ case and the error with the collar on, [#1035](https://github.com/LupoLab/solprop/issues/1035) |
+| Q5 | §12 | Other responses | Settled, §12 Q5; anisotropic Kerr and Raman, [#277](https://github.com/LupoLab/solprop/issues/277) |
+| Q6 | §12 | Noise | Settled, §12 Q6; OPG, [#954](https://github.com/LupoLab/solprop/issues/954) |
+| Q7 | §12 | Seam shape | Settled, §12 Q7 |
+| Q8 | §12 | Table storage | Settled, §12 Q8: dense tables |
+| Q9 | §12; Phases 1 and 2 | Weak-band error control | Settled for this proposal, §12 Q9; a broader change, [#1036](https://github.com/LupoLab/solprop/issues/1036) |
+| Q10 | Phase 0 | Threshold values | [#1046](https://github.com/LupoLab/solprop/issues/1046) |
+| Q11 | Phase 0 | Findings F1 to F18 | Decided by Chris Brahms, 2026-12-11 (Phase 0, *Resolution after the report*) |
+| Q12 | Phase 0 | Implementation before acceptance | Settled by the acceptance of 2026-12-18 |
+| Q13 | Phase 0 | Phase 0's decisions | Confirmed 2026-12-11 (Phase 0, *Resolution after the report*) |
+| Q14 | Phase 0 | $\mu_0\varepsilon_0c^2\ne1$ | [#1009](https://github.com/LupoLab/solprop/issues/1009) |
+| Q15 | Phase 0 | optmat's range and absorption | [#1010](https://github.com/LupoLab/solprop/issues/1010) |
+| Q16 | Kerr on field grids, 1 | $N>2h$ for the Kerr term | Settled, §4.10 (*Resolution*) |
+| Q17 | Kerr, 2 | The one-half bound; warn or stop on the reading | Settled, §6.7 and §12 Q4: the reading reports, nothing refuses |
+| Q18 | Kerr, 3 | V-K2's form and phase | Settled, §7 (V-K2) and §11 |
+| Q19 | Kerr, 4 | Naming the approximation in the output | Settled as built with the build's decisions, §5.6 |
+| Q20 | Kerr, 5 | The index printed on an extraordinary branch | Settled, §4.10: the model's index |
+| Q21 | Kerr, 6 | `chi3 = 0.0` distinct from `None` | Settled, §5.2 |
+| Q22 | Kerr, 7 | The memory check: refuse, skip when unknown; a pool's share | Settled, §5.5 and §6.8; a pool's per-worker share is not counted, as built |
+| Q23 | Kerr, 8 | The mask warning's above-band share with a Kerr term | [#1050](https://github.com/LupoLab/solprop/issues/1050) |
+| Q24 | Kerr, 9 | `band_weights` on a band with no active bin | [#1050](https://github.com/LupoLab/solprop/issues/1050) |
+| Q25 | Kerr, 10 | The strict one-half rule, on the plane wave too | Settled, §12 Q4 |
+| Q26 | Kerr, 11 | A failed memory query is an unknown limit | Settled, §6.8 |
+| Q27 | Kerr, 12 | `Decimal` refused for `chi3` | Settled, §5.2 |
+| Q28 | Kerr, 13 | A weight per branch, or separate control | [#1036](https://github.com/LupoLab/solprop/issues/1036) |
+| Q29 | Kerr, 14 | Warn or bound the step for a fast mismatched band | [#1036](https://github.com/LupoLab/solprop/issues/1036) |
+| Q30 | Kerr, 15 | `weighted_norm_scale`'s docstring | [#1050](https://github.com/LupoLab/solprop/issues/1050) |
+| Q31 | Kerr, 16 | Bound the run's peak | Settled, §6.8: a lower bound that leaves out transients |
+| Q32 | Kerr, 17 | A member whose carrier lies outside the band | [#1047](https://github.com/LupoLab/solprop/issues/1047) |
+| Q33 | Envelope grids, 1 | §4.8's frame wording | Settled, §4.8 |
+| Q34 | Envelope, 2 | "Always evaluates" against the skip when $3l>h$ | Settled, §4.10 |
+| Q35 | Envelope, 3 | The collar's qualification threshold | Settled, §5.5: 0.1 of the window |
+| Q36 | Envelope, 4 | The statistics on envelope grids | Settled, §6.5 |
+| Q37 | Envelope, 5 | Reduced defaults on envelope grids | Settled as built with the build's decisions, §5.5 |
+| Q38 | Envelope, 6 | The mask diagnostic's below and above | Settled, §5.6 |
+| Q39 | Envelope, 7 | A named way to ask for `ffac` | Settled as built, §4.10 and §5.5: no such way; `thg=True` sets the sampling |
+| Q40 | Envelope, 8 | A rebuild from a file | Settled, §5.6: it states its frame |
+| Q41 | Envelope, 9 | V-P1's back-conversion | Settled, §7 (V-P1, note 1) |
+| Q42 | Envelope, 10 | The incommensurate grid's rules | Settled, §4.9: necessary, not sufficient |
+| Q43–Q49 | Envelope, 11 to 17 | Absorber form; split factor; strict temporal rules; eleven refused statistics; the measurement's keyword; the pulse-front refusal; the index at the moved carrier | [#1052](https://github.com/LupoLab/solprop/issues/1052) |
+| Q50 | Envelope, 18 | The bound against the peak on envelope grids | Left as it is, by a decision of Chris Brahms of 2026-12-15; §6.8 |
+| Q51 | Envelope, 19 | The transverse ramp follows the time lattice | [#1048](https://github.com/LupoLab/solprop/issues/1048) |
+| Q52 | Envelope, 20 | What the envelope path is for | [#1052](https://github.com/LupoLab/solprop/issues/1052) |
+| Q53 | Envelope, 21 | `thg=True`'s energy gain | [#1041](https://github.com/LupoLab/solprop/issues/1041) |
+| Q54 | Phase 3 stage, 1 | The weighted controller on native | Built in Phase 3's last part |
+| Q55 | Stage, 2 | Revise §6.10's native estimate | Answered under *Cost* below |
+| Q56 | Stage, 3 | The spectral-only absorber folded into $D$ | Settled, §6.5 |
+| Q57 | Stage, 4 | The guide's list of reference-only features | Done in Phase 3 (`docs/guide/performance/backends.md`) |
+| Q58 | Stage, 5 | The bit-identity check in the repository | [#1051](https://github.com/LupoLab/solprop/issues/1051) |
+| Q59 | Absorbers, 1 | The adaptive split without the crossing clamp | Moot: native runs the clamp with the monitor |
+| Q60 | Absorbers, 2 | The reference's ledger and the split's arrays | Done: `crystal_split_transient` (§6.8) |
+| Q61 | Absorbers, 3 | Re-estimate on the measured ratios | Answered under *Cost* below |
+| Q62 | Absorbers, 4 | The adaptive comparison by replay | [#1051](https://github.com/LupoLab/solprop/issues/1051) |
+| Q63 | Statistics, 1 | The plane wave's provider keys | [#1051](https://github.com/LupoLab/solprop/issues/1051) |
+| Q64 | Statistics, 2 | Refusing `"auto"` | Superseded: `"auto"` resolves to native (§11) |
+| Q65 | Statistics, 3 | Correct Part I for four departures | Applied on 2026-12-18 (Part III) |
+| Q66 | Statistics, 4 | Revise §6.10's native estimate | Answered under *Cost* below |
+| Q67 | Remaining statistics, 1 | Correct Part I (the device check's place, HIP, `"auto"`) | Applied on 2026-12-18: §6.8, §6.9, §11 |
+| Q68 | Remaining statistics, 2 | The launch rung's bound | [#1051](https://github.com/LupoLab/solprop/issues/1051) |
+| Q69 | Remaining statistics, 3 | A window term in the launch refusal | [#1051](https://github.com/LupoLab/solprop/issues/1051) |
+| Q70 | Remaining statistics, 4 | The two late refusals | [#1043](https://github.com/LupoLab/solprop/issues/1043) |
+| Q71 | Remaining statistics, 5 | `"auto"` to native with no fallback | Settled, §11 |
+| Q72 | Last Phase 3 part, 1 | Defaults taken without a decision | [#1051](https://github.com/LupoLab/solprop/issues/1051); its `"auto"` item settled, §11 |
+| Q73 | Last part, 2 | The device qualification with its gaps | Settled, §6.9 and §7 note 2; the gaps, [#1044](https://github.com/LupoLab/solprop/issues/1044) |
+| Q74 | Last part, 3 | How far the peak exceeds the bound; the device check before translation | [#1042](https://github.com/LupoLab/solprop/issues/1042); [#1043](https://github.com/LupoLab/solprop/issues/1043) |
+| Q75 | Last part, 4 | The reference's low-storage operand order | No issue: known and left (*Handoff*) |
+| Q76 | Last part, 5 | A test that the fold reads the table | Done in this phase (04a00d6d) |
+| Q77 | Last part, 6 | Refuse a HIP build at construction | [#1043](https://github.com/LupoLab/solprop/issues/1043) |
+| Q78 | Last part, 7 | Correct Part I as proposed | Applied on 2026-12-18 (Part III) |
+| Q79 | Last part, 8 | Which medium tests move to the slow tier | [#1051](https://github.com/LupoLab/solprop/issues/1051), with [#792](https://github.com/LupoLab/solprop/issues/792) |
+| Q80 | This phase | Is `src/solprop`'s growth accepted (*Cost*)? | For the maintainers, on #1014, by the `size-ok` label |
+
+The Kerr record's list *For the maintainers* goes the same way: the anisotropic
+third-order tensor and a Raman response to #277; the warn-or-stop reading to §6.7;
+default band weights to #1036; one array for the launch state and the initial field to
+#1050.
+
+**What only the maintainers can settle.** Either maintainer can decide alone
+(`MAINTAINERS.md`).
+
+- The decisions taken forward for the build: settled at acceptance, 2026-12-18 (§12).
+- Corrections to Part I after acceptance: none is owed; Phase 3's were applied before
+  it (Part III, 2026-12-18).
+- The threshold values and defaults: #1046.
+- The open questions of the Phase 2 and Phase 3 records: #1050, #1051 and #1052, with
+  #1036, #1041, #1043, #1047 and #1048 above.
+- The medium tier (#1051, #792) and the size check's label on #1014 (Q80).
+
+#### Cost
+
+**`poe size`** at 677c75e6 (`src/solprop`): 263 416 lines in 350 files, of them 131 756
+of code, 91 416 of public and 18 789 of private docstrings, 5271 of comments and 16 184
+blank. At `main`'s 8de4f838, the merge base: 238 734 lines in 325 files, 120 053 of
+code. The SEP therefore adds 24 682 lines in 25 new files and the changes to others:
+11 703 of code, 9889 and 1318 of public and private docstrings, 522 of comments and 1250
+blank. The 24 682 equals the size workflow's figure on the pull request, against its
+soft budget of 1500 lines; whether that is accepted, by the `size-ok` label, is the
+maintainers' decision (Q80). The new package `solprop.crystal` is 7686 lines, 3040 of
+code.
+
+**Against §6.10, by part.** `poe size` reports packages, not §6.10's parts, and no
+native C++. The count below was made once, for this record, by a script outside the
+repository: each file under `src/solprop` and the native package's Python counted with
+`poe size`'s own rules at 677c75e6 and at 8de4f838, and each C++ file under
+`native/src`, `native/include` and `native/tests` with a plain comment stripper (a line
+is code if anything but a comment and white space is on it). Files were assigned to
+parts by their role; the assignment is this record's reading.
+
+| Part (files) | §6.10, lines of code | At the head | Times the top |
+|---|---|---|---|
+| Physics (`solprop.crystal` but `frame`, `launch` and `memory`; `nonlinear.quadratic`) | 900–1400 | 2597 | 1.9 |
+| Translation (`translate`'s crystal modules, `problem` and `routes`; `crystal.memory`) | 800–1100 | 2670 | 2.4 |
+| Statistics, absorbers and monitor (`backends.crystal_statistics`, `stats`) | 350–550 | 905 | 1.6 |
+| Interface, output and processing (`driver`, `output`, `processing`, `plotting`, `crystal.frame` and `crystal.launch`, `pulses`, `grid`, `sol`, `recipe`) | 400–600 | 4410 | 7.4 |
+| `numpy_ref` | 300–450 | 755 | 1.7 |
+| native (C++ 4929; the native package's Python 521) | 650–1050 | 5450 | 5.2 |
+| Shared modules (`backends`' shared modules, the step controller, exceptions, validation, capabilities, `fourier`) | — | 366 | — |
+| **Code** | 3400–5150 | 17 153 | 3.3 |
+| Docstrings (`src/solprop` 11 207; the native package 269) | 1600–2400 | 11 476 | 4.8 |
+| Tests (Python 56 641; C++ 6108) | 4000–6000 | 62 749 | 10.5 |
+
+- The isotropic Kerr term's share (§6.10: 150–300 lines of code) is not separated: it
+  lies in files shared with the quadratic term.
+- *Physics.* Phase 0 found its excess in the degeneracy check and the phase-matching
+  helper, whose searches grew when their gaps were found (Phase 0, *Cost*).
+- *Interface, output and processing*, the largest excess. §6.10 names the launch, the
+  laboratory conversion and the file record. Built besides are construction's checks
+  and refusals, the construction report and the memory check with its run stage:
+  `driver/routes/crystal.py` alone is 2083 lines of code. The run record and its
+  resume (`driver/crystal_record.py`, 465) and the file's metadata
+  (`output/metadata.py`, 485) follow.
+- *Native.* The first Phase 3 part alone exceeded the estimate; its later parts give
+  the reasons: sibling stage kernels, consistency checks the estimate did not have,
+  refusals for a problem built by hand, and ledger rows (the absorbers record). The
+  twenty statistics, the monitor and the account on a second backend, the low-storage
+  march and the device build followed.
+- *Tests.* The estimate counted rows and a handful of tests; built were rows with
+  asserted premises, direct-sum references in C++, a firing test for each refusal and
+  the parity catalogue on two backends and a device (the absorbers record).
+- This answers Q55, Q61 and Q66: the estimate is not revised in Part I, which is
+  frozen; this table is the record.
+
+**This phase's own cost**, from 3be8c8d9 to 4e5d66a5 by the same count: code +286
+lines (`src/solprop` +289, the native package's Python −3), docstrings +213, tests +584
+lines of code (+1008 and −181 lines in all). 677c75e6 changes 19 lines and removes 23
+in three C++ files. The gallery example is 602 lines; the manual and design pages,
+release notes and `AGENTS.md` gain 877 lines and lose 102, besides the generated
+gallery page and this file.
+
+#### Handoff
+
+**To the commit that sets Final** (SEP 0, *Completion*): the header's *Status*,
+*Implementation* and *Manual pages*; the file moved to `docs/dev/seps/archive/`, its
+index row to the archived table and its toctree entry removed; every link to it from a
+built page turned into a link to its file on GitHub, and the relative links into it of
+the archived SEPs; a closing link to the SEP at the end of the manual page and of the
+tutorial (the gallery example has one); a release-note fragment citing the SEP, into
+which the route's fragments that describe changes to it, which no release has carried,
+are folded. #118 closes when the pull request merges.
+
+**Known and left, with no issue.** Each was found and recorded and is not moved to an
+issue.
+
+- Statistic datasets in output files carry no units or channel names (every route).
+- The focused-SHG tests bound a calibrated allowance, not the remainder after the
+  signed non-paraxial term that Appendix A.5 derives.
+- `numpy_ref`'s low-storage step multiplies its operands in an order that depends on
+  whether an observation holds the state, so its last bits do (Q75).
+- The benchmark worker records a wrong count of source evaluations for native rows.
+- The native crystal stage's frequency-major scratch traversal and its plain launches,
+  for speed.
+- Whether a smaller node chunk is faster on an exclusive node and on other grids (the
+  sweep of 2026-12-17 said an issue would follow; none was opened).
+- Small native items: the test switch for element-by-element propagators; the
+  account's header comment; a record refused late on another route; a record that
+  survives a failed load; the restore's unchecked numbers; the two counts of
+  propagator volumes; the eleven statistics listed in five places; `overwrite_field`
+  on the production class; the free route's split factor allocated on a device; the
+  plane wave recognised as one node.
+- Small Python, test and document items: the device refusal's text for any non-CUDA
+  device; the run record's lax validator; the text for a file with no record; memory
+  refusals that do not name the leaner march; 0 B free on a device that reports none;
+  `"tabulate"` under a pair refused late; a zero scheduler request skipping the check;
+  the benchmark case ignoring overrides; the session recorded before its stop signal;
+  `device_build`'s remedy text.
+- The general stage entry has no guard against a crystal problem (unreachable today).
+- The native crystal refusal's text is written in two places.
+- The test hook `projected_to_host` returns nothing on the crystal route.
+- The phase-matching helper searches each interval twice.
+- Input validation in `solprop.crystal`: NumPy integers and booleans refused, wrong
+  types raising other errors, a warning before one refusal, an undefined walk-off at a
+  biaxial zero, whole arrays printed in refusals.
+- V-M4 is not sampled near a degeneracy off the optic axis, and its second half tests
+  the library.
+- `tests/backends/test_native_march_rows.py::test_rows_every_third_step_are_the_reference_s`
+  fails now and then by 2.5e-14 m against 2e-14 m.
+- `numpy_ref`'s Runge–Kutta engine keeps the previous trial's states while the next is
+  computed.
+- Crystal files in the front end, processing and plotting: views, `PlaneWaveGrid` in
+  `processing.axes`, scans, `plot_stats` and periodic statistics are refused or
+  missing.
+- `ResponseBudgetError` does not survive pickling.
+- Angles in degrees pass as radians; a wide centred beam and a data pulse's carrier are
+  not checked; `SpatialAbsorber` is not in `solprop.sol`.
+- A spectral collar too narrow for its grid raises a `GridError` that names no
+  parameter.
+- An example's exported script builds a different configuration hash when
+  `tests/backends/test_node_chunk.py` is collected in the same process (on `main` too).
+- The reference's split peak and the crystal source's device plans (*Corrections*,
+  items 5 and 6).
+
+**With an issue.** The weighted norm's host mirror at each trial on a device is
+[#103](https://github.com/LupoLab/solprop/issues/103); the interface follow-ups,
+[#1028](https://github.com/LupoLab/solprop/issues/1028); the parity bounds' depth on a
+device, [#1045](https://github.com/LupoLab/solprop/issues/1045); the grid test's exact
+ratio, [#1019](https://github.com/LupoLab/solprop/issues/1019); and the issues of the
+table above and of *Limitations*.
+
 ## Part III — History
 
 - 2026-09-27: Drafted. Proposed a Maxwell-based vector crystal route, constant
@@ -15688,6 +16199,11 @@ changed. The statements of the record that this changes are marked where they st
   [#1015](https://github.com/LupoLab/solprop/pull/1015); Part I is frozen from here. Status
   `Accepted`; review status `Reviewed`, by Fable 5.2 and GPT-6 (AI) and Chris Brahms
   (human). Recorded by Claude (Opus 5.5), an AI.
+- 2026-12-18: Phase 4 (closure) reported in Part II, the SEP's last report: what the
+  phase delivered, the departures and corrections to the earlier records as dated
+  notes, the open questions numbered through the SEP with their issues or decisions,
+  the cost against §6.10 and the hand-off. Part I is unchanged. Drafted by Claude
+  (Opus 5.5), an AI.
 
 ### AI review — 2026-12-01
 
