@@ -3738,10 +3738,11 @@ identifiers are those of Part I.
   it checked and the corrections made after it are under *Corrections after the final
   review*, at the end of this report, and the checks repeated after them under
   *Verification*.
-- **The proposal is not accepted.** Its Status is Draft and its review is in progress.
-  SEP 0 §6 starts implementation from an accepted proposal; Phase 0 was implemented
-  before acceptance at the contributor's request, so the header's Status and
-  Implementation fields were left unchanged (Q12).
+- **The proposal is not accepted.** (2026-12-18: it was accepted that day; *Phase 4
+  report*, *Corrections to the earlier records*, item 1.) Its Status is Draft and its
+  review is in progress. SEP 0 §6 starts implementation from an accepted proposal; Phase
+  0 was implemented before acceptance at the contributor's request, so the header's
+  Status and Implementation fields were left unchanged (Q12).
 - Phase 0 adds no route and changes no kernel, backend, translation, output or driver
   code. Nothing in it is reachable from `Simulation`.
 
@@ -4543,7 +4544,8 @@ undefined; they are residue, not results.
 - **Q12 — Implementation before acceptance.** Owner: the maintainers, at acceptance.
   Phase 0 was implemented while the proposal was a draft. At acceptance the header's
   Status and Implementation are set; if Part I changes first, Phase 0's code follows it
-  in Phase 1.
+  in Phase 1. (2026-12-18: settled by the acceptance of that day; *Phase 4 report*,
+  *Corrections to the earlier records*, item 1.)
 - **Q13 — Phase 0 decisions to confirm.** Owner: the author, before Phase 1. The
   convention of `from_wave_normal`; thresholds as required arguments without defaults;
   the slab reference's scope (two harmonics, matched linear half-spaces, the rectified
@@ -4564,7 +4566,9 @@ undefined; they are residue, not results.
 **Resolution after the report (2026-12-11).** Chris Brahms, the contributor revising this
 SEP, decided the findings and the questions above, and Part I was revised to match (Part
 III, entry of 2026-12-11). This paragraph was drafted by Claude (Fable 5.2), an AI. The
-author's and the maintainers' confirmation is still to come.
+author's and the maintainers' confirmation is still to come. (2026-12-18: none is owed
+since the acceptance of that day; *Phase 4 report*,
+*Corrections to the earlier records*, item 1.)
 
 - *Adopted as proposed:* F2 (the mask's cutoff fraction covers the evanescent root), F3
   (stated as a property of the solver, not as an algorithm), F4, F5, F6, F9, F13, F14,
@@ -4775,7 +4779,8 @@ Section numbers (§) and test identifiers are those of Part I as revised on 2026
   builders, the package's registrations, the `crystal/` row of
   `docs/dev/architecture.md` and changelog fragments. No kernel, backend, translation,
   output or driver code changed in this part, and no frozen seam table.
-- **The proposal is still not accepted** (Q12).
+- **The proposal is still not accepted** (Q12). (2026-12-18: it was accepted that
+  day; *Phase 4 report*, *Corrections to the earlier records*, item 1.)
 
 ##### Delivered
 
@@ -5241,7 +5246,8 @@ Section numbers (§) and test identifiers are those of Part I as revised on 2026
   `crystal_tables.py` 377, `crystal.py` 948, `crystal_assembly.py` 582); `routes.py`,
   `problem.py`, `linop.py`, `grid.py` and the backend gained about 700 lines net. The
   new test files and helpers hold about 4000 lines.
-- **The proposal is still not accepted** (Q12).
+- **The proposal is still not accepted** (Q12). (2026-12-18: it was accepted that
+  day; *Phase 4 report*, *Corrections to the earlier records*, item 1.)
 
 ##### Delivered
 
@@ -5768,7 +5774,8 @@ revised on 2026-12-11.
   lines net. The new and extended test files and helpers hold about 5600 lines
   (`tests/backends/test_crystal_*.py`, `crystal_runs.py`, and additions to
   `tests/nonlinear/test_quadratic.py`).
-- **The proposal is still not accepted** (Q12).
+- **The proposal is still not accepted** (Q12). (2026-12-18: it was accepted that
+  day; *Phase 4 report*, *Corrections to the earlier records*, item 1.)
 
 ##### Delivered
 
@@ -6298,7 +6305,8 @@ identifiers are those of Part I as revised on 2026-12-11.
   (100 added, 62 removed). The corrections add 134 and remove 21. The four new source
   modules hold about 2700 lines; about 8000 lines of tests were added, in eleven new
   test files.
-- **The proposal is still not accepted** (Q12).
+- **The proposal is still not accepted** (Q12). (2026-12-18: it was accepted that
+  day; *Phase 4 report*, *Corrections to the earlier records*, item 1.)
 
 ##### Delivered
 
@@ -9064,6 +9072,8 @@ and a memory check before the launch is realised.
 
 The first seven were decided by the SEP's author group for this build (decisions 3, 4,
 9, 8, 8, 14 and 12, in order). The maintainers' confirmation is still to come.
+(2026-12-18: none is owed since the acceptance of that day; *Phase 4 report*,
+*Corrections to the earlier records*, item 1.)
 
 1. **The temporal rule under Kerr:** is $N>2h$ accepted in place of §4.10's literal
    "three times", which would refuse the default grid?
@@ -10084,7 +10094,9 @@ the items below are kept as first recorded.
 ##### Questions for the SEP's authors and the maintainers
 
 The first ten were decided for this build by the SEP's author group or by its choices
-(each names which). The maintainers' confirmation is still to come.
+(each names which). The maintainers' confirmation is still to come. (2026-12-18: none
+is owed since the acceptance of that day; *Phase 4 report*,
+*Corrections to the earlier records*, item 1.)
 
 1. **§4.8's frame wording** against the operator's frame ($\beta_1\omega$, no
    $\beta_0$): the code is kept (decision 9). Should the text change (*Proposed
@@ -10245,12 +10257,13 @@ Envelope grids on native are deferred beyond this proposal (§11).
 
 #### The native stage on field grids (CPU)
 
-This part was drafted by Opus 5.5 (AI) from the commits, the tests, the records of
-their runs and their independent checks. Every number is as reported when its
-test was written or last changed, unless it says otherwise. Where an independent run
-measured a number again, both are given. It is for the author and the maintainers to
-check. Section numbers (§) and row identifiers are those of Part I as accepted on
-2026-12-13.
+This part was drafted by Opus 5.5 (AI) from the commits, the tests, the records of their
+runs and their independent checks. Every number is as reported when its test was written
+or last changed, unless it says otherwise. Where an independent run measured a number
+again, both are given. It is for the author and the maintainers to check. Section
+numbers (§) and row identifiers are those of Part I as accepted on 2026-12-13
+(2026-12-18: Part I was reviewed on 2026-12-13, not accepted; it was accepted on
+2026-12-18; *Phase 4 report*, *Corrections to the earlier records*, item 1).
 
 ##### Scope
 
@@ -10280,8 +10293,10 @@ check. Section numbers (§) and row identifiers are those of Part I as accepted 
   - the rows in the catalogue and the device test: 7a5d1146, 4636959a, 0aa32b50,
     09e36b47, ad37f7c4;
   - in the same range but not part of this work: two test fixes of earlier code
-    (f0351902, d372c9e9), and the SEP's corrections from its acceptance (f39f0ff5,
-    a76cd442, 05483b0f, 8ff11b90, 1bc57369, with their merges);
+    (f0351902, d372c9e9), and the SEP's corrections from its acceptance (2026-12-18:
+    from its review of 2026-12-13; *Phase 4 report*, *Corrections to the earlier
+    records*, item 1) (f39f0ff5, a76cd442, 05483b0f, 8ff11b90, 1bc57369, with their
+    merges);
   - then this record.
 - Changed by this part across f58c601b..ad37f7c4 (`git diff --stat`, the two test fixes
   left out): 42 files under `native/` and `tests/`, +5908 and −169 lines. Nothing under
@@ -10890,7 +10905,9 @@ There are also 25 lines of regenerated stubs and 2 of CMake.
 
 ##### Proposed corrections to Part I
 
-Each gives the section, the present text, the proposed text and the evidence.
+(2026-12-18: these were applied to Part I before the acceptance of that day; *Phase 4
+report*, *Corrections to the earlier records*, item 1.) Each gives the section, the
+present text, the proposed text and the evidence.
 
 1. **§6.8, the operator's memory.**
    - *Present:* "The dense $D$ is 96 B, three state volumes: 32 B for the operator
@@ -11042,7 +11059,9 @@ their runs and their independent checks. Every number is as reported when its te
 written or last changed, unless it says otherwise; a number claimed as large is rounded
 down and one claimed as small is rounded up. Where an independent run measured a number
 again, both are given. It is for the author and the maintainers to check. Section
-numbers (§) and row identifiers are those of Part I as accepted on 2026-12-13, with its
+numbers (§) and row identifiers are those of Part I as accepted on 2026-12-13
+(2026-12-18: Part I was reviewed on 2026-12-13, not accepted; it was accepted on
+2026-12-18; *Phase 4 report*, *Corrections to the earlier records*, item 1), with its
 corrections of the same day to §6.5 and §6.8 (*History*). Symbols: $M$ is the sample
 mask (§4.5); $\varepsilon=2^{-52}$, the spacing of binary64 numbers at one; and
 $\gamma_k=k\varepsilon/(1-k\varepsilon)$, the tests' rounding bound for $k$ operations.
@@ -11997,16 +12016,17 @@ them.
 
 This part was drafted by Fable 5.2 (AI) from the commits, the code, the tests and the
 records of their runs and of independent checks. Every number is as reported when its
-test was written or last changed, unless it says otherwise; a number claimed as large
-is rounded down and one claimed as small is rounded up. Where an independent run
-measured a number again, both are given. It is for the author and the maintainers to
-check. Section numbers (§) and row identifiers are those of Part I as accepted on
-2026-12-13. Symbols as in the part before: $M$ is the sample mask, and "a bound" is the
-rounding bound a test fixes before the native result is read. $K=\varepsilon_0c/2$;
-$w_c$ is a column's weight (m², m or 1 by kind) and $w_b$ a bin's energy weight on the
-coarse time grid ($dt/n_t$ at bins 0 and $n_\omega-1$, $4\,dt/n_t$ between, on a field
-grid). Fault identifiers (S1, P4, L7 and so on) are those of
-`tests/backends/crystal_statistics_faults.py`.
+test was written or last changed, unless it says otherwise; a number claimed as large is
+rounded down and one claimed as small is rounded up. Where an independent run measured a
+number again, both are given. It is for the author and the maintainers to check. Section
+numbers (§) and row identifiers are those of Part I as accepted on 2026-12-13
+(2026-12-18: Part I was reviewed on 2026-12-13, not accepted; it was accepted on
+2026-12-18; *Phase 4 report*, *Corrections to the earlier records*, item 1). Symbols as
+in the part before: $M$ is the sample mask, and "a bound" is the rounding bound a test
+fixes before the native result is read. $K=\varepsilon_0c/2$; $w_c$ is a column's weight
+(m², m or 1 by kind) and $w_b$ a bin's energy weight on the coarse time grid ($dt/n_t$
+at bins 0 and $n_\omega-1$, $4\,dt/n_t$ between, on a field grid). Fault identifiers
+(S1, P4, L7 and so on) are those of `tests/backends/crystal_statistics_faults.py`.
 
 ##### Scope
 
@@ -12808,17 +12828,19 @@ them.
 #### The remaining statistics, the default run and the memory check on field grids (CPU)
 
 This part was drafted by Fable 5.2 (AI) from the commits, the code, the tests and the
-records of their runs and of independent checks. Every number is as its record gives
-it, to the digits the record gives, and is not sharpened here: the records of this
-part round to the nearest figure, so a ratio, a margin or a fault's factor may differ
-from the measured value by half a unit in its last place, in either direction. Where
-a record gives the two numbers a ratio is formed from, they are given. Where a later
-run measured a number again, both are given and the later one is named. It is for the author and the maintainers to check.
-Section numbers (§) and row identifiers are those of Part I as accepted on 2026-12-13.
-Symbols as in the part before: $M$ is the sample mask, "a bound" is the rounding bound
-a test fixes before the native result is read, $K=\varepsilon_0c/2$, $w_c$ is a
-column's weight and $w_b$ a bin's energy weight on the coarse time grid. A sample is
-one transverse column at one frequency bin. Faults are named by what they do.
+records of their runs and of independent checks. Every number is as its record gives it,
+to the digits the record gives, and is not sharpened here: the records of this part
+round to the nearest figure, so a ratio, a margin or a fault's factor may differ from
+the measured value by half a unit in its last place, in either direction. Where a record
+gives the two numbers a ratio is formed from, they are given. Where a later run measured
+a number again, both are given and the later one is named. It is for the author and the
+maintainers to check. Section numbers (§) and row identifiers are those of Part I as
+accepted on 2026-12-13 (2026-12-18: Part I was reviewed on 2026-12-13, not accepted; it
+was accepted on 2026-12-18; *Phase 4 report*, *Corrections to the earlier records*, item
+1). Symbols as in the part before: $M$ is the sample mask, "a bound" is the rounding
+bound a test fixes before the native result is read, $K=\varepsilon_0c/2$, $w_c$ is a
+column's weight and $w_b$ a bin's energy weight on the coarse time grid. A sample is one
+transverse column at one frequency bin. Faults are named by what they do.
 
 ##### Scope
 
@@ -13806,19 +13828,20 @@ changes them.
 #### The low-storage march, the weighted controller, a resumed start and the CUDA device build on field grids
 
 This part was drafted by Fable 5.2 (AI) from the commits, the code, the tests and the
-records of their runs, of the cluster runs and of independent checks. Every number is
-as its record gives it, to the digits the record gives, and is not sharpened here.
-Where two records disagree the later or the more primary one is taken and the
-difference is said. Where a statement could not be checked from the tree or from a
-record it says so. It is for the author and the maintainers to check. Section numbers
-(§) and row identifiers are those of Part I as accepted on 2026-12-13. Symbols as in
-the parts before: $M$ is the sample mask and "a bound" is the rounding bound a test
-fixes before the native result is read. A sample is one transverse column at one
-frequency bin, with both branches: 32 B of state. The low-storage march is
-`LowStorageRungeKutta()`, the fourth-order Runge–Kutta method in the interaction
-picture (RK4IP) held in two registers; "a pair" is an embedded Runge–Kutta pair
-(`RungeKutta()`, DOPRI5 by default, seven stages). Faults are named by what they do.
-GiB is $2^{30}$ B and MiB $2^{20}$ B.
+records of their runs, of the cluster runs and of independent checks. Every number is as
+its record gives it, to the digits the record gives, and is not sharpened here. Where
+two records disagree the later or the more primary one is taken and the difference is
+said. Where a statement could not be checked from the tree or from a record it says so.
+It is for the author and the maintainers to check. Section numbers (§) and row
+identifiers are those of Part I as accepted on 2026-12-13 (2026-12-18: Part I was
+reviewed on 2026-12-13, not accepted; it was accepted on 2026-12-18; *Phase 4 report*,
+*Corrections to the earlier records*, item 1). Symbols as in the parts before: $M$ is
+the sample mask and "a bound" is the rounding bound a test fixes before the native
+result is read. A sample is one transverse column at one frequency bin, with both
+branches: 32 B of state. The low-storage march is `LowStorageRungeKutta()`, the
+fourth-order Runge–Kutta method in the interaction picture (RK4IP) held in two
+registers; "a pair" is an embedded Runge–Kutta pair (`RungeKutta()`, DOPRI5 by default,
+seven stages). Faults are named by what they do. GiB is $2^{30}$ B and MiB $2^{20}$ B.
 
 ##### Scope
 
@@ -14716,7 +14739,9 @@ total against §6.10 is not formed here; it is owed to the SEP's closing report.
 
 ##### Proposed corrections to Part I
 
-Part I is frozen and is not edited. Each item gives the place at this head, the
+Part I is frozen and is not edited. (2026-12-18: these were applied to Part I before the
+acceptance of that day; item 3's wording is superseded: *Phase 4 report*, *Corrections
+to the earlier records*, items 1 to 3.) Each item gives the place at this head, the
 present text and what the code and the records now say.
 
 1. **§6.4, item 3** (lines 1965 to 1973): "On this route `"auto"` resolves to
@@ -14948,16 +14973,16 @@ none was taken again. `docs/dev/backends.md` (the memory check) and
   - **Nothing large and uncounted is held through the march.** Once the workspace
     was built the process held the bound plus about 12 B, flat over the ten steps
     but for 16 B of the run record's axial wavenumbers.
-  - The excess was transient copies and output, at three moments. During
-    translation: temporaries of the validation, up to 66 B above the 273 B
-    translated, for about 0.1 s. While the workspace was built: the lowered
-    problem's host copies of the field map (48 B), the operator (32 B) and the
-    sample mask (1 B), with a 2 B temporary, which were released only after every
-    view of the march had been allocated; the peak was the bound plus 96 B. At the
-    end of the run: the session's exported copy and the output's stored copy of the
-    saved plane (32 B each), and then the benchmark's read of that plane, which
-    made two more copies; the peak was the bound plus 126 B, the highest of the
-    process.
+  - The excess was transient copies and output, at three moments. During translation:
+    temporaries of the validation, up to 66 B above the 273 B translated, for about 0.1
+    s. While the workspace was built: the lowered problem's host copies of the field map
+    (48 B), the operator (32 B) and the sample mask (1 B), with a 2 B temporary, which
+    were released only after every view of the march had been allocated; the peak was
+    the bound plus 96 B. At the end of the run (2026-12-18: there is no session's
+    exported copy; *Phase 4 report*, *Corrections to the earlier records*, item 2): the
+    session's exported copy and the output's stored copy of the saved plane (32 B each),
+    and then the benchmark's read of that plane, which made two more copies; the peak
+    was the bound plus 126 B, the highest of the process.
   - These reproduce the cluster's host rows to 4 to 5 B per sample (there 131 B at
     the end and 102 B once the backend was built), which is not attributed.
 - **What was wrong in this record.**
@@ -14982,7 +15007,9 @@ none was taken again. `docs/dev/backends.md` (the memory check) and
   - Converting a stored spectrum to the internal form makes one allocation where it
     made two (0e0da320, 203ef23f; `solprop.fourier.spectrum_to_internal`, which
     every route uses). The end of the run fell from the bound plus 126 B to the
-    bound plus 93 B, which is now the run's highest.
+    bound plus 93 B, which is now the run's highest. (2026-12-18: the 93 B was an
+    artefact of the measuring script; *Phase 4 report*,
+    *Corrections to the earlier records*, item 2.)
   - Validation no longer compares a prefactor's constant with the table value it
     was taken from (f91316da; shared by every route whose prefactor is a translated
     constant table). The translation peak fell from 66 to 50 B above the 273 B
@@ -14996,7 +15023,9 @@ none was taken again. `docs/dev/backends.md` (the memory check) and
   session's exported copy until it closes (32 B each). The transients of the
   translation and, on a device build, of the lowered copies are left out too. So an
   admitted run can still exceed its bound, on a host build by about 93 B per sample
-  on that grid where it was 126 B.
+  on that grid where it was 126 B. (2026-12-18: the exported copy does not exist and
+  the 93 B was an artefact; the terms were counted since: *Phase 4 report*,
+  *Corrections to the earlier records*, items 2 and 3.)
 - **That no result changed.**
   - The check of the other routes: 38 cases bit-identical, every earlier ledger row
     unchanged.
