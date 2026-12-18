@@ -140,8 +140,7 @@ template <class Term>
 double account_sum(const char* label, const ExecutionSpace& execution,
                    const std::size_t samples, const Term& term) {
   double sum = 0.0;
-  launch::parallel_reduce(
-      label, Kokkos::RangePolicy<ExecutionSpace>(execution, 0, samples), term, sum);
+  launch::parallel_reduce(label, WideRangePolicy(execution, 0, samples), term, sum);
   execution.fence("solprop_native crystal account sum");
   return sum;
 }

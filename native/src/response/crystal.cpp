@@ -687,18 +687,16 @@ std::array<double, 4> CrystalSource::mask_sums(const ConstMaskView& admitted,
     double chunk_below = 0.0;
     double chunk_above = 0.0;
     if (lowest_ != 0)
-      launch::parallel_reduce(
-          "solprop_native.crystal.mask_fine",
-          Kokkos::RangePolicy<ExecutionSpace>(kernels_, 0, rows * lowest_), fine,
-          chunk_below);
+      launch::parallel_reduce("solprop_native.crystal.mask_fine",
+                              WideRangePolicy(kernels_, 0, rows * lowest_), fine,
+                              chunk_below);
     if (above_bins != 0) {
       auto upper = fine;
       upper.first = above_first;
       upper.bins = above_bins;
-      launch::parallel_reduce(
-          "solprop_native.crystal.mask_fine",
-          Kokkos::RangePolicy<ExecutionSpace>(kernels_, 0, rows * above_bins), upper,
-          chunk_above);
+      launch::parallel_reduce("solprop_native.crystal.mask_fine",
+                              WideRangePolicy(kernels_, 0, rows * above_bins), upper,
+                              chunk_above);
     }
     below += chunk_below;
     above += chunk_above;
@@ -722,11 +720,9 @@ std::array<double, 4> CrystalSource::mask_sums(const ConstMaskView& admitted,
   double on = 0.0;
   double off = 0.0;
   launch::parallel_reduce("solprop_native.crystal.mask_columns",
-                          Kokkos::RangePolicy<ExecutionSpace>(kernels_, 0, samples),
-                          on_mask, on);
+                          WideRangePolicy(kernels_, 0, samples), on_mask, on);
   launch::parallel_reduce("solprop_native.crystal.mask_columns",
-                          Kokkos::RangePolicy<ExecutionSpace>(kernels_, 0, samples),
-                          off_mask, off);
+                          WideRangePolicy(kernels_, 0, samples), off_mask, off);
   kernels_.fence("solprop_native crystal mask sums");
   return {below, above, off, on};
 }

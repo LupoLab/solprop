@@ -161,14 +161,14 @@ double GeneralWorkspace::crystal_energy(const ComplexView2& state) {
   require_crystal_weights();
   const auto n_omega = problem_.dims.n_omega;
   double sum = 0.0;
-  launch::parallel_reduce("solprop_native.crystal.energy",
-                          Kokkos::RangePolicy<ExecutionSpace>(
-                              execution_space_, 0, state.extent(0) * n_omega),
-                          CrystalEnergyTerm{.state = state,
-                                            .column_weight = crystal_column_weights_,
-                                            .bin_weight = crystal_bin_weights_,
-                                            .n_omega = n_omega},
-                          sum);
+  launch::parallel_reduce(
+      "solprop_native.crystal.energy",
+      WideRangePolicy(execution_space_, 0, state.extent(0) * n_omega),
+      CrystalEnergyTerm{.state = state,
+                        .column_weight = crystal_column_weights_,
+                        .bin_weight = crystal_bin_weights_,
+                        .n_omega = n_omega},
+      sum);
   execution_space_.fence("solprop_native crystal energy");
   return crystal_intensity_factor_ * sum;
 }
@@ -239,7 +239,8 @@ CrystalSums GeneralWorkspace::crystal_sums(const std::uint64_t parts,
   }
   if ((parts & crystal_sum_capped) != 0U)
     launch::parallel_reduce(
-        "solprop_native.crystal.capped_energy", range(state.extent(0) * n_omega),
+        "solprop_native.crystal.capped_energy",
+        WideRangePolicy(execution_space_, 0, state.extent(0) * n_omega),
         CrystalCappedEnergy{.state = state,
                             .column_weight = crystal_column_weights_,
                             .bin_weight = crystal_bin_weights_,
