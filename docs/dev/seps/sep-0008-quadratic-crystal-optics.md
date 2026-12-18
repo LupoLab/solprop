@@ -2411,29 +2411,28 @@ material record describes a crystal (data validation, mostly optmat's).
 The tests are listed in eight tables by subject. Each test, also called a test row, has
 an identifier and a name. Longer set-ups are in the notes under each table. The column
 "Tolerance set by" names the source of each test's error budget; the values are set in
-qualification. The column "Phase" is a reading of §11: a dash means that no phase names
-the test, and an asterisk that the assignment rests on a reading of a group word.
-Section 11 lists every test whose phase is to be confirmed. The tolerance "Stepper
-envelope" is the stepper's accuracy envelope of `testing.md`.
+qualification. The column "Phase" names the phases that built the test, as Part II
+records them; §11 lists them by phase. The tolerance "Stepper envelope" is the stepper's
+accuracy envelope of `testing.md`.
 
 **Tensor and medium.**
 
 | ID | Test | Reference or invariant | Quantity compared | Tolerance set by | Phase |
 |---|---|---|---|---|---|
-| V-A1 | Contraction | Explicit 3×3×3 sum; one- and two-tone expansions | Full $\mathbf P$ with mixed factors | Operation-count rounding | 0, 1* |
-| V-A2 | Rotations | Rotating fields, tensor and geometry together | Laboratory observables, which must be invariant | Norm and conditioning bound; each branch's own $\mathbf e$ and $\mathbf h$ with the further factor $\max(1,\lVert K\rVert/{\rm gap})$ (§6.1) | 0, 1* |
-| V-A3 | Symmetry | Point-group operations on the user tensor | Forbidden entries; the Kleinman check | The Kleinman check's tolerance | 0, 1* |
-| V-A4 | Non-Kleinman tensor | A tensor with $d_{31}\ne d_{15}$ | Refused by name; with `symmetrise=True`, the symmetric part and the recorded size of the discarded part | Exact refusal; operation-count rounding for the symmetric part and the size of the discarded part | 0, 1* |
-| V-A5 | Material-name independence | A generic supplied tensor and permittivity | Same results as a named crystal with the same numbers | Exact for the tables, which are equal bit for bit. The run on them repeats the same arithmetic: it is compared exactly on `numpy_ref`, and within the parity bound of V-P2 on a backend whose transform plans can differ between runs | — |
+| V-A1 | Contraction | Explicit 3×3×3 sum; one- and two-tone expansions | Full $\mathbf P$ with mixed factors | Operation-count rounding | 0, 1 |
+| V-A2 | Rotations | Rotating fields, tensor and geometry together | Laboratory observables, which must be invariant | Norm and conditioning bound; each branch's own $\mathbf e$ and $\mathbf h$ with the further factor $\max(1,\lVert K\rVert/{\rm gap})$ (§6.1) | 0 |
+| V-A3 | Symmetry | Point-group operations on the user tensor | Forbidden entries; the Kleinman check | The Kleinman check's tolerance | 0 |
+| V-A4 | Non-Kleinman tensor | A tensor with $d_{31}\ne d_{15}$ | Refused by name; with `symmetrise=True`, the symmetric part and the recorded size of the discarded part | Exact refusal; operation-count rounding for the symmetric part and the size of the discarded part | 0 |
+| V-A5 | Material-name independence | A generic supplied tensor and permittivity | Same results as a named crystal with the same numbers | Exact for the tables, which are equal bit for bit. The run on them repeats the same arithmetic: it is compared exactly on `numpy_ref`, and within the parity bound of V-P2 on a backend whose transform plans can differ between runs | 1 |
 
 **Branches, maps and identities.**
 
 | ID | Test | Reference or invariant | Quantity compared | Tolerance set by | Phase |
 |---|---|---|---|---|---|
 | V-M1 | Modes | The Berreman system against $Q\varepsilon^{-1}Q$ and the Maxwell nullspace (note 1) | Roots, E/H residuals, flux sign, and the forward subspace where roots coincide | Rounding times condition number, for the flux-orthonormal forward pair of §6.1 (rule 4) | 0, 1 |
-| V-M2 | Near degeneracy | Samples just inside the degeneracy margin of the gauge and labelling rule (§6.3) | Left vectors from the flux form $G$ against the inverted eigenvector matrix | Rounding times condition number, for the flux-orthonormal forward pair of §6.1 (rule 4) | — |
-| V-M3 | Scalar limit | The scalar equation of §4.3, in two set-ups (note 3) | The source prefactor $i\omega/(2\varepsilon_0cn)$ and $\lvert\mathbf e\rvert^2=1/n$, together | Exact to rounding | — |
-| V-M4 | Real maps | Random rotated biaxial samples at oblique $\mathbf q$ | The imaginary part of $F_E$, which must be zero | Rounding | — |
+| V-M2 | Near degeneracy | Samples just inside the degeneracy margin of the gauge and labelling rule (§6.3) | Left vectors from the flux form $G$ against the inverted eigenvector matrix | Rounding times condition number, for the flux-orthonormal forward pair of §6.1 (rule 4) | 0 |
+| V-M3 | Scalar limit | The scalar equation of §4.3, in two set-ups (note 3) | The source prefactor $i\omega/(2\varepsilon_0cn)$ and $\lvert\mathbf e\rvert^2=1/n$, together | Exact to rounding | 0, 1 |
+| V-M4 | Real maps | Random rotated biaxial samples at oblique $\mathbf q$ | The imaginary part of $F_E$, which must be zero | Rounding | 0, 1 |
 | V-M5 | Source identity | $\tfrac{\omega}{2\varepsilon_0c}F_E^T$ for a random rotated biaxial $\boldsymbol\varepsilon$ at oblique $\mathbf q$ (§4.4); the directly projected Maxwell system | The forward rows of $L_+C$ after the equal-flux normalisation; one complex source evaluation in both conventions (note 2) | Rounding times condition number, for the flux-orthonormal forward pair of §6.1 (rule 4); backward error times condition number does not bound it for a general eigensolver | 0, 1 |
 | V-M6 | Energy identity | $-\tfrac\omega2{\rm Im}(\widetilde{\mathbf E}^*\cdot\widetilde{\mathbf P})$ per sample, for one evaluation (§4.4) | $\partial_z\tfrac{\varepsilon_0c}2\sum\lvert a_j\rvert^2$, per sample and in total; the total for a field clear of the temporal collar, or with the temporal collar's profile on the polarisation set to one (§4.4) | Rounding | 0, 1, 2 |
 
@@ -2453,7 +2452,7 @@ Notes:
 | ID | Test | Reference or invariant | Quantity compared | Tolerance set by | Phase |
 |---|---|---|---|---|---|
 | V-L1 | Walk-off and diffraction | $-\nabla_{\mathbf q}k_zL$ for the centroid; $\mathbf S_\perp/S_z$ from the eigenvectors for its direction (§6.4, kernel convention); the Hessian for the width | Centroid of a Gaussian beam, its direction in laboratory coordinates, and its width | Taylor remainder plus window and sampling error | 1 |
-| V-L2 | Delay | $\partial_\omega k_zL$ | Arrival of a narrowband pulse | Taylor and window error | — |
+| V-L2 | Delay | $\partial_\omega k_zL$ | Arrival of a narrowband pulse | Taylor and window error | 1 |
 | V-L3 | Frame | A narrowband pulse on the reference branch stays centred; changing the reference shifts every band by the group-delay difference | Position of the pulse and of every band in time | Taylor and window error | 1 |
 | V-L4 | Geometry | Line against a $y$-invariant Cartesian problem; both transverse axes | Per-width units; parity of axes | Rounding of the transforms, by a count of transforms | 1 |
 
@@ -2465,11 +2464,11 @@ Notes:
 | V-N2 | Focused SHG | The Gaussian-beam integral $J$ of Appendix A [5], by quadrature over the crystal's own length (note 1) | Harmonic energy, and the complex on-axis amplitude with its Gouy phase | The terms listed in note 1 | 1 |
 | V-N3 | Focused SHG with walk-off | Boyd and Kleinman's $h(\sigma,B,\xi)$ of Appendix A [18], by quadrature (note 2) | Harmonic energy; at $B=0$ equal to V-N2 | The terms listed in note 2 | 1 |
 | V-N4 | Depletion | High-accuracy coupled-wave ordinary differential equation (ODE) [1] | Amplitudes, phases and Manley–Rowe invariants | ODE tolerance below the tested error | 1 |
-| V-N5 | OPA | Analytic gain with mismatch; phase-sensitive degenerate case | Signal gain, idler phase | The departure of a finite pulse from the continuous-wave reference, of the order of the squared ratio of bandwidth to carrier frequency, with the group-delay mismatch where $\Delta k\ne0$ | 1 |
-| V-N6 | Cascading | Large-mismatch asymptotic phase, both signs | Phase and its $1/\Delta k$ scaling | The walk-off of the free harmonic and the conversion term, of the order of the squared ratio of coupling rate to mismatch; the sign is exact | 1 |
-| V-N7 | Mixed processes | A phase-matched and a strongly mismatched process in one carrier-resolved run (type I SHG with the o + o → o product present) | Conversion of the matched process, and the mismatched phase against its $1/\Delta k$ value (note 3) | Estimates of what the undepleted reference omits (group-delay dispersion, and the change of the coupling across the band); estimates, not derived bounds | 1 |
-| V-N8 | Noncollinear SFG | Transverse momentum sum and spatial separation | Centroids and mismatch | Rounding for the other branch; the truncation of the launch for the input wavevectors; $(\max\lvert\Delta k\rvert L)^2$ and depletion for the momentum sum; overlap and order estimates for the centroids; the ordering is exact | — |
-| V-N9 | Longitudinal feedback | The $\chi^{(2)}_{zxx}$-only case of §4.6 at $\mathbf q=0$, against the Phase 0 slab reference | The route's fundamental phase | The stated absolute phase-error bound (Appendix E), or the stated limitation (Q3) | 1* |
+| V-N5 | OPA | On the plane wave: the analytic gain $1+(\Gamma/g)^2\sinh^2(gL)$, with $g$ of §4.11 in equal-flux form and $\Gamma^2=g^2+\Delta k^2/4$, at $\Delta k=0$ ($\cosh^2gL$) and with a dispersive mismatch; the idler's phase $\arg A_p-\arg A_s+\arg(iC)$, with $C=\sum_{jkl}d_{jkl}e^{(p)}_je^{(s)}_ke^{(i)}_l$ the branch coupling of §4.11; in the phase-sensitive degenerate case, the coupled-wave equations integrated from the seeded start | The seeded signal's intensity gain at the pulse's peak, with and without mismatch; the idler's phase at the peak, phase-matched; in the degenerate case, the gain of the amplified and of the de-amplified quadrature | The departure of a finite pulse from the continuous-wave reference, of the order of the squared ratio of bandwidth to carrier frequency, with the group-delay mismatch where $\Delta k\ne0$ | 1 |
+| V-N6 | Cascading | On the plane wave, o + o → e at $\lvert\Delta k\rvert L$ from 39 to 67, both signs of $\Delta k$: the coupled-wave equations integrated over the length; the asymptotic rate of §4.11 times $L(1-\sin\Delta kL/\Delta kL)$, the finite-length law | The fundamental's nonlinear phase at the pulse's peak, against both references; its sign, that of $-\Delta k$; and $\varphi\,\Delta k/C^2$, with $\varphi$ that phase, $C$ the branch coupling of §4.11 and the finite-length factor divided out, equal at two mismatches | The walk-off of the free harmonic and the conversion term, of the order of the squared ratio of coupling rate to mismatch; the sign is exact | 1 |
+| V-N7 | Mixed processes | A phase-matched and a strongly mismatched process in one carrier-resolved run on the plane wave (type I o + o → e beside o + o → o at $\lvert\Delta k\rvert L=15\pi$); the undepleted solution of $a_2'=i(\omega_1/c)C\,a_1^2e^{-i\Delta kz}$ (§4.11, $C$ the branch coupling), integrated over the length with the harmonic's group delay per length relative to the fundamental | Each harmonic's $A_2/A_1^2$ at the fundamental's peak: the matched harmonic's magnitude and phase, and the mismatched harmonic's complex amplitude, against the integral (note 3) | Estimates of what the undepleted reference omits (group-delay dispersion, and the change of the coupling across the band); estimates, not derived bounds | 1 |
+| V-N8 | Noncollinear SFG | Two ordinary beams on a line, tilted by $\pm0.01$ rad, o + o → o: each input's mean $k_x=n\omega\sin(\text{tilt})/c$; the transverse momentum sum; light made uniformly along the crystal and carried at its own angle | Each input's mean $k_x$; the generated band's mean $k_x$ against the sum of the inputs'; its centroid, which must lie between the inputs', against $(L/2)\langle k_x/k_z\rangle$ of its own exit spectrum; the energy driven on the other branch | Rounding for the other branch; the truncation of the launch for the input wavevectors; $(\max\lvert\Delta k\rvert L)^2$ and depletion for the momentum sum; overlap and order estimates for the centroids; the ordering is exact | 1 |
+| V-N9 | Longitudinal feedback | The $\chi^{(2)}_{zxx}$-only case of §4.6 at $\mathbf q=0$, against the Phase 0 slab reference | The route's fundamental phase | The stated absolute phase-error bound (Appendix E), or the stated limitation (Q3) | 0, 1 |
 
 Notes:
 
@@ -2509,7 +2508,11 @@ Notes:
    non-paraxial correction is that of note 1, derived in Appendix A.5 in the limit
    $\xi\to0$ for V-N2's set-up; the remainder that depends on $\xi$ is measured, not
    derived, and depletion is bounded as in note 1.
-3. V-N7 detects a step controller that does not resolve the weak band (§6.8).
+3. V-N7 detects a step that does not resolve the weak band (§6.8). On fixed steps, four
+   steps over the length leave the matched harmonic right and the mismatched one wrong
+   by a factor of about eleven. Through `Simulation.from_crystal` under the step
+   controller, a tight tolerance resolves the mismatched harmonic to the row's bounds,
+   and a loose one (rtol $10^{-2}$) does not, while the matched harmonic stays right.
 
 **Kerr term.**
 
@@ -2518,7 +2521,7 @@ Notes:
 | V-K1 | Isotropic Kerr | With χ⁽²⁾ off, the existing scalar Kerr response at $\mathbf q=0$; the self-phase $B$-integral of a narrowband pulse (note 1) | Phase and spectrum | Stepper envelope | 2 |
 | V-K2 | Kerr pairing | The seeded two-tone case of §4.10 and Appendix C.2 ($\omega$ and $3\omega$, the full cubic), on field and envelope grids; then the same with the third-harmonic product removed by hand | $\sum\omega\,{\rm Im}(\widetilde{\mathbf E}^*\cdot\widetilde{\mathbf P})$: zero in the first case, and the $+3/4$ imbalance reproduced in the second | Rounding; in a run, note 3 | 0, 2 |
 | V-K3 | Octave-spanning Kerr | Field against envelope grid with a fundamental and its harmonic populated, Kerr on | Complex spectra (note 2) | A count of roundings per step times the growth over the propagation, with the measured difference of the two grids' windows | 2 |
-| V-K4 | Kerr with cascading | χ⁽³⁾ alone, χ⁽²⁾ alone at large mismatch, and both: the nonlinear phases add at first order in the intensity; the residual is second order, with the leading term $-\varphi_c(\delta/\Delta k)(2+\cos\Delta kL)$ (the Kerr shift of the mismatch acting on the cascade, the harmonic's cross-phase on the fundamental and the self-phase lost to depletion; note 4) | Phase versus intensity | The third order in the intensity and the walk-off | 2* |
+| V-K4 | Kerr with cascading | χ⁽³⁾ alone, χ⁽²⁾ alone at large mismatch, and both: the nonlinear phases add at first order in the intensity; the residual is second order, with the leading term $-\varphi_c(\delta/\Delta k)(2+\cos\Delta kL)$ (the Kerr shift of the mismatch acting on the cascade, the harmonic's cross-phase on the fundamental and the self-phase lost to depletion; note 4) | Phase versus intensity | The third order in the intensity and the walk-off | 2 |
 
 Notes:
 
@@ -2550,7 +2553,7 @@ Notes:
 | V-E1 | Mask | Content placed off the mask is not driven and decays; the diagnostic's shares against a direct sum | The off-mask content; the diagnostic's shares | Exact; rounding | 1 |
 | V-E2 | Absorbers and mask | A populated sample next to the cutoff with the node collar and the temporal absorber on | Raw $\tfrac{\varepsilon_0c}2\sum\lvert a_j\rvert^2$ against reconstructed E × H energy at an accepted plane; the energy removed by the mask counted in `absorbed_energy` | Rounding | 1 |
 | V-E3 | Absorbed power | One single-channel excitation per mechanism (spectral collar, ramp, node collar, temporal absorber) | Its slot in `absorbed_power` or `absorbed_energy`, its normalisation in J/m, J/m² or J/m³, and zero in the others | Rounding; quadrature | 1 |
-| V-E4 | Polarisation taper | A seeded SHG case with `polarisation_taper=True` | Refused by name | Exact refusal | — |
+| V-E4 | Polarisation taper | A seeded SHG case with `polarisation_taper=True` | Refused by name | Exact refusal | 1 |
 | V-E5 | Energy | A lossless run, with and without the Kerr term, absorbers off, mask on with a large share of the source off it (note 1) | Total E × H energy | Conservation to the stepper's accuracy envelope | 1, 2 |
 | V-E6 | Statistics | Each statistic of §6.5: whole-plane ones against $\tfrac{\varepsilon_0c}2\sum\lvert a\rvert^2$, real-space ones against a direct E × H synthesis on a small grid; each refused one refused by name | Each statistic, or its refusal | Rounding; Parseval | 1 |
 
@@ -2564,11 +2567,11 @@ Note:
 | ID | Test | Reference or invariant | Quantity compared | Tolerance set by | Phase |
 |---|---|---|---|---|---|
 | V-G1 | Gauge and labelling | Tables re-signed per sample at random; the rule's tables rebuilt from the file | Laboratory output with absorbers off, which must be unchanged; the rebuilt tables, which must equal the run's | Exact (the rule is sign-symmetric bit for bit) | 0, 1 |
-| V-G2 | Anchor | Saved amplitudes held fixed and the eigensolver's signs reversed on read, at the anchor included; both frame options (note 1) | Complex laboratory fields and the relative phase of a coherent two-branch launch, which must be unchanged | Rounding | 0* |
-| V-G3 | Degeneracy refusal | Four cases through the public constructor (note 2) | The refusal, naming direction and frequency | Exact refusal | — |
+| V-G2 | Anchor | Saved amplitudes held fixed and the eigensolver's signs reversed on read, at the anchor included; both frame options (note 1) | Complex laboratory fields and the relative phase of a coherent two-branch launch, which must be unchanged | Rounding | 0, 1 |
+| V-G3 | Degeneracy refusal | Four cases through the public constructor (note 2) | The refusal, naming direction and frequency | Exact refusal | 0, 1 |
 | V-G4 | Launch round trip | Laboratory fields → branches → laboratory fields; requested energy against $\tfrac{\varepsilon_0c}2\sum\lvert a\rvert^2$ and against $\int S_z$ from synthesised E and H | The fields after the round trip; the energy | Rounding; the transverse 2×2 inverse's condition number | 1 |
 | V-G5 | Output round trip | Saved branch amplitudes and permittivity tables → rebuilt $F_E$ under the recorded gauge and labelling rule → laboratory fields, against the run's own conversion; a file with another rule's identifier refused | The laboratory fields; the refusal | Rounding (the rule makes the rebuild independent of the eigensolver's signs) | 1 |
-| V-G6 | Phase-matching helper | The closed-form uniaxial type I angle (unrounded); three special cases (note 3); BBO type I SHG at 800 nm against optmat's pinned value | The returned angle and the mismatch residual at the returned zero; how each special case is reported | Note 4 | 0* |
+| V-G6 | Phase-matching helper | The closed-form uniaxial type I angle (unrounded); three special cases (note 3); BBO type I SHG at 800 nm against optmat's pinned value | The returned angle and the mismatch residual at the returned zero; how each special case is reported | Note 4 | 0, 1 |
 
 Notes:
 
@@ -2766,8 +2769,9 @@ in one draft pull request (SEP 0, the process document), each with targeted chec
 locally, a report in Part II and the full gate on CI.
 
 The phases name their tests by group words, which are quoted below. The identifiers are
-a reading of those words, and the list at the end of this section says which assignments
-are to be confirmed.
+a reading of those words. The list at the end of this section gives, from Part II, the
+phases that built each test that the words did not settle, and the column "Phase" of §7
+gives them for every test.
 
 **Phase 0 — Mathematical qualification.** Everything here is qualifiable without a crystal
 route. Phase 0 has been implemented; its report is Part II.
@@ -2805,7 +2809,8 @@ route. Phase 0 has been implemented; its report is Part II.
 - *Tests:* "the tensor, mode, identity, mask, walk-off, SHG, SFG, focused-SHG, depletion,
   OPA, cascading, mixed-process, energy, gauge, geometry, round-trip, frame and statistics
   rows of §7". In the order of §7 these are read as V-A1 to V-A4, V-M1, V-M5, V-M6, V-L1,
-  V-L3, V-L4, V-N1 to V-N7, V-E1, V-E5, V-E6, V-G1, V-G4 and V-G5. V-N9 (longitudinal
+  V-L3, V-L4, V-N1 to V-N7, V-E1, V-E5, V-E6, V-G1, V-G4 and V-G5; as built, V-A2 to V-A4
+  are Phase 0's alone (item 2 of the list below). V-N9 (longitudinal
   feedback) is added, because §4.6 has Phase 1 compare the route with the Phase 0 bound.
   V-E2 and V-E3 are added, because they are the only tests of `absorbed_energy` (§6.6).
   This was decided on 2026-12-11 by Chris Brahms, the contributor revising this SEP,
@@ -2846,27 +2851,31 @@ route. Phase 0 has been implemented; its report is Part II.
   updates.
 - *Closes:* open questions are moved to issues, and the status becomes Final.
 
-**Tests whose phase is to be confirmed.** The proposal does not yet settle the following.
+**The phases that built the tests the group words did not settle.** Taken from Part II
+(the reports of Phases 0 and 1, and their record of which part validated each row).
 
-1. *No phase.* Eight tests match no group word: V-A5, V-M2, V-M3, V-M4, V-L2, V-N8, V-E4
-   and V-G3. V-M2, V-M4 and the first part of V-M3 run on the physics module
-   and may fall under Phase 0's "with their tests". A plural group word of Phase 1 could
-   cover V-M2 ("mode") and V-N8 ("SFG"). V-E2 and V-E3, formerly in this list, are
-   adopted in Phase 1 (2026-12-11, above).
-2. *A reading of a group word* (asterisk in §7). V-A1 to V-A4 are read as the "tensor"
-   rows of Phase 1 and the tests of "tensor handling" in Phase 0. V-G2 and V-G6 are read
-   as Phase 0 only. V-N9 is placed in Phase 1 from §4.6, not from a group word. V-K4 is
-   read as a Kerr row of Phase 2, though "cascading" in Phase 1 could cover it.
-3. *More than one phase.* V-A1 to V-A4, V-M1, V-M5 and V-G1 are named in Phases 0 and 1;
-   V-M6 in Phases 0, 1 and 2; V-E5 in Phases 1 and 2; and V-K2 in Phases 0 and 2. The
-   proposal does not say whether such a test runs more than once or which phase owns it,
-   except for three. Phase 0 owns V-K2's identities; Phase 2 owns V-K2 in a run, on field
-   grids in its first part and on envelope grids in its second. V-E5 and V-M6 without
-   the Kerr term are Phase 1's (V-M6 also Phase 0's), and with it Phase 2's, in its
-   first part.
-4. *Order.* V-G1 and V-G2 are in Phase 0 but read saved files or laboratory output, which
-   Phase 1 builds. The phase-matching helper is built in Phase 0 and listed again in
-   Phase 1.
+1. *No group word.* Eight tests match no group word. Phase 0 built V-M2 (its physics
+   part; an end-to-end form would compare the same matrices). Phase 0 built V-M3's
+   physics set-up and Phase 1 its end-to-end set-up. Phase 0 built V-M4 and Phase 1
+   revised it. Phase 0 built V-G3 on the physics module and Phase 1 through the public
+   constructor. Phase 1 built V-A5, V-L2, V-N8 and V-E4 (V-E4 at translation and through
+   `Simulation.from_crystal`). V-E2 and V-E3 are adopted in Phase 1 (2026-12-11, above).
+2. *A reading of a group word.* Phase 0 built V-A2 to V-A4 on the physics module, and
+   no route form of them was built; V-A1 was built in Phase 0 and run end to end in
+   Phase 1. V-G2 and V-G6 were built in Phase 0, V-G2's output part and V-G6's revision
+   in Phase 1. V-N9 compares a Phase 1 run with the Phase 0 slab reference. V-K4 was
+   built in Phase 2, in its first part.
+3. *More than one phase.* A test named in more than one phase was built in parts, each
+   phase building the part it names: V-A1, V-M1, V-M5 and V-G1 in Phases 0 and 1; V-M6 in
+   Phases 0, 1 and 2; V-E5 in Phases 1 and 2; and V-K2 in Phases 0 and 2. Phase 0 owns
+   V-K2's identities; Phase 2 owns V-K2 in a run, on field grids in its first part and
+   on envelope grids in its second. V-E5 and V-M6 without the Kerr term are Phase 1's
+   (V-M6 also Phase 0's), and with it Phase 2's, in its first part.
+4. *Order.* V-G1 and V-G2 were built on the physics module in Phase 0, and their parts
+   that read saved files or laboratory output in Phase 1, which built those. The
+   phase-matching helper was built in Phase 0 and extended in Phase 1.
+5. *Phase 3.* V-P2 was built in Phase 3, on native's CPU build and on one CUDA device
+   (§6.9, §7 note 2).
 
 ### 12. Open questions
 
