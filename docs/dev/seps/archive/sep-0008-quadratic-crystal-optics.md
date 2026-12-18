@@ -16,7 +16,7 @@
 | **Supersedes** | — |
 | **Superseded-by** | — |
 | **Implementation** | Chris Brahms with Opus 5.5 and Fable 5.2 (AI), on `feature/sep-0008-quadratic-crystal-optics`, pull request [#1014](https://github.com/LupoLab/solprop/pull/1014); complete 2026-12-18. Phases 0 to 2, the five parts of Phase 3 (native on field grids: the stage, the absorbers, the statistics with the monitor and the account, the remaining statistics with the default run and the memory check, and the low-storage march, the weighted controller, a resumed start and the CUDA device build, qualified on one NVIDIA A40; a HIP build is compile-checked only and refuses the route) and Phase 4 (closure: the gallery worked example, the Luna differences and the remaining manual updates, the memory check's remaining terms, the timings Phase 3 left for an exclusive node, and the open questions moved to issues) are reported in Part II. Native runs field grids only; an envelope grid on native is [#1053](https://github.com/LupoLab/solprop/issues/1053). Left over: the issues named in the Phase 4 report's *Limitations*, *Open questions* and *Handoff* |
-| **Manual pages** | [χ⁽²⁾ crystals](../../../guide/free-space/crystals.md), the page this SEP produced, with the tutorial `plot_13_crystal_shg` (type I SHG with walk-off) and the gallery example `plot_00_noncollinear_opa` (a noncollinear parametric amplifier); the route's parts of [Free-space propagation](../../../guide/free-space/index.md), [Cartesian free-space propagation](../../../guide/free-space/cartesian.md), [Grids and Fourier conventions](../../../guide/setup/grids.md), [Polarisation and azimuthal modes](../../../guide/setup/polarisation.md), [Materials](../../../guide/media/materials.md), [Nonlinear responses](../../../guide/media/nonlinear.md), [Choosing a stepper](../../../guide/numerics/choosing-a-stepper.md), [Choosing a backend](../../../guide/performance/backends.md), [Output](../../../guide/results/output.md#a-crystal-runs-record), [Plane statistics](../../../guide/results/statistics.md), [Statistics catalogue](../../../guide/results/statistics-catalogue.md#the-crystal-route), [Provenance](../../../guide/results/provenance.md), [Resuming](../../../guide/results/resuming.md), [Interactive use](../../../guide/workflows/interactive.md) and [Differences from Luna](../../../guide/workflows/luna.md); developer pages [Architecture](../../architecture.md), [Kernel contract](../../kernel-contract.md), [Conventions](../../conventions.md), [Backends](../../backends.md) and [Benchmarks](../../benchmarks.md) |
+| **Manual pages** | [χ⁽²⁾ crystals](../../../guide/free-space/crystals.md), the page this SEP produced, with the tutorial `plot_13_crystal_shg` (type I SHG with walk-off) and the gallery example `plot_00_noncollinear_opa` (a noncollinear parametric amplifier); the route's parts of [Free-space propagation](../../../guide/free-space/index.md), [Cartesian free-space propagation](../../../guide/free-space/cartesian.md), [Grids and Fourier conventions](../../../guide/setup/grids.md), [Polarisation and azimuthal modes](../../../guide/setup/polarisation.md), [Materials](../../../guide/media/materials.md), [Nonlinear responses](../../../guide/media/nonlinear.md), [Choosing a stepper](../../../guide/numerics/choosing-a-stepper.md), [Choosing a backend](../../../guide/performance/backends.md), [Output](../../../guide/results/output.md#a-crystal-runs-record), [Plane statistics](../../../guide/results/statistics.md), [Statistics catalogue](../../../guide/results/statistics-catalogue.md#the-crystal-route), [Provenance](../../../guide/results/provenance.md), [Resuming](../../../guide/results/resuming.md), [Interactive use](../../../guide/workflows/interactive.md) and [Differences from Luna](../../../guide/workflows/luna.md); developer pages [Architecture](../../architecture.md), [Kernel contract](../../kernel-contract.md), [Conventions](../../conventions.md), [Backends](../../backends.md), [Benchmarks](../../benchmarks.md) and [Benchmarking](../../benchmarking.md#sep-8s-crystal-cases) |
 
 ## Part I — Proposal
 
@@ -15415,15 +15415,16 @@ No decision of this phase is of the architectural weight that needs an ADR.
 - *2026-12-18, with the commit that sets Final.* **CI on 364fd9fd**, the last commit
   before it, whose code is 677c75e6's (the commits between change this file alone); the
   commit that sets Final changes documents and release notes only. Read with
-  `gh pr checks 1014` at 15:28 UTC: 63 checks passed, 3 were skipped by their workflows'
-  conditions (`cpu-floor`, `docs-tests`, `qualify-published`), 1 failed and 1 was
-  pending.
+  `gh pr checks 1014` at 15:28 UTC and once more after the last lane finished at
+  15:37 UTC: every lane passed except `growth`; 64 checks passed, 3 were skipped by
+  their workflows' conditions (`cpu-floor`, `docs-tests`, `qualify-published`) and 1
+  failed.
   - Passed: the build of the wheels on the five platforms (linux-aarch64, linux-x86_64,
     macos-arm64, windows-amd64, windows-arm64) and the native wheels on four; `static`;
     the three native quality jobs (lint and tests, sanitizers, clang-tidy); the three
     device compilations (CUDA 12.8 for Ampere and Hopper, HIP on ROCm 7.2); `no-native`;
     the test lanes on linux-aarch64, linux-x86_64, linux-x86_64-v2, macos-arm64 (whole
-    and in three shards), windows-amd64 (in three shards), windows-amd64-v2 and
+    and in three shards), windows-amd64 (whole and in three shards), windows-amd64-v2 and
     windows-arm64 (whole and in three shards); the three lowest-dependency shards; the
     two slow lanes (macos-arm64, ubuntu-24.04); the six coverage shards, the coverage
     report and Codecov's patch check; `tier-budget`; `docs`; the three front-end lanes;
@@ -15434,8 +15435,8 @@ No decision of this phase is of the architectural weight that needs an ADR.
     with no error; why it was cancelled was not found.
   - Failed: `growth`, the size check, because `src/solprop` grew far past its budget
     (*Cost*); whether that growth is accepted is the maintainers' question (Q80).
-  - Pending when this was written: `test (windows-amd64)`, the whole-platform test lane.
-  - At 677c75e6, one earlier run had one failure, in `test (windows-arm64, 2/3)`:
+  - At 677c75e6, an earlier run had, besides `growth`, one test failure, in
+    `test (windows-arm64, 2/3)`:
     `tests/output/test_callback.py::test_a_reducing_run_keeps_no_more_alive_as_it_goes[numpy_ref]`
     measured 297 482 B against its bound of 294 912 B; the growth was allocated in the
     package's registry of held arrays, `_ownership._HELD`, a weak-value dictionary, when

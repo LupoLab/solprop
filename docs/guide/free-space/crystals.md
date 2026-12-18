@@ -302,7 +302,7 @@ value. The values marked *rule output* are what a rule chosen for these measurem
 gives on these cases, not proposals: SEP 8's Appendix E lists the thresholds without a
 rule, and the rule and its factor of 2 are choices the SEP's record states. The detail
 is in the SEP's
-[measurements](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0008-quadratic-crystal-optics.md#measurements)
+[measurements](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0008-quadratic-crystal-optics.md?plain=1#L7458)
 (its Phase 1 report).
 
 | threshold | what was measured, on what | status |
