@@ -17,6 +17,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from shlex import quote
 from typing import Any
 
 import numpy as np
@@ -565,38 +566,66 @@ def test_a_direct_run_inside_an_allocation_is_cancelled_by_its_signal_alone(
     """A run started directly is no Slurm job, though the helper sits in one."""
     calls = _recording_scancel(tmp_path, monkeypatch)
     monkeypatch.setenv("SLURM_JOB_ID", "4242")  # the allocation, not the run's
-    from solprop.service.record import read_events  # noqa: PLC0415 - only here
+    import fcntl  # noqa: PLC0415 - only on POSIX
 
-    # Long enough (several seconds) to be cancelled well before its end.
-    slow = TINY.replace('length = "5 cm"', 'length = "200 cm"').replace(
-        "n_save = 6", "n_save = 200"
+    # Run the real job with only its numerical march held until cancellation.
+    controlled_job = """\
+import fcntl
+import sys
+
+from solprop._interrupts import handled
+from solprop.service import run
+from solprop.service.job import main
+
+
+def wait_for_cancel(spec, folder, emit, observer, stop):
+    with handled(), (folder.parent / "march-gate").open("r+") as gate:
+        (folder / "march-ready").touch()
+        fcntl.flock(gate, fcntl.LOCK_EX)
+    return "finished", {}
+
+
+run._march = wait_for_cancel
+assert sys.argv[1:3] == ["-m", "solprop.service.job"]
+raise SystemExit(main(sys.argv[3:]))
+"""
+    job_python = tmp_path / "job-python"
+    job_python.write_text(
+        f'#!/bin/sh\nexec {quote(sys.executable)} -c {quote(controlled_job)} "$@"\n',
+        encoding="utf-8",
     )
+    job_python.chmod(0o755)
     workspace = tmp_path / "runs"
+    workspace.mkdir()
     folder = workspace / "r1"
     helper = Agent(io.BytesIO())
-    spec = spec_value(RunSpec("r1", str(folder), recipe=slow))
-    helper.start({"spec": spec, "launcher": "direct"})
+    spec = spec_value(RunSpec("r1", str(folder), recipe=TINY))
 
     def summary() -> dict[str, Any]:
         return helper.list_runs({"workspace": str(workspace)})[0]
 
-    def marching() -> bool:  # a row recorded: SIGTERM now leaves it stopped
-        events = read_events(folder)[0] if (folder / "events.bin").exists() else []
-        return any(event.kind == "row" for event in events)
-
-    deadline = time.monotonic() + WAIT
-    while not marching():
-        assert time.monotonic() < deadline
-        time.sleep(0.05)
-    assert summary()["state"] == "running" and summary()["slurm_job"] is None
-    helper.cancel({"folder": str(folder)})
-    deadline = time.monotonic() + WAIT
-    while summary()["state"] in {"running", "starting"}:
-        assert time.monotonic() < deadline
-        time.sleep(0.05)
-    assert summary()["state"] == "stopped"  # its process had SIGTERM
-    assert not calls.exists()
-    helper.close()
+    # Releasing the lock also lets the child finish if an assertion fails.
+    with (workspace / "march-gate").open("w") as gate:
+        fcntl.flock(gate, fcntl.LOCK_EX)
+        try:
+            helper.start(
+                {"spec": spec, "launcher": "direct", "python": str(job_python)}
+            )
+            ready = folder / "march-ready"
+            deadline = time.monotonic() + WAIT
+            while not ready.exists() or summary()["state"] == "starting":
+                assert time.monotonic() < deadline, "the child's march did not start"
+                time.sleep(0.05)
+            assert summary()["state"] == "running" and summary()["slurm_job"] is None
+            helper.cancel({"folder": str(folder)})
+            deadline = time.monotonic() + WAIT
+            while summary()["state"] in {"running", "starting"}:
+                assert time.monotonic() < deadline, "the child did not stop"
+                time.sleep(0.05)
+            assert summary()["state"] == "stopped"
+            assert not calls.exists()
+        finally:
+            helper.close()
 
 
 @pytest.mark.parametrize("submitted", [True, False])
