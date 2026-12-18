@@ -75,7 +75,7 @@ MonitorSums monitor_sums(const char* label, const ExecutionSpace& execution,
   MonitorSums sums;
 #if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
   launch::parallel_reduce(
-      label, Kokkos::RangePolicy<ExecutionSpace>(execution, 0, count * n_t),
+      label, WideRangePolicy(execution, 0, count * n_t),
       KOKKOS_LAMBDA(const std::size_t item, MonitorSums& update) {
         const auto index = item % n_t;
         const double value = power(item / n_t, index);

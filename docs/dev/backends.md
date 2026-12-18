@@ -1939,7 +1939,22 @@ transposing pack and crop and their temporal transforms. On a device the stage h
 scratch as `(y, x, omega)`, the state's own order, so the transform keeps frequency
 contiguous and the stage's input and fold stream beside the registers. Every other pass
 over the scratch forms its own input in `(omega, y, x)`, and an in-stage absorber keeps
-that order for the stage too. The state crosses the seam once
+that order for the stage too. The rank-3 plans share one work area with the planes'
+plans, of the whole state's size; solprop hands the engine the bytes the device has left
+for it (`transform_work_limit`, issue #991), and where the rank-3 plans need more they
+are not held and the stage takes the chunks' path. Without rank-3 plans the planes'
+batched transforms keep within `plane_work_limit`. cuFFT's work area for the whole
+batch is either a few bytes a plane or the state's own size, by the plane's size and in
+no simple pattern: on an NVIDIA A40 it is small at every size tried up to 480 points a
+side and at 512, 576, 625, 729, 750, 800, 900 and 1024, and a full state at 500, 540,
+600, 640, 648, 720, 768, 864, 896, 960, 1000, 1080, 1152 and 1280; rocFFT needs none.
+Past the limit the plans are made for a slab of the scratch's planes, the largest whole
+division of them that fits, and `transverse_execute` runs them slab by slab. At 768 ×
+768 points and 384 bins on that A40, eight slabs took 3.417 s an interval against
+3.409 s for the whole batch and 2.95 GiB less, and the field after six intervals was
+the same to the last bit; forced on an AMD Instinct MI325X at 256 × 256 points and
+27 648 bins, slabs of an eighth and a sixty-fourth of the planes took 3.92 and 3.90 s
+against 3.88 s. The state crosses the seam once
 at a load and once at an observation, straight between the memory space and the NumPy
 buffer.
 
@@ -2542,6 +2557,10 @@ an estimate.
 ## 8. Memory ledger
 
 Every backend reports `memory_ledger()`: buffer name → bytes, including transform work areas.
+On a device the transverse and rank-3 plans' shared work area is the row `transform_work`,
+and `fft_plan_device_growth` is what the device lost across planning besides it. The
+in-stage absorber's chunk rows (`absorber_spectrum`, `absorber_time`) are held only with
+an in-stage absorber.
 A test asserts which entries are field-sized, that everything is named even when empty, and
 that the total is within the documented budget for the standard cases.
 

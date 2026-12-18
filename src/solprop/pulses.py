@@ -354,8 +354,8 @@ class SpatialPulse(Displayed):
             else np.fft.fft2(profile.reshape(space.n_y, space.n_x)).ravel()
         )
         jones = _unit_jones(self.jones)
-        admittance = flux.whole_admittance()
-        live = admittance != 0
+        # Once per distinct column: a block of columns reads it through the index.
+        admittance = _ColumnRows(*flux.distinct_admittance())
         exponent = None
         if self.propz != 0:
             working_frame = Frame.comoving(grid) if frame is None else frame
@@ -394,7 +394,11 @@ class SpatialPulse(Displayed):
             # zeroes have no admittance and so add nothing to the energy.
             column_norms = np.empty((spectrum.size, grid.n_omega))
             field = _hard_masked(
-                field, live, space.spectral_weights, grid, column_norms=column_norms
+                field,
+                admittance,
+                space.spectral_weights,
+                grid,
+                column_norms=column_norms,
             )
             field = _normalised(
                 member,
@@ -1202,6 +1206,30 @@ class PlanarPulse(SpatialPulse):
 
 
 @dataclass(frozen=True)
+class _ColumnRows:
+    """A per-column array held once per distinct column and read a block at a time.
+
+    Attributes
+    ----------
+    rows : numpy.ndarray
+        The distinct columns' rows, shape ``(n_distinct, n_omega)``.
+    index : numpy.ndarray or None
+        Each column's row in `rows`; ``None`` where `rows` is every column's.
+    """
+
+    rows: Complex[np.ndarray, "n_distinct n_omega"]
+    index: np.ndarray | None
+
+    def __getitem__(self, block: slice | int) -> np.ndarray:
+        """Return the columns of `block`, a new array where they are gathered."""
+        return self.rows[block] if self.index is None else self.rows[self.index[block]]
+
+    def whole(self) -> np.ndarray:
+        """Return every column's row."""
+        return self[slice(None)]
+
+
+@dataclass(frozen=True)
 class _Plane:
     """Column weights and admittance measuring a launch's reference beam.
 
@@ -1209,14 +1237,14 @@ class _Plane:
     ----------
     weights : numpy.ndarray
         Transverse Parseval weight per column.
-    admittance : numpy.ndarray
+    admittance : numpy.ndarray or _ColumnRows
         Dimensionless admittance per column and bin.
     scale : float
         Factor turning weighted ``|X|^2`` sums into joules.
     """
 
     weights: Float[np.ndarray, " n_modes"]
-    admittance: Complex[np.ndarray, "n_modes n_omega"]
+    admittance: Complex[np.ndarray, "n_modes n_omega"] | _ColumnRows
     scale: float
 
 
@@ -1300,7 +1328,7 @@ def _scaling(energy: float | None, peak_power: float | None) -> tuple[float, _Qu
 
 def _hard_masked(
     field: np.ndarray,
-    live: np.ndarray,
+    admittance: _ColumnRows,
     weights: np.ndarray,
     grid: TimeGrid,
     *,
@@ -1313,10 +1341,10 @@ def _hard_masked(
     and an energy-normalised launch requires it unoccupied (SEP 34 section 4.3):
     content beyond the rounding of the beam's field norm there is refused.
 
-    - ``live``: bins with nonzero admittance, ``(n_modes, n_omega)``.
+    - ``admittance``: each column's admittance, ``(n_modes, n_omega)``; a bin is live
+      where it is nonzero.
     """
     band = grid.active_mask & (grid.omega > 0)
-    outside = band[None, :] & ~live
 
     def shares(rows: slice) -> tuple[float, float]:
         """Return a block's norm in the columns that don't propagate, and in all.
@@ -1326,14 +1354,15 @@ def _hard_masked(
         squares = np.sum(np.abs(field[rows]) ** 2, axis=1)
         column_norms[rows] = squares
         norm = weights[rows, None] * squares
-        return float(np.sum(norm[outside[rows]])), float(np.sum(norm[:, band]))
+        outside = band[None, :] & (admittance[rows] == 0)
+        return float(np.sum(norm[outside])), float(np.sum(norm[:, band]))
 
     def mask(rows: slice) -> None:
         """Zero one block's dead bins.
 
         - ``rows``: the block of the first axis.
         """
-        field[rows] *= live[rows, None, :]
+        field[rows] *= (admittance[rows] != 0)[:, None, :]
 
     # Judged against a budget of rounding, so that the blocks' order of summing is free.
     parts = parallel_rows(field.shape[0], field.nbytes, shares)
@@ -1433,10 +1462,9 @@ def _normalising_factor(
     quantity, target = _target(pulse, temporal, grid)
     if quantity == "energy":
         energy_weights = fourier.energy_weights(grid.n_omega, grid.dt, kind=grid.kind)
-        terms = np.empty((beam.shape[0], beam.shape[2]))
 
-        def work(rows: slice) -> None:
-            """Form one block of the flux's terms.
+        def work(rows: slice) -> float:
+            """Return one block's sum of the flux's terms.
 
             - ``rows``: the block of the first axis.
             """
@@ -1445,21 +1473,26 @@ def _normalising_factor(
                 if column_norms is None
                 else column_norms[rows]
             )
-            terms[rows] = (
-                plane.weights[rows, None]
-                * energy_weights
-                * np.real(plane.admittance[rows])
-                * squares
+            return float(
+                np.sum(
+                    plane.weights[rows, None]
+                    * energy_weights
+                    * np.real(plane.admittance[rows])
+                    * squares
+                )
             )
 
-        parallel_rows(beam.shape[0], beam.nbytes, work)
-        # One sum over the whole array, in one order: this factor scales the field.
-        measured = plane.scale * float(np.sum(terms))
+        # This factor scales the field: the blocks are the same whatever the thread
+        # count (`parallel_rows`), and their sums are added exactly.
+        measured = plane.scale * math.fsum(
+            parallel_rows(beam.shape[0], beam.nbytes, work)
+        )
     else:
+        whole = plane.admittance
+        if isinstance(whole, _ColumnRows):
+            whole = whole.whole()
         measured = float(
-            np.max(
-                power_trace(beam, plane.admittance, plane.weights, grid, plane.scale)
-            )
+            np.max(power_trace(beam, whole, plane.weights, grid, plane.scale))
         )
     if not (math.isfinite(measured) and math.isfinite(target)):
         msg = "the launch beam is nonfinite: its temporal pulse or profile overflowed"
@@ -1478,7 +1511,7 @@ def _normalised(  # noqa: PLR0917 - called positionally
     temporal: np.ndarray,
     field: np.ndarray,
     flux: SpatialFlux,
-    admittance: np.ndarray,
+    admittance: _ColumnRows,
     grid: TimeGrid,
     *,
     column_norms: np.ndarray | None = None,
