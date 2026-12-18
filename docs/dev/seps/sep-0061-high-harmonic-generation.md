@@ -338,10 +338,17 @@ state today.
   Nothing is recorded beyond 800 nm, for neon or argon at production accuracy, or for
   the harmonic content of the haCC and argon models: their presets are qualified for
   the current as a whole and a driver whose spectrum lies below the ionisation
-  threshold, and nothing of them is recorded above about 14 eV. A p shell is run as
+  threshold, and no convergence of them is recorded above about 14 eV; the one
+  measurement there, of the correlated helium model, found a dependence on the
+  atomic window (§6.7, P5). A p shell is run as
   one row for each magnetic sublevel and the signals are added with their weights,
   so that complex spectra add. The argon potential is that of [33], for which
-  published calculations give a Cooper minimum near 42 eV [29]. No harmonic spectrum
+  published calculations give a Cooper minimum of the recombination dipole near
+  42 eV [29]. A one-electron argon atom is also wrong in scale below the minimum:
+  a calculation made for the provider's proposal on neon and argon finds the
+  photoionisation cross-section of this potential, and of the other published
+  one-electron potential of argon, between a tenth and a half of optmat's
+  measured cross-section from 25 to 40 eV. No harmonic spectrum
   has been compared with another code's or with experiment.
 - **Ionisation.** The yield of SAE helium is 35 to 41 % below a two-electron
   reference at 800 nm between $4\times10^{14}$ and $1.4\times10^{15}$ W/cm²; the
@@ -365,11 +372,16 @@ For this SEP it has:
   first resonance, in its public interface and manual (version 0.10.0). It is built
   from the discrete lines, the measured photoabsorption continuum and tabulated
   atomic scattering factors [39], constrained to the static polarisability, and it
-  is vectorised: $10^4$ wavelengths take half a second. It is not in optmat's
+  accepts arrays: $10^4$ wavelengths take half a second. It is not in optmat's
   registry of models. Its uncertainty and the intervals in which it is not a model
   are stated in prose and not in the interface; between the first resonance line
   and the ionisation threshold, where its lines have no widths, it is not an
-  absorption model.
+  absorption model. As released it has two defects inside the band
+  ([optmat issue 62](https://github.com/LupoLab/optmat/issues/62)): neon's
+  absorption is zero from its ionisation energy, 21.56 eV, to 21.6 eV, where the
+  measured continuum starts, and helium's has a dip about 4 eV wide near 60 eV,
+  made by interpolating through a measured point that lies in the window of a
+  narrow autoionising resonance.
 - Scattering factors for a few elements and optical constants for a few solids
   (aluminium, silver, gold, copper, silica, silicon), with no model of a thin film,
   of an oxide layer or of a multilayer, and none of the usual filter materials beyond
@@ -443,7 +455,13 @@ a hundred times greater for $M_L=1$ than for $M_L=0$, and its Cooper minimum at
 tunnelling is aligned: the tunnelling formulae favour the orbital along the field
 by the factor $2\kappa^3/F$, ten or more at the fields of interest, so the hole is
 mostly there, which is $M_L=0$. The weights of the sublevels of the ion are
-therefore not statistical and come from the first ionisation step. For $M=0$ at
+therefore not statistical and come from the first ionisation step. Nor are they
+constant: spin–orbit coupling moves the hole, so that the probability of finding
+a hole made along the field still there falls from 1 to 1/9 and returns, with
+the period of the fine-structure splitting, 23.3 fs in Ar⁺ and 42.7 fs in Ne⁺,
+a motion calculated for neon in [62]; its average over a period is 5/9. A pulse
+shorter than the period sees the ion as it was made, and a longer one sees the
+motion. For $M=0$ at
 390 nm, the channels of the ¹D threshold dominate the spectrum, and interference
 between the channels of the three thresholds changes single harmonics by up to two
 orders of magnitude [58]; a one-electron ion has one channel. The calculations
@@ -466,17 +484,23 @@ barrier [60]. Both test a rate model (V42).
 **Polarisabilities at the driver.** Multiconfiguration calculations give 12.06,
 7.18, 5.01, 3.03, 2.46 and 2.21 atomic units at 270 nm for Ar, Ar⁺, Ar²⁺, Ar³⁺,
 Ar⁵⁺ and Ar⁶⁺ [3]. That is one wavelength, without Ar⁴⁺, and one component of the
-tensor where an open-shell ion needs the mean over its sublevels. The cubic
+tensor where an open-shell ion needs the mean over its sublevels; and the value
+for Ar³⁺ lies below the static value of a coupled-cluster calculation, 3.55
+atomic units, which no dispersion below the first line allows (OEP 11). The cubic
 response is better known: its dispersion is calculated for He⁺ and for neon, argon
 and krypton to the sixth stage, and it falls by a factor of about six from Ar to
 Ar⁺ [55]. The authors of [55] note that no optical property of these ions, linear
 or nonlinear, had been measured. How much the linear values matter depends on the
 driver. Against the polarisability $-e^2/m_e\omega^2$ of the electron it set free,
-that of Ar⁺ is 20 % at 270 nm, 13 % at 343 nm, 6 % at 515 nm, 2 % at 800 nm and
-1.4 % at 1030 nm, and that of He⁺ is below 1 % throughout. For the drivers of this
-SEP a model with one resonance frequency, through the static value where one is
-published [56] and the value at 270 nm, is accurate enough, with the missing stage
-interpolated and an uncertainty stated.
+that of Ar⁺ is 21 % at 270 nm, 13 % at 343 nm, 5 % at 515 nm, 2 % at 800 nm and
+1.3 % at 1030 nm, and that of He⁺ is below 1 % throughout. What a propagation
+gains when an atom becomes an ion is the difference from the neutral, which for
+argon is −13 %, −8 %, −3 %, −1.4 % and −0.8 % of the electron's at the same
+wavelengths. For the drivers of this SEP the static value [56] and two sum rules
+are enough: below the first line of an ion they bound its polarisability between
+two curves, which fix that of Ar⁺ to 6 % at 270 nm and to 0.4 % at 1030 nm
+(OEP 11). The values at 270 nm are then a check and not an input, and an ion
+with no published static value, of which Ar⁴⁺ is one, has no model.
 
 **The harmonic band.** No index of an ion has been measured. The photoionisation of
 ions is measured in merged beams; a review of 2006 lists He⁺, Ne⁺, Ne³⁺ and Ne⁴⁺
@@ -1155,9 +1179,11 @@ amplitude for an electron that returns along the axis of polarisation with
 momentum $k_\omega$ to recombine into the ground state. The state is the
 scattering state with outgoing-wave boundary conditions, which is a plane wave of
 that momentum before it meets the ion [29]. The amplitude equals the
-photoionisation amplitude for emission in the opposite direction: it has the
-modulus of the photoionisation amplitude into the incoming-wave state and
-scattering phases of the opposite sign, and with them the opposite group delay. It
+photoionisation amplitude for emission in the opposite direction and, by parity,
+that for emission in the same direction up to a sign, $-1$ for an s shell and $+1$
+for a p shell: it has the same modulus, the same scattering phases and the same
+group delay as the photoionisation amplitude. Only the complex conjugate of that
+amplitude, which some papers print, has the phases and the delay reversed. It
 is normalised per unit momentum like the plane wave it replaces, and is for the
 magnetic sublevel $m=0$ of a p shell.
 $D_\mathrm{pw}(\omega)=\langle0|x|k_\omega\hat z\rangle=+i\,\hat d(k_\omega)$ is
@@ -1171,9 +1197,10 @@ model's, whichever step of the model carries it. The constant phase of $Q$ diffe
 between an s shell and a p shell and matters only where species or charge states
 add coherently. An angle-integrated cross-section does not
 fix that amplitude where two partial waves contribute, as they do for neon and
-argon, so optmat supplies it from the radial dipoles and phase shifts of each
-partial wave, tied to the measured partial cross-section and asymmetry parameter
-(§6.6, O5). For helium one partial wave contributes and the
+argon, so optmat supplies it with the modulus fixed by the measured partial
+cross-section and asymmetry parameter together and the phase of a one-electron
+calculation in a stated potential (§6.6, O5). For helium one partial wave
+contributes and the
 cross-section fixes the modulus exactly. The phase includes the Coulomb phase of
 the ion's charge, which is what makes the sum over charge states coherent. With the
 model's own dipole in place of the table $Q$ is one identically (V36).
@@ -1425,7 +1452,8 @@ the driver gains the linear polarisation of the missing bound electrons,
 $\varepsilon_0N_\mathrm{at}\sum_Zp_Z(t)\,[\alpha_Z-\alpha_0]\,E$, with $\alpha_Z$ the
 polarisability of each ion from optmat (O4). The second term is small beside the
 plasma term for helium in the near infrared, 0.4 % at 800 nm, and is not for argon
-with an ultraviolet driver, about a fifth at 343 nm. In a TDSE-driven run both
+with an ultraviolet driver, 8 % of it at 343 nm and 13 % at 270 nm, with the
+sign of the plasma term. In a TDSE-driven run both
 effects are in the atom's current and the policy has no meaning.
 
 The populations feed the SFA source (§4.5) and the medium of the harmonic band
@@ -1797,7 +1825,10 @@ the controls, the ratio of field strengths of §4.1, and the anchors.
 For the path to the detector:
 
 - `hhg.GasPath(gas, *, column=None, pressure=None, length=None)` and
-  `hhg.Filter(material, thickness, *, oxide=None)` are transport elements;
+  `hhg.Filter(material, thickness, *, oxide)` are transport elements, with the
+  thickness of the oxide on each face a required statement, zero included,
+  because the transmission of an aluminium foil depends on it and optmat gives
+  no default;
 - `hhg.photon_number(plane, *, wavelength_limits, acceptance=None)`,
   `hhg.photon_flux(plane, *, repetition_rate, wavelength, bandwidth)`,
   `hhg.conversion_efficiency(plane, launched_energy, ...)` and
@@ -1820,7 +1851,7 @@ propagation.
 |---|---|
 | `hhg_params(gas, pressure, *, wavelength, intensity, fwhm, harmonic_wavelength, ...)` | One record: ponderomotive energy, Keldysh parameter, cut-off, barrier-suppression intensity, ionised fraction at the peak and after the pulse, critical ionisation, refractivities, absorption cross-section and length, each term of (9), coherence length, dipole-phase coefficients, and the orders that fall in each band and between them (§4.1) |
 | `xuv_index`, `absorption_length`, `gas_transmission` | The complex index, $L_\mathrm{abs}$ and the transmission of a column or of a `ZProfile` |
-| `filter_transmission(material, thickness, wavelength, *, oxide=None)` | The transmission of a foil (phase 2, with optmat's thin films) |
+| `filter_transmission(material, thickness, wavelength, *, oxide)` | The transmission of a foil (phase 2, with optmat's thin films) |
 | `critical_ionisation`, `critical_intensity` | (10), and the peak intensity at which a pulse of given duration reaches it [47] |
 | `phase_mismatch`, `coherence_length` | (9), term by term, on the axis of a focus or in a capillary mode |
 | `phase_matching_pressure(radius, gas, *, wavelength, harmonic_wavelength, ionisation)` | The capillary pressure at which (9) vanishes [41]; no number at or above the critical ionisation |
@@ -1977,7 +2008,8 @@ An SFA run at 1.8 µm therefore remains a workstation calculation. For the TDSE 
 number of angular momenta grows with the peak vector potential, the provider has no
 recorded convergence beyond 800 nm, and that its absorbing boundary keeps the
 radial box fixed as the quiver radius grows is recorded for one case only, a
-boundary at 0.54 of the quiver radius. The phases therefore
+boundary at 0.54 of the quiver radius, on a basis that was not converged. The
+phases therefore
 qualify 400 to 1030 nm and leave 1.5 µm and beyond to the provider's qualification
 (§6.7, P4), after which nothing in solprop changes.
 
@@ -1995,12 +2027,18 @@ rate formula of its own.
   exists and is public (§3.5). What is asked is its entry in the registry of
   models, as a refractivity per atom, with its uncertainty, the positions of the
   first resonance and the threshold, and the intervals in which it is not a model,
-  all in the interface and not in prose. Phase 1 is built on the index as released
-  and is not Final until this is.
+  all in the interface and not in prose, and with the two defects of §3.5
+  corrected. Phase 1 is built on the index as released, states those two
+  intervals with its results, and is not Final until this is.
 - **O2. Thin films:** the optical constants of the usual filter materials
   (aluminium with its oxide, zirconium, tin, indium, titanium, silicon, silicon
   nitride, beryllium, carbon and polymers), the transmission of a film with surface
   layers, and the reflectance of a mirror at grazing incidence. Needed by phase 2.
+  OEP 10 delivers the optics of a stack with sharp interfaces first, on the
+  materials optmat holds, with the sensitivity of the result to each thickness
+  and index and an uncertainty where every input has one. Each further material
+  waits for a named source of its optical constants, and roughness for its
+  primary sources. The oxide of an aluminium foil has no default there.
 - **O3. Higher ionisation stages,** graded as §3.7 finds the data: the ionisation
   energies of helium, neon and argon to the sixth stage, with the terms of the
   residual ion; the rate of He⁺ from hydrogen's by scaling; the rates of Ne⁺ and
@@ -2009,25 +2047,37 @@ rate formula of its own.
   stated uncertainty, compared with the measured yields of [59] and [60]. The
   alignment of an ion is an input of its rate: by angular momentum alone, the
   electron left along the field in a newly made Ne⁺ or Ar⁺ cannot leave the next
-  ion in its ground term (OEP 11). Needed by phase 4.
+  ion in its ground term [63], and the alignment moves with the spin–orbit period
+  (§3.7). OEP 11 takes it as a constant or as a function of the time since the
+  ion was made, and by its own leading-order estimate, which no calculation in
+  hand validates, Ar⁺ ionises at 0.2 to 0.4 of the statistical rate as made and
+  at about three quarters of it averaged over a period. The rates of the stages
+  after the second are untested there and are asked for by name. Needed by
+  phase 4.
 - **O4. The optics of ions,** in the same three grades. He⁺ exactly, at the driver
   and in the harmonic band, with its lines. Ne⁺ and Ar⁺: the polarisability at the
-  driver from a model with one resonance through the published static [56] and
-  ultraviolet [3] values, the cubic response of [55], and a calculated
-  photoabsorption in the harmonic band with the lines or the intervals excluded
-  around them. The higher ions of argon: the same model from the values at 270 nm,
-  the missing stage interpolated, an uncertainty on each, and an absorption from an
-  atomic-structure calculation that optmat names. Needed by phase 4.
+  driver from the published static value [56] and the band of §3.7, with the
+  ultraviolet values of [3] as a check, the cubic response of [55], and a
+  calculated photoabsorption in the harmonic band with the lines or the intervals
+  excluded around them. The higher ions: the same band where a static value is
+  published (Ar²⁺, Ar³⁺ and three ions of neon), an uncertainty on each, and no
+  model otherwise. No calculation of the higher ions' absorption in the harmonic
+  band has been named, and OEP 11 does not deliver it: a run with those ions as
+  absorbers of the band says so. Needed by phase 4.
 - **O5. Recombination amplitudes:** for the valence shell of helium, neon, argon,
-  krypton and xenon, the radial dipole and the phase shift of each partial wave
-  against photon energy, in a stated normalisation and phase convention, from which
-  the amplitude along the axis of §4.5 follows, for either boundary condition of
-  the continuum state; the plane-wave amplitude of the model in the same convention;
-  and the whole tied to measured partial cross-sections and asymmetry parameters.
-  Whether the asymmetry parameter is an input of the table or a check held out of
-  it is decided in OEP 12, which recommends the first because the minimum of a
-  one-electron amplitude of argon moves by 10 eV with the potential. Needed by
-  phase 3; without it the SFA source runs with a setting the user names.
+  krypton and xenon, the amplitude along the axis of §4.5 against photon energy,
+  for the outgoing-wave state, in a stated normalisation and phase convention,
+  with the plane-wave amplitude of the model in the same convention. OEP 12 fixes
+  the modulus by the measured partial cross-section and asymmetry parameter,
+  through an identity that needs no inversion, because the minimum of a
+  one-electron amplitude of argon moves by about 10 eV with the potential. It
+  takes the phase from a one-electron calculation in a stated potential and
+  states the two uncertainties apart. With the data in hand that table exists for
+  helium from 24.6 to 60.2 eV. For neon and argon it waits for measured partial
+  cross-sections and asymmetry parameters above the s thresholds; until then
+  their amplitude is the calculated one, a comparison that the user must name.
+  Needed by phase 3; without it the SFA source runs with a setting the user
+  names.
 
 #### 6.7 What this SEP needs from the atomic provider
 
@@ -2036,7 +2086,7 @@ process and in step with the phases: REP 7 for P1, P2 and P8, the harmonic outpu
 of the response plan; REP 8 for P5; REP 9 for P3; REP 10 for P4 and P6; and REP 11
 for P7. This SEP is accepted when the first
 optmat proposal and the first provider proposal are drafted and numbered. Neither
-has to be accepted first, and each phase waits only for what it names (§9).
+has to be accepted first, and each phase waits only for what it names (§11).
 
 - **P1. A qualified harmonic output of the response plan** for SAE helium: the total
   acceleration of each row on the returned lattice. That is the observable, and
@@ -2057,15 +2107,27 @@ has to be accepted first, and each phase waits only for what it names (§9).
   stated, or the argon configuration-interaction model qualified in the harmonic
   band, including the Cooper minimum, which the provider's argon potential is
   expected to misplace (§3.4): the proposal measures it, adds a second potential,
-  and decides the argon source by a stated comparison. Needed for those gases in
-  phases 5 to 7.
-- **P4. Wavelengths beyond 1030 nm,** to 1.8 µm first. Needed by §6.5 only.
+  and decides the argon source by a stated comparison with single-atom
+  calculations in the same potential and with harmonic spectra measured at
+  comparable wavelengths. A preset of a one-electron argon atom states the ratio
+  of its cross-section to the measured one (§3.4), which is a model error that
+  no convergence record bounds: such a result is `si` with that term listed.
+  Needed for those gases in phases 5 to 7.
+- **P4. Wavelengths beyond 1030 nm,** to 1.8 µm first, for helium. Neon and argon
+  beyond 1030 nm are in no proposal yet. Needed by §6.5 only.
 - **P5. The harmonic content of the correlated helium model,** whose ionisation is
   right to a few per cent where the SAE atom's is not. The model returns a closed
-  total current, of which nothing is recorded above the threshold. What is asked is
-  that record, and an acceleration that is the rate of the model's own velocity:
-  the force of the nucleus evaluated on the model's state is not that rate when
-  ionic states are frozen. Needed for a
+  total current. Above the threshold it has no convergence record, and the one
+  measurement the provider holds there, on a 25 fs pulse, found a result that
+  depended on the atomic window, by more the shorter the emitted wavelength.
+  What is asked is that record, a diagnosis
+  of that result, and an acceleration that is the rate of the model's own closed
+  current. How far the force of the nucleus evaluated on the model's state
+  differs from that rate in the harmonic band, with ionic states frozen, is not
+  known and is to be measured. The provider can bound the error of the model
+  itself near 400 nm only, against its two-electron solver; elsewhere a preset
+  carries converged numerics and the spread between one and five ionic states,
+  and the result is `si`. Needed for a
   qualified result in helium, which the SAE atom does not carry (§4.12); it is
   next in priority after P1.
 - **P6. Ionic targets.** He⁺ first: it is the provider's hydrogen under the scaling
@@ -2074,16 +2136,29 @@ has to be accepted first, and each phase waits only for what it names (§9).
   drivers longer than about 260 nm it is the problem of P4. Then Ne⁺ and Ar⁺ in the one-electron potentials of [33], with
   the weights of the sublevels as an input and a comparison with the published
   many-electron spectra of Ar⁺ [57], [58]. Ions of higher charge are not asked for.
+  The proposal admits Ar⁺ only if the one-photon cross-section of its potential
+  has its minimum within 5 eV of the many-electron 55 eV [57]; its own calculation
+  puts the minimum near 40 eV, so a refusal is the expected outcome, and Ne⁺ stays
+  at research status either way. The provider returns one row for each sublevel
+  and combining them is the consumer's model (§3.7). Whether a row started at the
+  birth of an ion is free of the transient of a sudden start is measured there
+  before any preset: removing the first-order response does not remove it.
   Needed by phase 9.
 - **P7. The first-order response above the ionisation threshold,** and rows
   driven by a field with content in the harmonic band. The provider's first
   perturbative order is exact for its discrete propagation at any frequency, and
   a plan accepts any field; neither is qualified above the threshold. A field on
   the band's lattice cannot be handed to the present plan, which forms the vector
-  potential from cubics through the samples and is wrong by more than half of a
-  component at three samples a period. What is asked is the qualification and a
-  band-limited route for the field. Needed by phase 10 and by the single-atom
-  measurement V41.
+  potential from cubics through the samples: at three samples a period the
+  driving component is low by 0.24. What is asked is the qualification, and a
+  field supplied on a lattice finer than the returned one by a whole-number
+  stride (48 samples a period leave $4.5\times10^{-6}$), with a record for each
+  row of how well that lattice resolved the field. solprop refines its band to
+  that lattice with its own transform, which is exact for a band-limited field.
+  The provider's proposal qualifies hydrogen and one-electron helium; neon,
+  argon and the correlated helium model follow as conditional last phases of
+  the proposals that own those models. Needed by phase 10 and by the
+  single-atom measurement V41.
 - **P8. A population against time:** for each row the norm inside a stated radius
   on the returned lattice, with its definition and its recorded sensitivity to
   the radius, and the ionised norm at the end of the window. The response returns
@@ -2134,11 +2209,11 @@ current, which runs everywhere.
 | V9 | Cut-off and dipole phase | The cut-off law of [11]; $\alpha_q$ for the short path, the long path and the cut-off against [48], [49], [14] | 5 % of the published values |
 | V10 | Depletion; two charge states that emit | The amplitude factor of §4.5 against a direct solution of the rate equations; the yield of a depleted source against the product of amplitudes; the share of each charge state by bin, and the mark on the bins where an open-shell ion passes a tenth | Rounding |
 | V11 | SFA, both forms, against the TDSE for helium, 343 to 1030 nm, $10^{14}$ to $10^{15}$ W/cm² | Power in bands of the plateau and cut-off; emission time against photon energy; the scaling with wavelength [1], [35]; each correction switched alone, the others fixed | Recorded, not asserted: this table is the stated range of the SFA source. It decides Q5 by the rule stated there |
-| V12 | Recombination | The Cooper minimum of argon in the corrected spectrum against optmat's cross-section, whose minimum is the measured one near 50 eV. The one-electron amplitudes of [28], with their minimum at 44 eV in the length form and at 86 eV in the acceleration form, are a comparison and not the reference | Position within the data's resolution |
+| V12 | Recombination | The Cooper minimum of argon in the corrected spectrum against the minimum of the amplitude that made it, in the same spectral density (the same dipole puts its minimum 2.6 eV apart in two normalisations), and against optmat's total cross-section, whose minimum is at 50.0 eV and includes the 3s shell. The one-electron amplitudes of [28], with their minimum at 44 eV in the length form and at 86 eV in the acceleration form, are a comparison and not the reference | Position within the data's resolution |
 | V13 | The TDSE source | Change of the source between the provider's presets; the complex source in the band on the returned lattice against a lattice of half the spacing; a tone at 0.9 of the upper edge of the band, through the acceleration and through a current made by quadrature on the returned lattice | The provider's record (P1); `lattice_tolerance`; the tone exact through the acceleration, and through the current reduced by the factor of §4.3, which the comparison at half the spacing must report |
 | V34 | The quadrature of (7) on a known integrand: $\mathcal E=1$, $I_p=\tfrac12$, $A=-t$, $d=k/(1+k^2)^3$ on $0\le\tau\le1$, for which the integrand is $\sqrt\tau\cos(\pi/4+\tau/2+\tau^3/24)/(1+\tau^2/4)^6$; a constant added to $A$ | The integral, 0.197107729590391, on 64, 128 and 256 panels; the invariance | Order two observed between each pair of lattices, with errors near $6.0\times10^{-6}$, $1.5\times10^{-6}$ and $3.7\times10^{-7}$; a rule that corrects a fixed number of panels has order 3/2 and must fail; rounding for the invariance at constants up to $10^3$ atomic units |
 | V35 | The return form (13) | With the integral over the time of birth done by quadrature in place of $f$, against (7) as complex spectra in bands, as the Keldysh parameter falls; the same with the static rate of the model itself; the dipole against $\sqrt w$ with the depletion held fixed (a doubled rate gives $\sqrt2$); the acceleration form against a sum of the force element over the classical returns of a monochromatic field, written independently, as a complex spectrum; hydrogen in the one-cycle pulse of [26], of amplitude 0.18 and frequency 0.057 atomic units, with the acceleration form, the static rate that paper used, supplied as a table, and every return of the cycle, against the TDSE; a field zero on a sample and between two | The phase, within the asymptotic error and falling with it; the asymptotic order; rounding; rounding; a factor of two in the plateau, the agreement [26] reports; convergence with the lattice |
-| V36 | The recombination factor | $Q=1$ for the model's own dipole; a table with a known complex phase; the bins at and beside the threshold margin; both sides of a minimum; the asymmetry parameter of neon and argon from optmat's partial waves | Rounding; the data's uncertainty |
+| V36 | The recombination factor | $Q=1$ for the model's own dipole; a table with a known complex phase; the bins at and beside the threshold margin; both sides of a minimum; the calculated table's asymmetry parameter for neon and argon against the measured one, which is a test of the calculation and not of a table whose modulus was fixed by that measurement | Rounding; the data's uncertainty |
 
 #### 7.3 The chain
 
@@ -2367,8 +2442,11 @@ every phase that adds a reader.
 4. **Multiple ionisation and ions** in the rate-based driver and the SFA source,
    the depletion policy and the time-dependent medium (O3, O4). The rates above
    Ne⁺ and Ar⁺ are uncalibrated (§3.7), and a result that depends on one says so in
-   its budget. Verifies V6, V33, V42 and V26 with the populations of the rate
-   equations.
+   its budget. The alignment of the hole enters the rate of the second stage as
+   optmat's declared input; the default is its average over the spin–orbit
+   period, and a run whose pulse is shorter than that period reports how far the
+   populations move between the ion as made and the average. Verifies V6, V33,
+   V42 and V26 with the populations of the rate equations.
 5. **The one-way TDSE source and anchoring** (P1, P2). Verifies V7 (TDSE), V11,
    V13, V15 (TDSE), V24 on the provider's currents and the rest of V35. Decides
    Q5 and Q7. First results in SI units, for helium, with the claim `si`.
@@ -2400,7 +2478,8 @@ every phase that adds a reader.
     5 and is what the claim `qualified` waits for. An atom is driven by a recorded
     waveform of the driver with and without a weak probe in the harmonic band, at
     two amplitudes and both signs. The part of the change of its current that is
-    odd in the probe and linear in its amplitude is the dressed linear response;
+    odd in the probe and linear in its amplitude is the dressed linear response,
+    formed from the total acceleration on the returned lattice (§4.3);
     the even part is the second order; and the change of its current in the driver
     band, per unit of probe, is the action of a harmonic field on the driver's
     source. A probe at an order between the bands gives the sensitivity of §4.1
@@ -2452,7 +2531,7 @@ phase 8 depends only on phase 3.
 ### 12. Open questions
 
 - **Q1 (decided, 2026-12-18).** Phase 1 starts on optmat's harmonic-band index as
-  released, which is public and vectorised (§3.5), and is Final when O1 is
+  released, which is public and accepts arrays (§3.5), and is Final when O1 is
   released. The uncertainty of the index is carried into a result as an entry of
   its own in the budget and is not combined with the others.
 - **Q2 (phase 2).** The default radius and node count of the band's radial grid, and
@@ -2475,7 +2554,9 @@ phase 8 depends only on phase 3.
   parameter is of order one and [26] makes no claim, is part of the answer.
 - **Q6 (decided, 2026-12-18).** The correlated helium model carries the first
   qualified result, through P5. A result from the SAE atom is reported in SI units
-  with its ionisation bias stated and stays `si` (§4.12).
+  with its ionisation bias stated and stays `si` (§4.12). As the provider's
+  proposal now stands, that first qualified result is near 400 nm only, where the
+  model itself can be compared with a two-electron solution (P5).
 - **Q7 (phase 5).** Whether applying the anchoring factor is admitted at all, or the
   factor is a report only.
 - **Q8 (phase 7).** The cubic term outside the active set for a response whose
@@ -2666,6 +2747,10 @@ copy is a preprint.
 61. Kjeldsen, "Photoionization cross sections of atomic ions from merged-beam
     experiments," *J. Phys. B: At. Mol. Opt. Phys.* **39**, R325 (2006).
     doi:10.1088/0953-4075/39/21/r01
+62. Rohringer and Santra, "Multichannel coherence in strong-field ionization,"
+    *Phys. Rev. A* **79**, 053402 (2009). doi:10.1103/physreva.79.053402
+63. Brown and van der Hart, "Enhanced harmonic generation from Ar⁺ aligned with
+    M=1," *Phys. Rev. A* **88**, 033419 (2013). doi:10.1103/physreva.88.033419
 
 ## Part II — Implementation record
 
@@ -2722,6 +2807,32 @@ copy is a preprint.
   strong-field record, so He⁺ is not only a long-wavelength problem (P6). And the
   provider's argon potential is expected to put the Cooper minimum near 42 eV
   (§3.4, P3).
+- 2026-12-18: The eight companion proposals were each reviewed by a fresh-context
+  instance of the drafting model and revised; their Part III records the
+  findings. This text is corrected where it repeated what those reviews found
+  wrong or where a proposal changed what it delivers.
+  - *Recombination* (§4.5, O5, V12, V36). The photoionisation amplitude has the
+    same scattering phases and group delay as the recombination amplitude, not
+    the opposite ones. The recommended table takes its modulus from the measured
+    cross-section and asymmetry parameter with no inversion, and with the data
+    in hand exists for helium only.
+  - *The gas index and films* (§3.5, O1, O2, §5.4). The released index has two
+    defects in the band, now stated. The oxide thickness of a filter is a
+    required argument. Films come with sharp interfaces first.
+  - *Ions* (§3.7, §4.9, O3, O4, phase 4). The hole of a newly made Ne⁺ or Ar⁺
+    moves with the spin–orbit period [62]; the channel result is that of [63].
+    The polarisability of an ion comes from its static value and two sum rules,
+    not from the values at 270 nm, and Ar⁴⁺ has no model. The bound term of
+    argon beside the plasma term at 343 nm is 8 %, not a fifth.
+  - *The provider* (§3.4, §6.5, §6.7, Q6, phase 10). One-electron argon is low in
+    scale below the Cooper minimum (P3). The correlated helium model has one
+    measurement above the threshold, which depended on the atomic window, and
+    its own error is bounded near 400 nm only (P5, Q6). Ar⁺ is expected to be
+    refused, and a sudden start is not cured by removing the first order (P6).
+    The cubic field rule is low by 0.24 at three samples a period, not by more
+    than half, and the field route is a finer field lattice, not a second
+    interpolant (P7).
+  - References [62] and [63] are added. A cross-reference in §6.7 is corrected.
 
 ### AI review — 2026-12-16
 
