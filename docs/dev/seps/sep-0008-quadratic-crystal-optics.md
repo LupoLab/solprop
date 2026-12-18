@@ -10035,7 +10035,9 @@ the items below are kept as first recorded.
    *Evidence:* choices 11 and 13.
 8. **§6.8, memory.** *Proposed addition:* "On an envelope grid every fine signal of the
    pass is complex: 36 `n_to` reals per node. The construction check adds one node and
-   the carrier." *Evidence:* choice 6; *Findings*, the memory bound.
+   the carrier." *Evidence:* choice 6; *Findings*, the memory bound. (2026-12-18: the
+   check now counts twelve complex signals a node at the planned chunk; *Phase 4
+   report*, *Deviations from the proposal*, 1.)
 9. **§7, V-P1.** *Proposed addition:* "In two forms. The first: a field grid and an
    envelope grid on one window and lattice, the same launch realised on each, fixed
    steps, held to a count of roundings; without the temporal absorber, whose envelope
@@ -10226,7 +10228,9 @@ comparison; the last record says what it leaves out. Outstanding:
   never run on a device, and refuses the route by name;
 - counting in the memory bound the terms it leaves out, and a measurement of the
   host's memory on a device build (the last record's *Corrections after this part was
-  first recorded*);
+  first recorded*) (2026-12-18: the terms were counted in Phase 4; the measurement on a
+  device is [#1042](https://github.com/LupoLab/solprop/issues/1042); *Phase 4 report*,
+  *Corrections to the earlier records*, item 3);
 - the medium test tier, which CI's report shows over its budget at the head (the last
   record's *Corrections after this part was first recorded*, 2026-12-17).
 
@@ -13615,6 +13619,10 @@ the problem's copy of it 32, 273 in all.
 | native CPU build, a seven-stage pair | march 480 (fifteen state volumes), scratch 48, field map 48; one node of buffers and of monitor rows, 24 624 B and 8 192 B at $n_{to}=512$, $n_t=256$ | 849 and 32 816 B | line (7 042 160 B): 14 088 539 B held, 2.00 times; 37 × 42 (170 228 450 B): 244 035 199 B held, 1.43 times |
 | native device build | none on the host | 273 on the host; 576 on the device and the node rows at the run's chunk | not run on a device |
 
+(2026-12-18: the bounds of this table are of the code before Phase 4 counted the
+record's axial wavenumbers, the column mask and the node chunk; *Phase 4 report*,
+*Corrections to the earlier records*, item 3.)
+
 - The reference's figures are the traced peak of a driver run, reset after
   translation, over both absorber schemes and fixed and adaptive schedules. Native's
   are the traced Python bytes and the native ledger's rows at the first saved plane,
@@ -14603,6 +14611,10 @@ translated rows are 273 B per sample, as in the part before.
 | native device, on the host | none | 273 |
 | native device, on the device | the same march, scratch and field map | 576 under a seven-stage pair; 224 under low-storage, 256 with the table; and the node rows at the run's chunk |
 
+(2026-12-18: these bounds are of the code before Phase 4 counted the record's axial
+wavenumbers, the column mask and the node chunk; *Phase 4 report*,
+*Corrections to the earlier records*, item 3.)
+
 - One node of rows is $3((n_{to}/2+1)\,16+8n_{to})+32n_t$ B: 32 816 B at
   $n_{to}=512$, $n_t=256$.
 - On the two test grids the march's rows equal the ledger's to the byte under
@@ -15243,7 +15255,9 @@ changed. The statements of the record that this changes are marked where they st
     case moves between rounds. At that threshold, a ratio below 0.881, neither chunk is
     shown on this node, and the chunk stays the reference's plan. The smaller chunk
     also held 13.6 % less. Whether it is faster on an exclusive node and on other grids
-    is left for an issue, to be filed.
+    is left for an issue, to be filed. (2026-12-18: filed as
+    [#1057](https://github.com/LupoLab/solprop/issues/1057); *Phase 4 report*,
+    *Handoff*.)
   - **The tables' share of held memory** (§11, Q8): the crystal's tables are
     201 572 360 B (192 MiB) at every chunk, 6.8 % of the ledger's total under the
     automatic chunk, 7.9 % at 512 and 5.8 % at 4096.
@@ -15337,14 +15351,15 @@ to check. Section numbers (§) and test identifiers are those of Part I as accep
 1. **§6.8, the envelope term of the memory check.** §6.8 reads: "On an envelope grid every
    fine signal of the pass is complex: 36 $n_{to}$ reals per node. The construction check
    adds one node and the carrier." As built since 6f0ce66e, `numpy_ref`'s bound counts
-   the pass's node buffers at the node chunk the backend will plan, not at one node:
-   twelve signals a node (the three field components, the six products and the three
-   components of the polarisation), $12\,n_{to}$ float64 (96 $n_{to}$ B) on a field grid
-   and $12\,n_{to}$ complex128 (192 $n_{to}$ B) on an envelope grid, with the carrier,
-   $n_{to}$ complex128, once: the signals the pass holds at each node while it
-   contracts (`construction_memory`'s docstring). §6.8's sentence on
-   what the bound counts names the node chunk's buffers for native only; the reference
-   counts them too.
+   the pass's node buffers at the node chunk the backend will plan, not at one node,
+   and counts twelve signals a node (the three field components, the six products and
+   the three components of the polarisation), the signals the pass holds at each node
+   while it contracts (`construction_memory`'s docstring). On an envelope grid that is
+   $12\,n_{to}$ complex values, 24 $n_{to}$ reals (192 $n_{to}$ B) a node, where §6.8's
+   36 $n_{to}$ reals (288 $n_{to}$ B, the Phase 2 envelope record's 18 $n_{to}$ complex
+   values) was the earlier one-node term; the carrier, $n_{to}$ complex128, is counted
+   once. On a field grid the term is new: $12\,n_{to}$ float64, 96 $n_{to}$ B a node,
+   where §6.8 names node buffers for native only.
 2. **§6.8, the fields the output keeps.** Counted apart from the bound, when the run
    starts, as §6.8 says. The refusal for them is made at the run's start only, by a
    decision of Chris Brahms of 2026-12-15: construction, which does not know the output,
@@ -15379,14 +15394,10 @@ No decision of this phase is of the architectural weight that needs an ADR.
 
 #### Verification
 
-- **CI on 677c75e6**, read with `gh pr checks 1014` when this record was written: 25
-  checks passed, among them the static checks, the native quality jobs (lint,
-  sanitizers, clang-tidy), the CUDA device compiles for Ampere and Hopper, the HIP
-  compile (ROCm 7.2) and the wheel builds; 34, among them the test lanes, were still
-  running. The size
-  workflow's growth job failed: "src/solprop grew by 24682 lines (budget 1500, merge
-  base 8de4f838)" (*Cost*). The Read the Docs build of the pull request was cancelled,
-  and was not examined.
+- **CI on 677c75e6** had not finished when this record was written, and no result of
+  it is recorded here; its result at the head is recorded with the commit that sets
+  Final (*Handoff*). The size workflow's growth job fails by design of its budget:
+  "src/solprop grew by 24682 lines (budget 1500, merge base 8de4f838)" (*Cost*).
 - **On the development machine** (arm64 macOS, a CPU build): after the merge,
   `tests/test_seps.py` and the documentation build with no warning; after 677c75e6, the
   route's native tests (`tests/backends/test_native_crystal_*.py`, 894 passed) and the
@@ -15474,8 +15485,9 @@ head. The earlier text stands as written; where it stands, a dated mark points h
      867 B, 515 B and 547 B (a pair; the low-storage march recomputing; tabulating),
      and the node rows; on a device build 289 B against the host's limit, and against
      the device's free memory 578 B, 226 B and 258 B and the node rows at the device's
-     chunk. The tables under the last Phase 3 record's *Measurements* (609, 385, 849,
-     497, 529, 273, 576, 224 and 256 B) are of the code before these commits; the four
+     chunk. The tables under the remaining-statistics record's *Measurements* and the
+     last Phase 3 record's (609, 385, 849, 497, 529, 273, 576, 224 and 256 B, and one
+     node) are of the code before these commits; the four
      verdicts on the A40 are unchanged by arithmetic and were not run again.
    - The fields the output keeps are counted when the run starts (Deviation 2): 32 B
      per sample for each plane a `MemoryOutput` keeps; one plane for a file, a callback
@@ -15497,7 +15509,9 @@ head. The earlier text stands as written; where it stands, a dated mark points h
    remaining-statistics record). Part of the excess can be avoided: the amplitudes at
    the nodes stay referenced while the mask is applied to their transform, so three
    state-sized arrays coexist at the end of the split
-   (`solprop.backends.numpy_ref.workspace`). Not changed, and no issue was opened.
+   (`solprop.backends.numpy_ref.workspace`). Not changed, and no issue was opened: it
+   is part of `numpy_ref`'s gap between bound and peak, which Chris Brahms decided on
+   2026-12-15 to leave (Q50).
 7. **The device ranges after `main`'s 64-bit indices** (677c75e6): compiled for CUDA and
    HIP by CI at 677c75e6; not run on a device.
 
@@ -15559,7 +15573,7 @@ accepted Part I, at the section named.
 | Q16 | Kerr on field grids, 1 | $N>2h$ for the Kerr term | Settled, §4.10 (*Resolution*) |
 | Q17 | Kerr, 2 | The one-half bound; warn or stop on the reading | Settled, §6.7 and §12 Q4: the reading reports, nothing refuses |
 | Q18 | Kerr, 3 | V-K2's form and phase | Settled, §7 (V-K2) and §11 |
-| Q19 | Kerr, 4 | Naming the approximation in the output | Settled as built with the build's decisions, §5.6 |
+| Q19 | Kerr, 4 | Naming the approximation in the output | Settled as built, by the resolution of the decisions taken forward for the build (Part III, 2026-12-18) |
 | Q20 | Kerr, 5 | The index printed on an extraordinary branch | Settled, §4.10: the model's index |
 | Q21 | Kerr, 6 | `chi3 = 0.0` distinct from `None` | Settled, §5.2 |
 | Q22 | Kerr, 7 | The memory check: refuse, skip when unknown; a pool's share | Settled, §5.5 and §6.8; a pool's per-worker share is not counted, as built |
@@ -15577,7 +15591,7 @@ accepted Part I, at the section named.
 | Q34 | Envelope, 2 | "Always evaluates" against the skip when $3l>h$ | Settled, §4.10 |
 | Q35 | Envelope, 3 | The collar's qualification threshold | Settled, §5.5: 0.1 of the window |
 | Q36 | Envelope, 4 | The statistics on envelope grids | Settled, §6.5 |
-| Q37 | Envelope, 5 | Reduced defaults on envelope grids | Settled as built with the build's decisions, §5.5 |
+| Q37 | Envelope, 5 | Reduced defaults on envelope grids | Settled as built, by the resolution of the decisions taken forward for the build (Part III, 2026-12-18) |
 | Q38 | Envelope, 6 | The mask diagnostic's below and above | Settled, §5.6 |
 | Q39 | Envelope, 7 | A named way to ask for `ffac` | Settled as built, §4.10 and §5.5: no such way; `thg=True` sets the sampling |
 | Q40 | Envelope, 8 | A rebuild from a file | Settled, §5.6: it states its frame |
@@ -15619,7 +15633,13 @@ accepted Part I, at the section named.
 The Kerr record's list *For the maintainers* goes the same way: the anisotropic
 third-order tensor and a Raman response to #277; the warn-or-stop reading to §6.7;
 default band weights to #1036; one array for the launch state and the initial field to
-#1050.
+#1050. So does the envelope record's: the `thg=True` energy gain to #1041; the eleven
+refused statistics, the boundary monitor and `absorbed_energy` to #1052; the rebuild
+from a record to §5.6; the named way to ask for the oversampling to §4.10 and §5.5
+(Q39); the ramp to #1048; the envelope path's purpose to #1052; the carrier's error
+with the collar on and the $r^3$ case to #1035. The Phase 1 threshold readings' factor
+2 and error levels, which that record leaves to the maintainers, go with the values to
+#1046.
 
 **What only the maintainers can settle.** Either maintainer can decide alone
 (`MAINTAINERS.md`).
@@ -15652,7 +15672,7 @@ repository: each file under `src/solprop` and the native package's Python counte
 is code if anything but a comment and white space is on it). Files were assigned to
 parts by their role; the assignment is this record's reading.
 
-| Part (files) | §6.10, lines of code | At the head | Times the top |
+| Part (files) | §6.10, lines of code | Added by the SEP | Times the top |
 |---|---|---|---|
 | Physics (`solprop.crystal` but `frame`, `launch` and `memory`; `nonlinear.quadratic`) | 900–1400 | 2597 | 1.9 |
 | Translation (`translate`'s crystal modules, `problem` and `routes`; `crystal.memory`) | 800–1100 | 2670 | 2.4 |
@@ -15665,6 +15685,9 @@ parts by their role; the assignment is this record's reading.
 | Docstrings (`src/solprop` 11 207; the native package 269) | 1600–2400 | 11 476 | 4.8 |
 | Tests (Python 56 641; C++ 6108) | 4000–6000 | 62 749 | 10.5 |
 
+- Every figure of the table is lines of code by `poe size`'s rules (C++ by the comment
+  stripper), added from 8de4f838 to 677c75e6; the tests' 62 749 likewise, of 81 830
+  Python and 7687 C++ test lines added in all.
 - The isotropic Kerr term's share (§6.10: 150–300 lines of code) is not separated: it
   lies in files shared with the quadratic term.
 - *Physics.* Phase 0 found its excess in the degeneracy check and the phase-matching
@@ -15689,9 +15712,10 @@ parts by their role; the assignment is this record's reading.
 **This phase's own cost**, from 3be8c8d9 to 4e5d66a5 by the same count: code +286
 lines (`src/solprop` +289, the native package's Python −3), docstrings +213, tests +584
 lines of code (+1008 and −181 lines in all). 677c75e6 changes 19 lines and removes 23
-in three C++ files. The gallery example is 602 lines; the manual and design pages,
-release notes and `AGENTS.md` gain 877 lines and lose 102, besides the generated
-gallery page and this file.
+in three C++ files. The gallery example is 602 lines, with 8 more for its
+`README.rst`, its place in `docs/conf.py` and its row in the examples' index; the
+manual and design pages, release notes and `AGENTS.md` gain 267 lines and lose 102,
+besides the generated gallery page and this file.
 
 #### Handoff
 
@@ -15702,7 +15726,8 @@ built page turned into a link to its file on GitHub, and the relative links into
 the archived SEPs; a closing link to the SEP at the end of the manual page and of the
 tutorial (the gallery example has one); a release-note fragment citing the SEP, into
 which the route's fragments that describe changes to it, which no release has carried,
-are folded. #118 closes when the pull request merges.
+are folded; and CI's result at the head, with each lane's outcome, recorded with it
+(*Verification*). #118 closes when the pull request merges.
 
 **Known and left, with no issue.** Each was found and recorded and is not moved to an
 issue.
@@ -15715,8 +15740,6 @@ issue.
 - The benchmark worker records a wrong count of source evaluations for native rows.
 - The native crystal stage's frequency-major scratch traversal and its plain launches,
   for speed.
-- Whether a smaller node chunk is faster on an exclusive node and on other grids (the
-  sweep of 2026-12-17 said an issue would follow; none was opened).
 - Small native items: the test switch for element-by-element propagators; the
   account's header comment; a record refused late on another route; a record that
   survives a failed load; the restore's unchecked numbers; the two counts of
@@ -15729,6 +15752,12 @@ issue.
   `"tabulate"` under a pair refused late; a zero scheduler request skipping the check;
   the benchmark case ignoring overrides; the session recorded before its stop signal;
   `device_build`'s remedy text.
+- `admits("energy")` is true on a crystal file while `processing.energy` refuses it
+  (Phase 1, kept for consistency with the spatial files).
+- The two measurements choice 20 of the last Phase 3 part left unbuilt: a Parseval form
+  of the account's power and a second pair of time-domain rows.
+- Which error is raised when a later refusal follows the device's early upload (the
+  last Phase 3 part, 2026-12-15).
 - The general stage entry has no guard against a crystal problem (unreachable today).
 - The native crystal refusal's text is written in two places.
 - The test hook `projected_to_host` returns nothing on the crystal route.
@@ -15755,7 +15784,10 @@ issue.
 - The reference's split peak and the crystal source's device plans (*Corrections*,
   items 5 and 6).
 
-**With an issue.** The weighted norm's host mirror at each trial on a device is
+**With an issue.** Whether a smaller node chunk is faster on an exclusive node and on
+other grids (the sweep of 2026-12-17) is
+[#1057](https://github.com/LupoLab/solprop/issues/1057).
+The weighted norm's host mirror at each trial on a device is
 [#103](https://github.com/LupoLab/solprop/issues/103); the interface follow-ups,
 [#1028](https://github.com/LupoLab/solprop/issues/1028); the parity bounds' depth on a
 device, [#1045](https://github.com/LupoLab/solprop/issues/1045); the grid test's exact
