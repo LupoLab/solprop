@@ -46,10 +46,11 @@ the true axial (E × H) energy, which the route reports.
 The route runs on real-field grids and analytic-envelope grids (called field grids and
 envelope grids below), in plane-wave, line (one transverse dimension) and Cartesian
 geometries, on the reference backend `numpy_ref` and on the native CPU build, and on the
-native device builds once qualified on a device (§6.9). In the code it needs a new route
-variant. On the line and Cartesian geometries it also needs a linear operator that holds a
-separate phase factor for each branch at each grid sample (a dense operator, §6.4), which
-they do not carry today. Success is judged against analytic mixing limits, an independent
+native device builds once qualified on a device (§6.9); native runs field grids only, and
+of the device builds CUDA is qualified and HIP compile-checked only. In the code it needs
+a new route variant. On the line and Cartesian geometries it also needs a linear
+operator that holds a separate phase factor for each branch at each grid sample (a dense
+operator, §6.4), which they do not carry today. Success is judged against analytic mixing limits, an independent
 coupled-wave solution, checks of the branches against Maxwell's equations, conservation
 laws, and parity between field and envelope grids and between the two backends. Optical
 parametric generation (OPG) from vacuum, interfaces, dispersive χ⁽²⁾, domain reversal and
@@ -109,7 +110,8 @@ A run has five parts. The equations are collected in §4.12.
 - A phase-matching helper that finds every zero of the phase mismatch in an interval of
   angle and returns the branches, mismatch, walk-off and group-velocity mismatch.
 - `numpy_ref` and the native CPU build, with parity; the native device builds (CUDA,
-  HIP), supported once that parity has passed on a device (§6.9).
+  HIP), supported once that parity has passed on a device (§6.9): CUDA has passed it,
+  and HIP is compile-checked only and refuses the route.
 
 #### 2.4 Not in scope
 
@@ -1744,8 +1746,11 @@ Four rules govern reading:
 **Mask diagnostic.** What the mask changes is reported, not policed (§4.5). The run
 records a diagnostic of $\widetilde{\mathbf P}$ alone, split by where it lands (below the
 active band, above it, beyond the cutoff in $\mathbf q$), relative to the part on $M$.
-Whether the diagnostic warns, and at what level, is decided from the Phase 1 measurements
-on the use cases of §2.1. Nothing stops a run on it.
+Whether it warns is the caller's choice: `Simulation.from_crystal` takes the warning
+level, `mask_warning`, as a required argument with no default (Appendix E), a finite
+positive level of the in-band part off the mask relative to the part on it, or `None`
+for no warning. Above the level the run logs one warning, the first time it is
+exceeded. Phase 1 recorded readings and set no level. Nothing stops a run on it.
 
 **Construction report.** `Simulation.crystal_report` gives, when called, the feedback
 estimate (the total and its longitudinal and cascade parts) with its limits, the admitted
@@ -1997,8 +2002,11 @@ eight changes to `kernel-contract.md` §1 and §3. They are items C2 to C9 of th
    kinds. The refusal names the crystal operator.
 3. *The propagator mode (C4).* The setting `propagator_mode` says whether a backend keeps
    a table of the exponential (`"tabulate"`) or forms it again when it is needed
-   (`"recompute"`). With `"auto"` the backend chooses. On this route `"auto"` resolves to
-   `"recompute"`, which forms $\exp(D\,\Delta z)$ from `phi_constant` per stage. Today the
+   (`"recompute"`). With `"auto"` the backend chooses. On this route, under a Runge–Kutta
+   pair, `"auto"` resolves to `"recompute"`, which forms $\exp(D\,\Delta z)$ from
+   `phi_constant` per stage. Under the low-storage march it tabulates the march's one
+   flow on `numpy_ref` and on a native host build, and recomputes on a native device
+   build. Today the
    reference backend resolves `"auto"` to `"tabulate"` for any dense operator under the
    Runge–Kutta march (`numpy_ref/backend.py`), which would hold six exponent volumes. That
    rule changes for this route. `"tabulate"` is admitted only under the low-storage march
@@ -2278,7 +2286,9 @@ existing constructor of the dense constant operator stores beside it, as the rad
 already does. This was decided on 2026-12-11 by Chris Brahms, the contributor revising
 this SEP, built in Phase 1, and confirmed as built on 2026-12-18 by Chris Brahms as a
 maintainer. A representation without the coefficients
-would be a contract change that touches the radial route, and is left. The default
+would be a contract change that touches the radial route, and is left. On native, $D$ is
+held alone, 32 B, one state volume, with the prefactor as one row over frequency; under a
+Runge–Kutta pair the stage forms its exponentials of $D$ at each stage. The default
 Runge–Kutta march (a seven-stage 5(4) pair) holds, beside the state, eleven state volumes
 on `numpy_ref` (seven stages, two accumulators and two propagators; read from the memory
 ledger in Phase 0) and thirteen on native (seven stages, and the advanced state, the
@@ -2324,6 +2334,20 @@ query fails, or reports zero or less) the check is skipped and the report says s
 envelope grid every fine signal of the pass is complex: 36 $n_{to}$ reals per node. The
 construction check adds one node and the carrier.
 
+The bound is a lower bound on what the run holds at one time, and a run's peak can
+exceed it. It counts the arrays held between construction and the run, the rows the
+backend's march holds on the host (on native also its tables, its column mask and its
+node chunk's buffers) and the run record's axial wavenumbers. It leaves out every
+transient, among them the translation's, which Phase 3 measured (Part II). The fields
+that a run's output keeps are
+counted apart from the bound, when the run starts and its output is known. For the
+stepper the bound counts the registers held together while the last stage is evaluated:
+nine state volumes on `numpy_ref` under the default pair, fewer than the eleven above,
+as a lower bound may; on native fifteen, the thirteen above with the state and $D$. On a
+device build construction checks the host's memory, and native checks the device's free
+memory when its workspace is about to be built, after the translation, so a run the
+device refuses has first held its translated arrays on the host.
+
 **Translation time.** Translation solves one 4×4 eigenproblem per sample in the domain:
 from about $5\times10^5$ (line) to $1.3\times10^8$ (large Cartesian). They are solved
 batched with NumPy in tiles. The degeneracy and sign checks of §4.5 and §6.3 are added.
@@ -2364,12 +2388,14 @@ and on a Cartesian grid; the products are not padded transversely (§6.7). The p
 adds to it in three ways: the harmonic or idler band widens the grid, walk-off and
 noncollinearity widen the transverse window, and the mismatched products shorten steps.
 Benchmarks follow `benchmarks.md`: ten steps, field and envelope grids, line and small
-Cartesian, with translation reported separately.
+Cartesian, with translation reported separately. Native runs field grids only (§11), so
+for native this is met on field grids; the envelope case is the reference's alone.
 
 #### 6.9 Backends
 
-`numpy_ref` comes first, as the oracle. Native CPU comes after, with the same route and
-the same order of operations. It is validated against `numpy_ref` within summation bounds,
+`numpy_ref` comes first, as the oracle. Native CPU comes after, with the same route, and
+the same order of operations up to where each backend applies its transforms' scale
+factors. It is validated against `numpy_ref` within summation bounds,
 the tolerances that `testing.md` derives from the rounding of sums. The comparisons are
 one linear application, one nonlinear evaluation, one step, eight steps, each statistic,
 and a short run. The eigenproblems run at translation, in Python, for both backends.
@@ -2379,7 +2405,10 @@ Phase 3 also builds the route for the native device builds on a graphics process
 and compile-checked in CI. A device path is supported once its tests pass on that device
 (`native/AGENTS.md`): until the parity matrix (V-P2) has passed on a device, a device
 build refuses the crystal route by name. That qualification run is made on a cluster and
-recorded in Part II. The condition for `Final` is unchanged: parity on `numpy_ref` and
+recorded in Part II. In Phase 3 it passed for CUDA, on one NVIDIA A40, with a narrower
+set of comparisons than on CPU (Part II records what it leaves out), and a CUDA build
+runs the route. A HIP build is compile-checked only, by a decision of 2026-12-14, and
+refuses the route by name. The condition for `Final` is unchanged: parity on `numpy_ref` and
 the native CPU build, on the grids native builds, which are field grids (§11). This was
 decided on 2026-12-13 by Chris Brahms, the contributor revising this SEP, built in
 Phase 3, and confirmed as built on 2026-12-18 by Chris Brahms as a maintainer.
@@ -2401,6 +2430,11 @@ proposal reaches the status Final. It is about 3400–5150 lines of code, by par
 To this are added 1600–2400 lines of docstrings and 4000–6000 lines of tests. The
 isotropic Kerr term accounts for about 150–300 lines of code and 300–500 of tests. The
 main uncertainties are the native route and the statistics.
+
+The native estimate was exceeded in Phase 3 (Part II): its first part alone added 1330
+lines of native code, and its first three parts 3711, by a count made once, 3.5 times the
+top of the range. Its last two parts were counted by lines changed only; the revised
+figure for the phase is carried into the closing report.
 
 ### 7. Verification and validation
 
@@ -2606,7 +2640,10 @@ Notes:
    Neither tests the temporal absorber.
 2. V-P2 runs on the native CPU build in CI. On a device build (CUDA, HIP) it runs in a
    qualification run on a cluster, recorded in Part II; until it has passed there, a
-   device build refuses the crystal route by name (§6.9). `Final` needs V-P2 on
+   device build refuses the crystal route by name (§6.9). It passed in Phase 3 on one
+   CUDA device, an NVIDIA A40, with fewer comparisons than on CPU (no adaptive march,
+   among others; Part II lists them). A HIP build is compile-checked only and refuses
+   the route. `Final` needs V-P2 on
    `numpy_ref` and the native CPU build only, on field grids: native does not build
    envelope grids on this route (§11).
 
@@ -2674,8 +2711,9 @@ single list. Each item is explained in the section named.
   admitted beside the crystal route on the line and Cartesian kinds, in the kernel's sign
   convention and on its stored transverse axis (§6.4, item 1).
 - **C3, the exponent budget.** Its bounds are read off the dense table (§6.4, item 2).
-- **C4, the propagator mode.** `"auto"` resolves to `"recompute"` on this route (§6.4,
-  item 3).
+- **C4, the propagator mode.** `"auto"` resolves to `"recompute"` on this route under a
+  Runge–Kutta pair; under the low-storage march it tabulates on a host and recomputes
+  on a device build (§6.4, item 3).
 - **C5, the transverse ramp.** It is folded into $D$, and the route has no `kperp_rate`
   field (§6.4, item 4).
 - **C6, free geometry without a separable operator.** Every backend test of
@@ -2795,7 +2833,9 @@ route. Phase 0 has been implemented; its report is Part II.
   plane-wave grid (C8); the plane-wave, line and Cartesian geometries; launch,
   frame and output; the statistics, absorbers and monitor of §6.5 and §6.6; the
   phase-matching helper; refusal by name on native, including `backend="auto"`, which
-  resolves to it.
+  resolves to it. That refusal held until Phase 3, which runs the route on native's
+  field grids; `"auto"` then resolves to native, and an envelope grid under it is
+  refused by name, with no fallback to `numpy_ref`.
 - *Also builds, from the Phase 0 findings:* the estimate of the omitted feedback, the
   longitudinal part and the backward-harmonic cascade, as an equivalent nonlinear index
   (§4.6, §5.6); in the phase-matching helper,
@@ -2832,15 +2872,18 @@ route. Phase 0 has been implemented; its report is Part II.
 
 - *Builds:* the same route and passes on native, for CPU and for the device builds (CUDA,
   HIP), with kernels written to the native device rules from the start and
-  compile-checked in CI (§6.9); the memory ledger, with the memory check at construction
-  extended to native and to device memory. Native builds the route on field grids only:
-  envelope grids on native are deferred beyond this proposal and tracked in an issue,
-  and native refuses an envelope grid on the crystal route by name. A device build
-  refuses the crystal route by name until V-P2 has passed on a device.
+  compile-checked in CI (§6.9); the memory ledger, with the memory check extended to
+  native and to device memory (construction checks the host's memory, and native checks
+  the device's when its workspace is about to be built, §6.8). Native builds the route
+  on field grids only: envelope grids on native are deferred beyond this proposal and
+  tracked in an issue, and native refuses an envelope grid on the crystal route by name.
+  A device build refuses the crystal route by name until V-P2 has passed on a device:
+  as built, a CUDA build runs it, and a HIP build, compile-checked only, refuses it.
 - *Measures:* benchmarks on ten steps; where the memory limit falls for large Cartesian
   runs, and the tables' share of held memory (Q8).
 - *Tests:* the backend parity matrix (V-P2) on CPU; on a device, in a qualification run
-  made on a cluster and recorded in Part II.
+  made on a cluster and recorded in Part II, which passed on one CUDA device (§7,
+  note 2).
 - These were decided on 2026-12-13 by Chris Brahms, the contributor revising this SEP,
   built in Phase 3, and confirmed as built on 2026-12-18 by Chris Brahms as a
   maintainer.
