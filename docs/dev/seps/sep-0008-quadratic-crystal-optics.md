@@ -2006,10 +2006,9 @@ eight changes to `kernel-contract.md` §1 and §3. They are items C2 to C9 of th
    pair, `"auto"` resolves to `"recompute"`, which forms $\exp(D\,\Delta z)$ from
    `phi_constant` per stage. Under the low-storage march it tabulates the march's one
    flow on `numpy_ref` and on a native host build, and recomputes on a native device
-   build. Today the
-   reference backend resolves `"auto"` to `"tabulate"` for any dense operator under the
-   Runge–Kutta march (`numpy_ref/backend.py`), which would hold six exponent volumes. That
-   rule changes for this route. `"tabulate"` is admitted only under the low-storage march
+   build. Today the reference backend resolves `"auto"` to `"tabulate"` for any dense
+   operator under the Runge–Kutta march (`numpy_ref/backend.py`), which would hold six
+   exponent volumes. That rule changes for this route. `"tabulate"` is admitted only under the low-storage march
    (the integrator `LowStorageRungeKutta`, `stepper.md` §2), as on the existing line and
    Cartesian kinds (the "free" kinds, `translate/problem.py`).
 4. *The transverse ramp (C5).* There is no `kperp_rate` field on the crystal route. The
@@ -2167,7 +2166,7 @@ The absorbers (defined in Appendix B) are treated in three groups.
 |---|---|---|
 | Boundary monitor, on a field grid: the time window's edges | Reads the cycle-averaged power of the analytic signal of each branch amplitude in time, $P(t)=\tfrac12\sum_cw_c\sum_j\lvert z_{j,c}(t)\rvert^2$ (the symbols of note 4 above), in the time window's edge cells, against the boundary check's `budget`. It is not the square of the real signal, which the other routes' monitor reads. $P$ carries no factor $\varepsilon_0c$: the budgets are ratios of such sums, so the factor would change no reading. It watches no transverse edge, since that sum over transverse wavevectors has none in node space: a check that sets `transverse_budget` is refused by name. On an envelope grid no boundary monitor runs (below) | A guard, not a statistic |
 | Mask diagnostic (§5.6) | Recorded share of $\widetilde{\mathbf P}$ landing below the band, above it, and beyond the cutoff in $\mathbf q$ | A diagnostic; no stop |
-| Noise, dense observation | Noise refused (Q6). Dense observation admitted with the conversion of the next row | — |
+| Noise, dense observation | Noise refused (Q6). Dense observation refused by name (`interpolate_planes`, §5.5); dense output on this route is left to an issue, #ISSUE-DENSE | — |
 | `Observation` and saved fields | Branch amplitudes are the raw output. Laboratory fields are formed on the host by the output layer through $F_E$ (§5.6) | Exact |
 
 **On an envelope grid.** The route forms nine statistics (`energy`, `branch_energy`,
@@ -2248,9 +2247,9 @@ Construction refuses a launch with content beyond the margin (§5.5). Light gene
 during the run that leaves the margin cannot be refused in advance. A reading reports it:
 the share of the branch energy outside the margin box (the transverse wavevectors within
 the margin on each axis), the crystal route's counterpart of the aliasing reading of the
-free-space manual. The margin's exact value is a threshold of Appendix E, set from the
-Phase 1 measurements; 2/3 (quadratic) and 1/2 (cubic) are the limits of exact
-dealiasing. Issue #216 was closed with that reading and a test, and no
+free-space manual. The margin is a threshold of Appendix E, a required field of
+`CrystalThresholds`, `product_margin`, with no default; Phase 1 recorded readings and set
+no value. 2/3 (quadratic) and 1/2 (cubic) are the limits of exact dealiasing. Issue #216 was closed with that reading and a test, and no
 padding scheme, and left padding to this SEP. This answers the Phase 1 part of Q4 (§12):
 decided on 2026-12-11 by Chris Brahms, the contributor revising this SEP, built in
 Phase 1, and confirmed as built on 2026-12-18 by Chris Brahms as a maintainer.
@@ -2285,10 +2284,10 @@ volumes: 32 B for the operator itself and 64 B for the coefficient arrays that t
 existing constructor of the dense constant operator stores beside it, as the radial route
 already does. This was decided on 2026-12-11 by Chris Brahms, the contributor revising
 this SEP, built in Phase 1, and confirmed as built on 2026-12-18 by Chris Brahms as a
-maintainer. A representation without the coefficients
-would be a contract change that touches the radial route, and is left. On native, $D$ is
-held alone, 32 B, one state volume, with the prefactor as one row over frequency; under a
-Runge–Kutta pair the stage forms its exponentials of $D$ at each stage. The default
+maintainer. A representation without the coefficients would be a contract change that
+touches the radial route, and is left. On native, $D$ is held alone, 32 B, one state
+volume, with the prefactor as one row over frequency; under a Runge–Kutta pair the stage
+forms its exponentials of $D$ at each stage. The default
 Runge–Kutta march (a seven-stage 5(4) pair) holds, beside the state, eleven state volumes
 on `numpy_ref` (seven stages, two accumulators and two propagators; read from the memory
 ledger in Phase 0) and thirteen on native (seven stages, and the advanced state, the
@@ -2339,8 +2338,8 @@ exceed it. It counts the arrays held between construction and the run, the rows 
 backend's march holds on the host (on native also its tables, its column mask and its
 node chunk's buffers) and the run record's axial wavenumbers. It leaves out every
 transient, among them the translation's, which Phase 3 measured (Part II). The fields
-that a run's output keeps are
-counted apart from the bound, when the run starts and its output is known. For the
+that a run's output keeps are counted apart from the bound, when the run starts and its
+output is known. For the
 stepper the bound counts the registers held together while the last stage is evaluated:
 nine state volumes on `numpy_ref` under the default pair, fewer than the eleven above,
 as a lower bound may; on native fifteen, the thirteen above with the state and $D$. On a
@@ -2351,7 +2350,9 @@ device refuses has first held its translated arrays on the host.
 **Translation time.** Translation solves one 4×4 eigenproblem per sample in the domain:
 from about $5\times10^5$ (line) to $1.3\times10^8$ (large Cartesian). They are solved
 batched with NumPy in tiles. The degeneracy and sign checks of §4.5 and §6.3 are added.
-Phase 0 measures the rate. Until then the cost of the largest case is not known.
+Phase 0 measured the rate: 1.3e5 samples/s on one thread, so about 4 s for the line
+and 17 min for the large Cartesian case, without the degeneracy check and the gauge
+(Part II).
 
 **Steps.** On a carrier-resolved grid (a field grid, §3.1) every product is present, not
 only the phase-matched one. In the interaction picture (the form of the equation that the
@@ -2395,8 +2396,8 @@ for native this is met on field grids; the envelope case is the reference's alon
 
 `numpy_ref` comes first, as the oracle. Native CPU comes after, with the same route, and
 the same order of operations up to where each backend applies its transforms' scale
-factors. It is validated against `numpy_ref` within summation bounds,
-the tolerances that `testing.md` derives from the rounding of sums. The comparisons are
+factors. It is validated against `numpy_ref` within summation bounds, the tolerances
+that `testing.md` derives from the rounding of sums. The comparisons are
 one linear application, one nonlinear evaluation, one step, eight steps, each statistic,
 and a short run. The eigenproblems run at translation, in Python, for both backends.
 
@@ -2407,9 +2408,9 @@ and compile-checked in CI. A device path is supported once its tests pass on tha
 build refuses the crystal route by name. That qualification run is made on a cluster and
 recorded in Part II. In Phase 3 it passed for CUDA, on one NVIDIA A40, with a narrower
 set of comparisons than on CPU (Part II records what it leaves out), and a CUDA build
-runs the route. A HIP build is compile-checked only, by a decision of 2026-12-14, and
-refuses the route by name. The condition for `Final` is unchanged: parity on `numpy_ref` and
-the native CPU build, on the grids native builds, which are field grids (§11). This was
+runs the route. A HIP build is compile-checked only, by a decision of Chris Brahms of
+2026-12-14, and refuses the route by name. The condition for `Final` is unchanged: parity
+on `numpy_ref` and the native CPU build, on the grids native builds, which are field grids (§11). This was
 decided on 2026-12-13 by Chris Brahms, the contributor revising this SEP, built in
 Phase 3, and confirmed as built on 2026-12-18 by Chris Brahms as a maintainer.
 
@@ -2434,7 +2435,7 @@ main uncertainties are the native route and the statistics.
 The native estimate was exceeded in Phase 3 (Part II): its first part alone added 1330
 lines of native code, and its first three parts 3711, by a count made once, 3.5 times the
 top of the range. Its last two parts were counted by lines changed only; the revised
-figure for the phase is carried into the closing report.
+figure for the phase is carried into Phase 4's report in Part II.
 
 ### 7. Verification and validation
 
@@ -2544,9 +2545,10 @@ Notes:
    derived, and depletion is bounded as in note 1.
 3. V-N7 detects a step that does not resolve the weak band (§6.8). On fixed steps, four
    steps over the length leave the matched harmonic right and the mismatched one wrong
-   by a factor of about eleven. Through `Simulation.from_crystal` under the step
-   controller, a tight tolerance resolves the mismatched harmonic to the row's bounds,
-   and a loose one (rtol $10^{-2}$) does not, while the matched harmonic stays right.
+   (measured: by a factor of about eleven). Through `Simulation.from_crystal` under the
+   step controller, a tight tolerance resolves the mismatched harmonic to the row's
+   bounds, and a loose one (rtol $10^{-2}$) does not, while the matched harmonic stays
+   right.
 
 **Kerr term.**
 
@@ -2643,9 +2645,8 @@ Notes:
    device build refuses the crystal route by name (§6.9). It passed in Phase 3 on one
    CUDA device, an NVIDIA A40, with fewer comparisons than on CPU (no adaptive march,
    among others; Part II lists them). A HIP build is compile-checked only and refuses
-   the route. `Final` needs V-P2 on
-   `numpy_ref` and the native CPU build only, on field grids: native does not build
-   envelope grids on this route (§11).
+   the route. `Final` needs V-P2 on `numpy_ref` and the native CPU build only, on field
+   grids: native does not build envelope grids on this route (§11).
 
 **The slab reference.** The forward approximation (Q3) is bounded against a small
 independent Maxwell calculation, built in Phase 0. It is a resolved, weakly nonlinear
@@ -2732,8 +2733,8 @@ single list. Each item is explained in the section named.
   indexes forward branches (§6.2). The statistics, absorbers and monitor act as §6.5 and
   §6.6 say: the full mask is re-applied after every absorber update, the polarisation
   taper is refused (§6.7), and a new statistic, `absorbed_energy`, reports the energy
-  removed by the node collar, the temporal absorber and the mask after them (confirmed for
-  the build, §6.6).
+  removed by the node collar, the temporal absorber and the mask after them (confirmed
+  as built, §6.6).
 
 **Changes to `conventions.md`.** On this route the internal amplitude is in the equal-flux
 normalisation: each branch carries the flux of a unit vacuum plane wave. This is a
@@ -3988,10 +3989,11 @@ decides whether a root is real, are internal constants and are not listed here.
   part are resolved as built; Q4's $r^3$ case and Q9's broader controller change are
   deferred beyond this proposal to issues; Q3 stays with its phase (§12). §7's V-N5 to
   V-N8 describe the tests as built, and §7 and §11 give the phases that built every
-  test. §5.6's mask diagnostic agrees with Appendix E. Phase 3's proposed corrections
-  are applied, checked against the code: §6.4 item 3 and C4, the device-build
-  sentences of §1, §2.3, §6.9, §7 note 2 and §11, and §6.8, §6.9, §6.10 and §11
-  Phase 1. Drafted by Claude (Opus 5.5), an AI.
+  test. §5.6's mask diagnostic and §6.7's product margin agree with Appendix E, and
+  §6.5 says that dense observation is refused, as §5.5 does. Phase 3's proposed
+  corrections are applied, checked against the code: §6.4 item 3 and C4, the
+  device-build sentences of §1, §2.3, §6.9, §7 note 2 and §11, and §6.8, §6.9, §6.10 and
+  §11 Phase 1. Drafted by Claude (Opus 5.5), an AI.
 
 ### AI review — 2026-12-01
 
