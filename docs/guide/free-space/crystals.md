@@ -255,7 +255,9 @@ a fresh `Simulation.from_crystal` of its fields does: when the copy changed anyt
 launch is realised from (the launch, the transverse grid, the medium, the orientation,
 the frame, the thresholds or the launch budget), or the run is built on another time
 grid, the launch is realised again, and with a medium whose ordinary wave is the other
-branch, goes onto it.
+branch, goes onto it. The frame is one of those fields: a copy keeps a defaulted frame
+(the original launch's branch at the original carrier), so replace `frame` too when
+changing the launch's label or the grid's carrier.
 
 ## Thresholds have no defaults
 
