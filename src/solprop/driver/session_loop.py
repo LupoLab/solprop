@@ -1383,7 +1383,8 @@ def _account_held(output: CheckpointOutput, z: float) -> dict[str, object] | Non
     if previous is None or previous.z != z or not isinstance(account, Mapping):
         logger.warning(
             "the file holds no absorbed-energy account at z = %.6g m, the state it "
-            "falls back to, so a resume of it is refused",
+            "falls back to: the failure is recorded without one, and any resume "
+            "from that state is refused",
             z,
         )
         return None

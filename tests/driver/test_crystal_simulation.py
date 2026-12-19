@@ -108,7 +108,7 @@ from solprop.physdata.glasses import OptmatGlass
 from solprop.physdata.mixtures import Mixture
 from solprop.processing import crystal as processing_crystal
 from solprop.processing import scans
-from solprop.pulses import GaussianPulse, SpatialPulse
+from solprop.pulses import GaussianPulse, SpatialPulse, rounding_share
 from solprop.recipe.registry import REGISTRY
 from solprop.spatial import SpatialMedium
 from solprop.stats import StatsSpec, default_spec
@@ -2105,14 +2105,14 @@ def test_a_specification_copied_with_another_medium_realises_its_launch_again(bu
 
 def test_a_copied_specification_keeps_the_budget_as_stated():
     # Stated at 0.0, the budget in force is the grid's rounding share. A copy run on
-    # a grid of half the bins realises its launch with the budget as stated, so its
+    # a grid of fewer bins realises its launch with the budget as stated, so its
     # budget in force is that grid's share, as a fresh simulation's on it is, not
     # the original grid's. A copy whose budget was replaced records its own budget
     # in force in its configuration, whatever its caller passed.
     source = _simulation(launch_budget=0.0)
     spec = source.crystal
     assert spec is not None
-    small = FieldGrid.from_limits(LENGTH, WAVELENGTH, (5e-7, 2e-6), 5e-14)
+    small = FieldGrid.from_limits(LENGTH, WAVELENGTH, (5e-7, 2e-6), 4e-14)
     assert small.n_omega < GRID.n_omega
 
     def copied(grid, crystal):
@@ -2127,20 +2127,12 @@ def test_a_copied_specification_keeps_the_budget_as_stated():
         )
 
     moved = copied(small, dataclasses.replace(spec))
-    fresh = Simulation.from_crystal(
-        small,
-        spec.space,
-        spec.medium,
-        spec.orientation,
-        spec.launch,
-        thresholds=spec.thresholds,
-        settings=source.settings,
-        frame=spec.frame,
-        mask_warning=spec.mask_warning,
-        launch_budget=0.0,
+    assert moved.crystal is not None
+    # The budget in force a fresh simulation on the small grid takes (the launch's
+    # rule, max(stated, rounding_share)), compared exactly: the same float.
+    assert moved.crystal.launch_budget == rounding_share(
+        spec.space.n_columns, small.n_omega
     )
-    assert moved.crystal is not None and fresh.crystal is not None
-    assert moved.crystal.launch_budget == fresh.crystal.launch_budget
     assert moved.crystal.launch_budget < spec.launch_budget
     relaxed = copied(GRID, dataclasses.replace(spec, launch_budget=1e-3))
     assert relaxed.crystal is not None

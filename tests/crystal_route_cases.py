@@ -76,7 +76,11 @@ def box_of_columns(q: np.ndarray, margin: float) -> np.ndarray:
     Per axis ``|q| <= margin max|q|`` and ``3 |j| < N``, ``N`` the axis's count of
     distinct values and ``|j| = |q| (N // 2) / max|q|`` its integer DFT index (SEP 8
     6.7): the rule of :func:`solprop.translate.crystal.product_box`, from the columns
-    alone.
+    alone. It repeats the tables' validation rule
+    (``CrystalTables._check_product_box``) and so is no independent check of it:
+    that rests on the brute-force fold test
+    ``test_product_box_holds_no_folded_quadratic_product`` in
+    ``tests/translate/test_crystal_translation.py``.
     """
     magnitude = np.abs(q)
     box = np.ones(q.shape[0], dtype=bool)
