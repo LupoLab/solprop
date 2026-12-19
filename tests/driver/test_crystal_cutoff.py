@@ -36,7 +36,6 @@ def test_cutoff_fraction_for_angle_sets_the_cone():
     # conditioning (5.6e-15 relative at 0.1 rad when written).
     fine = LineGrid(16e-6, 64)
     omega = GRID.omega[build_masks(GRID).active_mask]
-    low, high = float(np.min(omega)), float(np.max(omega))
     for angle in (0.1, 0.3, 0.6):
         fraction = cutoff_fraction_for_angle(
             MEDIUM, GRID, angle, n_band_samples=TEST_THRESHOLDS.n_band_samples
@@ -46,8 +45,7 @@ def test_cutoff_fraction_for_angle_sets_the_cone():
             MEDIUM,
             ORIENTATION,
             fine,
-            omega_low=low,
-            omega_high=high,
+            omega_bins=omega,
             thresholds=thresholds,
         )
         # arccos amplifies a rounding of its argument cos(a) by 1 / sin(a): a

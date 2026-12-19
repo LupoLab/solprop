@@ -153,8 +153,7 @@ def _assert_clear(space) -> None:
         MEDIUM,
         ORIENTATION,
         space,
-        omega_low=float(np.min(omega)),
-        omega_high=float(np.max(omega)),
+        omega_bins=omega,
         thresholds=TEST_THRESHOLDS,
     )
     assert 0.4 - cone - TEST_THRESHOLDS.angular_margin > 0.0
@@ -1524,17 +1523,15 @@ def test_cone_refusal_names_the_cone_and_its_remedies():
 
 
 def test_cone_report_matches_degeneracy_cone():
-    # cone_report's cone is degeneracy_cone's on the same band, exactly; the line
+    # cone_report's cone is degeneracy_cone's on the same active bins, exactly; the line
     # report's spacing has no y, and the plane wave's none at all.
     for space in (LINE, CARTESIAN, PlaneWaveGrid()):
         omega = GRID.omega[build_masks(GRID).active_mask]
-        band = np.linspace(float(np.min(omega)), float(np.max(omega)), 16)
         expected = degeneracy_cone(
             MEDIUM,
             ORIENTATION,
             space,
-            omega_low=float(band[0]),
-            omega_high=float(band[-1]),
+            omega_bins=omega,
             thresholds=TEST_THRESHOLDS,
         )
         report = cone_report(

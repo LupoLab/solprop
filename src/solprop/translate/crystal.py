@@ -241,19 +241,18 @@ def degeneracy_cone(
     orientation: CrystalOrientation,  # noqa: ARG001 - the bound holds for every orientation
     space: PlaneWaveGrid | FreeGrid,
     *,
-    omega_low: float,
-    omega_high: float,
+    omega_bins: Float[np.ndarray, " n_bins"],
     thresholds: CrystalThresholds,
-    omega_bins: Float[np.ndarray, " n_bins"] | None = None,
 ) -> float:
     r"""Return the half-angle of a cone holding every wave normal the grid can admit.
 
     The degeneracy check (:func:`~solprop.crystal.gauge.check_no_degeneracy`) covers
     every wave normal within this angle of the laboratory ``z`` axis, over the band
-    ``[omega_low, omega_high]`` (SEP 8 section 4.5). With ``q_max`` the corner of the
-    stored grid, ``sqrt(max k_x^2 + max k_y^2)``, ``n_lo`` and ``n_hi`` the least and
-    greatest principal index over the band's ``n_band_samples`` equally spaced
-    samples and the active bins `omega_bins`, and ``f_c`` the cutoff fraction,
+    ``[omega_low, omega_high]`` spanned by the active bins `omega_bins` (SEP 8
+    section 4.5). With ``q_max`` the corner of the stored grid,
+    ``sqrt(max k_x^2 + max k_y^2)``, ``n_lo`` and ``n_hi`` the least and greatest
+    principal index over the band's ``n_band_samples`` equally spaced samples and the
+    active bins, and ``f_c`` the cutoff fraction,
 
     .. math::
 
@@ -270,11 +269,10 @@ def degeneracy_cone(
     admitted samples there. It is one cone for the band, set by its lowest
     frequency, so it is conservative. The plane wave's cone is 0.
 
-    Samples are admitted only on the active bins, so the bounds hold for every
-    admitted sample when `omega_bins` holds those bins: an index peaking between two
-    band samples, on a bin, would otherwise lower ``n_hi`` below the index there and
-    narrow the mask's term past wave normals the mask admits. The band samples alone
-    (`omega_bins` ``None``) bound only those samples.
+    Samples are admitted only on the active bins, so taking the bins' indices makes
+    the bounds hold for every admitted sample: an index peaking between two band
+    samples, on a bin, would otherwise lower ``n_hi`` below the index there and
+    narrow the mask's term past wave normals the mask admits.
 
     Once the grid reaches evanescence at the lowest active frequency (``q_max c >=
     n_lo omega_low``) the grid term saturates at ``pi / 2`` and the cutoff fraction
@@ -296,17 +294,13 @@ def degeneracy_cone(
         axes lie can replace this one without changing callers.
     space : PlaneWaveGrid or FreeGrid
         The transverse grid.
-    omega_low : float
-        The lowest active frequency, in rad/s, finite and positive.
-    omega_high : float
-        The highest active frequency, in rad/s, finite and at least `omega_low`.
+    omega_bins : numpy.ndarray
+        The active bins' frequencies, rad/s, one-dimensional, non-empty, finite and
+        positive. Their least and greatest are the band's edges ``omega_low`` and
+        ``omega_high``, and their principal indices join the band samples' in
+        ``n_lo`` and ``n_hi``.
     thresholds : CrystalThresholds
         The run's thresholds: `cutoff_fraction` and `n_band_samples` are read.
-    omega_bins : numpy.ndarray or None, optional
-        The active bins' frequencies, rad/s, one-dimensional, finite and within the
-        band, whose principal indices join the band samples' in ``n_lo`` and
-        ``n_hi``. :func:`branch_tiles` passes them; ``None``, the default, takes the
-        band samples alone.
 
     Returns
     -------
@@ -316,9 +310,9 @@ def degeneracy_cone(
     Raises
     ------
     TranslationError
-        If the band is not finite, positive and ordered, or `omega_bins` not finite
-        frequencies within it; and if ``theta_c`` reaches ``pi / 2``, where the grid
-        reaches grazing incidence.
+        If `omega_bins` is not a non-empty one-dimensional array of finite positive
+        frequencies; and if ``theta_c`` reaches ``pi / 2``, where the grid reaches
+        grazing incidence.
     CrystalError
         As :meth:`~solprop.crystal.medium.CrystalMedium.principal_permittivity`, if
         the band is outside a model's range.
@@ -344,41 +338,28 @@ def degeneracy_cone(
     ...     cutoff_fraction=0.05, separation_margin=1e-3, angular_margin=0.05,
     ...     birefringence_tolerance=1e-4, n_band_samples=16, anchor_tolerance=1e-3,
     ...     sign_bound=0.5, product_margin=0.5)
-    >>> band = dict(omega_low=2 * np.pi * C / 2e-6, omega_high=2 * np.pi * C / 5e-7)
+    >>> bins = np.linspace(2 * np.pi * C / 2e-6, 2 * np.pi * C / 5e-7, 64)
     >>> orientation = CrystalOrientation.from_wave_normal(0.5, 0.0)
     >>> cone = degeneracy_cone(
-    ...     medium, orientation, FreeGrid(3e-4, 16, 3e-4, 8), **band,
+    ...     medium, orientation, FreeGrid(3e-4, 16, 3e-4, 8), omega_bins=bins,
     ...     thresholds=thresholds)
     >>> round(cone, 6)  # arcsin(q_max c / (1.5 omega_low))
     0.019877
     >>> degeneracy_cone(
-    ...     medium, orientation, PlaneWaveGrid(), **band, thresholds=thresholds)
+    ...     medium, orientation, PlaneWaveGrid(), omega_bins=bins,
+    ...     thresholds=thresholds)
     0.0
     """
-    if not (
-        math.isfinite(omega_low)
-        and math.isfinite(omega_high)
-        and 0.0 < omega_low <= omega_high
-    ):
+    bins = np.asarray(omega_bins, dtype=np.float64)
+    if bins.ndim != 1 or bins.size == 0 or not np.all(np.isfinite(bins) & (bins > 0)):
         msg = (
-            "the band must be finite with 0 < omega_low <= omega_high, got "
-            f"omega_low={omega_low!r} and omega_high={omega_high!r} rad/s"
+            "omega_bins must be a non-empty one-dimensional array of finite, positive "
+            f"frequencies in rad/s, got shape {bins.shape}: {bins!r}"
         )
         raise TranslationError(msg)
+    omega_low, omega_high = float(np.min(bins)), float(np.max(bins))
     band = np.linspace(omega_low, omega_high, thresholds.n_band_samples)
-    if omega_bins is not None:
-        bins = np.asarray(omega_bins, dtype=np.float64)
-        if bins.ndim != 1 or not np.all(
-            np.isfinite(bins) & (bins >= omega_low) & (bins <= omega_high)
-        ):
-            msg = (
-                "omega_bins must be finite frequencies within the band, "
-                f"omega_low={omega_low!r} to omega_high={omega_high!r} rad/s, one "
-                f"dimension, got shape {bins.shape}"
-            )
-            raise TranslationError(msg)
-        band = np.concatenate((band, bins))
-    index = np.sqrt(medium.principal_permittivity(band))
+    index = np.sqrt(medium.principal_permittivity(np.concatenate((band, bins))))
     n_low, n_high = float(np.min(index)), float(np.max(index))
     corner = math.hypot(np.max(np.abs(space.k_x)), np.max(np.abs(space.k_y)))
     on_grid = math.asin(min(1.0, corner * C / (n_low * omega_low)))
@@ -556,13 +537,7 @@ def branch_tiles(
     omega_low, omega_high = float(np.min(omega)), float(np.max(omega))
     anchor_index = anchor_bin(frame, grid)
     cone = degeneracy_cone(
-        medium,
-        orientation,
-        space,
-        omega_low=omega_low,
-        omega_high=omega_high,
-        thresholds=thresholds,
-        omega_bins=omega,
+        medium, orientation, space, omega_bins=omega, thresholds=thresholds
     )
     check_no_degeneracy(
         medium,

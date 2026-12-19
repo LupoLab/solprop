@@ -138,8 +138,7 @@ def _clearance(
         medium,
         orientation,
         space,
-        omega_low=low,
-        omega_high=high,
+        omega_bins=omega,
         thresholds=thresholds,
     )
     angles = [

@@ -176,6 +176,11 @@ def _zxx(**keywords) -> Simulation:
     )
 
 
+def _active(grid: FieldGrid = GRID) -> np.ndarray:
+    """The active bins' frequencies, rad/s, which bound the run's cone."""
+    return np.asarray(grid.omega)[build_masks(grid).active_mask]
+
+
 def _band(grid: FieldGrid = GRID, samples: int = 16) -> np.ndarray:
     """The band samples the report reads: equally spaced over the active bins."""
     omega = np.asarray(grid.omega)[build_masks(grid).active_mask]
@@ -507,8 +512,7 @@ def test_report_clearances_against_direct_computation():
         MEDIUM,
         ORIENTATION,
         LINE,
-        omega_low=float(band[0]),
-        omega_high=float(band[-1]),
+        omega_bins=_active(),
         thresholds=TEST_THRESHOLDS,
     )
     assert report.cone.cone == cone
@@ -556,8 +560,7 @@ def test_report_clearances_against_direct_computation():
             MEDIUM,
             ORIENTATION,
             LineGrid(300e-6, 1024),
-            omega_low=float(band[0]),
-            omega_high=float(band[-1]),
+            omega_bins=_active(),
             thresholds=dataclasses.replace(TEST_THRESHOLDS, cutoff_fraction=fraction),
         )
         assert (cone_at < clear) is clears

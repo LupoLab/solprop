@@ -1400,8 +1400,7 @@ def test_mixed_processes_resolve_the_weak_band():
         mixed_medium(),
         orientation,
         PlaneWaveGrid(),
-        omega_low=float(active.min()),
-        omega_high=float(active.max()),
+        omega_bins=active,
         thresholds=TEST_THRESHOLDS,
     )
     assert cone + TEST_THRESHOLDS.angular_margin < theta

@@ -154,8 +154,7 @@ def _clearance(space) -> float:
         MEDIUM,
         ORIENTATION,
         space,
-        omega_low=float(np.min(omega)),
-        omega_high=float(np.max(omega)),
+        omega_bins=omega,
         thresholds=TEST_THRESHOLDS,
     )
     # The gauge's sign rule holds inside arccos(sign_bound) (SEP 8 section 6.3).

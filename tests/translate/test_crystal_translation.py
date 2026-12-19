@@ -122,8 +122,7 @@ def _cone(
         medium,
         _TILTED,
         space,
-        omega_low=_OMEGA_LOW,
-        omega_high=_OMEGA_HIGH,
+        omega_bins=_GRID.omega[_ACTIVE],
         thresholds=thresholds,
     )
 
@@ -365,32 +364,18 @@ def test_degeneracy_cone_bounds_every_admitted_wave_normal():
     with pytest.raises(TranslationError, match="grazing incidence"):
         _cone(_BIAXIAL, _WIDE_SPACE, grazing)
     assert _cone(_BIAXIAL, PlaneWaveGrid()) == 0.0
-    for low, high in ((0.0, 1e15), (2e15, 1e15), (math.nan, 1e15)):
-        with pytest.raises(TranslationError, match="omega_low"):
-            crystal.degeneracy_cone(
-                _BIAXIAL,
-                _TILTED,
-                _SPACE,
-                omega_low=low,
-                omega_high=high,
-                thresholds=_THRESHOLDS,
-            )
-    # Active bins outside the band, not finite, or not one-dimensional (past the
+    # Active bins not positive, not finite, empty or not one-dimensional (past the
     # runtime type check, as production calls it).
     for bins in (
-        np.array([_OMEGA_HIGH * 1.01]),
-        np.array([math.nan]),
+        np.array([0.0, 1e15]),
+        np.array([math.nan, 1e15]),
+        np.array([1e15, math.inf]),
+        np.zeros(0),
         np.full((1, 1), _OMEGA_LOW),
     ):
-        with pytest.raises(TranslationError, match="omega_bins must be finite"):
+        with pytest.raises(TranslationError, match="omega_bins must be a non-empty"):
             unchecked(crystal.degeneracy_cone)(
-                _BIAXIAL,
-                _TILTED,
-                _SPACE,
-                omega_low=_OMEGA_LOW,
-                omega_high=_OMEGA_HIGH,
-                thresholds=_THRESHOLDS,
-                omega_bins=bins,
+                _BIAXIAL, _TILTED, _SPACE, omega_bins=bins, thresholds=_THRESHOLDS
             )
 
 
@@ -439,8 +424,6 @@ def test_a_double_forward_root_on_an_active_bin_is_refused(
         medium,
         orientation,
         line,
-        omega_low=float(active.min()),
-        omega_high=float(active.max()),
         omega_bins=active,
         thresholds=thresholds,
     )
@@ -469,8 +452,6 @@ def test_the_cone_report_and_cutoff_helper_take_the_active_bins_index():
         medium,
         orientation,
         line,
-        omega_low=float(active.min()),
-        omega_high=float(active.max()),
         omega_bins=active,
         thresholds=thresholds,
     )
@@ -499,8 +480,7 @@ def test_an_optic_axis_outside_the_box_but_inside_the_grid_is_refused():
         _BIAXIAL,
         _TILTED,
         space,
-        omega_low=_OMEGA_LOW,
-        omega_high=_OMEGA_HIGH,
+        omega_bins=_GRID.omega[_ACTIVE],
         thresholds=_THRESHOLDS,
     ) == pytest.approx(grid_cone, rel=0.0, abs=1e-15)  # the same formula, to rounding
 

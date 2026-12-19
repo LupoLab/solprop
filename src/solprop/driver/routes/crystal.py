@@ -14,7 +14,8 @@ settings onto :func:`~solprop.translate.crystal_assembly.assemble_crystal`.
 optic axes, with the cutoff fraction and the spacing that would clear the nearest one
 (SEP 8 section 4.5): a launch refused for an optic axis inside the cone is re-raised
 with those numbers, and :func:`cutoff_fraction_for_angle` turns a chosen wave-normal
-angle into the cutoff fraction that sets the cone to it, over the same band samples.
+angle into the cutoff fraction that sets the cone to it, over the same band samples
+and active bins.
 :func:`crystal_report` (``Simulation.crystal_report``) gives what
 construction found: the estimate of the omitted 2 omega self-phase (the longitudinal
 feedback and the backward-harmonic cascade) and its limit, the Kerr index the model
@@ -407,11 +408,13 @@ class ConeReport:
         that limit in principal-plane geometry.
     least_normal_index : float
         The least index of a forward branch at normal incidence over the band
-        samples. A cutoff fraction at or above it leaves bins of the band with no
-        sample on the mask, so `cutoff_to_clear` is ``None`` when it would reach it.
+        samples and the active bins. A cutoff fraction at or above it leaves bins of
+        the band with no sample on the mask, so `cutoff_to_clear` is ``None`` when
+        it would reach it.
     branch_reach : tuple of float
         Per forward branch, slow first: the angle from ``z`` of its wave normal at
-        the edge of the mask, the least over the band samples. The mask compares a
+        the edge of the mask, the least over the band samples and the active bins.
+        The mask compares a
         sample's smaller forward root with ``cutoff_fraction omega / c`` (SEP 8
         section 4.5, condition 2), so both branches stop at the transverse
         wavenumber ``q_e = (omega / c) sqrt(n_f^2 - cutoff_fraction^2)``, ``n_f``
@@ -601,21 +604,16 @@ def cone_report(
         raise DriverError(msg, parameter="thresholds")
     band, n_low, n_high = _band_indices(medium, grid, thresholds.n_band_samples)
     omega_low = float(band[0])
+    bins = _active_bins(grid)
     cone = degeneracy_cone(
-        medium,
-        orientation,
-        space,
-        omega_low=omega_low,
-        omega_high=float(band[-1]),
-        thresholds=thresholds,
-        omega_bins=_active_bins(grid),
+        medium, orientation, space, omega_bins=bins, thresholds=thresholds
     )
     corner = math.hypot(np.max(np.abs(space.k_x)), np.max(np.abs(space.k_y)))
     margin = thresholds.angular_margin
     axes = _axis_angles(medium, orientation, band, cone + margin)
     nearest = min(axes, key=lambda axis: axis[3])
     clear = nearest[1] - margin
-    normal = _normal_indices(medium, orientation, band)
+    normal = _normal_indices(medium, orientation, np.concatenate((band, bins)))
     least_normal = float(np.min(normal))
     cutoff = spacing = None
     if clear > 0.0:
@@ -651,11 +649,12 @@ def _refuse_medium(medium: object) -> None:
 def _normal_indices(
     medium: CrystalMedium, orientation: CrystalOrientation, band: np.ndarray
 ) -> np.ndarray:
-    """Return the two forward indices at normal incidence per band sample, slow first.
+    """Return the two forward indices at normal incidence per frequency, slow first.
 
     For a wave normal along ``z`` they are ``1 / sqrt(lambda)`` for the eigenvalues
     ``lambda`` of the ``xy`` block of the inverse laboratory permittivity (the
-    transverse ``D`` field's); shape ``(n_band, 2)``.
+    transverse ``D`` field's); shape ``(n_band, 2)`` for the ``n_band`` frequencies
+    of `band`, rad/s.
     """
     impermeability = np.linalg.inv(medium.permittivity_lab(band, orientation))
     # eigvalsh sorts ascending, so the larger index, the slow branch, comes first.
@@ -696,9 +695,9 @@ def cutoff_fraction_for_angle(
     about ``arccos(f_c / n_s)`` there, less than `max_angle`; the other, of index
     ``n_j > n_s``, reaches only ``arcsin(sqrt(n_s^2 - f_c^2) / n_j)``, less again.
     No sample of a frequency is admitted at all once ``f_c`` reaches ``n_s``.
-    Given `orientation`, a fraction at or above the least forward index over the
-    band at ``q = 0`` is refused, since it leaves bins of the band with no admitted
-    sample; without it, the caller must make that check.
+    Given `orientation`, a fraction at or above the least forward index at ``q = 0``
+    over the band samples and the active bins is refused, since it leaves bins of
+    the band with no admitted sample; without it, the caller must make that check.
 
     It is a convenience for a value the caller states: nothing takes it by default,
     and the number goes into
@@ -788,7 +787,8 @@ def cutoff_fraction_for_angle(
     band, _, n_high = _band_indices(medium, grid, int(n_band_samples))
     fraction = n_high * math.cos(float(max_angle))
     if orientation is not None:
-        least = float(np.min(_normal_indices(medium, orientation, band)))
+        sampled = np.concatenate((band, _active_bins(grid)))
+        least = float(np.min(_normal_indices(medium, orientation, sampled)))
         if fraction >= least:
             msg = (
                 f"the cutoff fraction for max_angle = {float(max_angle)!r} rad is "
