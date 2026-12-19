@@ -21,7 +21,7 @@ import pytest
 
 from backends import crystal_rows
 from backends.crystal_cases import make_crystal_simulation
-from solprop.driver import Simulation
+from solprop.driver import Simulation, _scan_run
 from solprop.driver._scan_model import ScanPoint
 from solprop.driver._scan_run import _Job, _Options, _Work
 from solprop.driver.executors import pool
@@ -90,3 +90,21 @@ def test_a_pool_scan_of_crystal_runs_that_keep_a_statistic_completes(
         assert energy.shape[0] == 2  # the launch plane and the one saved plane
         assert np.all(np.isfinite(energy))
         assert np.all(energy > 0.0)
+
+
+@pytest.mark.medium
+@NATIVE
+def test_a_local_scan_on_a_device_build_runs_its_crystal_points(tmp_path, monkeypatch):
+    # A local scan on a device build keeps the backend from point to point through a
+    # runner, which the crystal route does not offer: its points run one by one, as
+    # on a CPU build. The device is mocked, so the CPU build runs the point.
+    monkeypatch.setattr(_scan_run, "_device_build", lambda name: True)
+    output = run_scan(
+        Scan("crystal", phase=[0.4]),
+        functools.partial(crystal_point, backend="native"),
+        output=tmp_path / "scan.h5",
+        progress="none",
+    )
+    point = output.point(0)
+    assert point["status"] == "done", point["error"]
+    assert np.all(np.isfinite(np.asarray(point[f"stats/{STATISTIC}"])))

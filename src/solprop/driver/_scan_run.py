@@ -515,9 +515,11 @@ class _Work:
         a scan in this process keeps it while each point is the last but for its input,
         which a builder arranges with :meth:`Simulation.with_input`. A point that isn't
         closes it first, so that two are never held, and one that raises takes it down.
+        A TDSE or crystal run, which offers no runner, runs on its own backend.
         """
         if (
             not self.keeps_backend
+            or simulation.crystal is not None
             or tdse_of(simulation.translate().route) is not None
             or not _device_build(simulation.settings.backend)
         ):
