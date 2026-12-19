@@ -2869,6 +2869,20 @@ def _moved_absorber(
         return dataclasses.replace(
             boundary, spectral_rate=rate, band_mask=grid.active_mask
         )
+    if length is None and np.array_equal(boundary.band_mask, grid.active_mask):
+        msg = (
+            "the absorber's spectral rate is not a collar of this run's grid, nor a "
+            "collar plus a custom_absorber's rate: on an envelope grid the carrier "
+            "moves onto the frequency lattice, by "
+            f"{(grid.omega0 - requested.omega0) / grid.d_omega:+.4f} of a bin, and a "
+            "rate of no known shape cannot be told apart from one built per bin of "
+            "the requested grid. Give a rate of your own with custom_absorber on the "
+            "moved grid: custom_absorber(moved_grid(grid), rate, collar=...), with "
+            "moved_grid from solprop.translate.crystal_envelope (the simulation's "
+            "grid) and the collar absorber(moved_grid(grid)), or one with its "
+            "spectral rate set to zero"
+        )
+        raise DriverError(msg, parameter="absorber")
     msg = (
         "the absorber's spectral rate is not this run's grid's: on an envelope grid "
         "the carrier moves onto the frequency lattice, by "

@@ -501,7 +501,8 @@ The time axes and the bin spacing are unchanged; the frequency axis shifts by th
   Any other absorber, a `custom_absorber` built on the requested grid among them,
   belongs to the bins of the grid it was built on and is refused, naming the remedy:
   build it on `solprop.translate.crystal_envelope.moved_grid(grid)`, the simulation's
-  grid.
+  grid. A spectral rate of your own that is not a collar is given there with
+  `custom_absorber(moved_grid(grid), rate, collar=...)`.
 - **What it avoids.** On one plane-wave χ⁽²⁾ case, without collar or absorber, a
   carrier a fraction $\delta$ of a bin off the lattice added an error of about
   $(0.024\text{–}0.043)\,|1-e^{2\pi i\delta}|\,r^2$ of the state's norm, $r$ the

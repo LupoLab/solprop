@@ -553,12 +553,6 @@ def test_an_absorber_that_cannot_be_moved_with_the_carrier_is_refused():
     # on another grid is not this one's: neither can be rebuilt on the moved grid,
     # and the refusal says how to build one there. Identified by the requested
     # grid's collar, or by a band mask other than the moved grid's.
-    moved = moved_grid(REQUESTED)
-    collar = absorber(moved)
-    flat = np.flatnonzero(moved.active_mask & (collar.spectral_rate == 0.0))[0]
-    rate = collar.spectral_rate.copy()
-    rate[flat] = 1.0  # 1/m, a test value: one bin off the collar's shape
-    bumped = dataclasses.replace(collar, spectral_rate=rate)
     for grid, supplied in (
         (REQUESTED, custom_absorber(REQUESTED, 1.0)),
         (
@@ -570,13 +564,38 @@ def test_an_absorber_that_cannot_be_moved_with_the_carrier_is_refused():
         # FAR's active mask does not move: identified by its fitted collar alone.
         (FAR, custom_absorber(FAR, 1e6, collar=absorber(FAR, walkoff=WALKOFF))),
         (REQUESTED, absorber(FAR)),
-        # A rate that is no grid's collar is not kept unidentified after a move.
-        (REQUESTED, bumped),
     ):
         with pytest.raises(DriverError) as refused:
             _envelope(grid=grid, absorber=supplied)
         assert "moved_grid(grid)" in str(refused.value)
         assert refused.value.parameter == "absorber"
+
+
+@pytest.mark.usefixtures("no_tables")
+def test_a_rate_that_is_no_collar_is_refused_with_the_custom_absorber_remedy():
+    # A spectral rate of no known shape, even on the moved grid's band mask, cannot be
+    # told from one built per bin of the requested grid, so it is not kept
+    # unidentified after a move; the refusal names the way to give a rate of one's
+    # own, custom_absorber on the moved grid, and that way is taken.
+    moved = moved_grid(REQUESTED)
+    collar = absorber(moved)
+    flat = np.flatnonzero(moved.active_mask & (collar.spectral_rate == 0.0))[0]
+    rate = collar.spectral_rate.copy()
+    rate[flat] = 1.0  # 1/m, a test value: one bin off the collar's shape
+    with pytest.raises(DriverError) as refused:
+        _envelope(absorber=dataclasses.replace(collar, spectral_rate=rate))
+    assert "custom_absorber(moved_grid(grid), rate, collar=...)" in str(refused.value)
+    assert refused.value.parameter == "absorber"
+
+
+def test_the_custom_absorber_remedy_is_taken_after_a_move():
+    moved = moved_grid(REQUESTED)
+    rate = np.zeros(moved.n_omega)
+    rate[np.flatnonzero(moved.active_mask)[0]] = 1.0  # 1/m, a test value
+    silent = absorber(moved)
+    silent = dataclasses.replace(silent, spectral_rate=np.zeros(moved.n_omega))
+    supplied = custom_absorber(moved, rate, collar=silent)
+    assert _envelope(absorber=supplied).settings.absorber is supplied
 
 
 SHORT = EnvelopeGrid.from_limits(LENGTH, 8e-7, (7e-7, 9e-7), 6e-14, thg=True)
