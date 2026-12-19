@@ -160,6 +160,16 @@ def _start(
             state.metadata.crystal,
             None if outcome is None else outcome.execution,
         )
+        if continued and outcome is not None and outcome.z != state.plane.z:
+            # The account is integrated with the field: one recorded at another
+            # position would charge the steps between the two twice, or never.
+            msg = (
+                f"the resumed file's absorbed-energy account is recorded at z = "
+                f"{outcome.z:.6g} m and its field at z = {state.plane.z:.6g} m: "
+                "the account continues only from the state it was committed with; "
+                "rerun from the launch"
+            )
+            raise DriverError(msg)
         if ledgers is not None:
             ledgers.update(continued)
     return Start(

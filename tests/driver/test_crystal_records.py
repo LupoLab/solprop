@@ -608,6 +608,111 @@ def test_crystal_resume_continues_the_account_adaptively(tmp_path):
 
 
 @pytest.mark.medium
+@pytest.mark.parametrize("backend", ["numpy_ref", "native"])
+@pytest.mark.parametrize("n_save", [2, 3], ids=["entrance", "saved_plane"])
+def test_crystal_resume_after_an_abandoned_step_charges_each_step_once(
+    backend, n_save, tmp_path, monkeypatch
+):
+    # A low-storage step abandoned in flight leaves no terminal checkpoint: the file
+    # falls back to its last saved plane, the entrance (two planes) or the middle
+    # (three), while the backend's account has run on through six committed steps.
+    # The failure's record carries the account the file held at that plane, so the
+    # resumed run charges those steps once: the account, like the field, is the
+    # unbroken run's to rounding. Charged twice, the entrance case reads about
+    # double. Medium: three runs of 8 fixed steps (about a second).
+    from driver.test_abandoned_step import (  # noqa: PLC0415
+        _abandon_a_step,
+        _abandon_natively,
+    )
+    from solprop.stepper import LowStorageRungeKutta  # noqa: PLC0415
+
+    def build():
+        return _crystal(
+            settings=_settings(
+                backend=backend, n_save=n_save, integrator=LowStorageRungeKutta()
+            )
+        )
+
+    whole, part = tmp_path / "whole.h5", tmp_path / "part.h5"
+    _quietly(build(), whole, progress="none")
+    with monkeypatch.context() as patch:
+        # The seventh step fails after its first stage, six steps committed.
+        if backend == "numpy_ref":
+            _abandon_a_step(patch, after=4 * 6 + 2)
+        else:
+            _abandon_natively(patch, after=6)
+        with pytest.raises(RuntimeError) as caught:
+            _quietly(build(), part, progress="none")
+    assert "abandoned in flight" in " ".join(caught.value.__notes__)
+    restart = 0.0 if n_save == 2 else LENGTH / 2
+    with open_file(part) as handler:
+        assert handler.outcome is not None and handler.outcome.z == restart
+        account = cast("dict[str, Any]", handler.outcome.execution["absorbed_energy"])
+    held = _read(part, "stats/absorbed_energy")[-1]
+    assert [account["node_collar"], account["temporal"]] == held.tolist()
+    _quietly(build(), part, progress="none", resume=True)
+    expected = _read(whole, "stats/absorbed_energy")
+    assert expected[-1, 1] > 0.0
+    np.testing.assert_allclose(
+        _read(part, "stats/absorbed_energy"), expected, rtol=1e-12, atol=0.0
+    )
+    field, unbroken = _read(part, "field")[-1], _read(whole, "field")[-1]
+    assert np.linalg.norm(field - unbroken) <= 1e-12 * np.linalg.norm(unbroken)
+
+
+@pytest.mark.medium
+def test_an_abandoned_step_with_no_account_at_its_plane_records_none(
+    tmp_path, monkeypatch, caplog
+):
+    # Where the file's latest record is not at the plane it falls back to, it holds
+    # no account for that state: the failure's record carries none rather than the
+    # backend's, which has run on, so the resume is refused by name. Medium: two
+    # runs of 8 fixed steps.
+    from driver.test_abandoned_step import _abandon_a_step  # noqa: PLC0415
+    from solprop.driver import session_loop  # noqa: PLC0415
+    from solprop.stepper import LowStorageRungeKutta  # noqa: PLC0415
+
+    def build():
+        return _crystal(settings=_settings(n_save=3, integrator=LowStorageRungeKutta()))
+
+    held = session_loop._account_held
+    path = tmp_path / "part.h5"
+    with monkeypatch.context() as patch:
+        _abandon_a_step(patch, after=4 * 6 + 2)
+        # As if the latest record were at another position than the plane.
+        patch.setattr(
+            session_loop, "_account_held", lambda output, z: held(output, z + 1.0)
+        )
+        with caplog.at_level(logging.WARNING), pytest.raises(RuntimeError):
+            _quietly(build(), path, progress="none")
+    assert "holds no absorbed-energy account" in caplog.text
+    with open_file(path) as handler:
+        assert handler.outcome is not None
+        assert "absorbed_energy" not in handler.outcome.execution
+    with pytest.raises(BackendError, match="absorbed_energy is accounted from a run"):
+        _quietly(build(), path, progress="none", resume=True)
+
+
+@pytest.mark.medium
+def test_crystal_resume_refuses_an_account_from_another_position(fixed_files, tmp_path):
+    # The account is integrated with the field: a file whose outcome records it at
+    # another position than the state it resumes, its last saved plane, is refused,
+    # naming both.
+    path = _copy(fixed_files[1], tmp_path)
+    with h5py.File(path, "r+") as file:
+        dataset: Any = file["meta/outcome"]
+        outcome = json.loads(str(dataset.asstr()[()]))
+        outcome["z"] = 0.0
+        del file["meta/outcome"]
+        del file["terminal_checkpoint"]
+        file.create_dataset(
+            "meta/outcome", data=json.dumps(outcome), dtype=h5py.string_dtype()
+        )
+    with pytest.raises(DriverError, match=r"account is recorded at z = 0 m"):
+        _quietly(_crystal(settings=_planed()), path, resume=True)
+
+
+@pytest.mark.medium
 def test_crystal_resume_without_the_account_is_refused(
     fixed_files, tmp_path, monkeypatch
 ):

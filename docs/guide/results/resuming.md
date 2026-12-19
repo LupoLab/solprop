@@ -137,7 +137,10 @@ budget is recorded where it applies; the mask warning has no such per-plane reco
 
 A crystal run's `absorbed_energy` account is carried across a resume: the backend
 writes it with the run's outcome at each saved plane, and the resumed run continues it
-from there. Both backends write the same record and both restore it, so a crystal run
+from there. A file that falls back after a low-storage step abandoned in flight
+(below) records the account written with the state it falls back to, not the backend's,
+which ran on past it; an outcome whose account was recorded at another position than
+the state a resume continues from is refused by name. Both backends write the same record and both restore it, so a crystal run
 left at the default backend and the default statistics, which keep the account, resumes
 as it was built, on the native backend. The backend is not part of the resume
 key, so a file either backend wrote resumes on the other with its account. A resume from
