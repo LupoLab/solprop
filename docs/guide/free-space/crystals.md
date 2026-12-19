@@ -211,7 +211,9 @@ time-integrated axial flux. The beam is a temporal pulse on the plane wave and a
 negative `propz` puts the waist inside the crystal, carried there by each branch's own
 operator, so that an extraordinary beam's waist lands displaced by its walk-off over
 the distance between the waist and the launch plane. `tilt` is the internal wave-normal
-angle, applied with each branch's own $k_z$. The launch lies inside the crystal: no Fresnel factor is applied.
+angle on the member's branch, in or out of a principal plane: the transverse wavevector is
+$n_j(\hat{\mathbf s})(\omega/c)\sin\theta$, with $n_j(\hat{\mathbf s})$ the branch's phase
+index along the requested wave normal $\hat{\mathbf s}$, not along $z$. The launch lies inside the crystal: no Fresnel factor is applied.
 
 **The launch budget.** The launch is built as the free-space route builds
 {py:class}`~solprop.pulses.SpatialPulse`: what the grid and the mask cannot hold is

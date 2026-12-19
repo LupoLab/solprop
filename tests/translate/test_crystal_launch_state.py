@@ -834,6 +834,92 @@ def test_launch_tilt_moves_the_beam_towards_plus_x():
     assert_within(run - start, expected, 1e-6, what="tilted centroid, run")
 
 
+_STEEP_THRESHOLDS = dataclasses.replace(
+    TEST_THRESHOLDS, cutoff_fraction=1.35, product_margin=0.6
+)
+"""Thresholds that keep a 0.1 rad tilt of a 10 um waist on the mask and in the box."""
+
+
+def _wave_normal(label, tilt, space, orientation):
+    """The wave normal read back from a tilted launch, against the requested one.
+
+    The launch's power-weighted mean physical transverse wavevector at the bin
+    nearest the carrier, and the forward root of the labelled branch there from
+    :func:`~solprop.crystal.forward_branches` (not from the launch's own screen):
+    the wave normal is ``(q_x, q_y, k_z) / |.|``. Returns the angle between it and
+    the requested ``(sin theta_x, sin theta_y, sqrt(1 - sin^2 - sin^2))``, rad,
+    and the realised branch.
+    """
+    beam = SpatialPulse(
+        GaussianPulse(wavelength=WAVELENGTH, fwhm=20e-15, energy=1e-3), 10e-6, tilt=tilt
+    )
+    launch = getattr(CrystalLaunch, label)(beam)
+    state = crystal_launch_state(
+        launch,
+        GRID,
+        space,
+        MEDIUM,
+        orientation,
+        frame=FRAME,
+        thresholds=_STEEP_THRESHOLDS,
+    )[0].state
+    branch = int(np.argmax(np.sum(np.abs(state) ** 2, axis=(0, 2))))
+    assert not np.any(state[:, 1 - branch])
+    bin_ = int(np.argmin(np.abs(np.asarray(GRID.omega) - 2 * math.pi * C / WAVELENGTH)))
+    power = np.abs(state[:, branch, bin_]) ** 2
+    k_x = np.tile(np.asarray(space.k_x), space.n_y)
+    k_y = np.repeat(np.asarray(space.k_y), space.n_x)
+    q = np.array([-np.sum(k_x * power), -np.sum(k_y * power)]) / np.sum(power)
+    omega = np.asarray(GRID.omega)[bin_ : bin_ + 1]
+    root = forward_branches(
+        MEDIUM.permittivity_lab(omega, orientation),
+        omega,
+        q[:1],
+        q[1:],
+        separation_margin=TEST_THRESHOLDS.separation_margin,
+    ).k_z[0, branch]
+    measured = np.array([*q, root]) / math.hypot(*q, root)
+    sines = np.sin(np.asarray(tilt))
+    requested = np.array([*sines, math.sqrt(1.0 - float(np.sum(sines**2)))])
+    cross = float(np.linalg.norm(np.cross(measured, requested)))
+    return math.atan2(cross, float(measured @ requested)), branch
+
+
+@pytest.mark.parametrize(("label", "branch"), [("ordinary", 0), ("extraordinary", 1)])
+def test_launch_tilt_is_the_wave_normal_angle_in_the_principal_plane(label, branch):
+    # A 0.1 rad tilt in x, in the principal plane (optic axis 0.8 rad from z, x in
+    # their plane), on the test crystal (n_o 1.66, n_e 1.55: the ordinary wave slow).
+    # The tilt is the internal wave-normal angle on the launched branch: the
+    # transverse wavevector is (omega / c) n_j(s) sin(theta) with n_j(s) the branch's
+    # phase index along the requested normal s, not along z. The extraordinary
+    # index along z (0.8 rad from the axis) would turn the normal by 6.8e-4 rad more
+    # here. The read-back takes the beam's mean q and the forward root there: the
+    # sampled Gaussian's mean is its centre to exp(-2 pi^2 / (dk w)^2), nothing, so
+    # what remains is rounding of the power sums (below 1e-16 rad in x and 2.4e-12
+    # rad in y when written); 1e-9 rad bounds it, far below the 6.8e-4 to be caught.
+    orientation = CrystalOrientation.from_wave_normal(0.8, 0.0)
+    angle, realised = _wave_normal(label, (0.1, 0.0), LineGrid(45e-6, 96), orientation)
+    assert realised == branch
+    assert angle < 1e-9
+
+
+@pytest.mark.medium
+@pytest.mark.parametrize(("label", "branch"), [("ordinary", 0), ("extraordinary", 1)])
+def test_launch_tilt_is_the_wave_normal_angle_out_of_the_principal_plane(label, branch):
+    # As the principal-plane case, the tilt in y: the requested normal leaves the
+    # plane of z and the optic axis, and its angle to the axis, arccos(cos 0.8
+    # cos 0.1), differs from z's (the extraordinary index along z would turn the
+    # normal by 3.3e-5 rad). A 48 x 80 grid holds the y tilt's reach at the
+    # band's top inside the grid's band, and its q = 1e6 rad/m with the waist's
+    # spread about it inside the box.
+    orientation = CrystalOrientation.from_wave_normal(0.8, 0.0)
+    angle, realised = _wave_normal(
+        label, (0.0, 0.1), FreeGrid(45e-6, 48, 45e-6, 80), orientation
+    )
+    assert realised == branch
+    assert angle < 1e-9
+
+
 @pytest.mark.medium
 def test_launch_tilt_turns_the_beam_about_its_centre():
     # As SpatialPulse tilts before it displaces, a displaced beam is tilted about its

@@ -1515,7 +1515,7 @@ FAULTS: tuple[Fault, ...] = (
         99481653,
         "CrystalMonitor.ATailChunkIsTheOneChunkPower",
         (*FLUX, "direct"),
-        direct_on=(SPLIT, "monitor total", 153399687),
+        direct_on=(SPLIT, "monitor total", 153393109),
     ),
     Fault(
         "Q1",

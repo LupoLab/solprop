@@ -49,8 +49,10 @@ laboratory field built in the kernel convention
 4. Then, at the launch plane, as :class:`~solprop.pulses.SpatialPulse` aligns its
    beam after `propz`: a labelled member's tilt, the samples of the inverse
    transverse DFT multiplied by ``exp(-i k (x sin(theta_x) + y sin(theta_y)))``, with
-   ``k = k_{z,j}(omega, 0)`` the branch's own axial root at ``q = 0`` (so `tilt` is
-   the internal wave-normal angle of that branch); then the displacement, the factor
+   ``k = n_j(s) omega / c`` and ``n_j(s)`` the branch's phase index along the
+   requested wave normal ``s = (sin(theta_x), sin(theta_y), sqrt(1 - sin^2(theta_x)
+   - sin^2(theta_y)))`` (so `tilt` is the internal wave-normal angle of that branch,
+   in or out of a principal plane); then the displacement, the factor
    ``exp(-i (k^(s)_x x0 + k^(s)_y y0))`` on each stored column. In the kernel
    convention a beam travelling towards ``+x`` carries ``exp(-i q x)`` (the conjugate
    of the optics convention's ``exp(+i q x)``), so its content lies at stored
@@ -365,7 +367,10 @@ def crystal_launch_state(
                 )
                 formed = _recentred(formed * carry[:, None, :], free)
             if spatial is not None:
-                formed = _aligned(formed, spatial, free, tables.k_z[0, root, bins])
+                wavenumber = _normal_wavenumber(
+                    spatial.tilt, root, medium, orientation, grid
+                )
+                formed = _aligned(formed, spatial, free, wavenumber)
             share = _judged(
                 formed, keep, band, box, grid, column_weight, budget, member
             )
@@ -604,6 +609,49 @@ def _recentred(
     return (cube * shift).reshape(field.shape)
 
 
+def _normal_wavenumber(
+    tilt: tuple[float, float],
+    root: Int[np.ndarray, " n_omega"],
+    medium: CrystalMedium,
+    orientation: CrystalOrientation,
+    grid: TimeGrid,
+) -> Float[np.ndarray, " n_omega"]:
+    """Return a root's wavenumber along a tilt's wave normal at each bin, rad/m.
+
+    The wave normal is ``s = (sin(theta_x), sin(theta_y), sqrt(1 - sin^2(theta_x) -
+    sin^2(theta_y)))``, whose transverse part is the one
+    :class:`~solprop.pulses.SpatialPulse` gives a tilt. Along ``s`` the inverse
+    squared phase indices ``1 / n^2`` are the eigenvalues of the laboratory inverse
+    permittivity restricted to the plane normal to ``s`` (``D`` lies in it): the
+    smaller eigenvalue is the slow root's (root 0), the larger the fast one's,
+    whatever the crystal's class. The wavenumber is ``n_j(s) omega / c`` on the
+    root `root` names at each bin, so that the transverse wavevector
+    ``n_j(s) (omega / c) sin(theta)`` puts the branch's wave normal at the tilt.
+    Zero outside the active band, where no branch is solved and the launch keeps
+    nothing.
+    """
+    sines = np.sin(np.asarray(tilt, dtype=np.float64))
+    axial = 1.0 - float(np.sum(sines**2))
+    if axial <= 0.0:
+        msg = (
+            f"a tilt of {tilt} rad has sin^2(theta_x) + sin^2(theta_y) >= 1: no wave "
+            "normal has that transverse part; tilt less"
+        )
+        raise TranslationError(msg)
+    normal = np.array([*sines, math.sqrt(axial)])
+    # The two rows after the first of V^T in the SVD of s: an orthonormal basis of
+    # the plane normal to s.
+    plane = np.linalg.svd(normal[None, :])[2][1:]
+    active = np.flatnonzero(build_masks(grid).active_mask)
+    omega = np.asarray(grid.omega)[active]
+    inverse = np.linalg.inv(medium.permittivity_lab(omega, orientation))
+    eigenvalues = np.linalg.eigvalsh(plane @ inverse @ plane.T)
+    index = 1.0 / np.sqrt(eigenvalues[np.arange(active.size), root[active]])
+    wavenumber = np.zeros(grid.n_omega)
+    wavenumber[active] = index * omega / C
+    return wavenumber
+
+
 def _aligned(
     field: Complex[np.ndarray, "n_modes n_pol n_omega"],
     beam: SpatialPulse,
@@ -612,8 +660,9 @@ def _aligned(
 ) -> Complex[np.ndarray, "n_modes n_pol n_omega"]:
     """Tilt a launch-plane field with its root's ``k``, then displace it.
 
-    ``wavenumber`` is ``k_{z,j}(omega, 0)`` of the member's root at each bin, rad/m;
-    ``None`` for a laboratory-field member, which takes no tilt. As
+    ``wavenumber`` is the member's root's wavenumber along the tilt's wave normal at
+    each bin (:func:`_normal_wavenumber`), rad/m; ``None`` for a laboratory-field
+    member, which takes no tilt. As
     :class:`~solprop.pulses.SpatialPulse` aligns: the tilt about the grid's origin,
     the displacement after it.
     """
