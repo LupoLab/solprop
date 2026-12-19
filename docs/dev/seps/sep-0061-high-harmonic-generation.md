@@ -12,7 +12,7 @@
 | **Type** | Feature |
 | **Created** | 2026-12-16 |
 | **Resolution** | — |
-| **Requires** | [SEP 3](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0003-optmat-materials.md) (materials from optmat); [SEP 12](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0012-tdse-nonlinear-response.md), [SEP 20](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0020-hacc-helium-tdse.md), [SEP 26](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0026-edge-free-tdse-source.md) and [SEP 49](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0049-tdse-on-native.md) (the TDSE response); [SEP 31](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0031-simulation-coupling.md) (field planes and transport); [SEP 34](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0034-medium-flux.md) (gas paths on the radial grid) |
+| **Requires** | [SEP 3](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0003-optmat-materials.md) (materials from optmat); [SEP 12](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0012-tdse-nonlinear-response.md), [SEP 20](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0020-hacc-helium-tdse.md), [SEP 26](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0026-edge-free-tdse-source.md) and [SEP 49](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0049-tdse-on-native.md) (the TDSE response); [SEP 56](sep-0056-argon-tdcis-target.md) (the drive band, the complement policy and the band rule of the argon target) and SEP 60 (the freed-electron current after the atomic window; accepted in pull request [#1026](https://github.com/LupoLab/solprop/pull/1026) and not yet on `main`), for the phases that use the TDSE response; [SEP 31](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0031-simulation-coupling.md) (field planes and transport); [SEP 34](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0034-medium-flux.md) (gas paths on the radial grid) |
 | **Supersedes** | — |
 | **Superseded-by** | — |
 | **Implementation** | — |
@@ -187,6 +187,12 @@ what it lacks:
   $n_0\,g(t)\,[\,j_\mathrm{tot}-j_1\,]$, the whole current of the atom less its first
   order, with a policy for the cubic part and an edge-free gate
   ([SEP 26](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0026-edge-free-tdse-source.md)).
+  Two additions are in progress and are taken as given here (§3.6). For argon,
+  SEP 56 adds a complement policy for the cubic part, a drive band that
+  low-passes the field handed to the atom, and a rule that keeps that field away
+  from the model's first line. SEP 60 adds to the source, after the atomic
+  window, the current of the electrons that have left the atom, driven on by the
+  field, with the escaped norm that the provider reports as its coefficient.
   The radial quadrature uses the field-scale rule of
   [SEP 19](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0019-field-scale-quadrature.md),
   which holds for one mode only. The atoms are sampled finely enough in time that
@@ -326,10 +332,14 @@ state today.
   perturbative orders of the same discrete propagation, the norm that has left, and,
   for the SAE solver, the dipole acceleration. The lattice is the run's fine time
   grid, refined by a power of two; a shorter atomic step subdivides the integration
-  and returns no more samples. The response also returns, against time, the norm
-  that has left the simulation volume. That norm lags the ionisation by the time an
-  electron takes to reach the boundary; no norm at a smaller radius and no
-  population of the bound states is returned.
+  and returns no more samples. The response also returns, against time, the
+  escaped norm and the radius it refers to: the norm beyond the box for the SAE
+  solver, and for the correlated models the norm beyond the sphere outside which
+  their total current treats the electrons as free, which lies well inside the
+  box. SEP 60 has solprop's binding read it and record it with every evaluation.
+  That norm lags the ionisation by the time an electron takes to reach the
+  sphere; no norm at a radius of the caller's choice and no population of the
+  bound states is returned.
 - **Harmonics.** The SAE solver has a documented single-atom harmonic analysis, with
   the acceleration form recommended, and recorded convergence of the complex
   harmonic spectrum for helium at 800 nm: about $10^{-3}$ at $3\times10^{14}$ W/cm²
@@ -420,6 +430,28 @@ and D6).
 - **Bears on #259** (which error norm controls an observable far below the pump): the
   harmonic band is such an observable. It has its own error controls, and the
   driver's phase error times the harmonic order is a term of its budget (§4.4).
+- **Takes from SEP 56** (the argon TDCIS target, in progress) three things as they
+  are, for every run of this SEP whose driver uses that response: the complement
+  policy (§4.8); the drive band, which decides what field the atom sees (§4.1); and
+  the band rule, which refuses a run that drives the atom within about 1 eV of the
+  model's first line, at 11.94 eV, unless it is overridden. The line is the
+  model's and not the gas's, and solprop holds it in a table of its own. The
+  rule, and not a default of this SEP, sets how far the driver band of such a run
+  reaches (§4.1, Q9).
+- **Takes from SEP 60** (the freed-electron current after the atomic window,
+  accepted on 2026-12-15 and in progress) the driver's source of a TDSE-driven
+  run with a window (§4.8), and the escaped norm in the record of an evaluation,
+  which the comparison of §4.6 reads. That SEP measured the need: for a 25 fs
+  pulse at 800 nm the source of a 60 fs window differs from that of a window
+  covering the pulse by 11 to 12 % over the active band when the current is held
+  after the window, and by 0.1 to 0.5 % with the term. The term belongs to the
+  driver band and is no part of the harmonic source (§4.3).
+- **Shares code with both.** Their open pull requests change the declaration, the
+  translation, the source assembly, the binding and the archive of the TDSE
+  response. SEP 56 raised the version of the TDSE descriptor to 6 and SEP 60
+  raises it to 7. The phases of this SEP that touch that route (5 to 7, 9 and 10)
+  start from a `main` that holds both, and the descriptor version of §9 follows
+  theirs.
 - **Builds on** the TDSE response (SEP 12, 20, 26, 49, 56), the field-scale rule
   (SEP 19), the gas path (SEP 34), the transport of planes (SEP 31), the far-field
   readers (SEP 23, SEP 53) and the extension procedure of the kernel contract (§10
@@ -557,7 +589,9 @@ this SEP is (1) projected on each band with three statements about the current:
 
 1. **The atoms are driven by $E_d$ alone.** The current they return,
    $J[E_d]$, is nonlinear and non-perturbative in $E_d$ and has content at all
-   frequencies.
+   frequencies. Where the driver's response declares a drive band (SEP 56),
+   $E_d$ in this statement is the field after that band: the atoms see nothing
+   above its stop, whatever the grid holds there.
 2. **In $\mathfrak B_d$** the driver equation is unchanged: the rate models, or the
    TDSE response with its first order removed (SEP 12).
 3. **In $\mathfrak B_x$** the source is the projection of $J[E_d]$, and the response
@@ -594,7 +628,9 @@ and what bounds each part (the bounds are the entries of the budget of §7.4):
   [24], [9]. In a TDSE-driven run the driver band reaches up to a margin below the
   first resonance of the gas, and the orders inside it are part of the field the
   atoms see. Which orders those are depends on the gas and the wavelength, and the
-  table below gives them for the cases of §2.1.
+  table below gives them for the cases of §2.1. The resonance that counts is the
+  atomic model's, which need not be the gas's, and where the response has a rule
+  of its own that rule sets the reach (below, for argon TDCIS).
 - **The current between the bands,** from the first resonance to the ionisation
   threshold. The atomic models do not damp the resonances there [9], optmat has no
   absorption model for the interval (§3.5), and a harmonic in it is reabsorbed within
@@ -637,9 +673,47 @@ result is an extrapolation of the split that no phase of this SEP closes. The
 helium model is there (§6.7, P5): a comparison of single atoms is untouched by
 the interval, and a propagated run at 400 nm is not `qualified` whatever that
 comparison finds (§4.12). An
-order of the driver band within 1 eV of the first resonance (the seventeenth of
-1030 nm in helium, the seventh of 800 nm in argon) is reported as well, because the
-response there depends on where the atomic model puts the line.
+order of the driver band within 1 eV of the first resonance is reported as well,
+because the response there depends on where the atomic model puts the line: the
+seventeenth of 1030 nm in helium, at 20.46 eV, and in argon the third of 343 nm,
+the seventh of 800 nm and the ninth of 1030 nm, which all lie at 10.83 to
+10.85 eV.
+
+**With argon TDCIS as the driver's response the table does not hold as it
+stands.** The table places the driver band by the lines of the gas. That model's
+first line is at 11.94 eV, where argon's are at 11.62 and 11.83 eV, and SEP 56
+refuses a run whose atom is driven within about 1 eV of it (its sections 4.4
+and 5): near the line the step of the driver collapses, and with a cubic
+replacement the source there is not the model's response. Its runs, at 800 nm,
+meet the rule with a drive band that stops at 9.96 eV (124.5 nm), and its record
+gives the provider's argon preset as qualified for the part of the current that
+the complement's source keeps between 0.4 and 10.9 eV, up to
+$2\times10^{14}$ W/cm². Under that band the last order the atom sees is lower
+than the table's in three of its four argon rows:
+
+| Driver | Last order in $\mathfrak B_d$ by the table | Last order the atom sees | Orders neither seen by the atom nor in $\mathfrak B_x$ |
+|---|---|---|---|
+| 343 nm | 3 | 1 | 3 |
+| 515 nm | 3 | 3 | 5 |
+| 800 nm | 7 | 5 | 7, 9 |
+| 1030 nm | 9 | 7 | 9, 11, 13 |
+
+The order at 10.84 eV is the one lost in three of the rows. It lies 1.10 eV
+below the model's line, at the edge of the rule's margin, so a drive that kept
+the whole of that order with the width of a short pulse would be refused. Argon
+at 343 nm is therefore clean by the lines of the gas and not with this response:
+its third harmonic is in the uncovered interval, which for this response begins
+at the stop of the drive band and not at the first resonance. The run reports
+the orders of the last column as it reports an order between the bands, and the
+same limit on its claim applies (§4.12). Two further limits come with the
+response. The rows other than 800 nm take the same stop for the band and have no
+run or qualification behind them. And the preset's limit of $2\times10^{14}$
+W/cm² lies below the intensities of overdriven generation in argon (§2.1), so a
+driver of that kind with this response is outside the preset's validity whatever
+its band.
+A rate-driven run has no atom in its driver and is not touched by any of this,
+and nor is a run with a one-electron argon, for which no such rule exists;
+whether one is needed there is part of Q9.
 
 #### 4.2 The equation of the harmonic band
 
@@ -883,6 +957,15 @@ Transformed as it stands, $\mathcal F[g\,j]$ carries the spectrum of the gate
 across the harmonic band, far above the harmonics; the second term removes it,
 because $\dot j$ of a free electron follows the field and has no content in the
 band.
+
+For the same reason the continuation of SEP 60 is no part of (4). That term goes
+on driving the escaped electrons after the window in the driver's source: it is
+$(e^2/m_e)$ times the escaped norm, held after the window at its last value, the
+field handed to the atom and a weight made of the two gates. A constant norm
+times a field of the driver band has no content in $\mathfrak B_x$, so nothing
+is lost by leaving it out, and adding it would bring only the spectrum of its
+weight into the band. The harmonic projection is therefore formed from the rows
+of the atomic call and never from the driver's assembled source.
 
 - **Where the provider returns the total acceleration,** $\dot j$ is that and (4)
   is used as written. This is the observable that the harmonic band asks of the
@@ -1454,7 +1537,7 @@ plane over the largest of either on the plane. An ionised fraction $1-p_0$ is no
 that number once a second stage is open: with $p_2=1$ in the rate equations and
 a one-electron row that has lost its whole norm, both ionised fractions are one
 and the electron densities differ by a factor of two. What $\eta_a$ is follows
-from the provider's record of the row: the ionised norm at the end of the window
+from the provider's record of the row: the escaped norm at the end of the window
 for a model of one active electron, which can supply one electron and no more;
 $6\bar p$ for a p shell in the independent-electron convention above; the model's
 own yields by charge where it resolves them. Where the atomic model cannot hold
@@ -1471,7 +1554,19 @@ only one does. A plane on which neither exceeds the floor at any node is reporte
 as not tested, not as passed; both descriptions then agree that its plasma is
 negligible. Beyond a tolerance the run warns that the driver and the source
 disagree about the plasma, and the result cannot be qualified (§4.12). The
-comparison is of yields at the end of the window. Two histories with one final
+comparison is of yields at the end of the window. The atom's yield is read from
+the escaped norm that SEP 60 put in the record of an evaluation, with the radius
+it refers to, and no second record is made for it. Three properties of that norm
+carry over. It counts electrons beyond a sphere, so electrons freed late in the
+window that have not reached the sphere are missing from it; SEP 60's measure of
+its rise through the trailing taper of the gate is reported with the comparison,
+and a plane on which it exceeds that SEP's warning threshold is recorded as not
+settled, not as passed. Its radius differs between models, the box of the
+one-electron solver and a much smaller sphere in the correlated ones, and the
+comparison names it. And the binding admits values down to $-10^{-7}$, because
+the norm of the provider's argon TDCIS model grows by a few $10^{-9}$ over a
+window with or without a field (SEP 60's record of its phase 2); that allowance
+is below the floor of $10^{-6}$ used here. Two histories with one final
 yield pass it alike, and what the history of the ionisation does to the band is a
 separate entry of the budget, which only a population against time from the atoms
 bounds (P8).
@@ -1533,7 +1628,33 @@ response is evaluated node by node.
   the *predicted* field at the end of the step, and makes no evaluation on the
   corrected field that is accepted.
 - **The driver's source** is $N_\mathrm{at}\,\mathcal P_d\,[\,j_\mathrm{tot}-j_1\,]$
-  with the cubic policy, exactly as in SEP 12.
+  with the cubic policy, as in SEP 12 and in the two proposals that extend it.
+  With an atomic window it carries the continuation of SEP 60 at every node of
+  the active set, under that SEP's setting and default; the term is formed node
+  by node from the node's own escaped norm and field, so the radial grid adds
+  nothing to it. A run of this SEP records the setting, and a windowed
+  TDSE-driven run without the term is reported as such and is not `qualified`
+  (§4.12) unless a longer window has been shown to give the same band, because
+  the plasma that acts on the trailing part of its driver is then missing. The term does not follow ionisation after the window, and an
+  overdriven driver is the case in which that matters most: the diagnostics of
+  SEP 60, the field after the window against the field inside it and the rise of
+  the norm through the taper, are reported with the driver record and decide
+  whether the window was long enough. For argon TDCIS the policy is the
+  complement of SEP 56, which keeps the model's third order in the atom's
+  current and adds a declared share of optmat's Kerr term. Outside the active
+  set the source is then optmat's whole Kerr term, as that SEP has it outside
+  the atomic window and beyond the drive band, and the criterion above compares
+  the atom's current less its first order with the share of that term which the
+  declared ratio assigns to the model. The model's third order departs from that share away from the pump
+  (SEP 56, section 4.7), so the difference at the edge of the set holds that
+  departure as well as the higher orders, and `active_tolerance` is on their
+  sum.
+- **The drive band.** Where the response declares one (SEP 56), every row of the
+  call is driven by the field after it: the rows of the active set, the
+  spectators, and the rows of a replay, which applies the same band to the
+  accepted field. A source plane records the band with the waveform it came
+  from. The harmonics of such a row are those of the filtered field, which is
+  statement 1 of §4.1.
 - **The lattice.** The atoms are driven and their currents returned on the run's
   fine time grid, refined by the factor of `TDSESampling`; an atomic step shorter
   than that subdivides the integration and returns no more samples. In a run with
@@ -1889,7 +2010,13 @@ A TDSE result is `qualified` only when all of these hold; any that fails leaves 
   the observable of the run, with the matched pair of outputs that (15) needs
   (§6.7, P7).
 - No order lies in the interval between the bands. No phase of this SEP lifts this
-  condition (§4.1).
+  condition (§4.1). Where the driver's response has a drive band, the interval
+  begins at the stop of that band, and an order above it that is not in
+  $\mathfrak B_x$ counts.
+- In a TDSE-driven run with an atomic window, the driver's source carries the
+  continuation of SEP 60 with that SEP's diagnostics of the window below their
+  warning thresholds, or the run has been repeated with a longer window and the
+  band agrees within the tolerance of the budget (§4.8).
 - The driver is not scaled, and neither are the populations: a `remainder_scale`
   other than one, any empirical calibration of the driver's response, or a history
   of the populations from a scaled rate model (§4.8) leaves the result `si`, with
@@ -2214,6 +2341,12 @@ propagation.
 - **Backends.** `numpy_ref` and native CPU, at parity, for a phase to be final.
   Device builds are a later step for the SFA kernel; the atomic provider chooses its
   own device through `TDSEExecution`, as today.
+- **The driver's TDSE response.** Its own settings and refusals stand, and this
+  SEP adds none to them: the Kerr policy, the drive band and the band rule of
+  argon TDCIS (SEP 56) and the continuation after the atomic window (SEP 60).
+  A harmonic band never changes them, and a run that the response refuses is
+  refused with a band as without one. The band records the settings that decide
+  what its atoms saw: the drive band, the window and the continuation.
 - **Scans, resume and snapshots.** The driver resumes as any run does and appends
   to its record. The source planes are results in the output, each complete or
   absent, and a resumed source pass computes those that are missing. The band is
@@ -2761,7 +2894,8 @@ The claim follows from the table by the rules of §4.12.
 - **Output schema.** New groups for the driver record, the source planes and the
   harmonic band with its planes, statistics and budget; a claim on every field
   plane made from a band; and a new version of the TDSE descriptor for the active
-  set. Files without the groups read as before.
+  set. That version is the one after SEP 60's: SEP 56 made the descriptor version
+  6 and SEP 60 makes it 7. Files without the groups read as before.
 - **Field planes.** The plane gains the claim as a field of its identity, and its
   energy methods, the report of `transport` and the check of the remapping
   return relative quantities for a relative plane (§5.4). A plane without the
@@ -2777,6 +2911,10 @@ The claim follows from the table by the rules of §4.12.
   phases 5 to 7, 9 and 10 need provider changes (§6.7). A phase does not start until
   what it needs is released or, for the provider, on its main branch. Phase 1 is
   the exception: it starts on optmat's index as released and is Final when O1 is.
+- **Dependencies inside solprop.** Phases 5 to 7, 9 and 10 change modules that
+  the open pull requests of SEP 56 and SEP 60 also change (§3.6), and start from
+  a `main` that holds both. Phases 1 to 4 do not touch the TDSE route and do not
+  wait.
 
 ### 10. Alternatives considered
 
@@ -2887,11 +3025,16 @@ every phase that adds a reader.
 6. **Capillaries.** The harmonic band in the bore with the modal driver: the SFA
    source, and the harmonic source of the existing capillary TDSE response, shared
    and replayed. Verifies V23, V37 and the capillary part of V19. This is the first
-   TDSE-driven result, at the smallest cost in new code.
+   TDSE-driven result, at the smallest cost in new code. The driver is that of
+   SEP 60, with the continuation as that SEP's default has it for the model, and
+   the phase reports the band with the term on and off for one case.
 7. **TDSE-driven propagation in free space.** First the measured cost of a step
    (§6.4); then the TDSE response on the radial grid with the active set, contract
    additions 2 and 3, `ResponseSource` and the populations (P8). Verifies V20,
-   V21, V37, V38 and the flagship of V19. Decides Q8 and Q9.
+   V21, V37, V38 and the flagship of V19. Decides Q8 and Q9. The continuation of
+   SEP 60 is carried at every node of the active set (§4.8), and the drive band
+   and the band rule of SEP 56 apply to argon TDCIS on this grid as in a
+   capillary.
 8. **Other grids.** The harmonic band on the Cartesian and line grids with the SFA
    source (needs #206). Verifies V27 on those grids. A gas density that varies
    across the beam is not part of this SEP (§2.3). When the proposal that adds it
@@ -3050,7 +3193,12 @@ reference can be trusted.
   the driver's grid. One part is decided (2026-12-18): a case with an order between
   the bands, which includes helium at 400 and 515 nm and neon at 343 nm, runs with a
   warning that names the order and is never `qualified` under this SEP (§4.1,
-  §4.12). It is not refused.
+  §4.12). It is not refused. A second part is decided elsewhere: for argon TDCIS
+  the reach is set by the band rule and the drive band of SEP 56, with the
+  model's line at 11.94 eV, and this SEP sets no default for it (§4.1). What
+  stays open is the default for the other models, helium's above all, and
+  whether a one-electron argon needs a rule of the same kind about its own
+  line.
 - **Q10 (decided, 2026-12-18).** The transverse density term is a proposal of its
   own and not a phase of this SEP (§2.3, phase 8). Which jets are far enough from
   axial symmetry to need the Cartesian grid goes with that proposal.
@@ -3370,6 +3518,27 @@ copy is a preprint.
   (O5). OEP 10 found a third defect of the released index for helium, at the
   threshold (§3.5, O1). The provider's proposals name the 343 nm qualification
   case and what each must deliver for it (§4.12).
+- 2026-12-19: Checked against SEP 56 and SEP 60, which are in progress and which
+  the draft had not taken into account; the maintainer asked for the check. No
+  review point is answered by it. SEP 60 was not named anywhere: it is now
+  required for the phases that use the TDSE response, the driver's source of a
+  windowed TDSE-driven run carries its term (§4.8), the term is stated to be no
+  part of the harmonic source (§4.3), and a windowed run without it is not
+  `qualified` unless a longer window gives the same band (§4.12, a condition
+  proposed by the drafting agent). The statement of §3.4 that the provider
+  returns no norm inside its box was out of date; the escaped norm of SEP 60's
+  record is the one the comparison of §4.6 reads. From SEP 56: the drive band
+  decides what field the atoms see (§4.1, §4.8); the complement policy is named
+  for the active set (§4.8); and the band rule, with the model's line at
+  11.94 eV, sets the reach of the driver band for argon TDCIS, which lowers the
+  last order the atom sees in three of the four argon rows of §4.1 and takes
+  argon at 343 nm out of the clean cases for that response (§4.1, §4.12, Q9).
+  One slip of the draft was found on the way: the list of orders within 1 eV of
+  the first resonance left out the third harmonic of 343 nm and the ninth of
+  1030 nm in argon, which lie at the energy of the seventh of 800 nm. §3.6, §5.6
+  and §9 record the shared modules, the order of the descriptor versions (6, 7,
+  then this SEP's) and that phases 5 to 7, 9 and 10 start after both proposals'
+  pull requests are merged.
 
 ### AI review — 2026-12-16
 
