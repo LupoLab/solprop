@@ -1071,18 +1071,28 @@ def measure_account(fault: str, built: Built) -> Measured:
 
 
 def _not_reset(keep_powers: bool) -> Patch:
-    """N1, N2: a load that keeps the previous account's sums, or its start powers.
+    """N1, N2: a start that keeps the previous account's sums, or its start powers.
 
-    N1 keeps the sums (``node_collar``, ``temporal``, ``mask_after_split``) and takes
-    the new launch's powers; N2 resets the sums and keeps the start powers the
-    account held, which before a workspace's first run are its initial zeros.
+    A run's account is reset twice as it starts: by the session's ``keep_account``,
+    which sets it up for the run's request, and by the launch's load. The fault
+    survives both: the account the workspace held as the session started (the
+    previous run's, or before a workspace's first run its initial zeros) is kept
+    through them. N1 keeps its sums (``node_collar``, ``temporal``,
+    ``mask_after_split``) and takes the new launch's powers; N2 resets the sums and
+    keeps its start powers.
     """
 
     def patch(workspace: Any, fired: Fired) -> None:
         original = workspace.load
+        original_keep = workspace.keep_account
+        held: list[Any] = [workspace._ledger]
+
+        def keep_account(*arguments, **keywords):
+            held[0] = workspace._ledger
+            original_keep(*arguments, **keywords)
 
         def load(*arguments, **keywords):
-            before = workspace._ledger
+            before = held[0]
             original(*arguments, **keywords)
             fresh = workspace._ledger
             if before is None or fresh is None:
@@ -1094,6 +1104,7 @@ def _not_reset(keep_powers: bool) -> Patch:
                 else dataclasses.replace(before, start_powers=fresh.start_powers)
             )
 
+        workspace.keep_account = keep_account
         workspace.load = load
 
     return patch
