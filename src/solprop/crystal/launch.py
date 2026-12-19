@@ -47,10 +47,12 @@ centred, untilted waist to the launch plane by each branch's own linear operator
 that a negative `propz` puts the waist at ``z = -propz`` inside the crystal. The waist
 lies where the physics puts it: an extraordinary beam's is displaced from the
 ordinary one's by the walk-off over ``|propz|``. `tilt` is the internal wave-normal
-angle, applied with each branch's own axial wavenumber ``k_{z,j}(omega, 0)``: one tilt
-gives transverse wavenumbers in the ratio ``q_e / q_o = n_e(theta) / n_o``, and an
-extraordinary beam moves at ``tan(tilt)`` plus its walk-off. A laboratory-field member
-takes no tilt.
+angle, the same on every branch: a branch's transverse wavenumber is
+``n_j(s) (omega / c) sin(tilt)``, with ``n_j(s)`` its phase index along the requested
+wave normal ``s`` (Fresnel's wave-normal equation in the laboratory frame, in or out
+of a principal plane), so one tilt gives transverse wavenumbers in the ratio
+``q_e / q_o = n_e(s) / n_o``, and an extraordinary beam moves at ``tan(tilt)`` plus
+its walk-off. A laboratory-field member takes no tilt.
 
 The run's moving frame defaults, in :meth:`Simulation.from_crystal
 <solprop.driver.simulation.Simulation.from_crystal>`, to the branch of a launch of
