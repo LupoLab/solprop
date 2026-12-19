@@ -15847,6 +15847,166 @@ device, [#1045](https://github.com/LupoLab/solprop/issues/1045); the grid test's
 ratio, [#1019](https://github.com/LupoLab/solprop/issues/1019); and the issues of the
 table above and of *Limitations*.
 
+#### Corrections after the maintainer's review (2026-12-19)
+
+Written by Claude (Opus 5.5), an AI, on 2026-12-19, from the commits named below, the
+code and tests at their head and the review itself. It is for the maintainers to
+check. The earlier text of Part II stands as written; this entry records what changed.
+
+On 2026-12-19 John Travers, a maintainer, posted a review of the branch at cc46a5f5,
+the Final head, written by OpenAI Codex at his request: 13 findings, five to correct
+before the merge (1 to 5), six where practical (6 to 11) and two minor (12 and 13),
+each with a probe script. All 13 are corrected below, in the commits from 371ddfbd to
+0fed9794 and in fff3b163, 80d57e75 and ea8cd429. Chris Brahms, a maintainer, took the
+decisions of findings 3, 5 and 7 on 2026-12-19. The tree still satisfies the
+completion list (SEP 0, *Completion*): each fix is tested on the backends it
+concerns; the manual describes the changed launch, product box, cone, absorber and
+resume, and the docstrings the changed refusals and low-level interfaces; and the
+route's release-note fragments were amended in fff3b163 to describe the final
+behaviour. Part I is not changed.
+
+1. **The product box held a folded quadratic product.** At `product_margin` 2/3 the
+   floating-point threshold could round onto a column with `3|j| = N` (integer DFT
+   index `j`, `N` columns on the axis): on a 12-column line the box held ±4, whose
+   harmonic at +8 is stored at −4, inside the box. `product_box` now also requires
+   `3|j| < N` on each transverse axis, so the two-thirds limit is strict, as §6.7
+   states, and `CrystalTables` refuses a box that breaks the rule. Tests:
+   `test_product_box_holds_no_folded_quadratic_product` (a brute-force fold over axis
+   lengths and margins), `test_a_launch_whose_harmonic_would_fold_into_the_box_is_refused`,
+   `test_crystal_tables_refuse_a_box_holding_a_folded_product`. Commits 44803d13,
+   904cd24b.
+2. **A branch's tilt missed the requested wave normal.** The tilt screen used the
+   branch's axial wavenumber at $\mathbf q=0$, $n_j(\hat z)\,\omega/c$, so an
+   extraordinary beam asked for 0.1 rad left at 0.1007 rad. A branch's transverse
+   wavenumber is now $n_j(\hat{\mathbf s})(\omega/c)\sin\theta$, with
+   $n_j(\hat{\mathbf s})$ its phase index along the requested wave normal
+   $\hat{\mathbf s}$ (Fresnel's wave-normal equation in the laboratory frame, any
+   crystal class), so the tilt is the same internal wave-normal angle on every branch;
+   a tilt with no wave normal is refused. Tests:
+   `test_normal_wavenumber_is_the_forward_root_along_the_normal` (against the forward
+   roots, both branches, a dispersive biaxial crystal, in and out of the principal
+   planes), `test_launch_tilt_is_the_wave_normal_angle_in_the_principal_plane` and
+   `…_out_of_the_principal_plane`. Commits 7f199d55, b8d42168; the API description of
+   `CrystalLaunch` in fff3b163.
+3. **A copied specification kept the original's launch.** A `CrystalSpec` copied with
+   `dataclasses.replace` kept its realised launch whatever the copy changed (a medium
+   whose ordinary wave is the fast branch still launched on the slow one), and its
+   resume key was a fresh run's. *Decision (Chris Brahms, 2026-12-19):* the launch is
+   realised again for a copied specification whose launch, grid, space, medium,
+   orientation, frame, thresholds or budget differ from those it was realised from,
+   with the stated budget unless the copy replaced it; and the realised launch is in
+   the configuration key, as `realised_launch`: the budget in force and each branch's
+   share of the launched energy, rounded to 6 decimal places. Crystal files written
+   before this change therefore do not resume (the route is unreleased). Tests:
+   `test_a_specification_copied_with_another_medium_realises_its_launch_again`,
+   `test_a_checkpoint_of_a_run_on_another_launch_is_not_resumed`,
+   `test_a_copied_specification_keeps_the_budget_as_stated`. Commits 556027c0,
+   270ac96f, 86c5cb55; the test made cheaper in 80d57e75.
+4. **A resume after an abandoned step charged steps twice.** A low-storage step
+   abandoned in flight left the file to fall back to an earlier state, while the
+   failure's record carried the backend's account, which had run on, so a resume
+   nearly doubled the absorbed energy. The record now carries the account the file
+   holds with the state it falls back to, or none; a resume refuses an account
+   recorded at another `z` than the field it continues from. Tests:
+   `test_crystal_resume_after_an_abandoned_step_charges_each_step_once` (entrance,
+   saved plane and running checkpoint, both backends, to 1e-12),
+   `test_crystal_resume_refuses_an_account_from_another_position`,
+   `test_an_abandoned_step_with_no_account_at_its_plane_records_none`. Commits
+   2ec1891b, 34bdfcf5; the log's wording in 80d57e75.
+5. **`metadata_for` wrote a crystal problem as multimode.** Called without the crystal
+   record, it wrote kind `"multimode"`, which the modal reader accepted (an energy of
+   753 where the run saved 1 J/m²). *Decision (Chris Brahms, 2026-12-19):*
+   `metadata_for` derives the crystal record, the one `Simulation.metadata` writes, for
+   a problem a simulation translated; a crystal problem assembled directly, or a grid
+   other than its own, is refused by name, and `run_problem` refuses a record of
+   another basis before it writes. Tests:
+   `test_metadata_for_derives_the_record_of_a_translated_crystal_simulation`,
+   `test_metadata_for_refuses_a_crystal_problem_it_cannot_derive_a_record_for`,
+   `test_the_derived_record_refuses_the_requested_grid`,
+   `test_run_problem_refuses_a_record_that_misnames_the_crystal_basis`. Commits
+   7ddedd6e, 6153af0c; a docstring link the documentation build refused, ea8cd429.
+6. **The degeneracy cone could admit a double root on a bin.** Its index bounds came
+   from the band samples alone, so an index peaking on an active bin between them
+   narrowed the cone past wave normals the mask admits. `degeneracy_cone` now takes
+   the active bins (`omega_bins`, required) and bounds the indices over them and the
+   band samples; `cone_report` and `cutoff_fraction_for_angle` read the same bins.
+   Tests: `test_a_double_forward_root_on_an_active_bin_is_refused`,
+   `test_degeneracy_cone_bounds_every_admitted_wave_normal`,
+   `test_the_cone_report_and_cutoff_helper_take_the_active_bins_index`. Commits
+   964ba732, 62d68c81, eddc0f6d.
+7. **An explicit absorber was copied by index onto a moved envelope grid.** After the
+   carrier moved, a bin entering the active band was left undamped. *Decision (Chris
+   Brahms, 2026-12-19):* absorbers derived from a grid are rebuilt on the moved grid.
+   With no move an absorber is kept as given. After a move its collar is identified
+   by the length that fits its spectral rate: the moved grid's collar is kept, the
+   requested grid's (from `absorber` or `no_absorber`, scaled or not) is rebuilt at
+   that length with its temporal rates, and any other is refused, naming
+   `custom_absorber(moved_grid(grid), rate, collar=...)`. Tests:
+   `test_an_absorber_of_the_requested_grid_is_rebuilt_on_the_moved_one`,
+   `test_a_scaled_collar_of_the_requested_grid_is_rebuilt_at_its_own_length`,
+   `test_a_rate_that_is_no_collar_is_refused_with_the_custom_absorber_remedy`.
+   Commits 09d58115, a68e5ebd, abbe971f, 3d3415b1.
+8. **A defined infinite mask ratio aborted a finite run.** With nothing on the sample
+   mask, `mask_shares` defines +inf, which the warning refused as non-finite. It now
+   refuses only NaN or negative shares. Tests:
+   `test_an_infinite_mask_ratio_is_read_as_defined`,
+   `test_nothing_on_the_mask_reads_inf_and_the_run_completes`. Commit 90855a8f.
+9. **A local scan on a device build used the crystal route's refused runner.** Crystal
+   points now run on their own backend, as TDSE points do. Test:
+   `test_a_local_scan_on_a_device_build_runs_its_crystal_points`. Commit 1a948d12.
+10. **A plane-wave launch pulse lost its second polarisation component.** Any temporal
+    spectrum but `(1, 1, n_omega)` is refused by name. Tests:
+    `test_launch_refuses_a_temporal_pulse_of_several_components`,
+    `test_launch_refuses_a_beam_of_several_temporal_components`. Commit fca5d182.
+11. **The reference kept its account from the preparing request.** A run whose
+    statistics differ from the backend's preparation failed (added) or kept an
+    account native does not (removed). The session now sets the account up from its
+    own request. Test:
+    `test_the_account_follows_the_run_s_request_not_the_preparation_s`. Commits
+    2fc44dac; the planted faults that guard the reset, 0fed9794.
+12. **A refused second native session cleared the first's account.** The flag is set
+    only once a start succeeds. Test:
+    `test_a_second_session_that_fails_to_start_leaves_the_first_s_binding`. Commit
+    18e2ab31.
+13. **A one-shot iterator of responses was read twice** by the shared constructor, so
+    a Kerr fibre given one ran linearly. It is read once. Test:
+    `test_responses_given_as_an_iterator_are_the_responses_a_sequence_gives`. Commits
+    371ddfbd, 9a040e6a. This was a fault of this branch, not of a release.
+
+Commit 6b8717e4 accompanies them: three of the route's messages and docstrings no
+longer name the stages of its development.
+
+**Notes.**
+
+- §6.7's fold formula assumes an even axis. On an odd one the largest index is
+  $(N-1)/2$ and the products stay out of the box when $3J\le N-1$; the strict rule
+  `3|j| < N` binds only for `N` a multiple of 6 at a margin of 2/3.
+- One pinned figure of the fault table changed: the monitor total of the line
+  temporal split row, from 153399687 to 153393109, because that row's fast branch is
+  the extraordinary one, launched tilted, whose wavenumber finding 2 changed;
+  restoring the old wavenumber alone restores the old value.
+- Superseded by this entry, and not edited: the Phase 1 record's `degeneracy_cone`
+  signature (*The seam*, *Delivered*: it now takes `omega_bins`, not `omega_low` and
+  `omega_high`); the tilt rule of *The entry point and the closing record*, *Choices
+  and departures from Part I*, item 8 ("applied with each branch's own
+  $k_{z,j}(\omega,0)$"); and item 17 of the same list, "over the band samples" (now
+  over the band samples and the active bins).
+- [#1028](https://github.com/LupoLab/solprop/issues/1028) is partly addressed by
+  finding 3: the key now holds a summary of the realised launch, its budget in force
+  and branch shares, not the realised state itself. The issue's other items remain:
+  a keyword interface and a recipe route, launches by peak or average power, a cone
+  per frequency, a run setting of the evanescent rate, a transverse edge reading that
+  knows walk-off, a sign rule on the transverse field, the public plumbing names, and
+  one source for the cone's terms.
+- Deliberate narrowings, each refused by name: an edge column at exactly 2/3
+  (finding 1); a plane-wave temporal spectrum of several components (finding 10); a
+  hand-built absorber whose rate is no collar, after a carrier move, even when it was
+  built on the moved grid (finding 7, with the `custom_absorber` remedy).
+- `test_nothing_on_the_mask_reads_inf_and_the_run_completes[statistic-native]` failed
+  once in about 30 runs on the development machine: rounding left about 8e-33 on the
+  mask, so the ratios read about 9e31 rather than inf. It is intermittent; no issue
+  has been filed for it yet.
+
 ## Part III — History
 
 - 2026-09-27: Drafted. Proposed a Maxwell-based vector crystal route, constant
@@ -16295,6 +16455,11 @@ table above and of *Limitations*.
   it. In Part I only the targets of its relative links to other files changed, one
   level deeper for the move; its text is unchanged. Recorded by Claude (Opus 5.5), an
   AI.
+- 2026-12-19: Part II's Phase 4 report gains *Corrections after the maintainer's
+  review*: the 13 findings of John Travers's review of the Final branch, each with
+  what changed, its tests and its commits, the decisions of Chris Brahms on findings
+  3, 5 and 7, and the earlier Part II statements they supersede. Status stays Final.
+  Part I is not changed. Recorded by Claude (Opus 5.5), an AI.
 
 ### AI review — 2026-12-01
 
