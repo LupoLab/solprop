@@ -29,10 +29,20 @@ import math
 import numbers
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Final, Literal, NoReturn, TypeIs, cast
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Final,
+    Literal,
+    NamedTuple,
+    NoReturn,
+    TypeIs,
+    cast,
+)
 
 import numpy as np
 
+from solprop import fourier
 from solprop._display import Displayed, engineering, line
 from solprop.backends.node_chunk import crystal_planned_chunk
 from solprop.backends.registry import device_build as _device_build
@@ -126,11 +136,13 @@ __all__ = [
     "cutoff_fraction_for_angle",
     "describe",
     "from_crystal",
+    "launch_identity",
     "launch_text",
     "medium_text",
     "monitor_columns",
     "native_refusal",
     "orientation_text",
+    "realised",
     "record",
     "refuse_session_method",
     "refuse_settings",
@@ -296,8 +308,8 @@ class CrystalSpec:
         then an untranslated simulation holds them, about 65 B per sample beside
         its launch state; only its translation (which the construction report
         makes) releases them. A copy made with :func:`dataclasses.replace` shares
-        it, and builds its own tables if any of their six inputs was replaced.
-        Empty by default.
+        it; one that replaced any of their six inputs realises its launch again
+        (`realised_from`), on tables of its own. Empty by default.
     memory_limit : int or None
         The machine's memory limit construction checked the run against, bytes;
         ``None`` (the default) when it was unknown and construction skipped the
@@ -314,6 +326,13 @@ class CrystalSpec:
         the lattice, which is kept as given. A carrier exactly half-way between two
         bins goes to the even one (NumPy's ``rint``). The default frame was resolved
         at its reference wavelength. ``None`` (the default) on a field grid.
+    realised_from : tuple
+        Internal: `launch_state` and what it was realised from: the launch, the run's
+        grid, the space, medium, orientation, frame and thresholds, and the budget
+        in force. A simulation built on a specification whose fields are not those
+        (a copy made with :func:`dataclasses.replace` that changed any of them, or
+        one built by hand) realises its launch again from its own fields
+        (:func:`realised`). Empty by default.
     """
 
     space: PlaneWaveGrid | LineGrid | FreeGrid
@@ -332,6 +351,7 @@ class CrystalSpec:
     memory_limit: int | None = None
     memory_unknown: str = "the specification was not built by Simulation.from_crystal"
     requested_grid: EnvelopeGrid | None = None
+    realised_from: tuple[object, ...] = dataclasses.field(default=(), repr=False)
 
 
 @dataclass(frozen=True)
@@ -3184,25 +3204,8 @@ def from_crystal(  # noqa: PLR0917 - called positionally, as the constructor is
         # would delay every output by beta2 times the shift times the length.
         frame = _default_frame(launch, grid if requested is None else requested)
     memory_limit, memory_unknown = _check_memory(space, grid, settings=settings)
-    try:
-        realised, tables = crystal_launch_state(
-            launch,
-            grid,
-            space,
-            medium,
-            orientation,
-            frame=frame,
-            thresholds=thresholds,
-            launch_budget=float(launch_budget),
-        )
-    except CrystalError as error:
-        refusal = _cone_refusal(
-            error, medium, orientation, grid, space, thresholds=thresholds
-        )
-        if refusal is None:
-            raise
-        raise refusal from error
-    realised.state.setflags(write=False)
+    inputs = _LaunchInputs(launch, grid, space, medium, orientation, frame, thresholds)
+    realised, tables = _realise(inputs, float(launch_budget))
     kind = crystal_kind_name(space)
     spec = CrystalSpec(
         space=space,
@@ -3215,12 +3218,11 @@ def from_crystal(  # noqa: PLR0917 - called positionally, as the constructor is
         launch_state=realised,
         mask_warning=level,
         launch_budget=realised.budget,
-        handover=_TableHandover(
-            tables, (medium, orientation, grid, space, frame, thresholds)
-        ),
+        handover=inputs.handover(tables),
         memory_limit=memory_limit,
         memory_unknown=memory_unknown,
         requested_grid=requested,
+        realised_from=(realised, *inputs, realised.budget),
     )
     simulation = cls(
         grid,
@@ -3848,6 +3850,161 @@ def refuse_session_method(method: str) -> None:
         "build a new simulation with Simulation.from_crystal"
     )
     raise DriverError(msg)
+
+
+class _LaunchInputs(NamedTuple):
+    """What a crystal launch is realised from beside its budget."""
+
+    launch: CrystalLaunch
+    grid: TimeGrid
+    space: PlaneWaveGrid | LineGrid | FreeGrid
+    medium: CrystalMedium
+    orientation: CrystalOrientation
+    frame: CrystalFrame
+    thresholds: CrystalThresholds
+
+    def handover(self, tables: BranchTables) -> _TableHandover:
+        """Return a holder of `tables`, with the six inputs they were built from."""
+        return _TableHandover(
+            tables,
+            (
+                self.medium,
+                self.orientation,
+                self.grid,
+                self.space,
+                self.frame,
+                self.thresholds,
+            ),
+        )
+
+
+def _realise(inputs: _LaunchInputs, budget: float) -> tuple[LaunchState, BranchTables]:
+    """Realise a launch, read-only, with its tables; an axis in the cone explained.
+
+    As :func:`~solprop.translate.crystal_launch.crystal_launch_state`, whose refusal
+    of an optic axis inside the degeneracy cone is re-raised as a DriverError with
+    :func:`cone_report`'s numbers.
+    """
+    launch, grid, space, medium, orientation, frame, thresholds = inputs
+    try:
+        realised, tables = crystal_launch_state(
+            launch,
+            grid,
+            space,
+            medium,
+            orientation,
+            frame=frame,
+            thresholds=thresholds,
+            launch_budget=budget,
+        )
+    except CrystalError as error:
+        refusal = _cone_refusal(
+            error, medium, orientation, grid, space, thresholds=thresholds
+        )
+        if refusal is None:
+            raise
+        raise refusal from error
+    realised.state.setflags(write=False)
+    return realised, tables
+
+
+def realised(spec: CrystalSpec, grid: TimeGrid) -> CrystalSpec:
+    """Return a specification whose launch is realised from its own fields.
+
+    A specification is returned as it is when its `launch_state` was realised from
+    its launch, space, medium, orientation, frame, thresholds and budget in force,
+    the very objects it holds, and from `grid`
+    (:attr:`CrystalSpec.realised_from`), as one built by
+    :func:`from_crystal` and a copy that replaced none of these are. Otherwise the
+    launch is realised again from them, as :func:`from_crystal` realises it, and a
+    copy holding it and the tables it was realised on is returned: so a copy made
+    with :func:`dataclasses.replace` that changed the medium launches as a fresh
+    simulation of that medium does, on whichever branch the launch's labels name in
+    it.
+
+    Parameters
+    ----------
+    spec : CrystalSpec
+        The simulation's crystal.
+    grid : solprop.grid.TimeGrid
+        The simulation's grid: on an envelope grid, the moved one.
+
+    Returns
+    -------
+    CrystalSpec
+        `spec`, or a copy with its launch realised again: its `launch_state`,
+        `launch_budget` (the budget in force: the larger of `spec`'s and the
+        grid's rounding share), `handover` and `realised_from` replaced.
+
+    Raises
+    ------
+    DriverError, TranslationError, CrystalError, PulseError
+        As :func:`from_crystal`'s realisation of the launch.
+    """
+    inputs = _LaunchInputs(
+        spec.launch,
+        grid,
+        spec.space,
+        spec.medium,
+        spec.orientation,
+        spec.frame,
+        spec.thresholds,
+    )
+    held = (spec.launch_state, *inputs)
+    recorded = spec.realised_from
+    if (
+        len(recorded) == len(held) + 1
+        and all(given is built for given, built in zip(held, recorded, strict=False))
+        and recorded[-1] == spec.launch_budget
+    ):
+        return spec
+    state, tables = _realise(inputs, float(spec.launch_budget))
+    return dataclasses.replace(
+        spec,
+        launch_state=state,
+        launch_budget=state.budget,
+        handover=inputs.handover(tables),
+        realised_from=(state, *inputs, state.budget),
+    )
+
+
+def launch_identity(spec: CrystalSpec, grid: TimeGrid) -> dict[str, object]:
+    """Return what a crystal run's resume key holds of its realised launch.
+
+    Its exact inputs are keyed already (the launch as requested, the grid, the
+    space, the medium, the orientation, the frame and the thresholds). Beside them
+    the key holds the budget in force and the share of the launched energy on each
+    forward branch, rounded to six decimal places: what tells a launch realised on
+    one branch from one realised on the other (a medium whose ordinary wave is the
+    fast branch rather than the slow one, say). The shares are rounded so that an
+    eigensolver that rounds the last bit differently on another build still resumes,
+    as the solver's other derived numbers are stored but not keyed.
+
+    Parameters
+    ----------
+    spec : CrystalSpec
+        The simulation's crystal.
+    grid : solprop.grid.TimeGrid
+        The simulation's grid.
+
+    Returns
+    -------
+    dict
+        ``budget``, the budget in force (a float), and ``branch_shares``, the slow
+        and the fast branch's share of ``sum_c w_c sum_b w_b |a|^2`` (``w_c`` the
+        column weights, ``w_b`` the grid's energy weights), each rounded to six
+        decimal places; ``[0.0, 0.0]`` for a launch with no energy.
+    """
+    state = spec.launch_state.state
+    columns = np.asarray(spec.space.spectral_weights, dtype=np.float64)
+    weights = fourier.energy_weights(grid.n_omega, grid.dt, kind=grid.kind)
+    energy = np.einsum("c,cjb,b->j", columns, np.abs(state) ** 2, weights)
+    total = float(np.sum(energy))
+    shares = [0.0, 0.0] if total == 0.0 else [float(e) / total for e in energy]
+    return {
+        "budget": float(spec.launch_state.budget),
+        "branch_shares": [round(share, 6) for share in shares],
+    }
 
 
 def check_crystal(

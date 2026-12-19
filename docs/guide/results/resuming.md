@@ -124,6 +124,12 @@ axial wavenumbers, the frame's group delay, the label direction and the feedback
 What determines them is keyed, and an eigensolver on another build may round their last
 bit differently. The texts of refusals are not keyed either.
 
+The key also holds the launch as it was realised, in the configuration's
+`realised_launch` entry: the launch budget in force and each forward branch's share of
+the launched energy, rounded to six decimal places, so that a file whose launch went
+onto the other branch is refused, and a build that rounds the last bit differently is
+not.
+
 Nor is the mask-share warning level: it changes what the run reports, not what it
 computes. It is recorded with the crystal record, though, and a resume states the
 level the file records: another level, `None` included, is refused by name. A resumed

@@ -250,6 +250,13 @@ admitted and then kept 0.236 of its energy over 100 µm (measured as the launch 
 built). Keep the pulse's spectrum inside the
 requested limits.
 
+A `CrystalSpec` copied with `dataclasses.replace` and given to `Simulation` launches as
+a fresh `Simulation.from_crystal` of its fields does: when the copy changed anything the
+launch is realised from (the launch, the transverse grid, the medium, the orientation,
+the frame, the thresholds or the launch budget), or the run is built on another time
+grid, the launch is realised again, and with a medium whose ordinary wave is the other
+branch, goes onto it.
+
 ## Thresholds have no defaults
 
 SEP 8's Appendix E lists the tolerances, margins and bounds its rules use without giving

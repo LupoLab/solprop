@@ -560,9 +560,12 @@ class Simulation(Displayed):
 
         - ``initial_z``: the launch position, m.
         - Returns: the spectrum, complex128, read-only and the simulation's own
-          (`_built`); a crystal's realised launch, which its spec holds.
+          (`_built`); a crystal's realised launch, which its spec holds, realised
+          again first if the spec's fields are not those it was realised from (a
+          copy with another medium launches as a fresh simulation of it does).
         """
         if self._crystal is not None:
+            self._crystal = crystal_route.realised(self._crystal, grid)
             return self._crystal.launch_state.state
         if not isinstance(initial, SpatialPulse | SpatialPulseSum):
             return _built(cast("Pulse | np.ndarray", initial), grid)  # not a launch
@@ -1635,6 +1638,10 @@ class Simulation(Displayed):
         )
         if self.frame is not None:
             configuration["frame"] = self.frame
+        if self._crystal is not None:
+            configuration["realised_launch"] = crystal_route.launch_identity(
+                self._crystal, self.grid
+            )
         # The operator settings of SEP 22 phase 2, recorded only where set: unset,
         # each is its documented default, which its absence implies, so the record
         # stays short. A collar as its two numbers.

@@ -89,6 +89,7 @@ from solprop.exceptions import (
     CrystalError,
     DriverError,
     ExecutorError,
+    OutputError,
     PlaneNormalRequiredError,
     PulseError,
 )
@@ -2021,11 +2022,12 @@ def test_a_pickled_kerr_simulation_keeps_its_coefficient(builds):
 
 def test_a_specification_copied_with_another_medium_builds_its_own_tables(builds):
     # dataclasses.replace shares the holder: a copy whose medium was replaced
-    # cannot use the tables built for the original's, so its translation builds
-    # its own (for the new medium) and leaves the original's tables to the
-    # original, whose translation then builds none. The copy's problem is the one a
-    # simulation of the new medium translates to. The new medium's tensor is twice
-    # MEDIUM's, so that tables built for the original would differ from the copy's.
+    # cannot use the tables built for the original's, so it builds its own (for the
+    # new medium, as it realises its launch again) and leaves the original's tables
+    # to the original, whose translation then builds none. The copy's problem is the
+    # one a simulation of the new medium translates to. The new medium's tensor is
+    # twice MEDIUM's, so that tables built for the original would differ from the
+    # copy's.
     simulation = _simulation()
     spec = simulation.crystal
     assert spec is not None
@@ -2051,6 +2053,90 @@ def test_a_specification_copied_with_another_medium_builds_its_own_tables(builds
     assert ours is not None and theirs is not None
     assert np.array_equal(ours.d_lab, 2.0 * theirs.d_lab)
     assert np.any(ours.d_lab != 0.0)
+
+
+def _branches_launched(simulation: Simulation) -> list[bool]:
+    """Whether the launch puts any light on the slow and on the fast branch."""
+    assert simulation.crystal is not None
+    state = simulation.crystal.launch_state.state
+    return np.any(state != 0.0, axis=(0, 2)).tolist()
+
+
+SWAPPED = uniaxial_medium(1.55, 1.66, MEDIUM.d)
+"""MEDIUM with its principal indices swapped: its ordinary wave is the fast one."""
+
+
+# Two runs translated and recorded: 1.5 s.
+@pytest.mark.medium
+def test_a_specification_copied_with_another_medium_realises_its_launch_again(builds):
+    # In MEDIUM the ordinary wave is the slow branch, in SWAPPED the fast one. A
+    # specification copied with SWAPPED realises its launch again, on the fast
+    # branch, to the very launch a fresh simulation of SWAPPED realises; the two runs
+    # have one resume key. The original keeps its launch, and a copy that changes
+    # nothing the launch depends on builds nothing.
+    source = _simulation()
+    spec = source.crystal
+    assert spec is not None
+    assert len(builds) == 1
+
+    def copied(crystal):
+        return Simulation(
+            GRID,
+            (),
+            (),
+            spec.launch,
+            settings=source.settings,
+            configuration=dict(source._configuration),  # pyright: ignore[reportPrivateUsage]
+            crystal=crystal,
+        )
+
+    unchanged = copied(dataclasses.replace(spec, mask_warning=1e-2))
+    assert len(builds) == 1
+    assert unchanged.crystal is not None
+    assert unchanged.crystal.launch_state is spec.launch_state
+    copy = copied(dataclasses.replace(spec, medium=SWAPPED))
+    fresh = _simulation(medium=SWAPPED)
+    assert _branches_launched(source) == [True, False]
+    assert _branches_launched(copy) == _branches_launched(fresh) == [False, True]
+    assert copy.crystal is not None and fresh.crystal is not None
+    assert np.array_equal(
+        copy.crystal.launch_state.state, fresh.crystal.launch_state.state
+    )
+    assert copy.metadata().configuration_hash() == fresh.metadata().configuration_hash()
+    assert spec.launch_state is source.crystal.launch_state  # pyright: ignore[reportOptionalMemberAccess]
+
+
+# A crash and a refused resume: a propagation test, 1.3 s.
+@pytest.mark.medium
+def test_a_checkpoint_of_a_run_on_another_launch_is_not_resumed(tmp_path, monkeypatch):
+    # A run whose launch was realised on the other branch -- here by swapping the
+    # realisation's two branches, everything else the same -- has another resume
+    # key, and a fresh run refuses to continue its checkpoint, naming the entry.
+    realise = crystal_route.crystal_launch_state
+
+    def on_the_other_branch(*arguments, **keywords):
+        realised, tables = realise(*arguments, **keywords)
+        return realised._replace(state=realised.state[:, ::-1].copy()), tables
+
+    def run_of_three_planes():
+        return _simulation(
+            mask_warning=None, boundary_check=None, settings=_settings(n_save=3)
+        )
+
+    monkeypatch.setattr(crystal_route, "crystal_launch_state", on_the_other_branch)
+    other = run_of_three_planes()
+    monkeypatch.undo()
+    fresh = run_of_three_planes()
+    assert _branches_launched(other) == [False, True]
+    assert _branches_launched(fresh) == [True, False]
+    assert other.metadata().configuration_hash() != (
+        fresh.metadata().configuration_hash()
+    )
+    path = tmp_path / "other.h5"
+    with pytest.raises(CrashError):
+        other.run(path, progress=Interrupt(2))
+    with pytest.raises(OutputError, match="realised_launch"):
+        fresh.run(path, resume=True, progress="none")
 
 
 def test_a_crystal_specification_defaults_its_internal_fields():
