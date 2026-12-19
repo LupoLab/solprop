@@ -146,8 +146,10 @@ class CrystalTables:
         (plane wave).
     product_box : numpy.ndarray
         Bool, shape ``(n_modes,)``: whether the column lies in the box
-        ``|q_x| <= f max|q_x|`` and ``|q_y| <= f max|q_y|`` within which the launch may
-        put light, ``f`` the thresholds' product margin.
+        ``|q_x| <= f max|q_x|`` and ``|q_y| <= f max|q_y|``, ``f`` the thresholds'
+        product margin, and ``3 |j| < N`` on each axis, ``j`` the column's integer
+        DFT index and ``N`` the axis's sample count, within which the launch may put
+        light (:func:`~solprop.translate.crystal.product_box`).
     d_lab : numpy.ndarray
         The contracted second-order tensor in the laboratory frame, m/V, float64,
         shape ``(3, 6)``, columns (xx, yy, zz, yz, xz, xy).
@@ -260,10 +262,10 @@ class CrystalTables:
         Shapes, dtypes, frozen storage and finiteness; the field map exactly zero off
         the mask; the rates' signs; the anchor on an admitted bin; the gauge rule; the
         frame's and thresholds' types; the product box reproduced exactly from `q` and
-        the thresholds' product margin; the Kerr coefficient finite and real, and
-        zero unless that margin is below one half; the carrier, when present, a
-        frozen, finite, one-dimensional complex128 array of pure phases; and
-        ``kerr_harmonics`` a ``bool``.
+        the thresholds' product margin, with the strict two-thirds limit; the Kerr
+        coefficient finite and real, and zero unless that margin is below one half;
+        the carrier, when present, a frozen, finite, one-dimensional complex128 array
+        of pure phases; and ``kerr_harmonics`` a ``bool``.
 
         Raises
         ------
@@ -389,19 +391,30 @@ class CrystalTables:
             raise TranslationError(msg)
 
     def _check_product_box(self) -> None:
-        """Check the box is ``|q| <= f max|q|`` per axis (SEP 8 6.7), exactly.
+        """Check the box is ``|q| <= f max|q|`` and ``3 |j| < N`` per axis, exactly.
 
+        SEP 8 6.7, as :func:`~solprop.translate.crystal.product_box` builds it.
         ``|q|`` equals ``|k^(s)|`` exactly, since negation is exact, so the box of the
-        solved wavevectors is the box of the stored ones.
+        solved wavevectors is the box of the stored ones. An axis's sample count
+        ``N`` is the number of distinct values of ``q`` on it, and a column's integer
+        DFT index ``|j|`` is ``|q|`` in units of ``max|q| / (N // 2)``, the largest
+        index being ``N // 2`` on either parity.
         """
         margin = self.thresholds.product_margin
         magnitude = np.abs(self.q)
         inside = np.all(magnitude <= margin * np.max(magnitude, axis=0), axis=1)
+        for axis in (0, 1):
+            count = int(np.unique(self.q[:, axis]).size)
+            largest = float(np.max(magnitude[:, axis]))
+            if largest > 0.0:
+                index = np.rint(magnitude[:, axis] * ((count // 2) / largest))
+                inside &= 3 * index < count
         if not np.array_equal(self.product_box, inside):
             disagree = int(np.count_nonzero(self.product_box != inside))
             msg = (
                 f"CrystalTables.product_box disagrees in {disagree} of "
-                f"{inside.size} columns with |q| <= {margin!r} max|q| per axis"
+                f"{inside.size} columns with |q| <= {margin!r} max|q| and "
+                "3 |j| < N per axis, j a column's DFT index and N the axis's count"
             )
             raise TranslationError(msg)
 

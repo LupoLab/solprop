@@ -40,7 +40,10 @@ PRODUCT_LIMIT = 2.0 / 3.0
 Two fields within ``|k| <= f k_max`` make a product reaching ``2 f k_max``, which the
 grid's period ``2 k_max`` aliases to ``2 f k_max - 2 k_max``; that reaches no further
 into the band ``|k| <= f k_max`` than its edge exactly when ``f <= 2/3``. The float
-nearest 2/3 (just below it) is admitted and the next one above refused.
+nearest 2/3 (just below it) is admitted and the next one above refused. The limit on
+the box is strict: :func:`~solprop.translate.crystal.product_box` also leaves out a
+column whose integer DFT index ``j`` has ``3 |j| >= N`` on an axis of ``N`` samples,
+the edge column whose product would fold onto the opposite edge.
 """
 
 CUBIC_PRODUCT_LIMIT = 0.5

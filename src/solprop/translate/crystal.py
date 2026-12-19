@@ -13,7 +13,8 @@ amplitudes to the laboratory electric field, the sample mask and the axial roots
   column, ``0.0 - k^(s)`` (section 6.4: the stored axis is the internal
   convention's, whose conjugation reverses ``q``).
 - :func:`product_box`: the columns within the product margin of the stored grid's
-  largest ``|k_x|`` and ``|k_y|``, where the launch may put light.
+  largest ``|k_x|`` and ``|k_y|`` whose quadratic products do not fold back into it,
+  where the launch may put light.
 - :func:`degeneracy_cone`: the half-angle of a cone that holds the wave normal of
   every sample the grid can admit (section 4.5), which the degeneracy check covers.
 - :func:`anchor_bin`: the active bin of the gauge's anchor, nearest the frame's
@@ -169,12 +170,17 @@ def product_box(
 ) -> Bool[np.ndarray, " n_modes"]:
     """Return the columns within the product margin of the stored grid's extent.
 
-    Column ``c`` is in the box when ``|k^(s)_x| <= f max|k_x|`` and
-    ``|k^(s)_y| <= f max|k_y|``, with ``f`` the product margin: two fields inside it
-    make quadratic products that the grid's period aliases no further in than the
-    box's edge when ``f <= 2/3`` (SEP 8 sections 5.5 and 6.7). The box is where the
-    launch may put light; it is not part of the sample mask. The plane wave's one
-    column is in its box.
+    Column ``c`` is in the box when, on each transverse axis, ``|k^(s)| <= f max|k|``,
+    with ``f`` the product margin, and ``3 |j| < N``, with ``j`` the column's integer
+    DFT index on that axis and ``N`` the axis's sample count (SEP 8 sections 5.5 and
+    6.7). Two columns within ``|j| <= J`` make a quadratic product at up to ``2 J``,
+    which the axis's period stores at ``2 J - N``: outside the box exactly when
+    ``N - 2 J > J``. The margin alone, compared in floating point and including its
+    edge, can admit ``3 |j| = N`` at ``f = 2/3`` (on 12 columns, ``|j| = 4``, whose
+    product at 8 is stored at -4), so the integer condition keeps the two-thirds
+    limit strict. Below the limit it changes nothing. The box is where the launch may
+    put light; it is not part of the sample mask. The plane wave's one column is in
+    its box.
 
     Parameters
     ----------
@@ -210,10 +216,24 @@ def product_box(
     if not (math.isfinite(product_margin) and 0.0 < product_margin <= PRODUCT_LIMIT):
         msg = f"product_margin must be finite and in (0, 2/3], got {product_margin!r}"
         raise TranslationError(msg)
-    k_x, k_y = np.abs(space.k_x), np.abs(space.k_y)
-    inside_x = k_x <= product_margin * np.max(k_x)
-    inside_y = k_y <= product_margin * np.max(k_y)
+    inside_x, inside_y = (
+        _inside_product_margin(np.asarray(k), product_margin)
+        for k in (space.k_x, space.k_y)
+    )
     return hold((inside_y[:, None] & inside_x[None, :]).ravel())
+
+
+def _inside_product_margin(
+    k: Float[np.ndarray, " n"], product_margin: float
+) -> Bool[np.ndarray, " n"]:
+    """Return which samples of one stored axis, in FFT order, lie in the box.
+
+    ``|k| <= f max|k|`` and ``3 |j| < n``, ``j`` the integer DFT index of the sample.
+    """
+    n = k.size
+    index = np.abs(np.rint(np.fft.fftfreq(n) * n))
+    magnitude = np.abs(k)
+    return (magnitude <= product_margin * np.max(magnitude)) & (3 * index < n)
 
 
 def degeneracy_cone(

@@ -840,7 +840,10 @@ $|q|\le f\,q_{\max}$ on each axis reaches $2f\,q_{\max}$ and folds back to land 
 to the band than its edge when $f\le2/3$: Orszag's two-thirds rule
 ([doi:10.1175/1520-0469(1971)028<1074:OTEOAI>2.0.CO;2](https://doi.org/10.1175/1520-0469(1971)028<1074:OTEOAI>2.0.CO;2)).
 That region is the **product box**, and `product_margin` is $f$, at most 2/3 (below 1/2
-with a Kerr term, [above](#the-kerr-term)). The launch
+with a Kerr term, [above](#the-kerr-term)). The limit is strict: on an axis of $N$
+samples the box also leaves out a column whose DFT index $j$ has $3|j|\ge N$, since its
+product at $2j$ is stored at $2j-N$, the opposite edge. At $f=2/3$ on 12 columns the box
+holds $|j|\le3$, not 4; below the limit this changes nothing. The launch
 is held inside it (above); what the run puts outside it later is read by the
 `product_margin_share` statistic, each branch's share of energy in the columns outside
 the box. The [Cartesian page](cartesian.md#reading-the-risk-of-aliasing) explains why a

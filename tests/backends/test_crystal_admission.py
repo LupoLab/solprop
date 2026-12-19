@@ -18,13 +18,22 @@ reference is exact: constant indices and ``d22`` alone, ordinary in, ordinary ou
 (``o + o -> o``), with the frame on the ordinary branch, so that neither wave walks off.
 """
 
+import dataclasses
 import functools
 import math
 
 import numpy as np
 import pytest
 
-from backends.crystal_cases import GRID, KINDS, LENGTH, make_crystal_problem
+from backends.crystal_cases import FRAME as CASE_FRAME
+from backends.crystal_cases import (
+    GRID,
+    KINDS,
+    LENGTH,
+    TEST_THRESHOLDS,
+    make_crystal_problem,
+)
+from backends.crystal_cases import ORIENTATION as CASE_ORIENTATION
 from backends.crystal_runs import (
     CrystalCase,
     band,
@@ -381,6 +390,46 @@ def test_crystal_case_refuses_a_launch_off_the_mask():
             length=_SHORT["length"],
             steps=1,
         )
+
+
+def _harmonic_of_column_four(n_columns: int) -> np.ndarray:
+    """The harmonic of one ordinary column at stored index 4, after two steps.
+
+    The 300 um line of `n_columns`, a margin of 2/3, a 1e8 V/m field on bin 41 of
+    the shared grid; returns the harmonic's amplitude (V/m) on bin 82 per column.
+    """
+
+    def launch(admitted, box, grid, space):
+        state = np.zeros((space.n_columns, 2, grid.n_omega), dtype=complex)
+        state[4, 0, 41] = 1e8 * grid.n_t * space.n_columns / 2
+        return state
+
+    case = crystal_case(
+        LineGrid(300e-6, n_columns),
+        d22_medium(),
+        CASE_ORIENTATION,
+        launch,
+        frame=CASE_FRAME,
+        length=LENGTH,
+        steps=2,
+        grid=GRID,
+        thresholds=dataclasses.replace(TEST_THRESHOLDS, product_margin=2.0 / 3.0),
+    )
+    return np.abs(run_final(case)[:, 0, 82]) * 2 / (GRID.n_t * n_columns)
+
+
+def test_a_launch_whose_harmonic_would_fold_into_the_box_is_refused():
+    # SEP 8 section 6.7: at a margin of 2/3 a 12-column line's column at index 4 is
+    # outside the box, since its harmonic at 8 is stored at -4, so a launch there is
+    # refused. On 24 and 48 columns of the same width the column is in the box and
+    # its harmonic is resolved at index 8, the same on both, with nothing at -4.
+    with pytest.raises(TranslationError, match="outside their product box"):
+        _harmonic_of_column_four(12)
+    coarse, fine = (_harmonic_of_column_four(n) for n in (24, 48))
+    assert int(np.argmax(coarse)) == 8
+    assert int(np.argmax(fine)) == 8
+    assert fine[8] == pytest.approx(coarse[8], rel=1e-9)
+    assert max(coarse[-4], fine[-4]) < 1e-9 * coarse[8]
 
 
 def test_crystal_export_stored_is_conjugate_with_alternating_sign():

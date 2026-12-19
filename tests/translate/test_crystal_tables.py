@@ -22,8 +22,8 @@ from crystal_route_cases import (
 from solprop._ownership import hold, is_held
 from solprop.crystal import CrystalFrame
 from solprop.exceptions import TranslationError
-from solprop.grid import EnvelopeGrid, FieldGrid, FreeGrid
-from solprop.translate.crystal import product_box
+from solprop.grid import EnvelopeGrid, FieldGrid, FreeGrid, LineGrid
+from solprop.translate.crystal import crystal_columns, product_box
 from solprop.translate.crystal_envelope import (
     carrier_lattice,
     carrier_samples,
@@ -204,6 +204,40 @@ def test_crystal_tables_product_box_follows_the_threshold():
     with pytest.raises(TranslationError, match="disagrees in 1 of 128 columns"):
         dataclasses.replace(tables, product_box=short)
     assert np.array_equal(hand_tables("plane_wave").product_box, [True])
+
+
+def test_crystal_tables_refuse_a_box_holding_a_folded_product():
+    """SEP 8 6.7: the tables check the box's strict two-thirds limit as well.
+
+    On a 12-column line at f = 2/3 the margin alone reaches stored index 4, whose
+    product at 8 is stored at -4: the translation's box leaves out +-4 (7 columns)
+    and the tables hold it; the box of the margin alone (9 columns, +-4 in it) is
+    refused.
+    """
+    space = LineGrid(300e-6, 12)
+    margin = 2.0 / 3.0
+    thresholds = dataclasses.replace(THRESHOLDS, product_margin=margin)
+    q = np.column_stack(crystal_columns(space))
+    n_modes = q.shape[0]
+    base = hand_tables("line", thresholds=thresholds)
+    admitted = np.broadcast_to(base.admitted[0], (n_modes, base.admitted.shape[1]))
+    rows = {
+        "field_map": hold(np.zeros((n_modes, 3, 2, admitted.shape[1]))),
+        "admitted": hold(admitted.copy()),
+        "q": hold(q),
+        "column_weight": hold(np.ones(n_modes)),
+        "transverse_rate": hold(np.zeros(n_modes)),
+    }
+    box = product_box(space, margin)
+    assert np.count_nonzero(box) == 7
+    assert not box[4]
+    assert not box[-4]
+    tables = dataclasses.replace(base, product_box=box, **rows)
+    assert np.array_equal(tables.product_box, box)
+    by_margin = hold(np.abs(q[:, 0]) <= margin * np.max(np.abs(q[:, 0])))
+    assert np.count_nonzero(by_margin) == 9
+    with pytest.raises(TranslationError, match="disagrees in 2 of 12 columns"):
+        dataclasses.replace(base, product_box=by_margin, **rows)
 
 
 def test_crystal_tables_validation_holds_no_copy_of_the_field_map():

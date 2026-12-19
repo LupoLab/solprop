@@ -52,7 +52,7 @@ from solprop.crystal import (
     source_map,
 )
 from solprop.exceptions import CrystalError, SignAmbiguityError, TranslationError
-from solprop.grid import FieldGrid, FreeGrid, PlaneWaveGrid
+from solprop.grid import FieldGrid, FreeGrid, LineGrid, PlaneWaveGrid
 from solprop.translate import crystal
 from solprop.translate.linop import LinearOperator, delta_phi
 from solprop.translate.responses import compile_responses
@@ -469,6 +469,41 @@ def test_product_box_at_two_thirds():
     for margin in (float(np.nextafter(two_thirds, 1.0)), 0.0, math.nan):
         with pytest.raises(TranslationError, match="product_margin"):
             crystal.product_box(_SPACE, margin)
+
+
+def test_product_box_keeps_the_folded_edge_product_outside_it():
+    # SEP 8 section 6.7: the two-thirds limit is strict. On a 12-column line
+    # max|k_x| = 6 dk, and f = 2/3 reaches 4 dk, but a product at 8 dk is stored at
+    # 8 - 12 = -4 dk: the box must leave out +-4 dk (3 * 4 is not below 12). The same
+    # physical column, 4 dk, stays in the box on 24 and 48 columns of the same width,
+    # where its harmonic is resolved at 8 dk.
+    two_thirds = 2.0 / 3.0
+    expected = {12: 3, 24: 7, 48: 15}  # the largest |index| in the box
+    for n, largest in expected.items():
+        steps = np.abs(np.rint(np.fft.fftfreq(n) * n)).astype(int)
+        box = crystal.product_box(LineGrid(300e-6, n), two_thirds)
+        assert int(np.max(steps[box])) == largest, n
+        assert np.array_equal(box, steps <= largest), n
+        assert bool(box[4]) == (n > 12), n
+
+
+@pytest.mark.parametrize("n", [1, 2, 3, 5, 6, 8, 9, 11, 12, 16, 24, 27, 30, 48])
+@pytest.mark.parametrize("margin", [0.25, 0.5, 0.6, 2.0 / 3.0])
+def test_product_box_holds_no_folded_quadratic_product(n, margin):
+    # SEP 8 section 6.7: a product of two box columns is either stored at its own
+    # index or folded outside the box, on every axis length and margin; the margin
+    # alone still bounds the box.
+    steps = np.rint(np.fft.fftfreq(n) * n).astype(int)
+    space = LineGrid(300e-6, n) if n > 1 else PlaneWaveGrid()
+    box = crystal.product_box(space, margin)
+    inside = set(steps[box].tolist())
+    assert box[0]
+    assert np.all(np.abs(space.k_x)[box] <= margin * np.max(np.abs(space.k_x)))
+    for one in inside:
+        for two in inside:
+            total = one + two
+            stored = (total + n // 2) % n - n // 2
+            assert stored == total or stored not in inside, (one, two, stored)
 
 
 def test_a_sign_ambiguous_sample_is_refused_with_its_grid_sample_and_remedy(
