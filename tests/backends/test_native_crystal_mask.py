@@ -777,20 +777,22 @@ def test_a_second_session_that_fails_to_start_leaves_the_first_s_binding():
     """A direct caller's second session on a backend whose first still runs fails to
     start (the workspace is leased) and leaves the first's binding: its statistics
     stay bound, its plan without ``mask_shares`` is still known, so a level bound then
-    is refused, and the driver's forget after the failure forgets nothing. The record
-    of the running session is weak: once the first is dropped unclosed, no session
-    is known to run, and a level binds."""
+    is refused, and the driver's forget after the failure forgets nothing. The first's
+    absorbed-energy account stays in the backend's record. The record of the running
+    session is weak: once the first is dropped unclosed, no session is known to run,
+    and a level binds."""
     from solprop.backends.session import Start  # noqa: PLC0415
     from solprop.backends.sessions import start_session  # noqa: PLC0415
     from solprop.driver.run import _forget_crystal_binding  # noqa: PLC0415
 
-    built, request = _off_mask(("energy",))
+    built, request = _off_mask(("energy", "absorbed_energy"))
     native: Any = _bound(NativeBackend, built, request, None)
     try:
         first = start_session(
             native, built.problem, request, Start.entrance(built.problem), owns=False
         )
         assert native._crystal_mask_planned is False
+        account = native.metadata()["absorbed_energy"]
         with pytest.raises(RuntimeError, match="leased by an execution session"):
             start_session(
                 native,
@@ -799,6 +801,7 @@ def test_a_second_session_that_fails_to_start_leaves_the_first_s_binding():
                 Start.entrance(built.problem),
                 owns=False,
             )
+        assert native.metadata()["absorbed_energy"] == account
         _forget_crystal_binding(native)
         assert native._crystal_statistics_bound
         assert native._crystal_mask_planned is False

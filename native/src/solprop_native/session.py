@@ -631,14 +631,13 @@ class NativeSession:
             # The on-axis row scans this session's statistics make: the workspace's
             # count, less what earlier runs on the backend made (SEP 19).
             self._axis_scans = int(driver._workspace.counters()["axis_scans"])
-            # The start binds the crystal route's absorbed-energy account where a plan
-            # of the run holds absorbed_energy, and drops it otherwise: the backend's
-            # record reads it only once a start has kept it.
-            driver._crystal_account_kept = False
             with _envelope_errors():
                 self._native = driver._take_workspace().start(
                     run, host_source=driver._host_source
                 )
+            # The start binds the crystal route's absorbed-energy account where a plan
+            # of the run holds absorbed_energy, and drops it otherwise: the backend's
+            # record reads it only once a start has kept it.
             driver._crystal_account_kept = (
                 crystal_tables_of(problem.route) is not None
                 and "absorbed_energy" in union
@@ -646,8 +645,12 @@ class NativeSession:
         except BaseException:
             # A failed start keeps no binding: a later run states its own level (one
             # that failed beside a session still running on the backend leaves that
-            # session's binding to it: `forget_crystal_statistics`).
+            # session's binding to it: `forget_crystal_statistics`), and no account,
+            # unless a crystal session still running holds the workspace, whose
+            # account it is.
             backend.forget_crystal_statistics()
+            if backend._crystal_mask_planned is None:  # pyright: ignore[reportPrivateUsage] - the session's own backend
+                backend._crystal_account_kept = False  # pyright: ignore[reportPrivateUsage] - the session's own backend
             if owned:
                 backend.close()
             raise
