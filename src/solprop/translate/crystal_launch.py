@@ -265,6 +265,8 @@ def crystal_launch_state(
         line or Cartesian grid, a :class:`~solprop.pulses.SpatialPulse` on the plane
         wave); if a member's temporal pulse on the plane wave builds a spectrum of
         any shape but ``(1, 1, n_omega)`` (its polarisation is the launch's to give);
+        if a labelled member's tilt has ``sin^2(theta_x) + sin^2(theta_y) >= 1``, so
+        that no wave normal has its transverse part;
         if a member's carrier lies outside the grid's frequency axis; if an
         aligned beam reaches the window's edge at the launch plane; if a member puts
         more than the budget in force of its in-band norm off the mask or outside
@@ -508,7 +510,7 @@ def _shape(
         return np.array(temporal, dtype=np.complex128)
     jones = np.asarray(member.jones, dtype=np.complex128)
     jones = fourier.to_internal(jones / np.linalg.norm(jones))
-    return jones[None, :, None] * temporal[:, :1, :]
+    return jones[None, :, None] * temporal
 
 
 def _roots(

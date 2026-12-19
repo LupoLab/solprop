@@ -43,7 +43,12 @@ from backends.crystal_cases import (
 from backends.crystal_runs import centroid, crystal_case, quasi_cw_launch, run_final
 from backends.crystal_runs import second_moment as variance
 from bounds import EPS, assert_within, fft_bound, gamma
-from builders import biaxial_medium, scaled_berreman, uniaxial_medium
+from builders import (
+    TEST_INDEX_RANGE,
+    biaxial_medium,
+    scaled_berreman,
+    uniaxial_medium,
+)
 from envelope_grids import active_bins, state_map, twin_envelope_grid
 from runtime_types import unchecked
 from solprop import fourier
@@ -59,6 +64,7 @@ from solprop.crystal import (
 from solprop.crystal.launch import CrystalLaunch
 from solprop.exceptions import PlaneNormalRequiredError, PulseError, TranslationError
 from solprop.grid import EnvelopeGrid, FieldGrid, FreeGrid, LineGrid, PlaneWaveGrid
+from solprop.physdata import SellmeierGlass
 from solprop.pulses import GaussianPulse, PulseSum, SpatialPulse
 from solprop.spatial import SpatialMedium
 from solprop.translate import crystal_launch as crystal_launch_module
@@ -72,6 +78,7 @@ from solprop.translate.crystal_envelope import carrier_lattice, moved_grid
 from solprop.translate.crystal_launch import (
     _energy_unit,  # pyright: ignore[reportPrivateUsage]
     _equal_flux_energy,  # pyright: ignore[reportPrivateUsage]
+    _normal_wavenumber,  # pyright: ignore[reportPrivateUsage]
     _removed_share,  # pyright: ignore[reportPrivateUsage]
     crystal_launch_state,
     launch_budget_refusal,
@@ -904,9 +911,10 @@ def test_launch_tilt_is_the_wave_normal_angle_in_the_principal_plane(label, bran
 
 
 @pytest.mark.medium
-@pytest.mark.parametrize(("label", "branch"), [("ordinary", 0), ("extraordinary", 1)])
-def test_launch_tilt_is_the_wave_normal_angle_out_of_the_principal_plane(label, branch):
-    # As the principal-plane case, the tilt in y: the requested normal leaves the
+def test_launch_tilt_is_the_wave_normal_angle_out_of_the_principal_plane():
+    # As the principal-plane case, the tilt in y, on the extraordinary branch alone
+    # (the ordinary index is the same along every normal, which the principal-plane
+    # control holds): the requested normal leaves the
     # plane of z and the optic axis, and its angle to the axis, arccos(cos 0.8
     # cos 0.1), differs from z's (the extraordinary index along z would turn the
     # normal by 3.3e-5 rad). A 48 x 80 grid holds the y tilt's reach at the
@@ -914,10 +922,71 @@ def test_launch_tilt_is_the_wave_normal_angle_out_of_the_principal_plane(label, 
     # spread about it inside the box.
     orientation = CrystalOrientation.from_wave_normal(0.8, 0.0)
     angle, realised = _wave_normal(
-        label, (0.0, 0.1), FreeGrid(45e-6, 48, 45e-6, 80), orientation
+        "extraordinary", (0.0, 0.1), FreeGrid(45e-6, 48, 45e-6, 80), orientation
     )
-    assert realised == branch
+    assert realised == 1
     assert angle < 1e-9
+
+
+def _dispersive(b: float, wavelength: float) -> SellmeierGlass:
+    """A one-pole Sellmeier index: dispersive across the test grid's band."""
+    return SellmeierGlass(
+        name="dispersive",
+        source=f"one pole {b} at {wavelength} um",
+        wavelength_range=TEST_INDEX_RANGE,
+        citation="a test index",
+        poles=((b, wavelength),),
+    )
+
+
+_DISPERSIVE_BIAXIAL = biaxial_medium(
+    _dispersive(1.25, 0.12), _dispersive(1.45, 0.15), _dispersive(1.75, 0.18)
+)
+"""A dispersive biaxial crystal, principal indices about 1.50, 1.58 and 1.69 at 1 um."""
+
+
+@pytest.mark.parametrize("tilt", [(0.1, 0.0), (0.0, -0.12), (0.07, -0.05), (-0.3, 0.2)])
+@pytest.mark.parametrize("wave_normal", [(0.8, 0.3), (0.4, 1.1), (1.2, -0.7)])
+def test_normal_wavenumber_is_the_forward_root_along_the_normal(tilt, wave_normal):
+    # The screen's wavenumber k_j(s) along the requested normal s, on each root and
+    # at every active bin of a dispersive biaxial crystal, oblique to the principal
+    # planes: at q = k_j(s) (sin theta_x, sin theta_y), the forward root of the same
+    # branch (the Berreman solver, another algorithm) is k_j(s) s_z. Both are
+    # eigenvalue problems of a 3 x 3 or 4 x 4 matrix of order-1 entries; 1e-14
+    # relative is some 30 roundings (8.9e-16 measured when written).
+    orientation = CrystalOrientation.from_wave_normal(*wave_normal)
+    active = np.flatnonzero(build_masks(GRID).active_mask)
+    omega = np.asarray(GRID.omega)[active]
+    sines = np.sin(np.asarray(tilt))
+    axial = math.sqrt(1.0 - float(np.sum(sines**2)))
+    for root in (0, 1):
+        wavenumber = _normal_wavenumber(
+            tilt,
+            np.full(GRID.n_omega, root),
+            _DISPERSIVE_BIAXIAL,
+            orientation,
+            GRID,
+        )
+        assert not np.any(np.delete(wavenumber, active))
+        k = wavenumber[active]
+        forward = forward_branches(
+            _DISPERSIVE_BIAXIAL.permittivity_lab(omega, orientation),
+            omega,
+            k * sines[0],
+            k * sines[1],
+            separation_margin=TEST_THRESHOLDS.separation_margin,
+        )
+        assert_within(forward.k_z[:, root], k * axial, 1e-14, what=f"root {root}")
+
+
+def test_normal_wavenumber_refuses_a_tilt_with_no_wave_normal():
+    # sin^2(theta_x) + sin^2(theta_y) >= 1: no unit normal has that transverse part.
+    # SpatialPulse's band check usually refuses such a tilt first, so the
+    # realisation's own refusal is called directly.
+    with pytest.raises(TranslationError, match="no wave normal"):
+        _normal_wavenumber(
+            (1.2, 1.2), np.zeros(GRID.n_omega, dtype=np.intp), MEDIUM, ORIENTATION, GRID
+        )
 
 
 @pytest.mark.medium
