@@ -490,16 +490,18 @@ The time axes and the bin spacing are unchanged; the frequency axis shifts by th
   the cases measured. The launch's pulses keep their own carrier, so the launched light
   is where it was asked for.
 - **An absorber you give.** An absorber passed as `absorber=` or in the settings is kept
-  as it is when the carrier did not move. When it moved, an absorber that
-  `solprop.boundaries.absorber` or `no_absorber` built on the requested grid is rebuilt
-  on the moved grid at the same strength (its reference length): its spectral rate is
-  the one that absorber has on the moved grid, bin for bin, and its temporal rates are
-  kept, the time axes being the same. Copied bin by bin, the rate would be shifted by the
-  move, and a bin that enters the active band would be left undamped. A `custom_absorber`
-  built on the requested grid, or an absorber whose band mask is not the moved grid's,
+  as it is when the carrier did not move. When it moved, its collar (the spectral rate
+  less any `custom_absorber` share) is identified by the length that fits it: a collar's
+  rate is one profile of the grid over that length. One that is the moved grid's collar
+  is kept. A collar that `solprop.boundaries.absorber` or `no_absorber` built on the
+  requested grid, or one scaled from it, is rebuilt on the moved grid at that length:
+  its spectral rate is the one it has on the moved grid, bin for bin, and its temporal
+  rates are kept, the time axes being the same. Copied bin by bin, the rate would be
+  shifted by the move, and a bin that enters the active band would be left undamped.
+  Any other absorber, a `custom_absorber` built on the requested grid among them,
   belongs to the bins of the grid it was built on and is refused, naming the remedy:
   build it on `solprop.translate.crystal_envelope.moved_grid(grid)`, the simulation's
-  grid. Any other absorber, one built on the moved grid among them, is kept as given.
+  grid.
 - **What it avoids.** On one plane-wave χ⁽²⁾ case, without collar or absorber, a
   carrier a fraction $\delta$ of a bin off the lattice added an error of about
   $(0.024\text{–}0.043)\,|1-e^{2\pi i\delta}|\,r^2$ of the state's norm, $r$ the

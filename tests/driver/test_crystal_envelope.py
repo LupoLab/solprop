@@ -480,28 +480,57 @@ WALKOFF = 2e-14
 """A test value of the temporal collar's walk-off, s."""
 
 
-def test_an_absorber_of_the_moved_grid_is_taken_as_it_is():
+def _on_the_moved_grid(case: str):
+    """An absorber built on REQUESTED's moved grid, by name."""
+    moved = moved_grid(REQUESTED)
+    return {
+        "collar": lambda: absorber(moved, boundary_N=5),
+        "custom 1": lambda: custom_absorber(moved, 1.0),
+        "custom 1e5": lambda: custom_absorber(moved, 1e5),
+        "custom 1e6": lambda: custom_absorber(moved, 1e6),
+        "walk-off custom": lambda: custom_absorber(
+            moved, 1e6, collar=absorber(moved, walkoff=WALKOFF)
+        ),
+    }[case]()
+
+
+@pytest.mark.parametrize(
+    "case", ["collar", "custom 1", "custom 1e5", "custom 1e6", "walk-off custom"]
+)
+def test_an_absorber_of_the_moved_grid_is_taken_as_it_is(case):
     # Built on the moved grid, the absorber is the run's already, a user's rate
     # beside the collar included, however strong (the collar's part is matched to a
     # rounding of the sum) and on a collar sized by a walk-off, whose reference
-    # length the user's rate raises: kept, by identity. One with no spectral rate on
-    # the requested grid keeps none on the moved one, under the moved band mask.
-    moved = moved_grid(REQUESTED)
-    walking = absorber(moved, walkoff=WALKOFF)
-    for supplied in (
-        absorber(moved, boundary_N=5),
-        custom_absorber(moved, 1.0),
-        custom_absorber(moved, 1e5),
-        custom_absorber(moved, 1e6),
-        custom_absorber(moved, 1e6, collar=walking),
-    ):
-        assert _envelope(absorber=supplied).settings.absorber is supplied
+    # length the user's rate raises (the collar's length is fitted): kept, by
+    # identity.
+    supplied = _on_the_moved_grid(case)
+    assert _envelope(absorber=supplied).settings.absorber is supplied
+
+
+def test_an_absorber_without_a_spectral_rate_keeps_none_on_the_moved_grid():
+    # One with no spectral rate on the requested grid keeps none on the moved one,
+    # under the moved band mask, with its temporal rates.
     collar = absorber(REQUESTED)
     silent = dataclasses.replace(collar, spectral_rate=np.zeros(REQUESTED.n_omega))
     used = _envelope(absorber=silent).settings.absorber
     assert used is not None and not np.any(used.spectral_rate)
-    assert np.array_equal(used.band_mask, moved.active_mask)
+    assert np.array_equal(used.band_mask, moved_grid(REQUESTED).active_mask)
     assert np.array_equal(used.temporal_rate, collar.temporal_rate)
+
+
+def test_a_scaled_collar_of_the_requested_grid_is_rebuilt_at_its_own_length():
+    # A collar scaled by hand on FAR, whose active mask the move leaves as it is, is
+    # identified by the length that fits it (twice the stored one, for half the
+    # rate) and rebuilt there on the moved grid: half the moved grid's collar, to a
+    # rounding, where copied by index it was wrong by 23 % on 9 collar bins.
+    collar = absorber(FAR)
+    half = dataclasses.replace(collar, spectral_rate=0.5 * collar.spectral_rate)
+    simulation = _envelope(grid=FAR, absorber=half)
+    used = simulation.settings.absorber
+    assert used is not None
+    expected = absorber(simulation.grid, boundary_length=2.0 * collar.reference_length)
+    np.testing.assert_allclose(used.spectral_rate, expected.spectral_rate, rtol=1e-14)
+    assert not np.allclose(half.spectral_rate, expected.spectral_rate, rtol=1e-3)
 
 
 def test_an_absorber_is_kept_as_it_is_when_the_carrier_does_not_move():
@@ -524,14 +553,28 @@ def test_an_absorber_that_cannot_be_moved_with_the_carrier_is_refused():
     # on another grid is not this one's: neither can be rebuilt on the moved grid,
     # and the refusal says how to build one there. Identified by the requested
     # grid's collar, or by a band mask other than the moved grid's.
-    walking = absorber(REQUESTED, walkoff=WALKOFF)
-    for supplied in (
-        custom_absorber(REQUESTED, 1.0),
-        custom_absorber(REQUESTED, 1e6, collar=walking),
-        absorber(FAR),
+    moved = moved_grid(REQUESTED)
+    collar = absorber(moved)
+    flat = np.flatnonzero(moved.active_mask & (collar.spectral_rate == 0.0))[0]
+    rate = collar.spectral_rate.copy()
+    rate[flat] = 1.0  # 1/m, a test value: one bin off the collar's shape
+    bumped = dataclasses.replace(collar, spectral_rate=rate)
+    for grid, supplied in (
+        (REQUESTED, custom_absorber(REQUESTED, 1.0)),
+        (
+            REQUESTED,
+            custom_absorber(
+                REQUESTED, 1e6, collar=absorber(REQUESTED, walkoff=WALKOFF)
+            ),
+        ),
+        # FAR's active mask does not move: identified by its fitted collar alone.
+        (FAR, custom_absorber(FAR, 1e6, collar=absorber(FAR, walkoff=WALKOFF))),
+        (REQUESTED, absorber(FAR)),
+        # A rate that is no grid's collar is not kept unidentified after a move.
+        (REQUESTED, bumped),
     ):
         with pytest.raises(DriverError) as refused:
-            _envelope(absorber=supplied)
+            _envelope(grid=grid, absorber=supplied)
         assert "moved_grid(grid)" in str(refused.value)
         assert refused.value.parameter == "absorber"
 

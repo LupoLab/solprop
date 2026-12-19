@@ -2718,15 +2718,15 @@ def resolved_settings(
     required.
 
     An absorber given explicitly, in the settings or as the keyword, is kept as it
-    is when the carrier did not move. When it moved, one that
-    :func:`solprop.boundaries.absorber` or :func:`solprop.boundaries.no_absorber`
-    built on the requested grid (its collar the requested grid's, not the moved
-    grid's) is rebuilt on the moved one at its own reference length, so that its
+    is when the carrier did not move. When it moved, an absorber whose collar (its
+    spectral rate less a user's share, at the length that fits it) is the moved
+    grid's is kept; one that :func:`solprop.boundaries.absorber` or
+    :func:`solprop.boundaries.no_absorber` built on the requested grid, or a collar
+    scaled from one, is rebuilt on the moved grid at that length, so that its
     spectral rate is the one it would have there, its temporal rates kept with the
-    time axes; a :func:`solprop.boundaries.custom_absorber` on the requested grid,
-    or an absorber whose band mask is not the moved grid's, is refused, since a
-    spectral rate is given per bin of the grid it was built on; any other is kept
-    as given.
+    time axes; any other, a :func:`solprop.boundaries.custom_absorber` on the
+    requested grid among them, is refused, since a spectral rate is given per bin
+    of the grid it was built on.
 
     Parameters
     ----------
@@ -2813,30 +2813,34 @@ one rounding of the sum, which at the collar's inner edge is many times the coll
 own rate there: the bound follows the sum, not the collar."""
 
 
-def _collar_of(boundary: Absorber, grid: TimeGrid) -> bool:
-    """Return whether an absorber's spectral part is a grid's own collar, or none.
+def _collar_length(boundary: Absorber, grid: TimeGrid) -> float | None:
+    """Return the length at which an absorber's spectral part is a grid's own collar.
 
     Its band mask is the grid's active mask, and its spectral rate, less a user's
-    share, is zero or :func:`solprop.boundaries.absorber`'s on the grid at its
-    reference length, or with a user's share at its in-stage length, which
-    :func:`solprop.boundaries.custom_absorber` keeps as the collar's own; within a
-    rounding of the total rate.
+    share, is :func:`solprop.boundaries.absorber`'s on the grid at some reference
+    length, within a rounding of the total rate; ``0.0`` stands for no collar at all
+    (a zero rate), and ``None`` for no match. A collar's rate is ``1/L`` times one
+    profile, its cap included, so the length is fitted, not read: a collar scaled by
+    hand, or one whose stored reference length a user's rate raised
+    (:func:`solprop.boundaries.custom_absorber`), is matched too. A stored length
+    that matches is preferred, so that a rebuild is exact.
     """
     mask = boundary.band_mask
     if mask.shape != grid.active_mask.shape or not np.array_equal(
         mask, grid.active_mask
     ):
-        return False
+        return None
     total = boundary.spectral_rate
     rate = total if boundary.user_rate is None else total - boundary.user_rate
     bound = _COLLAR_ROUNDING * total
     if np.all(np.abs(rate) <= bound):
-        return True
-    lengths = {boundary.reference_length, boundary.in_stage_length}
-    return any(
-        np.all(np.abs(rate - _grid_spectral_rate(grid, length)) <= bound)
-        for length in lengths
-    )
+        return 0.0
+    profile = _grid_spectral_rate(grid, 1.0)
+    fitted = float(np.max(profile) / np.max(rate))
+    for length in (boundary.reference_length, boundary.in_stage_length, fitted):
+        if np.all(np.abs(rate - profile / length) <= bound):
+            return length
+    return None
 
 
 def _moved_absorber(
@@ -2849,35 +2853,32 @@ def _moved_absorber(
     hold as given; the spectral rate is per frequency bin, and bin ``k`` of the moved
     grid is not bin ``k`` of the requested one. Copied by index, a bin that enters
     the active band would stay undamped, and the rest of the collar would be shifted
-    by the move. Only an absorber positively identified as another grid's is
-    rebuilt or refused: one whose collar is the requested grid's and not the moved
-    grid's, or whose band mask is not the moved grid's. Any other is the caller's,
-    and kept as given.
+    by the move. So after a move an absorber is kept only when its collar is the
+    moved grid's, rebuilt at its own length when it is the requested grid's and
+    carries no user's rate, and refused otherwise.
     """
-    if grid is requested or _collar_of(boundary, grid):
+    if grid is requested or _collar_length(boundary, grid) is not None:
         return boundary
-    if _collar_of(boundary, requested):
-        if boundary.user_rate is None:
-            rate = (
-                _grid_spectral_rate(grid, boundary.reference_length)
-                if np.any(boundary.spectral_rate)
-                else np.zeros(grid.n_omega)
-            )
-            return dataclasses.replace(
-                boundary, spectral_rate=rate, band_mask=grid.active_mask
-            )
-    elif np.array_equal(boundary.band_mask, grid.active_mask):
-        return boundary
+    length = _collar_length(boundary, requested)
+    if length is not None and boundary.user_rate is None:
+        rate = (
+            _grid_spectral_rate(grid, length)
+            if length > 0.0
+            else np.zeros(grid.n_omega)
+        )
+        return dataclasses.replace(
+            boundary, spectral_rate=rate, band_mask=grid.active_mask
+        )
     msg = (
-        "the absorber was built on another grid than this run's: on an envelope grid "
+        "the absorber's spectral rate is not this run's grid's: on an envelope grid "
         "the carrier moves onto the frequency lattice, by "
         f"{(grid.omega0 - requested.omega0) / grid.d_omega:+.4f} of a bin, and the "
-        "run is built on the moved grid. An absorber that solprop.boundaries.absorber "
-        "or no_absorber built on the requested grid is rebuilt there at its own "
-        "strength; a custom_absorber's rate is given per bin of the grid it was "
-        "built on, and so is any other absorber's band mask. Build it on the moved "
-        "grid, solprop.translate.crystal_envelope.moved_grid(grid) (the simulation's "
-        "grid)"
+        "run is built on the moved grid. A collar that solprop.boundaries.absorber "
+        "or no_absorber built on the requested grid, or one scaled from it, is "
+        "rebuilt there at its own strength; a custom_absorber's rate, or any other "
+        "spectral rate, is given per bin of the grid it was built on. Build it on the "
+        "moved grid, solprop.translate.crystal_envelope.moved_grid(grid) (the "
+        "simulation's grid)"
     )
     raise DriverError(msg, parameter="absorber")
 
