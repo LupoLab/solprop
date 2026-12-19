@@ -326,15 +326,15 @@ def test_a_built_spectrum_is_accepted_as_the_input(narrow_grid, soliton):
     assert np.array_equal(simulation.translate().initial.field0, spectrum)
 
 
-@pytest.mark.parametrize("backend", ["numpy_ref", "native"])
 def test_responses_given_as_an_iterator_are_the_responses_a_sequence_gives(
-    build_simulation, backend
+    build_simulation,
 ):
     # The constructor reads its responses once: an iterator, which a second
     # traversal would find empty, keeps the Kerr response a sequence keeps, so the
     # two runs are the same run. Called past the annotation checks, which refuse an
-    # iterator where a Sequence is declared.
-    built = build_simulation(n_save=2, backend=backend, length=1e-3)
+    # iterator where a Sequence is declared. The constructor is the backend's
+    # caller, so one backend serves: the default one.
+    built = build_simulation(n_save=2, length=1e-3)
 
     def direct(responses):
         simulation = Simulation.__new__(Simulation)
