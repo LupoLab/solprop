@@ -170,8 +170,8 @@ class CrystalOrientation:
           ``y_l -> -sin psi x_l + cos psi y_l``.
 
         These three vectors are the rows of the returned
-        :attr:`~CrystalOrientation.rotation`. This is SEP 8 Phase 0's convention,
-        chosen where the proposal left the angles of its ``from_angles`` undefined.
+        :attr:`~CrystalOrientation.rotation`. This is solprop's convention, chosen
+        where SEP 8 left the angles of its ``from_angles`` undefined.
 
         Parameters
         ----------

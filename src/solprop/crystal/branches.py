@@ -140,7 +140,7 @@ _IMPEDANCE_SCALE = np.array([1.0, 1.0, _VACUUM_IMPEDANCE, _VACUUM_IMPEDANCE])
 _REAL_ROOT_TOLERANCE = 1e-9
 """Relative to ``omega / c``: a root whose imaginary part is below it counts as real.
 
-SEP 8 does not yet own this value; it is the Phase 0 implementation's. After the
+SEP 8 does not state this value; it is the implementation's own. After the
 impedance scaling the entries of ``K`` are of order ``omega / c``, and away from cutoff
 its computed roots are within a few ``eps`` of that scale. Near cutoff, where a forward
 and a backward root meet, they are not: two equal roots came back 1.1e-10 ``omega / c``
