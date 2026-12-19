@@ -872,6 +872,7 @@ MODULES = {
                 "materials",
                 "keywords",
                 "crystal",
+                "crystal_memory",
             ),
         ),
         Module(
