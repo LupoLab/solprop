@@ -2106,6 +2106,51 @@ def test_a_specification_copied_with_another_medium_realises_its_launch_again(bu
     assert spec.launch_state is source.crystal.launch_state  # pyright: ignore[reportOptionalMemberAccess]
 
 
+def test_a_copied_specification_keeps_the_budget_as_stated():
+    # Stated at 0.0, the budget in force is the grid's rounding share. A copy run on
+    # a grid of half the bins realises its launch with the budget as stated, so its
+    # budget in force is that grid's share, as a fresh simulation's on it is, not
+    # the original grid's. A copy whose budget was replaced records its own budget
+    # in force in its configuration, whatever its caller passed.
+    source = _simulation(launch_budget=0.0)
+    spec = source.crystal
+    assert spec is not None
+    small = FieldGrid.from_limits(LENGTH, WAVELENGTH, (5e-7, 2e-6), 5e-14)
+    assert small.n_omega < GRID.n_omega
+
+    def copied(grid, crystal):
+        return Simulation(
+            grid,
+            (),
+            (),
+            spec.launch,
+            settings=source.settings,
+            configuration=dict(source._configuration),  # pyright: ignore[reportPrivateUsage]
+            crystal=crystal,
+        )
+
+    moved = copied(small, dataclasses.replace(spec))
+    fresh = Simulation.from_crystal(
+        small,
+        spec.space,
+        spec.medium,
+        spec.orientation,
+        spec.launch,
+        thresholds=spec.thresholds,
+        settings=source.settings,
+        frame=spec.frame,
+        mask_warning=spec.mask_warning,
+        launch_budget=0.0,
+    )
+    assert moved.crystal is not None and fresh.crystal is not None
+    assert moved.crystal.launch_budget == fresh.crystal.launch_budget
+    assert moved.crystal.launch_budget < spec.launch_budget
+    relaxed = copied(GRID, dataclasses.replace(spec, launch_budget=1e-3))
+    assert relaxed.crystal is not None
+    assert relaxed.crystal.launch_budget == 1e-3
+    assert relaxed.metadata().configuration["launch_budget"] == 1e-3
+
+
 # A crash and a refused resume: a propagation test, 1.3 s.
 @pytest.mark.medium
 def test_a_checkpoint_of_a_run_on_another_launch_is_not_resumed(tmp_path, monkeypatch):

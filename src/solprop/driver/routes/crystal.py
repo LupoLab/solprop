@@ -292,7 +292,10 @@ class CrystalSpec:
         and for no ramp.
     launch_state : solprop.translate.crystal_launch.LaunchState
         The realised launch: the branch amplitudes the run starts from, read-only,
-        with the removed share and the projection's condition number.
+        with the removed share and the projection's condition number. A simulation
+        realises it again from the fields above, and replaces it, when they are not
+        the ones it was realised from (`realised_from`): a launch state given by hand
+        or copied beside another medium is not run.
     mask_warning : float or None
         The mask-share warning level the run and its record use, finite and
         positive, or ``None`` for no warning.
@@ -328,11 +331,11 @@ class CrystalSpec:
         at its reference wavelength. ``None`` (the default) on a field grid.
     realised_from : tuple
         Internal: `launch_state` and what it was realised from: the launch, the run's
-        grid, the space, medium, orientation, frame and thresholds, and the budget
-        in force. A simulation built on a specification whose fields are not those
-        (a copy made with :func:`dataclasses.replace` that changed any of them, or
-        one built by hand) realises its launch again from its own fields
-        (:func:`realised`). Empty by default.
+        grid, the space, medium, orientation, frame and thresholds, the budget as
+        stated and the budget in force. A simulation built on a specification whose
+        fields are not those (a copy made with :func:`dataclasses.replace` that
+        changed any of them, or one built by hand) realises its launch again from
+        its own fields (:func:`realised`). Empty by default.
     """
 
     space: PlaneWaveGrid | LineGrid | FreeGrid
@@ -3205,7 +3208,7 @@ def from_crystal(  # noqa: PLR0917 - called positionally, as the constructor is
         frame = _default_frame(launch, grid if requested is None else requested)
     memory_limit, memory_unknown = _check_memory(space, grid, settings=settings)
     inputs = _LaunchInputs(launch, grid, space, medium, orientation, frame, thresholds)
-    realised, tables = _realise(inputs, float(launch_budget))
+    state, tables = _realise(inputs, float(launch_budget))
     kind = crystal_kind_name(space)
     spec = CrystalSpec(
         space=space,
@@ -3215,14 +3218,14 @@ def from_crystal(  # noqa: PLR0917 - called positionally, as the constructor is
         thresholds=thresholds,
         launch=launch,
         spatial_absorber=_transverse_boundary(space, settings),
-        launch_state=realised,
+        launch_state=state,
         mask_warning=level,
-        launch_budget=realised.budget,
+        launch_budget=state.budget,
         handover=inputs.handover(tables),
         memory_limit=memory_limit,
         memory_unknown=memory_unknown,
         requested_grid=requested,
-        realised_from=(realised, *inputs, realised.budget),
+        realised_from=(state, *inputs, float(launch_budget), state.budget),
     )
     simulation = cls(
         grid,
@@ -3232,7 +3235,7 @@ def from_crystal(  # noqa: PLR0917 - called positionally, as the constructor is
         settings=settings,
         configuration={
             "energy_unit": _ENERGY_UNITS[kind],
-            "launch_budget": realised.budget,
+            "launch_budget": state.budget,
         },
         crystal=spec,
     )
@@ -3830,7 +3833,7 @@ def launch_text(launch: CrystalLaunch, energy_unit: str, budget: float) -> str:
 
 
 def refuse_session_method(method: str) -> None:
-    """Refuse a session method a crystal simulation does not offer in SEP 8 Phase 1.
+    """Refuse a session method a crystal simulation does not offer.
 
     Parameters
     ----------
@@ -3846,7 +3849,7 @@ def refuse_session_method(method: str) -> None:
     # mask_warning (run_options), so a crystal run through it would warn at no level;
     # lifting this refusal for runner() must pass run_options(spec) there as well.
     msg = (
-        f"Simulation.{method} is not offered on the crystal route in SEP 8 Phase 1: "
+        f"Simulation.{method} is not offered on the crystal route: "
         "build a new simulation with Simulation.from_crystal"
     )
     raise DriverError(msg)
@@ -3933,8 +3936,10 @@ def realised(spec: CrystalSpec, grid: TimeGrid) -> CrystalSpec:
     -------
     CrystalSpec
         `spec`, or a copy with its launch realised again: its `launch_state`,
-        `launch_budget` (the budget in force: the larger of `spec`'s and the
-        grid's rounding share), `handover` and `realised_from` replaced.
+        `launch_budget` (the budget in force: the larger of the budget as stated
+        and the grid's rounding share; the stated budget is the one `spec` was
+        realised with, or its `launch_budget` when the copy replaced that),
+        `handover` and `realised_from` replaced.
 
     Raises
     ------
@@ -3952,19 +3957,22 @@ def realised(spec: CrystalSpec, grid: TimeGrid) -> CrystalSpec:
     )
     held = (spec.launch_state, *inputs)
     recorded = spec.realised_from
-    if (
-        len(recorded) == len(held) + 1
-        and all(given is built for given, built in zip(held, recorded, strict=False))
-        and recorded[-1] == spec.launch_budget
+    known = len(recorded) == len(held) + 2
+    kept = known and recorded[-1] == spec.launch_budget
+    if kept and all(
+        given is built for given, built in zip(held, recorded, strict=False)
     ):
         return spec
-    state, tables = _realise(inputs, float(spec.launch_budget))
+    # The budget as stated, as from_crystal took it, while the budget in force is the
+    # one it resolved: on another grid the rounding share is that grid's own.
+    stated = cast("float", recorded[-2]) if kept else float(spec.launch_budget)
+    state, tables = _realise(inputs, stated)
     return dataclasses.replace(
         spec,
         launch_state=state,
         launch_budget=state.budget,
         handover=inputs.handover(tables),
-        realised_from=(state, *inputs, state.budget),
+        realised_from=(state, *inputs, stated, state.budget),
     )
 
 

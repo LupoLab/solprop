@@ -1639,6 +1639,8 @@ class Simulation(Displayed):
         if self.frame is not None:
             configuration["frame"] = self.frame
         if self._crystal is not None:
+            # The budget in force is the spec's: a copy's caller may pass another.
+            configuration["launch_budget"] = self._crystal.launch_budget
             configuration["realised_launch"] = crystal_route.launch_identity(
                 self._crystal, self.grid
             )
