@@ -178,10 +178,10 @@ def metadata_for(
         :func:`solprop.driver.crystal_record.crystal_record` writes it. Given, the run
         is of kind ``"crystal"``, has no spatial record, and its transverse measure is
         the record's. ``None`` derives it for a crystal problem that
-        :meth:`~solprop.driver.Simulation.translate` made, the record
-        :meth:`~solprop.driver.Simulation.metadata` writes, and is ``None`` on every
-        other route. Part of the resume key but for its field map, mask and
-        wavenumbers.
+        :meth:`~solprop.driver.simulation.Simulation.translate` made, the record
+        :meth:`~solprop.driver.simulation.Simulation.metadata` writes, and is
+        ``None`` on every other route. Part of the resume key but for its field map,
+        mask and wavenumbers.
 
     Returns
     -------
