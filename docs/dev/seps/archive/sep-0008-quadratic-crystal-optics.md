@@ -15854,7 +15854,7 @@ code and tests at their head and the review itself. It is for the maintainers to
 check. The earlier text of Part II stands as written; this entry records what changed.
 
 On 2026-12-19 John Travers, a maintainer, posted a review of the branch at cc46a5f5,
-the Final head, written by OpenAI Codex at his request: 13 findings, five to correct
+the Final head, written by OpenAI Codex at the maintainer's request: 13 findings, five to correct
 before the merge (1 to 5), six where practical (6 to 11) and two minor (12 and 13),
 each with a probe script. All 13 are corrected below, in the commits from 371ddfbd to
 0fed9794 and in fff3b163, 80d57e75, ea8cd429 and 0100f41a. Chris Brahms, a maintainer, took the
