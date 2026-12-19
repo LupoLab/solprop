@@ -24,6 +24,7 @@ and 5.6). Layer D of ``docs/dev/architecture.md`` section 3.
 """
 
 import dataclasses
+import functools
 import logging
 import math
 import numbers
@@ -64,7 +65,7 @@ from solprop.crystal import (
     optic_axes,
 )
 from solprop.crystal.launch import CrystalLaunch
-from solprop.driver.crystal_record import crystal_record
+from solprop.driver.crystal_record import crystal_record, remember_crystal_record
 from solprop.driver.routes.spatial import (
     _refuse_plane_wave,
     _transverse_boundary_text,
@@ -3299,10 +3300,14 @@ def crystal_translation(
         )
     )
     try:
-        return _assembled(spec, grid, field0, settings, handed)
+        translation = _assembled(spec, grid, field0, settings, handed)
     except BaseException:
         spec.handover.give_back(handed)  # a retry takes them, rather than build them
         raise
+    # The problem carries the tables, not the crystal its record states: remembered,
+    # so that metadata_for without a record derives the one record() writes.
+    remember_crystal_record(translation.problem, functools.partial(record, spec))
+    return translation
 
 
 def _assembled(

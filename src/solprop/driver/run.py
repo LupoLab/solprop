@@ -953,6 +953,7 @@ def _refuse_a_record_that_misnames_the_basis(
     ordinary modal accessors stay admitted on it. Keying on the identity's presence
     alone would refuse that run here, for a basis disagreement that does not exist.
     """
+    _refuse_a_record_that_misnames_the_crystal(problem, metadata)
     general = problem.transform.modal_tables is not None
     if general == (capability_of(metadata) == "general_modal"):
         return
@@ -970,6 +971,38 @@ def _refuse_a_record_that_misnames_the_basis(
             "carries no transform.modal_tables: the file would promise a "
             "reconstruction from a guide nothing in this run was built from. Pass "
             "the record of the problem being run"
+        )
+    raise DriverError(msg)
+
+
+def _refuse_a_record_that_misnames_the_crystal(
+    problem: PropagationProblem, metadata: RunMetadata
+) -> None:
+    """Refuse a crystal problem with another basis's record, and the converse, by name.
+
+    A crystal state saved under a record of another kind is read back as ordinary
+    modal data: its energy, in the modal reader's units and without the crystal's
+    transverse measure, is not the run's (SEP 8 section 5.6). A crystal record
+    beside another route's problem would promise a field map nothing in the run used.
+    Read as :func:`solprop.output.capability.capability_of` reads the file.
+    """
+    crystal = crystal_tables_of(problem.route) is not None
+    recorded = capability_of(metadata) == "crystal"
+    if crystal == recorded:
+        return
+    if crystal:
+        msg = (
+            f"this problem is on the crystal route and its run record is of kind "
+            f"{metadata.simulation_kind!r}, with no crystal record: the file would be "
+            "read back as ordinary modal data, in another basis and measure. Build "
+            "the record with metadata_for(problem, request, grid) from the "
+            "simulation's own translation, or pass crystal=crystal_record(...)"
+        )
+    else:
+        msg = (
+            "this run record carries a crystal record and the problem is not on the "
+            "crystal route: the file would promise a field map nothing in this run "
+            "used. Pass the record of the problem being run"
         )
     raise DriverError(msg)
 

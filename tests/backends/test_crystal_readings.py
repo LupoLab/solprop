@@ -10,6 +10,7 @@ saved planes, the once-per-run mask warning, and the warning level's path from
 could take around the crystal statistics' refusals.
 """
 
+import dataclasses
 import logging
 import math
 import types
@@ -28,6 +29,8 @@ from backends.crystal_runs import (
     with_stats,
 )
 from bounds import EPS, fft_bound, gamma
+from driver.test_crystal_simulation import _simulation as _crystal_simulation
+from output.test_crystal_record import _assert_same as _assert_same_record
 from runtime_types import unchecked
 from sessions.executors import IDENTITY, Started, drive
 from solprop.backends.crystal_statistics import (
@@ -44,6 +47,7 @@ from solprop.backends.numpy_ref.crystal_pass import CrystalPass
 from solprop.backends.numpy_ref.session import HostPrepared, HostSession
 from solprop.backends.registry import select
 from solprop.backends.session import Start
+from solprop.constants import EPS0, C
 from solprop.crystal import CrystalOrientation
 from solprop.driver import Simulation
 from solprop.driver import run as driver_run
@@ -54,7 +58,8 @@ from solprop.driver.run import run_problem
 from solprop.exceptions import BackendError, DriverError
 from solprop.fourier import energy_weights
 from solprop.grid import PlaneWaveGrid
-from solprop.output import MemoryOutput
+from solprop.output import HDF5Output, MemoryOutput, open_file
+from solprop.processing.crystal import branch_amplitudes
 from solprop.stats import StatsSpec
 from solprop.translate.routes import crystal_tables_of
 
@@ -455,36 +460,98 @@ def test_run_problem_binds_the_level_where_the_session_reads_it(monkeypatch):
     backend.close()
 
 
-def test_run_problem_binds_the_level_beside_metadata_without_a_crystal_record(
-    monkeypatch,
+@pytest.mark.parametrize("backend", ["numpy_ref", "native"])
+def test_metadata_for_derives_the_record_of_a_translated_crystal_simulation(
+    backend, tmp_path
 ):
-    # Section 5.6: the level is held to the one a crystal record states. Metadata that
-    # carry no crystal record state none to differ from, so the stated level is bound
-    # as it is, and the file records no crystal record either.
-    problem, request = with_stats(make_crystal_problem("plane_wave"), ("energy",))
-    metadata = metadata_for(problem, request, GRID)
-    assert metadata.crystal is None  # the premise: no record to agree with
-    backend = NumpyRefBackend(problem, request, grid=GRID)
-    bound = []
-    original = backend.workspace.bind_crystal_statistics
+    # The low-level path: a crystal simulation's own translation, run through
+    # run_problem with metadata_for called without its crystal record. The record is
+    # derived, equal to the one Simulation.metadata writes, so the file is read as a
+    # crystal file: the energy formed from its saved amplitudes and its own record's
+    # column weights is the saved statistic.
+    simulation = _crystal_simulation(mask_warning=None)
+    problem, request = simulation.translate(), simulation.run_request()
+    metadata = metadata_for(problem, request, simulation.grid)
+    assert metadata.simulation_kind == "crystal"
+    expected = simulation.metadata()
+    assert expected.crystal is not None and metadata.crystal is not None
+    _assert_same_record(expected.crystal, metadata.crystal)
+    assert metadata.transverse_measure == expected.transverse_measure
+    path = tmp_path / "record.h5"
+    run = select(backend, problem, request, grid=simulation.grid)
+    try:
+        run_problem(
+            problem,
+            run,
+            HDF5Output(path),
+            start=Start.entrance(problem),
+            metadata=metadata,
+            mask_warning=None,
+            progress="none",
+        )
+    finally:
+        run.close()
+    grid = simulation.grid
+    weights = energy_weights(grid.n_omega, grid.dt, kind=grid.kind)
+    with open_file(path) as output:
+        written = output.metadata
+        assert written is not None and written.simulation_kind == "crystal"
+        record = written.crystal
+        assert record is not None
+        columns = np.asarray(record["column_weight"])
+        saved = np.asarray(output["stats/energy"])
+        formed = [
+            EPS0
+            * C
+            / 2
+            * np.sum(
+                columns
+                * (np.abs(branch_amplitudes(output, z)) ** 2 @ weights).sum(axis=1)
+            )
+            for z in np.asarray(output["z"])
+        ]
+    np.testing.assert_allclose(formed, saved, rtol=1e-12)
 
-    def spy(*, mask_warning):
-        bound.append(mask_warning)
-        original(mask_warning=mask_warning)
 
-    monkeypatch.setattr(backend.workspace, "bind_crystal_statistics", spy)
-    handler = MemoryOutput()
-    run_problem(
-        problem,
-        backend,
-        handler,
-        start=Start.entrance(problem),
-        metadata=metadata,
-        mask_warning=LEVEL,
+def test_metadata_for_refuses_a_crystal_problem_it_cannot_derive_a_record_for():
+    # A crystal problem assembled directly carries no crystal (medium, orientation,
+    # transverse grid) to record: metadata_for names the record to pass rather than
+    # write a record of another basis.
+    problem, request = make_crystal_problem("plane_wave")
+    with pytest.raises(DriverError, match=r"crystal=crystal_record\("):
+        metadata_for(problem, request, GRID)
+
+
+def test_run_problem_refuses_a_record_that_misnames_the_crystal_basis():
+    # Both directions, before anything is written: a crystal problem with a record of
+    # another basis would be read back as ordinary modal data; a crystal record beside
+    # another route's problem would promise a field map nothing in the run used.
+    problem, request = make_crystal_problem("plane_wave")
+    crystal = crystal_record(
+        problem, _tables(problem), **_record_arguments("plane_wave", level=None)
     )
-    assert bound == [LEVEL]
-    assert handler.metadata is not None and handler.metadata.crystal is None
+    metadata = metadata_for(problem, request, GRID, crystal=crystal)
+    modal = dataclasses.replace(metadata, simulation_kind="multimode", crystal=None)
+    backend = NumpyRefBackend(problem, request, grid=GRID)
+    with pytest.raises(DriverError, match=r"crystal route .* read back as .*modal"):
+        run_problem(
+            problem,
+            backend,
+            MemoryOutput(),
+            start=Start.entrance(problem),
+            metadata=modal,
+        )
     backend.close()
+    gnlse, _, gnlse_backend, _ = _gnlse()
+    with pytest.raises(DriverError, match=r"crystal record .* not on the crystal"):
+        run_problem(
+            gnlse,
+            gnlse_backend,
+            MemoryOutput(),
+            start=Start.entrance(gnlse),
+            metadata=metadata,
+        )
+    gnlse_backend.close()
 
 
 @pytest.mark.parametrize(
