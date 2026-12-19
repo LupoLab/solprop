@@ -460,12 +460,25 @@ def test_an_absorber_of_the_requested_grid_is_rebuilt_on_the_moved_one(grid, pat
     assert np.array_equal(tables.spectral_rate, expected.spectral_rate)
 
 
+WALKOFF = 2e-14
+"""A test value of the temporal collar's walk-off, s."""
+
+
 def test_an_absorber_of_the_moved_grid_is_taken_as_it_is():
     # Built on the moved grid, the absorber is the run's already, a user's rate
-    # beside the collar included: kept, by identity. One with no spectral rate on
+    # beside the collar included, however strong (the collar's part is matched to a
+    # rounding of the sum) and on a collar sized by a walk-off, whose reference
+    # length the user's rate raises: kept, by identity. One with no spectral rate on
     # the requested grid keeps none on the moved one, under the moved band mask.
     moved = moved_grid(REQUESTED)
-    for supplied in (absorber(moved, boundary_N=5), custom_absorber(moved, 1.0)):
+    walking = absorber(moved, walkoff=WALKOFF)
+    for supplied in (
+        absorber(moved, boundary_N=5),
+        custom_absorber(moved, 1.0),
+        custom_absorber(moved, 1e5),
+        custom_absorber(moved, 1e6),
+        custom_absorber(moved, 1e6, collar=walking),
+    ):
         assert _envelope(absorber=supplied).settings.absorber is supplied
     collar = absorber(REQUESTED)
     silent = dataclasses.replace(collar, spectral_rate=np.zeros(REQUESTED.n_omega))
@@ -475,13 +488,30 @@ def test_an_absorber_of_the_moved_grid_is_taken_as_it_is():
     assert np.array_equal(used.temporal_rate, collar.temporal_rate)
 
 
+def test_an_absorber_is_kept_as_it_is_when_the_carrier_does_not_move():
+    # A grid already on the lattice is not moved, so nothing is rebuilt or refused:
+    # a rescaled collar and a strong user's rate run as given.
+    grid = moved_grid(REQUESTED)
+    assert moved_grid(grid) is grid  # the premise: on the lattice
+    collar = absorber(grid)
+    for supplied in (
+        dataclasses.replace(collar, spectral_rate=0.5 * collar.spectral_rate),
+        custom_absorber(grid, 1e5),
+        custom_absorber(grid, 1e6, collar=absorber(grid, walkoff=WALKOFF)),
+    ):
+        assert _envelope(grid=grid, absorber=supplied).settings.absorber is supplied
+
+
 @pytest.mark.usefixtures("no_tables")
 def test_an_absorber_that_cannot_be_moved_with_the_carrier_is_refused():
     # A user's spectral rate is given per bin of the requested grid, and a rate built
     # on another grid is not this one's: neither can be rebuilt on the moved grid,
-    # and the refusal says how to build one there.
+    # and the refusal says how to build one there. Identified by the requested
+    # grid's collar, or by a band mask other than the moved grid's.
+    walking = absorber(REQUESTED, walkoff=WALKOFF)
     for supplied in (
         custom_absorber(REQUESTED, 1.0),
+        custom_absorber(REQUESTED, 1e6, collar=walking),
         absorber(FAR),
     ):
         with pytest.raises(DriverError) as refused:
