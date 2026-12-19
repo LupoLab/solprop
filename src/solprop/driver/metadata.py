@@ -18,7 +18,9 @@ from typing import TYPE_CHECKING, Protocol, cast
 import numpy as np
 
 from solprop.coupling import PlaneReference
-from solprop.driver.crystal_record import derived_crystal_record
+from solprop.driver.crystal_record import (
+    _derived_crystal_record,  # pyright: ignore[reportPrivateUsage] - the driver's own derivation
+)
 from solprop.driver.material_output import material_record, processing_record
 from solprop.grid import TimeGrid
 from solprop.linear import Frame, frame_origin
@@ -190,7 +192,8 @@ def metadata_for(
     ------
     DriverError
         If `problem` is a crystal problem, `crystal` is ``None``, and no simulation
-        translated the problem, so its record cannot be derived.
+        translated the problem, so its record cannot be derived, or `grid` is not the
+        one it was translated on.
 
     Examples
     --------
@@ -231,7 +234,7 @@ def metadata_for(
     if crystal is None:
         # A crystal problem's file is read through its record: without one it would
         # be read back as ordinary modal data (another basis, measure and units).
-        crystal = derived_crystal_record(problem, grid)
+        crystal = _derived_crystal_record(problem, grid)
     if crystal is not None:
         # The crystal record states its grid's measure, the plane wave's
         # "per_unit_area" included, and has no spatial record.

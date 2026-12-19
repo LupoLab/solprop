@@ -45,19 +45,12 @@ from solprop.translate.crystal_tables import CrystalTables
 from solprop.translate.problem import PropagationProblem
 from solprop.translate.routes import CrystalKind, crystal_tables_of
 
-__all__ = [
-    "ENVELOPE_SYNTHESIS_RECIPE",
-    "SYNTHESIS_RECIPE",
-    "CrystalRecorder",
-    "crystal_record",
-    "derived_crystal_record",
-    "remember_crystal_record",
-]
+__all__ = ["ENVELOPE_SYNTHESIS_RECIPE", "SYNTHESIS_RECIPE", "crystal_record"]
 
-type CrystalRecorder = Callable[[PropagationProblem, TimeGrid], dict[str, object]]
+type _CrystalRecorder = Callable[[PropagationProblem, TimeGrid], dict[str, object]]
 """What builds a crystal problem's record from the problem and its run's time grid."""
 
-_RECORDERS: weakref.WeakKeyDictionary[PropagationProblem, CrystalRecorder] = (
+_RECORDERS: weakref.WeakKeyDictionary[PropagationProblem, _CrystalRecorder] = (
     weakref.WeakKeyDictionary()
 )
 """The recorder of each crystal problem a simulation translated, held while it lives.
@@ -787,53 +780,28 @@ def crystal_record(
     }
 
 
-def remember_crystal_record(
-    problem: PropagationProblem, recorder: CrystalRecorder
+def _remember_crystal_record(
+    problem: PropagationProblem, recorder: _CrystalRecorder
 ) -> None:
     """Remember how to build a translated crystal problem's record.
 
     The problem carries the crystal's tables but not the crystal (its medium's models
     and provenance, its orientation, its transverse grid, its warning level), which
-    the record states. The translation that made the problem remembers them here, so
-    that :func:`solprop.driver.metadata.metadata_for` called without a record derives
-    the one the simulation writes (:func:`derived_crystal_record`).
-
-    Parameters
-    ----------
-    problem : solprop.translate.problem.PropagationProblem
-        A translated crystal problem; held weakly.
-    recorder : collections.abc.Callable
-        Called as ``recorder(problem, grid)``, it returns the problem's record on its
-        run's time grid, as :func:`crystal_record` writes it. It must not hold
-        `problem`.
+    the record states: the translation that made it remembers them here, so that
+    ``metadata_for`` without a record derives the one the simulation writes.
+    `recorder(problem, grid)` must not hold `problem`, which is held weakly.
     """
     _RECORDERS[problem] = recorder
 
 
-def derived_crystal_record(
+def _derived_crystal_record(
     problem: PropagationProblem, grid: TimeGrid
 ) -> dict[str, object] | None:
     """Return a crystal problem's record, derived from the simulation that made it.
 
-    Parameters
-    ----------
-    problem : solprop.translate.problem.PropagationProblem
-        The problem a run steps.
-    grid : solprop.grid.TimeGrid
-        The run's time grid: on an envelope grid, the moved one.
-
-    Returns
-    -------
-    dict or None
-        The record, as :func:`crystal_record` writes it; ``None`` for a problem of
-        another route.
-
-    Raises
-    ------
-    DriverError
-        If `problem` is a crystal problem that no simulation translated (one assembled
-        directly, or a copy of a translated one): nothing records its crystal, and the
-        caller passes the record.
+    ``None`` for a problem of another route. Refused for a crystal problem that no
+    simulation translated (one assembled directly, or a copy), and for a grid other
+    than the problem's own: an envelope run's record states the moved carrier.
     """
     if crystal_tables_of(problem.route) is None:
         return None
@@ -847,6 +815,16 @@ def derived_crystal_record(
             "crystal=crystal_record(problem, tables, medium=..., orientation=..., "
             "space=..., feedback_omega=..., mask_warning=...)), or use "
             "Simulation.metadata()"
+        )
+        raise DriverError(msg)
+    grids = problem.grids
+    if grid.omega0 != grids.omega0 or not np.array_equal(grid.omega, grids.omega):
+        msg = (
+            f"the grid given (reference frequency {grid.omega0:.10g} rad/s, "
+            f"{grid.n_omega} bins) is not the one this crystal problem was translated "
+            f"on ({grids.omega0:.10g} rad/s, {grids.omega.size} bins): on an envelope "
+            "grid the carrier moves onto the frequency lattice, and the record states "
+            "the moved carrier. Pass the simulation's grid, simulation.grid"
         )
         raise DriverError(msg)
     return recorder(problem, grid)

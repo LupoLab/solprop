@@ -70,7 +70,10 @@ from solprop.crystal import (
     optic_axes,
 )
 from solprop.crystal.launch import CrystalLaunch
-from solprop.driver.crystal_record import crystal_record, remember_crystal_record
+from solprop.driver.crystal_record import (
+    _remember_crystal_record,  # pyright: ignore[reportPrivateUsage] - the driver's own derivation
+    crystal_record,
+)
 from solprop.driver.routes.spatial import (
     _refuse_plane_wave,
     _transverse_boundary_text,
@@ -3419,7 +3422,7 @@ def crystal_translation(
         raise
     # The problem carries the tables, not the crystal its record states: remembered,
     # so that metadata_for without a record derives the one record() writes.
-    remember_crystal_record(translation.problem, functools.partial(record, spec))
+    _remember_crystal_record(translation.problem, functools.partial(record, spec))
     return translation
 
 

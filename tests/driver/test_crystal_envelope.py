@@ -58,6 +58,7 @@ from solprop.driver import Simulation, SimulationSettings
 from solprop.driver import run as driver_run
 from solprop.driver import settings as driver_settings
 from solprop.driver.crystal_record import crystal_record
+from solprop.driver.metadata import metadata_for
 from solprop.driver.routes import crystal as crystal_route
 from solprop.exceptions import DriverError, GridError, OutputError
 from solprop.grid import (
@@ -458,6 +459,21 @@ def test_an_absorber_of_the_requested_grid_is_rebuilt_on_the_moved_one(grid, pat
     tables = crystal_tables_of(simulation.translate().route)
     assert tables is not None
     assert np.array_equal(tables.spectral_rate, expected.spectral_rate)
+
+
+def test_the_derived_record_refuses_the_requested_grid():
+    # metadata_for derives an envelope run's record on the grid it is given; the
+    # requested grid, not the moved one the problem was translated on, would record
+    # no carrier shift and the requested carrier's feedback frequency: refused by
+    # name. The simulation's own grid gives the record Simulation.metadata writes.
+    simulation = _envelope()
+    problem, request = simulation.translate(), simulation.run_request()
+    with pytest.raises(DriverError, match=r"not the one this crystal problem"):
+        metadata_for(problem, request, REQUESTED)
+    derived = metadata_for(problem, request, simulation.grid).crystal
+    expected = simulation.metadata().crystal
+    assert derived is not None and expected is not None
+    assert derived["carrier"] == expected["carrier"]
 
 
 WALKOFF = 2e-14
