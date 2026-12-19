@@ -457,12 +457,14 @@ class Simulation(Displayed):
         crystal: crystal_route.CrystalSpec | None = None,
     ) -> None:
         """Adopt the physics objects and the settings; translate nothing yet."""
+        # Read once: a second traversal of an iterator would find it empty.
+        declared = tuple(responses)
         self._crystal = crystal_route.check_crystal(
             crystal,
             initial,
             spatial_grid,
             modes=bool(modes),
-            responses=bool(tuple(responses)),
+            responses=bool(declared),
             initial_z=initial_z != 0.0,
             noise=noise is not None or noise_resolution is not None,
             profiles=bool(profiles),
@@ -474,7 +476,6 @@ class Simulation(Displayed):
         )
         _check_selection_carrier(materials, grid.reference_wavelength)
         self._base_grid = grid
-        declared = tuple(responses)
         _check_electronic_policy(materials, declared)
         grid, settings = _resolve_tdse_grid(grid, declared, settings)
         self._grid = grid

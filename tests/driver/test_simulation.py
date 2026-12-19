@@ -19,6 +19,7 @@ import numpy as np
 import pytest
 
 from builders import grid_at
+from runtime_types import unchecked
 from solprop._identity import canonical_json
 from solprop.constants import C
 from solprop.driver import Simulation, SimulationSettings
@@ -323,6 +324,40 @@ def test_a_built_spectrum_is_accepted_as_the_input(narrow_grid, soliton):
     handler = simulation.run()
     assert handler.n_saved == 2
     assert np.array_equal(simulation.translate().initial.field0, spectrum)
+
+
+@pytest.mark.parametrize("backend", ["numpy_ref", "native"])
+def test_responses_given_as_an_iterator_are_the_responses_a_sequence_gives(
+    build_simulation, backend
+):
+    # The constructor reads its responses once: an iterator, which a second
+    # traversal would find empty, keeps the Kerr response a sequence keeps, so the
+    # two runs are the same run. Called past the annotation checks, which refuse an
+    # iterator where a Sequence is declared.
+    built = build_simulation(n_save=2, backend=backend, length=1e-3)
+
+    def direct(responses):
+        simulation = Simulation.__new__(Simulation)
+        unchecked(Simulation.__init__)(
+            simulation,
+            built.grid,
+            built.modes,
+            responses,
+            built.initial,
+            settings=built.settings,
+        )
+        return simulation
+
+    declared, once = direct(built.responses), direct(iter(built.responses))
+    assert len(built.responses) == 1
+    assert once.responses == declared.responses
+    assert once.metadata().configuration_hash() == (
+        declared.metadata().configuration_hash()
+    )
+    assert np.array_equal(
+        once.run(progress="none")["field"][-1],
+        declared.run(progress="none")["field"][-1],
+    )
 
 
 def test_an_input_that_is_neither_a_pulse_nor_a_spectrum_is_refused(
