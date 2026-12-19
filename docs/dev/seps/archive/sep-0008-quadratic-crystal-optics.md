@@ -15857,7 +15857,7 @@ On 2026-12-19 John Travers, a maintainer, posted a review of the branch at cc46a
 the Final head, written by OpenAI Codex at his request: 13 findings, five to correct
 before the merge (1 to 5), six where practical (6 to 11) and two minor (12 and 13),
 each with a probe script. All 13 are corrected below, in the commits from 371ddfbd to
-0fed9794 and in fff3b163, 80d57e75 and ea8cd429. Chris Brahms, a maintainer, took the
+0fed9794 and in fff3b163, 80d57e75, ea8cd429 and 0100f41a. Chris Brahms, a maintainer, took the
 decisions of findings 3, 5 and 7 on 2026-12-19. The tree still satisfies the
 completion list (SEP 0, *Completion*): each fix is tested on the backends it
 concerns; the manual describes the changed launch, product box, cone, absorber and
@@ -15950,7 +15950,9 @@ behaviour. Part I is not changed.
    mask, `mask_shares` defines +inf, which the warning refused as non-finite. It now
    refuses only NaN or negative shares. Tests:
    `test_an_infinite_mask_ratio_is_read_as_defined`,
-   `test_nothing_on_the_mask_reads_inf_and_the_run_completes`. Commit 90855a8f.
+   `test_nothing_on_the_mask_reads_inf_and_the_run_completes`, which bounds the
+   rounding residue the transforms can leave on the mask rather than asking for an
+   exact inf. Commits 90855a8f, 0100f41a.
 9. **A local scan on a device build used the crystal route's refused runner.** Crystal
    points now run on their own backend, as TDSE points do. Test:
    `test_a_local_scan_on_a_device_build_runs_its_crystal_points`. Commit 1a948d12.
@@ -16002,10 +16004,6 @@ longer name the stages of its development.
   (finding 1); a plane-wave temporal spectrum of several components (finding 10); a
   hand-built absorber whose rate is no collar, after a carrier move, even when it was
   built on the moved grid (finding 7, with the `custom_absorber` remedy).
-- `test_nothing_on_the_mask_reads_inf_and_the_run_completes[statistic-native]` failed
-  once in about 30 runs on the development machine: rounding left about 8e-33 on the
-  mask, so the ratios read about 9e31 rather than inf. It is intermittent; no issue
-  has been filed for it yet.
 
 ## Part III — History
 
