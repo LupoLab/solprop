@@ -351,10 +351,16 @@ def degeneracy_cone(
     0.0
     """
     bins = np.asarray(omega_bins, dtype=np.float64)
-    if bins.ndim != 1 or bins.size == 0 or not np.all(np.isfinite(bins) & (bins > 0)):
+    usable = np.isfinite(bins) & (bins > 0)
+    if bins.ndim != 1 or bins.size == 0 or not np.all(usable):
+        offending = (
+            f", offending values {bins[~usable][:8].tolist()!r}"
+            if bins.ndim == 1 and bins.size
+            else ""
+        )
         msg = (
             "omega_bins must be a non-empty one-dimensional array of finite, positive "
-            f"frequencies in rad/s, got shape {bins.shape}: {bins!r}"
+            f"frequencies in rad/s, got shape {bins.shape}{offending}"
         )
         raise TranslationError(msg)
     omega_low, omega_high = float(np.min(bins)), float(np.max(bins))

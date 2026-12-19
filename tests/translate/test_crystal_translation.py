@@ -59,7 +59,12 @@ from solprop.crystal import (
     source_map,
 )
 from solprop.driver.routes.crystal import cone_report, cutoff_fraction_for_angle
-from solprop.exceptions import CrystalError, SignAmbiguityError, TranslationError
+from solprop.exceptions import (
+    CrystalError,
+    DriverError,
+    SignAmbiguityError,
+    TranslationError,
+)
 from solprop.grid import FieldGrid, FreeGrid, LineGrid, PlaneWaveGrid
 from solprop.translate import crystal
 from solprop.translate.linop import LinearOperator, delta_phi
@@ -461,6 +466,37 @@ def test_the_cone_report_and_cutoff_helper_take_the_active_bins_index():
     assert report.mask_term == cone
     fraction = cutoff_fraction_for_angle(medium, CASE_GRID, 0.3, n_band_samples=16)
     assert fraction == pytest.approx(1.72 * math.cos(0.3), rel=4 * EPS)
+
+
+def test_the_report_and_cutoff_helper_read_a_normal_index_dip_on_an_active_bin():
+    # The least forward index at normal incidence is read over the band samples and
+    # the active bins. The extraordinary index dips to 1.55 on bin 52, between the 16
+    # band samples, and stays below n_o = 1.66 over the band, so the extraordinary
+    # wave's index at normal incidence (the axis 0.4 rad from z) is least there: the
+    # report gives that bin's value, and the cutoff helper refuses a fraction between
+    # it and the band samples' least.
+    omega = CASE_GRID.omega
+    half = (omega[93] - omega[11]) / 2
+    extraordinary = polynomial_index((1.55, 0.0, 0.1 / half**2), omega[52])
+    medium = uniaxial_medium(1.66, extraordinary)
+    orientation = CrystalOrientation.from_wave_normal(0.4, 0.0)
+    at_bin = (math.cos(0.4) ** 2 / 1.66**2 + math.sin(0.4) ** 2 / 1.55**2) ** -0.5
+    active = omega[CASE_GRID.active_mask]
+    band = np.linspace(active.min(), active.max(), 16)
+    n_e = np.sqrt(medium.principal_permittivity(band)[:, 2])
+    inverse_square = math.cos(0.4) ** 2 / 1.66**2 + math.sin(0.4) ** 2 / n_e**2
+    at_samples = float(np.max(inverse_square) ** -0.5)  # the least over the samples
+    assert at_samples > at_bin + 1e-5  # the nearest samples lie 2.7 bins away
+    report = cone_report(
+        medium, orientation, CASE_GRID, PlaneWaveGrid(), thresholds=_THRESHOLDS
+    )
+    assert report.least_normal_index == pytest.approx(at_bin, rel=8 * EPS)
+    # n_hi is the ordinary 1.66, so this angle's fraction lies between the two.
+    angle = math.acos(0.5 * (at_bin + at_samples) / 1.66)
+    with pytest.raises(DriverError, match="the least index a forward branch has"):
+        cutoff_fraction_for_angle(
+            medium, CASE_GRID, angle, n_band_samples=16, orientation=orientation
+        )
 
 
 def test_an_optic_axis_outside_the_box_but_inside_the_grid_is_refused():
