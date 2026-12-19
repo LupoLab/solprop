@@ -381,7 +381,11 @@ For this SEP it has:
   absorption is zero from its ionisation energy, 21.56 eV, to 21.6 eV, where the
   measured continuum starts, and helium's has a dip about 4 eV wide near 60 eV,
   made by interpolating through a measured point that lies in the window of a
-  narrow autoionising resonance.
+  narrow autoionising resonance. OEP 10 reports a third, smaller one that is not
+  yet in that issue: helium's series of lines stops at $n=60$, a few
+  millielectronvolts below the threshold, which leaves the real part just above
+  the threshold too high, by about 0.005 atomic units at 25.3 eV, the seventh
+  harmonic of 343 nm.
 - Scattering factors for a few elements and optical constants for a few solids
   (aluminium, silver, gold, copper, silica, silicon), with no model of a thin film,
   of an oxide layer or of a multilayer, and none of the usual filter materials beyond
@@ -389,8 +393,9 @@ For this SEP it has:
 - Ionisation rates for first ionisation, with a default model valid across the
   Keldysh parameter, a barrier-suppression correction [33] and calibration
   to calculations; second ionisation potentials; and, as data, the static
-  polarisabilities of He⁺, Ne⁺ and Ar⁺ [56] and the one-electron potentials and
-  barrier-suppression constants of Ne⁺ and Ar⁺ [33]. It has no rate model for an
+  polarisabilities of He⁺, Ne⁺ and Ar⁺ [56], the one-electron potentials and
+  barrier-suppression constants of Ne⁺ and Ar⁺ [33] and one-electron static
+  rates of Ar⁺ [64]. It has no rate model for an
   ion and no optical response of one beyond those static values (§3.7).
 - No photorecombination dipoles.
 
@@ -429,7 +434,7 @@ a search of the literature; it lists what was found, not all that exists.
 
 | | He⁺ | Ne⁺, Ar⁺ | Ar²⁺ to Ar⁶⁺ |
 |---|---|---|---|
-| Ionisation rate | Exact, from hydrogen by scaling | Tunnelling formulae, with a barrier-suppression constant fitted to one-electron calculations [33] | Tunnelling formulae with spectroscopic ionisation energies; nothing calibrated |
+| Ionisation rate | Exact, from hydrogen by scaling | Tunnelling formulae with a static correction fitted to one-electron calculations: for Ar⁺ two published fits that disagree below the barrier [33], [64]; for Ne⁺ one, untested [33] | Tunnelling formulae with spectroscopic ionisation energies; nothing calibrated |
 | One-electron potential | The Coulomb potential | Tabulated [33] | None tabulated |
 | Many-electron calculation | Not needed | Time-dependent R-matrix calculations, for Ar⁺ [57], [58] | None found |
 | Polarisability at the driver | Exact at every frequency | Static [56]; Ar⁺ at 270 nm [3]; the cubic response against wavelength [55] | At 270 nm, without Ar⁴⁺ [3]; the cubic response against wavelength [55] |
@@ -447,8 +452,14 @@ it is hydrogen at 1.37 µm and $1.6\times10^{14}$ W/cm², and at 800 nm hydrogen
 for the provider (§6.5).
 
 **Ne⁺ and Ar⁺.** Tong and Lin tabulate a one-electron potential and a
-barrier-suppression constant for both ions [33]. Whether one electron is enough is
-another matter. Ar²⁺ has three terms of its ground configuration within about 4 eV,
+barrier-suppression constant for both ions [33]. For Ar⁺ the constant does not
+stand up to a direct test: OEP 11 compares it with the static rates of one
+electron of Ar⁺ that [64] tabulates in the same potential, and finds the rate
+formed with it between 0.5 and 0.65 of those rates at the two tabulated fields
+below the barrier-suppression field, which is where the second ionisation of
+argon begins to matter. The correction fitted in [64] follows its own table, and
+nothing independent tests it. For Ne⁺ there is the constant of [33] alone.
+Whether one electron is enough is another matter. Ar²⁺ has three terms of its ground configuration within about 4 eV,
 each a threshold of Ar⁺ [58]. R-matrix calculations find the harmonic yield of Ar⁺
 a hundred times greater for $M_L=1$ than for $M_L=0$, and its Cooper minimum at
 55 eV in photoionisation and at 60 eV in the harmonic spectrum [57]. An ion made by
@@ -601,6 +612,7 @@ and what bounds each part (the bounds are the entries of the budget of §7.4):
 | Gas (first resonance, threshold) | Driver | Last order in $\mathfrak B_d$ | Orders in the interval | First order in $\mathfrak B_x$ |
 |---|---|---|---|---|
 | Helium (21.2 eV, 24.6 eV) | 343 nm | 5 | none | 7 |
+| | 400 nm | 5 | 7 | 9 |
 | | 515 nm | 7 | 9 | 11 |
 | | 800 nm | 13 | 15 | 17 |
 | | 1030 nm | 17 | 19 | 21 |
@@ -616,10 +628,15 @@ and what bounds each part (the bounds are the entries of the budget of §7.4):
 The table is for orientation; a run takes the line positions and thresholds from
 optmat. It shows that the split is clean for helium at 343 nm and for argon at
 343 nm, and that for the other short-wavelength cases one low order lies in the
-interval: the fifth harmonic of 343 nm in neon, and the ninth and seventh of 515 nm
-in helium and neon, the latter on the 73.6 nm line of neon. For those cases the
+interval: the fifth harmonic of 343 nm in neon, the seventh of 400 nm in helium,
+at 21.70 eV, and the ninth and seventh of 515 nm in helium and neon, the latter
+on the 73.6 nm line of neon. For those cases the
 action of that order on the driver is outside the model, the run says so, and the
-result is an extrapolation of the split that no phase of this SEP closes. An
+result is an extrapolation of the split that no phase of this SEP closes. The
+400 nm row matters because the provider's atomic benchmark of the correlated
+helium model is there (§6.7, P5): a comparison of single atoms is untouched by
+the interval, and a propagated run at 400 nm is not `qualified` whatever that
+comparison finds (§4.12). An
 order of the driver band within 1 eV of the first resonance (the seventeenth of
 1030 nm in helium, the seventh of 800 nm in argon) is reported as well, because the
 response there depends on where the atomic model puts the line.
@@ -628,7 +645,10 @@ response there depends on where the atomic model puts the line.
 
 Let $N_b(r,z,t)$ be the number density of a bound species $b$ (the neutral atom, an
 ion, a buffer gas) and $a_b(\omega)$ half its complex susceptibility per particle,
-which is its refractivity per particle to first order: $n-1=\sum_bN_ba_b$. In the
+which is its refractivity per particle to first order: $n-1=\sum_bN_ba_b$. For a
+polarisability $\alpha_b$ in SI units, C m²/V, which is how optmat's registry
+gives it, $a_b=\alpha_b/2\varepsilon_0$; the conversion is made once, at
+translation. In the
 harmonic band optmat supplies $a_b$; where it comes from atomic scattering factors
 [39], $a_b=-(r_e\lambda^2/2\pi)\,(f_1-if_2)$ and the photoabsorption cross-section is
 $\sigma_b=(2\omega/c)\operatorname{Im}a_b=2r_e\lambda f_2$. The polarisation of the
@@ -711,22 +731,68 @@ splitting comes from $M$ and the source together, and applying the exponentials
 on sub-steps does not reduce it. For $\Lambda=-as$, $M=a$ and a constant source
 the exact field after one step from zero is $h$, and the step above gives
 $h\cdot2\sinh(ah/2)/(ah)$: $1+(ah)^2/24$ for a small step, and 14.8 at $ah=10$.
-Three rules follow.
+Four rules follow.
 
-- **Every step is bounded.** $M$ is a multiplication by densities, and the largest
-  modulus of its symbol, $\lVert M\rVert$, is known before the step. An interval
+- **Every step is bounded, by a norm of the operator.** $M$ is not a multiplication
+  by one symbol. A bound species filters the field at the frequency it arrives
+  with and is then multiplied by its density, and the free electrons are
+  multiplied by their density and take the factor of the bin they arrive in, so a
+  sum of the responses weighted by the densities, taken at one time and one
+  frequency, can vanish while the operator does not. For
+  $a_0=-2A/\omega^2$, $a_1=a_e=-A/\omega^2$ and departures
+  $\Delta N_1=\Delta N_e=-\Delta N_0=d(t)$ that sum is zero at every time and
+  frequency, and the element of $M$ from $\Omega$ to $\omega$ is
+  $\tilde d(\omega-\Omega)\,A\,(\Omega^{-2}-\omega^{-2})$ times the common factor.
+  The bound is therefore a sum over the terms of (2), each the product of the
+  norms of its factors, with no cancellation between terms:
+
+  $$\lVert M\rVert\le\frac{1}{\cos\theta_\mathrm{min}}\Big[\frac{\omega_b}{c}\sum_b
+  \max_{\Omega\in\mathfrak B_x}|a_b(\Omega)|\;\max_{r,t}|\Delta N_b|
+  +r_e\lambda_a\,\max_{r,t}|\Delta N_e|\Big],$$
+
+  with $\Delta N$ the departures from the averages of the interval,
+  $\lambda_a=2\pi c/\omega_a$ the longest wavelength of the band and
+  $\cos\theta_\mathrm{min}$ the smallest obliquity of its grid, at least 0.95.
+  The factors are those of (2): a filter by $a_b$, a multiplication by a density,
+  and the multiplier $\omega^2/c^2k_z^{(0)}$ or $e^2/2\varepsilon_0m_ec^2k_z^{(0)}$
+  of the bin written to, each at its largest in the band. The transverse
+  transforms are unitary on the band's lattice and the projection on the band does
+  not increase a norm, so the sum bounds the projected operator. It is known
+  before the step. An interval
   on which $\lVert M\rVert h$ exceeds `split_tolerance` (0.2 by default, an error
   of $2\times10^{-3}$ of the step's contribution in the example) is divided as a
   whole: the averages, the integral of the source by (6) and both exponentials are
   formed again on each part, at no atomic cost. No interval relies on a check made
-  on another.
+  on another. The bound gives no credit to a cancellation that is not uniform, so
+  it divides more often than a sharper one would; V26 compares it with the norm of
+  a small operator assembled explicitly.
+- **The columns that $M$ couples stay in step.** The splitting applies $M$ as if
+  the columns it couples kept their relative phase over the interval. Two
+  flux-normalised columns with $h\Lambda=\operatorname{diag}(0,4\pi i)$ and a
+  stationary lossless coupling $hM=0.1\,i\,\sigma_x$ pass the bound above; the
+  step, and the same step in two halves, both transfer an amplitude
+  $\sin0.1=0.0998$ and conserve the flux, and the exact transfer is
+  $0.1\,|\sin r|/r=1.27\times10^{-5}$ with $r=\sqrt{(2\pi)^2+0.1^2}$. A repetition
+  at half the step and the balance of the flux are both blind to it. For a phase
+  separation $\delta$ between two coupled columns the step transfers
+  $\lVert M\rVert h$ where the exact transfer is
+  $\lVert M\rVert h\,\operatorname{sinc}(\delta/2)$, a relative error of
+  $\delta^2/24$ for a small separation. The separation is known from $\Lambda$
+  before the step, at no atomic cost: it is the largest difference of
+  $\Lambda(h)$, in modulus, between two columns $(k_\perp,\omega)$ that lie within
+  the transverse bandwidth of the densities and the bandwidth kept of the
+  populations of one another. An interval on which it exceeds
+  `split_phase_tolerance` (0.5 by default, 1 % of the transfer) is divided as a
+  whole, independently of the first rule.
 - **Nothing overflows.** The exponentials of $M$ are applied by a truncated Taylor
-  series whose remainder is below rounding at that bound. $e^{-\Lambda(s)}$ is
+  series whose remainder is below rounding at the bound of the first rule.
+  $e^{-\Lambda(s)}$ is
   never formed: the integral is evaluated as $e^{\Lambda(h)-\Lambda(s)}\tilde S_J$,
   which decays, however thick the absorber.
 - **The constant is measured.** Check intervals are repeated at half the step, with
   a source in them and with a field at their start, and the difference is the
-  entry of the splitting in the budget (§4.4).
+  entry of the splitting in the budget (§4.4). It measures the first rule's
+  remainder and not the second's, which the example shows it cannot see.
 
 A real and stationary $M$ conserves the flux to the truncation. A real $M$ that
 changes in time does not: it moves energy between frequencies, and the balance (12)
@@ -757,25 +823,49 @@ excluded bin at $\Omega$ arrives at $\Omega+\nu$ with the amplitude
 $\tilde N_b(\nu)\,a_b(\Omega)\,\tilde E_x(\Omega)$, for every $\nu$ in the spectrum
 of the population: the Lyman lines of He⁺ in a band of helium that is being
 ionised are the case in point. The true response of an excluded bin is not known,
-but its effect elsewhere saturates. Where the response is strong, the field of the
-bin is held to its source over the absorption or coherence length that the
-response sets, and what leaves the bin is of the order of that source times the
-relative modulation of the population, whatever the response; where it is weak,
-the background is right. The band, whose integration costs little, is therefore
-integrated with a family of substitutes in the excluded bins: the background, no
-response, and an absorber and a disperser each raised by decades until the result
-stops changing. The largest difference in each admitted bin is the uncertainty
-that the excluded data put there. It is carried with the bin, and a bin in which
-it exceeds the tolerance of the budget is marked as coupled to excluded data and
-treated by the readers and by §4.12 as an excluded bin is. With stationary
-populations the family gives one answer.
+and no sweep of substitutes that is blind to the phase bounds what it sends
+elsewhere. In the model of two bins over a unit length, $A'=\kappa A+1$ for the
+excluded bin and $B'=i\Delta B+\epsilon\kappa A$ for an admitted one, with
+$\Delta=2\pi\cdot37$, the admitted bin ends at
+$B/\epsilon=(e^\kappa-1)/(\kappa-i\Delta)$. That is zero with no response and for
+every disperser $\kappa=2\pi i\,10^n$, and at most $1/\Delta=0.0043$ in modulus
+for every absorber; at $\kappa=i\Delta$, where the excluded bin is phase matched
+to the sideband, it is one. A family raised by decades settles and misses the
+largest value by a factor of 230. Three statements replace the claim of a bound.
+
+- **Reach is exact.** An admitted bin can receive from an excluded bin only if
+  the two lie within the bandwidth kept of the populations of each other and the
+  excluded bin carries a source or a field. A bin out of reach of every excluded
+  bin is untouched, up to the part of the populations' spectrum that was dropped,
+  whose norm is recorded. With stationary populations no bin is in reach.
+- **Within reach the run measures a sensitivity.** The band, whose integration
+  costs little, is integrated with a family of substitutes in the excluded bins:
+  the background, no response, an absorber and a disperser each raised by
+  decades, and, for each pair of an excluded and an admitted bin in reach, the
+  substitute whose wave number is that of the pair's phase matching, which in the
+  two-bin model above is the largest case for any response that does not amplify
+  ($|\varphi_1(x)|\le1$ for $\operatorname{Re}x\le0$). The largest difference in
+  each admitted bin is carried with the bin as a sensitivity. A bin in which it
+  exceeds the tolerance of the budget is marked as coupled to excluded data and
+  treated by the readers as an excluded bin is.
+- **A sensitivity closes no term.** A bin in reach is `qualified` (§4.12) only
+  where the excluded response has a stated admissible range and the family covers
+  it: for the lines of an ion whose positions and strengths optmat gives, the
+  one open quantity is the width of each line, from its natural width to the
+  width of a bin. The family is then run over that range, on widths close enough
+  that the difference changes by less than the tolerance from one to the next,
+  and the largest difference is the bound. Where the excluded interval has no
+  data, as between the first resonance and the threshold of a neutral, there is
+  no such range, and a bin in reach of it stays unqualified whatever the
+  sensitivity.
 
 **Who owns the populations** is fixed for each mode in §4.6, §4.8 and §4.9.
 
 #### 4.3 The source
 
 An atom contributes a current moment $j(t)$ (A m): $j=\dot D$ for a dipole $D(t)$
-from the SFA, and the provider's total current of one atom from the TDSE. With
+from the SFA, and the provider's total current of one atom from the TDSE, counted
+for a p shell as §4.6 says. With
 $N_\mathrm{at}(r,z)$ the density of emitters,
 
 $$\tilde J_x(r,\omega,z)=\frac{i}{\omega}\,N_\mathrm{at}\;
@@ -877,11 +967,28 @@ of the arrival times over the source planes, the columns and the bins that carry
 a source is computed from $\Lambda$, which needs no atom, and added to the
 duration of the emission. Where the sum exceeds the share `window_fill` of $T$
 (0.8 by default) the band is held on a comb of spacing $2\pi/mT$, with the
-smallest integer $m$ that restores the margin. The atoms are still driven in the
+smallest power of two $m$ that restores the margin. The atoms are still driven in the
 window $T$: their gated currents vanish at its ends, so the finer comb is their
 exact transform and only the march grows, by the factor $m$. A band that would
 need $m$ above `max_window_factor` is refused. In a jet the spread is attoseconds
 to femtoseconds and $m=1$; along a metre of capillary it can reach a picosecond.
+
+The finer comb is the transform of the gated trace, and it cannot be made from
+the trace's values on the coarser comb inside the band. On 256 samples the gated
+trace $\cos(2\pi\,16\,t/T)\sin^4(\pi t/T)$ has a transform that vanishes on the
+bins 20 to 25 of the comb $2\pi/T$, as a trace of zeros does, and is not zero at
+the half-bins between them. The comb is therefore fixed before any trace is
+discarded. In a one-way run and in a replay the whole record of the driver exists
+before the first atom is solved: $m$ is computed then, with the length of the
+atomic gate standing for the duration of the emission, and every source plane is
+formed on that comb. In the shared construction (§4.8) the currents are projected
+while the driver is still marching, before the spread is known. Their projections
+are kept on the comb of `max_window_factor`, of which every comb of a smaller
+power of two is an exact subset, and the comb of the band is chosen from them
+when the record is complete. A stored projection carries its comb. Where a file
+holds projections on a coarser comb than a band needs, those rows are replayed
+and charged to the ledger as replays (§4.8); they are never interpolated in
+frequency.
 
 **Radius.** The response of an atom is equivariant under translation in time and
 odd under reversal of the field. For any functional $\mathcal R$ that maps the field
@@ -1001,7 +1108,7 @@ Equation (6) is exact for its assumptions and says nothing about whether they ho
 A source of constant amplitude whose delay swings by one period of the harmonic
 between two samples and returns, $\omega\tau_c=2\pi\sin^2(\pi s/h)$, has the same
 values at both ends and at the middle as a constant, and its integral is
-$-J_0(\pi)\,h=0.304\,h$ and not $h$. Four controls are therefore independent of one
+$-J_0(\pi)\,h=0.304\,h$ and not $h$. Five controls are therefore independent of one
 another, each with its own tolerance (§5.2).
 
 1. **The atomic factor.** Source planes are added by bisection. An interval between
@@ -1033,8 +1140,23 @@ another, each with its own tolerance (§5.2).
 3. **The amplitude within an interval.** The difference between (6) with $C$
    linear and with $C$ quadratic through three driver samples, which needs no atoms.
 4. **The remainder of the medium.** Every interval is bounded by `split_tolerance`
-   before it is taken (§4.2), and check intervals repeated at half the step measure
-   what the bound leaves.
+   and by `split_phase_tolerance` before it is taken (§4.2), and check intervals
+   repeated at half the step measure what the first bound leaves.
+5. **The relative delays within an interval.** Controls 2 and 3 see the common
+   delay and the summed amplitude $C$, and a ring whose own delay turns inside an
+   interval escapes both. Two rings of equal weight in one column, one at rest
+   and the other with a relative delay that grows by two periods of the harmonic
+   over the interval, give $C(s)=1+e^{4\pi is/h}$: two at both ends and at the
+   middle, so the linear and the quadratic forms of control 3 agree, and the
+   integral is $h$ where they give $2h$, four times the energy. At order 41 that
+   ramp is a twentieth of a period of the driver. The relative delay
+   $\tau_r(r,z)$ of every emitting node is therefore evaluated from the record at
+   the ends and the middle of each interval, which needs no atom, and the
+   interval is divided until the advance of $\omega_b\tau_r$ across it, unwrapped
+   and at every such node, is below `phase_tolerance` in the error it leaves in a
+   linear $C$, which is an eighth of its square. A delay is followed as a time on
+   the driver's scale (above), so its advance is known without a wrap however
+   many periods of the harmonic it spans.
 
 Every tolerance is relative to the scale $\int|\tilde S_J|\,dz$ accumulated for
 each frequency, the size the field would have if every contribution added in
@@ -1208,8 +1330,14 @@ model's own dipole in place of the table $Q$ is one identically (V36).
 $Q$ is defined at photon energies above the threshold by a margin
 (`threshold_margin`, 0.5 eV by default): $k_\omega$ and the model dipole vanish at
 the threshold, and the Coulomb phase diverges there. Bins of the band below the
-margin carry no SFA source. `recombination="tabulated"` with no table in optmat for
-the gas is refused; it does not fall back.
+margin carry no SFA source. `recombination="tabulated"` asks for optmat's
+recommended table. Where optmat has none for the gas, or the table does not
+cover a bin of the band or a charge state that emits, the run is refused and
+does not fall back. A calculated table is a comparison: it is used only when
+the run names it, with its potential (§5.2), and its identity goes into the
+result. As the companion proposal stands no gas has a recommended table at its
+second phase (§6.6, O5), so until one exists a run with a factor $Q$ is a run on
+a named comparison table.
 
 `"acceleration"` is the acceleration form of the model [26], a separate setting
 that the user chooses. It is not a factor on the spectrum. In (7) and in (13) the
@@ -1267,11 +1395,42 @@ At a source plane the driver's waveform at each atom node is handed to the atomi
 provider as one row of a batch. Each atom starts in its ground state and sees the
 whole pulse, so nothing is carried from plane to plane. The provider returns the
 total current of one atom on the atomic lattice (§3.4), and (4) makes the source of
-it. For an atom with a p valence shell the provider's model fixes how the magnetic
-sublevels are summed and counted. No scale factor is applied to a harmonic source:
+it. No scale factor is applied to a harmonic source:
 the `remainder_scale` of the driver's response has no counterpart here, and a model
 whose yield is known to be low is reported as such, with its calibration evidence,
 not corrected.
+
+**The count of a p shell.** For neon and argon the one-electron models are run
+one row for each magnetic sublevel, and the provider returns their weighted mean,
+$\bar a=(a_0+2a_1)/3$ for the acceleration and the like for the current: the
+response per effective electron. Its record names the shell's six electrons and
+applies no count. That mean is a definition and not the current of an atom.
+solprop forms the current of one atom from it, once, where the rows of a plane
+are translated into the $j$ of (4): in the independent-electron convention each
+of the six spin-orbitals of the shell is counted once, $j=6\,\bar j=2\,(j_0+2j_1)$.
+The six is the occupancy of the determinant that the one-electron model stands
+for. It is not a calibration against data, and the rule above is untouched by it.
+Both numbers are kept in the source plane and in the result, the returned mean
+and the counted current, with the convention named
+(`count="independent-electron"`, `electrons=6`), so that neither can be applied
+twice. At a fixed linear propagation the count multiplies the field by 6 and the
+flux by 36. A model that returns the current of all its electrons, the correlated
+helium model or a configuration-interaction argon, says so in its record and
+takes no factor, and a response whose record says neither is refused. The driver
+band of a TDSE-driven run keeps the counting policy of its own response (SEP 12),
+which is not this one, and the run lists the difference.
+
+The count is a model, and the evidence that exists is against it for ionisation:
+by the provider's record, six independent electrons overstate the yield of its
+many-electron argon model. A result formed with it is therefore `si` at most,
+with the count listed as an open term of the budget, until a many-electron
+reference has measured the ratio of amplitudes band by band and the mapping from
+the returned populations to the charge of the atom (§4.12). Three numbers that
+the one row offers are not to be confused: the mean probability $\bar p$ that an
+orbital has lost its electron, which is what the provider returns; the expected
+number of electrons lost by the atom of this convention, $6\bar p$; and the
+probability that the atom has lost any, $1-\prod_i(1-p_i)$. For $\bar p=0.2$ in
+every orbital they are 0.2, 1.2 and 0.74.
 
 In a **one-way** run the driver is propagated with the rate models and the atoms are
 spectators of it. No atom depends on any other, in the plane or along the target:
@@ -1287,9 +1446,23 @@ equations** (§4.9) on the recorded waveform, for the depletion of the emitters 
 by the band's medium and for the electrons: they are the populations of the driver
 that was propagated, and the atoms are not asked for any. The run compares the two
 descriptions at every plane. At the end of the atomic window, when the field is
-off, it takes the atom's ionised norm $\eta_a$ and the ionised fraction $\eta_r$
-of the rate equations at each node, and forms the largest $|\eta_a-\eta_r|$ on the
-plane over the largest of either on the plane. The measure is a difference of
+off, it takes at each node the expected number of free electrons per original
+atom in each description: $\eta_r=\sum_ZZ\,p_Z$ from the rate equations, which
+is the $N_e/N_\mathrm{at}$ of §4.9, and $\eta_a$ from the atom. It forms the
+largest $|\eta_a-\eta_r|$ on the
+plane over the largest of either on the plane. An ionised fraction $1-p_0$ is not
+that number once a second stage is open: with $p_2=1$ in the rate equations and
+a one-electron row that has lost its whole norm, both ionised fractions are one
+and the electron densities differ by a factor of two. What $\eta_a$ is follows
+from the provider's record of the row: the ionised norm at the end of the window
+for a model of one active electron, which can supply one electron and no more;
+$6\bar p$ for a p shell in the independent-electron convention above; the model's
+own yields by charge where it resolves them. Where the atomic model cannot hold
+a stage that the rate equations populate above the floor, the comparison is made
+and fails by that stage, which the report names. Where the record gives no
+mapping from the returned populations to a charge, the comparison is recorded as
+unavailable on that plane, and the result cannot be qualified through it. The
+measure is a difference of
 electron densities, which is what acts on the driver: a node where the rate model
 gives $10^{-7}$ and the atom $10^{-2}$ counts in full and is not left out because
 one of the two is small. The ratio $\eta_a/\eta_r$ is reported as well, for the
@@ -1366,15 +1539,42 @@ response is evaluated node by node.
   than that subdivides the integration and returns no more samples. In a run with
   a harmonic band the refinement must put the Nyquist frequency of the returned
   lattice above the guard of §4.4, and translation refuses one that does not and
-  names the factor needed. Both bands are cut from one transform of the gated
-  current on that lattice, and no current is decimated in time.
+  names the factor needed.
+- **Two observables from one evaluation.** A shared run asks one atomic call for
+  two things. The driver band needs the current and its first order as the
+  driver's policy uses them today. The harmonic band needs the total
+  acceleration (§4.3), and its first order where the subtraction of §4.3 is
+  made. Samples returned at a stride of the atomic integration are not filtered,
+  and a guard above the band does not undo what has folded into them: a
+  component at the sampling frequency of the returned lattice less a frequency of
+  the driver lands on the driver itself. The requirement on the provider (P1) is
+  therefore of three parts: a harmonic observable that was band-limited before it
+  was thinned to the returned lattice, with its filter recorded and its first
+  order passed through the same filter; a current for the driver that is either
+  shown free of folded content in the driver's band, to a recorded bound, or
+  made so by the same means; and one statement of which samples are valid, since
+  a band-limiting filter leaves the last samples of a row without their full
+  support. The gate $g$ of (4) is taken to close inside the valid samples for
+  both bands, and both bands are cut from rows of that one call. How the provider
+  meets this is its design. Its proposal offers two forms: a plan with no band
+  limit on a lattice that resolves what the atom emits, whose outputs are those
+  of today, and a band-limited plan that forms the current from the band-limited
+  acceleration and records the response of that construction, which the driver
+  band divides out or carries in its budget. It no longer returns a band-limited
+  acceleration beside an unfiltered current. Where a preset cannot, the shared construction is not
+  offered for it: the harmonic atoms are replayed with a plan of their own, or,
+  where the provider returns a current alone, the source is formed by the
+  current path of §4.3 on a lattice whose Nyquist frequency covers what the atom
+  emits, with the measured error of that path; a run that asked for `"shared"`
+  with such a preset is refused at translation and told so.
 
 The harmonic source has two constructions, and the second is the measure of the
 first.
 
-- **Shared.** The currents that the driver's response has computed are projected
-  on the harmonic band and recorded with the identity of the waveform that
-  produced them: the predicted field of that trial, its delays and signs. Records
+- **Shared.** The harmonic observable that the driver's call returned is projected
+  on the harmonic band, on the comb that §4.4 fixes for a shared run, and recorded
+  with the identity of the waveform that
+  produced it: the predicted field of that trial, its delays and signs. Records
   of rejected trials are discarded. The source of the plane at the accepted
   position is the recorded factor $B$ with the delay and sign of the *accepted*
   field, by (5): the two fields differ by the predictor's error, the greater part
@@ -1449,12 +1649,40 @@ that changes a run with one stage as well, so it is a separate, explicit policy,
 `KerrResponse(depletion=True)`, off by default. With it the cubic response is that
 of the neutral weighted by $p_0(t)$ plus that of the ions where optmat has it, and
 the driver gains the linear polarisation of the missing bound electrons,
-$\varepsilon_0N_\mathrm{at}\sum_Zp_Z(t)\,[\alpha_Z-\alpha_0]\,E$, with $\alpha_Z$ the
-polarisability of each ion from optmat (O4). The second term is small beside the
+$N_\mathrm{at}\sum_Zp_Z(t)\,\big[(\alpha_Z-\alpha_0)\star E\big](t)$, with $\alpha_Z$
+the polarisability of each ion from optmat (O4) in SI units, C m²/V, as its
+registry gives it; no $\varepsilon_0$ multiplies it, and in the notation of (2)
+$a_Z=\alpha_Z/2\varepsilon_0$. The field is filtered by the difference of the
+polarisabilities over the driver's band first and the result is multiplied by
+the population, the order of the bound species in (2). The second term is small beside the
 plasma term for helium in the near infrared, 0.4 % at 800 nm, and is not for argon
 with an ultraviolet driver, 8 % of it at 343 nm and 13 % at 270 nm, with the
 sign of the plasma term. In a TDSE-driven run both
 effects are in the atom's current and the policy has no meaning.
+
+**The alignment of an open-shell ion** is an input of the rate of the stage above
+it (§3.7, O3), and it enters the loss as well as the rate. The energy that an
+ionisation event takes from the driver is the ionisation energy of the channel it
+leaves the next ion in, and the shares of those channels change with the
+alignment, so the rate $w$ and the energy drain $L=\sum_cI_c\,\Gamma_c$ of a
+stage are two numbers for each orientation of the hole, not one number and a
+fixed energy. optmat is asked for both for each orientation (O3). For a mixture
+the two rates and the two drains are combined separately with the alignment, and
+the energy per event is their quotient where the rate is not zero. The default
+alignment is optmat's average over the spin–orbit period. For Ar⁺ at a field of
+0.100 atomic units optmat's estimate of the rate, relative to its average, runs
+from 0.29 as the ion is made to 1.72 half a period later (0.24, 0.83 and 1.43 of
+the statistical rate). The ion as made is one end of that range and the average
+lies inside it, so a comparison of those two never reaches the other end, which
+a pulse that ionises in two bursts half a period apart does. A run reports the
+populations for the ion as made, for the average and for the ion half a period
+later, the two ends of optmat's stated interval. The difference between the
+first two alone is a sensitivity. The entry of the budget is closed only by the
+two ends, or by
+cohorts of ions followed from their time of birth with their own alignment and
+their own survival, which this SEP does not build and which a second stage that
+depletes the ion appreciably needs: the ions that survive are not a fair sample
+of those that were made.
 
 The populations feed the SFA source (§4.5) and the medium of the harmonic band
 (§4.2). An SFA source with emitters up to charge $Z$ needs the rate of the stage
@@ -1484,16 +1712,31 @@ so in the units they return.
 
 At the end of the target the harmonic band becomes a `FieldPlane`. A field plane
 holds the centred spectrum on every bin of a complete time grid, and the band is a
-slice of a comb. The band is therefore exported on an envelope grid about its centre
-frequency whose bins are the bins of the band: no value is resampled, and the
-plane's time step is that of the envelope, not of the atomic lattice (Q2). The
+slice of a comb. The band is therefore exported on an envelope grid whose bins are
+bins of the comb: no value is resampled, and the
+plane's time step is that of the envelope, not of the atomic lattice (Q2). An
+envelope grid of solprop has an even number $N\ge4$ of bins at
+$\omega_0+k\,\Delta\omega$, $-N/2\le k<N/2$, held in the order of the transform,
+and a slice of a comb is not one as it stands: it may have one bin or five, and
+the arithmetic middle of six bins lies half a bin from any of them. The rule is
+fixed here. The slice of $n$ bins, from $\omega_a$ upwards, is extended with bins
+of zero amplitude above its upper edge to $N$, the smallest even number that is
+at least $n$ and at least four. The carrier $\omega_0$ is the bin $N/2$ counted
+from zero at the lowest, a bin of the comb. The $N$ bins are permuted into the
+order of the transform, $k=0,\dots,N/2-1,-N/2,\dots,-1$. The spacing is that of
+the band's comb, $\Delta\omega=2\pi/mT$, so the plane's time window is $mT$ and
+its step $mT/N$. The added bins are recorded with the plane as holding no data,
+since the band says nothing about them, and the readers leave them out. A slice
+is never centred on a frequency between two bins, which would move every
+absolute frequency by half a bin. The
 plane is carried on by `transport`: through vacuum to the far field; through a
 column of residual gas, which multiplies each column of transverse wave number by
 $\exp[i(\omega^2/c^2k_z^{(0)})\,a\int N\,dz]$, the stationary limit of (2) with its
 obliquity factor; through an aperture; through a filter, whose
 complex transmission is that of a thin film of optmat's material with its oxide
 layers; and off a mirror with optmat's reflectance. The plane carries the claim of
-the run that made it (§4.12) through every one of these.
+the run that made it (§4.12) through every one of these, and through every
+existing path that returns an energy (§5.4).
 
 #### 4.11 Phase matching: formulae and diagnostics
 
@@ -1631,8 +1874,20 @@ A TDSE result is `qualified` only when all of these hold; any that fails leaves 
 - The atomic preset lies inside the provider's recorded qualification of the
   *harmonic* spectrum for that gas, wavelength and peak vector potential. A preset
   that the response's `calibration` marks unqualified gives `si` and a warning.
+- The error of the atomic model itself, as distinct from its numerics, is bounded
+  by a named reference at the wavelength of the run, for the pulse form and over
+  the range of peak intensity of that reference, and in the bins that the
+  reference scored. The run reports the share of the band's source that comes
+  from atoms whose peak field lies outside that range, and the share must be
+  below the tolerance of the budget.
+- The current is that of one atom by the model's own account. A source counted
+  in the independent-electron convention (§4.6) is `si` until a many-electron
+  reference has measured the count and the mapping of its populations to a
+  charge.
 - The dressed-response term of §4.1 has a measured bound for the conditions of the
-  run, which does not exist before phase 10.
+  run, which does not exist before phase 10, made on the model, the preset and
+  the observable of the run, with the matched pair of outputs that (15) needs
+  (§6.7, P7).
 - No order lies in the interval between the bands. No phase of this SEP lifts this
   condition (§4.1).
 - The driver is not scaled, and neither are the populations: a `remainder_scale`
@@ -1646,7 +1901,8 @@ A TDSE result is `qualified` only when all of these hold; any that fails leaves 
   the result is below a tolerance.
 - Every control of §4.4 has passed, the driver's phase error is within the band's
   tolerance, and no reported bin is marked as outside the linear data, as coupled
-  to excluded data (§4.2) or below the error floor.
+  to excluded data or in reach of excluded data without a bound (§4.2), or below
+  the error floor.
 - optmat's uncertainty for each refractivity, cross-section and filter is present.
 
 Phases 5 to 7 therefore deliver `si` results. The first `qualified` result needs
@@ -1655,6 +1911,41 @@ model (P5): a result from the SAE atom, whose ionisation is 35 to 41 % low,
 states that bias and stays `si`, because in an overdriven target the ionisation
 sets the plasma and with it the phase matching. This SEP does not promise a
 `qualified` result earlier.
+
+**The first target.** Two cases are kept apart. The provider's *atomic benchmark*
+of the correlated helium model is near 400 nm, where the record of its
+two-electron solver is: it compares single atoms and no order of a
+propagation enters it. It cannot qualify a propagated run at 400 nm, because the
+seventh harmonic there, at 21.70 eV, lies between the bands (§4.1). The first
+propagated result that this SEP aims to call `qualified` is helium at 343 nm,
+where the fifth harmonic is at 18.07 eV and the seventh at 25.30 eV, on either
+side of the interval. It is called here **the 343 nm qualification case**: the
+pulse form of the 400 nm benchmark, twelve cycles, at peak intensities of
+$2\times10^{14}$ and $5\times10^{14}$ W/cm², scored in the part of the band of
+the seventh harmonic that lies above the threshold and in the bands of the ninth
+and the eleventh, up to the upper limit of the provider's error measure. By the
+provider's proposal the interval scored at both intensities, and so the interval
+of a claim, runs from the threshold, 24.6 eV, to 41.0 eV. Those
+numbers are a proposal that the provider's maintainers confirm. A run is
+`qualified` on it only when all of the following exist, and is `si` with the
+missing item named when one does not:
+
+- the provider's comparison of the correlated model with its two-electron solver
+  on that case, which the provider makes whether or not the 400 nm comparison
+  closes, and which leaves the claim open if its reference does not converge
+  there (P5);
+- the convergence record of the preset scored on the same bins, the part of the
+  seventh harmonic's band above the threshold included, with the bins that were
+  tested in the record (P1, P5);
+- the dressed-response measurement of V41 on the same preset, pulse, lattice and
+  interval of the spectrum, with matched full and first-order outputs (P7);
+- a run launched with that pulse form whose emitters lie between the two peak
+  intensities, by the share rule above, and every other condition of this
+  section.
+
+The measurement of [2] that V19 uses was driven at 516 nm, where the ninth
+harmonic of helium is at 21.63 eV, inside the interval. That comparison is kept
+and is `si` at most, with the order named.
 
 ### 5. Proposed interface
 
@@ -1681,13 +1972,20 @@ out = prop_free(
     [KerrResponse(), PlasmaResponse(stages=2)],
     pulse,
     settings=settings,
-    harmonics=hhg.Harmonics(band, source=hhg.SFASource()),
+    harmonics=hhg.Harmonics(
+        band, source=hhg.SFASource(recombination="acceleration")),
 )
 h = out.harmonics
 h.claim                                                 # "relative"
 h.energy(wavelength_limits=(13.3e-9, 13.7e-9))          # model units against z
 plane = h.field_plane()                                 # the band at the exit
 ```
+
+The example names its recombination setting. The band reaches from 25.8 to
+155 eV and the readout is at 91.8 eV, and no table of optmat covers that for
+helium: the default, `recombination="tabulated"`, would be refused at
+translation with the bins it lacks (§5.2), and a run does not fall back to
+another setting on its own.
 
 A one-way TDSE run names the atoms, and a TDSE-driven run names the response once
 and takes the harmonic source from it:
@@ -1721,29 +2019,45 @@ out.harmonics.budget                                    # the terms, and which a
   positions at which the band is saved; the default is the exit alone. `maps` asks
   for the work density over radius (§4.11).
 - **`hhg.SourceSampling(node_tolerance=1e-2, plane_tolerance=1e-2,
-  phase_tolerance=0.05, split_tolerance=0.2, lattice_tolerance=1e-3,
-  emitter_tolerance=1e-4, check_every=8, max_plane_spacing=None, window_fill=0.8,
-  max_window_factor=8)`**. The controls of §4.4: the relative error of the radial
+  phase_tolerance=0.05, split_tolerance=0.2, split_phase_tolerance=0.5,
+  lattice_tolerance=1e-3, emitter_tolerance=1e-4, check_every=8,
+  max_plane_spacing=None, window_fill=0.8, max_window_factor=8)`**. The controls
+  of §4.4: the relative error of the radial
   interpolation, of the interpolation between source planes and of the atomic
   lattice, measured on check atoms; the largest departure of the complex exponent
-  from a straight line inside an interval, a modulus in radians and nepers; the
-  largest norm of the split remainder over an interval (§4.2); the level that
+  from a straight line inside an interval, a modulus in radians and nepers, which
+  also limits the advance of a relative delay inside an interval; the
+  largest norm of the split remainder over an interval and the largest phase
+  separation of two columns that the remainder couples (§4.2); the level that
   closes the set of emitters; how often a plane is a check plane; and the share of
   the band's time window that the emission and its spread of arrival times may
-  fill, with the largest factor by which the window may be lengthened to keep it.
+  fill, with the largest factor, a power of two, by which the window may be
+  lengthened to keep it.
   The defaults are placeholders for phase 2 and 3 to set (Q3).
 - **`hhg.SFASource(*, form="integral", recombination="tabulated",
   excursion="short", charge_states=1, threshold_margin=0.5 * EV)`**. `form` is
   `"integral"` (7) or `"returns"` (13), the second experimental until phase 5.
-  `recombination` is `"tabulated"` (optmat's amplitude; refused where optmat has
-  none), `"acceleration"` (the force element at each return, §4.5) or `"model"`;
+  `recombination` is `"tabulated"` (optmat's recommended amplitude),
+  `hhg.Recombination(source="calculated", potential="tong_2005")` (a comparison
+  table of optmat, named by the source record of its potential, in optmat's own
+  two strings), `"acceleration"` (the force element at each return, §4.5) or
+  `"model"`. `"tabulated"` means the recommended table and nothing else: it never
+  selects a comparison table, and where optmat has two calculated tables for a
+  gas a `Recombination` without a potential is refused as ambiguous. Whatever is
+  selected is checked at translation, for each emitting charge state and each
+  bin of the band above the threshold margin, against the table's interval and
+  its gaps; a bin without support refuses the run, with the charge state, the
+  bins and the table's identity in the message, and the identity of the table
+  and of its potential is recorded with the result.
   `excursion` is `"short"`, `"first_return"`
   or a number of periods. `SFASource(recombination="model", excursion=1.25)` is the
   plain Lewenstein source of the published codes, kept for comparison with them.
 - **`hhg.TDSESource(target, *, model, basis, max_atomic_step, calibration,
   atomic_window="auto", execution=None)`**. Atoms as spectators of a rate-based
   driver (§4.6). The fields are those of `TDSEGasResponse` with the same meanings;
-  there is no Kerr policy and no scale.
+  there is no Kerr policy and no scale. The count of a p shell is not a setting:
+  it follows from the provider's record of what the rows are (§4.6) and is
+  written into the result.
 - **`hhg.ResponseSource(*, construction="shared")`**. The harmonic source of the
   run's own `TDSEGasResponse` (§4.8): `"shared"`, with its check planes replayed,
   or `"replay"`. Refused when the run has no such response.
@@ -1841,6 +2155,33 @@ photons or joules. Relative values are not divided by the maximum of the run, so
 the points of a scan keep one common normalisation. An `anchored` value is
 returned in SI and labelled.
 
+The readers of this SEP are not the only way to a number in joules. Today
+`FieldPlane.energy()` and `FieldPlane.spectral_energy()` return plain SI
+quantities, `transport` builds its report of energies from the plane's samples
+even for an empty list of elements, and the remapping of a plane to another
+geometry calls the plane's energy to check itself. A relative plane that reached
+any of them would come back with an energy that looks absolute. Refusing every
+such call would break the ledger of `transport` and the check of the remapping,
+which need a balance and not a unit. The rule is therefore the following, and an
+SI plane behaves exactly as it does today.
+
+- The claim is a field of the plane. It is part of the plane's identity, is
+  written and read with it, is required when a plane is constructed from the
+  band, and is inherited by every plane made from another: by an element of
+  `transport`, by remapping, by regridding and by reconstruction from a file. A
+  plane written before this SEP has no such field and is read as SI, which every
+  such plane is.
+- `energy()` and `spectral_energy()` of a plane whose claim is `relative` return
+  a relative quantity: a value that carries the claim, combines with other
+  relative quantities of the same run, gives a plain number as a ratio, and
+  raises where a plain number of joules is asked of it. `photon_number`,
+  `photon_flux` and `conversion_efficiency` refuse such a plane by name.
+- The ledger of `transport` and the check of the remapping are kept in the
+  plane's own units, through one internal balance that does not ask for a unit,
+  and every energy field of their reports is typed by the claim of the plane:
+  the energy in and out, the specified loss, the part removed and the
+  approximation error of a relative plane are relative quantities.
+
 #### 5.5 Design tools
 
 Functions of `solprop.tools`, in the style of `capillary_params`: they take a gas,
@@ -1880,7 +2221,12 @@ propagation.
 - **Refused:** a band that reaches below the ionisation threshold of the gas; a
   band grid with columns beyond the angle of §4.2; a response lattice whose Nyquist
   frequency is below the guard; `recombination="tabulated"` for a gas with no
-  table; `charge_states` above `stages`; a `TDSESource` for a model with no
+  recommended table, or for a band or a charge state that the table selected does
+  not cover, bin by bin (§5.2); a calculated table asked for without its
+  potential where optmat has two; a response whose record does not say whether
+  its rows are per effective electron or per atom (§4.6); `"shared"` with a
+  preset that cannot supply both observables from one call (§4.8);
+  `charge_states` above `stages`; a `TDSESource` for a model with no
   harmonic qualification in the provider's record, unless `calibration` marks it
   unqualified, when a `TDSEUnqualifiedModelWarning` is raised instead and the
   claim stays `si`; `populations` with a gas whose ions optmat lacks; a mixture as
@@ -1942,7 +2288,8 @@ procedure (§10 there), with its frozen tables:
    as the binding contract has them.
 3. **The harmonic projection of an accepted trial:** in a TDSE-driven run the
    backend hands the driver, with each accepted step, the projection on the
-   harmonic band of the currents of that step's one evaluation, labelled with the
+   harmonic band, on the comb that §4.4 fixes for a shared run, of the harmonic
+   observable of that step's one evaluation (§4.8), labelled with the
    purpose of the evaluation (predictor or start-up). Rejected trials hand out
    nothing. Spectator rows (§4.8) ride in the same batch and are handed to the
    driver alone: they do not enter the backend's source. No call is added, and the
@@ -1992,7 +2339,8 @@ the march holds one such state and the sources of three planes. Bands are saved 
 the positions named in `planes`, the exit by default, and not at every source
 plane: 200 retained bands would be 2.6 GB. The per-plane statistics and the
 balance by frequency are kilobytes a plane. A source plane of 40 nodes is 2.6 MB
-and is streamed to the output. The driver record is the driver's field inside the
+and is streamed to the output; a shared projection kept on the comb of
+`max_window_factor` (§4.4) is eight times that. The driver record is the driver's field inside the
 target at every accepted step, megabytes a step for the radii the band uses, and
 is streamed. The peak working set is under a gigabyte besides the provider's own
 tables, a few gigabytes for a hundred atoms.
@@ -2010,7 +2358,7 @@ recorded convergence beyond 800 nm, and that its absorbing boundary keeps the
 radial box fixed as the quiver radius grows is recorded for one case only, a
 boundary at 0.54 of the quiver radius, on a basis that was not converged. The
 phases therefore
-qualify 400 to 1030 nm and leave 1.5 µm and beyond to the provider's qualification
+qualify 343 to 1030 nm and leave 1.5 µm and beyond to the provider's qualification
 (§6.7, P4), after which nothing in solprop changes.
 
 #### 6.6 What this SEP needs from optmat
@@ -2027,9 +2375,9 @@ rate formula of its own.
   exists and is public (§3.5). What is asked is its entry in the registry of
   models, as a refractivity per atom, with its uncertainty, the positions of the
   first resonance and the threshold, and the intervals in which it is not a model,
-  all in the interface and not in prose, and with the two defects of §3.5
-  corrected. Phase 1 is built on the index as released, states those two
-  intervals with its results, and is not Final until this is.
+  all in the interface and not in prose, and with the defects of §3.5
+  corrected. Phase 1 is built on the index as released, states those
+  defects with its results, and is not Final until this is.
 - **O2. Thin films:** the optical constants of the usual filter materials
   (aluminium with its oxide, zirconium, tin, indium, titanium, silicon, silicon
   nitride, beryllium, carbon and polymers), the transmission of a film with surface
@@ -2041,9 +2389,11 @@ rate formula of its own.
   primary sources. The oxide of an aluminium foil has no default there.
 - **O3. Higher ionisation stages,** graded as §3.7 finds the data: the ionisation
   energies of helium, neon and argon to the sixth stage, with the terms of the
-  residual ion; the rate of He⁺ from hydrogen's by scaling; the rates of Ne⁺ and
-  Ar⁺ with the barrier-suppression constants of [33] and the calibration policy of
-  the first stage; and for the higher stages the tunnelling formulae with a wider,
+  residual ion; the rate of He⁺ from hydrogen's by scaling; the rate of Ar⁺ with
+  the static correction fitted in [64], which has no independent test, the
+  constant of [33] for that ion being contradicted below the barrier (§3.7); the
+  rate of Ne⁺ with the constant of [33], which nothing in hand tests; both with
+  the calibration policy of the first stage; and for the higher stages the tunnelling formulae with a wider,
   stated uncertainty, compared with the measured yields of [59] and [60]. The
   alignment of an ion is an input of its rate: by angular momentum alone, the
   electron left along the field in a newly made Ne⁺ or Ar⁺ cannot leave the next
@@ -2051,10 +2401,17 @@ rate formula of its own.
   (§3.7). OEP 11 takes it as a constant or as a function of the time since the
   ion was made, and by its own leading-order estimate, which no calculation in
   hand validates, Ar⁺ ionises at 0.2 to 0.4 of the statistical rate as made and
-  at about three quarters of it averaged over a period. The rates of the stages
+  at about three quarters of it averaged over a period, and above it half a
+  period later. For each orientation of the hole solprop needs the rate and the
+  energy drain of the stage, or the rates of its channels, since the shares of
+  the residual terms and so the energy per event change with the alignment
+  (§4.9); and the two ends of the alignment interval, not the ion as made and
+  the average alone. The rates of the stages
   after the second are untested there and are asked for by name. Needed by
   phase 4.
-- **O4. The optics of ions,** in the same three grades. He⁺ exactly, at the driver
+- **O4. The optics of ions,** in the same three grades, each polarisability in SI
+  units, C m²/V, as optmat's registry gives every model (§4.9 converts it once).
+  He⁺ exactly, at the driver
   and in the harmonic band, with its lines. Ne⁺ and Ar⁺: the polarisability at the
   driver from the published static value [56] and the band of §3.7, with the
   ultraviolet values of [3] as a check, the cubic response of [55], and a
@@ -2063,7 +2420,12 @@ rate formula of its own.
   published (Ar²⁺, Ar³⁺ and three ions of neon), an uncertainty on each, and no
   model otherwise. No calculation of the higher ions' absorption in the harmonic
   band has been named, and OEP 11 does not deliver it: a run with those ions as
-  absorbers of the band says so. Needed by phase 4.
+  absorbers of the band says so. A measured or calculated absorption over an
+  interval fixes the absorptive part there and not the dispersive part, which
+  strength outside the interval changes: solprop uses the complex response of an
+  ion in a coherent sum only where optmat states it as complex, with the
+  completion and its uncertainty, and otherwise takes the absorption alone and
+  marks the bins. Needed by phase 4.
 - **O5. Recombination amplitudes:** for the valence shell of helium, neon, argon,
   krypton and xenon, the amplitude along the axis of §4.5 against photon energy,
   for the outgoing-wave state, in a stated normalisation and phase convention,
@@ -2072,12 +2434,24 @@ rate formula of its own.
   through an identity that needs no inversion, because the minimum of a
   one-electron amplitude of argon moves by about 10 eV with the potential. It
   takes the phase from a one-electron calculation in a stated potential and
-  states the two uncertainties apart. With the data in hand that table exists for
-  helium from 24.6 to 60.2 eV. For neon and argon it waits for measured partial
-  cross-sections and asymmetry parameters above the s thresholds; until then
-  their amplitude is the calculated one, a comparison that the user must name.
-  Needed by phase 3; without it the SFA source runs with a setting the user
-  names.
+  states the two uncertainties apart. The phase of a recommended table has to
+  pass a gate at the threshold, against the measured quantum defects, to within
+  0.05 rad. The one helium potential in hand does not: its p wave reaches the
+  threshold at $+0.100$ rad where the measured singlet series gives $-0.038$ rad,
+  0.138 rad apart, as three independent calculations find, because a local
+  potential has no exchange and lies between the singlet and the triplet. The
+  gate stands. After that proposal's second phase, therefore, no gas has a
+  recommended table: helium has its calculated table as comparison data only,
+  until a phase that passes is found. When a recommended table of helium exists
+  its modulus is supported up to 59 eV, the last smooth sample below the first
+  autoionising resonance, and not to the resonance itself. Neon
+  and argon wait for measured partial cross-sections and asymmetry parameters
+  above the s thresholds, and their amplitude too is the calculated one. A
+  comparison table is selected by naming it and its potential, in the two
+  strings that optmat uses, and never by default (§5.2); the table states its
+  interval and its gaps, which solprop checks bin by bin.
+  Needed by phase 3; without a recommended table the SFA source runs with a
+  setting the user names.
 
 #### 6.7 What this SEP needs from the atomic provider
 
@@ -2099,12 +2473,27 @@ has to be accepted first, and each phase waits only for what it names (§11).
   returned lattice free of content folded from the finer steps. A current made by
   a quadrature on the returned lattice is not that observable (§4.3): where a
   model has nothing else, the response of the quadrature is stated and the guard
-  is raised to suit it. Needed by phase 5.
+  is raised to suit it. Three further items follow from the use made of it.
+  The error measure scores a band of a harmonic on the part of it that lies
+  above the threshold, and does not drop the band because its lower edge is
+  below: at 343 nm the seventh harmonic is the first above the threshold of
+  helium and its band begins below it. The record names the bins that were
+  tested, and a case in which no band is resolved says so and is not a pass.
+  A filter that meets its bound tone by tone does not bound the spectrum of a
+  gated row, since a gate moves a folded component of the filter's transition
+  band into the passband: the record gives the interval of the returned row over
+  which the gated spectrum was compared with the unthinned one, and the end
+  samples that are not valid. And for a shared run the same call supplies the
+  driver's current, free of folded content to a recorded bound and with the
+  response of its construction stated, beside the band-limited acceleration,
+  with one statement of the valid samples (§4.8). Needed by phase 5.
 - **P2. Batches of hundreds to thousands of rows** in one call and over several
   devices, which the provider's record shows in part and solprop has not used.
   Needed by phase 5.
-- **P3. Neon and argon:** SAE presets with the sublevel sum and the electron count
-  stated, or the argon configuration-interaction model qualified in the harmonic
+- **P3. Neon and argon:** SAE presets that return the mean over the sublevels per
+  effective electron, with the weights and the shell's electron number in the
+  record and no count applied, which solprop counts once (§4.6); or the argon
+  configuration-interaction model qualified in the harmonic
   band, including the Cooper minimum, which the provider's argon potential is
   expected to misplace (§3.4): the proposal measures it, adds a second potential,
   and decides the argon source by a stated comparison with single-atom
@@ -2112,6 +2501,11 @@ has to be accepted first, and each phase waits only for what it names (§11).
   comparable wavelengths. A preset of a one-electron argon atom states the ratio
   of its cross-section to the measured one (§3.4), which is a model error that
   no convergence record bounds: such a result is `si` with that term listed.
+  The record keeps apart the three numbers of §4.6, the mean loss of an orbital,
+  the expected number of electrons lost and the probability of any loss, and a
+  `qualified` result waits for a many-electron reference of the amplitude and
+  of the charge, which exists for argon as a planned measurement and for neon
+  not at all.
   Needed for those gases in phases 5 to 7.
 - **P4. Wavelengths beyond 1030 nm,** to 1.8 µm first, for helium. Neon and argon
   beyond 1030 nm are in no proposal yet. Needed by §6.5 only.
@@ -2124,10 +2518,23 @@ has to be accepted first, and each phase waits only for what it names (§11).
   of that result, and an acceleration that is the rate of the model's own closed
   current. How far the force of the nucleus evaluated on the model's state
   differs from that rate in the harmonic band, with ionic states frozen, is not
-  known and is to be measured. The provider can bound the error of the model
-  itself near 400 nm only, against its two-electron solver; elsewhere a preset
-  carries converged numerics and the spread between one and five ionic states,
-  and the result is `si`. Needed for a
+  known and is to be measured. The provider's atomic benchmark of the model
+  itself is near 400 nm, against its two-electron solver, where that solver's
+  own record is. That benchmark cannot qualify a propagated run, since the seventh
+  harmonic of 400 nm lies between the bands (§4.1). What is asked in addition is
+  the same comparison on the 343 nm qualification case of §4.12, named with its
+  pulse, its two intensities, the ladders of its reference and the bins it
+  scores, made whether or not the 400 nm comparison closes; if its reference
+  does not converge there the claim stays open and the result is `si`. Elsewhere
+  a preset carries converged numerics and the spread between one and five ionic
+  states, and the result is `si`. Two things are asked for the feedback
+  measurement of phase 10: the matched pair of P7 on the 343 nm preset, for
+  whichever observable the provider's comparison of its two forms selects; and a
+  statement of how much of the response of the ion the model holds. With one
+  ionic state it holds none, and with several it holds a part while the outer
+  electron is inside the model's outer radius and drops it when that electron
+  leaves, so the term can be neither kept whole nor switched off whole in (15).
+  Needed for a
   qualified result in helium, which the SAE atom does not carry (§4.12); it is
   next in priority after P1.
 - **P6. Ionic targets.** He⁺ first: it is the provider's hydrogen under the scaling
@@ -2157,7 +2564,21 @@ has to be accepted first, and each phase waits only for what it names (§11).
   that lattice with its own transform, which is exact for a band-limited field.
   The provider's proposal qualifies hydrogen and one-electron helium; neon,
   argon and the correlated helium model follow as conditional last phases of
-  the proposals that own those models. Needed by phase 10 and by the
+  the proposals that own those models. The need is a capability of each model
+  and observable, and solprop checks it for each before phase 10 uses it: for a
+  drive with content above the threshold, the full output and the first-order
+  output through one linear map, which is the same observable, filter, gate,
+  lattice, end mask and projection. A band-limited acceleration and an
+  unfiltered first-order current are not such a pair. Two tests decide: with the
+  driver off, the full output less its first order vanishes to the stated error;
+  and with the driver on, the difference agrees with a calculation at a smaller
+  probe. The probe is given to the provider as an explicit reference waveform in
+  field units, and what comes back is per unit of a dimensionless scale that
+  multiplies that waveform, with the waveform's scale and direction in the
+  record; a zero reference is refused. A model that cannot deliver the pair
+  leaves V41 open for that model, and with it the claim `qualified`. For the
+  first target this is the correlated helium model on the 343 nm preset
+  (§4.12). Needed by phase 10 and by the
   single-atom measurement V41.
 - **P8. A population against time:** for each row the norm inside a stated radius
   on the returned lattice, with its definition and its recorded sensitivity to
@@ -2195,9 +2616,9 @@ current, which runs everywhere.
 | V5 | Every run, and the cases of V27 | The accumulated work of the source and of the medium, and the edge loss, against the change of the flux (12); the work accumulated inside the intervals, not from the energies at their ends | The tolerances of §4.4 |
 | V6 | A population stepped in time | Transmission before and after against $e^{-N\sigma L}$ of each state | The slow-population assumption, stated |
 | V24 | The gate: a constant current, a smooth rise to a non-zero final current, and the same with a supplied acceleration; a purely linear atom | One complex answer from all three; the leakage of the linear atom into the band against the smallest source of interest | The order of the gate's ramps; this case fixes the discretisation of the current-only path |
-| V25 | The phase controls: a constant source whose delay swings by $2\pi\sin^2(\pi s/h)$ of harmonic phase inside each interval; a source translated as a whole by a delay that grows by one harmonic period per interval; the same with a delay that passes a quarter of the driver's period between two samples; a few-cycle pulse reversed, and one delayed by half a period; a frequency between two orders; a reference node that goes dark; a chirped mismatch on three spacings; a source arranged to cancel at the exit | The field against $-J_0(\pi)\,h$ per interval; zero per interval for the ramp, with $B$ constant and the ramp in the common delay; the chain unbroken, by evaluations between the samples; the two waveforms told apart; $B$ continuous at the frequency between orders; the chain continued through the dark node; quadrature; the reported error floor for the dark output | `phase_tolerance`; an integration with the phase control off, or with the delay taken against the axis of each plane, must fail |
-| V26 | The remainder of the medium: a background absorption cancelled by the remainder, over the whole beam and over half of it, at optical depths per step of 0.1, 1 and 10, with a source and with a field at the entrance; a real, stationary remainder; a smooth population change against a time-domain calculation that resolves the carrier; an electron density modulated at $\nu$; two frequencies coupled by a modulated real index; a population modulated beside an excluded bin | The field against $h$ per step for the whole beam, exact, and within `split_tolerance` for half, with no overflow and the work of (12) closed; the flux; the field; both sidebands against the current law, with $\nu$ varied and the sidebands inside the band; the exchange $2b(\omega_2-\omega_1)$ in the balance (12); the sideband $\tilde N(\nu)\,a(\Omega)\,\tilde E(\Omega)$ within the reported uncertainty, with the substitute, the width of the mask and the bandwidth kept of the population varied | Rounding for the first two; the splitting's order for the others |
-| V27 | The balance: a lossless index grating across the beam, two columns of unequal angle; the lossless slab from a dark entrance, marched through four intervals of $\pi/\lvert\Delta k\rvert$ in one run; a lossy slab | The total flux, constant for the grating; the accumulated work, $+4/\Delta k^2$ and $-4/\Delta k^2$ in turn and zero after each pair, and against the closed form | Rounding; the test of the grating must fail without the obliquity factor, and that of the slab with a work summed without its sign |
+| V25 | The phase controls: a constant source whose delay swings by $2\pi\sin^2(\pi s/h)$ of harmonic phase inside each interval; a source translated as a whole by a delay that grows by one harmonic period per interval; the same with a delay that passes a quarter of the driver's period between two samples; a few-cycle pulse reversed, and one delayed by half a period; a frequency between two orders; a reference node that goes dark; a chirped mismatch on three spacings; a source arranged to cancel at the exit; two rings of equal weight in one column, one at rest and one whose relative delay grows by two periods of the harmonic across each interval, with the common delay constant | The field against $-J_0(\pi)\,h$ per interval; zero per interval for the ramp, with $B$ constant and the ramp in the common delay; the chain unbroken, by evaluations between the samples; the two waveforms told apart; $B$ continuous at the frequency between orders; the chain continued through the dark node; quadrature; the reported error floor for the dark output; $h$ per interval for the two rings, and not $2h$ | `phase_tolerance`; an integration with the phase control off, or with the delay taken against the axis of each plane, must fail; the two rings must fail with the control of the common delay alone and pass with the control of the relative delays, at no atomic call |
+| V26 | The remainder of the medium: a background absorption cancelled by the remainder, over the whole beam and over half of it, at optical depths per step of 0.1, 1 and 10, with a source and with a field at the entrance; a real, stationary remainder; a smooth population change against a time-domain calculation that resolves the carrier; an electron density modulated at $\nu$; two frequencies coupled by a modulated real index; a population modulated beside an excluded bin; a neutral, an ion and free electrons with $a_0=-2A/\omega^2$, $a_1=a_e=-A/\omega^2$ and departures $d(t)$, $d(t)$ and $-d(t)$, whose weighted responses cancel at every time and frequency; the two bins $A'=\kappa A+1$, $B'=i\Delta B+\epsilon\kappa A$ with $\Delta=2\pi\cdot37$, over the family of substitutes and at $\kappa=i\Delta$ | The field against $h$ per step for the whole beam, exact, and within `split_tolerance` for half, with no overflow and the work of (12) closed; the flux; the field; both sidebands against the current law, with $\nu$ varied and the sidebands inside the band; the exchange $2b(\omega_2-\omega_1)$ in the balance (12); the sideband $\tilde N(\nu)\,a(\Omega)\,\tilde E(\Omega)$ within the reported sensitivity, with the substitute, the width of the mask and the bandwidth kept of the population varied; the element $\tilde d(\omega-\Omega)\,A\,(\Omega^{-2}-\omega^{-2})$ of the operator, and the bound of §4.2 against the norm of the operator assembled as a small matrix, which it must not fall below; $B/\epsilon=(e^\kappa-1)/(\kappa-i\Delta)$, at most 0.0043 over the decades and one at the phase-matched member, with the admitted bin reported as in reach and not as bounded | Rounding for the first two; the splitting's order for the others; pass or fail for the last two, which a bound taken from the frozen sum and a family without the phase-matched member must fail |
+| V27 | The balance: a lossless index grating across the beam, two columns of unequal angle; the same two columns with $h\Lambda=\operatorname{diag}(0,i\delta)$ and $hM=0.1\,i\,\sigma_x$, for $\delta$ from zero through $4\pi$; the lossless slab from a dark entrance, marched through four intervals of $\pi/\lvert\Delta k\rvert$ in one run; a lossy slab | The total flux, constant for the grating; the complex amplitude of each column against the exact propagator of the two modes, $0.1\,\lvert\sin r\rvert/r$ in the second column with $r=\sqrt{(\delta/2)^2+0.1^2}$, which is $1.27\times10^{-5}$ at $\delta=4\pi$; the accumulated work, $+4/\Delta k^2$ and $-4/\Delta k^2$ in turn and zero after each pair, and against the closed form | Rounding; the test of the grating must fail without the obliquity factor, and that of the slab with a work summed without its sign; `split_phase_tolerance` for the two columns, which must fail with that control off, where the step and the step in two halves agree on 0.0998 and the flux is conserved |
 | V28 | The mismatch reader on a prescribed source of known $\Delta k$ | The value read, with its mask at the zeros of the source | Rounding |
 
 #### 7.2 The sources
@@ -2209,11 +2630,11 @@ current, which runs everywhere.
 | V9 | Cut-off and dipole phase | The cut-off law of [11]; $\alpha_q$ for the short path, the long path and the cut-off against [48], [49], [14] | 5 % of the published values |
 | V10 | Depletion; two charge states that emit | The amplitude factor of §4.5 against a direct solution of the rate equations; the yield of a depleted source against the product of amplitudes; the share of each charge state by bin, and the mark on the bins where an open-shell ion passes a tenth | Rounding |
 | V11 | SFA, both forms, against the TDSE for helium, 343 to 1030 nm, $10^{14}$ to $10^{15}$ W/cm² | Power in bands of the plateau and cut-off; emission time against photon energy; the scaling with wavelength [1], [35]; each correction switched alone, the others fixed | Recorded, not asserted: this table is the stated range of the SFA source. It decides Q5 by the rule stated there |
-| V12 | Recombination | The Cooper minimum of argon in the corrected spectrum against the minimum of the amplitude that made it, in the same spectral density (the same dipole puts its minimum 2.6 eV apart in two normalisations), and against optmat's total cross-section, whose minimum is at 50.0 eV and includes the 3s shell. The one-electron amplitudes of [28], with their minimum at 44 eV in the length form and at 86 eV in the acceleration form, are a comparison and not the reference | Position within the data's resolution |
+| V12 | Recombination, in two parts that are kept apart. The identity: a manufactured returning packet that is flat in energy, multiplied by the factor of argon's calculated table in the potential of [33], selected by name (`source="calculated"`, `potential="tong_2005"`); then the same with a packet of known slope. The physics: the Cooper minimum of argon in a corrected spectrum of the SFA source | For the flat packet, the complex spectrum against the table bin by bin, and the minimum at the table's own; for the sloped packet, the minimum displaced from the table's by the amount the slope gives, $S'=W'\lvert D\rvert^2$ at a minimum of $\lvert D\rvert^2$ that is not zero, which a test that asserts coincidence must fail. For the spectrum: its minimum beside the minimum of the amplitude that made it, in the same spectral density (the same dipole puts its minimum 2.6 eV apart in two normalisations), beside that of the second calculated table, and beside optmat's total cross-section, whose minimum is at 50.0 eV and includes the 3s shell. The one-electron amplitudes of [28], with their minimum at 44 eV in the length form and at 86 eV in the acceleration form, are a further comparison | Rounding for the identity. The minima are reported as results of the model, each with its potential, shell, spectral density and the resolution of its extraction, and none is asserted to coincide with another |
 | V13 | The TDSE source | Change of the source between the provider's presets; the complex source in the band on the returned lattice against a lattice of half the spacing; a tone at 0.9 of the upper edge of the band, through the acceleration and through a current made by quadrature on the returned lattice | The provider's record (P1); `lattice_tolerance`; the tone exact through the acceleration, and through the current reduced by the factor of §4.3, which the comparison at half the spacing must report |
 | V34 | The quadrature of (7) on a known integrand: $\mathcal E=1$, $I_p=\tfrac12$, $A=-t$, $d=k/(1+k^2)^3$ on $0\le\tau\le1$, for which the integrand is $\sqrt\tau\cos(\pi/4+\tau/2+\tau^3/24)/(1+\tau^2/4)^6$; a constant added to $A$ | The integral, 0.197107729590391, on 64, 128 and 256 panels; the invariance | Order two observed between each pair of lattices, with errors near $6.0\times10^{-6}$, $1.5\times10^{-6}$ and $3.7\times10^{-7}$; a rule that corrects a fixed number of panels has order 3/2 and must fail; rounding for the invariance at constants up to $10^3$ atomic units |
 | V35 | The return form (13) | With the integral over the time of birth done by quadrature in place of $f$, against (7) as complex spectra in bands, as the Keldysh parameter falls; the same with the static rate of the model itself; the dipole against $\sqrt w$ with the depletion held fixed (a doubled rate gives $\sqrt2$); the acceleration form against a sum of the force element over the classical returns of a monochromatic field, written independently, as a complex spectrum; hydrogen in the one-cycle pulse of [26], of amplitude 0.18 and frequency 0.057 atomic units, with the acceleration form, the static rate that paper used, supplied as a table, and every return of the cycle, against the TDSE; a field zero on a sample and between two | The phase, within the asymptotic error and falling with it; the asymptotic order; rounding; rounding; a factor of two in the plateau, the agreement [26] reports; convergence with the lattice |
-| V36 | The recombination factor | $Q=1$ for the model's own dipole; a table with a known complex phase; the bins at and beside the threshold margin; both sides of a minimum; the calculated table's asymmetry parameter for neon and argon against the measured one, which is a test of the calculation and not of a table whose modulus was fixed by that measurement | Rounding; the data's uncertainty |
+| V36 | The recombination factor | $Q=1$ for the model's own dipole; a table with a known complex phase; the bins at and beside the threshold margin; both sides of a minimum; the calculated table's asymmetry parameter for neon and argon against the measured one, which is a test of the calculation and not of a table whose modulus was fixed by that measurement; a registry that holds comparison tables only, with the default setting, with a table named and its potential, with a table named without its potential where two exist, and with a band that passes the end of the table or crosses a gap; the first example of §5.1 as written | Rounding; the data's uncertainty; a refusal for the default, a run for the named table with its identity in the result, a refusal as ambiguous, and a refusal that names the charge state and the bins; the example runs |
 
 #### 7.3 The chain
 
@@ -2224,22 +2645,23 @@ current, which runs everywhere.
 | V16 | A wide beam in a uniform target | The band's yield against `harmonic_buildup` (11) | The plane-wave limit |
 | V17 | Published design numbers | Critical ionisation, absorption cross-sections and the intensity window of [45] for argon and neon; the capillary pressures of [41], [42]; the formulae of [51]; (14) at the limits of [43] | The differences between optmat's data and each paper's, itemised |
 | V18 | Published calculations | The neon-jet examples of the open program [16], on its published inputs, with the plain source of §5.2; an argon case of [19]; the calculated yield against length of [7] for neon at 800 nm, which that paper follows to 2.7 mm at constant density | A comparison with the differences explained; no tolerance |
-| V19 | Published measurements | The helium jet of [2], driven at 516 nm: the flux at 13.5 nm and its curve against backing pressure; absorption-limited generation [52], [43]; the pressure curve of a capillary [42]; the spectra and cut-offs that [7] measured from its 0.9 mm target | Reported with the budget of §7.4, on the rules below |
+| V19 | Published measurements | The helium jet of [2], driven at 516 nm, where the ninth harmonic lies between the bands (§4.12): the flux at 13.5 nm and its curve against backing pressure; absorption-limited generation [52], [43]; the pressure curve of a capillary [42]; the spectra and cut-offs that [7] measured from its 0.9 mm target | Reported with the budget of §7.4, on the rules below |
 | V20 | TDSE-driven on the radial grid | All nodes active against the default active set; the weak-field limit against a Kerr run with the same cubic term; the energy lost by the driver over a step against the work $\int E\,j\,dt$ of its atoms; one driver run with no band, and with each of two bands that share no bin and need different spectators | `active_tolerance`; rounding; the driver's tolerance; the driver's record, its sequence of steps and its ledger of calls and active rows equal bit for bit in the three runs |
-| V21 | One-way against TDSE-driven where the rate model is good; then manufactured atoms: a rate model that gives $10^{-7}$ where the atom gives $10^{-2}$; a plane with no node above the floor; a rate model that gives nothing where the atom ionises; two histories of different onset and one final yield | Harmonic spectra and the comparison of §4.6; a failure counted in full; a plane reported as not tested; a field factor that exists; equal comparisons, different bands, and the history listed as open | Recorded; pass or fail for the manufactured cases |
+| V21 | One-way against TDSE-driven where the rate model is good; then manufactured atoms: a rate model that gives $10^{-7}$ where the atom gives $10^{-2}$; a plane with no node above the floor; a rate model that gives nothing where the atom ionises; two histories of different onset and one final yield; a rate run of two stages that ends with $p_2=1$ against a one-electron row that has lost its whole norm; a row whose record gives no mapping to a charge | Harmonic spectra and the comparison of §4.6; a failure counted in full; a plane reported as not tested; a field factor that exists; equal comparisons, different bands, and the history listed as open; free electrons per atom of 2 against 1, a failure that names the missing stage, where the ionised fractions agree at one; the comparison recorded as unavailable and the result not qualified | Recorded; pass or fail for the manufactured cases |
 | V22 | Every kernel, in the phase that adds it | `numpy_ref` against native | Rounding-level parity, by the rules of SEP 25 |
 | V23 | A capillary | The band in the bore against the band in free space for the same driver field, on a field that does not reach the wall and on one that does; atoms at every node against the field-scale interpolation; a wall that reflects with a prescribed amplitude and a phase that is varied | The bore's Fresnel number; `node_tolerance`; the flux incident on the wall against the flux the absorbing edge removes; the range of the collected flux over the phase, which is the uncertainty of Q13 and is not bounded from below by the absorber |
 | V29 | The controls have power: a line folded by the lattice (86 cycles on 96 samples); a factor $B$ that turns by a whole cycle per node; a driver with a spectral zero at the reference frequency, with a node of the beam, and with a delay of a fraction of a sample | Each must be caught by the check atoms, or handled by the delay and sign, and each is missed by the spectral-tail and phase-step monitors it replaces | Pass or fail |
-| V30 | The record: a run in process against `generate` on its file; a file thinned until a control cannot be met; batches returned out of order; a driver interrupted and resumed, and a source pass interrupted before its last anchor; a stepper with no field between steps; a march with a phase plane; `generate` with a wider band | Equal bands; a refusal that names the control and the place; equal bands; equal bands, plane sequences and call ledgers; a refusal at translation that names the admitted steppers; both sides in the record and an interval that ends at the plane; the wider band against a run that asked for it | Rounding |
-| V31 | Claims: a relative plane through a filter and a reload; an anchored plane through a filter; a pressure scan of a relative source | The claim unchanged; no conversion to photons for the relative plane; one normalisation across the scan | Pass or fail |
-| V32 | Export: a tilted column and a delayed pulse, from two atomic lattices, through `field_plane` and vacuum transport; two emitting sheets whose contributions arrive a stated delay apart, up to and beyond the window, with a constant and with a changing absorber between them; a divergent beam through a column of gas | Absolute phase, energy and photon number; the energy in a band of whole fringes, twice that of one sheet and not four times, with the window lengthened unasked or the run refused; the transmission of each column, with its obliquity | Rounding; the time step of the envelope grid is the conversion under test; `window_fill` |
-| V33 | The rate equations: two stages with equal constant rates $w$; the second rate set to zero; a run of today's model with strong depletion | $p_0=e^{-wt}$, $p_1=wt\,e^{-wt}$, $p_2=1-p_0-p_1$, with positivity, the electron count and the ionisation work; one stage, with and without the depletion policy; the stored result of today, bit for bit | Rounding |
-| V37 | The shared construction: against a replay of every plane; a predictor whose field is the accepted field shifted in time as a whole; an unchanged driver on two refinements of the lattice with a line above the Nyquist frequency of the coarser | The harmonic source and field; the shared source equal to the replayed one, the shift being a delay; the amplitude and phase of the line, and no folded line in the driver's band | Recorded as the budget term; the lattice's interpolation error; `lattice_tolerance` |
+| V30 | The record: a run in process against `generate` on its file; a file thinned until a control cannot be met; batches returned out of order; a driver interrupted and resumed, and a source pass interrupted before its last anchor; a stepper with no field between steps; a march with a phase plane; `generate` with a wider band; a shared run whose arrival spread forces $m=2$, uninterrupted and resumed from its file; a file whose projections are on the comb of $m=1$ and a band that needs $m=2$; the gated trace $\cos(2\pi\,16\,t/T)\sin^4(\pi t/T)$ on 256 samples | Equal bands; a refusal that names the control and the place; equal bands; equal bands, plane sequences and call ledgers; a refusal at translation that names the admitted steppers; both sides in the record and an interval that ends at the plane; the wider band against a run that asked for it; the complex spectrum of the band against a direct transform of the gated rows on the comb $2\pi/2T$, in both runs; those rows replayed and charged, none interpolated in frequency; zero on the bins 20 to 25 of the comb $2\pi/T$ and not at the half-bins between | Rounding |
+| V31 | Claims: a relative plane through a filter and a reload; an anchored plane through a filter; a pressure scan of a relative source; a relative plane through each path that returns an energy today: `energy()` and `spectral_energy()` of the plane, `transport` with no element and with a lossy element, a remapping to another geometry, every energy field of the reports, and all of them again after a reload; an SI plane through the same | The claim unchanged; no conversion to photons for the relative plane; one normalisation across the scan; a relative quantity at every one, a refusal where a number of joules is asked, and the ledger of `transport` closed in the plane's own units; plain joules for the SI plane, bit for bit as today | Pass or fail |
+| V32 | Export: a tilted column and a delayed pulse, from two atomic lattices, through `field_plane` and vacuum transport; two emitting sheets whose contributions arrive a stated delay apart, up to and beyond the window, with a constant and with a changing absorber between them; a divergent beam through a column of gas; slices of one, five and six bins of the comb, exported, written, read and exported again | Absolute phase, energy and photon number; the energy in a band of whole fringes, twice that of one sheet and not four times, with the window lengthened unasked or the run refused; the transmission of each column, with its obliquity; the absolute frequency of every bin, the phase of a known delay and the integrated flux, with the carrier on a bin of the comb and the added bins marked as holding no data | Rounding; the time step of the envelope grid is the conversion under test; `window_fill` |
+| V33 | The rate equations: two stages with equal constant rates $w$; the second rate set to zero; a run of today's model with strong depletion; a constant probe in a gas held fully singly ionised, and in the neutral gas, with the depletion policy; two bursts of ionisation half a spin–orbit period apart, with the alignment as made, averaged and at the two ends of optmat's interval, and with cohorts followed from their births | $p_0=e^{-wt}$, $p_1=wt\,e^{-wt}$, $p_2=1-p_0-p_1$, with positivity, the electron count and the ionisation work; one stage, with and without the depletion policy; the stored result of today, bit for bit; the polarisation $N_\mathrm{at}(\alpha_1-\alpha_0)E$ with the polarisabilities read from optmat's registry in C m²/V, and no change for the neutral; the populations and the energy lost, the latter from the drain of each orientation and not from one energy per event, with the two-burst result outside the interval spanned by the ion as made and the average | Rounding; recorded for the two bursts, which show that the first two alignments are a sensitivity and the ends a range |
+| V37 | The shared construction: against a replay of every plane; a predictor whose field is the accepted field shifted in time as a whole; an unchanged driver on two refinements of the lattice with a line above the Nyquist frequency of the coarser; a manufactured atom that emits a tone at the sampling frequency of the returned lattice less a frequency of the driver | The harmonic source and field; the shared source equal to the replayed one, the shift being a delay; the amplitude and phase of the line, and no folded line in the driver's band; the driver's band and the harmonic band each against a reference on a finer lattice, with the tone absent from the driver's current to the recorded bound and both bands gated inside the valid samples | Recorded as the budget term; the lattice's interpolation error; `lattice_tolerance`; the provider's recorded bound, and a refusal of `"shared"` for a preset that cannot meet it |
 | V38 | The active set and the spectators: the edge of the active set swept across a node; an emitting annulus; a node that the band alone needs | Near and far field and the flux through a small aperture against all nodes active; at the spectator, the driver's source equal to the cubic term and the current present in the band | `emitter_tolerance` and `active_tolerance`; rounding |
 | V39 | Gas across the beam (with the proposal of §2.3, not a phase of this SEP): a weak wedge of density; a periodic density | The deflection of the harmonic beam against the wedge's gradient of column; the total flux | Rounding |
 | V40 | Ions in the TDSE (phase 9): He⁺ against the provider's hydrogen under the scaling of a hydrogen-like ion; the number of times of birth; Ar⁺ in the one-electron potential, sublevel by sublevel, against the published many-electron spectra [57], [58] | The current; the convergence of the ion's emission; the position of the Cooper minimum and the ratio of the yields of the sublevels | The provider's tolerance; recorded; recorded, and it decides whether a one-electron Ar⁺ is admitted |
-| V41 | The dressed response (phase 10): single atoms driven by the driver and a weak probe in the harmonic band, at two amplitudes and both signs, against the driver alone; a manufactured atom whose freed electrons obey the current law with a prescribed density; then the band with the current (15) against the band without, on one driver record; then the driver propagated again | The part of the current odd in the probe, and linear in its amplitude, against the response of the undriven species weighted by the populations, with the even part as the second order; the plasma phase of the band, present once; the change of the band; the change of the driver's record | Recorded: the first is the bound of §4.1, the others the measurements of phase 10 |
-| V42 | The rates of ions (phase 4): He⁺ against hydrogen under the scaling; the rate equations against the measured yields of Ar⁺ to Ar⁶⁺ across a focus [59] and the appearance intensities of [60] | The rate; the yields and the intensities | Rounding; recorded beside the uncertainty of the measurements |
+| V41 | The dressed response (phase 10): single atoms driven by the driver and a weak probe in the harmonic band, the probe a normalised copy of the local harmonic waveform, at two amplitudes and both signs, against the driver alone; the same with the driver off; two probes of equal norm whose two components have opposite relative phase, on a manufactured atom whose change of current is the difference of the two components; a manufactured atom whose freed electrons obey the current law with a prescribed density; a weak probe delayed until after the ionisation, with the model's outer radius and the delay varied across the time at which the freed electron leaves it; all of the single-atom steps on the correlated helium model for the 343 nm qualification case of §4.12, on its preset, pulse, lattice and interval; then the band with the current (15) against the band without, on one driver record; then the driver propagated again | The part of the output odd in the probe, and linear in its amplitude, against the response of the undriven species weighted by the populations, with the even part as the second order, formed from a matched pair of full and first-order outputs (P7); zero for the full output less its first order with the driver off, to the stated error; zero for the first of the two probes and not for the second, so that a response measured along one waveform is not used along another; the plasma phase of the band, present once; the response of the ion that is left, present once and not twice or not at all; the change of the band; the change of the driver's record | Recorded: the first is the bound of §4.1, the others the measurements of phase 10. For a model that cannot supply the matched pair, or whose share of the ion's response is not bounded, the case is recorded as open for that model and no result of it is `qualified` |
+| V42 | The rates of ions (phase 4), the first in two parts. The scaling: the rate formula with an ionisation energy of exactly four times hydrogen's and the same scaled structure coefficient, against four times hydrogen's rate at an eighth of the field and a quarter of the frequency. The model as shipped: He⁺ from optmat's registry, with its tabulated ionisation energy, against the same over a range of fields. Then the rate equations against the measured yields of Ar⁺ to Ar⁶⁺ across a focus [59] and the appearance intensities of [60] | The rate; the deviation that optmat documents for its shipped model, 0.25 % at a field of 0.3 atomic units and more below, which a test at rounding would fail for a correct implementation; the yields and the intensities | Rounding for the scaling on ideal inputs; optmat's documented deviation for the shipped model; recorded beside the uncertainty of the measurements. None of this is the scaling of the one-electron TDSE, which is V40 |
+| V43 | The count of a p shell (phase 5): a shell whose sublevel rows are identical, returned as the mean per effective electron; a provider that returns the current of all its electrons; a response whose record says neither; a mean loss of 0.2 in every orbital | The source six times the returned mean, the field six times and the flux 36 times at a fixed linear propagation, with both numbers and the convention in the result and the claim `si` with the count listed as open; no factor; a refusal; the three numbers 0.2, 1.2 and $1-0.8^6=0.738$, each under its own name, and the comparison of §4.6 made on the second | Rounding; pass or fail. The factor is applied once: forming the source twice from one plane must give the same field |
 
 Benchmarks are recorded on short windows by the rules of
 [benchmarking.md](../benchmarking.md): the SFA kernel per atom, the harmonic march
@@ -2290,9 +2712,9 @@ with its value, how it was bounded, and whether it is open.
 | Orders between the bands | None lies there; otherwise open, with the sensitivity of V41, and closed by no phase of this SEP |
 | The first-order medium terms | The phase of §4.2 over the length of the target |
 | Bins outside the linear data | Listed; a result that reports one is not qualified |
-| Coupling out of excluded bins | The spread over the family of substitutes, bin by bin (§4.2) |
+| Coupling out of excluded bins | Exact for a bin out of reach. In reach: a sensitivity over the family of substitutes, the phase-matched one included, which closes the term only where the excluded response has a stated range that the family covers (§4.2) |
 | The atomic lattice, the atom nodes, the source planes | The measured errors of the check atoms and of the bisection (§4.4) |
-| The exponent inside an interval; the splitting | The measured departures, and the bound on every interval (§4.2, §4.4) |
+| The exponent inside an interval; the relative delays; the splitting | The measured departures and advances; the bound on the norm of the remainder and on the phase separation of the columns it couples, on every interval (§4.2, §4.4) |
 | The time window | The spread of arrival times against the window (§4.4) |
 | The driver's phase | The driver's accumulated error estimate times the highest order of the band, and a run at a tighter tolerance |
 | The gate | The leakage measured in V24 for the gate of the run |
@@ -2300,11 +2722,13 @@ with its value, how it was bounded, and whether it is open.
 | Shared against replayed sources | The measured difference on the check planes (§4.8) |
 | The populations | The owner of §4.6 or §4.8, and the band recomputed with stationary populations; their history, open without a population against time from the atoms |
 | One-way plasma consistency | The difference of §4.6, plane by plane, and the planes not tested |
-| The atom | The provider's recorded convergence of the harmonic spectrum and its model error, the ionisation yield above all |
+| The atom | The provider's recorded convergence of the harmonic spectrum on the bins it names, and its model error against a named reference at the run's wavelength, pulse form and range of intensity, with the share of the source from atoms outside that range (§4.12); the ionisation yield above all |
+| The count of a p shell | The independent-electron convention, named; open until a many-electron reference has measured the amplitude and the charge (§4.6) |
 | Fitted terms: a scaled driver, a scaled rate history | Named; either leaves the result `si` |
 | Open-shell ions in the SFA source | Their share by bin; the weight is open until V40 (§4.5) |
+| The alignment of an ion in the rate of the next stage | The populations at the two ends of optmat's interval, or cohorts; the ion as made against the average is a sensitivity and closes nothing (§4.9) |
 | The wall of a capillary | The flux incident on it, and the range of the collected flux over the wall's reflection (V23) |
-| optmat's data | The uncertainty of each refractivity, cross-section and filter |
+| optmat's data | The uncertainty of each refractivity, cross-section and filter; for an ion, whether the response is stated as complex or as an absorption alone (§6.6, O4) |
 | Symmetry and polarisation | Assumed, and stated |
 
 The claim follows from the table by the rules of §4.12.
@@ -2338,6 +2762,10 @@ The claim follows from the table by the rules of §4.12.
   harmonic band with its planes, statistics and budget; a claim on every field
   plane made from a band; and a new version of the TDSE descriptor for the active
   set. Files without the groups read as before.
+- **Field planes.** The plane gains the claim as a field of its identity, and its
+  energy methods, the report of `transport` and the check of the remapping
+  return relative quantities for a relative plane (§5.4). A plane without the
+  field is SI and every existing call on it returns what it returns today.
 - **Kernel contract.** The three additions of §6.2, with the frozen tables. No
   auxiliary evolving state is added.
 - **Validated results.** None is affected.
@@ -2435,7 +2863,8 @@ every phase that adds a reader.
    V16, V22, V24 on a manufactured current, V25, V26 with prescribed populations,
    V27, V28, V30 to V32. Decides Q2 and Q3.
 3. **The SFA source,** one-way on the radial grid, with gas profiles along z: the
-   integral form, the recombination factor (O5), the delay-factored interpolation
+   integral form, the recombination factor (O5; on a named comparison table
+   while optmat has no recommended one), the delay-factored interpolation
    and its controls, and the return form as an experimental setting. Verifies V7
    to V10, V12, V14, V15 (SFA), V18, V29, V34, V36 and the parts of V35 that need
    no TDSE. Decides Q4. Closes #279.
@@ -2443,13 +2872,18 @@ every phase that adds a reader.
    the depletion policy and the time-dependent medium (O3, O4). The rates above
    Ne⁺ and Ar⁺ are uncalibrated (§3.7), and a result that depends on one says so in
    its budget. The alignment of the hole enters the rate of the second stage as
-   optmat's declared input; the default is its average over the spin–orbit
-   period, and a run whose pulse is shorter than that period reports how far the
-   populations move between the ion as made and the average. Verifies V6, V33,
+   optmat's declared input, with the rate and the energy drain of each
+   orientation; the default is its average over the spin–orbit
+   period, and a run reports the populations for the ion as made, for the
+   average and at the two ends of optmat's interval. The first two are a
+   sensitivity and the ends are the range (§4.9). Verifies V6, V33,
    V42 and V26 with the populations of the rate equations.
 5. **The one-way TDSE source and anchoring** (P1, P2). Verifies V7 (TDSE), V11,
-   V13, V15 (TDSE), V24 on the provider's currents and the rest of V35. Decides
-   Q5 and Q7. First results in SI units, for helium, with the claim `si`.
+   V13, V15 (TDSE), V24 on the provider's currents, the rest of V35, and V43
+   on a manufactured provider. Decides
+   Q5 and Q7. First results in SI units, for helium, with the claim `si`. The
+   same holds for neon and argon when their presets exist (P3), in the
+   independent-electron convention of §4.6.
 6. **Capillaries.** The harmonic band in the bore with the modal driver: the SFA
    source, and the harmonic source of the existing capillary TDSE response, shared
    and replayed. Verifies V23, V37 and the capillary part of V19. This is the first
@@ -2485,6 +2919,24 @@ every phase that adds a reader.
     source. A probe at an order between the bands gives the sensitivity of §4.1
     and no more, since no field is computed for that order.
 
+    What is measured is a derivative along the probe, and a driven atom mixes
+    frequencies and phases, so the derivative along one waveform says nothing of
+    another: if a component of the change is the difference of two components of
+    the probe, a probe with the two in phase measures zero and one of the same
+    norm with them opposed does not. The probe at an atom is therefore a
+    normalised copy of the complex waveform of the harmonic field at that atom, as
+    the run computed it, handed to the provider as an explicit reference waveform
+    (P7). The provider's result is per unit of the scale that multiplies that
+    reference, and solprop restores the scale of the local field once. A response
+    measured at one atom is used at another only where their local waveforms
+    agree to a stated tolerance; otherwise the pair is run again there.
+
+    The measurement needs, for each model and observable, the full output and
+    the first-order output through one linear map (P7). A model that cannot
+    supply the pair above the threshold, on the preset of the run, has no result
+    here. For the first target the model is the correlated helium model and the
+    case is the 343 nm qualification case (§4.12).
+
     *The band at a fixed driver.* On one driver record the band is integrated with
     the atoms driven by both fields, plane by plane, and compared with the band
     without. The current of the medium is then
@@ -2504,8 +2956,20 @@ every phase that adds a reader.
     freed electrons, those that have left the provider's volume and are still
     driven included, and the dressing are the atom's, in the bracket; the terms of
     (2) in $\Delta N_0$ and in $N_e$ are therefore both switched off. The ions keep
-    optmat's response, which a one-electron atom does not have; for a model that
-    holds the electrons of the ion that term is switched off as well. The
+    optmat's response, which a one-electron atom does not have. A model that
+    holds the electrons of the ion is not the opposite case. The provider's
+    correlated helium model holds no response of the ion with one ionic state.
+    With several it holds a part of it while the outer electron is inside the
+    model's outer radius and drops it when that electron leaves, so that
+    switching the term off loses the ions left behind and keeping it counts
+    twice what the model still holds. Until the provider states that partition
+    and bounds what is left (P5), such a model is outside the claim of this
+    step in any regime where the ions respond in the band: for helium, where
+    the population of He⁺ passes the floor and the band reaches its lines from
+    40.8 eV. A weak probe delayed until after the ionisation, with the outer
+    radius and the delay varied across the time at which the electron leaves,
+    must find the response of the ion once (V41); the plasma test below cannot
+    show it. The
     depletion in the bracket carries the atom's own cross-section, whose ratio to
     optmat's is measured in the first step and recorded. A manufactured atom whose
     freed electrons obey the current law with a prescribed density must give the
@@ -2514,9 +2978,10 @@ every phase that adds a reader.
     against the tolerance of the budget.
 
     *The driver.* The first step gives the change of the driver's source per unit
-    of harmonic field, and a run gives the harmonic field at every atom. Their
-    product, against the driver's own source, is computed without a propagation
-    and is an entry of the budget. Where it exceeds the tolerance the driver is
+    of the local harmonic waveform, and a run gives that waveform at every atom.
+    Their product, against the driver's own source, is computed without a
+    propagation, for the atoms whose waveform is the one the response was
+    measured along, and is an entry of the budget. Where it exceeds the tolerance the driver is
     propagated again, its atoms driven by its own field and by the band of the
     pass before, which is known at every plane, and the change of the driver's
     record is the measure. One repetition is the deliverable; whether to iterate
@@ -2527,6 +2992,18 @@ every phase that adds a reader.
 
 Phases 6 and 7 are independent of each other and may be taken in either order;
 phase 8 depends only on phase 3.
+
+The first `qualified` result is not the product of one phase. It is helium at
+343 nm (§4.12) and needs phase 5 or phase 7 for the run, the single-atom step of
+phase 10 for the dressed response, and three things of the provider on the
+343 nm qualification case: the convergence record that scores the seventh
+harmonic above the threshold (P1), the comparison of the correlated model with
+the two-electron solver (P5), and the matched pair of outputs above the
+threshold on the correlated model (P7). Each is conditional in the provider's
+proposals, on a reference that converges or on a method that qualifies, and
+where one is missing the result stays `si` and says which. The 400 nm benchmark
+is needed by none of the phases; it is the provider's evidence that its
+reference can be trusted.
 
 ### 12. Open questions
 
@@ -2539,8 +3016,10 @@ phase 8 depends only on phase 3.
   collar of its own. And whether `transport` and the elements of SEP 31 take a
   spatial plane on an envelope grid as they stand, or the export of §4.10 needs an
   extension of the plane: the plane and `transport` carry an envelope layout of
-  the time grid today, and no element was found to refuse one, so V32 is expected
-  to answer this without a change.
+  the time grid today, and no element was found to refuse one. Two things are
+  settled since: the slice of the comb becomes an envelope grid by the rule of
+  §4.10, and the plane is extended by the claim and by typed energies (§5.4).
+  V32 and V31 test both.
 - **Q3 (phase 2).** The order of the amplitude model in (6), linear or quadratic,
   and the defaults of the tolerances of `SourceSampling`.
 - **Q4 (phase 3).** The default excursion window, and whether the first-return
@@ -2554,9 +3033,14 @@ phase 8 depends only on phase 3.
   parameter is of order one and [26] makes no claim, is part of the answer.
 - **Q6 (decided, 2026-12-18).** The correlated helium model carries the first
   qualified result, through P5. A result from the SAE atom is reported in SI units
-  with its ionisation bias stated and stays `si` (§4.12). As the provider's
-  proposal now stands, that first qualified result is near 400 nm only, where the
-  model itself can be compared with a two-electron solution (P5).
+  with its ionisation bias stated and stays `si` (§4.12). The target was fixed
+  on 2026-12-19: 400 nm stays the provider's atomic benchmark, where the model
+  can be compared with a two-electron solution, and
+  the first propagated result to be called `qualified` is helium at 343 nm. A
+  run at 400 nm cannot be, since its seventh harmonic lies between the bands.
+  The comparison at 343 nm, the scored bins and the driven probe on the same
+  preset are named needs (P1, P5, P7, §4.12); the numbers of the case are a
+  proposal for the provider's maintainers to confirm.
 - **Q7 (phase 5).** Whether applying the anchoring factor is admitted at all, or the
   factor is a report only.
 - **Q8 (phase 7).** The cubic term outside the active set for a response whose
@@ -2564,7 +3048,7 @@ phase 8 depends only on phase 3.
 - **Q9 (phase 7).** How far below the first resonance the driver band of a
   TDSE-driven run ends by default, and what its orders near the resonance cost on
   the driver's grid. One part is decided (2026-12-18): a case with an order between
-  the bands, which includes helium at 515 nm and neon at 343 nm, runs with a
+  the bands, which includes helium at 400 and 515 nm and neon at 343 nm, runs with a
   warning that names the order and is never `qualified` under this SEP (§4.1,
   §4.12). It is not refused.
 - **Q10 (decided, 2026-12-18).** The transverse density term is a proposal of its
@@ -2619,6 +3103,20 @@ phase 8 depends only on phase 3.
   - The atoms themselves become cheap: the quiver radius and the number of angular
     momenta are small, and He⁺ under a driver of 140 to 300 nm is hydrogen at 560
     to 1200 nm. Helium with its ion, TDSE-driven, is the place to begin.
+- **Q17 (phase 2).** The default of `split_phase_tolerance`, and how the columns
+  that the remainder couples are found from the bandwidths of the densities
+  without testing every pair (§4.2). And, for a bin in reach of the lines of an
+  ion, whether the range of the line's width is the right admissible range, and
+  how finely the family must sample it.
+- **Q18 (phase 4).** Whether cohorts of ions, followed from their births with
+  their own alignment and survival, are built. Without them the alignment term
+  of the budget is closed by the two ends of optmat's interval alone, which is
+  wide, and a second stage that depletes the ion appreciably is not covered at
+  all (§4.9). The two-burst case of V33 measures what they would change.
+- **Q19 (with the provider's proposals).** The numbers of the 343 nm
+  qualification case of §4.12, the pulse form, the two intensities and the
+  scored bins, are a proposal. They are fixed where the provider's proposal on
+  the correlated helium model fixes them, and this text follows.
 
 ### 13. References
 
@@ -2751,6 +3249,8 @@ copy is a preprint.
     *Phys. Rev. A* **79**, 053402 (2009). doi:10.1103/physreva.79.053402
 63. Brown and van der Hart, "Enhanced harmonic generation from Ar⁺ aligned with
     M=1," *Phys. Rev. A* **88**, 033419 (2013). doi:10.1103/physreva.88.033419
+64. Zhang, Lan and Lu, "Empirical formula for over-barrier strong-field ionization,"
+    *Phys. Rev. A* **90**, 043410 (2014). doi:10.1103/physreva.90.043410
 
 ## Part II — Implementation record
 
@@ -2833,6 +3333,43 @@ copy is a preprint.
     than half, and the field route is a finer field lattice, not a second
     interpolant (P7).
   - References [62] and [63] are added. A cross-reference in §6.7 is corrected.
+- 2026-12-19 — GPT-6 (AI) reviewed Part I at `54634ff4`, together with the eight
+  companion proposals, as nineteen comments on PR #1033 (R41–R59 below).
+- 2026-12-19: Three points decided by a maintainer in the threads of that review.
+  400 nm stays the provider's atomic benchmark and the first propagated result to
+  be called `qualified` is helium at 343 nm (Q6, §4.12). A one-electron neon or
+  argon source is reported in the independent-electron convention, counted once
+  by solprop, and needs separate evidence to be qualified (§4.6). The threshold
+  gate on the phase of optmat's recombination tables stays, so helium has
+  comparison data only until a phase passes it (O5).
+- 2026-12-19: Revised after that review. The bound of a split step is a norm of
+  the operator and no longer the modulus of a frozen sum, and a second bound
+  limits the phase separation of the columns the remainder couples (§4.2). The
+  sweep over substitutes in excluded bins is a sensitivity and closes a term only
+  over a stated range (§4.2). The relative delay of every emitting node is
+  controlled inside an interval (§4.4). The comb of the band is fixed before any
+  trace is discarded (§4.4). The comparison of one-way plasma is made on free
+  electrons per atom (§4.6). The ionic polarisability enters in SI units with no
+  $\varepsilon_0$ (§4.9). The alignment of an ion carries a rate and an energy
+  drain for each orientation, and the ion as made against the average is a
+  sensitivity (§4.9). The export has a stated rule for the carrier and for short
+  and odd slices (§4.10), and the claim reaches every existing path that returns
+  an energy (§5.4). The first example names an available recombination setting
+  (§5.1). P1, P3, P5 and P7 name what the 343 nm case, the shared construction
+  and the subtraction of (15) need; V12, V42 and nine other cases are reworked;
+  V43 and Q17 to Q19 are new. The stated range of the provider's qualification
+  in §6.5 is corrected to begin at 343 nm. The answers are in *Response to
+  review — 2026-12-19* below.
+- 2026-12-19: The companion proposals were revised against the same review, and
+  four of their results change statements here. OEP 11 compared the
+  barrier-suppression constant of [33] for Ar⁺ with the one-electron static
+  rates of [64] and found it contradicted below the barrier, so §3.5, §3.7 and
+  O3 no longer give that constant as the rate model of Ar⁺; [64] is added.
+  OEP 12 found that the phase calculated for helium fails its gate on the
+  threshold phase, so no gas has a recommended table after its second phase
+  (O5). OEP 10 found a third defect of the released index for helium, at the
+  threshold (§3.5, O1). The provider's proposals name the 343 nm qualification
+  case and what each must deliver for it (§4.12).
 
 ### AI review — 2026-12-16
 
@@ -4011,3 +4548,328 @@ ionisation (R38). Two are new.
   not cover a ratio inside one spectrum; the run reports the share of each charge
   state by bin and marks the bins where an open-shell ion passes a tenth; and the
   budget carries the entry until V40 has set the weight (§7.4, V10).
+
+### AI review of the second revision — 2026-12-19 — GPT-6
+
+GPT-6 (Codex) reviewed Part I at `54634ff4` together with OEP 10 to 12 and REP 7
+to 11, and posted the review as a summary and nineteen comments on pull request
+#1033. The drafting agent records it here in summary; the comments themselves
+are in the pull request. The findings continue the numbering of the earlier
+reviews, R41 for the first comment to R59 for the nineteenth.
+
+The summary asks that the proposal stay in Draft while three groups of items are
+resolved. *Qualification:* a maintainer has fixed 400 nm as the atomic benchmark
+and 343 nm as the first end-to-end target, which needs a matched two-electron
+comparison, coverage of the seventh harmonic and a driven probe on the correlated
+model; neon and argon are reported in the independent-electron convention with
+separate evidence for qualification; the phase gate of OEP 12 stays. *Propagation
+error:* four counterexamples are to become verification cases, a frozen symbol
+that vanishes with a sideband present, a grating that step halving and the flux
+both miss, a resonance that the sweep over excluded bins misses, and two rings
+whose delay gives four times the energy. *Interfaces:* the provider's
+observables, the conversions of populations and of SI quantities, the spectrum
+that is kept and the propagation of the claim are to be agreed before the storage
+and backend contracts are frozen. The reviewer states the evidence: analytic
+counterexamples, numerical checks on the proposed inputs, inspection of the code
+and short atomic controls, with no full propagation and no part of the proposed
+qualification run.
+
+#### R41. Separate the 400 nm benchmark from the first end-to-end qualification
+
+**High · §4.1, §4.12, P5, Q6, V19, V41.** At 400 nm the seventh harmonic of
+helium is at 21.697 eV, between the resonance and the threshold, so a run there
+fails the condition of §4.12 whatever the two-electron comparison finds. The
+target is 343 nm, where the reference, the scoring of the seventh harmonic and
+the driven probe are all conditional or missing in the provider's proposals.
+
+#### R42. Apply the neon and argon reporting convention exactly once
+
+**High · §4.6, P3.** The provider returns the mean over the sublevels per
+effective electron, and §4.6 assumed a current per atom at that boundary. The
+text should say where solprop forms $2(a_0+2a_1)$, record both conventions and
+keep the occupancy apart from an empirical calibration.
+
+#### R43. Compare electron densities when several stages are open
+
+**High · §4.6, §4.9, V21.** The ionised fraction $1-p_0$ is not the number of
+free electrons per atom: with $p_2=1$ in the rate run and a one-electron row
+that has lost everything, both fractions are one and the densities differ by two.
+
+#### R44. A frozen symbol can vanish while the operator transfers a sideband
+
+**High · §4.2, V26.** With $a_0=-2A/\omega^2$, $a_1=a_e=-A/\omega^2$ and
+$\Delta N_1=\Delta N_e=-\Delta N_0=d(t)$ the frozen sum cancels at every time and
+frequency while the element from $\Omega$ to $\omega$ is
+$\tilde d(\omega-\Omega)A(\Omega^{-2}-\omega^{-2})$. The bound of the split step
+should be an induced norm of the projected operator.
+
+#### R45. Step halving and flux conservation can both miss a splitting resonance
+
+**High · §4.2, V27.** For two columns with $h\Lambda=\operatorname{diag}(0,4\pi i)$
+and $hM=0.1i\sigma_x$ one step and two half steps agree, conserve the flux and
+transfer 0.0998, where the exact transfer is $1.27\times10^{-5}$. The phase
+separation of coupled columns needs a control of its own.
+
+#### R46. The decade sweep does not bound excluded-bin leakage
+
+**High · §4.2, V26.** In a two-bin model the sweep by decades gives at most
+0.0043 and the phase-matched response gives one. The sweep is a sensitivity
+unless an admissible range and a bound over it are established.
+
+#### R47. Resolve relative delays along z before the Hankel sum
+
+**High · §4.4, V25.** Two rings in one column, one with a relative delay that
+ramps by two periods of the harmonic per interval, give a summed amplitude equal
+to two at both ends and the middle and an integral of $h$, not $2h$: four times
+the energy, with only the common-delay control enabled.
+
+#### R48. Specify two observables for the shared TDSE path
+
+**High · §4.3, §4.8, P1, V37.** The provider's proposal filters the acceleration
+and returns the current from unfiltered samples, which may hold folded content
+that a guard cannot undo; the last samples of a filtered row are flagged. The
+text should say how one evaluation supplies the driver's current and the matched
+harmonic observable with a common gate, or what is replayed or refused.
+
+#### R49. A saved band projection is insufficient when the window grows
+
+**High · §4.4, §4.8, V30, V32.** A projection on bins of $2\pi/T$ does not give
+the bins of $2\pi/mT$ between them: $\cos(2\pi16t/T)\sin^4(\pi t/T)$ on 256
+samples vanishes on the bins 20 to 25 and not at the half-bins.
+
+#### R50. Use the SI polarizability supplied by OEP 11
+
+**High · §4.9, V33.** With optmat's quantity in C m²/V the correction is
+$N_\mathrm{at}\sum p_Z[(\alpha_Z-\alpha_0)\star E]$; the $\varepsilon_0$ in the
+displayed expression is wrong in size and in dimension.
+
+#### R51. The two proposed alignment runs miss the other extreme
+
+**Medium · §4.9, phase 4, V33.** By optmat's estimate the rate of Ar⁺ at 0.100
+atomic units is 0.24 of the statistical rate as made, 0.83 averaged and 1.43 half
+a period later. Two bursts half a period apart lie outside the range of the two
+runs proposed, depletion changes which cohorts survive, and the driver needs the
+energy loss of each orientation.
+
+#### R52. The first SFA example cannot produce the advertised 13.5 nm output
+
+**High · §5.1, §5.2, O5.** The example's band is 25.8 to 155 eV with a readout at
+91.8 eV and the default tabulated recombination, where the planned helium table
+ends at 60.15 eV and its candidate phase misses the threshold gate by 0.138 rad.
+A default lookup must never select a comparison phase.
+
+#### R53. Test the recombination identity separately from the physical minimum
+
+**High · V12.** The amplitude on the axis, the total photoabsorption and the
+emitted spectrum need not share a minimum: for $S=W|D|^2$, $S'=W'|D|^2$ at a
+minimum of $|D|^2$ that is not zero. A correct implementation can fail the
+criterion as written.
+
+#### R54. Split exact hydrogenic scaling from the physical rate check
+
+**Medium · V42.** The rounding identity holds for an ionisation energy of exactly
+four times hydrogen's. With the tabulated energy optmat reports 0.25 % at 0.3
+atomic units and more below, so a registry lookup fails the test as written.
+
+#### R55. Require matching full and first-order outputs for (15)
+
+**High · phase 10, P7, V41.** The identity of two rows holds when both
+subtractions use one linear map. A filtered acceleration and an unfiltered
+first-order current are not a matched pair, and the provider's correlated model
+does not yet offer one above the threshold.
+
+#### R56. A correlated model can cover only part of the ionic current
+
+**High · phase 10, (15), V41.** With several ionic states the correlated model
+holds a response of the ion while the outer electron is inside its outer radius
+and drops it afterwards, so switching the ionic term off loses it and keeping it
+counts it twice.
+
+#### R57. A probe derivative is directional
+
+**High · phase 10, P7, V41.** The provider returns the derivative along the
+probe's waveform. If a component of the change is $E_1-E_2$, the probe $(1,1)$
+measures zero and $(1,-1)$ of the same norm does not, so a result multiplied by
+the local field's magnitude can miss the feedback.
+
+#### R58. Define how an arbitrary comb slice becomes an existing envelope grid
+
+**Medium · §4.10, V32.** solprop's time grid needs an even length of at least
+four with bins in the order of the transform about the carrier. A slice may have
+one or five bins, and the arithmetic middle of six is half a bin from any of
+them.
+
+#### R59. Close the existing joule-returning paths on a relative plane
+
+**High · §5.4, V31.** `FieldPlane.energy()` and `spectral_energy()` return plain
+SI quantities, `transport` with no element builds its own report of energies and
+the remapping calls the plane's energy, so a relative result can leave with an
+energy that looks absolute; refusing every call would break the diagnostics.
+
+### Response to review — 2026-12-19
+
+By the drafting agent (Claude Fable 5.2), to R41–R59 above. Part I was revised in
+the same commit; section numbers are those of the revised text. The answers were
+also posted under the comments of the pull request.
+
+**What was checked before answering.** The five manufactured examples were
+recomputed with a short script and reproduce: the frozen sum zero at both
+frequencies with the element $\tilde d\,A(\Omega^{-2}-\omega^{-2})$ (R44); a
+transfer of 0.09983 for one step and for two half steps, with the flux conserved
+to rounding, against $1.2663\times10^{-5}$ exact (R45); zero for the dispersers
+$2\pi i\,10^n$, at most 0.00430 for absorbers and one at $\kappa=i\Delta$ (R46);
+an integral of $h$ against $2h$ from both the linear and the quadratic form, a
+factor of four in energy (R47); and bins 20 to 25 at rounding with half-bins of
+0.043 to 0.0015 after padding to $2T$ (R49). The units of R50 were checked
+against optmat's proposal, which gives the polarisability in C m²/V. The figures
+of R51 and R54 were read in optmat's proposal on ions. The statements about the
+code of R58 and R59 were read in solprop's tree: the time grid refuses an odd
+length or one below four and checks the order of the transform about the
+carrier; the two energy methods of the plane return joules; `transport` with no
+element reports the spatial energy of the state; and the remapping calls the
+plane's energy on both sides. The threshold phase of R52 was recomputed
+independently, $+0.1003$ rad against $-0.038$ rad for the singlet series. The
+statements about the provider's proposals (R48, R55, R56) were read in those
+proposals as they stood; nothing was run on the provider's engine.
+
+**R41. Taken.** This was an inconsistency of the last revision: Q6 placed the
+first qualified result near 400 nm, and Q9 with §4.12 excludes any case with an
+order between the bands, which helium at 400 nm is. §4.1 has the 400 nm row.
+§4.12 separates the atomic benchmark from the first target and defines the
+343 nm qualification case with the four things a `qualified` run needs. Two
+conditions are new: the error of the model is bounded by a named reference at
+the run's wavelength, pulse form and range of intensity, and the run reports the
+share of its source from atoms outside that range. P1, P5 and P7 name the
+provider's three parts, the paragraph after the phases states the dependencies,
+Q6 records the decision, and V19 notes that the measurement at 516 nm has its
+ninth harmonic in the interval. The numbers of the case are a proposal (Q19).
+
+**R42. Taken.** §4.6 says where the count is applied: once, where the rows of a
+plane become the $j$ of (4), as $6\bar j=2(j_0+2j_1)$, with the returned mean and
+the counted current both kept and the convention named. The six is an occupancy
+and is stated as distinct from the calibration that the SEP forbids. A provider
+that returns the current of all its electrons takes no factor, and a record that
+says neither is refused. The result is `si` at most (§4.12, §7.4). V43 has the
+review's three cases and the three population numbers.
+
+**R43. Taken.** The comparison of §4.6 is on the expected number of free
+electrons per atom, $\sum_ZZp_Z$ against the atom's, and the text says what the
+atom's number is for each kind of record. A stage that the atomic model cannot
+hold fails the comparison by name, and a record with no mapping to a charge
+makes it unavailable and blocks qualification. V21 has the two-stage case.
+
+**R44. Taken.** The first rule of §4.2 bounds the operator by a sum over the
+terms of (2), each the product of the largest multiplier, the largest filter and
+the largest departure of a density, with no cancellation between terms. The
+same bound sets the Taylor remainder. It is conservative, and the text says so.
+V26 has the cancelling case and compares the bound with a matrix assembled
+explicitly.
+
+**R45. Taken.** A second rule bounds the phase separation of the columns that
+the remainder couples, from $\Lambda$ and before the step, with a tolerance of
+its own, `split_phase_tolerance`. The text states that the repetition at half
+the step measures the first rule's remainder and cannot see this one. V27 tests
+complex column amplitudes against the exact two-mode propagator through and off
+the resonance and must fail with the control off. Which columns count as coupled
+is Q17.
+
+**R46. Taken.** The claim that the effect saturates is withdrawn. Three
+statements replace it: a bin out of reach of every excluded bin is untouched,
+which is exact; within reach the family, now with the phase-matched member for
+each pair, gives a sensitivity; and a sensitivity closes the term only where the
+excluded response has a stated range that the family covers, which is proposed
+for the lines of an ion and does not exist for the interval of a neutral. §4.12
+and §7.4 follow. No general bound is claimed. V26 has the two-bin model.
+
+**R47. Taken.** §4.4 has a fifth control: the relative delay of every emitting
+node is evaluated from the record at the ends and the middle of each interval,
+at no atomic cost, and the interval is divided until the advance of the phase is
+within the tolerance. V25 has the two rings and must fail with the common-delay
+control alone.
+
+**R48. Taken in part.** §4.8 states the requirement and its outcomes: one call
+supplies the driver's current, with a recorded bound on folded content and the
+response of its construction stated, and a harmonic observable band-limited before thinning, with its first
+order through the same filter and one statement of the valid samples inside
+which the gate closes for both bands. A preset that cannot is replayed, or uses
+the current path of §4.3 on a sufficient lattice, and `"shared"` is refused for
+it. P1 asks for it, and V37 has the folded tone with each band checked against a
+finer reference. The mechanism is the provider's and is not designed here, which
+is the part not taken; §4.8 records the two forms its proposal now offers.
+
+**R49. Taken.** The comb is fixed before any trace is discarded. One-way runs
+and replays compute $m$ from the complete record before the first atom. Shared
+projections are kept on the comb of `max_window_factor`, and $m$ is a power of
+two so that every coarser comb is an exact subset. A file with projections on
+too coarse a comb has those rows replayed and charged. V30 has the forced
+$m=2$, the restart and the review's trace.
+
+**R50. Taken.** The expression of §4.9 was wrong by $\varepsilon_0$. It is
+$N_\mathrm{at}\sum_Zp_Z[(\alpha_Z-\alpha_0)\star E]$ with the polarisability in
+C m²/V, the conversion $a_b=\alpha_b/2\varepsilon_0$ is stated once in §4.2, and
+the order is filter first, population second. V33 has the fully ionised probe
+and the neutral limit. The percentages quoted beside the plasma term did not use
+the faulty expression and stand.
+
+**R51. Taken.** §4.9 has a paragraph on alignment: the ion as made is one end of
+optmat's interval, the average lies inside it, and the other end is half a
+period later, so the two runs first proposed are a sensitivity. A run reports
+both ends as well. The driver takes a rate and an energy drain for each
+orientation and combines them separately (O3). Cohorts with their own alignment
+and survival are named as what a depleting second stage needs and are not built
+here (Q18). V33 has the two bursts.
+
+**R52. Taken.** The example names `recombination="acceleration"`, and the text
+says why the default would be refused. §5.2 gives the selector for a comparison
+table, in optmat's two strings, with a check for each charge state and each bin
+and a refusal that names them; `"tabulated"` never selects a comparison table.
+O5 records that the gate stands and that no gas has a recommended table at that
+proposal's second phase. V36 has the registry with comparison tables only.
+
+**R53. Taken.** V12 is two tests. The identity is asserted on a manufactured
+flat packet, with a sloped packet of known displacement as the control that a
+test of coincidence must fail, on argon's calculated table in the potential of
+[33], selected by name. The physical minima are reported beside one another as
+results of the model, each with its potential, shell, density and resolution.
+
+**R54. Taken.** V42 is split: the scaling at rounding on ideal inputs, and the
+shipped model against the deviation that optmat documents, over a range of
+fields, with a note that neither is V40.
+
+**R55. Taken.** P7 is a capability of each model and observable, checked before
+phase 10 uses it: the full and the first-order output through one linear map,
+with the driver-off test and the small-probe limit. A model that cannot supply
+the pair leaves V41 open for that model. §4.12 requires the measurement on the
+model, preset and observable of the run, and for the first target that is the
+correlated helium model on the 343 nm preset.
+
+**R56. Taken.** The binary switch is removed. Phase 10 states what the
+correlated model holds of the ion's response with one and with several ionic
+states, excludes it from the feedback claim wherever the ions respond in the
+band until the provider has stated and bounded the partition (P5), and names the
+delayed weak probe (V41).
+
+**R57. Taken.** The probe at an atom is a normalised copy of the local complex
+waveform of the harmonic field, given to the provider as an explicit reference,
+with the scale restored once; a response measured at one atom is used at another
+only where the waveforms agree to a tolerance. The product of the third step is
+restricted in the same way. V41 has the two probes of opposite relative phase.
+
+**R58. Taken.** §4.10 fixes the rule: the slice is extended with empty bins
+above its upper edge to the smallest even length of at least four, the carrier
+is the bin $N/2$ of the comb, the bins are permuted into the order of the
+transform, and the window is $mT$. The added bins are recorded as holding no
+data. V32 has slices of one, five and six bins through export and reload.
+
+**R59. Taken.** §5.4 makes the claim a field of the plane's identity, inherited
+by every derived plane and persisted. The two energy methods return a relative
+quantity for a relative plane, the photon readers refuse it, and the ledger of
+`transport` and the check of the remapping keep an internal balance in the
+plane's own units with every energy field of their reports typed by the claim.
+An SI plane is unchanged. V31 runs every path, with an SI plane as the control,
+and §9 records the change to the plane.
+
+**On the status.** The SEP stays a draft. The first target now depends on three
+conditional items of the provider's proposals, and the names and numbers that
+those proposals and optmat's supply are open until they are reconciled with this
+text (Q19, and the selectors of §5.2).
