@@ -1688,8 +1688,9 @@ class NativeSession:
 
     def _warn_mask(self, shares: np.ndarray, z: float) -> None:
         """Log the mask-share warning at the first plane above the bound level, once a
-        run, as the reference's workspace does; a share that is not finite raises
-        there (``warn_mask_share``), with or without a level, until it has warned."""
+        run, as the reference's workspace does; a share that is NaN or negative raises
+        there (``warn_mask_share``), with or without a level, until it has warned, and
+        the defined ``inf`` of nothing on the mask does not."""
         if self._mask_warned or self._backend is None:
             return
         level = self._backend._crystal_mask_warning  # pyright: ignore[reportPrivateUsage] - the run's own binding

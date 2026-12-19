@@ -724,7 +724,25 @@ def test_a_non_finite_mask_diagnostic_is_refused(bad):
     with pytest.raises(BackendError, match=refusal):
         mask_share_ratios(MaskShares(1.0, 0.0, bad, 2.0))
     with pytest.raises(BackendError, match=r"not finite at z = 0\.5 m"):
-        warn_mask_share(np.array([2.0, 0.0, bad, 0.3]), None, z=0.5)
+        warn_mask_share(np.array([2.0, 0.0, -bad, 0.3]), None, z=0.5)
+
+
+def test_an_infinite_mask_ratio_is_read_as_defined(caplog):
+    # With nothing on the mask, a nonzero part reads +inf (mask_share_ratios): a
+    # defined ratio of a finite state, which the warning compares with its level.
+    assert mask_share_ratios(MaskShares(1.0, 2.0, 0.0, 0.0)).tolist() == [
+        math.inf,
+        math.inf,
+        0.0,
+        0.0,
+    ]
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        assert not warn_mask_share(
+            np.array([math.inf, math.inf, 0.0, 0.0]), 1e-3, z=0.0
+        )
+        assert not warn_mask_share(np.array([0.0, 0.0, math.inf, 0.0]), None, z=0.0)
+        assert warn_mask_share(np.array([0.0, 0.0, math.inf, 0.0]), 1e-3, z=0.0)
+    assert len(_warning_records(caplog)) == 1
 
 
 def test_a_stated_level_is_forgotten_when_the_session_ends():

@@ -808,7 +808,9 @@ def warn_mask_share(
     Raises
     ------
     BackendError
-        If a share is not finite, as on a state that carries NaN or Inf.
+        If a share is NaN or negative, as on a state that carries NaN or Inf; a
+        share of ``+inf``, a nonzero part with nothing on the mask, is a defined
+        ratio and is compared with the level as it stands.
 
     Examples
     --------
@@ -818,9 +820,10 @@ def warn_mask_share(
     False
     """
     ratio = float(mask_shares[2])
-    if not np.all(np.isfinite(mask_shares)):
+    if np.any(np.isnan(mask_shares)) or np.any(mask_shares < 0.0):
         # A non-finite state would fail `ratio > level` silently: never a warning
-        # that cannot fire.
+        # that cannot fire. +inf is a defined ratio, a nonzero part over nothing on
+        # the mask (mask_share_ratios, which has refused non-finite parts already).
         msg = (
             f"the mask diagnostic is not finite at z = {z:.6g} m (mask_shares = "
             f"{np.asarray(mask_shares).tolist()}): the state carries NaN or Inf, so "

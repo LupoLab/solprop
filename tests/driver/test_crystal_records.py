@@ -78,7 +78,7 @@ from solprop.exceptions import (
     DriverError,
     OutputError,
 )
-from solprop.grid import EnvelopeGrid, FreeGrid, LineGrid, PlaneWaveGrid
+from solprop.grid import EnvelopeGrid, FieldGrid, FreeGrid, LineGrid, PlaneWaveGrid
 from solprop.monitor import BoundaryCheck
 from solprop.output import MemoryOutput, open_file, read_resume_state
 from solprop.output.hdf5 import HDF5Output
@@ -89,7 +89,7 @@ from solprop.output.metadata import (
 )
 from solprop.output.records import SavedPlane
 from solprop.output.snapshots import SnapshotController
-from solprop.pulses import GaussianPulse, SpatialPulse
+from solprop.pulses import DataPulse, GaussianPulse, SpatialPulse
 from solprop.stats import StatsSpec
 from solprop.stepper import PIController
 from solprop.stepper.schedule import FixedSchedule
@@ -1137,6 +1137,48 @@ def test_mask_warning_reaches_the_run(monkeypatch, caplog):
         assert len(warned) == (0 if level is None else 1)
     assert np.array_equal(shares[1e-12], shares[None])
     assert shares[None][0] < 1e-12 < shares[None][-1]
+
+
+@pytest.mark.parametrize("backend", ["numpy_ref", "native"])
+@pytest.mark.parametrize(
+    ("level", "names"),
+    [(None, ("energy", "mask_shares")), (1e-3, ("energy",)), (None, ("energy",))],
+    ids=["statistic", "warning", "neither"],
+)
+def test_nothing_on_the_mask_reads_inf_and_the_run_completes(backend, level, names):
+    # A single-bin launch on a periodic field grid: its quadratic products land at DC
+    # and at twice its bin, both outside the active band, so nothing reaches the
+    # mask and the parts below and above it are nonzero. The catalogue defines those
+    # ratios as inf over zero on the mask; neither the statistic nor the warning (whose
+    # in-band off-mask ratio stays 0) refuses a finite state for them.
+    grid = FieldGrid.from_limits(
+        LENGTH, WAVELENGTH, (5e-7, 2e-6), 1e-13, collar_fraction=0
+    )
+    bin_ = grid.n_t // 4
+    pulse = DataPulse(
+        omega=grid.omega[bin_] + np.linspace(-0.49, 0.49, 5) * grid.omega[1],
+        spectrum=np.ones(5, complex),
+        energy=1.0,
+    )
+    simulation = Simulation.from_crystal(
+        grid,
+        PlaneWaveGrid(),
+        MEDIUM,
+        ORIENTATION,
+        CrystalLaunch.ordinary(pulse),
+        thresholds=TEST_THRESHOLDS,
+        launch_budget=BUDGET,
+        mask_warning=level,
+        settings=_settings(backend=backend, stats=StatsSpec(names=names)),
+        absorber=False,
+        boundary_check=None,
+    )
+    output = simulation.run(progress="none")
+    assert np.allclose(output["stats/energy"], 1.0, rtol=1e-12, atol=0.0)
+    if "mask_shares" in names:
+        assert (
+            output["stats/mask_shares"].tolist() == [[math.inf, math.inf, 0.0, 0.0]] * 2
+        )
 
 
 # --- an envelope run's record: the carrier and the synthesis recipe -----------------
