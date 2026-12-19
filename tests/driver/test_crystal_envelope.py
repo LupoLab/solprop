@@ -531,7 +531,11 @@ def test_a_scaled_collar_of_the_requested_grid_is_rebuilt_at_its_own_length():
     assert used is not None
     expected = absorber(simulation.grid, boundary_length=2.0 * collar.reference_length)
     np.testing.assert_allclose(used.spectral_rate, expected.spectral_rate, rtol=1e-14)
-    assert not np.allclose(half.spectral_rate, expected.spectral_rate, rtol=1e-3)
+    # Relative alone (atol=0): the requested grid's half collar, copied by index,
+    # differs from the rebuilt one by far more than 0.1 % on its collar bins.
+    assert not np.allclose(
+        half.spectral_rate, expected.spectral_rate, rtol=1e-3, atol=0.0
+    )
 
 
 def test_an_absorber_is_kept_as_it_is_when_the_carrier_does_not_move():
