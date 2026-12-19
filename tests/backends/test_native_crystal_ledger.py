@@ -693,3 +693,32 @@ def test_the_account_is_not_kept_unasked():
     assert found[()] == (0, 0)
     assert found[ACCOUNT][0] == PART_BYTES
     assert found[ACCOUNT][1] > 0
+
+
+@pytest.mark.parametrize(
+    ("prepared", "ran"), [((), ACCOUNT), (ACCOUNT, ())], ids=["added", "removed"]
+)
+def test_the_account_follows_the_run_s_request_not_the_preparation_s(
+    prepared: tuple[str, ...], ran: tuple[str, ...]
+):
+    """A prepared backend runs a request whose statistics differ from the one it was
+    prepared with (``RunRequest.for_run``, as ``run_problem`` overrides them): the
+    account is kept for the run that asks for ``absorbed_energy`` and for no other,
+    on both backends alike, and the two accounts agree."""
+    built = _built("line temporal in-stage")
+    found: dict[str, tuple[bool, list[np.ndarray]]] = {}
+    for backend_class in (NumpyRefBackend, NativeBackend):
+        backend = parity_ladder._backend(backend_class, built, _asked(built, prepared))  # pyright: ignore[reportPrivateUsage]
+        try:
+            result = run(backend, built.problem, _asked(built, ran))
+            kept = "absorbed_energy" in backend.metadata()
+        finally:
+            backend.close()
+        found[backend_class.__name__] = (kept, _accounts(result) if ran else [])
+    (reference_kept, reference), (native_kept, accounts) = found.values()
+    assert reference_kept == native_kept == bool(ran)
+    assert len(accounts) == len(reference)
+    if ran:
+        assert np.any(reference[-1] != 0.0)
+    for ours, theirs in zip(accounts, reference, strict=True):
+        np.testing.assert_allclose(ours, theirs, rtol=1e-10, atol=0.0)

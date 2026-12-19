@@ -280,11 +280,7 @@ class NumpyWorkspace:
         # the step that crossed it, m, and that step's length, while it is the state.
         self._interpolated: tuple[_State, float, float] | None = None
         self._energy_weights: Float[np.ndarray, " n_omega"] | None = None
-        if tables is not None and "absorbed_energy" in request.observation.stats.names:
-            self._ledger = AbsorbedLedger()
-            self._energy_weights = energy_weights(
-                problem.grids.n_omega, problem.grids.dt, kind="field"
-            )
+        self.keep_account(request)
         geometry = problem.transform.geometry
         # A transverse index profile's planes and remainder (SEP 57), or None.
         self.index_planes = (
@@ -865,6 +861,35 @@ class NumpyWorkspace:
                 before.temporal + 0.5 * offset * (before.start_powers[1] + powers[1]),
             ]
         )
+
+    def keep_account(self, request: RunRequest) -> None:
+        """Keep the absorbed-energy account for a run of `request`, or none.
+
+        The account (SEP 8 section 6.6) is kept on the crystal route for a run whose
+        statistics hold ``absorbed_energy`` and for no other, as the native start
+        binds it. A run's session calls this with its own request before it restores
+        or loads a state, since a prepared backend runs requests whose statistics
+        differ from the one it was prepared with (``RunRequest.for_run``). The account
+        starts afresh: anything restored or pending from an earlier run is dropped.
+
+        Parameters
+        ----------
+        request : solprop.translate.run_request.RunRequest
+            The run's request.
+        """
+        kept = (
+            self._crystal is not None
+            and "absorbed_energy" in request.observation.stats.names
+        )
+        grids = self._problem.grids
+        self._ledger = AbsorbedLedger() if kept else None
+        self._energy_weights = (
+            energy_weights(grids.n_omega, grids.dt, kind="field") if kept else None
+        )
+        self._restored = None
+        self._pending = None
+        self._step_start = None
+        self._interpolated = None
 
     def restore_absorbed_ledger(self, record: Mapping[str, object]) -> None:
         """Hand a resumed run the absorbed-energy account of the run it continues.

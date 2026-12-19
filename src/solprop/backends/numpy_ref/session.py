@@ -573,6 +573,9 @@ class HostSession:
         self._observed_z = math.nan
         self._method = backend.method(self)
         self._march = self._method.march
+        # The account this run keeps, from its own request: the backend's may have
+        # been prepared for other statistics.
+        self._workspace.keep_account(request)
         if start.ledgers is not None and "absorbed_energy" in start.ledgers:
             # Handed in first: the load of a resumed start continues it.
             self._workspace.restore_absorbed_ledger(
