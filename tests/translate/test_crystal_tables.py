@@ -206,15 +206,24 @@ def test_crystal_tables_product_box_follows_the_threshold():
     assert np.array_equal(hand_tables("plane_wave").product_box, [True])
 
 
-def test_crystal_tables_refuse_a_box_holding_a_folded_product():
+@pytest.mark.parametrize(
+    ("space", "inside", "by_margin"),
+    [
+        (LineGrid(300e-6, 12), 7, 9),
+        (FreeGrid(300e-6, 16, 300e-6, 12), 77, 99),
+        (FreeGrid(300e-6, 12, 300e-6, 16), 77, 99),
+    ],
+    ids=["line", "cartesian_y", "cartesian_x"],
+)
+def test_crystal_tables_refuse_a_box_holding_a_folded_product(space, inside, by_margin):
     """SEP 8 6.7: the tables check the box's strict two-thirds limit as well.
 
-    On a 12-column line at f = 2/3 the margin alone reaches stored index 4, whose
-    product at 8 is stored at -4: the translation's box leaves out +-4 (7 columns)
-    and the tables hold it; the box of the margin alone (9 columns, +-4 in it) is
-    refused.
+    On a 12-sample axis at f = 2/3 the margin alone reaches stored index 4, whose
+    product at 8 is stored at -4: the translation's box leaves out +-4 (7 of 12) and
+    the tables hold it; the box of the margin alone (+-4 in it, 9 of 12) is refused.
+    The 12-sample axis is x on the line, and y or x on the Cartesian grid, whose
+    16-sample axis keeps |j| <= 5 (11 of 16) either way.
     """
-    space = LineGrid(300e-6, 12)
     margin = 2.0 / 3.0
     thresholds = dataclasses.replace(THRESHOLDS, product_margin=margin)
     q = np.column_stack(crystal_columns(space))
@@ -229,15 +238,17 @@ def test_crystal_tables_refuse_a_box_holding_a_folded_product():
         "transverse_rate": hold(np.zeros(n_modes)),
     }
     box = product_box(space, margin)
-    assert np.count_nonzero(box) == 7
-    assert not box[4]
-    assert not box[-4]
+    assert np.count_nonzero(box) == inside
     tables = dataclasses.replace(base, product_box=box, **rows)
     assert np.array_equal(tables.product_box, box)
-    by_margin = hold(np.abs(q[:, 0]) <= margin * np.max(np.abs(q[:, 0])))
-    assert np.count_nonzero(by_margin) == 9
-    with pytest.raises(TranslationError, match="disagrees in 2 of 12 columns"):
-        dataclasses.replace(base, product_box=by_margin, **rows)
+    magnitude = np.abs(q)
+    margin_only = hold(np.all(magnitude <= margin * np.max(magnitude, axis=0), axis=1))
+    assert np.count_nonzero(margin_only) == by_margin
+    disagree = by_margin - inside
+    with pytest.raises(
+        TranslationError, match=f"disagrees in {disagree} of {n_modes} columns"
+    ):
+        dataclasses.replace(base, product_box=margin_only, **rows)
 
 
 def test_crystal_tables_validation_holds_no_copy_of_the_field_map():

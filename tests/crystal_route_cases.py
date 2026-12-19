@@ -17,7 +17,8 @@ import numpy as np
 from solprop._ownership import hold
 from solprop.constants import C
 from solprop.crystal import GAUGE_RULE, CrystalFrame, CrystalThresholds
-from solprop.grid import FieldGrid, FreeGrid, LineGrid
+from solprop.grid import FieldGrid, FreeGrid, LineGrid, PlaneWaveGrid
+from solprop.translate.crystal import product_box
 from solprop.translate.crystal_tables import CrystalTables, plane_wave_transform
 from solprop.translate.free import free_transform
 from solprop.translate.modal import Transform
@@ -54,12 +55,39 @@ TIME_GRID = FieldGrid.from_limits(LENGTH, 800e-9, (400e-9, 2e-6), 200e-15)
 """A field grid whose oversampling pad scale the plane-wave transform folds in."""
 
 
+def crystal_space(kind: CrystalKind) -> PlaneWaveGrid | FreeGrid:
+    """The transverse grid of each kind: the plane wave, a 16-sample line, 16 x 8."""
+    if kind == "plane_wave":
+        return PlaneWaveGrid()
+    return LineGrid(300e-6, 16) if kind == "line" else FreeGrid(300e-6, 16, 300e-6, 8)
+
+
 def crystal_transform(kind: CrystalKind) -> Transform:
     """The transform of each kind: one node, a 16-sample line, a 16 x 8 plane."""
-    if kind == "plane_wave":
+    space = crystal_space(kind)
+    if isinstance(space, PlaneWaveGrid):
         return plane_wave_transform(TIME_GRID, z_max=LENGTH, margin=0.05)
-    space = LineGrid(300e-6, 16) if kind == "line" else FreeGrid(300e-6, 16, 300e-6, 8)
     return free_transform(space, n_pol=2, z_max=LENGTH)
+
+
+def box_of_columns(q: np.ndarray, margin: float) -> np.ndarray:
+    """The product box of columns solved at `q`, ``(n, 2)``, as the tables check it.
+
+    Per axis ``|q| <= margin max|q|`` and ``3 |j| < N``, ``N`` the axis's count of
+    distinct values and ``|j| = |q| (N // 2) / max|q|`` its integer DFT index (SEP 8
+    6.7): the rule of :func:`solprop.translate.crystal.product_box`, from the columns
+    alone.
+    """
+    magnitude = np.abs(q)
+    box = np.ones(q.shape[0], dtype=bool)
+    for axis in (0, 1):
+        largest = float(np.max(magnitude[:, axis]))
+        box &= magnitude[:, axis] <= margin * largest
+        if largest > 0.0:
+            count = np.unique(q[:, axis]).size
+            index = np.rint(magnitude[:, axis] * ((count // 2) / largest))
+            box &= 3 * index < count
+    return box
 
 
 def column_q(transform: Transform) -> np.ndarray:
@@ -83,10 +111,7 @@ def hand_tables(kind: CrystalKind, **changes: object) -> CrystalTables:
     field_map *= admitted[:, np.newaxis, np.newaxis, :]
     thresholds = changes.get("thresholds", THRESHOLDS)
     assert isinstance(thresholds, CrystalThresholds)
-    margin = thresholds.product_margin
-    box = np.ones(n_modes, dtype=bool)
-    for axis in (0, 1):
-        box &= np.abs(q[:, axis]) <= margin * np.max(np.abs(q[:, axis]))
+    box = product_box(crystal_space(kind), thresholds.product_margin)
     weight = (
         np.ones(1)
         if transform.geometry is None

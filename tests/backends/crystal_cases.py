@@ -62,6 +62,7 @@ from typing import Literal
 import numpy as np
 
 from builders import uniaxial_medium
+from crystal_route_cases import box_of_columns
 from solprop._ownership import hold
 from solprop.boundaries import Absorber, SpatialAbsorber
 from solprop.boundaries import absorber as build_absorber
@@ -116,11 +117,10 @@ it sets."""
 def kerr_tables(tables: CrystalTables, chi3: float, **changes: object) -> CrystalTables:
     """`tables` with a Kerr coefficient, under KERR_TEST_THRESHOLDS and their box.
 
-    The box is recomputed from the columns, ``|q| <= 0.45 max|q|`` per axis, as the
-    tables check it; any other field may be replaced by `changes`.
+    The box is recomputed from the columns at the margin 0.45, by the product box's
+    rule, as the tables check it; any other field may be replaced by `changes`.
     """
-    q = np.abs(np.asarray(tables.q))
-    box = np.all(q <= KERR_TEST_THRESHOLDS.product_margin * np.max(q, axis=0), axis=1)
+    box = box_of_columns(np.asarray(tables.q), KERR_TEST_THRESHOLDS.product_margin)
     return dataclasses.replace(
         tables,
         chi3=chi3,

@@ -176,11 +176,11 @@ def product_box(
     6.7). Two columns within ``|j| <= J`` make a quadratic product at up to ``2 J``,
     which the axis's period stores at ``2 J - N``: outside the box exactly when
     ``N - 2 J > J``. The margin alone, compared in floating point and including its
-    edge, can admit ``3 |j| = N`` at ``f = 2/3`` (on 12 columns, ``|j| = 4``, whose
-    product at 8 is stored at -4), so the integer condition keeps the two-thirds
-    limit strict. Below the limit it changes nothing. The box is where the launch may
-    put light; it is not part of the sample mask. The plane wave's one column is in
-    its box.
+    edge, can admit ``3 |j| = N`` at ``f = 2.0 / 3.0`` (on 12 columns, ``|j| = 4``,
+    whose product at 8 is stored at -4), so the integer condition keeps the
+    two-thirds limit strict. It binds only at margins within rounding of 2/3;
+    elsewhere the margin alone decides. The box is where the launch may put light;
+    it is not part of the sample mask. The plane wave's one column is in its box.
 
     Parameters
     ----------

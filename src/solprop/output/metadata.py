@@ -542,8 +542,9 @@ _CRYSTAL_ENTRIES: dict[str, tuple[str, str]] = {
     ),
     "product_box": (
         "1",
-        "whether each column lies in the box |q| <= product_margin max|q| per axis, "
-        "within which the launch may put light, shape (n_columns,)",
+        "whether each column lies in the box |q| <= product_margin max|q| and "
+        "3|j| < N per axis, j the column's integer DFT index and N the axis's "
+        "sample count, within which the launch may put light, shape (n_columns,)",
     ),
     "active": (
         "index",

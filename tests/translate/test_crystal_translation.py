@@ -39,6 +39,7 @@ from builders import (
     scaled_berreman,
     uniaxial_medium,
 )
+from crystal_route_cases import box_of_columns
 from runtime_types import unchecked
 from solprop.constants import EPS0, C
 from solprop.crystal import (
@@ -576,6 +577,23 @@ def test_product_box_keeps_the_folded_edge_product_outside_it():
         assert int(np.max(steps[box])) == largest, n
         assert np.array_equal(box, steps <= largest), n
         assert bool(box[4]) == (n > 12), n
+
+
+def test_product_box_on_a_cartesian_grid_holds_each_axis_to_the_strict_limit():
+    # SEP 8 section 6.7: the rule holds per axis, so on a 16 x 12 grid at f = 2/3 the
+    # 12-sample y axis keeps |j_y| <= 3 (its 4 folds to -4) and the 16-sample x axis
+    # |j_x| <= 5; the transposed grid swaps them. The rule rebuilt from the columns
+    # alone, as the tables check it, gives the same box.
+    two_thirds = 2.0 / 3.0
+    for n_x, n_y, keep_x, keep_y in ((16, 12, 5, 3), (12, 16, 3, 5)):
+        space = FreeGrid(300e-6, n_x, 300e-6, n_y)
+        box = crystal.product_box(space, two_thirds).reshape(n_y, n_x)
+        steps_x = np.abs(np.rint(np.fft.fftfreq(n_x) * n_x))
+        steps_y = np.abs(np.rint(np.fft.fftfreq(n_y) * n_y))
+        expected = (steps_y[:, None] <= keep_y) & (steps_x[None, :] <= keep_x)
+        assert np.array_equal(box, expected), (n_x, n_y)
+        q = np.column_stack(crystal.crystal_columns(space))
+        assert np.array_equal(box.ravel(), box_of_columns(q, two_thirds))
 
 
 @pytest.mark.parametrize("n", [1, 2, 3, 5, 6, 8, 9, 11, 12, 16, 24, 27, 30, 48])
