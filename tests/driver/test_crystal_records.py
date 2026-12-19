@@ -88,6 +88,7 @@ from solprop.output.metadata import (
     _ENVELOPE_CRYSTAL_DESCRIPTIONS,
 )
 from solprop.output.records import SavedPlane
+from solprop.output.snapshots import SnapshotController
 from solprop.pulses import GaussianPulse, SpatialPulse
 from solprop.stats import StatsSpec
 from solprop.stepper import PIController
@@ -609,14 +610,15 @@ def test_crystal_resume_continues_the_account_adaptively(tmp_path):
 
 @pytest.mark.medium
 @pytest.mark.parametrize("backend", ["numpy_ref", "native"])
-@pytest.mark.parametrize("n_save", [2, 3], ids=["entrance", "saved_plane"])
+@pytest.mark.parametrize("fallback", ["entrance", "saved_plane", "running_checkpoint"])
 def test_crystal_resume_after_an_abandoned_step_charges_each_step_once(
-    backend, n_save, tmp_path, monkeypatch
+    backend, fallback, tmp_path, monkeypatch
 ):
     # A low-storage step abandoned in flight leaves no terminal checkpoint: the file
     # falls back to its last saved plane, the entrance (two planes) or the middle
-    # (three), while the backend's account has run on through six committed steps.
-    # The failure's record carries the account the file held at that plane, so the
+    # (three), or to a running checkpoint after the first step (a snapshot asked for
+    # before it), while the backend's account has run on through six committed steps.
+    # The failure's record carries the account the file held with that state, so the
     # resumed run charges those steps once: the account, like the field, is the
     # unbroken run's to rounding. Charged twice, the entrance case reads about
     # double. Medium: three runs of 8 fixed steps (about a second).
@@ -625,6 +627,8 @@ def test_crystal_resume_after_an_abandoned_step_charges_each_step_once(
         _abandon_natively,
     )
     from solprop.stepper import LowStorageRungeKutta  # noqa: PLC0415
+
+    n_save = 3 if fallback == "saved_plane" else 2
 
     def build():
         return _crystal(
@@ -635,6 +639,10 @@ def test_crystal_resume_after_an_abandoned_step_charges_each_step_once(
 
     whole, part = tmp_path / "whole.h5", tmp_path / "part.h5"
     _quietly(build(), whole, progress="none")
+    snapshots = None
+    if fallback == "running_checkpoint":
+        snapshots = SnapshotController(tmp_path / "snapshots")
+        snapshots.request()
     with monkeypatch.context() as patch:
         # The seventh step fails after its first stage, six steps committed.
         if backend == "numpy_ref":
@@ -642,14 +650,24 @@ def test_crystal_resume_after_an_abandoned_step_charges_each_step_once(
         else:
             _abandon_natively(patch, after=6)
         with pytest.raises(RuntimeError) as caught:
-            _quietly(build(), part, progress="none")
+            _quietly(build(), part, progress="none", snapshots=snapshots)
     assert "abandoned in flight" in " ".join(caught.value.__notes__)
-    restart = 0.0 if n_save == 2 else LENGTH / 2
+    restart = {
+        "entrance": 0.0,
+        "saved_plane": LENGTH / 2,
+        "running_checkpoint": LENGTH / 8,
+    }[fallback]
     with open_file(part) as handler:
         assert handler.outcome is not None and handler.outcome.z == restart
         account = cast("dict[str, Any]", handler.outcome.execution["absorbed_energy"])
-    held = _read(part, "stats/absorbed_energy")[-1]
-    assert [account["node_collar"], account["temporal"]] == held.tolist()
+        checkpoint = handler.terminal_checkpoint
+    if fallback == "running_checkpoint":
+        assert checkpoint is not None and checkpoint.plane.z == restart
+        # The checkpoint keeps no statistics row; the resume below checks its account.
+        assert 0.0 < account["temporal"] < _read(whole, "stats/absorbed_energy")[-1, 1]
+    else:
+        held = _read(part, "stats/absorbed_energy")[-1]
+        assert [account["node_collar"], account["temporal"]] == held.tolist()
     _quietly(build(), part, progress="none", resume=True)
     expected = _read(whole, "stats/absorbed_energy")
     assert expected[-1, 1] > 0.0

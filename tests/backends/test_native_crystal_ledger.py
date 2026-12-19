@@ -696,7 +696,12 @@ def test_the_account_is_not_kept_unasked():
 
 
 @pytest.mark.parametrize(
-    ("prepared", "ran"), [((), ACCOUNT), (ACCOUNT, ())], ids=["added", "removed"]
+    ("prepared", "ran"),
+    [
+        # Medium: two short runs, with the account (about a second).
+        pytest.param((), ACCOUNT, id="added", marks=pytest.mark.medium),
+        pytest.param(ACCOUNT, (), id="removed"),
+    ],
 )
 def test_the_account_follows_the_run_s_request_not_the_preparation_s(
     prepared: tuple[str, ...], ran: tuple[str, ...]
