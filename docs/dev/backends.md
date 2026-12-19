@@ -2706,7 +2706,7 @@ anything, from the grid's counts and the settings' execution options
 `plan_node_chunk` makes: 2048 of the 4096 nodes of a 64 × 64 grid at `n_to` = 4096 under
 the default budget); where the budget cannot hold one node it counts one, and the
 backend refuses the run. The driver passes `propagators` as the native backend resolves
-the mode (`driver.routes.crystal._native_flows`): 1 under `"tabulate"`, and under
+the mode (`driver.routes.crystal_memory._native_flows`): 1 under `"tabulate"`, and under
 `"auto"` on a host build, 0 otherwise. An integrator of `None` counts the least march
 the backend runs, the low-storage one with no table, so that a caller that does not know
 the integrator never over-counts: 401 B per sample on `numpy_ref` and 515 B and the node
@@ -2735,8 +2735,8 @@ which stays the figure of the run's arrays; `with_output` is `bound` and that ro
 Construction, and the re-check of settings assigned later and before translation, do not
 know the output and compare the bound alone, for every kind of simulation: they count
 no output row. The start of the run is the only place a run is refused for its output:
-`driver.routes.crystal._check_output_memory`, which `Simulation._execute` calls before
-the backend is selected or built, counts the output it is given against the limit
+`driver.routes.crystal_memory._check_output_memory`, which `Simulation._execute` calls
+before the backend is selected or built, counts the output it is given against the limit
 construction read, for the saved planes the run has left (on a resume, those after the
 file's next plane): a `MemoryOutput` holds every kept plane in its field block to the
 end of the run, `32 k` B per sample for `k` kept planes; one that does not take exported

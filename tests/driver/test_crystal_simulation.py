@@ -72,6 +72,7 @@ from solprop.driver._scan_model import ScanPoint
 from solprop.driver.defaults import default_step
 from solprop.driver.executors import pool
 from solprop.driver.routes import crystal as crystal_route
+from solprop.driver.routes import crystal_memory as memory_route
 from solprop.driver.routes.crystal import (
     CrystalSpec,
     cone_report,
@@ -2518,9 +2519,9 @@ def _checked(n_columns: int):
 def limit(monkeypatch) -> list[int]:
     """Set the limit the route reads, in bytes; the true one until a value is given."""
     given: list[int] = []
-    true = crystal_route._memory_limit  # pyright: ignore[reportPrivateUsage]
+    true = memory_route._memory_limit  # pyright: ignore[reportPrivateUsage]
     monkeypatch.setattr(
-        crystal_route, "_memory_limit", lambda: given[-1] if given else true()
+        memory_route, "_memory_limit", lambda: given[-1] if given else true()
     )
     return given
 
@@ -2820,14 +2821,14 @@ def test_the_run_refuses_an_in_memory_output_and_admits_a_file(
 def _count_holds(monkeypatch) -> list[int]:
     """Record the planes of field the run stage counts for each run's output."""
     counted: list[int] = []
-    hold = crystal_route._run_hold  # pyright: ignore[reportPrivateUsage]
+    hold = memory_route._run_hold  # pyright: ignore[reportPrivateUsage]
 
     def counting(*arguments, **keywords):
         held = hold(*arguments, **keywords)
         counted.append(held.planes)
         return held
 
-    monkeypatch.setattr(crystal_route, "_run_hold", counting)
+    monkeypatch.setattr(memory_route, "_run_hold", counting)
     return counted
 
 
@@ -2880,7 +2881,7 @@ def test_the_node_rows_follow_the_settings_node_budget(backend, nodes):
         backend=backend,
         node_budget=nodes * crystal_node_bytes(GRID.n_to),
     )
-    memory = crystal_route._construction_memory(  # pyright: ignore[reportPrivateUsage]
+    memory = memory_route._construction_memory(  # pyright: ignore[reportPrivateUsage]
         LINE, GRID, simulation.settings
     )
     plan = plan_node_chunk(
@@ -3021,7 +3022,7 @@ def test_a_resumed_run_counts_the_planes_it_has_left(monkeypatch, limit, tmp_pat
     # is admitted at a limit equal to the bound.
     counted = _count_holds(monkeypatch)
     settings = _settings(n_save=3, fields="planes", field_planes=(1,))
-    memory = crystal_route._construction_memory(  # pyright: ignore[reportPrivateUsage]
+    memory = memory_route._construction_memory(  # pyright: ignore[reportPrivateUsage]
         PlaneWaveGrid(), GRID, _simulation(settings=settings).settings
     )
     path = tmp_path / "stopped.h5"

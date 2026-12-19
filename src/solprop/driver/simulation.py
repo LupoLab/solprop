@@ -92,6 +92,7 @@ from solprop.driver.resume import (
     _validate_resume,
 )
 from solprop.driver.routes import crystal as crystal_route
+from solprop.driver.routes import crystal_memory as crystal_memory_route
 from solprop.driver.routes.general import (
     GAS_KEYWORD_DEFAULTS,
     _from_general,
@@ -2115,7 +2116,7 @@ class Simulation(Displayed):
             if self.crystal is not None:
                 # The memory check's run stage: the output is known here, before
                 # any backend is selected or built.
-                crystal_route._check_output_memory(
+                crystal_memory_route._check_output_memory(
                     self, handler, request, retention, next_plane
                 )
             backend: Backend | None = None

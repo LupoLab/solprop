@@ -956,7 +956,8 @@ def test_a_hip_build_s_refusal_names_numpy_ref_for_an_unnamed_backend(monkeypatc
     runs."""
     _as_hip_build(monkeypatch)
     monkeypatch.setattr(
-        "solprop.driver.routes.crystal._device_build", lambda name: name == "native"
+        "solprop.driver.routes.crystal_memory._device_build",
+        lambda name: name == "native",
     )
     simulation = _unnamed(_case(LINE))
     assert not simulation.settings.backend_named

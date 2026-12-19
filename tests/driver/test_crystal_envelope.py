@@ -60,6 +60,7 @@ from solprop.driver import settings as driver_settings
 from solprop.driver.crystal_record import crystal_record
 from solprop.driver.metadata import metadata_for
 from solprop.driver.routes import crystal as crystal_route
+from solprop.driver.routes import crystal_memory as memory_route
 from solprop.exceptions import DriverError, GridError, OutputError
 from solprop.grid import (
     EnvelopeGrid,
@@ -706,7 +707,7 @@ def test_memory_check_counts_the_envelope_buffers(monkeypatch):
             kind="envelope",
         ).bound
     )
-    monkeypatch.setattr(crystal_route, "_memory_limit", lambda: expected - 1)
+    monkeypatch.setattr(memory_route, "_memory_limit", lambda: expected - 1)
     with pytest.raises(DriverError, match=rf"\({expected} B\)") as refused:
         _envelope()
     text = str(refused.value)
@@ -714,7 +715,7 @@ def test_memory_check_counts_the_envelope_buffers(monkeypatch):
     assert "a smaller ffac, as far as the temporal rules admit" in text
     assert "the rest by the backend's march and the run's record." in text
     assert "on the envelope grid the pass's node buffers and the carrier" in text
-    monkeypatch.setattr(crystal_route, "_memory_limit", lambda: expected)
+    monkeypatch.setattr(memory_route, "_memory_limit", lambda: expected)
     simulation = _envelope()
     spec = simulation.crystal
     assert spec is not None and spec.memory_limit == expected
@@ -745,9 +746,9 @@ def test_field_grid_construction_unchanged(monkeypatch):
         n_t=FIELD.n_t,
         n_to=FIELD.n_to,
     ).bound
-    monkeypatch.setattr(crystal_route, "_memory_limit", lambda: rows)
+    monkeypatch.setattr(memory_route, "_memory_limit", lambda: rows)
     assert _envelope(grid=FIELD).crystal is not None
-    monkeypatch.setattr(crystal_route, "_memory_limit", lambda: rows - 1)
+    monkeypatch.setattr(memory_route, "_memory_limit", lambda: rows - 1)
     with pytest.raises(DriverError, match=rf"\({rows} B\)") as refused:
         _envelope(grid=FIELD)
     assert str(refused.value).endswith(

@@ -55,7 +55,7 @@ from solprop.backends.session import ExecutionOptions
 from solprop.boundaries import absorber
 from solprop.crystal import crystal_memory
 from solprop.driver import Simulation, SimulationSettings
-from solprop.driver.routes import crystal as crystal_route
+from solprop.driver.routes import crystal_memory as memory_route
 from solprop.exceptions import BackendError, CrystalError, DriverError
 from solprop.grid import EnvelopeGrid, FieldGrid, PlaneWaveGrid
 from solprop.monitor import BoundaryWarning
@@ -725,7 +725,7 @@ def test_the_check_s_bound_is_under_what_a_run_holds(kind, scheme, integrator):
     simulation = _driver_run(kind, scheme, integrator)
     spec = simulation.crystal
     assert spec is not None
-    memory = crystal_route._construction_memory(  # pyright: ignore[reportPrivateUsage]
+    memory = memory_route._construction_memory(  # pyright: ignore[reportPrivateUsage]
         spec.space, simulation.grid, simulation.settings
     )
     samples = memory.samples
@@ -736,7 +736,7 @@ def test_the_check_s_bound_is_under_what_a_run_holds(kind, scheme, integrator):
     # the first to the end, beside the march: the bound and those planes are under
     # the peak too. (A file holds its plane while it is written, between steps, when
     # this backend's registers need not be held: not asserted for a file.)
-    kept = crystal_route._construction_memory(  # pyright: ignore[reportPrivateUsage]
+    kept = memory_route._construction_memory(  # pyright: ignore[reportPrivateUsage]
         spec.space,
         simulation.grid,
         simulation.settings,
@@ -840,7 +840,7 @@ def test_the_check_refuses_by_the_backend_s_own_bound(monkeypatch):
         "native": _check_settings("native", RungeKutta()),
     }
     bounds = {
-        name: crystal_route._held_memory(space, grid, given)  # pyright: ignore[reportPrivateUsage]
+        name: memory_route._held_memory(space, grid, given)  # pyright: ignore[reportPrivateUsage]
         for name, given in settings.items()
     }
     node = 3 * ((grid.n_to // 2 + 1) * 16 + 8 * grid.n_to) + 32 * grid.n_t
@@ -852,8 +852,8 @@ def test_the_check_refuses_by_the_backend_s_own_bound(monkeypatch):
     }
 
     def check(name: str, limit: int) -> tuple[int | None, str]:
-        monkeypatch.setattr(crystal_route, "_memory_limit", lambda: limit)
-        return crystal_route._check_memory(space, grid, settings=settings[name])  # pyright: ignore[reportPrivateUsage]
+        monkeypatch.setattr(memory_route, "_memory_limit", lambda: limit)
+        return memory_route._check_memory(space, grid, settings=settings[name])  # pyright: ignore[reportPrivateUsage]
 
     between = bounds["numpy_ref"]
     assert check("numpy_ref", between) == (between, "")
@@ -900,10 +900,10 @@ def test_native_s_bound_counts_the_mask_the_record_and_every_node_of_the_chunk(
     without = 849 * samples + node
     bound = 867 * samples + 64 * node
     settings = _check_settings("native", RungeKutta())
-    assert crystal_route._held_memory(space, grid, settings) == bound  # pyright: ignore[reportPrivateUsage]
-    monkeypatch.setattr(crystal_route, "_memory_limit", lambda: without)
+    assert memory_route._held_memory(space, grid, settings) == bound  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setattr(memory_route, "_memory_limit", lambda: without)
     with pytest.raises(DriverError) as refused:
-        crystal_route._check_memory(space, grid, settings=settings)  # pyright: ignore[reportPrivateUsage]
+        memory_route._check_memory(space, grid, settings=settings)  # pyright: ignore[reportPrivateUsage]
     text = str(refused.value)
     assert text.startswith(
         f"the crystal run on backend='native' would hold at least 8.83 MiB ({bound} B)"
@@ -926,14 +926,14 @@ def test_the_check_names_a_backend_left_at_auto_and_the_reference_s_bound(monkey
     auto = _check_settings("auto", RungeKutta())
     assert auto.backend == "native"
     assert not auto.backend_named
-    native = crystal_route._held_memory(space, grid, auto)  # pyright: ignore[reportPrivateUsage]
-    assert native == crystal_route._held_memory(  # pyright: ignore[reportPrivateUsage]
+    native = memory_route._held_memory(space, grid, auto)  # pyright: ignore[reportPrivateUsage]
+    assert native == memory_route._held_memory(  # pyright: ignore[reportPrivateUsage]
         space, grid, _check_settings("native", RungeKutta())
     )
     limit = 625 * samples + 64 * 12 * 8 * grid.n_to
-    monkeypatch.setattr(crystal_route, "_memory_limit", lambda: limit)
+    monkeypatch.setattr(memory_route, "_memory_limit", lambda: limit)
     with pytest.raises(DriverError) as refused:
-        crystal_route._check_memory(space, grid, settings=auto)  # pyright: ignore[reportPrivateUsage]
+        memory_route._check_memory(space, grid, settings=auto)  # pyright: ignore[reportPrivateUsage]
     text = str(refused.value)
     assert text.startswith(
         "the crystal run on backend='auto', which resolves to native, would hold at "
@@ -951,9 +951,9 @@ def test_a_node_s_row_is_named_whole_in_the_refusal(monkeypatch):
     # B): named by their size and node count, not per sample.
     space = PlaneWaveGrid()
     settings = _check_settings("native", RungeKutta())
-    monkeypatch.setattr(crystal_route, "_memory_limit", lambda: 1)
+    monkeypatch.setattr(memory_route, "_memory_limit", lambda: 1)
     with pytest.raises(DriverError) as refused:
-        crystal_route._check_memory(space, GRID, settings=settings)  # pyright: ignore[reportPrivateUsage]
+        memory_route._check_memory(space, GRID, settings=settings)  # pyright: ignore[reportPrivateUsage]
     assert (
         "the largest rows: march 480 B per sample (60.5 KiB), node buffers (1 node) "
         "(24 KiB)"
@@ -965,15 +965,15 @@ def test_a_device_build_s_check_counts_the_host_s_part_alone(monkeypatch):
     # is the translated rows and the record's axial wavenumbers, compared with the
     # host's limit alone, and the refusal says the device's own check counts the
     # rest.
-    monkeypatch.setattr(crystal_route, "_device_build", lambda name: name == "native")
+    monkeypatch.setattr(memory_route, "_device_build", lambda name: name == "native")
     space, grid = FINE_LINE, GRID
     settings = _check_settings("native", RungeKutta())
-    held = crystal_route._held_memory(space, grid, settings)  # pyright: ignore[reportPrivateUsage]
+    held = memory_route._held_memory(space, grid, settings)  # pyright: ignore[reportPrivateUsage]
     samples = space.n_columns * grid.n_omega
     assert held == 289 * samples
-    monkeypatch.setattr(crystal_route, "_memory_limit", lambda: held - 1)
+    monkeypatch.setattr(memory_route, "_memory_limit", lambda: held - 1)
     with pytest.raises(DriverError, match="counts the host's part alone") as refused:
-        crystal_route._check_memory(space, grid, settings=settings)  # pyright: ignore[reportPrivateUsage]
+        memory_route._check_memory(space, grid, settings=settings)  # pyright: ignore[reportPrivateUsage]
     text = str(refused.value)
     assert f"({held} B)" in text
     assert (

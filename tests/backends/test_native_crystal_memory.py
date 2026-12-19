@@ -39,7 +39,7 @@ from sessions.runs import run
 from solprop.backends.registry import available
 from solprop.backends.session import ExecutionOptions
 from solprop.crystal import construction_memory
-from solprop.driver.routes import crystal as crystal_route
+from solprop.driver.routes import crystal_memory as memory_route
 from solprop.exceptions import BackendError, DriverError
 from solprop.monitor import BoundaryWarning
 from solprop.output.memory import MemoryOutput
@@ -371,7 +371,7 @@ def test_the_driver_s_low_storage_march_is_the_ledger_s(mode, propagators):
     )
     spec = simulation.crystal
     assert spec is not None
-    memory = crystal_route._construction_memory(  # pyright: ignore[reportPrivateUsage]
+    memory = memory_route._construction_memory(  # pyright: ignore[reportPrivateUsage]
         spec.space, simulation.grid, simulation.settings
     )
     ledger, _ = _native_ledger(simulation.translate(), simulation.run_request())
@@ -641,11 +641,11 @@ def test_native_s_bound_is_under_what_a_native_run_holds(
         tracemalloc.stop()
     spec = simulation.crystal
     assert spec is not None
-    memory = crystal_route._construction_memory(  # pyright: ignore[reportPrivateUsage]
+    memory = memory_route._construction_memory(  # pyright: ignore[reportPrivateUsage]
         spec.space, simulation.grid, simulation.settings
     )
     run = dict(memory.run)
-    kept = crystal_route._construction_memory(  # pyright: ignore[reportPrivateUsage]
+    kept = memory_route._construction_memory(  # pyright: ignore[reportPrivateUsage]
         spec.space,
         simulation.grid,
         simulation.settings,
@@ -695,10 +695,10 @@ def test_settings_assigned_later_are_checked_against_construction_s_limit(
     simulation = make_crystal_simulation(DRIVER_CASES["line"])
     spec = simulation.crystal
     assert spec is not None
-    limit = crystal_route._construction_memory(  # pyright: ignore[reportPrivateUsage]
+    limit = memory_route._construction_memory(  # pyright: ignore[reportPrivateUsage]
         spec.space, simulation.grid, simulation.settings
     ).bound
-    monkeypatch.setattr(crystal_route, "_memory_limit", lambda: limit)
+    monkeypatch.setattr(memory_route, "_memory_limit", lambda: limit)
     simulation = make_crystal_simulation(DRIVER_CASES["line"])
     spec = simulation.crystal
     assert spec is not None

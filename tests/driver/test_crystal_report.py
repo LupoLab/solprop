@@ -59,6 +59,7 @@ from solprop.crystal import (
 )
 from solprop.driver import Simulation, SimulationSettings
 from solprop.driver.routes import crystal as crystal_route
+from solprop.driver.routes import crystal_memory as memory_route
 from solprop.driver.routes.crystal import (
     CrystalReport,
     cone_report,
@@ -1091,7 +1092,7 @@ def test_report_states_the_memory_bound_and_the_limit(monkeypatch):
     # 64-column line) and the machine's limit, patched to a value of the test (3 GiB
     # + 5 MiB, so that it prints as "3 GiB" and not as the bound).
     given = 3 * 2**30 + 5 * 2**20
-    monkeypatch.setattr(crystal_route, "_memory_limit", lambda: given)
+    monkeypatch.setattr(memory_route, "_memory_limit", lambda: given)
     report = _line().crystal_report()
     memory = construction_memory(
         n_columns=64,
@@ -1179,7 +1180,7 @@ def test_report_states_a_field_retention_the_run_will_refuse():
 
 def test_on_a_host_build_a_native_report_names_no_device_march(monkeypatch):
     simulation = _line()
-    monkeypatch.setattr(crystal_route, "_device_build", lambda name: False)
+    monkeypatch.setattr(memory_route, "_device_build", lambda name: False)
     simulation.settings = dataclasses.replace(simulation.settings, backend="native")
     assert simulation.crystal_report().memory_device_march is None
 
@@ -1207,7 +1208,7 @@ def test_on_a_device_build_the_memory_row_names_the_march_the_device_holds(
     # device recomputes the flows under "auto"; an integrator left unnamed is the
     # route's DOPRI5).
     simulation = _line()
-    monkeypatch.setattr(crystal_route, "_device_build", lambda name: name == "native")
+    monkeypatch.setattr(memory_route, "_device_build", lambda name: name == "native")
     simulation.settings = dataclasses.replace(
         simulation.settings,
         backend="native",
@@ -1397,7 +1398,7 @@ def test_report_without_a_kerr_term_has_no_kerr_lines(monkeypatch, space):
     # chi3 None and 0.0: no Kerr field and no Kerr line, and the text is the Kerr
     # run's with its two Kerr rows taken out (same tensor, launch and thresholds;
     # the memory limit patched to one value).
-    monkeypatch.setattr(crystal_route, "_memory_limit", lambda: 3 * 2**30)
+    monkeypatch.setattr(memory_route, "_memory_limit", lambda: 3 * 2**30)
     texts = {}
     for chi3 in (None, 0.0, KERR):
         report = _kerr(chi3, space=space).crystal_report()
