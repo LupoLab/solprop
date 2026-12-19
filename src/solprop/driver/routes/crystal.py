@@ -47,7 +47,12 @@ from solprop import fourier
 from solprop._display import Displayed, engineering, line
 from solprop.backends.node_chunk import crystal_planned_chunk
 from solprop.backends.registry import device_build as _device_build
-from solprop.boundaries import MIN_COLLAR_SAMPLES, Absorber, SpatialAbsorber
+from solprop.boundaries import (
+    MIN_COLLAR_SAMPLES,
+    Absorber,
+    SpatialAbsorber,
+    collar_rate,
+)
 from solprop.boundaries import absorber as default_absorber
 from solprop.constants import C
 from solprop.crystal import (
@@ -2682,6 +2687,7 @@ def resolved_settings(
     absorber_scheme: AbsorberScheme | None = None,
     boundary_check: BoundaryCheck | None = DEFAULT_BOUNDARY_CHECK,
     spatial_absorber: SpatialAbsorber | Literal[False] | None = None,
+    requested: EnvelopeGrid | None = None,
 ) -> SimulationSettings:
     """Resolve settings for a crystal run, at construction or assigned later.
 
@@ -2693,7 +2699,8 @@ def resolved_settings(
     and starts at ``dz_init`` (the default first step when it was ``None``); then
     :func:`refuse_settings` again, on what a keyword added (a boundary check asking
     for a transverse edge), and the plane wave's refusal of a spatial absorber; on an
-    envelope grid, last, its own refusals and reductions, below.
+    envelope grid, last, an absorber built on the requested grid rebuilt on the moved
+    one (below), then its own refusals and reductions, below.
     Settings already resolved are returned as they are, so settings assigned to a
     crystal simulation give the same simulation, record and run as the same
     settings passed to the constructor.
@@ -2707,6 +2714,14 @@ def resolved_settings(
     boundary monitor there, and any other is refused; and a temporal absorber is
     required.
 
+    When the carrier moved, an absorber given explicitly, in the settings or as the
+    keyword, is the run's when it was built on the moved grid; one that
+    :func:`solprop.boundaries.absorber` or :func:`solprop.boundaries.no_absorber`
+    built on the requested grid is rebuilt on the moved one at its own reference
+    length, so that its spectral rate is the one it would have there, its temporal
+    rates kept with the time axes; any other is refused, since a spectral rate is
+    given per bin of the grid it was built on.
+
     Parameters
     ----------
     settings : SimulationSettings
@@ -2718,6 +2733,9 @@ def resolved_settings(
         The transverse grid.
     absorber, absorber_scheme, boundary_check, spatial_absorber : optional
         As :meth:`~solprop.driver.settings.SimulationSettings.with_boundaries`.
+    requested : solprop.grid.EnvelopeGrid or None, optional
+        The envelope grid as requested, which `grid` was moved from; ``None`` on a
+        field grid.
 
     Returns
     -------
@@ -2729,8 +2747,9 @@ def resolved_settings(
     DriverError
         As :func:`refuse_settings`, for ``absorber=False`` in the settings, or for a
         spatial absorber on the plane wave; on an envelope grid, for a statistic the
-        route refuses there, a run without a temporal absorber, or a boundary check
-        other than the default.
+        route refuses there, a run without a temporal absorber, a boundary check
+        other than the default, or an absorber that cannot be rebuilt on the moved
+        grid.
     """
     refuse_settings(settings)
     if settings.absorber is False:
@@ -2765,8 +2784,78 @@ def resolved_settings(
         )
         raise DriverError(msg, parameter="spatial_absorber")
     if isinstance(grid, EnvelopeGrid):
+        if requested is not None and settings.absorber is not None:
+            moved = _moved_absorber(settings.absorber, requested, grid)
+            if moved is not settings.absorber:
+                settings = dataclasses.replace(settings, absorber=moved)
         return _envelope_settings(settings, grid, space)
     return settings
+
+
+def _grid_spectral_rate(grid: TimeGrid, reference_length: float) -> np.ndarray:
+    """Return the spectral rate :func:`solprop.boundaries.absorber` builds on a grid."""
+    rate = collar_rate(grid.omega_window, reference_length)
+    rate[~grid.active_mask] = 0.0
+    return rate
+
+
+def _built_on(boundary: Absorber, grid: TimeGrid) -> bool:
+    """Return whether an absorber's spectral part is a grid's own.
+
+    Its band mask is the grid's active mask, and its spectral rate, less a user's
+    share, is zero or :func:`solprop.boundaries.absorber`'s at its reference length;
+    with a user's share, at its in-stage length too, which
+    :func:`solprop.boundaries.custom_absorber` keeps as the collar's own when the sum
+    raises the reference length. The comparison allows rounding, since a user's share
+    is added to the collar's.
+    """
+    if not np.array_equal(boundary.band_mask, grid.active_mask):
+        return False
+    rate = boundary.spectral_rate
+    lengths = {boundary.reference_length}
+    if boundary.user_rate is not None:
+        rate = rate - boundary.user_rate
+        lengths.add(boundary.in_stage_length)
+    return not np.any(rate) or any(
+        np.allclose(rate, _grid_spectral_rate(grid, length), rtol=1e-12, atol=0.0)
+        for length in lengths
+    )
+
+
+def _moved_absorber(
+    boundary: Absorber, requested: EnvelopeGrid, grid: EnvelopeGrid
+) -> Absorber:
+    """Return an absorber on the moved grid: as given, rebuilt, or refused by name.
+
+    The move keeps the time axes
+    (:func:`~solprop.translate.crystal_envelope.moved_grid`), so the temporal rates
+    hold as given; the spectral rate is per frequency bin, and bin ``k`` of the moved
+    grid is not bin ``k`` of the requested one. Copied by
+    index, a bin that enters the active band would stay undamped, and the rest of the
+    collar would be shifted by the move.
+    """
+    if _built_on(boundary, grid):
+        return boundary
+    if boundary.user_rate is None and _built_on(boundary, requested):
+        rate = (
+            _grid_spectral_rate(grid, boundary.reference_length)
+            if np.any(boundary.spectral_rate)
+            else np.zeros(grid.n_omega)
+        )
+        return dataclasses.replace(
+            boundary, spectral_rate=rate, band_mask=grid.active_mask
+        )
+    msg = (
+        "the absorber's spectral rate is not one of this run's grid: on an envelope "
+        "grid the carrier moves onto the frequency lattice, by "
+        f"{(grid.omega0 - requested.omega0) / grid.d_omega:+.4f} of a bin, and the "
+        "run is built on the moved grid. An absorber that solprop.boundaries.absorber "
+        "or no_absorber built on the requested grid is rebuilt there at its own "
+        "strength; any other spectral rate, a custom_absorber's among them, is given "
+        "per bin of the grid it was built on. Build it on the moved grid, "
+        "solprop.translate.crystal_envelope.moved_grid(grid) (the simulation's grid)"
+    )
+    raise DriverError(msg, parameter="absorber")
 
 
 _ENVELOPE_STATISTICS: Final = tuple(
@@ -2968,7 +3057,9 @@ def adopted_settings(
     """
     _refuse_requested_grid(spec, grid)
     settings = _with_resolved_backend(settings, grid)
-    settings = resolved_settings(settings, grid, spec.space)
+    settings = resolved_settings(
+        settings, grid, spec.space, requested=spec.requested_grid
+    )
     # The bound moves with the backend and the integrator: compared again with the
     # limit construction read, so that the report never prints a bound above it.
     if spec.memory_limit is not None:
@@ -3202,6 +3293,7 @@ def from_crystal(  # noqa: PLR0917 - called positionally, as the constructor is
         absorber_scheme=absorber_scheme,
         boundary_check=boundary_check,
         spatial_absorber=spatial_absorber,
+        requested=requested,
     )
     if frame is None:
         # At the physical carrier, the requested one: a frame at the moved carrier

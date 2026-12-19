@@ -46,7 +46,7 @@ from sessions.runs import final_field
 from solprop import fourier
 from solprop.backends.numpy_ref.backend import NumpyRefBackend
 from solprop.backends.session import statistics_unavailable
-from solprop.boundaries import absorber
+from solprop.boundaries import absorber, custom_absorber
 from solprop.constants import C
 from solprop.crystal import (
     CrystalFrame,
@@ -427,6 +427,67 @@ def test_refusals_by_name(case, keywords, parameter, text):
         _envelope(**keywords)
     assert text in str(refused.value)
     assert refused.value.parameter == parameter
+
+
+@pytest.mark.parametrize("grid", [REQUESTED, FAR], ids=["requested", "far"])
+@pytest.mark.parametrize("path", ["keyword", "settings", "assigned"])
+def test_an_absorber_of_the_requested_grid_is_rebuilt_on_the_moved_one(grid, path):
+    # A grid-derived absorber built on the requested grid is rebuilt on the moved
+    # one at its own strength, whichever way it is given: its spectral rates are
+    # those of the same absorber built on the moved grid, bin for bin. Copied by
+    # index they would be shifted by the move, leaving bin 51 of REQUESTED undamped
+    # once it enters the active band, and 36 rates of FAR wrong although its active
+    # mask does not change. Its temporal rates are unchanged: so are the time axes.
+    supplied = absorber(grid, boundary_N=5)
+    if path == "keyword":
+        simulation = _envelope(grid=grid, absorber=supplied)
+    elif path == "settings":
+        simulation = _envelope(grid=grid, settings=_settings(absorber=supplied))
+    else:
+        simulation = _envelope(grid=grid)
+        simulation.settings = _settings(absorber=supplied)
+    moved = simulation.grid
+    expected = absorber(moved, boundary_N=5)
+    assert not np.array_equal(expected.spectral_rate, supplied.spectral_rate)
+    used = simulation.settings.absorber
+    assert used is not None
+    assert np.array_equal(used.band_mask, moved.active_mask)
+    assert np.array_equal(used.spectral_rate, expected.spectral_rate)
+    assert np.array_equal(used.temporal_rate, supplied.temporal_rate)
+    assert used.reference_length == supplied.reference_length
+    tables = crystal_tables_of(simulation.translate().route)
+    assert tables is not None
+    assert np.array_equal(tables.spectral_rate, expected.spectral_rate)
+
+
+def test_an_absorber_of_the_moved_grid_is_taken_as_it_is():
+    # Built on the moved grid, the absorber is the run's already, a user's rate
+    # beside the collar included: kept, by identity. One with no spectral rate on
+    # the requested grid keeps none on the moved one, under the moved band mask.
+    moved = moved_grid(REQUESTED)
+    for supplied in (absorber(moved, boundary_N=5), custom_absorber(moved, 1.0)):
+        assert _envelope(absorber=supplied).settings.absorber is supplied
+    collar = absorber(REQUESTED)
+    silent = dataclasses.replace(collar, spectral_rate=np.zeros(REQUESTED.n_omega))
+    used = _envelope(absorber=silent).settings.absorber
+    assert used is not None and not np.any(used.spectral_rate)
+    assert np.array_equal(used.band_mask, moved.active_mask)
+    assert np.array_equal(used.temporal_rate, collar.temporal_rate)
+
+
+@pytest.mark.usefixtures("no_tables")
+def test_an_absorber_that_cannot_be_moved_with_the_carrier_is_refused():
+    # A user's spectral rate is given per bin of the requested grid, and a rate built
+    # on another grid is not this one's: neither can be rebuilt on the moved grid,
+    # and the refusal says how to build one there.
+    for supplied in (
+        custom_absorber(REQUESTED, 1.0),
+        absorber(FAR),
+    ):
+        with pytest.raises(DriverError) as refused:
+            _envelope(absorber=supplied)
+        assert "moved_grid(grid)" in str(refused.value)
+        assert refused.value.parameter == "absorber"
 
 
 SHORT = EnvelopeGrid.from_limits(LENGTH, 8e-7, (7e-7, 9e-7), 6e-14, thg=True)

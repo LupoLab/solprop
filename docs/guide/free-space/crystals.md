@@ -489,6 +489,15 @@ The time axes and the bin spacing are unchanged; the frequency axis shifts by th
   window. A frame at the moved carrier would make a pulse walk by 0.2 to 1.0 fs per mm in
   the cases measured. The launch's pulses keep their own carrier, so the launched light
   is where it was asked for.
+- **An absorber you give.** An absorber passed as `absorber=` or in the settings, built
+  with `solprop.boundaries.absorber` or `no_absorber` on the requested grid, is rebuilt
+  on the moved grid at the same strength (its reference length): its spectral rate is
+  the one that absorber has on the moved grid, bin for bin, and its temporal rates are
+  kept, the time axes being the same. Copied bin by bin, the rate would be shifted by the
+  move, and a bin that enters the active band would be left undamped. Any other spectral
+  rate, a `custom_absorber`'s included, belongs to the bins of the grid it was built on
+  and is refused, naming the remedy: build it on
+  `solprop.translate.crystal_envelope.moved_grid(grid)`, the simulation's grid.
 - **What it avoids.** On one plane-wave χ⁽²⁾ case, without collar or absorber, a
   carrier a fraction $\delta$ of a bin off the lattice added an error of about
   $(0.024\text{–}0.043)\,|1-e^{2\pi i\delta}|\,r^2$ of the state's norm, $r$ the
