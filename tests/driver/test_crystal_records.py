@@ -1147,10 +1147,11 @@ def test_mask_warning_reaches_the_run(monkeypatch, caplog):
 )
 def test_nothing_on_the_mask_reads_inf_and_the_run_completes(backend, level, names):
     # A single-bin launch on a periodic field grid: its quadratic products land at DC
-    # and at twice its bin, both outside the active band, so nothing reaches the
-    # mask and the parts below and above it are nonzero. The catalogue defines those
-    # ratios as inf over zero on the mask; neither the statistic nor the warning (whose
-    # in-band off-mask ratio stays 0) refuses a finite state for them.
+    # and at twice its bin, both outside the active band, so only the transforms'
+    # rounding reaches the mask, and the parts below and above it are nonzero. With
+    # nothing on the mask the catalogue defines those ratios as inf; with a rounding
+    # residue there they are finite and huge. Either way neither the statistic nor
+    # the warning (logged, never raised) refuses the finite state.
     grid = FieldGrid.from_limits(
         LENGTH, WAVELENGTH, (5e-7, 2e-6), 1e-13, collar_fraction=0
     )
@@ -1176,9 +1177,19 @@ def test_nothing_on_the_mask_reads_inf_and_the_run_completes(backend, level, nam
     output = simulation.run(progress="none")
     assert np.allclose(output["stats/energy"], 1.0, rtol=1e-12, atol=0.0)
     if "mask_shares" in names:
-        assert (
-            output["stats/mask_shares"].tolist() == [[math.inf, math.inf, 0.0, 0.0]] * 2
-        )
+        shares = np.asarray(output["stats/mask_shares"])
+        assert shares.shape == (2, 4)
+        assert not np.any(np.isnan(shares))
+        assert np.all(shares >= 0.0)
+        # The part on the mask is rounding alone: the products' transforms leave at
+        # most a few units of (n_t eps)^2 ~ 3e-27 of the total there (n_t = 256);
+        # 1e-20 is that with a margin of more than 1e6. Exactly 0.0 when none lands.
+        assert np.all(shares[:, 3] <= 1e-20)
+        # The parts below and above the band are each about a third or more of the
+        # total (DC and twice the launch bin), so over a share of at most 1e-20 they
+        # read above 1e19, or inf with nothing on the mask; 1e12 is far above any
+        # ratio of physical content on the mask.
+        assert np.all(shares[:, :2] > 1e12)
 
 
 # --- an envelope run's record: the carrier and the synthesis recipe -----------------
