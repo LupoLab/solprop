@@ -274,7 +274,7 @@ other one shows. What each decides:
 | `separation_margin` | The least admitted separation of the forward from the backward roots (§4.5, condition 3) | $\omega/c$ | not printed; its effect is in the admitted share |
 | `angular_margin` | How close an optic axis may come to the cone of admitted wave normals (§6.3) | rad | each axis's angle from $z$ and its clearance |
 | `birefringence_tolerance` | When a principal-index difference counts as a zero of the birefringence (§6.3) | dimensionless | the least birefringence over the band samples |
-| `n_band_samples` | How many frequencies the degeneracy check samples; they also set the cone's index bounds | count | beside the least birefringence |
+| `n_band_samples` | How many frequencies the degeneracy check samples; with the active bins, they also set the cone's index bounds | count | beside the least birefringence |
 | `anchor_tolerance` | When the sign rule's anchor component is too close to its threshold (§6.3) | relative | — (a refusal names the component) |
 | `sign_bound` | The least cosine between a branch's field and its anchor's (§6.3) | dimensionless | the gauge's tilt limit, $\arccos b$, and the cutoff fraction $n_{hi}b$ |
 | `product_margin` | The share $f$ of the largest transverse wavenumber within which a launch may put light (§5.5, §6.7); at most 2/3, and below 1/2 with a Kerr term | dimensionless | not printed; its effect is in the launch's removed share and the `product_margin_share` statistic |
@@ -876,8 +876,10 @@ $$\theta_c=\min\!\left(\arcsin\frac{\hat q\,c}{n_{lo}\,\omega_{lo}},\ \arccos\fr
 
 with $\hat q$ the grid's largest transverse wavenumber (its corner), $\omega_{lo}$ the
 lowest **active** frequency, which lies below the pulse's band, $n_{lo}$ and $n_{hi}$ the
-least and greatest principal indices over the band samples, and $f_c$ the cutoff fraction.
-The bound is conservative: it pairs the smallest index with the lowest frequency. A fine
+least and greatest principal indices over the band samples and the active bins, and $f_c$
+the cutoff fraction. Samples are admitted only on the active bins, so taking their indices
+makes the cone hold every admitted sample, even where an index peaks between two band
+samples. The bound is conservative: it pairs the smallest index with the lowest frequency. A fine
 grid admits wave normals to grazing, and then the cutoff fraction alone sets the cone:
 choose it as a largest wave-normal angle, with the orientation, so that the optic axes
 lie outside. {py:func}`~solprop.driver.routes.crystal.cutoff_fraction_for_angle` returns

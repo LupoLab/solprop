@@ -29,10 +29,16 @@ import tracemalloc
 import numpy as np
 import pytest
 
+from backends.crystal_cases import FRAME as CASE_FRAME
 from backends.crystal_cases import GRID as CASE_GRID
 from backends.crystal_cases import make_crystal_problem
 from bounds import EPS, assert_within, gamma
-from builders import biaxial_medium, scaled_berreman, uniaxial_medium
+from builders import (
+    biaxial_medium,
+    polynomial_index,
+    scaled_berreman,
+    uniaxial_medium,
+)
 from runtime_types import unchecked
 from solprop.constants import EPS0, C
 from solprop.crystal import (
@@ -51,6 +57,7 @@ from solprop.crystal import (
     optic_axes,
     source_map,
 )
+from solprop.driver.routes.crystal import cone_report, cutoff_fraction_for_angle
 from solprop.exceptions import CrystalError, SignAmbiguityError, TranslationError
 from solprop.grid import FieldGrid, FreeGrid, LineGrid, PlaneWaveGrid
 from solprop.translate import crystal
@@ -368,6 +375,110 @@ def test_degeneracy_cone_bounds_every_admitted_wave_normal():
                 omega_high=high,
                 thresholds=_THRESHOLDS,
             )
+    # Active bins outside the band, not finite, or not one-dimensional (past the
+    # runtime type check, as production calls it).
+    for bins in (
+        np.array([_OMEGA_HIGH * 1.01]),
+        np.array([math.nan]),
+        np.full((1, 1), _OMEGA_LOW),
+    ):
+        with pytest.raises(TranslationError, match="omega_bins must be finite"):
+            unchecked(crystal.degeneracy_cone)(
+                _BIAXIAL,
+                _TILTED,
+                _SPACE,
+                omega_low=_OMEGA_LOW,
+                omega_high=_OMEGA_HIGH,
+                thresholds=_THRESHOLDS,
+                omega_bins=bins,
+            )
+
+
+def _peaked_ordinary_case() -> tuple[CrystalMedium, CrystalOrientation, LineGrid]:
+    """An ordinary index peaking at 1.72 on bin 52 of the case grid, an axis at 0.4.
+
+    ``n_o = 1.72 - 0.06 ((omega - omega_52) / h)^2``, ``h`` half the span of bins 11
+    to 93, and ``n_e = 1.55``; the optic axis 0.4 rad from z in the xz plane, and a
+    96-column line on which column 20 lies along it at bin 52:
+    ``q = n_o sin(0.4) omega_52 / c`` there, so its two forward roots coincide.
+    """
+    omega = CASE_GRID.omega
+    half = (omega[93] - omega[11]) / 2
+    ordinary = polynomial_index((1.72, 0.0, -0.06 / half**2), omega[52])
+    medium = uniaxial_medium(ordinary, 1.55)
+    orientation = CrystalOrientation.from_wave_normal(0.4, 0.0)
+    width = math.pi * 20 / (1.72 * math.sin(0.4) * omega[52] / C)
+    return medium, orientation, LineGrid(width, 96)
+
+
+@pytest.mark.parametrize(
+    ("samples", "cutoff_fraction", "angular_margin"),
+    [(2, 1.56, 0.01), (16, 1.7199 * math.cos(0.4), 1e-4)],
+)
+def test_a_double_forward_root_on_an_active_bin_is_refused(
+    samples, cutoff_fraction, angular_margin
+):
+    # SEP 8 sections 4.5 and 6.3 part 1: the cone covers every admitted sample, so
+    # its index bound includes each active bin's principal index, not only those of
+    # the band samples. Here the ordinary index peaks at 1.72 on an active bin
+    # between the band samples (whose greatest index is below it), which narrowed the
+    # mask's term below the optic axis's 0.4 rad and admitted column 20 at bin 52,
+    # where both forward roots are equal. The bins' index widens the cone past the
+    # axis, and the check refuses the crystal.
+    medium, orientation, line = _peaked_ordinary_case()
+    thresholds = dataclasses.replace(
+        _THRESHOLDS,
+        n_band_samples=samples,
+        cutoff_fraction=cutoff_fraction,
+        angular_margin=angular_margin,
+    )
+    active = CASE_GRID.omega[CASE_GRID.active_mask]
+    band = np.linspace(active.min(), active.max(), samples)
+    assert np.max(np.sqrt(medium.principal_permittivity(band))) < 1.72
+    cone = crystal.degeneracy_cone(
+        medium,
+        orientation,
+        line,
+        omega_low=float(active.min()),
+        omega_high=float(active.max()),
+        omega_bins=active,
+        thresholds=thresholds,
+    )
+    assert cone + angular_margin > 0.4
+    with pytest.raises(CrystalError, match="an optic axis"):
+        crystal.branch_tiles(
+            medium,
+            orientation,
+            CASE_GRID,
+            line,
+            frame=CASE_FRAME,
+            thresholds=thresholds,
+        )
+
+
+def test_the_cone_report_and_cutoff_helper_take_the_active_bins_index():
+    # The report's cone is the run's, and the cutoff helper's n_hi the cone's: both
+    # include the active bins' principal indices, here the ordinary index's peak of
+    # 1.72 on bin 52, between the 16 band samples.
+    medium, orientation, line = _peaked_ordinary_case()
+    thresholds = dataclasses.replace(
+        _THRESHOLDS, cutoff_fraction=1.7199 * math.cos(0.4), angular_margin=1e-4
+    )
+    active = CASE_GRID.omega[CASE_GRID.active_mask]
+    cone = crystal.degeneracy_cone(
+        medium,
+        orientation,
+        line,
+        omega_low=float(active.min()),
+        omega_high=float(active.max()),
+        omega_bins=active,
+        thresholds=thresholds,
+    )
+    report = cone_report(medium, orientation, CASE_GRID, line, thresholds=thresholds)
+    assert report.cone == cone
+    assert report.mask_term == cone
+    fraction = cutoff_fraction_for_angle(medium, CASE_GRID, 0.3, n_band_samples=16)
+    assert fraction == pytest.approx(1.72 * math.cos(0.3), rel=4 * EPS)
 
 
 def test_an_optic_axis_outside_the_box_but_inside_the_grid_is_refused():

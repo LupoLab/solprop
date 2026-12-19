@@ -471,6 +471,11 @@ def crystal_kind_name(space: PlaneWaveGrid | LineGrid | FreeGrid) -> str:
     raise DriverError(msg, parameter="space")
 
 
+def _active_bins(grid: TimeGrid) -> np.ndarray:
+    """Return the active bins' frequencies, rad/s, in bin order."""
+    return np.asarray(grid.omega)[build_masks(grid).active_mask]
+
+
 def _band_samples(grid: TimeGrid, n_band_samples: int) -> np.ndarray:
     """Return the band samples, rad/s, the degeneracy check takes.
 
@@ -478,16 +483,22 @@ def _band_samples(grid: TimeGrid, n_band_samples: int) -> np.ndarray:
     active bin, as :func:`~solprop.translate.crystal.branch_tiles` finds them; the
     thresholds have checked the count.
     """
-    omega = np.asarray(grid.omega)[build_masks(grid).active_mask]
+    omega = _active_bins(grid)
     return np.linspace(float(np.min(omega)), float(np.max(omega)), n_band_samples)
 
 
 def _band_indices(
     medium: CrystalMedium, grid: TimeGrid, n_band_samples: int
 ) -> tuple[np.ndarray, float, float]:
-    """Return the band samples, rad/s, and the least and greatest principal index."""
+    """Return the band samples, rad/s, and the least and greatest principal index.
+
+    The indices are taken over the band samples and the active bins, as
+    :func:`~solprop.translate.crystal.degeneracy_cone` takes them from
+    :func:`~solprop.translate.crystal.branch_tiles`.
+    """
     band = _band_samples(grid, n_band_samples)
-    index = np.sqrt(medium.principal_permittivity(band))
+    sampled = np.concatenate((band, _active_bins(grid)))
+    index = np.sqrt(medium.principal_permittivity(sampled))
     return band, float(np.min(index)), float(np.max(index))
 
 
@@ -503,10 +514,10 @@ def cone_report(
 
     The cone is :func:`~solprop.translate.crystal.degeneracy_cone` over the active
     band of `grid`, with ``n_lo`` and ``n_hi`` the least and greatest principal index
-    over its ``n_band_samples`` equally spaced samples, as the run's tables take it
-    (SEP 8 section 4.5). Each optic axis is taken at those samples alone; the
-    degeneracy check also searches between them, so it can refuse an axis whose
-    clearance here is positive.
+    over its ``n_band_samples`` equally spaced samples and its active bins, as the
+    run's tables take it (SEP 8 section 4.5). Each optic axis is taken at the band
+    samples alone; the degeneracy check also searches between them, so it can
+    refuse an axis whose clearance here is positive.
 
     For the nearest axis, at angle :math:`\theta` and margin :math:`m`, the cone
     clears it when :math:`\theta_c<\theta-m`: through the mask term when the cutoff
@@ -597,6 +608,7 @@ def cone_report(
         omega_low=omega_low,
         omega_high=float(band[-1]),
         thresholds=thresholds,
+        omega_bins=_active_bins(grid),
     )
     corner = math.hypot(np.max(np.abs(space.k_x)), np.max(np.abs(space.k_y)))
     margin = thresholds.angular_margin
@@ -671,8 +683,8 @@ def cutoff_fraction_for_angle(
         f_c = n_{hi} \cos\theta_{\max},
 
     with ``n_hi`` the greatest principal index over `n_band_samples` equally spaced
-    samples of the grid's active band, as
-    :func:`~solprop.translate.crystal.degeneracy_cone` computes it. With this
+    samples of the grid's active band and its active bins, as
+    :func:`~solprop.translate.crystal.degeneracy_cone` computes it for a run. With this
     fraction the cone is at most `max_angle`, equal to it to rounding where the mask
     term binds.
 
