@@ -197,7 +197,9 @@ A {py:class}`~solprop.crystal.launch.CrystalLaunch` member is one beam, launched
 - **As laboratory fields**: `CrystalLaunch.fields(beam)`. The beam's two Jones components
   are the laboratory $x$ and $y$ fields inside the crystal, projected on the two branches
   at each sample by a 2 × 2 solve; a temporal pulse on the plane wave gives them as
-  `jones=`. A laboratory-field member takes no tilt.
+  `jones=`. A temporal pulse is scalar, one spectrum of shape `(1, 1, n_omega)`, under
+  either kind of member: one built with more polarisation components is refused, not
+  cut to its first. A laboratory-field member takes no tilt.
 
 Members combine with `+`, and a launch of several members states its frame. Each is
 scaled alone to its requested energy in the grid's

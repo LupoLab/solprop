@@ -261,7 +261,9 @@ def crystal_launch_state(
     TranslationError
         If a member's beam does not suit the transverse grid (a temporal pulse on a
         line or Cartesian grid, a :class:`~solprop.pulses.SpatialPulse` on the plane
-        wave); if a member's carrier lies outside the grid's frequency axis; if an
+        wave); if a member's temporal pulse on the plane wave builds a spectrum of
+        any shape but ``(1, 1, n_omega)`` (its polarisation is the launch's to give);
+        if a member's carrier lies outside the grid's frequency axis; if an
         aligned beam reaches the window's edge at the launch plane; if a member puts
         more than the budget in force of its in-band norm off the mask or outside
         the box, naming the share and the budget; if `launch_budget` is not finite
@@ -486,6 +488,17 @@ def _shape(
         )
         return waist.build(grid, space, medium=SpatialMedium(material=complex(index)))
     temporal = beam.build(grid)
+    shape = np.shape(temporal)
+    if shape != (1, 1, grid.n_omega):
+        msg = (
+            f"the launch member {_name(member)} has a temporal pulse whose spectrum "
+            f"has shape {shape}, not (1, 1, {grid.n_omega}): the plane wave takes one "
+            "scalar spectrum per member and its polarisation from the launch, the "
+            "branch's own (CrystalLaunch.branch and its shorthands) or laboratory "
+            "fields' (CrystalLaunch.fields(pulse, jones=(x, y))); give each "
+            "polarisation as a member of its own"
+        )
+        raise TranslationError(msg)
     if member.jones is None:
         return np.array(temporal, dtype=np.complex128)
     jones = np.asarray(member.jones, dtype=np.complex128)

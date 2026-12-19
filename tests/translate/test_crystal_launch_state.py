@@ -1105,6 +1105,58 @@ def test_launch_fields_member_round_trips_on_the_plane_wave():
     )
 
 
+@dataclass(frozen=True)
+class _TwoPolarisations:
+    """A pulse of the protocol whose spectrum holds two polarisation components.
+
+    The scalar Gaussian ``x`` and ``10j x``: the second carries 100 times the
+    first's energy, so that dropping it would change the launch's energy a hundredfold
+    while its first component alone still matches the request.
+    """
+
+    pulse: GaussianPulse
+
+    def build(self, grid):
+        spectrum = self.pulse.build(grid)
+        return np.concatenate((spectrum, 10j * spectrum), axis=1)
+
+
+_TWO = _TwoPolarisations(GaussianPulse(wavelength=WAVELENGTH, fwhm=30e-15, energy=1.0))
+"""A two-polarisation pulse of 1 J/m^2 in its first component."""
+
+
+@pytest.mark.parametrize(
+    "launch",
+    [CrystalLaunch.ordinary(_TWO), CrystalLaunch.fields(_TWO, jones=(1.0, 0.0))],
+    ids=["branch", "fields"],
+)
+def test_launch_refuses_a_temporal_pulse_of_several_components(launch):
+    # On the plane wave a member's temporal pulse gives one scalar spectrum,
+    # (1, 1, n_omega): its polarisation is the branch's or the member's jones. A
+    # spectrum of more components is refused, naming its shape and the launch's way
+    # to give polarisation, not launched from its first component alone.
+    with pytest.raises(TranslationError, match=r"shape \(1, 2, 129\)") as refused:
+        _realised(launch, PlaneWaveGrid())
+    assert "jones=" in str(refused.value)
+    assert "CrystalLaunch.branch" in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    "launch",
+    [
+        CrystalLaunch.ordinary(SpatialPulse(_TWO, WAIST)),
+        CrystalLaunch.fields(SpatialPulse(_TWO, WAIST, jones=(1.0, 0.0))),
+    ],
+    ids=["branch", "fields"],
+)
+def test_launch_refuses_a_beam_of_several_temporal_components(launch):
+    # On a line the member's waist is SpatialPulse.build's, which takes a scalar
+    # temporal pulse only and refuses another, by its own class and message: the
+    # same refusal as the plane wave's, before any component is dropped.
+    with pytest.raises(PulseError, match="scalar single-column temporal pulse"):
+        _realised(launch, LINE)
+
+
 @pytest.mark.medium
 def test_launch_realisation_refusals():
     # Each refusal of the realisation names what it refuses.
