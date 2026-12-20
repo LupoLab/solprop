@@ -279,9 +279,10 @@ struct CrystalLowStorageTableBlocks {
 
 void GeneralWorkspace::crystal_low_storage_pass(const std::size_t pass,
                                                 const double dz) {
-  const auto nodes = problem_.spatial.n_x * problem_.spatial.n_y;
+  // A device's tiles (`crystal_device_low_storage_input`) read neither of the first two.
+  [[maybe_unused]] const auto nodes = problem_.spatial.n_x * problem_.spatial.n_y;
   const auto n = problem_.dims.n_omega;
-  const double scale = crystal_->inverse_area_count();
+  [[maybe_unused]] const double scale = crystal_->inverse_area_count();
   // Pass 1 reads A, the others C, held for the crystal (solprop's
   // `low_storage_stage_register`): a statistic between steps overwrites the scratch.
   const ComplexView2 input = pass == 0 ? current_ : register_stage_;
@@ -292,6 +293,9 @@ void GeneralWorkspace::crystal_low_storage_pass(const std::size_t pass,
     return;
   }
 #endif
+#if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
+  crystal_device_low_storage_input(input, absorbing);
+#else
   if (absorbing)
     general::cartesian_for(
         "solprop_native.crystal.low_storage_input_absorbing", execution_space_, nodes,
@@ -303,6 +307,7 @@ void GeneralWorkspace::crystal_low_storage_pass(const std::size_t pass,
   else
     general::cartesian_for("solprop_native.crystal.low_storage_input", execution_space_,
                            nodes, n, crystal_->synthesis(input, scale));
+#endif
   crystal_->evaluate();
   if (absorbing)
     crystal_->evaluate_absorber();
@@ -329,6 +334,30 @@ void GeneralWorkspace::crystal_low_storage_pass(const std::size_t pass,
                             .absorbing = absorbing},
       stiffness ? pass : 0);
 }
+
+#if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
+// The device tiles of the pass's input, with or without the absorber volumes.
+void GeneralWorkspace::crystal_device_low_storage_input(const ComplexView2& input,
+                                                        const bool absorbing) {
+  const CrystalDeviceVolumes volumes{.components = crystal_->cells(),
+                                     .absorber = crystal_->absorber_cells()};
+  const auto nodes = problem_.spatial.n_x * problem_.spatial.n_y;
+  const double scale = crystal_->inverse_area_count();
+  const auto n = problem_.dims.n_omega;
+  if (absorbing)
+    crystal_device_tiles<true, CrystalDeviceLowStorageInput<true>::volumes>(
+        "solprop_native.crystal.low_storage_input_absorbing", execution_space_, nodes,
+        crystal_->live_bins(), volumes,
+        CrystalDeviceLowStorageInput<true>{
+            .source = input, .field_map = crystal_->field_map(), .n_omega = n, .scale = scale});
+  else
+    crystal_device_tiles<true, CrystalDeviceLowStorageInput<false>::volumes>(
+        "solprop_native.crystal.low_storage_input", execution_space_, nodes,
+        crystal_->live_bins(), volumes,
+        CrystalDeviceLowStorageInput<false>{
+            .source = input, .field_map = crystal_->field_map(), .n_omega = n, .scale = scale});
+}
+#endif
 
 #if !defined(KOKKOS_ENABLE_CUDA) && !defined(KOKKOS_ENABLE_HIP)
 // The pass in host tiles (trial_crystal.inc's shape): the input as the Runge-Kutta

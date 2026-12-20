@@ -470,6 +470,13 @@ public:
   // The low-storage pass in host tiles (trial_low_storage_crystal.inc).
   void crystal_low_storage_tiles(std::size_t pass, double dz, const ComplexView2& input,
                                  bool absorbing);
+#else
+  // A device's team-scratch tiles of the stage input, the finish and the low-storage
+  // pass's input, over the node pass's live bins (trial_crystal.inc,
+  // trial_low_storage_crystal.inc).
+  void crystal_device_input(std::size_t stage, double dz, bool absorbing);
+  void crystal_device_finish(std::size_t stage, bool absorbing);
+  void crystal_device_low_storage_input(const ComplexView2& input, bool absorbing);
 #endif
   // The split-step temporal absorber after an accepted step, at the laboratory nodes,
   // masked by M before and after (`split_step` dispatches here for a crystal problem).
