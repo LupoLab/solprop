@@ -257,6 +257,10 @@ struct CrystalTileInput {
 // added on M beside the polarisation with `absorbing`, and exactly zero off M. A node
 // with no sample of M in the tile's bins is not written: its stage rows are zero there
 // from their allocation and every finish since, and so is what the projection reads.
+// With `accumulate` the row is added into the step's solution and error at their
+// weights as it is written (`evaluate_crystal_stage`'s sums, assigned at stage 0; a
+// zero weight's sum not read after it), so that no pass reads the row back; a dead
+// node's sums are zero as its rows are.
 struct CrystalTileFinish {
   ComplexView3 stages;
   ComplexView2 phi;
@@ -266,8 +270,22 @@ struct CrystalTileFinish {
   ConstRealView field_map;
   CrystalCells cells, term;
   std::size_t n_omega{}, stage{};
-  double delta{};
-  bool absorbing{};
+  ComplexView2 solution, error;
+  double delta{}, weight{}, error_weight{};
+  bool absorbing{}, accumulate{};
+
+  // `sum <- factor row` at stage 0, `sum <- sum + factor row` after it but for a
+  // zero factor.
+  void add_weighted(const Complex* row, const double factor, Complex* sum,
+                    const std::size_t bins) const {
+    if (stage == 0) {
+      for (std::size_t bin = 0; bin < bins; ++bin)
+        sum[bin] = factor * row[bin];
+    } else if (factor != 0.0) {
+      for (std::size_t bin = 0; bin < bins; ++bin)
+        sum[bin] += factor * row[bin];
+    }
+  }
 
   void operator()(const CrossingTile& tile) const {
     if (!crystal_tile_live(admitted, tile))
@@ -322,6 +340,10 @@ struct CrystalTileFinish {
         for (std::size_t bin = 0; bin < bins; ++bin)
           row[bin] =
               on[bin] != 0U ? Complex(value.real[bin], value.imag[bin]) : Complex{};
+        if (accumulate) {
+          add_weighted(row, weight, &solution(column, tile.first_bin), bins);
+          add_weighted(row, error_weight, &error(column, tile.first_bin), bins);
+        }
       }
     }
   }
@@ -335,19 +357,11 @@ struct CrystalTileFinish {
 // `1 / (n_x n_y)`. The last stage writes the step's whole propagator
 // `exp(delta_s D)` too, which the accepted update and the recycled stage read.
 //
-// On a host the four stage kernels (this one, the finish and the absorbing pair) run
-// in tiles (`CrystalTileInput`, `CrystalTileFinish`), their propagators a run of bins
-// at a time with the vector maths, unless the workspace's scalar switch is set
-// (`_testing.crystal_scalar_propagators`, which compares the two forms in one build):
-// then, as on a device, element by element with `propagator_exp`. The two forms
-// differ at the vector maths' rounding and the order of the stage sum.
+// This kernel and the three below run element by element, `propagator_exp` forming
+// each propagator: on a device, and on a host whose scalar switch is set
+// (`_testing.crystal_scalar_propagators`, which compares the two forms in one build).
+// A host otherwise runs the stage in tiles (`evaluate_crystal_stage`).
 void GeneralWorkspace::crystal_stage_input(const std::size_t stage, const double dz) {
-#if !defined(KOKKOS_ENABLE_CUDA) && !defined(KOKKOS_ENABLE_HIP)
-  if (!crystal_scalar_propagators_) {
-    crystal_tile_input(stage, dz, false);
-    return;
-  }
-#endif
   const auto current = current_;
   const auto stages = stages_;
   const auto tableau = tableau_;
@@ -383,12 +397,6 @@ void GeneralWorkspace::crystal_stage_input(const std::size_t stage, const double
 // (`stage_output`), and exactly zero off M. The projection is already zero there, where
 // the field map is; the mask makes it so whatever the map holds.
 void GeneralWorkspace::crystal_finish(const std::size_t stage) {
-#if !defined(KOKKOS_ENABLE_CUDA) && !defined(KOKKOS_ENABLE_HIP)
-  if (!crystal_scalar_propagators_) {
-    crystal_tile_finish(stage, false);
-    return;
-  }
-#endif
   const auto stages = stages_;
   const auto phi = crystal_phi_;
   const auto prefactor = crystal_prefactor_;
@@ -561,12 +569,6 @@ void GeneralWorkspace::crystal_split_step(const double dz, const ComplexView2& s
 // volumes: the in-stage term reads the laboratory amplitudes the node pass reads.
 void GeneralWorkspace::crystal_stage_input_absorbing(const std::size_t stage,
                                                      const double dz) {
-#if !defined(KOKKOS_ENABLE_CUDA) && !defined(KOKKOS_ENABLE_HIP)
-  if (!crystal_scalar_propagators_) {
-    crystal_tile_input(stage, dz, true);
-    return;
-  }
-#endif
   const auto n_stages = problem_.stepper.n_stages;
   const double scale = crystal_->inverse_area_count();
   general::cartesian_for(
@@ -589,12 +591,6 @@ void GeneralWorkspace::crystal_stage_input_absorbing(const std::size_t stage,
 
 // `crystal_finish` with the in-stage term added on M, inside the mask's branch.
 void GeneralWorkspace::crystal_finish_absorbing(const std::size_t stage) {
-#if !defined(KOKKOS_ENABLE_CUDA) && !defined(KOKKOS_ENABLE_HIP)
-  if (!crystal_scalar_propagators_) {
-    crystal_tile_finish(stage, true);
-    return;
-  }
-#endif
   general::cartesian_for(
       "solprop_native.crystal.finish_absorbing", execution_space_,
       problem_.spatial.n_x * problem_.spatial.n_y, problem_.dims.n_omega,
@@ -643,9 +639,11 @@ void GeneralWorkspace::crystal_tile_input(const std::size_t stage, const double 
                        .absorbing = absorbing});
 }
 
-// The host tiles of the finish, with or without the in-stage term.
+// The host tiles of the finish, with or without the in-stage term, and with
+// `accumulate` the stage's weighted sums beside it.
 void GeneralWorkspace::crystal_tile_finish(const std::size_t stage,
-                                           const bool absorbing) {
+                                           const bool absorbing,
+                                           const bool accumulate) {
   const auto projection = crystal_->projection(ComplexView2{});
   general::crossing_tiles<false, crystal_tile_nodes, crystal_tile_bins>(
       absorbing ? "solprop_native.crystal.finish_absorbing"
@@ -662,8 +660,13 @@ void GeneralWorkspace::crystal_tile_finish(const std::size_t stage,
                         .term = absorbing ? crystal_->absorber_cells() : CrystalCells{},
                         .n_omega = problem_.dims.n_omega,
                         .stage = stage,
+                        .solution = solution_,
+                        .error = error_,
                         .delta = -stage_phi_delta_(stage),
-                        .absorbing = absorbing});
+                        .weight = problem_.stepper.solution_weights[stage],
+                        .error_weight = problem_.stepper.error_weights[stage],
+                        .absorbing = absorbing,
+                        .accumulate = accumulate});
 }
 #endif
 
@@ -672,6 +675,19 @@ void GeneralWorkspace::crystal_tile_finish(const std::size_t stage,
 // without it, whose kernels the term does not touch.
 void GeneralWorkspace::evaluate_crystal_stage(const std::size_t stage, const double dz,
                                               const bool accumulate) {
+#if !defined(KOKKOS_ENABLE_CUDA) && !defined(KOKKOS_ENABLE_HIP)
+  // A host's tiles, unless the scalar switch asks for the element kernels; the finish
+  // accumulates the stage's sums as it writes the row.
+  if (!crystal_scalar_propagators_) {
+    const bool absorbing = crystal_->in_stage_temporal() || crystal_->collar();
+    crystal_tile_input(stage, dz, absorbing);
+    crystal_->evaluate();
+    if (absorbing)
+      crystal_->evaluate_absorber();
+    crystal_tile_finish(stage, absorbing, accumulate);
+    return;
+  }
+#endif
   if (crystal_->in_stage_temporal() || crystal_->collar()) {
     crystal_stage_input_absorbing(stage, dz);
     crystal_->evaluate();

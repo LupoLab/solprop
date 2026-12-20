@@ -456,7 +456,7 @@ public:
   // The host tiles of the stage input and the finish, with or without the in-stage
   // absorber's volumes (trial_crystal.inc).
   void crystal_tile_input(std::size_t stage, double dz, bool absorbing);
-  void crystal_tile_finish(std::size_t stage, bool absorbing);
+  void crystal_tile_finish(std::size_t stage, bool absorbing, bool accumulate);
   // The low-storage pass in host tiles (trial_low_storage_crystal.inc).
   void crystal_low_storage_tiles(std::size_t pass, double dz, const ComplexView2& input,
                                  bool absorbing);
