@@ -2064,6 +2064,31 @@ modal stage.
   `off_mask = false`. The public `transverse(direction)` takes the live planes backward
   (dead planes must be zero on entry, as the real-space synthesis leaves them) and every
   plane forward. With no dead plane the plans and extents are the full pass's.
+- *Node blocks (host).* On a CPU build the node pass, the in-stage absorbers' timed
+  term and the mask's sums run in per-thread blocks of `B` nodes instead of chunks:
+  each thread takes the next block from a shared counter (dynamic scheduling) and runs
+  its pack (with the zeros of the dead coarse bins and the fine gaps), inverse
+  transform, contraction (or the absorber's product, or the mask's fine sums after the
+  forward transform), forward transform and crop on its own rows, with no barrier
+  between the stages. The transforms are one single-thread FFTW plan pair (seeded as a
+  one-thread row transform: measured under the default policy), executed on each
+  thread's rows with FFTW's new-array functions, every thread's rows padded to 64 bytes
+  so that they share the plan's alignment (checked with `fftw_alignment_of`), and a
+  pair for a short last block. `B` (`crystal_node_blocks`) is the most nodes whose rows,
+  `3 B (16 (n_to / 2 + 1) + 8 n_to)` bytes, fill half of one core's L2
+  (`core_l2_bytes`: sysconf or sysfs on Linux, `hw.perflevel0` on macOS,
+  `GetLogicalProcessorInformation` on Windows, 512 KiB where none answers), at least 4
+  and at most `ceil(nodes / threads)`; the threads are the response class's width at
+  the pass's samples. The pass holds `min(threads, blocks)` blocks' rows, in place of
+  the chunk's, and the ledger's `crystal_node_buffers` counts them. The node chunk
+  still bounds the nodes held at once: where every thread's block does not fit in it
+  (a forced small `node_chunk`), the host runs the chunked pass at that chunk. The
+  driver's memory check counts native's host node buffers at `min(chunk, 4)` nodes, the
+  least either form holds. The pack and crop of both forms (and of the absorbers' term
+  and the split) walk the nodes innermost, one contiguous run of the plane-major scratch
+  a (component, bin), where tiles that step a transverse plane a row alias into the
+  same cache sets on power-of-two planes. The split step keeps its chunked rows (run
+  once a step, on the coarse grid). A device build keeps the chunked, tiled pass.
 - The first-same-as-last stage is recycled, so a step evaluates the pass six times;
   under the split-step scheme it is not, and a step evaluates the pass seven times.
 - *The in-stage absorbers* (the node collar under both schemes; the temporal absorber
