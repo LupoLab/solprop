@@ -1317,7 +1317,7 @@ def test_a_pair_ending_below_one_carries_the_whole_step(
     # Premises: the pair is the kind asked for, and the last stage's propagator would
     # miss by far more than the bound.
     assert not tableau.first_same_as_last and tableau.nodes[-1] < 1.0
-    assert request.stepper.tableau is tableau
+    assert request.integration.tableau is tableau
     assert parity_ladder.peak_departure(stale, reference.advanced) > 1e3 * one
     native = _native(built)
     try:
@@ -1354,7 +1354,19 @@ TILE_NODES = 16
 
 TILE_BINS = 32
 """The bins of a host tile of the stage's kernels (native's ``crystal_tile_bins``):
-the run of bins whose propagators are formed in one pass of the vector maths."""
+the run of bins whose propagators are formed in one pass of the vector maths. The
+tiles cover the node pass's live run of bins alone (:func:`_live_bins`), so a tile's
+edge in the bins sits at ``first + 32 k``."""
+
+
+def _live_bins(problem: PropagationProblem) -> tuple[int, int]:
+    """Return the node pass's live run of bins, ``(first, count)``: from the lowest to
+    the highest bin any column admits, as native's ``crystal_live_bins`` takes it."""
+    route = problem.route
+    assert isinstance(route, CrystalRoute)
+    bins = np.flatnonzero(np.any(np.asarray(route.tables.admitted), axis=0))
+    return int(bins[0]), int(bins[-1] - bins[0] + 1)
+
 
 SAMPLE_BOUND = 4 * EPS
 """How far a sample propagated by the two forms of the propagators departs, relative
@@ -1460,8 +1472,9 @@ def test_the_tiled_stage_agrees_with_the_element_stage(monkeypatch, record_prope
     transforms into every sample, so eight steps are compared as the ``steps`` rung
     compares them, at ``field_bound(8)`` of the peak; that leg is the only one here
     that sees the stage factor and the finish. The plane's 1554 nodes leave a tile of
-    two, and its 129 bins a tile of one. On a device both forms are the element one:
-    the bounds still hold, and only the premise that the forms differ is the host's.
+    two, and its live run of bins a partial tile. On a device both forms are the element
+    one: the bounds still hold, and only the premise that the forms differ is the
+    host's.
     """
     pin_plans(monkeypatch)
     case = crystal_statistics_rows.fine_cartesian()
@@ -1472,7 +1485,7 @@ def test_the_tiled_stage_agrees_with_the_element_stage(monkeypatch, record_prope
     # Premises: the row is the plane, its nodes and bins leave partial tiles, and D is
     # lossless.
     assert (n_x, n_y) == (37, 42)
-    assert (n_x * n_y) % TILE_NODES != 0 and problem.shape[-1] % TILE_BINS != 0
+    assert (n_x * n_y) % TILE_NODES != 0 and _live_bins(problem)[1] % TILE_BINS != 0
     assert not np.any(np.real(phi))
     tiled = _propagated(built, problem, scalar=False)
     element = _propagated(built, problem, scalar=True)
@@ -1498,9 +1511,10 @@ def test_the_tiled_stage_agrees_with_the_element_stage(monkeypatch, record_prope
 def test_a_tile_edge_is_not_a_seam(monkeypatch, record_property):
     """A ``D`` whose phase jumps by 2 rad a step at a tile's edge in the bins.
 
-    On the line (lossless, its band across bin 32), ``D`` gains ``2i / dz`` on M from
-    bin :data:`TILE_BINS` on: one trial without a source then turns the samples of bin
-    32 and above by 2 rad more than those below, and leaves those below as they were.
+    On the line (lossless), ``D`` gains ``2i / dz`` on M from the second bin tile's
+    first bin on, ``first + 32`` of the live run (bin 43): one trial without a source
+    then turns the samples there and above by 2 rad more than those below, and leaves
+    those below as they were. The run's last tile, bins 75 to 93, is partial and lit.
     The tiled form gives the element form's result within :data:`SAMPLE_BOUND` of each
     sample on both sides of the edge, and everywhere, from a launch of one on M; a tile
     that took a bin's exponent from its neighbour would miss by ``|exp(2i) - 1| = 1.7``
@@ -1514,13 +1528,19 @@ def test_a_tile_edge_is_not_a_seam(monkeypatch, record_property):
     route = plain.route
     assert isinstance(route, CrystalRoute)
     admitted = np.broadcast_to(np.asarray(route.tables.admitted)[:, None, :], phi.shape)
-    above = np.arange(phi.shape[-1]) >= TILE_BINS
+    first, count = _live_bins(plain)
+    cut = first + TILE_BINS
+    # Premises: the cut lies inside the run, and the run's last tile is partial and
+    # holds samples of M.
+    assert first > 0 and cut < first + count and count % TILE_BINS != 0
+    assert np.any(admitted[..., first + TILE_BINS * (count // TILE_BINS) :])
+    above = np.arange(phi.shape[-1]) >= cut
     jumped = phi + np.where(admitted & above, 2j / dz, 0.0)
     jumped.setflags(write=False)
     problem = dataclasses.replace(
         plain, linear=dataclasses.replace(plain.linear, phi_constant=jumped)
     )
-    edge = slice(TILE_BINS - 1, TILE_BINS + 1)
+    edge = slice(cut - 1, cut + 1)
     launch = _lit_launch(plain)
     unturned = _propagated(built, plain, scalar=True, launch=launch)
     element = _propagated(built, problem, scalar=True, launch=launch)
@@ -1529,9 +1549,9 @@ def test_a_tile_edge_is_not_a_seam(monkeypatch, record_property):
     # launch, and the jump turns the bins above the edge, not those below.
     assert not np.any(np.real(jumped))
     assert np.all(np.max(np.abs(element[..., edge]), axis=(0, 1)) > 0.5)
-    below = _sample_departure(element[..., :TILE_BINS], unturned[..., :TILE_BINS])
+    below = _sample_departure(element[..., :cut], unturned[..., :cut])
     assert below <= SAMPLE_BOUND
-    turned = _sample_departure(element[..., TILE_BINS], unturned[..., TILE_BINS])
+    turned = _sample_departure(element[..., cut], unturned[..., cut])
     assert turned > 1.0
     at_edge = _sample_departure(tiled[..., edge], element[..., edge])
     everywhere = _sample_departure(tiled, element)
@@ -1545,7 +1565,8 @@ def test_a_tile_edge_is_not_a_seam(monkeypatch, record_property):
 def test_a_run_with_one_lossy_bin_takes_the_exponential(monkeypatch, record_property):
     """A lossless line whose ``D`` has a real part at one bin, a tile's last.
 
-    The tables' spectral rate is set at bin ``TILE_BINS - 1`` alone, and ``D``'s real
+    The tables' spectral rate is set at the first bin tile's last bin alone (``first +
+    31`` of the live run), and ``D``'s real
     part there with it, so that a step without a source halves that bin's samples;
     every other bin's exponents keep a real part of exactly zero on M. A run judged
     lossless by all but one of its exponents would take the cosine and sine alone and
@@ -1558,7 +1579,9 @@ def test_a_run_with_one_lossy_bin_takes_the_exponential(monkeypatch, record_prop
     dz = _first_dz(built.run_request)
     route = plain.route
     assert isinstance(route, CrystalRoute)
-    lossy = TILE_BINS - 1
+    first, count = _live_bins(plain)
+    lossy = first + TILE_BINS - 1
+    assert lossy < first + count
     rate = np.array(route.tables.spectral_rate, dtype=float)
     # Re D = -rate / 2, so the step's propagator exp(D dz) has magnitude 1/2.
     rate[lossy] = 2.0 * math.log(2.0) / dz
@@ -1811,3 +1834,65 @@ def test_the_stage_rows_stay_zero_off_the_mask_over_steps(split: bool):
     assert all(np.any(stage[~outside] != 0.0) for stage in stages)
     assert all(np.all(stage[outside] == 0.0) for stage in stages)
     assert np.all(field[outside] == 0.0)
+
+
+RALSTON = Tableau(
+    name="ralston-euler",
+    nodes=np.array([0.0, 2.0 / 3.0]),
+    matrix=np.array([[0.0, 0.0], [2.0 / 3.0, 0.0]]),
+    solution_weights=np.array([0.25, 0.75]),
+    error_weights=np.array([0.25 - 1.0, 0.75]),
+    order=2,
+    embedded_order=1,
+    first_same_as_last=False,
+)
+"""Ralston's second-order rule with Euler embedded: its last node, 2/3, is not the
+whole step's."""
+
+MIDDLE_ONE = Tableau(
+    name="middle-one",
+    nodes=np.array([0.0, 1.0, 0.5]),
+    matrix=np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.25, 0.25, 0.0]]),
+    solution_weights=np.array([1 / 6, 1 / 6, 2 / 3]),
+    error_weights=np.array([1 / 6 - 0.5, 1 / 6 - 0.5, 2 / 3]),
+    order=3,
+    embedded_order=2,
+    first_same_as_last=False,
+)
+"""A third-order rule whose middle node is the whole step's and whose last, 1/2, is
+not: the middle stage keeps the step's propagator, and the last stage forms its own
+beside it without disturbing it."""
+
+
+@pytest.mark.parametrize("tableau", [RALSTON, MIDDLE_ONE], ids=lambda one: one.name)
+@pytest.mark.parametrize(
+    "row_id",
+    [
+        "crystal line chi2+kerr n_to/n_t 2",
+        "crystal line chi2 n_to/n_t 2 Re D",
+        "crystal cartesian 20x22 collar",
+    ],
+)
+def test_a_last_node_below_the_step_is_the_reference_s(
+    row_id: str, tableau: Tableau, record_property
+):
+    """One embedded step of a tableau whose last node is not the whole step's.
+
+    On a host the last stage forms the step's whole propagator into the view in which
+    an earlier stage may have kept its own (lossless D) or the step's (``MIDDLE_ONE``'s
+    middle stage): :data:`RALSTON` and :data:`MIDDLE_ONE` on the lossless line, the loss
+    row and the collar (``Re D`` on M, the absorbing pair), held as
+    :func:`check_embedded_step` holds them against the reference, at a bound formed
+    for seven evaluations where these take two or three.
+    """
+    row = _row(row_id)
+    built = row.build()
+    request = dataclasses.replace(
+        built.run_request,
+        integration=dataclasses.replace(built.run_request.integration, tableau=tableau),
+    )
+    built = dataclasses.replace(built, run_request=request)
+    # Premises: the request takes the tableau, whose last node is below one.
+    assert request.integration.tableau is tableau
+    assert tableau.nodes[-1] < 1.0
+    check_embedded_step(row, record_property, built=built)
