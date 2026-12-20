@@ -34,6 +34,7 @@
 #include <map>
 #include <numbers>
 #include <numeric>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -175,8 +176,9 @@ std::vector<Value> read_scratch(const native::CrystalSource& source,
 }
 
 std::vector<Value> evaluated(const native::Problem& problem,
-                             const std::vector<Value>& lab) {
-  native::CrystalSource source(problem);
+                             const std::vector<Value>& lab,
+                             const native::CrystalHostPass& host = {}) {
+  native::CrystalSource source(problem, host);
   source.plan();
   const auto view = upload_lab(problem, lab);
   source.synthesise(view);
@@ -772,6 +774,40 @@ TEST(Crystal, AGridInChunksOfSevenMatchesTheDirectHostPass) {
               << " n_t: " << deviation / scale << " of the peak, bound " << budget
               << '\n';
   }
+}
+
+// One node (a plane wave) and three (a line) through the chunked pass, whose pack and
+// crop take a run of nodes over a span of bins a task where the runs are short, against
+// solprop's pass as direct sums, at n_to = 2 n_t and 4 n_t, with a chunk of every node
+// and a chunk of one (three chunks a pass, each of one node). Bound, fixed before the
+// run: AGridInChunksOfSevenMatchesTheDirectHostPass's.
+TEST(Crystal, OneAndThreeNodesThroughTheChunkedPassMatchTheDirectSums) {
+  Tensor d{};
+  for (std::size_t index = 0; index < d.size(); ++index)
+    d[index] = fill(index + 17, 0.8);
+  for (const std::size_t n_x : {std::size_t{1}, std::size_t{3}})
+    for (const std::size_t ratio : {std::size_t{2}, std::size_t{4}})
+      for (const std::size_t chunk : std::set<std::size_t>{n_x, 1}) {
+        const Shape shape{
+            .n_x = n_x, .n_y = 1, .n_t = 64, .n_to = ratio * 64, .chunk = chunk};
+        const auto problem = crystal_problem(shape, d, 6.0);
+        const auto lab = lab_fill(problem);
+        const auto reference = reference_polarisation(problem, lab);
+        const auto result =
+            evaluated(problem, lab, {.mode = native::CrystalHostPass::Mode::chunked});
+        const double scale = peak(reference);
+        ASSERT_GT(scale, 0.0);
+        const double budget =
+            3.0 *
+            (evaluation_bound(shape.n_to, shape.n_x, shape.n_y) +
+             gamma(2 * problem.dims.n_nodes + problem.dims.n_omega + shape.n_to + 40));
+        const double deviation = max_deviation(result, reference);
+        EXPECT_LE(deviation, budget * scale)
+            << n_x << " nodes, ratio " << ratio << ", chunk " << chunk;
+        std::cout << "[ measured ] " << n_x << " nodes at n_to = " << ratio
+                  << " n_t, chunk " << chunk << ": " << deviation / scale
+                  << " of the peak, bound " << budget << '\n';
+      }
 }
 
 // Chunks of 7, 1 and 5 nodes against one chunk of all 108: only the temporal

@@ -2107,7 +2107,10 @@ modal stage.
   block. The pack and crop of both forms (and of the absorbers' term
   and the split) walk the nodes innermost, one contiguous run of the plane-major scratch
   a (component, bin), where tiles that step a transverse plane a row alias into the
-  same cache sets on power-of-two planes. The split step keeps its chunked rows (run
+  same cache sets on power-of-two planes. The chunked pass's tasks are sized by the
+  elements they touch: a run of at most 256 nodes over enough consecutive bins to
+  touch at least 4096 elements, so that at one node (a plane wave) a task is a
+  bin-contiguous run and a short run does not leave each task too little work. The split step keeps its chunked rows (run
   once a step, on the coarse grid). A device build keeps the chunked, tiled pass.
 - The first-same-as-last stage is recycled, so a step evaluates the pass six times;
   under the split-step scheme it is not, and a step evaluates the pass seven times.

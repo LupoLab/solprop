@@ -75,24 +75,42 @@ std::vector<std::size_t> fine_gaps(const Problem& problem) {
 // `bins`, node of the chunk); with `Streaming` each task fences its streaming stores.
 // 256 nodes: 4 KiB of the scratch a run, long enough to stream and short enough to
 // spread a chunk of few bins over the threads.
+//
+// A task is sized by the elements it touches, not by its node run alone: it takes its
+// run over a span of consecutive bins, bins outer and nodes inner, so that it touches
+// at least `crystal_task_elements` (16 bins of a full run; at one node, a plane wave's,
+// a bin-contiguous run of the scratch and of a row, the order the tiles took there),
+// and a short run does not leave each task too little work to pay for itself.
 constexpr std::size_t crystal_node_run = 256;
+constexpr std::size_t crystal_task_elements = 4096;
+
+// The bins a task takes for a node run of `run` nodes among `bins` bins.
+[[nodiscard]] constexpr std::size_t crystal_task_bins(const std::size_t run,
+                                                      const std::size_t bins) noexcept {
+  const std::size_t wanted = (crystal_task_elements + run - 1) / (run == 0 ? 1 : run);
+  return std::max<std::size_t>(1, std::min(wanted, bins));
+}
 
 template <bool Streaming = false, class Function>
 void node_inner_for(const char* label, const ExecutionSpace& execution,
                     const std::size_t components, const std::size_t bins,
                     const std::size_t count, const Function& element) {
   const std::size_t runs = (count + crystal_node_run - 1) / crystal_node_run;
+  const std::size_t span = crystal_task_bins(std::min(count, crystal_node_run), bins);
+  const std::size_t spans = (bins + span - 1) / span;
   launch::parallel_for(
       label,
-      Kokkos::RangePolicy<ExecutionSpace>(execution, 0, components * bins * runs),
+      Kokkos::RangePolicy<ExecutionSpace>(execution, 0, components * spans * runs),
       KOKKOS_LAMBDA(const std::size_t index) {
         const std::size_t line = index / runs;
         const std::size_t begin = (index - line * runs) * crystal_node_run;
         const std::size_t end = std::min(count, begin + crystal_node_run);
-        const std::size_t component = line / bins;
-        const std::size_t offset = line - component * bins;
-        for (std::size_t node = begin; node < end; ++node)
-          element(component, offset, node);
+        const std::size_t component = line / spans;
+        const std::size_t first = (line - component * spans) * span;
+        const std::size_t last = std::min(bins, first + span);
+        for (std::size_t offset = first; offset < last; ++offset)
+          for (std::size_t node = begin; node < end; ++node)
+            element(component, offset, node);
         if constexpr (Streaming)
           general::stream_fence();
       });
