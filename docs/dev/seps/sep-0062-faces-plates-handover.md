@@ -1842,12 +1842,16 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
       result is not the reflectionless one scaled by the pump's and the signal's
       transmissions (22.4 %), nor by the pump's alone (26.62 %): the stage is saturated.
     - The 0.27-point difference of the reflectionless efficiency from the radial result
-      is under investigation. It is not a face or plate error: the hand-over closes to
-      $2\times10^{-15}$ and the first crystal agrees to 0.03 points. Candidates are the
-      radial simulation's hand-over, which loses 0.4 % of the pump's energy, walk-off and
-      diffraction in $x$ and $y$, which the radial model does not hold, and a different
-      type II $d_{\rm eff}$ (1.622 here, 1.692 there). **[Placeholder for the
-      author: the result of the control run that separates the difference.]**
+      comes from what the two simulations were given, not from the faces or the plate.
+      Plane-wave runs at 24 radii, changing one input at a time, separate it: the type II
+      $d_{\rm eff}$ (1.622 pm/V here, from the field maps, which include the extraordinary
+      wave's walk-off tilt; 1.692 pm/V in the radial simulation, which does not) accounts
+      for 0.20 points, and the radial simulation's hand-over, which keeps $\mathbf E$
+      continuous and so scales the pump's energy by $n_e(\theta_2)/n_e(\theta_1)=0.9939$,
+      for 0.09 points. With the chain's own inputs the plane-wave runs give 31.62 %, so
+      walk-off, diffraction and the plate's dispersion together move the result by at most
+      0.05 points at any plane; with the radial simulation's inputs they give 31.32 %
+      against its 31.36 %.
     - Met while assembling the chain, and taken into Part I: the plate in a gap (Q13), the
       five energy measures (Q14), the reference named by speed (Q15), the entrance
       account (Q16) and the content floor's spill (Q18). Not taken up: a helper that
