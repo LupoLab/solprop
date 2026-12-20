@@ -25,7 +25,7 @@
 This SEP adds the plane faces that a field crosses on its way into and out of a crystal
 or a plate, a linear plate element, and the hand-over of a field between a crystal run,
 free-space optics and a guided run. A face is declared with one of two models.
-`"matched"` carries every plane wave across at equal axial flux, with refraction and
+`"reflectionless"` carries every plane wave across at equal axial flux, with refraction and
 without reflection. `"fresnel"` imposes the continuity of the tangential electric and
 magnetic fields and reports the reflected energy. Both reduce, per plane wave, to one
 2×2 overlap between the outside waves and the crystal's forward branches.
@@ -90,7 +90,7 @@ of this SEP each needs.
 **In scope.**
 
 - Bare plane faces, single pass, between an isotropic outside medium and an isotropic
-  medium or a crystal, under the declared models `"matched"` and `"fresnel"`.
+  medium or a crystal, under the declared models `"reflectionless"` and `"fresnel"`.
 - Oblique incidence on line and Cartesian grids. Normal incidence only on radial grids,
   and on SEP 8's plane-wave grid, which serves tests and analytic comparison. Untilted
   plates on radial grids, by the azimuthal approximation of §4.7 with a computed error
@@ -105,7 +105,7 @@ of this SEP each needs.
 
 **Out of scope.**
 
-- Coatings. A matched face is the closest declared model to an anti-reflection-coated
+- Coatings. A reflectionless face is the closest declared model to an anti-reflection-coated
   face (§4.9).
 - Multiple reflections, etalon fringes, and the propagation of reflected beams.
 - The nonlinear response of a plate. A plate whose χ⁽²⁾ or Kerr term matters is a
@@ -168,7 +168,9 @@ it removes through a `SpectralCalibration`. `couple` projects a plane into a rec
 run's `InputPort` under a declared model; it has no test for a line grid by name.
 `Outcouple` (`src/solprop/coupling/outcouple.py`) synthesises a guide's exit field under
 one declared model, `"matched"`, and leaves a change of index to a `PlanarInterface`
-applied once. SEP 31 §4.3 treats a projection, a power measure and an interface as
+applied once. Its `"matched"` is an exit into a medium of the guide's own core index, an
+index-matched face without refraction; the reflectionless face of §4.3 is a different
+model, which refracts, and is named to keep the two apart. SEP 31 §4.3 treats a projection, a power measure and an interface as
 different objects; this SEP follows it.
 
 **`PlanarInterface`** applies the normal-incidence field coefficient
@@ -306,7 +308,7 @@ At $\mathbf q=0$ the s/p split is a choice of axes, and the code takes
 $\hat{\mathbf s}=\hat{\mathbf y}$. The choice does not change a transmitted field, because
 the s/p basis and the face's transmission turn together: turning the basis by a unitary
 $D$ turns the outside amplitudes by $D^\dagger$ and the transmission of §4.4 by $D$ on its
-outside side, so their product is unchanged, and so is the matched face's, since the
+outside side, so their product is unchanged, and so is the reflectionless face's, since the
 polar factor is covariant (§4.3). The transmission at $\mathbf q=0$ is a multiple of the
 identity only for an isotropic inside medium; in a crystal $t_o\ne t_e$. Near
 $\mathbf q=0$ the split turns with the azimuth of $\mathbf q$, the transmission in the s/p
@@ -362,10 +364,12 @@ $L_\pm^a=\pm\Psi_\pm^{a\dagger}G/(2\varepsilon_0c)$ with
 $\Psi_\pm^a=[\psi_{s,\pm}\ \psi_{p,\pm}]$, so that $L_\pm^a\Psi_\pm^a=\mathbf 1$ and
 $L_\pm^a\Psi_\mp^a=0$.
 
-#### 4.3 The matched model
+#### 4.3 The reflectionless model
 
-The matched model carries each plane wave across a face at equal axial flux, with
-refraction and without reflection. $\omega$ and $\mathbf q$ are conserved (§4.1), so the
+The reflectionless model carries each plane wave across a face at equal axial flux, with
+refraction and without reflection. Its name says what distinguishes it from the Fresnel
+model; it is not an index- or impedance-matched face, which would not refract
+(`Outcouple`'s `"matched"`, §3). $\omega$ and $\mathbf q$ are conserved (§4.1), so the
 transmitted direction is the refracted one. The model chooses only the transmitted
 amplitudes.
 
@@ -384,13 +388,13 @@ which at normal incidence is the single factor $\sqrt{n/n'}$ on both components.
 p part's extra factor $\cos\theta'/\cos\theta$ is the price of conserving the vector
 flux rather than SEP 34's per-component measure (Q9).
 
-**A crystal face.** The matched crystal face is defined from the Fresnel transmission of
+**A crystal face.** The reflectionless crystal face is defined from the Fresnel transmission of
 §4.4. On a propagating column let $T_F$ be the 2×2 Fresnel transmission between
 equal-flux amplitudes, from outside s/p to the forward branches at the entrance
 ($a=T_Fb$, $T_F=T_{\rm in}=C^{-1}$) or from the branches to outside s/p at the exit
 ($\tau=T_Fa$, $T_F=T_{\rm out}=T_{\rm in}^\dagger$), with $C$ the overlap of §4.4. Its polar
 decomposition $T_F=U_FP_F$, with $U_F$ unitary and $P_F=(T_F^\dagger T_F)^{1/2}$
-Hermitian and positive, splits it into a lossless part and a loss. The matched face is
+Hermitian and positive, splits it into a lossless part and a loss. The reflectionless face is
 the lossless part:
 
 $$
@@ -401,9 +405,9 @@ $$
 so that $|a|^2=|b|^2$ on every propagating column. The definition has four properties
 that the rest of this SEP relies on.
 
-- **Fresnel is matched times a loss.** $T_F=U_FP_F$, and $P_F$ holds the face's
+- **Fresnel is the reflectionless face times a loss.** $T_F=U_FP_F$, and $P_F$ holds the face's
   transmittance and its diattenuation (the difference between the transmittances of its
-  two principal polarisations). Changing the model from `"matched"` to `"fresnel"` applies
+  two principal polarisations). Changing the model from `"reflectionless"` to `"fresnel"` applies
   $P_F$ and nothing else: never a change of direction. $P_F$ is a general Hermitian
   diattenuator, whose principal polarisations need be neither the branches nor s and p,
   so it changes the polarisation too, at the order of its diattenuation ($10^{-3}$ to
@@ -411,8 +415,8 @@ that the rest of this SEP relies on.
 - **Entrance and exit are inverses.** With $C=U_CP_C$, the polar factor of
   $T_{\rm in}=C^{-1}=P_C^{-1}U_C^\dagger$ is $U_{\rm in}=U_C^\dagger$, and that of
   $T_{\rm out}=T_{\rm in}^\dagger$ is $U_{\rm out}=U_C=U_{\rm in}^\dagger$. For one face
-  crossed in the two directions the matched maps are therefore inverse unitaries, and a
-  matched plate of zero thickness is the identity.
+  crossed in the two directions the reflectionless maps are therefore inverse unitaries, and a
+  reflectionless plate of zero thickness is the identity.
 - **The branch signs cancel.** Replacing $V_+$ by $V_+D$ with $D$ unitary (SEP 8's sign
   gauge, or any other basis of the forward subspace) replaces $C$ by $CD$, $T_{\rm in}$ by
   $D^\dagger T_{\rm in}$ and $U_{\rm in}$ by $D^\dagger U_{\rm in}$, since the polar factor
@@ -421,7 +425,7 @@ that the rest of this SEP relies on.
 - **The isotropic limit.** In an isotropic medium $T_F$ is diagonal in s and p with
   positive entries, so $U_F$ is the identity: the isotropic rule above.
 
-The matched face therefore needs only the 2×2 overlap $C$ of §4.4 and its singular-value
+The reflectionless face therefore needs only the 2×2 overlap $C$ of §4.4 and its singular-value
 decomposition, and so does the Fresnel face without the decomposition. Neither needs the
 crystal's backward pair or a 4×4 solve. The measurements recorded in Part III find this
 well conditioned.
@@ -438,7 +442,7 @@ right map for a field stated *inside* the crystal, which is what that launch tak
 projections use the transverse electric field alone. The projection with the outside
 left eigenvectors, which use $\mathbf E_\perp$ and $\mathbf H_\perp$ together, is not of
 this kind: $b=L_+^aV_+a=Ca$ is the Fresnel relation of §4.4, and the polar factor $U_C$
-of $C$ is the matched exit, its adjoint the matched entrance.
+of $C$ is the reflectionless exit, its adjoint the reflectionless entrance.
 
 **What it keeps and what it loses.** It keeps the refraction (the directions, the beam's
 footprint, the angular dispersion inside), the exact energy of every propagating column,
@@ -561,7 +565,7 @@ medium: a temporal pulse, a transverse shape and waist, and
 Its field is built at the face plane on the grid's columns, decomposed into s and p at
 equal flux (§4.2), carried through the face by the declared model (§4.3, §4.4) and
 written into the branch amplitudes. Its energy is normalised before the face, in the
-outside medium's vector flux. What crosses is then the request under a matched face, and
+outside medium's vector flux. What crosses is then the request under a reflectionless face, and
 the request less the reflected energy under a Fresnel face. Both are reported per member.
 
 **The tilted beam on the face.** A beam whose axis makes the angle $\theta_a$ with the
@@ -660,7 +664,7 @@ index $n_a$. In the frame $(x,y,z)$ of the plane that meets it, the beam frame, 
 plate's normal $\hat{\mathbf n}$ is turned from $\hat z$ by the tilt angle $\alpha$
 about a tilt axis in the transverse plane. The plate is a crystal with its own
 orientation, relative to the plate frame whose $z$ is $\hat{\mathbf n}$, or an isotropic
-medium. Its faces are declared, `"matched"` or `"fresnel"`. It is infinitely wide: its
+medium. Its faces are declared, `"reflectionless"` or `"fresnel"`. It is infinitely wide: its
 edges are not modelled.
 
 **The transfer of one plane wave.** Fix $(\omega,\mathbf k)$, with
@@ -687,7 +691,7 @@ $\hat{\mathbf n}$. Because the media on the two sides are the same, the equal-fl
 factors of the two faces cancel, and $P$ may act on full field amplitudes. The two faces
 see the same outside medium and the same $\mathbf Q$, so they share one overlap $C$
 (§4.4): $T_{\rm in}=C^{-1}$ and $T_{\rm out}=T_{\rm in}^\dagger$ under Fresnel faces,
-$U_C^\dagger$ and $U_C$ under matched ones. In the beam
+$U_C^\dagger$ and $U_C$ under reflectionless ones. In the beam
 frame the plate is therefore diagonal in $(\omega,\kappa_x,\kappa_y)$, a Jones matrix per
 column and bin, exact for an infinitely wide plate in a single pass. On stored arrays
 $J$ is evaluated at the physical $\boldsymbol\kappa=-\mathbf k^{(s)}$ and applied to the
@@ -695,7 +699,7 @@ internal spectrum as its elementwise complex conjugate, not its conjugate transp
 rule of `solprop.optics.stored_factor`, which applies it to a scalar factor of $\omega$
 alone.
 
-**An isotropic plate.** With an isotropic plate of index $n$ and matched faces, $J$ is
+**An isotropic plate.** With an isotropic plate of index $n$ and reflectionless faces, $J$ is
 the scalar
 
 $$
@@ -749,7 +753,7 @@ J=P^{-1}\,\mathcal T_{\rm out}(W)\,e^{iK_Wd}\,\mathcal T_{\rm in}(W)\,P\;e^{-iK_
 $$
 
 with the face maps written in the basis $W$. A change $W\to WQ$, $Q$ unitary, changes
-the three middle factors by $Q^\dagger$ and $Q$ in pairs that cancel; for matched faces
+the three middle factors by $Q^\dagger$ and $Q$ in pairs that cancel; for reflectionless faces
 this uses the covariance of the polar factor (§4.3), for Fresnel faces
 $C(WQ)=C(W)\,Q$. SEP 8's sign gauge therefore drops out of the plate. The forward subspace
 stays well defined as long as the forward and backward pairs are separated, which holds
@@ -793,7 +797,7 @@ refused.
 spectrum, one amplitude per $|\boldsymbol\kappa|$ and frequency, times at most two
 $(x,y)$ Jones components that are the same across the beam (`SpatialState`). A transfer
 is exact there only if it is the same 2×2 matrix at every azimuth $\varphi$ of a ring
-$|\boldsymbol\kappa|$. An untilted isotropic plate with matched faces is; a birefringent
+$|\boldsymbol\kappa|$. An untilted isotropic plate with reflectionless faces is; a birefringent
 plate is not, for two reasons. The extraordinary $k_{z,e}$ depends on the direction of
 $\boldsymbol\kappa$ relative to the optic axis: for an axis along $x$ in the plate's plane,
 paraxially,
@@ -887,7 +891,7 @@ plane index, history) and a digest of its samples. The form of the digest is a c
   report states the round-trip delay against the pulse's duration, so that the case is
   visible.
 - **Coatings.** Most crystals and plates in these setups are anti-reflection coated. A
-  Fresnel face then overstates the loss, and a matched face, which transmits everything,
+  Fresnel face then overstates the loss, and a reflectionless face, which transmits everything,
   is the closer declared model. A coating (a thin-film stack per face) would enter as a
   further face model without a change of interface.
 - **Reflected beams** are reported as energies, not propagated. The amplitudes reflected
@@ -907,9 +911,9 @@ Names are proposals for review.
 #### 5.1 The face
 
 ```text
-FaceModel = Literal["matched", "fresnel"]
+FaceModel = Literal["reflectionless", "fresnel"]
 
-face = Face(outside=SpatialMedium(air), model="matched")
+face = Face(outside=SpatialMedium(air), model="reflectionless")
 ```
 
 `Face` is a frozen record of the outside `SpatialMedium`, homogeneous and lossless, and of
@@ -930,7 +934,7 @@ seed = CrystalLaunch.external(
 )
 simulation = Simulation.from_crystal(
     grid, line_grid, medium, orientation, pump + seed,
-    entrance=Face(SpatialMedium(air), "matched"),
+    entrance=Face(SpatialMedium(air), "reflectionless"),
     thresholds=thresholds, settings=settings, mask_warning=None,
     frame=CrystalFrame.branch("extraordinary", wavelength=800e-9),
 )
@@ -980,8 +984,8 @@ CrystalLaunch.sampled(fields=e_xy, convention="optics")              # inside, p
 #### 5.4 The exit
 
 ```text
-plane = field_plane(output, exit=Face(SpatialMedium(air), "matched"))
-plane.provenance.history      # (..., "exit: matched into air; TIR 2.1e-9 J; ...")
+plane = field_plane(output, exit=Face(SpatialMedium(air), "reflectionless"))
+plane.provenance.history      # (..., "exit: reflectionless into air; TIR 2.1e-9 J; ...")
 far = transport(plane, [FreeSpace(0.5, SpatialMedium(air), output=far_grid,
                                   output_method="fresnel")])
 ```
@@ -998,7 +1002,7 @@ far = transport(plane, [FreeSpace(0.5, SpatialMedium(air), output=far_grid,
 #### 5.5 Transport
 
 - `PlanarInterface(first, second, model=...)`: `"fresnel"` applies the exact oblique s/p
-  coefficients per column on a Cartesian or line plane, `"matched"` the equal-flux
+  coefficients per column on a Cartesian or line plane, `"reflectionless"` the equal-flux
   transfer. How the existing behaviour is kept is Q5; it is unchanged to rounding at
   normal incidence either way.
 - `LinearPlate(medium, thickness, *, orientation=None, tilt=(axis, angle), outside, face,
@@ -1031,7 +1035,7 @@ Each with an error that names it:
 - `exit` missing on a crystal file;
 - a lossy outside medium, or one that varies along $z$;
 - an entrance column that is evanescent inside;
-- a grazing share of a matched exit above its budget (V18).
+- a grazing share of a reflectionless exit above its budget (V18).
 
 #### 5.7 Sketches
 
@@ -1043,7 +1047,7 @@ sum fixes; one run per delay.
 
 **NOPA with a compensation plate.** Stage one: pump and seed launched from outside.
 Exit plane in air →
-`LinearPlate(calcite, 1e-3, orientation=cut, tilt=("y", 0.3), outside=SpatialMedium(air), face="matched")` →
+`LinearPlate(calcite, 1e-3, orientation=cut, tilt=("y", 0.3), outside=SpatialMedium(air), face="reflectionless")` →
 `ThinLens` → a second crystal through its input port, with `calcite` a `CrystalMedium`
 and `cut` its `CrystalOrientation` in the plate frame. A line grid for a scan of the
 tilt; a Cartesian grid for the final check.
@@ -1056,7 +1060,7 @@ lens; `couple` into a capillary's modal port, as SEP 31 does.
 #### 6.1 Layers
 
 - **Physics** (P, `docs/dev/architecture.md` §3). The s/p frame and the equal-flux maps of
-  an isotropic medium, the overlap $C$ and the Fresnel and matched face maps built from
+  an isotropic medium, the overlap $C$ and the Fresnel and reflectionless face maps built from
   it, and the plate transfer $J$: a new module beside
   `solprop.crystal.branches`, written on arrays of samples, with no grid. `Face` and
   `FaceModel` beside it.
@@ -1086,7 +1090,7 @@ isotropic face and a plate's faces agree to rounding where they overlap (V5, V10
 
 - **Option A (recommended).** The 2×2 overlap $C=L_+^aV_+$ per sample (§4.4), from the
   analytic outside vectors and SEP 8's forward branches (or, in a plate, the forward
-  basis $W$ of §4.7): $T_{\rm in}=C^{-1}$, $T_{\rm out}=T_{\rm in}^\dagger$, the matched
+  basis $W$ of §4.7): $T_{\rm in}=C^{-1}$, $T_{\rm out}=T_{\rm in}^\dagger$, the reflectionless
   factors from the singular-value decomposition of $C$, $\rho=L_-^aV_+a$ at the entrance
   and the reflected energy $|a|^2-|\tau|^2$ at the exit. It needs no backward pair.
 - **Option B.** The 4×4 systems of §4.4. At the exit they need the crystal's backward
@@ -1140,7 +1144,7 @@ tables.
 #### 6.8 Cost in time and memory
 
 A face costs one 2×2 overlap $C$ per sample, a 2×4 by 4×4 by 4×2 product, and its 2×2
-inverse (Fresnel) or 2×2 singular-value decomposition (matched); it needs the forward
+inverse (Fresnel) or 2×2 singular-value decomposition (reflectionless); it needs the forward
 branch vectors, which a crystal run already holds from construction. A plate costs one
 branch solve of SEP 8's kind and one overlap per sample. Each is made once per run or per
 element, in chunks of samples, never per step. Memory is one chunk of 4×4 matrices; no
@@ -1184,29 +1188,29 @@ None.
 
 | | Check | Quantity | What sets the tolerance |
 |---|---|---|---|
-| V1 | Matched face, isotropic | Vector flux per column equal on both sides, s and p, at every angle below grazing; at normal incidence the field factor $\sqrt{n/n'}$ | Rounding |
+| V1 | Reflectionless face, isotropic | Vector flux per column equal on both sides, s and p, at every angle below grazing; at normal incidence the field factor $\sqrt{n/n'}$ | Rounding |
 | V2 | Snell's law per branch | The internal wave normal of each branch at a given external angle against $n_a\sin\theta_a=n_j(\theta_j)\sin\theta_j$, solved independently by root-finding in $\theta_j$ with the wave-normal index: for a uniaxial crystal $1/n_e(\vartheta)^2=\cos^2\vartheta/n_o^2+\sin^2\vartheta/n_e^2$, $\vartheta$ the angle from the optic axis [6, eq. (2.3.8)], and $n_o$ for the o branch; for one biaxial case the two roots of SEP 8 §4.2's eigenproblem $Q\boldsymbol\varepsilon^{-1}Q\hat{\mathbf D}=n^{-2}\hat{\mathbf D}$ along each trial direction, Fresnel's wave-normal relation, as in [7] | Rounding of the branch solver; the root-finder's tolerance |
 | V3 | Fresnel, isotropic limit | $r_s,t_s,r_p,t_p$ against [2] at every angle to grazing; $r_p=0$ at Brewster's angle; $R+T=1$ | Rounding |
-| V4 | Fresnel, flux balance | At the entrance $|b|^2=|a|^2+|\rho|^2$ per column with $\rho=L_-^aV_+a$; at the exit $|\tau|^2\le|a|^2$ and $T_{\rm out}=T_{\rm in}^\dagger$; the matched factors inverse to each other; uniaxial and biaxial, off the principal planes | Rounding and the condition number of $C$ |
+| V4 | Fresnel, flux balance | At the entrance $|b|^2=|a|^2+|\rho|^2$ per column with $\rho=L_-^aV_+a$; at the exit $|\tau|^2\le|a|^2$ and $T_{\rm out}=T_{\rm in}^\dagger$; the reflectionless factors inverse to each other; uniaxial and biaxial, off the principal planes | Rounding and the condition number of $C$ |
 | V5 | Fresnel against an independent solve | Tangential $E$ and $H$ continuity of the solution, and $a$, $\rho$ and $\tau$ against the 4×4 systems of §4.4 built in the test from the eigensolver's full basis, backward pair included; the exit's reported reflection $|a|^2-|\tau|^2$ against that reference's $|a_-|^2$ | The condition number of each solve |
 | V6 | $E_z$ through the face | A uniaxial crystal with its optic axis along the laboratory $y$, so that a p wave in the $x$–$z$ plane is ordinary at every angle, and whose only tensor element is $d_{zzz}$ (SEP 8 §4.11's $d$, with $P=2\varepsilon_0dE^2$ for a scalar response): a p-polarised fundamental at an external angle; the second harmonic against SEP 8 §4.11's undepleted coupling $\partial_za_2=i\tfrac{\omega_2}{2c}d_{zzz}\,e^{(2)}_z(e^{(1)}_z)^2a_1^2e^{-i\Delta kz}$ with $|e^{(r)}_z|=\sin\theta_r/\sqrt{n_r\cos\theta_r}$ and $\Delta k=k_{z,2}-2k_{z,1}$, times the face's transmission. $|a_2|^2$ is compared, since the sign of $e_z$ is the branch solver's gauge, not the closed form's. The χ⁽²⁾ term runs only through $E_z$ | The undepleted-pump order estimate and the beam's angular spread |
 | V7 | Exit, total reflection | Columns beyond $n_a\omega/c$: zero transmitted flux; all their energy reported | Exact |
 | V8 | Plate, untilted | $\arg J$ per bin against $d\,(K_{z,j}-K_z^a)$ from the index models; the differential group delay of o and e against $d\,\Delta n_g/c$; where the plate's eigenpolarisations are not the beam's axes, the eigenvalues of $J$ against $e^{i(K_{z,j}-K_z^a)d}$ | Rounding; the index model's derivative for the delay |
 | V9 | Plate, tilted | The isotropic $J$ of §4.7 per column; the displacement $d\sin(\alpha-\beta)/\cos\beta$; the e branch's walk-off against SEP 8 §4.7 | Rounding; the centroid's window error |
-| V10 | Plate against a crystal run with χ⁽²⁾ = 0 | The field after an untilted birefringent plate against a crystal run of the same medium and length launched and read through matched faces | The run's step tolerance |
-| V11 | A split run equals one run | Crystal → exit → entrance → crystal with matched faces, one medium and orientation, against one run of the summed length | The run's step tolerance; rounding at the faces, which cancel. Needs the content well inside the outside acceptance cone, or the total reflection at the exit breaks the equality, and Q2 settled first |
+| V10 | Plate against a crystal run with χ⁽²⁾ = 0 | The field after an untilted birefringent plate against a crystal run of the same medium and length launched and read through reflectionless faces | The run's step tolerance |
+| V11 | A split run equals one run | Crystal → exit → entrance → crystal with reflectionless faces, one medium and orientation, against one run of the summed length | The run's step tolerance; rounding at the faces, which cancel. Needs the content well inside the outside acceptance cone, or the total reflection at the exit breaks the equality, and Q2 settled first |
 | V12 | Exit to a far field | A noncollinear sum-frequency run: the direction of the sum frequency after `FreeSpace` against $\mathbf q_3=\mathbf q_1+\mathbf q_2$ refracted at the exit | As SEP 8's V-N8 |
 | V13 | Crystal → fibre | A Gaussian from a crystal run with a zero tensor, through the exit, a lens and `couple`, into a capillary's fundamental mode: the coupled energy against the overlap of the coupling chapter's Gaussian-into-capillary example | Quadrature |
 | V14 | Identity key | A changed face, model, outside medium or realised array changes the hash; the same physics recomputed does not (Phase 1). A launch from a sampled plane records the plane's provenance and digest, and a changed plane changes the hash (Phase 4) | Exact |
 | V15 | No double application | A plane already through a face into the receiving medium is refused; a face given a plane in another medium is refused | Exact |
 | V16 | `PlanarInterface` at normal incidence | The existing tests and outputs unchanged | Rounding |
 | V17 | Backend parity | A launch through a face and a run from a sampled plane on `numpy_ref` and native | The crystal route's parity budget |
-| V18 | Matched exit near grazing | The reported grazing share for a beam with content near the critical angle; the refusal above the budget | Exact |
+| V18 | Reflectionless exit near grazing | The reported grazing share for a beam with content near the critical angle; the refusal above the budget | Exact |
 | V19 | Line planes in `transport` | Each admitted element on a line plane against the same element on a Cartesian plane uniform in $y$ | Rounding; the Cartesian window in $y$ |
 | V20 | Refusals | Each refusal of §5.6, in the phase that introduces it | Fires; does not fire inside the limit |
 | V21 | The tilted beam on the face (Q10) | A Gaussian at an external angle built in its own frame (§6.4, option A) and by the paraxial tilt screen (option B), each against an exact angular spectrum of the tilted beam computed independently in the test, at the use-case angles (a few degrees) and at Brewster's angle; the energy and centroid of each; positive $\theta_x$ puts the content at stored $k_x^{(s)}<0$ (conventions §2) | Rounding for option A; for option B the measured error, which sets the largest angle Q10 admits |
 | V22 | A plate on a radial grid | The azimuthal approximation of §4.7 against the exact plate on a Cartesian grid, for a waveplate cut at $\psi=0$ and 45° and an oblique-axis plate; the reported estimate against the measured field error; the warning | Rounding of the Cartesian reference; the estimate bounds the measured error |
-| V23 | A waveplate against its closed form | A uniaxial plate cut with its optic axis in its plane, of a thickness that makes it a half-wave and, separately, a quarter-wave plate at a design wavelength, zero-order and multi-order. **Rotation:** the axis at $\psi$ from 0 to 90° in steps of 15° from the beam's $x$; a linearly polarised input along $x$; at normal incidence the output Jones vector per frequency against $R(\psi)\,{\rm diag}(e^{i\Gamma/2},e^{-i\Gamma/2})\,R(\psi)^{\rm T}$, times the common phase, with $\Gamma(\omega)=(\omega/c)\,d\,(n_e-n_o)$ from the index models; the Stokes parameters, the transmission through a crossed analyser, $\sin^2 2\psi\,\sin^2(\Gamma/2)$, and the rotation by $2\psi$ of a half-wave plate at the design wavelength. **Incidence:** the plate tilted by $\alpha$ from 0 to 40° in steps of 10°, about the axis normal to its optic axis (plane of incidence containing the axis) and about the optic axis itself (plane of incidence normal to it); with matched faces the retardance against $\Gamma=(\omega/c)\,d\,\big[(n_e/n_o)\sqrt{n_o^2-n_a^2\sin^2\alpha}-\sqrt{n_o^2-n_a^2\sin^2\alpha}\,\big]$ and $\Gamma=(\omega/c)\,d\,\big[\sqrt{n_e^2-n_a^2\sin^2\alpha}-\sqrt{n_o^2-n_a^2\sin^2\alpha}\,\big]$ respectively, from the uniaxial dispersion relation; with Fresnel faces the s and p amplitudes also against the products of the two faces' isotropic-limit transmissions for those indices, since s and p are then the eigenpolarisations. On the plane-wave grid, on a Cartesian grid at the beam's centre and, for the rotations, on a radial grid | Rounding on the plane-wave grid; on the spatial grids, the beam's divergence through the angular dependence of $\Gamma$, estimated from the same closed forms |
+| V23 | A waveplate against its closed form | A uniaxial plate cut with its optic axis in its plane, of a thickness that makes it a half-wave and, separately, a quarter-wave plate at a design wavelength, zero-order and multi-order. **Rotation:** the axis at $\psi$ from 0 to 90° in steps of 15° from the beam's $x$; a linearly polarised input along $x$; at normal incidence the output Jones vector per frequency against $R(\psi)\,{\rm diag}(e^{i\Gamma/2},e^{-i\Gamma/2})\,R(\psi)^{\rm T}$, times the common phase, with $\Gamma(\omega)=(\omega/c)\,d\,(n_e-n_o)$ from the index models; the Stokes parameters, the transmission through a crossed analyser, $\sin^2 2\psi\,\sin^2(\Gamma/2)$, and the rotation by $2\psi$ of a half-wave plate at the design wavelength. **Incidence:** the plate tilted by $\alpha$ from 0 to 40° in steps of 10°, about the axis normal to its optic axis (plane of incidence containing the axis) and about the optic axis itself (plane of incidence normal to it); with reflectionless faces the retardance against $\Gamma=(\omega/c)\,d\,\big[(n_e/n_o)\sqrt{n_o^2-n_a^2\sin^2\alpha}-\sqrt{n_o^2-n_a^2\sin^2\alpha}\,\big]$ and $\Gamma=(\omega/c)\,d\,\big[\sqrt{n_e^2-n_a^2\sin^2\alpha}-\sqrt{n_o^2-n_a^2\sin^2\alpha}\,\big]$ respectively, from the uniaxial dispersion relation; with Fresnel faces the s and p amplitudes also against the products of the two faces' isotropic-limit transmissions for those indices, since s and p are then the eigenpolarisations. On the plane-wave grid, on a Cartesian grid at the beam's centre and, for the rotations, on a radial grid | Rounding on the plane-wave grid; on the spatial grids, the beam's divergence through the angular dependence of $\Gamma$, estimated from the same closed forms |
 | V24 | A translating-wedge interferometer | The device of [8] built from plates: a plate $A$ with its optic axis along $y$, a variable plate $B$ along $x$, a plate $C$ with its axis along the beam whose thickness falls as $B$'s rises, and a polariser, with the input polarised at 45°. Over a scan of $d_B$ through $d_A$: the delay between the two replicas against $\tau=(d_A-d_B)\,\delta_{eo}$, their phase difference against $\Delta\phi=\omega_0(\delta_{gpo}-\delta_{gpe})\,\Delta d_B$ [8], and the constant arrival time of the replica that $C$ holds fixed; the group delays and phase velocities from the index models. On the plane-wave grid, a Cartesian grid and, through the approximation of §4.7, a radial grid | Rounding on the plane-wave grid; on the spatial grids the divergence estimate of V23, and on the radial grid the reported estimate of §4.7 |
 
 No test runs a full-length propagation. V10 to V13 use short crystals and few steps.
@@ -1252,7 +1256,7 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
 - **A tilted plate on a grid in the plate's frame.** The beam then has a large central
   $\mathbf q$, and the window must hold its oblique footprint and its walk across the
   plate. The plane-wave form needs neither.
-- **A projection as the matched crystal face**: the laboratory launch's
+- **A projection as the reflectionless crystal face**: the laboratory launch's
   $a=F_{xy}^{-1}\mathbf E_\perp$, or the tangential field projected on s and p, scaled to
   equal flux per column. Both conserve the flux of a pure branch but not of a
   superposition off the principal planes (§4.3), and neither is the lossless part of the
@@ -1260,15 +1264,15 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
 - **The polar factor of a projection** rather than of the Fresnel transmission. For the
   flux-dual projection $b=L_+^aV_+a=Ca$, which uses $\mathbf E_\perp$ and
   $\mathbf H_\perp$ together, this is no alternative: $T_{\rm in}=C^{-1}$, so its polar
-  factor is the matched face up to the adjoint (§4.3, §4.4). The polar factors of the
-  projections that use $\mathbf E_\perp$ alone conserve flux but are not the matched face
+  factor is the reflectionless face up to the adjoint (§4.3, §4.4). The polar factors of the
+  projections that use $\mathbf E_\perp$ alone conserve flux but are not the reflectionless face
   (they differed from it by $5\times10^{-5}$ to $9\times10^{-4}$ in the checks of Part
-  III): Fresnel would then differ from matched by more than a loss, and entrance and exit
+  III): Fresnel would then differ from the reflectionless face by more than a loss, and entrance and exit
   would not be exact inverses.
 - **Two SEPs**, one for faces and one for chaining. They meet at one plane, and the
   chaining SEP would have to fix a placeholder face model for the faces SEP to replace.
-- **A matched model first, with Fresnel later.** Both models need only the 2×2 overlap
-  $C$ of §4.4, the Fresnel face its inverse and the matched face its polar factor, and
+- **A reflectionless model first, with Fresnel later.** Both models need only the 2×2 overlap
+  $C$ of §4.4, the Fresnel face its inverse and the reflectionless face its polar factor, and
   neither needs the crystal's backward pair. Once $C$ exists the second model costs
   almost nothing (§6.8), so both arrive together.
 
@@ -1302,9 +1306,9 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
 
 ### 12. Open questions
 
-- **Q1 (settled in the draft).** What the matched crystal face is, and whether it
+- **Q1 (settled in the draft).** What the reflectionless crystal face is, and whether it
   conserves flux off the principal planes. Settled by the measurements of Part III: the
-  simple projections do not; the matched face is the polar factor of the Fresnel
+  simple projections do not; the reflectionless face is the polar factor of the Fresnel
   transmission $C^{-1}$ (§4.3, §4.4), which does by construction.
 - **Q2 (Phase 4).** How the receiving run's frame relates to the sender's: the receiving
   crystal's own `CrystalFrame`, with the plane's delay as its time origin (proposed), or
@@ -1328,7 +1332,7 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
   flux for p-polarised content at large tilts (§4.2): whether a plane's energy statistic
   keeps the scalar measure with the vector reading reported beside it, or a vector
   measure is added for planes on which $E_z$ is defined; and, with it, whether the
-  isotropic matched face conserves the vector flux (as proposed) or the scalar measure.
+  isotropic reflectionless face conserves the vector flux (as proposed) or the scalar measure.
   It must be settled before the exit is usable: under the scalar measure a p-polarised
   exit plane's energy reads low by $\cos^2\theta_a$.
 - **Q10 (Phase 1).** The outside beam on the face: built in its own frame (§6.4, option
@@ -1377,7 +1381,7 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
   $n_x=1.565$, $n_y=1.590$, $n_z=1.605$; air outside.
   - Fresnel exit, 4×4 solve with the eigensolver's backward pair:
     $|\tau|^2+|a_-|^2=|a|^2$ to $3\times10^{-16}$.
-  - Matched face (§4.3): tangential projection with per-column renormalisation misses
+  - Reflectionless face (§4.3): tangential projection with per-column renormalisation misses
     flux by $10^{-3}$ at an internal angle of 2° and $2\times10^{-2}$ at 10°, off the
     principal planes, zero on them; the laboratory launch's projection departs from
     equal flux by up to 5 % at 10°; the polar factor of the Fresnel transmission
@@ -1402,7 +1406,7 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
     $3\times10^{-14}$ in this one; $T_{\rm out}=T_{\rm in}^\dagger$ to $2\times10^{-16}$;
   - the polar factor of $T_{\rm in}$ equals the adjoint of that of $C$ to
     $6\times10^{-16}$; the polar factor of the tangential-field projection differs from
-    the matched exit by $5\times10^{-5}$ to $9\times10^{-4}$;
+    the reflectionless exit by $5\times10^{-5}$ to $9\times10^{-4}$;
   - the satellite of §4.7 for a dispersive isotropic plate, 1 mm at 30°: its delay
     $\partial_\omega(2K_zd)$ at fixed external angle and its displacement
     $2d\tan\beta\cos\alpha$ agree with finite differences to $10^{-9}$ relative.
@@ -1420,3 +1424,6 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
   to $2\times10^{-16}$, and the calcite walk-off at 45° is 6.0°. Optic axis at 45°: walk-off of 1.7, 1.2 and 21 µm per 0.2 mm
   (MgF₂, quartz, calcite), and an error equal to the walk-off over the beam radius, up to
   0.31 for 3 mm of calcite at 1 mm radius.
+- 2026-12-20: The face model first drafted as `"matched"` renamed `"reflectionless"`, so that
+  it is not read as an index- or impedance-matched face, which would not refract, and does
+  not clash with `Outcouple`'s `"matched"`.
