@@ -973,9 +973,11 @@ void CrystalSource::plan_chunks() {
 void CrystalSource::plan_shared() {
   // One plan pair over one component's live planes, run on each of the three in turn
   // (and on the absorber volumes' live planes, at the same offset modulo the
-  // alignment); with a dead plane, a forward plan over every plane as well. The space
-  // is sized by the whole volume, as with no dead plane, so that a problem's threads
-  // do not change with its mask.
+  // alignment); with a dead plane, a forward plan over every plane as well, unseeded
+  // (planned at estimate): it runs once a sample of the mask's sums or an off-mask
+  // split, and measuring it cost as much again as the pair. The space is sized by the
+  // whole volume, as with no dead plane, so that a problem's threads do not change with
+  // its mask.
   if (nodes_ > 1) {
     const auto& volume = live_components_[0];
     transverse_space_ = fft_pool_.get(CpuOperation::fft, components_[0].size(), plane_);
@@ -990,8 +992,6 @@ void CrystalSource::plan_shared() {
     };
     seed(volume, FFTW_FORWARD);
     seed(volume, FFTW_BACKWARD);
-    if (!every_bin_live_)
-      seed(components_[0], FFTW_FORWARD);
     const KokkosFFT::axis_type<2> axes{-2, -1};
 #endif
     transverse_forward_ = std::make_unique<TransversePlan>(

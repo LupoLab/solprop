@@ -2059,7 +2059,9 @@ modal stage.
   dead bins between live ones stay in the run, which keeps one transverse plan pair and
   contiguous traversals at no more than the full pass's cost. The readers of a whole
   volume still get every plane: `mask_sums` crops and forward-transforms every bin (a
-  forward transverse plan over every plane exists only when some plane is dead), and
+  forward transverse plan over every plane exists only when some plane is dead, and is
+  planned at estimate, unseeded: it runs once a sample of the mask's sums or an
+  off-mask split, and measuring it cost about as much as the live pair), and
   `apply_split` writes back and transforms every bin unless its caller passes
   `off_mask = false`. The public `transverse(direction)` takes the live planes backward
   (dead planes must be zero on entry, as the real-space synthesis leaves them) and every

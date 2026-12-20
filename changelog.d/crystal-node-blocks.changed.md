@@ -7,3 +7,7 @@ a problem with fewer nodes than threads, or a chunk smaller than the threads, ke
 chunked pass. The blocks are decided once from the problem's extents, the process's
 thread count and the cache, and the driver's memory check counts the node buffers
 the pass will hold.
+The node blocks plan one transform pair, shared by a short last block and the absorber
+term, and the forward transverse transform over every frequency plane (made only when
+the mask leaves a plane dead) is no longer measured, which shortens the backend's
+construction.
