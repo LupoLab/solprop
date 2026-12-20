@@ -345,58 +345,57 @@ void GeneralWorkspace::crystal_low_storage_tiles(const std::size_t pass,
   const auto n = problem_.dims.n_omega;
   const double scale = crystal_->inverse_area_count();
   const auto synthesis = crystal_->synthesis(input, scale);
-  general::crossing_tiles<false, crystal_tile_nodes, crystal_tile_bins>(
-      absorbing ? "solprop_native.crystal.low_storage_input_absorbing"
-                : "solprop_native.crystal.low_storage_input",
-      execution_space_, nodes, n,
-      CrystalTileInput{.current = input,
-                       .phi = crystal_phi_,
-                       .whole = {},
-                       .stages = {},
-                       .tableau = {},
-                       .admitted = column_mask(),
-                       .field_map = synthesis.field_map,
-                       .cells = synthesis.cells,
-                       .absorber =
-                           absorbing ? crystal_->absorber_cells() : CrystalCells{},
-                       .n_omega = n,
-                       .n_previous = 0,
-                       .row = 0,
-                       .n_stages = 0,
-                       .dz = dz,
-                       .scale = scale,
-                       .delta = 0.0,
-                       .whole_delta = 0.0,
-                       .reuse = false,
-                       .store = false,
-                       .step = false,
-                       .absorbing = absorbing});
+  crystal_tiles(absorbing ? "solprop_native.crystal.low_storage_input_absorbing"
+                          : "solprop_native.crystal.low_storage_input",
+                execution_space_, nodes, crystal_->live_bins(),
+                CrystalTileInput{.current = input,
+                                 .phi = crystal_phi_,
+                                 .whole = {},
+                                 .stages = {},
+                                 .tableau = {},
+                                 .admitted = column_mask(),
+                                 .field_map = synthesis.field_map,
+                                 .cells = synthesis.cells,
+                                 .absorber = absorbing ? crystal_->absorber_cells()
+                                                       : CrystalCells{},
+                                 .n_omega = n,
+                                 .n_previous = 0,
+                                 .row = 0,
+                                 .n_stages = 0,
+                                 .dz = dz,
+                                 .scale = scale,
+                                 .delta = 0.0,
+                                 .whole_delta = 0.0,
+                                 .reuse = false,
+                                 .store = false,
+                                 .step = false,
+                                 .absorbing = absorbing});
   crystal_->evaluate();
   if (absorbing)
     crystal_->evaluate_absorber();
   const int stage = static_cast<int>(pass);
   const auto projection = crystal_->projection(ComplexView2{});
-  const double total =
-      general::crossing_tiles_sum<crystal_tile_nodes, crystal_tile_bins>(
-          "solprop_native.crystal.low_storage_fold", execution_space_, nodes, n,
-          CrystalTileFold{.state = current_,
-                          .accumulator = register_accumulator_,
-                          .stage_register = register_stage_,
-                          .phi = crystal_phi_,
-                          .flows = low_storage_flows_,
-                          .prefactor = crystal_prefactor_,
-                          .window = omega_window_,
-                          .in_norm = norm_mask_,
-                          .admitted = column_mask(),
-                          .field_map = projection.field_map,
-                          .cells = projection.cells,
-                          .term = crystal_->absorber_cells(),
-                          .n_omega = n,
-                          .step = dz,
-                          .delta = stage_phi_delta_(stage == 0 ? 0 : 1),
-                          .stage = stage,
-                          .tabulated = problem_.stepper.low_storage_flows != 0,
-                          .absorbing = absorbing});
+  const double total = crystal_tiles_sum(
+      "solprop_native.crystal.low_storage_fold", execution_space_, nodes,
+      crystal_->live_bins(),
+      CrystalTileFold{.state = current_,
+                      .accumulator = register_accumulator_,
+                      .stage_register = register_stage_,
+                      .phi = crystal_phi_,
+                      .flows = low_storage_flows_,
+                      .prefactor = crystal_prefactor_,
+                      .window = omega_window_,
+                      .in_norm = norm_mask_,
+                      .admitted = column_mask(),
+                      .field_map = projection.field_map,
+                      .cells = projection.cells,
+                      .term = crystal_->absorber_cells(),
+                      .n_omega = n,
+                      .step = dz,
+                      .delta = stage_phi_delta_(stage == 0 ? 0 : 1),
+                      .stage = stage,
+                      .tabulated = problem_.stepper.low_storage_flows != 0,
+                      .absorbing = absorbing});
   // Pass 1 reduces nothing; passes 2 and 3 their stiffness rows, pass 4 row 0.
   if (stage == 0)
     return;

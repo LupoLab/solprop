@@ -56,6 +56,39 @@ struct CrystalTileValues {
 #endif
 };
 
+// The tiles over the node pass's live bins `bins` (`CrystalSource::live_bins`) alone:
+// every sample of M lies there, the pass reads its volumes nowhere else, and off M the
+// stage rows, the step's sums and the low-storage registers are zero and stay so, as
+// the tiles never write a run with no sample of M. The whole propagator's view is not
+// formed at the dead bins either: the accepted update and the recycled stage read it
+// there only times a state and a stage that are zero, and what it holds there is
+// finite (zero from its allocation, or a propagator of a D whose real part is not
+// positive).
+template <class Visit>
+void crystal_tiles(const char* label, const ExecutionSpace& execution,
+                   const std::size_t nodes, const CrystalBins bins,
+                   const Visit& visit) {
+  general::crossing_tiles<false, crystal_tile_nodes, crystal_tile_bins>(
+      label, execution, nodes, bins.count, [=](CrossingTile tile) {
+        tile.first_bin += bins.first;
+        tile.last_bin += bins.first;
+        visit(tile);
+      });
+}
+
+// `crystal_tiles` with each tile's share of a sum (`crossing_tiles_sum`).
+template <class Visit>
+double crystal_tiles_sum(const char* label, const ExecutionSpace& execution,
+                         const std::size_t nodes, const CrystalBins bins,
+                         const Visit& visit) {
+  return general::crossing_tiles_sum<crystal_tile_nodes, crystal_tile_bins>(
+      label, execution, nodes, bins.count, [=](CrossingTile tile) {
+        tile.first_bin += bins.first;
+        tile.last_bin += bins.first;
+        return visit(tile);
+      });
+}
+
 // A run of one column's bins, real and imaginary parts apart.
 struct CrystalRun {
 #ifdef __clang_analyzer__
@@ -581,7 +614,8 @@ void GeneralWorkspace::crystal_split_step(const double dz, const ComplexView2& s
                                           .admitted = admitted,
                                           .cells = cells,
                                           .scale = crystal_->inverse_area_count()});
-  crystal_->apply_split(dz);
+  // Every bin back only when the account reads the volumes off M.
+  crystal_->apply_split(dz, crystal_account_ != nullptr);
   if (crystal_account_)
     crystal_account_split_off_mask();
   general::crossing_for<false, false, true>(
@@ -694,33 +728,32 @@ void GeneralWorkspace::crystal_tile_input(const std::size_t stage, const double 
   const CrystalHeld held = crystal_held(stage);
   const double scale = crystal_->inverse_area_count();
   const auto synthesis = crystal_->synthesis(current_, scale);
-  general::crossing_tiles<false, crystal_tile_nodes, crystal_tile_bins>(
-      absorbing ? "solprop_native.crystal.stage_input_absorbing"
-                : "solprop_native.crystal.stage_input",
-      execution_space_, problem_.spatial.n_x * problem_.spatial.n_y,
-      problem_.dims.n_omega,
-      CrystalTileInput{.current = current_,
-                       .phi = crystal_phi_,
-                       .whole = whole_propagator_,
-                       .stages = stages_,
-                       .tableau = tableau_,
-                       .admitted = column_mask(),
-                       .field_map = synthesis.field_map,
-                       .cells = synthesis.cells,
-                       .absorber =
-                           absorbing ? crystal_->absorber_cells() : CrystalCells{},
-                       .n_omega = problem_.dims.n_omega,
-                       .n_previous = stage,
-                       .row = stage,
-                       .n_stages = n_stages,
-                       .dz = dz,
-                       .scale = scale,
-                       .delta = held.delta,
-                       .whole_delta = held.whole_delta,
-                       .reuse = held.reuse,
-                       .store = held.store,
-                       .step = held.step,
-                       .absorbing = absorbing});
+  crystal_tiles(absorbing ? "solprop_native.crystal.stage_input_absorbing"
+                          : "solprop_native.crystal.stage_input",
+                execution_space_, problem_.spatial.n_x * problem_.spatial.n_y,
+                crystal_->live_bins(),
+                CrystalTileInput{.current = current_,
+                                 .phi = crystal_phi_,
+                                 .whole = whole_propagator_,
+                                 .stages = stages_,
+                                 .tableau = tableau_,
+                                 .admitted = column_mask(),
+                                 .field_map = synthesis.field_map,
+                                 .cells = synthesis.cells,
+                                 .absorber = absorbing ? crystal_->absorber_cells()
+                                                       : CrystalCells{},
+                                 .n_omega = problem_.dims.n_omega,
+                                 .n_previous = stage,
+                                 .row = stage,
+                                 .n_stages = n_stages,
+                                 .dz = dz,
+                                 .scale = scale,
+                                 .delta = held.delta,
+                                 .whole_delta = held.whole_delta,
+                                 .reuse = held.reuse,
+                                 .store = held.store,
+                                 .step = held.step,
+                                 .absorbing = absorbing});
   crystal_held_delta_ = held.after;
 }
 
@@ -733,11 +766,11 @@ void GeneralWorkspace::crystal_tile_finish(const std::size_t stage,
   const bool reuse =
       delta != 0.0 && crystal_held_delta_ == delta && crystal_lossless_on_mask();
   const auto projection = crystal_->projection(ComplexView2{});
-  general::crossing_tiles<false, crystal_tile_nodes, crystal_tile_bins>(
+  crystal_tiles(
       absorbing ? "solprop_native.crystal.finish_absorbing"
                 : "solprop_native.crystal.finish",
       execution_space_, problem_.spatial.n_x * problem_.spatial.n_y,
-      problem_.dims.n_omega,
+      crystal_->live_bins(),
       CrystalTileFinish{.stages = stages_,
                         .phi = reuse ? whole_propagator_ : crystal_phi_,
                         .prefactor = crystal_prefactor_,

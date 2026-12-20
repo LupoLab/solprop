@@ -1751,3 +1751,63 @@ def test_stages_that_share_a_node_are_the_reference_s(row_id: str, record_proper
     assert request.stepper.tableau is CLASSICAL
     assert bool(np.any(np.real(phi[on]))) == ("Re D" in row_id)
     check_embedded_step(row, record_property, built=built)
+
+
+@pytest.mark.parametrize("split", [False, True], ids=["mask", "split"])
+def test_the_stage_rows_stay_zero_off_the_mask_over_steps(split: bool):
+    """After several accepted steps every stage row is exactly zero off M.
+
+    On a host the stage's tiles never write a run of bins with no sample of M, nor any
+    bin outside the node pass's live run, so the stage rows hold zero there only
+    because nothing ever puts anything there: the load and every finish mask the
+    state, and the recycled first stage is the whole propagator times a row that is
+    zero there. Three steps of the off-mask line (in-band samples off M, and dead
+    planes at both ends of the band), recycling the first stage after the first step,
+    and the line under the split-step absorber (its volumes written back on M alone,
+    with no account; off M only its dead planes), whose first stage is evaluated
+    again; each stage row
+    after the last trial
+    is zero at every sample off M, and not zero on M.
+    """
+    if split:
+        (row,) = [
+            one
+            for one in crystal_rows.split_rows()
+            if one.id == "crystal line temporal split"
+        ]
+        built = row.build()
+        problem, request = built.problem, built.run_request
+    else:
+        problem, request = make_crystal_problem("line", off_mask=True)
+    route = problem.route
+    assert isinstance(route, CrystalRoute)
+    outside = ~np.broadcast_to(
+        np.asarray(route.tables.admitted)[:, None, :], problem.shape
+    )
+    dz = _first_dz(request)
+    native = NativeBackend(problem, request)
+    try:
+        workspace = load_native(native, parity_ladder.masked_launch(problem))
+        z = 0.0
+        for _ in range(3):
+            native_trial(native, z, dz)
+            _testing.promote_fsal(workspace)
+            _testing.finish(workspace, dz)
+            z += dz
+        stages = [
+            np.asarray(_testing.stage_to_host(workspace, index)).reshape(problem.shape)
+            for index in range(len(request.stepper.tableau.nodes))
+        ]
+        field = np.asarray(_testing.field(workspace)).reshape(problem.shape)
+        # Premise: without the split the first stage was recycled (the split
+        # evaluates it again after each step).
+        assert native._diagnostics()["fsal_ready"] != split  # pyright: ignore[reportPrivateUsage]
+    finally:
+        native.close()
+    # Premises: there are samples off M (in the band without the split), and the
+    # stages carry light on M.
+    in_band = outside & np.asarray(problem.grids.active_mask)
+    assert np.count_nonzero(in_band if not split else outside) > 0
+    assert all(np.any(stage[~outside] != 0.0) for stage in stages)
+    assert all(np.all(stage[outside] == 0.0) for stage in stages)
+    assert np.all(field[outside] == 0.0)
