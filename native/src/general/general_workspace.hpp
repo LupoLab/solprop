@@ -457,6 +457,9 @@ public:
   // absorber's volumes (trial_crystal.inc).
   void crystal_tile_input(std::size_t stage, double dz, bool absorbing);
   void crystal_tile_finish(std::size_t stage, bool absorbing);
+  // The low-storage pass in host tiles (trial_low_storage_crystal.inc).
+  void crystal_low_storage_tiles(std::size_t pass, double dz, const ComplexView2& input,
+                                 bool absorbing);
 #endif
   // The split-step temporal absorber after an accepted step, at the laboratory nodes,
   // masked by M before and after (`split_step` dispatches here for a crystal problem).
@@ -1265,7 +1268,8 @@ public:
   // Whether the crystal route forms its propagators element by element on a host
   // whose vector maths could form them in blocks
   // (`_testing.crystal_scalar_propagators`), so that a test compares the two forms on
-  // one build: the Runge-Kutta stage kernels (trial_crystal.inc).
+  // one build: the Runge-Kutta stage kernels and the low-storage pass's
+  // (trial_crystal.inc, trial_low_storage_crystal.inc).
   bool crystal_scalar_propagators_ = false;
   // The three parts' own state, complete in their files only (null where a part keeps
   // none): released with the workspace, before the views declared above them.
