@@ -539,4 +539,51 @@ TEST(CrystalMask, TheWorkspaceCountsEachPass) {
   EXPECT_EQ(state.crystal_passes().mask, 2U);
 }
 
+// The mask's sums with dead planes (bins no column admits: below, inside and above the
+// live run, inside the active band) against the same problem with every plane live:
+// the on and off sums read the whole band and the fine sums every fine bin, so each
+// sum is the full pass's, within the tail-chunk test's bound of two passes whose
+// transforms may round otherwise.
+TEST(CrystalMask, DeadPlanesChangeNoSum) {
+  const Shape shape{.n_x = 3, .n_y = 4, .n_t = 16, .n_to = 32, .chunk = 5};
+  auto problem = mask_problem(shape, false);
+  const auto n_omega = problem.dims.n_omega;
+  const auto nodes = problem.dims.n_modes;
+  // Live bins 2 to 5 of the band [1, 6]: bins 1 and 6 dead outside the run, bin 4
+  // dead inside it.
+  const auto kept = [](const std::size_t column, const std::size_t bin) {
+    return bin == 2 || bin == 5 || (bin == 3 && column % 2 == 0);
+  };
+  problem.crystal.admitted.assign(nodes * n_omega, 0U);
+  for (std::size_t column = 0; column < nodes; ++column)
+    for (std::size_t bin = 0; bin < n_omega; ++bin) {
+      if (kept(column, bin)) {
+        problem.crystal.admitted[column * n_omega + bin] = 1U;
+        continue;
+      }
+      for (std::size_t row = 0; row < kComponents * 2; ++row)
+        problem.crystal.field_map[(column * kComponents * 2 + row) * n_omega + bin] =
+            0.0;
+    }
+  auto everything = problem;
+  everything.crystal.admitted.clear();
+  const auto lab = lab_fill(problem, 29);
+  const auto admitted = upload_mask(problem, kept);
+  {
+    const native::CrystalSource source(problem);
+    ASSERT_EQ(source.live_bins().first, 2U);
+    ASSERT_EQ(source.live_bins().count, 4U);
+  }
+  const auto ours = sums_of(problem, lab, admitted, 0.5);
+  const auto theirs = sums_of(everything, lab, admitted, 0.5);
+  const double total = theirs[0] + theirs[1] + theirs[2] + theirs[3];
+  const double bound = sum_bound(
+      2.0 * pass_error(shape.n_to, ceil_log2(shape.n_x) + ceil_log2(shape.n_y)), total,
+      kComponents * nodes * (shape.n_to / 2 + 1));
+  for (std::size_t index = 0; index < 4; ++index) {
+    EXPECT_GT(theirs[index], 0.0) << "sum " << index;
+    EXPECT_NEAR(ours[index], theirs[index], bound) << "sum " << index;
+  }
+}
+
 } // namespace

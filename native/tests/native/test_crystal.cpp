@@ -2209,4 +2209,241 @@ TEST(Crystal, TheLedgerRowsAreEveryViewTheSourceAllocates) {
   }
 }
 
+// -- dead planes: the bins no column admits ------------------------------------------
+
+// The masks the dead-plane tests run, on 9 coarse bins: every sample, one interval of
+// bins, bins with gaps between and around them (a column-dependent pattern, so that
+// some live bins are admitted by a few columns only), and one bin.
+enum class Mask : std::uint8_t { full, interval, gaps, single };
+
+bool kept_by(const Mask mask, const std::size_t column, const std::size_t bin) {
+  switch (mask) {
+  case Mask::full:
+    return true;
+  case Mask::interval:
+    return bin >= 3 && bin <= 6;
+  case Mask::gaps:
+    return bin == 2 || (bin == 3 && column % 2 == 0) || bin == 6 ||
+           (bin == 7 && column % 3 == 1);
+  case Mask::single:
+    return bin == 4;
+  }
+  return false;
+}
+
+// The live bins each mask implies on 9 bins.
+native::CrystalBins expected_live(const Mask mask) {
+  switch (mask) {
+  case Mask::full:
+    return {.first = 0, .count = 9};
+  case Mask::interval:
+    return {.first = 3, .count = 4};
+  case Mask::gaps:
+    return {.first = 2, .count = 6};
+  case Mask::single:
+    return {.first = 4, .count = 1};
+  }
+  return {};
+}
+
+constexpr std::array kMasks{Mask::full, Mask::interval, Mask::gaps, Mask::single};
+
+// `problem` with the sample mask `mask` and its field map zeroed off it, as solprop's
+// tables hold it.
+native::Problem masked(native::Problem problem, const Mask mask) {
+  const auto columns = problem.dims.n_modes;
+  const auto n_omega = problem.dims.n_omega;
+  problem.crystal.admitted.assign(columns * n_omega, 0U);
+  for (std::size_t c = 0; c < columns; ++c)
+    for (std::size_t w = 0; w < n_omega; ++w) {
+      const bool kept = kept_by(mask, c, w);
+      problem.crystal.admitted[c * n_omega + w] = kept ? 1U : 0U;
+      if (!kept)
+        for (std::size_t k = 0; k < kComponents; ++k)
+          for (std::size_t j = 0; j < 2; ++j)
+            problem.crystal.field_map[map_index(problem, c, k, j, w)] = 0.0;
+    }
+  return problem;
+}
+
+// The same problem with no sample mask: every plane live, the source of today.
+native::Problem unmasked(native::Problem problem) {
+  problem.crystal.admitted.clear();
+  return problem;
+}
+
+// A state zero off the mask, as every committed state is (the stage and the finish
+// mask it).
+std::vector<Value> lab_on_mask(const native::Problem& problem) {
+  auto lab = lab_fill(problem);
+  const auto n_omega = problem.dims.n_omega;
+  for (std::size_t c = 0; c < problem.dims.n_modes; ++c)
+    for (std::size_t j = 0; j < 2; ++j)
+      for (std::size_t w = 0; w < n_omega; ++w)
+        if (problem.crystal.admitted[c * n_omega + w] == 0U)
+          lab[(2 * c + j) * n_omega + w] = Value{};
+  return lab;
+}
+
+// The largest deviation over the bins `bins` of two results laid out
+// [row][bin] with `n_omega` bins a row.
+double deviation_on(const std::vector<Value>& left, const std::vector<Value>& right,
+                    const std::size_t n_omega, const native::CrystalBins bins) {
+  EXPECT_EQ(left.size(), right.size());
+  double result = 0.0;
+  for (std::size_t index = 0; index < left.size(); ++index) {
+    const auto w = index % n_omega;
+    if (w < bins.first || w >= bins.first + bins.count)
+      continue;
+    const double deviation = std::abs(left[index] - right[index]);
+    EXPECT_TRUE(std::isfinite(deviation)) << "element " << index;
+    result = std::max(result, deviation);
+  }
+  return result;
+}
+
+// The live bins are the smallest run holding every admitted bin; an empty mask, or one
+// that admits nothing, leaves every bin live.
+TEST(Crystal, TheLiveBinsAreTheRunOfAdmittedBins) {
+  const Shape shape{.n_x = 3, .n_y = 4, .n_t = 16, .n_to = 32, .chunk = 5};
+  const auto base = crystal_problem(shape, Tensor{}, 0.0);
+  ASSERT_EQ(base.dims.n_omega, 9U);
+  for (const auto mask : kMasks) {
+    const native::CrystalSource source(masked(base, mask));
+    EXPECT_EQ(source.live_bins().first, expected_live(mask).first);
+    EXPECT_EQ(source.live_bins().count, expected_live(mask).count);
+  }
+  const native::CrystalSource plain(base);
+  EXPECT_EQ(plain.live_bins().first, 0U);
+  EXPECT_EQ(plain.live_bins().count, 9U);
+  auto none = base;
+  none.crystal.admitted.assign(base.dims.n_modes * base.dims.n_omega, 0U);
+  const native::CrystalSource nothing(none);
+  EXPECT_EQ(nothing.live_bins().count, 9U);
+}
+
+// The node pass with dead planes against the pass with every plane live and against
+// the direct host pass, at every live bin of every column (the finish reads admitted
+// samples, all among them). The two passes differ in the transverse plans' batch and
+// the pack's and crop's extent only, so each lies within the grid test's budget,
+// fixed before the run, relative to the peak. The dead planes keep the synthesised
+// input, zero.
+TEST(Crystal, DeadPlanesChangeNoLiveBinOfTheNodePass) {
+  Tensor d{};
+  for (std::size_t index = 0; index < d.size(); ++index)
+    d[index] = fill(index + 31, 0.8);
+  const Shape shape{.n_x = 3, .n_y = 4, .n_t = 16, .n_to = 32, .chunk = 5};
+  for (const auto mask : kMasks) {
+    const auto problem = masked(crystal_problem(shape, d, 6.0), mask);
+    const auto live = expected_live(mask);
+    const auto lab = lab_fill(problem);
+    const auto reference = reference_polarisation(problem, lab);
+    const auto everything = evaluated(unmasked(problem), lab);
+    const auto result = evaluated(problem, lab);
+    const double scale = peak(reference);
+    ASSERT_GT(scale, 0.0);
+    const double budget =
+        3.0 *
+        (evaluation_bound(shape.n_to, shape.n_x, shape.n_y) +
+         gamma(2 * problem.dims.n_nodes + problem.dims.n_omega + shape.n_to + 40));
+    const auto n_omega = problem.dims.n_omega;
+    EXPECT_LE(deviation_on(result, reference, n_omega, live), budget * scale)
+        << "mask " << static_cast<int>(mask);
+    EXPECT_LE(deviation_on(result, everything, n_omega, live), budget * scale)
+        << "mask " << static_cast<int>(mask);
+    for (std::size_t index = 0; index < result.size(); ++index) {
+      const auto w = index % n_omega;
+      if (w < live.first || w >= live.first + live.count)
+        EXPECT_EQ(result[index], Value{}) << "mask " << static_cast<int>(mask);
+    }
+  }
+}
+
+// The in-stage absorbers' term (collar and temporal rate together, and each channel)
+// with dead planes, on a state zero off the mask, against the term with every plane
+// live at every live bin: the same transforms but for the transverse batch. Bound:
+// the absorber budget, relative to the peak, as for the term against the direct sums.
+TEST(Crystal, DeadPlanesChangeNoLiveBinOfTheAbsorberTerm) {
+  const Shape shape{.n_x = 3, .n_y = 4, .n_t = 16, .n_to = 32, .chunk = 5};
+  std::vector<double> node_rate(shape.n_x * shape.n_y);
+  for (std::size_t n = 0; n < node_rate.size(); ++n)
+    node_rate[n] = 0.4 + 0.1 * static_cast<double>(n % 5);
+  const auto fine = varying_rate(shape.n_to, 1.1);
+  for (const bool temporal : {true, false})
+    for (const auto mask : kMasks) {
+      const auto problem =
+          masked(absorbing_problem(shape, fine, temporal, node_rate), mask);
+      const auto lab = lab_on_mask(problem);
+      const auto everything = absorber_term(unmasked(problem), lab);
+      const auto result = absorber_term(problem, lab);
+      const auto reference = reference_absorber(problem, lab);
+      const double scale = peak(reference);
+      ASSERT_GT(scale, 0.0);
+      const double bound = absorber_bound(problem);
+      const auto live = expected_live(mask);
+      EXPECT_LE(deviation_on(result, everything, problem.dims.n_omega, live),
+                bound * scale)
+          << "mask " << static_cast<int>(mask) << " temporal " << temporal;
+      EXPECT_LE(deviation_on(result, reference, problem.dims.n_omega, live),
+                bound * scale)
+          << "mask " << static_cast<int>(mask) << " temporal " << temporal;
+    }
+}
+
+// The split with dead planes, on a state zero off the mask: with `off_mask` (the
+// default, as the absorbed-energy account's off-mask energy reads every bin) every
+// sample is the split with every plane live; without it every live bin is. Bound:
+// split_bound, relative to the peak, as for the split against the direct sums.
+TEST(Crystal, DeadPlanesChangeNoBinTheSplitsReadersRead) {
+  const Shape shape{.n_x = 3, .n_y = 4, .n_t = 16, .n_to = 32, .chunk = 5};
+  const double dz = 0.7;
+  for (const auto mask : kMasks) {
+    const auto problem =
+        masked(split_problem(shape, varying_rate(shape.n_t, 1.3)), mask);
+    const auto lab = lab_on_mask(problem);
+    const auto reference = reference_split(problem, lab, dz);
+    const auto everything = split_of(unmasked(problem), lab, dz);
+    const double scale = peak(reference);
+    ASSERT_GT(scale, 0.0);
+    const double bound = split_bound(problem);
+    const auto n_omega = problem.dims.n_omega;
+    const native::CrystalBins all{.first = 0, .count = n_omega};
+    const auto whole = split_of(problem, lab, dz);
+    EXPECT_LE(deviation_on(whole, everything, n_omega, all), bound * scale)
+        << "mask " << static_cast<int>(mask);
+    EXPECT_LE(deviation_on(whole, reference, n_omega, all), bound * scale)
+        << "mask " << static_cast<int>(mask);
+    native::CrystalSource source(problem);
+    source.plan();
+    write_absorber(source, problem, lab);
+    source.apply_split(dz, false);
+    const auto on_mask = read_absorber(source, problem);
+    EXPECT_LE(deviation_on(on_mask, everything, n_omega, expected_live(mask)),
+              bound * scale)
+        << "mask " << static_cast<int>(mask);
+  }
+}
+
+// A field map that is not zero at a bin no column admits is refused by name: the pass
+// would skip a plane whose input is not zero. A mask of the wrong size is refused.
+TEST(Crystal, AFieldMapOnADeadPlaneIsRefusedByName) {
+  const Shape shape{.n_x = 3, .n_y = 4, .n_t = 16, .n_to = 32, .chunk = 5};
+  auto problem = masked(crystal_problem(shape, Tensor{}, 0.0), Mask::interval);
+  EXPECT_NO_THROW(native::require_crystal_source(problem));
+  auto stray = problem;
+  stray.crystal.field_map[map_index(stray, 5, 1, 0, 8)] = 0.25;
+  try {
+    native::require_crystal_source(stray);
+    ADD_FAILURE() << "a field map on a dead plane was accepted";
+  } catch (const std::invalid_argument& error) {
+    EXPECT_NE(std::string(error.what())
+                  .find("field_map must be exactly zero at a bin no column admits"),
+              std::string::npos)
+        << error.what();
+  }
+  auto short_mask = problem;
+  short_mask.crystal.admitted.pop_back();
+  EXPECT_THROW(native::require_crystal_source(short_mask), std::invalid_argument);
+}
+
 } // namespace

@@ -62,6 +62,22 @@ std::vector<std::size_t> fine_gaps(const Problem& problem) {
 }
 } // namespace
 
+CrystalBins crystal_live_bins(const std::vector<unsigned char>& admitted,
+                              const std::size_t n_omega) {
+  std::size_t lowest = n_omega;
+  std::size_t highest = 0;
+  for (std::size_t index = 0; index < admitted.size(); ++index) {
+    if (admitted[index] == 0U)
+      continue;
+    const auto bin = index % n_omega;
+    lowest = std::min(lowest, bin);
+    highest = std::max(highest, bin);
+  }
+  if (lowest == n_omega)
+    return {.first = 0, .count = n_omega};
+  return {.first = lowest, .count = highest - lowest + 1};
+}
+
 void require_crystal_source(const Problem& problem) {
   const auto& crystal = problem.crystal;
   if (!crystal.enabled)
@@ -145,6 +161,22 @@ void require_crystal_source(const Problem& problem) {
   if (crystal.field_map.size() != maps || !finite(crystal.field_map))
     refuse("the crystal field_map must hold (n_modes, 3, 2, n_omega) = ", maps,
            " finite values, got ", crystal.field_map.size());
+  // The sample mask, from which the live bins are derived: empty (every bin live) or
+  // one byte a (column, bin). The pass skips the bins no column admits, sound only
+  // where the field map is exactly zero, as solprop's tables hold it off the mask.
+  const auto& admitted = crystal.admitted;
+  if (!admitted.empty() && admitted.size() != nodes * n_omega)
+    refuse("the crystal source's admitted must be empty or hold (n_modes, n_omega) = ",
+           nodes * n_omega, " values, got ", admitted.size());
+  if (const auto live = crystal_live_bins(admitted, n_omega); live.count != n_omega)
+    for (std::size_t row = 0; row < maps / n_omega; ++row)
+      for (std::size_t bin = 0; bin < n_omega; ++bin)
+        if ((bin < live.first || bin >= live.first + live.count) &&
+            crystal.field_map[row * n_omega + bin] != 0.0)
+          refuse("the crystal field_map must be exactly zero at a bin no column "
+                 "admits, got field_map[",
+                 row * n_omega + bin, "] = ", crystal.field_map[row * n_omega + bin],
+                 " at bin ", bin);
   if (crystal.d_lab.size() != crystal_components * crystal_voigt ||
       !finite(crystal.d_lab))
     refuse("the crystal d_lab must hold (3, 6) = 18 finite values, got ",
@@ -190,6 +222,8 @@ CrystalSource::CrystalSource(const Problem& problem)
   stride_ = (volume + crystal_component_alignment - 1) / crystal_component_alignment *
             crystal_component_alignment;
   inverse_area_ = 1.0 / static_cast<double>(plane_);
+  live_ = crystal_live_bins(problem.crystal.admitted, n_omega_);
+  every_bin_live_ = live_.count == n_omega_;
   pack_scale_ = 1.0 / static_cast<double>(n_t_);
   // The active band for the mask's sums: one interval of bins, as a field grid's
   // `TimeGrid.active_mask` is (an open interval of increasing omega); anything else is
@@ -233,9 +267,13 @@ CrystalSource::CrystalSource(const Problem& problem)
                                     tail * crystal_components * n_to_, n_to_);
   scratch_ =
       ComplexView("solprop_native.crystal.scratch", crystal_components * stride_);
-  for (std::size_t component = 0; component < crystal_components; ++component)
+  for (std::size_t component = 0; component < crystal_components; ++component) {
     components_[component] =
         ComplexView3(scratch_.data() + component * stride_, n_omega_, n_y_, n_x_);
+    live_components_[component] =
+        ComplexView3(scratch_.data() + component * stride_ + live_.first * plane_,
+                     live_.count, n_y_, n_x_);
+  }
   field_map_ = RealView("solprop_native.crystal.field_map", crystal.field_map.size());
   time_window_ = RealView("solprop_native.crystal.time_window", n_to_);
   crop_ = IndexView("solprop_native.crystal.crop_index", n_omega_);
@@ -253,9 +291,13 @@ CrystalSource::CrystalSource(const Problem& problem)
   if (absorbing_) {
     absorber_ =
         ComplexView("solprop_native.crystal.absorber", crystal_branches * stride_);
-    for (std::size_t branch = 0; branch < crystal_branches; ++branch)
+    for (std::size_t branch = 0; branch < crystal_branches; ++branch) {
       absorber_volumes_[branch] =
           ComplexView3(absorber_.data() + branch * stride_, n_omega_, n_y_, n_x_);
+      live_absorber_volumes_[branch] =
+          ComplexView3(absorber_.data() + branch * stride_ + live_.first * plane_,
+                       live_.count, n_y_, n_x_);
+    }
   }
   if (temporal_) {
     const auto two_rows = chunk_ * crystal_branches;
@@ -325,27 +367,45 @@ void CrystalSource::plan() {
         std::make_unique<ForwardPlan>(tail_transforms_, tail_time_, tail_spectrum_,
                                       KokkosFFT::Direction::forward, axis);
   }
-  // One plan pair over one component's volume, run on each of the three in turn.
+  // One plan pair over one component's live planes, run on each of the three in turn
+  // (and on the absorber volumes' live planes, at the same offset modulo the
+  // alignment); with a dead plane, a forward plan over every plane as well. The space
+  // is sized by the whole volume, as with no dead plane, so that a problem's threads
+  // do not change with its mask.
   if (nodes_ > 1) {
-    const auto& volume = components_[0];
-    transverse_space_ = fft_pool_.get(CpuOperation::fft, volume.size(), plane_);
+    const auto& volume = live_components_[0];
+    transverse_space_ = fft_pool_.get(CpuOperation::fft, components_[0].size(), plane_);
 #if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
     constexpr std::size_t axes = 2;
 #else
-    for (const int sign : {FFTW_FORWARD, FFTW_BACKWARD})
-      seed_fftw_wisdom(transverse_space_, volume.data(), volume.data(),
+    const auto seed = [&](const ComplexView3& planes, const int sign) {
+      seed_fftw_wisdom(transverse_space_, planes.data(), planes.data(),
                        {static_cast<int>(n_y_), static_cast<int>(n_x_)},
-                       static_cast<int>(n_omega_), static_cast<int>(plane_),
+                       static_cast<int>(planes.extent(0)), static_cast<int>(plane_),
                        static_cast<int>(plane_), sign);
+    };
+    seed(volume, FFTW_FORWARD);
+    seed(volume, FFTW_BACKWARD);
+    if (!every_bin_live_)
+      seed(components_[0], FFTW_FORWARD);
     const KokkosFFT::axis_type<2> axes{-2, -1};
 #endif
     transverse_forward_ = std::make_unique<TransversePlan>(
         transverse_space_, volume, volume, KokkosFFT::Direction::forward, axes);
     transverse_inverse_ = std::make_unique<TransversePlan>(
         transverse_space_, volume, volume, KokkosFFT::Direction::backward, axes);
+    if (!every_bin_live_)
+      transverse_forward_all_ = std::make_unique<TransversePlan>(
+          transverse_space_, components_[0], components_[0],
+          KokkosFFT::Direction::forward, axes);
 #if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
-    const std::size_t work = KokkosFFT::compute_required_workspace_size<Complex>(
+    // One work area for every transverse plan, sized for the largest: they run in
+    // turn on one instance.
+    std::size_t work = KokkosFFT::compute_required_workspace_size<Complex>(
         *transverse_forward_, *transverse_inverse_);
+    if (transverse_forward_all_)
+      work = std::max(work, KokkosFFT::compute_required_workspace_size<Complex>(
+                                *transverse_forward_all_));
     if (work != 0) {
       transform_work_ =
           ComplexView(Kokkos::view_alloc("solprop_native.crystal.transform_work",
@@ -353,6 +413,8 @@ void CrystalSource::plan() {
                       work);
       transverse_forward_->set_work_area(transform_work_);
       transverse_inverse_->set_work_area(transform_work_);
+      if (transverse_forward_all_)
+        transverse_forward_all_->set_work_area(transform_work_);
     }
 #endif
   }
@@ -459,18 +521,21 @@ void CrystalSource::project(const ComplexView2& out) {
 void CrystalSource::evaluate() {
   if (!planned_)
     throw std::logic_error("the crystal source has not been planned");
+  // The live planes alone, both ways: the finish reads admitted samples only.
   if (nodes_ > 1)
-    transverse(KokkosFFT::Direction::backward);
+    for (const auto& volume : live_components_)
+      transverse_planes(volume, KokkosFFT::Direction::backward, false);
   for (std::size_t first = 0; first < nodes_; first += chunk_) {
     const auto count = std::min(chunk_, nodes_ - first);
     pack(first, count);
     to_time(count);
     contract(count);
     to_frequency(count);
-    crop(first, count);
+    crop(first, count, live_);
   }
   if (nodes_ > 1)
-    transverse(KokkosFFT::Direction::forward);
+    for (const auto& volume : live_components_)
+      transverse_planes(volume, KokkosFFT::Direction::forward, false);
 }
 
 void CrystalSource::evaluate_absorber(const AbsorberChannel channel) {
@@ -496,20 +561,38 @@ void CrystalSource::evaluate_absorber(const AbsorberChannel channel) {
       absorber_chunk(first, std::min(chunk_, nodes_ - first), collared);
   } else {
     // A rate of the node alone needs no temporal pair.
-    cartesian_for(
-        "solprop_native.crystal.collar", kernels_, crystal_branches * n_omega_, plane_,
-        CrystalCollar{
-            .cells = absorber_cells(), .factor = collar_factor_, .n_omega = n_omega_});
+    cartesian_for("solprop_native.crystal.collar", kernels_,
+                  crystal_branches * live_.count, plane_,
+                  CrystalCollar{.cells = absorber_cells(),
+                                .factor = collar_factor_,
+                                .lowest = live_.first,
+                                .bins = live_.count});
   }
   if (nodes_ > 1)
     absorber_transverse(KokkosFFT::Direction::forward);
 }
 
-void CrystalSource::absorber_transverse(const KokkosFFT::Direction direction) {
-  const auto& plan = direction == KokkosFFT::Direction::forward ? *transverse_forward_
-                                                                : *transverse_inverse_;
-  for (const auto& volume : absorber_volumes_)
-    graph::execute(plan, volume, volume, KokkosFFT::Normalization::none);
+void CrystalSource::absorber_transverse(const KokkosFFT::Direction direction,
+                                        const bool all) {
+  for (std::size_t branch = 0; branch < crystal_branches; ++branch)
+    transverse_planes(all ? absorber_volumes_[branch] : live_absorber_volumes_[branch],
+                      direction, all);
+}
+
+void CrystalSource::transverse_planes(const ComplexView3& volume,
+                                      const KokkosFFT::Direction direction,
+                                      const bool all) {
+  const bool forward = direction == KokkosFFT::Direction::forward;
+  if (all && !every_bin_live_) {
+    if (!forward)
+      throw std::logic_error("the crystal source plans no backward transverse "
+                             "transform over every plane");
+    graph::execute(*transverse_forward_all_, volume, volume,
+                   KokkosFFT::Normalization::none);
+    return;
+  }
+  graph::execute(forward ? *transverse_forward_ : *transverse_inverse_, volume, volume,
+                 KokkosFFT::Normalization::none);
 }
 
 // One chunk of the temporal term: the pack at `1 / n_to` with the gaps zeroed (every
@@ -529,7 +612,8 @@ void CrystalSource::absorber_chunk(const std::size_t first, const std::size_t co
                           .cells = cells,
                           .first = first,
                           .count = count,
-                          .n_omega = n_omega_,
+                          .lowest = live_.first,
+                          .bins = live_.count,
                           .scale = 1.0 / static_cast<double>(n_to_)});
   graph::execute(full ? *absorber_inverse_ : *absorber_tail_inverse_, spectrum, time,
                  KokkosFFT::Normalization::none);
@@ -539,16 +623,17 @@ void CrystalSource::absorber_chunk(const std::size_t first, const std::size_t co
   graph::execute(full ? *absorber_forward_ : *absorber_tail_forward_, time, spectrum,
                  KokkosFFT::Normalization::none);
   general::crossing_for("solprop_native.crystal.absorber_crop", kernels_, rows,
-                        n_omega_,
+                        live_.count,
                         CrystalAbsorberCrop{.spectrum = spectrum,
                                             .cells = cells,
                                             .collar = collar_factor_,
                                             .first = first,
                                             .count = count,
+                                            .lowest = live_.first,
                                             .collared = collared});
 }
 
-void CrystalSource::apply_split(const double dz) {
+void CrystalSource::apply_split(const double dz, const bool off_mask) {
   if (!planned_)
     throw std::logic_error("the crystal source has not been planned");
   if (!split_)
@@ -559,18 +644,22 @@ void CrystalSource::apply_split(const double dz) {
       "solprop_native.crystal.split_factor",
       Kokkos::RangePolicy<ExecutionSpace>(kernels_, 0, n_t_),
       CrystalSplitFactor{.rate = split_rate_, .factor = split_factor_, .dz = dz});
+  // The input is zero off M, so the dead planes need no backward transform; the
+  // pack reads every coarse bin (zeros there) as the factor spreads each into all.
   if (nodes_ > 1)
     absorber_transverse(KokkosFFT::Direction::backward);
+  const auto bins = off_mask ? CrystalBins{.first = 0, .count = n_omega_} : live_;
   for (std::size_t first = 0; first < nodes_; first += chunk_)
-    split_chunk(first, std::min(chunk_, nodes_ - first));
+    split_chunk(first, std::min(chunk_, nodes_ - first), bins);
   if (nodes_ > 1)
-    absorber_transverse(KokkosFFT::Direction::forward);
+    absorber_transverse(KokkosFFT::Direction::forward, off_mask);
 }
 
 // One chunk of the split: the pack at `1 / n_t` (every coarse bin of the chunk's rows
 // written), the unnormalised pair around the factor, and the copy back with no scale
 // and no collar. A short last chunk runs its own plans over its leading rows.
-void CrystalSource::split_chunk(const std::size_t first, const std::size_t count) {
+void CrystalSource::split_chunk(const std::size_t first, const std::size_t count,
+                                const CrystalBins bins) {
   const bool full = count == chunk_;
   const auto& spectrum = full ? split_spectrum_ : split_tail_spectrum_;
   const auto& time = full ? split_time_ : split_tail_time_;
@@ -590,20 +679,21 @@ void CrystalSource::split_chunk(const std::size_t first, const std::size_t count
                 CrystalSplitApply{.time = time, .factor = split_factor_});
   graph::execute(full ? *split_forward_ : *split_tail_forward_, time, spectrum,
                  KokkosFFT::Normalization::none);
-  general::crossing_for("solprop_native.crystal.split_crop", kernels_, rows, n_omega_,
+  general::crossing_for("solprop_native.crystal.split_crop", kernels_, rows, bins.count,
                         CrystalAbsorberCrop{.spectrum = spectrum,
                                             .cells = cells,
                                             .collar = {},
                                             .first = first,
                                             .count = count,
+                                            .lowest = bins.first,
                                             .collared = false});
 }
 
 void CrystalSource::transverse(const KokkosFFT::Direction direction) {
-  const auto& plan = direction == KokkosFFT::Direction::forward ? *transverse_forward_
-                                                                : *transverse_inverse_;
-  for (const auto& volume : components_)
-    graph::execute(plan, volume, volume, KokkosFFT::Normalization::none);
+  const bool all = direction == KokkosFFT::Direction::forward;
+  for (std::size_t component = 0; component < crystal_components; ++component)
+    transverse_planes(all ? components_[component] : live_components_[component],
+                      direction, all);
 }
 
 // A volume of a component's shape outside the scratch (the real-space statistics'
@@ -630,9 +720,12 @@ void CrystalSource::transverse(const ComplexView3& volume,
            alignment, " bytes");
   if (nodes_ == 1)
     return;
-  const auto& plan = direction == KokkosFFT::Direction::forward ? *transverse_forward_
-                                                                : *transverse_inverse_;
-  graph::execute(plan, volume, volume, KokkosFFT::Normalization::none);
+  if (direction == KokkosFFT::Direction::forward)
+    transverse_planes(volume, direction, true);
+  else
+    transverse_planes(
+        ComplexView3(volume.data() + live_.first * plane_, live_.count, n_y_, n_x_),
+        direction, false);
   transverse_space_.fence("solprop_native crystal transverse volume");
 }
 
@@ -700,7 +793,8 @@ std::array<double, 4> CrystalSource::mask_sums(const ConstMaskView& admitted,
     }
     below += chunk_below;
     above += chunk_above;
-    crop(first, count);
+    // Every bin: the on and off sums read the whole band, dead planes in it included.
+    crop(first, count, {.first = 0, .count = n_omega_});
   }
   if (nodes_ > 1)
     transverse(KokkosFFT::Direction::forward);
@@ -728,18 +822,30 @@ std::array<double, 4> CrystalSource::mask_sums(const ConstMaskView& admitted,
 }
 
 // The chunk's fine spectra from the scratch at its nodes: row `k * count + node` takes
-// component k, each crop bin times `1 / n_t`, the pad scale and the inverse transform's
-// missing `1 / n_to` together. The bins outside the crop are zeroed every chunk: the
-// last chunk's forward transform wrote them.
+// component k, each live crop bin times `1 / n_t`, the pad scale and the inverse
+// transform's missing `1 / n_to` together. Every other fine bin is zeroed every chunk:
+// the last chunk's forward transform wrote them. Those are the coarse bins below and
+// above the live ones (whose input is zero: the same value the pack would write) and
+// the fine bins outside the crop (`gaps_`), in one launch: index `i` of a row is coarse
+// bin `i` below the live bins, `i + live.count` above them, and gap `i - dead` past
+// both (`dead` the coarse bins outside the live ones; the crop is the identity,
+// `require_crystal_source`).
 void CrystalSource::pack(const std::size_t first, const std::size_t count) {
   const auto spectrum = spectrum_;
   const auto rows = count * crystal_components;
-  if (gaps_.extent(0) != 0) {
+  const auto live = live_;
+  const auto dead = n_omega_ - live.count;
+  if (const auto zeros = dead + gaps_.extent(0); zeros != 0) {
     const auto gaps = gaps_;
     cartesian_for(
-        "solprop_native.crystal.zero_fine_gaps", kernels_, rows, gaps.extent(0),
-        KOKKOS_LAMBDA(const std::size_t row, const std::size_t gap) {
-          spectrum(row, gaps(gap)) = Complex{};
+        "solprop_native.crystal.zero_fine_gaps", kernels_, rows, zeros,
+        KOKKOS_LAMBDA(const std::size_t row, const std::size_t index) {
+          std::size_t bin = index;
+          if (index >= dead)
+            bin = gaps(index - dead);
+          else if (index >= live.first)
+            bin = index + live.count;
+          spectrum(row, bin) = Complex{};
         });
   }
   const auto cells = this->cells();
@@ -747,18 +853,19 @@ void CrystalSource::pack(const std::size_t first, const std::size_t count) {
   const double scale = pack_scale_;
 #if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
   general::tiled_crossing(
-      "solprop_native.crystal.pack", kernels_, rows, n_omega_, true,
-      KOKKOS_LAMBDA(const std::size_t row, const std::size_t omega) {
-        return cells(row / count, omega, first + row % count);
+      "solprop_native.crystal.pack", kernels_, rows, live.count, true,
+      KOKKOS_LAMBDA(const std::size_t row, const std::size_t offset) {
+        return cells(row / count, live.first + offset, first + row % count);
       },
-      KOKKOS_LAMBDA(const std::size_t row, const std::size_t omega,
+      KOKKOS_LAMBDA(const std::size_t row, const std::size_t offset,
                     const Complex value) {
-        spectrum(row, crop(omega)) = scale * value;
+        spectrum(row, crop(live.first + offset)) = scale * value;
       });
 #else
   general::crossing_for<false, false, true>(
-      "solprop_native.crystal.pack", kernels_, rows, n_omega_,
-      KOKKOS_LAMBDA(const std::size_t row, const std::size_t omega) {
+      "solprop_native.crystal.pack", kernels_, rows, live.count,
+      KOKKOS_LAMBDA(const std::size_t row, const std::size_t offset) {
+        const std::size_t omega = live.first + offset;
         spectrum(row, crop(omega)) =
             scale * cells(row / count, omega, first + row % count);
       });
@@ -799,26 +906,30 @@ void CrystalSource::to_frequency(const std::size_t count) {
                    KokkosFFT::Normalization::none);
 }
 
-// The chunk's cropped spectra back into the scratch at its nodes, with no scale.
-void CrystalSource::crop(const std::size_t first, const std::size_t count) {
+// The chunk's cropped spectra back into the scratch at its nodes and the bins `bins`,
+// with no scale; the scratch's other bins are left as they are.
+void CrystalSource::crop(const std::size_t first, const std::size_t count,
+                         const CrystalBins bins) {
   const auto spectrum = spectrum_;
   const auto cells = this->cells();
   const auto crop = crop_;
   const auto rows = count * crystal_components;
+  const auto lowest = bins.first;
 #if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
   general::tiled_crossing(
-      "solprop_native.crystal.crop", kernels_, rows, n_omega_, false,
-      KOKKOS_LAMBDA(const std::size_t row, const std::size_t omega) {
-        return spectrum(row, crop(omega));
+      "solprop_native.crystal.crop", kernels_, rows, bins.count, false,
+      KOKKOS_LAMBDA(const std::size_t row, const std::size_t offset) {
+        return spectrum(row, crop(lowest + offset));
       },
-      KOKKOS_LAMBDA(const std::size_t row, const std::size_t omega,
+      KOKKOS_LAMBDA(const std::size_t row, const std::size_t offset,
                     const Complex value) {
-        cells(row / count, omega, first + row % count) = value;
+        cells(row / count, lowest + offset, first + row % count) = value;
       });
 #else
   general::crossing_for<true>(
-      "solprop_native.crystal.crop", kernels_, rows, n_omega_,
-      KOKKOS_LAMBDA(const std::size_t row, const std::size_t omega) {
+      "solprop_native.crystal.crop", kernels_, rows, bins.count,
+      KOKKOS_LAMBDA(const std::size_t row, const std::size_t offset) {
+        const std::size_t omega = lowest + offset;
         general::stream_store(cells(row / count, omega, first + row % count),
                               spectrum(row, crop(omega)));
       });
