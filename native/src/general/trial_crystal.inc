@@ -27,11 +27,327 @@ void GeneralWorkspace::refuse_on_crystal(const std::string_view feature) const {
                     "section 11): it is refused on this crystal problem");
 }
 
+#if !defined(KOKKOS_ENABLE_CUDA) && !defined(KOKKOS_ENABLE_HIP)
+namespace {
+
+// The host tile of the crystal route's kernels between the state's registers
+// `(node * 2 + branch, omega)` and the node pass's volumes `(omega, y, x)`: adjacent
+// nodes by adjacent bins. A task reads each volume a run of `crystal_tile_nodes` nodes
+// at a time into a tile buffer (or writes it so), and each register, the field map and
+// D a node's run of `crystal_tile_bins` bins at a time, so that neither side is read a
+// whole plane apart: one task a node, as `cartesian_for` runs on a host, strides the
+// volumes by a plane at every bin, and a plane of a power-of-two grid maps every bin
+// to the same cache set. The shape is a starting point, not a measured optimum.
+constexpr std::size_t crystal_tile_nodes = 16;
+constexpr std::size_t crystal_tile_bins = 32;
+constexpr std::size_t crystal_tile_samples = crystal_tile_nodes * crystal_tile_bins;
+
+// A tile's values in up to three volumes (three components, or two branches), real
+// and imaginary parts apart, each node's run of bins contiguous: element `(node -
+// first_row) * bins + (omega - first_bin)` of a volume's row. A task's stack: nothing
+// is allocated.
+struct CrystalTileValues {
+#ifdef __clang_analyzer__
+  double real[crystal_components][crystal_tile_samples]{};
+  double imag[crystal_components][crystal_tile_samples]{};
+#else
+  double real[crystal_components][crystal_tile_samples];
+  double imag[crystal_components][crystal_tile_samples];
+#endif
+};
+
+// A run of one column's bins, real and imaginary parts apart.
+struct CrystalRun {
+#ifdef __clang_analyzer__
+  double real[crystal_tile_bins]{};
+  double imag[crystal_tile_bins]{};
+#else
+  double real[crystal_tile_bins];
+  double imag[crystal_tile_bins];
+#endif
+};
+
+// Whether a node's run of the tile's bins holds a sample of M: both of its columns
+// share the mode's row of the mask.
+bool crystal_live(const ColumnMask& admitted, const std::size_t node,
+                  const CrossingTile& tile) {
+  const unsigned char* row = admitted.row(node * crystal_branches);
+  for (std::size_t omega = tile.first_bin; omega < tile.last_bin; ++omega)
+    if (row[omega] != 0U)
+      return true;
+  return false;
+}
+
+// Whether any node of the tile is live (`crystal_live`).
+bool crystal_tile_live(const ColumnMask& admitted, const CrossingTile& tile) {
+  for (std::size_t node = tile.first_row; node < tile.last_row; ++node)
+    if (crystal_live(admitted, node, tile))
+      return true;
+  return false;
+}
+
+// `volumes` volumes of `cells` over the tile into `values`, a run of nodes at a time.
+void crystal_gather(const CrystalCells& cells, const std::size_t volumes,
+                    const CrossingTile& tile, CrystalTileValues& values) {
+  const std::size_t bins = tile.last_bin - tile.first_bin;
+  const std::size_t nodes = tile.last_row - tile.first_row;
+  for (std::size_t volume = 0; volume < volumes; ++volume)
+    for (std::size_t bin = 0; bin < bins; ++bin) {
+      const Complex* run = &cells(volume, tile.first_bin + bin, tile.first_row);
+      for (std::size_t node = 0; node < nodes; ++node) {
+        values.real[volume][node * bins + bin] = run[node].real();
+        values.imag[volume][node * bins + bin] = run[node].imag();
+      }
+    }
+}
+
+// `values` into `volumes` volumes of `cells` over the tile, a run of nodes at a time.
+void crystal_scatter(const CrystalTileValues& values, const std::size_t volumes,
+                     const CrossingTile& tile, const CrystalCells& cells) {
+  const std::size_t bins = tile.last_bin - tile.first_bin;
+  const std::size_t nodes = tile.last_row - tile.first_row;
+  for (std::size_t volume = 0; volume < volumes; ++volume)
+    for (std::size_t bin = 0; bin < bins; ++bin) {
+      Complex* run = &cells(volume, tile.first_bin + bin, tile.first_row);
+      for (std::size_t node = 0; node < nodes; ++node)
+        run[node] = Complex(values.real[volume][node * bins + bin],
+                            values.imag[volume][node * bins + bin]);
+    }
+}
+
+// `exp(delta D)` over a run of `count` bins of one column's D, as `propagator_exp`
+// forms each element and `PropagatorTile` a tile, in one pass of the vector maths
+// (solprop ADR-059): the cosines and sines, then on a run with loss the magnitudes,
+// `exp(+-0)` exactly one on a lossless bin without the call.
+void crystal_propagators(const Complex* phi, const double delta,
+                         const std::size_t count, CrystalRun& out) {
+  CrystalRun argument;
+  bool lossless = true;
+  for (std::size_t bin = 0; bin < count; ++bin) {
+    argument.real[bin] = delta * phi[bin].real();
+    argument.imag[bin] = delta * phi[bin].imag();
+    lossless = lossless && argument.real[bin] == 0.0;
+  }
+  vmath::sincos(argument.imag, out.imag, out.real, count);
+  if (lossless)
+    return;
+  double magnitude[crystal_tile_bins];
+  vmath::exp(argument.real, magnitude, count);
+  for (std::size_t bin = 0; bin < count; ++bin) {
+    const double scale = argument.real[bin] == 0.0 ? 1.0 : magnitude[bin];
+    out.real[bin] *= scale;
+    out.imag[bin] *= scale;
+  }
+}
+
+// `value <- propagator * value` over a run, both runs' parts apart.
+void crystal_rotate(const CrystalRun& propagator, const std::size_t count,
+                    CrystalRun& value) {
+  for (std::size_t bin = 0; bin < count; ++bin) {
+    const double real = value.real[bin];
+    const double imag = value.imag[bin];
+    value.real[bin] = propagator.real[bin] * real - propagator.imag[bin] * imag;
+    value.imag[bin] = propagator.real[bin] * imag + propagator.imag[bin] * real;
+  }
+}
+
+// The stage input's tile (`crystal_stage_input`, its absorbing twin and the
+// low-storage pass's input): at each live node both branches' `exp(delta_i D) (a +
+// sum_j (dz A_ij) k_j)` (the previous stages with a coefficient of zero not read, no
+// propagator where `delta_i` is zero), the step's whole propagator beside it at the
+// last stage (the stage's own where the two deltas are equal), then the node's three
+// components through the field map at `scale` and, with `absorbing`, both branches at
+// `scale` into the absorber volumes. A node with no sample of M in the tile's bins
+// holds zero there, its registers being zero off M (masked at the load and after
+// every step, and no stage puts anything there), and is written as zero without a
+// read. `n_previous` stages from `stages` and the tableau's row `row` of `n_stages`;
+// zero of them for the low-storage pass, whose input is the register itself.
+struct CrystalTileInput {
+  ComplexView2 current, phi, whole;
+  ComplexView3 stages;
+  RealView tableau;
+  ColumnMask admitted;
+  ConstRealView field_map;
+  CrystalCells cells, absorber;
+  std::size_t n_omega{}, n_previous{}, row{}, n_stages{};
+  double dz{}, scale{}, delta{}, whole_delta{};
+  bool last{}, absorbing{};
+
+  void operator()(const CrossingTile& tile) const {
+    const std::size_t bins = tile.last_bin - tile.first_bin;
+    const bool propagates = delta != 0.0;
+    CrystalTileValues components;
+    CrystalTileValues branches;
+    for (std::size_t node = tile.first_row; node < tile.last_row; ++node) {
+      const std::size_t at = (node - tile.first_row) * bins;
+      if (!crystal_live(admitted, node, tile)) {
+        for (std::size_t k = 0; k < crystal_components; ++k)
+          for (std::size_t bin = 0; bin < bins; ++bin) {
+            components.real[k][at + bin] = 0.0;
+            components.imag[k][at + bin] = 0.0;
+          }
+        if (absorbing)
+          for (std::size_t j = 0; j < crystal_branches; ++j)
+            for (std::size_t bin = 0; bin < bins; ++bin) {
+              branches.real[j][at + bin] = 0.0;
+              branches.imag[j][at + bin] = 0.0;
+            }
+        continue;
+      }
+      CrystalRun branch[crystal_branches];
+      for (std::size_t j = 0; j < crystal_branches; ++j) {
+        const std::size_t column = node * crystal_branches + j;
+        CrystalRun& value = branch[j];
+        const Complex* state = &current(column, tile.first_bin);
+        for (std::size_t bin = 0; bin < bins; ++bin) {
+          value.real[bin] = state[bin].real();
+          value.imag[bin] = state[bin].imag();
+        }
+        for (std::size_t previous = 0; previous < n_previous; ++previous) {
+          const double coefficient = tableau(row * n_stages + previous);
+          if (coefficient == 0.0)
+            continue;
+          const double weight = dz * coefficient;
+          const Complex* slope = &stages(previous, column, tile.first_bin);
+          for (std::size_t bin = 0; bin < bins; ++bin) {
+            value.real[bin] += weight * slope[bin].real();
+            value.imag[bin] += weight * slope[bin].imag();
+          }
+        }
+        const Complex* linear = &phi(column, tile.first_bin);
+        CrystalRun propagator;
+        if (propagates) {
+          crystal_propagators(linear, delta, bins, propagator);
+          crystal_rotate(propagator, bins, value);
+        }
+        if (last) {
+          if (!propagates || whole_delta != delta)
+            crystal_propagators(linear, whole_delta, bins, propagator);
+          Complex* step = &whole(column, tile.first_bin);
+          for (std::size_t bin = 0; bin < bins; ++bin)
+            step[bin] = Complex(propagator.real[bin], propagator.imag[bin]);
+        }
+        if (absorbing)
+          for (std::size_t bin = 0; bin < bins; ++bin) {
+            branches.real[j][at + bin] = scale * value.real[bin];
+            branches.imag[j][at + bin] = scale * value.imag[bin];
+          }
+      }
+      for (std::size_t k = 0; k < crystal_components; ++k) {
+        const double* first =
+            &field_map(((node * crystal_components + k) * crystal_branches) * n_omega +
+                       tile.first_bin);
+        const double* second = first + n_omega;
+        for (std::size_t bin = 0; bin < bins; ++bin) {
+          components.real[k][at + bin] = scale * (first[bin] * branch[0].real[bin] +
+                                                  second[bin] * branch[1].real[bin]);
+          components.imag[k][at + bin] = scale * (first[bin] * branch[0].imag[bin] +
+                                                  second[bin] * branch[1].imag[bin]);
+        }
+      }
+    }
+    crystal_scatter(components, crystal_components, tile, cells);
+    if (absorbing)
+      crystal_scatter(branches, crystal_branches, tile, absorber);
+  }
+};
+
+// The finish's tile (`crystal_finish` and its absorbing twin): at each live node both
+// branches' `exp(-delta_i D) (prefactor window sum_k F_kj P_k)`, the in-stage term
+// added on M beside the polarisation with `absorbing`, and exactly zero off M. A node
+// with no sample of M in the tile's bins is not written: its stage rows are zero there
+// from their allocation and every finish since, and so is what the projection reads.
+struct CrystalTileFinish {
+  ComplexView3 stages;
+  ComplexView2 phi;
+  ComplexView prefactor;
+  RealView window;
+  ColumnMask admitted;
+  ConstRealView field_map;
+  CrystalCells cells, term;
+  std::size_t n_omega{}, stage{};
+  double delta{};
+  bool absorbing{};
+
+  void operator()(const CrossingTile& tile) const {
+    if (!crystal_tile_live(admitted, tile))
+      return;
+    const std::size_t bins = tile.last_bin - tile.first_bin;
+    CrystalTileValues polarisation;
+    CrystalTileValues absorbed;
+    crystal_gather(cells, crystal_components, tile, polarisation);
+    if (absorbing)
+      crystal_gather(term, crystal_branches, tile, absorbed);
+    for (std::size_t node = tile.first_row; node < tile.last_row; ++node) {
+      if (!crystal_live(admitted, node, tile))
+        continue;
+      const std::size_t at = (node - tile.first_row) * bins;
+      const unsigned char* on = admitted.row(node * crystal_branches) + tile.first_bin;
+      for (std::size_t j = 0; j < crystal_branches; ++j) {
+        const std::size_t column = node * crystal_branches + j;
+        const auto map = [&](const std::size_t k) {
+          return &field_map(((node * crystal_components + k) * crystal_branches + j) *
+                                n_omega +
+                            tile.first_bin);
+        };
+        const double* m0 = map(0);
+        const double* m1 = map(1);
+        const double* m2 = map(2);
+        CrystalRun value;
+        for (std::size_t bin = 0; bin < bins; ++bin) {
+          const std::size_t k = at + bin;
+          double real = m0[bin] * polarisation.real[0][k];
+          double imag = m0[bin] * polarisation.imag[0][k];
+          real += m1[bin] * polarisation.real[1][k];
+          imag += m1[bin] * polarisation.imag[1][k];
+          real += m2[bin] * polarisation.real[2][k];
+          imag += m2[bin] * polarisation.imag[2][k];
+          const Complex factor = prefactor(tile.first_bin + bin);
+          const double w = window(tile.first_bin + bin);
+          const double factor_real = factor.real() * w;
+          const double factor_imag = factor.imag() * w;
+          value.real[bin] = factor_real * real - factor_imag * imag;
+          value.imag[bin] = factor_real * imag + factor_imag * real;
+          if (absorbing) {
+            value.real[bin] += absorbed.real[j][k];
+            value.imag[bin] += absorbed.imag[j][k];
+          }
+        }
+        if (delta != 0.0) {
+          CrystalRun propagator;
+          crystal_propagators(&phi(column, tile.first_bin), delta, bins, propagator);
+          crystal_rotate(propagator, bins, value);
+        }
+        Complex* row = &stages(stage, column, tile.first_bin);
+        for (std::size_t bin = 0; bin < bins; ++bin)
+          row[bin] =
+              on[bin] != 0U ? Complex(value.real[bin], value.imag[bin]) : Complex{};
+      }
+    }
+  }
+};
+
+} // namespace
+#endif
+
 // The stage input at each (node, bin): both branches' `exp(delta_i D) (a + dz sum_j
 // A_ij k_j)`, stored as the node's three components through the field map at
 // `1 / (n_x n_y)`. The last stage writes the step's whole propagator
 // `exp(delta_s D)` too, which the accepted update and the recycled stage read.
+//
+// On a host the four stage kernels (this one, the finish and the absorbing pair) run
+// in tiles (`CrystalTileInput`, `CrystalTileFinish`), their propagators a run of bins
+// at a time with the vector maths, unless the workspace's scalar switch is set
+// (`_testing.crystal_scalar_propagators`, which compares the two forms in one build):
+// then, as on a device, element by element with `propagator_exp`. The two forms
+// differ at the vector maths' rounding and the order of the stage sum.
 void GeneralWorkspace::crystal_stage_input(const std::size_t stage, const double dz) {
+#if !defined(KOKKOS_ENABLE_CUDA) && !defined(KOKKOS_ENABLE_HIP)
+  if (!crystal_scalar_propagators_) {
+    crystal_tile_input(stage, dz, false);
+    return;
+  }
+#endif
   const auto current = current_;
   const auto stages = stages_;
   const auto tableau = tableau_;
@@ -67,6 +383,12 @@ void GeneralWorkspace::crystal_stage_input(const std::size_t stage, const double
 // (`stage_output`), and exactly zero off M. The projection is already zero there, where
 // the field map is; the mask makes it so whatever the map holds.
 void GeneralWorkspace::crystal_finish(const std::size_t stage) {
+#if !defined(KOKKOS_ENABLE_CUDA) && !defined(KOKKOS_ENABLE_HIP)
+  if (!crystal_scalar_propagators_) {
+    crystal_tile_finish(stage, false);
+    return;
+  }
+#endif
   const auto stages = stages_;
   const auto phi = crystal_phi_;
   const auto prefactor = crystal_prefactor_;
@@ -239,6 +561,12 @@ void GeneralWorkspace::crystal_split_step(const double dz, const ComplexView2& s
 // volumes: the in-stage term reads the laboratory amplitudes the node pass reads.
 void GeneralWorkspace::crystal_stage_input_absorbing(const std::size_t stage,
                                                      const double dz) {
+#if !defined(KOKKOS_ENABLE_CUDA) && !defined(KOKKOS_ENABLE_HIP)
+  if (!crystal_scalar_propagators_) {
+    crystal_tile_input(stage, dz, true);
+    return;
+  }
+#endif
   const auto n_stages = problem_.stepper.n_stages;
   const double scale = crystal_->inverse_area_count();
   general::cartesian_for(
@@ -261,6 +589,12 @@ void GeneralWorkspace::crystal_stage_input_absorbing(const std::size_t stage,
 
 // `crystal_finish` with the in-stage term added on M, inside the mask's branch.
 void GeneralWorkspace::crystal_finish_absorbing(const std::size_t stage) {
+#if !defined(KOKKOS_ENABLE_CUDA) && !defined(KOKKOS_ENABLE_HIP)
+  if (!crystal_scalar_propagators_) {
+    crystal_tile_finish(stage, true);
+    return;
+  }
+#endif
   general::cartesian_for(
       "solprop_native.crystal.finish_absorbing", execution_space_,
       problem_.spatial.n_x * problem_.spatial.n_y, problem_.dims.n_omega,
@@ -274,6 +608,64 @@ void GeneralWorkspace::crystal_finish_absorbing(const std::size_t stage) {
                              .term = crystal_->absorber_cells(),
                              .stage = stage});
 }
+
+#if !defined(KOKKOS_ENABLE_CUDA) && !defined(KOKKOS_ENABLE_HIP)
+// The host tiles of the stage input, with or without the absorber volumes.
+void GeneralWorkspace::crystal_tile_input(const std::size_t stage, const double dz,
+                                          const bool absorbing) {
+  const auto n_stages = problem_.stepper.n_stages;
+  const double scale = crystal_->inverse_area_count();
+  const auto synthesis = crystal_->synthesis(current_, scale);
+  general::crossing_tiles<false, crystal_tile_nodes, crystal_tile_bins>(
+      absorbing ? "solprop_native.crystal.stage_input_absorbing"
+                : "solprop_native.crystal.stage_input",
+      execution_space_, problem_.spatial.n_x * problem_.spatial.n_y,
+      problem_.dims.n_omega,
+      CrystalTileInput{.current = current_,
+                       .phi = crystal_phi_,
+                       .whole = whole_propagator_,
+                       .stages = stages_,
+                       .tableau = tableau_,
+                       .admitted = column_mask(),
+                       .field_map = synthesis.field_map,
+                       .cells = synthesis.cells,
+                       .absorber =
+                           absorbing ? crystal_->absorber_cells() : CrystalCells{},
+                       .n_omega = problem_.dims.n_omega,
+                       .n_previous = stage,
+                       .row = stage,
+                       .n_stages = n_stages,
+                       .dz = dz,
+                       .scale = scale,
+                       .delta = stage_phi_delta_(stage),
+                       .whole_delta = stage_phi_delta_(n_stages),
+                       .last = stage + 1 == n_stages,
+                       .absorbing = absorbing});
+}
+
+// The host tiles of the finish, with or without the in-stage term.
+void GeneralWorkspace::crystal_tile_finish(const std::size_t stage,
+                                           const bool absorbing) {
+  const auto projection = crystal_->projection(ComplexView2{});
+  general::crossing_tiles<false, crystal_tile_nodes, crystal_tile_bins>(
+      absorbing ? "solprop_native.crystal.finish_absorbing"
+                : "solprop_native.crystal.finish",
+      execution_space_, problem_.spatial.n_x * problem_.spatial.n_y,
+      problem_.dims.n_omega,
+      CrystalTileFinish{.stages = stages_,
+                        .phi = crystal_phi_,
+                        .prefactor = crystal_prefactor_,
+                        .window = omega_window_,
+                        .admitted = column_mask(),
+                        .field_map = projection.field_map,
+                        .cells = projection.cells,
+                        .term = absorbing ? crystal_->absorber_cells() : CrystalCells{},
+                        .n_omega = problem_.dims.n_omega,
+                        .stage = stage,
+                        .delta = -stage_phi_delta_(stage),
+                        .absorbing = absorbing});
+}
+#endif
 
 // With an in-stage absorber (a node collar, or the temporal absorber inside each stage)
 // the absorbing pair runs, and the term beside the node pass; otherwise the pair

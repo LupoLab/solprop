@@ -46,12 +46,12 @@ import numpy as np
 import pytest
 
 import parity_ladder
-from backends import crystal_cases, crystal_rows
+from backends import crystal_cases, crystal_rows, crystal_statistics_rows
 from backends.crystal_cases import GRID, LENGTH, make_crystal_problem
 from bounds import ladder_bound
 from builders import load_reference
 from parity_ladder import Built, Row
-from sessions.runs import final_field, load_native, native_trial, run
+from sessions.runs import final_field, load_native, native_trial, pin_plans, run
 from solprop.backends.export import ExportRecipe
 from solprop.backends.numpy_ref import NumpyRefBackend
 from solprop.backends.session import Start
@@ -209,6 +209,7 @@ def check_embedded_step(
     *,
     resolution: float = 1e-6,
     finished: bool = False,
+    built: Built | None = None,
 ) -> None:
     """Assert one trial's solution, error estimate and norm are the reference's.
 
@@ -222,9 +223,11 @@ def check_embedded_step(
     end (``|P| <= 1``, ``Re D <= 0``), at most ``sqrt(N_M)`` times its peak, over the
     scale ``s``, plus the norm's relative change with ``s``: the end state's, at most
     ``sqrt(N_M) b`` of its peak over its norm, and ``3 eps`` for the norm's own sums.
-    The norm's bound is premised below `resolution` of the norm.
+    The norm's bound is premised below `resolution` of the norm. `built` replaces the
+    row's own build, for a row whose problem a test has changed.
     """
-    built = row.build()
+    if built is None:
+        built = row.build()
     problem, request = built.problem, built.run_request
     launch = parity_ladder.masked_launch(problem)
     dz = _first_dz(request)
@@ -1341,3 +1344,356 @@ def test_a_pair_ending_below_one_carries_the_whole_step(
     record_property("eight steps bound", eight)
     assert step <= one
     assert steps <= eight
+
+
+# -- the host tiles of the stage ------------------------------------------------------
+
+TILE_NODES = 16
+"""The nodes of a host tile of the stage's kernels (native's ``crystal_tile_nodes``,
+``native/src/general/trial_crystal.inc``)."""
+
+TILE_BINS = 32
+"""The bins of a host tile of the stage's kernels (native's ``crystal_tile_bins``):
+the run of bins whose propagators are formed in one pass of the vector maths."""
+
+SAMPLE_BOUND = 4 * EPS
+"""How far a sample propagated by the two forms of the propagators departs, relative
+to its magnitude, on a lossless ``D``: each part of either form's ``exp(i theta)``
+is within one ulp of the part, at most ``u = eps / 2`` (the magnitude is
+``exp(+-0)``, exactly one, in both), so the propagators differ by at most ``sqrt(2)
+eps``; and each form's product with the state, rounded once a part, departs by at
+most ``sqrt(5) u`` of the sample, ``sqrt(5) eps`` for the two: 3.65 eps, under four."""
+
+LOSSY_SAMPLE_BOUND = 7 * EPS
+""":data:`SAMPLE_BOUND` where ``D`` has a real part: either form's magnitude
+``exp(a)`` is within one ulp (``2 u`` of it), its cosine and sine within ``u`` each,
+and their products rounded once (``u``), at most ``(2 + sqrt(2) + 1) u`` of the
+propagator a form, ``4.41 eps`` for the two; with the two products with the state,
+``sqrt(5) eps``: 6.65 eps, under seven."""
+
+
+def _vectorised() -> bool:
+    """Return whether the installed build's host vector maths is SLEEF's."""
+    return solprop_native.build_info().vector_math.startswith("SLEEF")
+
+
+def _on_host() -> bool:
+    """Return whether the installed build runs its kernels on the host, where the
+    stage's tiles replace the element-by-element kernels."""
+    return solprop_native.build_info().execution_space not in {"Cuda", "HIP"}
+
+
+def _without_source(problem: PropagationProblem) -> PropagationProblem:
+    """Return the problem with neither term: a step is its propagator alone."""
+    return crystal_rows.without_cubic(crystal_rows.without_quadratic(problem))
+
+
+def _propagated(
+    built: Built,
+    problem: PropagationProblem,
+    *,
+    scalar: bool,
+    launch: np.ndarray | None = None,
+) -> np.ndarray:
+    """Return the end of one trial of `problem` from `launch` (by default the masked
+    launch) over the schedule's first step, in the element-by-element form
+    (`scalar`) or, on a host, the tiles."""
+    native = NativeBackend(
+        problem, built.run_request, grid=built.grid, options=built.options
+    )
+    try:
+        state = native._workspace  # pyright: ignore[reportPrivateUsage]
+        _testing.crystal_scalar_propagators(state, scalar)
+        field = parity_ladder.masked_launch(problem) if launch is None else launch
+        load_native(native, field)
+        dz = _first_dz(built.run_request)
+        native_trial(native, 0.0, dz)
+        _testing.finish(state, dz)
+        return np.asarray(_testing.field(state)).reshape(problem.shape).copy()
+    finally:
+        native.close()
+
+
+def _lit_launch(problem: PropagationProblem) -> np.ndarray:
+    """Return a launch of one on every sample of M and zero off it: every bin on the
+    mask lit at the same order, so that a sample-by-sample comparison sees each."""
+    route = problem.route
+    assert isinstance(route, CrystalRoute)
+    admitted = np.asarray(route.tables.admitted)[:, None, :]
+    return np.broadcast_to(admitted, problem.shape).astype(complex)
+
+
+def _sample_departure(got: np.ndarray, expected: np.ndarray) -> float:
+    """Return the largest departure of a sample relative to its own magnitude, and
+    infinity where a zero sample of `expected` is not zero in `got`."""
+    live = expected != 0.0
+    if np.any(got[~live] != 0.0):
+        return math.inf
+    return float(np.max(np.abs(got[live] - expected[live]) / np.abs(expected[live])))
+
+
+def _marched(built: Built, *, scalar: bool) -> np.ndarray:
+    """Return native's field after the row's steps, as the ``steps`` rung runs them,
+    in the element-by-element form (`scalar`) or, on a host, the tiles (the switch
+    set right after construction, before the run)."""
+    backend = parity_ladder._backend(NativeBackend, built)  # pyright: ignore[reportPrivateUsage]
+    _testing.crystal_scalar_propagators(backend._workspace, scalar)  # pyright: ignore[reportPrivateUsage]
+    try:
+        result = run(
+            backend,
+            built.problem,
+            built.run_request.for_run(stats=StatsSpec(names=())),
+            owns=True,
+        )
+    finally:
+        backend.close()
+    return np.asarray(result.fields[-1])
+
+
+@pytest.mark.medium
+def test_the_tiled_stage_agrees_with_the_element_stage(monkeypatch, record_property):
+    """The 37 x 42 plane's step in the two forms of the stage's kernels.
+
+    Without a source, one trial's end is the whole step's propagator times the launch,
+    sample by sample: the two forms agree within :data:`SAMPLE_BOUND` of each sample.
+    With both terms, a stage's node pass carries the propagators' rounding through its
+    transforms into every sample, so eight steps are compared as the ``steps`` rung
+    compares them, at ``field_bound(8)`` of the peak; that leg is the only one here
+    that sees the stage factor and the finish. The plane's 1554 nodes leave a tile of
+    two, and its 129 bins a tile of one. On a device both forms are the element one:
+    the bounds still hold, and only the premise that the forms differ is the host's.
+    """
+    pin_plans(monkeypatch)
+    case = crystal_statistics_rows.fine_cartesian()
+    built = crystal_statistics_rows.driver_built(case)
+    problem = _without_source(built.problem)
+    phi = np.asarray(problem.linear.phi_constant)
+    n_x, n_y = crystal_rows.transverse_shape(problem)
+    # Premises: the row is the plane, its nodes and bins leave partial tiles, and D is
+    # lossless.
+    assert (n_x, n_y) == (37, 42)
+    assert (n_x * n_y) % TILE_NODES != 0 and problem.shape[-1] % TILE_BINS != 0
+    assert not np.any(np.real(phi))
+    tiled = _propagated(built, problem, scalar=False)
+    element = _propagated(built, problem, scalar=True)
+    one = _sample_departure(tiled, element)
+    eight_built = crystal_statistics_rows.driver_built(
+        dataclasses.replace(case, steps=8)
+    )
+    marched = _marched(eight_built, scalar=False)
+    reference = _marched(eight_built, scalar=True)
+    steps = parity_ladder.peak_departure(marched, reference)
+    bound = crystal_rows.field_bound(8, eight_built)
+    record_property("one trial measured", one)
+    record_property("one trial bound", SAMPLE_BOUND)
+    record_property("eight steps measured", steps)
+    record_property("eight steps bound", bound)
+    if _on_host():
+        # Premise: the switch acts.
+        assert np.any(marched != reference)
+    assert one <= SAMPLE_BOUND
+    assert steps <= bound
+
+
+def test_a_tile_edge_is_not_a_seam(monkeypatch, record_property):
+    """A ``D`` whose phase jumps by 2 rad a step at a tile's edge in the bins.
+
+    On the line (lossless, its band across bin 32), ``D`` gains ``2i / dz`` on M from
+    bin :data:`TILE_BINS` on: one trial without a source then turns the samples of bin
+    32 and above by 2 rad more than those below, and leaves those below as they were.
+    The tiled form gives the element form's result within :data:`SAMPLE_BOUND` of each
+    sample on both sides of the edge, and everywhere, from a launch of one on M; a tile
+    that took a bin's exponent from its neighbour would miss by ``|exp(2i) - 1| = 1.7``
+    there.
+    """
+    pin_plans(monkeypatch)
+    built = _row("crystal line chi2 n_to/n_t 2").build()
+    plain = _without_source(built.problem)
+    dz = _first_dz(built.run_request)
+    phi = np.asarray(plain.linear.phi_constant)
+    route = plain.route
+    assert isinstance(route, CrystalRoute)
+    admitted = np.broadcast_to(np.asarray(route.tables.admitted)[:, None, :], phi.shape)
+    above = np.arange(phi.shape[-1]) >= TILE_BINS
+    jumped = phi + np.where(admitted & above, 2j / dz, 0.0)
+    jumped.setflags(write=False)
+    problem = dataclasses.replace(
+        plain, linear=dataclasses.replace(plain.linear, phi_constant=jumped)
+    )
+    edge = slice(TILE_BINS - 1, TILE_BINS + 1)
+    launch = _lit_launch(plain)
+    unturned = _propagated(built, plain, scalar=True, launch=launch)
+    element = _propagated(built, problem, scalar=True, launch=launch)
+    tiled = _propagated(built, problem, scalar=False, launch=launch)
+    # Premises: D is lossless, both bins at the edge carry light at the order of the
+    # launch, and the jump turns the bins above the edge, not those below.
+    assert not np.any(np.real(jumped))
+    assert np.all(np.max(np.abs(element[..., edge]), axis=(0, 1)) > 0.5)
+    below = _sample_departure(element[..., :TILE_BINS], unturned[..., :TILE_BINS])
+    assert below <= SAMPLE_BOUND
+    turned = _sample_departure(element[..., TILE_BINS], unturned[..., TILE_BINS])
+    assert turned > 1.0
+    at_edge = _sample_departure(tiled[..., edge], element[..., edge])
+    everywhere = _sample_departure(tiled, element)
+    record_property("at the edge measured", at_edge)
+    record_property("everywhere measured", everywhere)
+    record_property("bound", SAMPLE_BOUND)
+    assert at_edge <= SAMPLE_BOUND
+    assert everywhere <= SAMPLE_BOUND
+
+
+def test_a_run_with_one_lossy_bin_takes_the_exponential(monkeypatch, record_property):
+    """A lossless line whose ``D`` has a real part at one bin, a tile's last.
+
+    The tables' spectral rate is set at bin ``TILE_BINS - 1`` alone, and ``D``'s real
+    part there with it, so that a step without a source halves that bin's samples;
+    every other bin's exponents keep a real part of exactly zero on M. A run judged
+    lossless by all but one of its exponents would take the cosine and sine alone and
+    miss that bin by its magnitude, a factor of two. The tiled form gives the element
+    form's result within :data:`LOSSY_SAMPLE_BOUND` of each sample.
+    """
+    pin_plans(monkeypatch)
+    built = _row("crystal line chi2 n_to/n_t 2").build()
+    plain = _without_source(built.problem)
+    dz = _first_dz(built.run_request)
+    route = plain.route
+    assert isinstance(route, CrystalRoute)
+    lossy = TILE_BINS - 1
+    rate = np.array(route.tables.spectral_rate, dtype=float)
+    # Re D = -rate / 2, so the step's propagator exp(D dz) has magnitude 1/2.
+    rate[lossy] = 2.0 * math.log(2.0) / dz
+    rate.setflags(write=False)
+    phi = np.array(plain.linear.phi_constant)
+    phi[..., lossy] -= rate[lossy] / 2.0
+    phi.setflags(write=False)
+    problem = crystal_cases.with_tables(plain, spectral_rate=rate)
+    problem = dataclasses.replace(
+        problem, linear=dataclasses.replace(problem.linear, phi_constant=phi)
+    )
+    unlossy = _propagated(built, plain, scalar=True)
+    element = _propagated(built, problem, scalar=True)
+    tiled = _propagated(built, problem, scalar=False)
+    # Premises: the plain row is lossless on M, the bin carries light, and the rate
+    # halves it while leaving every other bin as it was.
+    admitted = np.asarray(route.tables.admitted)
+    assert not np.any(np.real(np.asarray(plain.linear.phi_constant))[:, 0, :][admitted])
+    live = unlossy[..., lossy] != 0.0
+    assert np.any(live)
+    ratio = np.abs(element[..., lossy][live]) / np.abs(unlossy[..., lossy][live])
+    assert np.allclose(ratio, 0.5, rtol=1e-12)
+    others = np.arange(phi.shape[-1]) != lossy
+    assert _sample_departure(element[..., others], unlossy[..., others]) <= SAMPLE_BOUND
+    measured = _sample_departure(tiled, element)
+    record_property("measured", measured)
+    record_property("bound", LOSSY_SAMPLE_BOUND)
+    assert measured <= LOSSY_SAMPLE_BOUND
+
+
+ABSORBING_ROWS = [
+    _param(row)
+    for row in crystal_rows.in_stage_rows()
+    if row.id in {"crystal line temporal in-stage", "crystal cartesian 20x22 collar"}
+]
+"""The in-stage temporal absorber's row (``D`` lossless) and the node collar's on the
+20 x 22 plane (``D`` with the collar's ramp, a real part on M; 440 nodes, a tile of
+eight left): both run the absorbing pair of kernels."""
+
+
+@pytest.mark.parametrize("row", ABSORBING_ROWS)
+def test_the_absorbing_pair_s_two_forms(row: Row, monkeypatch, record_property):
+    """The absorbing pair in both forms, at the ``steps`` rung's bound.
+
+    The element-by-element form against the reference, and the tiled form against the
+    element form, after the row's steps, each within the row's own ``steps`` bound
+    (``crystal_rows.field_bound``), so that on a host the element absorbing kernels
+    stay under test too.
+    """
+    pin_plans(monkeypatch)
+    built = row.build()
+    bound = row.rungs["steps"](built)
+    # Premises: the row's absorber acts in the stage, and the collar's row has loss
+    # in D on M.
+    assert crystal_rows.in_stage_absorber(built.problem)
+    lossy = bool(np.any(np.real(np.asarray(built.problem.linear.phi_constant))))
+    assert lossy == ("collar" in row.id)
+    element = _marched(built, scalar=True)
+    tiled = _marched(built, scalar=False)
+    reference = parity_ladder.steps(NumpyRefBackend, built).field
+    against_reference = parity_ladder.peak_departure(element, reference)
+    forms = parity_ladder.peak_departure(tiled, element)
+    record_property("element against the reference", against_reference)
+    record_property("tiled against element", forms)
+    record_property("bound", bound)
+    if _on_host():
+        # Premise: the switch acts.
+        assert np.any(tiled != element)
+    assert against_reference <= bound
+    assert forms <= bound
+
+
+def _gapped(problem: PropagationProblem) -> PropagationProblem:
+    """Return the problem with gaps cut in its sample mask, the field map and the launch
+    zeroed and D the route's off-mask value there (``-evanescent_rate -
+    (transverse_rate[c] + spectral_rate[b]) / 2``, real: in-band samples off M decay).
+
+    Every seventh bin goes from every column; bins 32 to 63 from the columns 16 to 31,
+    a whole tile of nodes dark inside tiles that are lit elsewhere; and bins 64 to 95
+    from every column but the first, whose bins there keep that tile lit through one
+    node alone. Column 0's anchor bin stays.
+    """
+    route = problem.route
+    assert isinstance(route, CrystalRoute)
+    tables = route.tables
+    admitted = np.array(tables.admitted)
+    bins = np.arange(admitted.shape[-1])
+    admitted[:, (bins % 7) == 3] = False
+    admitted[16:32, 32:64] = False
+    admitted[1:, 64:96] = False
+    admitted[0, tables.anchor_bin] = bool(tables.admitted[0, tables.anchor_bin])
+    field_map = np.where(admitted[:, None, None, :], tables.field_map, 0.0)
+    cut = (np.asarray(tables.admitted) & ~admitted)[:, None, :]
+    rate = np.asarray(tables.transverse_rate)[:, None] + np.asarray(
+        tables.spectral_rate
+    )
+    off = -float(tables.evanescent_rate) - rate[:, None, :] / 2.0 + 0j
+    phi = np.where(cut, off, np.asarray(problem.linear.phi_constant))
+    field0 = np.where(admitted[:, None, :], np.asarray(problem.initial.field0), 0.0)
+    for value in (admitted, field_map, phi, field0):
+        value.setflags(write=False)
+    problem = dataclasses.replace(
+        problem,
+        linear=dataclasses.replace(problem.linear, phi_constant=phi),
+        initial=dataclasses.replace(problem.initial, field0=field0),
+    )
+    return crystal_cases.with_tables(problem, admitted=admitted, field_map=field_map)
+
+
+def test_a_mask_with_gaps_is_the_reference_s(record_property):
+    """One embedded step of the 9 x 12 plane with gaps cut in M, against the reference.
+
+    :func:`_gapped`'s mask leaves runs of bins with no sample, nodes dark in a lit tile
+    and a tile lit through one node; the 108 nodes leave a tile of twelve. The step's
+    solution, error estimate and norm are held as :func:`check_embedded_step` holds
+    them, and the stages are exactly zero off M.
+    """
+    (row,) = [
+        one
+        for one in crystal_rows.base_rows()
+        if one.id == "crystal cartesian 9x12 chi2 n_to/n_t 2"
+    ]
+    built = row.build()
+    problem = _gapped(built.problem)
+    built = dataclasses.replace(built, problem=problem)
+    route = problem.route
+    assert isinstance(route, CrystalRoute)
+    admitted = np.asarray(route.tables.admitted)
+    # Premises: the cuts leave dark runs among lit ones, and the nodes a partial tile.
+    assert admitted.shape[0] % TILE_NODES != 0
+    assert np.any(admitted[:16, 32:64]) and not np.any(admitted[16:32, 32:64])
+    assert np.any(admitted[0, 64:96]) and not np.any(admitted[1:, 64:96])
+    check_embedded_step(row, record_property, built=built)
+    launch = parity_ladder.masked_launch(problem)
+    trial = _native_trial(built, launch, _first_dz(built.run_request))
+    outside = ~np.broadcast_to(admitted[:, None, :], problem.shape)
+    assert all(np.any(stage[~outside] != 0.0) for stage in trial.stages)
+    assert all(np.all(stage[outside] == 0.0) for stage in trial.stages)
