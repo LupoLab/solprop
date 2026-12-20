@@ -573,16 +573,18 @@ void GeneralWorkspace::crystal_split_step(const double dz, const ComplexView2& s
     crystal_monitor_split(dz, state);
   if (crystal_account_)
     crystal_account_split_before(state);
-  general::cartesian_for("solprop_native.crystal.split_input", execution_space_, nodes,
-                         problem_.dims.n_omega,
-                         CrystalSplitInput{.state = state,
-                                           .admitted = admitted,
-                                           .cells = cells,
-                                           .scale = crystal_->inverse_area_count()});
+  // `crossing_for`: on a host, tiles that read the volumes a run of nodes at a time,
+  // not a plane apart (`CrystalTileInput`); on a device, `cartesian_for`'s launch.
+  general::crossing_for("solprop_native.crystal.split_input", execution_space_, nodes,
+                        problem_.dims.n_omega,
+                        CrystalSplitInput{.state = state,
+                                          .admitted = admitted,
+                                          .cells = cells,
+                                          .scale = crystal_->inverse_area_count()});
   crystal_->apply_split(dz);
   if (crystal_account_)
     crystal_account_split_off_mask();
-  general::cartesian_for(
+  general::crossing_for<false, false, true>(
       "solprop_native.crystal.split_output", execution_space_, nodes,
       problem_.dims.n_omega,
       CrystalSplitOutput{.state = state, .admitted = admitted, .cells = cells});
