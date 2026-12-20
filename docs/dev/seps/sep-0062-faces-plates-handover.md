@@ -755,15 +755,13 @@ part $\mathbf Q$ is conserved at both faces (§4.1). The plate's problem at
 $(\omega,\mathbf Q)$ is SEP 8's: the forward roots $K_{z,j}(\omega,\mathbf Q)$ and branch
 vectors of the plate's permittivity in the plate frame. The outside wave at the entrance
 is decomposed into s and p relative to $\hat{\mathbf n}$, carried in by the entrance map
-$T_{\rm in}$ (2×2), propagated by ${\rm diag}(e^{iK_{z,j}d})$, carried out by the exit
-map $T_{\rm out}$, and compared with the outside medium that the plate replaces, whose
-phase over the same path is $e^{iK_z^ad}$ with $K_z^a=\hat{\mathbf n}\cdot\mathbf K$.
-Between identical media the outgoing wave has the incident $\mathbf k$, so the field with
-the plate is a fixed 2×2 multiple of the field without it, everywhere downstream:
+$T_{\rm in}$ (2×2), propagated by ${\rm diag}(e^{iK_{z,j}d})$ from face to face, and
+carried out by the exit map $T_{\rm out}$. Between identical media the outgoing wave has
+the incident $\mathbf k$, so each plane wave's amplitude on the plate's output plane is a
+fixed 2×2 multiple of its amplitude on the input plane:
 
 $$
-J(\omega,\mathbf k)=P^{-1}\,T_{\rm out}\,{\rm diag}\!\left(e^{iK_{z,j}d}\right)T_{\rm in}\,P\;
-e^{-iK_z^ad} .
+J(\omega,\mathbf k)=P^{-1}\,T_{\rm out}\,{\rm diag}\!\left(e^{iK_{z,j}d}\right)T_{\rm in}\,P .
 $$
 
 $P$ is the 2×2 map from the stored beam-frame components $(E_x,E_y)$ of that plane
@@ -780,45 +778,65 @@ internal spectrum as its elementwise complex conjugate, not its conjugate transp
 rule of `solprop.optics.stored_factor`, which applies it to a scalar factor of $\omega$
 alone.
 
-**The plate occupies no path length.** $J$ compares the field with the plate to the
-field without it at the same downstream point: the plate stands in for the outside medium
-over its thickness. The plate's output plane is therefore its input plane, at the same
-$z$, and the distances of the `FreeSpace` elements around it are measured as if the plate
-were absent: they include its thickness. Measured in the prototype (V10): a plate against
-a crystal run of the same length through reflectionless faces differs by 5.65 % (rms
-relative field), and by $4.2\times10^{-9}$ once the air the plate replaced,
-$e^{ik_z^aL}$, is added on the plate's side. A plate mounted directly between two
-crystals, with no air around it, replaces no air; how that is stated is Q13.
+**The plate's thickness (decided).** The plate is a face-to-face element with no outside
+medium in it: $J$ carries a plane wave from the entrance face to the exit face. Its input
+plane is the beam-frame plane through the point where the beam's axis meets the entrance
+face; its output plane is the beam-frame plane through the exit-face point
+$d\,\hat{\mathbf n}$, opposite the entrance point along the normal. Relative to the input plane, the output plane is advanced by
+$d\cos\alpha$ along $z$, and its natural origin is moved laterally by
+$d\,\hat{\mathbf n}_\perp$, of length $d\sin\alpha$ along the tilt direction; where that
+origin is held is set by the displacement mode (below). Where either plane passes
+through the glass, as a tilted plane does on one side of the axis, the field on it is the
+outside field extended by its plane waves; for an infinitely wide plate between identical media
+this is exact. Untilted, the plane advances by $d$ and each eigenpolarisation gains the
+phase $K_{z,j}d$. A tilted plate advances the plane by $d\cos\alpha$, less than $d$; the
+longer path in the glass is in the phase, not in the advance. The `FreeSpace` elements
+around a plate measure the outside medium alone: a plate mounted directly between two
+crystals needs no `FreeSpace` beside it, and a plate in a gap of length $L$ between two
+planes stands with `FreeSpace` legs that sum to $L-d\cos\alpha$. The author decided this on
+2026-12-20 (Q13, decided).
 
 **An isotropic plate.** With an isotropic plate of index $n$ and reflectionless faces, $J$ is
 the scalar
 
 $$
-J=\exp\!\Big[i\,\tfrac{\omega}{c}\,d\Big(\sqrt{n^2-n_a^2\sin^2\Theta}-n_a\cos\Theta\Big)\Big],
+J=\exp\!\Big[i\,\tfrac{\omega}{c}\,d\,\sqrt{n^2-n_a^2\sin^2\Theta}\,\Big],
 \qquad \cos\Theta=\hat{\mathbf n}\cdot\hat{\mathbf k},
 $$
 
-the phase of the effective thickness along each plane wave's own internal direction.
-With Fresnel faces it gains the product of the two faces' s or p transmissions in the
-plate's s/p basis, and is no longer a scalar off normal incidence.
+the phase $K_zd$ between the faces, with $K_z=\sqrt{n^2\omega^2/c^2-|\mathbf Q|^2}$ and
+$|\mathbf Q|=n_a(\omega/c)\sin\Theta$ the conserved tangential wavenumber of a plane wave
+at the angle $\Theta$ to the normal. With Fresnel faces it gains the product of the two
+faces' s or p transmissions in the plate's s/p basis, and is no longer a scalar off
+normal incidence.
 
 **What emerges.** Nothing is put in by hand:
 
-- the delay of each eigenpolarisation relative to the replaced outside path,
-  $\partial_\omega\arg J$; untilted, $d\,(n_{g,j}-n_{g,a})/c$ with $n_g$ the group indices;
+- the group delay of each eigenpolarisation from the input plane to the output plane,
+  $\partial_\omega\arg J$; untilted, $d\,n_{g,j}/c$ with $n_{g,j}$ its group index. For an
+  isotropic plate at a fixed external angle $\alpha$, differentiating $K_zd$ at fixed
+  $\alpha$ gives
+  $\tau=d\,\big[n\,n_g-n_an_{g,a}\sin^2\alpha\big]/(c\,n\cos\beta)$, with $\beta$ the
+  refraction angle, $n_a\sin\alpha=n\sin\beta$, and $n_{g,a}$ the outside medium's group
+  index: exactly half the extra delay of the internal-reflection satellite below, whose
+  phase exceeds the main pulse's by $2K_zd$;
 - the effective thickness of a tilted plate, through $K_{z,j}(\omega,\mathbf Q)$ at the
   central $|\mathbf Q|=n_a(\omega/c)\sin\alpha$;
-- the lateral displacement, $-\partial_{\boldsymbol\kappa}\arg J$ at the beam's centre.
-  For the isotropic plate above, differentiating the phase with respect to the angle at
-  $\Theta=\alpha$ and using $n_a\sin\alpha=n\sin\beta$ gives the displacement
-  $d\sin(\alpha-\beta)/\cos\beta$ normal to the beam, in the plane of incidence (V9);
+- the lateral displacement: $-\partial_{\boldsymbol\kappa}\arg J$ at the beam's centre,
+  relative to the output plane's natural origin $d\,\hat{\mathbf n}_\perp$, plus that
+  origin's offset. For the isotropic plate above, differentiating the phase with respect
+  to the angle at $\Theta=\alpha$ and using $n_a\sin\alpha=n\sin\beta$ puts the beam
+  $d\tan\beta\cos\alpha$ from that origin, back towards the input axis, so that relative
+  to the input axis it is displaced by
+  $d\sin\alpha-d\tan\beta\cos\alpha=d\sin(\alpha-\beta)/\cos\beta$ normal to the beam, in
+  the plane of incidence (V9);
 - the walk-off of an extraordinary or biaxial branch, through
   $\partial K_{z,j}/\partial\mathbf Q$ (SEP 8 §4.7);
 - polarisation mixing, where the plate's eigenpolarisations are not the beam's axes;
 - under Fresnel faces, the transmission of each polarisation at its angle.
 
 **The affine phase.** For a millimetre plate $\arg J$ at the reference frequency is of
-order $10^3$ rad, and its frequency derivative a delay of picoseconds, which would move
+order $10^4$ rad, and its frequency derivative a delay of picoseconds, which would move
 the pulse out of its window. As `FreeSpace`'s frame term and `SpectralTransfer`'s
 calibration do, the plate removes from the whole field the affine phase
 $\phi_0+\omega\tau_0$ of a declared reference (one eigenpolarisation at the central column,
@@ -830,20 +848,24 @@ prototype names it by speed, slow or fast, and whether it should be named by
 polarisation or role instead is Q15. The plate's eigen-axes $R(\psi)$ are taken at the
 carrier; a monoclinic or triclinic plate whose axes disperse would need them per bin.
 
-**The lateral displacement (Q3, settled).** The part of $\arg J$ linear in
-$\boldsymbol\kappa$ is a transverse shift of the beam, $d\sin(\alpha-\beta)/\cos\beta$ for
-an isotropic plate: 0.19 mm for a 1 mm plate of index 1.5 in air at 30°. The shift of the
-reference branch at the carrier is held in the plane's `PlaneGeometry.origin`, in the
-plane's own axes, and removed from the field, which keeps the beam centred in its window;
-`transport` adds it to the origin, as it adds a removed delay to the reference. What stays
-in the field is the rest: the lateral colour and, in a birefringent plate, the other
-branch's walk-off relative to the reference branch. A later `Mirror` must carry the
-origin's shift into its reflected axes. Holding the shift in the field instead remains
-an option of the element; it needs a window sized for the shift. Measured in the
-prototype: BK7, 1 mm, 30°: the reported shift 0.186 mm agrees with the closed form to
-$3\times10^{-11}$; held in the origin, the field's residual centroid is below
-$2\times10^{-3}$ of the shift. A crystal run that receives the plane reads no geometry
-(§4.8), so it does not apply the shift held in the origin. A crystal is transversely
+**The lateral displacement (Q3, settled).** The reference branch's displacement at the
+carrier, relative to the input axis, is the offset $d\,\hat{\mathbf n}_\perp$ of the
+output plane's natural origin plus the part of $\arg J$ linear in $\boldsymbol\kappa$:
+$d\sin(\alpha-\beta)/\cos\beta$ in all for an isotropic plate, 0.19 mm for a 1 mm plate
+of index 1.5 in air at 30°. Under `displacement="origin"`, the default, all of it is held
+in the plane's `PlaneGeometry.origin`, in the plane's own axes, and the linear part is
+removed from the field, which keeps the beam centred in its window; `transport` adds the
+displacement to the origin, and the advance $d\cos\alpha$ to the plane's position, as it
+adds a removed delay to the reference. What stays in the field is the rest: the lateral
+colour and, in a birefringent plate, the other branch's walk-off relative to the
+reference branch. A later `Mirror` must carry the origin's shift into its reflected axes.
+Under `displacement="window"` the origin stays on the input axis and the field holds the
+whole displacement, $d\,\hat{\mathbf n}_\perp$ included; it needs a window sized for the
+shift. Measured in the prototype for BK7, 1 mm, 30°: the reported shift 0.186 mm agrees
+with the closed form to «MEASURE: relative error of the reported total shift, face-to-face
+plate»; held in the origin, the field's residual centroid is below «MEASURE: residual
+centroid over the shift, face-to-face plate» of the shift. A crystal run that receives
+the plane reads no geometry (§4.8), so it does not apply the shift held in the origin. A crystal is transversely
 uniform, so a shift common to all beams changes nothing in it; the relative shifts, which
 matter, stay in the field.
 
@@ -855,7 +877,7 @@ Take the $G$-orthonormal basis $W$ of the forward subspace that SEP 8's Ritz ste
 before its final diagonalisation, form the 2×2 restriction $K_W$, and use
 
 $$
-J=P^{-1}\,\mathcal T_{\rm out}(W)\,e^{iK_Wd}\,\mathcal T_{\rm in}(W)\,P\;e^{-iK_z^ad},
+J=P^{-1}\,\mathcal T_{\rm out}(W)\,e^{iK_Wd}\,\mathcal T_{\rm in}(W)\,P,
 $$
 
 with the face maps written in the basis $W$. A change $W\to WQ$, $Q$ unitary, changes
@@ -928,7 +950,7 @@ J_{\rm rad}(\omega,|\boldsymbol\kappa|)=R(\psi)\,
 {\rm diag}\!\left(e^{i\bar\phi_e(\omega,|\boldsymbol\kappa|)},\,e^{i\phi_o(\omega,|\boldsymbol\kappa|)}\right)R(\psi)^{\rm T},
 \qquad
 \bar\phi_j(\omega,|\boldsymbol\kappa|)=\frac{1}{2\pi}\int_0^{2\pi} d\varphi\;
-d\,\big[K_{z,j}(\omega,\boldsymbol\kappa)-K_z^a(\omega,\boldsymbol\kappa)\big],
+d\,K_{z,j}(\omega,\boldsymbol\kappa),
 $$
 
 with $R(\psi)$ the rotation from the plate's transverse eigen-axes to the beam's $x$, $y$
@@ -971,10 +993,14 @@ against $1.16\times10^{-3}$ from the closed form), $2.1\times10^{-2}$ for 0.2 mm
 calcite, and 0.3 for 3 mm of calcite. What remains for the in-plane axis is the $\cos2\varphi$ astigmatism: the
 azimuthal means of the two polarisations' curvatures differ only at second order in
 $n_e-n_o$, so giving the extraordinary wave the ordinary wave's increment in
-$|\boldsymbol\kappa|$ changes the error by less than its quoted digits. Dropping all
-$|\boldsymbol\kappa|$ dependence
-(the plate's $J$ at $\boldsymbol\kappa=0$ alone) raises it to $2\times10^{-4}$, the plate's
-extra diffraction, which the approximation keeps exactly.
+$|\boldsymbol\kappa|$ changes the error by less than its quoted digits. Keeping only the
+outside medium's diffraction over the thickness, $e^{iK_z^ad}$ with
+$K_z^a=\hat{\mathbf n}\cdot\mathbf K$, times the plate's phase relative to it at
+$\boldsymbol\kappa=0$, raises it to $2\times10^{-4}$, the plate's extra diffraction, which
+the approximation keeps exactly. These errors are distances between $J_{\rm rad}$ and
+$J$ on each ring, which a common phase that depends on $|\boldsymbol\kappa|$ alone leaves
+unchanged; they were measured against the outside medium's phase over $d$ and hold for
+the face-to-face $J$.
 
 
 #### 4.8 Hand-over between stages
@@ -1191,9 +1217,11 @@ far = transport(plane, [FreeSpace(0.5, SpatialMedium(air), output=far_grid,
   affine phase moves into the plane's reference (§4.7); `displacement` where the
   reference branch's lateral shift is held (`"origin"` or `"window"`, §4.7);
   `content_floor` the relative level below which samples are left unsolved (§6.8);
-  `warning_level` the radial approximation's warning level (Q12). The plate occupies no
-  path length (§4.7): its output plane is its input plane, and the `FreeSpace` lengths
-  around it include its thickness. Its report gives the group delay and transmission of
+  `warning_level` the radial approximation's warning level (Q12). The plate is a
+  face-to-face element (§4.7): its output plane is advanced by $d\cos\alpha$ from its
+  input plane, with no outside medium in between, and the `FreeSpace` lengths around it
+  hold the outside medium alone; a plate between two butted crystals needs no
+  `FreeSpace`. Its report gives the group delay and transmission of
   each eigenpolarisation at the carrier and the central column, the displacement, the
   round-trip delay against the pulse, the face losses and the energy removed by the
   content floor.
@@ -1285,7 +1313,8 @@ lens; `couple` into a capillary's modal port, as SEP 31 does.
   file (`processing/crystal_exit.py`).
 - **Coupling.** `PlanarInterface`'s oblique models, `LinearPlate` (`coupling/plate.py`),
   line planes in `SpatialState` and the admitted elements, the crystal port in `couple`,
-  and in `transport` the origin shift an element reports (§4.7).
+  and in `transport` the origin shift and the advance of the plane's position that an
+  element reports (§4.7).
 - **Driver.** `input_port`, `with_input` and `runner` admitted on the crystal route; the
   record of a plane launch as the run's coupling origin; the product-box exemption
   carried to the seam's two checks for a run whose launch was handed over.
@@ -1462,9 +1491,9 @@ None.
 | V5 | Fresnel against an independent solve | Tangential $E$ and $H$ continuity of the solution, and $a$, $\rho$ and $\tau$ against the 4×4 systems of §4.4 built in the test from the eigensolver's full basis, backward pair included; the exit's reported reflection $|a|^2-|\tau|^2$ against that reference's $|a_-|^2$ | The condition number of each solve; measured in the prototype: $a$, $\rho$, $\tau$ within $10^{-15}$, the reflection within $1.4\times10^{-15}$ (one case $3.4\times10^{-14}$), against $10^{-12}$ times the 4×4 condition number, about 650 from the scale of $E$ against $H$ |
 | V6 | $E_z$ through the face | A uniaxial crystal with its optic axis along the laboratory $y$, so that a p wave in the $x$–$z$ plane is ordinary at every angle, and whose only tensor element is $d_{zzz}$ (SEP 8 §4.11's $d$, with $P=2\varepsilon_0dE^2$ for a scalar response): a p-polarised fundamental at an external angle; the second harmonic against SEP 8 §4.11's undepleted coupling $\partial_za_2=i\tfrac{\omega_2}{2c}d_{zzz}\,e^{(2)}_z(e^{(1)}_z)^2a_1^2e^{-i\Delta kz}$ with $|e^{(r)}_z|=\sin\theta_r/\sqrt{n_r\cos\theta_r}$ and $\Delta k=k_{z,2}-2k_{z,1}$, times the face's transmission. $|a_2|^2$ is compared, since the sign of $e_z$ is the branch solver's gauge, not the closed form's. The χ⁽²⁾ term runs only through $E_z$ | The undepleted-pump order estimate and the beam's angular spread, which falls as $(kw\theta)^{-2}$; measured in the prototype on a line grid: +0.87 % at 0.3 rad and +0.11 % at 0.6 rad for a 10 µm waist, +0.22 % and +0.03 % at 20 µm; an s beam gives a harmonic $10^{-13}$ times smaller |
 | V7 | Exit, total reflection | Columns beyond $n_a\omega/c$: zero transmitted flux; all their energy reported | Exact; measured in the prototype to $10^{-12}$ relative, with the report closing as inside = transmitted + totally reflected + reflected, in a crystal with its optic axis along $y$ and a 58° cone (§4.1) |
-| V8 | Plate, untilted | $\arg J$ per bin against $d\,(K_{z,j}-K_z^a)$ from the index models; the differential group delay of o and e against $d\,\Delta n_g/c$; where the plate's eigenpolarisations are not the beam's axes, the eigenvalues of $J$ against $e^{i(K_{z,j}-K_z^a)d}$ | Rounding; the index model's derivative for the delay. Measured in the prototype: the isotropic $J$ within $10^{-11}$ absolute on a phase of $10^4$ rad; BK7, 2 mm: the removed delay $d\,(n_g-1)/c$ to $10^{-11}$ relative, the group-delay dispersion to $10^{-4}$ |
-| V9 | Plate, tilted | The isotropic $J$ of §4.7 per column; the displacement $d\sin(\alpha-\beta)/\cos\beta$; the e branch's walk-off against SEP 8 §4.7 | Rounding; the centroid's window error. Measured in the prototype: the reported displacement to $3\times10^{-11}$, the centroid to $3.4\times10^{-6}$, the walk-off of calcite at 45° to $7\times10^{-12}$ relative |
-| V10 | Plate against a crystal run with χ⁽²⁾ = 0 | The field after an untilted birefringent plate followed by `FreeSpace` over the plate's thickness in the outside medium (the plate occupies no path length, §4.7), against a crystal run of the same medium and length launched and read through reflectionless faces | The run's step tolerance; measured in the prototype on a Cartesian grid: $4.2\times10^{-9}$ rms relative field, after the affine phase is fitted |
+| V8 | Plate, untilted | $\arg J$ per bin against $d\,K_{z,j}$ from the index models; the group delay of each eigenpolarisation against $d\,n_{g,j}/c$ and the differential group delay of o and e against $d\,\Delta n_g/c$; the plane advanced by $d$; where the plate's eigenpolarisations are not the beam's axes, the eigenvalues of $J$ against $e^{iK_{z,j}d}$ | Rounding; the index model's derivative for the delay. Measured in the prototype: the isotropic $J$ within «MEASURE: absolute error of the isotropic $J$, face-to-face» on a phase of $10^4$ rad; BK7, 2 mm: the removed delay $d\,n_g/c$ to «MEASURE: relative error of the removed delay $d\,n_g/c$», the group-delay dispersion to «MEASURE: relative error of the group-delay dispersion» |
+| V9 | Plate, tilted | The isotropic $J$ of §4.7 per column, with no outside-medium term; the plane advanced by $d\cos\alpha$; the group delay at a fixed external angle against $d\,[n\,n_g-n_an_{g,a}\sin^2\alpha]/(c\,n\cos\beta)$; the displacement $d\sin(\alpha-\beta)/\cos\beta$ from the input axis, the sum of the origin's offset $d\sin\alpha$ and the field's $-d\tan\beta\cos\alpha$, under both displacement modes; the e branch's walk-off against SEP 8 §4.7 | Rounding; the centroid's window error. Measured in the prototype: the reported displacement to «MEASURE: relative error of the reported total displacement», the centroid to «MEASURE: centroid error, window mode», the walk-off of calcite at 45° to $7\times10^{-12}$ relative; the tilted group delay «MEASURE: relative error of the tilted group delay» |
+| V10 | Plate against a crystal run with χ⁽²⁾ = 0 | The field after an untilted birefringent plate, with no `FreeSpace` added on either side (the plate is face to face, §4.7), against a crystal run of the same medium and length launched and read through reflectionless faces | The run's step tolerance; measured in the prototype on a Cartesian grid: «MEASURE: rms relative field against the crystal run, face-to-face plate, after the affine phase is fitted» |
 | V11 | A split run equals one run | Crystal → exit → entrance → crystal with reflectionless faces, one medium and orientation, against one run of the summed length | The run's step tolerance, with the product-box exemption of §4.8; rounding at the faces, which cancel. Needs the content well inside the outside acceptance cone, or the total reflection at the exit breaks the equality. Measured in the prototype: $1.4\times10^{-10}$ (χ⁽²⁾) and $1.3\times10^{-10}$ (χ⁽²⁾ and Kerr) at a relative tolerance of $10^{-8}$, $7.3\times10^{-13}$ at $10^{-10}$; the faces' round trip $9.5\times10^{-17}$. Under Fresnel faces with χ⁽²⁾ off, the transmission per bin against $(4n_o/(1+n_o)^2)^2$ to $3\times10^{-5}$, the beam's angular spread |
 | V12 | Exit to a far field | A noncollinear sum-frequency run: the direction of the sum frequency after `FreeSpace` against $\mathbf q_3=\mathbf q_1+\mathbf q_2$ refracted at the exit | As SEP 8's V-N8 |
 | V13 | Crystal → fibre | A Gaussian from a crystal run with a zero tensor, through the exit, a lens and `couple`, into a capillary's fundamental mode: the coupled energy against the overlap of the coupling chapter's Gaussian-into-capillary example | Quadrature |
@@ -1478,8 +1507,8 @@ None.
 | V21 | The tilted beam on the face (Q10) | A Gaussian at an external angle built in its own frame (§6.4, option A) and by the paraxial tilt screen (option B), each against an exact angular spectrum of the tilted beam computed independently in the test, at the use-case angles (a few degrees) and at Brewster's angle; the energy and centroid of each; positive $\theta_x$ puts the content at stored $k_x^{(s)}<0$ (conventions §2) | Rounding for option A; for option B the measured error. Measured in the prototype for a 10 µm waist: option A within $4\times10^{-13}$; option B $1.5\times10^{-4}$ at 1°, $4.4\times10^{-4}$ at 3°, $1.5\times10^{-3}$ at 10°, $4.9\times10^{-3}$ at 30° and $1.4\times10^{-2}$ at 58.9°, a third of that at 30 µm |
 | V22 | A plate on a radial grid | The azimuthal approximation of §4.7 against the exact plate on a Cartesian grid, for a waveplate cut at $\psi=0$ and 45° and an oblique-axis plate; the reported error against the measured field error; the warning | Rounding of the Cartesian reference; the computed error against the measured one within 10 % relative and $2\times10^{-7}$ absolute, the reference's floor. Measured in the prototype in six cases, from $1.7\times10^{-6}$ (MgF₂, 3 mm) to $2.1\times10^{-2}$ (calcite, 0.2 mm, axis at 45°); the warning fires for the two oblique-axis cuts alone |
 | V23 | A waveplate against its closed form | A uniaxial plate cut with its optic axis in its plane, of a thickness that makes it a half-wave and, separately, a quarter-wave plate at a design wavelength, zero-order and multi-order. **Rotation:** the axis at $\psi$ from 0 to 90° in steps of 15° from the beam's $x$; a linearly polarised input along $x$; at normal incidence the output Jones vector per frequency against $R(\psi)\,{\rm diag}(e^{i\Gamma/2},e^{-i\Gamma/2})\,R(\psi)^{\rm T}$, times the common phase, with $\Gamma(\omega)=(\omega/c)\,d\,(n_e-n_o)$ from the index models; the Stokes parameters, the transmission through a crossed analyser, $\sin^2 2\psi\,\sin^2(\Gamma/2)$, and the rotation by $2\psi$ of a half-wave plate at the design wavelength. **Incidence:** the plate tilted by $\alpha$ from 0 to 40° in steps of 10°, about the axis normal to its optic axis (plane of incidence containing the axis) and about the optic axis itself (plane of incidence normal to it); with reflectionless faces the retardance against $\Gamma=(\omega/c)\,d\,\big[(n_e/n_o)\sqrt{n_o^2-n_a^2\sin^2\alpha}-\sqrt{n_o^2-n_a^2\sin^2\alpha}\,\big]$ and $\Gamma=(\omega/c)\,d\,\big[\sqrt{n_e^2-n_a^2\sin^2\alpha}-\sqrt{n_o^2-n_a^2\sin^2\alpha}\,\big]$ respectively, from the uniaxial dispersion relation; with Fresnel faces the s and p amplitudes also against the products of the two faces' transmissions, s and p being then the eigenpolarisations, from tangential $E$ and $H$ continuity with each eigenwave's own admittance: with the plane of incidence normal to the optic axis both are the isotropic ones for $n_e$ (s) and $n_o$ (p); with the plane of incidence containing the axis, the extraordinary p wave's is $H_t/E_t=\varepsilon_0\omega\,\varepsilon_t/K_{z,e}$, with $\varepsilon_t=n_e^2$ the relative permittivity along the tangential axis in the plane of incidence, not the isotropic substitution of $n_e$ (for $n_o=1.66$, $n_e=1.55$ at 40° in air the two-face power transmission is 0.96859, against 0.96532 from the substitution). On the plane-wave grid, on a Cartesian grid at the beam's centre and, for the rotations, on a radial grid | Rounding on the plane-wave grid; on the spatial grids, the beam's divergence through the angular dependence of $\Gamma$, estimated from the same closed forms. Measured in the prototype with MgF₂: the Jones matrices within $10^{-11}$, the tilted retardances within $10^{-10}$, the Fresnel moduli within $10^{-12}$ relative |
-| V24 | A translating-wedge interferometer | The device of [8] built from plates: a plate $A$ with its optic axis along $y$, a variable plate $B$ along $x$, a plate $C$ with its axis along the beam whose thickness falls as $B$'s rises, and a polariser, with the input polarised at 45°. Over a scan of $d_B$ through $d_A$, both quantities taken for the $y$ replica relative to the $x$ replica: the delay against $\tau=(d_A-d_B)\,\delta_{eo}$, and the phase difference against $-\omega_0(\delta_{gpo}-\delta_{gpe})\,\Delta d_B$: the expression $\Delta\phi=\omega_0(\delta_{gpo}-\delta_{gpe})\,\Delta d_B$ of [8] is, in this SEP's conventions, the $x$ replica's phase relative to the $y$ replica's (measured in the prototype); and the constant arrival time of the replica that $C$ holds fixed; the group delays and phase velocities from the index models. On the plane-wave grid, a Cartesian grid and, through the approximation of §4.7, a radial grid | Rounding on the plane-wave grid; on the spatial grids the divergence estimate of V23, and on the radial grid the reported error of §4.7. Measured in the prototype with quartz plates: delay and phase slope to $10^{-6}$ relative, the held replica's arrival constant to $10^{-9}$ |
-| V25 | The worked example (Part III) | The two-crystal OPA chain on a Cartesian grid: the energy across the hand-over against the exit, plate and entrance accounts; under Fresnel faces, the energy entering the second crystal per band against the closed-form transmission of the four faces; the efficiency against an independent radial simulation | The accounts to $10^{-9}$ (measured in the prototype: $2\times10^{-15}$ under reflectionless faces, $2.7\times10^{-10}$ under Fresnel faces, where the plate and the faces report different measures, Q14); the four-face transmission to its five quoted digits; the efficiency is a comparison, not a check with a tolerance |
+| V24 | A translating-wedge interferometer | The device of [8] built from plates: a plate $A$ with its optic axis along $y$, a variable plate $B$ along $x$, a plate $C$ with its axis along the beam whose thickness falls as $B$'s rises, and a polariser, with the input polarised at 45°. Over a scan of $d_B$ through $d_A$, both quantities taken for the $y$ replica relative to the $x$ replica: the delay against $\tau=(d_A-d_B)\,\delta_{eo}$, and the phase difference against $-\omega_0(\delta_{gpo}-\delta_{gpe})\,\Delta d_B$: the expression $\Delta\phi=\omega_0(\delta_{gpo}-\delta_{gpe})\,\Delta d_B$ of [8] is, in this SEP's conventions, the $x$ replica's phase relative to the $y$ replica's (measured in the prototype); and the constant arrival time of the replica that $C$ holds fixed, which with face-to-face plates is the full group delay of the glass it crosses, constant because $d_B+d_C$ is; the group delays and phase velocities from the index models. On the plane-wave grid, a Cartesian grid and, through the approximation of §4.7, a radial grid | Rounding on the plane-wave grid; on the spatial grids the divergence estimate of V23, and on the radial grid the reported error of §4.7. Measured in the prototype with quartz plates: delay and phase slope to $10^{-6}$ relative, the held replica's arrival constant to $10^{-9}$ |
+| V25 | The worked example (Part III) | The two-crystal OPA chain on a Cartesian grid, with the plate applied face to face between the stages and no `FreeSpace` beside it, which is exact for the plate's thickness (§4.7): the energy across the hand-over against the exit, plate and entrance accounts; under Fresnel faces, the energy entering the second crystal per band against the closed-form transmission of the four faces; the efficiency against an independent radial simulation | The accounts to $10^{-9}$ (measured in the prototype: $2\times10^{-15}$ under reflectionless faces, $2.7\times10^{-10}$ under Fresnel faces, where the plate and the faces report different measures, Q14); the four-face transmission to its five quoted digits; the efficiency is a comparison, not a check with a tolerance |
 
 No test runs a full-length propagation. V10 to V13 use short crystals and few steps. V25 is a recorded run of about 45 min, not a test.
 
@@ -1488,8 +1517,9 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
 - A new manual page, "Faces and plates": the two face models and when each is the
   better one (bare or coated faces); launching a crystal from outside, and the grid and
   cutoff a tilted launch needs (§4.5); the exit; the plate element and its bookkeeping
-  (the delay moved into the reference, the displacement held in the origin, the path
-  length it does not occupy, the content floor); what a single pass leaves out; the
+  (the delay moved into the reference, the displacement held in the origin, the input and
+  output planes at its faces and the advance $d\cos\alpha$ of a tilted plate, the content
+  floor); what a single pass leaves out; the
   vector and scalar flux readings, and which one each account across a hand-over reports.
 - The crystals page (on SEP 8's branch, `docs/guide/free-space/crystals.md`): the outside
   launch, the sampled launch, the input port and the exit; that a receiving run needs its
@@ -1557,6 +1587,23 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
   launch, but the split run then departs from the one run by the square root of the
   removed share, so that V11 checks the cut, not the faces, and every hand-over needs a
   nonzero launch budget (§4.8).
+- **A plate defined against the outside medium it replaces**, the draft's rule:
+  $J$ times $e^{-iK_z^ad}$, with the output plane at the input plane and the `FreeSpace`
+  lengths around the plate including its thickness. A plate between two butted crystals
+  then needs the outside medium over its thickness subtracted by the user. It was the
+  source of V10's first 5.65 % discrepancy and of the worked example's $d/z_R$ phase
+  error (Q13).
+- **A `replaces=` parameter**, the thickness of outside medium a plate stands in for. It
+  keeps the air-relative rule and adds a parameter whose right value depends on the rest
+  of the chain.
+- **Negative `FreeSpace` lengths** to take away the air a plate replaced. SEP 31 §4.6
+  treats a negative material length as a reconstruction operation, not as propagation, and
+  a negative leg in a forward chain is easy to misread.
+- **The air-relative rule documented**, with the subtraction left to the user. It leaves
+  the error of the worked example in place for anyone who misses the rule.
+- **An output plane at the slab's on-axis length $d/\cos\alpha$**, so that a tilted plate
+  advances the plane by the beam's path in it. The plane would then lie beyond the exit
+  face, with outside medium inside the element, mixed with the user's `FreeSpace` legs.
 - **The plate's displacement held in the field by default.** It needs no change to
   `transport`, but a window must be sized for the shift, and `FreeSpace`'s wrap test
   refuses small windows; it remains an option of the element (§4.7).
@@ -1591,7 +1638,8 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
    with its computed error and warning (Q12, settled); the displacement held in the
    origin and carried by `transport` (Q3, settled); the content mask of §6.8. Needs
    Phase 1's overlap; its line-grid cases need Phase 2's line planes. Verifies V8, V9,
-   V10, V22, V23 and V24. Decides Q13, Q15 and Q18.
+   V10, V22, V23 and V24, with the face-to-face plate and its advance of the plane
+   (§4.7, Q13, decided). Decides Q15 and Q18.
 4. **Hand-over into a crystal.** The crystal input port, `couple` with the crystal model,
    `with_input` and `runner` on the route, the start from a plane with the product-box
    exemption (§4.8); the frame, orientation and time origin carried (Q2, settled);
@@ -1656,15 +1704,19 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
   §4.7 warns: an rms relative field error of $10^{-3}$. In V22 the in-plane-axis plates
   ($10^{-6}$ to $2.5\times10^{-5}$) stay far below it, and the oblique-axis plates
   ($1.15\times10^{-3}$ for 0.2 mm of quartz, $2.1\times10^{-2}$ for calcite) exceed it.
-- **Q13 (Phase 3).** How a plate that fills a gap is stated. The plate occupies no path
-  length (§4.7), so a plate mounted directly between two crystals, with no air around it,
-  needs the air over its thickness taken away: the field after it is $J\,e^{ik_z^ad}$.
-  The prototype could not express this and omitted the air leg, which leaves a
-  transverse phase error of order $d/z_R$: about $10^{-4}$ rad in the worked example,
-  about 0.3 rad for a 100 µm beam and a 7 mm plate. Options: a `replaces=` parameter, the
-  thickness of outside medium the plate stands in for, by default its own thickness and
-  zero for a plate that fills a gap (proposed by the prototype); `FreeSpace` lengths
-  allowed to be negative; or the rule documented, with the air leg left to the user.
+- **Q13 (decided).** How a plate that fills a gap is stated. Decided by the author on
+  2026-12-20: the plate is a face-to-face element, $J=P^{-1}T_{\rm out}\,{\rm diag}(e^{iK_{z,j}d})\,T_{\rm in}P$
+  with no outside medium in it, from the beam-frame plane through the entrance-face point
+  to the one through the exit-face point, advanced by $d\cos\alpha$ (§4.7). A plate between
+  two butted crystals then needs nothing beside it, and the `FreeSpace` legs around a plate
+  hold only the outside medium the beam actually crosses. Reasons: it is what the
+  hardware is, so a chain is written as it is built; it puts no outside medium inside the
+  element to mix with the user's `FreeSpace` legs; and it needs no new parameter and no
+  negative length. The draft's rule, $J$ relative to the outside medium the plate
+  replaces, made the worked example's chain, which omitted the compensating outside leg,
+  carry a transverse phase error of order $d/z_R$ (about $10^{-4}$ rad there, about
+  0.3 rad for a 100 µm beam and a 7 mm plate); with the face-to-face plate that chain is
+  exact in this respect. The alternatives are in §10.
 - **Q14 (Phase 4).** Which single energy measure the accounts across a hand-over report.
   Five are in play (§4.8). They close in the worked example only for a reader who knows
   which is which: under reflectionless faces to $2\times10^{-15}$, under Fresnel faces to
@@ -1803,8 +1855,9 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
     decided the exemption of §4.8, after which V11 holds to the step tolerance with no
     share removed.
   - *Plate.* All closed forms of V8, V9, V23 and V24 held at the first attempt. V10 at
-    first differed by 5.65 %, which showed that the plate occupies no path length (§4.7,
-    Q13). The radial error, computed by azimuthal quadrature, matched a Cartesian
+    first differed by 5.65 %, which showed that the plate as then defined, relative to the
+    outside medium it replaced, occupied no path length (Q13; changed by the entry
+    "Plate thickness" below). The radial error, computed by azimuthal quadrature, matched a Cartesian
     reference within 10 % (V22). V24 passed with the central column on the plate's optic
     axis, where the branches are degenerate (Q4); V10 compares two independent branch
     solves, the route's gauged tables and the plate's own, and agrees to
@@ -1859,3 +1912,24 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
       `CrystalOrientation.from_wave_normal`; carrying the sender's last step size into
       the receiving run, which restarts its step ramp and spends about 7 % of its steps
       on it.
+- 2026-12-20: Plate thickness. The author decided that the linear plate is a
+  face-to-face element: $J=P^{-1}T_{\rm out}\,{\rm diag}(e^{iK_{z,j}d})\,T_{\rm in}P$,
+  without the factor $e^{-iK_z^ad}$ that defined it relative to the outside medium it
+  replaced. Its input and output planes are the beam-frame planes through the
+  entrance-face and exit-face points; a tilted plate advances the plane by $d\cos\alpha$
+  and moves its natural origin by $d\,\hat{\mathbf n}_\perp$, and the longer path in the
+  glass is in the phase. The air-relative rule was the draft's own choice, not existing
+  code: SEP 31's elements are thin screens except `FreeSpace`. It made a plate between
+  butted crystals need the outside medium subtracted by the user, which caused V10's first
+  5.65 % and the worked example's $d/z_R$ phase error. The group delay of an isotropic
+  plate at a fixed external angle, $d\,[n\,n_g-n_an_{g,a}\sin^2\alpha]/(c\,n\cos\beta)$, was
+  checked to be half the satellite's extra delay of §4.7, and its displacement from the
+  input axis to be unchanged, $d\sin(\alpha-\beta)/\cos\beta$, by finite differences
+  with dispersive toy indices on both sides, to $2\times10^{-11}$ relative. Changed:
+  §4.7, §5.5, §6.1, §8, V8 to V10, V24, V25, Q13 (decided), §10 and §11. The prototype's
+  measurements of V8 to V10 and of the displacement in §4.7 were made with the
+  air-relative plate and are marked for re-measurement. The worked example's chain, which
+  applied the plate with no outside leg beside it, is exact for the plate's thickness under
+  the new rule; its efficiencies above were measured with the old rule and are to be
+  re-run: «MEASURE: worked-example efficiency with the face-to-face plate, reflectionless
+  and Fresnel faces».
