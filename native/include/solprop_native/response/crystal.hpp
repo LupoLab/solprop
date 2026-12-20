@@ -529,14 +529,15 @@ crystal_mask_shares(const std::array<double, 4>& sums) {
  * `evaluate_absorber` read their volumes only at the live bins, pack only those
  * (zeroing every other fine bin each chunk, since the last chunk's forward transform
  * wrote them), and write back and transform only those: a volume's dead planes are
- * left as they were. That changes no value the route reads: on a dead plane the input
- * is exactly zero (the field map is zero off the mask, and the state is zero off it),
- * so the pass's rounding is unchanged, and the finish reads only admitted samples,
- * which are all live. The readers that need more get it: `mask_sums` crops and
- * forward-transforms every bin (its on/off sums cover the band, its fine sums every
- * fine bin), and `apply_split` writes back and forward-transforms every bin unless the
- * caller says no reader looks off the mask. With no dead bin the passes are today's,
- * with today's plans.
+ * left as they were. That changes no value the route reads beyond the transforms'
+ * rounding budget: on a dead plane the input is exactly zero (the field map is zero
+ * off the mask, and the state is zero off it), the live planes' transforms are planned
+ * over fewer planes than the full pass's (so their rounding may differ within that
+ * budget), and the finish reads only admitted samples, which are all live. The readers
+ * that need more get it: `mask_sums` crops and forward-transforms every bin (its on/off
+ * sums cover the band, its fine sums every fine bin), and `apply_split` writes back and
+ * forward-transforms every bin unless the caller says no reader looks off the mask.
+ * With no dead bin the passes are today's, with today's plans.
  *
  * Every View and plan is allocated at construction and in `plan`; `evaluate`,
  * `evaluate_absorber` and `apply_split` allocate nothing.
@@ -629,10 +630,12 @@ public:
                                                 const ConstRealView& column_weight);
   /** The live bins `[first, first + count)` (`crystal_live_bins` of the problem's
       `crystal.admitted`): every admitted sample lies in them. `evaluate` and
-      `evaluate_absorber` read the scratch and the absorber volumes only there, so a
-      caller's stage input need write only these bins, and its finish (which reads
-      admitted samples alone) need visit only these bins. `{0, n_omega}` when no plane
-      is dead. */
+      `evaluate_absorber` read the scratch and the absorber volumes only there, and a
+      finish (which reads admitted samples alone) need visit only these bins. A
+      caller that writes the volumes only there must leave their dead planes zero:
+      `apply_split` packs every coarse bin of the absorber volumes, and
+      `mask_sums` and the real-space synthesis read every plane. `{0, n_omega}` when no
+      plane is dead. */
   [[nodiscard]] CrystalBins live_bins() const noexcept { return live_; }
   /** The scratch's addressing. */
   [[nodiscard]] CrystalCells cells() const noexcept {
