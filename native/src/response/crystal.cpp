@@ -60,6 +60,42 @@ std::vector<std::size_t> fine_gaps(const Problem& problem) {
       gaps.push_back(bin);
   return gaps;
 }
+
+#if !defined(KOKKOS_ENABLE_CUDA) && !defined(KOKKOS_ENABLE_HIP)
+// The host's pack and crop between the scratch and a chunk's rows (row
+// `component * count + node`), node-inner: one task per (component, bin, run of up to
+// `crystal_node_run` nodes), its nodes one contiguous run of the scratch. The free
+// route's tiles (`general::crossing_for`) instead step a whole transverse plane per
+// row of a tile, and on a power-of-two plane those reads fall into the same cache
+// sets; a contiguous run reads each line once. The rows side is strided by a row
+// length, which the cache absorbs: a run touches `crystal_node_run` lines at most.
+// `element(component, offset, node)` is called once per (component, bin `offset` of
+// `bins`, node of the chunk); with `Streaming` each task fences its streaming stores.
+// 256 nodes: 4 KiB of the scratch a run, long enough to stream and short enough to
+// spread a chunk of few bins over the threads.
+constexpr std::size_t crystal_node_run = 256;
+
+template <bool Streaming = false, class Function>
+void node_inner_for(const char* label, const ExecutionSpace& execution,
+                    const std::size_t components, const std::size_t bins,
+                    const std::size_t count, const Function& element) {
+  const std::size_t runs = (count + crystal_node_run - 1) / crystal_node_run;
+  launch::parallel_for(
+      label,
+      Kokkos::RangePolicy<ExecutionSpace>(execution, 0, components * bins * runs),
+      KOKKOS_LAMBDA(const std::size_t index) {
+        const std::size_t line = index / runs;
+        const std::size_t begin = (index - line * runs) * crystal_node_run;
+        const std::size_t end = std::min(count, begin + crystal_node_run);
+        const std::size_t component = line / bins;
+        const std::size_t offset = line - component * bins;
+        for (std::size_t node = begin; node < end; ++node)
+          element(component, offset, node);
+        if constexpr (Streaming)
+          general::stream_fence();
+      });
+}
+#endif
 } // namespace
 
 CrystalBins crystal_live_bins(const std::vector<unsigned char>& admitted,
@@ -606,15 +642,34 @@ void CrystalSource::absorber_chunk(const std::size_t first, const std::size_t co
   const auto& time = full ? absorber_time_ : absorber_tail_time_;
   const auto rows = count * crystal_branches;
   const auto cells = absorber_cells();
-  general::crossing_for<false, false, true>(
-      "solprop_native.crystal.absorber_pack", kernels_, rows, n_to_ / 2 + 1,
-      CrystalAbsorberPack{.spectrum = spectrum,
-                          .cells = cells,
-                          .first = first,
-                          .count = count,
-                          .lowest = live_.first,
-                          .bins = live_.count,
-                          .scale = 1.0 / static_cast<double>(n_to_)});
+  const CrystalAbsorberPack pack{.spectrum = spectrum,
+                                 .cells = cells,
+                                 .first = first,
+                                 .count = count,
+                                 .lowest = live_.first,
+                                 .bins = live_.count,
+                                 .scale = 1.0 / static_cast<double>(n_to_)};
+#if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
+  general::crossing_for<false, false, true>("solprop_native.crystal.absorber_pack",
+                                            kernels_, rows, n_to_ / 2 + 1, pack);
+#else
+  // Every fine bin outside the live ones zeroed a row at a time, then the live bins
+  // node-inner: the same functor, so the same values.
+  const auto live = live_;
+  cartesian_for(
+      "solprop_native.crystal.absorber_zero", kernels_, rows,
+      n_to_ / 2 + 1 - live.count,
+      KOKKOS_LAMBDA(const std::size_t row, const std::size_t index) {
+        pack(row, index < live.first ? index : index + live.count);
+      });
+  node_inner_for(
+      "solprop_native.crystal.absorber_pack", kernels_, crystal_branches, live.count,
+      count,
+      KOKKOS_LAMBDA(const std::size_t branch, const std::size_t offset,
+                    const std::size_t node) {
+        pack(branch * count + node, live.first + offset);
+      });
+#endif
   graph::execute(full ? *absorber_inverse_ : *absorber_tail_inverse_, spectrum, time,
                  KokkosFFT::Normalization::none);
   cartesian_for("solprop_native.crystal.absorber_rate",
@@ -622,15 +677,23 @@ void CrystalSource::absorber_chunk(const std::size_t first, const std::size_t co
                 CrystalAbsorberRate{.time = time, .factor = temporal_factor_});
   graph::execute(full ? *absorber_forward_ : *absorber_tail_forward_, time, spectrum,
                  KokkosFFT::Normalization::none);
+  const CrystalAbsorberCrop crop{.spectrum = spectrum,
+                                 .cells = cells,
+                                 .collar = collar_factor_,
+                                 .first = first,
+                                 .count = count,
+                                 .lowest = live_.first,
+                                 .collared = collared};
+#if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
   general::crossing_for("solprop_native.crystal.absorber_crop", kernels_, rows,
-                        live_.count,
-                        CrystalAbsorberCrop{.spectrum = spectrum,
-                                            .cells = cells,
-                                            .collar = collar_factor_,
-                                            .first = first,
-                                            .count = count,
-                                            .lowest = live_.first,
-                                            .collared = collared});
+                        live_.count, crop);
+#else
+  node_inner_for(
+      "solprop_native.crystal.absorber_crop", kernels_, crystal_branches, live_.count,
+      count,
+      KOKKOS_LAMBDA(const std::size_t branch, const std::size_t offset,
+                    const std::size_t node) { crop(branch * count + node, offset); });
+#endif
 }
 
 void CrystalSource::apply_split(const double dz, const bool off_mask) {
@@ -665,13 +728,20 @@ void CrystalSource::split_chunk(const std::size_t first, const std::size_t count
   const auto& time = full ? split_time_ : split_tail_time_;
   const auto rows = count * crystal_branches;
   const auto cells = absorber_cells();
-  general::crossing_for<false, false, true>(
-      "solprop_native.crystal.split_pack", kernels_, rows, n_omega_,
-      CrystalSplitPack{.spectrum = spectrum,
-                       .cells = cells,
-                       .first = first,
-                       .count = count,
-                       .scale = 1.0 / static_cast<double>(n_t_)});
+  const CrystalSplitPack pack{.spectrum = spectrum,
+                              .cells = cells,
+                              .first = first,
+                              .count = count,
+                              .scale = 1.0 / static_cast<double>(n_t_)};
+#if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
+  general::crossing_for<false, false, true>("solprop_native.crystal.split_pack",
+                                            kernels_, rows, n_omega_, pack);
+#else
+  node_inner_for(
+      "solprop_native.crystal.split_pack", kernels_, crystal_branches, n_omega_, count,
+      KOKKOS_LAMBDA(const std::size_t branch, const std::size_t bin,
+                    const std::size_t node) { pack(branch * count + node, bin); });
+#endif
   graph::execute(full ? *split_inverse_ : *split_tail_inverse_, spectrum, time,
                  KokkosFFT::Normalization::none);
   cartesian_for("solprop_native.crystal.split_apply",
@@ -679,14 +749,23 @@ void CrystalSource::split_chunk(const std::size_t first, const std::size_t count
                 CrystalSplitApply{.time = time, .factor = split_factor_});
   graph::execute(full ? *split_forward_ : *split_tail_forward_, time, spectrum,
                  KokkosFFT::Normalization::none);
+  const CrystalAbsorberCrop crop{.spectrum = spectrum,
+                                 .cells = cells,
+                                 .collar = {},
+                                 .first = first,
+                                 .count = count,
+                                 .lowest = bins.first,
+                                 .collared = false};
+#if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
   general::crossing_for("solprop_native.crystal.split_crop", kernels_, rows, bins.count,
-                        CrystalAbsorberCrop{.spectrum = spectrum,
-                                            .cells = cells,
-                                            .collar = {},
-                                            .first = first,
-                                            .count = count,
-                                            .lowest = bins.first,
-                                            .collared = false});
+                        crop);
+#else
+  node_inner_for(
+      "solprop_native.crystal.split_crop", kernels_, crystal_branches, bins.count,
+      count,
+      KOKKOS_LAMBDA(const std::size_t branch, const std::size_t offset,
+                    const std::size_t node) { crop(branch * count + node, offset); });
+#endif
 }
 
 void CrystalSource::transverse(const KokkosFFT::Direction direction) {
@@ -862,12 +941,13 @@ void CrystalSource::pack(const std::size_t first, const std::size_t count) {
         spectrum(row, crop(live.first + offset)) = scale * value;
       });
 #else
-  general::crossing_for<false, false, true>(
-      "solprop_native.crystal.pack", kernels_, rows, live.count,
-      KOKKOS_LAMBDA(const std::size_t row, const std::size_t offset) {
+  node_inner_for(
+      "solprop_native.crystal.pack", kernels_, crystal_components, live.count, count,
+      KOKKOS_LAMBDA(const std::size_t component, const std::size_t offset,
+                    const std::size_t node) {
         const std::size_t omega = live.first + offset;
-        spectrum(row, crop(omega)) =
-            scale * cells(row / count, omega, first + row % count);
+        spectrum(component * count + node, crop(omega)) =
+            scale * cells(component, omega, first + node);
       });
 #endif
 }
@@ -913,9 +993,9 @@ void CrystalSource::crop(const std::size_t first, const std::size_t count,
   const auto spectrum = spectrum_;
   const auto cells = this->cells();
   const auto crop = crop_;
-  const auto rows = count * crystal_components;
   const auto lowest = bins.first;
 #if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
+  const auto rows = count * crystal_components;
   general::tiled_crossing(
       "solprop_native.crystal.crop", kernels_, rows, bins.count, false,
       KOKKOS_LAMBDA(const std::size_t row, const std::size_t offset) {
@@ -926,12 +1006,13 @@ void CrystalSource::crop(const std::size_t first, const std::size_t count,
         cells(row / count, lowest + offset, first + row % count) = value;
       });
 #else
-  general::crossing_for<true>(
-      "solprop_native.crystal.crop", kernels_, rows, bins.count,
-      KOKKOS_LAMBDA(const std::size_t row, const std::size_t offset) {
+  node_inner_for<true>(
+      "solprop_native.crystal.crop", kernels_, crystal_components, bins.count, count,
+      KOKKOS_LAMBDA(const std::size_t component, const std::size_t offset,
+                    const std::size_t node) {
         const std::size_t omega = lowest + offset;
-        general::stream_store(cells(row / count, omega, first + row % count),
-                              spectrum(row, crop(omega)));
+        general::stream_store(cells(component, omega, first + node),
+                              spectrum(component * count + node, crop(omega)));
       });
 #endif
 }
