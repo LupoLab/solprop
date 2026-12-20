@@ -2061,9 +2061,38 @@ modal stage.
   volume still get every plane: `mask_sums` crops and forward-transforms every bin (a
   forward transverse plan over every plane exists only when some plane is dead), and
   `apply_split` writes back and transforms every bin unless its caller passes
-  `off_mask = false`. The public `transverse(direction)` takes the live planes backward
-  (dead planes must be zero on entry, as the real-space synthesis leaves them) and every
-  plane forward. With no dead plane the plans and extents are the full pass's.
+  `off_mask = false`, which the step does unless the absorbed-energy account is held
+  (the account's off-mask energy reads the volumes at every bin); its pack and temporal
+  transforms cover every coarse bin either way, and its backward transverse transform
+  the live planes only (its input, the split step's own, is zero off the mask). The
+  public `transverse(direction)` takes the live planes backward (dead planes must be
+  zero on entry, as the real-space synthesis leaves them) and every plane forward. With
+  no dead plane the plans and extents are the full pass's. Every writer of the volumes
+  must leave their dead planes zero.
+- *Host stage tiles* (`trial_crystal.inc`). On a host build the stage input and finish
+  (and their absorbing twins, and the low-storage pass's input and fold) run over tiles
+  of 16 transverse nodes by 32 bins of the live run (`crossing_tiles`, edges at
+  `live_bins().first + 32 k`). A tile gathers its samples, forms the propagators for
+  the samples of M in one vector pass (SLEEF `sincos`, and `exp` only when some sample
+  of the run has `Re D != 0`), and scatters; a run of bins with no sample of M is not
+  touched, so the state, stage rows and registers stay exactly zero off M. The finish
+  folds the solution and error weights into the same pass. The element kernels remain,
+  for the device and as the test oracle (`_testing.crystal_scalar_propagators`); the
+  two agree within a few ulp a sample (the vector maths' rounding).
+- *Held propagator.* The step's whole propagator `exp(h D)` lives in
+  `whole_propagator_`. A stage whose node is the whole step reads it instead of forming
+  its own; on lossless D a stage stores its `exp(delta D)` there for the next stage of
+  the same node, and the last stage writes the whole step's if its node is not the
+  whole step (`crystal_held`). `crystal_held_delta_` names what the view holds; the
+  element path resets it.
+- *Conjugate finish.* On lossless D (|exp(i theta)| = 1 on M) the finish takes
+  `exp(-delta D)` as the conjugate of the held `exp(delta D)` rather than forming it.
+  Off M D may be lossy: the finish's select on M discards what it forms there, and the
+  held view must stay finite off M (it does while `Re D <= 0` off M; see `reuse_fsal`).
+- *Thread-count dependence.* The low-storage pass's fold sums its tiles in a
+  `parallel_reduce`, so its partial sums (and the stiffness indicator) depend on the
+  thread count and the tile order, within SEP 25's rounding allowance for reordered
+  reductions. The Runge–Kutta stages do no reduction and are independent of it.
 - The first-same-as-last stage is recycled, so a step evaluates the pass six times;
   under the split-step scheme it is not, and a step evaluates the pass seven times.
 - *The in-stage absorbers* (the node collar under both schemes; the temporal absorber
