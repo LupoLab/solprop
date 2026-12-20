@@ -2049,6 +2049,21 @@ modal stage.
   and crops.
 - The finish writes `exp(-delta_i D)` times the prefactor, the window and the projection
   on the mask, and zero off it.
+- *Live planes.* At construction `CrystalSource` derives its live bins
+  (`live_bins()`, `crystal_live_bins`) from `crystal.admitted`: the smallest run of bins
+  holding every admitted sample (every bin when the mask is empty or admits nothing). A
+  bin no column admits is a dead plane: its input is exactly zero (the field map and the
+  state are zero off the mask, which `require_crystal_source` checks for the map) and
+  the finish reads nothing there. The node pass, the absorbers' term and the split
+  transform, pack and crop only the live bins, zeroing the other fine bins each chunk;
+  dead bins between live ones stay in the run, which keeps one transverse plan pair and
+  contiguous traversals at no more than the full pass's cost. The readers of a whole
+  volume still get every plane: `mask_sums` crops and forward-transforms every bin (a
+  forward transverse plan over every plane exists only when some plane is dead), and
+  `apply_split` writes back and transforms every bin unless its caller passes
+  `off_mask = false`. The public `transverse(direction)` takes the live planes backward
+  (dead planes must be zero on entry, as the real-space synthesis leaves them) and every
+  plane forward. With no dead plane the plans and extents are the full pass's.
 - The first-same-as-last stage is recycled, so a step evaluates the pass six times;
   under the split-step scheme it is not, and a step evaluates the pass seven times.
 - *The in-stage absorbers* (the node collar under both schemes; the temporal absorber
