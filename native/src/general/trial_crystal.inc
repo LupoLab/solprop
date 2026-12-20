@@ -154,8 +154,9 @@ void crystal_rotate(const CrystalRun& propagator, const std::size_t count,
 // The stage input's tile (`crystal_stage_input`, its absorbing twin and the
 // low-storage pass's input): at each live node both branches' `exp(delta_i D) (a +
 // sum_j (dz A_ij) k_j)` (the previous stages with a coefficient of zero not read, no
-// propagator where `delta_i` is zero), the step's whole propagator beside it at the
-// last stage (the stage's own where the two deltas are equal), then the node's three
+// propagator where `delta_i` is zero, and the propagator read from `whole` where it
+// holds it), the step's whole propagator into `whole` at the last stage unless it
+// holds it already (`crystal_held`), then the node's three
 // components through the field map at `scale` and, with `absorbing`, both branches at
 // `scale` into the absorber volumes. A node with no sample of M in the tile's bins
 // holds zero there, its registers being zero off M (masked at the load and after
@@ -171,7 +172,10 @@ struct CrystalTileInput {
   CrystalCells cells, absorber;
   std::size_t n_omega{}, n_previous{}, row{}, n_stages{};
   double dz{}, scale{}, delta{}, whole_delta{};
-  bool last{}, absorbing{};
+  // What `whole` holds and takes (`crystal_held`): `reuse`, read the stage's
+  // propagator from it; `store`, write the stage's propagator into it; `step`, form
+  // the step's whole propagator `exp(whole_delta D)` into it.
+  bool reuse{}, store{}, step{}, absorbing{};
 
   void operator()(const CrossingTile& tile) const {
     const std::size_t bins = tile.last_bin - tile.first_bin;
@@ -215,17 +219,26 @@ struct CrystalTileInput {
           }
         }
         const Complex* linear = &phi(column, tile.first_bin);
+        Complex* held = &whole(column, tile.first_bin);
         CrystalRun propagator;
         if (propagates) {
-          crystal_propagators(linear, delta, bins, propagator);
+          if (reuse) {
+            for (std::size_t bin = 0; bin < bins; ++bin) {
+              propagator.real[bin] = held[bin].real();
+              propagator.imag[bin] = held[bin].imag();
+            }
+          } else {
+            crystal_propagators(linear, delta, bins, propagator);
+            if (store)
+              for (std::size_t bin = 0; bin < bins; ++bin)
+                held[bin] = Complex(propagator.real[bin], propagator.imag[bin]);
+          }
           crystal_rotate(propagator, bins, value);
         }
-        if (last) {
-          if (!propagates || whole_delta != delta)
-            crystal_propagators(linear, whole_delta, bins, propagator);
-          Complex* step = &whole(column, tile.first_bin);
+        if (step) {
+          crystal_propagators(linear, whole_delta, bins, propagator);
           for (std::size_t bin = 0; bin < bins; ++bin)
-            step[bin] = Complex(propagator.real[bin], propagator.imag[bin]);
+            held[bin] = Complex(propagator.real[bin], propagator.imag[bin]);
         }
         if (absorbing)
           for (std::size_t bin = 0; bin < bins; ++bin) {
@@ -271,6 +284,10 @@ struct CrystalTileFinish {
   CrystalCells cells, term;
   std::size_t n_omega{}, stage{};
   ComplexView2 solution, error;
+  // Whether `phi` is the whole propagator's view holding the stage's `exp(delta_i D)`
+  // (`crystal_held`) on a D lossless on M, whose inverse on M is its conjugate,
+  // `exp(-i theta) = (cos theta, -sin theta)`; else D itself.
+  bool reuse{};
   double delta{}, weight{}, error_weight{};
   bool absorbing{}, accumulate{};
 
@@ -333,7 +350,15 @@ struct CrystalTileFinish {
         }
         if (delta != 0.0) {
           CrystalRun propagator;
-          crystal_propagators(&phi(column, tile.first_bin), delta, bins, propagator);
+          const Complex* linear = &phi(column, tile.first_bin);
+          if (reuse) {
+            for (std::size_t bin = 0; bin < bins; ++bin) {
+              propagator.real[bin] = linear[bin].real();
+              propagator.imag[bin] = -linear[bin].imag();
+            }
+          } else {
+            crystal_propagators(linear, delta, bins, propagator);
+          }
           crystal_rotate(propagator, bins, value);
         }
         Complex* row = &stages(stage, column, tile.first_bin);
@@ -606,10 +631,65 @@ void GeneralWorkspace::crystal_finish_absorbing(const std::size_t stage) {
 }
 
 #if !defined(KOKKOS_ENABLE_CUDA) && !defined(KOKKOS_ENABLE_HIP)
+// What the stage input does with `whole_propagator_`, which on a host holds
+// `exp(held D)` at every node with a sample of M, `held` being `crystal_held_delta_`
+// (NaN when nothing is known): the step's whole propagator after the last stage, as
+// the accepted update and the recycled stage read it, and between, the stage's own
+// where it can be read again. The stage reads its propagator from it when it holds
+// the stage's delta (a tableau's stages often share a node: DOPRI5's last two and the
+// whole step, the classical fourth order's middle two), and otherwise forms it and
+// keeps it there when the finish can take its conjugate (D lossless on M) or when its
+// delta is the whole step's, unless the last stage must form the step's there next.
+// Nothing reads the view between the stages but the stage kernels, and the last
+// stage leaves the step's propagator there as before. The cost is a store of the row
+// where one is kept, read in place of D where it is reused: no allocation.
+GeneralWorkspace::CrystalHeld GeneralWorkspace::crystal_held(const std::size_t stage) {
+  const auto n_stages = problem_.stepper.n_stages;
+  const double delta = stage_phi_delta_(stage);
+  const double whole_delta = stage_phi_delta_(n_stages);
+  const bool last = stage + 1 == n_stages;
+  const bool propagates = delta != 0.0;
+  const bool reuse = propagates && crystal_held_delta_ == delta;
+  const bool overwritten = last && whole_delta != delta;
+  const bool store = propagates && !reuse && !overwritten &&
+                     (crystal_lossless_on_mask() || delta == whole_delta);
+  const bool step =
+      last && (overwritten || !propagates) && crystal_held_delta_ != whole_delta;
+  double after = crystal_held_delta_;
+  if (store)
+    after = delta;
+  if (last)
+    after = whole_delta;
+  return {.delta = delta,
+          .whole_delta = whole_delta,
+          .reuse = reuse,
+          .store = store,
+          .step = step,
+          .after = after};
+}
+
+// Whether D's real part is exactly zero at every sample of M, found once from the
+// operator's host rows (D is set once, at setup).
+bool GeneralWorkspace::crystal_lossless_on_mask() {
+  if (crystal_lossless_ < 0) {
+    const auto admitted = column_mask();
+    bool lossless = true;
+    for (std::size_t column = 0; column < problem_.n_columns() && lossless; ++column) {
+      const unsigned char* row = admitted.row(column);
+      for (std::size_t omega = 0; omega < problem_.dims.n_omega; ++omega)
+        lossless =
+            lossless && (row[omega] == 0U || crystal_phi_(column, omega).real() == 0.0);
+    }
+    crystal_lossless_ = lossless ? 1 : 0;
+  }
+  return crystal_lossless_ == 1;
+}
+
 // The host tiles of the stage input, with or without the absorber volumes.
 void GeneralWorkspace::crystal_tile_input(const std::size_t stage, const double dz,
                                           const bool absorbing) {
   const auto n_stages = problem_.stepper.n_stages;
+  const CrystalHeld held = crystal_held(stage);
   const double scale = crystal_->inverse_area_count();
   const auto synthesis = crystal_->synthesis(current_, scale);
   general::crossing_tiles<false, crystal_tile_nodes, crystal_tile_bins>(
@@ -633,10 +713,13 @@ void GeneralWorkspace::crystal_tile_input(const std::size_t stage, const double 
                        .n_stages = n_stages,
                        .dz = dz,
                        .scale = scale,
-                       .delta = stage_phi_delta_(stage),
-                       .whole_delta = stage_phi_delta_(n_stages),
-                       .last = stage + 1 == n_stages,
+                       .delta = held.delta,
+                       .whole_delta = held.whole_delta,
+                       .reuse = held.reuse,
+                       .store = held.store,
+                       .step = held.step,
                        .absorbing = absorbing});
+  crystal_held_delta_ = held.after;
 }
 
 // The host tiles of the finish, with or without the in-stage term, and with
@@ -644,6 +727,9 @@ void GeneralWorkspace::crystal_tile_input(const std::size_t stage, const double 
 void GeneralWorkspace::crystal_tile_finish(const std::size_t stage,
                                            const bool absorbing,
                                            const bool accumulate) {
+  const double delta = stage_phi_delta_(stage);
+  const bool reuse =
+      delta != 0.0 && crystal_held_delta_ == delta && crystal_lossless_on_mask();
   const auto projection = crystal_->projection(ComplexView2{});
   general::crossing_tiles<false, crystal_tile_nodes, crystal_tile_bins>(
       absorbing ? "solprop_native.crystal.finish_absorbing"
@@ -651,7 +737,7 @@ void GeneralWorkspace::crystal_tile_finish(const std::size_t stage,
       execution_space_, problem_.spatial.n_x * problem_.spatial.n_y,
       problem_.dims.n_omega,
       CrystalTileFinish{.stages = stages_,
-                        .phi = crystal_phi_,
+                        .phi = reuse ? whole_propagator_ : crystal_phi_,
                         .prefactor = crystal_prefactor_,
                         .window = omega_window_,
                         .admitted = column_mask(),
@@ -662,7 +748,8 @@ void GeneralWorkspace::crystal_tile_finish(const std::size_t stage,
                         .stage = stage,
                         .solution = solution_,
                         .error = error_,
-                        .delta = -stage_phi_delta_(stage),
+                        .reuse = reuse,
+                        .delta = -delta,
                         .weight = problem_.stepper.solution_weights[stage],
                         .error_weight = problem_.stepper.error_weights[stage],
                         .absorbing = absorbing,
@@ -687,6 +774,9 @@ void GeneralWorkspace::evaluate_crystal_stage(const std::size_t stage, const dou
     crystal_tile_finish(stage, absorbing, accumulate);
     return;
   }
+  // The element kernels write the whole propagator at every sample, the step's: the
+  // tiles' record of it no longer holds.
+  crystal_held_delta_ = Kokkos::Experimental::quiet_NaN_v<double>;
 #endif
   if (crystal_->in_stage_temporal() || crystal_->collar()) {
     crystal_stage_input_absorbing(stage, dz);

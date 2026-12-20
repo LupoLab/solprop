@@ -457,6 +457,16 @@ public:
   // absorber's volumes (trial_crystal.inc).
   void crystal_tile_input(std::size_t stage, double dz, bool absorbing);
   void crystal_tile_finish(std::size_t stage, bool absorbing, bool accumulate);
+  // What a tiled stage input does with the whole propagator's view (`crystal_held`):
+  // its deltas, whether it reads, keeps or forms a propagator there, and the delta
+  // the view holds after it.
+  struct CrystalHeld {
+    double delta, whole_delta;
+    bool reuse, store, step;
+    double after;
+  };
+  CrystalHeld crystal_held(std::size_t stage);
+  bool crystal_lossless_on_mask();
   // The low-storage pass in host tiles (trial_low_storage_crystal.inc).
   void crystal_low_storage_tiles(std::size_t pass, double dz, const ComplexView2& input,
                                  bool absorbing);
@@ -1271,6 +1281,12 @@ public:
   // one build: the Runge-Kutta stage kernels and the low-storage pass's
   // (trial_crystal.inc, trial_low_storage_crystal.inc).
   bool crystal_scalar_propagators_ = false;
+  // The host stage tiles' record of `whole_propagator_` (trial_crystal.inc,
+  // `crystal_held`): the delta whose `exp(delta D)` it holds at every node with a
+  // sample of M, NaN when unknown; and whether D is lossless on M, -1 until the first
+  // tiled stage asks.
+  double crystal_held_delta_ = Kokkos::Experimental::quiet_NaN_v<double>;
+  int crystal_lossless_ = -1;
   // The three parts' own state, complete in their files only (null where a part keeps
   // none): released with the workspace, before the views declared above them.
   std::shared_ptr<CrystalStatisticsPart> crystal_statistics_;

@@ -1697,3 +1697,57 @@ def test_a_mask_with_gaps_is_the_reference_s(record_property):
     outside = ~np.broadcast_to(admitted[:, None, :], problem.shape)
     assert all(np.any(stage[~outside] != 0.0) for stage in trial.stages)
     assert all(np.all(stage[outside] == 0.0) for stage in trial.stages)
+
+
+CLASSICAL = Tableau(
+    name="classical-midpoint",
+    nodes=np.array([0.0, 0.5, 0.5, 1.0]),
+    matrix=np.array(
+        [
+            [0.0, 0.0, 0.0, 0.0],
+            [0.5, 0.0, 0.0, 0.0],
+            [0.0, 0.5, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+        ]
+    ),
+    solution_weights=np.array([1 / 6, 1 / 3, 1 / 3, 1 / 6]),
+    error_weights=np.array([1 / 6, 1 / 3 - 1.0, 1 / 3, 1 / 6]),
+    order=4,
+    embedded_order=2,
+    first_same_as_last=False,
+)
+"""The classical fourth-order rule with the midpoint rule embedded: stages two and
+three share the node 1/2, the last stage's node is the whole step's, and the tableau
+holds zeros below its diagonal."""
+
+
+@pytest.mark.parametrize(
+    "row_id",
+    ["crystal line chi2+kerr n_to/n_t 2", "crystal line chi2 n_to/n_t 2 Re D"],
+)
+def test_stages_that_share_a_node_are_the_reference_s(row_id: str, record_property):
+    """One embedded step of a tableau whose stages share nodes, against the reference.
+
+    On a host the stage reads a propagator it shares with an earlier stage or with the
+    whole step from the whole propagator's view, and on a D lossless on M the finish
+    takes its conjugate: :data:`CLASSICAL` on the lossless line (both) and the loss
+    row (the shared propagators alone), held as :func:`check_embedded_step` holds
+    them, at a bound formed for seven evaluations where these take four.
+    """
+    row = _row(row_id)
+    built = row.build()
+    request = dataclasses.replace(
+        built.run_request,
+        integration=dataclasses.replace(
+            built.run_request.integration, tableau=CLASSICAL
+        ),
+    )
+    built = dataclasses.replace(built, run_request=request)
+    phi = np.asarray(built.problem.linear.phi_constant)
+    route = built.problem.route
+    assert isinstance(route, CrystalRoute)
+    on = np.broadcast_to(np.asarray(route.tables.admitted)[:, None, :], phi.shape)
+    # Premises: the request takes the tableau, and the rows are what they are named.
+    assert request.stepper.tableau is CLASSICAL
+    assert bool(np.any(np.real(phi[on]))) == ("Re D" in row_id)
+    check_embedded_step(row, record_property, built=built)

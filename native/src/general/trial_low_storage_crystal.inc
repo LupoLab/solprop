@@ -367,7 +367,9 @@ void GeneralWorkspace::crystal_low_storage_tiles(const std::size_t pass,
                        .scale = scale,
                        .delta = 0.0,
                        .whole_delta = 0.0,
-                       .last = false,
+                       .reuse = false,
+                       .store = false,
+                       .step = false,
                        .absorbing = absorbing});
   crystal_->evaluate();
   if (absorbing)
