@@ -197,7 +197,11 @@ struct NodeBlock {
   double* time{};
   std::size_t spectrum_stride{}, time_stride{};
   std::size_t nodes{}, block{}, n_to{};
-  fftw_plan inverse{}, forward{}, tail_inverse{}, tail_forward{};
+  // The one plan pair over a full block's rows, for every block: a short last block's
+  // and the absorbers' (two rows a node in blocks of `rows / 2` nodes) transform rows
+  // past their own as well, which hold earlier finite values or the zeros of
+  // construction and are never read.
+  fftw_plan inverse{}, forward{};
   BlockKind kind{};
   // The pack: the live bins at `scale`, every other fine bin zeroed (the node pass's
   // zeros are the dead coarse bins and the fine gaps; the absorber's, every bin outside
@@ -240,7 +244,6 @@ struct NodeBlock {
   void operator()(const std::size_t slot, const std::size_t index) const {
     const std::size_t first = index * block;
     const std::size_t count = std::min(block, nodes - first);
-    const bool full = count == block;
     const std::size_t bins = n_to / 2 + 1;
     Complex* own_spectrum = spectrum + slot * spectrum_stride;
     double* own_time = time + slot * time_stride;
@@ -287,8 +290,8 @@ struct NodeBlock {
             rows_spectrum(component * count + node, fine) = scale * source[node];
         }
     }
-    fftw_execute_dft_c2r(full ? inverse : tail_inverse,
-                         reinterpret_cast<fftw_complex*>(own_spectrum), own_time);
+    fftw_execute_dft_c2r(inverse, reinterpret_cast<fftw_complex*>(own_spectrum),
+                         own_time);
     if (absorber) {
       const CrystalAbsorberRate rate{.time = rows_time, .factor = factor};
       for (std::size_t row = 0; row < rows; ++row)
@@ -299,7 +302,7 @@ struct NodeBlock {
     } else {
       contract<false>(rows_time, count);
     }
-    fftw_execute_dft_r2c(full ? forward : tail_forward, own_time,
+    fftw_execute_dft_r2c(forward, own_time,
                          reinterpret_cast<fftw_complex*>(own_spectrum));
     if (kind == BlockKind::mask) {
       CrystalMaskFine fine{.spectrum = rows_spectrum,
@@ -429,17 +432,15 @@ CrystalNodeBlocks crystal_host_blocks(const std::size_t nodes, const std::size_t
 // The host's node blocks: their space, each thread's rows (a block's three-component
 // spectra and time rows, padded to 64 bytes so that every thread's rows have the first
 // one's alignment), the mask's two sums a block, the shared block counter, and the
-// one-thread plans over a full block's rows and a short last block's, for the node
-// pass (three rows a node) and the absorbers' term (two).
+// one-thread plan pair over a full block's three rows a node, which every block of the
+// node pass and of the absorbers' term runs (`NodeBlock`).
 struct CrystalSource::HostBlocks {
   ExecutionSpace space;
   std::size_t spectrum_stride{}, time_stride{};
   ComplexView spectrum;
   RealView time, sums;
   Kokkos::View<std::size_t, Layout, MemorySpace> next;
-  RowPlan inverse, forward, tail_inverse, tail_forward;
-  RowPlan absorber_inverse, absorber_forward, absorber_tail_inverse,
-      absorber_tail_forward;
+  RowPlan inverse, forward;
 
   // Zero each thread's rows from a member of a league of the blocks' own shape, so that
   // the rows are first touched by the pool's threads rather than all by one. Which
@@ -829,8 +830,6 @@ void CrystalSource::choose_blocks(const CrystalHostPass& pass,
 
 void CrystalSource::plan_blocks() {
   auto& held = *blocks_;
-  const auto block = blocks_info_.block;
-  const auto tail = nodes_ % block;
   Complex* spectrum = held.spectrum.data();
   double* time = held.time.data();
   // Every thread's rows must have the first one's alignment for its plans to run there.
@@ -841,31 +840,12 @@ void CrystalSource::plan_blocks() {
         fftw_alignment_of(time + slot * held.time_stride) != fftw_alignment_of(time))
       throw std::logic_error(
           "the crystal source's block buffers are not equally aligned");
-  const auto rows = [](const std::size_t nodes, const std::size_t per_node) {
-    return nodes * per_node;
-  };
-  held.inverse =
-      block_plan(true, n_to_, rows(block, crystal_components), spectrum, time);
-  held.forward =
-      block_plan(false, n_to_, rows(block, crystal_components), spectrum, time);
-  if (tail != 0) {
-    held.tail_inverse =
-        block_plan(true, n_to_, rows(tail, crystal_components), spectrum, time);
-    held.tail_forward =
-        block_plan(false, n_to_, rows(tail, crystal_components), spectrum, time);
-  }
-  if (temporal_) {
-    held.absorber_inverse =
-        block_plan(true, n_to_, rows(block, crystal_branches), spectrum, time);
-    held.absorber_forward =
-        block_plan(false, n_to_, rows(block, crystal_branches), spectrum, time);
-    if (tail != 0) {
-      held.absorber_tail_inverse =
-          block_plan(true, n_to_, rows(tail, crystal_branches), spectrum, time);
-      held.absorber_tail_forward =
-          block_plan(false, n_to_, rows(tail, crystal_branches), spectrum, time);
-    }
-  }
+  // One pair, which every block runs: a short last block's and the absorbers' pairs
+  // (two rows a node) would each be measured again, for a transform no faster than
+  // this one over at most one block's spare rows.
+  const auto rows = crystal_components * blocks_info_.block;
+  held.inverse = block_plan(true, n_to_, rows, spectrum, time);
+  held.forward = block_plan(false, n_to_, rows, spectrum, time);
   // Planning overwrote the first thread's rows.
   held.zero(blocks_info_.buffers);
 }
@@ -875,45 +855,49 @@ void CrystalSource::run_blocks(const BlockWork work, const bool collared,
                                double* above) {
   auto& held = *blocks_;
   const bool absorber = work == BlockWork::absorber;
-  NodeBlock body{
-      .cells = absorber ? absorber_cells() : cells(),
-      .spectrum = held.spectrum.data(),
-      .time = held.time.data(),
-      .spectrum_stride = held.spectrum_stride,
-      .time_stride = held.time_stride,
-      .nodes = nodes_,
-      .block = blocks_info_.block,
-      .n_to = n_to_,
-      .inverse = (absorber ? held.absorber_inverse : held.inverse).get(),
-      .forward = (absorber ? held.absorber_forward : held.forward).get(),
-      .tail_inverse = (absorber ? held.absorber_tail_inverse : held.tail_inverse).get(),
-      .tail_forward = (absorber ? held.absorber_tail_forward : held.tail_forward).get(),
-      .kind = absorber                  ? BlockKind::absorber
-              : work == BlockWork::mask ? BlockKind::mask
-                                        : BlockKind::evaluate,
-      .live = live_,
-      // The mask's on and off sums read the whole band, dead planes in it
-      // included: every bin, as the chunked `mask_sums` crops.
-      .written =
-          work == BlockWork::mask ? CrystalBins{.first = 0, .count = n_omega_} : live_,
-      .scale = absorber ? 1.0 / static_cast<double>(n_to_) : pack_scale_,
-      .crop = crop_,
-      .gaps = gaps_,
-      .window = time_window_,
-      .quadratic = quadratic_,
-      .cubic = cubic_term_,
-      .cubic_term = cubic_,
-      .factor = temporal_factor_,
-      .collar = collar_factor_,
-      .collared = collared,
-      .column_weight = column_weight,
-      .lowest = lowest_,
-      .above_first = highest_ + 1,
-      .above_bins = n_to_ / 2 - highest_,
-      .nyquist = n_to_ / 2,
-      .columns = static_cast<double>(plane_),
-      .sums = held.sums.data()};
-  const auto blocks = (nodes_ + blocks_info_.block - 1) / blocks_info_.block;
+  // The absorbers' term takes two rows a node, so as many nodes a block as fill the
+  // node pass's rows (one row short where those are odd).
+  const std::size_t block =
+      absorber ? std::max<std::size_t>(
+                     crystal_components * blocks_info_.block / crystal_branches, 1)
+               : blocks_info_.block;
+  NodeBlock body{.cells = absorber ? absorber_cells() : cells(),
+                 .spectrum = held.spectrum.data(),
+                 .time = held.time.data(),
+                 .spectrum_stride = held.spectrum_stride,
+                 .time_stride = held.time_stride,
+                 .nodes = nodes_,
+                 .block = block,
+                 .n_to = n_to_,
+                 .inverse = held.inverse.get(),
+                 .forward = held.forward.get(),
+                 .kind = absorber                  ? BlockKind::absorber
+                         : work == BlockWork::mask ? BlockKind::mask
+                                                   : BlockKind::evaluate,
+                 .live = live_,
+                 // The mask's on and off sums read the whole band, dead planes in it
+                 // included: every bin, as the chunked `mask_sums` crops.
+                 .written = work == BlockWork::mask
+                                ? CrystalBins{.first = 0, .count = n_omega_}
+                                : live_,
+                 .scale = absorber ? 1.0 / static_cast<double>(n_to_) : pack_scale_,
+                 .crop = crop_,
+                 .gaps = gaps_,
+                 .window = time_window_,
+                 .quadratic = quadratic_,
+                 .cubic = cubic_term_,
+                 .cubic_term = cubic_,
+                 .factor = temporal_factor_,
+                 .collar = collar_factor_,
+                 .collared = collared,
+                 .column_weight = column_weight,
+                 .lowest = lowest_,
+                 .above_first = highest_ + 1,
+                 .above_bins = n_to_ / 2 - highest_,
+                 .nyquist = n_to_ / 2,
+                 .columns = static_cast<double>(plane_),
+                 .sums = held.sums.data()};
+  const auto blocks = (nodes_ + block - 1) / block;
   Kokkos::deep_copy(held.space, held.next, std::size_t{0});
   const char* label = "solprop_native.crystal.node_blocks";
   if (absorber)

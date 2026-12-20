@@ -2073,8 +2073,12 @@ modal stage.
   between the stages. The transforms are one single-thread FFTW plan pair (seeded as a
   one-thread row transform: measured under the default policy), executed on each
   thread's rows with FFTW's new-array functions, every thread's rows padded to 64 bytes
-  so that they share the plan's alignment (checked with `fftw_alignment_of`), and a
-  pair for a short last block. `B` (`crystal_node_blocks`) is the most nodes whose rows,
+  so that they share the plan's alignment (checked with `fftw_alignment_of`). The pair is
+  over a full block's `3 B` rows and is the only one: a short last block and the
+  absorbers' term (two rows a node, in blocks of `floor(3 B / 2)` nodes) run it too,
+  transforming at most one block's spare rows, which hold earlier finite values and
+  are never read. Measuring a pair costs the transform length's planning whatever the
+  rows, so each further pair would cost about as much again at construction. `B` (`crystal_node_blocks`) is the most nodes whose rows,
   `3 B (16 (n_to / 2 + 1) + 8 n_to)` bytes, fill half of one core's L2
   (`core_l2_bytes`: sysfs on Linux, glibc's `sysconf` where sysfs does not answer,
   `hw.perflevel0` on macOS, `GetLogicalProcessorInformation` on Windows, 512 KiB where
