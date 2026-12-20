@@ -87,6 +87,8 @@ void shutdown_after_interpreter() noexcept;
     workspace's diagnostics report them (problem.cpp). */
 nb::dict fft_planning_dict(const native::FftPlanning& planning);
 nb::dict cpu_execution_dict(const native::CpuExecution& execution);
+/** A CPU execution record from the dictionary `_execution` writes, checked. */
+native::CpuExecution cpu_execution_record(const nb::dict& values);
 
 /** Bind `FieldFamily` and `Problem`, with its field groups, into the extension. */
 void bind_problem(nb::module_& module_);

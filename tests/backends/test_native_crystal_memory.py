@@ -34,6 +34,7 @@ from backends.crystal_cases import (
     make_crystal_simulation,
     make_crystal_variant,
 )
+from backends.native_host_pass import host_pass
 from backends.test_native_crystal_seam import built_below_the_refusals
 from sessions.runs import run
 from solprop.backends.registry import available
@@ -297,7 +298,10 @@ def test_the_low_storage_bound_never_exceeds_the_ledger(plane, mode, propagators
     # holds them, test_native_s_bound_is_under_what_a_native_run_holds).
     problem, request = make_crystal_variant(plane)
     request = _low_storage(request, mode)
-    native = built_below_the_refusals(problem, request)
+    # The chunked pass, whose node rows the check counts without `block_nodes` and a
+    # device build holds, whatever node blocks this machine's rule would choose.
+    with host_pass("chunked"):
+        native = built_below_the_refusals(problem, request)
     try:
         ledger = native.memory_ledger()
         chunk = native._node_chunk  # pyright: ignore[reportPrivateUsage]
@@ -342,13 +346,7 @@ def test_the_low_storage_bound_never_exceeds_the_ledger(plane, mode, propagators
         integrator=LowStorageRungeKutta(),
         propagators=resident,
     )
-    # A device keeps the chunked pass's node buffers; a host build in node blocks
-    # holds its blocks' instead, so the device's are compared with the rest.
-    chunk_buffers = (
-        chunk * 3 * ((problem.grids.n_to // 2 + 1) * 16 + 8 * problem.grids.n_to)
-    )
-    host_buffers = ledger["crystal_node_buffers"]
-    assert device - chunk_buffers + host_buffers <= total, (device, total)
+    assert device <= total, (device, total)
     bare = construction_memory(
         n_columns=n_modes,
         n_omega=n_omega,
@@ -477,9 +475,16 @@ def _with_tableau(request, tableau: Tableau):
     return dataclasses.replace(request, integration=integration)
 
 
-def _native_ledger(problem, request, options=None) -> tuple[dict[str, int], int]:
-    """A native backend's ledger on the problem and its node chunk."""
-    native = backend.NativeBackend(problem, request, options=options)
+def _native_ledger(
+    problem, request, options=None, *, chunked: bool = False
+) -> tuple[dict[str, int], int]:
+    """A native backend's ledger on the problem and its node chunk.
+
+    With `chunked` the host takes the chunked pass, whose node rows are a device
+    build's, whatever node blocks this machine's rule would choose.
+    """
+    with host_pass("chunked" if chunked else "automatic"):
+        native = backend.NativeBackend(problem, request, options=options)
     try:
         return native.memory_ledger(), native._node_chunk  # pyright: ignore[reportPrivateUsage]
     finally:
@@ -596,7 +601,7 @@ def _translated_arrays(simulation) -> dict[str, weakref.ReferenceType]:
     ids=["runge-kutta", "low-storage"],
 )
 @pytest.mark.parametrize("kind", ["line", "cartesian"])
-def test_native_s_bound_is_under_what_a_native_run_holds(
+def test_native_s_bound_is_under_what_a_native_run_holds(  # noqa: PLR0915 - each row beside its ledger
     monkeypatch, kind, integrator, march_rows
 ):
     # In a native driver run, at each saved plane: every array the check's
@@ -612,11 +617,13 @@ def test_native_s_bound_is_under_what_a_native_run_holds(
     # "auto" holds, which the driver's check counts). Measured when written: traced
     # 3.44 (line) and 1.42 (plane) times the rows.
     built: list[object] = []
+    node_blocks: list[dict[str, int]] = []
     original = backend.NativeBackend.__init__
 
     def recording(self, *arguments, **keywords):
         original(self, *arguments, **keywords)
         built.append(self)
+        node_blocks.append(self._diagnostics()["crystal_node_blocks"])
 
     monkeypatch.setattr(backend.NativeBackend, "__init__", recording)
     readings: list[tuple[int, dict[str, int], set[str]]] = []
@@ -657,12 +664,13 @@ def test_native_s_bound_is_under_what_a_native_run_holds(
         simulation.settings,
         simulation.run_request().observation.save_planes.size + 1,
     )
-    # The route's chunk, planned before translation, is the backend's; native's host
-    # pass holds node buffers for at least min(chunk, 4) of its nodes (per-thread
-    # node blocks), its monitor rows for the chunk.
+    # The route's chunk, planned before translation, is the backend's; the check
+    # counts node buffers for the nodes native's host pass holds, every thread's
+    # block under per-thread node blocks and otherwise the chunk, as the backend
+    # chose, and monitor rows for the chunk.
     chunk = built[-1].node_chunk  # pyright: ignore[reportAttributeAccessIssue]
     assert {
-        f"node buffers ({min(chunk, 4)} nodes)",
+        f"node buffers ({_held_nodes(node_blocks[0], chunk)})",
         f"node monitor rows ({chunk} nodes)",
     } <= set(run)
     if integrator is not None:
@@ -691,8 +699,69 @@ def test_native_s_bound_is_under_what_a_native_run_holds(
         assert kept.with_output <= held, (kept.with_output, held)
 
 
+def _held_nodes(blocks: dict[str, int], chunk: int) -> str:
+    """Name the nodes native's pass holds: every thread's block, or the chunk."""
+    held = blocks["buffers"] * blocks["block"] if blocks["fused"] else chunk
+    return "1 node" if held == 1 else f"{held} nodes"
+
+
 @pytest.mark.medium
 def test_settings_assigned_later_are_checked_against_construction_s_limit(
+    monkeypatch,
+):
+    # The bound moves with the backend and the integrator, so settings assigned
+    # after construction are compared with the limit construction read: under a
+    # limit equal to numpy_ref's seven-stage bound on the 64-column line (625 B per
+    # sample and its pass's node buffers), native's (867 B per sample and its node
+    # rows) is refused by name, with nothing assigned, and the low-storage march's
+    # (401 B and the pass's node buffers) admitted; the report then prints the bound
+    # of the settings in force, never above the limit. The refusal names the
+    # assignment and its remedy of keeping the settings held.
+    # Native's pass held at its chunk, all 64 nodes, as the chunked pass holds them:
+    # how many its per-thread node blocks hold follows the machine.
+    monkeypatch.setattr(
+        memory_route, "_native_host_nodes", lambda n_columns, grid, chunk: chunk
+    )
+    simulation = make_crystal_simulation(DRIVER_CASES["line"])
+    spec = simulation.crystal
+    assert spec is not None
+    limit = memory_route._construction_memory(  # pyright: ignore[reportPrivateUsage]
+        spec.space, simulation.grid, simulation.settings
+    ).bound
+    monkeypatch.setattr(memory_route, "_memory_limit", lambda: limit)
+    simulation = make_crystal_simulation(DRIVER_CASES["line"])
+    spec = simulation.crystal
+    assert spec is not None
+    assert spec.memory_limit == limit
+    samples = spec.space.n_columns * simulation.grid.n_omega
+    n_to = simulation.grid.n_to
+    signals = 64 * 12 * 8 * n_to
+    assert limit == 625 * samples + signals
+    kept = simulation.settings
+    native = dataclasses.replace(kept, backend="native")
+    with pytest.raises(DriverError) as refused:
+        simulation.settings = native
+    text = str(refused.value)
+    for words in (
+        "the settings assigned to this crystal simulation are refused: the run on "
+        "backend='native' would hold at least 8.83 MiB",
+        f"memory limit of 7.92 MiB ({limit} B;",
+        "the largest rows: march 480 B per sample",
+        "use fewer transverse columns or frequency bins, or keep the settings the "
+        "simulation holds",
+    ):
+        assert words in text, (words, text)
+    assert simulation.settings is kept
+    simulation.settings = dataclasses.replace(
+        simulation.settings, integrator=LowStorageRungeKutta()
+    )
+    report = simulation.crystal_report()
+    assert report.memory == 401 * samples + signals <= limit
+    assert report.memory_limit == limit
+
+
+@pytest.mark.medium
+def test_settings_assigned_later_on_the_plane_wave_are_checked_alike(
     monkeypatch,
 ):
     # The bound moves with the backend and the integrator, so settings assigned
@@ -703,8 +772,7 @@ def test_settings_assigned_later_are_checked_against_construction_s_limit(
     # and the low-storage march's (401 B and the pass's node signals) admitted; the
     # report then prints the bound of the settings in force, never above the limit.
     # The refusal names the assignment and its remedy of keeping the settings held.
-    # The plane wave: on the line native's node buffers, counted at the 4 nodes its
-    # host pass holds at least, leave its bound below numpy_ref's.
+    # The plane wave's one node is held alike by either form of native's pass.
     case = CrystalVariant("plane_wave")
     simulation = make_crystal_simulation(case)
     spec = simulation.crystal
@@ -756,10 +824,11 @@ def test_the_device_bytes_are_a_lower_bound_of_the_ledger_s_rows_at_the_chosen_c
     # the tables' window (8 n_to), crop and gaps (at most 16 (n_omega + n_to)), and
     # the monitor's power and, once a monitor is bound, its weights (40 n_t), and
     # the masks' two frequency rows (2 n_omega).
-    # Measured when written: 8200 to 8344 B below the rows.
+    # Measured when written: 8200 to 8344 B below the rows. The host takes the
+    # chunked pass, a device build's, not its per-thread node blocks.
     problem, request = make_crystal_problem(kind)
     options = None if chunk is None else ExecutionOptions(node_chunk=chunk)
-    ledger, used = _native_ledger(problem, request, options)
+    ledger, used = _native_ledger(problem, request, options, chunked=True)
     if chunk is not None:
         assert used == min(chunk, problem.shape[0])
     rows = sum(ledger[name] for name in DEVICE_ROWS)

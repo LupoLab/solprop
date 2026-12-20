@@ -25,6 +25,7 @@
 #include "records.hpp"
 #include "solprop_native/general/general_state.hpp"
 #include "solprop_native/problem/problem.hpp"
+#include "solprop_native/response/crystal.hpp"
 #include "solprop_native/runtime/crossing.hpp"
 #include "solprop_native/runtime/execution.hpp"
 #include "solprop_native/runtime/fields.hpp"
@@ -629,6 +630,21 @@ NB_MODULE(_core, module_) {
 #endif
       },
       nb::sig("def available_device_memory() -> int | None"));
+  // The nodes the host's crystal pass holds node buffers for under `execution`
+  // (`crystal_host_nodes`, crystal.hpp): the driver's memory check counts them.
+  module_.def(
+      "crystal_host_nodes",
+      [](const std::size_t n_nodes, const std::size_t n_omega, const std::size_t n_to,
+         const std::size_t node_chunk, const nb::dict& cpu_execution) {
+        if (n_nodes == 0 || n_omega == 0 || n_to == 0 || node_chunk == 0 ||
+            node_chunk > n_nodes)
+          throw std::invalid_argument(
+              "crystal_host_nodes needs positive counts and a node_chunk of at most "
+              "n_nodes");
+        return native::crystal_host_nodes(cpu_execution_record(cpu_execution), n_nodes,
+                                          n_omega, n_to, node_chunk);
+      },
+      "n_nodes"_a, "n_omega"_a, "n_to"_a, "node_chunk"_a, "cpu_execution"_a);
   // solprop issue #595: a captured plan's execution alone, against estimate's.
   module_.def(
       "time_fft_plan",

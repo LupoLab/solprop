@@ -49,6 +49,7 @@ import pytest
 import parity_ladder
 from backends import crystal_cases, crystal_rows, crystal_statistics_rows
 from backends.crystal_cases import GRID, LENGTH, make_crystal_problem
+from backends.native_host_pass import host_pass
 from bounds import ladder_bound
 from builders import load_reference
 from parity_ladder import Built, Row
@@ -193,6 +194,48 @@ def _native_trial(built: Built, launch: np.ndarray, dz: float) -> _Trial:
         return _Trial(norm, advanced, stages, advanced)
     finally:
         native.close()
+
+
+@pytest.mark.medium
+@pytest.mark.parametrize("mode", ["fused", "chunked"])
+def test_a_multi_node_row_is_the_reference_s_in_node_blocks_and_in_chunks(
+    mode: str, monkeypatch
+):
+    """Every rung of the 108-node plane's χ⁽²⁾ and Kerr row within its bound on
+    native with the host's pass forced: per-thread node blocks of 5 nodes on three
+    threads (21 full blocks and a short one of 3), and the chunked pass at the row's
+    chunk of 7. The rows' own chunk takes the chunked pass on most machines, so
+    this row holds node blocks to the reference whatever the machine's rule picks.
+
+    Medium: the parity ladder on the 108-node plane (seconds)."""
+    (row,) = (
+        row
+        for row in crystal_rows.base_rows()
+        if row.id == "crystal cartesian 9x12 chi2+kerr n_to/n_t 2"
+    )
+    seen: list[dict[str, int]] = []
+    original = NativeBackend.__init__
+
+    def recording(self, *arguments, **keywords):
+        original(self, *arguments, **keywords)
+        seen.append(self._diagnostics()["crystal_node_blocks"])
+
+    monkeypatch.setattr(NativeBackend, "__init__", recording)
+    fused = mode == "fused"
+    forced = dataclasses.replace(
+        row,
+        context=lambda: host_pass(
+            "fused" if fused else "chunked",
+            block=5 if fused else 0,
+            threads=3 if fused else 0,
+        ),
+    )
+    parity_ladder.check(NativeBackend, forced)
+    assert seen
+    for blocks in seen:
+        assert bool(blocks["fused"]) is fused
+        if fused:
+            assert (blocks["block"], blocks["buffers"]) == (5, 3)
 
 
 @pytest.mark.parametrize("row", ROWS)
@@ -509,8 +552,8 @@ def native_crystal_rows(
     projection is formed in the stage's finish. Under the host's node blocks
     (`blocks`, the backend's ``crystal_node_blocks`` diagnostic with ``fused`` set)
     the node pass's rows are each thread's block's instead, ``3 block`` of each,
-    padded to 64 B a thread, with two sums in a line of eight reals a thread and an
-    8-byte block counter.
+    padded to 64 B a thread, with the mask's two sums a block and an 8-byte block
+    counter.
 
     The problem's host copies (``host_problem_arrays``) are the grid's (the crop as
     8-byte indices, the two byte masks, the frequency window and the frequencies,
@@ -559,7 +602,8 @@ def native_crystal_rows(
         block = blocks["block"]
         spectrum = -(-3 * block * (n_to // 2 + 1) // 4) * 4
         time = -(-3 * block * n_to // 8) * 8
-        node_rows = blocks["buffers"] * (16 * spectrum + 8 * time + 8 * 8) + 8
+        count = -(-n_modes // block)
+        node_rows = blocks["buffers"] * (16 * spectrum + 8 * time) + 16 * count + 8
     return {
         "crystal_scratch": 3 * stride * 16,
         "crystal_node_buffers": node_rows,

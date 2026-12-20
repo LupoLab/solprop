@@ -400,4 +400,8 @@ void bind_problem(nb::module_& module_) {
       .def("validate", &P::validate);
 }
 
+native::CpuExecution cpu_execution_record(const nb::dict& values) {
+  return cpu_execution_from(values);
+}
+
 } // namespace solprop_native::bindings

@@ -116,14 +116,10 @@ std::string first_line(const std::string& path) {
   return line;
 }
 
-std::size_t read_l2() {
-#ifdef _SC_LEVEL2_CACHE_SIZE
-  // glibc answers from the processor's own description, a core's share.
-  if (const long size = sysconf(_SC_LEVEL2_CACHE_SIZE); size > 0)
-    return static_cast<std::size_t>(size);
-#endif
+// One core's share of cpu0's level-2 cache from sysfs: its size divided by the cores
+// in its `shared_cpu_list` (hardware threads of one core counted once); 0 if unknown.
+std::size_t sysfs_l2(const std::size_t threads) {
   const std::string cpu = "/sys/devices/system/cpu/cpu0/";
-  const auto threads = count_cpus(first_line(cpu + "topology/thread_siblings_list"));
   for (int index = 0; index < 8; ++index) {
     const auto base = cpu + "cache/index" + std::to_string(index) + "/";
     if (first_line(base + "level") != "2")
@@ -148,6 +144,21 @@ std::size_t read_l2() {
     const auto cores = threads > 0 && sharing >= threads ? sharing / threads : 1;
     return size / cores;
   }
+  return 0;
+}
+
+std::size_t read_l2() {
+  const std::string cpu = "/sys/devices/system/cpu/cpu0/";
+  const auto threads = count_cpus(first_line(cpu + "topology/thread_siblings_list"));
+  if (const auto share = sysfs_l2(threads); share != 0)
+    return share;
+#ifdef _SC_LEVEL2_CACHE_SIZE
+  // glibc's figure is the whole cache, which a cluster of cores can share (four
+  // Intel E-cores share one L2): an overestimate there, so only where sysfs does not
+  // answer.
+  if (const long size = sysconf(_SC_LEVEL2_CACHE_SIZE); size > 0)
+    return static_cast<std::size_t>(size);
+#endif
   return 0;
 }
 #endif

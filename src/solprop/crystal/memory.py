@@ -445,9 +445,11 @@ def construction_memory(
         The saved planes whose field the run's output holds at one time, a
         non-negative integer: 0, the default, counts none.
     block_nodes : int or None, optional
-        The nodes native's host pass holds node buffers for, positive, where it runs
-        per-thread node blocks rather than the chunk; ``None``, the default, counts
-        the buffers at `node_chunk`. Read for native on a host build alone.
+        The nodes native's host pass holds node buffers for, between 1 and
+        `node_chunk`, where it runs per-thread node blocks rather than the chunk
+        (``solprop_native``'s ``crystal_host_nodes`` says how many on this machine);
+        ``None``, the default, counts the buffers at `node_chunk`. Native on a host
+        build alone: refused for ``numpy_ref`` and on a device build.
 
     Returns
     -------
@@ -458,7 +460,8 @@ def construction_memory(
     ------
     CrystalError
         If a count, `node_chunk` or `block_nodes` is not a positive integer (a
-        bool or a float included), or `propagators` or `output_planes` not a
+        bool or a float included), `block_nodes` exceeds `node_chunk` or is given
+        for ``numpy_ref`` or a device build, or `propagators` or `output_planes` not a
         non-negative one, `kind` is neither ``'field'`` nor ``'envelope'``, the
         backend is not one of the two,
         `device` is not a bool or is set for ``numpy_ref``, or native on a host
@@ -485,7 +488,13 @@ def construction_memory(
     """
     samples = _count(n_columns, "n_columns") * _count(n_omega, "n_omega")
     chunk = _count(node_chunk, "node_chunk")
-    blocks = chunk if block_nodes is None else _count(block_nodes, "block_nodes")
+    blocks = None if block_nodes is None else _count(block_nodes, "block_nodes")
+    if blocks is not None and blocks > chunk:
+        msg = (
+            f"block_nodes must be at most node_chunk ({chunk}), the most nodes the "
+            f"pass holds at once, got {blocks}"
+        )
+        raise CrystalError(msg)
     planes = _count(output_planes, "output_planes", least=0)
     launch = ("launch state", _STATE_BYTES * samples)
     return ConstructionMemory(
@@ -545,7 +554,7 @@ def _run_rows(
     n_to: object,
     propagators: int,
     node_chunk: int,
-    block_nodes: int,
+    block_nodes: int | None,
     kind: object,
 ) -> tuple[tuple[str, int], ...]:
     """Return the host rows of `backend`'s march (:func:`construction_memory`)."""
@@ -559,6 +568,12 @@ def _run_rows(
     fine = None if n_to is None else _count(n_to, "n_to")
     scratch = ("scratch", _SCRATCH_BYTES * samples)
     nodes = f"{node_chunk} node" if node_chunk == 1 else f"{node_chunk} nodes"
+    if block_nodes is not None and (backend != "native" or device):
+        msg = (
+            "block_nodes is native's host pass's: given for backend "
+            f"{backend!r}{' on a device build' if device else ''}"
+        )
+        raise CrystalError(msg)
     if backend == "numpy_ref":
         if device:
             msg = "device must be False for backend 'numpy_ref', which runs on the host"
@@ -586,6 +601,8 @@ def _run_rows(
     if coarse is None or fine is None:
         msg = "native's rows on a host build need n_t and n_to, the time samples"
         raise CrystalError(msg)
+    if block_nodes is None:
+        block_nodes = node_chunk
     held = f"{block_nodes} node" if block_nodes == 1 else f"{block_nodes} nodes"
     volumes = (
         _NATIVE_LOW_STORAGE_VOLUMES + propagators

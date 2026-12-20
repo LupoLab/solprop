@@ -46,6 +46,7 @@ __all__ = [
     "_low_storage_flows",
     "_on_device",
     "_resident_flows",
+    "crystal_host_nodes",
     "device_node_chunk",
     "device_plane_limit",
     "device_resident_bytes",
@@ -329,6 +330,38 @@ def device_node_chunk(
         # and its own allocation reports what does not fit.
         return planned
     return max(planned, roomy.chunk)
+
+
+def crystal_host_nodes(n_nodes: int, n_omega: int, n_to: int, node_chunk: int) -> int:
+    """Return the nodes native's crystal pass holds node buffers for on this machine.
+
+    The host's per-thread node blocks (``CrystalSource``, ``crystal_node_blocks``):
+    every thread's block, ``buffers * block`` nodes, where they fuse at the width the
+    pass's response class takes under this process's execution record
+    (``solprop_native.EXECUTION``) and this core's level-2 cache; otherwise the chunked
+    pass's `node_chunk`. A device build always holds the chunk.
+
+    Parameters
+    ----------
+    n_nodes : int
+        The transverse nodes (columns), positive.
+    n_omega : int
+        The frequency bins, positive.
+    n_to : int
+        The fine (oversampled) time samples, positive.
+    node_chunk : int
+        The pass's node chunk, between 1 and `n_nodes`.
+
+    Returns
+    -------
+    int
+        The nodes held, at most `node_chunk`.
+    """
+    import solprop_native as package  # the package imports this module
+
+    return _core.crystal_host_nodes(
+        n_nodes, n_omega, n_to, node_chunk, package.EXECUTION.native()
+    )
 
 
 def native_node_chunk(

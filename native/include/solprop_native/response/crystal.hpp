@@ -131,6 +131,12 @@ struct CrystalHostPass {
   int threads{};
 };
 
+/** The process's host pass for every `CrystalSource` a workspace builds from here on,
+    a test hook (solprop_native's private `_testing.set_crystal_host_pass`): the
+    default, `{}`, is the rule's. */
+void set_crystal_host_pass(const CrystalHostPass& pass);
+[[nodiscard]] CrystalHostPass crystal_host_pass();
+
 /** The host's node blocks: whether the pass runs in them (`fused`), the nodes a block
     (`block`) and the blocks held at once, one per thread at most (`buffers`); all
     zero for the chunked pass. */
@@ -152,17 +158,45 @@ crystal_node_bytes(const std::size_t n_to) noexcept {
  * The host's block rule. A block of `B` nodes takes them through the pack, the inverse
  * transform, the contraction, the forward transform and the crop on one thread's own
  * rows, so its rows, `B crystal_node_bytes(n_to)`, should stay in that core's level-2
- * cache while it does: `B` is the most nodes whose rows fill half of `l2_bytes` (the
- * other half for the scratch's lines and the transforms' twiddles), at least 4 (fewer
- * leave each transform a batch too short to pay for its call), and at most
- * `ceil(nodes / threads)`, so that every thread has a block. `buffers` is
- * `min(threads, ceil(nodes / B))`. The pass is `fused` where `buffers * B <= chunk`:
- * the node chunk bounds the nodes the pass holds at once, whether planned or given,
- * and a chunk too small for every thread's block takes the chunked pass at that chunk.
+ * cache while it does. In order:
+ *
+ * - `B` is the most nodes whose rows fill half of `l2_bytes` (the other half for the
+ *   scratch's lines and the transforms' twiddles), at least 4 (fewer leave each
+ *   transform a batch too short to pay for its call), and at most `ceil(nodes /
+ *   threads)`;
+ * - where that leaves fewer blocks than threads, `B = floor(nodes / threads)`, so that
+ *   every thread has a block;
+ * - where `threads * B` exceeds the chunk, `B = floor(chunk / threads)`: the node
+ *   chunk, planned or given, bounds the nodes the pass holds at once;
+ * - `B` is at least 1, and `buffers = min(threads, ceil(nodes / B))`.
+ *
+ * The pass is `fused` where there are at least as many blocks as threads and
+ * `buffers * B <= chunk`. Otherwise it takes the chunked pass, at the chunk: with
+ * fewer nodes than threads (a plane wave's one node), where blocks would idle the
+ * threads the chunked pass's threaded transforms use, and with a chunk smaller than
+ * the threads. One block a thread is enough: a larger multiple would shrink `B` below
+ * the cache's on moderate node counts, and the dynamic schedule balances the blocks
+ * past one a thread. `block` and `buffers` are the rule's in either case.
  */
 [[nodiscard]] CrystalNodeBlocks crystal_node_blocks(std::size_t nodes, std::size_t n_to,
                                                     std::size_t chunk, int threads,
                                                     std::size_t l2_bytes);
+
+/** The width the host's node blocks run at for a problem of `nodes` nodes, `n_omega`
+    bins and `n_to` fine samples under `execution`: the kernel pool's response class at
+    the whole pass's samples, `3 nodes n_to` on rows of `n_to`, as the source's pool
+    would give it after the source's other instances. */
+[[nodiscard]] int crystal_block_threads(const CpuExecution& execution,
+                                        std::size_t nodes, std::size_t n_omega,
+                                        std::size_t n_to);
+
+/** The nodes the host's crystal pass holds node buffers for: every thread's block,
+    `buffers * block`, where `crystal_node_blocks` at `crystal_block_threads` and
+    `core_l2_bytes` fuses, otherwise `chunk`; `chunk` on a device build. The driver's
+    memory check counts these (solprop_native's `crystal_host_nodes`). */
+[[nodiscard]] std::size_t crystal_host_nodes(const CpuExecution& execution,
+                                             std::size_t nodes, std::size_t n_omega,
+                                             std::size_t n_to, std::size_t chunk);
 
 /** The three-component scratch: component `k`'s volume `(n_omega, n_y, n_x)`, x
     fastest, starts at `k * stride`. */
@@ -776,7 +810,7 @@ private:
 #if !defined(KOKKOS_ENABLE_CUDA) && !defined(KOKKOS_ENABLE_HIP)
   struct HostBlocks;
   std::unique_ptr<HostBlocks> blocks_;
-  void choose_blocks(const CrystalHostPass& pass);
+  void choose_blocks(const CrystalHostPass& pass, const CpuExecution& execution);
   void plan_blocks();
   // The node pass, the absorbers' timed term or the mask's sums over the blocks.
   enum class BlockWork : std::uint8_t { evaluate, absorber, mask };

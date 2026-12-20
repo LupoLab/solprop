@@ -28,6 +28,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -195,10 +196,11 @@ struct NodeBlock {
   // The absorbers' term.
   ConstRealView factor, collar;
   bool collared{};
-  // The mask's fine sums, added into `sums[slot * sum_stride + 0]` (below) and `+ 1`
-  // (above).
+  // The mask's fine sums of block `index`, written to `sums[2 index]` (below) and
+  // `sums[2 index + 1]` (above), so that their total, taken in block order, does not
+  // depend on which thread ran which block.
   ConstRealView column_weight;
-  std::size_t lowest{}, above_first{}, above_bins{}, nyquist{}, sum_stride{};
+  std::size_t lowest{}, above_first{}, above_bins{}, nyquist{};
   double columns{};
   double* sums{};
 
@@ -296,8 +298,8 @@ struct NodeBlock {
       double above = 0.0;
       for (std::size_t element = 0; element < rows * above_bins; ++element)
         fine(element, above);
-      sums[slot * sum_stride] += below;
-      sums[slot * sum_stride + 1] += above;
+      sums[2 * index] = below;
+      sums[2 * index + 1] = above;
     }
     if (absorber) {
       const CrystalAbsorberCrop back{.spectrum = rows_spectrum,
@@ -346,26 +348,90 @@ struct NodeBlockLoop {
 #endif
 } // namespace
 
+namespace {
+std::mutex host_pass_mutex;
+CrystalHostPass host_pass; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
+} // namespace
+
+void set_crystal_host_pass(const CrystalHostPass& pass) {
+  const std::scoped_lock lock(host_pass_mutex);
+  host_pass = pass;
+}
+
+CrystalHostPass crystal_host_pass() {
+  const std::scoped_lock lock(host_pass_mutex);
+  return host_pass;
+}
+
 CrystalNodeBlocks crystal_node_blocks(const std::size_t nodes, const std::size_t n_to,
                                       const std::size_t chunk, const int threads,
                                       const std::size_t l2_bytes) {
   // Fewer nodes leave each transform a batch too short to pay for its call.
   constexpr std::size_t least = 4;
   const std::size_t width = threads < 1 ? 1 : static_cast<std::size_t>(threads);
+  if (nodes == 0)
+    return {};
+  // The cache's block, at most a thread's share.
   std::size_t block = std::max(l2_bytes / 2 / crystal_node_bytes(n_to), least);
-  block = std::max<std::size_t>(1, std::min(block, (nodes + width - 1) / width));
-  const std::size_t buffers = std::min(width, (nodes + block - 1) / block);
-  return {.fused = buffers * block <= chunk, .block = block, .buffers = buffers};
+  block = std::min(block, (nodes + width - 1) / width);
+  // Every thread a block where the nodes allow: the share's ceiling can leave fewer
+  // blocks than threads (7 nodes on 6 threads in blocks of 2), its floor cannot.
+  if ((nodes + block - 1) / block < width)
+    block = nodes / width;
+  // Every thread's block within the chunk, which bounds the nodes held at once.
+  if (width * block > chunk)
+    block = chunk / width;
+  block = std::max<std::size_t>(block, 1);
+  const std::size_t blocks = (nodes + block - 1) / block;
+  const std::size_t buffers = std::min(width, blocks);
+  // Fewer blocks than threads would idle the rest, where the chunked pass's threaded
+  // transforms use every thread (a plane wave's one node; any nodes < threads).
+  return {.fused = blocks >= width && buffers * block <= chunk,
+          .block = block,
+          .buffers = buffers};
+}
+
+int crystal_block_threads(const CpuExecution& execution, const std::size_t nodes,
+                          const std::size_t n_omega, const std::size_t n_to) {
+  const ThreadPolicy policy = thread_policy();
+  int width =
+      operation_threads(policy, execution, CpuPool::kernels, CpuOperation::response,
+                        crystal_components * nodes * n_to, n_to);
+  // `CpuExecutionPool::get`'s stable team: a medium width takes the pool's full one
+  // once the pool holds it. Of the source's earlier instances only the stage's can be
+  // full where this is not: the others are response-class batches of no more rows on
+  // no longer ones, whose widths do not exceed this one's.
+  if (execution.stable_kernel_team && width > 1 && width < policy.kernels &&
+      operation_threads(policy, execution, CpuPool::kernels, CpuOperation::stage,
+                        crystal_components * nodes * n_omega) == policy.kernels)
+    width = policy.kernels;
+  return width;
+}
+
+std::size_t crystal_host_nodes(const CpuExecution& execution, const std::size_t nodes,
+                               const std::size_t n_omega, const std::size_t n_to,
+                               const std::size_t chunk) {
+#if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
+  static_cast<void>(execution);
+  static_cast<void>(nodes);
+  static_cast<void>(n_omega);
+  static_cast<void>(n_to);
+  return chunk;
+#else
+  const auto blocks = crystal_node_blocks(
+      nodes, n_to, chunk, crystal_block_threads(execution, nodes, n_omega, n_to),
+      core_l2_bytes());
+  return blocks.fused ? blocks.buffers * blocks.block : chunk;
+#endif
 }
 
 #if !defined(KOKKOS_ENABLE_CUDA) && !defined(KOKKOS_ENABLE_HIP)
 // The host's node blocks: their space, each thread's rows (a block's three-component
 // spectra and time rows, padded to 64 bytes so that every thread's rows have the first
-// one's alignment), the mask's per-thread sums, the shared block counter, and the
+// one's alignment), the mask's two sums a block, the shared block counter, and the
 // one-thread plans over a full block's rows and a short last block's, for the node
 // pass (three rows a node) and the absorbers' term (two).
 struct CrystalSource::HostBlocks {
-  static constexpr std::size_t sum_stride = 8;
   ExecutionSpace space;
   std::size_t spectrum_stride{}, time_stride{};
   ComplexView spectrum;
@@ -375,9 +441,12 @@ struct CrystalSource::HostBlocks {
   RowPlan absorber_inverse, absorber_forward, absorber_tail_inverse,
       absorber_tail_forward;
 
-  // Zero each thread's rows from a member of the blocks' own league, so that a
-  // thread's rows are first touched (placed in its NUMA node's memory) by the thread
-  // that runs on them.
+  // Zero each thread's rows from a member of a league of the blocks' own shape, so that
+  // the rows are first touched by the pool's threads rather than all by one. Which
+  // thread takes which league member is not guaranteed equal between launches, so a
+  // slot's rows are placed near the thread that runs on them only where the runtime
+  // maps members to threads the same way each time (OpenMP's static schedule
+  // usually does).
   void zero(const std::size_t buffers) const {
     const auto rows_spectrum = spectrum;
     const auto rows_time = time;
@@ -665,7 +734,7 @@ CrystalSource::CrystalSource(const Problem& problem, const CrystalHostPass pass)
     upload(kernels_, split_rate_, problem.absorber.coarse);
   }
 #if !defined(KOKKOS_ENABLE_CUDA) && !defined(KOKKOS_ENABLE_HIP)
-  choose_blocks(pass);
+  choose_blocks(pass, problem.cpu_execution);
 #else
   static_cast<void>(pass);
 #endif
@@ -683,16 +752,17 @@ CrystalSource::~CrystalSource() { kernels_.fence(); }
 
 #if !defined(KOKKOS_ENABLE_CUDA) && !defined(KOKKOS_ENABLE_HIP)
 // The host's pass (`CrystalHostPass`, `crystal_node_blocks`) and, under node blocks,
-// their buffers. The blocks run on the response class's instance at the whole pass's
-// samples, asked for after every other instance so that those keep their widths.
-void CrystalSource::choose_blocks(const CrystalHostPass& pass) {
+// their buffers. The rule reads the width the response class's instance at the whole
+// pass's samples would take (`crystal_block_threads`, as `crystal_host_nodes` does for
+// the driver), and only node blocks then ask the pool for it, after every other
+// instance, so that the chunked pass leaves the pool as it was.
+void CrystalSource::choose_blocks(const CrystalHostPass& pass,
+                                  const CpuExecution& execution) {
   if (pass.mode == CrystalHostPass::Mode::chunked)
     return;
-  ExecutionSpace space =
-      pass.threads > 0 ? execution_instance(pass.threads)
-                       : kernel_pool_.get(CpuOperation::response,
-                                          crystal_components * nodes_ * n_to_, n_to_);
-  const int threads = space.concurrency();
+  const int threads = pass.threads > 0
+                          ? pass.threads
+                          : crystal_block_threads(execution, nodes_, n_omega_, n_to_);
   auto blocks =
       crystal_node_blocks(nodes_, n_to_, chunk_, threads,
                           pass.l2_bytes != 0 ? pass.l2_bytes : core_l2_bytes());
@@ -706,6 +776,15 @@ void CrystalSource::choose_blocks(const CrystalHostPass& pass) {
     blocks.fused = true;
   if (!blocks.fused)
     return;
+  ExecutionSpace space = execution_instance(threads);
+  if (pass.threads == 0) {
+    space = kernel_pool_.get(CpuOperation::response,
+                             crystal_components * nodes_ * n_to_, n_to_);
+    // `crystal_block_threads` reads the pool's choice; were they ever to differ, the
+    // blocks keep the width the rule was given.
+    if (space.concurrency() != threads)
+      space = execution_instance(threads);
+  }
   blocks_info_ = blocks;
   blocks_ = std::make_unique<HostBlocks>();
   auto& held = *blocks_;
@@ -722,7 +801,7 @@ void CrystalSource::choose_blocks(const CrystalHostPass& pass) {
                                           Kokkos::WithoutInitializing),
                        blocks.buffers * held.time_stride);
   held.sums = RealView("solprop_native.crystal.block_sums",
-                       blocks.buffers * HostBlocks::sum_stride);
+                       2 * ((nodes_ + blocks.block - 1) / blocks.block));
   held.next = Kokkos::View<std::size_t, Layout, MemorySpace>(
       "solprop_native.crystal.block_next");
   held.zero(blocks.buffers);
@@ -812,13 +891,10 @@ void CrystalSource::run_blocks(const BlockWork work, const bool collared,
       .above_first = highest_ + 1,
       .above_bins = n_to_ / 2 - highest_,
       .nyquist = n_to_ / 2,
-      .sum_stride = HostBlocks::sum_stride,
       .columns = static_cast<double>(plane_),
       .sums = held.sums.data()};
   const auto blocks = (nodes_ + blocks_info_.block - 1) / blocks_info_.block;
   Kokkos::deep_copy(held.space, held.next, std::size_t{0});
-  if (work == BlockWork::mask)
-    Kokkos::deep_copy(held.space, held.sums, 0.0);
   const char* label = "solprop_native.crystal.node_blocks";
   if (absorber)
     label = "solprop_native.crystal.absorber_blocks";
@@ -834,11 +910,11 @@ void CrystalSource::run_blocks(const BlockWork work, const bool collared,
   if (work != BlockWork::mask)
     return;
   held.space.fence("solprop_native crystal mask blocks");
-  // Each thread's share, added in slot order (solprop SEP 25: a reduction's order is
-  // free within its rounding bound).
-  for (std::size_t slot = 0; slot < blocks_info_.buffers; ++slot) {
-    *below += held.sums(slot * HostBlocks::sum_stride);
-    *above += held.sums(slot * HostBlocks::sum_stride + 1);
+  // Every block's sums, added in block order: the same total whichever thread ran
+  // which block.
+  for (std::size_t index = 0; index < blocks; ++index) {
+    *below += held.sums(2 * index);
+    *above += held.sums(2 * index + 1);
   }
 }
 #endif
@@ -1569,7 +1645,7 @@ std::map<std::string, std::size_t> CrystalSource::memory_ledger() const {
       // leading rows. A device's row plans allocate their work rows with the plan
       // (`RealRowPlan`), counted as the workspace's plan growth, not here.
       // Under the host's node blocks, each thread's block rows (padded to 64 bytes a
-      // thread), its two mask sums in a line of eight, and the block counter.
+      // thread), the mask's two sums a block, and the block counter.
       {"crystal_node_buffers",
        spectrum_.size() * complex_bytes + time_.size() * real_bytes + block_bytes()},
       // The field map, window, crop and gaps; the absorbers' factors, the temporal
