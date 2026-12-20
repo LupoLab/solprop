@@ -2081,17 +2081,28 @@ modal stage.
   none answers), at least 4 and at most `ceil(nodes / threads)`; `floor(nodes /
   threads)` where the ceiling leaves fewer blocks than threads; and `floor(chunk /
   threads)` where every thread's block would exceed the node chunk, which bounds the
-  nodes held at once, planned or given. The threads are the response class's width
-  at the pass's samples (`crystal_block_threads`). The host takes the blocks where
+  nodes held at once, planned or given. The threads are the process's kernel width
+  (`thread_policy().kernels`), not a workspace's: the blocks are decided once, from
+  the extents, that width and the cache (`crystal_host_blocks`), never from a CPU
+  execution record. solprop_native's lowering gives them to the problem
+  (`Problem::Crystal::host_block`, `host_buffers`; both 0 for the chunked pass), the
+  backend decides them before its first lowering and carries them through a stage-2
+  rebuild, and the source takes them as given, running them on its response
+  instance at the pass's samples: a narrower instance than the buffers leaves the
+  counter to spread the blocks over fewer threads, a wider one idles. A record given
+  to a backend, refined in stage 2 or refreshed between the check and the build
+  moves the pass's speed only. The host takes the blocks where
   there are at least as many blocks as threads and they fit in the chunk, and the
   chunked pass otherwise: with fewer nodes than threads (a plane wave's one node),
   where blocks would idle threads the chunked pass's threaded transforms use, and
   with a chunk smaller than the threads. The pass holds `min(threads, blocks)`
   blocks' rows, in place of the chunk's, and the ledger's `crystal_node_buffers`
   counts them. The driver's memory check counts native's host node buffers at the
-  nodes the pass will hold, every thread's block or the chunk, from the same rule at
-  the same width and cache (`crystal_host_nodes`, exposed to Python), and at the
-  chunk where the native package does not load. The mask's sums are kept a block
+  nodes the pass will hold, from the same decision (`crystal_host_nodes`), unpadded
+  (the ledger adds under 64 B a buffer, 16 B a block of mask sums and the counter),
+  and at the chunk where the native package does not load. A scan worker builds its
+  own simulation, so its check and its lowering both read the worker's width.
+  The mask's sums are kept a block
   each and added in block order, so they do not depend on which thread ran which
   block. The pack and crop of both forms (and of the absorbers' term
   and the split) walk the nodes innermost, one contiguous run of the plane-major scratch

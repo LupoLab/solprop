@@ -4,5 +4,6 @@ taken through every stage on its own thread, and packs and crops the plane-major
 a contiguous run of nodes at a time: less buffer memory and fewer passes over it, with
 results unchanged within their rounding budgets. The blocks shrink to fit the node chunk;
 a problem with fewer nodes than threads, or a chunk smaller than the threads, keeps the
-chunked pass. The driver's memory check counts the node buffers the pass will hold on
-the machine.
+chunked pass. The blocks are decided once from the problem's extents, the process's
+thread count and the cache, and the driver's memory check counts the node buffers
+the pass will hold.
