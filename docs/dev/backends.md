@@ -2076,15 +2076,24 @@ modal stage.
   so that they share the plan's alignment (checked with `fftw_alignment_of`), and a
   pair for a short last block. `B` (`crystal_node_blocks`) is the most nodes whose rows,
   `3 B (16 (n_to / 2 + 1) + 8 n_to)` bytes, fill half of one core's L2
-  (`core_l2_bytes`: sysconf or sysfs on Linux, `hw.perflevel0` on macOS,
-  `GetLogicalProcessorInformation` on Windows, 512 KiB where none answers), at least 4
-  and at most `ceil(nodes / threads)`; the threads are the response class's width at
-  the pass's samples. The pass holds `min(threads, blocks)` blocks' rows, in place of
-  the chunk's, and the ledger's `crystal_node_buffers` counts them. The node chunk
-  still bounds the nodes held at once: where every thread's block does not fit in it
-  (a forced small `node_chunk`), the host runs the chunked pass at that chunk. The
-  driver's memory check counts native's host node buffers at `min(chunk, 4)` nodes, the
-  least either form holds. The pack and crop of both forms (and of the absorbers' term
+  (`core_l2_bytes`: sysfs on Linux, glibc's `sysconf` where sysfs does not answer,
+  `hw.perflevel0` on macOS, `GetLogicalProcessorInformation` on Windows, 512 KiB where
+  none answers), at least 4 and at most `ceil(nodes / threads)`; `floor(nodes /
+  threads)` where the ceiling leaves fewer blocks than threads; and `floor(chunk /
+  threads)` where every thread's block would exceed the node chunk, which bounds the
+  nodes held at once, planned or given. The threads are the response class's width
+  at the pass's samples (`crystal_block_threads`). The host takes the blocks where
+  there are at least as many blocks as threads and they fit in the chunk, and the
+  chunked pass otherwise: with fewer nodes than threads (a plane wave's one node),
+  where blocks would idle threads the chunked pass's threaded transforms use, and
+  with a chunk smaller than the threads. The pass holds `min(threads, blocks)`
+  blocks' rows, in place of the chunk's, and the ledger's `crystal_node_buffers`
+  counts them. The driver's memory check counts native's host node buffers at the
+  nodes the pass will hold, every thread's block or the chunk, from the same rule at
+  the same width and cache (`crystal_host_nodes`, exposed to Python), and at the
+  chunk where the native package does not load. The mask's sums are kept a block
+  each and added in block order, so they do not depend on which thread ran which
+  block. The pack and crop of both forms (and of the absorbers' term
   and the split) walk the nodes innermost, one contiguous run of the plane-major scratch
   a (component, bin), where tiles that step a transverse plane a row alias into the
   same cache sets on power-of-two planes. The split step keeps its chunked rows (run
