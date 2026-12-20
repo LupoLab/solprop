@@ -20,6 +20,7 @@ from march_bounds import (
     assert_stored_matched,
     simulation_bound,
 )
+from solprop.crystal import CrystalLaunch
 from solprop.driver import Simulation, SimulationSettings
 from solprop.driver._scan_model import name_seed
 from solprop.driver.executors import Local, Pool, pool
@@ -373,6 +374,8 @@ def test_explicit_noise_and_no_noise_are_not_carried():
 
 def test_a_seeded_base_stays_seeded_through_its_derivations():
     parent = capillary(noise="input", seed=5)
+    # Only a crystal run holds a crystal launch, and it refuses with_input.
+    assert not isinstance(parent.initial, CrystalLaunch)
     derived = parent.with_mixture(Mixture.fill({"He": 1.0}, 1.2)).with_input(
         parent.initial
     )

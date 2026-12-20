@@ -41,7 +41,7 @@ from solprop.grid import (
 )
 from solprop.modes.protocol import TransverseMeasure
 from solprop.modes.slab import PlanarGrid
-from solprop.output.capability import reading_refusal
+from solprop.output.capability import capability_of, reading_refusal
 from solprop.output.records import Convention, GridRecord
 from solprop.output.store import Output, PlaneStore
 
@@ -56,6 +56,7 @@ __all__ = [
     "grid_from_record",
     "grid_of",
     "layout",
+    "refuse_crystal",
     "spatial_grid_of",
     "spectral_axis",
     "spectral_order",
@@ -127,7 +128,9 @@ def grid_from_record(record: GridRecord) -> TimeGrid:
         omega_fine = index * record.d_omega + record.omega0
         omega = omega_fine[fourier.crop_index(record.n_t, record.n_to, kind="envelope")]
         cls = EnvelopeGrid
-    half = 0.5 * record.n_t * record.dt
+    # The builders' edge is half of n_to dt_fine; halving is exact, so this is the same
+    # number. Half of n_t dt can differ from it by an ulp, since dt is itself rounded.
+    half = 0.5 * record.n_to * record.dt_fine
     grid = cls(
         length=record.length,
         reference_wavelength=record.reference_wavelength,
@@ -238,6 +241,7 @@ def spatial_grid_of(output: Output) -> RadialGrid | FreeGrid | PlanarGrid:
         ...
     solprop.exceptions.ProcessingError: this run's record carries no transverse grid
     """
+    refuse_crystal(output, "spatial_grid_of", "grid")
     metadata = output.metadata
     if metadata is None:
         msg = (
@@ -354,10 +358,13 @@ def transverse_units(output: Output) -> TransverseUnits:
     >>> transverse_units(example_output()).power
     'W'
     """
+    refuse_crystal(output, "transverse_units", "measure")
     metadata = output.metadata
-    return TransverseUnits.of(
-        "area" if metadata is None else metadata.transverse_measure
+    # Only a crystal record measures per unit area, and it is refused above.
+    measure = cast(
+        "TransverseMeasure", "area" if metadata is None else metadata.transverse_measure
     )
+    return TransverseUnits.of(measure)
 
 
 def spectral_order(grid: TimeGrid) -> Int[np.ndarray, " n_omega"]:
@@ -580,6 +587,102 @@ def _refuse_by_basis(output: Output, name: str) -> None:
     refusal = reading_refusal(metadata, name, recorded=output.stat_names)
     if refusal is not None:
         raise OutputError(refusal)
+
+
+_CrystalReason = Literal[
+    "columns", "modes", "measure", "grid", "species", "statistics", "plot_range"
+]
+"""Why a reader refuses a crystal file: what it reads that a crystal file is not."""
+
+_TO_CRYSTAL_READERS = "use solprop.processing.crystal"
+
+_CRYSTAL_REASONS: Mapping[str, str] = {
+    "modes": (
+        "reads a modal run's modes or channels; a crystal run has none, its columns "
+        "are transverse plane waves on two branches: "
+        f"{_TO_CRYSTAL_READERS} (branch_amplitudes, laboratory_field)"
+    ),
+    "measure": (
+        "gives the units of a modal or spatial run's transverse integrals; a crystal "
+        "file states its own in its transverse_measure (per_unit_area on "
+        "the plane wave, per_unit_width on a line, area on a Cartesian grid): "
+        f"{_TO_CRYSTAL_READERS} (crystal_statistic states each statistic's units)"
+    ),
+    "grid": (
+        "rebuilds a spatial run's transverse grid; a crystal file records its grid "
+        "in its crystal record's space, and each column's wavevector in its q: "
+        f"{_TO_CRYSTAL_READERS}"
+    ),
+    "species": (
+        "reads a gas's species and their ionisation; a crystal run has no gas and "
+        "no plasma"
+    ),
+    "statistics": (
+        "plots statistics in the units of modal and spatial runs, which the crystal "
+        "kinds do not share; read a crystal statistic against z with "
+        "solprop.processing.crystal.crystal_statistic(output, name), or "
+        "output['stats/<name>'] against output['z']"
+    ),
+    "plot_range": (
+        "sets the spectral range of the plots of modal and spatial columns, which "
+        f"refuse a crystal file: {_TO_CRYSTAL_READERS}"
+    ),
+}
+"""The refusal of each reason but ``"columns"``, which is the capability gate's."""
+
+
+def refuse_crystal(
+    output: Output | Sequence[Output] | None,
+    name: str,
+    reason: _CrystalReason = "columns",
+) -> None:
+    """Refuse a crystal file to a reader of modal or spatial runs, by name and reason.
+
+    The crystal half of the basis whitelist, for the readers that do not ask the
+    whitelist of other bases: a crystal file holds equal-flux branch amplitudes in V/m
+    per transverse column (SEP 8 section 5.6), which none of them interprets, so each
+    calls this once, under its own name, with what it reads. A file of any other
+    kind, or no handler, passes unchanged: nothing else these readers do is gated
+    here.
+
+    Parameters
+    ----------
+    output : solprop.output.Output, sequence of Output, or None
+        The reader's handler, several handlers, or ``None`` (a compression of a
+        spectrum given directly).
+    name : str
+        The reader's name, which the refusal starts with.
+    reason : {'columns', 'modes', 'measure', 'grid', 'species', 'statistics', \
+'plot_range'}, optional
+        What the reader reads that a crystal file is not: ``'columns'`` (the
+        default) gives the capability gate's text
+        (:func:`~solprop.output.capability.reading_refusal`), the others their own.
+
+    Raises
+    ------
+    solprop.exceptions.OutputError
+        For a crystal file, naming the reader and what it should use instead.
+
+    Examples
+    --------
+    >>> from solprop.processing.axes import refuse_crystal
+    >>> refuse_crystal(None, "compress_taylor") is None
+    True
+    """
+    handlers = (
+        () if output is None else (output,) if isinstance(output, Output) else output
+    )
+    for handler in handlers:
+        metadata = handler.metadata
+        if metadata is None or capability_of(metadata) != "crystal":
+            continue
+        refusal = (
+            reading_refusal(metadata, name)
+            if reason == "columns"
+            else f"{name} {_CRYSTAL_REASONS[reason]}"
+        )
+        if refusal is not None:
+            raise OutputError(refusal)
 
 
 def _plane_field(

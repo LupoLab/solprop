@@ -1,0 +1,1 @@
+`solprop.backends.registry.device_build(name)` says whether a backend steps on an accelerator in this installation; where solprop-native is installed and does not load, it raises `BackendError` ("solprop-native did not load: …") with the remedy, not the import's own error.

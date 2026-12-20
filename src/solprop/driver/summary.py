@@ -20,6 +20,7 @@ a program should read. Nothing here evaluates physics. The manual page is
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from typing import cast
 
 import numpy as np
 
@@ -27,13 +28,15 @@ from solprop._display import Displayed, block, engineering, tail
 from solprop._host import machine
 from solprop._process import thread_budget
 from solprop.constants import C
+from solprop.driver.routes import crystal as crystal_route
+from solprop.driver.routes.spatial import _transverse_boundary_text
 from solprop.log import format_duration
 from solprop.monitor import BoundaryCheck
 from solprop.output.metadata import RunMetadata
 from solprop.output.store import Output
 from solprop.stepper.multistep import Multistep
 from solprop.translate.problem import PropagationProblem
-from solprop.translate.routes import tdse_descriptor, transverse_of
+from solprop.translate.routes import tdse_descriptor
 from solprop.translate.run_request import RunRequest
 from solprop.transverse_monitor import READS
 
@@ -179,25 +182,38 @@ def run_summary(
         f"to {engineering(z_end, 'm')}"
     )
     configuration = metadata.configuration
+    crystal = metadata.crystal
     rows = (
         ("solprop", _code(metadata)),
         ("machine", _machine(machine())),
         ("backend", backend),
         ("threads", _threads(backend, execution)),
         ("grid", _grid(metadata)),
-        ("representation", _representation(problem, metadata)),
-        ("medium", _medium(configuration)),
+        *(
+            (
+                ("representation", _representation(problem, metadata)),
+                ("medium", _medium(configuration)),
+            )
+            if crystal is None
+            else crystal_route.summary_rows(problem, crystal, configuration)
+        ),
         *(
             (("pressure", pressure),)
             if (pressure := _pressure(configuration)) is not None
             else ()
         ),
-        ("responses", _responses(problem, configuration)),
+        (
+            "responses",
+            _responses(problem, configuration)
+            if crystal is None
+            else crystal_route.responses_text(problem),
+        ),
         ("shot noise", _noise(metadata)),
         ("integrator", _defaulted(_integrator(request), metadata, "integrator")),
         ("propagator", str(execution.get("propagator_mode", "not reported"))),
         ("tolerances", _tolerances(request, metadata)),
         ("absorber", _absorber(problem, boundary_check)),
+        *(() if crystal is None else _crystal_rows(problem, crystal)),
         *(
             [
                 (
@@ -205,7 +221,8 @@ def run_summary(
                     _transverse(problem, request, boundary_check),
                 )
             ]
-            if problem.transform.geometry is not None
+            # A crystal run's monitor watches the time window's edges only.
+            if problem.transform.geometry is not None and crystal is None
             else []
         ),
         ("save planes", _planes(request, planes)),
@@ -375,6 +392,9 @@ def _representation(problem: PropagationProblem, metadata: RunMetadata) -> str:
     kind = metadata.simulation_kind
     # A spatial route carries its geometry; every modal one has none.
     geometry = problem.transform.geometry
+    if metadata.crystal is not None:
+        # Two forward branches per column: no polarisation suffix.
+        return crystal_route.representation(problem)
     if "gnlse" in metadata.configuration:
         shape = "GNLSE, one mode"
     elif kind == "mode_averaged":
@@ -629,6 +649,32 @@ def _absorber(problem: PropagationProblem, check: BoundaryCheck | None) -> str:
     )
 
 
+def _crystal_rows(
+    problem: PropagationProblem, crystal: Mapping[str, object]
+) -> list[tuple[str, str]]:
+    """Return a crystal run's rows beside the absorber: frame, boundary, mask level.
+
+    - ``crystal``: the run's crystal record, which holds the frame as requested and
+      the mask-share warning level.
+    - Returns: the frame as its constructor reads, the transverse boundary of a line
+      or Cartesian crystal (which its monitor does not watch), and the warning level,
+      each as the simulation's own description prints it.
+    """
+    frame = cast("Mapping[str, object]", crystal["frame"])
+    fields = ", ".join(f"{name}={value!r}" for name, value in frame.items())
+    rows = [("frame", f"CrystalFrame({fields})")]
+    if problem.transform.geometry is not None:
+        rows.append(
+            (
+                "transverse boundary",
+                f"{_transverse_boundary_text(problem)}; not watched (a crystal run's "
+                "monitor watches the time window's edges only)",
+            )
+        )
+    rows.append(("mask warning", repr(crystal["mask_warning"])))
+    return rows
+
+
 def _transverse(
     problem: PropagationProblem, request: RunRequest, check: BoundaryCheck | None
 ) -> str:
@@ -639,16 +685,7 @@ def _transverse(
 
     - ``check``: the edge thresholds, or ``None`` when nothing is watched.
     """
-    design = transverse_of(problem.route)
-    if design is None:
-        boundary = "wall or wrap, no safety ramp"
-    elif design.has_collar:
-        boundary = (
-            f"requested collar, alpha0 {design.alpha0:.3g} 1/m, design check "
-            f"{design.check.get('status', 'not run')}; safety ramp"
-        )
-    else:
-        boundary = "wall or wrap with the safety ramp"
+    boundary = _transverse_boundary_text(problem)
     if check is None:
         return f"{boundary}; off (boundary_check=None)"
     schedule = request.stepper.schedule

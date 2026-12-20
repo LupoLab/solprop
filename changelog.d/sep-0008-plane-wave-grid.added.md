@@ -1,0 +1,1 @@
+New `solprop.grid.PlaneWaveGrid`, the plane-wave transverse grid: one column at zero transverse wavevector with unit weight, so energies on it are fluences in J/m² and powers intensities in W/m² (`transverse_measure == "per_unit_area"`, the new literal `PlaneWaveMeasure`). It is not a `FreeGrid` or a `LineGrid` and has no real-space axis or collar (SEP 8).

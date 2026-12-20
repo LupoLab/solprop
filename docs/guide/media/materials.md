@@ -9,8 +9,14 @@ Start with the catalogue below, then use [material selection](material-selection
 to inspect or change a model. The [material-choices tutorial](../../auto_tutorials/basics/plot_06_material_choices.rst)
 shows how to compare choices and read their records. [Gas mixtures](mixtures.md)
 combines populations; [solid guides](../waveguides/solid-fibres.md) use bulk glass
-data together with a mode model. General second-order ($\chi^{(2)}$) propagation
-and a general anisotropic crystal response are not modelled.
+data together with a mode model. Second-order ($\chi^{(2)}$) propagation in a
+birefringent crystal is the crystal route ([χ⁽²⁾ crystals](../free-space/crystals.md)):
+its principal indices are index models, one per axis, such as optmat's per-ray models of
+a uniaxial crystal (`default_model("BBO", axis="o")` and `axis="e"` from
+`optmat.solid.models.registry`, wrapped by
+{py:meth}`OptmatGlass.from_model <solprop.physdata.glasses.OptmatGlass.from_model>`), and
+its nonlinear tensor is the caller's, with its citation: neither solprop nor optmat
+(0.10) ships $\chi^{(2)}$ data.
 
 solprop keeps no material database of its own. Every built-in gas, solid and response
 comes from the curated package optmat

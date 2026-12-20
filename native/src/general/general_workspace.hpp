@@ -23,14 +23,27 @@
 #endif
 
 #include "kernels.hpp"
+#include "solprop_native/response/crystal.hpp"
 #include "solprop_native/runtime/host_source.hpp"
 
 #include <array>
+#include <optional>
+#include <span>
 
 namespace solprop_native {
 
 // Refuse a problem the workspace cannot run, before it allocates (checks.cpp).
 void require_general_problem(const Problem& problem);
+
+// The crystal route's statistics', monitor's and account's own state, each defined in
+// its file (statistics_crystal.inc, monitor_crystal.inc, ledger_crystal.inc).
+struct CrystalStatisticsPart;
+struct CrystalMonitorPart;
+struct CrystalAccountPart;
+// The time-domain and real-space statistics' own state, each defined in its file
+// (timedomain_crystal.inc, realspace_crystal.inc).
+struct CrystalTimeDomainPart;
+struct CrystalRealSpacePart;
 
 class GeneralWorkspace {
 public:
@@ -44,6 +57,7 @@ public:
   GeneralWorkspace& operator=(GeneralWorkspace&&) = delete;
 
   void set_initial(std::span<const Complex> field, std::span<const Complex> noise);
+  void overwrite_field(std::span<const Complex> field);
   std::vector<double> trial_step(double dz, const TrialScalars& scalars);
   void prepare_trial(double dz, const TrialScalars& scalars);
   void adopt(const std::vector<Complex>& field, double dz);
@@ -64,6 +78,12 @@ public:
   void low_storage_separable_fold(std::size_t pass, int mode, int term, double dz);
   void low_storage_modal_pass(std::size_t pass, double dz);
   void low_storage_modal_input(std::size_t pass);
+  // solprop SEP 8's crystal route under the low-storage march
+  // (trial_low_storage_crystal.inc): one pass of the step, from its input to the fold
+  // of its source into the registers, and the step's held flow, a constant operator's
+  // table rebuilt when `rebuild` is set.
+  void crystal_low_storage_pass(std::size_t pass, double dz);
+  void crystal_low_storage_flows(bool rebuild);
   void adams_allocate(std::size_t slots, bool compensated, bool interpolate);
   void adams_compensation_start(std::size_t slot, const std::vector<double>& rate);
   void adams_start(std::size_t slot, const TrialScalars& scalars);
@@ -241,6 +261,8 @@ public:
     result.merge(raman_tail_pool_.sizing());
     if (general_)
       result.merge(general_->execution_sizing());
+    if (crystal_)
+      result.merge(crystal_->execution_sizing());
     return result;
   }
   std::map<std::string, std::size_t> base_memory_ledger() const;
@@ -346,6 +368,10 @@ public:
   void allocate_plasma(std::size_t chunk_rows);
   void allocate_split(std::size_t n, std::size_t temporal_columns);
   void allocate_parts();
+  // solprop SEP 8: the crystal route's node pass, its operator D and its prefactor,
+  // and its sample mask as a row per column (setup.cpp).
+  void allocate_crystal();
+  void upload_crystal();
   void upload();
   void upload_trial(const TrialScalars& scalars, const TrialScalars* sample = nullptr,
                     const std::vector<double>* rate = nullptr);
@@ -368,7 +394,7 @@ public:
   void stage_entry(std::size_t stage, double dz);
   template <EntryPhase Mode> void stage_entry_with(std::size_t stage, double dz);
   void finish_or_defer(std::size_t stage);
-  // Free space and the hybrid planar kind (`Problem::separable_geometry`).
+  // Free space and the hybrid planar kind (`Problem::has_transverse_grid`).
   TransverseLayout transverse_layout() const noexcept {
     const std::size_t plane = transverse_.extent(1) * transverse_.extent(2);
     return problem_.slab_geometry() ? TransverseLayout{.inner = problem_.spatial.n_p,
@@ -417,6 +443,125 @@ public:
   void require_flux_closure();
   void fill_statistics_closure();
   void evaluate_separable_stage(std::size_t stage, double dz, bool accumulate);
+  // solprop SEP 8's crystal route (trial_crystal.inc): a stage's input synthesised to
+  // the node pass's three components, the pass, and its finish into the stage row.
+  void evaluate_crystal_stage(std::size_t stage, double dz, bool accumulate);
+  void crystal_stage_input(std::size_t stage, double dz);
+  void crystal_finish(std::size_t stage);
+  // The same pair with an in-stage absorber: the input also into the absorber volumes,
+  // and the finish adding the term on the sample mask M.
+  void crystal_stage_input_absorbing(std::size_t stage, double dz);
+  void crystal_finish_absorbing(std::size_t stage);
+  // The split-step temporal absorber after an accepted step, at the laboratory nodes,
+  // masked by M before and after (`split_step` dispatches here for a crystal problem).
+  void crystal_split_step(double dz, const ComplexView2& state);
+  // Refuse, naming `feature`, what the crystal route does not run (SEP 8 section 11).
+  void refuse_on_crystal(std::string_view feature) const;
+  // solprop SEP 8 section 6.5: the crystal route's statistics, boundary monitor and
+  // absorbed-energy account, each in a file of its own included by statistics.cpp
+  // (statistics_crystal.inc, monitor_crystal.inc, ledger_crystal.inc), each with its
+  // own state behind one pointer (`CrystalStatisticsPart`, `CrystalMonitorPart`,
+  // `CrystalAccountPart`, complete only in its file). A `state` argument is a state
+  // `(n_modes * 2, n_omega)`, flat column `mode * 2 + branch`.
+  //
+  // The weights the three share (setup.cpp): `K` and the bin weights a plan gives
+  // (`crystal_weights`), and the column weights by mode, on the device.
+  void crystal_weights(double intensity_factor, std::span<const double> bin_weights);
+  void require_crystal_weights() const;
+  // Refuse `feature`, one of the three parts' entries, on a problem that does not take
+  // the crystal route, as a logic error (every part is built on the route).
+  [[noreturn]] void refuse_crystal_part(std::string_view feature) const;
+  // Refuse a reading of the committed state before a load.
+  void require_loaded() const {
+    if (!initialized_)
+      throw std::logic_error("no initial field has been loaded");
+  }
+  // statistics_crystal.inc: `K sum w_c w_b |a|^2` over `state`; the committed state's
+  // whole-plane sums; the part's allocation at setup and its bytes.
+  double crystal_energy(const ComplexView2& state);
+  CrystalSums crystal_sums(std::uint64_t parts, std::span<const double> bin_weights,
+                           std::span<const double> regions);
+  void allocate_crystal_statistics();
+  std::size_t crystal_statistics_bytes() const;
+  // monitor_crystal.inc: the monitor's rows, allocated at setup on every crystal
+  // problem and planned in the workspace's planning scope (`plan`); its bind, power
+  // `P(t)` of `state` on the device, reading, split sums, analytic flux and bytes.
+  // `crystal_monitor_split` is the split's hook (`crystal_split_step`): `state` is the
+  // state as the step left it, NOT yet masked, before the volumes are filled.
+  void allocate_crystal_monitor();
+  void plan_crystal_monitor();
+  void crystal_bind_monitor(const std::vector<double>& weights,
+                            const std::vector<double>& column_weights);
+  RealView crystal_monitor_power(const ComplexView2& state);
+  std::vector<double> crystal_monitor_reading();
+  std::optional<std::array<double, 5>> crystal_split_sums();
+  void crystal_monitor_split(double dz, const ComplexView2& state);
+  double crystal_analytic_flux();
+  std::size_t crystal_monitor_bytes() const;
+  // ledger_crystal.inc (the account allocates nothing: it sums into scalars): the
+  // account kept or not (the hooks are called exactly when `crystal_account_` is
+  // non-null: the part's own choice, at setup or at the bind); its hooks, each on the
+  // finish's or the load's path, the finish being the accept (no rejected trial reaches
+  // it): the launch (`set_initial`, the state loaded and masked), a step's end
+  // (`finish`, on the state being finished before its mask and split), and under the
+  // split the state before it (NOT yet masked, before the volumes are filled), the
+  // absorber volumes after the factor and before the last mask, and the finished state.
+  // Then the two absorbers' powers of `state`, the account's reading and record, and
+  // its bytes.
+  void crystal_account_bind(bool kept);
+  void crystal_account_launch();
+  // Keep `account` for the next launch to continue: a resumed start's record
+  // (`Workspace::start`, between the bind and the load).
+  void crystal_account_restore(const CrystalAccount& account);
+  void crystal_account_end(double dz, const ComplexView2& state);
+  void crystal_account_split_before(const ComplexView2& state);
+  void crystal_account_split_off_mask();
+  void crystal_account_split_after(const ComplexView2& state);
+  std::array<double, 2> crystal_absorber_powers(const ComplexView2& state);
+  std::array<double, 2> crystal_absorbed_energy() const;
+  CrystalAccount crystal_account() const;
+  std::size_t crystal_account_bytes() const;
+  // The leading two rows' backward plan of the monitor's rows (monitor_crystal.inc,
+  // made at setup): the pair plan, or the full or tail plan where that one transforms
+  // two rows; and the rows each plan transforms.
+  const ComplexPlan& crystal_pair_plan() const;
+  CrystalMonitorPlans crystal_monitor_plans() const;
+  // timedomain_crystal.inc: the time-domain statistics' bind (at a run's start, the
+  // plan in hand: it allocates the power rows `(2 + 1 + 2 n_windows, n_t)`, the
+  // windows' gates and `crystal_omega_` when the plan asks for a time-domain
+  // statistic, and does nothing otherwise), the committed or given state's power rows
+  // on the device, the part's bytes (the `crystal_time_domain` row) and the backward
+  // transforms of the power rows since the load (`crystal_passes_.time_domain`). The
+  // unbind, at a run's start before its binds, forgets which rows the last start's
+  // plans asked for and their windows, and keeps the views.
+  void crystal_unbind_time_domain() noexcept;
+  void crystal_bind_time_domain(const statistics::Plan& plan);
+  const RealView2& crystal_power_rows(const ComplexView2& state);
+  std::size_t crystal_time_domain_bytes() const;
+  std::size_t crystal_time_domain_passes() const;
+  // realspace_crystal.inc: the real-space statistics' bind (the four on-axis rows and
+  // their power row, the device on-axis weights `crystal_on_axis_`, and for a node
+  // statistic the fourth component volume and `spatial_statistics_partials_`, when the
+  // plan asks for one of the five; nothing otherwise), the four on-axis rows `(4,
+  // n_omega)`, `E_x, E_y, Z0 H_y, -Z0 H_x` at x = y = 0, their power row `(n_t)`, the
+  // nodes' partials (`spatial_statistics_partials_`, `(n_nodes, 3)`, the free route's
+  // slots), and the part's bytes (the `crystal_real_space` row; the partials are
+  // counted in `spatial_statistics_partials`).
+  void crystal_bind_real_space(const statistics::Plan& plan);
+  const ComplexView2& crystal_on_axis_rows(const ComplexView2& state);
+  const RealView& crystal_on_axis_power(const ComplexView2& state);
+  const RealView2& crystal_node_partials(const ComplexView2& state);
+  // The node field the node pass forms of `state`, `(3, stride)`: a row a component
+  // volume `(n_omega n_y n_x)` flattened row-major, padded to the scratch's aligned
+  // stride: a test reader of the field's phase.
+  const ComplexView2& crystal_node_field(const ComplexView2& state);
+  std::size_t crystal_real_space_bytes() const;
+  // The mask's class sums of `state` (setup.cpp): `synthesise(state)` into the
+  // source's scratch, then the source's sums with the sample mask (`column_mask()`)
+  // and the column weights by mode, `[below, above, off, on]`, no ratio; each call
+  // counted in `crystal_passes_.mask`. And the passes since the last load.
+  std::array<double, 4> crystal_mask_sums(const ComplexView2& state);
+  std::size_t crystal_mask_passes() const;
   void seed_free_wisdom();
   void seed_modal_wisdom();
   void seed_stream_wisdom();
@@ -540,7 +685,7 @@ public:
     return problem_.plasma.enabled && !problem_.plasma.envelope;
   }
   bool held_radial() const noexcept {
-    return held_plasma() && !problem_.separable_geometry() &&
+    return held_plasma() && !problem_.has_transverse_grid() &&
            !problem_.spatial.spectral_weights.empty();
   }
   // Whether a device takes a modal stage's forward transforms -- the projection's
@@ -569,7 +714,7 @@ public:
       return false;
 #endif
     return problem_.dims.family == FieldFamily::field_real &&
-           !problem_.separable_geometry() && !problem_.general.enabled &&
+           !problem_.has_transverse_grid() && !problem_.general.enabled &&
            !problem_.dispersive.enabled && !problem_.plasma.envelope &&
            !held_radial() &&
            (problem_.absorber.in_stage || held_plasma() ||
@@ -593,7 +738,7 @@ public:
     // The validated seven-stage FSAL tableau identifies the ordinary DOPRI5
     // route without another seam field. Other consumers retain eager spectra.
     return problem_.stepper.first_same_as_last && problem_.stepper.n_stages == 7 &&
-           !problem_.stepper.low_storage && !problem_.separable_geometry() &&
+           !problem_.stepper.low_storage && !problem_.has_transverse_grid() &&
            !general_ && !flow_ && !dispersive_ && !problem_.plasma.envelope &&
            !held_radial() && !problem_.transform.projection_coarse_matrix.empty();
   }
@@ -646,9 +791,11 @@ public:
   void separable_split_step(double dz, const ComplexView2& advanced);
   void mask(const ComplexView2& values);
   // The mask each column's spectrum is written through (`ColumnMask`): the hard mask's
-  // and the in-stage absorber's on every march.
+  // and the in-stage absorber's on every march; a row per column on the general modal
+  // route (its channel's) and on the crystal route (the sample mask M of solprop SEP 8
+  // section 4.5), the active band on every other.
   [[nodiscard]] ColumnMask column_mask() const noexcept {
-    return problem_.general.enabled
+    return problem_.general.enabled || problem_.crystal.enabled
                ? ColumnMask{.bins = column_mask_, .stride = problem_.dims.n_omega}
                : ColumnMask{.bins = active_mask_, .stride = 0};
   }
@@ -1096,6 +1243,40 @@ public:
   std::unique_ptr<ForwardRealPlan> retained_forward_plan_, retained_tail_forward_plan_;
   // solprop's general modal route; null on every other route.
   std::unique_ptr<GeneralModalSource> general_;
+  // solprop SEP 8's crystal route: its node pass, its dense operator D `(n_columns,
+  // n_omega)` and its prefactor `(n_omega)`; null and empty on every other route.
+  std::unique_ptr<CrystalSource> crystal_;
+  ComplexView2 crystal_phi_;
+  ComplexView crystal_prefactor_;
+  // The crystal route's statistics' shared weights (`crystal_weights`): `K`, W/(V/m)^2,
+  // and the bin weights, s, `(n_omega)`, on the device and as given on the host; each
+  // mode's column weight `(n_modes)` on the device. Empty on every other route.
+  double crystal_intensity_factor_ = 0.0;
+  bool crystal_weights_bound_ = false;
+  RealView crystal_bin_weights_, crystal_column_weights_;
+  std::vector<double> crystal_bin_weights_host_;
+  CrystalCounters crystal_counters_;
+  // Whether the crystal route forms its propagators element by element on a host
+  // whose vector maths could form them in blocks
+  // (`_testing.crystal_scalar_propagators`), so that a test compares the two forms on
+  // one build. Nothing reads it yet: every crystal kernel forms its propagators element
+  // by element.
+  bool crystal_scalar_propagators_ = false;
+  // The three parts' own state, complete in their files only (null where a part keeps
+  // none): released with the workspace, before the views declared above them.
+  std::shared_ptr<CrystalStatisticsPart> crystal_statistics_;
+  std::shared_ptr<CrystalMonitorPart> crystal_monitor_;
+  std::shared_ptr<CrystalAccountPart> crystal_account_;
+  // The time-domain and real-space statistics' own state (null until a bind plans one
+  // of theirs), the device views both read that nothing uploads at setup: the
+  // angular frequencies `(n_omega)`, rad/s, made by the time-domain bind, and the
+  // on-axis weights `(n_modes)`, complex, made by the real-space bind; each counted in
+  // its bind's row. And the statistics passes since the last load (`CrystalPasses`).
+  std::shared_ptr<CrystalTimeDomainPart> crystal_time_domain_;
+  std::shared_ptr<CrystalRealSpacePart> crystal_real_space_;
+  RealView crystal_omega_;
+  ComplexView crystal_on_axis_;
+  CrystalPasses crystal_passes_;
   bool absorber_quiet_ = false;
   // solprop's boundary monitor (SEP 21, ADR-057), bound for a run that watches its
   // window: its four time weights `(4, n_t)` (low guard, high guard, the collar's

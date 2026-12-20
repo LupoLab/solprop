@@ -36,6 +36,7 @@ from solprop.backends.session import ExecutionOptions, Start
 from solprop.driver import Simulation
 from solprop.stats import StatsSpec
 from solprop.translate.problem import PropagationProblem
+from solprop.translate.routes import crystal_tables_of
 from solprop.translate.run_request import RunRequest
 
 FIELD_RUNGS = (
@@ -127,6 +128,11 @@ class Statistic:
     ``nan`` requires it to be NaN everywhere, a statistic that measures nothing on the
     row, which native must report as nothing too (compared peak-normalised, a NaN on
     one side only is an infinite departure).
+
+    ``bounds``, for an ``absolute`` statistic only: one bound per element, in the
+    statistic's own shape, each element held to its own (:func:`absolute_departure`);
+    ``bound`` is then their largest. ``None``, the default, holds every element to
+    ``bound``, as before.
     """
 
     bound: float
@@ -134,6 +140,20 @@ class Statistic:
     elementwise: bool = False
     positive: bool = False
     nan: bool = False
+    bounds: np.ndarray | None = None
+
+    def __post_init__(self) -> None:
+        if self.bounds is None:
+            return
+        bounds = np.asarray(self.bounds, dtype=float)
+        assert self.absolute, "per-element bounds are for an absolute statistic"
+        assert bounds.size > 0 and np.all(bounds > 0.0), (
+            "a per-element bound is not positive"
+        )
+        assert np.all(np.isfinite(bounds)), "a per-element bound is not finite"
+        assert self.bound == float(np.max(bounds)), (
+            "the bound of a statistic with per-element bounds is their largest"
+        )
 
 
 StatisticRule = Callable[[Built, str, float], Statistic]
@@ -158,7 +178,8 @@ class Row:
     is known to disagree by more than the row's own budget). ``source_z`` is where the
     source is evaluated, m.
     ``metadata`` is what the native backend's ``metadata()`` must report (a callable
-    value is a predicate on it); ``expect`` maps a dotted path into the built row
+    value is a predicate on it; not read when the class under check is the
+    reference); ``expect`` maps a dotted path into the built row
     (``"problem.transform.n_nodes"``; a method is called, ``""`` is the row itself) to
     what it must be; ``quiet`` holds the warning filters the row's run needs.
     ``slow`` puts a row in the slow tier by cost (``docs/dev/testing.md`` section 2):
@@ -242,20 +263,30 @@ def _backend(backend_class: type, built: Built, request: RunRequest | None = Non
     """Construct a backend on the built row, its own request by default.
 
     With the row's mode set and its run's profiles where it has them, as the driver
-    constructs one: the statistics read them.
+    constructs one: the statistics read them. On a route that carries crystal tables,
+    the backend's crystal statistics are bound with no mask-share warning
+    (``bind_crystal_statistics(mask_warning=None)``), as the driver binds them after
+    construction, when the backend has the method; nothing is bound on another route.
+    Each backend forgets the binding at its own session's close.
     """
     given: dict[str, Any] = {}
     if built.modes is not None:
         given["modes"] = built.modes
     if built.simulation is not None and built.simulation.profiles:
         given["profiles"] = built.simulation.profiles
-    return backend_class(
+    backend = backend_class(
         built.problem,
         built.run_request if request is None else request,
         grid=built.grid,
         options=built.options,
         **given,
     )
+    bind = getattr(backend, "bind_crystal_statistics", None)
+    if bind is not None and crystal_tables_of(built.problem.route) is not None:
+        # A test value: the ladder compares statistics; no level is set (SEP 8
+        # Appendix E sets none), and a level would add the mask-share pass.
+        bind(mask_warning=None)
+    return backend
 
 
 def masked_launch(problem: PropagationProblem) -> np.ndarray:
@@ -644,6 +675,40 @@ def peak_departure(got, expected) -> float:
     return float(np.max(np.abs(np.where(missing, 0.0, got - expected))) / scale)
 
 
+def absolute_departure(got, expected, bounds=None) -> float:
+    """Return ``max |got - expected|`` over the elements, an element NaN on both sides
+    counting as none.
+
+    A NaN on one side only is an infinite departure; an element NaN on both sides is
+    none (a width the profile defines on neither side). Anything else as the plain
+    difference: an infinity against itself is still NaN, a failure. With per-element
+    `bounds` (:attr:`Statistic.bounds`), each element's departure is scaled by the
+    largest bound over its own, ``max_i |d_i| max(b) / b_i``, so that the result is
+    under the largest bound exactly when every element is under its own; `got` and
+    `expected` must have one shape, whose trailing axes are `bounds`' (a statistic
+    read at several planes stacks them on a leading axis).
+    """
+    got, expected = np.asarray(got, dtype=float), np.asarray(expected, dtype=float)
+    if bounds is not None:
+        bounds = np.asarray(bounds, dtype=float)
+        assert got.shape == expected.shape, (
+            f"a statistic of shape {got.shape} against one of {expected.shape}"
+        )
+        assert bounds.ndim <= got.ndim and got.shape[got.ndim - bounds.ndim :] == (
+            bounds.shape
+        ), f"per-element bounds of shape {bounds.shape} for a statistic of {got.shape}"
+    missing = np.isnan(expected)
+    if np.any(np.isnan(got) != missing):
+        return math.inf
+    with np.errstate(invalid="ignore"):  # inf - inf is NaN: a failure, read below
+        difference = np.abs(
+            np.where(missing, 0.0, got) - np.where(missing, 0.0, expected)
+        )
+    if bounds is not None:
+        difference = difference * (float(np.max(bounds)) / bounds)
+    return float(np.max(difference))
+
+
 def elementwise_departure(got, expected) -> float:
     """Return the largest ``|got - expected| / |expected|`` over the elements.
 
@@ -751,7 +816,9 @@ def _check(native_class: type, row: Row) -> list[Reading]:
     _matches(
         {path: _resolve(built, path) for path in row.expect}, row.expect, "built row"
     )
-    if row.metadata:
+    # The expectation is native's: the reference reports none of its keys, and a
+    # check of the reference against itself has no native metadata to compare.
+    if row.metadata and not issubclass(native_class, NumpyRefBackend):
         backend = _backend(native_class, built)
         try:
             metadata = backend.metadata()
@@ -803,8 +870,10 @@ def _check(native_class: type, row: Row) -> list[Reading]:
                     "that dropped the term could pass"
                     + ("" if lowered is None else f" (lowered: {lowered.reason})")
                 )
-        measured = disagreement(_field(ours), _field(theirs), row.metric, scale)
-        readings.append(Reading(rung, measured, bound, guard))
+        # a statistic exactly zero at the launch is held by its absolute rule alone
+        if (compared := _launch_compared(row, built, rung, (ours, theirs))) is not None:
+            measured = disagreement(*compared, row.metric, scale)
+            readings.append(Reading(rung, measured, bound, guard))
     readings += _named_statistics(row, built, observed)
     readings += _every_statistic(row, built, observed, field_bounds)
     failures += [
@@ -832,6 +901,38 @@ def _named_statistics(
         assert expected > 0, f"{name}: the reference's statistic is not positive"
         readings.append(Reading(name, abs(found - expected), bound_of(built)))
     return readings
+
+
+def _launch_compared(
+    row: Row, built: Built, rung: str, pair: tuple[Any, Any]
+) -> tuple[Any, Any] | None:
+    """Return what a rung's field comparison reads: its two fields, as they are, but
+    at the ``launch`` rung of a row comparing every statistic.
+
+    There the rung's output is the launch's statistics. One that is exactly zero on
+    the reference and whose rule is absolute (an account before any step, a share
+    inside its box) is held by that rule alone, :func:`_every_statistic`, against a
+    positive bound, so native must still reproduce the zero within it; the field
+    comparison, which refuses a zero reference (:func:`disagreement`), leaves it out,
+    and ``None`` is returned when nothing is left. Anything else is compared exactly
+    as before: a comparison this changes is one that refused the row outright.
+    """
+    ours, theirs = (_field(one) for one in pair)
+    if rung != "launch" or row.every_statistic is None:
+        return ours, theirs
+    assert isinstance(ours, Mapping) and isinstance(theirs, Mapping)
+    held = {
+        name
+        for name, value in theirs.items()
+        if not np.any(np.asarray(value))
+        and row.every_statistic(built, name, row.rungs[rung](built)).absolute
+    }
+    if not held:
+        return ours, theirs
+    kept = [name for name in theirs if name not in held]
+    if not kept:
+        return None
+    return {name: ours[name] for name in kept}, {name: theirs[name] for name in kept}
 
 
 def _every_statistic(
@@ -865,7 +966,7 @@ def _every_statistic(
             )
             found = ours[name]
             if rule.absolute:
-                measured = float(np.max(np.abs(found - expected)))
+                measured = absolute_departure(found, expected, rule.bounds)
             elif rule.elementwise:
                 measured = elementwise_departure(found, expected)
             else:

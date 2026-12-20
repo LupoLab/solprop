@@ -20,26 +20,26 @@ Use this reference to find the saved statistic, shape and units for your geometr
      - yes
      - Centroid of the spectral energy density, :math:`\sum_k \omega_k S_k / \sum_k S_k`.
    * - ``energy``
-     - ``(n_modes, n_pol)``
+     - ``(n_modes, n_pol)``; ``()`` for spatial beams and on the crystal route
      - J
      - yes
      - Modal column energies, or scalar whole-beam spatial energy: the axial
        Poynting flux of the medium at the plane, each transverse column weighted by
        its real axial admittance :math:`\varepsilon_0c^2\operatorname{Re}k_z/\omega`.
    * - ``energy_window``
-     - ``(n_windows, n_modes, n_pol)``
+     - ``(n_windows, n_modes, n_pol)``; ``(n_windows, 2)`` on the crystal route
      - J
      - yes
      - The same on a hard half-open spectral gate, one per window.
    * - ``peak_power``
-     - ``(n_modes,)``
+     - ``(n_modes,)``; ``(2,)`` on the crystal route
      - W
      - yes
      - :math:`\max_t P_m(t)` for each mode, :math:`P_m` the analytic Poynting flux;
        ``processing.peak_power`` of a saved plane measures the squared amplitude
        instead (`conventions.md` §7).
    * - ``peak_power_window``
-     - ``(n_windows, n_modes)``
+     - ``(n_windows, n_modes)``; ``(n_windows, 2)`` on the crystal route
      - W
      - yes
      - The same on the gated spectrum: one scalar per mode per window.
@@ -292,6 +292,70 @@ across the seam to reconstruct them.
        weighted by the real axial
        admittance as ``energy`` is: together the whole energy decrement
        of the linear flow on a Cartesian or line grid; on a line per metre of y, in J/m².
+   * - ``branch_energy``
+     - ``(2,)``
+     - J/m², J/m or J
+     - yes
+     - Crystal route: the energy of each forward branch, slow branch first,
+       :math:`\tfrac12\varepsilon_0c\sum\lvert a_j\rvert^2` over the transverse
+       columns and frequencies with the Parseval weights; per square metre on a
+       plane wave, per metre on a line. ``energy`` is their sum.
+   * - ``branch_spectrum``
+     - ``(2, n_omega)``
+     - J s/(rad m²), J s/(rad m) or J s/rad
+     - no
+     - Crystal route: the spectral energy density of each forward branch, summed
+       over the transverse columns.
+   * - ``absorbed_energy``
+     - ``(2,)``
+     - J/m², J/m or J
+     - yes
+     - Crystal route: the energy the node collar and the temporal absorber, in that
+       order, have removed since the launch, the mask's removal after each counted
+       with its absorber. It integrates these two only: the spectral collar's and
+       the transverse ramp's removal appear in ``absorbed_power`` as rates at a plane
+       and are not integrated, so the launch energy equals the final energy plus the
+       sum of ``absorbed_energy`` only when those two are off (SEP 8 §6.6), and then
+       only up to the energy the nonlinear stages themselves exchange (below).
+   * - ``mask_shares``
+     - ``(4,)``
+     - dimensionless
+     - no
+     - Crystal route: how the nonlinear polarisation's :math:`\sum\lvert
+       \widetilde P\rvert^2` (the quadratic part, and the cubic one with a Kerr
+       term) over the fine grid is shared between frequencies below the band, above
+       it, frequencies in band but off the sample mask in transverse wavevector, and
+       the mask itself. Without a Kerr term optical rectification dominates the
+       total: for any narrowband field most of it lies at zero frequency, below the
+       band. Where a Kerr term dominates the source, the part on the mask does, and
+       the cube of one carrier puts 1/9 of its on-frequency power at the third
+       harmonic, above the band when the band ends below it. The quadratic product of one carrier lies at zero frequency and at
+       its second harmonic, so it puts nothing above the band when the active band
+       holds that harmonic; on a band that ends below it (800 to 1100 nm for a
+       1030 nm carrier, say) the harmonic itself is counted above the band. The four
+       entries are :math:`r_0 = s_{\rm below}/s_{\rm on}`,
+       :math:`r_1 = s_{\rm above}/s_{\rm on}`, :math:`r_2 = s_{\rm off}/s_{\rm on}`
+       and :math:`r_3 = s_{\rm on}/s_{\rm total}`: the share of the total of part
+       :math:`i` is :math:`r_i r_3`, and the four shares add to 1. With nothing on
+       the mask the first three are ``inf`` where their part is nonzero and 0 where
+       it is zero, and :math:`r_3` is 0 (four zeros for a zero polarisation).
+       :math:`r_2`, the in-band part off the mask beside the part on it, is the
+       informative one: a crystal run warns once, in its log, when it exceeds the
+       level the run states (``mask_warning``; SEP 8 Appendix E sets none). A stated
+       level takes the diagnostic at every saved plane even when ``mask_shares`` is
+       not asked: one more pass of the nonlinear source on the fine grid, about 30
+       times the cost of ``energy`` (2.6 ms against 0.09 ms per plane measured on
+       16 x 8 columns with 256 time samples). On the plane wave :math:`r_2` is
+       identically 0, since its one column admits the whole active band, so the
+       warning cannot fire there. A diagnostic recorded at saved planes; it stops
+       nothing.
+   * - ``product_margin_share``
+     - ``(2,)``
+     - dimensionless
+     - no
+     - Crystal route: the share of each branch's energy in the transverse columns
+       outside the product box, where a quadratic product aliases; exactly zero on a
+       plane wave.
    * - ``plasma_boundary_level``
      - ``()``
      - dimensionless
@@ -356,6 +420,130 @@ meaning beside them.
 The ionised fraction behind `electron_density` and the species statistics is the plasma
 response's own, with the pre-ionised part inside the exponential, so the density a run
 reports is the density its polarisation saw.
+
+### The crystal route
+
+A crystal run (SEP 8) stores equal-flux branch amplitudes, two forward branches per
+transverse column, so it admits its own list of statistics
+({py:data}`~solprop.stats.catalogue.CRYSTAL_STATISTICS`): `energy`, `energy_window`,
+`spectral_flux`, `beam_spectrum`, `region_spectrum`, `branch_energy`,
+`branch_spectrum`, `peak_power`, `peak_power_window`, `peak_power_total`,
+`analytic_flux`, `peak_intensity`, `on_axis_intensity`, `on_axis_spectrum`, `fwhm_r`,
+`beam_radius`, `absorbed_power`, `absorbed_energy`, `mask_shares` and
+`product_margin_share`. A plane wave also refuses `fwhm_r` and `beam_radius`: it has
+no transverse profile, and its one column is the axis. Every other name is refused by
+name, with its reason ({py:func}`~solprop.stats.catalogue.crystal_refusal`): the modal
+centroid and widths, the general modal metric, a mode's zero-dispersion wavelength,
+the gas profiles, the plasma and species statistics, the far-field apertures (which
+need the crystal's exit face) and the modal quadrature error. No statistic is
+evaluated between save planes on this route yet, and a custom absorber rate is
+refused: loss in a crystal is out of scope.
+
+The reference backend forms the whole-plane statistics: `energy`, `branch_energy`,
+`energy_window` (shape `(n_windows, 2)`, each branch summed over the columns),
+`spectral_flux` and `beam_spectrum` (the same array), `branch_spectrum` and
+`region_spectrum`. Each is an exact sum of $\tfrac{\varepsilon_0c}{2}\lvert
+a_j\rvert^2$ over the samples with the column weights and the temporal energy weights:
+energies in J/m², J/m or J (plane wave, line, Cartesian), spectra in J s/(rad m²),
+J s/(rad m) or J s/rad. A region collects the columns whose solved transverse
+wavevector lies in its half-open box. Either backend asks the caller for the
+mask-share warning level, or `None` for no warning, before it collects any statistic,
+since SEP 8 sets no default. With a level, either backend takes the mask diagnostic at
+every plane it observes, whether or not `mask_shares` is asked, and warns once.
+
+The native backend evaluates every statistic of the route on a field grid, the route's
+default set among them, and each is compared with the reference backend's in the
+backends' parity tests. A crystal run on an envelope grid runs on the reference backend
+alone ([backends](../free-space/crystals.md#backends)). Either backend refuses, by name,
+the route's statistics of a state that holds a value that is not finite, and a value
+that overflows from a finite state; a width that the fluence does not define is
+delivered as NaN.
+
+It also forms the time-domain statistics from each column's analytic signals of the
+transverse electric and magnetic fields, $\mathbf E=F_Ea$ and $\mathbf H=F_Ha$, with
+the cycle-averaged axial flux $S_z=\tfrac12{\rm Re}(E_xH_y^*-E_yH_x^*)$ summed over the
+columns with their weights: `peak_power_total` is its peak, `peak_power` (shape `(2,)`)
+the peak of each branch's field alone and `peak_power_window` (shape `(n_windows, 2)`)
+the same for the light in each half-open window, in W/m², W/m or W.
+`analytic_flux` is the branch-diagonal peak, each branch counted as
+$\tfrac{\varepsilon_0c}{2}\lvert a_j(t)\rvert^2$: it leaves out the flux carried by
+the cross-frequency and cross-branch terms, which `peak_power_total` includes.
+
+The units follow the kind, since a plane wave is per unit area and a line per unit
+width: an energy is in J/m², J/m or J, a power in W/m², W/m or W, `absorbed_power` in
+J/m³, J/m² or J/m, and a spectrum in J s/(rad m²), J s/(rad m) or J s/rad (plane wave,
+line, Cartesian); the catalogue's units column gives the Cartesian ones. Intensities
+are in W/m² and widths in m on every kind.
+
+The real-space statistics read the laboratory fields at the transverse nodes.
+`peak_intensity` is the largest cycle-averaged axial flux over the nodes and the time
+samples; on a plane wave it is `peak_power_total`. `on_axis_intensity` and
+`on_axis_spectrum` read the node at the window's centre, $x=y=0$, which is not where a
+beam displaced or walked off lies. `fwhm_r` and `beam_radius` are taken about the
+fluence centroid, so that walk-off moves a beam without widening it: `beam_radius`
+holds the second-moment radius, $\sqrt{2\langle r^2\rangle}$ on a Cartesian grid and
+$2\sqrt{\langle x^2\rangle}$ on a line, and the first radius where the fluence falls to
+$1/e^2$ of its peak, and `fwhm_r` is a full width. A width that is not defined, as on a
+dark plane, is NaN. Every peak is read at the grid's time samples, not between them, so
+a Gaussian of intensity FWHM $\tau$ whose peak lies $\delta\le dt/2$ from a sample is
+underestimated by $1-\exp(-4\ln2\,\delta^2/\tau^2)\le4\ln2\,\delta^2/\tau^2$. The
+$1/e^2$ radius and the FWHM are interpolated between nodes, which costs them about 0.5
+to 2 % on a resolved beam; the second-moment radius of a resolved equal-flux Gaussian of
+waist $w$ on a line, on the ordinary branch, is $w$ to order $1/(kw)^4$, the change of
+the field with $\mathbf q$ at fixed flux. On a Cartesian grid the radius lies above $w$
+by about $5/(kw)^2$ (1.5e-5 at $w$ = 60 µm, measured): about nine tenths of the excess
+is the field map's dependence on $\mathbf q$, its polarisation turning and renormalising
+with the wavevector, and about one tenth is the dependence of $k_z$ through $F_H$. A beam that a coarse grid
+does not resolve (a waist of the order of the node spacing, or a spectrum the product box
+cuts) gives the widths of the state on the grid, not of the continuous beam.
+
+`absorbed_power` (shape `(5,)`) holds the rates at the plane of the spectral collar,
+the transverse ramp, the cap on content in band off the mask, the material loss and a
+custom rate: the last two are 0.0, since a crystal has no material loss here and a
+custom rate is refused. `absorbed_energy` (shape `(2,)`) integrates the node collar and
+the temporal absorber since the launch: an in-stage absorber by the trapezoid rule over
+the accepted steps, which overestimates a step of a constant rate $\alpha$ by about
+$(\alpha\,dz)^2/12$, and the split temporal absorber exactly, the mask's removal after
+it included. At a plane the run interpolates rather than lands on, it is the account
+at the step's start plus a trapezoid to the plane with the interpolated state's power.
+The run keeps the account only when the statistic is asked. It is written with the
+run's outcome at each saved plane and a resumed run continues it from there
+([resuming](resuming.md)); a file written before the account was recorded is refused
+by name. The account and the fall in `energy` differ by more than the absorbers the
+account leaves out: the nonlinear stages exchange a little energy with a pulse on the
+ramp of the time window, through aliased products and through what asymmetry the
+tensor keeps ([reading the output](../free-space/crystals.md#reading-the-output)).
+
+The two readings are dimensionless and have the same shape on every kind.
+`mask_shares` (shape `(4,)`) reads the mask diagnostic of the state at the plane, one
+more pass of the nonlinear source; its entries are ratios to the part on the mask, as
+the table above says. On a plane wave the off-mask ratio is identically 0: its one
+column, $\mathbf q=0$, is never off the mask. The diagnostic is taken where
+`mask_shares` is asked and at every saved plane of a run that states a warning level:
+the run then logs one warning when the off-mask ratio exceeds the level. A stated level
+costs that pass at every saved plane (2.6 ms against 0.09 ms for the plane's other
+statistics on a 16 × 8 grid with 256 time samples); `None` costs nothing.
+`product_margin_share` (shape `(2,)`) is each branch's energy in the columns outside
+the product box, where `branch_energy`'s weights are used, divided by the branch's
+energy; 0 for an empty branch, and exactly 0 on a plane wave.
+
+On an envelope grid the route forms nine of these: `energy`, `branch_energy`,
+`energy_window`, `spectral_flux`, `beam_spectrum`, `branch_spectrum`,
+`region_spectrum`, `mask_shares` and `product_margin_share`, with the envelope
+grid's energy weights (`dt / n_t` on every bin) and the same units. The other eleven
+({py:data}`~solprop.stats.catalogue.CRYSTAL_ENVELOPE_REFUSED`) are refused there by
+name, each reason saying what the envelope grid does not form or account for, with the
+grid kind (`crystal_refusal(names, kind, grid_kind)`, which raises `GridError` for a grid
+kind other than `"field"` or `"envelope"`); a field grid forms them. The default statistics on an envelope grid are `energy`,
+`branch_energy`, `mask_shares` and `product_margin_share`. `mask_shares` sorts the fine
+spectrum by absolute frequency, so its classes mean what they mean on a field grid.
+On either kind its ratios below and above the band count only what the fine time grid
+holds, so they depend on `n_to`: grids with different fine sizes can report different
+shares for the same state, and fine grids that both hold the products report the same
+shares; the in-band ratio $r_2$ does not depend on this. Where the Kerr term's groups at twice the carrier are skipped (a
+band under a factor of 3), its share above the band leaves out the third harmonic, and
+where the doubly conjugated group reaches above zero frequency its share below the band
+leaves out that group's part ([envelope grids](../free-space/crystals.md#the-kerr-terms-carrier-groups)).
 
 ### Spatial width requirements
 

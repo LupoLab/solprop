@@ -7,8 +7,9 @@ the low-storage march, a four-wave-mixing delay scan run through one backend wit
 statistics-only planes, far-field spectra collected through apertures in a mask
 plane, a beam prepared by Kerr self-focusing in a gas gap and coupled into a
 capillary, a transverse window sized with the boundary monitor, a radial beam and a
-line beam under the Kerr effect built from plain objects, and two beams crossing in
-argon, launched together as a sum of beams.
+line beam under the Kerr effect built from plain objects, two beams crossing in
+argon, launched together as a sum of beams, and type I second-harmonic generation in a
+χ⁽²⁾ crystal, whose harmonic walks off the pump.
 
 For the full filament and crossing-beam lessons, begin with the
 :doc:`/introduction/index`.

@@ -11,6 +11,7 @@
 
 #include "solprop_native/march/dense.hpp"
 #include "solprop_native/runtime/refuse.hpp"
+#include "solprop_native/session/statistics_plan.hpp"
 #include "solprop_native/workspace/run_records.hpp"
 
 #include <algorithm>
@@ -20,7 +21,9 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 namespace solprop_native {
 
@@ -31,6 +34,21 @@ std::string py_g(const double value, const int precision) {
   std::array<char, 64> buffer{};
   std::snprintf(buffer.data(), buffer.size(), "%.*g", precision, value);
   return buffer.data();
+}
+
+/** A run's start's statistics plans, the planes' and the rows', either null. */
+std::array<const statistics::Plan*, 2> plans_of(const RunStart& start) {
+  return {start.plane_statistics.get(), start.row_statistics.get()};
+}
+
+/** Whether `plan` (null for none) asks for `id`. */
+bool asks(const statistics::Plan* plan, const statistics::Stat id) {
+  return plan != nullptr && std::ranges::find(plan->outputs, id) != plan->outputs.end();
+}
+
+/** A statistic as the crystal route's refusals name it. */
+std::string statistic_feature(const statistics::Stat id) {
+  return std::string("the statistic `") + statistics::statistic_name(id) + "`";
 }
 
 } // namespace
@@ -192,7 +210,7 @@ void Probe::close() noexcept {
 Workspace::Workspace(Problem problem)
     : columns_(problem.n_columns()),
       elements_(problem.n_columns() * problem.dims.n_omega),
-      stages_(problem.stepper.n_stages) {
+      stages_(problem.stepper.n_stages), crystal_(problem.crystal.enabled) {
   problem.validate();
   const auto setup = std::move(problem.setup);
   state_ = std::make_shared<GeneralState>(std::move(problem));
@@ -220,6 +238,72 @@ void Workspace::apply(const Setup& setup) {
   set_occupancy(setup.occupancy);
   if (setup.crossing_workers != 0)
     state().set_crossing_workers(setup.crossing_workers);
+}
+
+void Workspace::refuse_on_crystal(const std::string_view feature) const {
+  if (crystal_)
+    refuse(feature, " is not run on the crystal route by solprop-native (solprop SEP 8 "
+                    "section 11): it is refused on this crystal problem");
+}
+
+void Workspace::refuse_crystal_run(const RunStart& start) const {
+  if (!crystal_)
+    return;
+  if (start.lattice)
+    refuse_on_crystal("a lattice of phase planes");
+  if (start.records.planes.dense)
+    refuse_on_crystal("dense output");
+  refuse_crystal_statistics(start);
+  refuse_crystal_monitor(start);
+}
+
+// ------------------------------------------------- the crystal route's statistics
+// What a crystal run's start may not ask of its statistics (solprop SEP 8 section
+// 6.5): a plan of another route, and a statistic outside the route's set.
+
+void Workspace::refuse_crystal_statistics(const RunStart& start) const {
+  if (!crystal_)
+    return;
+  // The crystal route's statistics (`statistics::crystal_statistics`); the plan's own
+  // check refuses any other id as the plan is built, and a plan built otherwise is
+  // refused here.
+  for (const auto* plan : plans_of(start)) {
+    if (plan == nullptr)
+      continue;
+    if (plan->route != statistics::Route::crystal)
+      refuse_on_crystal("a statistics plan of another route");
+    for (const statistics::Stat id : plan->outputs) {
+      if (!statistics::crystal_statistic(id))
+        refuse_on_crystal(statistic_feature(id));
+    }
+  }
+}
+
+// ------------------------------------------- the crystal route's boundary monitor
+// What a crystal run's start may not ask of the boundary monitor: a transverse edge.
+// The monitor the route admits, its analytic flux and a split collar's occupancy at
+// setup are run (solprop SEP 8 section 6.5).
+void Workspace::refuse_crystal_monitor(const RunStart& start) const {
+  if (!crystal_)
+    return;
+  if (start.edge)
+    refuse_on_crystal("a transverse edge");
+}
+
+// ------------------------------------ the crystal route's absorbed-energy account
+// A crystal run's start asks nothing of the absorbed-energy account that the route
+// refuses: a start whose plan holds `absorbed_energy` keeps it (solprop SEP 8 section
+// 6.6), from that plan's weights. Every start loads, and the load starts the account
+// at zero unless the start carries a resumed record (`RunStart::crystal_account`),
+// which `start` hands to the state between this bind and the load.
+void Workspace::bind_crystal_account(const RunStart& start) {
+  const statistics::Plan* kept = nullptr;
+  for (const auto* plan : plans_of(start))
+    if (asks(plan, statistics::Stat::absorbed_energy))
+      kept = plan;
+  if (kept != nullptr)
+    state().crystal_weights(kept->intensity_factor, kept->bin_weights);
+  state().crystal_account_bind(kept != nullptr);
 }
 
 void Workspace::require_built() const {
@@ -298,10 +382,12 @@ void Workspace::set_stage_tables(stage::Tables tables) {
 
 void Workspace::configure_z_slots(const ZSlotsConfig& slots) {
   require_open();
+  refuse_on_crystal("a z table's slots");
   z_slots_.configure(slots.phi, slots.prefactor, slots.slots, slots.rate);
 }
 
 void Workspace::upload_z_table(const ZTable& table) {
+  refuse_on_crystal("a z table");
   auto& state = this->state();
   if (table.edges.size() < 2)
     refuse("a z table needs at least two breakpoints");
@@ -313,6 +399,7 @@ void Workspace::upload_z_table(const ZTable& table) {
 
 void Workspace::configure_flow_guard(FlowGuard guard) {
   require_open();
+  refuse_on_crystal("a coupled flow's guard");
   const std::size_t sections = guard.row_sum.size();
   if (sections == 0 || guard.condition_bound.size() % sections != 0)
     throw std::invalid_argument("the flow guard's certificate is one row a section");
@@ -324,6 +411,8 @@ void Workspace::configure_runge_kutta(RungeKuttaConfig config) {
   require_open();
   if (config.nodes.size() != stages_)
     throw std::invalid_argument("the march's nodes are the tableau's stages");
+  if (!config.dense_weights.empty())
+    refuse_on_crystal("dense output");
   runge_kutta_ = std::move(config);
 }
 
@@ -643,6 +732,7 @@ void Workspace::configure_march(const RunRecordsRecord& records,
 
 std::unique_ptr<Run> Workspace::start(RunStart start) {
   require_open();
+  refuse_crystal_run(start);
   const auto method_kind = kind();
   auto& records = start.records;
   std::variant<march::State, rk::State> initial;
@@ -681,6 +771,24 @@ std::unique_ptr<Run> Workspace::start(RunStart start) {
           "starts and resumes at a unit boundary only");
     march_state.lattice = march::Cursor{.plane = *plane, .opened = false};
   }
+  if (crystal_) {
+    // The time-domain and real-space statistics' parts, each bound to every plan of
+    // the start in turn, after the last start's request is forgotten: a plan that asks
+    // nothing of a part leaves it as it is. Then the account, which refuses nothing,
+    // so that a refused bind leaves the last start's account as it was.
+    state().crystal_unbind_statistics();
+    for (const auto* plan : plans_of(start)) {
+      if (plan == nullptr)
+        continue;
+      state().crystal_bind_time_domain(*plan);
+      state().crystal_bind_real_space(*plan);
+    }
+    bind_crystal_account(start);
+  }
+  // A resumed crystal run's account record, after the bind that would clear it and
+  // before the load whose launch continues it; the state refuses it on another route.
+  if (start.crystal_account)
+    state().crystal_account_restore(*start.crystal_account);
   // The load first: a history's rows are read from a loaded state. They are every one
   // checked before any is copied, so that a refused history leaves the rows as they
   // were and starts no run.
@@ -767,6 +875,7 @@ std::unique_ptr<Probe> Workspace::probe(std::vector<Complex> field,
 
 std::unique_ptr<Probe> Workspace::probe(const RunStart& start) {
   require_open();
+  refuse_crystal_run(start);
   // The low-storage replay's landings and table keys come from the run's records; an
   // Adams workspace's probe takes Runge-Kutta trials, which read none of them.
   if (kind() != MethodKind::adams)

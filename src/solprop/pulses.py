@@ -75,7 +75,10 @@ __all__ = [
     "SpatialPulse",
     "SpatialPulseSum",
     "TimeDataPulse",
+    "beam_is_moved",
     "load_spectrum",
+    "reaches_window_edge",
+    "rounding_share",
 ]
 
 logger = logging.getLogger(__name__)
@@ -820,14 +823,8 @@ class _Aligner:
         )
         cube = cube * shift[:, :, None, None]
         fluence = np.sum(np.abs(np.fft.ifft2(cube, axes=(0, 1))) ** 2, axis=(2, 3))
-        edge = _edge(space.x, space.radius_x)[None, :]
-        if not isinstance(space, LineGrid):
-            edge = edge | _edge(space.y, space.radius_y)[:, None]
         # A built beam has fluence: its Jones vector and its profile are nonzero.
-        peak = float(np.max(fluence))
-        if float(np.max(fluence[np.broadcast_to(edge, fluence.shape)])) > (
-            _EDGE_FLUENCE * peak
-        ):
+        if reaches_window_edge(fluence, space):
             msg = (
                 f"the beam, displaced by {self.displacement} m and tilted by "
                 f"{self.tilt} rad, reaches the window's edge: keep it inside the "
@@ -835,6 +832,130 @@ class _Aligner:
             )
             raise PulseError(msg)
         return cube.reshape(field.shape)
+
+
+def beam_is_moved(
+    beam: SpatialPulse,
+    grid: TimeGrid,
+    space: RadialGrid | FreeGrid,
+    medium: SpatialMedium,
+    at: float,
+) -> bool:
+    """Return whether a beam is displaced or tilted, after its launch's refusals.
+
+    The checks :class:`SpatialPulse` makes before it moves a beam on a Cartesian
+    grid (SEP 41, S6), for another launch that moves the same beam and must refuse
+    it exactly where :class:`SpatialPulse` would.
+
+    Parameters
+    ----------
+    beam : SpatialPulse
+        The beam.
+    grid : solprop.grid.TimeGrid
+        The time grid, whose band the tilt and the pulse-front delay are read on.
+    space : solprop.grid.RadialGrid or FreeGrid
+        The transverse grid.
+    medium : solprop.spatial.SpatialMedium
+        The launch medium, whose real index gives the wave number.
+    at : float
+        Where the medium is evaluated, m.
+
+    Returns
+    -------
+    bool
+        ``True`` for a displaced or tilted beam, ``False`` for one that is neither.
+
+    Raises
+    ------
+    PulseError
+        For a moved beam on a radial grid, a y displacement or tilt on a line grid,
+        a tilt reaching the grid's transverse band, or a pulse-front delay over half
+        the time window.
+
+    Examples
+    --------
+    >>> from solprop.grid import EnvelopeGrid, FreeGrid
+    >>> from solprop.pulses import GaussianPulse, SpatialPulse, beam_is_moved
+    >>> from solprop.spatial import SpatialMedium
+    >>> grid = EnvelopeGrid.from_limits(1e-3, 800e-9, (6e-7, 1.2e-6), 150e-15)
+    >>> pulse = GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-6)
+    >>> beam = SpatialPulse(pulse, 50e-6)
+    >>> space = FreeGrid(300e-6, 32, 300e-6, 32)
+    >>> beam_is_moved(beam, grid, space, SpatialMedium(), 0.0)
+    False
+    """
+    return _Aligner.of(beam, grid, space, medium, at) is not None
+
+
+def rounding_share(n_columns: int, n_omega: int) -> float:
+    """Return the share of a beam's norm that rounding may leave where it cannot go.
+
+    ``8 n_columns n_omega eps``: the transforms that formed a beam carry a few rounding
+    units of its norm per bin they sum, so a launch's content in columns that do not
+    propagate is refused only above this share of its norm, and zeroed below it.
+    :meth:`SpatialPulse.build` judges its nonpropagating columns against it, and a
+    crystal launch's default budget for content off its sample mask is the same
+    share.
+
+    Parameters
+    ----------
+    n_columns : int
+        The transverse columns (modes) the beam is formed on.
+    n_omega : int
+        The frequency bins.
+
+    Returns
+    -------
+    float
+        The share, dimensionless.
+
+    Examples
+    --------
+    >>> from solprop.pulses import rounding_share
+    >>> f"{rounding_share(64, 385):.3e}"
+    '4.377e-11'
+    """
+    return float(8 * n_columns * n_omega * np.finfo(float).eps)
+
+
+def reaches_window_edge(fluence: Float[np.ndarray, "n_y n_x"], space: FreeGrid) -> bool:
+    """Return whether a fluence map reaches the transverse window's edge.
+
+    :class:`SpatialPulse`'s test on a moved beam: the largest fluence at a node at or
+    beyond the window's half-width, in x and (except on a line grid) in y, exceeds
+    ``1e-6`` of the peak.
+
+    Parameters
+    ----------
+    fluence : numpy.ndarray
+        The fluence at the grid's nodes, shape ``(n_y, n_x)``, any unit.
+    space : solprop.grid.FreeGrid
+        The Cartesian or line grid.
+
+    Returns
+    -------
+    bool
+        ``True`` when the edge holds more than ``1e-6`` of the peak.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.grid import FreeGrid
+    >>> from solprop.pulses import reaches_window_edge
+    >>> space = FreeGrid(300e-6, 16, 300e-6, 16)
+    >>> centred = np.exp(-(space.x[None, :] ** 2 + space.y[:, None] ** 2) / 50e-6**2)
+    >>> reaches_window_edge(centred, space)
+    False
+    >>> reaches_window_edge(np.ones((16, 16)), space)
+    True
+    """
+    edge = _edge(space.x, space.radius_x)[None, :]
+    if not isinstance(space, LineGrid):
+        edge = edge | _edge(space.y, space.radius_y)[:, None]
+    peak = float(np.max(fluence))
+    return float(np.max(fluence[np.broadcast_to(edge, fluence.shape)])) > (
+        _EDGE_FLUENCE * peak
+    )
 
 
 def _edge(axis: Float[np.ndarray, " n"], radius: float) -> np.ndarray:
@@ -1249,7 +1370,7 @@ def _hard_masked(
     total = math.fsum(part[1] for part in parts)
     # The transforms that formed the beam carry a few rounding units of its norm
     # per bin they sum; content above that is physical.
-    budget = 8 * field.shape[0] * grid.n_omega * np.finfo(float).eps
+    budget = rounding_share(field.shape[0], grid.n_omega)
     if total > 0 and removed > budget * total:
         msg = (
             f"the beam puts {removed / total:.3e} of its field norm into columns "

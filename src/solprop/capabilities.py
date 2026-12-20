@@ -15,9 +15,11 @@
 - :func:`output` returns an :class:`OutputCapabilities`: a results file's basis, what
   each derived quantity is (:class:`Quantity`, :data:`QuantityKind`), which planes keep
   their field, which :data:`OPERATIONS` its readers admit or refuse, the readers that
-  refuse a spatial file (``refused_readers``), and whether it records a recipe and can
-  continue. Its refusals are read from the gates of :mod:`solprop.output.capability`
-  the readers raise from, so the statement and the refusal cannot drift.
+  refuse a spatial or crystal file (``refused_readers``), the only readers a crystal
+  file admits (``admitted_readers``), and whether it records a recipe and can
+  continue. Its refusals are read from the gates of
+  :mod:`solprop.output.capability` the readers raise from, so the statement and the
+  refusal cannot drift.
 
 The manual sections are "What a route and a species admit" in
 ``docs/guide/setup/recipes.md`` and "What a file can give" in
@@ -84,7 +86,13 @@ OPERATIONS: Final = (
     "compression",
 )
 """The operations a statement covers: the accessors whose admission depends on the
-basis, and compression, which needs orthogonal modal powers."""
+basis, and compression, which needs orthogonal modal powers.
+
+``energy``, ``peak_power`` and ``peak_intensity`` name statistics: a file admits one
+where its basis can record that statistic, even where the processing reader of the same
+name refuses the basis (a spatial or crystal file's ``energy`` is admitted while
+:func:`solprop.processing.time.energy` refuses it). Whether a reader reads the file is
+answered by ``refused_readers`` and, on a crystal file, ``admitted_readers``."""
 
 
 @dataclass(frozen=True)
@@ -93,8 +101,8 @@ class OutputCapabilities:
 
     Attributes
     ----------
-    basis : {'modal', 'general_modal', 'spatial'}
-        The file's basis.
+    basis : {'modal', 'general_modal', 'spatial', 'crystal'}
+        The file's basis; ``'crystal'`` for a crystal run (SEP 8 section 5.6).
     simulation_kind : str
         The kind of run, as its record names it.
     quantities : collections.abc.Mapping
@@ -104,6 +112,8 @@ class OutputCapabilities:
         Cartesian or line grid, sqrt(W/m) per y frequency on a planar one); the
         readers of its power, energy and spectral density (``get_power``,
         ``energy`` and ``get_spectral_density``) refuse it, in ``refused_readers``.
+        A crystal file has only ``field`` too: equal-flux branch amplitudes in V/m,
+        a coordinate quantity.
     field_planes : tuple of int
         The saved planes that keep their field.
     statistics_planes : tuple of int
@@ -111,12 +121,22 @@ class OutputCapabilities:
     refused : collections.abc.Mapping
         For each of :data:`OPERATIONS` the file's basis refuses, its refusal. A
         spatial file admits ``energy``: its statistic is the beam's physical energy.
+        A crystal file on a field grid admits ``energy``, ``peak_power`` and
+        ``peak_intensity``, its statistics of the laboratory fields (read with
+        :func:`~solprop.processing.crystal.crystal_statistic`), and refuses the rest;
+        on an envelope grid it admits ``energy`` only, the route refusing
+        :data:`~solprop.stats.catalogue.CRYSTAL_ENVELOPE_REFUSED` there.
     refused_readers : collections.abc.Mapping
         For each processing or plotting reader of
         :data:`~solprop.output.capability.COLUMN_READINGS` that refuses the file, its
         refusal: on a spatial file every one of them, which would read its columns as
         modes, and on a general modal file the per-channel ``energy`` and
-        ``peak_power``.
+        ``peak_power``. On a crystal file every one of them too; the table lists only
+        these column readers, and every other processing and plotting reader refuses
+        a crystal file as well, but for those of
+        :data:`~solprop.output.capability.CRYSTAL_READERS` (the readers of
+        :mod:`solprop.processing.crystal`, ``grid_of``, ``nearest_plane`` and
+        ``layout``).
     needs : collections.abc.Mapping
         For an operation a reader admits only with something the file does not hold,
         what it needs: a general modal file's reconstruction needs its guide and
@@ -125,6 +145,11 @@ class OutputCapabilities:
         Whether the file records the recipe it was built from.
     resumability : solprop.output.resumable.Resumability or None
         Whether it can continue, for a file given by its path.
+    admitted_readers : frozenset of str or None
+        On a crystal file, every processing and plotting reader it admits,
+        :data:`~solprop.output.capability.CRYSTAL_READERS`: every other one refuses
+        it, whether or not ``refused_readers`` lists it. ``None`` on every other
+        file, whose readers are those of ``refused_readers`` and the rest.
     """
 
     basis: BasisCapability
@@ -137,9 +162,15 @@ class OutputCapabilities:
     needs: dict[str, str]
     recipe: bool
     resumability: Resumability | None
+    admitted_readers: frozenset[str] | None = None
 
     def admits(self, operation: str) -> bool:
         """Return whether a reader admits an operation on this file.
+
+        Covers :data:`OPERATIONS` only, where ``energy``, ``peak_power`` and
+        ``peak_intensity`` are statistics, not readers. Whether a processing or
+        plotting reader reads the file is ``refused_readers`` and, on a crystal file,
+        ``admitted_readers``.
 
         Parameters
         ----------
@@ -150,7 +181,19 @@ class OutputCapabilities:
         -------
         bool
             False when it is refused.
+
+        Raises
+        ------
+        solprop.exceptions.DriverError
+            If `operation` is not one of :data:`OPERATIONS`.
         """
+        if operation not in OPERATIONS:
+            msg = (
+                f"admits covers the operations {list(OPERATIONS)}, not {operation!r}: "
+                "whether a reader reads the file is refused_readers, and on a crystal "
+                "file admitted_readers"
+            )
+            raise DriverError(msg)
         return operation not in self.refused
 
 
@@ -205,7 +248,9 @@ def _statement(handler: Output, resumable: Resumability | None) -> OutputCapabil
         refusal = (
             compression_refusal(basis)
             if name == "compression"
-            else refusal_for(basis, [name], withheld=withheld)
+            else refusal_for(
+                basis, [name], withheld=withheld, grid_kind=metadata.grid.kind
+            )
         )
         if refusal is not None:
             refused[name] = refusal
@@ -237,6 +282,7 @@ def _statement(handler: Output, resumable: Resumability | None) -> OutputCapabil
         needs,
         recipe,
         resumable,
+        capability.CRYSTAL_READERS if basis == "crystal" else None,
     )
 
 

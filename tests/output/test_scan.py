@@ -298,8 +298,8 @@ def test_scan_of_another_output_schema_is_refused_by_every_route(tmp_path, decla
     _declare_schema(path, 1, declared)
     refusal = (
         rf"{re.escape(str(path))}, scan point 1: this record declares output "
-        rf"schema_version {declared}, and this.*; output schema {declared} is solprop "
-        rf"0\.{declared}\.x's: read it with that release$"
+        rf"schema_version {declared}, and this.*; output schema {declared} was written "
+        rf"by solprop 0\.{declared}: read it with that release$"
     )
     with pytest.raises(OutputError, match=refusal):
         ScanOutput(path)
@@ -312,7 +312,7 @@ def test_scan_of_another_output_schema_is_refused_by_every_route(tmp_path, decla
         status = np.asarray(_dataset(file, "points/status").asstr()[...])
     assert status.tolist() == ["done", "failed", "todo"]
     # The point of this release's schema is still read alone.
-    assert cast(Mapping, read_point(path, 0)["metadata"])["schema_version"] == 3
+    assert cast(Mapping, read_point(path, 0)["metadata"])["schema_version"] == 4
 
 
 def test_scan_of_this_output_schema_reads_as_before(tmp_path):

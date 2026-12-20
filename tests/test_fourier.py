@@ -4,6 +4,7 @@
 
 import subprocess
 import sys
+import tracemalloc
 
 import numpy as np
 import pytest
@@ -149,6 +150,35 @@ def test_the_origin_shift_commutes_with_a_delay_and_a_taylor_phase(kind):
     # Two orderings of the same three exact-magnitude factors; only the complex
     # multiplications round, and there are three of them per bin.
     assert_allclose(shifted_then_phased, phased_then_shifted, rtol=8 * EPS, atol=0.0)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_spectrum_to_internal_promotes_single_precision(kind):
+    # A complex64 spectrum comes back complex128, the product of the float64 signs
+    # and its conjugate, as it always has; the input is left alone and not shared.
+    spectrum = make_spectrum(kind, 16, seed=5).astype(np.complex64)
+    before = spectrum.copy()
+    stored = fourier.spectrum_to_internal(spectrum, kind=kind)
+    signs = np.where(np.arange(spectrum.size) % 2 == 0, 1.0, -1.0)
+    expected = signs * np.conj(spectrum)
+    assert stored.dtype == np.complex128
+    assert stored.tobytes() == expected.tobytes()
+    assert spectrum.tobytes() == before.tobytes()
+    assert not np.shares_memory(stored, spectrum)
+
+
+def test_spectrum_to_internal_makes_one_array_the_size_of_the_spectrum():
+    # The product is formed in the conjugate's own array. Beside it the signs are
+    # held, float64, half the complex spectrum: 1.5 times the spectrum, where a second
+    # array would make 2.5. 1.75 times leaves room for small objects.
+    spectrum = make_spectrum("envelope", 2**18, seed=6)
+    tracemalloc.start()
+    try:
+        stored = fourier.spectrum_to_internal(spectrum, kind="envelope")
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert stored.nbytes <= peak < 1.75 * spectrum.nbytes
 
 
 @pytest.mark.parametrize(("kind", "n_omega"), [("field", 2), ("envelope", 7)])
