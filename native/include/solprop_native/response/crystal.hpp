@@ -117,13 +117,14 @@ CrystalBins crystal_live_bins(const std::vector<unsigned char>& admitted,
                               std::size_t n_omega);
 
 /** How the host runs the node pass, the in-stage absorbers' term and the mask's sums
-    (`CrystalSource`): `automatic` takes per-thread node blocks (`fused`) where every
-    thread's block together fits in the problem's node chunk, and the chunked pass
-    (`chunked`) otherwise. The rest is for tests: `block` forces the nodes a block (0:
-    the rule's, `crystal_node_blocks`), `l2_bytes` the cache the rule fits a block to
-    (0: `core_l2_bytes`), and `threads` the blocks' width (0: the CPU execution
-    record's, the response class at the pass's samples). A device build always runs
-    the chunked pass and reads none of it. */
+    (`CrystalSource`). The default, `automatic` with nothing forced, takes the node
+    blocks the lowering gave the problem (`Problem::Crystal::host_block`,
+    `host_buffers`; the chunked pass where they are 0) and decides nothing. The rest
+    is for tests, and decides by the rule (`crystal_node_blocks`): `chunked` and
+    `fused` force the pass, `block` the nodes a block (0: the rule's), `l2_bytes` the
+    cache the rule fits a block to (0: `core_l2_bytes`), and `threads` the blocks'
+    width (0: the process's kernel width). A device build always runs the chunked
+    pass and reads none of it. */
 struct CrystalHostPass {
   enum class Mode : std::uint8_t { automatic, chunked, fused };
   Mode mode{Mode::automatic};
@@ -182,21 +183,17 @@ crystal_node_bytes(const std::size_t n_to) noexcept {
                                                     std::size_t chunk, int threads,
                                                     std::size_t l2_bytes);
 
-/** The width the host's node blocks run at for a problem of `nodes` nodes, `n_omega`
-    bins and `n_to` fine samples under `execution`: the kernel pool's response class at
-    the whole pass's samples, `3 nodes n_to` on rows of `n_to`, as the source's pool
-    would give it after the source's other instances. */
-[[nodiscard]] int crystal_block_threads(const CpuExecution& execution,
-                                        std::size_t nodes, std::size_t n_omega,
-                                        std::size_t n_to);
-
-/** The nodes the host's crystal pass holds node buffers for: every thread's block,
-    `buffers * block`, where `crystal_node_blocks` at `crystal_block_threads` and
-    `core_l2_bytes` fuses, otherwise `chunk`; `chunk` on a device build. The driver's
-    memory check counts these (solprop_native's `crystal_host_nodes`). */
-[[nodiscard]] std::size_t crystal_host_nodes(const CpuExecution& execution,
-                                             std::size_t nodes, std::size_t n_omega,
-                                             std::size_t n_to, std::size_t chunk);
+/** The host's node blocks for a problem of `nodes` nodes, `n_to` fine samples and a
+    node chunk `chunk`, as solprop_native's lowering decides them once
+    (`Problem::Crystal::host_block`, `host_buffers`) and the driver's memory check
+    counts them: `crystal_node_blocks` at the process's kernel width
+    (`thread_policy().kernels`, the widest a kernel instance takes) and
+    `core_l2_bytes`. Neither reads a workspace's CPU execution record, so a record
+    given to a backend, refined in its stage 2 or refreshed between the check and the
+    build moves only the pass's speed, never what it holds. All zero, the chunked
+    pass, on a device build. */
+[[nodiscard]] CrystalNodeBlocks crystal_host_blocks(std::size_t nodes, std::size_t n_to,
+                                                    std::size_t chunk);
 
 /** The three-component scratch: component `k`'s volume `(n_omega, n_y, n_x)`, x
     fastest, starts at `k * stride`. */
@@ -810,7 +807,7 @@ private:
 #if !defined(KOKKOS_ENABLE_CUDA) && !defined(KOKKOS_ENABLE_HIP)
   struct HostBlocks;
   std::unique_ptr<HostBlocks> blocks_;
-  void choose_blocks(const CrystalHostPass& pass, const CpuExecution& execution);
+  void choose_blocks(const CrystalHostPass& pass, const Problem::Crystal& lowered);
   void plan_blocks();
   // The node pass, the absorbers' timed term or the mask's sums over the blocks.
   enum class BlockWork : std::uint8_t { evaluate, absorber, mask };

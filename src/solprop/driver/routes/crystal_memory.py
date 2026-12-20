@@ -114,18 +114,24 @@ def _construction_memory(
 def _native_host_nodes(n_columns: int, grid: TimeGrid, chunk: int) -> int:
     """Return the nodes native's host pass holds node buffers for, at most `chunk`.
 
-    Native's own rule (``solprop_native``'s ``crystal_host_nodes``): every thread's
-    node block where the pass takes per-thread blocks on this machine, otherwise the
-    chunk. The chunk, the most the pass can hold, where the native package does not
-    load, so that the check never counts fewer nodes than the pass holds.
+    Native's own decision (``solprop_native``'s ``crystal_host_nodes``), the one its
+    lowering gives the problem and its pass takes as given: every thread's node block
+    where the pass takes per-thread blocks in this process, otherwise the chunk. It
+    reads the extents, this process's kernel width and this core's cache, never a
+    workspace's execution record, so it is what the backend built in this process
+    holds; a scan worker constructs its own simulation, and is checked at its own
+    width. The chunk, the most the pass can hold, where the native package does not
+    load or is a build without the decision (a stale extension), so that the check
+    never counts fewer nodes than the pass holds.
     """
     try:
         from solprop_native._device import (  # noqa: PLC0415  # pyright: ignore[reportMissingImports]
             crystal_host_nodes,
         )
-    except ImportError:
+
+        return int(crystal_host_nodes(n_columns, grid.n_to, chunk))
+    except (ImportError, AttributeError):
         return chunk
-    return int(crystal_host_nodes(n_columns, grid.n_omega, grid.n_to, chunk))
 
 
 def _node_chunk(

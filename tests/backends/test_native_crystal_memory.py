@@ -28,6 +28,7 @@ import pytest
 
 from backends import crystal_rows, crystal_statistics_rows
 from backends.crystal_cases import (
+    GRID,
     KINDS,
     CrystalVariant,
     make_crystal_problem,
@@ -53,6 +54,7 @@ from solprop.translate.run_request import RunRequest
 solprop_native = pytest.importorskip("solprop_native")
 
 from solprop_native import (  # noqa: E402  # pyright: ignore[reportMissingImports]
+    EXECUTION,
     _core,  # pyright: ignore[reportMissingImports, reportMissingModuleSource]
     backend,
 )
@@ -670,7 +672,7 @@ def test_native_s_bound_is_under_what_a_native_run_holds(  # noqa: PLR0915 - eac
     # chose, and monitor rows for the chunk.
     chunk = built[-1].node_chunk  # pyright: ignore[reportAttributeAccessIssue]
     assert {
-        f"node buffers ({_held_nodes(node_blocks[0], chunk)})",
+        f"node buffers ({_held_nodes(node_blocks[-1], chunk)})",
         f"node monitor rows ({chunk} nodes)",
     } <= set(run)
     if integrator is not None:
@@ -697,6 +699,41 @@ def test_native_s_bound_is_under_what_a_native_run_holds(  # noqa: PLR0915 - eac
         # The store's block holds every kept plane from the first: the bound and the
         # planes a plain MemoryOutput is counted with are held too.
         assert kept.with_output <= held, (kept.with_output, held)
+
+
+@pytest.mark.parametrize("chunk", [16, None], ids=["chunk-16", "automatic"])
+def test_the_check_s_nodes_are_the_built_pass_s_under_another_execution_record(chunk):
+    # The driver's check counts native's node blocks without a workspace's CPU
+    # execution record; a backend built with a record of other widths (one medium
+    # thread, every response class below its full width: a narrower response
+    # instance) holds the same blocks, the lowering's, whatever its instance's width.
+    problem, request = make_crystal_problem("cartesian")
+    narrow = dataclasses.replace(
+        EXECUTION,
+        medium_threads=1,
+        response_full=2**62,
+        response_full_samples=2**62,
+        response_full_columns=2**62,
+        stable_kernel_team=False,
+    )
+    options = None if chunk is None else ExecutionOptions(node_chunk=chunk)
+    native = backend.NativeBackend(
+        problem, request, cpu_execution=narrow, options=options
+    )
+    try:
+        diagnostics = native._diagnostics()  # pyright: ignore[reportPrivateUsage]
+        used = native._node_chunk  # pyright: ignore[reportPrivateUsage]
+    finally:
+        native.close()
+    assert diagnostics["cpu_execution"]["medium_threads"] == 1
+    n_nodes = problem.transform.n_nodes
+    assert problem.grids.n_to == GRID.n_to
+    counted = memory_route._native_host_nodes(  # pyright: ignore[reportPrivateUsage]
+        n_nodes, GRID, used
+    )
+    assert _held_nodes(diagnostics["crystal_node_blocks"], used) == (
+        "1 node" if counted == 1 else f"{counted} nodes"
+    )
 
 
 def _held_nodes(blocks: dict[str, int], chunk: int) -> str:

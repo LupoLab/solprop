@@ -8,7 +8,8 @@ Native's ``CrystalSource`` takes per-thread node blocks or the chunked pass by a
 that reads the machine's threads and cache (``crystal_node_blocks``). A test that
 needs one form whatever the machine forces it here, through the private test hook
 ``_testing.set_crystal_host_pass``. The hook mirrors ``CrystalHostPass``: a mode, a
-block, a cache and a width, each 0 for the rule's.
+block, a cache and a width, each 0 for the rule's. The default, ``"automatic"`` with
+no forced value, takes the blocks the lowering gave the problem.
 """
 
 from collections.abc import Iterator
@@ -24,7 +25,7 @@ def host_pass(
     l2_bytes: int = 0,
     threads: int = 0,
 ) -> Iterator[None]:
-    """Build native workspaces inside the block with this host pass, then the rule's.
+    """Build native workspaces in the block with this host pass, then the one before.
 
     Parameters
     ----------
@@ -43,8 +44,11 @@ def host_pass(
         _testing,
     )
 
+    before = _testing.crystal_host_pass()
     _testing.set_crystal_host_pass(mode, block, l2_bytes, threads)
     try:
         yield
     finally:
-        _testing.set_crystal_host_pass("automatic")
+        _testing.set_crystal_host_pass(
+            before["mode"], before["block"], before["l2_bytes"], before["threads"]
+        )

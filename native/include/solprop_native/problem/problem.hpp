@@ -441,7 +441,13 @@ struct Problem {
       wave exactly 1); `inverse_mu0`,
       `1 / mu0` in m/H, and `impedance`, `Z0 = 1 / (eps0 c)` in ohm, each as solprop
       forms it (`EPS0 C^2` and `1 / (EPS0 C)`): native holds neither constant of its
-      own. Disabled, every field is empty or zero. */
+      own. Disabled, every field is empty or zero.
+
+      The host's node blocks, as solprop_native's lowering decides them once
+      (`crystal_host_blocks`, crystal.hpp), so that the driver's memory check and the
+      pass hold the same buffers: `host_block` nodes a block and `host_buffers` blocks
+      held at once, or both 0 for the chunked pass. A CPU build's pass takes exactly
+      these and never decides again; a device build reads neither. */
   struct Crystal {
     bool enabled{};
     double epsilon0{};
@@ -463,6 +469,8 @@ struct Problem {
     std::vector<Complex> on_axis;
     double inverse_mu0{};
     double impedance{};
+    std::size_t host_block{};
+    std::size_t host_buffers{};
     Shapes shapes;
   };
 
@@ -800,7 +808,9 @@ struct Problem {
       fields::value("beta1", &G::beta1),
       fields::array("on_axis", &G::on_axis, E::of("n_modes")),
       fields::value("inverse_mu0", &G::inverse_mu0),
-      fields::value("impedance", &G::impedance));
+      fields::value("impedance", &G::impedance),
+      fields::value("host_block", &G::host_block),
+      fields::value("host_buffers", &G::host_buffers));
 }
 
 /** Whether `problem` runs on a compact CPU team (`CpuExecution::compact_threads`): one

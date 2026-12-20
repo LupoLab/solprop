@@ -41,6 +41,14 @@
 
 namespace {
 
+// The node blocks are the host's: a device build runs the chunked pass and reports
+// none, so their tests are skipped there.
+#if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
+#define SKIP_ON_DEVICE() GTEST_SKIP() << "a device build runs the chunked pass"
+#else
+#define SKIP_ON_DEVICE() static_cast<void>(0)
+#endif
+
 namespace native = solprop_native;
 using native::Complex;
 using native::test::gamma;
@@ -2531,6 +2539,7 @@ TEST(CrystalBlocks, TheRuleFillsHalfTheCacheWithinItsClamps) {
 // smaller than every thread's cache block shrinks the block; the test hooks force a
 // mode, a block, a cache and a width.
 TEST(CrystalBlocks, TheSourceTakesTheRulesChoice) {
+  SKIP_ON_DEVICE();
   const Shape shape{.n_x = 9, .n_y = 12, .n_t = 16, .n_to = 32, .chunk = 7};
   const auto problem = crystal_problem(shape, Tensor{}, 0.0);
   const native::CrystalSource small(problem, {.threads = 8});
@@ -2564,17 +2573,60 @@ TEST(CrystalBlocks, TheSourceTakesTheRulesChoice) {
 }
 
 // The driver's count is the rule's at the source's own width and this core's cache.
-TEST(CrystalBlocks, TheHostNodesAreTheSourcesBlocks) {
+TEST(CrystalBlocks, TheSourceTakesTheLoweredBlocks) {
+  SKIP_ON_DEVICE();
   for (const std::size_t chunk :
        {std::size_t{1}, std::size_t{7}, std::size_t{40}, std::size_t{108}}) {
     const Shape shape{.n_x = 9, .n_y = 12, .n_t = 16, .n_to = 32, .chunk = chunk};
-    const auto problem = crystal_problem(shape, Tensor{}, 0.0);
+    auto problem = crystal_problem(shape, Tensor{}, 0.0);
+    const auto decided = native::crystal_host_blocks(108, 32, chunk);
+    problem.crystal.host_block = decided.block;
+    problem.crystal.host_buffers = decided.buffers;
     const native::CrystalSource source(problem);
     const auto blocks = source.node_blocks();
-    const auto held = native::crystal_host_nodes(problem.cpu_execution, 108,
-                                                 problem.dims.n_omega, 32, chunk);
-    EXPECT_EQ(held, blocks.fused ? blocks.buffers * blocks.block : chunk) << chunk;
-    EXPECT_LE(held, chunk);
+    EXPECT_EQ(blocks.fused, decided.fused) << chunk;
+    EXPECT_EQ(blocks.block, decided.block) << chunk;
+    EXPECT_EQ(blocks.buffers, decided.buffers) << chunk;
+    EXPECT_LE(blocks.buffers * blocks.block, chunk);
+  }
+  // Exactly the lowered blocks, whatever the rule would choose here: 3 buffers of
+  // 2 nodes, held on whatever width the response instance has.
+  const Shape shape{.n_x = 9, .n_y = 12, .n_t = 16, .n_to = 32, .chunk = 7};
+  auto problem = crystal_problem(shape, Tensor{}, 0.0);
+  problem.crystal.host_block = 2;
+  problem.crystal.host_buffers = 3;
+  const native::CrystalSource given(problem);
+  EXPECT_TRUE(given.node_blocks().fused);
+  EXPECT_EQ(given.node_blocks().block, 2U);
+  EXPECT_EQ(given.node_blocks().buffers, 3U);
+  // Without lowered blocks, the chunked pass.
+  problem.crystal.host_block = 0;
+  problem.crystal.host_buffers = 0;
+  EXPECT_FALSE(native::CrystalSource(problem).node_blocks().fused);
+}
+
+// Lowered blocks that are half given, or exceed the nodes, the blocks or the chunk,
+// are refused by name.
+TEST(CrystalBlocks, LoweredBlocksOutsideTheChunkAreRefused) {
+  const Shape shape{.n_x = 9, .n_y = 12, .n_t = 16, .n_to = 32, .chunk = 7};
+  for (const auto& [block, buffers] : std::vector<std::pair<std::size_t, std::size_t>>{
+           {2, 0}, {0, 2}, {109, 1}, {2, 4}, {54, 3}}) {
+    auto problem = crystal_problem(shape, Tensor{}, 0.0);
+    if (block == 54)
+      problem.dims.node_chunk = 108;
+    problem.crystal.host_block = block;
+    problem.crystal.host_buffers = buffers;
+    EXPECT_THROW(
+        {
+          try {
+            const native::CrystalSource source(problem);
+          } catch (const std::exception& error) {
+            EXPECT_NE(std::string(error.what()).find("host_block"), std::string::npos);
+            throw;
+          }
+        },
+        std::exception)
+        << block << " " << buffers;
   }
 }
 
@@ -2631,6 +2683,7 @@ std::vector<BlockCase> block_cases() {
 // pair, 32 eps per level of n_to, its field's error grown at most threefold through the
 // cubic and the forward transform's added, twice.
 TEST(CrystalBlocks, TheNodePassInBlocksIsTheChunkedPass) {
+  SKIP_ON_DEVICE();
   for (auto& [name, problem, pass] : block_cases()) {
     SCOPED_TRACE(name);
     const auto lab =
@@ -2667,6 +2720,7 @@ TEST(CrystalBlocks, TheNodePassInBlocksIsTheChunkedPass) {
 // ChunkTerm's, each side's temporal pair, 32 eps per level of n_to, twice; the split,
 // which keeps its own chunked rows under node blocks, split_bound.
 TEST(CrystalBlocks, TheAbsorberTermAndTheSplitInBlocksAreTheChunkedOnes) {
+  SKIP_ON_DEVICE();
   for (auto& [name, base, pass] : block_cases()) {
     SCOPED_TRACE(name);
     const auto nodes = base.dims.n_nodes;
@@ -2728,6 +2782,7 @@ TEST(CrystalBlocks, TheAbsorberTermAndTheSplitInBlocksAreTheChunkedOnes) {
 // third pass runs every block (without the reset it would run none, and leave the
 // synthesised scratch). Each pass's bound is its own test's.
 TEST(CrystalBlocks, PassesInTurnOnTheSameBlocksAreTheChunkedOnes) {
+  SKIP_ON_DEVICE();
   auto cases = block_cases();
   auto& [name, base, pass] = cases.front();
   const auto nodes = base.dims.n_nodes;
@@ -2777,6 +2832,7 @@ TEST(CrystalBlocks, PassesInTurnOnTheSameBlocksAreTheChunkedOnes) {
 // and launch their own kernels: one unmeasured round first, as
 // AnEvaluationAllocatesNothing.
 TEST(CrystalBlocks, ABlockPassAllocatesNothing) {
+  SKIP_ON_DEVICE();
   const Shape shape{.n_x = 9, .n_y = 12, .n_t = 16, .n_to = 32, .chunk = 7};
   std::vector<double> node_rate(shape.n_x * shape.n_y, 0.0);
   node_rate[17] = 2.0;

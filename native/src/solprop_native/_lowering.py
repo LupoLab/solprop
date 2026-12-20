@@ -62,7 +62,12 @@ from solprop.transverse_monitor import TransverseEdge
 import solprop_native as _package
 
 from . import _core
-from ._device import _low_storage_flows, _on_device, native_node_chunk
+from ._device import (
+    _low_storage_flows,
+    _on_device,
+    crystal_host_blocks,
+    native_node_chunk,
+)
 from ._execution import ExecutionRecord
 from ._statistics import ADMITTED_CRYSTAL_STATISTICS
 
@@ -334,6 +339,9 @@ class _LowerPlan:
     is the workspace's CPU record (the process's when absent) and `fft_planning` its
     FFT planning record (none on a device); `device` says the state is a device's, and
     `setup` holds the workspace's set-once data by part (`NativeBackend._setup`).
+    `crystal_blocks` are the crystal pass's host node blocks
+    (:func:`~solprop_native._device.crystal_host_blocks`'s record), decided where
+    absent; a backend decides them once and carries them through a stage-2 rebuild.
     """
 
     terms: StageTerms
@@ -347,6 +355,7 @@ class _LowerPlan:
     fft_planning: Mapping[str, object] | None = None
     device: bool = False
     setup: Mapping[str, object] | None = None
+    crystal_blocks: Mapping[str, int] | None = None
 
 
 def _lower(
@@ -491,6 +500,17 @@ def _lower(
     _lower_profile(native, problem)
     _lower_flux(native, problem, request.observation.stats)
     _lower_crystal(problem, native)
+    if crystal and not plan.device:
+        # The host's node blocks, decided once from the extents and the process
+        # (never the workspace's record), so that the driver's memory check counts
+        # what the pass holds; the pass takes them as given.
+        blocks = plan.crystal_blocks
+        if blocks is None:
+            blocks = crystal_host_blocks(
+                problem.transform.n_nodes, problem.grids.n_to, node_chunk
+            )
+        native.crystal.host_block = blocks["block"] if blocks["fused"] else 0
+        native.crystal.host_buffers = blocks["buffers"] if blocks["fused"] else 0
     if plan.setup is not None:
         # The set-once data, each part read through its record's table (SEP 52).
         held: Any = native

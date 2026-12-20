@@ -770,6 +770,20 @@ void bind_testing(nb::module_& testing) {
             {.mode = chosen, .block = block, .l2_bytes = l2_bytes, .threads = threads});
       },
       "mode"_a, "block"_a = 0, "l2_bytes"_a = 0, "threads"_a = 0);
+  // The host pass in force, as `set_crystal_host_pass` takes it, so that a test can
+  // restore it.
+  testing.def("crystal_host_pass", [] {
+    const auto pass = native::crystal_host_pass();
+    using Mode = native::CrystalHostPass::Mode;
+    nb::dict out;
+    out["mode"] = pass.mode == Mode::chunked ? "chunked"
+                  : pass.mode == Mode::fused ? "fused"
+                                             : "automatic";
+    out["block"] = pass.block;
+    out["l2_bytes"] = pass.l2_bytes;
+    out["threads"] = pass.threads;
+    return out;
+  });
   // solprop SEP 45 phase 1: the boundary watch's predictions, for solprop's tests to
   // hold against its monitor on drawn readings.
   testing.def(

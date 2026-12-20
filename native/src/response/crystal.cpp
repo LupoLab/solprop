@@ -391,37 +391,19 @@ CrystalNodeBlocks crystal_node_blocks(const std::size_t nodes, const std::size_t
           .buffers = buffers};
 }
 
-int crystal_block_threads(const CpuExecution& execution, const std::size_t nodes,
-                          const std::size_t n_omega, const std::size_t n_to) {
-  const ThreadPolicy policy = thread_policy();
-  int width =
-      operation_threads(policy, execution, CpuPool::kernels, CpuOperation::response,
-                        crystal_components * nodes * n_to, n_to);
-  // `CpuExecutionPool::get`'s stable team: a medium width takes the pool's full one
-  // once the pool holds it. Of the source's earlier instances only the stage's can be
-  // full where this is not: the others are response-class batches of no more rows on
-  // no longer ones, whose widths do not exceed this one's.
-  if (execution.stable_kernel_team && width > 1 && width < policy.kernels &&
-      operation_threads(policy, execution, CpuPool::kernels, CpuOperation::stage,
-                        crystal_components * nodes * n_omega) == policy.kernels)
-    width = policy.kernels;
-  return width;
-}
-
-std::size_t crystal_host_nodes(const CpuExecution& execution, const std::size_t nodes,
-                               const std::size_t n_omega, const std::size_t n_to,
-                               const std::size_t chunk) {
+CrystalNodeBlocks crystal_host_blocks(const std::size_t nodes, const std::size_t n_to,
+                                      const std::size_t chunk) {
 #if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
-  static_cast<void>(execution);
   static_cast<void>(nodes);
-  static_cast<void>(n_omega);
   static_cast<void>(n_to);
-  return chunk;
+  static_cast<void>(chunk);
+  return {};
 #else
-  const auto blocks = crystal_node_blocks(
-      nodes, n_to, chunk, crystal_block_threads(execution, nodes, n_omega, n_to),
-      core_l2_bytes());
-  return blocks.fused ? blocks.buffers * blocks.block : chunk;
+  auto blocks =
+      crystal_node_blocks(nodes, n_to, chunk, thread_policy().kernels, core_l2_bytes());
+  if (!blocks.fused)
+    return {};
+  return blocks;
 #endif
 }
 
@@ -502,6 +484,20 @@ void require_crystal_source(const Problem& problem) {
   if (problem.dims.node_chunk == 0 || problem.dims.node_chunk > nodes)
     refuse("the crystal source's node_chunk must lie in [1, ", nodes, "], got ",
            problem.dims.node_chunk);
+  // The lowered node blocks: none, or blocks of at most every node, as many held as
+  // there are blocks at most, together within the chunk.
+  const auto block = crystal.host_block;
+  const auto buffers = crystal.host_buffers;
+  if ((block == 0) != (buffers == 0) ||
+      (block != 0 && (block > nodes || buffers > (nodes + block - 1) / block ||
+                      block * buffers > problem.dims.node_chunk)))
+    refuse("the crystal source's host_block and host_buffers must both be 0, or a "
+           "block of at most n_nodes = ",
+           nodes,
+           " nodes and at most as many buffers as blocks, together at most "
+           "node_chunk = ",
+           problem.dims.node_chunk, ", got host_block = ", block,
+           " and host_buffers = ", buffers);
   const auto n_t = problem.dims.n_t;
   const auto n_to = problem.dims.n_to;
   const auto n_omega = problem.dims.n_omega;
@@ -734,7 +730,7 @@ CrystalSource::CrystalSource(const Problem& problem, const CrystalHostPass pass)
     upload(kernels_, split_rate_, problem.absorber.coarse);
   }
 #if !defined(KOKKOS_ENABLE_CUDA) && !defined(KOKKOS_ENABLE_HIP)
-  choose_blocks(pass, problem.cpu_execution);
+  choose_blocks(pass, problem.crystal);
 #else
   static_cast<void>(pass);
 #endif
@@ -751,40 +747,46 @@ CrystalSource::CrystalSource(const Problem& problem, const CrystalHostPass pass)
 CrystalSource::~CrystalSource() { kernels_.fence(); }
 
 #if !defined(KOKKOS_ENABLE_CUDA) && !defined(KOKKOS_ENABLE_HIP)
-// The host's pass (`CrystalHostPass`, `crystal_node_blocks`) and, under node blocks,
-// their buffers. The rule reads the width the response class's instance at the whole
-// pass's samples would take (`crystal_block_threads`, as `crystal_host_nodes` does for
-// the driver), and only node blocks then ask the pool for it, after every other
-// instance, so that the chunked pass leaves the pool as it was.
+// The host's pass and, under node blocks, their buffers. By default the lowered
+// blocks (`Problem::Crystal::host_block`, `host_buffers`, `crystal_host_blocks`), never
+// decided again here, so that the driver's memory check counts what the pass holds;
+// a test hook (`CrystalHostPass`) other than the default decides by the rule instead.
+// The blocks run on the response class's instance at the whole pass's samples, asked
+// for after every other instance and only for node blocks: an instance narrower than
+// the buffers leaves the shared counter to spread the blocks over fewer threads, a
+// wider one idles its surplus.
 void CrystalSource::choose_blocks(const CrystalHostPass& pass,
-                                  const CpuExecution& execution) {
-  if (pass.mode == CrystalHostPass::Mode::chunked)
+                                  const Problem::Crystal& lowered) {
+  using Mode = CrystalHostPass::Mode;
+  if (pass.mode == Mode::chunked)
     return;
-  const int threads = pass.threads > 0
-                          ? pass.threads
-                          : crystal_block_threads(execution, nodes_, n_omega_, n_to_);
-  auto blocks =
-      crystal_node_blocks(nodes_, n_to_, chunk_, threads,
-                          pass.l2_bytes != 0 ? pass.l2_bytes : core_l2_bytes());
-  if (pass.block != 0) {
-    blocks.block = std::min(pass.block, nodes_);
-    blocks.buffers = std::min(static_cast<std::size_t>(threads),
-                              (nodes_ + blocks.block - 1) / blocks.block);
-    blocks.fused = blocks.buffers * blocks.block <= chunk_;
+  const bool hooked = pass.mode != Mode::automatic || pass.block != 0 ||
+                      pass.l2_bytes != 0 || pass.threads != 0;
+  CrystalNodeBlocks blocks{};
+  if (!hooked) {
+    if (lowered.host_block == 0)
+      return;
+    blocks = {
+        .fused = true, .block = lowered.host_block, .buffers = lowered.host_buffers};
+  } else {
+    const int threads = pass.threads > 0 ? pass.threads : thread_policy().kernels;
+    blocks = crystal_node_blocks(nodes_, n_to_, chunk_, threads,
+                                 pass.l2_bytes != 0 ? pass.l2_bytes : core_l2_bytes());
+    if (pass.block != 0) {
+      blocks.block = std::min(pass.block, nodes_);
+      blocks.buffers = std::min(static_cast<std::size_t>(threads),
+                                (nodes_ + blocks.block - 1) / blocks.block);
+      blocks.fused = blocks.buffers * blocks.block <= chunk_;
+    }
+    if (pass.mode == Mode::fused)
+      blocks.fused = true;
+    if (!blocks.fused)
+      return;
   }
-  if (pass.mode == CrystalHostPass::Mode::fused)
-    blocks.fused = true;
-  if (!blocks.fused)
-    return;
-  ExecutionSpace space = execution_instance(threads);
-  if (pass.threads == 0) {
-    space = kernel_pool_.get(CpuOperation::response,
-                             crystal_components * nodes_ * n_to_, n_to_);
-    // `crystal_block_threads` reads the pool's choice; were they ever to differ, the
-    // blocks keep the width the rule was given.
-    if (space.concurrency() != threads)
-      space = execution_instance(threads);
-  }
+  const ExecutionSpace space =
+      pass.threads > 0 ? execution_instance(pass.threads)
+                       : kernel_pool_.get(CpuOperation::response,
+                                          crystal_components * nodes_ * n_to_, n_to_);
   blocks_info_ = blocks;
   blocks_ = std::make_unique<HostBlocks>();
   auto& held = *blocks_;

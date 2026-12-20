@@ -630,21 +630,27 @@ NB_MODULE(_core, module_) {
 #endif
       },
       nb::sig("def available_device_memory() -> int | None"));
-  // The nodes the host's crystal pass holds node buffers for under `execution`
-  // (`crystal_host_nodes`, crystal.hpp): the driver's memory check counts them.
+  // The host's crystal node blocks for a problem's extents (`crystal_host_blocks`,
+  // crystal.hpp): what solprop_native's lowering gives the problem and the driver's
+  // memory check counts; all zero for the chunked pass.
   module_.def(
-      "crystal_host_nodes",
-      [](const std::size_t n_nodes, const std::size_t n_omega, const std::size_t n_to,
-         const std::size_t node_chunk, const nb::dict& cpu_execution) {
-        if (n_nodes == 0 || n_omega == 0 || n_to == 0 || node_chunk == 0 ||
-            node_chunk > n_nodes)
+      "crystal_host_blocks",
+      [](const std::size_t n_nodes, const std::size_t n_to,
+         const std::size_t node_chunk) {
+        if (n_nodes == 0 || n_to == 0 || node_chunk == 0 || node_chunk > n_nodes)
           throw std::invalid_argument(
-              "crystal_host_nodes needs positive counts and a node_chunk of at most "
+              "crystal_host_blocks needs positive counts and a node_chunk of at most "
               "n_nodes");
-        return native::crystal_host_nodes(cpu_execution_record(cpu_execution), n_nodes,
-                                          n_omega, n_to, node_chunk);
+        const auto blocks = native::crystal_host_blocks(n_nodes, n_to, node_chunk);
+        nb::dict out;
+        out["fused"] = blocks.fused;
+        out["block"] = blocks.block;
+        out["buffers"] = blocks.buffers;
+        return out;
       },
-      "n_nodes"_a, "n_omega"_a, "n_to"_a, "node_chunk"_a, "cpu_execution"_a);
+      "n_nodes"_a, "n_to"_a, "node_chunk"_a,
+      nb::sig("def crystal_host_blocks(n_nodes: int, n_to: int, node_chunk: int) -> "
+              "dict[str, int]"));
   // solprop issue #595: a captured plan's execution alone, against estimate's.
   module_.def(
       "time_fft_plan",

@@ -449,7 +449,11 @@ def construction_memory(
         `node_chunk`, where it runs per-thread node blocks rather than the chunk
         (``solprop_native``'s ``crystal_host_nodes`` says how many on this machine);
         ``None``, the default, counts the buffers at `node_chunk`. Native on a host
-        build alone: refused for ``numpy_ref`` and on a device build.
+        build alone: refused for ``numpy_ref`` and on a device build. The row counts
+        the blocks' rows unpadded: the ledger's ``crystal_node_buffers`` adds each
+        thread's padding to 64 bytes (under 64 B a buffer), the mask's two sums a
+        block (16 B a block) and an 8-byte block counter, which this lower bound
+        leaves out.
 
     Returns
     -------

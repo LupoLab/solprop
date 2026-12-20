@@ -34,6 +34,14 @@
 
 namespace {
 
+// The node blocks are the host's: a device build runs the chunked pass and reports
+// none, so their tests are skipped there.
+#if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
+#define SKIP_ON_DEVICE() GTEST_SKIP() << "a device build runs the chunked pass"
+#else
+#define SKIP_ON_DEVICE() static_cast<void>(0)
+#endif
+
 namespace native = solprop_native;
 using native::Complex;
 using native::test::gamma;
@@ -595,6 +603,7 @@ TEST(CrystalMask, DeadPlanesChangeNoSum) {
 // fixed before the run: ATailChunkIsTheOneChunkSums', two passes whose temporal
 // transforms may round otherwise, and both reductions.
 TEST(CrystalMask, TheSumsInNodeBlocksAreTheChunkedSums) {
+  SKIP_ON_DEVICE();
   const auto fused = native::CrystalHostPass::Mode::fused;
   struct Case {
     const char* name;
