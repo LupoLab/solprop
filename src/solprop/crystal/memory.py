@@ -351,6 +351,7 @@ def construction_memory(
     node_chunk: int = 1,
     kind: Literal["field", "envelope"] = "field",
     output_planes: int = 0,
+    block_nodes: int | None = None,
 ) -> ConstructionMemory:
     """Return a lower bound on what a crystal run holds, by row (SEP 8 section 6.8).
 
@@ -393,10 +394,12 @@ def construction_memory(
       low-storage march ``32 (4 + propagators)`` B per sample (the state, its two
       registers, the operator ``D`` and the propagator volumes its table holds);
       ``scratch`` (48 B per sample, unpadded); ``tables`` (the field map, 48 B per
-      sample); ``column mask`` (2 B per sample, a byte for each branch row); and at
-      `node_chunk` nodes, ``node buffers``, ``3 ((n_to // 2 + 1) 16 + 8 n_to)`` B a
-      node, and ``node monitor rows``, ``32 n_t`` B a node, each row named with its
-      node count. Native on a device build holds them in the device's memory: `run`
+      sample); ``column mask`` (2 B per sample, a byte for each branch row);
+      ``node buffers``, ``3 ((n_to // 2 + 1) 16 + 8 n_to)`` B a node, at
+      `block_nodes` nodes where given (the pass's per-thread node blocks can hold
+      fewer nodes than the chunk) and otherwise at `node_chunk`; and at `node_chunk`
+      nodes ``node monitor rows``, ``32 n_t`` B a node, each row named with its node
+      count. Native on a device build holds them in the device's memory: `run`
       is then empty, and the device's own check counts them against its free
       memory, at the chunk it chose.
 
@@ -441,6 +444,10 @@ def construction_memory(
     output_planes : int, optional
         The saved planes whose field the run's output holds at one time, a
         non-negative integer: 0, the default, counts none.
+    block_nodes : int or None, optional
+        The nodes native's host pass holds node buffers for, positive, where it runs
+        per-thread node blocks rather than the chunk; ``None``, the default, counts
+        the buffers at `node_chunk`. Read for native on a host build alone.
 
     Returns
     -------
@@ -450,10 +457,10 @@ def construction_memory(
     Raises
     ------
     CrystalError
-        If a count or `node_chunk` is not a positive integer (a bool or a float
-        included), or `propagators` or `output_planes` not a non-negative one,
-        `kind` is neither ``'field'`` nor ``'envelope'``, the backend is not one of
-        the two,
+        If a count, `node_chunk` or `block_nodes` is not a positive integer (a
+        bool or a float included), or `propagators` or `output_planes` not a
+        non-negative one, `kind` is neither ``'field'`` nor ``'envelope'``, the
+        backend is not one of the two,
         `device` is not a bool or is set for ``numpy_ref``, or native on a host
         build is not given `n_t` and `n_to`.
 
@@ -478,6 +485,7 @@ def construction_memory(
     """
     samples = _count(n_columns, "n_columns") * _count(n_omega, "n_omega")
     chunk = _count(node_chunk, "node_chunk")
+    blocks = chunk if block_nodes is None else _count(block_nodes, "block_nodes")
     planes = _count(output_planes, "output_planes", least=0)
     launch = ("launch state", _STATE_BYTES * samples)
     return ConstructionMemory(
@@ -500,6 +508,7 @@ def construction_memory(
             n_to=n_to,
             propagators=_count(propagators, "propagators", least=0),
             node_chunk=chunk,
+            block_nodes=blocks,
             kind=kind,
         ),
         record=(("record's axial wavenumbers", _RECORD_BYTES * samples),),
@@ -536,6 +545,7 @@ def _run_rows(
     n_to: object,
     propagators: int,
     node_chunk: int,
+    block_nodes: int,
     kind: object,
 ) -> tuple[tuple[str, int], ...]:
     """Return the host rows of `backend`'s march (:func:`construction_memory`)."""
@@ -576,6 +586,7 @@ def _run_rows(
     if coarse is None or fine is None:
         msg = "native's rows on a host build need n_t and n_to, the time samples"
         raise CrystalError(msg)
+    held = f"{block_nodes} node" if block_nodes == 1 else f"{block_nodes} nodes"
     volumes = (
         _NATIVE_LOW_STORAGE_VOLUMES + propagators
         if stages is None
@@ -586,7 +597,7 @@ def _run_rows(
         scratch,
         ("tables", _TABLE_BYTES * samples),
         ("column mask", _COLUMN_MASK_BYTES * samples),
-        (f"node buffers ({nodes})", node_chunk * _node_buffer_bytes(fine)),
+        (f"node buffers ({held})", block_nodes * _node_buffer_bytes(fine)),
         (
             f"node monitor rows ({nodes})",
             node_chunk * 2 * _FIELD_COMPONENT_BYTES * coarse,

@@ -309,6 +309,20 @@ double max_deviation(const std::vector<Value>& left, const std::vector<Value>& r
   return result;
 }
 
+// The node rows' bytes a source holds: the chunked pass's three rows a node of the
+// chunk, or under the host's node blocks each thread's block rows (padded to 64
+// bytes), its two mask sums in a line of eight reals, and the block counter.
+std::size_t node_buffer_bytes(const native::CrystalSource& source,
+                              const std::size_t chunk, const std::size_t n_to) {
+  const auto blocks = source.node_blocks();
+  if (!blocks.fused)
+    return 3 * chunk * ((n_to / 2 + 1) * 16 + n_to * 8);
+  const auto spectrum = (3 * blocks.block * (n_to / 2 + 1) + 3) / 4 * 4;
+  const auto time = (3 * blocks.block * n_to + 7) / 8 * 8;
+  return blocks.buffers * (spectrum * 16 + time * 8 + std::size_t{8} * 8) +
+         sizeof(std::size_t);
+}
+
 // Kokkos Tools callbacks: the kernels launched and the allocations made while a capture
 // lives. Only allocations that go through Kokkos (Views, `kokkos_malloc`, Kokkos's own
 // internal buffers) reach the callback; FFTW's planner, cuFFT's own memory and the C++
@@ -366,7 +380,9 @@ contracted(const Tensor& d, const double chi3, const Field& field) {
   // A window with a distinct value at each sample: a missing multiplication shows.
   for (std::size_t t = 0; t < shape.n_to; ++t)
     problem.grid.time_window[t] = 0.5 + 0.0625 * static_cast<double>(t);
-  native::CrystalSource source(problem);
+  // The chunked pass, whose node rows and contraction this drives directly.
+  native::CrystalSource source(problem,
+                               {.mode = native::CrystalHostPass::Mode::chunked});
   source.plan();
   auto rows = Kokkos::create_mirror_view(source.node_time());
   for (std::size_t t = 0; t < shape.n_to; ++t) {
@@ -872,10 +888,8 @@ TEST(Crystal, TheLedgerRowsAreTheAllocatedViews) {
   // Planning (and a device's transverse work area) changes no row.
   EXPECT_EQ(source.memory_ledger(), ledger);
   EXPECT_EQ(ledger.at("crystal_scratch"), 3 * stride * sizeof(Complex));
-  const auto rows = 3 * shape.chunk;
   EXPECT_EQ(ledger.at("crystal_node_buffers"),
-            rows * (shape.n_to / 2 + 1) * sizeof(Complex) +
-                rows * shape.n_to * sizeof(double));
+            node_buffer_bytes(source, shape.chunk, shape.n_to));
   const auto gaps = shape.n_to / 2 + 1 - n_omega;
   EXPECT_EQ(ledger.at("crystal_tables"),
             (problem.crystal.field_map.size() + shape.n_to) * sizeof(double) +
@@ -2162,7 +2176,7 @@ TEST(Crystal, TheLedgerRowsAreEveryViewTheSourceAllocates) {
     }
     const auto stride = (nodes * n_omega + 3) / 4 * 4;
     const auto gaps = n_to / 2 + 1 - n_omega;
-    const std::map<std::string, std::size_t> expected{
+    std::map<std::string, std::size_t> expected{
         {"crystal_scratch", 3 * stride * 16},
         {"crystal_node_buffers", 3 * chunk * ((n_to / 2 + 1) * 16 + n_to * 8)},
         {"crystal_tables",
@@ -2177,6 +2191,8 @@ TEST(Crystal, TheLedgerRowsAreEveryViewTheSourceAllocates) {
       ToolCapture capture;
       native::CrystalSource source(problem);
       Kokkos::fence();
+      // Under the host's node blocks the node rows are each thread's block's instead.
+      expected["crystal_node_buffers"] = node_buffer_bytes(source, chunk, n_to);
       // The source's own Views; an execution-space instance's thread scratch
       // (`Kokkos::OpenMP::scratch_mem`) is the runtime's, sized for its launches.
       for (const auto& [label, bytes] : allocated)
@@ -2444,6 +2460,249 @@ TEST(Crystal, AFieldMapOnADeadPlaneIsRefusedByName) {
   auto short_mask = problem;
   short_mask.crystal.admitted.pop_back();
   EXPECT_THROW(native::require_crystal_source(short_mask), std::invalid_argument);
+}
+
+// -- the host's node blocks ------------------------------------------------------
+
+// The block rule (`crystal_node_blocks`): the most nodes whose rows fill half the
+// cache, at least 4, at most a thread's share; a thread's buffers for each block up to
+// the thread count; fused where every thread's block fits in the chunk.
+TEST(CrystalBlocks, TheRuleFillsHalfTheCacheWithinItsClamps) {
+  const std::size_t n_to = 2048;
+  const auto node = native::crystal_node_bytes(n_to);
+  EXPECT_EQ(node, 3 * (1025 * 16 + 2048 * 8));
+  // Ten nodes' rows in half the cache.
+  auto blocks = native::crystal_node_blocks(4096, n_to, 4096, 8, 20 * node + 1);
+  EXPECT_EQ(blocks.block, 10U);
+  EXPECT_EQ(blocks.buffers, 8U);
+  EXPECT_TRUE(blocks.fused);
+  // A cache too small for four nodes still takes four.
+  blocks = native::crystal_node_blocks(4096, n_to, 4096, 8, node);
+  EXPECT_EQ(blocks.block, 4U);
+  // Every thread has a block: at most ceil(nodes / threads), here ceil(100 / 32) = 4.
+  blocks = native::crystal_node_blocks(100, n_to, 100, 32, 1000 * node);
+  EXPECT_EQ(blocks.block, 4U);
+  EXPECT_EQ(blocks.buffers, 25U);
+  // More threads than nodes: one node a block, a buffer a node.
+  blocks = native::crystal_node_blocks(6, n_to, 6, 16, 1000 * node);
+  EXPECT_EQ(blocks.block, 1U);
+  EXPECT_EQ(blocks.buffers, 6U);
+  EXPECT_TRUE(blocks.fused);
+  // A chunk smaller than every thread's block together takes the chunked pass.
+  blocks = native::crystal_node_blocks(4096, n_to, 79, 8, 20 * node + 1);
+  EXPECT_FALSE(blocks.fused);
+  blocks = native::crystal_node_blocks(4096, n_to, 80, 8, 20 * node + 1);
+  EXPECT_TRUE(blocks.fused);
+}
+
+// A forced chunk smaller than the blocks takes the chunked pass at that chunk; the
+// test hooks force a mode, a block, a cache and a width.
+TEST(CrystalBlocks, TheSourceTakesTheRulesChoice) {
+  const Shape shape{.n_x = 9, .n_y = 12, .n_t = 16, .n_to = 32, .chunk = 7};
+  const auto problem = crystal_problem(shape, Tensor{}, 0.0);
+  const native::CrystalSource small(problem, {.threads = 2});
+  EXPECT_FALSE(small.node_blocks().fused);
+  EXPECT_GT(small.node_time().size(), 0U);
+  auto whole = problem;
+  whole.dims.node_chunk = 108;
+  const native::CrystalSource blocks(
+      whole, {.l2_bytes = std::size_t{2} * 10 * 1584, .threads = 2});
+  EXPECT_TRUE(blocks.node_blocks().fused);
+  EXPECT_EQ(blocks.node_blocks().block, 10U);
+  EXPECT_EQ(blocks.node_blocks().buffers, 2U);
+  EXPECT_EQ(blocks.node_time().size(), 0U);
+  const native::CrystalSource chunked(
+      whole, {.mode = native::CrystalHostPass::Mode::chunked, .threads = 2});
+  EXPECT_FALSE(chunked.node_blocks().fused);
+  native::CrystalSource forced(
+      problem,
+      {.mode = native::CrystalHostPass::Mode::fused, .block = 5, .threads = 3});
+  EXPECT_TRUE(forced.node_blocks().fused);
+  EXPECT_EQ(forced.node_blocks().block, 5U);
+  EXPECT_EQ(forced.node_blocks().buffers, 3U);
+  // The chunked stages have no rows under node blocks.
+  forced.plan();
+  EXPECT_THROW(forced.pack(0, 5), std::logic_error);
+  EXPECT_THROW(forced.contract(5), std::logic_error);
+}
+
+// A case of the node blocks against the chunked pass: its problem and the host pass.
+struct BlockCase {
+  const char* name;
+  native::Problem problem;
+  native::CrystalHostPass pass;
+};
+
+std::vector<BlockCase> block_cases() {
+  Tensor d{};
+  for (std::size_t index = 0; index < d.size(); ++index)
+    d[index] = fill(index + 31, 0.8);
+  const auto fused = native::CrystalHostPass::Mode::fused;
+  std::vector<BlockCase> cases;
+  // 108 nodes in blocks of 5 on three threads: a short last block of 3.
+  cases.push_back(
+      {.name = "tail block",
+       .problem = crystal_problem(
+           {.n_x = 9, .n_y = 12, .n_t = 16, .n_to = 32, .chunk = 7}, d, 6.0),
+       .pass = {.mode = fused, .block = 5, .threads = 3}});
+  // 6 nodes on 16 threads: one node a block, six buffers.
+  cases.push_back({.name = "threads > nodes",
+                   .problem = crystal_problem(
+                       {.n_x = 3, .n_y = 2, .n_t = 16, .n_to = 64, .chunk = 6}, d, 6.0),
+                   .pass = {.mode = fused, .threads = 16}});
+  // A cache too small for one node: the lower clamp of 4 nodes, 27 blocks on 2 threads.
+  cases.push_back(
+      {.name = "lower clamp",
+       .problem = crystal_problem(
+           {.n_x = 9, .n_y = 12, .n_t = 16, .n_to = 32, .chunk = 108}, d, 6.0),
+       .pass = {.mode = fused, .l2_bytes = 64, .threads = 2}});
+  // n_to = 40 and n_t = 20, neither a power of two, 13 nodes in blocks of 4.
+  cases.push_back(
+      {.name = "n_to of 40",
+       .problem = crystal_problem(
+           {.n_x = 13, .n_y = 1, .n_t = 20, .n_to = 40, .chunk = 13}, d, 6.0),
+       .pass = {.mode = fused, .l2_bytes = 64, .threads = 2}});
+  // Dead coarse bins below, inside and above the live run, and the fine gaps past it.
+  cases.push_back(
+      {.name = "dead planes and gaps",
+       .problem =
+           masked(crystal_problem(
+                      {.n_x = 5, .n_y = 3, .n_t = 16, .n_to = 32, .chunk = 15}, d, 6.0),
+                  Mask::gaps),
+       .pass = {.mode = fused, .block = 4, .threads = 2}});
+  return cases;
+}
+
+// The node pass in node blocks against the chunked pass of the same problem, sample by
+// sample: only the temporal transforms' batching and plans differ. Bound, fixed before
+// the run, relative to the peak: AnyNodeChunkAgreesWithOneChunk's, each side's temporal
+// pair, 32 eps per level of n_to, its field's error grown at most threefold through the
+// cubic and the forward transform's added, twice.
+TEST(CrystalBlocks, TheNodePassInBlocksIsTheChunkedPass) {
+  for (auto& [name, problem, pass] : block_cases()) {
+    SCOPED_TRACE(name);
+    const auto lab =
+        problem.crystal.admitted.empty() ? lab_fill(problem) : lab_on_mask(problem);
+    const auto run = [&](const native::CrystalHostPass& host) {
+      native::CrystalSource source(problem, host);
+      source.plan();
+      if (host.mode == native::CrystalHostPass::Mode::fused) {
+        EXPECT_TRUE(source.node_blocks().fused);
+      } else {
+        EXPECT_FALSE(source.node_blocks().fused);
+      }
+      const auto view = upload_lab(problem, lab);
+      source.synthesise(view);
+      source.evaluate();
+      return read_scratch(source, problem);
+    };
+    const auto expected = run({.mode = native::CrystalHostPass::Mode::chunked});
+    const auto result = run(pass);
+    const double scale = peak(expected);
+    ASSERT_GT(scale, 0.0);
+    const double budget =
+        2.0 * 4.0 * 32.0 * kEpsilon * static_cast<double>(ceil_log2(problem.dims.n_to));
+    const double deviation = max_deviation(result, expected);
+    EXPECT_LE(deviation, budget * scale);
+    std::cout << "[ measured ] blocks, " << name << ": " << deviation / scale
+              << " of the peak, bound " << budget << '\n';
+  }
+}
+
+// The absorbers' term (the temporal absorber and the collar) and the split in node
+// blocks against the chunked pass, on the tail-block case and the dead planes. Bounds,
+// fixed before the run, relative to the peak: TheAbsorberTermWithATailChunkIsTheOne-
+// ChunkTerm's, each side's temporal pair, 32 eps per level of n_to, twice; the split,
+// which keeps its own chunked rows under node blocks, split_bound.
+TEST(CrystalBlocks, TheAbsorberTermAndTheSplitInBlocksAreTheChunkedOnes) {
+  for (auto& [name, base, pass] : block_cases()) {
+    SCOPED_TRACE(name);
+    const auto nodes = base.dims.n_nodes;
+    std::vector<double> node_rate(nodes);
+    for (std::size_t n = 0; n < nodes; ++n)
+      node_rate[n] = 1.0 + fill(n + 9, 0.9);
+    auto problem = base;
+    problem.absorber.in_stage = true;
+    problem.absorber.fine = varying_rate(problem.dims.n_to, 0.6);
+    problem.crystal.temporal_in_stage = true;
+    problem.crystal.node_rate = node_rate;
+    const auto lab =
+        problem.crystal.admitted.empty() ? lab_fill(problem) : lab_on_mask(problem);
+    const auto term = [&](const native::CrystalHostPass& host) {
+      native::CrystalSource source(problem, host);
+      source.plan();
+      write_absorber(source, problem, lab);
+      source.evaluate_absorber();
+      return read_absorber(source, problem);
+    };
+    const auto expected = term({.mode = native::CrystalHostPass::Mode::chunked});
+    const auto result = term(pass);
+    const double scale = peak(expected);
+    ASSERT_GT(scale, 0.0);
+    const double bound =
+        2.0 * 32.0 * kEpsilon * static_cast<double>(ceil_log2(problem.dims.n_to));
+    const double deviation = max_deviation(result, expected);
+    EXPECT_LE(deviation, bound * scale);
+    std::cout << "[ measured ] blocks, absorber, " << name << ": " << deviation / scale
+              << " of the peak, bound " << bound << '\n';
+    // The split, on an even n_t with every coarse bin stored.
+    if (base.dims.n_omega != base.dims.n_t / 2 + 1)
+      continue;
+    auto split = base;
+    split.absorber.split_step = true;
+    split.absorber.coarse = varying_rate(split.dims.n_t, 0.8);
+    split.crystal.node_rate.assign(nodes, 0.0);
+    const auto split_lab =
+        split.crystal.admitted.empty() ? lab_fill(split) : lab_on_mask(split);
+    const auto applied = [&](const native::CrystalHostPass& host) {
+      native::CrystalSource source(split, host);
+      source.plan();
+      write_absorber(source, split, split_lab);
+      source.apply_split(0.3);
+      return read_absorber(source, split);
+    };
+    const auto split_expected =
+        applied({.mode = native::CrystalHostPass::Mode::chunked});
+    const auto split_result = applied(pass);
+    const double split_scale = peak(split_expected);
+    ASSERT_GT(split_scale, 0.0);
+    const double split_deviation = max_deviation(split_result, split_expected);
+    EXPECT_LE(split_deviation, split_bound(split) * split_scale);
+  }
+}
+
+// Node blocks allocate nothing in a pass, the node pass's and the absorbers' term's,
+// and launch their own kernels: one unmeasured round first, as
+// AnEvaluationAllocatesNothing.
+TEST(CrystalBlocks, ABlockPassAllocatesNothing) {
+  const Shape shape{.n_x = 9, .n_y = 12, .n_t = 16, .n_to = 32, .chunk = 7};
+  std::vector<double> node_rate(shape.n_x * shape.n_y, 0.0);
+  node_rate[17] = 2.0;
+  auto problem =
+      absorbing_problem(shape, varying_rate(shape.n_to, 0.5), true, node_rate);
+  problem.crystal.chi3 = 0.4;
+  native::CrystalSource source(
+      problem,
+      {.mode = native::CrystalHostPass::Mode::fused, .block = 5, .threads = 3});
+  source.plan();
+  const auto view = upload_lab(problem, lab_fill(problem));
+  source.synthesise(view);
+  source.evaluate();
+  source.evaluate_absorber();
+  Kokkos::fence();
+  const auto ledger = source.memory_ledger();
+  ToolCapture capture;
+  for (int repeat = 0; repeat < 2; ++repeat) {
+    source.synthesise(view);
+    source.evaluate();
+    source.evaluate_absorber();
+  }
+  Kokkos::fence();
+  EXPECT_TRUE(allocated.empty()) << allocation_list();
+  EXPECT_TRUE(launched("solprop_native.crystal.node_blocks_cubic"));
+  EXPECT_TRUE(launched("solprop_native.crystal.absorber_blocks"));
+  EXPECT_FALSE(launched("solprop_native.crystal.pack"));
+  EXPECT_EQ(source.memory_ledger(), ledger);
 }
 
 } // namespace

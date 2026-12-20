@@ -36,6 +36,16 @@ if TYPE_CHECKING:
 
 __all__: list[str] = []
 
+_NATIVE_LEAST_BLOCK: Final = 4
+"""The fewest nodes native's host pass holds node buffers for, short of the node chunk.
+
+Native on a host build takes per-thread node blocks where every thread's block fits
+in the chunk (``CrystalSource``, ``crystal_node_blocks``): each block at least 4
+nodes, or every node, and at most a thread's share, so that together they hold at
+least ``min(4, n_nodes)`` nodes; otherwise it takes the chunked pass at the chunk.
+Either way the pass holds node buffers for at least ``min(chunk, 4)`` nodes; how many
+more follows the threads and the cache, which this check does not read."""
+
 
 def _bytes_text(size: int) -> str:
     """Return a size in bytes in binary units, as the run summary prints memory."""
@@ -81,7 +91,9 @@ def _construction_memory(
 
     Its backend and integrator, whether that backend runs on an accelerator in
     this installation, from the build's facts (never from a free-memory figure),
-    and the node chunk its pass will take (:func:`_node_chunk`).
+    and the node chunk its pass will take (:func:`_node_chunk`); native on a host
+    build holds node buffers for at least ``min(chunk, 4)`` nodes of it
+    (:data:`_NATIVE_LEAST_BLOCK`), its other node rows at the chunk.
 
     - ``output_planes``: the planes of field the output holds at one time, which the
       start of a run counts (``_check_output_memory``); none by default, the
@@ -91,6 +103,7 @@ def _construction_memory(
     kind: Literal["field", "envelope"] = (
         "envelope" if isinstance(grid, EnvelopeGrid) else "field"
     )
+    chunk = _node_chunk(space, grid, settings, kind)
     return construction_memory(
         n_columns=space.n_columns,
         n_omega=grid.n_omega,
@@ -100,9 +113,12 @@ def _construction_memory(
         n_t=grid.n_t,
         n_to=grid.n_to,
         propagators=_native_flows(settings, device=device),
-        node_chunk=_node_chunk(space, grid, settings, kind),
+        node_chunk=chunk,
         kind=kind,
         output_planes=output_planes,
+        block_nodes=min(chunk, _NATIVE_LEAST_BLOCK)
+        if settings.backend == "native" and not device
+        else None,
     )
 
 

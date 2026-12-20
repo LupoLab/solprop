@@ -828,10 +828,11 @@ def _check_settings(backend: str, integrator) -> SimulationSettings:
 def test_the_check_refuses_by_the_backend_s_own_bound(monkeypatch):
     # On the 64-column line at 129 bins: numpy_ref's bound is 401 B per sample under
     # the low-storage march and 625 B under a seven-stage pair, with its pass's
-    # twelve fine signals a node; native's 867 B and its node rows; each at the
-    # line's chunk, all 64 nodes. A limit between two bounds refuses the larger, by
-    # name, with its backend, its two largest rows and the part held once
-    # translated, and admits the smaller; the limit is the host's.
+    # twelve fine signals a node at the line's chunk, all 64 nodes; native's 867 B,
+    # its monitor rows at the chunk and its node buffers at the least its host pass
+    # holds, 4 nodes (per-thread node blocks). A limit between two bounds refuses
+    # the larger, by name, with its backend, its two largest rows and the part held
+    # once translated, and admits the smaller; the limit is the host's.
     space, grid = FINE_LINE, GRID
     samples = space.n_columns * grid.n_omega
     settings = {
@@ -843,30 +844,31 @@ def test_the_check_refuses_by_the_backend_s_own_bound(monkeypatch):
         name: memory_route._held_memory(space, grid, given)  # pyright: ignore[reportPrivateUsage]
         for name, given in settings.items()
     }
-    node = 3 * ((grid.n_to // 2 + 1) * 16 + 8 * grid.n_to) + 32 * grid.n_t
+    buffers = 3 * ((grid.n_to // 2 + 1) * 16 + 8 * grid.n_to)
+    monitor = 32 * grid.n_t
     signals = 12 * 8 * grid.n_to
     assert bounds == {
         "low-storage": 401 * samples + 64 * signals,
         "numpy_ref": 625 * samples + 64 * signals,
-        "native": 867 * samples + 64 * node,
+        "native": 867 * samples + 64 * monitor + 4 * buffers,
     }
 
     def check(name: str, limit: int) -> tuple[int | None, str]:
         monkeypatch.setattr(memory_route, "_memory_limit", lambda: limit)
         return memory_route._check_memory(space, grid, settings=settings[name])  # pyright: ignore[reportPrivateUsage]
 
-    between = bounds["numpy_ref"]
-    assert check("numpy_ref", between) == (between, "")
+    between = bounds["native"]
+    assert check("native", between) == (between, "")
     with pytest.raises(DriverError) as refused:
-        check("native", between)
+        check("native", bounds["low-storage"])
     text = str(refused.value)
     for words in (
-        f"the crystal run on backend='native' would hold at least 8.83 MiB "
+        f"the crystal run on backend='native' would hold at least 7.42 MiB "
         f"({bounds['native']} B)",
         f"64 columns x 129 frequency bins = {samples} samples",
-        f"memory limit of 7.92 MiB ({between} B;",
-        "the largest rows: march 480 B per sample (3.78 MiB), node buffers (64 "
-        "nodes) (1.5 MiB)",
+        f"memory limit of 6.16 MiB ({bounds['low-storage']} B;",
+        "the largest rows: march 480 B per sample (3.78 MiB), operator 96 B per "
+        "sample (774 KiB)",
         f"Of it, 2.15 MiB ({273 * samples} B) is held once the run is translated",
         "it leaves out the transients, the transforms' plans, the statistics and "
         "the fields the output keeps",
@@ -890,15 +892,17 @@ def test_the_check_refuses_by_the_backend_s_own_bound(monkeypatch):
 def test_native_s_bound_counts_the_mask_the_record_and_every_node_of_the_chunk(
     monkeypatch,
 ):
-    # On the 64-column line native's bound is 867 B per sample and the node rows of
-    # all 64 nodes, with the column mask (2 B) and the record's axial wavenumbers
-    # (16 B). A limit at 849 B per sample and one node's rows, the bound without
-    # them, refuses the run by name with the bound that counts them.
+    # On the 64-column line native's bound is 867 B per sample, the monitor rows of
+    # all 64 nodes and the node buffers of the 4 its host pass holds at least, with
+    # the column mask (2 B) and the record's axial wavenumbers (16 B). A limit at
+    # 849 B per sample and one node's rows, the bound without them, refuses the run
+    # by name with the bound that counts them.
     space, grid = FINE_LINE, GRID
     samples = space.n_columns * grid.n_omega
-    node = 3 * ((grid.n_to // 2 + 1) * 16 + 8 * grid.n_to) + 32 * grid.n_t
-    without = 849 * samples + node
-    bound = 867 * samples + 64 * node
+    buffers = 3 * ((grid.n_to // 2 + 1) * 16 + 8 * grid.n_to)
+    monitor = 32 * grid.n_t
+    without = 849 * samples + buffers + monitor
+    bound = 867 * samples + 64 * monitor + 4 * buffers
     settings = _check_settings("native", RungeKutta())
     assert memory_route._held_memory(space, grid, settings) == bound  # pyright: ignore[reportPrivateUsage]
     monkeypatch.setattr(memory_route, "_memory_limit", lambda: without)
@@ -906,7 +910,7 @@ def test_native_s_bound_counts_the_mask_the_record_and_every_node_of_the_chunk(
         memory_route._check_memory(space, grid, settings=settings)  # pyright: ignore[reportPrivateUsage]
     text = str(refused.value)
     assert text.startswith(
-        f"the crystal run on backend='native' would hold at least 8.83 MiB ({bound} B)"
+        f"the crystal run on backend='native' would hold at least 7.42 MiB ({bound} B)"
     ), text
     assert f"memory limit of 6.72 MiB ({without} B;" in text
 
@@ -930,18 +934,20 @@ def test_the_check_names_a_backend_left_at_auto_and_the_reference_s_bound(monkey
     assert native == memory_route._held_memory(  # pyright: ignore[reportPrivateUsage]
         space, grid, _check_settings("native", RungeKutta())
     )
-    limit = 625 * samples + 64 * 12 * 8 * grid.n_to
+    reference = 625 * samples + 64 * 12 * 8 * grid.n_to
+    limit = native - 1
     monkeypatch.setattr(memory_route, "_memory_limit", lambda: limit)
     with pytest.raises(DriverError) as refused:
         memory_route._check_memory(space, grid, settings=auto)  # pyright: ignore[reportPrivateUsage]
     text = str(refused.value)
     assert text.startswith(
         "the crystal run on backend='auto', which resolves to native, would hold at "
-        f"least 8.83 MiB ({native} B)"
+        f"least 7.42 MiB ({native} B)"
     ), text
     assert text.endswith(
         "use fewer transverse columns or frequency bins; or give "
-        f"SimulationSettings(backend='numpy_ref'), whose bound is 7.92 MiB ({limit} B)"
+        f"SimulationSettings(backend='numpy_ref'), whose bound is 7.92 MiB "
+        f"({reference} B)"
     ), text
 
 

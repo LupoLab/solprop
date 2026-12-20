@@ -39,6 +39,7 @@ bypassed.
 import dataclasses
 import math
 import re
+from collections.abc import Mapping
 from types import SimpleNamespace
 from typing import Any
 
@@ -484,7 +485,11 @@ def _row(row_id: str) -> Row:
 
 
 def native_crystal_rows(
-    built: Built, chunk: int, *, device: bool = False
+    built: Built,
+    chunk: int,
+    *,
+    device: bool = False,
+    blocks: Mapping[str, int] | None = None,
 ) -> dict[str, int]:
     """The crystal route's rows of native's ledger, bytes, from the problem's extents.
 
@@ -501,7 +506,11 @@ def native_crystal_rows(
     and ``absorber.coarse`` (``n_t``) beside a temporal absorber under either scheme;
     a device build holds its own split factor (``n_t``) as well. There is no
     projection row (the reference holds 32 B a sample in ``crystal_projection``): the
-    projection is formed in the stage's finish.
+    projection is formed in the stage's finish. Under the host's node blocks
+    (`blocks`, the backend's ``crystal_node_blocks`` diagnostic with ``fused`` set)
+    the node pass's rows are each thread's block's instead, ``3 block`` of each,
+    padded to 64 B a thread, with two sums in a line of eight reals a thread and an
+    8-byte block counter.
 
     The problem's host copies (``host_problem_arrays``) are the grid's (the crop as
     8-byte indices, the two byte masks, the frequency window and the frequencies,
@@ -545,9 +554,15 @@ def native_crystal_rows(
         + 8 * n_omega
         + 16 * n_modes
     )
+    node_rows = 3 * chunk * ((n_to // 2 + 1) * 16 + n_to * 8)
+    if blocks is not None and blocks.get("fused"):
+        block = blocks["block"]
+        spectrum = -(-3 * block * (n_to // 2 + 1) // 4) * 4
+        time = -(-3 * block * n_to // 8) * 8
+        node_rows = blocks["buffers"] * (16 * spectrum + 8 * time + 8 * 8) + 8
     return {
         "crystal_scratch": 3 * stride * 16,
-        "crystal_node_buffers": 3 * chunk * ((n_to // 2 + 1) * 16 + n_to * 8),
+        "crystal_node_buffers": node_rows,
         "crystal_tables": tables,
         "crystal_absorber": 2 * stride * 16 if collar or in_stage or split else 0,
         "crystal_split_rows": (
@@ -608,6 +623,7 @@ def test_the_ledger_holds_the_absorber_s_allocations(row_id: str):
     try:
         ledger = native.memory_ledger()
         chunk = native.metadata()["node_chunk"]
+        blocks = native._diagnostics()["crystal_node_blocks"]  # pyright: ignore[reportPrivateUsage]
     finally:
         native.close()
     assert isinstance(chunk, int)
@@ -627,7 +643,7 @@ def test_the_ledger_holds_the_absorber_s_allocations(row_id: str):
     tableau = built.run_request.stepper.tableau
     assert tableau.matrix.size == tableau.n_stages**2
     assert tableau.error_weights is not None
-    expected = native_crystal_rows(built, chunk)
+    expected = native_crystal_rows(built, chunk, blocks=blocks)
     assert {name: ledger[name] for name in expected} == expected
 
 

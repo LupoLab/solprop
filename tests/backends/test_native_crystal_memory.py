@@ -342,7 +342,13 @@ def test_the_low_storage_bound_never_exceeds_the_ledger(plane, mode, propagators
         integrator=LowStorageRungeKutta(),
         propagators=resident,
     )
-    assert device <= total, (device, total)
+    # A device keeps the chunked pass's node buffers; a host build in node blocks
+    # holds its blocks' instead, so the device's are compared with the rest.
+    chunk_buffers = (
+        chunk * 3 * ((problem.grids.n_to // 2 + 1) * 16 + 8 * problem.grids.n_to)
+    )
+    host_buffers = ledger["crystal_node_buffers"]
+    assert device - chunk_buffers + host_buffers <= total, (device, total)
     bare = construction_memory(
         n_columns=n_modes,
         n_omega=n_omega,
@@ -651,9 +657,14 @@ def test_native_s_bound_is_under_what_a_native_run_holds(
         simulation.settings,
         simulation.run_request().observation.save_planes.size + 1,
     )
-    # The route's chunk, planned before translation, is the backend's.
+    # The route's chunk, planned before translation, is the backend's; native's host
+    # pass holds node buffers for at least min(chunk, 4) of its nodes (per-thread
+    # node blocks), its monitor rows for the chunk.
     chunk = built[-1].node_chunk  # pyright: ignore[reportAttributeAccessIssue]
-    assert f"node buffers ({chunk} nodes)" in run
+    assert {
+        f"node buffers ({min(chunk, 4)} nodes)",
+        f"node monitor rows ({chunk} nodes)",
+    } <= set(run)
     if integrator is not None:
         # Premise: the check counted the low-storage march with the table a host's
         # "auto" holds, 160 B a sample, not the embedded pair's.
@@ -686,26 +697,29 @@ def test_settings_assigned_later_are_checked_against_construction_s_limit(
 ):
     # The bound moves with the backend and the integrator, so settings assigned
     # after construction are compared with the limit construction read: under a
-    # limit equal to numpy_ref's seven-stage bound on the 64-column line (625 B per
-    # sample and its pass's node buffers), native's (867 B per sample and its node
-    # rows) is refused by name, with nothing assigned, and the low-storage march's
-    # (401 B and the pass's node buffers) admitted; the report then prints the bound
-    # of the settings in force, never above the limit. The refusal names the
-    # assignment and its remedy of keeping the settings held.
-    simulation = make_crystal_simulation(DRIVER_CASES["line"])
+    # limit equal to numpy_ref's seven-stage bound on the plane wave (625 B per
+    # sample and its pass's twelve fine signals of its one node), native's (867 B
+    # per sample and its one node's rows) is refused by name, with nothing assigned,
+    # and the low-storage march's (401 B and the pass's node signals) admitted; the
+    # report then prints the bound of the settings in force, never above the limit.
+    # The refusal names the assignment and its remedy of keeping the settings held.
+    # The plane wave: on the line native's node buffers, counted at the 4 nodes its
+    # host pass holds at least, leave its bound below numpy_ref's.
+    case = CrystalVariant("plane_wave")
+    simulation = make_crystal_simulation(case)
     spec = simulation.crystal
     assert spec is not None
     limit = memory_route._construction_memory(  # pyright: ignore[reportPrivateUsage]
         spec.space, simulation.grid, simulation.settings
     ).bound
     monkeypatch.setattr(memory_route, "_memory_limit", lambda: limit)
-    simulation = make_crystal_simulation(DRIVER_CASES["line"])
+    simulation = make_crystal_simulation(case)
     spec = simulation.crystal
     assert spec is not None
     assert spec.memory_limit == limit
     samples = spec.space.n_columns * simulation.grid.n_omega
     n_to = simulation.grid.n_to
-    signals = 64 * 12 * 8 * n_to
+    signals = 12 * 8 * n_to
     assert limit == 625 * samples + signals
     kept = simulation.settings
     native = dataclasses.replace(kept, backend="native")
@@ -714,8 +728,8 @@ def test_settings_assigned_later_are_checked_against_construction_s_limit(
     text = str(refused.value)
     for words in (
         "the settings assigned to this crystal simulation are refused: the run on "
-        "backend='native' would hold at least 8.83 MiB",
-        f"memory limit of 7.92 MiB ({limit} B;",
+        "backend='native' would hold at least 141 KiB",
+        f"memory limit of 127 KiB ({limit} B;",
         "the largest rows: march 480 B per sample",
         "use fewer transverse columns or frequency bins, or keep the settings the "
         "simulation holds",
