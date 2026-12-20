@@ -34,6 +34,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -250,6 +251,24 @@ private:
   void apply(const Setup& setup);
   void require_built() const;
   void require_open() const;
+  /** Refuse `feature` on a crystal problem (solprop SEP 8 section 11), by name. */
+  void refuse_on_crystal(std::string_view feature) const;
+  /** Refuse a crystal run's start that asks for what the route does not run: a lattice
+      of phase planes, dense output, then what each of the two below refuses. The
+      absorbed-energy account refuses nothing here: `bind_crystal_account`. */
+  void refuse_crystal_run(const RunStart& start) const;
+  /** Refuse the statistics of a crystal run's start the route does not evaluate: a
+      plan of another route, an id outside the route's set. */
+  void refuse_crystal_statistics(const RunStart& start) const;
+  /** Refuse the boundary monitor of a crystal run's start the route does not run: a
+      transverse edge. */
+  void refuse_crystal_monitor(const RunStart& start) const;
+  /** Keep the crystal route's absorbed-energy account for this run or not: kept, from
+      the plan's weights, when a statistics plan of `start` holds `absorbed_energy`;
+      dropped otherwise, when its hooks do nothing and it holds no bytes. Called by
+      `start` after the refusals and before the load, whose launch starts the account
+      at zero from the loaded state's powers. */
+  void bind_crystal_account(const RunStart& start);
   void bind_run_monitor(const MonitorBinding& monitor,
                         const std::optional<EdgeBinding>& edge);
   /** The march a session runs: from the run's policy and schedule and the stage tables,
@@ -262,6 +281,9 @@ private:
   std::size_t columns_ = 0;
   std::size_t elements_ = 0;
   std::size_t stages_ = 0;
+  // Whether the problem takes solprop SEP 8's crystal route, recorded before the
+  // problem moves into the state.
+  bool crystal_ = false;
   std::shared_ptr<GeneralState> state_;
   std::optional<stage::Tables> stage_tables_;
   stage::Anchor stage_anchor_;

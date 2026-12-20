@@ -40,13 +40,17 @@ from typing import Literal, final
 import numpy as np
 from jaxtyping import Float
 
+from solprop._validation import is_real
+from solprop.constants import C
 from solprop.exceptions import ConvergenceError, StepperError
+from solprop.grid import TimeGrid
 
 __all__ = [
     "DZ_MIN_RELATIVE",
     "START_GROWTH",
     "ControlRecord",
     "PIController",
+    "band_weights",
     "default_dz_min",
     "limit_step",
     "weak_norm_scale",
@@ -157,6 +161,215 @@ def weighted_norm_scale(
     True
     """
     return rtol * weights * max(norm_y, norm_y_new) + atol
+
+
+def band_weights(
+    grid: TimeGrid,
+    bands: Sequence[Sequence[float | np.floating | np.integer] | np.ndarray]
+    | np.ndarray,
+    weight: float
+    | np.floating
+    | np.integer
+    | Sequence[float | np.floating | np.integer]
+    | np.ndarray,
+) -> Float[np.ndarray, " n_omega"]:
+    """Return per-bin norm weights for :class:`PIController`: chosen bands tightened.
+
+    The weights are 1 on every bin of the grid's frequency axis and `weight` on the
+    bins whose vacuum wavelength ``2 pi c / omega`` lies inside a band, both ends
+    included. Given to ``PIController(weights=...)``, a weight ``w`` holds those
+    bins' share of the error norm to ``rtol * w`` instead of ``rtol``
+    (:func:`weighted_norm_scale`): the way to state the tolerance on a weak generated
+    band, which the whole-state norm holds only relative to the whole state. A weight
+    saves no steps against the tolerance it is equivalent to: one step sequence sets
+    the error of every band, and with ``f`` the band's share of the squared error
+    estimate, a weight ``w`` acts as a tolerance ``rtol / sqrt(1 - f + f / w**2)``,
+    so ``rtol * w`` where the band carries the estimate and ``rtol`` where it carries
+    far less than ``w**2`` of it. A bin is a frequency,
+    not a mode or a branch: per-bin weights cannot treat two fields at one frequency
+    differently.
+
+    The controller scores only the grid's active bins (``grid.active_mask``; with
+    ``region="band"`` only the requested band's, ``grid.inband_mask``), so a weight on
+    any other bin has no effect. A band that holds no active bin is refused; one that
+    reaches beyond the active band weights the bins there to no effect, and with
+    ``region="band"`` so do its bins outside the requested band.
+
+    Parameters
+    ----------
+    grid : solprop.grid.TimeGrid
+        The run's time grid, a field or an envelope grid; the weights follow its
+        angular-frequency axis ``grid.omega``, in its order, which is the axis the
+        controller's weights are indexed by.
+    bands : sequence of pairs of float, or numpy.ndarray
+        The bands, each a pair of vacuum wavelengths in metres, finite, positive and
+        different, in either order (a list, a tuple or a row of an array of shape
+        ``(n_bands, 2)``); at least one, each holding at least one active bin. Bands
+        may overlap where their weights are equal.
+    weight : float, sequence of float or numpy.ndarray
+        The weight of every band, or one per band in the order of `bands` (a list, a
+        tuple or a one-dimensional array); dimensionless, finite and positive. Below 1
+        tightens the band. NumPy scalars are taken as numbers.
+
+    Returns
+    -------
+    numpy.ndarray
+        The weights, float64, shape ``(n_omega,)``, ``grid.omega``'s order;
+        read-only (combine them into a new array rather than edit them).
+
+    Raises
+    ------
+    StepperError
+        Naming the band or weight: if `grid` has no one-dimensional frequency axis;
+        if `bands` is not a sequence or an array (a generator, a string), or is
+        empty; if a band is not two finite positive wavelengths, has
+        two equal ends, holds no bin of the grid or holds no active bin; if a weight
+        is not a finite positive number, or their count is not the number of bands;
+        or if two bands that share a bin have different weights.
+
+    Examples
+    --------
+    The second harmonic of an 800 nm pump held 100 times tighter than the rest:
+
+    >>> from solprop.grid import FieldGrid
+    >>> from solprop.stepper import PIController, band_weights
+    >>> grid = FieldGrid.from_limits(1e-3, 800e-9, (350e-9, 1.2e-6), 600e-15)
+    >>> weights = band_weights(grid, [(380e-9, 420e-9)], 1e-2)
+    >>> weights.shape == grid.omega.shape, float(weights.min()), float(weights.max())
+    (True, 0.01, 1.0)
+    >>> control = PIController(rtol=1e-6, atol=0.0, weights=weights)  # illustrative
+
+    A band's ends may come in either order, and an array serves as the bands:
+
+    >>> import numpy as np
+    >>> same = band_weights(grid, np.array([[420e-9, 380e-9]]), np.float64(1e-2))
+    >>> bool(np.array_equal(same, weights))
+    True
+    """
+    omega = np.asarray(getattr(grid, "omega", None))
+    if (
+        omega.ndim != 1
+        or omega.size == 0
+        or not np.issubdtype(omega.dtype, np.floating)
+    ):
+        msg = (
+            "band_weights needs a time grid with an angular-frequency axis, the axis "
+            f"the controller's weights are indexed by; got {type(grid).__name__}"
+        )
+        raise StepperError(msg, parameter="grid")
+    if isinstance(bands, np.ndarray):
+        rows = [bands] if bands.ndim == 0 else list(bands)
+    elif isinstance(bands, Sequence) and not isinstance(bands, str | bytes):
+        rows = list(bands)
+    else:  # a generator would be spent by one reading, a string is no band
+        msg = (
+            "bands must be a sequence of pairs of wavelengths (a list or a tuple) or "
+            f"an array of shape (n_bands, 2), got a {type(bands).__name__}"
+        )
+        raise StepperError(msg, parameter="bands")
+    ranges = [_band(given, number) for number, given in enumerate(rows)]
+    if not ranges:
+        raise StepperError("bands must name at least one band", parameter="bands")
+    values = _band_weight_values(weight, len(ranges))
+    # The comparison is in wavelength, so that a band whose ends are the wavelengths
+    # of two bins holds both of them; the zero-frequency bin has no wavelength.
+    with np.errstate(divide="ignore"):
+        wavelength = np.where(omega > 0.0, 2.0 * math.pi * C / omega, math.inf)
+    active = np.asarray(grid.active_mask)
+    weights = np.ones(omega.size)
+    taken: list[tuple[int, np.ndarray]] = []
+    for number, ((shortest, longest), value) in enumerate(
+        zip(ranges, values, strict=True)
+    ):
+        inside = (wavelength >= shortest) & (wavelength <= longest)
+        if not np.any(inside):
+            finite = wavelength[np.isfinite(wavelength)]
+            msg = (
+                f"band {number}, ({shortest!r}, {longest!r}) m, holds no frequency "
+                "bin of the grid, whose bins' wavelengths run from "
+                f"{float(np.min(finite)):.6g} to {float(np.max(finite)):.6g} m"
+            )
+            raise StepperError(msg, parameter="bands")
+        if not np.any(inside & active):
+            scored = wavelength[active]
+            msg = (
+                f"band {number}, ({shortest!r}, {longest!r}) m, holds no active bin of "
+                "the grid, the bins the controller scores, whose wavelengths run from "
+                f"{float(np.min(scored)):.6g} to {float(np.max(scored)):.6g} m: its "
+                "weight would have no effect"
+            )
+            raise StepperError(msg, parameter="bands")
+        for other, held in taken:
+            if values[other] != value and np.any(held & inside):
+                msg = (
+                    f"bands {other} and {number} share frequency bins but have "
+                    f"different weights, {values[other]!r} and {value!r}"
+                )
+                raise StepperError(msg, parameter="weight")
+        taken.append((number, inside))
+        weights[inside] = value
+    weights.setflags(write=False)
+    return weights
+
+
+def _band(given: object, number: int) -> tuple[float, float]:
+    """Return a band's two wavelengths, m, shorter first, or refuse it by its index."""
+    ends = _listed(given) or []
+    low, high = ends if len(ends) == 2 else (None, None)
+    if is_real(low) and is_real(high):
+        first, second = float(low), float(high)
+        if not all(math.isfinite(end) and end > 0.0 for end in (first, second)):
+            msg = (
+                f"band {number} must be two finite positive wavelengths in m, got "
+                f"{given!r}"
+            )
+            raise StepperError(msg, parameter="bands")
+        if first == second:
+            msg = (
+                f"band {number}, {given!r}, has two equal ends: a band needs two "
+                "different wavelengths"
+            )
+            raise StepperError(msg, parameter="bands")
+        # Either order names the same band.
+        return min(first, second), max(first, second)
+    msg = (
+        f"band {number} must be a pair (wavelength_min, wavelength_max) in m, got "
+        f"{given!r}"
+    )
+    raise StepperError(msg, parameter="bands")
+
+
+def _band_weight_values(weight: object, count: int) -> list[float]:
+    """Return one weight per band, each finite and positive, or refuse them."""
+    if isinstance(weight, np.ndarray) and weight.ndim == 0:
+        weight = weight[()]  # a NumPy scalar, which `is_real` judges
+    given = [weight] * count if is_real(weight) else _listed(weight)
+    if given is None:
+        msg = (
+            "weight must be a number or a sequence of numbers (a list, a tuple or a "
+            f"one-dimensional array, say), got {weight!r}"
+        )
+        raise StepperError(msg, parameter="weight")
+    if len(given) != count:
+        msg = f"weight holds {len(given)} values for {count} bands"
+        raise StepperError(msg, parameter="weight")
+    values = []
+    for value in given:
+        number = float(value) if is_real(value) else math.nan
+        if not (math.isfinite(number) and number > 0.0):
+            msg = f"band weights must be finite and positive, got {value!r}"
+            raise StepperError(msg, parameter="weight")
+        values.append(number)
+    return values
+
+
+def _listed(value: object) -> list[object] | None:
+    """Return the items of a sequence (not a string) or a 1-d array, else None."""
+    if isinstance(value, Sequence) and not isinstance(value, str | bytes):
+        return list(value)
+    if isinstance(value, np.ndarray) and value.ndim == 1:
+        return list(value)
+    return None
 
 
 def limit_step(dz: float, factor: float, dz_min: float, dz_max: float) -> float:

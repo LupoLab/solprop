@@ -462,6 +462,49 @@ class Problem:
 
         projection_inverse: npt.NDArray[np.float64]
 
+    class Crystal:
+        def __init__(self) -> None: ...
+
+        enabled: bool
+
+        epsilon0: float
+
+        chi3: float
+
+        field_map: npt.NDArray[np.float64]
+
+        phi: npt.NDArray[np.complex128]
+
+        prefactor: npt.NDArray[np.complex128]
+
+        admitted: npt.NDArray[np.bool_]
+
+        d_lab: npt.NDArray[np.float64]
+
+        column_weight: npt.NDArray[np.float64]
+
+        node_rate: npt.NDArray[np.float64]
+
+        temporal_in_stage: bool
+
+        q: npt.NDArray[np.float64]
+
+        product_box: npt.NDArray[np.bool_]
+
+        spectral_rate: npt.NDArray[np.float64]
+
+        transverse_rate: npt.NDArray[np.float64]
+
+        evanescent_rate: float
+
+        beta1: float
+
+        on_axis: npt.NDArray[np.complex128]
+
+        inverse_mu0: float
+
+        impedance: float
+
     stage_tables: Mapping[str, object] | None
 
     z_slots: Mapping[str, object] | None
@@ -509,6 +552,8 @@ class Problem:
     dispersive: Problem.Dispersive
 
     profile: Problem.Profile
+
+    crystal: Problem.Crystal
 
     cpu_execution: dict[str, int | bool]
 
@@ -659,6 +704,7 @@ class Workspace:
     ) -> Probe: ...
     def diagnostics(self) -> dict[str, Any]: ...
     def counters(self) -> dict[str, Any]: ...
+    def crystal_account(self) -> dict[str, Any]: ...
     @property
     def closed(self) -> bool: ...
     def close(self) -> None: ...

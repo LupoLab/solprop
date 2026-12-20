@@ -36,6 +36,7 @@ from solprop.stepper.settings import StepperSettings
 from solprop.translate.assembly import assemble
 from solprop.translate.chebyshev import PiecewiseChebyshev, build
 from solprop.translate.coupled import constant_schur_flow
+from solprop.translate.crystal_tables import CrystalTables
 from solprop.translate.ionisation import build_rate_table
 from solprop.translate.linop import LinearOperator, constant_phi, profile_table
 from solprop.translate.masks import Grids
@@ -212,7 +213,8 @@ def dataclass_field_names(problem, run_request):
     """Every contract field of the dataclass tree, by the contract's walking rule.
 
     The route is a closed union: every variant's fields are rows of the document,
-    whichever variant this problem carries, and so are the TDSE source's. The run's
+    whichever variant this problem carries, and so are the TDSE source's and the crystal
+    route's leaf's (``CrystalTables``). The run's
     policy is the request's (SEP 47 section 5.2): its stepper section is walked as a
     group (section 7), and its statistics are the row ``stats`` (section 8).
     """
@@ -231,7 +233,7 @@ def dataclass_field_names(problem, run_request):
     visit(problem.transform)
     visit(run_request.stepper)
     names.add("stats")
-    for variant in (*typing.get_args(Route.__value__), TDSESource):
+    for variant in (*typing.get_args(Route.__value__), TDSESource, CrystalTables):
         names.update(entry.name for entry in dataclasses.fields(variant))
     return names
 
@@ -267,7 +269,7 @@ def test_every_page_states_the_schema_the_code_writes():
     is not a statement of the current one; the SEP records are history throughout. The
     kernel contract no longer has a number (ADR-068): it names the last one as history.
     """
-    assert OUTPUT_SCHEMA_VERSION == 3
+    assert OUTPUT_SCHEMA_VERSION == 4
     stated: dict[str, list[str]] = {}
     for page in sorted(DOCS.rglob("*.md")):
         name = page.relative_to(DOCS).as_posix()

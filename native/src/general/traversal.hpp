@@ -7,11 +7,12 @@
 // The traversals between a separable geometry's registers `(column, omega)` and the
 // transverse scratch `(omega, y, x)` (SEP 28): cartesian_for; on the host the tiles of
 // crossing_tiles and crossing_for, with the stores that bypass the caches
-// (`SOLPROP_NATIVE_STREAMING_STORES`, set in kernels.hpp's include block) and
+// (`SOLPROP_NATIVE_STREAMING_STORES`, set below, so that every translation unit that
+// includes this header sees the same `stream_store` and `stream_fence`) and
 // PropagatorTile, a tile's propagators in one vector-maths pass; on a device the
 // team-scratch tiles of tiled_crossing and tiled_update. SpatialElement, the value
-// SpatialCoefficients forms, sits among them. A part of kernels.hpp, included through
-// it.
+// SpatialCoefficients forms, sits among them. Included through kernels.hpp, and
+// directly by the crystal route's node pass.
 #ifdef SOLPROP_NATIVE_STRICT_TU
 #error "a strict translation unit must not include general/traversal.hpp"
 #endif
@@ -19,6 +20,13 @@
 #include "solprop_native/runtime/execution.hpp"
 #include "solprop_native/runtime/launch.hpp"
 #include "solprop_native/runtime/vmath.hpp"
+
+#if !defined(KOKKOS_ENABLE_CUDA) && !defined(KOKKOS_ENABLE_HIP)
+#ifdef __SSE2__
+#include <immintrin.h>
+#define SOLPROP_NATIVE_STREAMING_STORES 1
+#endif
+#endif
 
 #include <algorithm>
 #include <cstddef>

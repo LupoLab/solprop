@@ -53,7 +53,7 @@ from solprop.output.capability import capability_of, refusal_for, withheld_from
 from solprop.output.metadata import RunMetadata
 from solprop.output.records import Convention
 from solprop.output.store import Output
-from solprop.processing.axes import _plane_field, _plane_index, grid_of
+from solprop.processing.axes import _plane_field, _plane_index, grid_of, refuse_crystal
 from solprop.translate import general
 from solprop.translate.chebyshev import EDGE_SLACK_FRACTION
 from solprop.translate.modal_tables import (
@@ -550,6 +550,7 @@ def channel_labels(output: Output) -> tuple[ChannelLabel, ...]:
     >>> [label.display_label for label in channel_labels(example_general_output())]
     ['HE1,1:even']
     """
+    refuse_crystal(output, "channel_labels", "modes")
     metadata = output.metadata
     if metadata is None:
         msg = "channel_labels needs an opened output holding its run record"
@@ -610,6 +611,7 @@ def reference_tables(output: Output, *, guide: ModalGuide) -> ReferenceTables:
     ... ]
     [1, 1]
     """
+    refuse_crystal(output, "reference_tables")
     metadata = output.metadata
     if metadata is None or capability_of(metadata) != "general_modal":
         msg = (
@@ -701,6 +703,7 @@ def electric_field(
     solprop.exceptions.ProcessingError
         If the plane is named both by index and by position.
     """
+    refuse_crystal(output, "electric_field")
     index = _plane_index(output, plane, z)
     spectrum, _, _ = _spectra(output, index, "electric_field", guide, tables)
     signal = _carried(grid_of(output), spectrum)
@@ -762,6 +765,7 @@ def magnetic_field(
     solprop.exceptions.ProcessingError
         If the plane is named both by index and by position.
     """
+    refuse_crystal(output, "magnetic_field")
     index = _plane_index(output, plane, z)
     _, spectrum, _ = _spectra(output, index, "magnetic_field", guide, tables)
     signal = _carried(grid_of(output), spectrum)
@@ -852,6 +856,7 @@ def reconstructed_flux(
     solprop.exceptions.ProcessingError
         If the plane is named both by index and by position.
     """
+    refuse_crystal(output, "reconstructed_flux")
     index = _plane_index(output, plane, z)
     electric, magnetic, weights = _spectra(
         output, index, "reconstructed_flux", guide, tables
@@ -937,6 +942,7 @@ def instantaneous_flux(
     solprop.exceptions.ProcessingError
         If the plane is named both by index and by position.
     """
+    refuse_crystal(output, "instantaneous_flux")
     index = _plane_index(output, plane, z)
     electric, magnetic, weights = _spectra(
         output, index, "instantaneous_flux", guide, tables
@@ -1003,6 +1009,7 @@ def coordinate_intensity(
     solprop.exceptions.ProcessingError
         If the plane is named both by index and by position.
     """
+    refuse_crystal(output, "coordinate_intensity")
     index = _plane_index(output, plane, z)
     tables = _reference(output, "coordinate_intensity", guide, tables)
     amplitudes = np.sum(_amplitudes(output, index), axis=1)
@@ -1090,6 +1097,7 @@ def plane_nodes(
     >>> bool(np.allclose(weights @ density, flux, rtol=1e-12, atol=0.0))
     True
     """
+    refuse_crystal(output, "plane_nodes")
     index = _plane_index(output, plane, z)
     tables = _reference(output, "plane_nodes", guide, tables)
     # Read for its refusals alone: the same plane selection the field accessors make.
@@ -1148,6 +1156,7 @@ def physical_energy(
     >>> bool(np.allclose(values, values[0], rtol=1e-12))
     True
     """
+    refuse_crystal(output, "physical_energy")
     _require_identity_metric(_require_general(output, "physical_energy"))
     field = _plane_field(output, plane, z, convention="fft")
     grid = grid_of(output)
@@ -1297,8 +1306,10 @@ def mode_amplitudes(
     ------
     solprop.exceptions.OutputError
         If the output is not a radial, Cartesian or line run, or the guide declares no
-        sampling or moves along z.
+        sampling or moves along z, or the output is a crystal run's (SEP 8 section
+        5.6).
     """
+    refuse_crystal(output, "mode_amplitudes")
     metadata = output.metadata
     spatial = None if metadata is None else metadata.spatial
     if spatial is None or spatial.get("kind") not in ("radial", "free"):

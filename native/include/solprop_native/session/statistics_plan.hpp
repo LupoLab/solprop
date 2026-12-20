@@ -25,16 +25,19 @@
 // Kokkos-free: the native passes are behind `GeneralState`, declared elsewhere.
 //
 // Types (namespace `statistics`): `Plan` and its parts (`Route`, `Stat`, `Table`,
-// `Weight`, `Transverse`, `Widths`).
+// `Weight`, `Transverse`, `Widths`); the crystal route's table of statistics
+// (`crystal_statistics`, its rows `CrystalStatistic` with their `CrystalWidth`).
 //
 // Functions: `evaluate` runs a plan on a state, `half_width` is the half-maximum width
 // of a power trace; namespace `widths` (session_widths.cpp) finishes a spatial route's
 // fluence widths.
 
+#include <algorithm>
 #include <array>
 #include <complex>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <stdexcept>
 #include <vector>
 
@@ -44,9 +47,11 @@ class GeneralState;
 
 namespace statistics {
 
-/** The route a plan reads: a modal or mode-averaged state, a spatial state, or a
-    general modal basis, whose statistics are functionals of `a.H W a`. */
-enum class Route : int { modal = 0, spatial = 1, general = 2 };
+/** The route a plan reads: a modal or mode-averaged state, a spatial state, a
+    general modal basis, whose statistics are functionals of `a.H W a`, or solprop SEP
+    8's crystal route, whose state holds two equal-flux branches per transverse column
+    and whose statistics are its own (`Plan::validate` refuses any other by name). */
+enum class Route : int { modal = 0, spatial = 1, general = 2, crystal = 3 };
 
 /** Each statistic a plan can emit, by its solprop catalogue name. The values are the
     Python adapter's (`solprop_native._statistics.STATISTIC_IDS`). */
@@ -92,10 +97,90 @@ enum class Stat : int {
   on_axis_species_electron_density = 38,
   on_axis_species_peak_ionisation_rate = 39,
   edge_energy = 40,
+  // The crystal route's own (solprop SEP 8 section 6.5).
+  branch_energy = 41,
+  branch_spectrum = 42,
+  absorbed_energy = 43,
+  product_margin_share = 44,
+  mask_shares = 45,
 };
 
 /** The number of `Stat` values. */
-inline constexpr int stat_count = 41;
+inline constexpr int stat_count = 46;
+
+/** A statistic's solprop catalogue name, the key `STATISTIC_IDS` gives its id. */
+[[nodiscard]] const char* statistic_name(Stat stat) noexcept;
+
+/** How many values a crystal statistic packs, in solprop's crystal shapes
+    (`stats.catalogue.CRYSTAL_SHAPES` or the catalogue's own): one value; two, slow
+    branch first (the absorbed-energy account's two are `ABSORBED_ENERGY_CHANNELS`':
+    node collar, temporal); `(n_windows, 2)`, window-major and branch-minor; one per
+    stored frequency bin, `n_omega`; `(2, n_omega)`, branch-major; `(n_regions,
+    n_omega)`, region-major; five, in `solprop.spatial.ABSORBED_CHANNELS`' order
+    (spectral, transverse, evanescent, then two zeros); four shares (`mask_shares`:
+    below and above the band, off the mask, each over the energy on it, then on it
+    over the total). `Plan::width` turns
+    the rule into a count (statistics_plan.cpp). The rules start at 1, so that a row
+    written without one holds 0, which no rule takes, and fails to compile. */
+enum class CrystalWidth : int {
+  one = 1,
+  two,
+  per_window_pair,
+  per_bin,
+  per_branch_bin,
+  per_region_bin,
+  channels5,
+  shares4,
+};
+
+/** One row of the crystal route's statistics: the statistic and its width rule. */
+struct CrystalStatistic {
+  Stat stat;
+  CrystalWidth width;
+};
+
+/** The statistics the crystal route evaluates (solprop SEP 8 sections 6.5 and 6.6),
+    each with its width rule: the one list of them in native. `Plan::validate`, the
+    plan's width, the crystal evaluation and a crystal run's start each read their
+    admission here; any statistic outside it is refused by its catalogue name. The
+    whole-plane spectral sums, the boundary monitor's analytic flux, the
+    absorbed-energy account, the time-domain statistics (the power's maxima over the
+    coarse samples), the real-space statistics (on the axis, at the nodes, and the
+    fluence widths) and the mask's shares, in id order: all twenty are evaluated
+    (`evaluate_crystal`). */
+inline constexpr std::array crystal_statistics{
+    CrystalStatistic{.stat = Stat::energy, .width = CrystalWidth::one},
+    CrystalStatistic{.stat = Stat::energy_window,
+                     .width = CrystalWidth::per_window_pair},
+    CrystalStatistic{.stat = Stat::peak_power, .width = CrystalWidth::two},
+    CrystalStatistic{.stat = Stat::peak_power_window,
+                     .width = CrystalWidth::per_window_pair},
+    CrystalStatistic{.stat = Stat::peak_power_total, .width = CrystalWidth::one},
+    CrystalStatistic{.stat = Stat::peak_intensity, .width = CrystalWidth::one},
+    CrystalStatistic{.stat = Stat::spectral_flux, .width = CrystalWidth::per_bin},
+    CrystalStatistic{.stat = Stat::analytic_flux, .width = CrystalWidth::one},
+    CrystalStatistic{.stat = Stat::on_axis_intensity, .width = CrystalWidth::one},
+    CrystalStatistic{.stat = Stat::on_axis_spectrum, .width = CrystalWidth::per_bin},
+    CrystalStatistic{.stat = Stat::absorbed_power, .width = CrystalWidth::channels5},
+    CrystalStatistic{.stat = Stat::beam_spectrum, .width = CrystalWidth::per_bin},
+    CrystalStatistic{.stat = Stat::region_spectrum,
+                     .width = CrystalWidth::per_region_bin},
+    CrystalStatistic{.stat = Stat::beam_radius, .width = CrystalWidth::two},
+    CrystalStatistic{.stat = Stat::fwhm_r, .width = CrystalWidth::one},
+    CrystalStatistic{.stat = Stat::branch_energy, .width = CrystalWidth::two},
+    CrystalStatistic{.stat = Stat::branch_spectrum,
+                     .width = CrystalWidth::per_branch_bin},
+    CrystalStatistic{.stat = Stat::absorbed_energy, .width = CrystalWidth::two},
+    CrystalStatistic{.stat = Stat::product_margin_share, .width = CrystalWidth::two},
+    CrystalStatistic{.stat = Stat::mask_shares, .width = CrystalWidth::shares4},
+};
+
+/** Whether `stat` is a row of `crystal_statistics`, the crystal route's admission. */
+[[nodiscard]] constexpr bool crystal_statistic(const Stat stat) noexcept {
+  return std::ranges::any_of(crystal_statistics, [stat](const CrystalStatistic& row) {
+    return row.stat == stat;
+  });
+}
 
 /** A piecewise Chebyshev table of z: on interval `k` of `edges`, `coefficients[(k *
     n_terms + i) * n_values + j]` is value `j`'s coefficient of degree `i`. A position
@@ -210,6 +295,22 @@ struct Plan {
   // prefactor, s^2.
   ComplexTable root;
   double spectral_prefactor = 0.0;
+  // The crystal route (solprop SEP 8 section 6.5): each stored bin's weight in a sum
+  // over frequency, s, `(n_omega)`, solprop's `fourier.energy_weights` lowered as it
+  // is (`dt / n_t` at bins 0 and `n_omega - 1`, `4 dt / n_t` at every other bin on a
+  // field grid), so that the end-bin rule has one source; and the spectral density's
+  // prefactor, s^2, one value that holds at every bin, the end bins included
+  // (`fourier.spectral_density`: `2 dt^2 / pi` on a field grid). The route reads the
+  // energy windows (`windows`) and the regions (`regions`: rows `x_lo, x_hi, y_lo,
+  // y_hi` on the tables' stored `q`, rad/m, each half-open `[lo, hi)` on both axes)
+  // above, and `intensity_factor` is its `K = epsilon_0 c / 2`.
+  std::vector<double> bin_weights;
+  double spectral_density = 0.0;
+  // A crystal plan whose last output is a `mask_shares` the session takes for the
+  // mask-share warning alone, not asked (solprop's `NumpyWorkspace.stats`): a refusal
+  // names the outputs before it, and a plan with none before it checks no finite state
+  // (the mask diagnostic refuses one with its own text, as solprop's does).
+  bool mask_for_warning = false;
   // A general guide's channels over part of the band (solprop SEP 55): each mode's
   // edge band `[lo, hi)`, rad/s, pairs in mode order, which `edge_energy` reads on
   // the state itself, not whitened; `(inf, inf)` holds no bin. Empty otherwise.
@@ -233,7 +334,9 @@ struct Plan {
   [[nodiscard]] bool empty() const noexcept { return outputs.empty(); }
   /** Check every extent before anything is evaluated. */
   void validate() const;
-  /** The number of values `stat` packs. */
+  /** The number of values `stat` packs. On the crystal route, its row's width rule
+      in `crystal_statistics` on the plan's windows, bins and regions; a statistic
+      outside the table is refused by its catalogue name. */
   [[nodiscard]] std::size_t width(Stat stat) const;
   /** The number of values an evaluation returns. */
   [[nodiscard]] std::size_t packed_size() const;
@@ -243,6 +346,16 @@ struct Plan {
     finished. */
 [[nodiscard]] std::vector<double> evaluate(GeneralState& state, const Plan& plan,
                                            double z);
+
+/** `evaluate` on `Route::crystal` (statistics_crystal_plan.cpp, strict): each output
+    of a crystal plan in order, on a crystal state alone. */
+[[nodiscard]] std::vector<double> evaluate_crystal(GeneralState& state,
+                                                   const Plan& plan);
+
+/** The largest sample of a crystal power row, NaN where any sample is NaN (NumPy's
+    `max`): comparisons alone, exact on any build. The time-domain statistics' maximum
+    (statistics_crystal_plan.cpp); `row` holds one sample at least. */
+[[nodiscard]] double crystal_row_max(std::span<const double> row);
 
 /** solprop's half-maximum width of a power trace
     (`solprop.stats.definitions._half_max_range`): the outer or the central crossings,

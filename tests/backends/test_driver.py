@@ -40,6 +40,7 @@ from solprop.stepper import PIController
 from solprop.stepper.multistep import MarchPolicy
 from solprop.stepper.schedule import FixedSchedule, reached
 from solprop.translate import routes
+from solprop.translate.crystal_tables import CrystalTables
 from solprop.translate.linop import LinearOperator, delta_phi
 from solprop.translate.problem import PropagationProblem, Translation
 from solprop.translate.run_request import RunRequest
@@ -1049,6 +1050,7 @@ ROUTE_VARIANT_FIELDS = {
     "ModalRoute": ("transform", "tdse"),
     "GeneralRoute": ("transform", "channel_mask"),
     "SpatialRoute": ("kind", "transform", "flux", "transverse"),
+    "CrystalRoute": ("kind", "transform", "tables", "transverse"),
 }
 """The closed route union: each variant and its fields, in order.
 
@@ -1057,6 +1059,27 @@ extension procedure, section 10)."""
 
 TDSE_SOURCE_FIELDS = ("descriptor", "current_numerator")
 SPATIAL_KINDS = ("radial", "cartesian", "planar", "line")
+CRYSTAL_TABLES_FIELDS = (
+    "field_map",
+    "admitted",
+    "q",
+    "column_weight",
+    "product_box",
+    "d_lab",
+    "spectral_rate",
+    "transverse_rate",
+    "evanescent_rate",
+    "beta1",
+    "anchor_bin",
+    "gauge_rule",
+    "frame",
+    "thresholds",
+    "chi3",
+    "carrier",
+    "kerr_harmonics",
+)
+"""The crystal route's leaf (SEP 8 section 6.5), its fields in order."""
+CRYSTAL_KINDS = ("plane_wave", "line", "cartesian")
 
 
 def test_the_descriptor_and_its_route_union_are_frozen():
@@ -1079,3 +1102,8 @@ def test_the_descriptor_and_its_route_union_are_frozen():
         == TDSE_SOURCE_FIELDS
     )
     assert routes.SPATIAL_KINDS == SPATIAL_KINDS
+    assert (
+        tuple(field.name for field in dataclasses.fields(CrystalTables))
+        == CRYSTAL_TABLES_FIELDS
+    )
+    assert routes.CRYSTAL_KINDS == CRYSTAL_KINDS

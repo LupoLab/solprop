@@ -469,13 +469,25 @@ struct EdgeBinding {
                           fields::value("lines", &B::lines));
 }
 
+/** The crystal route's absorbed-energy account as a resumed start carries it (solprop
+    SEP 8 section 6.6): the numbers of solprop's `absorbed_energy` record. */
+[[nodiscard]] constexpr auto describe(const CrystalAccount* /*unused*/) {
+  using A = CrystalAccount;
+  return fields::table<A>("CrystalAccount",
+                          fields::value("node_collar", &A::node_collar),
+                          fields::value("temporal", &A::temporal),
+                          fields::value("mask_after_split", &A::mask_after_split),
+                          fields::value("start_powers", &A::start_powers));
+}
+
 /** What one run starts from (`Workspace::start`): its records, the initial field and
     noise as the state takes them (`set_initial`), borrowed from the caller for the
    call, the march's state at the start (the Adams march's or the Runge-Kutta march's,
    none for a fresh state of its own), a resumed history's rows, the statistics plans,
    the monitor's launch readings of the input noise (its floor: energy, then four
    regions' shares; and the edge's), the run's monitor weights and edge tables where
-   the state lives, and a transverse index profile's lattice. */
+   the state lives, a transverse index profile's lattice, and a resumed crystal run's
+   absorbed-energy account. */
 struct RunStart {
   RunRecordsRecord records;
   std::span<const Complex> field;
@@ -492,6 +504,11 @@ struct RunStart {
   /** A transverse index profile's lattice of phase planes (solprop SEP 57), solprop's
       `RunRequest.lattice`; none without a profile. */
   std::optional<march::Lattice> lattice;
+  /** The crystal route's absorbed-energy account a resumed start continues (solprop
+      SEP 8 section 6.6), the file's record; none for a start that continues none.
+      `Workspace::start` hands it to the state between the account's bind and the
+      load; `Workspace::probe` ignores it. */
+  std::optional<CrystalAccount> crystal_account;
 };
 
 [[nodiscard]] constexpr auto describe(const RunStart* /*unused*/) {
@@ -506,7 +523,8 @@ struct RunStart {
       fields::value("row_statistics", &R::row_statistics),
       fields::value("floor", &R::floor), fields::value("edge_noise", &R::edge_noise),
       fields::value("monitor", &R::monitor), fields::value("edge", &R::edge),
-      fields::value("lattice", &R::lattice));
+      fields::value("lattice", &R::lattice),
+      fields::value("crystal_account", &R::crystal_account));
 }
 
 /** The Runge-Kutta march's policy from its record (kernel contract section 12): the

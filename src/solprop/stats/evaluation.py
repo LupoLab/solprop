@@ -520,19 +520,27 @@ def default_spec(
 
     Parameters
     ----------
-    kind : {'mode_averaged', 'multimode', 'radial', 'free'}
-        Which transform the run uses.
+    kind : {'mode_averaged', 'multimode', 'radial', 'free', 'crystal'}
+        Which transform the run uses. A crystal run (SEP 8 section 6.5) records its
+        energy in total and per branch, the total peak power, what its absorbers
+        remove and its two readings; it refuses `with_profiles` and `with_zdw`.
     with_profiles : bool, optional
         Whether to record the gas density, the pressure and the core radius for
         modal runs, or only the gas density for spatial runs.
     with_zdw : bool, optional
         Whether to record the zero-dispersion wavelength of each mode. Spatial
-        runs reject this option because they carry no modal dispersion.
+        and crystal runs reject this option because they carry no modal dispersion.
 
     Returns
     -------
     StatsSpec
         The spec, with no energy windows; add those for the run's bands of interest.
+
+    Raises
+    ------
+    solprop.exceptions.OutputError
+        If `with_zdw` is asked of a spatial or crystal run, or `with_profiles` of a
+        crystal run.
 
     Examples
     --------
@@ -542,6 +550,24 @@ def default_spec(
     >>> "peak_power_total" in default_spec("multimode").names
     True
     """
+    if kind == "crystal":
+        if with_profiles or with_zdw:
+            msg = (
+                "a crystal run has no gas profile and no modal zdw; got "
+                f"with_profiles={with_profiles} and with_zdw={with_zdw}"
+            )
+            raise OutputError(msg)
+        return StatsSpec(
+            names=(
+                "energy",
+                "branch_energy",
+                "peak_power_total",
+                "absorbed_power",
+                "absorbed_energy",
+                "mask_shares",
+                "product_margin_share",
+            )
+        )
     if kind in ("radial", "free"):
         if with_zdw:
             msg = "spatial statistics do not define a modal zdw"

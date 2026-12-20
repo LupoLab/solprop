@@ -12,7 +12,8 @@ medium, and ``_selected_medium`` resolves a bulk medium's built-in gas likewise.
 transverse design: the transverse boundary a translation resolves
 (``_transverse_specification``, SEP 40), a derived run's design rechecked on its new
 launch (``_rechecked``, ``_launch_band``), and a refusal to start a run whose collar's
-check never saw a launch (``_refuse_pending_check``).
+check never saw a launch (``_refuse_pending_check``). ``_refuse_plane_wave`` refuses the
+crystal route's plane-wave grid on these routes by name, before anything reads it.
 """
 
 import dataclasses
@@ -39,7 +40,7 @@ from solprop.driver.settings import (
     _spatial_settings,
 )
 from solprop.exceptions import BoundaryWarning, DriverError, TranslationError
-from solprop.grid import FreeGrid, RadialGrid, TimeGrid
+from solprop.grid import FreeGrid, PlaneWaveGrid, RadialGrid, TimeGrid
 from solprop.linear import Frame
 from solprop.modes.slab import PlanarGrid, SlabMode
 from solprop.physdata import Gas, Mixture, as_gas, fused_silica, species
@@ -59,6 +60,24 @@ if TYPE_CHECKING:
     from solprop.driver.simulation import Simulation
 
 __all__ = []
+
+
+def _refuse_plane_wave(space: object, parameter: str) -> None:
+    """Refuse the crystal route's plane-wave grid where another route was asked for.
+
+    A :class:`~solprop.grid.PlaneWaveGrid` has no real-space axis, window or collar,
+    which every non-crystal route reads (SEP 8 section 5.1).
+
+    - ``space``: the transverse grid as given, checked before any attribute is read.
+    - ``parameter``: the argument's name, which the refusal names.
+    - Raises: :class:`~solprop.exceptions.DriverError` for a plane-wave grid.
+    """
+    if isinstance(space, PlaneWaveGrid):
+        msg = (
+            f"{parameter}: a PlaneWaveGrid is the crystal route's grid: build the run "
+            "with Simulation.from_crystal"
+        )
+        raise DriverError(msg, parameter=parameter)
 
 
 def _from_spatial(  # noqa: PLR0917 - called positionally
@@ -87,6 +106,7 @@ def _from_spatial(  # noqa: PLR0917 - called positionally
     - ``frame``: moving frame. None uses the declared responses' THG choice.
     - ``seed``: random generator seed; None draws and records system entropy.
     """
+    _refuse_plane_wave(space, "space")
     chosen_frame = frame
     if chosen_frame is None:
         chosen_frame = Frame.comoving(
@@ -282,6 +302,7 @@ def _selected_planar(space: PlanarGrid, materials: MaterialSelection) -> PlanarG
     - Returns: the grid given when nothing resolves; otherwise the same grid rebuilt on
       the resolved slab modes.
     """
+    _refuse_plane_wave(space, "space")
     modes = cast("tuple[SlabMode, ...]", tuple(space.modes))
     first = modes[0]
     changes: dict[str, object] = {}
@@ -362,3 +383,20 @@ def _transverse_specification(
     if setting is False:
         return None
     return SpatialAbsorber(real_space=False) if setting is None else setting
+
+
+def _transverse_boundary_text(problem: PropagationProblem) -> str:
+    """Describe a free-space or crystal run's transverse boundary.
+
+    - Returns: the requested collar with its rate and design check, and the safety
+      ramp; or the wall or wrap, with the ramp or without one.
+    """
+    design = transverse_of(problem.route)
+    if design is None:
+        return "wall or wrap, no safety ramp"
+    if design.has_collar:
+        return (
+            f"requested collar, alpha0 {design.alpha0:.3g} 1/m, design check "
+            f"{design.check.get('status', 'not run')}; safety ramp"
+        )
+    return "wall or wrap with the safety ramp"

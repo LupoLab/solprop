@@ -23,6 +23,7 @@ from solprop.backends.registry import select
 from solprop.backends.session import Start
 from solprop.backends.sessions import start_session
 from solprop.boundaries import absorber
+from solprop.crystal import CrystalLaunch
 from solprop.driver import Simulation, SimulationSettings, run_problem
 from solprop.driver import inputs as inputs_module
 from solprop.driver import resume as resume_module
@@ -530,6 +531,8 @@ def test_interior_launch_refuses_invalid_position(z):
 
 def test_interior_launch_requires_explicit_field():
     simulation = tiny_simulation()
+    # Only a crystal run holds a crystal launch, and it refuses with_input.
+    assert not isinstance(simulation.initial, CrystalLaunch)
     with pytest.raises(DriverError, match="explicit modal spectrum"):
         simulation.with_input(simulation.initial, initial_z=5e-6)
 

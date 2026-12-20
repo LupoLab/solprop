@@ -49,6 +49,7 @@ import numpy as np
 
 from solprop._interrupts import poll
 from solprop._ownership import hold
+from solprop.backends.crystal_statistics import crystal_monitor_refusal
 from solprop.backends.engines import AcceptRecord
 from solprop.backends.events import (
     Eligibility,
@@ -572,6 +573,14 @@ class HostSession:
         self._observed_z = math.nan
         self._method = backend.method(self)
         self._march = self._method.march
+        # The account this run keeps, from its own request: the backend's may have
+        # been prepared for other statistics.
+        self._workspace.keep_account(request)
+        if start.ledgers is not None and "absorbed_energy" in start.ledgers:
+            # Handed in first: the load of a resumed start continues it.
+            self._workspace.restore_absorbed_ledger(
+                start.ledgers["absorbed_energy"]  # pyright: ignore[reportArgumentType]
+            )
         self._load(start)
         if start.ledgers is not None:
             self._restore_ledgers(
@@ -916,9 +925,14 @@ class HostSession:
         return None if self._monitor is None else self._monitor.summary()
 
     def close(self) -> None:
-        """Release the backend when the session owns it; idempotent."""
+        """Release the backend when the session owns it; idempotent.
+
+        The crystal statistics' warning level bound for this run is forgotten, so a
+        later session on the same backend states its own.
+        """
         if self._ledger.close():
             self._stop = None
+            self._workspace.forget_crystal_statistics()
             if self._owns:
                 self._backend.close()
 
@@ -1962,7 +1976,10 @@ class HostPrepared:
         (:func:`~solprop.backends.session.foreign_request`).
     solprop.exceptions.BackendError
         If the request asks for statistics the problem does not carry
-        (:func:`~solprop.backends.session.statistics_unavailable`).
+        (:func:`~solprop.backends.session.statistics_unavailable`), or binds a
+        boundary monitor a crystal problem cannot use
+        (:func:`~solprop.backends.crystal_statistics.crystal_monitor_refusal`; the
+        workspace refuses it again where a session binds it).
     """
 
     def __init__(
@@ -1970,6 +1987,13 @@ class HostPrepared:
     ) -> None:
         """Bind the problem and the request to the backend."""
         check_preparation(backend.name, backend.request, problem, request)
+        monitor = request.boundary.monitor
+        refusal = None if monitor is None else crystal_monitor_refusal(monitor, problem)
+        if refusal is not None:
+            # Before any session starts; a session built directly meets the same
+            # refusal where it binds the monitor (NumpyWorkspace.bind_monitor).
+            msg = f"{backend.name} cannot prepare this run: {refusal}"
+            raise BackendError(msg)
         self._backend = backend
         self._problem = problem
         self._request = request

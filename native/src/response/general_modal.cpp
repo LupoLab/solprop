@@ -189,7 +189,7 @@ void require_general_modal(const Problem& problem) {
   const bool envelope = problem.dims.family == FieldFamily::envelope;
   if ((problem.dims.family != FieldFamily::field_real && !envelope) ||
       problem.dims.n_pol_state != 1 || problem.dims.n_pol_transform != 1 ||
-      problem.separable_geometry())
+      problem.has_transverse_grid())
     throw std::invalid_argument("the general modal route runs one channel axis on a "
                                 "field or envelope grid with no polarisation axis");
   if (envelope && problem.general.real_form)

@@ -112,6 +112,107 @@ private:
 
 using Results = std::array<std::vector<double>, stat_count>;
 
+// Each statistic's catalogue name, by its id: `solprop_native._statistics.
+// STATISTIC_IDS`, whose order the ids are.
+constexpr std::array<const char*, stat_count> statistic_names{
+    "omega0",
+    "energy",
+    "energy_window",
+    "peak_power",
+    "peak_power_window",
+    "peak_power_total",
+    "fwhm_t",
+    "fwhm_t_outer",
+    "electron_density",
+    "peak_ionisation_rate",
+    "peak_intensity",
+    "quadrature_error",
+    "species_ionisation",
+    "species_electron_density",
+    "species_peak_ionisation_rate",
+    "species_density",
+    "species_ionisation_energy",
+    "plasma_undershoot",
+    "plasma_work_defect",
+    "plasma_boundary_level",
+    "physical_energy",
+    "spectral_flux",
+    "analytic_flux",
+    "on_axis_intensity",
+    "on_axis_spectrum",
+    "absorbed_power",
+    "beam_spectrum",
+    "region_spectrum",
+    "aperture_spectrum",
+    "aperture_on_axis_spectrum",
+    "density",
+    "pressure",
+    "core_radius",
+    "beam_radius",
+    "fwhm_r",
+    "zdw",
+    "on_axis_electron_density",
+    "on_axis_peak_ionisation_rate",
+    "on_axis_species_electron_density",
+    "on_axis_species_peak_ionisation_rate",
+    "edge_energy",
+    "branch_energy",
+    "branch_spectrum",
+    "absorbed_energy",
+    "product_margin_share",
+    "mask_shares",
+};
+
+/** A crystal width rule as a count: `Plan::width` on the crystal route, in solprop's
+    crystal shapes (statistics_plan.hpp). Every rule has its case and the switch no
+    `default`, so that a rule added without one is a warning (`-Wswitch`); and every row
+    of the table is evaluated below as a constant, so that a row whose rule has no case
+    reaches the throw and fails to compile under any build's flags. */
+constexpr std::size_t crystal_width(const CrystalWidth width,
+                                    const std::size_t n_windows,
+                                    const std::size_t n_omega,
+                                    const std::size_t n_regions) {
+  constexpr std::size_t branches = 2;
+  switch (width) {
+  case CrystalWidth::one:
+    return 1;
+  case CrystalWidth::two:
+    return branches;
+  case CrystalWidth::per_window_pair:
+    return n_windows * branches;
+  case CrystalWidth::per_bin:
+    return n_omega;
+  case CrystalWidth::per_branch_bin:
+    return branches * n_omega;
+  case CrystalWidth::per_region_bin:
+    return n_regions * n_omega;
+  case CrystalWidth::channels5:
+    // `solprop.spatial.ABSORBED_CHANNELS`: spectral, transverse, evanescent and the
+    // two channels the crystal route does not have, zero.
+    return 5;
+  case CrystalWidth::shares4:
+    return 4;
+  }
+  throw std::logic_error("a crystal statistic's width rule has no count");
+}
+
+static_assert(std::ranges::all_of(crystal_statistics,
+                                  [](const CrystalStatistic& row) {
+                                    return crystal_width(row.width, 1, 1, 1) > 0;
+                                  }),
+              "every row of the crystal statistics has a width rule with a count");
+
+/** `Plan::width` on the crystal route: the row's rule on the plan's extents; a
+    statistic outside the table is refused by its catalogue name. */
+std::size_t crystal_width(const Plan& plan, const Stat stat) {
+  for (const CrystalStatistic& row : crystal_statistics)
+    if (row.stat == stat)
+      return crystal_width(row.width, plan.windows.size() / 2, plan.n_omega,
+                           plan.n_regions);
+  refuse("statistic `", statistic_name(stat),
+         "` is not evaluated on the crystal route");
+}
+
 void put(Results& results, const Stat stat, std::vector<double> values) {
   results[static_cast<std::size_t>(stat)] = std::move(values);
 }
@@ -686,6 +787,38 @@ void Plan::validate() const {
   for (const Stat stat : outputs)
     check(static_cast<int>(stat) >= 0 && static_cast<int>(stat) < stat_count,
           "names an unknown statistic");
+  if (route == Route::crystal) {
+    // The crystal route's own statistics only, so that no statistic body of another
+    // route, which reads that route's tables, is reached on a crystal state.
+    for (const Stat stat : outputs)
+      if (!crystal_statistic(stat))
+        throw std::invalid_argument(std::string("statistic `") + statistic_name(stat) +
+                                    "` is not evaluated on the crystal route");
+    // The plane wave's one column has no transverse profile, so no fluence width:
+    // solprop's catalogue refuses the two first; this is native's own guard.
+    if (n_nodes == 1)
+      for (const Stat stat : outputs)
+        if (stat == Stat::fwhm_r || stat == Stat::beam_radius)
+          throw std::invalid_argument(
+              std::string("statistic `") + statistic_name(stat) +
+              "` is not evaluated on the crystal route's plane wave: its one column "
+              "has no transverse profile");
+    check(n_pol == 2, "on the crystal route reads two branches per column");
+    check(bin_weights.size() == n_omega,
+          "on the crystal route has one bin weight a frequency bin");
+    check(std::ranges::all_of(bin_weights,
+                              [](const double bin_weight) {
+                                return std::isfinite(bin_weight) && bin_weight >= 0.0;
+                              }),
+          "on the crystal route has a bin weight that is negative or not finite");
+    check(std::isfinite(spectral_density) && spectral_density > 0.0,
+          "on the crystal route has a spectral density that is not finite and "
+          "positive");
+  }
+  check(!mask_for_warning || (route == Route::crystal && !outputs.empty() &&
+                              outputs.back() == Stat::mask_shares),
+        "takes mask_shares for the warning alone only as the last output of a crystal "
+        "plan");
   check(windows.size() % 2 == 0, "has unpaired window edges");
   const std::size_t values = n_modes * n_pol * n_omega;
   weight_table.validate("power weight");
@@ -760,7 +893,10 @@ void Plan::validate() const {
                                                                 table.n_values == 1;
                                                        }),
           "lacks a mode's zero-dispersion wavelength table");
-  if (wanted.any({Stat::beam_radius, Stat::fwhm_r})) {
+  // On the crystal route `validate` admits the fluence widths with or without a width
+  // rule (its own branch above refuses only a plane wave's): that a width needs its
+  // rule is the real-space bind's to refuse by name (`crystal_bind_real_space`).
+  if (route != Route::crystal && wanted.any({Stat::beam_radius, Stat::fwhm_r})) {
     check(route == Route::spatial && widths != Widths::none,
           "asks for fluence widths without their rule");
     check(width_x.size() >= 2 && width_terms > 0, "lacks the widths' axis");
@@ -798,6 +934,8 @@ void Plan::validate() const {
 }
 
 std::size_t Plan::width(const Stat stat) const {
+  if (route == Route::crystal)
+    return crystal_width(*this, stat);
   const std::size_t columns = n_modes * n_pol;
   const std::size_t n_windows = windows.size() / 2;
   switch (stat) {
@@ -848,6 +986,13 @@ std::size_t Plan::packed_size() const {
 }
 
 std::vector<double> evaluate(GeneralState& state, const Plan& plan, const double z) {
+  if (plan.route == Route::crystal)
+    return evaluate_crystal(state, plan);
+  if (state.crystal())
+    refuse<std::logic_error>("a statistics plan on route ",
+                             static_cast<int>(plan.route),
+                             " is not evaluated on a crystal state: the crystal "
+                             "route's statistics are its own plan's");
   const Wanted wanted(plan.outputs);
   Results results;
   const double taper = plan.taper.present() ? plan.taper.scalar(z) : 1.0;
@@ -946,6 +1091,11 @@ double half_width(const double* t, const double* power, const std::size_t n,
   const double start = crossing(low_pair[0], low_pair[1]);
   const double end = crossing(high_pair[0], high_pair[1]);
   return end - start;
+}
+
+const char* statistic_name(const Stat stat) noexcept {
+  const auto id = static_cast<std::size_t>(stat);
+  return id < statistic_names.size() ? statistic_names[id] : "an unknown statistic";
 }
 
 double strict_probe(const double a, const double b, const double c) {

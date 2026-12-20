@@ -23,6 +23,7 @@ import numpy as np
 from solprop.backends.ledger import CallLedger
 from solprop.backends.session import Start
 from solprop.driver.inputs import _realisation
+from solprop.driver.routes.crystal import resumed_ledgers
 from solprop.driver.run import retention_at
 from solprop.exceptions import DriverError, SolpropWarning
 from solprop.fourier import power_amplitude
@@ -130,7 +131,10 @@ def _start(
     # A field-free plane resumes only a finished run, which never gets here.
     assert state.plane.field is not None
     field = state.plane.field
-    if problem.transform.geometry is None:
+    crystal = simulation.crystal
+    # A plane-wave crystal has no geometry either, and stores its amplitudes as they
+    # are: only a modal route's field is stored as a power amplitude.
+    if problem.transform.geometry is None and crystal is None:
         field = power_amplitude(
             field, power_weight_at(problem, state.plane.z), inverse=True
         )
@@ -143,17 +147,37 @@ def _start(
     )
     if restoration is not None:
         restoration.update(record)
+    outcome = state.outcome
+    ledgers: dict[str, object] | None = (
+        None
+        if outcome is None
+        else {"logical": outcome.logical_calls, "atomic": outcome.atomic_calls}
+    )
+    if crystal is not None:
+        # The crystal route's absorbed-energy account, and its warning level.
+        continued = resumed_ledgers(
+            crystal,
+            state.metadata.crystal,
+            None if outcome is None else outcome.execution,
+        )
+        if continued and outcome is not None and outcome.z != state.plane.z:
+            # The account is integrated with the field: one recorded at another
+            # position would charge the steps between the two twice, or never.
+            msg = (
+                f"the resumed file's absorbed-energy account is recorded at z = "
+                f"{outcome.z:.6g} m and its field at z = {state.plane.z:.6g} m: "
+                "the account continues only from the state it was committed with; "
+                "rerun from the launch"
+            )
+            raise DriverError(msg)
+        if ledgers is not None:
+            ledgers.update(continued)
     return Start(
         field=field,
         z=float(state.plane.z),
         plane_index=next_plane,
         march=march,
-        ledgers=None
-        if state.outcome is None
-        else {
-            "logical": state.outcome.logical_calls,
-            "atomic": state.outcome.atomic_calls,
-        },
+        ledgers=ledgers,
         resume=True,
     )
 

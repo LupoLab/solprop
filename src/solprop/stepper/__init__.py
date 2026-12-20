@@ -7,8 +7,9 @@
 The frozen specifications a :class:`~solprop.translate.run_request.RunRequest` carries,
 plus the backend-agnostic scalar logic every backend runs per step
 (``docs/dev/stepper.md``); applying a method to a state is a backend kernel. The
-package imports only :mod:`solprop.exceptions` and the private ``solprop._helpers`` and
-``solprop._ownership``.
+package imports only :mod:`solprop.exceptions`, :mod:`solprop.constants`,
+:mod:`solprop.grid` (for :func:`~solprop.stepper.controller.band_weights`) and the
+private ``solprop._helpers`` and ``solprop._ownership``.
 
 - Integrators: :class:`~solprop.stepper.runge_kutta.RungeKutta`
   (:mod:`~solprop.stepper.runge_kutta`, an embedded interaction-picture pair),
@@ -19,8 +20,9 @@ package imports only :mod:`solprop.exceptions` and the private ``solprop._helper
 - :mod:`~solprop.stepper.tableau`: :class:`~solprop.stepper.tableau.Tableau`, the
   ``DOPRI5`` and ``TSIT5`` pairs and
   :func:`~solprop.stepper.tableau.check_order_conditions`.
-- :mod:`~solprop.stepper.controller`: the error-norm scales and
-  :class:`~solprop.stepper.controller.PIController`.
+- :mod:`~solprop.stepper.controller`: the error-norm scales,
+  :class:`~solprop.stepper.controller.PIController` and the per-band weights of
+  :func:`~solprop.stepper.controller.band_weights`.
 - :mod:`~solprop.stepper.schedule`: :class:`~solprop.stepper.schedule.FixedSchedule`
   (:func:`~solprop.stepper.schedule.discover`,
   :func:`~solprop.stepper.schedule.calibrate`, :func:`~solprop.stepper.schedule.replay`)
@@ -34,6 +36,7 @@ from solprop.stepper.controller import (
     DZ_MIN_RELATIVE,
     ControlRecord,
     PIController,
+    band_weights,
     default_dz_min,
     limit_step,
     weak_norm_scale,
@@ -86,6 +89,7 @@ __all__ = [
     "StepTargets",
     "StepperSettings",
     "Tableau",
+    "band_weights",
     "calibrate",
     "check_order_conditions",
     "default_dz_min",

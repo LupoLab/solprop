@@ -347,6 +347,157 @@ handler["step_stats/energy"]      # (n_rows, n_modes, n_pol); empty without a ch
 handler.fields(convention="fft")  # the internal arrays, exactly as they went in
 ```
 
+### A crystal run's record
+
+A χ⁽²⁾ crystal run (SEP 8) writes `simulation_kind = "crystal"`. Its `field` holds the
+equal-flux amplitudes of the two forward branches in V/m, one transverse column per
+mode index, in the optics convention (`spectral_convention = "optics"`, as on every
+route): bin `k` holds `(-1)^k` times the conjugate of the kernel's DFT sample, and
+column `c` holds the physical transverse wavevector `q_c`. A crystal file says so in its
+root attributes: `field_units = "V/m"`, `field_convention` (the sentence above),
+`transverse_spectral_axis` (the physical `q_x, q_y` of each column, `x` fastest, then
+the branch, slow before fast; the kernel grid's wavenumber axes are `-q`) and
+`transverse_measure`: `"per_unit_area"` on the plane wave (energies in J/m²),
+`"per_unit_width"` on a line (J/m) and `"area"` on a Cartesian grid (J). Its
+run record has no `spatial` entry; it has a `crystal` one
+({py:func}`~solprop.driver.crystal_record.crystal_record`), which is also written as the
+group `/crystal`, one dataset per entry, each with `units` and `description` attributes,
+so that `h5py` alone reads it:
+
+```
+/crystal/               attrs: description
+  field_map             (n_columns, 3, 2, n_omega)   1      the gauged branch field map
+  admitted              (n_columns, n_omega)         1      the sample mask
+  k_z                   (n_columns, 2, n_omega)      rad/m  the branches' axial wavenumbers
+  q, column_weight, product_box, space               the transverse grid and its columns
+  active, omega_active, principal_permittivity, rotation    the permittivity the run used
+  medium/, frame/, label_rule/, thresholds/          the crystal, frame, labels, thresholds
+  beta1, anchor_bin, gauge_rule, ...                 the frame's delay, the gauge
+  longitudinal_feedback_n2  (2,)                     m^2/W  the omitted 2 omega self-phase's estimate
+  synthesis/            omega, n_t, dt, t_first, t_origin, x, y, recipe
+                        (and omega0, carrier_sign on an envelope grid)
+  carrier/              an envelope grid's requested and used carrier (below)
+```
+
+The laboratory field of a stored column is `E = F_E a`. `F_E` is real, so this holds in
+the stored optics convention as in the kernel's. The map is what the run used, stored
+rather than rebuilt, so that the file is read without the solver. It costs 48 bytes per
+transverse-spectral sample (three components of two branches, float64), however many
+planes are saved: about one and a half saved planes. A map above the record's inline
+limit, as on a line or a Cartesian grid of any useful size, is held once per file (see
+below). A smaller one, such as the plane wave's, is held twice: in the record's text and
+in its dataset.
+
+`/crystal/synthesis` holds what forms the laboratory field `E(r, t)` at the transverse
+nodes from a saved plane `A`, with `h5py` and `numpy` alone, and its `recipe` states the
+steps:
+
+1. `a = (-1)^k conj(A)` is the kernel's spectrum. Its phase origin is the first time
+   sample, `t_first = -(n_t / 2) dt`; the stored spectrum's is the window centre,
+   `t_origin = 0`.
+2. `E_c = F_E a` per column `c`, laboratory components `x, y, z`.
+3. At the node `r = (x[m_x], y[m_y])`, the field is
+   `(1 / n_columns) sum_c E_c exp(-i q_c . (r - r_0))`, with `r_0 = (x[0], y[0])` and
+   the columns `x` fastest. The node spacing is `dx = 2 pi / (n_x dq_x)`, and the same
+   in `y`. On the plane wave the one column is the field.
+4. `numpy.fft.irfft` over `n_t` gives `E(r, t_n)` in V/m at `t_n = t_first + n dt`. Here
+   `t` is the time in the frame moving at `beta1`.
+
+The kernel's plane wave is `exp(i(omega t - q . r - k_z z))`, and the optics
+convention's is its conjugate.
+
+On an envelope grid the stored bins are those of one complex envelope about the carrier
+`omega0`, in FFT order, `omega[k] = omega0 + p_k domega` with the offsets
+`p_k = 0, 1, ..., n_t/2 - 1, -n_t/2, ..., -1` and `domega = 2 pi / (n_t dt)`, and
+`n_omega = n_t`. Steps 1 to 3 are the same; step 4 becomes
+`E(r, t_n) = Re(numpy.fft.ifft(E(r))[n] exp(1j omega0 t_n))`, the full sum over every
+bin with weight 1, at `t_n = (n - n_t/2) dt`, with `carrier_sign = +1` the sign of the
+kernel's carrier. A unit tone `cos((omega0 + p domega) t)` is stored as `n_t`. The run
+moved its carrier onto the frequency lattice before it started
+([envelope grids](../free-space/crystals.md#envelope-grids)), and `/crystal/carrier`
+records the move: `requested_reference_wavelength` (m, the reference wavelength of the
+grid the run was built from), `reference_wavelength` (m, the carrier used), `shift`
+(rad/s, used less requested) and `bin` (the used carrier's bin on the lattice
+`2 pi / (n_t dt)`). A run built on a grid already on the lattice, such as one read back
+from a file, records that grid's carrier with a shift of 0. The group is not in the
+configuration hash, which holds the grid the run used and the frame as requested.
+{py:func}`~solprop.processing.crystal.requested_frame_wavelength` reads `frame/wavelength`,
+the frame the run was built with, which a rebuild from the file's grid passes as its
+frame; it refuses a direct frame.
+
+With solprop, {py:mod}`solprop.processing.crystal` reads the file:
+{py:func}`~solprop.processing.crystal.crystal_field_map` returns the stored map, whatever
+gauge rule made it; {py:func}`~solprop.processing.crystal.branch_amplitudes` and
+{py:func}`~solprop.processing.crystal.laboratory_field` return the amplitudes and
+`E_c = F_E A` of the saved plane nearest a position, in the optics convention unless the
+kernel's is asked for; {py:func}`~solprop.processing.crystal.rebuilt_field_map`
+rebuilds the map from the recorded permittivity, rotation, thresholds and anchor bin, as
+a check, and refuses a gauge rule other than its own by name; and
+{py:func}`~solprop.processing.crystal.crystal_statistic` returns a stored statistic
+against `z`. As every reader does, they read the saved plane nearest the position asked
+for ({py:func}`~solprop.processing.fields.nearest_plane` names it), the first or the
+last for a position outside the saved planes; a NaN position is refused. Besides these,
+`grid_of`, `nearest_plane` and `layout` read a crystal file; every other processing and
+plotting reader refuses it by name and says why: most read modal or spatial columns,
+which a crystal file does not hold; the plot of statistics reads them in the units of
+modal and spatial runs. A file's capability statement names the readers it admits,
+`solprop.capabilities.output(handler).admitted_readers` on a crystal file. A live view of
+a running crystal run (an `observe_plane` reporter) reads the plane's `z`, `stats` and
+`stored()`; its field and spectrum readers refuse when called, and the observer is then
+detached with a warning while the run continues. Setting up and reading a crystal run is
+on [its own page](../free-space/crystals.md).
+
+The energy against `z` is a statistic the run was asked for (`energy`, the two branches
+together, or `branch_energy`, each branch's):
+
+```{code-block} python
+from solprop.processing.crystal import crystal_statistic
+
+z, energy = crystal_statistic(handler, "energy")   # the same as handler["stats/energy"]
+                                                   # against handler["z"]
+```
+
+Its units are the file's `transverse_measure`: J/m² on the plane wave, J/m on a line
+(per metre of `y`), J on a Cartesian grid; the other integrals over the transverse
+plane, such as the spectra, are per unit area and per metre in the same way.
+
+solprop reads the crystal record from `meta/json`, as it reads every run record; the
+`/crystal` group mirrors it for `h5py` alone. The readers compare the two copies of
+what they rely on, the gauge rule and the anchor bin for the rebuild and, on the plane
+wave, the map, and refuse a file on which they differ: such a file was altered after the
+run wrote it.
+
+The map, the mask and the wavenumbers are stored with the run record. When an array is
+larger than the record's inline limit (`RECORD_ARRAY_LIMIT`, 4096 values), it is stored
+beside the record in `/meta/arrays/<name>` and linked from `/crystal`, so it is held
+once. That is the case on a line or a Cartesian grid of any useful size. A smaller one,
+such as the plane wave's map, is written into the record's text and as its `/crystal`
+dataset as well.
+
+The configuration hash keys on what the caller asked for and on the exact inputs:
+
+- the kind and the grids;
+- the permittivity at the active frequencies, the orientation, the medium and its
+  laboratory tensor;
+- the frame as requested;
+- the thresholds, the gauge rule and its anchor;
+- the rates, and the frequency of the feedback estimate.
+
+It leaves out what the solver derives: the map, the mask, the wavenumbers, the frame's
+group delay `beta1`, the label direction and the feedback index. It also leaves out the
+texts of refusals, the mask-share warning level, which changes what a run reports and
+not what it computes, and `synthesis`. A resume on a build whose eigensolver rounds the
+last bit differently is therefore not refused.
+
+An entry that cannot be formed is an empty dataset whose description says why. A text
+entry's empty dataset is of strings, and a number's is float64. The cases are:
+
+- the estimate of the omitted 2ω self-phase (the longitudinal part plus the
+  backward-harmonic cascade), when its second harmonic lies outside a model's range
+  (`longitudinal_feedback_refused`);
+- the labels of a medium that has none (`label_rule/refused`);
+- the mask-share warning level of a run that asked for none.
+
 ### The recipe a run was built from
 
 A run built from a [recipe](../setup/recipes.md) writes a top-level `recipe` group at
@@ -439,16 +590,22 @@ it with `open_tdse_archive` ([the TDSE response](../media/tdse.md#the-raw-respon
 ## The schema version
 
 Every file records its `schema_version`; this release writes and reads output
-schema **3** (`solprop.output.SCHEMA_VERSION`). Schema 1 was the first released layout,
+schema **4** (`solprop.output.SCHEMA_VERSION`). Schema 1 was the first released layout,
 that of 0.1.0; schema 2, that of 0.2.0, adds `spectral_phase` to the record of a
-{py:class}`~solprop.pulses.DataPulse`; schema 3 makes two changes. It stores a march
-snapshot's `state` and its engine `rows` without the leading axis of one they kept
-before, and it records no basis identity in the plane-reference record, whose
-`basis` entry is gone: a plane's basis is derived when it is read
-([coupling simulations](../workflows/coupling.md)). A file of any other schema is
+{py:class}`~solprop.pulses.DataPulse`; schema 3, that of 0.3.0 and 0.4.0, makes two
+changes. It stores a march snapshot's `state` and its engine `rows` without the leading
+axis of one they kept before, and it records no basis identity in the plane-reference
+record, whose `basis` entry is gone: a plane's basis is derived when it is read
+([coupling simulations](../workflows/coupling.md)). Schema 4 adds a simulation kind,
+`"crystal"`, whose file holds equal-flux branch amplitudes rather than modal or spatial
+columns, with its run record ([a crystal run's record](#a-crystal-runs-record)); it is
+the only change of the file format in its release, and the record and resume key of
+every other kind are unchanged but for the schema number. A file of any other schema is
 refused by name wherever it is opened, read or resumed, and the refusal names the file:
-a file of an earlier or a later release is not read. Read such a file with the solprop version that wrote it: a 0.1.0 file (schema 1) with
-solprop 0.1.x, a 0.2.0 file (schema 2) with solprop 0.2.x. A scan file is refused the
+a file of an earlier or a later release is not read. Read such a file with the solprop
+version that wrote it: a 0.1.0 file (schema 1) with solprop 0.1.x, a 0.2.0 file
+(schema 2) with solprop 0.2.x, a 0.3.0 or 0.4.0 file (schema 3) with solprop 0.4.x. A
+scan file is refused the
 same way, by the output schema each point's run record declares, whether it is read or
 resumed; its own `scan_schema_version` versions the scan container, not the records in
 it, and is still 1. A resume needs the file's schema to be this one, and checks that

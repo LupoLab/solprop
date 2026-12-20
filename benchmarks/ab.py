@@ -315,6 +315,7 @@ def ab(args: argparse.Namespace) -> int:
         device=args.device,
         noise=args.noise,
         fft_size=args.fft_size,
+        arms=tuple(backends.values()),
     )
     for reason in skipped:
         print(f"skipped {reason}")

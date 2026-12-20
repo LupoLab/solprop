@@ -15,6 +15,11 @@
 // allocated at the first bind and kept; the split's accumulator starts at zero.
 void GeneralWorkspace::bind_monitor(const std::vector<double>& weights,
                                     const std::vector<double>& column_weights) {
+  // The crystal route's monitor is its own (monitor_crystal.inc).
+  if (crystal_) {
+    crystal_bind_monitor(weights, column_weights);
+    return;
+  }
   const auto n_t = problem_.dims.n_t;
   const auto columns = problem_.n_columns();
   require_extent(weights.size(), 4 * n_t, "monitor weights");
@@ -227,7 +232,7 @@ void GeneralWorkspace::bind_edge(const std::vector<double>& faces,
   require_extent(faces.size(), 4 * nodes, "edge faces");
   require_extent(clip.size(), 4 * nodes, "edge clip");
   require_extent(totals.size(), 4 * nodes, "edge totals");
-  if (problem_.separable_geometry()) {
+  if (problem_.has_transverse_grid()) {
     require_extent(nodes, transverse_units(), "edge nodes");
     require_extent(synthesis.size(), 0, "a separable edge's synthesis");
   } else {
@@ -283,10 +288,10 @@ void GeneralWorkspace::bind_edge_lines(const EdgeLines& lines) {
     EdgeLine line;
     line.axis = lines.axes[index];
     line.nodes = lines.counts[index];
-    line.rows = planes * (problem_.slab_geometry()         ? problem_.spatial.n_p
-                          : !problem_.separable_geometry() ? std::size_t{1}
-                          : line.axis == 1                 ? problem_.spatial.n_y
-                                                           : problem_.spatial.n_x);
+    line.rows = planes * (problem_.slab_geometry()          ? problem_.spatial.n_p
+                          : !problem_.has_transverse_grid() ? std::size_t{1}
+                          : line.axis == 1                  ? problem_.spatial.n_y
+                                                            : problem_.spatial.n_x);
     line.first = lines.inward[2 * index];
     line.last = lines.inward[2 * index + 1];
     line.factor = lines.factors[index];
@@ -375,6 +380,7 @@ void GeneralWorkspace::bind_edge_lines(const EdgeLines& lines) {
 EdgeNumbers GeneralWorkspace::edge_reading(const bool faces, const bool whole,
                                            const bool totals, const bool strip,
                                            const bool want_current) {
+  refuse_on_crystal("a boundary monitor");
   if (!initialized_)
     throw std::logic_error("no initial field has been loaded");
   if (edge_faces_.extent(0) == 0)
@@ -383,7 +389,7 @@ EdgeNumbers GeneralWorkspace::edge_reading(const bool faces, const bool whole,
   const auto n_pol = problem_.dims.n_pol_state;
   const auto n = problem_.dims.n_omega;
   EdgeNumbers reading;
-  const bool separable = problem_.separable_geometry();
+  const bool separable = problem_.has_transverse_grid();
   if (separable)
     separable_load_current();
   const auto take = [&reading](const MonitorSums& sums) {
@@ -536,6 +542,8 @@ EdgeNumbers GeneralWorkspace::edge_reading(const bool faces, const bool whole,
 std::optional<std::array<double, 5>> GeneralWorkspace::split_sums() {
   if (!monitoring_split())
     return std::nullopt;
+  if (crystal_)
+    return crystal_split_sums();
   // The last step's split adds its chunks' sums here, the removal first (`split_step`):
   // read where they are kept, nothing drained.
   execution_space_.fence("solprop_native split sums");
@@ -546,6 +554,8 @@ std::optional<std::array<double, 5>> GeneralWorkspace::split_sums() {
 }
 
 std::vector<double> GeneralWorkspace::monitor_reading() {
+  if (crystal_)
+    return crystal_monitor_reading();
   if (!initialized_)
     throw std::logic_error("no initial field has been loaded");
   if (!monitor_bound_)
