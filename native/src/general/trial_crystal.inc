@@ -252,7 +252,10 @@ struct CrystalTileInput {
           }
         }
         const Complex* linear = &phi(column, tile.first_bin);
-        Complex* held = &whole(column, tile.first_bin);
+        // The view's row only where it is read or written: the low-storage pass,
+        // which does neither, holds no view.
+        Complex* held =
+            reuse || store || step ? &whole(column, tile.first_bin) : nullptr;
         CrystalRun propagator;
         if (propagates) {
           if (reuse) {
