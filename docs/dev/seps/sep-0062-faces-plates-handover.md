@@ -12,7 +12,7 @@
 | **Type** | Feature |
 | **Created** | 2026-12-18 |
 | **Resolution** | — |
-| **Requires** | [SEP 8](sep-0008-quadratic-crystal-optics.md) (the crystal route: branch amplitudes, field maps, the branch solver; as implemented on its feature branch, pull request #1014); [SEP 31](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0031-simulation-coupling.md) (field planes, `transport`, `couple`, input ports); [SEP 34](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0034-medium-flux.md) (the axial-admittance flux measure) |
+| **Requires** | [SEP 8](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0008-quadratic-crystal-optics.md) (the crystal route: branch amplitudes, field maps, the branch solver); [SEP 31](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0031-simulation-coupling.md) (field planes, `transport`, `couple`, input ports); [SEP 34](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0034-medium-flux.md) (the axial-admittance flux measure) |
 | **Supersedes** | — |
 | **Superseded-by** | — |
 | **Implementation** | — |
@@ -127,7 +127,7 @@ of this SEP each needs.
 
 ### 3. Context
 
-**The crystal route** (SEP 8 §5, on its feature branch). `Simulation.from_crystal`
+**The crystal route** (SEP 8 §5). `Simulation.from_crystal`
 builds a run from a `CrystalMedium`, a `CrystalOrientation`, a `CrystalFrame`, a
 `CrystalLaunch` and a transverse grid: a `LineGrid`, a `FreeGrid`, or the plane-wave
 grid `PlaneWaveGrid`. The state is two equal-flux branch amplitudes per transverse column
@@ -211,11 +211,9 @@ crystal interface solver. SEP 8 §2.4 then deferred it to #955. This SEP takes i
 - [#221](https://github.com/LupoLab/solprop/issues/221), `FreeSpace`'s Fresnel output
   (diffraction, not reflection): not touched. It applies downstream of an exit unchanged.
 
-**The assumed state of SEP 8.** This SEP is written against `main` and SEP 8's crystal
-route as implemented on its feature branch, `feature/sep-0008-quadratic-crystal-optics`,
-in pull request #1014. It changes nothing in SEP 8's Part I. Everything it needs from
-the crystal route is proposed here. If SEP 8's interface changes before it merges, §5
-follows it.
+**The assumed state of SEP 8.** This SEP is written against `main` with SEP 8's crystal
+route as merged in pull request #1014. It changes nothing in SEP 8's Part I. Everything it
+needs from the crystal route is proposed here.
 
 ### 4. Theory
 
