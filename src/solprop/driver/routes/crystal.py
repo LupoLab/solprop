@@ -2307,7 +2307,8 @@ def resolved_settings(
         As :meth:`~solprop.driver.settings.SimulationSettings.with_boundaries`.
     requested : solprop.grid.EnvelopeGrid or None, optional
         The envelope grid as requested, which `grid` was moved from; ``None`` on a
-        field grid.
+        field grid, or when `grid` is to be taken as the run's own, its absorber as
+        given.
 
     Returns
     -------

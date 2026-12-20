@@ -552,6 +552,17 @@ def test_an_absorber_is_kept_as_it_is_when_the_carrier_does_not_move():
         assert _envelope(grid=grid, absorber=supplied).settings.absorber is supplied
 
 
+def test_settings_resolved_with_no_requested_grid_keep_the_absorber_as_given():
+    # Given no requested grid, the envelope grid is taken as the run's own: there
+    # is no move to rebuild the absorber for, so it is kept, by identity.
+    grid = moved_grid(REQUESTED)
+    supplied = absorber(grid)
+    settings = crystal_route.resolved_settings(
+        _settings(), grid, PlaneWaveGrid(), absorber=supplied
+    )
+    assert settings.absorber is supplied
+
+
 @pytest.mark.usefixtures("no_tables")
 def test_an_absorber_that_cannot_be_moved_with_the_carrier_is_refused():
     # A user's spectral rate is given per bin of the requested grid, and a rate built
