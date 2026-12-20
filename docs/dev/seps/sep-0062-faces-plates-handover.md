@@ -1919,7 +1919,9 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
   entrance-face and exit-face points; a tilted plate advances the plane by $d\cos\alpha$
   and moves its natural origin by $d\,\hat{\mathbf n}_\perp$, and the longer path in the
   glass is in the phase. The air-relative rule was the draft's own choice, not existing
-  code: SEP 31's elements are thin screens except `FreeSpace`. It made a plate between
+  code: `solprop.optics.Material` applies a glass's own phase $\beta(\omega)L$, not its
+  excess over air, and SEP 31's other elements are thin screens except `FreeSpace`. It
+  made a plate between
   butted crystals need the outside medium subtracted by the user, which caused V10's first
   5.65 % and the worked example's $d/z_R$ phase error. The group delay of an isotropic
   plate at a fixed external angle, $d\,[n\,n_g-n_an_{g,a}\sin^2\alpha]/(c\,n\cos\beta)$, was
