@@ -588,7 +588,11 @@ template <bool Absorbing> struct CrystalDeviceInput {
 };
 
 // `crystal_finish`'s and `CrystalAbsorbingFinish`'s element on a device tile, the
-// projection (`CrystalProjection::value`'s order) from the tile's components.
+// projection (`CrystalProjection::value`'s order) from the tile's components. With
+// `accumulate` the stage's value is added into the step's solution and error at their
+// weights as it is written (assigned at stage 0, a zero weight skipped after it, as the
+// host's finish tile does), so that no pass reads the stage row back; off the live
+// bins the sums are zero from their allocation and never written.
 template <bool Absorbing> struct CrystalDeviceFinish {
   static constexpr std::size_t volumes = crystal_components + (Absorbing ? 2 : 0);
   ComplexView3 stages;
@@ -598,6 +602,9 @@ template <bool Absorbing> struct CrystalDeviceFinish {
   ColumnMask admitted;
   ConstRealView field_map;
   std::size_t n_omega{}, stage{};
+  ComplexView2 solution, error;
+  double weight{}, error_weight{};
+  bool accumulate{};
 
   KOKKOS_INLINE_FUNCTION void operator()(const std::size_t node,
                                          const std::size_t omega,
@@ -622,6 +629,17 @@ template <bool Absorbing> struct CrystalDeviceFinish {
             general::propagator_exp(-delta(stage) * phi(column, omega)) * normalised;
       }
       stages(stage, column, omega) = value;
+      if (!accumulate)
+        continue;
+      if (stage == 0) {
+        solution(column, omega) = weight * value;
+        error(column, omega) = error_weight * value;
+        continue;
+      }
+      if (weight != 0.0)
+        solution(column, omega) += weight * value;
+      if (error_weight != 0.0)
+        error(column, omega) += error_weight * value;
     }
   }
 };
@@ -943,9 +961,11 @@ void GeneralWorkspace::crystal_device_input(const std::size_t stage, const doubl
         crystal_->live_bins(), volumes, input.template operator()<false>());
 }
 
-// The device tiles of the finish, with or without the in-stage term.
+// The device tiles of the finish, with or without the in-stage term, and with
+// `accumulate` the stage's weighted sums beside it.
 void GeneralWorkspace::crystal_device_finish(const std::size_t stage,
-                                             const bool absorbing) {
+                                             const bool absorbing,
+                                             const bool accumulate) {
   const CrystalDeviceVolumes volumes{.components = crystal_->cells(),
                                      .absorber = crystal_->absorber_cells()};
   const auto nodes = problem_.spatial.n_x * problem_.spatial.n_y;
@@ -958,7 +978,13 @@ void GeneralWorkspace::crystal_device_finish(const std::size_t stage,
                                           .admitted = column_mask(),
                                           .field_map = crystal_->field_map(),
                                           .n_omega = problem_.dims.n_omega,
-                                          .stage = stage};
+                                          .stage = stage,
+                                          .solution = solution_,
+                                          .error = error_,
+                                          .weight = problem_.stepper.solution_weights[stage],
+                                          .error_weight =
+                                              problem_.stepper.error_weights[stage],
+                                          .accumulate = accumulate};
   };
   if (absorbing)
     crystal_device_tiles<false, CrystalDeviceFinish<true>::volumes>(
@@ -1128,14 +1154,17 @@ void GeneralWorkspace::evaluate_crystal_stage(const std::size_t stage, const dou
     crystal_finish(stage);
   }
 #else
-  // A device's team-scratch tiles over the live bins.
+  // A device's team-scratch tiles over the live bins; the finish accumulates the
+  // stage's sums as it writes the row.
   const bool absorbing = crystal_->in_stage_temporal() || crystal_->collar();
   crystal_device_input(stage, dz, absorbing);
   crystal_->evaluate();
   if (absorbing)
     crystal_->evaluate_absorber();
-  crystal_device_finish(stage, absorbing);
+  crystal_device_finish(stage, absorbing, accumulate);
 #endif
+#if !defined(KOKKOS_ENABLE_CUDA) && !defined(KOKKOS_ENABLE_HIP)
+  // The element kernels' sums (the host's scalar switch), in a pass of their own.
   if (!accumulate)
     return;
   const auto stages = stages_;
@@ -1156,4 +1185,5 @@ void GeneralWorkspace::evaluate_crystal_stage(const std::size_t stage, const dou
           error(column, omega) += error_weight * value;
         }
       });
+#endif
 }

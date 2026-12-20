@@ -475,7 +475,7 @@ public:
   // pass's input, over the node pass's live bins (trial_crystal.inc,
   // trial_low_storage_crystal.inc).
   void crystal_device_input(std::size_t stage, double dz, bool absorbing);
-  void crystal_device_finish(std::size_t stage, bool absorbing);
+  void crystal_device_finish(std::size_t stage, bool absorbing, bool accumulate);
   void crystal_device_low_storage_input(const ComplexView2& input, bool absorbing);
 #endif
   // The split-step temporal absorber after an accepted step, at the laboratory nodes,
