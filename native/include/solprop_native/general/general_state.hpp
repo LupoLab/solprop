@@ -182,13 +182,17 @@ struct CrystalAccount {
 
 /** Counts of the crystal route's passes since the state was built, for tests that
     hold a pass to running only when it is asked for: the whole-plane sums, the
-    monitor's power, the account's absorber terms and the low-storage table's builds. */
+    monitor's power, the account's absorber terms, the low-storage table's builds and
+    the low-storage passes taken in host tiles. */
 struct CrystalCounters {
   std::size_t sums = 0;
   std::size_t monitor_powers = 0;
   std::size_t account_terms = 0;
   /** Builds of the low-storage march's table `exp(h_t D / 2)`. */
   std::size_t low_storage_table_builds = 0;
+  /** Low-storage passes taken in host tiles (`crystal_low_storage_tiles`); none on a
+      device or under the element-by-element form. */
+  std::size_t low_storage_tile_passes = 0;
 };
 
 /** Counts of the crystal route's statistics passes since the last load (every load

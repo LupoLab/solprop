@@ -1983,6 +1983,15 @@ void bind_testing(nb::module_& testing) {
         return owner.workspace().built().crystal_counters().low_storage_table_builds;
       },
       "workspace"_a);
+  // The low-storage passes taken in host tiles since the state was built: the premise
+  // that a run took the tiled form, which its numbers alone cannot show where both
+  // forms do the same arithmetic (a tabulated march reads one table in both).
+  testing.def(
+      "crystal_low_storage_tile_passes",
+      [](BoundWorkspace& owner) {
+        return owner.workspace().built().crystal_counters().low_storage_tile_passes;
+      },
+      "workspace"_a);
   testing.def(
       "crystal_scalar_propagators",
       [](BoundWorkspace& owner, const bool on) {

@@ -341,6 +341,7 @@ void GeneralWorkspace::crystal_low_storage_tiles(const std::size_t pass,
                                                  const double dz,
                                                  const ComplexView2& input,
                                                  const bool absorbing) {
+  ++crystal_counters_.low_storage_tile_passes;
   const auto nodes = problem_.spatial.n_x * problem_.spatial.n_y;
   const auto n = problem_.dims.n_omega;
   const double scale = crystal_->inverse_area_count();
