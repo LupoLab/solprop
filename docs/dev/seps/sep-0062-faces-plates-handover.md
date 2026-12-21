@@ -791,8 +791,8 @@ plane is the beam-frame plane through the point where the beam's axis meets the 
 face; its output plane is the beam-frame plane through the exit-face point
 $d\,\hat{\mathbf n}$, opposite the entrance point along the normal. Relative to the input plane, the output plane is advanced by
 $d\cos\alpha$ along $z$, and its natural origin is moved laterally by
-$d\,\hat{\mathbf n}_\perp$, of length $d\sin\alpha$ along the tilt direction; where that
-origin is held is set by the displacement mode (below). Where either plane passes
+$d\,\hat{\mathbf n}_\perp$, of length $d\sin\alpha$ along the tilt direction; how that
+offset is kept is set by the displacement mode (below). Where either plane passes
 through the glass, as a tilted plane does on one side of the axis, the field on it is the
 outside field extended by its plane waves; for an infinitely wide plate between identical media
 this is exact. The output plane therefore lies inside the glass on one side of the axis: for
@@ -862,29 +862,45 @@ carrier; a monoclinic or triclinic plate whose axes disperse would need them per
 carrier, relative to the input axis, is the offset $d\,\hat{\mathbf n}_\perp$ of the
 output plane's natural origin plus the part of $\arg J$ linear in $\boldsymbol\kappa$:
 $d\sin(\alpha-\beta)/\cos\beta$ in all for an isotropic plate, 0.19 mm for a 1 mm plate
-of index 1.5 in air at 30°. Under `displacement="origin"`, the default, all of it is held
-in the plane's `PlaneGeometry.origin`, in the plane's own axes, and the linear part is
-removed from the field, which keeps the beam centred in its window; `transport` adds the
-displacement to the origin, and the advance $d\cos\alpha$ to the plane's position, as it
-adds a removed delay to the reference. What stays in the field is the rest: the lateral
-colour and, in a birefringent plate, the other branch's walk-off relative to the
-reference branch. A later `Mirror` must carry the origin's shift into its reflected axes.
-Under `displacement="window"` the origin stays on the input axis and the field holds the
-whole displacement, $d\,\hat{\mathbf n}_\perp$ included; it needs a window sized for the
-shift. Measured in the prototype for BK7, 1 mm, 30°: the reported shift 0.196 mm agrees
+of index 1.5 in air at 30°.
+
+Besides its path origin (`PlaneGeometry.origin`, the point its path runs through), a
+plane carries a held transverse shift in its own axes (provisionally `held_shift`; it may
+live in `PlaneGeometry` or beside it). The beam's true lateral position is the path
+origin plus the held shift plus its position in the window. Where a plate puts its
+displacement is then a storage choice with no physical effect (§4.8), except under
+`"recentre"`, which is a physical move. `displacement` takes three values:
+
+- `"origin"`, the default: the whole displacement is added to the plane's held shift,
+  not to its path origin, and the linear part is removed from the field, which keeps the
+  beam centred in its window; `transport` adds the displacement to the held shift, and
+  the advance $d\cos\alpha$ to the plane's position, as it adds a removed delay to the
+  reference. What stays in the field is the rest: the lateral colour and, in a
+  birefringent plate, the other branch's walk-off relative to the reference branch. A
+  later `Mirror` must carry the held shift into its reflected axes.
+- `"window"`: the held shift is unchanged and the field holds the whole displacement,
+  $d\,\hat{\mathbf n}_\perp$ included; it needs a window sized for the shift. The beam
+  is where it is under `"origin"`; only the bookkeeping differs.
+- `"recentre"`: the linear part is removed from the field as under `"origin"`, and the
+  displacement is recorded nowhere: the beam leaves on the input axis, as after an ideal
+  realignment that puts it back there. This is a physical move, and the plate's report
+  says so and gives the distance removed. The other branch's walk-off relative to the
+  reference branch and the lateral colour stay in the field.
+
+Measured in the prototype for BK7, 1 mm, 30°: the reported shift 0.196 mm agrees
 with the closed form to $3\times10^{-11}$ relative; under `"window"` the beam's centroid
 agrees with a ray trace to $3.4\times10^{-6}$ relative, the lateral colour, and under
-`"origin"` the origin moves by that centroid to $10^{-18}$ m. $J$ relates the
+`"origin"` the displacement the plane holds (in that prototype, its origin) moves by that
+centroid to $10^{-18}$ m. $J$ relates the
 entrance-face plane to the exit-face plane, each referred to its own face point; held in
 the input's window, whose origin stays on the input axis, the element is
 $J\,e^{-i\boldsymbol\kappa\cdot\hat{\mathbf n}_\perp d}$. Applying $J$ to the window's
 field without that factor puts the centroid $d\sin\alpha$ off the ray trace (measured in
 the prototype): the translation $d\,\hat{\mathbf n}_\perp$ is a change of origin, not a
-motion of the beam. A crystal run that receives the plane reads no geometry (§4.8), so it
-does not apply the shift held in the origin, except between plane members, whose
-relative origins it applies (§4.8). A crystal is transversely uniform, so a shift common
-to all beams changes nothing in it; the relative shifts, which matter, stay in the field
-or are applied between members.
+motion of the beam. A crystal run that receives the plane places it at its true lateral
+position, path origin plus held shift, relative to the run's axis (§4.8), so `"origin"`
+and `"window"` launch the same state, and the beam's offset from any other member of the
+launch is the physical one.
 
 **Conditioning near an optic axis.** Where $\mathbf K$ lies near an optic axis of the
 plate, the two forward roots nearly coincide and the individual branch vectors are
@@ -1041,10 +1057,9 @@ A receiving run needs the following from a plane.
   `CrystalOrientation` is stated relative to the plane's axes, which become the crystal's
   laboratory frame. This fixes the sign of $d_{\rm eff}$ across stages: a second crystal
   turned by π about $z$ is a different orientation, and in a walk-off-compensating pair it
-  back-converts the harmonic, as #1018 records from a run on SEP 8's branch. The
-  receiving run reads no `PlaneGeometry`: its $z$ restarts at 0 whatever the sender's
-  plane position, a displacement held in the plane's origin (§4.7) is not applied (except
-  between plane members, below), and a
+  back-converts the harmonic, as #1018 records from a run on SEP 8's branch. Of a
+  plane's geometry the receiving run reads only the transverse positions of its plane
+  members (below): its $z$ restarts at 0 whatever the sender's plane position, and a
   plane whose axes `Alignment` has turned enters as if untilted.
 - **The time origin (Q2, settled)**: the plane's `PlaneReference`. The receiving run has
   its own `CrystalFrame`, which must be stated, since a plane member has no branch label;
@@ -1058,19 +1073,39 @@ A receiving run needs the following from a plane.
   delay are), so plane members are combined only when the phase and delay of each are
   calibrated; a member whose phase or delay is not calibrated cannot be re-referenced and
   is refused.
-- **Several plane members (decided).** Not applying the origin is safe only for a shift
-  common to the whole launch: a crystal is transversely uniform. Between plane members
-  the origins carry relative displacements: one arm passed through a tilted plate under
-  `displacement="origin"` holds its shift in its origin alone, and dropping it would
-  superpose the two arms as if it had not happened, changing their overlap and the
-  conversion. Plane members are therefore re-referenced to the first member's origin by
-  the exact translation $e^{-i\boldsymbol\kappa\cdot\Delta\mathbf r_\perp}$ in the optics
-  convention, with $\Delta\mathbf r_\perp$ the difference of their origins in the plane's
-  transverse axes, before they are combined; the translated content is checked against
-  the window's edge band as `FreeSpace` checks it. Members whose axes differ, or a radial
-  member with a transverse offset, are refused: a turned frame is not a translation, and
-  a radial plane cannot hold an off-axis beam. Only the offset common to all members is
-  then dropped.
+- **Positions across a hand-over (decided).** Positions are laboratory positions: how a
+  plane stores a displacement has no physical effect. A plane's beam lies at its path
+  origin plus its held shift plus its position in the window (§4.7). A crystal run's
+  transverse axis is the path axis of its first plane member, the line through that
+  member's path origin along its normal; a run without plane members keeps its own axis,
+  as today. Every plane member, the first included, is translated into the window by
+  $\Delta\mathbf r_\perp$, its held shift plus the transverse difference of its path
+  origin from the first member's, so that $\Delta\mathbf r_\perp$ is the member's
+  position less the run's axis, in the plane's transverse axes. The translation is the
+  exact $e^{-i\boldsymbol\kappa\cdot\Delta\mathbf r_\perp}$ in the optics convention,
+  which moves the content by $+\Delta\mathbf r_\perp$, and the translated content is
+  checked against the window's edge band as `FreeSpace` checks it. External and inside
+  members (`CrystalLaunch.external`, `branch`, `fields`, `sampled`) sit at their
+  requested positions relative to that axis. To model a pump realigned onto a displaced
+  signal, the user places the pump at the displacement the plate reports, or re-centres
+  the signal first (`displacement="recentre"` or `Recentre()`, §5.5).
+
+  The rule this replaces dropped each member's origin. It lost the physics wherever a
+  displaced plane member met a member placed by request. In the second stage of a NOPA, the first stage's signal crosses a
+  tilted `LinearPlate`, 1 mm at 30°, and is displaced by 0.19 mm, and a fresh pump is
+  launched from outside on the axis. Under the old rule the two were 0.19 mm apart under
+  `displacement="window"` and coincident under the default `"origin"`, so a storage
+  choice changed their overlap and the conversion; under this rule they are 0.19 mm
+  apart under both. A shift common to every member, such as a lone plane member's held
+  shift, changes nothing in a transversely uniform crystal but moves the beam off the
+  window centre; `Recentre()` before the hand-over keeps it centred.
+
+  Refused, each by name: plane members whose axes or normals differ, since a turned
+  frame is not a translation; path origins that differ along the normal by more than
+  «MEASURE: tolerance chosen»; a translation that puts content in the window's edge
+  band above its budget; a radial plane member with a nonzero translation, since a
+  radial plane cannot hold an off-axis beam; and plane members whose references are not
+  calibrated (above).
 - **The face**: the plane's medium must be the receiving face's outside medium. The
   port's face supplies the model and the outside medium, and a plane in any other medium
   is refused (§5.3, §5.6, V15). A `FieldPlane`'s medium is isotropic, so a plane already
@@ -1107,8 +1142,9 @@ they differ is Q9, and which one the accounts report is Q14.
 and sampled launches the realised launch differs from the request: a face's model
 changes what enters, and a sampled launch has no request at all. The key gains the
 realised launch's record: the face, its model and outside medium; the requested
-quantities; and, for a sampled launch, the source plane's provenance (configuration hash,
-plane index, history), its reference and a digest of its samples. The form of the digest
+quantities; for a sampled launch, the source plane's provenance (configuration hash,
+plane index, history), its reference and a digest of its samples; and, for each plane
+member, its path origin and held shift, which set where it is placed. The form of the digest
 is a choice of §6.6. The prototype kept the plane itself out of the record and recorded
 these; a changed face model, upstream exit model, outside medium or sample changed the
 hash, and the same plane read twice did not. A digest of the realised state after the
@@ -1268,8 +1304,11 @@ far = transport(plane, [FreeSpace(0.5, SpatialMedium(air), output=far_grid,
   isotropic `SpatialMedium`; `thickness` in m; `tilt` an axis in the plane's transverse
   frame and an angle in rad, right-handed (§4.7); `outside` the plane's medium; `face` a
   `FaceModel`; `reference` the branch (`"slow"` or `"fast"`, Q15) or group delay whose
-  affine phase moves into the plane's reference (§4.7); `displacement` where the
-  reference branch's lateral shift is held (`"origin"` or `"window"`, §4.7);
+  affine phase moves into the plane's reference (§4.7); `displacement` what becomes of
+  the reference branch's lateral shift (§4.7): `"origin"` adds it to the plane's held
+  shift, `"window"` leaves it in the field, both without physical effect, and
+  `"recentre"` removes it, a physical realignment onto the input axis that the report
+  names as such;
   `content_floor` the relative level below which samples are left unsolved (§6.8);
   `warning_level` the radial approximation's warning level (Q12); `edge_tolerance` the
   share of the output in the window's outer band above which the plate refuses, as
@@ -1282,11 +1321,22 @@ far = transport(plane, [FreeSpace(0.5, SpatialMedium(air), output=far_grid,
   each eigenpolarisation at the carrier and the central column, the displacement, the
   round-trip delay against the pulse, the face losses and the energy removed by the
   content floor and at the evanescent columns.
+- `Recentre()`: moves the beam rigidly so that its energy centroid, over all frequencies
+  and both polarisation components in the plane's metric, lies at the window centre, and
+  sets the held shift to zero, so that the beam lies on the plane's path axis (§4.7,
+  §4.8). The move is the exact translation of §4.8, exact in the periodic DFT
+  representation as `Alignment`'s displacement is. It is a physical move, an ideal
+  realignment, and its report gives the distance moved. On a radial grid, whose beam is
+  on its axis, it is admitted only as the identity, with no held shift, and refused
+  otherwise; on a line it moves in $x$ only. After a birefringent plate it centres the
+  total energy, not the reference branch, so the two branches sit either side of the
+  axis; `LinearPlate(..., displacement="recentre")` centres the reference branch
+  instead.
 - Line-grid planes are admitted by `FreeSpace`, `Aperture` (a new `"slit"` shape of full
   width $D_x$, or a half-plane in $x$), `ThinLens`, `Alignment` (in $x$: a displacement in
   $x$ and $y$, a tilt in $x$ only), `Mirror` (its s axis along $x$ or $y$),
-  `PolarisationTransform`, `SpectralTransfer`, `PlanarInterface` and `LinearPlate` (tilted
-  about $y$ only), in J/m per unit width as a line run measures energy. On a line a
+  `PolarisationTransform`, `SpectralTransfer`, `PlanarInterface`, `LinearPlate` (tilted
+  about $y$ only) and `Recentre` (in $x$), in J/m per unit width as a line run measures energy. On a line a
   `ThinLens` is the cylindrical lens $e^{-ikx^2/2f}$, focusing in $x$; on a Cartesian plane
   the same element is spherical, so a line lens has no Cartesian counterpart of the same
   name, and V19 compares it with an $x$-only phase screen. Whether `ThinLens` gains an
@@ -1315,8 +1365,12 @@ Each with an error that names it:
 - a face applied to a plane not in its outside medium, the receiving port's face
   included (§4.8);
 - a plane on another transverse basis or temporal lattice than the receiving port's;
-- plane members with different axes, a radial plane member offset from the others, or a
-  member whose translation to the first member's origin leaves the window (§4.8);
+- plane members whose axes or normals differ; plane members whose path origins differ
+  along the normal by more than «MEASURE: tolerance chosen»; a plane member whose
+  translation into the run's window, by its held shift and its path origin's transverse
+  offset from the run's axis, puts content in the window's edge band above its budget;
+  a radial plane member with a nonzero translation (§4.8);
+- `Recentre` on a radial plane that would move the beam (§5.5);
 - `exit` missing on a crystal file, and `exit` on any other file;
 - a lossy outside medium, or one that varies along $z$;
 - a plane member to be combined with another whose phase or delay is not calibrated
@@ -1341,8 +1395,27 @@ sum fixes; one run per delay.
 Exit plane in air →
 `LinearPlate(calcite, 1e-3, orientation=cut, tilt=("y", 0.3), outside=SpatialMedium(air), face="reflectionless")` →
 `ThinLens` → a second crystal through its input port, with `calcite` a `CrystalMedium`
-and `cut` its `CrystalOrientation` in the plate frame. A line grid for a scan of the
-tilt; a Cartesian grid for the final check.
+and `cut` its `CrystalOrientation` in the plate frame. The second stage's fresh pump is
+an external member beside the plane member (§4.8). The plate displaces the signal, and
+the pump goes where the bench would put it:
+
+```text
+plate = LinearPlate(calcite, 1e-3, orientation=cut, tilt=("y", 0.3),
+                    outside=SpatialMedium(air), face="reflectionless")
+signal, report = transport(exit_plane, [plate, lens])
+shift = ...                     # the plate's reported displacement (x, y), m
+pump2 = CrystalLaunch.external(
+    SpatialPulse(GaussianPulse(...), 300e-6, displacement=shift),
+    angle=(0.0, 0.0), polarisation="s",
+)                               # the pump realigned onto the displaced signal
+# or: realign the signal onto the axis and keep the pump there
+signal, report = transport(exit_plane, [plate, Recentre(), lens])
+# or: LinearPlate(..., displacement="recentre"), which centres the reference branch
+```
+
+Either way the offset between the beams is the physical one, whichever way the plate
+stored its displacement. A line grid for a scan of the tilt; a Cartesian grid for the
+final check.
 
 **OPA with polarisation-based idler elimination.** The worked example of Part III. A
 type I BBO stage amplifies the seed and makes an idler; its exit plane in air passes an
@@ -1376,8 +1449,8 @@ lens; `couple` into a capillary's modal port, as SEP 31 does.
   file (`processing/crystal_exit.py`).
 - **Coupling.** `PlanarInterface`'s oblique models, `LinearPlate` (`coupling/plate.py`),
   line planes in `SpatialState` and the admitted elements, the crystal port in `couple`,
-  and in `transport` the origin shift and the advance of the plane's position that an
-  element reports (§4.7).
+  in `transport` the held shift and the advance of the plane's position that an element
+  reports (§4.7), and `Recentre` (§5.5).
 - **Driver.** `input_port`, `with_input` and `runner` admitted on the crystal route; the
   record of a plane launch as the run's coupling origin; the product-box exemption
   carried to the seam's two checks for a run whose launch was handed over.
@@ -1450,8 +1523,9 @@ run request with its release note.
 - **Option A (recommended).** The configuration hash holds the realised launch's record
   (§4.8), and for a sampled launch the provenance of its plane and a digest of its
   samples quantised as `basis_identity` quantises its tables (`coupling/plane.py`), so
-  that a key does not change with the last bit of a linear-algebra library. The prototype
-  built it, with the samples rounded to 40 bits, on the configuration hash's existing
+  that a key does not change with the last bit of a linear-algebra library; for each
+  plane member, its path origin and held shift, which set where the run places it
+  (§4.8). The prototype built it, with the samples rounded to 40 bits, on the configuration hash's existing
   member-by-member serialisation (V14).
 - **Option B.** An exact digest of the bytes, which changes across machines for the same
   physics.
@@ -1561,23 +1635,24 @@ None.
 | V6 | $E_z$ through the face | A uniaxial crystal with its optic axis along the laboratory $y$, so that a p wave in the $x$–$z$ plane is ordinary at every angle, and whose only tensor element is $d_{zzz}$ (SEP 8 §4.11's $d$, with $P=2\varepsilon_0dE^2$ for a scalar response): a p-polarised fundamental at an external angle; the second harmonic against SEP 8 §4.11's undepleted coupling $\partial_za_2=i\tfrac{\omega_2}{2c}d_{zzz}\,e^{(2)}_z(e^{(1)}_z)^2a_1^2e^{-i\Delta kz}$ with $|e^{(r)}_z|=\sin\theta_r/\sqrt{n_r\cos\theta_r}$ and $\Delta k=k_{z,2}-2k_{z,1}$, times the face's transmission. $|a_2|^2$ is compared, since the sign of $e_z$ is the branch solver's gauge, not the closed form's. The χ⁽²⁾ term runs only through $E_z$ | The undepleted-pump order estimate and the beam's angular spread, which falls as $(kw\theta)^{-2}$; measured in the prototype on a line grid: +0.87 % at 0.3 rad and +0.11 % at 0.6 rad for a 10 µm waist, +0.22 % and +0.03 % at 20 µm; an s beam gives a harmonic $10^{-13}$ times smaller |
 | V7 | Exit, total reflection | Columns beyond $n_a\omega/c$: zero transmitted flux; all their energy reported | Exact; measured in the prototype to $10^{-12}$ relative, with the report closing as inside = transmitted + totally reflected + reflected, in a crystal with its optic axis along $y$ and a 58° cone (§4.1) |
 | V8 | Plate, untilted | $\arg J$ per bin against $d\,K_{z,j}$ from the index models; the group delay of each eigenpolarisation against $d\,n_{g,j}/c$ and the differential group delay of o and e against $d\,\Delta n_g/c$; the plane advanced by $d$; where the plate's eigenpolarisations are not the beam's axes, the eigenvalues of $J$ against $e^{iK_{z,j}d}$ | Rounding; the index model's derivative for the delay. Measured in the prototype: the isotropic $J$ within $10^{-11}$ absolute on a phase of $10^4$ rad, and the plate against the air-relative $J$ followed by `FreeSpace(d)` to $2.3\times10^{-12}$ (Cartesian) and $3.8\times10^{-12}$ (radial) of the peak; BK7, 2 mm: the removed delay $d\,n_g/c=10.1847$ ps to $1.2\times10^{-11}$ relative; calcite's o and e delays to $10^{-8}$; the group-delay dispersion, from a quartic fit of the central column's phase, to $7\times10^{-9}$ relative |
-| V9 | Plate, tilted | The isotropic $J$ of §4.7 per column, with no outside-medium term; the plane advanced by $d\cos\alpha$; the group delay at a fixed external angle against $d\,[n\,n_g-n_an_{g,a}\sin^2\alpha]/(c\,n\cos\beta)$; the displacement $d\sin(\alpha-\beta)/\cos\beta$ from the input axis, the sum of the origin's offset $d\sin\alpha$ and the field's $-d\tan\beta\cos\alpha$, under both displacement modes; the e branch's walk-off against SEP 8 §4.7 | Rounding; the centroid's window error. Measured in the prototype: the reported displacement to $3\times10^{-11}$ relative, the centroid against a ray trace to $3.4\times10^{-6}$ (BK7, 1 mm, at 0.3 and 0.524 rad, the lateral colour), the walk-off of calcite at 45° to $7\times10^{-12}$ relative; the tilted group delay to $10^{-11}$ relative (reported) and $4.6\times10^{-11}$ (phase slope of the central column) for $\alpha$ from 0 to 0.9 rad |
+| V9 | Plate, tilted | The isotropic $J$ of §4.7 per column, with no outside-medium term; the plane advanced by $d\cos\alpha$; the group delay at a fixed external angle against $d\,[n\,n_g-n_an_{g,a}\sin^2\alpha]/(c\,n\cos\beta)$; the displacement $d\sin(\alpha-\beta)/\cos\beta$ from the input axis, the sum of the origin's offset $d\sin\alpha$ and the field's $-d\tan\beta\cos\alpha$, under `"origin"` and `"window"`; the e branch's walk-off against SEP 8 §4.7 | Rounding; the centroid's window error. Measured in the prototype: the reported displacement to $3\times10^{-11}$ relative, the centroid against a ray trace to $3.4\times10^{-6}$ (BK7, 1 mm, at 0.3 and 0.524 rad, the lateral colour), the walk-off of calcite at 45° to $7\times10^{-12}$ relative; the tilted group delay to $10^{-11}$ relative (reported) and $4.6\times10^{-11}$ (phase slope of the central column) for $\alpha$ from 0 to 0.9 rad |
 | V10 | Plate against a crystal run with χ⁽²⁾ = 0 | The field after an untilted birefringent plate, with no `FreeSpace` added on either side (the plate is face to face, §4.7), against a crystal run of the same medium and length launched and read through reflectionless faces | The run's step tolerance; measured in the prototype on a Cartesian grid: $4.18\times10^{-9}$ rms relative, after the affine phase is fitted |
 | V11 | A split run equals one run | Crystal → exit → entrance → crystal with reflectionless faces, one medium and orientation, against one run of the summed length | The run's step tolerance, with the product-box exemption of §4.8; rounding at the faces, which cancel. Needs the content well inside the outside acceptance cone, or the total reflection at the exit breaks the equality. Measured in the prototype: $1.4\times10^{-10}$ (χ⁽²⁾) and $1.3\times10^{-10}$ (χ⁽²⁾ and Kerr) at a relative tolerance of $10^{-8}$, $7.3\times10^{-13}$ at $10^{-10}$; the faces' round trip $9.5\times10^{-17}$. Under Fresnel faces with χ⁽²⁾ off, the transmission per bin against $(4n_o/(1+n_o)^2)^2$ to $3\times10^{-5}$, the beam's angular spread |
 | V12 | Exit to a far field | A noncollinear sum-frequency run: the direction of the sum frequency after `FreeSpace` against $\mathbf q_3=\mathbf q_1+\mathbf q_2$ refracted at the exit | As SEP 8's V-N8 |
 | V13 | Crystal → fibre | A Gaussian from a crystal run with a zero tensor, through the exit, a lens and `couple`, into a capillary's fundamental mode: the coupled energy against the overlap of the coupling chapter's Gaussian-into-capillary example | Quadrature |
-| V14 | Identity key | A changed face, model, outside medium or realised array changes the hash; the same physics recomputed does not (Phase 1). A launch from a sampled plane records the plane's provenance and digest, and a changed plane changes the hash (Phase 4) | Exact; measured in the prototype for a plane launch: the same plane twice gives one hash; another face model, upstream exit model, outside medium, or samples scaled by $1+10^{-9}$ give others |
+| V14 | Identity key | A changed face, model, outside medium or realised array changes the hash; the same physics recomputed does not (Phase 1). A launch from a sampled plane records the plane's provenance and digest, and a changed plane, or a changed path origin or held shift of a plane member, changes the hash (Phase 4) | Exact; measured in the prototype for a plane launch: the same plane twice gives one hash; another face model, upstream exit model, outside medium, or samples scaled by $1+10^{-9}$ give others |
 | V15 | No double application | A face given a plane in another medium than its outside medium is refused, the receiving port's face included. A plane already inside the receiving crystal cannot exist, since a `FieldPlane`'s medium is isotropic (§4.8) | Exact |
 | V16 | `PlanarInterface` at normal incidence | The existing tests and outputs unchanged | Rounding |
 | V17 | Backend parity | A launch through a face and a run from a sampled plane on `numpy_ref` and native | The crystal route's parity budget |
 | V18 | Reflectionless exit near grazing | The reported grazing share for a beam with content near the critical angle; the refusal above the budget | Exact |
 | V19 | Line planes in `transport` | Each admitted element on a line plane against the same element on a Cartesian plane uniform in $y$; the line's cylindrical `ThinLens` against an $x$-only phase screen on the Cartesian plane (§5.5); `Alignment` with an $x$ tilt and an $(x,y)$ displacement; `Mirror` with its s axis along $x$ and along $y$; the 1-D Fresnel output against the 2-D Fresnel output on a Cartesian plane uniform in $y$, and, separately, against the exact angular output on the same nodes | Rounding and the Cartesian window in $y$, for every comparison of line against Cartesian. The Fresnel output against the angular one is a model comparison, not a rounding one: the paraxial kernel's axial wavenumber $k-\kappa_x^2/2k$ leaves a phase error of $L\kappa_x^4/(8k^3)$ at leading order (about $8\times10^{-4}$ rad at 800 nm in air, 0.03 rad and 1 mm), and the tolerance is that phase over the occupied spectrum, the bound the element already reports. Measured in the prototype for every admitted element: below $6\times10^{-16}$ of the peak in the field and $7\times10^{-16}$ in the energy per metre of $y$; the Fresnel output against the angular one at $L=0.3$ m, $7.9\times10^{-8}$ of the peak against a reported paraxial phase bound of $1.2\times10^{-3}$ rad |
-| V20 | Refusals | Each refusal of §5.6, in the phase that introduces it | Fires; does not fire inside the limit |
+| V20 | Refusals | Each refusal of §5.6, in the phase that introduces it; among them, for the positions of §4.8 (Phase 4): plane members whose axes or normals differ, path origins apart along the normal by more than the tolerance, a translation into the edge band above its budget, a radial plane member with a nonzero translation, and `Recentre` moving a radial beam | Fires; does not fire inside the limit |
 | V21 | The tilted beam on the face (Q10) | A Gaussian at an external angle built in its own frame (§6.4, option A) and by the paraxial tilt screen (option B), each against an exact angular spectrum of the tilted beam computed independently in the test, at the use-case angles (a few degrees) and at Brewster's angle; the energy and centroid of each; positive $\theta_x$ puts the content at stored $k_x^{(s)}<0$ (conventions §2) | Rounding for option A; for option B the measured error. Measured in the prototype for a 10 µm waist: option A within $4\times10^{-13}$; option B $1.5\times10^{-4}$ at 1°, $4.4\times10^{-4}$ at 3°, $1.5\times10^{-3}$ at 10°, $4.9\times10^{-3}$ at 30° and $1.4\times10^{-2}$ at 58.9°, a third of that at 30 µm |
 | V22 | A plate on a radial grid | The azimuthal approximation of §4.7 against the exact plate on a Cartesian grid, for a waveplate cut at $\psi=0$ and 45° and an oblique-axis plate; the reported error against the measured field error; the warning | The sampling of the spectrum: the Cartesian reference's columns against the radial plane's rings and the quadrature's azimuths, compared by interpolation; the computed error against the measured one within 10 % relative and $2\times10^{-7}$ absolute, the floor of that comparison. Measured in the prototype in six cases, from $1.7\times10^{-6}$ (MgF₂, 3 mm) to $2.1\times10^{-2}$ (calcite, 0.2 mm, axis at 45°); the warning fires for the two oblique-axis cuts alone |
 | V23 | A waveplate against its closed form | A uniaxial plate cut with its optic axis in its plane, of a thickness that makes it a half-wave and, separately, a quarter-wave plate at a design wavelength, zero-order and multi-order. **Rotation:** the axis at $\psi$ from 0 to 90° in steps of 15° from the beam's $x$; a linearly polarised input along $x$; at normal incidence the output Jones vector per frequency against $R(\psi)\,{\rm diag}(e^{i\Gamma/2},e^{-i\Gamma/2})\,R(\psi)^{\rm T}$, times the common phase, with $\Gamma(\omega)=(\omega/c)\,d\,(n_e-n_o)$ from the index models; the Stokes parameters, the transmission through a crossed analyser, $\sin^2 2\psi\,\sin^2(\Gamma/2)$, and the rotation by $2\psi$ of a half-wave plate at the design wavelength. **Incidence:** the plate tilted by $\alpha$ from 0 to 40° in steps of 10°, about the axis normal to its optic axis (plane of incidence containing the axis) and about the optic axis itself (plane of incidence normal to it); with reflectionless faces the retardance against $\Gamma=(\omega/c)\,d\,\big[(n_e/n_o)\sqrt{n_o^2-n_a^2\sin^2\alpha}-\sqrt{n_o^2-n_a^2\sin^2\alpha}\,\big]$ and $\Gamma=(\omega/c)\,d\,\big[\sqrt{n_e^2-n_a^2\sin^2\alpha}-\sqrt{n_o^2-n_a^2\sin^2\alpha}\,\big]$ respectively, from the uniaxial dispersion relation; with Fresnel faces the s and p amplitudes also against the products of the two faces' transmissions, s and p being then the eigenpolarisations, from tangential $E$ and $H$ continuity with each eigenwave's own admittance: with the plane of incidence normal to the optic axis both are the isotropic ones for $n_e$ (s) and $n_o$ (p); with the plane of incidence containing the axis, the extraordinary p wave's is $H_t/E_t=\varepsilon_0\omega\,\varepsilon_t/K_{z,e}$, with $\varepsilon_t=n_e^2$ the relative permittivity along the tangential axis in the plane of incidence, not the isotropic substitution of $n_e$ (for $n_o=1.66$, $n_e=1.55$ at 40° in air the two-face power transmission is 0.96859, against 0.96532 from the substitution). On the plane-wave grid, on a Cartesian grid at the beam's centre and, for the rotations, on a radial grid | Rounding on the plane-wave grid; on the spatial grids, the beam's divergence through the angular dependence of $\Gamma$, estimated from the same closed forms. Measured in the prototype with MgF₂: the Jones matrices within $10^{-11}$, the tilted retardances within $10^{-10}$, the Fresnel moduli within $10^{-12}$ relative |
 | V24 | A translating-wedge interferometer | The device of [8] built from plates: a plate $A$ with its optic axis along $y$, a variable plate $B$ along $x$, a plate $C$ with its axis along the beam whose thickness falls as $B$'s rises, and a polariser, with the input polarised at 45°. Over a scan of $d_B$ through $d_A$, both quantities taken for the $y$ replica relative to the $x$ replica: the delay against $\tau=(d_A-d_B)\,\delta_{eo}$, and the phase difference against $-\omega_0(\delta_{gpo}-\delta_{gpe})\,\Delta d_B$: the expression $\Delta\phi=\omega_0(\delta_{gpo}-\delta_{gpe})\,\Delta d_B$ of [8] is, in this SEP's conventions, the $x$ replica's phase relative to the $y$ replica's (measured in the prototype); and the constant arrival time of the replica that $C$ holds fixed, which with face-to-face plates is the full group delay of the glass it crosses, constant because $d_B+d_C$ is; the group delays and phase velocities from the index models. On the plane-wave grid, a Cartesian grid and, through the approximation of §4.7, a radial grid | Rounding on the plane-wave grid; on the spatial grids the divergence estimate of V23, and on the radial grid the reported error of §4.7. Measured in the prototype with quartz plates: delay and phase slope to $10^{-6}$ relative, the held replica's arrival constant to $10^{-9}$ |
 | V25 | The worked example (Part III) | The two-crystal OPA chain on a Cartesian grid, with the plate applied face to face between the stages and no `FreeSpace` beside it, which is exact for the plate's thickness (§4.7): the energy across the hand-over against the exit, plate and entrance accounts; under Fresnel faces, the energy entering the second crystal per band against the closed-form transmission of the four faces; the efficiency against an independent radial simulation | The accounts to $10^{-9}$ (measured in the prototype: $2\times10^{-15}$ under reflectionless faces, $2.7\times10^{-10}$ under Fresnel faces, where the plate and the faces report different measures, Q14); the four-face transmission to its five quoted digits; the efficiency is a comparison, not a check with a tolerance |
+| V26 | Positions across a hand-over | Two launches, each built with the plate under `displacement="origin"` and under `"window"`: a plane member through a tilted isotropic plate beside an external pump on the axis; and two plane members, one of them through the plate. The launched states under the two modes against each other; the members' relative offset against the plate's reported displacement $d\sin(\alpha-\beta)/\cos\beta$ and their centroids against the ray trace of V9; under `"recentre"` and after `Recentre()`, the beam's centroid at the window centre and its held shift zero, with the move reported | Rounding for the launched states of the two modes and for the held shift, since the translation is exact in the periodic DFT representation; the centroid's window error (V9) for the offset and the centre. Measured in the prototype: the launched states under `"origin"` and `"window"` agree to «MEASURE: launched-state difference, origin against window, both launches»; the relative offset against the closed form to «MEASURE: relative offset error against d sin(α−β)/cosβ»; the centroid after `"recentre"` and after `Recentre()` within «MEASURE: centroid distance from the window centre after recentre and Recentre()» of the window centre |
 
 No test runs a full-length propagation. V10 to V13 use short crystals and few steps. V25 is a recorded run of about 45 min, not a test.
 
@@ -1586,14 +1661,17 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
 - A new manual page, "Faces and plates": the two face models and when each is the
   better one (bare or coated faces); launching a crystal from outside, and the grid and
   cutoff a tilted launch needs (§4.5); the exit; the plate element and its bookkeeping
-  (the delay moved into the reference, the displacement held in the origin, the input and
-  output planes at its faces and the advance $d\cos\alpha$ of a tilted plate, the content
+  (the delay moved into the reference, the displacement modes and the held shift, the
+  physical realignment of `"recentre"` and `Recentre`, the input and output planes at its faces and the advance $d\cos\alpha$ of a tilted plate, the content
   floor); what a single pass leaves out; the
   vector and scalar flux readings, and which one each account across a hand-over reports.
 - The crystals page (`docs/guide/free-space/crystals.md`): the outside
   launch, the sampled launch, the input port and the exit; that a receiving run needs its
-  own `frame` and reads no plane geometry, except the relative origins of several plane
-  members; that a launch from a plane is exempt from the product box.
+  own `frame`; that it places each plane member at its laboratory position relative to
+  the first plane member's path axis, and external and inside members at their requested
+  positions relative to that axis, so that a pump realigned onto a displaced beam is
+  placed at the displacement the plate reports; that a launch from a plane is exempt
+  from the product box.
 - [Coupling simulations](../../guide/workflows/coupling.md): line planes in `transport`,
   the crystal port, the oblique `PlanarInterface`, the plate.
 - [Energy and flux in a medium](../../guide/free-space/flux.md): the p-wave difference of
@@ -1677,6 +1755,16 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
 - **The plate's displacement held in the field by default.** It needs no change to
   `transport`, but a window must be sized for the shift, and `FreeSpace`'s wrap test
   refuses small windows; it remains an option of the element (§4.7).
+- **The first plane member's origin as the run's axis, with requested members placed
+  relative to it.** External and inside members would then follow the first plane
+  member's stored origin, which differs between `"origin"` and `"window"`, so the
+  storage mode would still change the physics (§4.8).
+- **Refusing to mix a displaced plane member with requested members.** It would force
+  `"window"` on every such launch, with a window sized for the shift, and give no way to
+  re-centre a beam as a bench realignment does.
+- **Dropping each plane member's origin**, the earlier rule. A displacement held under
+  `"origin"` was lost and the same one held under `"window"` kept, so the storage mode
+  changed the overlap of the beams and the conversion (§4.8).
 - **An entrance column evanescent inside refused by name.** Counting it against the
   launch budget has the same effect when it matters and needs no separate refusal (§4.1).
 - **Line grids deferred to a later proposal.** The prototype admitted line planes in
@@ -1705,17 +1793,20 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
    and V19. Decides Q5, Q9 and Q19.
 3. **Linear plate**, under both models: tilted, isotropic and birefringent, on line and
    Cartesian grids, and untilted on radial grids by the azimuthal approximation of §4.7
-   with its computed error and warning (Q12, settled); the displacement held in the
-   origin and carried by `transport` (Q3, settled); the content mask of §6.8. Needs
+   with its computed error and warning (Q12, settled); the held shift carried by
+   `transport`, the three displacement modes and `Recentre` (Q3, settled); the content
+   mask of §6.8. Needs
    Phase 1's overlap; its line-grid cases need Phase 2's line planes, and V10 needs
    Phase 2's exit. Verifies V8, V9, V10, V22, V23 and V24, with the face-to-face plate
    and its advance of the plane
    (§4.7, Q13, decided). Decides Q15 and Q18.
 4. **Hand-over into a crystal.** The crystal input port, `couple` with the crystal model,
    `with_input` and `runner` on the route, the start from a plane with the product-box
-   exemption (§4.8); the frame, orientation and time origin carried (Q2, settled);
-   crystal → fibre on Cartesian grids. Verifies V11, V13, V15 and V14 for sampled planes,
-   and records V25. Decides Q8 and Q14, and Q16 for a launch from a plane, and
+   exemption (§4.8); the frame, orientation and time origin carried (Q2, settled); the
+   placement of plane members at their laboratory positions and its refusals (§4.8);
+   crystal → fibre on Cartesian grids. Verifies V11, V13, V15, V14 for sampled planes
+   and plane members' positions, V26 (whose re-centring cases use Phase 3's elements) and
+   V20 for its refusals, and records V25. Decides Q8 and Q14, and Q16 for a launch from a plane, and
    confirms §6.5.
 5. **Native backend.** The launched state and the start from a plane on the native CPU
    build. Verifies V17.
@@ -1732,11 +1823,16 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
   reference as its time origin and the samples unshifted (§4.8). It worked with SEP 31's
   coupling origin and no other mechanism: a split run's exit plane has the one run's
   delay to $10^{-12}$ relative.
-- **Q3 (settled by the prototype).** Where a plate's lateral displacement is held: in the
-  plane's `PlaneGeometry.origin`, the reference branch's shift at the carrier, added by
-  `transport` and carried by a later `Mirror`; the window remains an option (§4.7). A
-  receiving crystal run reads no geometry, so it does not apply the shift, except between
-  plane members, whose relative origins it applies (§4.8).
+- **Q3 (settled by the prototype; positions decided).** Where a plate's lateral
+  displacement is held: by default in a shift the plane holds in its own axes beside its
+  path origin, the reference branch's shift at the carrier, added by `transport` and
+  carried by a later `Mirror`; the window remains an option, and `"recentre"` removes
+  the shift as a physical realignment (§4.7). The author decided on 2026-12-21 that
+  positions are laboratory positions, so the choice between the held shift and the
+  window has no physical effect: a receiving crystal run places every plane member at
+  its path origin plus held shift, relative to the first plane member's path axis, and
+  external and inside members at their requested positions relative to that axis
+  (§4.8). `Recentre()` puts a beam back on its path axis (§5.5).
 - **Q4 (settled in the draft).** The conditioning of the plate's transfer near an optic
   axis. No loss of accuracy was found, on or near the axes of a uniaxial and a biaxial
   crystal (§4.7, Part III).
@@ -2013,16 +2109,18 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
   re-run. The expected change to its samples is the omitted transverse phase $e^{ik_z^ad}$, about
   $10^{-4}$ rad there, and the plate's removed delay grows by $d/c$; the relative
   pump–signal shift is unchanged.
-- 2026-12-21: Review of the revision. Plane members combined in one launch are
-  re-referenced to the first member's origin by an exact translation, and refused when
-  their axes differ or the translation leaves the window: dropping each member's origin
-  lost a displacement held in one arm's origin alone (§4.8, §5.6). The radial
+- 2026-12-21: Review of the revision. The review found that dropping each plane
+  member's origin lost a displacement held in one arm's origin alone; a rule that
+  re-referenced plane members to the first member's origin was drafted in response, as a
+  proposal, not a decision of the author, and was replaced the same day by the entry
+  "Positions across a hand-over" below. The radial
   approximation's azimuthal quadrature is converged in $M$ rather than fixed at 8: the
   error's integrand holds exponentials of the dropped phases, whose harmonics exceed the
   phases' own order (§4.7). V19's comparison of the 1-D Fresnel output with the exact
   angular output takes the paraxial phase bound as its tolerance, and the line's Fresnel
   output is compared at rounding with the Cartesian one. Corrections from a second review:
-  the receiving run applies the relative origins of plane members (§4.7, §8, Q3); one
+  the receiving run applies the relative origins of plane members (§4.7, §8, Q3; also
+  replaced below); one
   rule for the receiving face's outside medium (§4.8, §5.3, §5.6, V15); the re-measured
   plate rows, V8's group-delay dispersion included (V8, this history); the
   `cutoff_fraction` behind a tilted launch's cone (§4.5, Q17); the plate's window-frame
@@ -2033,3 +2131,22 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
   (§5.2); refusals of uncalibrated plane members and of a plate whose central column does
   not propagate, with evanescent plate columns zeroed and reported (§4.7, §4.8, §5.6); and
   the product-box exemption's share reported for planes not from a crystal run (§4.8).
+- 2026-12-21: Positions across a hand-over. The author decided that positions are
+  laboratory positions: a plane holds a transverse shift in its own axes beside its path
+  origin, `displacement="origin"` adds to that shift and `"window"` leaves the
+  displacement in the field, and the two launch the same state. A crystal run's axis is
+  the path axis of its first plane member; every plane member is translated into the
+  window by its held shift and its path origin's transverse offset from that axis, and
+  external and inside members sit at their requested positions relative to it. The rule
+  drafted earlier the same day, which placed plane members relative to the first
+  member's origin and dropped the origins otherwise, left a plane member mixed with
+  requested members without its shift: for the second stage of a NOPA, a signal
+  displaced 0.19 mm by a tilted plate beside a fresh pump on the axis, the offset was
+  0.19 mm under `"window"` and 0 under `"origin"`. The author also asked for re-centring,
+  decided as two physical moves, an ideal realignment reported as such:
+  `LinearPlate(..., displacement="recentre")`, which removes the reference branch's
+  displacement and records it nowhere, and the transport element `Recentre()`, which
+  centres the beam's energy centroid on its path axis and zeroes the held shift. The
+  realised-launch key gains each plane member's path origin and held shift. Changed:
+  §4.7, §4.8, §5.5, §5.6, §5.7, §6.1, §6.6, V14, V20, V26, §8, §10, §11 and Q3. The rule
+  is built in the prototype and measured in V26.
