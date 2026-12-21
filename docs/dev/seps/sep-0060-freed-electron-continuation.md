@@ -1417,8 +1417,8 @@ host module, so every phase covers both.
       the same lattice by more than that lattice's noise floor. SEP 26's figures
       are not the reference there: they belong to L6's lattice.
     - *The single-active-electron runs* are made on the wider lattice only.
-    - Whether the wider lattice stands in for section 7.4's helium and
-      single-active-electron checks is the maintainer's decision.
+    - The maintainer ruled on 21 December 2026 that the wider lattice stands in
+      for section 7.4's helium and single-active-electron checks.
 - **Not yet done:** every result. The benchmark of section 7.5, each model's
   default and the manual follow the results.
 
@@ -1459,6 +1459,11 @@ host module, so every phase covers both.
 - 2026-12-21: The maintainer authorised the propagated runs for helium haCC(1)
   and the single-active-electron model. They were fixed before any produced a
   number (Part II, Phase 3).
+- 2026-12-21: Section 7.4's helium check cannot be run as written (section 5's
+  collar rule refuses the 100 fs window with the term on L6's lattice). The
+  maintainer ruled that the same check on a lattice with a 100 fs request stands
+  in for it, for helium and for the single-active-electron model (Part II,
+  Phase 3).
 
 ### AI review — 2026-12-15
 
