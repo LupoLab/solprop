@@ -132,7 +132,10 @@ class RungeKuttaDense:
         # A bin the step's flow changes by more than an e-fold takes the anchor's
         # linear flow (`_stiff`).
         value = np.where(_stiff(workspace, z, dz), start, value)
-        self._held.hold(workspace.mask(workspace.propagator(z, position) * value))
+        observed = workspace.mask(workspace.propagator(z, position) * value)
+        self._held.hold(observed)
+        # The absorbed-energy account at the plane reads from the step's start.
+        workspace.hold_interpolated(observed, start=z, dz=dz, position=position)
 
     def restore(self) -> None:
         """Make the committed state current again."""

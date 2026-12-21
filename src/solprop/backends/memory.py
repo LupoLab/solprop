@@ -18,7 +18,7 @@ from solprop.fourier import n_omega_for
 from solprop.stepper.low_storage import LowStorageRungeKutta
 from solprop.stepper.settings import StepperSettings
 from solprop.translate.problem import PropagationProblem
-from solprop.translate.routes import tdse_descriptor
+from solprop.translate.routes import crystal_tables_of, tdse_descriptor
 
 __all__ = [
     "LOCAL_FLUX_STATISTICS",
@@ -26,6 +26,7 @@ __all__ = [
     "index_profile_memory",
     "low_storage_flows",
     "low_storage_stage_register",
+    "march_memory",
     "reference_base_memory",
     "z_table_slots",
 ]
@@ -54,6 +55,12 @@ def reference_base_memory(
     (``register_accumulator`` and ``register_stage``) and, tabulating, the flow table
     in ``propagators`` -- one volume of ``exp(h D / 2)`` on a constant operator, the
     step's ``P`` and ``Q`` on a varying one, nothing when recomputing.
+
+    On a crystal route (SEP 8) the generic pass's rows (``fine_spectrum``,
+    ``modal_time``, ``projected``, ``projected_coarse``, ``node_field``,
+    ``node_polarisation``, ``transverse_scratch``) are zero: the crystal pass
+    allocates none of them, and its own buffers are the crystal rows
+    (:func:`solprop.backends.numpy_ref.crystal_pass.crystal_ledger`).
 
     Parameters
     ----------
@@ -85,7 +92,7 @@ def reference_base_memory(
     """
     n_modes, n_pol, n_omega = problem.shape
     field_bytes = n_modes * n_pol * n_omega * 16
-    stepping = _stepping_rows(problem, stepper, field_bytes, tabulating=tabulating)
+    stepping = march_memory(problem, stepper, tabulating=tabulating)
     transform = problem.transform
     n_to = problem.grids.n_to
     chunk_columns = node_chunk * transform.n_pol * n_pol
@@ -109,7 +116,7 @@ def reference_base_memory(
     radial = transform.geometry is not None and transform.geometry.kind == "radial"
     held_columns = chunk_columns if free or radial else n_modes * n_pol
     descriptor = tdse_descriptor(problem.route)
-    return {
+    rows = {
         # TDSE keeps the complete radial input while stable native chunks are
         # evaluated. Include subtraction operands and embedded P/J projection
         # transients in the same admission used by the constructed reference.
@@ -189,6 +196,23 @@ def reference_base_memory(
         if flags.has_raman
         else 0,
     }
+    if crystal_tables_of(problem.route) is not None:
+        # The crystal pass allocates none of the generic pass's buffers: its own are
+        # the crystal rows (`solprop.backends.numpy_ref.crystal_pass.crystal_ledger`).
+        rows |= dict.fromkeys(_GENERIC_PASS_ROWS, 0)
+    return rows
+
+
+_GENERIC_PASS_ROWS = (
+    "fine_spectrum",
+    "modal_time",
+    "projected",
+    "projected_coarse",
+    "node_field",
+    "node_polarisation",
+    "transverse_scratch",
+)
+"""The free and modal passes' rows, zero on a crystal route."""
 
 
 def index_profile_memory(problem: PropagationProblem, backend: str) -> dict[str, int]:
@@ -255,18 +279,54 @@ def index_profile_memory(problem: PropagationProblem, backend: str) -> dict[str,
     return rows
 
 
-def _stepping_rows(
-    problem: PropagationProblem,
-    stepper: StepperSettings,
-    field_bytes: int,
-    *,
-    tabulating: bool,
+def march_memory(
+    problem: PropagationProblem, stepper: StepperSettings, *, tabulating: bool
 ) -> dict[str, int]:
-    """Return the march's own field-sized rows: stages, accumulators, registers, flows.
+    """Return the state-sized rows a one-step march holds beside the state.
 
-    - ``field_bytes``: one state's bytes.
-    - Returns: buffer name to bytes, every row named even when it is zero.
+    The Runge-Kutta march holds its stage rows, two accumulators and its propagators;
+    the low-storage march two registers and its flow volumes
+    (:func:`low_storage_flows`). The Adams march's history is :func:`adams_memory`'s.
+    ``numpy_ref``'s ledger takes these rows as they are; the native adapter reads them
+    to know what a device has left for its node chunk.
+
+    Parameters
+    ----------
+    problem : solprop.translate.problem.PropagationProblem
+        The translated problem.
+    stepper : solprop.stepper.settings.StepperSettings
+        The run's stepper section, whose integrator decides the rows.
+    tabulating : bool
+        Whether a Runge-Kutta march holds a propagator pair for each distinct stage
+        fraction rather than one pair. The low-storage march reads the stepper's own
+        propagator mode instead.
+
+    Returns
+    -------
+    dict
+        Buffer name to bytes, every row named even when it is zero.
+
+    Examples
+    --------
+    >>> from solprop.backends.memory import march_memory
+    >>> from solprop.grid import EnvelopeGrid
+    >>> from solprop.nonlinear.gnlse import problem_from
+    >>> from solprop.pulses import SechPulse
+    >>> from solprop.stepper import PIController
+    >>> from solprop.translate.assembly import assemble
+    >>> grid = EnvelopeGrid.from_limits(1.0, 835e-9, (500e-9, 2e-6), 1e-12)
+    >>> gnlse = problem_from([0.0, 0.0, -1.183e-26], omega_ref=grid.omega0,
+    ...                      gamma=0.11, shock=False)
+    >>> start = SechPulse(wavelength=835e-9, width=100e-15, peak_power=9.8).build(grid)
+    >>> problem, request = assemble(grid, gnlse.mode, [gnlse.kerr], start,
+    ...                    controller=PIController(rtol=1e-8, atol=1e-16),
+    ...                    save_planes=[0.01], dz_max=0.01, dz_init=1e-3,
+    ...                    density=1.0, shock=False, prefactor_index=1.0)
+    >>> rows = march_memory(problem, request.stepper, tabulating=False)
+    >>> rows["stages"] // (16 * problem.shape[2])  # a state each
+    7
     """
+    field_bytes = 16 * math.prod(problem.shape)
     if isinstance(stepper.integrator, LowStorageRungeKutta):
         return _low_storage_rows(problem, stepper, field_bytes)
     distinct = _distinct_fractions(stepper)
@@ -291,7 +351,7 @@ def _low_storage_rows(
     once per step, nothing when recomputing.
 
     - ``field_bytes``: one state's bytes.
-    - Returns: buffer name to bytes, every row of :func:`_stepping_rows` named.
+    - Returns: buffer name to bytes, every row of :func:`march_memory` named.
     """
     return {
         "stages": 0,

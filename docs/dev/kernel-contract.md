@@ -51,7 +51,7 @@ hard-mask zeros, and explicitly exact zeros and no-ops.
 | `linear` | frozen dataclass | section 3 (`translate.linop.LinearOperator`) |
 | `responses` | frozen dataclass | section 5 (`translate.responses.CompiledResponses`) |
 | `initial` | frozen dataclass | section 6 (`translate.problem.Initial`) |
-| `route` | `ModalRoute \| GeneralRoute \| SpatialRoute` | the closed union of route descriptions (`translate.routes`), each variant carrying exactly the fields its executor needs: the transform (§4) and the route's own leaves. Below, under *The route union* |
+| `route` | `ModalRoute \| GeneralRoute \| SpatialRoute \| CrystalRoute` | the closed union of route descriptions (`translate.routes`), each variant carrying exactly the fields its executor needs: the transform (§4) and the route's own leaves. Below, under *The route union* |
 | `split_crossing` | `SplitCrossing` or `None` | the split temporal collar's crossing limit (`boundaries.SplitCrossing`): `buckets`, each `(mode, frequency)` bin's walk-off bucket as `(n_modes,n_omega) uint8` (the fastest of its polarisations and positions, a coupled flow's channels with the generator's diagonal added to the shared carrier; `boundaries.split_rate_buckets`), the fastest rate a bin reaches `fastest` (the open first bucket's rate), the collar's `width` and the launch's limit `launch_limit`, which holds an adaptive `dz_max` and a fixed schedule at translation. A backend that reads the boundary monitor under the `"split_step"` scheme returns the state's energy per bucket with every reading (`BoundaryEnergies.occupancy`; native: the buckets in the run's start record, then `monitor_reading`'s ten numbers followed by the 128 buckets); the monitor turns it into a cap on the steps until the next check (`numpy_ref.session.step_cap`, the native Adams march's required `step_cap` bound), and a fixed schedule whose steps before the next check exceed it, at a check or when a resumed state is watched, stops with a `BoundaryError`. `None` under the in-stage scheme or without a temporal collar. Added in version 43 |
 `PropagationProblem` also carries two **properties**, which are not fields and so not rows
 above: `transform`, the route's transform, and `device_ready`, true when Φ (§3) and the prefactor (§5) are each a weighted sum
@@ -72,7 +72,7 @@ route, the statistics the route admits and dense observation's admission (§7's
 
 ### The route union
 
-`route` is one of three frozen variants from `translate.routes`, a closed union
+`route` is one of four frozen variants from `translate.routes`, a closed union
 ([SEP 47](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0047-run-ownership.md) §6.2). The grid, operator, response and source
 groups above are shared by every route; a variant carries exactly the fields its
 executor needs, and checks them on construction. `validate()` visits the variant with a
@@ -115,6 +115,160 @@ resource, the atomic binding, is the driver's and crosses explicitly (§6).
 | `transform` | frozen dataclass | §4, with a spatial `geometry` (`"radial"`, `"free"` or `"slab"`) |
 | `flux` | `FluxPlan` | the plane measure ([SEP 34](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0034-medium-flux.md), `translate.spatial.FluxPlan`): `base`, the separable coefficients with the entrance material square, whose principal root gives the dimensionless axial admittance `c k_z/omega` of every column and bin (zero on nonpropagating, inactive and nonpositive-frequency bins); `material`, the z table of the complex material square `(omega n/c)²` for a varying radial medium, `None` for a uniform one; and `admission`, the varying path's adiabatic certificate. `at(z)` gives a plane's coefficients. Every spatial statistic weights its columns by the real admittance at its plane (energy, spectra, absorbed powers) or synthesises the closure `G` with the complex one (fluence, intensities, on-axis spectrum). Its active mask equals `grids.active_mask` |
 | `transverse` | `SpatialAbsorberDesign` or `None` | the resolved transverse boundary ([SEP 40](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0040-transverse-absorbing-boundaries.md), `spatial_absorber.SpatialAbsorberDesign`), host-side: the safety ramp's rate per column, which the separable operator carries as `kperp_rate` (the dense operator radially), and a requested collar's rate on the nodes, which the geometry carries as `absorber_rate`, with its band, strength, crossing step and design check. A backend meets it only through those fields and the stepper's `dz_max`, held to the collar's crossing limit and to the ramp's exponent budget. `None` for no transverse boundary |
+
+`CrystalRoute` — a second-order crystal ([SEP 8](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0008-quadratic-crystal-optics.md)
+§6.5) on the plane wave, a line or a Cartesian grid: the state's two polarisation slots are
+the two forward branches of each column, read through the route's tables. It carries no
+plane measure (`FluxPlan`): the equal-flux branches share the `epsilon_0 c/2` measure with
+the grid's own weights. `numpy_ref` executes the crystal route on field and envelope
+grids. The native CPU build executes it on field grids under the Runge–Kutta march
+(under a controller with or without weights) and the low-storage march, with
+the route's absorbers, its twenty statistics
+(`solprop_native._statistics.ADMITTED_CRYSTAL_STATISTICS`), the mask-share warning,
+the boundary monitor of the time window's edges
+with a split collar's occupancy, and the absorbed-energy account, which a resumed start
+continues. A CUDA device build executes the same. Native refuses by name an
+envelope grid, a device build on any other backend (HIP, whose kernels are
+compile-checked only) and every feature it does not
+yet run (SEP 8 §11; the list is in [backends.md §9](backends.md)).
+`Simulation.from_crystal` admits native for a field-grid run under `RungeKutta()` or
+`LowStorageRungeKutta()` and a controller with or without weights, and a backend left
+at `"auto"` resolves to
+native there as on every route, with no fallback. On native, the route is lowered as
+`Problem.Crystal`: the field map, the mask, the laboratory tensor, the Kerr coefficient,
+`D` held once, the prefactor as one row over frequency, the column weights, the node
+collar's rate per laboratory node and `temporal_in_stage`, which says that the temporal
+absorber acts inside the stage. Five more fields are the tables the statistics read,
+copied from `CrystalTables` and never recomputed: `q` (rad/m, `(q_x, q_y)` per column
+with x fastest; a negative zero is refused), `product_box`, `spectral_rate` and
+`transverse_rate` (power rates, 1/m) and `evanescent_rate` (a field rate, 1/m).
+Four more feed the time-domain and real-space statistics, each as solprop computed it
+and never recomputed: `beta1` (s/m, the tables' `beta1`, the frame's inverse velocity,
+which the axial root `k_z = -Im D + beta1 omega` on the mask adds back); `on_axis`
+(`(n_modes,) complex128`, each column's weight of the field at `x = y = 0`,
+`exp(-i (k_y y[0] + k_x x[0])) / n_columns`, exactly 1 on the plane wave; it stays on
+the host); `inverse_mu0` (m/H, `1 / mu0` as solprop's `EPS0 * C**2`); and `impedance`
+(ohm, `Z0 = 1 / (EPS0 * C)`). Each is checked finite, the two constants positive, and
+a problem on another route refuses each that is set, by name. The route's statistic
+`mask_shares` has id 45 in the native plan's enumeration (width four: below, above and
+off the mask over on, and on over the total), which makes 46 ids.
+
+**The crystal route's march and start on native.** Three fields of the native problem
+and start are held to the route:
+
+- *`stepper.low_storage_flows`* is at most 1 on a crystal problem: 0 where the
+  low-storage march recomputes each flow in its fold, 1 where it holds the table of
+  `exp(h_t D / 2)` of the dense constant operator, which never needs a second volume.
+  A larger count is refused by name with the field and its value ("the low-storage
+  march", `stepper.low_storage_flows`). The lowering sets it as
+  `backends.memory.low_storage_flows` counts, and 0 under `"auto"` on a device build.
+- *`stepper.low_storage_tiled_input`*, which the lowering sets on a device build, is
+  admitted and ignored: the crystal pass keeps its own layout and reads its register
+  directly. `stepper.low_storage_stage_register` is true on every crystal kind
+  (`backends.memory.low_storage_stage_register`), so the stage register is held.
+  `stepper.weighted_controller` is admitted as on every route.
+- *`RunStart.crystal_account`* is the absorbed-energy account a resumed start
+  continues (SEP 8 §6.6): an optional record of `node_collar`, `temporal` and
+  `mask_after_split` (energies, in J/m², J/m or J by kind) and `start_powers` (the two
+  in-stage absorbers' powers at the last committed state, in J/m³, J/m² or J/m), each
+  the number the file's execution record holds, not recomputed. The adapter sets it
+  only for a resumed start of a crystal run whose statistics hold `absorbed_energy`
+  and whose ledgers carry the record, after
+  `backends.records.absorbed_energy_record` has accepted it; every other start
+  carries none, and its account begins at zero. `Workspace::start` hands the record
+  to the state after the account's bind and before the load, whose launch continues
+  it and consumes it; a timing probe ignores it. A crystal start that keeps no
+  account ignores a record it is handed, as the reference's workspace does. A start
+  on another route that carries one is refused by name ("a resumed start's
+  absorbed-energy account record is the crystal route's"). The field is optional, so
+  a start that does not use it is unchanged.
+
+**The crystal route's absorbers on native.** Every rate is a power rate in 1/m, finite
+and not negative, so an amplitude takes half of it. The absorbers act on the two branch
+amplitudes at each laboratory node, between a backward and a forward transverse
+transform, never on a stored column. What the route's kernels may assume, and what
+their callers must supply:
+
+- *The mask.* The state is exactly zero off `tables.admitted` at load and after every
+  accepted step. The stage's finish forms `exp(-delta_i D)` and reads the absorber term
+  only on the mask and stores zero off it. The split step masks before and after.
+- *`Re D` is not positive off the mask* (checked), so `exp(+delta D)` cannot overflow in
+  the stage input or in the step's propagator there. Off the mask `exp(-delta D)` may
+  overflow, which is why the finish selects zero and never multiplies by the mask.
+- *Scale factors.* Every transform is unnormalised in both directions and each factor
+  is applied once, before the backward transform: `1 / (n_x n_y)` on the amplitudes
+  written for the transverse pair; `1 / n_to` at the in-stage term's pack, whose real
+  inverse transform has `n_to` samples; `1 / n_t` at the split step's pack, whose real
+  inverse transform has `n_t` samples. (The source pass packs at `1 / n_t` into `n_to`
+  samples: the pad scale times `1 / n_to`.) The real inverse transform at a node reads
+  the real parts alone of the zero and Nyquist bins.
+- *The in-stage term's place.* With `lab_j` the stage input of branch `j`,
+  `exp(+delta_i D) (u + dz sum_m a_im k_m)`, the term at a node is
+  `-0.5 node_rate lab_j + rfft(-0.5 fine(t) irfft(lab_j))`, the two parts added, with
+  `absorber.fine` on the fine grid (`n_to`). The stage's derivative on the mask is
+  `exp(-delta_i D) (prefactor window projection + term)`: the term is inside the same
+  inverse propagator as the polarisation and takes neither the prefactor nor the
+  frequency window.
+- *The split's place.* After an accepted step of length `dz`, and only then, the state
+  becomes `M fft2 rfft(exp(-0.5 coarse(t) dz) irfft(ifft2(M state)))`, with
+  `absorber.coarse` on the coarse grid (`n_t`): one whole factor from that step's own
+  `dz`, so the energy at a time sample falls by `exp(-coarse dz)`. The node collar is
+  not applied in it. A step under the split keeps no first-same-as-last stage, so it
+  has seven evaluations. The split's crossing limit clamps a step only through a bound
+  monitor, on both backends: the adapter passes the split collar's occupancy record at
+  setup, and a bound monitor reads the state's energy per walk-off bucket with each
+  reading.
+- *Consistency* (`require_crystal_absorbers`). `temporal_in_stage` needs
+  `absorber.in_stage` and an `absorber.fine` of `n_to` entries and excludes
+  `absorber.split_step`; a split needs an `absorber.coarse` of `n_t` entries; a non-zero
+  node rate needs `absorber.in_stage`; the plane wave has no node collar.
+
+`validate` holds a crystal problem to its tables: two polarisation slots, the carrier
+its grid kind needs (`tables.carrier`, below), the temporal rules of its grid kind
+(`tables.chi3`, below), on an envelope grid a coarse axis that is an envelope grid's
+(`n_omega == n_t`, the offsets `rint((omega - omega0) / d_omega)` exactly
+`0, ..., n_t/2 - 1, -n_t/2, ..., -1`) and a `crop_index` equal to those offsets modulo
+`n_to`, no noise, no response beside the χ⁽²⁾ tensor (`response_order`
+of the accumulation stage alone), an `omega_window` of ones (no polarisation taper), the
+dense constant operator of §3 with no power weight, whose values its tables fix exactly
+(as §3's *The crystal route's operator* states: the real part on the mask, the whole value off
+it, and `beta1` a constant table of `tables.beta1`), the constant prefactor of §5
+exactly, a mask false at every inactive bin, and `initial.field0` exactly zero off the
+mask and outside the product box, the refusal naming the count of such samples and
+their share of `sum |a|^2`. `validate_run` refuses any statistic until the route defines its own.
+`split_crossing`'s buckets are read on the mask (`translate.linop.walk_off_buckets`
+with `admitted`): a sample off it takes the slowest bucket, as an inactive bin does.
+`translate.crystal_assembly.assemble_crystal` builds the problem and its request.
+
+| field | type | meaning |
+|---|---|---|
+| `kind` | `"plane_wave" \| "line" \| "cartesian"` | the transverse grid (`translate.routes.CRYSTAL_KINDS`), read off the transform: no geometry is the plane wave, a free geometry one sample wide in y a line, any other free geometry Cartesian |
+| `transform` | frozen dataclass | §4: the plane wave's one-node transform of kind `"modal"` with no geometry (`translate.crystal_tables.plane_wave_transform`, synthesis the pad scale, identity projection, which the route's executor does not read), or a `"free"` transform |
+| `tables` | `CrystalTables` | the crystal route's leaf, below; column `c` is solved at `q = 0.0 - k^(s)_c` of the transform's stored axes, x fastest, with no negative zero |
+| `transverse` | `SpatialAbsorberDesign` or `None` | the resolved transverse boundary (SEP 40) of a line or Cartesian grid; always `None` on the plane wave, which has no transverse axis |
+
+`CrystalTables` — the crystal route's leaf (`translate.crystal_tables`). Every array is
+read-only, C-contiguous and finite; columns are the transform's, one on the plane wave.
+
+| field | type | meaning |
+|---|---|---|
+| `field_map` | `(n_modes,3,2,n_omega) float64` | the branch field map `F_E^int`, dimensionless: the laboratory (x, y, z) components of each equal-flux branch, frequency contiguous; exactly zero where `admitted` is false |
+| `admitted` | `(n_modes,n_omega) bool` | the sample mask `M`; false outside the active band |
+| `q` | `(n_modes,2) float64` | rad/m: the physical transverse wavevector `(k_x, k_y)` each column was solved at |
+| `column_weight` | `(n_modes,) float64` | the grid's spectral weights, positive, equal to the geometry's (1 on the plane wave): m² (Cartesian), m (line), 1 (plane wave) |
+| `product_box` | `(n_modes,) bool` | the columns with `\|q_x\| <= f max\|q_x\|` and `\|q_y\| <= f max\|q_y\|`, `f` the thresholds' `product_margin`: where the launch may put light |
+| `d_lab` | `(3,6) float64` | m/V: the contracted second-order tensor in the laboratory frame, columns (xx, yy, zz, yz, xz, xy) |
+| `spectral_rate` | `(n_omega,) float64` | 1/m: the spectral absorber's power rate, non-negative |
+| `transverse_rate` | `(n_modes,) float64` | 1/m: the transverse safety ramp's power rate, non-negative, equal to the route's `transverse.ramp_rate`; zeros without a transverse design |
+| `evanescent_rate` | `float` | 1/m: the field rate of samples off the mask in the active band, positive |
+| `beta1` | `float` | s/m: the frame's group delay per length, positive; a direct frame's `group_delay` exactly |
+| `anchor_bin` | `int` | the gauge anchor's frequency bin, at which column 0 (`q = 0`) is admitted |
+| `gauge_rule` | `str` | the gauge and labelling rule, equal to `crystal.GAUGE_RULE` |
+| `frame` | `CrystalFrame` | the frame as requested: a branch at a wavelength or a group delay |
+| `thresholds` | `CrystalThresholds` | the SEP 8 Appendix E thresholds the tables were built with |
+| `chi3` | `float` | m²/V²: the coefficient of the isotropic instantaneous Kerr term `P = eps0 chi3 (E.E) E` on the laboratory field, finite and real, either sign; `0.0` (the default) for none, and nonzero only with a `product_margin` below 1/2 (SEP 8 §6.7: at exactly 1/2 the box holds the column at half the Nyquist index, whose cube folds onto the opposite edge column); `-0.0` is held as `0.0` and any other real value as a Python float. On a field grid a nonzero `chi3` makes the problem's own validation also require the fine grid's Nyquist bin `n_to // 2` above twice the highest active bin, strictly (SEP 8 §6.7, the assembly's rule and text), so that the cubic products of the active band fold above it. On an envelope grid the window holds absolute bins `omega / d_omega` modulo `n_to`, and with `l` and `h` the lowest and highest active bins the validation requires `n_to > 2 h - l` always and, when `chi3` is nonzero and `kerr_harmonics` is `True`, `n_to > 3 h - l`, strictly (SEP 8 §4.9, §4.10, §6.7, the assembly's rules and text, `translate.crystal_envelope.envelope_support_refusal`); `l` and `h` are integers when the carrier is on the frequency lattice and the real bins otherwise |
+| `carrier` | `(n_to,) complex128` or `None` | the carrier factor of an envelope grid's products (SEP 8 §4.9): the kernel's `exp(+i omega0 t)` on the grid's own `t_fine`, the centred fine time axis `t_n = (n - n_to/2) dt_fine`, read-only and C-contiguous as `translate.crystal_envelope.carrier_samples` returns it, the conjugate of the optics convention's factor, since the kernel holds the envelope as `A exp(+i omega0 t)`; a pure phase, its modulus 1 within 4 `eps`. `None` (the default) on a field grid, which resolves the carrier. The problem's own validation requires it, of exactly `grids.n_to` samples, when `grid_kind` is `"envelope"`, and refuses it on a field grid. It also compares the values with `exp(+i omega0 t_n)` on that axis, built as `carrier_samples` builds it (from integers on lattice bin `m` when `mu = omega0 / d_omega`, `d_omega = 2 pi / (n_to dt_fine)`, is within `LATTICE_TOLERANCE` of `m`, and as `exp(1j omega0 t_n)` otherwise), and refuses any sample that departs by more than `8 eps (1 + pi |mu|)`, naming the count of such samples, the bound and the first of them: a conjugated carrier, or another bin's, is refused |
+| `kerr_harmonics` | `bool` | whether the Kerr term's two carrier-harmonic groups are formed on an envelope grid: the third-harmonic group `2 omega0` above the carrier and the doubly conjugated group `2 omega0` below it; `False` skips both. `True` (the default) and the only value the problem's validation admits on a field grid, whose real cubic is evaluated whole, and without a Kerr term (`chi3` 0); `False` only on an envelope grid whose groups lie wholly off the active band, `3 l > h` in the absolute bins of the `chi3` row; a `bool`, not a NumPy bool |
 
 **How a stage is evaluated, and why `device_ready` exists.** Three of the quantities a
 stage needs are *arrays* that depend on z — the propagator's exponent ΔΦ, the response
@@ -370,7 +524,7 @@ and falls to the z table below. The names are the vocabulary of
 | `phi_expansion` | frozen dataclass or `None` | Φ as an expansion in the mode set's scalar paths (`translate.expansion.ParameterExpansion`; a leaf, see below); present exactly when `phi_representation` is `"expansion"` |
 | `hard_kinks` | `(n_kinks,) float64` | z positions where D, or a scalar path a response consumes (a plasma channel's preionisation, an explicit density), jumps or kinks; steps land on them |
 | `phi_constant` | `(n_modes, n_pol, n_omega) complex128` or `None` | `D` itself, present exactly when `phi_representation` is `"constant"`, so that `delta_phi` returns `D (z₂ − z₁)` to the last bit rather than the difference of two Clenshaw sums. As a bundle it is the one-term case: one array, and the distance as its weight |
-| `power_weight_representation` | `"constant" \| "expansion" \| "table"` or `None` | modal power weight representation, present exactly for modal transforms and absent for spatial geometry |
+| `power_weight_representation` | `"constant" \| "expansion" \| "table"` or `None` | modal power weight representation, present exactly for modal transforms and absent for spatial geometry and on every crystal route, the plane wave's one-node modal transform included (its equal-flux branches need no weight) |
 | `power_weight` | `PiecewiseChebyshev` or `None` | positive dimensionless `Re n_eff`, or the prefactor's index override, per `(n_modes, n_pol, n_omega)`; table and constant representations only; unit weight outside the active band |
 | `power_weight_expansion` | `ParameterExpansion` or `None` | the weight with plain basis-product weights; expansion representation only |
 | `power_weight_constant` | `(n_modes, n_pol, n_omega) float64` or `None` | exact constant weight, with a matching degree-zero table; constant representation only |
@@ -382,7 +536,28 @@ and falls to the z table below. The names are the vocabulary of
 The separable representation carries no `phi_coefficients`, `phi_constant` or
 `phi_expansion`. It has one interval, degree 1, its declared `z_span` as the two
 breakpoints and no hard kinks. Free propagation requires this representation and
-refuses varying media and `propagator_mode="tabulate"` explicitly.
+refuses varying media explicitly, and `propagator_mode="tabulate"` except under the
+low-storage march (§7). The crystal route is the exception to the first rule: its
+line and Cartesian kinds carry the dense constant operator below, and it takes the
+free kinds' propagator rule on every kind, the plane wave included.
+
+**The crystal route's operator** ([SEP 8](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0008-quadratic-crystal-optics.md)
+§6.4, `translate.crystal.crystal_operator`) has `phi_representation` `"constant"`, no
+`separable` record, no power weight and no coupled flow, on every kind. `phi_constant`
+is `D` per column, branch and bin: on the tables' mask `M`,
+`-i (k_z - beta1 omega) - (transverse_rate[c] + spectral_rate[b])/2`; in the active
+band off `M`, the real `-evanescent_rate - (transverse_rate[c] + spectral_rate[b])/2`
+for both branches, with no frame term; outside the band `-spectral_rate[b]/2`, as the
+separable operator gives an inactive bin. The rates and the cap are the tables' own
+(`CrystalTables`, above); the cap is `solprop.spatial.EVANESCENT_RATE` and no run
+setting changes it on this route. `beta1` is a constant table of the frame's group
+delay. The constructor shared with the radial kind, `translate.linop.constant_phi`,
+stores the exact degree-1 `phi_coefficients` beside `phi_constant`: three complex state
+volumes, 96 B per column and bin, which peak at 160 B while they are built. The
+prefactor is constant too (§5): `-i omega crop_scale / (2 epsilon_0 c)` on the active
+band and zero outside it, broadcast over columns and branches, held twice, as its
+degree-0 table's coefficients and as `prefactor_constant` (64 B per column and bin),
+because every seam array must be C-contiguous.
 
 `SeparableOperator` is a frozen leaf in `translate.spatial`. Its frequency vectors
 are `k_squared` and `k_squared_low` (complex128, material wave-number square
@@ -444,7 +619,10 @@ bounds read off the operator (`translate.radial.radial_rate_bounds`): a
 constant table's exact extremes of `Re D`, and, for a varying medium, a sufficient bound
 on each interval of the rate's Chebyshev series (`|T_j| ≤ 1`) for a z table or for an
 expansion's scalar weights against its terms. The refusal names the radial operator's
-attenuation and the admissible step. The modal kinds are not checked: the default
+attenuation and the admissible step. The crystal route's dense constant operator, on
+each of its kinds, is held to the same budget with the same bounds, its table's exact
+extremes, and the refusal names the crystal operator's attenuation. The modal kinds
+(the crystal plane wave's one-node transform aside) are not checked: the default
 `LossPolicy` clamps a mode's power attenuation on `D` to `2 × 708 / L`, so no step within
 the run forms an exponent past 708; gain, a raised `max_alpha` and the absorber's rates,
 added after the clamp, are outside that bound.
@@ -638,7 +816,14 @@ which is authoritative, or the automatic choice
 and keeps it out of every identity and resume key. The native backend lowers the plan
 further (`solprop_native._device.native_node_chunk`: whole y rows on the planar kind, and
 `device_node_chunk` for a device build's automatic plan: the host rule at a quarter of the
-accelerator's free bytes, never fewer nodes than the host plan, solprop issue #361).
+accelerator's free bytes less the run's own state-sized arrays
+(`device_resident_bytes`), a fiftieth as headroom and the transforms' shared work area
+(one state where a rank-3 transform may apply and fits, else an eighth of what is left,
+for the planes' transforms); never fewer nodes than the host plan; solprop issues #361
+and #991). With the chunk it lowers two limits (`native_transform_limits`):
+`transform_work_limit`, the bytes the device has left for that work area, within which
+alone the engine holds free space's rank-3 plan, and `plane_work_limit`, the planes'
+eighth, past which the engine transforms a slab of the planes at a time.
 
 For radial geometry, `synthesis` is the inverse raw QDHT times the temporal pad
 scale, `projection` is the forward QDHT, and `projection_coarse` equals
@@ -1204,7 +1389,7 @@ launch's remaining planes).
 | `stretch` | float | landing stretch factor (`StepTargets.stretch`), default 1.1, equal to the controller's default growth cap but independent of it; 1 switches it off |
 | `schedule` | `(n_steps,) float64` or `None` | fixed schedule to replay; its edges must contain every save plane and hard kink, which `FixedSchedule.uniform` guarantees for a plain fixed-step run |
 | `save_planes` | `(n_z,) float64` | z positions the driver will ask for; steps land on them unless `interpolate_planes` is set |
-| `propagator_mode` | `"auto" \| "tabulate" \| "recompute"` | ADR-004 and [backends.md §3.6](backends.md). `"auto"` is the default and is the backend's own choice, resolved at construction and written into the run's `backend` metadata group: `tabulate` for `numpy_ref` and `recompute` for `native` on a modal problem; `recompute` on every backend for a separable free-space operator, whose increment `D (z₂ − z₁)` is exact. Under the low-storage march `tabulate` is one volume of `exp(h D / 2)` reused while the step holds (a varying operator's `P` and `Q` for the step), admitted on the free and planar kinds too, and `"auto"` resolves to `tabulate` for a constant operator and `recompute` for a varying one (SEP 24 §4.3), and to `recompute` on a native device build, where an extra field read costs more than the exponential |
+| `propagator_mode` | `"auto" \| "tabulate" \| "recompute"` | ADR-004 and [backends.md §3.6](backends.md). `"auto"` is the default and is the backend's own choice, resolved at construction and written into the run's `backend` metadata group: `tabulate` for `numpy_ref` and `recompute` for `native` on a modal problem; `recompute` on every backend for a separable free-space operator, whose increment `D (z₂ − z₁)` is exact, and on every crystal kind under the Runge–Kutta tableaux, whose six exponent volumes a dense per-sample operator would make the largest held arrays. Under the low-storage march `tabulate` is one volume of `exp(h D / 2)` reused while the step holds (a varying operator's `P` and `Q` for the step), admitted on the free and planar kinds too and on every crystal kind, which refuse `tabulate` under any other march, and `"auto"` resolves to `tabulate` for a constant operator and `recompute` for a varying one (SEP 24 §4.3), and to `recompute` on a native device build, where an extra field read costs more than the exponential |
 | `integrator` | `Multistep \| LowStorageRungeKutta \| None` | The method stepping the problem instead of the tableau, or `None` for the Runge-Kutta march. `Multistep` ([SEP 13](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0013-expensive-response-steppers.md), [SEP 16](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0016-unified-multistep.md)) is the Adams march in its exponential or interaction formulation, with an optional carrier frame (`carrier_frame`, [SEP 35](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0035-carrier-frame-exponential-adams.md), added in version 37: `"off"` or `"scalar"`, the latter on `numpy_ref` and native CPU builds and refused by name elsewhere); it runs on `numpy_ref` and Kokkos on every diagonal-flow route, and beside the constant-Schur and frozen-residual coupled flows in the exponential formulation; with a `schedule` it replays the schedule's steps (`HostAdamsMarch._replay_to`); the TDSE response runs adaptive, on `numpy_ref` and the native CPU build (SEP 49). `LowStorageRungeKutta` ([SEP 24](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0024-low-storage-interaction-picture-runge-kutta.md)) is RK4 in the midpoint interaction picture in three registers: it replays a `schedule` and nothing else, records the norm 0.0 ("not estimated"), refuses a coupled flow, the TDSE response, interpolated planes and a step past RK4's negative-real interval 2.785, and runs on `numpy_ref` and solprop-native (a resident engine whose step is one native call) |
 | `interval_cap` | bool | whether a step is capped at the width of the operator-table interval it starts in. `assemble` turns it off on the diagonal-flow routes and on for a coupled flow or a reject-free controller, unless set ([SEP 14](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0014-stepper-efficiency.md) §4.1) |
 | `auto_init` | bool | whether the start-up rule takes the step after the first from the first step's own scaled norm (`PIController.start_factor`, at most 100 times `dz_init`). Set by the convenience interfaces when no `dz_init` is given; off for a coupled flow or a reject-free controller ([SEP 14](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0014-stepper-efficiency.md) §4.2) |

@@ -12,6 +12,13 @@
 // and close and closed.
 
 #include "general_workspace.hpp"
+#include "solprop_native/runtime/graph.hpp"
+#include "solprop_native/runtime/refuse.hpp"
+#include "solprop_native/session/statistics_plan.hpp"
+
+#include <algorithm>
+#include <initializer_list>
+#include <string_view>
 
 namespace solprop_native {
 
@@ -129,7 +136,14 @@ GeneralState::GeneralState(Problem problem)
 GeneralState::~GeneralState() = default;
 void GeneralState::set_initial(const std::span<const Complex> field,
                                const std::span<const Complex> noise) {
-  with_team(&GeneralWorkspace::set_initial, field, noise);
+  with_team([&](GeneralWorkspace& workspace) {
+    workspace.set_initial(field, noise);
+    // The crystal route's statistics passes are counted from each load.
+    workspace.crystal_passes_ = {};
+  });
+}
+void GeneralState::overwrite_field(const std::span<const Complex> field) {
+  with_team(&GeneralWorkspace::overwrite_field, field);
 }
 std::vector<double> GeneralState::trial_step(const double dz,
                                              const TrialScalars& scalars) {
@@ -363,6 +377,220 @@ EdgeNumbers GeneralState::edge_reading(const bool faces, const bool whole,
 void GeneralState::bind_occupancy(const std::vector<unsigned char>& buckets,
                                   const std::size_t count) {
   with_team(&GeneralWorkspace::bind_occupancy, buckets, count);
+}
+bool GeneralState::crystal() const noexcept {
+  return workspace_ && workspace_->problem_.crystal.enabled;
+}
+void GeneralState::crystal_weights(const double intensity_factor,
+                                   const std::span<const double> bin_weights) {
+  with_team(&GeneralWorkspace::crystal_weights, intensity_factor, bin_weights);
+}
+// The crystal route's readings of the committed state, refused before a load.
+double GeneralState::crystal_energy() {
+  return with_team([](GeneralWorkspace& workspace) {
+    workspace.require_loaded();
+    return workspace.crystal_energy(workspace.current_);
+  });
+}
+CrystalSums GeneralState::crystal_sums(const std::uint64_t parts,
+                                       const std::span<const double> bin_weights,
+                                       const std::span<const double> regions) {
+  return with_team([&](GeneralWorkspace& workspace) {
+    workspace.require_loaded();
+    return workspace.crystal_sums(parts, bin_weights, regions);
+  });
+}
+std::vector<double> GeneralState::crystal_monitor_power() {
+  return with_team([](GeneralWorkspace& workspace) {
+    workspace.require_loaded();
+    const auto power = workspace.crystal_monitor_power(workspace.current_);
+    const auto host = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace{}, power);
+    return std::vector<double>(host.data(), host.data() + host.size());
+  });
+}
+double GeneralState::crystal_analytic_flux() {
+  return with_team([](GeneralWorkspace& workspace) {
+    workspace.require_loaded();
+    return workspace.crystal_analytic_flux();
+  });
+}
+void GeneralState::crystal_account_bind(const bool kept) {
+  with_team(&GeneralWorkspace::crystal_account_bind, kept);
+}
+void GeneralState::crystal_account_restore(const CrystalAccount& account) {
+  with_team(&GeneralWorkspace::crystal_account_restore, account);
+}
+std::array<double, 2> GeneralState::crystal_absorber_powers() {
+  return with_team([](GeneralWorkspace& workspace) {
+    workspace.require_loaded();
+    return workspace.crystal_absorber_powers(workspace.current_);
+  });
+}
+std::array<double, 2> GeneralState::crystal_absorbed_energy() const {
+  return with_team(&GeneralWorkspace::crystal_absorbed_energy);
+}
+CrystalAccount GeneralState::crystal_account() const {
+  return with_team(&GeneralWorkspace::crystal_account);
+}
+CrystalTablesView GeneralState::crystal_tables() const {
+  return with_team([](GeneralWorkspace& workspace) {
+    const auto& problem = workspace.problem_;
+    if (!problem.crystal.enabled)
+      workspace.refuse_crystal_part("the crystal route's tables");
+    const auto& crystal = problem.crystal;
+    return CrystalTablesView{.omega = problem.grid.omega,
+                             .q = crystal.q,
+                             .product_box = crystal.product_box,
+                             .spectral_rate = crystal.spectral_rate,
+                             .transverse_rate = crystal.transverse_rate,
+                             .evanescent_rate = crystal.evanescent_rate,
+                             .column_weight = crystal.column_weight};
+  });
+}
+std::string_view GeneralState::crystal_route_name() const {
+  return with_team([](const GeneralWorkspace& workspace) -> std::string_view {
+    if (!workspace.crystal_)
+      workspace.refuse_crystal_part("the crystal route's name");
+    const auto& spatial = workspace.problem_.spatial;
+    if (spatial.n_x == 1 && spatial.n_y == 1)
+      return "plane-wave crystal";
+    return spatial.n_y == 1 ? "line crystal" : "Cartesian crystal";
+  });
+}
+CrystalCounters GeneralState::crystal_counters() const noexcept {
+  return workspace_ ? workspace_->crystal_counters_ : CrystalCounters{};
+}
+void GeneralState::crystal_scalar_propagators(const bool on) {
+  with_team([on](GeneralWorkspace& workspace) {
+    workspace.crystal_scalar_propagators_ = on;
+  });
+}
+namespace {
+// Whether `plan` asks for any of `stats`.
+bool asks_any(const statistics::Plan& plan,
+              std::initializer_list<statistics::Stat> stats) {
+  return std::ranges::any_of(plan.outputs, [&](const statistics::Stat stat) {
+    return std::ranges::find(stats, stat) != stats.end();
+  });
+}
+// A device view of rows into the returned vector's own storage: one copy on the
+// workspace's execution space, fenced, no Kokkos view allocated (as `row_to_host` does
+// for one row).
+template <class Value, class DeviceView>
+CrystalRows<Value> rows_to_host(const ExecutionSpace& space, const DeviceView& rows) {
+  CrystalRows<Value> host{.values = std::vector<Value>(rows.size()),
+                          .rows = rows.extent(0)};
+  const Kokkos::View<Value**, Layout, Kokkos::HostSpace,
+                     Kokkos::MemoryTraits<Kokkos::Unmanaged>>
+      destination(host.values.data(), rows.extent(0), rows.extent(1));
+  graph::deep_copy(space, destination, rows);
+  space.fence("solprop_native crystal rows to host");
+  return host;
+}
+} // namespace
+void GeneralState::crystal_unbind_statistics() {
+  with_team(
+      [](GeneralWorkspace& workspace) { workspace.crystal_unbind_time_domain(); });
+}
+void GeneralState::crystal_bind_time_domain(const statistics::Plan& plan) {
+  using statistics::Stat;
+  with_team([&](GeneralWorkspace& workspace) {
+    if (asks_any(plan,
+                 {Stat::peak_power, Stat::peak_power_window, Stat::peak_power_total}))
+      workspace.crystal_weights(plan.intensity_factor, plan.bin_weights);
+    workspace.crystal_bind_time_domain(plan);
+  });
+}
+void GeneralState::crystal_bind_real_space(const statistics::Plan& plan) {
+  using statistics::Stat;
+  with_team([&](GeneralWorkspace& workspace) {
+    if (asks_any(plan, {Stat::on_axis_intensity, Stat::on_axis_spectrum,
+                        Stat::peak_intensity, Stat::beam_radius, Stat::fwhm_r}))
+      workspace.crystal_weights(plan.intensity_factor, plan.bin_weights);
+    workspace.crystal_bind_real_space(plan);
+  });
+}
+// The crystal route's time-domain, real-space and mask readings of the committed
+// state, refused before a load: each one copy into the result's own storage.
+CrystalRows<double> GeneralState::crystal_power_rows() {
+  return with_team([](GeneralWorkspace& workspace) {
+    workspace.require_loaded();
+    return rows_to_host<double>(workspace.execution_space_,
+                                workspace.crystal_power_rows(workspace.current_));
+  });
+}
+CrystalRows<Complex> GeneralState::crystal_on_axis_rows() {
+  return with_team([](GeneralWorkspace& workspace) {
+    workspace.require_loaded();
+    return rows_to_host<Complex>(workspace.execution_space_,
+                                 workspace.crystal_on_axis_rows(workspace.current_));
+  });
+}
+std::vector<double> GeneralState::crystal_on_axis_power() {
+  return with_team([](GeneralWorkspace& workspace) {
+    workspace.require_loaded();
+    const auto& power = workspace.crystal_on_axis_power(workspace.current_);
+    std::vector<double> host(power.extent(0));
+    const Kokkos::View<double*, Kokkos::HostSpace,
+                       Kokkos::MemoryTraits<Kokkos::Unmanaged>>
+        destination(host.data(), power.extent(0));
+    graph::deep_copy(workspace.execution_space_, destination, power);
+    workspace.execution_space_.fence("solprop_native crystal on-axis power to host");
+    return host;
+  });
+}
+CrystalRows<double> GeneralState::crystal_node_partials() {
+  return with_team([](GeneralWorkspace& workspace) {
+    workspace.require_loaded();
+    return rows_to_host<double>(workspace.execution_space_,
+                                workspace.crystal_node_partials(workspace.current_));
+  });
+}
+CrystalRows<Complex> GeneralState::crystal_node_field() {
+  return with_team([](GeneralWorkspace& workspace) {
+    workspace.require_loaded();
+    return rows_to_host<Complex>(workspace.execution_space_,
+                                 workspace.crystal_node_field(workspace.current_));
+  });
+}
+std::array<double, 4> GeneralState::crystal_mask_sums() {
+  return with_team([](GeneralWorkspace& workspace) {
+    workspace.require_loaded();
+    return workspace.crystal_mask_sums(workspace.current_);
+  });
+}
+std::array<double, plane_moment_slots> GeneralState::plane_fluence_moments() {
+  return with_team([](GeneralWorkspace& workspace) {
+    // The moments read the node partials a node statistic's bind allocates.
+    if (workspace.spatial_statistics_partials_.extent(0) !=
+        workspace.problem_.dims.n_nodes)
+      refuse("the plane's fluence moments need the node partials, which no bind has "
+             "allocated on this problem");
+    // NOLINTNEXTLINE(*-avoid-c-arrays): the workspace's own signature
+    double moments[plane_moment_slots]{};
+    workspace.plane_fluence_moments(moments);
+    std::array<double, plane_moment_slots> held{};
+    std::copy_n(moments, plane_moment_slots, held.begin());
+    return held;
+  });
+}
+CrystalPasses GeneralState::crystal_passes() const {
+  return with_team([](const GeneralWorkspace& workspace) {
+    return CrystalPasses{.time_domain = workspace.crystal_time_domain_passes(),
+                         .mask = workspace.crystal_mask_passes()};
+  });
+}
+std::vector<double> GeneralState::crystal_field_map() const {
+  return with_team([](const GeneralWorkspace& workspace) {
+    if (!workspace.crystal_)
+      workspace.refuse_crystal_part("the crystal route's field map");
+    const auto host = Kokkos::create_mirror_view_and_copy(
+        Kokkos::HostSpace{}, workspace.crystal_->field_map());
+    return std::vector<double>(host.data(), host.data() + host.size());
+  });
+}
+CrystalMonitorPlans GeneralState::crystal_monitor_plans() const {
+  return with_team(&GeneralWorkspace::crystal_monitor_plans);
 }
 void GeneralState::phase_plane(const int kind, const double delta,
                                const std::span<const double> taper,

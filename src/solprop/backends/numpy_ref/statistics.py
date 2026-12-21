@@ -18,11 +18,14 @@ stage's response pass evaluates.
 """
 
 import dataclasses
+import enum
 from collections.abc import Iterator, Mapping, Sequence
+from typing import Literal
 
 import numpy as np
 from jaxtyping import Complex, Float, Inexact, Num
 
+from solprop.backends.crystal_statistics import CrystalReadings, collect_crystal
 from solprop.backends.numpy_ref.passes.plasma import (
     envelope_populations,
     ionisation_rate,
@@ -66,13 +69,28 @@ from solprop.stats import (
     collect,
     weight_refusal_for,
 )
+from solprop.stats.catalogue import crystal_only_refusal, crystal_refusal
 from solprop.translate.coupled import metric_at
 from solprop.translate.linop import power_weight_at
 from solprop.translate.problem import PropagationProblem
-from solprop.translate.routes import flux_of
+from solprop.translate.routes import (
+    CrystalRoute,
+    crystal_tables_of,
+    flux_of,
+    route_name,
+)
 from solprop.translate.run_request import RunRequest
 
 __all__ = ["ReferenceStatistics"]
+
+
+class _Unstated(enum.Enum):
+    """The crystal statistics' warning level when the caller has not stated it."""
+
+    UNSTATED = enum.auto()
+
+
+_UNSTATED = _Unstated.UNSTATED
 
 
 _APERTURE_STATISTICS = frozenset({"aperture_spectrum", "aperture_on_axis_spectrum"})
@@ -130,12 +148,21 @@ class ReferenceStatistics:
         self._modes = modes
         self._profiles = profiles
         self.name = name
-        self._power_weight = np.empty(
-            problem.shape if problem.transform.geometry is None else (0,)
+        # A spatial route's field and a crystal route's equal-flux amplitudes need no
+        # modal power weight; the plane-wave crystal has no geometry to say so.
+        modal = (
+            problem.transform.geometry is None
+            and crystal_tables_of(problem.route) is None
         )
+        self._power_weight = np.empty(problem.shape if modal else (0,))
         # Formed once, so a geometry the far-field statistics refuse is refused here,
-        # before any step (SEP 23 section 6).
-        self._far_field = FarFieldTables(problem, request.observation.stats)
+        # before any step (SEP 23 section 6). A crystal route has no far field: its
+        # regions are read from its own tables (SEP 8 section 6.5).
+        self._far_field = (
+            None
+            if crystal_tables_of(problem.route) is not None
+            else FarFieldTables(problem, request.observation.stats)
+        )
         self._on_axis: Float[np.ndarray, "n_rows n_modes"] | None = None
         self._axis_node: int | None = None
         self._axis_node_known = False
@@ -149,12 +176,13 @@ class ReferenceStatistics:
     @property
     def exact_weight_bytes(self) -> int:  # numpydoc ignore=RT01
         """The exact apertures' weights' size, which the memory ledger names."""
-        return self._far_field.exact_bytes
+        return 0 if self._far_field is None else self._far_field.exact_bytes
 
     def close(self) -> None:
         """Release the weight buffer and the exact apertures' weights. Idempotent."""
         self._power_weight = np.empty(0)
-        self._far_field.close()
+        if self._far_field is not None:
+            self._far_field.close()
 
     def collect(
         self,
@@ -164,6 +192,8 @@ class ReferenceStatistics:
         *,
         alarm: float,
         nonlinear: Complex[np.ndarray, "n_modes n_pol n_omega"] | None = None,
+        mask_warning: float | Literal[_Unstated.UNSTATED] | None = _UNSTATED,
+        readings: CrystalReadings | None = None,
     ) -> dict[str, np.ndarray]:
         """Collect the requested statistics of a state at a position.
 
@@ -188,12 +218,50 @@ class ReferenceStatistics:
         nonlinear : numpy.ndarray or None, optional
             The state less the launch field carried by the linear flow, which the
             apertures of a set with ``field="nonlinear"`` reduce (SEP 53).
+        mask_warning : float or None
+            On a crystal route, the mask-share warning level, or ``None`` for no
+            warning: required there whenever a statistic is asked, and omitting it
+            raises ``BackendError`` (SEP 8 Appendix E sets no value, and ``None`` is
+            an explicit "no warning", not a default). Not read on any other route,
+            where it may be omitted. Its default is a private marker of omission.
+        readings : solprop.backends.crystal_statistics.CrystalReadings or None
+            On a crystal route, what the run recorded beside the state.
 
         Returns
         -------
         dict
             Small host arrays keyed by statistic name.
+
+        Raises
+        ------
+        BackendError
+            If a statistic is refused on the problem's route, or, on a crystal route,
+            the warning level is not stated.
         """
+        tables = crystal_tables_of(self._problem.route)
+        if tables is not None:
+            # SEP 8 section 6.5: none of the branches below reads branch amplitudes.
+            if not spec.names:
+                return {}
+            if mask_warning is _UNSTATED:
+                msg = (
+                    f"statistics {list(spec.names)!r} on the "
+                    f"{route_name(self._problem.route)} route need the mask-share "
+                    "warning level, or None for no warning, stated by the caller "
+                    "(SEP 8 Appendix E sets no value)"
+                )
+                raise BackendError(msg)
+            return collect_crystal(
+                spec,
+                state,
+                z,
+                grid=self._require_grid(),
+                problem=self._problem,
+                tables=tables,
+                node_chunk=self._node_chunk,
+                mask_warning=mask_warning,
+                readings=readings,
+            )
         grid = self._require_grid()
         # Before the spatial branch: a spatial run asked for a
         # general name would otherwise reach `collect_spatial` and be answered from a
@@ -210,6 +278,7 @@ class ReferenceStatistics:
                 names=tuple(name for name in spec.names if name not in response_names),
                 periodic=(),
             )
+            assert self._far_field is not None
             tables = self._far_field.for_spec(spatial_spec)
             spatial = collect_spatial(
                 spatial_spec,
@@ -752,18 +821,31 @@ def _refuse_inadmissible(problem: PropagationProblem, spec: StatsSpec) -> None:
     after the run loop's own admission: a caller may build a backend and ask it for
     statistics directly, and a general guide's static synthesis matrix is a checked
     **zero** placeholder, so an on-axis intensity taken from one would be zero
-    rather than obviously wrong.
+    rather than obviously wrong. A crystal problem is asked with its kind and its grid
+    kind, so that a plane wave refuses the beam widths and an envelope grid the
+    statistics the route refuses there; any other problem refuses the statistics only
+    the crystal route defines, with that reason, first.
     """
+    route = problem.route
+    refusal = (
+        crystal_refusal(spec.names, route.kind, problem.grid_kind)
+        if isinstance(route, CrystalRoute)
+        else crystal_only_refusal(spec.names)
+    )
+    if refusal is not None:
+        raise BackendError(refusal)
     refusal = refusal_for(
         declared_capability(
             general_modal=problem.transform.modal_tables is not None,
             spatial=problem.transform.geometry is not None,
+            crystal=crystal_tables_of(problem.route) is not None,
         ),
         spec.names,
         withheld=withheld_accessors(
             general_modal=problem.transform.modal_tables is not None,
             coupled_flow=problem.linear.coupled_flow is not None,
         ),
+        grid_kind=problem.grid_kind,
     )
     if refusal is not None:
         raise BackendError(refusal)

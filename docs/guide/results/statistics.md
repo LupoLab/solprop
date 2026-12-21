@@ -162,6 +162,9 @@ stored record. On a general modal file the fourth door refuses `energy` and
 `peak_power_total`, so without that door the number the other three refuse would come
 back through a different import. On a spatial file it refuses every one of them,
 because they read the columns as modes ([below](#spatial-files-and-the-modal-readers)).
+On a crystal file every processing and plotting reader refuses it but those of
+{py:mod}`solprop.processing.crystal`, `grid_of`, `nearest_plane` and `layout`
+({py:data}`~solprop.output.capability.CRYSTAL_READERS`).
 
 ```{eval-rst}
 .. list-table::
@@ -193,6 +196,13 @@ because they read the columns as modes ([below](#spatial-files-and-the-modal-rea
        ``energy`` is the beam's axial flux), and the general names refused. The
        processing and plotting readers that read each column as a mode are refused
        by name ([below](#spatial-files-and-the-modal-readers)).
+   * - ``crystal``
+     - A χ⁽²⁾ crystal run (SEP 8), whose columns hold two forward branches of
+       equal-flux amplitudes in V/m: its own list of twenty statistics
+       (:py:data:`~solprop.stats.catalogue.CRYSTAL_STATISTICS`; a plane wave refuses
+       ``fwhm_r`` and ``beam_radius``), every other name refused by name with its
+       reason. Every reader but the crystal file's own refuses it
+       ([the crystal route's statistics](statistics-catalogue.md#the-crystal-route)).
 ```
 
 The refusal names the basis and what to use instead, and never redefines the old name:

@@ -111,9 +111,10 @@ through `Draft`, `Accepted`, `In progress` and `Deferred`, and closes when the S
 
 ## 5. Roles
 
-- **The author** is the person among the maintainers who initiated the SEP and manages it
-  through drafting and acceptance, named in the **Author** field. The author is always a
-  person.
+- **The author** is the person who initiated the SEP and manages it through drafting and
+  acceptance, named in the **Author** field. The author is always a person.
+- **The sponsor** is a maintainer who supports a SEP whose author is not one, guides it
+  through this process, and is named in Part III. A maintainer's own SEP needs no sponsor.
 - **Drafting agents** are the AI agents, if any, that helped draft or revise the proposal.
   They are named with their model and version in the **Drafting agent** field. An agent
   that joins at a later revision is added with the date of that revision. A drafting
@@ -125,7 +126,10 @@ through `Draft`, `Accepted`, `In progress` and `Deferred`, and closes when the S
   review of the proposal is recorded in the **Reviewers** field as `Name (human)` or
   `Model version (AI)`, and the **Review status** field summarises them (§6, *Review*).
   The author may be one of the human reviewers.
-- **The maintainers** accept, reject or defer a SEP, and approve the Final status.
+- **The maintainers**, listed in
+  [`MAINTAINERS.md`](https://github.com/LupoLab/solprop/blob/main/MAINTAINERS.md), accept,
+  reject or defer a SEP, and approve the Final status. Either one can do so alone, for
+  their own SEP too.
 
 ## 6. The lifecycle
 
@@ -415,3 +419,6 @@ that edits this document and adds a line to its history.
   into the manual, so pages link an archived SEP's file on GitHub; the roadmap is gone,
   its lists being the index's; an optimisation's measurement goes in its pull request
   rather than a ledger page.
+- 2026-12-18: `MAINTAINERS.md` names the maintainers, and either one can accept, reject or
+  defer a SEP alone. A SEP's author need not be a maintainer, but then a maintainer sponsors
+  it (agreed by both maintainers in the pull request that adds the file).

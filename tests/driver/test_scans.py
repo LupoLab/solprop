@@ -25,6 +25,7 @@ from march_bounds import (
     simulation_bound,
 )
 from solprop import _process
+from solprop.crystal import CrystalLaunch
 from solprop.driver import _scan_run
 from solprop.driver._scan_context import _EXECUTOR
 from solprop.driver._scan_model import name_seed
@@ -567,6 +568,8 @@ def test_cli_local_and_explicit_executor_precedence(tmp_path):
 def noisy_point(point):
 
     base = build_point(point)
+    # Only a crystal run holds a crystal launch, and it refuses with_input.
+    assert not isinstance(base.initial, CrystalLaunch)
     return base.with_input(
         base.initial, noise=input_noise(base.grid, np.random.default_rng(point.seed))
     )
@@ -581,6 +584,7 @@ def test_scan_noise_seeds_and_replacement_flags(tmp_path):
     for point in scan.points():
         direct = noisy_point(point)
         assert direct.translate().flags.has_noise
+        assert not isinstance(direct.initial, CrystalLaunch)
         disabled = direct.with_input(direct.initial, noise=None)
         assert not disabled.translate().flags.has_noise
         assert disabled.translate().initial.noise0 is None
@@ -766,7 +770,7 @@ def test_linux_allocation_uses_affinity_slurm_and_cgroup(tmp_path, monkeypatch):
     monkeypatch.setenv("SLURM_MEM_PER_NODE", "4096")
     monkeypatch.setenv("SLURM_MEM_PER_CPU", "1024")
     assert pool._cpus() == (2, 4)
-    assert pool._memory_limit() == 1024**3
+    assert pool.memory_limit() == 1024**3
 
 
 def build_native_point(point):

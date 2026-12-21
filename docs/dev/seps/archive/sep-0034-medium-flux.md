@@ -97,7 +97,7 @@ This is a code/design audit, not a qualification result.
 [SEP 5](../sep-0005-solid-ionisation.md) originally sketched scalar flux.
 [SEP 31](sep-0031-simulation-coupling.md)'s review separated this prerequisite
 from coupling and explicitly chose physical launch energy and preservation of
-radial gradients. [SEP 8](../sep-0008-quadratic-crystal-optics.md)'s anisotropic
+radial gradients. [SEP 8](sep-0008-quadratic-crystal-optics.md)'s anisotropic
 vector E/H metric remains distinct; [SEP 9](../sep-0009-propagation-statistics.md)
 consumes the shared spatial definition without moving its modal measurement
 catalogue here. SEP 31 depends on this proposal, not conversely.

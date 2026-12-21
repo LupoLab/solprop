@@ -43,6 +43,7 @@ __all__ = [
     "BACKEND_NAMES",
     "REQUIRE_DEVICE_SETTING",
     "available",
+    "device_build",
     "resolve_name",
     "select",
 ]
@@ -78,6 +79,12 @@ _NATIVE_INSTALL: Final = (
     "solprop, or build solprop-native from native/ in the solprop repository"
 )
 """What ``native`` says when its package is missing."""
+
+_NATIVE_UNLOADED: Final = (
+    "Reinstall it (pip install solprop, or uv sync in a checkout), or name the "
+    'reference, backend="numpy_ref"'
+)
+"""What an installed native package that does not load is told to do."""
 
 _NATIVE_BUILD_GUIDE: Final = (
     "https://solprop.readthedocs.io/en/stable/guide/performance/building-native.html"
@@ -163,11 +170,46 @@ def resolve_name(name: str = "auto") -> str:
     raise BackendError(str(refusal)) from refusal
 
 
-def _device_build(name: str) -> bool:
-    """Return whether a backend steps on an accelerator in this installation."""
+def device_build(name: str) -> bool:
+    """Return whether a backend steps on an accelerator in this installation.
+
+    The answer reads the installed native build's device backend, never a free-memory
+    figure or a device count, so for native it imports the native package. It is
+    ``False`` for ``numpy_ref``, and for ``"native"`` named where the native package
+    is not installed.
+
+    Parameters
+    ----------
+    name : str
+        A backend name, or ``"auto"``, as :func:`resolve_name` takes it.
+
+    Returns
+    -------
+    bool
+        Whether the named backend's build steps on a CUDA or HIP device.
+
+    Raises
+    ------
+    BackendError
+        As :func:`resolve_name`: if `name` is neither backend, or is ``"auto"`` where
+        native is not installed or this processor is below its build's baseline; and
+        if the installed native package does not load, with its error and the remedy.
+
+    Examples
+    --------
+    >>> from solprop.backends.registry import device_build
+    >>> device_build("numpy_ref")
+    False
+    """
     if resolve_name(name) != "native" or not _native_installed():
         return False
-    return _devices()[0] != "none"
+    try:
+        return _devices()[0] != "none"
+    except (ImportError, ValueError, RuntimeError) as error:
+        # The package's own refusals as it loads, and a broken installation: the
+        # registry's class, as `select` raises them, with the remedy.
+        msg = f"solprop-native did not load: {error}. {_NATIVE_UNLOADED}"
+        raise BackendError(msg) from error
 
 
 def _devices() -> tuple[str, int]:

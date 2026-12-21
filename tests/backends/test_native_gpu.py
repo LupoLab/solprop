@@ -141,10 +141,12 @@ def test_a_large_state_crosses_both_ways_through_the_ring_bit_for_bit(
 @pytest.mark.filterwarnings("ignore::solprop.exceptions.MaterialRangeWarning")
 def test_the_plans_of_the_scratch_hold_one_work_area(accelerator_backend):
     # A forward and an inverse rank-3 plan take a state's work area each at this size,
-    # on their own (solprop #529). Run a step on it, so that a shared area can't be
-    # one no transform has used, and read the field the transforms left.
+    # on their own (solprop #529; cuFFT asks none at 512 points a side). Run a step on
+    # it, so that a shared area can't be one no transform has used, and read the field
+    # the transforms left. The rank-3 transform needs the state on the fine time grid,
+    # an explicit `ffac` of 2 since SEP 59.
     del accelerator_backend
-    simulation = _simulation(512, 2, 1, None)
+    simulation = _simulation(768, 2, 1, None, ffac=2)
     problem = simulation.translate()
     run_request = simulation.run_request()
     engine = cast(
@@ -163,9 +165,78 @@ def test_the_plans_of_the_scratch_hold_one_work_area(accelerator_backend):
         assert float(run_request.stepper.save_planes[-1]) == 2 * STEP
         field = run(engine, problem, run_request).fields[-1]
         assert np.isfinite(field).all() and np.any(field != 0.0)
-        assert engine.memory_ledger()["fft_plan_device_growth"] < 1.5 * state
+        ledger = engine.memory_ledger()
+        # The shared area has its own row; the growth is what planning took besides.
+        assert ledger["transform_work"] + ledger["fft_plan_device_growth"] < 1.5 * state
     finally:
         engine.close()
+
+
+@pytest.mark.filterwarnings("ignore::solprop.exceptions.MaterialRangeWarning")
+def test_the_work_area_keeps_to_what_the_device_has_left(
+    accelerator_backend, monkeypatch
+):
+    """A device short of memory holds a small work area and lands the same field.
+
+    solprop issue #991. At 768 points a side cuFFT asks a work area of the state's
+    size, both for this run's rank-3 transform (its state is on the fine time grid, an
+    explicit `ffac` of 2) and for the planes' batched transforms. Told that the device
+    has half a state left beside the march's own arrays, the backend holds no rank-3
+    plan and transforms the planes in slabs within their share, an eighth of what is
+    left.
+    """
+    del accelerator_backend
+    native_device = pytest.importorskip("solprop_native._device")
+    simulation = _simulation(768, 2, 1, None, ffac=2)
+    problem = simulation.translate()
+    run_request = simulation.run_request()
+    state = int(np.prod(problem.shape)) * 16
+    resident = native_device.device_resident_bytes(problem, run_request.stepper)
+    real = native_device._core.available_device_memory
+
+    def landed(free):
+        monkeypatch.setattr(
+            native_device._core,
+            "available_device_memory",
+            real if free is None else lambda: free,
+        )
+        engine = cast(
+            "Any",
+            select(
+                "native",
+                problem,
+                run_request,
+                grid=simulation.grid,
+                modes=simulation.modes,
+                profiles=simulation.profiles,
+            ),
+        )
+        try:
+            field = run(engine, problem, run_request).fields[-1]
+            return field, engine.memory_ledger()
+        finally:
+            engine.close()
+
+    assert native_device._volume_transform_candidate(problem)
+    roomy_field, roomy = landed(None)
+    if roomy["transform_work"] < state // 2:
+        pytest.skip("this device's transforms ask no work area of the state's size")
+    left = state // 2
+    free = resident + left
+    free += free // (native_device.DEVICE_HEADROOM_SHARE - 1) + 1
+    tight_field, tight = landed(free)
+    # The planes' share of what is left, where the rank-3 plans and the whole batch
+    # of planes each asked a state.
+    assert (
+        tight["transform_work"] <= (left + 2) // native_device.DEVICE_PLANE_WORK_SHARE
+    )
+    scale = float(np.linalg.norm(roomy_field))
+    assert scale > 0
+    # Two steps of four stages, each through a few transforms of the volume in another
+    # order: a transform of n elements rounds within about log2(n) units in the last
+    # place of its norm, and the Kerr phase here is far too small to amplify that.
+    budget = 2 * 4 * 8 * np.log2(roomy_field.size) * np.finfo(float).eps
+    assert float(np.linalg.norm(tight_field - roomy_field)) <= budget * scale
 
 
 @pytest.mark.filterwarnings("ignore::solprop.exceptions.MaterialRangeWarning")

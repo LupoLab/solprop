@@ -51,6 +51,7 @@ from solprop.processing.axes import (
     _refuse_by_basis,
     _squeeze,
     grid_of,
+    refuse_crystal,
     spectral_axis,
 )
 
@@ -189,6 +190,7 @@ def get_spectrum(
     >>> spectrum.shape == omega.shape
     True
     """
+    refuse_crystal(output, "get_spectrum")
     grid = grid_of(output)
     values = _plane_field(output, plane, z, convention=convention)
     values = values * _fft_norm(grid)
@@ -455,6 +457,7 @@ def get_field(
     >>> bool(np.isrealobj(field))
     True
     """
+    refuse_crystal(output, "get_field")
     choice(kind, "kind", FIELD_KINDS, ProcessingError)
     grid, t, amplitude = _plane_amplitude(
         output,
@@ -638,6 +641,7 @@ def get_phase(
     >>> bool(np.all(np.isfinite(phase)))
     True
     """
+    refuse_crystal(output, "get_phase")
     omega, spectrum = get_spectrum(
         output, plane=plane, z=z, modes=modes, band=band, convention="optics"
     )
@@ -904,6 +908,7 @@ def get_spectrogram(
     >>> values.shape == (f.size, t.size), bool(np.all(np.diff(f) > 0))
     (True, True)
     """
+    refuse_crystal(output, "get_spectrogram")
     choice(axis, "axis", SPECTRAL_AXES, ProcessingError)
     t, field = get_field(
         output,

@@ -1015,13 +1015,24 @@ class SpatialFlux:
             columns,
         )
 
-    def whole_admittance(self) -> Complex[np.ndarray, "n_modes n_omega"]:
-        """Return every column's admittance, its chunks formed in threads.
+    def distinct_admittance(
+        self,
+    ) -> tuple[Complex[np.ndarray, "n_distinct n_omega"], np.ndarray | None]:
+        """Return the admittance of each distinct column, and every column's row in it.
+
+        A Cartesian grid repeats each pair of transverse squares about eight times, so
+        the distinct columns are an eighth of every column's :meth:`admittance`: a
+        launch of tens of gigabytes reads it through the index, a block of columns at
+        a time, rather than hold it for every column (solprop issue #991).
 
         Returns
         -------
-        numpy.ndarray
-            :meth:`admittance` of every column, shape ``(n_modes, n_omega)``.
+        rows : numpy.ndarray
+            :meth:`admittance` of the distinct columns, shape
+            ``(n_distinct, n_omega)``.
+        index : numpy.ndarray or None
+            Each column's row in `rows`, shape ``(n_modes,)``; ``None`` where the
+            columns are all distinct and `rows` is every column's, in order.
         """
         coefficients = cast("SeparableOperator", self.coefficients)
         if coefficients.kappa_sq is None:
@@ -1050,8 +1061,8 @@ class SpatialFlux:
                         kperp_rate=rate[index],
                     ),
                 )
-                return _gathered(distinct._admittance_of(index.size), np.ravel(inverse))
-        return self._admittance_of(self.space.spectral_weights.size)
+                return distinct._admittance_of(index.size), np.ravel(inverse)
+        return self._admittance_of(self.space.spectral_weights.size), None
 
     def _admittance_of(self, n_columns: int) -> Complex[np.ndarray, "n_modes n_omega"]:
         """Return the admittance of the coefficients' first `n_columns` columns."""
@@ -1084,25 +1095,6 @@ class SpatialFlux:
             slice(start, min(start + size, n_columns))
             for start in range(0, n_columns, size)
         ]
-
-
-def _gathered(
-    rows: Complex[np.ndarray, "n_distinct n_omega"],
-    index: np.ndarray,
-) -> Complex[np.ndarray, "n_modes n_omega"]:
-    """Return ``rows[index]``, the copy made in threads.
-
-    A large launch's single gather, page faults and all, took 2 s of its build
-    (solprop issue #347).
-    """
-    gathered = np.empty((index.size, rows.shape[1]), dtype=rows.dtype)
-
-    def work(block: slice) -> None:
-        """Copy one block of rows."""
-        gathered[block] = rows[index[block]]
-
-    parallel_rows(index.size, gathered.nbytes, work)
-    return gathered
 
 
 def _exact_squares(

@@ -25,6 +25,9 @@ default and every explicit budget chooses the chunk it chose then:
   guide's static matrices are a placeholder of one (its route sizes its own chunk from
   :func:`general_node_chunk` at the same
   budget).
+- **The crystal route** (SEP 8) takes the chunk its pass's own buffers admit,
+  :func:`crystal_node_bytes` per node, three field components wide; it admits no
+  response with buffers of its own, and its plane wave has one node.
 - **The response admissions** then shrink the chunk until each node's envelope plasma,
   Raman, dispersive and held-current buffers fit the same budget, refusing a budget that
   cannot hold one node (or one planar row), and the last step spreads the nodes evenly
@@ -50,7 +53,9 @@ import numpy as np
 
 from solprop.backends.session import ExecutionOptions
 from solprop.exceptions import BackendError
+from solprop.fourier import GridKind
 from solprop.translate.responses import ResponseStage
+from solprop.translate.routes import crystal_tables_of, route_name
 
 if TYPE_CHECKING:
     from solprop.translate.modal import Transform
@@ -67,6 +72,8 @@ __all__ = [
     "PAIR_BUFFERS_PER_GENERAL_NODE",
     "ChunkSource",
     "NodeChunkPlan",
+    "crystal_node_bytes",
+    "crystal_planned_chunk",
     "default_node_budget",
     "dispersive_node_buffers",
     "general_dispersive_buffers",
@@ -156,6 +163,77 @@ FFT's endpoint bins. The transverse scratch and the opaque FFT plans are named
 separately in the memory ledgers. A conservative inventory, about three times the live
 group buffers (solprop issue #349); the dispersive admission adds its own to it.
 """
+
+
+def crystal_node_bytes(n_to: int, kind: GridKind = "field") -> int:
+    """Return the bytes one node of a chunk adds to the crystal route's pass.
+
+    The crystal pass (SEP 8 section 6.7) takes a chunk of laboratory nodes to the
+    fine time grid. On a field grid, per node, the source pass holds the three field
+    components, the contraction's six quadratic products and the three polarisation
+    components, 12 ``n_to`` float64 (96 ``n_to`` B), and its temporal transforms
+    hold the three components' fine one-sided spectra, ``3 (n_to // 2 + 1)``
+    complex128. Measured with :mod:`tracemalloc`, the source pass adds 12.0 to 12.6
+    ``n_to`` reals per node (its fine spectra are not live beside the products) and
+    the in-stage absorber term, two branches per node, 4.3 to 5.94, at most 6.0; the
+    two are never live together, since the absorber term is formed before the source
+    pass starts. So the larger, the source pass, sizes the chunk, and the sum of its
+    two parts bounds it with room to spare. The isotropic Kerr term, when the tables
+    carry one, adds no transform and is added in place once the contraction's
+    products are freed, holding two ``n_to`` reals beside the field and the
+    polarisation: the source pass's measured peak is the same with it, and this
+    value does not depend on it, so neither does a run's node chunk.
+
+    On an envelope grid every fine signal is complex: the three field components,
+    the six products and the three polarisation components are 12 ``n_to``
+    complex128, and the transforms' full fine spectra and the core's temporaries
+    (the difference products' real contraction, a conjugate, the carrier products)
+    are counted as 6 more, 18 ``n_to`` complex128 (288 ``n_to`` B) in all. Measured
+    with :mod:`tracemalloc` on a 16-node line, the source pass adds per node, in
+    ``n_to`` reals: 31.5 at a chunk of four with ``n_to = 4096`` (31.0 per node
+    beyond the first, with or without the Kerr term and its harmonic groups), more
+    at smaller chunks, where the chunk's carrier-sized temporaries count most: 33.1
+    and 34.0 at one and two nodes, and at most 34.4 (two nodes, ``n_to = 348``).
+    This value, 36, is 1.05 times the largest; the mask diagnostic's node loop
+    holds 32.0 and the absorber term 8.3.
+
+    Any other `kind` is refused, so that a misspelt kind is not sized as a field
+    grid.
+
+    Parameters
+    ----------
+    n_to : int
+        Samples of the fine (oversampled) time grid, positive.
+    kind : {'field', 'envelope'}, optional
+        The grid's kind, the problem's
+        :attr:`~solprop.translate.problem.PropagationProblem.grid_kind`.
+
+    Returns
+    -------
+    int
+        ``8 * 12 * n_to + 16 * 3 * (n_to // 2 + 1)`` bytes on a field grid,
+        ``16 * 18 * n_to`` on an envelope grid.
+
+    Raises
+    ------
+    BackendError
+        If `kind` is neither ``'field'`` nor ``'envelope'``.
+
+    Examples
+    --------
+    >>> from solprop.backends.node_chunk import crystal_node_bytes
+    >>> crystal_node_bytes(512)
+    61488
+    >>> crystal_node_bytes(512, "envelope")
+    147456
+    """
+    if kind == "envelope":
+        return 16 * 18 * n_to
+    if kind != "field":
+        msg = f"crystal_node_bytes takes kind 'field' or 'envelope', got {kind!r}"
+        raise BackendError(msg)
+    return 8 * 12 * n_to + 16 * 3 * (n_to // 2 + 1)
+
 
 ChunkSource = Literal["default", "explicit", "forced"]
 """Where a plan's chunk came from: the default budget, an explicit one, or a chunk."""
@@ -259,7 +337,8 @@ def plan_node_chunk(
     ------
     solprop.exceptions.BackendError
         If the budget cannot hold one node's buffers (one complete temporal column,
-        or one planar transverse row, with every response's own).
+        or one planar transverse row, with every response's own; on a crystal route
+        :func:`crystal_node_bytes`).
 
     Examples
     --------
@@ -307,6 +386,18 @@ def _host_chunk(problem: PropagationProblem, budget: int) -> int:
         return 1
     n_pol = problem.shape[1]
     n_to = problem.grids.n_to
+    if crystal_tables_of(problem.route) is not None:
+        # The crystal pass's own buffers, three components wide; the route admits no
+        # response with buffers of its own.
+        chunk = _crystal_chunk(transform.n_nodes, n_to, problem.grid_kind, budget)
+        if chunk is None:
+            per_node = crystal_node_bytes(n_to, problem.grid_kind)
+            msg = (
+                f"the {route_name(problem.route)} route's node_budget of {budget} B "
+                f"cannot hold one node's fine-grid buffers, {per_node} B"
+            )
+            raise BackendError(msg)
+        return chunk
     responses = problem.responses
     chunk = _base_chunk(transform, n_pol, n_to, budget)
     if responses.envelope_plasma is not None:
@@ -315,6 +406,79 @@ def _host_chunk(problem: PropagationProblem, budget: int) -> int:
     chunk = _dispersive_chunk(chunk, transform, responses, n_pol, n_to, budget)
     chunk = _held_current_chunk(chunk, transform, responses, n_pol, n_to, budget)
     return _balanced_chunk(chunk, transform)
+
+
+def crystal_planned_chunk(
+    n_nodes: int,
+    n_to: int,
+    kind: GridKind = "field",
+    options: ExecutionOptions | None = None,
+    *,
+    spatial: bool = True,
+) -> int | None:
+    """Return the crystal route's host chunk from the grid's counts, before translation.
+
+    The chunk :func:`plan_node_chunk` plans for a crystal problem of these counts,
+    without the problem: the crystal route's nodes are its transverse columns, its
+    transforms (a plane wave, a line or a Cartesian plane) group them in rows of
+    one, and its pass admits no response with buffers of its own, so the plan
+    depends on the counts and the options alone. The driver's memory check counts
+    native's node rows at this chunk before it translates anything.
+
+    Parameters
+    ----------
+    n_nodes : int
+        The transform's nodes, the transverse columns: 1 on the plane wave, ``n_x``
+        on a line, ``n_x * n_y`` on a Cartesian plane.
+    n_to : int
+        Samples of the fine time grid, positive.
+    kind : {'field', 'envelope'}, optional
+        The grid's kind, as :func:`crystal_node_bytes` takes it.
+    options : solprop.backends.session.ExecutionOptions or None, optional
+        The run's execution options; ``None`` for the defaults.
+    spatial : bool, optional
+        Whether the transform is a free-space one (a line or a Cartesian plane),
+        whose default budget is :data:`DEFAULT_SPATIAL_NODE_BUDGET`; the plane
+        wave's is :data:`DEFAULT_NODE_BUDGET`.
+
+    Returns
+    -------
+    int or None
+        The chunk, between 1 and `n_nodes`: a forced chunk bounded by the node
+        count, otherwise the most nodes the budget holds, spread evenly over the
+        passes they need. ``None`` where the budget cannot hold one node, which
+        :func:`plan_node_chunk` refuses.
+
+    Examples
+    --------
+    >>> from solprop.backends.node_chunk import crystal_planned_chunk
+    >>> crystal_planned_chunk(4096, 4096)  # two passes of the default 1 GiB
+    2048
+    >>> crystal_planned_chunk(64, 512)
+    64
+    """
+    options = ExecutionOptions() if options is None else options
+    requested = options.chunk
+    if requested is not None:
+        return min(requested, n_nodes)
+    budget = options.budget
+    if budget is None:
+        budget = DEFAULT_SPATIAL_NODE_BUDGET if spatial else DEFAULT_NODE_BUDGET
+    return _crystal_chunk(n_nodes, n_to, kind, budget)
+
+
+def _crystal_chunk(n_nodes: int, n_to: int, kind: GridKind, budget: int) -> int | None:
+    """Return the crystal pass's chunk within `budget`, or ``None`` below one node.
+
+    The most nodes of :func:`crystal_node_bytes` the budget holds, spread evenly over
+    the passes they need (:func:`_balanced_chunk` on a transform whose rows are one
+    node, as every crystal transform's are).
+    """
+    per_node = crystal_node_bytes(n_to, kind)
+    if budget < per_node:
+        return None
+    chunk = min(n_nodes, budget // per_node)
+    return chunk if chunk >= n_nodes else _even_chunk(n_nodes, chunk)
 
 
 def _base_chunk(transform: Transform, n_pol: int, n_to: int, budget: int) -> int:

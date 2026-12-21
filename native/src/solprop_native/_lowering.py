@@ -4,7 +4,8 @@
 
 """The lowering of solprop's problem and request into the native problem.
 
-``_lower`` fills ``_core.Problem``'s structs once, where a backend is built; the table
+``_lower`` fills ``_core.Problem``'s structs once, where a backend is built, a crystal
+problem's group with them (``_lower_crystal``); the table
 packers form the set-once tables the workspace makes resident (z tables, sections, the
 carrier frame's chord, a collar's lines), and ``_ZTables`` sizes the general z tables'
 slots (solprop SEP 29 section 6.6).
@@ -14,11 +15,12 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 import numpy.typing as npt
 from solprop import transverse_monitor
+from solprop.backends.crystal_statistics import crystal_monitor_refusal
 from solprop.backends.exponential import CarrierReference
 from solprop.backends.ledger import source_absent
 from solprop.backends.memory import (
@@ -27,12 +29,14 @@ from solprop.backends.memory import (
     z_table_slots,
 )
 from solprop.backends.node_chunk import general_planned_chunk, plan_node_chunk
+from solprop.backends.records import NO_ABSORBED_ENERGY_RECORD, absorbed_energy_record
+from solprop.backends.session import Start
 from solprop.backends.spatial import (
     far_field_partials,
     holds_launch,
     radial_absorber_matrix,
 )
-from solprop.constants import EPS0
+from solprop.constants import EPS0, C
 from solprop.exceptions import BackendError
 from solprop.grid import RadialGrid
 from solprop.stats import StatsSpec
@@ -48,7 +52,7 @@ from solprop.translate.general import (
 )
 from solprop.translate.linop import power_weight_at
 from solprop.translate.problem import PropagationProblem
-from solprop.translate.routes import GeneralRoute, flux_of
+from solprop.translate.routes import CrystalRoute, GeneralRoute, flux_of
 from solprop.translate.run_request import RunRequest
 from solprop.translate.stage import StageTerms
 from solprop.transverse_monitor import TransverseEdge
@@ -60,6 +64,7 @@ import solprop_native as _package
 from . import _core
 from ._device import _low_storage_flows, _on_device, native_node_chunk
 from ._execution import ExecutionRecord
+from ._statistics import ADMITTED_CRYSTAL_STATISTICS
 
 if TYPE_CHECKING:
     from .backend import (
@@ -70,9 +75,13 @@ __all__ = [
     "_LowerPlan",
     "_ZTables",
     "_chord_tables",
+    "_crystal_account_restored",
+    "_crystal_shared_refusals",
     "_edge_lines",
     "_flux_tables",
     "_lower",
+    "_lower_crystal",
+    "_refuse_crystal_resume",
     "_section_tables",
 ]
 
@@ -318,7 +327,10 @@ class _LowerPlan:
 
     `terms` are the fixed stage terms, `flow` a coupled flow's host factors and
     `tables` the z tables; the chunks are the backend's lowered execution choices
-    (solprop SEP 47 section 6.5), the automatic plan's when absent. `cpu_execution`
+    (solprop SEP 47 section 6.5), the automatic plan's when absent, and
+    `transform_work_limit` and `plane_work_limit` the bytes a device may give the
+    transforms' shared work area and the planes' own part of it (no limit when absent).
+    `cpu_execution`
     is the workspace's CPU record (the process's when absent) and `fft_planning` its
     FFT planning record (none on a device); `device` says the state is a device's, and
     `setup` holds the workspace's set-once data by part (`NativeBackend._setup`).
@@ -328,6 +340,8 @@ class _LowerPlan:
     flow: _HostFlow | None = None
     tables: _ZTables | None = None
     node_chunk: int | None = None
+    transform_work_limit: int | None = None
+    plane_work_limit: int | None = None
     general_chunk: int | None = None
     cpu_execution: ExecutionRecord | None = None
     fft_planning: Mapping[str, object] | None = None
@@ -339,12 +353,19 @@ def _lower(
     problem: PropagationProblem, request: RunRequest, plan: _LowerPlan
 ) -> _core.Problem:
     """Fill the native problem's structs from solprop's problem, request and `plan`."""
+    crystal = isinstance(problem.route, CrystalRoute)
+    if crystal:
+        _refuse_crystal(problem, request)
     stepper = request.stepper
     node_chunk = plan.node_chunk
     if node_chunk is None:
         node_chunk = native_node_chunk(
-            problem, plan_node_chunk(problem), device=_on_device()
+            problem, plan_node_chunk(problem), device=_on_device(), stepper=stepper
         )
+    elif crystal:
+        # The crystal pass's chunk is at most its node count, as `native_node_chunk`
+        # clamps a planned one; a chunk given here is clamped the same way.
+        node_chunk = min(node_chunk, problem.transform.n_nodes)
     general_chunk = plan.general_chunk
     if general_chunk is None and problem.transform.modal_tables is not None:
         general_chunk = general_planned_chunk(problem, plan_node_chunk(problem))
@@ -359,9 +380,7 @@ def _lower(
     spatial_absorber = radial_absorber_matrix(
         problem.transform, problem.grids.pad_scale
     )
-    temporal_in_stage = (
-        absorber_fine is not None and problem.responses.absorber_scheme == "nonlinear"
-    )
+    temporal_in_stage = _temporal_in_stage(problem)
     geometry = problem.transform.geometry
     # Free space and schema 15's hybrid planar kind share the separable operator and
     # the transverse FFT engine; the planar kind adds its slab rule in x.
@@ -381,6 +400,10 @@ def _lower(
     # solprop SEP 47 section 6.5: the backend's execution choice, lowered by
     # `native_node_chunk`.
     dims.node_chunk = node_chunk
+    if plan.transform_work_limit is not None:
+        dims.transform_work_limit = plan.transform_work_limit
+    if plan.plane_work_limit is not None:
+        dims.plane_work_limit = plan.plane_work_limit
     # solprop SEP 6's number-conserving sector is formed on analytic signals, of the
     # filtered fields and, for the polynomial, of the bare one; a Raman drive beside
     # it is the cycle-averaged one, which reads the analytic signal too. The general
@@ -411,7 +434,9 @@ def _lower(
         grid.time_window_derivative = np.ascontiguousarray(
             grids.t_window_fine_derivative
         )
-    if geometry is None:
+    # The crystal route's plane wave has no geometry and no modal power weight: its
+    # columns carry their own weights (`crystal.column_weight`).
+    if geometry is None and not crystal:
         grid.power_weight = np.ascontiguousarray(power_weight_at(problem, 0.0))
     grid.carrier = np.ascontiguousarray(
         np.ones(grids.n_to, dtype=np.complex128) if carrier is None else carrier
@@ -435,11 +460,20 @@ def _lower(
         native.absorber.coarse = np.ascontiguousarray(absorber, dtype=np.float64)
 
     transform = native.transform
-    transform.synthesis_matrix = np.ascontiguousarray(problem.transform.synthesis)
-    transform.projection_matrix = np.ascontiguousarray(problem.transform.projection)
-    transform.projection_coarse_matrix = np.ascontiguousarray(coarse_matrix)
-    transform.synthesis = 0.0 if free else float(problem.transform.synthesis[0, 0])
-    transform.projection = 0.0 if free else float(problem.transform.projection[0, 0])
+    if crystal:
+        # The crystal route reads no modal transform: the plane wave's one-node
+        # matrices (solprop SEP 8 section 6.5) do not cross, and the scalars stay zero.
+        transform.synthesis_matrix = np.empty((0, 0), dtype=np.float64)
+        transform.projection_matrix = np.empty((0, 0), dtype=np.float64)
+        transform.projection_coarse_matrix = np.empty(0, dtype=np.float64)
+    else:
+        transform.synthesis_matrix = np.ascontiguousarray(problem.transform.synthesis)
+        transform.projection_matrix = np.ascontiguousarray(problem.transform.projection)
+        transform.projection_coarse_matrix = np.ascontiguousarray(coarse_matrix)
+        transform.synthesis = 0.0 if free else float(problem.transform.synthesis[0, 0])
+        transform.projection = (
+            0.0 if free else float(problem.transform.projection[0, 0])
+        )
 
     if kerr is not None:
         native.kerr.nonlinear = True
@@ -456,12 +490,305 @@ def _lower(
     _lower_dispersive(native, problem)
     _lower_profile(native, problem)
     _lower_flux(native, problem, request.observation.stats)
+    _lower_crystal(problem, native)
     if plan.setup is not None:
         # The set-once data, each part read through its record's table (SEP 52).
         held: Any = native
         for name, value in plan.setup.items():
             setattr(held, name, value)
     return native
+
+
+def _refuse_crystal(problem: PropagationProblem, request: RunRequest) -> None:
+    """Refuse by name what the native crystal route does not run that the request or
+    the grid holds; the native checks refuse the rest (solprop SEP 8 section 11)."""
+    reason = crystal_refusal(problem, request)
+    if reason is not None:
+        raise BackendError(reason)
+
+
+def _temporal_in_stage(problem: PropagationProblem) -> bool:
+    """Whether the temporal absorber acts inside each stage: the nonlinear scheme's."""
+    return (
+        problem.responses.temporal_absorber_fine is not None
+        and problem.responses.absorber_scheme == "nonlinear"
+    )
+
+
+def _crystal_shared_refusals(
+    problem: PropagationProblem, method: object
+) -> tuple[tuple[bool, str], tuple[bool, str]]:
+    """The envelope grid's and the multistep march's refusals on the crystal route.
+
+    Each as ``(refused, what)``, in the one wording the lowering
+    (:func:`crystal_refusal`) and the backend's route refusal both print.
+    """
+    return (
+        (
+            problem.grid_kind == "envelope",
+            f"an envelope grid (grid_kind = {problem.grid_kind!r}): it runs field "
+            "grids",
+        ),
+        (
+            isinstance(method, Multistep),
+            f"a multistep march ({type(method).__name__})",
+        ),
+    )
+
+
+def crystal_refusal(problem: PropagationProblem, request: RunRequest) -> str | None:
+    """Return why the native crystal route refuses `request` on `problem`, or ``None``.
+
+    An envelope grid, a multistep march, dense output, a phase-plane lattice, then
+    the statistics, the boundary monitor and the absorbed-energy account, each by
+    name and each from its own refusal (solprop SEP 8 section 11); ``None`` on another
+    route.
+    """
+    if not isinstance(problem.route, CrystalRoute):
+        return None
+    observation = request.observation
+    refusals = (
+        *_crystal_shared_refusals(problem, request.integration.method),
+        (observation.dense, f"dense output (observation.dense = {observation.dense})"),
+        (request.lattice is not None, "a phase-plane lattice (lattice is set)"),
+    )
+    for refused, what in refusals:
+        if refused:
+            return f"solprop-native's crystal route does not run {what}"
+    for reason in (
+        _crystal_statistics_refusal(request),
+        _crystal_monitor_refusal(problem, request),
+    ):
+        if reason is not None:
+            return reason
+    return None
+
+
+# -- the crystal route's statistics ---------------------------------------------------
+# What solprop-native refuses of the statistics a crystal request names: the periodic
+# ones, and every name outside the statistics it evaluates on the route
+# (`ADMITTED_CRYSTAL_STATISTICS`).
+
+
+def _crystal_statistics_refusal(request: RunRequest) -> str | None:
+    """Return why the native crystal route refuses `request`'s statistics, or ``None``.
+
+    Periodic statistics, and each named statistic outside
+    ``ADMITTED_CRYSTAL_STATISTICS``, by name, with the statistics the route does
+    evaluate.
+    """
+    stats = request.observation.stats
+    if stats.periodic:
+        return (
+            "solprop-native's crystal route does not run periodic statistics "
+            f"(periodic {tuple(stats.periodic)}): it takes its statistics at the "
+            "saved planes"
+        )
+    refused = tuple(
+        name for name in stats.names if name not in ADMITTED_CRYSTAL_STATISTICS
+    )
+    if not refused:
+        return None
+    return (
+        f"solprop-native's crystal route does not run statistics {refused} (it "
+        f"evaluates {ADMITTED_CRYSTAL_STATISTICS!r})"
+    )
+
+
+# -- the crystal route's boundary monitor ---------------------------------------------
+# What solprop-native refuses of the boundary monitor a crystal request binds: a
+# monitor the reference does not admit on the route (a transverse edge, column weights
+# other than the tables', another grid kind), with the reference's reason. Its
+# analytic flux is a statistic the route evaluates (`ADMITTED_CRYSTAL_STATISTICS`).
+
+
+def _crystal_monitor_refusal(
+    problem: PropagationProblem,
+    request: RunRequest,
+) -> str | None:
+    """Return why the native crystal route refuses `request`'s boundary monitor, or
+    ``None``.
+
+    The monitor the reference admits on the route, and nothing else: no transverse
+    edge, the tables' column weights exactly, the problem's grid kind
+    (``crystal_monitor_refusal``, whose reason is returned).
+    """
+    monitor = request.boundary.monitor
+    if monitor is None:
+        return None
+    reason = crystal_monitor_refusal(monitor, problem)
+    if reason is None:
+        return None
+    return (
+        f"solprop-native's crystal route does not run this boundary monitor: {reason}"
+    )
+
+
+# -- the crystal route's absorbed-energy account --------------------------------------
+# What solprop-native reads of a start's absorbed-energy account record, as the
+# reference's workspace reads it (`solprop.backends.records.absorbed_energy_record`),
+# and what it refuses: a record the reference refuses, and a resumed start that keeps
+# the account with no record. The statistic itself, `absorbed_energy`, is one the route
+# evaluates (`ADMITTED_CRYSTAL_STATISTICS`).
+
+
+def _keeps_crystal_account(problem: PropagationProblem, request: RunRequest) -> bool:
+    """Return whether a run of `request` keeps the crystal route's account: on the
+    crystal route, its statistics hold ``absorbed_energy`` (the periodic rows are a
+    subset of them), as the workspace's start binds it."""
+    return (
+        isinstance(problem.route, CrystalRoute)
+        and "absorbed_energy" in request.observation.stats.names
+    )
+
+
+def _refuse_crystal_resume(
+    problem: PropagationProblem, request: RunRequest, start: Start
+) -> str | None:
+    """Return why the native crystal route refuses the account record at `start`, or
+    ``None``.
+
+    ``None`` on another route, which keeps no such account. On the crystal route,
+    in the reference's words and order (SEP 8 section 6.6): a record in
+    ``start.ledgers`` that :func:`~solprop.backends.records.absorbed_energy_record`
+    refuses (written at an interpolated plane, incomplete or not finite), whether or
+    not the run keeps the account; then a resumed start (``start.resume``) of a run
+    that keeps it, with no record (``NO_ABSORBED_ENERGY_RECORD``).
+    """
+    if not isinstance(problem.route, CrystalRoute):
+        return None
+    ledgers = start.ledgers or {}
+    if "absorbed_energy" in ledgers:
+        try:
+            absorbed_energy_record(
+                cast("Mapping[str, object]", ledgers["absorbed_energy"])
+            )
+        except BackendError as error:
+            return str(error)
+    elif start.resume and _keeps_crystal_account(problem, request):
+        return NO_ABSORBED_ENERGY_RECORD
+    return None
+
+
+def _crystal_account_restored(
+    problem: PropagationProblem, request: RunRequest, start: Start
+) -> dict[str, object] | None:
+    """Return the account record a native start continues (``RunStart.
+    crystal_account``), or ``None``.
+
+    A resumed start (``start.resume``) of a run that keeps the account continues the
+    record its ledgers carry (:func:`_refuse_crystal_resume` has passed it): its
+    three energies and its start powers as recorded, not recomputed. Any other start
+    drops a record it carries, as the reference does: a fresh start's account begins
+    at zero, and a run that keeps no account has none to continue.
+    """
+    ledgers = start.ledgers or {}
+    if (
+        not start.resume
+        or "absorbed_energy" not in ledgers
+        or not _keeps_crystal_account(problem, request)
+    ):
+        return None
+    node_collar, temporal, mask_after_split, start_powers = absorbed_energy_record(
+        cast("Mapping[str, object]", ledgers["absorbed_energy"])
+    )
+    return {
+        "node_collar": node_collar,
+        "temporal": temporal,
+        "mask_after_split": mask_after_split,
+        "start_powers": list(start_powers),
+    }
+
+
+def _lower_crystal(problem: PropagationProblem, lowered: _core.Problem) -> None:
+    """Fill the crystal route's group from its tables, nothing on another route.
+
+    solprop SEP 8 sections 6.4 and 6.7: the field map, the sample mask, the laboratory
+    tensor (columns xx, yy, zz, yz, xz, xy), the column weights and the Kerr
+    coefficient as the tables hold them; the dense operator D as
+    ``linear.phi_constant``; the prefactor as the one row over frequency that every
+    column and branch of ``responses.prefactor_constant`` shares, its crop scale
+    inside; the node collar's power rate as the geometry's, zero on the plane wave's
+    one node; whether the temporal absorber acts inside each stage, stated rather than
+    read from the rates, so that an all-zero rate changes no path; and the tables the
+    statistics read (``q``, the product box, the three absorber rates, ``beta1``, the
+    geometry's on-axis weights, ``1/mu0`` and ``Z0``) as the reference holds them. A
+    prefactor that is
+    not finite, or whose rows differ as values (a zero of either sign is one value), is
+    refused by name.
+    """
+    route = problem.route
+    if not isinstance(route, CrystalRoute):
+        return
+    tables = route.tables
+    phi = problem.linear.phi_constant
+    prefactor = problem.responses.prefactor_constant
+    if phi is None or prefactor is None:
+        msg = (
+            "solprop-native's crystal route needs a constant operator and prefactor "
+            f"(phi_constant {'absent' if phi is None else 'present'}, "
+            f"prefactor_constant {'absent' if prefactor is None else 'present'})"
+        )
+        raise BackendError(msg)
+    rows = np.asarray(prefactor).reshape(-1, prefactor.shape[-1])
+    if not np.all(np.isfinite(rows)):
+        msg = (
+            "solprop-native's crystal route needs a finite prefactor; "
+            f"prefactor_constant holds {int(np.sum(~np.isfinite(rows)))} non-finite "
+            "values"
+        )
+        raise BackendError(msg)
+    # Compared as values: a zero's sign changes no product, so -0.0 and 0.0 are one
+    # value, and row 0's is the one lowered.
+    differ = np.flatnonzero(np.any(rows != rows[0], axis=1))
+    if differ.size:
+        msg = (
+            "solprop-native lowers the crystal route's prefactor as one row over "
+            f"frequency, and prefactor_constant's rows differ: {differ.size} of "
+            f"{rows.shape[0]}, the first row {int(differ[0])}"
+        )
+        raise BackendError(msg)
+    geometry = problem.transform.geometry
+    crystal = lowered.crystal
+    crystal.enabled = True
+    crystal.epsilon0 = EPS0
+    crystal.chi3 = float(tables.chi3)
+    crystal.field_map = np.ascontiguousarray(tables.field_map, dtype=np.float64)
+    crystal.phi = np.ascontiguousarray(phi, dtype=np.complex128)
+    crystal.prefactor = np.ascontiguousarray(rows[0], dtype=np.complex128)
+    crystal.admitted = np.ascontiguousarray(tables.admitted, dtype=np.bool_)
+    crystal.d_lab = np.ascontiguousarray(tables.d_lab, dtype=np.float64)
+    crystal.column_weight = np.ascontiguousarray(tables.column_weight, dtype=np.float64)
+    crystal.node_rate = (
+        np.zeros(1, dtype=np.float64)
+        if geometry is None
+        else np.ascontiguousarray(geometry.absorber_rate, dtype=np.float64)
+    )
+    crystal.temporal_in_stage = _temporal_in_stage(problem)
+    # The statistics' tables (SEP 8 section 6.5), copied and never recomputed: q is
+    # the tables' `0.0 - k^(s)` per column, (q_x, q_y) with x fastest, which holds no
+    # negative zero (the native checks refuse one, as a negated q would show it); the
+    # spectral and transverse rates are power rates, the evanescent rate a field rate.
+    crystal.q = np.ascontiguousarray(tables.q, dtype=np.float64)
+    crystal.product_box = np.ascontiguousarray(tables.product_box, dtype=np.bool_)
+    crystal.spectral_rate = np.ascontiguousarray(tables.spectral_rate, dtype=np.float64)
+    crystal.transverse_rate = np.ascontiguousarray(
+        tables.transverse_rate, dtype=np.float64
+    )
+    crystal.evanescent_rate = float(tables.evanescent_rate)
+    # The time-domain and real-space statistics' own, each as the reference forms it:
+    # the frame's inverse velocity (s/m) the magnetic map's axial root adds back; the
+    # geometry's on-axis weight per column (the plane wave's one column weighs exactly
+    # 1); and 1/mu0 = eps0 c^2 (m/H) and Z0 = 1/(eps0 c) (ohm), which native holds no
+    # constant of its own to form.
+    crystal.beta1 = float(tables.beta1)
+    crystal.on_axis = (
+        np.ones(1, dtype=np.complex128)
+        if geometry is None
+        else np.ascontiguousarray(geometry.on_axis, dtype=np.complex128)
+    )
+    crystal.inverse_mu0 = EPS0 * C**2
+    crystal.impedance = 1.0 / (EPS0 * C)
 
 
 def _lower_profile(native: _core.Problem, problem: PropagationProblem) -> None:
@@ -507,14 +834,14 @@ def _lower_linear(
     native: _core.Problem, problem: PropagationProblem, plan: _LowerPlan
 ) -> None:
     """Fill the fixed terms, (n_terms, rows, n_omega): one empty term on a separable
-    route, a z table's slots."""
-    del problem
+    route or the crystal route, which carries its own (`_lower_crystal`), a z table's
+    slots."""
     tables = plan.tables
     linear = native.linear
     n_omega = native.dims.n_omega
     linear.phi_table = tables is not None and tables.phi
     linear.prefactor_table = tables is not None and tables.prefactor
-    if plan.terms.separable is not None:
+    if plan.terms.separable is not None or isinstance(problem.route, CrystalRoute):
         linear.n_phi_terms = 1
         linear.n_prefactor_terms = 1
         return
@@ -558,6 +885,12 @@ def _lower_spatial(
     )
     geometry = transform.geometry
     spatial = native.spatial
+    if isinstance(problem.route, CrystalRoute):
+        # The transverse grid without the separable operator: the shape alone, (1, 1)
+        # on the plane wave, and no spectral weights, which would build a far-field
+        # pass. The crystal's columns carry their own weights.
+        spatial.n_x, spatial.n_y = (1, 1) if geometry is None else geometry.shape
+        return np.empty(0, dtype=np.float64)
     spatial.absorber_matrix = radial_absorber_matrix(transform, problem.grids.pad_scale)
     if geometry is not None:
         spatial.spectral_weights = geometry.spectral_weights

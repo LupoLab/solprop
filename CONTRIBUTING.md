@@ -81,7 +81,8 @@ Be exact about what you know:
   `src/` and `native/src/`").
 - Mark a choice that is not the contributor's with **Needs a decision:**, saying who
   decides and what you recommend. A physics judgement, a changed default and a changed
-  public signature are the maintainers' ([`AGENTS.md`](AGENTS.md)).
+  public signature are the maintainers' ([`MAINTAINERS.md`](MAINTAINERS.md)), and either
+  one can decide.
 - Issues are public, so leave out local paths, private notes and nicknames for machines.
   Name hardware by its model.
 

@@ -1,0 +1,1 @@
+A crystal run records the mask diagnostic, relative to the energy on the admitted samples, and the share of branch energy outside the product box, and its boundary monitor reads the equal-flux power (SEP 8 §6.5, §6.7).

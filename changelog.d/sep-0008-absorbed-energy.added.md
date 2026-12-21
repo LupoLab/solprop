@@ -1,0 +1,1 @@
+New statistic `absorbed_energy`: the energy the node collar and the temporal absorber have removed since the launch, in J, J/m or J/m², with the mask's removal after a split counted with the temporal absorber; `absorbed_power` on the crystal route (SEP 8 §6.6).

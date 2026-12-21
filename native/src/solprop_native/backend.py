@@ -18,6 +18,7 @@ import numpy as np
 import numpy.typing as npt
 from solprop._process import acquire_host_blas, thread_budget
 from solprop.backends import tdse_source
+from solprop.backends.crystal_statistics import check_mask_warning
 from solprop.backends.exponential import (
     FLOW_MAX_SQUARINGS,
     FLOW_TAYLOR_SCALE,
@@ -68,9 +69,12 @@ from solprop.translate.plasma_source import plasma_source_record
 from solprop.translate.problem import PropagationProblem, validate_run
 from solprop.translate.responses import ResponseStage
 from solprop.translate.routes import (
+    CrystalRoute,
     GeneralRoute,
     ModalRoute,
     SpatialRoute,
+    crystal_tables_of,
+    route_name,
     tdse_descriptor,
     transverse_of,
 )
@@ -102,13 +106,20 @@ from . import (
     build_info,
     check_build,
 )
-from ._device import _build_facts, _on_device, _resident_flows, native_node_chunk
+from ._device import (
+    _build_facts,
+    _on_device,
+    _resident_flows,
+    native_node_chunk,
+    native_transform_limits,
+)
 from ._execution import ExecutionRecord
 from ._helpers import NATIVE
 from ._host_source import TDSEHostSource
 from ._load import Loaded, StageCache, load, propagator_mode
 from ._lowering import (
     _chord_tables,
+    _crystal_shared_refusals,
     _edge_lines,
     _flux_tables,
     _lower,
@@ -117,6 +128,7 @@ from ._lowering import (
     _ZTables,
 )
 from ._march import _envelope_errors, _NativeAdamsMarch
+from ._memory import crystal_device_refusal
 from ._probe import NativeProbe
 from ._statistics import (
     StatisticsLowering,
@@ -127,6 +139,14 @@ type ComplexArray = npt.NDArray[np.complex128]
 type RealArray = npt.NDArray[np.float64]
 
 logger = logging.getLogger(__name__)
+
+_CRYSTAL_DEVICES = ("cuda",)
+"""The device backends whose builds run the crystal route (solprop SEP 8 section 6.9).
+
+A CUDA build has passed the route's device parity rows on a device. A HIP build's
+kernels are compile-checked only and have never run on a device, so a HIP build
+refuses the route by name, as would any other device backend not listed here.
+"""
 
 
 ADAMS_MAX_CHANNELS = 16
@@ -229,10 +249,28 @@ class NativeBackend:
         self._modes = modes
         self._profiles = profiles
         self._closed = False
+        # Whether a crystal run's statistics were bound, and the mask-share warning
+        # level bound with them, None for no warning (`bind_crystal_statistics`); the
+        # run's session forgets both at its close.
+        self._crystal_statistics_bound = False
+        self._crystal_mask_warning: float | None = None
+        # The crystal session running on this backend, held weakly, and whether its
+        # plan holds the mask diagnostic (its plane plan is formed as it starts); None
+        # while none runs (`_crystal_mask_planned`).
+        self._crystal_session: tuple[weakref.ReferenceType[object], bool] | None = None
+        # Whether the workspace keeps the crystal route's absorbed-energy account: set
+        # by each run's session as it starts, from the statistics the run asks for.
+        self._crystal_account_kept = False
         # solprop SEP 47 section 6.5: this backend's lowering of the host plan, and
         # the general route's own chunk at the plan's budget.
         self._node_chunk = native_node_chunk(
-            problem, self.chunk_plan, device=_on_device()
+            problem, self.chunk_plan, device=_on_device(), stepper=stepper
+        )
+        # What a device has left for the transforms' shared work area (solprop issue
+        # #991): free space's rank-3 transform is held only within it, and the planes'
+        # transforms run in slabs past their share.
+        transform_work_limit, plane_work_limit = native_transform_limits(
+            problem, self._node_chunk, device=_on_device(), stepper=stepper
         )
         self._general_chunk = (
             None
@@ -244,9 +282,13 @@ class NativeBackend:
         tables = problem.transform.modal_tables
         self._moving_maps = tables is not None and tables.moves
         # solprop SEP 23: the far-field tables are formed once, which refuses a
-        # geometry the far-field statistics do not admit before anything is built.
-        self._far_field = (
-            FarFieldTables(problem, request.observation.stats)
+        # geometry the far-field statistics do not admit before anything is built. A
+        # crystal route has none: its regions are read from its own tables (solprop
+        # SEP 8 section 6.5), as the reference's statistics read them.
+        self._far_field: FarFieldTables | None = (
+            None
+            if crystal_tables_of(problem.route) is not None
+            else FarFieldTables(problem, request.observation.stats)
             if far_field is None
             else far_field
         )
@@ -279,12 +321,36 @@ class NativeBackend:
             flow=self._flow,
             tables=self._z_tables,
             node_chunk=self._node_chunk,
+            transform_work_limit=transform_work_limit,
+            plane_work_limit=plane_work_limit,
             general_chunk=self._general_chunk,
             cpu_execution=cpu_execution,
             fft_planning=_planning(fft_planning, stored),
             device=_on_device(),
             setup=self._setup(),
         )
+        # A crystal problem on a device is refused before its workspace is built where
+        # its march's views, scratch, tables and a chunk of node buffers would not fit
+        # in the device's free memory now (decided by the build's facts, never by a
+        # zero free count). The march is counted as it is lowered: the low-storage
+        # march by its integrator, which has no tableau, with the propagator volumes
+        # the device holds (none where it recomputes); a Runge-Kutta march by the
+        # stepping policy's tableau (`stepper.integrator` is None for it). The policy
+        # carries a tableau under every march, so passed under the low-storage march
+        # it would count a seven-stage pair. The route refuses an Adams march first.
+        if isinstance(problem.route, CrystalRoute) and _on_device():
+            low_storage = low_storage_settings(problem, stepper)
+            refused = crystal_device_refusal(
+                problem,
+                self._node_chunk,
+                _core.available_device_memory() or 0,
+                integrator=stepper if low_storage is None else integrator,
+                propagators=0
+                if low_storage is None
+                else _resident_flows(low_storage.flows, stepper, device=True),
+            )
+            if refused is not None:
+                raise BackendError(refused)
         # One workspace for the backend's life (solprop SEP 52 section 5.3): the
         # problem and every set-once table, guard and geometry cross once, here.
         self._workspace = _core.Workspace(_lower(problem, request, plan))
@@ -528,7 +594,8 @@ class NativeBackend:
         crossing = problem.split_crossing
         if crossing is not None:
             # The split collar's walk-off bucket of each bin (solprop #440), bound by
-            # the first run whose monitor reads its crossing limit.
+            # the first run whose monitor reads its crossing limit: per (mode, bin) on
+            # every route, the crystal route's included.
             setup["occupancy"] = {
                 "buckets": np.ascontiguousarray(
                     crossing.buckets, dtype=np.uint8
@@ -800,15 +867,98 @@ class NativeBackend:
                 )
         return self._workspace
 
+    @property
+    def _crystal_mask_planned(self) -> bool | None:
+        """Whether the crystal session running here plans the mask diagnostic.
+
+        ``None`` while none runs: none started, or it closed, or it was dropped
+        unclosed (held weakly, so that it never outlives its session).
+        """
+        if self._crystal_session is None:
+            return None
+        session, planned = self._crystal_session
+        return None if session() is None else planned
+
+    def bind_crystal_statistics(self, *, mask_warning: float | None) -> None:
+        """State the crystal statistics' mask-share warning level for the next run.
+
+        As the reference binds it (``NumpyWorkspace.bind_crystal_statistics``): until
+        it is called, a crystal run's statistics are refused, since SEP 8 Appendix E
+        sets no level. :func:`solprop.driver.run.run_problem` calls it with its
+        ``mask_warning`` just before the run's session starts. With a level, the
+        session takes the mask diagnostic (``mask_shares``) at every plane it
+        observes, whether or not ``mask_shares`` is asked, and logs one warning at the
+        first plane whose off-mask share (``mask_shares[2]``) exceeds it
+        (:func:`~solprop.backends.crystal_statistics.warn_mask_share`); ``None`` takes
+        the diagnostic only where ``mask_shares`` is asked. The session plans its
+        statistics when it starts, so a level bound while a session runs whose plan
+        holds no ``mask_shares`` would warn at no plane, and is refused here. The run's
+        session forgets the binding at its close
+        (:meth:`forget_crystal_statistics`).
+
+        Parameters
+        ----------
+        mask_warning : float or None
+            The level of the off-mask share of the polarisation relative to its part
+            on the mask (``mask_shares[2]``), dimensionless, finite and positive;
+            ``None`` for no warning.
+
+        Raises
+        ------
+        BackendError
+            If the backend is closed, the problem is not a crystal problem, the
+            level is invalid (not finite and positive), in the reference's words, or
+            a level is bound while a session runs whose plan holds no
+            ``mask_shares``.
+        """
+        if self._closed:
+            raise BackendError("this backend is closed; its buffers were released")
+        if crystal_tables_of(self._problem.route) is None:
+            msg = (
+                "bind_crystal_statistics states the crystal statistics' warning "
+                f"level, and the {route_name(self._problem.route)} route has none"
+            )
+            raise BackendError(msg)
+        level = check_mask_warning(mask_warning)
+        if level is not None and self._crystal_mask_planned is False:
+            msg = (
+                f"a mask-share warning level (mask_warning = {level!r}) bound while a "
+                "native session runs whose statistics hold no mask_shares: the session "
+                "planned its statistics as it started, so the level would warn at no "
+                "plane; bind it before the session starts, or ask for mask_shares"
+            )
+            raise BackendError(msg)
+        self._crystal_mask_warning = level
+        self._crystal_statistics_bound = True
+
+    def forget_crystal_statistics(self) -> None:
+        """Forget the crystal statistics' binding and its level.
+
+        As before :meth:`bind_crystal_statistics`. A run's session calls it at its
+        close, and the driver when a session fails to start, so that a level bound for
+        one run never serves another: the next run's crystal statistics are refused
+        until a level is stated again. Binding ``None`` is not the same: it leaves the
+        statistics bound. Harmless on a closed backend and off the crystal route, where
+        nothing is bound. While a crystal session runs on the backend, the binding is
+        that session's, and it forgets nothing: the session's close does, so that a
+        second session that fails to start beside it leaves the first's binding.
+        """
+        if self._crystal_mask_planned is not None:
+            return
+        self._crystal_statistics_bound = False
+        self._crystal_mask_warning = None
+
     def timing_probe(self, start: Start) -> TimingProbe:
         """Load a start and return single trials of this run's march from it.
 
         The start's field, noise, position and resume flag are loaded as a session
         loads them (`_load`); its method history, ledgers and monitor continuation are
-        not read. A Runge-Kutta trial leaves the loaded state alone; the low-storage
-        march's step advances the discarded registers in place, so a backend probed so
-        is closed afterwards (solprop SEP 52 section 5.5). The probe holds the
-        workspace until the backend's next run or probe.
+        not read, so no crystal account record is continued: an account the workspace
+        keeps starts again at the probe's load (the callers probe from the entrance).
+        A Runge-Kutta trial leaves the loaded state alone; the low-storage march's step
+        advances the discarded registers in place, so a backend probed so is closed
+        afterwards (solprop SEP 52 section 5.5). The probe holds the workspace until
+        the backend's next run or probe.
 
         Parameters
         ----------
@@ -841,6 +991,10 @@ class NativeBackend:
         The build record and the installed solprop version cannot change within a
         process (thread settings are read once, at import), so they are read once
         (:func:`_build_facts`); the native state's counters are read at every call.
+        On the crystal route ``absorbed_energy`` is the account as the reference
+        records it once a run's start keeps it (a plan of the run holds
+        ``absorbed_energy``); it is absent before a run's start, where the reference
+        reports zeros, and after a run that keeps none.
         """
         facts = _build_facts()
         # The workspace's fixed facts, read once it was built, and its live counters.
@@ -877,6 +1031,8 @@ class NativeBackend:
         work["node_chunk_rule"] = (
             "device" if _on_device() and self.chunk_plan.automatic else "host"
         )
+        if self._crystal_account_kept:
+            work["absorbed_energy"] = self._crystal_account_record()
         if self._tdse_binding is not None and self._host_source is not None:
             # As the reference records them (solprop SEP 49 section 5.1).
             work["atomic_calls"] = dataclasses.asdict(self._tdse_binding.ledger)
@@ -928,8 +1084,7 @@ class NativeBackend:
             "raman_kernel_transforms": native["raman_kernel_transforms"],
             "fsal_ready": native["fsal_ready"],
             "dispersive_path": dict(native["dispersive_path"]) or None,
-            "synthesis_provider": native["synthesis_provider"],
-            "projection_provider": native["projection_provider"],
+            **self._node_transform_providers(native),
             "gemm_shape_policy": native["gemm_shape_policy"],
             "device_team_size": native["response_team_size"],
             "device_team_size_limit": facts.device_team_size,
@@ -939,6 +1094,44 @@ class NativeBackend:
                 else "fixed configured team width"
             ),
             "device_reduction_size": facts.device_reduction_size,
+        }
+
+    def _crystal_account_record(self) -> dict[str, object]:
+        """Return the crystal route's absorbed-energy account as the reference records
+        it (``NumpyWorkspace.metadata``), for a resumed run to continue.
+
+        The workspace's numbers as JSON floats, which round-trip exactly, and
+        ``interpolated``, always ``False``: the native crystal route interpolates no
+        plane (dense output is refused on it), so the account is the one the last
+        accepted step committed. Read before a timing probe reloads the workspace,
+        which starts the account again.
+        """
+        account = self._workspace.crystal_account()
+        powers = cast("tuple[float, float]", account["start_powers"])
+        return {
+            "node_collar": float(account["node_collar"]),
+            "temporal": float(account["temporal"]),
+            "mask_after_split": float(account["mask_after_split"]),
+            "start_powers": [float(powers[0]), float(powers[1])],
+            "interpolated": False,
+        }
+
+    def _node_transform_providers(self, native: Mapping[str, Any]) -> dict[str, object]:
+        """Return the providers of the transforms between the columns and the nodes.
+
+        On the crystal route the transverse transforms are the crystal source's own
+        Kokkos-FFT plans, which a grid with columns runs and the plane wave's one node
+        does not: there neither key is reported, rather than one naming a transform
+        that is not taken. Every other route reports the workspace's.
+        """
+        if (
+            crystal_tables_of(self._problem.route) is not None
+            and self._problem.transform.n_nodes == 1
+        ):
+            return {}
+        return {
+            "synthesis_provider": native["synthesis_provider"],
+            "projection_provider": native["projection_provider"],
         }
 
     @property
@@ -1159,6 +1352,47 @@ def _refuse_unknown_method(stepper: StepperSettings) -> None:
         )
 
 
+def _refuse_crystal_route(
+    problem: PropagationProblem, stepper: StepperSettings
+) -> None:
+    """Refuse by name, in the user's terms, what the native crystal route does not run.
+
+    solprop SEP 8 section 11. Each feature of the stepper or the build that the route
+    does not run is refused by a check or a function of its own, called here in one
+    order: the envelope grid, the device build, the multistep march. What a request
+    asks beyond that is refused where it is lowered (`_lowering.crystal_refusal`) and
+    by the session.
+    """
+    integrator = stepper.integrator
+    (envelope, grid), (multistep, march) = _crystal_shared_refusals(problem, integrator)
+    if envelope:
+        raise _crystal_refused(grid)
+    _refuse_crystal_device()
+    if multistep:
+        raise _crystal_refused(march)
+
+
+def _crystal_refused(what: str) -> BackendError:
+    """Return the route's refusal of `what`, in the one wording each refusal prints."""
+    return BackendError(
+        f"solprop-native's crystal route (CrystalRoute) does not run {what}"
+    )
+
+
+def _refuse_crystal_device() -> None:
+    """Refuse a device build whose backend is not in `_CRYSTAL_DEVICES`, by its name.
+
+    A host build is never refused here, and a CUDA build runs the route.
+    """
+    device = str(_build_facts().info["device_backend"])
+    if _on_device() and device not in _CRYSTAL_DEVICES:
+        raise _crystal_refused(
+            f"a {device.upper()} device build, compile-checked only and never run "
+            "on a device: install a CPU or CUDA build of solprop-native, or give "
+            "backend='numpy_ref'"
+        )
+
+
 def _refuse_unsupported(problem: PropagationProblem, stepper: StepperSettings) -> None:
     _refuse_unknown_method(stepper)
     # The route by its variant (solprop SEP 47 section 6.2), refused by name before
@@ -1179,6 +1413,8 @@ def _refuse_unsupported(problem: PropagationProblem, stepper: StepperSettings) -
             | SpatialRoute(kind="radial" | "cartesian" | "planar" | "line")
         ):
             pass
+        case CrystalRoute():
+            _refuse_crystal_route(problem, stepper)
         case _:
             raise BackendError(
                 f"solprop-native does not execute the {type(route).__name__} route"

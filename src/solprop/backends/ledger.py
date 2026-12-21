@@ -17,7 +17,7 @@ import numpy as np
 from jaxtyping import Complex
 
 from solprop.exceptions import BackendError, ResponseBudgetError
-from solprop.translate.routes import tdse_descriptor
+from solprop.translate.routes import crystal_tables_of, tdse_descriptor
 
 if TYPE_CHECKING:
     from solprop.translate.problem import PropagationProblem
@@ -263,7 +263,8 @@ def source_absent(problem: "PropagationProblem") -> bool:
     """Return whether a problem's complete source is structurally zero.
 
     No response is compiled beyond the accumulation, and no in-stage absorber, no
-    atomic response and no general or spatial pipeline adds a term: SEP 16 section 4.2
+    atomic response, no crystal pass (SEP 8, whose quadratic source the response order
+    does not name) and no general or spatial pipeline adds a term: SEP 16 section 4.2
     then requires the exact chord rather than an interpolated compensation, which
     need not cancel even at the endpoint. Decided from the problem's structure,
     never from a sample that happens to vanish.
@@ -293,6 +294,7 @@ def source_absent(problem: "PropagationProblem") -> bool:
         len(responses.response_order) == 1
         and not in_stage
         and tdse_descriptor(problem.route) is None
+        and crystal_tables_of(problem.route) is None
         and problem.transform.modal_tables is None
         and problem.linear.separable is None
     )
