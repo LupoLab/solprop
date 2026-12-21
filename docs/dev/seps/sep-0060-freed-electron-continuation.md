@@ -1346,7 +1346,7 @@ host module, so every phase covers both.
   issue 89), which limits the propagated helium check of section 7.4 to fields
   it completes.
 
-### Phase 3 — Propagation and the default (argon runs set, no result yet)
+### Phase 3 — Propagation and the default (runs set, no result reported yet)
 
 - **Scope:** phase 3 of §11, from 2026-12-16. Implemented by Claude Fable 5.2 for
   John Travers, who authorised the argon runs that day. This entry is written
@@ -1363,11 +1363,40 @@ host module, so every phase covers both.
 - **Deviations:** section 7.4 has the noise floor measured first. It is run beside
   the others, 75 hours each, and all were fixed before any result. It is one
   pair, at 60 fs with the term.
-- **Not yet done:** every result. The propagated checks for helium (SEP 26's L6
-  segment) and for the single-active-electron model (its control segment) are
-  not started: their cost on the hardware at hand has not been measured, and
-  starting them is the maintainer's decision. The benchmark of section 7.5, each
-  model's default and the manual follow the results.
+- **The helium and single-active-electron runs** (authorised by the maintainer on
+  21 December 2026, and fixed here before any of them has produced a number).
+  The segment is SEP 20's L6, as SEP 26 ran it: the capillary of SEP 20's
+  section 2 from the rate parent's saved plane at 3.969 m to the exit at 4.05 m,
+  six field-scale rows, a controller tolerance of $10^{-2}$, a 5 fs taper.
+  haCC(1) is the provider's preset in its fast variant with the response lattice
+  refined eightfold, as in SEP 26. The single-active-electron model is the
+  configuration of Phase 2's reference check (refined 32 times, scale 1.537).
+  For each model: windows of 60 and 100 fs with the term off and on, and the
+  60 fs run with the term at half the controller's tolerance. solprop is at
+  commit `40cb9529`, the provider at `302e6de`, each run on 16 cores of an
+  AMD EPYC 7763.
+  - *Scoring.* $\lVert a-b\rVert_B/\lVert b\rVert_B$ of the exit spectra, the 60 fs
+    run against the 100 fs run, over the whole band, 90 to 200 nm and above
+    0.9 µm; the noise floor is the same quantity for the tolerance pair. For
+    haCC(1) the criterion is section 7.4's as written, against SEP 26's figures
+    under the hold. The hold is also run again here, because the code has
+    changed since those figures; its values are reported beside them with the
+    verdict against them as well, and if the two verdicts differ the maintainer
+    decides. For the single-active-electron model "the helium criterion" is
+    read as the same rule against that model's own hold, which is run here:
+    SEP 26 has no 100 fs run of it.
+  - *The launch field.* SEP 20's stored parent is in an output schema that this
+    release no longer reads through its own reader. Its saved plane is read from
+    the file's field array directly. The relation of that array to the spectrum
+    is taken from a parent computed again with this release on the same pump and
+    settings, where it is checked to rounding. That parent is $4.1\times10^{-3}$
+    from the stored one at the launch plane and $4.9\times10^{-7}$ at the
+    entrance; the launch is the stored plane.
+  - *The lattice.* The time grid has 1024 samples, as SEP 20's had. The size
+    rule of this release would take 768 for the same request, so the grid is
+    built with the power-of-two rule.
+- **Not yet done:** every result. The benchmark of section 7.5, each model's
+  default and the manual follow the results.
 
 ## Part III — History
 
@@ -1403,6 +1432,9 @@ host module, so every phase covers both.
   tree. He has not yet reviewed the implementation.
 - 2026-12-16: The maintainer authorised the propagated argon runs. They were
   fixed before any produced a number (Part II, Phase 3, and SEP 56's Phase 4).
+- 2026-12-21: The maintainer authorised the propagated runs for helium haCC(1)
+  and the single-active-electron model. They were fixed before any produced a
+  number (Part II, Phase 3).
 
 ### AI review — 2026-12-15
 
