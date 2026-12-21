@@ -17,15 +17,20 @@ prefactor or both on the table, are the catalogue's ``z table`` rows
 (``tests/backends/session_rows.py``).
 """
 
+import re
+
 import numpy as np
 import pytest
 
 from backends.session_rows import MARCHES, TABLES, capillary, tabulate
 from backends.session_rows import Z_TABLE_LENGTH as LENGTH
+from backends.spatial_cases import make_problem
 from bounds import EPS
 from march_bounds import FIXED_ORDER
 from sessions.runs import native_rate_weights
 from solprop.exceptions import BackendError
+from solprop.grid import EnvelopeGrid, FreeGrid
+from solprop.nonlinear.responses import KerrResponse
 from solprop.translate.linop import phi_rate
 
 native = pytest.importorskip("solprop_native")
@@ -231,5 +236,35 @@ def test_the_slots_are_reused_least_recently_used_first(tabulated, field_grid):
         assert held(backend, first[1]) == slots[first[1]]
         assert held(backend, 0.9 * LENGTH) == slots[first[2]]
         assert _testing.table_evaluations(backend._workspace) == count + 2
+    finally:
+        backend.close()
+
+
+def test_the_phase_sum_diagnostic_is_refused_on_a_free_space_grid_by_name():
+    """The stage kernels' Phi-term sum, a testing entry point, on a transverse grid.
+
+    A free-space problem's operator is separable, held per column and frequency, in
+    no Phi term: the diagnostic refuses it by name before it reads its weights (one
+    weight here, whatever the operator holds).
+    """
+    grid = EnvelopeGrid.from_limits(1e-4, 800e-9, (600e-9, 1.2e-6), 150e-15, thg=False)
+    space = FreeGrid(3e-4, 4, 4e-4, 6, collar_fraction=0)
+    problem, request = make_problem(
+        grid,
+        space,
+        np.zeros((space.n_columns, 1, grid.n_omega), complex),
+        [KerrResponse(1e-22, thg=False)],
+    )
+    # Premise: a transverse grid, its operator separable.
+    assert problem.transform.geometry is not None
+    assert problem.transform.geometry.kind == "free"
+    backend = NativeBackend(problem, request, grid=grid)
+    try:
+        message = (
+            "a transverse grid has no Phi terms: its operator is separable or, on the "
+            "crystal route, crystal.phi"
+        )
+        with pytest.raises(RuntimeError, match=f"^{re.escape(message)}$"):
+            _testing.phase_sum_to_host(backend._workspace, np.ones(1))  # pyright: ignore[reportPrivateUsage]
     finally:
         backend.close()

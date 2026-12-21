@@ -23,6 +23,7 @@
 #include "helpers.hpp"
 #include "march.hpp"
 #include "records.hpp"
+#include "solprop_native/general/general_state.hpp"
 #include "solprop_native/problem/problem.hpp"
 #include "solprop_native/runtime/crossing.hpp"
 #include "solprop_native/runtime/execution.hpp"
@@ -40,17 +41,6 @@
 #include "transverse.hpp"
 
 #include <Kokkos_Core.hpp>
-
-// `available_device_memory` calls the vendor runtime directly. Kokkos pulls
-// these headers in transitively today; declaring them here is what makes the
-// probe's own dependency explicit rather than a property of a Kokkos version.
-// The guards resolve only after Kokkos_Core.hpp has defined them.
-#ifdef KOKKOS_ENABLE_CUDA
-#include <cuda_runtime.h>
-#elif defined(KOKKOS_ENABLE_HIP)
-#include <hip/hip_runtime.h>
-#endif
-
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/map.h>
@@ -423,8 +413,8 @@ BoundStatisticsPlan::BoundStatisticsPlan(const nb::dict values) {
   namespace statistics = native::statistics;
   try {
     const auto route = nb::cast<int>(values["route"]);
-    if (route < 0 || route > 2)
-      throw std::invalid_argument("a statistics plan's route is 0, 1 or 2");
+    if (route < 0 || route > 3)
+      throw std::invalid_argument("a statistics plan's route is 0, 1, 2 or 3");
     plan->route = static_cast<statistics::Route>(route);
     for (const auto item : nb::cast<nb::list>(values["outputs"])) {
       const auto id = nb::cast<int>(item);
@@ -487,6 +477,9 @@ BoundStatisticsPlan::BoundStatisticsPlan(const nb::dict values) {
     plan->n_absorbed = nb::cast<std::size_t>(values["n_absorbed"]);
     plan->root = table_from<std::complex<double>>(values["root"]);
     plan->spectral_prefactor = nb::cast<double>(values["spectral_prefactor"]);
+    plan->bin_weights = real_vector(exact_array<RealInput>(values["bin_weights"]));
+    plan->spectral_density = nb::cast<double>(values["spectral_density"]);
+    plan->mask_for_warning = nb::cast<bool>(values["mask_for_warning"]);
     plan->edges = real_vector(exact_array<RealInput>(values["edges"]));
     const auto widths = nb::cast<int>(values["widths"]);
     if (widths < 0 || widths > 4)
@@ -603,6 +596,7 @@ nb::dict schemas() {
   records::collect<native::Problem::Flow>(tables);
   records::collect<native::Problem::Dispersive>(tables);
   records::collect<native::Problem::Profile>(tables);
+  records::collect<native::Problem::Crystal>(tables);
   records::collect<native::march::Lattice>(tables);
   records::collect<RuntimeRecord>(tables);
   return tables;
@@ -623,21 +617,13 @@ NB_MODULE(_core, module_) {
   const nb::exception<native::BackendRefusal> backend_refusal(module_,
                                                               "BackendRefusal");
   module_.doc() = "Private nanobind seam for solprop-native";
+  // The device's free memory, `None` on a host build: the workspace's own query
+  // (`free_device_bytes`, general/memory.cpp).
   module_.def(
       "available_device_memory",
       []() -> nb::object {
-#ifdef KOKKOS_ENABLE_CUDA
-        std::size_t free_bytes = 0;
-        std::size_t total_bytes = 0;
-        if (cudaMemGetInfo(&free_bytes, &total_bytes) != cudaSuccess)
-          throw std::runtime_error("cannot query CUDA free memory");
-        return nb::int_(free_bytes);
-#elif defined(KOKKOS_ENABLE_HIP)
-        std::size_t free_bytes = 0;
-        std::size_t total_bytes = 0;
-        if (hipMemGetInfo(&free_bytes, &total_bytes) != hipSuccess)
-          throw std::runtime_error("cannot query HIP free memory");
-        return nb::int_(free_bytes);
+#if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
+        return nb::int_(native::free_device_bytes());
 #else
         return nb::none();
 #endif
@@ -863,6 +849,7 @@ NB_MODULE(_core, module_) {
                    "host_source: object | None = None) -> Probe"))
       .def("diagnostics", &BoundWorkspace::diagnostics)
       .def("counters", &BoundWorkspace::counters)
+      .def("crystal_account", &BoundWorkspace::crystal_account)
       .def_prop_ro("closed", &BoundWorkspace::closed)
       .def("close", &BoundWorkspace::close_from_python);
   module_.def("configure_runtime", &configure_runtime, "record"_a,

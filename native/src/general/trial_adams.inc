@@ -25,9 +25,10 @@
 
 void GeneralWorkspace::adams_allocate(const std::size_t slots, const bool compensated,
                                       const bool interpolate) {
+  refuse_on_crystal("the Adams march");
   if (slots == 0 || slots > adams_max_samples)
     throw std::invalid_argument("the Adams history needs 1 to 8 rows");
-  if (compensated && problem_.separable_geometry())
+  if (compensated && problem_.has_separable_operator())
     throw std::logic_error("a separable operator needs no compensation");
   const auto columns = problem_.n_columns();
   const auto n = problem_.dims.n_omega;
@@ -171,7 +172,7 @@ SOLPROP_NATIVE_STRICT_FUNCTION KOKKOS_INLINE_FUNCTION Complex adams_phase_sum(
 // separable route the step's length times each element's operator, as the stage
 // kernel forms the whole propagator; otherwise `sum_t dPhi_t Phi_t` in term order.
 void GeneralWorkspace::adams_phase() {
-  if (problem_.separable_geometry()) {
+  if (problem_.has_separable_operator()) {
     const auto spatial = spatial_;
     const auto active = active_mask_;
     const auto delta = stage_phi_delta_;
@@ -302,8 +303,7 @@ void GeneralWorkspace::adams_upload_divisor(const std::vector<double>& divisor) 
   // A threaded reduction in whatever order measures fastest (solprop SEP 25).
   launch::parallel_reduce(
       "solprop_native.adams.magnitude",
-      Kokkos::RangePolicy<ExecutionSpace>(execution_space_, 0,
-                                          problem_.n_columns() * n),
+      WideRangePolicy(execution_space_, 0, problem_.n_columns() * n),
       KOKKOS_LAMBDA(const std::size_t item, double& update) {
         const auto index = item % n;
         if (in_norm(index) != 0)
@@ -437,10 +437,9 @@ GeneralWorkspace::adams_fused_trial(const double dz, const AdamsWeights& weights
                                  .weights = weights,
                                  .dz = dz,
                                  .n = n};
-  return adams_norms(
-      "solprop_native.adams.defect_norms",
-      Kokkos::RangePolicy<ExecutionSpace>(execution_space_, 0, columns * n), reducer,
-      weights.n_rows);
+  return adams_norms("solprop_native.adams.defect_norms",
+                     WideRangePolicy(execution_space_, 0, columns * n), reducer,
+                     weights.n_rows);
 }
 
 void GeneralWorkspace::adams_fused_accept(const double dz, const AdamsWeights& keep,
@@ -724,8 +723,9 @@ GeneralWorkspace::table_terms_to_host(const TableKind kind,
 // row of weights, into a fresh host array: a diagnostic, outside any trial.
 std::vector<Complex>
 GeneralWorkspace::phase_sum_to_host(const std::vector<double>& weights) {
-  if (problem_.separable_geometry())
-    throw std::logic_error("a separable operator has no Phi terms");
+  if (problem_.has_transverse_grid())
+    throw std::logic_error("a transverse grid has no Phi terms: its operator is "
+                           "separable or, on the crystal route, crystal.phi");
   require_extent(weights.size(), problem_.linear.n_phi_terms, "phase weights");
   RealView row("solprop_native.diagnostic.phase_weights", weights.size());
   copy_vector(execution_space_, row, weights);
@@ -2110,7 +2110,7 @@ std::vector<double> GeneralWorkspace::adams_elementwise_trial(
   using Tasks = Kokkos::RangePolicy<ExecutionSpace>;
 #endif
   const auto tasks = Tasks(adams_execution_space_, 0, columns * blocks);
-  const bool separable = problem_.separable_geometry();
+  const bool separable = problem_.has_separable_operator();
   const auto spatial = spatial_;
   const auto active = active_mask_;
   const auto n_pol = problem_.dims.n_pol_state;
@@ -3162,7 +3162,7 @@ void GeneralWorkspace::adams_exponential_accept(const double dz, const std::size
   const std::size_t blocks = (n + adams_block - 1) / adams_block;
   launch::parallel_for(
       "solprop_native.adams.exponential_accept",
-      Kokkos::RangePolicy<ExecutionSpace>(adams_copy_space_, 0, columns * blocks),
+      WideRangePolicy(adams_copy_space_, 0, columns * blocks),
       KOKKOS_LAMBDA(const std::size_t task) {
         const auto column = task / blocks;
         const auto first = (task % blocks) * adams_block;
@@ -3316,6 +3316,7 @@ struct StepExponent {
 } // namespace
 
 void GeneralWorkspace::rk_dense_allocate(const std::vector<double>& weights) {
+  refuse_on_crystal("a Runge-Kutta march's dense extension");
   if (problem_.stepper.low_storage || stages_.extent(0) == 0)
     throw std::logic_error("Runge-Kutta dense output needs the Runge-Kutta stages");
   if (weights.size() != problem_.stepper.n_stages ||
@@ -3346,7 +3347,7 @@ void GeneralWorkspace::rk_dense_hold(const double dz) {
     weights.dense[stage] = rk_dense_weights_[stage];
   }
   // The trial's own scalars are bound: their last row is the whole step's.
-  const StepExponent step{.separable = problem_.separable_geometry(),
+  const StepExponent step{.separable = problem_.has_separable_operator(),
                           .spatial = spatial_,
                           .active = active_mask_,
                           .delta = stage_phi_delta_,
@@ -3395,7 +3396,7 @@ void GeneralWorkspace::rk_dense_observe(const double theta, const TrialScalars& 
   require_trial_scalars(carry);
   graph::deep_copy(execution_space_, rk_dense_held_, current_);
   upload_trial(carry);
-  const StepExponent flow{.separable = problem_.separable_geometry(),
+  const StepExponent flow{.separable = problem_.has_separable_operator(),
                           .spatial = spatial_,
                           .active = active_mask_,
                           .delta = stage_phi_delta_,

@@ -18,13 +18,14 @@ a problem that wants another one.
 
 ## The defaults
 
-Each interface has its own default integrator and tolerances. All but one were chosen by
+Each interface has its own default integrator and tolerances. All but two were chosen by
 [SEP 37](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0037-noise-and-stepper-defaults.md)'s rule: the fastest
 method at matched accuracy on the benchmark suite's cases for that interface, with noise
-on and off, among the methods every route of the interface admits. The capillary is the
+on and off, among the methods every route of the interface admits. The capillary is one
 exception: the rule prefers `RungeKutta()` there, and `prop_capillary` keeps
 `Multistep()` by the maintainer's decision ([ADR-055](../../dev/decisions.md); the reasons
-are below). A default integrator or tolerance never depends on the physics a run switches
+are below). The crystal route, with no qualified tolerance, is the other. A default
+integrator or tolerance never depends on the physics a run switches
 on; pass `integrator=`, `rtol=` or `atol=` to choose another.
 
 | Interface | Integrator | `rtol` | `atol` | Shot noise |
@@ -37,6 +38,14 @@ on; pass `integrator=`, `rtol=` or `atol=` to choose another.
 | `prop_free` (Cartesian, line) | `RungeKutta()` | 1e-4 | 0 | none |
 | `prop_free` with a transverse index profile (radial; Cartesian, line) | `RungeKutta()` | 1e-5; 1e-4 | 0 | `"input"`; none |
 | `prop_planar` | `Multistep()` | 1e-5 | 0 | none (not carried) |
+| `Simulation.from_crystal` | `RungeKutta()` | none: stated | none: stated | none (refused) |
+
+The crystal route ([χ⁽²⁾ crystals](../free-space/crystals.md)) has no qualified
+tolerance: SEP 37's protocol has not been run on it and the error control of its weak,
+mismatched bands is open (SEP 8 Q9), so its row holds none and a crystal run states its
+controller. It refuses the multistep integrator and any noise model. What its controller
+was measured to hold, and what per-bin weights do for a weak band, is on the crystal page
+([error control](../free-space/crystals.md#error-control)).
 
 The spatial interfaces' tolerances apply where their `SimulationSettings` give no
 controller; a free-space run that names no integrator takes `RungeKutta()`. A medium with
@@ -50,8 +59,9 @@ and asking for noise beside the TDSE response is warned on: TDSE and Cartesian r
 are slow and rarely about noise sensitivity.
 
 The table lives in one place, `solprop.driver.defaults.ROUTE_DEFAULTS`, with the temporal
-collar's scheme beside it (`"split_step"` on the radial, free-space and planar routes
-unless planes are interpolated, `"nonlinear"` elsewhere). The run record's `defaults`
+collar's scheme beside it (`"split_step"` on the radial, free-space, planar and crystal
+routes unless planes are interpolated, which the crystal route refuses; `"nonlinear"`
+elsewhere). The run record's `defaults`
 entry and the start-of-run summary say which of the integrator, `rtol` and the scheme
 took the route's default, and a copy of the settings made with `dataclasses.replace`
 keeps taking the route's default for each of them.
@@ -256,7 +266,9 @@ march, against 79 or 84 GiB for the Runge–Kutta march and 232 GiB for Adams on
 run doesn't fit in memory under the default, `RungeKutta()` keeps no history and
 `LowStorageRungeKutta()` holds the least. solprop doesn't check this for you: a run that
 doesn't fit fails with an out-of-memory error
-([execution resources](../performance/resources.md#memory)).
+([execution resources](../performance/resources.md#memory)). On a device the buffers of
+a node chunk and the transforms' work area come on top of these copies, sized from the
+memory the copies leave (the same page).
 
 ## The low-storage march
 
@@ -284,7 +296,8 @@ fourth order at fixed step too, so compare the two at equal error, not at equal 
 `interpolate_planes`, a coupled linear flow, the TDSE response, and a step past RK4's
 negative-real stability interval beside an in-stage collar, $h\alpha_\max/2 \le 2.785$
 against DOPRI5's 3.3 (about 45 steps over a run with the default temporal collar). A
-Every backend runs it, on every route it admits it on, and `backend="auto"` resolves
+Every backend runs it, on every route it admits it on, a χ⁽²⁾ crystal run on a field
+grid included ([backends](../free-space/crystals.md#backends)). `backend="auto"` resolves
 as for any integrator, to the native backend. On
 the native backend a step is one native call making the same four passes in
 the backend's own memory, and a plane that keeps no field holds its state there too.
@@ -313,8 +326,9 @@ accuracy.
 **The flow.** `propagator_mode="tabulate"`, the default (`"auto"`) for a constant
 operator, holds one copy of $e^{hD/2}$, reused while the step stays within eight ulps of
 the step that built it; `"recompute"` forms it in each pass instead, the default for a
-varying operator. The two agree to rounding. The free-space and planar kinds admit the
-table under this march only.
+varying operator; a GPU build of the native backend recomputes under `"auto"` and holds
+the table only when `"tabulate"` is stated. The two agree to rounding. The free-space,
+planar and crystal kinds admit the table under this march only.
 
 ## Recognising the regime
 

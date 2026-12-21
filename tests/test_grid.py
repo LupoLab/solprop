@@ -2,9 +2,11 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+import contextlib
 import dataclasses
 import math
 import re
+from typing import get_args
 
 import numpy as np
 import pytest
@@ -21,6 +23,11 @@ from solprop.grid import (
     Collar,
     EnvelopeGrid,
     FieldGrid,
+    FreeGrid,
+    LineGrid,
+    PlaneWaveGrid,
+    PlaneWaveMeasure,
+    RadialGrid,
     TimeGrid,
     _fft_size,
     _frequency_limits,
@@ -851,3 +858,77 @@ def test_a_crop_by_three_takes_its_coarse_samples_from_the_fine_ones():
     assert np.array_equal(grid.t, grid.t_fine[::3])
     rebuilt = grid_from_record(GridRecord.from_grid(grid))
     assert np.array_equal(rebuilt.t, grid.t)
+
+
+# SEP 8 §3.1 ("kind"), Q1: the plane-wave case is a grid of its own, one transverse
+# column at zero transverse wavevector, not a line or a Cartesian grid with one column.
+
+
+def test_plane_wave_grid_has_one_column_at_zero_wavevector():
+    grid = PlaneWaveGrid()
+    assert grid.n_columns == 1
+    # Exact: the one column is q = 0 and carries the whole (unit) measure.
+    for name, value in (("k_x", 0.0), ("k_y", 0.0), ("spectral_weights", 1.0)):
+        array = getattr(grid, name)
+        assert array.shape == (1,), name
+        assert array.dtype == np.float64, name
+        assert array.tolist() == [value], name
+    # +0.0, not -0.0: the anchor column's q is +0 exactly.
+    assert not np.signbit(grid.k_x).any()
+    assert not np.signbit(grid.k_y).any()
+
+
+@pytest.mark.parametrize("name", ["k_x", "k_y", "spectral_weights"])
+def test_plane_wave_grid_arrays_are_read_only(name):
+    grid = PlaneWaveGrid()
+    array = getattr(grid, name)
+    assert not array.flags.writeable
+    with pytest.raises(ValueError, match="read-only"):
+        array[0] = 5.0
+    # A caller that forces its copy writable still cannot change the next access.
+    # (Forcing fails, as it should, if the array is a view of read-only storage.)
+    expected = array.tolist()
+    with contextlib.suppress(ValueError):
+        array.setflags(write=True)
+        array[0] = 5.0
+    again = getattr(grid, name)
+    assert not again.flags.writeable
+    assert again.tolist() == expected
+    assert not np.shares_memory(again, array)
+
+
+def test_plane_wave_grid_reports_fluence():
+    grid = PlaneWaveGrid()
+    assert grid.transverse_measure == "per_unit_area"
+    assert get_args(PlaneWaveMeasure) == ("per_unit_area",)
+
+
+def test_plane_wave_grid_is_not_a_free_grid():
+    # No FreeGrid branch of translate or the backends can catch it.
+    grid = PlaneWaveGrid()
+    assert not isinstance(grid, FreeGrid)
+    assert not isinstance(grid, LineGrid)
+    assert not isinstance(grid, RadialGrid)
+
+
+def test_plane_wave_grid_carries_no_transverse_boundary():
+    # No real-space axis, window or collar: nothing for a transverse ramp to read.
+    grid = PlaneWaveGrid()
+    for name in ("collar_fraction", "x", "y", "window", "r", "spatial_weights"):
+        assert not hasattr(grid, name), name
+
+
+def test_plane_wave_grid_instances_are_equal_and_hash_equal():
+    # Later code holds the grid inside a frozen problem: two grids must be one value.
+    first, second = PlaneWaveGrid(), PlaneWaveGrid()
+    assert first == second
+    assert hash(first) == hash(second)
+    assert dataclasses.fields(first) == ()
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        first.n_columns = 2  # pyright: ignore[reportAttributeAccessIssue] - frozen
+
+
+def test_plane_wave_grid_prints_its_measure():
+    grid = PlaneWaveGrid()
+    assert repr(grid) == "PlaneWaveGrid()"
+    assert "J/m^2" in str(grid)

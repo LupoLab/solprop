@@ -10,7 +10,8 @@ spectrum in FFT order. Both derive from :class:`TimeGrid`, which holds the overs
 *fine* grid the nonlinear responses are evaluated on, the masks that say which bins are
 physical, and the Planck-taper collars (:class:`Collar`) that absorb what leaves the
 window. :class:`RadialGrid`, :class:`FreeGrid` and :class:`LineGrid` are the transverse
-grids of free-space propagation.
+grids of free-space propagation; :class:`PlaneWaveGrid` is the plane-wave case, one
+transverse column at zero wavevector with quantities per unit area.
 
 Key functions: :func:`planck_taper` and its derivative, the collar profile;
 :func:`fft_cost`, the transform-cost model behind ``fft_size="auto"``; and
@@ -50,6 +51,8 @@ __all__ = [
     "FreeGrid",
     "GridSuggestion",
     "LineGrid",
+    "PlaneWaveGrid",
+    "PlaneWaveMeasure",
     "RadialGrid",
     "TimeGrid",
     "alias_free_ffac",
@@ -954,6 +957,97 @@ class LineGrid(FreeGrid):
             ("collar fraction", f"{self.collar_fraction:g}"),
             ("measure", "per metre of y: energy J/m, power W/m"),
         ]
+
+
+PlaneWaveMeasure = Literal["per_unit_area"]
+"""What the transverse integral of a :class:`PlaneWaveGrid` measures.
+
+``"per_unit_area"``: the field is uniform and unbounded in x and y, so every transverse
+integral is per square metre: energies are fluences in J/m^2 and powers are
+intensities in W/m^2.
+"""
+
+
+@dataclass(frozen=True)
+class PlaneWaveGrid(Displayed):
+    """Construct the plane-wave transverse grid: one column at zero wavevector.
+
+    The field is uniform and unbounded in x and y, so the transverse plane reduces to
+    one spectral column at ``k_x = k_y = 0`` with unit measure. Every integral over
+    the transverse plane is then per square metre: energies on this grid are fluences
+    in J/m^2 and powers are intensities in W/m^2 (:attr:`transverse_measure`).
+
+    It has no fields, and two instances are equal and hash equal. It has no
+    real-space axis, window or collar: nothing bounds the plane, so there is no
+    transverse boundary for a ramp or a monitor to act on.
+
+    Notes
+    -----
+    It is not a :class:`FreeGrid` or a :class:`LineGrid`, so no code written for
+    those grids, which assumes at least two samples per axis and a collar, accepts it
+    by inheritance. Each array property returns a new read-only array on every
+    access.
+
+    Examples
+    --------
+    >>> from solprop.grid import PlaneWaveGrid
+    >>> grid = PlaneWaveGrid()
+    >>> grid.n_columns, grid.k_x.tolist(), grid.transverse_measure
+    (1, [0.0], 'per_unit_area')
+    """
+
+    @property
+    def n_columns(self) -> int:  # numpydoc ignore=RT01
+        """Number of transverse spectral columns: 1."""
+        return 1
+
+    @property
+    def k_x(self) -> Float[np.ndarray, " 1"]:  # numpydoc ignore=RT01
+        """Transverse wavevector in x of the one column, rad/m: ``[0.0]``, read-only."""
+        return _read_only(np.zeros(1))
+
+    @property
+    def k_y(self) -> Float[np.ndarray, " 1"]:  # numpydoc ignore=RT01
+        """Transverse wavevector in y of the one column, rad/m: ``[0.0]``, read-only."""
+        return _read_only(np.zeros(1))
+
+    @property
+    def spectral_weights(self) -> Float[np.ndarray, " 1"]:  # numpydoc ignore=RT01
+        """Weight of the one column in the transverse sum: ``[1.0]``, read-only.
+
+        Dimensionless: the column carries the whole unit measure, so a transverse sum
+        of a density per square metre stays per square metre.
+        """
+        return _read_only(np.ones(1))
+
+    @property
+    def transverse_measure(self) -> PlaneWaveMeasure:  # numpydoc ignore=RT01
+        """What the grid's transverse integrals measure.
+
+        ``"per_unit_area"``: energies are J/m^2 and powers W/m^2
+        (:data:`PlaneWaveMeasure`).
+        """
+        return "per_unit_area"
+
+    def _describe(self) -> tuple[str, list[tuple[str, object]]]:
+        """Return the title and rows of the printed block.
+
+        - Returns: the title and ``(key, value)`` rows.
+        """
+        return "PlaneWaveGrid: a plane wave, uniform in x and y", [
+            ("columns", "1, at k_x = k_y = 0"),
+            ("measure", "per square metre: energy J/m^2, power W/m^2"),
+        ]
+
+
+def _read_only(values: Float[np.ndarray, " n"]) -> Float[np.ndarray, " n"]:
+    """Return ``values`` with writing turned off.
+
+    - ``values``: a new array that no one else holds.
+    - Returns: the same array, read-only.
+    """
+    values.setflags(write=False)
+    return values
 
 
 @dataclass(frozen=True)

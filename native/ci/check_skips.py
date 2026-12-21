@@ -73,6 +73,12 @@ EXPECTED: tuple[str, ...] = (
     r"the runtime type checks are off \(SOLPROP_TEST_TYPECHECK=0\)",
     # pytest-xdist's report for a collected module with nothing to run.
     r"collection skipped",
+    # A host build's free device memory is zero by definition; a device build has its
+    # own positive count, which a GPU-lane test asserts instead.
+    r"a device build reports its free memory",
+    # A gpu-lane test selected (``-m gpu``) on a host build of native: it runs on a
+    # device build that sees a device, which ``poe test-gpu`` asserts before it starts.
+    r"the installed solprop-native build has no accelerator backend",
 )
 
 

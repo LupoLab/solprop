@@ -7,8 +7,8 @@
 // Setup-time checks and copies of a problem's host data, shared by the units that build
 // a workspace's views: extents and their size arithmetic (`require_extent`,
 // `checked_product`, `checked_sum`, `require_allocation`), finiteness (`finite`), and
-// one copy of a host vector into a view (`upload`, through `graph::deep_copy`). Host
-// code, run before any step.
+// one copy of a host vector into a view (`upload`, through `graph::deep_copy`, and
+// `upload_unmirrored` for a large table). Host code, run before any step.
 
 #include "solprop_native/runtime/execution.hpp"
 #include "solprop_native/runtime/graph.hpp"
@@ -68,6 +68,35 @@ void upload(const ExecutionSpace& execution, const View& destination,
   for (std::size_t index = 0; index < source.size(); ++index)
     data[index] = source[index];
   graph::deep_copy(execution, destination, mirror);
+}
+
+/** `upload` for a large table, of the view's own element type and layout: on a device
+    build the copy reads the vector's storage through an unmanaged host view, where
+    `upload`'s mirror would be a second host array the size of the table, alive beside
+    the vector until the copy ends. The copy is fenced before returning, so the vector
+    may be released at once. A view the host can reach is filled by `upload`, its
+    mirror the view itself. */
+template <class View, class Value>
+void upload_unmirrored(const ExecutionSpace& execution, const View& destination,
+                       const std::vector<Value>& source) {
+  static_assert(std::is_same_v<typename View::non_const_value_type, Value>,
+                "an unmirrored upload copies storage as it is");
+  if (destination.size() != source.size())
+    throw std::invalid_argument("fixed problem array has the wrong extent");
+  if constexpr (Kokkos::SpaceAccessibility<Kokkos::HostSpace,
+                                           typename View::memory_space>::accessible) {
+    upload(execution, destination, source);
+  } else {
+    // The host view borrows the destination's layout: a padded or strided destination
+    // would make it read past the vector.
+    if (!destination.span_is_contiguous() || destination.span() != source.size())
+      throw std::invalid_argument("an unmirrored upload needs an unpadded destination");
+    const Kokkos::View<typename View::const_data_type, typename View::array_layout,
+                       Kokkos::HostSpace, Kokkos::MemoryTraits<Kokkos::Unmanaged>>
+        host(source.data(), destination.layout());
+    graph::deep_copy(execution, destination, host);
+    execution.fence("solprop_native unmirrored upload");
+  }
 }
 
 } // namespace solprop_native

@@ -1,0 +1,1 @@
+Add `solprop.crystal`: plane-wave physics of birefringent χ⁽²⁾ crystals, and `solprop.exceptions.CrystalError`, which the package raises for every malformed value it refuses, complex arrays included (SEP 8).

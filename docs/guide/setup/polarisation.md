@@ -23,6 +23,15 @@ end. The free-space routes take a Jones vector on
 {py:class}`~solprop.pulses.SpatialPulse` (`jones=`), and a
 [general modal guide](../waveguides/general-modal.md) can declare circular and split channel bases.
 
+**In a birefringent crystal the state is not a Jones vector.** A χ⁽²⁾ crystal run
+([crystals](../free-space/crystals.md)) carries the amplitudes of the crystal's two
+forward branches, slow first, whose polarisations are the crystal's own eigenmodes and
+turn with frequency and transverse wavevector, the longitudinal component included. Its
+launch names a branch (`CrystalLaunch.ordinary`, `.extraordinary`, `.slow`, `.fast`) or
+gives laboratory fields: `CrystalLaunch.fields` takes the beam's Jones vector as the
+laboratory `x` and `y` fields inside the crystal and projects them on the two branches at
+each sample. The Jones vector is read once at the launch; nothing propagates it.
+
 ## Amplitudes and fields
 
 A modal input or saved amplitude is in square roots of watts. Its squared analytic

@@ -17,6 +17,7 @@ window the call did not ask for. The package re-exports the public names of:
   (E and H of a general modal run), :mod:`~solprop.processing.mixtures` (populations
   and deposition), :mod:`~solprop.processing.planes` and
   :mod:`~solprop.processing.plane_file` (one plane, for a map or another run);
+- :mod:`~solprop.processing.crystal` (a χ⁽²⁾ crystal run's file, SEP 8);
 - :mod:`~solprop.processing.scans` (scan reductions and the scan reader).
 
 The manual page is ``docs/guide/results/processing.md``.
@@ -60,6 +61,14 @@ from solprop.processing.compression import (
     compress_taylor,
     optimise_cep,
     transform_limit,
+)
+from solprop.processing.crystal import (
+    branch_amplitudes,
+    crystal_field_map,
+    crystal_statistic,
+    laboratory_field,
+    rebuilt_field_map,
+    requested_frame_wavelength,
 )
 from solprop.processing.fields import (
     FIELD_KINDS,
@@ -157,6 +166,7 @@ __all__ = [
     "band_coherence",
     "band_mask",
     "bandpass",
+    "branch_amplitudes",
     "channel_amplitudes",
     "channel_labels",
     "coherence_time",
@@ -166,6 +176,8 @@ __all__ = [
     "compress_prisms",
     "compress_taylor",
     "coordinate_intensity",
+    "crystal_field_map",
+    "crystal_statistic",
     "electric_field",
     "energy",
     "example_output",
@@ -192,6 +204,7 @@ __all__ = [
     "half_max_range",
     "instantaneous_flux",
     "intensity_autocorrelation",
+    "laboratory_field",
     "layout",
     "load_field_plane",
     "magnetic_field",
@@ -208,7 +221,9 @@ __all__ = [
     "radial_intensity",
     "radial_spectrum",
     "real_field_oversampling",
+    "rebuilt_field_map",
     "reconstructed_flux",
+    "requested_frame_wavelength",
     "save_field_plane",
     "spatial_grid_of",
     "species_ionisation",

@@ -330,6 +330,7 @@ nb::dict round_trip(const std::string& name, const nb::handle value) {
   SOLPROP_NATIVE_TRIP(native::FlowGuard)
   SOLPROP_NATIVE_TRIP(native::MonitorBinding)
   SOLPROP_NATIVE_TRIP(native::EdgeBinding)
+  SOLPROP_NATIVE_TRIP(native::CrystalAccount)
   SOLPROP_NATIVE_TRIP(native::Problem::Raman)
   SOLPROP_NATIVE_TRIP(native::Problem::Plasma)
   SOLPROP_NATIVE_TRIP(native::Setup)
@@ -1716,6 +1717,241 @@ void bind_testing(nb::module_& testing) {
       },
       "workspace"_a, "center_x"_a, "center_y"_a, "dx"_a, "dy"_a, "extent"_a,
       "spacing"_a, "n_radii"_a, "cosines"_a.noconvert(), "sines"_a.noconvert());
+  // The crystal route's table of statistics (`statistics::crystal_statistics`): each
+  // row's id, in the table's order.
+  testing.def("crystal_statistic_ids", [] {
+    std::vector<int> ids;
+    ids.reserve(native::statistics::crystal_statistics.size());
+    for (const auto& row : native::statistics::crystal_statistics)
+      ids.push_back(static_cast<int>(row.stat));
+    return ids;
+  });
+  // The crystal route's statistics on the committed state (solprop SEP 8 section 6.5),
+  // each after binding a plan's `K` and bin weights where it reads them.
+  testing.def(
+      "crystal_energy",
+      [](BoundWorkspace& owner, const double intensity_factor,
+         const RealInput bin_weights) {
+        auto& state = owner.workspace().state();
+        const auto weights = real_vector(bin_weights);
+        const nb::gil_scoped_release release;
+        state.crystal_weights(intensity_factor, weights);
+        return state.crystal_energy();
+      },
+      "workspace"_a, "intensity_factor"_a, "bin_weights"_a.noconvert());
+  testing.def(
+      "crystal_sums",
+      [](BoundWorkspace& owner, const std::uint64_t parts, const RealInput bin_weights,
+         const RealInput regions) {
+        auto& state = owner.workspace().state();
+        const auto weights = real_vector(bin_weights);
+        const auto boxes = real_vector(regions);
+        native::CrystalSums sums;
+        {
+          const nb::gil_scoped_release release;
+          sums = state.crystal_sums(parts, weights, boxes);
+        }
+        nb::dict out;
+        out["branches"] = real_output(std::move(sums.branches), 1);
+        out["regions"] = real_output(std::move(sums.regions), 1);
+        out["columns"] = real_output(std::move(sums.columns), 1);
+        out["capped"] = sums.capped;
+        return out;
+      },
+      "workspace"_a, "parts"_a, "bin_weights"_a.noconvert(), "regions"_a.noconvert());
+  testing.def(
+      "crystal_monitor_power",
+      [](BoundWorkspace& owner) {
+        auto& state = owner.workspace().state();
+        std::vector<double> values;
+        {
+          const nb::gil_scoped_release release;
+          values = state.crystal_monitor_power();
+        }
+        return real_output(std::move(values), 1);
+      },
+      "workspace"_a);
+  testing.def(
+      "crystal_bind_account",
+      [](BoundWorkspace& owner, const bool kept, const double intensity_factor,
+         const RealInput bin_weights) {
+        auto& state = owner.workspace().state();
+        const auto weights = real_vector(bin_weights);
+        const nb::gil_scoped_release release;
+        state.crystal_weights(intensity_factor, weights);
+        state.crystal_account_bind(kept);
+      },
+      "workspace"_a, "kept"_a, "intensity_factor"_a, "bin_weights"_a.noconvert());
+  testing.def(
+      "crystal_absorber_powers",
+      [](BoundWorkspace& owner) {
+        auto& state = owner.workspace().state();
+        std::array<double, 2> powers{};
+        {
+          const nb::gil_scoped_release release;
+          powers = state.crystal_absorber_powers();
+        }
+        return std::pair{powers[0], powers[1]};
+      },
+      "workspace"_a);
+  // The crystal route's time-domain, real-space and mask readings of the committed
+  // state (solprop SEP 8 section 6.5), each read from the device's views.
+  testing.def(
+      "crystal_pass_counts",
+      [](BoundWorkspace& owner) {
+        const auto passes = owner.workspace().state().crystal_passes();
+        return std::pair{passes.time_domain, passes.mask};
+      },
+      "workspace"_a);
+  testing.def(
+      "crystal_power_rows",
+      [](BoundWorkspace& owner) {
+        auto& state = owner.workspace().state();
+        native::CrystalRows<double> rows;
+        {
+          const nb::gil_scoped_release release;
+          rows = state.crystal_power_rows();
+        }
+        return real_output(std::move(rows.values), rows.rows);
+      },
+      "workspace"_a);
+  testing.def(
+      "crystal_on_axis_rows",
+      [](BoundWorkspace& owner) {
+        auto& state = owner.workspace().state();
+        native::CrystalRows<native::Complex> rows;
+        {
+          const nb::gil_scoped_release release;
+          rows = state.crystal_on_axis_rows();
+        }
+        const auto width = rows.rows == 0 ? 0 : rows.values.size() / rows.rows;
+        return complex_output(rows.values, {rows.rows, width});
+      },
+      "workspace"_a);
+  testing.def(
+      "crystal_on_axis_power",
+      [](BoundWorkspace& owner) {
+        auto& state = owner.workspace().state();
+        std::vector<double> values;
+        {
+          const nb::gil_scoped_release release;
+          values = state.crystal_on_axis_power();
+        }
+        return vector_output(std::move(values));
+      },
+      "workspace"_a);
+  testing.def(
+      "crystal_node_partials",
+      [](BoundWorkspace& owner) {
+        auto& state = owner.workspace().state();
+        native::CrystalRows<double> rows;
+        {
+          const nb::gil_scoped_release release;
+          rows = state.crystal_node_partials();
+        }
+        return real_output(std::move(rows.values), rows.rows);
+      },
+      "workspace"_a);
+  testing.def(
+      "crystal_node_field",
+      [](BoundWorkspace& owner) {
+        auto& state = owner.workspace().state();
+        native::CrystalRows<native::Complex> rows;
+        {
+          const nb::gil_scoped_release release;
+          rows = state.crystal_node_field();
+        }
+        const auto width = rows.rows == 0 ? 0 : rows.values.size() / rows.rows;
+        return complex_output(rows.values, {rows.rows, width});
+      },
+      "workspace"_a);
+  // Bind a crystal plan's time-domain and real-space parts as a run's start does,
+  // with the plan's `K` and bin weights, without starting a run.
+  testing.def(
+      "crystal_bind_statistics",
+      [](BoundWorkspace& owner, const BoundStatisticsPlan& plan) {
+        auto& state = owner.workspace().state();
+        const auto& held = plan.plan();
+        const nb::gil_scoped_release release;
+        state.crystal_weights(held->intensity_factor, held->bin_weights);
+        state.crystal_bind_time_domain(*held);
+        state.crystal_bind_real_space(*held);
+      },
+      "workspace"_a, "plan"_a);
+  testing.def(
+      "crystal_mask_sums",
+      [](BoundWorkspace& owner) {
+        auto& state = owner.workspace().state();
+        std::array<double, 4> sums{};
+        {
+          const nb::gil_scoped_release release;
+          sums = state.crystal_mask_sums();
+        }
+        return vector_output(std::vector<double>(sums.begin(), sums.end()));
+      },
+      "workspace"_a);
+  // The crystal source's field map as it holds it on the device, `(n_modes, 3, 2,
+  // n_omega)`; and the rows each of the crystal monitor's backward plans transforms.
+  testing.def(
+      "crystal_field_map",
+      [](BoundWorkspace& owner) {
+        const auto& state = owner.workspace().state();
+        const auto tables = state.crystal_tables();
+        std::vector<double> values;
+        {
+          const nb::gil_scoped_release release;
+          values = state.crystal_field_map();
+        }
+        auto storage = std::make_unique<RealStorage>(std::move(values));
+        auto* pointer = storage.get();
+        nb::capsule holder(pointer, [](void* value) noexcept {
+          const std::unique_ptr<RealStorage> held(static_cast<RealStorage*>(value));
+        });
+        static_cast<void>(storage.release()); // the capsule owns it now
+        const std::array<std::size_t, 4> shape{tables.column_weight.size(), 3, 2,
+                                               tables.omega.size()};
+        return RealOutput(pointer->data(), shape.size(), shape.data(), holder);
+      },
+      "workspace"_a);
+  testing.def(
+      "crystal_monitor_plans",
+      [](BoundWorkspace& owner) {
+        const auto plans = owner.workspace().state().crystal_monitor_plans();
+        nb::dict out;
+        out["chunk"] = plans.chunk;
+        out["tail"] = plans.tail;
+        out["pair"] = plans.pair;
+        return out;
+      },
+      "workspace"_a);
+  testing.def(
+      "crystal_counters",
+      [](BoundWorkspace& owner) {
+        const auto counters = owner.workspace().built().crystal_counters();
+        nb::dict out;
+        out["sums"] = counters.sums;
+        out["monitor_powers"] = counters.monitor_powers;
+        out["account_terms"] = counters.account_terms;
+        return out;
+      },
+      "workspace"_a);
+  // The crystal route's low-storage table builds since the state was built (solprop
+  // SEP 8 section 11), and the choice of its propagators' element-by-element form on a
+  // host whose vector maths could form them in blocks.
+  testing.def(
+      "crystal_low_storage_table_builds",
+      [](BoundWorkspace& owner) {
+        return owner.workspace().built().crystal_counters().low_storage_table_builds;
+      },
+      "workspace"_a);
+  testing.def(
+      "crystal_scalar_propagators",
+      [](BoundWorkspace& owner, const bool on) {
+        auto& state = owner.workspace().state();
+        const nb::gil_scoped_release release;
+        state.crystal_scalar_propagators(on);
+      },
+      "workspace"_a, "on"_a);
   testing.def(
       "monitor_reading",
       [](BoundWorkspace& owner) {

@@ -125,7 +125,7 @@ This assessment is a source/test audit, not a new test-suite result.
 [SEP 34](sep-0034-medium-flux.md) owns spatial launch/noise/statistics consistency
 and the adiabatic correction for the existing radial gas-gradient route. This SEP
 and [SEP 5](../sep-0005-solid-ionisation.md) consume its common measure; neither adds
-another normalisation policy. [SEP 8](../sep-0008-quadratic-crystal-optics.md) retains
+another normalisation policy. [SEP 8](sep-0008-quadratic-crystal-optics.md) retains
 its full-vector crystal E/H contract and interface solver.
 [SEP 9](../sep-0009-propagation-statistics.md) measures fields within a propagation
 route; this SEP supplies transported fields without taking on its additional

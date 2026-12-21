@@ -52,6 +52,7 @@ from solprop.processing.axes import (
     SpectralAxis,
     _refuse_by_basis,
     grid_of,
+    refuse_crystal,
 )
 from solprop.processing.fields import (
     NoiseFloor,
@@ -126,6 +127,7 @@ def default_spec_range(output: Output, axis: SpectralAxis) -> tuple[float, float
     >>> f"{low * 1e9:.0f} nm to {high * 1e9:.0f} nm"
     '400 nm to 2000 nm'
     """
+    refuse_crystal(output, "default_spec_range", "plot_range")
     grid = grid_of(output)
     band = (2.0 * np.pi * C / grid.omega_max, 2.0 * np.pi * C / grid.omega_min)
     return wavelength_to_axis(axis, band)

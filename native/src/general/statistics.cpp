@@ -12,10 +12,15 @@
 // (separable_time_statistics, separable_fluence, plane_fluence_moments,
 // plane_fluence_trace); the on-axis populations (statistics_modal_time,
 // axis_populations, solprop SEP 19); spatial_statistics, the transverse plane's; and
-// aperture_statistics, the far-field pass's (solprop SEP 23).
+// aperture_statistics, the far-field pass's (solprop SEP 23). The crystal route's
+// statistics, monitor and absorbed-energy account are in statistics_crystal.inc,
+// monitor_crystal.inc and ledger_crystal.inc, its time-domain and real-space
+// statistics in timedomain_crystal.inc and realspace_crystal.inc, the second reading
+// the first (included at the end in that order, solprop SEP 8).
 
 #include "general_workspace.hpp"
 #include "memory.hpp"
+#include "solprop_native/session/statistics_plan.hpp"
 
 namespace solprop_native {
 
@@ -109,6 +114,7 @@ std::vector<double> GeneralWorkspace::statistics(
     const double preionisation, const double intensity_factor,
     const std::vector<double>& channel_preionisation,
     const std::vector<double>& power_weight) {
+  refuse_on_crystal("a statistic");
   const auto& selected_weight =
       power_weight.empty() ? problem_.grid.power_weight : power_weight;
   statistics_unit_weight_ =
@@ -143,7 +149,7 @@ std::vector<double> GeneralWorkspace::statistics(
   // write past the chunk.
   // The modal power weight has no rows on a spatial problem, radial included, and
   // the energy kernels below read it for every column.
-  if ((problem_.separable_geometry() || statistics_power_weight_.extent(0) == 0) &&
+  if ((problem_.has_transverse_grid() || statistics_power_weight_.extent(0) == 0) &&
       (requested(statistics_omega0) || requested(statistics_energy) ||
        requested(statistics_energy_window) || requested(statistics_peak_power) ||
        requested(statistics_peak_power_window) ||
@@ -620,7 +626,7 @@ void GeneralWorkspace::statistics_plasma(
     const bool source_is_fraction = stash_is_current_ && !diagnose;
     if (!source_is_fraction) {
       source = plasma_statistics_scratch_;
-      if (problem_.separable_geometry()) {
+      if (problem_.has_transverse_grid()) {
         separable_load_current();
         for (std::size_t unit = 0; unit < transverse_units();
              unit += transverse_units_per_chunk()) {
@@ -807,9 +813,9 @@ std::vector<double> GeneralWorkspace::whitened_statistics(
 void GeneralWorkspace::require_flux_closure() {
   const auto rows = statistics_time_.extent(0);
   const bool time = statistics_weighted_time_.extent(0) != rows;
-  const bool magnitude = !problem_.separable_geometry() &&
+  const bool magnitude = !problem_.has_transverse_grid() &&
                          statistics_magnitude_.extent(0) != statistics_power_.extent(0);
-  const bool volume = problem_.separable_geometry() && flux_transverse_.empty();
+  const bool volume = problem_.has_separable_operator() && flux_transverse_.empty();
   if (!time && !magnitude && !volume)
     return;
   execution_space_.fence("solprop_native flux closure allocation");
@@ -1208,8 +1214,12 @@ std::vector<double> GeneralWorkspace::plane_fluence_trace(
     const double center_x, const double center_y, const double dx, const double dy,
     const double extent, const double spacing, const std::size_t n_radii,
     const std::vector<double>& cosines, const std::vector<double>& sines) {
-  if (!plane_fluence_held_)
+  // On the crystal route the trace follows the moments of a bind that planned a
+  // width; reached any other way it is a statistic the route does not take there.
+  if (!plane_fluence_held_) {
+    refuse_on_crystal("a statistic");
     throw std::logic_error("a plane's fluence trace follows the call that holds it");
+  }
   plane_fluence_held_ = false;
   if (cosines.size() != sines.size() || (n_radii != 0 && cosines.empty()) ||
       !(dx > 0.0) || !(dy > 0.0) || !(extent > 0.0) ||
@@ -1228,13 +1238,17 @@ std::vector<double> GeneralWorkspace::plane_fluence_trace(
   const auto n_x = problem_.spatial.n_x;
   const auto n_y = problem_.spatial.n_y;
   const auto first_ring = n_radii + 1;
-  if (n_angles != 0) {
-    std::vector<double> rings(cosines);
-    rings.insert(rings.end(), sines.begin(), sines.end());
-    copy_vector(execution_space_,
-                Kokkos::subview(packed, std::make_pair(first_ring, packed_size)),
-                rings);
-  }
+  // The rings go up from, and the trace comes down into, unmanaged host views over
+  // this call's own vectors: no mirror is allocated on a device build. The vectors
+  // outlive the fence at the end.
+  using HostRealView =
+      Kokkos::View<double*, Kokkos::HostSpace, Kokkos::MemoryTraits<Kokkos::Unmanaged>>;
+  std::vector<double> rings(cosines);
+  rings.insert(rings.end(), sines.begin(), sines.end());
+  if (n_angles != 0)
+    graph::deep_copy(execution_space_,
+                     Kokkos::subview(packed, std::make_pair(first_ring, packed_size)),
+                     HostRealView(rings.data(), rings.size()));
   double second = 0.0;
   launch::parallel_reduce(
       "solprop_native.free.plane_fluence_second",
@@ -1281,13 +1295,10 @@ std::vector<double> GeneralWorkspace::plane_fluence_trace(
       });
   const auto trace =
       Kokkos::subview(packed, std::make_pair(std::size_t{1}, first_ring));
-  auto host = Kokkos::create_mirror_view(trace);
-  graph::deep_copy(execution_space_, host, trace);
-  execution_space_.fence("solprop_native fluence trace boundary");
   std::vector<double> result(first_ring);
+  graph::deep_copy(execution_space_, HostRealView(result.data() + 1, n_radii), trace);
+  execution_space_.fence("solprop_native fluence trace boundary");
   result[0] = second;
-  for (std::size_t ring = 0; ring < n_radii; ++ring)
-    result[1 + ring] = host(ring);
   return result;
 }
 
@@ -1338,7 +1349,7 @@ GeneralWorkspace::axis_populations(const std::vector<double>& matrix,
   if (!problem_.plasma.enabled || problem_.plasma.n_channels == 0)
     throw std::invalid_argument(
         "the on-axis plasma statistics need a compiled plasma response");
-  if (problem_.separable_geometry() || problem_.general.enabled || retained_synthesis_)
+  if (problem_.has_transverse_grid() || problem_.general.enabled || retained_synthesis_)
     throw std::invalid_argument(
         "the on-axis plasma statistics read a resolved modal state");
   ++axis_scans_;
@@ -1469,6 +1480,7 @@ std::vector<double> GeneralWorkspace::aperture_statistics(
     const std::uint64_t flags, const std::vector<double>& apertures, const int exponent,
     const std::vector<double>& regions, const double intensity_factor,
     const bool nonlinear, const double z) {
+  refuse_on_crystal("a statistic");
   if (!initialized_ || !far_field_)
     throw std::logic_error(
         "far-field statistics need an initial field on a Cartesian or line grid");
@@ -1485,6 +1497,7 @@ std::vector<double> GeneralWorkspace::aperture_statistics(
 }
 
 void GeneralWorkspace::hold_launch(const double z) {
+  refuse_on_crystal("a statistic");
   if (!initialized_ || !far_field_)
     throw std::logic_error("a launch field needs a loaded state on a Cartesian grid");
   // Allocated at construction for the problem's own request; a run whose request asks
@@ -1520,6 +1533,7 @@ FarFieldPass::Inputs GeneralWorkspace::far_field_inputs() const {
 std::vector<double> GeneralWorkspace::spatial_statistics(const std::uint64_t flags,
                                                          const double intensity_factor,
                                                          const double z) {
+  refuse_on_crystal("a statistic");
   if (!initialized_ || spatial_spectral_weights_.empty())
     throw std::logic_error(
         "spatial statistics need an initial field and spatial geometry");
@@ -1636,7 +1650,7 @@ std::vector<double> GeneralWorkspace::spatial_statistics(const std::uint64_t fla
         });
   }
   double moments[plane_moment_slots] = {};
-  if (problem_.separable_geometry()) {
+  if (problem_.has_transverse_grid()) {
     separable_time_statistics(axis_peak_offset, peak_offset,
                               fluence_offset != absent || moments_offset != absent,
                               intensity_factor);
@@ -1797,12 +1811,19 @@ std::vector<double> GeneralWorkspace::spatial_statistics(const std::uint64_t fla
   for (std::size_t index = 0; index < packed_size; ++index)
     result[index] = host(index);
   // The separable routes don't form the axis's fluence: only a radial width reads it.
-  if (fluence_offset != absent && problem_.separable_geometry())
+  if (fluence_offset != absent && problem_.has_transverse_grid())
     result[fluence_offset + n_nodes] = Kokkos::Experimental::quiet_NaN_v<double>;
   if (moments_offset != absent)
     std::copy_n(moments, plane_moment_slots, result.data() + moments_offset);
   return result;
 }
 
+// clang-format off: the fragments keep the unit's order.
 #include "statistics_monitor.inc"
+#include "statistics_crystal.inc"
+#include "monitor_crystal.inc"
+#include "ledger_crystal.inc"
+#include "timedomain_crystal.inc"
+#include "realspace_crystal.inc"
+// clang-format on
 } // namespace solprop_native

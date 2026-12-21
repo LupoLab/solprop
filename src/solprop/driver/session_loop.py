@@ -1340,6 +1340,7 @@ def _record_abandoned_step(
     )
     failure.error.add_note(reason)
     logger.warning("%s", reason)
+    restart_z = failure.reached if fallback is None else fallback.plane.z
     try:
         with committing(deliver=False):
             _record_execution(
@@ -1348,18 +1349,46 @@ def _record_abandoned_step(
                 binding,
                 _Status(
                     "failed",
-                    failure.reached if fallback is None else fallback.plane.z,
+                    restart_z,
                     f"{type(failure.error).__name__}: {failure.error}; {reason}",
                 ),
                 clock=failure.clock,
                 checkpoint=fallback,
                 restart=restart,
+                fallen_back=restart_z,
             )
     except Exception as record_error:
         failure.error.add_note(f"the failure could not be recorded: {record_error}")
         logger.exception("could not record the failure")
         return None
     return None if fallback is None else fallback.plane.z
+
+
+def _account_held(output: CheckpointOutput, z: float) -> dict[str, object] | None:
+    """Return the absorbed-energy account the file holds with its state at `z`.
+
+    The crystal route's account (SEP 8 section 6.6) is integrated with the field, so a
+    resume continues it only from the state it was committed with. The backend's own
+    account has run on past a state the file falls back to (a step abandoned in
+    flight), and the file's latest record, written with that state at its saved plane
+    or running checkpoint, holds the account there. Where that record is not at `z`,
+    the file holds no account for the state, and none is returned: a resume then
+    refuses rather than pair the field with another position's account.
+
+    - ``z``: the position of the state the file falls back to, m.
+    - Returns: the account record, or ``None`` where the file holds none at `z`.
+    """
+    previous = output.outcome
+    account = None if previous is None else previous.execution.get("absorbed_energy")
+    if previous is None or previous.z != z or not isinstance(account, Mapping):
+        logger.warning(
+            "the file holds no absorbed-energy account at z = %.6g m, the state it "
+            "falls back to: the failure is recorded without one, and any resume "
+            "from that state is refused",
+            z,
+        )
+        return None
+    return dict(cast("Mapping[str, object]", account))
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1390,6 +1419,7 @@ def _record_execution(
     clock: RunClock,
     checkpoint: TerminalCheckpoint | None = None,
     restart: Mapping[str, object] | None = None,
+    fallen_back: float | None = None,
 ) -> None:
     """Snapshot call accounting without requesting any diagnostic evaluation.
 
@@ -1400,10 +1430,20 @@ def _record_execution(
     - ``status``: requested status, absolute position in m and any error message.
     - ``restart``: the execution's restart record (:data:`RESTART_RECORD`); ``None`` or
       an empty one records none.
+    - ``fallen_back``: the position, m, of the state the file falls back to when that
+      is not the backend's (a step abandoned in flight), whose absorbed-energy account
+      the record carries in place of the backend's (:func:`_account_held`); ``None``
+      for the backend's own state.
     """
     if output is None:
         return
     record = {**backend.metadata(), "host": machine(), "resources": usage(clock)}
+    if fallen_back is not None and "absorbed_energy" in record:
+        held = _account_held(output, fallen_back)
+        if held is None:
+            del record["absorbed_energy"]
+        else:
+            record["absorbed_energy"] = held
     if restart:
         record[RESTART_RECORD] = dict(restart)
     monitor = record.get("boundary_monitor")

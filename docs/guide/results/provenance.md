@@ -26,7 +26,7 @@ A saved result needs the grid, field convention, material models, response choic
        :py:meth:`~solprop.modes.protocol.ChannelLabel.as_mapping` writes it.
    * - ``simulation_kind``
      - Which transform the run used: ``"mode_averaged"``, ``"multimode"``, ``"radial"``,
-       ``"free"`` or ``"slab"``.
+       ``"free"``, ``"slab"`` or ``"crystal"`` (a χ⁽²⁾ crystal run, SEP 8).
    * - ``modal``
      - The identity of a :doc:`general modal guide <../waveguides/general-modal>`, and ``None`` for every
        other route: the ordered channel labels, the reference tables, the basis metric
@@ -38,7 +38,19 @@ A saved result needs the grid, field convention, material models, response choic
        admits.
    * - ``spatial``
      - For a radial, free-space or planar run, the spatial geometry, the meaning of each
-       axis, the integration measures and the field units; ``None`` for a modal run.
+       axis, the integration measures and the field units; ``None`` for a modal or a
+       crystal run.
+   * - ``crystal``
+     - A crystal run's record (:doc:`a crystal run's record <output>`): the gauged field
+       map, its mask and the branches' axial wavenumbers; the transverse grid and its
+       columns; the permittivity at the active frequencies with the orientation; the
+       medium and its tensor; the frame, the gauge and label rules, the thresholds and
+       the rates; the conventions, the mask-share warning level and the estimate of
+       the omitted 2ω self-phase (the longitudinal part plus the backward-harmonic
+       cascade); and the axes and recipe that form the laboratory field. Inside the
+       resume key but for what the solver derives, the texts of refusals, the warning
+       level and the synthesis axes. Absent, not
+       ``None``, from the record of every other kind of run.
    * - ``quadrature``
      - The transverse rule of a resolved modal run: its family, counts, nodes and
        physical weights, included in the resume key. ``None``
@@ -97,7 +109,7 @@ A saved result needs the grid, field convention, material models, response choic
        strength, and a collar's strength, band, threshold and step limit; ``None``
        without a transverse boundary.
    * - ``schema_version``, ``spectral_convention``, ``field_layout``
-     - The version of this record layout (currently 3), the sign convention of the
+     - The version of this record layout (currently 4), the sign convention of the
        stored field (always ``"optics"``) and the axis order of the stored field.
 ```
 

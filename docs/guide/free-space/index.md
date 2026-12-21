@@ -10,6 +10,8 @@ introduce the main workflows. The [focused examples](../../auto_tutorials/free_s
 extend them to focusing, diffraction and analysis. The
 [capillary coupling tutorial](../../auto_tutorials/free_space/plot_08_radial_capillary_coupling.rst)
 prepares a beam in a gas gap and couples its entrance field into a capillary.
+[χ⁽²⁾ crystals](crystals.md) propagates light through a birefringent crystal with a
+second-order tensor, on a plane wave, a line or a Cartesian grid.
 
 ```{toctree}
 :maxdepth: 1
@@ -20,4 +22,5 @@ guides
 flux
 hankel
 cartesian
+crystals
 ```

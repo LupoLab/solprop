@@ -77,6 +77,7 @@ import dataclasses
 import itertools
 import logging
 import math
+import weakref
 from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, cast
 
@@ -84,6 +85,7 @@ import numpy as np
 import numpy.typing as npt
 from solprop._interrupts import committing, interruptible
 from solprop._ownership import hold
+from solprop.backends.crystal_statistics import warn_mask_share
 from solprop.backends.events import (
     Eligibility,
     EventBatch,
@@ -140,9 +142,15 @@ from solprop.stepper.low_storage import LOW_STORAGE_REAL_INTERVAL, LowStorageRun
 from solprop.stepper.multistep import Multistep
 from solprop.translate.linop import power_weight_at
 from solprop.translate.modal import QUADRATURE_ALARM, warn_quadrature
+from solprop.translate.routes import crystal_tables_of, route_name
 
 from . import _core, _counters, _transverse, _watch
 from ._load import Loaded, lattice_record
+from ._lowering import (
+    _crystal_account_restored,
+    _refuse_crystal_resume,
+    crystal_refusal,
+)
 from ._march import (
     _BUDGET,
     _DIVERGED,
@@ -298,6 +306,9 @@ def refusal(
     str or None
         The reason, or ``None`` when the session admits the run.
     """
+    crystal = crystal_refusal(problem, request)
+    if crystal is not None:
+        return crystal
     return _statistics_refusal(problem, request.observation.stats)
 
 
@@ -342,6 +353,9 @@ def _statistics_refusal(problem: PropagationProblem, spec: StatsSpec) -> str | N
         declared_capability(
             general_modal=general_modal,
             spatial=problem.transform.geometry is not None,
+            # A crystal problem declares the crystal route's statistics, as the
+            # reference's admission does: its plane wave would read as modal.
+            crystal=crystal_tables_of(problem.route) is not None,
         ),
         names,
         withheld=withheld_accessors(
@@ -517,19 +531,50 @@ class NativeSession:
         # The input noise's readings the transverse edge's launch carries (`_prepare`).
         self._edge_noise: dict[str, object] | None = None
         self._spatial = problem.transform.geometry is not None
+        # A crystal route's equal-flux amplitudes are already the stored quantity
+        # (solprop SEP 8 section 4.4), the plane wave's included.
+        self._power_stored = (
+            self._spatial or crystal_tables_of(problem.route) is not None
+        )
         self._shape = tuple(problem.shape)
         spec = request.observation.stats
         self._row_names = tuple(spec.periodic)
         self._spec = spec
         self._row_shapes: dict[str, tuple[int, ...]] = {}
+        # A crystal route's mask diagnostic (solprop SEP 8 section 5.6), as the
+        # reference's workspace takes it (`NumpyWorkspace.stats`): at every observed
+        # plane where mask_shares is asked or a warning level is bound, the level read
+        # at each plane, one warning a run. A level bound before the session starts
+        # adds mask_shares to the plane plan for the warning alone, and the name is
+        # dropped before delivery; with no level and no name no pass runs. A level
+        # bound while the session runs is refused at the bind where this plan holds
+        # no mask_shares. Never on another route, where no level can be bound.
+        self._mask_asked = "mask_shares" in spec.names
+        self._mask_route = crystal_tables_of(problem.route) is not None
+        level_bound = (
+            backend is not None
+            and self._mask_route
+            and backend._crystal_mask_warning is not None  # pyright: ignore[reportPrivateUsage] - the run's own binding
+        )
+        plane_names = tuple(spec.names)
+        if level_bound and not self._mask_asked:
+            plane_names = (*plane_names, "mask_shares")
+        self._mask_diagnosed = "mask_shares" in plane_names
+        self._mask_warned = False
         # The statistics are lowered once, before anything is allocated: plane and
         # periodic rows read the same native implementation of each.
         # The union of the plane and row statistics is lowered once; the rows' plan
         # reads the same lowered inputs.
-        union = tuple(dict.fromkeys((*spec.names, *self._row_names)))
-        # One set of far-field tables, read by the plan and handed to the backend.
-        self._far_field = (
-            FarFieldTables(problem, spec) if backend is None else backend._far_field  # pyright: ignore[reportPrivateUsage] - the tables it was built with
+        union = tuple(dict.fromkeys((*plane_names, *self._row_names)))
+        # One set of far-field tables, read by the plan and handed to the backend. A
+        # crystal route has none: its regions are read from its own tables (solprop
+        # SEP 8 section 6.5), as the reference's statistics read them.
+        self._far_field: FarFieldTables | None = (
+            None
+            if crystal_tables_of(problem.route) is not None
+            else FarFieldTables(problem, spec)
+            if backend is None
+            else backend._far_field  # pyright: ignore[reportPrivateUsage] - the tables it was built with
         )
         self._owns = owned or owns
         # Every position a plane statistic is taken at, where the request fixes them
@@ -537,7 +582,9 @@ class NativeSession:
         self._planes = self._records.planes.fixed_positions
         lowering = self._lower(union, grid, modes, profiles)
         self._statistics_tables = lowering.tables
-        self._plane_lowering = lowering.subset(spec.names)
+        self._plane_lowering = lowering.subset(
+            plane_names, mask_for_warning=self._mask_diagnosed and not self._mask_asked
+        )
         self._row_lowering = lowering.subset(self._row_names)
         # The attempts since the previous observation, for its summary alone.
         self._plane_norms: list[float] = []
@@ -588,10 +635,30 @@ class NativeSession:
                 self._native = driver._take_workspace().start(
                     run, host_source=driver._host_source
                 )
+            # The start binds the crystal route's absorbed-energy account where a plan
+            # of the run holds absorbed_energy, and drops it otherwise: the backend's
+            # record reads it only once a start has kept it.
+            driver._crystal_account_kept = (
+                crystal_tables_of(problem.route) is not None
+                and "absorbed_energy" in union
+            )
         except BaseException:
+            # A failed start keeps no binding: a later run states its own level (one
+            # that failed beside a session still running on the backend leaves that
+            # session's binding to it: `forget_crystal_statistics`), and no account,
+            # unless a crystal session still running holds the workspace, whose
+            # account it is.
+            backend.forget_crystal_statistics()
+            if backend._crystal_mask_planned is None:  # pyright: ignore[reportPrivateUsage] - the session's own backend
+                backend._crystal_account_kept = False  # pyright: ignore[reportPrivateUsage] - the session's own backend
             if owned:
                 backend.close()
             raise
+        if self._mask_route:
+            # This session, and whether its plan holds the mask diagnostic, for a
+            # level bound while it runs (`NativeBackend.bind_crystal_statistics`
+            # refuses one the plan cannot serve); cleared at the close.
+            backend._crystal_session = (weakref.ref(self), self._mask_diagnosed)  # pyright: ignore[reportPrivateUsage] - the session's own run
         self._adams = kind == "adams"
         self._low_storage = kind == "low_storage"
         # The benchmark counters' name for the march, and the native march calls they
@@ -616,7 +683,7 @@ class NativeSession:
     ) -> StatisticsLowering:
         """Lower statistics for the native plan, with their far-field tables."""
         apertures = None
-        if self._spatial and names:
+        if self._spatial and names and self._far_field is not None:
             tables = self._far_field.for_spec(self._spec)
             apertures = _aperture_payload(tables, int(self._problem.shape[-1]))
         try:
@@ -640,7 +707,8 @@ class NativeSession:
 
         - Returns: the run's records, its field and noise, the march's state at the
           start, a resumed history's rows, the statistics plans, the monitor's launch
-          readings and the monitor's weights and edge tables (``RunStart``).
+          readings, the monitor's weights and edge tables, and the crystal route's
+          account record a resumed start continues (``RunStart``).
         """
         driver = self._driver(backend)
         integrator = self._stepper.integrator
@@ -651,6 +719,9 @@ class NativeSession:
                 "its launch"
             )
             raise BackendError(msg)
+        refused = _refuse_crystal_resume(self._problem, self._request, start)
+        if refused is not None:
+            raise BackendError(refused)
         # The load: the field, the noise and a fresh Adams record (`NativeBackend.
         # _load`); then a resume's ledgers and its method history, whose state replaces
         # the loaded one. The workspace puts the collar back in the stages.
@@ -716,6 +787,11 @@ class NativeSession:
             else driver._edge_binding(monitor.transverse),
             "lattice": lattice_record(
                 self._request.lattice, self._request.profile_path
+            ),
+            # The account a resumed crystal run continues, handed to the state between
+            # the start's bind of the account and its load (SEP 8 section 6.6).
+            "crystal_account": _crystal_account_restored(
+                self._problem, self._request, start
             ),
         }
 
@@ -818,6 +894,7 @@ class NativeSession:
         solprop.backends.session.SessionError
             Across a pending batch, after the terminal event or once closed.
         """
+        self._refuse_unbound_statistics()
         self._announce()
         stop = self._stop
         if stop is not None and stop.is_set():
@@ -887,6 +964,37 @@ class NativeSession:
                 self._listener(end, dz, bool(accepted))
         self._held = None
         return EventBatch(receipt, (event,))
+
+    def _refuse_unbound_statistics(self) -> None:
+        """Refuse a crystal run's statistics until their warning level is bound.
+
+        As the reference refuses them (``NumpyWorkspace.stats``): SEP 8 Appendix E
+        sets no mask-share warning level, so the crystal entry point states one, or
+        ``None``, with :meth:`NativeBackend.bind_crystal_statistics` before a plane's
+        statistics are delivered; the run's session forgets it at its close. A run
+        that asks for no plane statistic needs none.
+
+        Raises
+        ------
+        BackendError
+            Naming the statistics, if they were not bound.
+        """
+        backend = self._backend
+        names = self._spec.names
+        if (
+            backend is None
+            or not names
+            or crystal_tables_of(self._problem.route) is None
+            or backend._crystal_statistics_bound  # pyright: ignore[reportPrivateUsage] - the session's own run
+        ):
+            return
+        msg = (
+            f"statistics {list(names)!r} on the {route_name(self._problem.route)} "
+            "route need NativeBackend.bind_crystal_statistics(mask_warning=...) "
+            "first: the crystal entry point states the mask-share warning level, or "
+            "None for no warning; SEP 8 Appendix E sets no value"
+        )
+        raise BackendError(msg)
 
     def _check_quadrature(self, event: Event) -> None:
         """Warn once a plane if a step's transverse quadrature score passed the alarm.
@@ -1064,8 +1172,9 @@ class NativeSession:
             raise SessionError(msg)
         if out is not None:
             self._check_destination(out)
-        if recipe.power and self._spatial:
-            # A spatial route's field measure is already the stored quantity.
+        if recipe.power and self._power_stored:
+            # A spatial route's field measure, and a crystal route's equal-flux
+            # amplitudes, are already the stored quantity.
             recipe = dataclasses.replace(recipe, power=False)
         key = (ticket.receipt.sequence, ticket.generation, recipe)
         held = self._exports.get(key)
@@ -1511,6 +1620,10 @@ class NativeSession:
         self._exports.clear()
         if self._backend is not None:
             self._axis_scans_closed = self._axis_scan_count()
+            # The crystal statistics' binding is this run's: a later session on the
+            # backend states its own, as the reference's session forgets it.
+            self._backend._crystal_session = None  # pyright: ignore[reportPrivateUsage] - the session's own run
+            self._backend.forget_crystal_statistics()
             if self._owns:
                 self._backend.close()
             self._backend = None
@@ -1559,11 +1672,29 @@ class NativeSession:
     def _plane_stats(self, batch: _core.SessionBatch) -> dict[str, np.ndarray]:
         """Return a batch's plane statistics by name.
 
+        On a crystal route that takes the mask diagnostic, its shares are handed to
+        the mask-share warning first and dropped when mask_shares was not asked.
+
         - Returns: the statistics, empty when the batch carries none.
         """
         if not batch.event.has_stats:
             return {}
-        return self._plane_lowering.unpack(batch.plane_stats[0])
+        values = self._plane_lowering.unpack(batch.plane_stats[0])
+        if self._mask_diagnosed:
+            self._warn_mask(values["mask_shares"], float(batch.event.z))
+            if not self._mask_asked:
+                del values["mask_shares"]
+        return values
+
+    def _warn_mask(self, shares: np.ndarray, z: float) -> None:
+        """Log the mask-share warning at the first plane above the bound level, once a
+        run, as the reference's workspace does; a share that is NaN or negative raises
+        there (``warn_mask_share``), with or without a level, until it has warned, and
+        the defined ``inf`` of nothing on the mask does not."""
+        if self._mask_warned or self._backend is None:
+            return
+        level = self._backend._crystal_mask_warning  # pyright: ignore[reportPrivateUsage] - the run's own binding
+        self._mask_warned = warn_mask_share(shares, level, z=z)
 
     def _chunk_rows(self, batch: _core.SessionBatch) -> StepStats:
         """Return a batch's chunk of periodic rows, its steps indexing the chunk."""
