@@ -724,7 +724,10 @@ column carries most of its energy into the reflection.
 **What the plane carries.** The crystal route removes $\beta_1\omega z$ (SEP 8 §4.8),
 through the origin and with no $\beta_0$ term on either grid kind, so the exit plane's
 `PlaneReference` has the origin's phase and the delay $\tau_{\rm origin}+\beta_1(z-z_0)$,
-both calibrated. The run's plane-reference record names no frame (§3), so it does not
+each calibrated only where the origin's is: adding a known delay cannot calibrate an
+unknown one, so a run launched from the lone uncalibrated plane that §4.8 allows gives an
+exit plane that is uncalibrated in the same terms, as `PlaneReference.plus` already gives.
+The run's plane-reference record names no frame (§3), so it does not
 give this delay by itself; Phase 2 writes the crystal frame's tables into that record (a
 constant $\beta_1$, frequency origin zero), so that the reference of a crystal file is read
 as any other run's is. Measured in the prototype, which formed the delay from the
