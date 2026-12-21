@@ -384,8 +384,26 @@ measure is exact for an s wave and low by $\cos^2\theta_a$ for a p wave, since i
 the transverse part $|E_p\cos\theta_a|^2$ with the full admittance. This is the TE/TM
 difference that the flux page names. It is second order in the angle:
 $3\times10^{-3}$ at 3°, 6.7 % at 15°, and 25 % at 30°. The faces of this SEP work in the
-vector flux above, which is exact. Every face report gives both readings, and what a
-plane's energy statistic should report is Q9.
+vector flux above, which is exact. A plane's energy, and every account of this SEP, is
+the vector flux (Q9 and Q14, decided by the author on 2026-12-21):
+
+$$
+\mathcal E=\sum_{\omega,\mathbf q}w\,Y_z\left(|E_x|^2+|E_y|^2+|E_z|^2\right),
+\qquad E_z=-\frac{\mathbf q\cdot\mathbf E_\perp}{k_z^a},
+$$
+
+with $w$ and $Y_z$ the weights and real admittance of SEP 34's `SpatialFlux`. On a radial
+grid, whose components are azimuthally symmetric, the azimuthal mean of $|E_z|^2$ gives
+$Y_z|\mathbf E_\perp|^2\,(1+q^2/2k_z^{a2})$. The per-component reading is reported beside it
+as a diagnostic. A run's statistics per step are unchanged: the scalar forward equation
+conserves the per-component measure, and its error for oblique p content is the model's,
+not the bookkeeping's; a crystal run's statistic, SEP 8's equal-flux branch energy, is
+already the vector flux inside. The vector flux needs no transform, since `SpatialFlux`
+already works per column: in a numpy sketch at the worked example's size
+(6400 × 2 × 48 × 48) it took 92 ms against 53 ms for the per-component sum and 138 ms
+for one 2-D FFT of the field, and it is evaluated once per plane, not per step. This
+changes SEP 34's plane statistic, which needs an amendment to SEP 34; this SEP does not
+make it.
 
 **Inside.** SEP 8's equal-flux forward branch vectors $v_j=(e_x,e_y,h_x,h_y)^T$ carry
 $\tfrac14v_j^\dagger Gv_j=\varepsilon_0c/2$, with $e_z$ from the linear $E_z$ relation of
@@ -1213,8 +1231,10 @@ tolerance.
 crystal's equal-flux branch energy, the exit report's vector flux, the exit plane's SEP 34
 per-component metric, a plate's report in the per-component metric, and the entrance
 account (the vector flux before the face, its per-component reading, and the equal-flux
-energy transmitted). They close, but only for a reader who knows which is which; where
-they differ is Q9, and which one the accounts report is Q14.
+energy transmitted). They close, but only for a reader who knows which is which. Every
+account reports the vector flux (§4.2; Q9 and Q14, decided), and the plate reports its
+Fresnel loss in it; the per-component readings are diagnostics. Inside the crystal the
+equal-flux branch energy is the vector flux.
 
 **The identity key.** SEP 8's configuration hash holds the requested launch. With faces
 and sampled launches the realised launch differs from the request: a face's model
@@ -1984,7 +2004,7 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
    `SpatialState` and the admitted elements, with the `"slit"` shape, the 1-D Fresnel
    output and the line refusals of §5.6; `FieldPlane.from_analytic` on a line; far-field
    and aperture readings outside. Verifies V3, V4 and V5 at the exit, V7, V12, V16, V18
-   and V19. Decides Q5, Q9 and Q19.
+   and V19. Decides Q5 and Q19, and implements the vector-flux plane energy of Q9.
 3. **Linear plate**, under both models: tilted, isotropic and birefringent, on line and
    Cartesian grids, and untilted on radial grids by the azimuthal approximation of §4.7
    with its computed error and warning (Q12, settled); the held shift carried by
@@ -2006,7 +2026,7 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
    the run's axis recorded in the realised launch and the exit plane continuing it
    (§4.6; the exit itself is Phase 2's);
    crystal → fibre on Cartesian grids. Verifies V11, V13, V15, V14 for sampled planes
-   and plane members' positions, V26's launch-level cases and V20 for its refusals, and records V25. Decides Q8 and Q14, and Q16 for a launch from a plane, and
+   and plane members' positions, V26's launch-level cases and V20 for its refusals, and records V25. Decides Q8, implements Q14's vector-flux accounts, and decides Q16 for a launch from a plane, and
    confirms §6.5.
 5. **Native backend.** The launched state and the start from a plane on the native CPU
    build. Verifies V17.
@@ -2051,7 +2071,11 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
   average-power launches will follow the same rule.
 - **Q8 (Phase 4).** How the paraxial coupling models of `couple` treat $E_z$ of a tilted
   exit beam, and whether a tilt beyond a stated angle is refused there.
-- **Q9 (Phase 2).** The difference between SEP 34's per-component measure and the vector
+- **Q9 (decided).** Decided by the author on 2026-12-21: a plane's energy is the vector
+  flux wherever $E_z$ is defined, with the per-component reading as a diagnostic; a
+  run's statistics per step keep the model's own measure; the isotropic reflectionless
+  face conserves the vector flux (§4.2). It needs an amendment to SEP 34. The question
+  was: the difference between SEP 34's per-component measure and the vector
   flux for p-polarised content at large tilts (§4.2): whether a plane's energy statistic
   keeps the scalar measure with the vector reading reported beside it, or a vector
   measure is added for planes on which $E_z$ is defined; and, with it, whether the
@@ -2091,7 +2115,9 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
   carry a transverse phase error of order $d/z_R$ (about $10^{-4}$ rad there, about
   0.3 rad for a 100 µm beam and a 7 mm plate); with the face-to-face plate that chain is
   exact in this respect. The alternatives are in §10.
-- **Q14 (Phase 4).** Which single energy measure the accounts across a hand-over report.
+- **Q14 (decided).** Decided by the author on 2026-12-21 with Q9: every account across a
+  hand-over reports the vector flux, the plate's included (§4.2, §4.8). The question
+  was: which single energy measure the accounts across a hand-over report.
   Five are in play (§4.8). They close in the worked example only for a reader who knows
   which is which: under reflectionless faces to $2\times10^{-15}$, under Fresnel faces to
   $2.7\times10^{-10}$, because the plate reports its Fresnel loss in the per-component
@@ -2400,3 +2426,8 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
   radius is the energy-weighted one about the centroid, in $x$ and $y$ ($x$ alone on a
   line); `Alignment`'s tilt takes no centre; a mask given as samples is refused with a
   held shift.
+- 2026-12-21: Energy measure. The author decided Q9 and Q14 together: a plane's energy
+  and every account of this SEP are the vector flux, the per-component reading a
+  diagnostic, and a run's statistics per step keep the model's own measure, so that the
+  cost falls once per plane. Changed: §4.2, §4.8, §11, Q9 and Q14. An amendment to SEP 34's
+  plane statistic is needed and is not made here.
