@@ -279,7 +279,8 @@ struct CrystalLowStorageTableBlocks {
 
 void GeneralWorkspace::crystal_low_storage_pass(const std::size_t pass,
                                                 const double dz) {
-  // A device's tiles (`crystal_device_low_storage_input`) read neither of the first two.
+  // A device's tiles (`crystal_device_low_storage_input`) read neither of the first
+  // two.
   [[maybe_unused]] const auto nodes = problem_.spatial.n_x * problem_.spatial.n_y;
   const auto n = problem_.dims.n_omega;
   [[maybe_unused]] const double scale = crystal_->inverse_area_count();
@@ -348,14 +349,18 @@ void GeneralWorkspace::crystal_device_low_storage_input(const ComplexView2& inpu
     crystal_device_tiles<true, CrystalDeviceLowStorageInput<true>::volumes>(
         "solprop_native.crystal.low_storage_input_absorbing", execution_space_, nodes,
         crystal_->live_bins(), volumes,
-        CrystalDeviceLowStorageInput<true>{
-            .source = input, .field_map = crystal_->field_map(), .n_omega = n, .scale = scale});
+        CrystalDeviceLowStorageInput<true>{.source = input,
+                                           .field_map = crystal_->field_map(),
+                                           .n_omega = n,
+                                           .scale = scale});
   else
     crystal_device_tiles<true, CrystalDeviceLowStorageInput<false>::volumes>(
         "solprop_native.crystal.low_storage_input", execution_space_, nodes,
         crystal_->live_bins(), volumes,
-        CrystalDeviceLowStorageInput<false>{
-            .source = input, .field_map = crystal_->field_map(), .n_omega = n, .scale = scale});
+        CrystalDeviceLowStorageInput<false>{.source = input,
+                                            .field_map = crystal_->field_map(),
+                                            .n_omega = n,
+                                            .scale = scale});
 }
 #endif
 

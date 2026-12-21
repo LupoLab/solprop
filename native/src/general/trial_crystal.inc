@@ -420,8 +420,8 @@ namespace {
 // the bins on the registers' side and along the nodes on the volumes' side, so that
 // both are coalesced (element by element, adjacent threads along the bins write the
 // volumes a plane apart: an NVIDIA A40 took 2.39 ms for such a crossing of a 64 x 64
-// x 1025 volume's three components and 1.01 ms tiled; solprop-crystal-perf
-// micro-benchmark, job 547519). 16 nodes, not 32, so that five volumes' tiles (the
+// x 1025 volume's three components and 1.01 ms tiled, in a micro-benchmark of the
+// crossing alone). 16 nodes, not 32, so that five volumes' tiles (the
 // components and the absorber's branches) fit in 48 KiB of scratch.
 constexpr int crystal_device_tile_nodes = 16;
 constexpr int crystal_device_tile_bins = 32;
@@ -453,9 +453,9 @@ void crystal_device_tiles(const char* label, const ExecutionSpace& execution,
   constexpr int depth = 8;
   using Policy = Kokkos::TeamPolicy<ExecutionSpace>;
   using Member = Policy::member_type;
-  using Shared =
-      Kokkos::View<Complex***, Kokkos::LayoutRight, ExecutionSpace::scratch_memory_space,
-                   Kokkos::MemoryTraits<Kokkos::Unmanaged>>;
+  using Shared = Kokkos::View<Complex***, Kokkos::LayoutRight,
+                              ExecutionSpace::scratch_memory_space,
+                              Kokkos::MemoryTraits<Kokkos::Unmanaged>>;
   const std::size_t node_tiles = (nodes + tile_nodes - 1) / tile_nodes;
   const std::size_t bin_tiles = (bins.count + tile_bins - 1) / tile_bins;
   const std::size_t lowest = bins.first;
@@ -476,7 +476,8 @@ void crystal_device_tiles(const char* label, const ExecutionSpace& execution,
           Kokkos::parallel_for(
               Kokkos::TeamThreadRange(team, tile_bins / 2), [&](const int outer) {
                 Kokkos::parallel_for(
-                    Kokkos::ThreadVectorRange(team, 2 * tile_nodes), [&](const int lane) {
+                    Kokkos::ThreadVectorRange(team, 2 * tile_nodes),
+                    [&](const int lane) {
                       const int node_local = lane % tile_nodes;
                       const int bin_local = 2 * outer + lane / tile_nodes;
                       const std::size_t node =
@@ -677,9 +678,10 @@ template <bool Absorbing> struct CrystalDeviceLowStorageInput {
 // `exp(delta_s D)` too, which the accepted update and the recycled stage read.
 //
 // This kernel and the three below run element by element, `propagator_exp` forming
-// each propagator: on a device, and on a host whose scalar switch is set
-// (`_testing.crystal_scalar_propagators`, which compares the two forms in one build).
-// A host otherwise runs the stage in tiles (`evaluate_crystal_stage`).
+// each propagator. Only a host whose scalar switch is set calls them
+// (`_testing.crystal_scalar_propagators`), so that a test compares them with the tiles
+// in one build; a host otherwise runs the stage in tiles, and a device always in its
+// team-scratch tiles (`evaluate_crystal_stage`).
 void GeneralWorkspace::crystal_stage_input(const std::size_t stage, const double dz) {
   const auto current = current_;
   const auto stages = stages_;
@@ -970,21 +972,21 @@ void GeneralWorkspace::crystal_device_finish(const std::size_t stage,
                                      .absorber = crystal_->absorber_cells()};
   const auto nodes = problem_.spatial.n_x * problem_.spatial.n_y;
   const auto finish = [&]<bool Absorbing>() {
-    return CrystalDeviceFinish<Absorbing>{.stages = stages_,
-                                          .phi = crystal_phi_,
-                                          .prefactor = crystal_prefactor_,
-                                          .window = omega_window_,
-                                          .delta = stage_phi_delta_,
-                                          .admitted = column_mask(),
-                                          .field_map = crystal_->field_map(),
-                                          .n_omega = problem_.dims.n_omega,
-                                          .stage = stage,
-                                          .solution = solution_,
-                                          .error = error_,
-                                          .weight = problem_.stepper.solution_weights[stage],
-                                          .error_weight =
-                                              problem_.stepper.error_weights[stage],
-                                          .accumulate = accumulate};
+    return CrystalDeviceFinish<Absorbing>{
+        .stages = stages_,
+        .phi = crystal_phi_,
+        .prefactor = crystal_prefactor_,
+        .window = omega_window_,
+        .delta = stage_phi_delta_,
+        .admitted = column_mask(),
+        .field_map = crystal_->field_map(),
+        .n_omega = problem_.dims.n_omega,
+        .stage = stage,
+        .solution = solution_,
+        .error = error_,
+        .weight = problem_.stepper.solution_weights[stage],
+        .error_weight = problem_.stepper.error_weights[stage],
+        .accumulate = accumulate};
   };
   if (absorbing)
     crystal_device_tiles<false, CrystalDeviceFinish<true>::volumes>(
