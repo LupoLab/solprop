@@ -8,10 +8,10 @@
 // measures a row transform's FFTW plan, at the effort fftw_wisdom.hpp's policy gives,
 // before Kokkos-FFT plans it at estimate. `graph::execute` records a transform in a
 // device graph region (`graph.hpp`). `TailRowPlans` holds one contiguous row plan per
-// active block of a stacked buffer. On a device build `RealRowPlan` transforms a small
-// batch of real rows by the four-step method where the device's FP64 rate leaves one
-// thread block a row FP64-bound (`split_real_rows_enabled`: NVIDIA GA10x), and is
-// Kokkos-FFT's own plan otherwise.
+// active block of a stacked buffer. On a device build `RealRowPlan` transforms real
+// rows as half-length complex rows where the device's FP64 rate makes the vendor's real
+// transforms slow (`split_real_rows_enabled`: NVIDIA GA10x), a small batch by the
+// four-step method, and is Kokkos-FFT's own plan otherwise.
 
 #include "solprop_native/runtime/cpu_execution.hpp"
 #include "solprop_native/runtime/execution.hpp"
@@ -101,6 +101,7 @@ void seed_row_fft_wisdom(const Execution& execution, const Input& input,
 
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <stdexcept>
 #include <type_traits>
 #include <vector>
@@ -179,6 +180,10 @@ public:
 // that block is FP64-bound: on an NVIDIA A40 a four-mode capillary's 4 x 10240 inverse
 // ran 96 microseconds on 4 of its 84. Such a build splits the rows (`RealRowPlan`).
 // An NVIDIA H200 took 12 microseconds for the same transform, faster than the split.
+// A large batch fills the device, but cuFFT's batched real transforms are still slower
+// there than the complex transform of half the length at their core: on an A40, 12288
+// rows of 4096 took 8.8 ms by D2Z and 4.2 ms by the 2048-point Z2Z, so such a build
+// transforms every batch of even rows as half-length complex rows.
 inline constexpr bool split_real_rows_enabled =
 #if defined(KOKKOS_ARCH_AMPERE86)
     true;
@@ -186,8 +191,15 @@ inline constexpr bool split_real_rows_enabled =
     false;
 #endif
 
-/** The most rows a split real-row plan takes; larger batches fill the device. */
+/** The most rows a split real-row plan takes; larger batches fill the device, and
+    take one half-length transform of every row. */
 inline constexpr std::size_t split_real_rows_max = 64;
+
+/** The fewest samples a larger batch takes the half-length transform at: under it the
+    extra kernel's launch outweighs the saving (on an A40, 768 rows of 128 took 15
+    microseconds by D2Z and 17 by the half-length transform; 65 rows of 4096, 66 and
+    46). */
+inline constexpr std::size_t split_real_rows_min_samples = std::size_t{1} << 17;
 
 namespace detail {
 /** The first factor n1 of a split of `half` = n1 n2 points: n2 is the largest power
@@ -298,17 +310,27 @@ template <class Rows, class Real> struct SplitUnpackRows {
 /** A batched transform of real rows -- forward (`Input` real) or inverse -- along
     the last axis, unnormalised, as `KokkosFFT::Plan` gives it.
 
-    A plan of at most `split_real_rows_max` contiguous rows of n = 2 m samples, m =
-    n1 n2 (`detail::split_factor`), on a build with `split_real_rows_enabled`,
-   transforms them as m-point complex rows (sample pairs as one complex point, the
-   standard half-length real transform) by the four-step method: a batched transform of
-   n1 points per (row, j2), a twiddle by exp(-+2 pi i j2 k1 / m) and transposition, a
-    batched transform of n2 points per (row, k1). Its five kernels and two vendor
-    transforms spread a row over the device; the sums are the same DFT in another
-    association, so they agree with the vendor's to rounding. Its two work buffers of
-    rows x m points and its two root tables are allocated with the plan, so
-    the workspace's ledger counts them in its plans' device growth. Any other plan is
-    Kokkos-FFT's own. */
+    On a build with `split_real_rows_enabled`, a plan of contiguous rows of n = 2 m
+    samples transforms them as m-point complex rows (sample pairs as one complex point,
+    the standard half-length real transform), with a kernel that forms the spectrum
+    from the complex rows' (forward) or the complex rows from the spectrum (inverse):
+    - at most `split_real_rows_max` rows, with m = n1 n2 (`detail::split_factor`), by
+      the four-step method: a batched transform of n1 points per (row, j2), a twiddle
+      by exp(-+2 pi i j2 k1 / m) and transposition, a batched transform of n2 points
+      per (row, k1), so that five kernels and two vendor transforms spread a row over
+      the device. Two work buffers of rows x m points;
+    - more rows, of at least `split_real_rows_min_samples` samples in all, by one
+      batched transform of m points a row: the same kernels with n1 = 1, whose first
+      pass and twiddle are the identity and are skipped. The real
+      rows are read as the complex rows in place (a row of n doubles is m complex
+      points), so the forward transform needs one work buffer of rows x m points for
+      the complex rows' spectra and the inverse none: it forms the complex rows in its
+      output and transforms them there.
+    The sums are the same DFT in another association, so they agree with the vendor's
+    to rounding. The work buffers and the root tables are allocated with the plan, so
+    the workspace's ledger counts them in its plans' device growth. Rows that start
+    off a complex value's alignment, odd n and any other geometry take Kokkos-FFT's own
+    plan, as every plan does on other builds. */
 template <class Execution, class Input, class Output> class RealRowPlan {
   static constexpr bool forward =
       std::is_same_v<typename Input::non_const_value_type, double>;
@@ -328,16 +350,29 @@ template <class Execution, class Input, class Output> class RealRowPlan {
   Rows first_, first_out_, second_, second_out_;
   std::unique_ptr<Pass> first_pass_, second_pass_;
 
+  // n1 of the plan's split: 1 for a large batch's single pass, 0 for Kokkos-FFT's plan.
   static std::size_t split_for(const Real& real, const Spectrum& spectrum,
                                const int axis) {
     const std::size_t samples = real.extent(1);
     if (!split_real_rows_enabled || axis != -1 || real.extent(0) == 0 ||
-        real.extent(0) > split_real_rows_max || samples % 2 != 0 ||
-        spectrum.extent(0) != real.extent(0) || spectrum.extent(1) != samples / 2 + 1 ||
-        real.stride(1) != 1 || spectrum.stride(1) != 1 || real.stride(0) != samples ||
+        samples % 2 != 0 || spectrum.extent(0) != real.extent(0) ||
+        spectrum.extent(1) != samples / 2 + 1 || real.stride(1) != 1 ||
+        spectrum.stride(1) != 1 || real.stride(0) != samples ||
         spectrum.stride(0) != spectrum.extent(1))
       return 0;
-    return detail::split_factor(samples / 2);
+    if (real.extent(0) <= split_real_rows_max)
+      return detail::split_factor(samples / 2);
+    const bool large = real.extent(0) * samples >= split_real_rows_min_samples;
+    return large && aligned(real) ? 1 : 0;
+  }
+
+  static bool aligned(const Real& real) {
+    return reinterpret_cast<std::uintptr_t>(real.data()) % alignof(Complex) == 0;
+  }
+
+  // The real rows read as rows x m complex points, in place.
+  Rows complex_rows(const Real& real) const {
+    return Rows(reinterpret_cast<Complex*>(real.data()), rows_, m_);
   }
 
   template <class Functor>
@@ -370,12 +405,6 @@ public:
     rows_ = real.extent(0);
     m_ = real.extent(1) / 2;
     n2_ = m_ / n1_;
-    first_buffer_ = Buffer("solprop_native.fft.split_rows_first", rows_ * m_);
-    second_buffer_ = Buffer("solprop_native.fft.split_rows_second", rows_ * m_);
-    first_ = Rows(first_buffer_.data(), rows_ * n2_, n1_);
-    first_out_ = Rows(second_buffer_.data(), rows_ * n2_, n1_);
-    second_ = Rows(first_buffer_.data(), rows_ * n1_, n2_);
-    second_out_ = Rows(second_buffer_.data(), rows_ * n1_, n2_);
     const int sign = forward ? -1 : 1;
     const auto copy_roots = [&](Buffer& roots, const char* label, const std::size_t n,
                                 const std::size_t count, const int root_sign) {
@@ -386,9 +415,31 @@ public:
           source(host.data(), count);
       Kokkos::deep_copy(execution, roots, source);
     };
-    copy_roots(inner_roots_, "solprop_native.fft.split_rows_inner_roots", m_, m_, sign);
     copy_roots(outer_roots_, "solprop_native.fft.split_rows_outer_roots", 2 * m_,
                m_ + 1, -1);
+    if (n1_ == 1) {
+      // The forward pass reads the real rows and writes the work buffer; the inverse
+      // transforms its output in place.
+      if constexpr (forward) {
+        second_buffer_ = Buffer("solprop_native.fft.split_rows_second", rows_ * m_);
+        second_out_ = Rows(second_buffer_.data(), rows_, m_);
+        execution.fence();
+        second_pass_ = std::make_unique<Pass>(execution, complex_rows(real),
+                                              second_out_, direction, -1);
+      } else {
+        execution.fence();
+        const Rows rows = complex_rows(real);
+        second_pass_ = std::make_unique<Pass>(execution, rows, rows, direction, -1);
+      }
+      return;
+    }
+    first_buffer_ = Buffer("solprop_native.fft.split_rows_first", rows_ * m_);
+    second_buffer_ = Buffer("solprop_native.fft.split_rows_second", rows_ * m_);
+    first_ = Rows(first_buffer_.data(), rows_ * n2_, n1_);
+    first_out_ = Rows(second_buffer_.data(), rows_ * n2_, n1_);
+    second_ = Rows(first_buffer_.data(), rows_ * n1_, n2_);
+    second_out_ = Rows(second_buffer_.data(), rows_ * n1_, n2_);
+    copy_roots(inner_roots_, "solprop_native.fft.split_rows_inner_roots", m_, m_, sign);
     execution.fence();
     first_pass_ = std::make_unique<Pass>(execution, first_, first_out_, direction, -1);
     second_pass_ =
@@ -407,6 +458,28 @@ public:
         output.extent(0) != rows_ || real != 2 * m_ || bins != m_ + 1)
       throw std::invalid_argument("a split real-row plan's views do not match it");
     const std::size_t points = rows_ * m_;
+    if (n1_ == 1) {
+      if constexpr (forward) {
+        if (!aligned(input))
+          throw std::invalid_argument("a split real-row plan's rows are misaligned");
+        graph::execute(*second_pass_, complex_rows(input), second_out_,
+                       KokkosFFT::Normalization::none);
+        run("solprop_native.fft.split_rows_spectrum", rows_ * (m_ + 1),
+            detail::SplitForwardSpectrum<Rows, Buffer, Output>{
+                second_out_, outer_roots_, output, m_, 1, m_ + 1});
+      } else {
+        if (!aligned(output))
+          throw std::invalid_argument("a split real-row plan's rows are misaligned");
+        // With n1 = 1 the inverse kernel's rows (r m + j, 0) are the output's complex
+        // rows, element for element.
+        const Rows rows = complex_rows(output);
+        run("solprop_native.fft.split_rows_inverse", points,
+            detail::SplitInverseRows<Input, Buffer, Rows>{
+                input, outer_roots_, Rows(rows.data(), points, 1), m_, 1, m_});
+        graph::execute(*second_pass_, rows, rows, KokkosFFT::Normalization::none);
+      }
+      return;
+    }
     if constexpr (forward) {
       run("solprop_native.fft.split_rows_pack", points,
           detail::SplitPackRows<Input, Rows>{input, first_, m_, n1_, n2_});
