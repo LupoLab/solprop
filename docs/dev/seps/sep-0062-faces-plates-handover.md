@@ -971,14 +971,23 @@ the off-axis turning of the eigenpolarisations. The element computes the error f
 plane's own occupied spectrum and reports it: the rms relative field error itself, as the
 spectrally weighted $L^2$ distance between $J_{\rm rad}$ and the exact per-plane-wave $J$
 on each ring, by a quadrature over $M$ equally spaced azimuths, which is exact for
-harmonics up to order $M-1$; and, beside it, the walk-off displacement over the beam's
+harmonics up to order $M-1$ of the integrand; and, beside it, the walk-off displacement over the beam's
 rms radius. By Parseval's theorem the distance is the field error, not a bound. It holds
 all three terms; a bound from the dropped phases and the walk-off alone would miss the
 turning of the eigenpolarisations, which is the whole error of a plate with its optic
 axis along the beam (both phases independent of $\varphi$, no walk-off, but
-eigenpolarisations radial and azimuthal off the axis). The astigmatism is of order 2 in
-$\varphi$ and a linear walk-off of order 1, so $M=8$ suffices; the prototype used 16, at
-a cost of $16\,n_r$ exact solves per bin, that of a Cartesian plane of $16\,n_r$ columns.
+eigenpolarisations radial and azimuthal off the axis). The dropped phases are of low
+order in $\varphi$ (order 2 for the astigmatism, 1 for a linear walk-off), but the
+integrand $|J_{\rm rad}-J|^2$ contains exponentials of them, whose harmonics reach far
+higher orders once the dropped phase is not small: an omitted astigmatic phase
+$2\pi\cos2\varphi$ vanishes at all eight azimuths $2\pi m/8$ while the converged rms
+field error is about 1.25. A fixed $M$ is therefore not enough. The quadrature is
+converged: $M$ starts at 8 and doubles until the estimate changes by less than 10 % of
+itself or of the warning level, whichever is larger; if $M=128$ is reached unconverged,
+the element warns with the last estimate and says so. The same quadrature gives
+$\bar\phi_j$. The prototype used a fixed $M=16$, at a cost of $16\,n_r$ exact solves per
+bin, that of a Cartesian plane of $16\,n_r$ columns; in every case of V22 the dropped
+phase was small; where the converged rule stops for those cases is checked in Phase 3.
 It agreed with a Cartesian reference to better than 10 % in every case of V22. The
 element warns above $10^{-3}$ (Q12, settled). A tilted plate on a radial grid is refused:
 its common displacement alone moves the beam off the axis.
@@ -1022,7 +1031,8 @@ A receiving run needs four things from a plane.
   turned by π about $z$ is a different orientation, and in a walk-off-compensating pair it
   back-converts the harmonic, as #1018 records from a run on SEP 8's branch. The
   receiving run reads no `PlaneGeometry`: its $z$ restarts at 0 whatever the sender's
-  plane position, a displacement held in the plane's origin (§4.7) is not applied, and a
+  plane position, a displacement held in the plane's origin (§4.7) is not applied (except
+  between plane members, below), and a
   plane whose axes `Alignment` has turned enters as if untilted.
 - **The time origin (Q2, settled)**: the plane's `PlaneReference`. The receiving run has
   its own `CrystalFrame`, which must be stated, since a plane member has no branch label;
@@ -1032,6 +1042,19 @@ A receiving run needs four things from a plane.
   member with another reference is re-referenced to the first by the exact factor
   $e^{i(\Delta\phi+\omega\Delta\tau)}$ in the optics convention; inside members combined
   with a plane member are timed from the plane's $t=0$.
+- **Several plane members (decided).** Not applying the origin is safe only for a shift
+  common to the whole launch: a crystal is transversely uniform. Between plane members
+  the origins carry relative displacements: one arm passed through a tilted plate under
+  `displacement="origin"` holds its shift in its origin alone, and dropping it would
+  superpose the two arms as if it had not happened, changing their overlap and the
+  conversion. Plane members are therefore re-referenced to the first member's origin by
+  the exact translation $e^{-i\boldsymbol\kappa\cdot\Delta\mathbf r_\perp}$ in the optics
+  convention, with $\Delta\mathbf r_\perp$ the difference of their origins in the plane's
+  transverse axes, before they are combined; the translated content is checked against
+  the window's edge band as `FreeSpace` checks it. Members whose axes differ, or a radial
+  member with a transverse offset, are refused: a turned frame is not a translation, and
+  a radial plane cannot hold an off-axis beam. Only the offset common to all members is
+  then dropped.
 - **The face**: the plane's medium is the receiving face's outside medium. A
   `FieldPlane`'s medium is isotropic, so a plane already inside the receiving crystal
   cannot exist; the outside medium is taken from the plane, and the port's face supplies
@@ -1267,6 +1290,8 @@ Each with an error that names it:
   `TransmissionMask`;
 - a face applied to a plane not in its outside medium;
 - a plane on another transverse basis or temporal lattice than the receiving port's;
+- plane members with different axes, a radial plane member offset from the others, or a
+  member whose translation to the first member's origin leaves the window (§4.8);
 - `exit` missing on a crystal file, and `exit` on any other file;
 - a lossy outside medium, or one that varies along $z$;
 - occupied bins of a plate's plane, above its content floor, outside the plate medium's
@@ -1512,7 +1537,7 @@ None.
 | V16 | `PlanarInterface` at normal incidence | The existing tests and outputs unchanged | Rounding |
 | V17 | Backend parity | A launch through a face and a run from a sampled plane on `numpy_ref` and native | The crystal route's parity budget |
 | V18 | Reflectionless exit near grazing | The reported grazing share for a beam with content near the critical angle; the refusal above the budget | Exact |
-| V19 | Line planes in `transport` | Each admitted element on a line plane against the same element on a Cartesian plane uniform in $y$; the line's cylindrical `ThinLens` against an $x$-only phase screen on the Cartesian plane (§5.5); `Alignment` with an $x$ tilt and an $(x,y)$ displacement; `Mirror` with its s axis along $x$ and along $y$; the 1-D Fresnel output against the exact angular output on the same nodes | Rounding; the Cartesian window in $y$. Measured in the prototype for every admitted element: below $6\times10^{-16}$ of the peak in the field and $7\times10^{-16}$ in the energy per metre of $y$ |
+| V19 | Line planes in `transport` | Each admitted element on a line plane against the same element on a Cartesian plane uniform in $y$; the line's cylindrical `ThinLens` against an $x$-only phase screen on the Cartesian plane (§5.5); `Alignment` with an $x$ tilt and an $(x,y)$ displacement; `Mirror` with its s axis along $x$ and along $y$; the 1-D Fresnel output against the 2-D Fresnel output on a Cartesian plane uniform in $y$, and, separately, against the exact angular output on the same nodes | Rounding and the Cartesian window in $y$, for every comparison of line against Cartesian. The Fresnel output against the angular one is a model comparison, not a rounding one: the paraxial kernel's axial wavenumber $k-\kappa_x^2/2k$ leaves a phase error of $L\kappa_x^4/(8k^3)$ at leading order (about $8\times10^{-4}$ rad at 800 nm in air, 0.03 rad and 1 mm), and the tolerance is that phase over the occupied spectrum, the bound the element already reports. Measured in the prototype for every admitted element: below $6\times10^{-16}$ of the peak in the field and $7\times10^{-16}$ in the energy per metre of $y$; the Fresnel output against the angular one at $L=0.3$ m, $7.9\times10^{-8}$ of the peak against a reported paraxial phase bound of $1.2\times10^{-3}$ rad |
 | V20 | Refusals | Each refusal of §5.6, in the phase that introduces it | Fires; does not fire inside the limit |
 | V21 | The tilted beam on the face (Q10) | A Gaussian at an external angle built in its own frame (§6.4, option A) and by the paraxial tilt screen (option B), each against an exact angular spectrum of the tilted beam computed independently in the test, at the use-case angles (a few degrees) and at Brewster's angle; the energy and centroid of each; positive $\theta_x$ puts the content at stored $k_x^{(s)}<0$ (conventions §2) | Rounding for option A; for option B the measured error. Measured in the prototype for a 10 µm waist: option A within $4\times10^{-13}$; option B $1.5\times10^{-4}$ at 1°, $4.4\times10^{-4}$ at 3°, $1.5\times10^{-3}$ at 10°, $4.9\times10^{-3}$ at 30° and $1.4\times10^{-2}$ at 58.9°, a third of that at 30 µm |
 | V22 | A plate on a radial grid | The azimuthal approximation of §4.7 against the exact plate on a Cartesian grid, for a waveplate cut at $\psi=0$ and 45° and an oblique-axis plate; the reported error against the measured field error; the warning | Rounding of the Cartesian reference; the computed error against the measured one within 10 % relative and $2\times10^{-7}$ absolute, the reference's floor. Measured in the prototype in six cases, from $1.7\times10^{-6}$ (MgF₂, 3 mm) to $2.1\times10^{-2}$ (calcite, 0.2 mm, axis at 45°); the warning fires for the two oblique-axis cuts alone |
@@ -1946,3 +1971,12 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
   re-run. The expected change to its samples is the omitted transverse phase $e^{ik_z^ad}$, about
   $10^{-4}$ rad there, and the plate's removed delay grows by $d/c$; the relative
   pump–signal shift is unchanged.
+- 2026-12-21: Review of the revision. Plane members combined in one launch are
+  re-referenced to the first member's origin by an exact translation, and refused when
+  their axes differ or the translation leaves the window: dropping each member's origin
+  lost a displacement held in one arm's origin alone (§4.8, §5.6). The radial
+  approximation's azimuthal quadrature is converged in $M$ rather than fixed at 8: the
+  error's integrand holds exponentials of the dropped phases, whose harmonics exceed the
+  phases' own order (§4.7). V19's comparison of the 1-D Fresnel output with the exact
+  angular output takes the paraxial phase bound as its tolerance, and the line's Fresnel
+  output is compared at rounding with the Cartesian one.
