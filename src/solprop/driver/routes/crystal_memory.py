@@ -36,7 +36,6 @@ if TYPE_CHECKING:
 
 __all__: list[str] = []
 
-
 def _bytes_text(size: int) -> str:
     """Return a size in bytes in binary units, as the run summary prints memory."""
     # The summary imports the crystal route, which imports this module, so its
@@ -81,7 +80,9 @@ def _construction_memory(
 
     Its backend and integrator, whether that backend runs on an accelerator in
     this installation, from the build's facts (never from a free-memory figure),
-    and the node chunk its pass will take (:func:`_node_chunk`).
+    and the node chunk its pass will take (:func:`_node_chunk`); native on a host
+    build holds node buffers for the nodes its pass takes on this machine
+    (:func:`_native_host_nodes`), its other node rows at the chunk.
 
     - ``output_planes``: the planes of field the output holds at one time, which the
       start of a run counts (``_check_output_memory``); none by default, the
@@ -91,6 +92,7 @@ def _construction_memory(
     kind: Literal["field", "envelope"] = (
         "envelope" if isinstance(grid, EnvelopeGrid) else "field"
     )
+    chunk = _node_chunk(space, grid, settings, kind)
     return construction_memory(
         n_columns=space.n_columns,
         n_omega=grid.n_omega,
@@ -100,10 +102,36 @@ def _construction_memory(
         n_t=grid.n_t,
         n_to=grid.n_to,
         propagators=_native_flows(settings, device=device),
-        node_chunk=_node_chunk(space, grid, settings, kind),
+        node_chunk=chunk,
         kind=kind,
         output_planes=output_planes,
+        block_nodes=_native_host_nodes(space.n_columns, grid, chunk)
+        if settings.backend == "native" and not device
+        else None,
     )
+
+
+def _native_host_nodes(n_columns: int, grid: TimeGrid, chunk: int) -> int:
+    """Return the nodes native's host pass holds node buffers for, at most `chunk`.
+
+    Native's own decision (``solprop_native``'s ``crystal_host_nodes``), the one its
+    lowering gives the problem and its pass takes as given: every thread's node block
+    where the pass takes per-thread blocks in this process, otherwise the chunk. It
+    reads the extents, this process's kernel width and this core's cache, never a
+    workspace's execution record, so it is what the backend built in this process
+    holds; a scan worker constructs its own simulation, and is checked at its own
+    width. The chunk, the most the pass can hold, where the native package does not
+    load or is a build without the decision (a stale extension), so that the check
+    never counts fewer nodes than the pass holds.
+    """
+    try:
+        from solprop_native._device import (  # noqa: PLC0415  # pyright: ignore[reportMissingImports]
+            crystal_host_nodes,
+        )
+
+        return int(crystal_host_nodes(n_columns, grid.n_to, chunk))
+    except (ImportError, AttributeError):
+        return chunk
 
 
 def _node_chunk(
@@ -449,15 +477,17 @@ def _refuse_bound(
     march = f" and the rest by {held_by}"
     backend = f"backend={settings.backend!r}"
     if not settings.backend_named:
-        # Left at "auto": named as given, and the reference's bound, which its march
-        # keeps lower, beside the remedy.
+        # Left at "auto": named as given, and the reference beside the remedy where
+        # its bound fits under the limit (its march is lower, its pass's node buffers
+        # can be higher).
         backend = f"backend='auto', which resolves to {settings.backend},"
         reference = dataclasses.replace(settings, backend="numpy_ref")
         held = _held_memory(space, grid, reference)
-        remedy += (
-            f"; or give SimulationSettings(backend='numpy_ref'), whose bound is "
-            f"{_bytes_text(held)} ({held} B)"
-        )
+        if held <= limit:
+            remedy += (
+                f"; or give SimulationSettings(backend='numpy_ref'), whose bound is "
+                f"{_bytes_text(held)} ({held} B)"
+            )
     subject = "the crystal run"
     if assigned:
         subject = (

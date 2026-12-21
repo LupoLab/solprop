@@ -1243,7 +1243,7 @@ void GeneralWorkspace::allocate_parts() {
 // prefactor, the one row over frequency every column shares (the lowering refuses one
 // that is not).
 void GeneralWorkspace::allocate_crystal() {
-  crystal_ = std::make_unique<CrystalSource>(problem_);
+  crystal_ = std::make_unique<CrystalSource>(problem_, crystal_host_pass());
   crystal_phi_ = ComplexView2("solprop_native.crystal.operator", problem_.n_columns(),
                               problem_.dims.n_omega);
   crystal_prefactor_ =

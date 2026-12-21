@@ -2059,7 +2059,9 @@ modal stage.
   dead bins between live ones stay in the run, which keeps one transverse plan pair and
   contiguous traversals at no more than the full pass's cost. The readers of a whole
   volume still get every plane: `mask_sums` crops and forward-transforms every bin (a
-  forward transverse plan over every plane exists only when some plane is dead), and
+  forward transverse plan over every plane exists only when some plane is dead, and is
+  planned at estimate, unseeded: it runs once a sample of the mask's sums or an
+  off-mask split, and measuring it cost about as much as the live pair), and
   `apply_split` writes back and transforms every bin unless its caller passes
   `off_mask = false`, which the step does unless the absorbed-energy account is held
   (the account's off-mask energy reads the volumes at every bin); its pack and temporal
@@ -2093,6 +2095,58 @@ modal stage.
   `parallel_reduce`, so its partial sums (and the stiffness indicator) depend on the
   thread count and the tile order, within SEP 25's rounding allowance for reordered
   reductions. The Runge–Kutta stages do no reduction and are independent of it.
+- *Node blocks (host).* On a CPU build the node pass, the in-stage absorbers' timed
+  term and the mask's sums run in per-thread blocks of `B` nodes instead of chunks:
+  each thread takes the next block from a shared counter (dynamic scheduling) and runs
+  its pack (with the zeros of the dead coarse bins and the fine gaps), inverse
+  transform, contraction (or the absorber's product, or the mask's fine sums after the
+  forward transform), forward transform and crop on its own rows, with no barrier
+  between the stages. The transforms are one single-thread FFTW plan pair (seeded as a
+  one-thread row transform: measured under the default policy), executed on each
+  thread's rows with FFTW's new-array functions, every thread's rows padded to 64 bytes
+  so that they share the plan's alignment (checked with `fftw_alignment_of`). The pair is
+  over a full block's `3 B` rows and is the only one: a short last block and the
+  absorbers' term (two rows a node, in blocks of `floor(3 B / 2)` nodes) run it too,
+  transforming at most one block's spare rows, which hold earlier finite values and
+  are never read. Measuring a pair costs the transform length's planning whatever the
+  rows, so each further pair would cost about as much again at construction. `B` (`crystal_node_blocks`) is the most nodes whose rows,
+  `3 B (16 (n_to / 2 + 1) + 8 n_to)` bytes, fill half of one core's L2
+  (`core_l2_bytes`: sysfs on Linux, glibc's `sysconf` where sysfs does not answer,
+  `hw.perflevel0` on macOS, `GetLogicalProcessorInformation` on Windows, 512 KiB where
+  none answers), at least 4 and at most `ceil(nodes / threads)`; `floor(nodes /
+  threads)` where the ceiling leaves fewer blocks than threads; and `floor(chunk /
+  threads)` where every thread's block would exceed the node chunk, which bounds the
+  nodes held at once, planned or given. The threads are the process's kernel width
+  (`thread_policy().kernels`), not a workspace's: the blocks are decided once, from
+  the extents, that width and the cache (`crystal_host_blocks`), never from a CPU
+  execution record. solprop_native's lowering gives them to the problem
+  (`Problem::Crystal::host_block`, `host_buffers`; both 0 for the chunked pass), the
+  backend decides them before its first lowering and carries them through a stage-2
+  rebuild, and the source takes them as given, running them on its response
+  instance at the pass's samples: a narrower instance than the buffers leaves the
+  counter to spread the blocks over fewer threads, a wider one idles. A record given
+  to a backend, refined in stage 2 or refreshed between the check and the build
+  moves the pass's speed only. The host takes the blocks where
+  there are at least as many blocks as threads and they fit in the chunk, and the
+  chunked pass otherwise: with fewer nodes than threads (a plane wave's one node),
+  where blocks would idle threads the chunked pass's threaded transforms use, and
+  with a chunk smaller than the threads. The pass holds `min(threads, blocks)`
+  blocks' rows, in place of the chunk's, and the ledger's `crystal_node_buffers`
+  counts them. The driver's memory check counts native's host node buffers at the
+  nodes the pass will hold, from the same decision (`crystal_host_nodes`), unpadded
+  (the ledger adds under 64 B a buffer, 16 B a block of mask sums and the counter),
+  and at the chunk where the native package does not load. A scan worker builds its
+  own simulation, so its check and its lowering both read the worker's width.
+  The mask's sums are kept a block
+  each and added in block order, so they do not depend on which thread ran which
+  block. The pack and crop of both forms (and of the absorbers' term
+  and the split) walk the nodes innermost, one contiguous run of the plane-major scratch
+  a (component, bin), where tiles that step a transverse plane a row alias into the
+  same cache sets on power-of-two planes. The chunked pass's tasks are sized by the
+  elements they touch: a run of at most 256 nodes over enough consecutive bins to
+  touch at least 4096 elements, so that at one node (a plane wave) a task is a
+  bin-contiguous run and a short run does not leave each task too little work. The split step keeps its chunked rows (run
+  once a step, on the coarse grid). A device build keeps the chunked, tiled pass.
 - The first-same-as-last stage is recycled, so a step evaluates the pass six times;
   under the split-step scheme it is not, and a step evaluates the pass seven times.
 - *The in-stage absorbers* (the node collar under both schemes; the temporal absorber

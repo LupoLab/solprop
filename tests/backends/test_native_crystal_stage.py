@@ -39,6 +39,7 @@ bypassed.
 import dataclasses
 import math
 import re
+from collections.abc import Mapping
 from types import SimpleNamespace
 from typing import Any
 
@@ -48,6 +49,7 @@ import pytest
 import parity_ladder
 from backends import crystal_cases, crystal_rows, crystal_statistics_rows
 from backends.crystal_cases import GRID, LENGTH, make_crystal_problem
+from backends.native_host_pass import host_pass
 from bounds import ladder_bound
 from builders import load_reference
 from parity_ladder import Built, Row
@@ -192,6 +194,48 @@ def _native_trial(built: Built, launch: np.ndarray, dz: float) -> _Trial:
         return _Trial(norm, advanced, stages, advanced)
     finally:
         native.close()
+
+
+@pytest.mark.medium
+@pytest.mark.parametrize("mode", ["fused", "chunked"])
+def test_a_multi_node_row_is_the_reference_s_in_node_blocks_and_in_chunks(
+    mode: str, monkeypatch
+):
+    """Every rung of the 108-node plane's χ⁽²⁾ and Kerr row within its bound on
+    native with the host's pass forced: per-thread node blocks of 5 nodes on three
+    threads (21 full blocks and a short one of 3), and the chunked pass at the row's
+    chunk of 7. The rows' own chunk takes the chunked pass on most machines, so
+    this row holds node blocks to the reference whatever the machine's rule picks.
+
+    Medium: the parity ladder on the 108-node plane (seconds)."""
+    (row,) = (
+        row
+        for row in crystal_rows.base_rows()
+        if row.id == "crystal cartesian 9x12 chi2+kerr n_to/n_t 2"
+    )
+    seen: list[dict[str, int]] = []
+    original = NativeBackend.__init__
+
+    def recording(self, *arguments, **keywords):
+        original(self, *arguments, **keywords)
+        seen.append(self._diagnostics()["crystal_node_blocks"])
+
+    monkeypatch.setattr(NativeBackend, "__init__", recording)
+    fused = mode == "fused"
+    forced = dataclasses.replace(
+        row,
+        context=lambda: host_pass(
+            "fused" if fused else "chunked",
+            block=5 if fused else 0,
+            threads=3 if fused else 0,
+        ),
+    )
+    parity_ladder.check(NativeBackend, forced)
+    assert seen
+    for blocks in seen:
+        assert bool(blocks["fused"]) is fused
+        if fused:
+            assert (blocks["block"], blocks["buffers"]) == (5, 3)
 
 
 @pytest.mark.parametrize("row", ROWS)
@@ -484,7 +528,11 @@ def _row(row_id: str) -> Row:
 
 
 def native_crystal_rows(
-    built: Built, chunk: int, *, device: bool = False
+    built: Built,
+    chunk: int,
+    *,
+    device: bool = False,
+    blocks: Mapping[str, int] | None = None,
 ) -> dict[str, int]:
     """The crystal route's rows of native's ledger, bytes, from the problem's extents.
 
@@ -501,7 +549,11 @@ def native_crystal_rows(
     and ``absorber.coarse`` (``n_t``) beside a temporal absorber under either scheme;
     a device build holds its own split factor (``n_t``) as well. There is no
     projection row (the reference holds 32 B a sample in ``crystal_projection``): the
-    projection is formed in the stage's finish.
+    projection is formed in the stage's finish. Under the host's node blocks
+    (`blocks`, the backend's ``crystal_node_blocks`` diagnostic with ``fused`` set)
+    the node pass's rows are each thread's block's instead, ``3 block`` of each,
+    padded to 64 B a thread, with the mask's two sums a block and an 8-byte block
+    counter.
 
     The problem's host copies (``host_problem_arrays``) are the grid's (the crop as
     8-byte indices, the two byte masks, the frequency window and the frequencies,
@@ -545,9 +597,16 @@ def native_crystal_rows(
         + 8 * n_omega
         + 16 * n_modes
     )
+    node_rows = 3 * chunk * ((n_to // 2 + 1) * 16 + n_to * 8)
+    if blocks is not None and blocks.get("fused"):
+        block = blocks["block"]
+        spectrum = -(-3 * block * (n_to // 2 + 1) // 4) * 4
+        time = -(-3 * block * n_to // 8) * 8
+        count = -(-n_modes // block)
+        node_rows = blocks["buffers"] * (16 * spectrum + 8 * time) + 16 * count + 8
     return {
         "crystal_scratch": 3 * stride * 16,
-        "crystal_node_buffers": 3 * chunk * ((n_to // 2 + 1) * 16 + n_to * 8),
+        "crystal_node_buffers": node_rows,
         "crystal_tables": tables,
         "crystal_absorber": 2 * stride * 16 if collar or in_stage or split else 0,
         "crystal_split_rows": (
@@ -608,6 +667,7 @@ def test_the_ledger_holds_the_absorber_s_allocations(row_id: str):
     try:
         ledger = native.memory_ledger()
         chunk = native.metadata()["node_chunk"]
+        blocks = native._diagnostics()["crystal_node_blocks"]  # pyright: ignore[reportPrivateUsage]
     finally:
         native.close()
     assert isinstance(chunk, int)
@@ -627,7 +687,7 @@ def test_the_ledger_holds_the_absorber_s_allocations(row_id: str):
     tableau = built.run_request.stepper.tableau
     assert tableau.matrix.size == tableau.n_stages**2
     assert tableau.error_weights is not None
-    expected = native_crystal_rows(built, chunk)
+    expected = native_crystal_rows(built, chunk, blocks=blocks)
     assert {name: ledger[name] for name in expected} == expected
 
 

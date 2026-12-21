@@ -34,6 +34,14 @@
 
 namespace {
 
+// The node blocks are the host's: a device build runs the chunked pass and reports
+// none, so their tests are skipped there.
+#if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
+#define SKIP_ON_DEVICE() GTEST_SKIP() << "a device build runs the chunked pass"
+#else
+#define SKIP_ON_DEVICE() static_cast<void>(0)
+#endif
+
 namespace native = solprop_native;
 using native::Complex;
 using native::test::gamma;
@@ -305,7 +313,9 @@ TEST(CrystalMask, TheNodeWeightAndTheColumnWeightDifferByTheColumnCount) {
         return (column + bin) % 3 != 0;
       });
   const auto sums = sums_of(problem, lab, some, kColumnWeight);
-  native::CrystalSource source(problem);
+  // The chunked pass, whose stages this drives one by one.
+  native::CrystalSource source(problem,
+                               {.mode = native::CrystalHostPass::Mode::chunked});
   source.plan();
   source.synthesise(upload_lab(problem, lab));
   source.transverse(KokkosFFT::Direction::backward);
@@ -583,6 +593,94 @@ TEST(CrystalMask, DeadPlanesChangeNoSum) {
   for (std::size_t index = 0; index < 4; ++index) {
     EXPECT_GT(theirs[index], 0.0) << "sum " << index;
     EXPECT_NEAR(ours[index], theirs[index], bound) << "sum " << index;
+  }
+}
+
+// The mask's sums in the host's node blocks against the chunked pass's: a short last
+// block (108 nodes in blocks of 5 on three threads), more threads than nodes, and the
+// dead planes of DeadPlanesChangeNoSum. The fine sums come from each thread's blocks,
+// added slot by slot; the on and off sums read every bin the blocks cropped. Bound,
+// fixed before the run: ATailChunkIsTheOneChunkSums', two passes whose temporal
+// transforms may round otherwise, and both reductions.
+TEST(CrystalMask, TheSumsInNodeBlocksAreTheChunkedSums) {
+  SKIP_ON_DEVICE();
+  const auto fused = native::CrystalHostPass::Mode::fused;
+  struct Case {
+    const char* name;
+    Shape shape;
+    native::CrystalHostPass pass;
+    bool dead;
+  };
+  const std::array cases{
+      Case{.name = "tail block",
+           .shape = {.n_x = 9, .n_y = 12, .n_t = 16, .n_to = 32, .chunk = 7},
+           .pass = {.mode = fused, .block = 5, .threads = 3},
+           .dead = false},
+      Case{.name = "threads > nodes",
+           .shape = {.n_x = 3, .n_y = 2, .n_t = 16, .n_to = 32, .chunk = 6},
+           .pass = {.mode = fused, .threads = 16},
+           .dead = false},
+      Case{.name = "dead planes",
+           .shape = {.n_x = 3, .n_y = 4, .n_t = 16, .n_to = 32, .chunk = 5},
+           .pass = {.mode = fused, .block = 4, .threads = 2},
+           .dead = true},
+  };
+  const auto kept = [](const std::size_t column, const std::size_t bin) {
+    return bin == 2 || bin == 5 || (bin == 3 && column % 2 == 0);
+  };
+  for (const auto& [name, shape, pass, dead] : cases) {
+    SCOPED_TRACE(name);
+    auto problem = mask_problem(shape, false);
+    const auto nodes = problem.dims.n_modes;
+    const auto n_omega = problem.dims.n_omega;
+    if (dead) {
+      problem.crystal.admitted.assign(nodes * n_omega, 0U);
+      for (std::size_t column = 0; column < nodes; ++column)
+        for (std::size_t bin = 0; bin < n_omega; ++bin) {
+          if (kept(column, bin)) {
+            problem.crystal.admitted[column * n_omega + bin] = 1U;
+            continue;
+          }
+          for (std::size_t row = 0; row < kComponents * 2; ++row)
+            problem.crystal
+                .field_map[(column * kComponents * 2 + row) * n_omega + bin] = 0.0;
+        }
+    }
+    const auto lab = lab_fill(problem, 29);
+    const auto admitted =
+        dead
+            ? upload_mask(problem, kept)
+            : upload_mask(problem, [](const std::size_t column, const std::size_t bin) {
+                return (column * 7 + bin) % 4 != 0;
+              });
+    const auto sums = [&](const native::CrystalHostPass& host) {
+      native::CrystalSource source(problem, host);
+      source.plan();
+      EXPECT_EQ(source.node_blocks().fused,
+                host.mode == native::CrystalHostPass::Mode::fused);
+      source.synthesise(upload_lab(problem, lab));
+      return source.mask_sums(admitted, upload_weights(problem, 0.5));
+    };
+    const auto theirs = sums({.mode = native::CrystalHostPass::Mode::chunked});
+    const auto ours = sums(pass);
+    const double total = theirs[0] + theirs[1] + theirs[2] + theirs[3];
+    const double bound = sum_bound(
+        2.0 * pass_error(shape.n_to, ceil_log2(shape.n_x) + ceil_log2(shape.n_y)),
+        total, kComponents * nodes * (shape.n_to / 2 + 1));
+    for (std::size_t index = 0; index < 4; ++index) {
+      EXPECT_GT(theirs[index], 0.0) << "sum " << index;
+      EXPECT_NEAR(ours[index], theirs[index], bound) << "sum " << index;
+    }
+    // Each block's sums are added in block order, so the same blocks on another
+    // width, and the same source again, give the same bits.
+    auto narrow = pass;
+    narrow.block = pass.block != 0 ? pass.block : 1;
+    auto wide = narrow;
+    narrow.threads = 1;
+    wide.threads = 4;
+    const auto once = sums(narrow);
+    EXPECT_EQ(sums(wide), once);
+    EXPECT_EQ(sums(narrow), once);
   }
 }
 

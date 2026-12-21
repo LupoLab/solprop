@@ -97,6 +97,7 @@ public:
     out["gemm_shape_policy"] = state.gemm_shape_policy();
     out["response_team_size"] = state.response_team_size();
     out["dispersive_path"] = state.dispersive_path();
+    out["crystal_node_blocks"] = state.crystal_node_blocks();
     const auto crossed = state.crossed_bytes();
     out["crossed_bytes"] = nb::make_tuple(crossed.to_host, crossed.from_host);
     out["table_evaluations"] = workspace_->z_slots().evaluations;

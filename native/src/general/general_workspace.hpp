@@ -233,6 +233,9 @@ public:
   void stage_to_host(std::size_t stage, std::span<Complex> destination) const;
   std::vector<Complex> projected_to_host(bool coarse);
   std::map<std::string, bool> dispersive_path() const;
+  // The crystal pass's host node blocks (`CrystalSource::node_blocks`): `fused` (0 or
+  // 1), `block` and `buffers`; empty off the crystal route.
+  std::map<std::string, std::size_t> crystal_node_blocks() const;
   std::map<std::string, std::size_t> memory_ledger() const;
   void bind_host_source(std::shared_ptr<HostSource> source);
   [[nodiscard]] HostSource* host_source() const noexcept { return host_source_.get(); }

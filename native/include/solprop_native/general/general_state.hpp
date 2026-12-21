@@ -652,6 +652,9 @@ public:
   [[nodiscard]] std::vector<Complex> projected_to_host(bool coarse);
   /** How SEP 6's dispersive response runs: empty without it. */
   [[nodiscard]] std::map<std::string, bool> dispersive_path() const;
+  /** The crystal pass's host node blocks (`CrystalSource::node_blocks`): `fused` (0
+      or 1), `block` and `buffers`; empty off the crystal route. */
+  [[nodiscard]] std::map<std::string, std::size_t> crystal_node_blocks() const;
   [[nodiscard]] std::map<std::string, std::size_t> memory_ledger() const;
   [[nodiscard]] CpuSizing execution_sizing() const;
   /** The CPU execution record the workspace's pools choose widths by. */
