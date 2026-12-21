@@ -1395,6 +1395,30 @@ host module, so every phase covers both.
   - *The lattice.* The time grid has 1024 samples, as SEP 20's had. The size
     rule of this release would take 768 for the same request, so the grid is
     built with the power-of-two rule.
+  - *Deviation: section 7.4's helium check cannot be run as written.* Section 5
+    refuses a continued source whose window does not lie inside the plateau of
+    the lattice's temporal collar. L6's lattice is a 60 fs request, so its
+    plateau is 60 fs: the 60 fs window lies in it exactly and runs, and the
+    100 fs window with the term is refused at translation. Section 7.4 asks for
+    both on that lattice. The refusal was met when the run was submitted; the
+    build check before submission had covered only two of the ten cases. What
+    follows was fixed on 21 December 2026 before any helium number was read
+    (only the runs' completion and wall times had been).
+    - *On L6's lattice* the two runs under the hold, the 60 fs run with the term
+      and its tolerance pair are kept and reported: the hold's sensitivity beside
+      SEP 26's figures, and the term against the hold at 60 fs. No criterion is
+      evaluated there.
+    - *The criterion is evaluated on a wider lattice:* the same case with a
+      100 fs request (2048 samples at the same spacing, the period doubled), on
+      which the 100 fs window lies in the plateau. The launch is the same plane
+      of the rate parent computed on that lattice with this release. The runs
+      are the same five for each model. In each band the sensitivity with the
+      term (60 fs against 100 fs) must not be above its value under the hold on
+      the same lattice by more than that lattice's noise floor. SEP 26's figures
+      are not the reference there: they belong to L6's lattice.
+    - *The single-active-electron runs* are made on the wider lattice only.
+    - Whether the wider lattice stands in for section 7.4's helium and
+      single-active-electron checks is the maintainer's decision.
 - **Not yet done:** every result. The benchmark of section 7.5, each model's
   default and the manual follow the results.
 
