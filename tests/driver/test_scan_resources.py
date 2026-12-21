@@ -64,7 +64,7 @@ def test_linux_memory_limits_ignore_unlimited_or_zero_cgroups(
     tmp_path, monkeypatch, value
 ):
     _linux(monkeypatch, _cgroup_tree(tmp_path, "0::/", {".": value}))
-    assert pool._memory_limit() == 2**32
+    assert pool.memory_limit() == 2**32
 
 
 def test_the_memory_limit_is_the_process_group_not_the_root(tmp_path, monkeypatch):
@@ -76,13 +76,13 @@ def test_the_memory_limit_is_the_process_group_not_the_root(tmp_path, monkeypatc
         {".": "max", "user.slice/job.scope": str(2**30)},
     )
     _linux(monkeypatch, root)
-    assert pool._memory_limit() == 2**30
+    assert pool.memory_limit() == 2**30
 
 
 def test_a_slurm_memory_limit_below_the_group_still_binds(tmp_path, monkeypatch):
     _linux(monkeypatch, _cgroup_tree(tmp_path, "0::/job", {"job": str(2**31)}))
     monkeypatch.setenv("SLURM_MEM_PER_NODE", "1024")
-    assert pool._memory_limit() == 2**30
+    assert pool.memory_limit() == 2**30
 
 
 @pytest.mark.parametrize("readable", [True, False])
@@ -99,7 +99,7 @@ def test_an_unreadable_memory_limit_is_an_executor_error_naming_it(
     _linux(monkeypatch, root)
     # Any separator: Windows quotes the path with doubled backslashes.
     with pytest.raises(ExecutorError, match=r"job\W+memory\.max"):
-        pool._memory_limit()
+        pool.memory_limit()
 
 
 @pytest.mark.parametrize(
@@ -318,7 +318,7 @@ def test_memory_probe_uses_smallest_explicit_and_physical_limit(monkeypatch):
         },
     )
     monkeypatch.setattr(pool, "_stop", lambda *args: None)
-    monkeypatch.setattr(pool, "_memory_limit", lambda: 1000)
+    monkeypatch.setattr(pool, "memory_limit", lambda: 1000)
     monkeypatch.setattr(pool, "peak_rss", lambda: 100)
     policy = pool.Pool(memory_limit=2000, pin=False)
     assert policy._admit(abs, 1) == ((1, 2, 3, 4), 2)
@@ -343,7 +343,7 @@ def test_darwin_memory_query_spawns_no_process(monkeypatch):
     )
     monkeypatch.delenv("SLURM_MEM_PER_NODE", raising=False)
     monkeypatch.delenv("SLURM_MEM_PER_CPU", raising=False)
-    assert pool._memory_limit() == 8192
+    assert pool.memory_limit() == 8192
 
 
 class EchoWork:
@@ -425,7 +425,7 @@ def test_windows_reads_peak_working_set_and_physical_memory(monkeypatch):
     monkeypatch.delenv("SLURM_MEM_PER_NODE", raising=False)
     monkeypatch.delenv("SLURM_MEM_PER_CPU", raising=False)
     assert pool.peak_rss() == 3 * 2**20
-    assert pool._memory_limit() == 16 * 2**30
+    assert pool.memory_limit() == 16 * 2**30
 
 
 def test_windows_memory_queries_report_a_refusal(monkeypatch):
@@ -433,7 +433,7 @@ def test_windows_memory_queries_report_a_refusal(monkeypatch):
     with pytest.raises(ExecutorError, match="process memory query"):
         pool.peak_rss()
     with pytest.raises(ExecutorError, match="physical memory query"):
-        pool._memory_limit()
+        pool.memory_limit()
 
 
 def test_windows_pipe_type_accepts_both_connection_classes(monkeypatch):

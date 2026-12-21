@@ -4,8 +4,8 @@
 
 // `Problem::validate` (problem.hpp): the presence of the CPU execution record and the
 // shapes the field tables cannot check within one group -- the fixed terms', the Raman
-// response's, the plasma rates' and the envelope rules' arrays against their counts --
-// and `compact_problem`.
+// response's, the plasma rates', the envelope rules' and the crystal route's arrays
+// against their counts -- and `compact_problem`.
 
 #include "solprop_native/problem/problem.hpp"
 
@@ -63,6 +63,39 @@ void Problem::validate() const {
   require(plasma.rate_coefficients.size() == 4 * plasma.rate_intervals &&
               shaped(plasma.shapes, "rate_coefficients", {4, plasma.rate_intervals}),
           "rate_coefficients must have shape (4, n_intervals)");
+  // solprop SEP 8's crystal route: each array as its counts lay it out, so that a
+  // field map with its component and branch axes swapped, or a transposed tensor, is
+  // refused although its size is right. The sizes are require_crystal's.
+  if (crystal.enabled) {
+    const auto modes = dims.n_modes;
+    const auto bins = dims.n_omega;
+    for (const auto& [field, layout, message] :
+         {std::tuple{"field_map", std::vector<std::size_t>{modes, 3, 2, bins},
+                     "crystal field_map must have shape (n_modes, 3, 2, n_omega)"},
+          std::tuple{"phi", std::vector<std::size_t>{modes, 2, bins},
+                     "crystal phi must have shape (n_modes, 2, n_omega)"},
+          std::tuple{"prefactor", std::vector<std::size_t>{bins},
+                     "crystal prefactor must have shape (n_omega,)"},
+          std::tuple{"admitted", std::vector<std::size_t>{modes, bins},
+                     "crystal admitted must have shape (n_modes, n_omega)"},
+          std::tuple{"d_lab", std::vector<std::size_t>{3, 6},
+                     "crystal d_lab must have shape (3, 6), columns xx, yy, zz, yz, "
+                     "xz, xy"},
+          std::tuple{"column_weight", std::vector<std::size_t>{modes},
+                     "crystal column_weight must have shape (n_modes,)"},
+          std::tuple{"node_rate", std::vector<std::size_t>{dims.n_nodes},
+                     "crystal node_rate must have shape (n_nodes,)"},
+          // The statistics' tables: `q` per column, (q_x, q_y) with x fastest.
+          std::tuple{"q", std::vector<std::size_t>{modes, 2},
+                     "crystal q must have shape (n_modes, 2), (q_x, q_y) per column"},
+          std::tuple{"product_box", std::vector<std::size_t>{modes},
+                     "crystal product_box must have shape (n_modes,)"},
+          std::tuple{"spectral_rate", std::vector<std::size_t>{bins},
+                     "crystal spectral_rate must have shape (n_omega,)"},
+          std::tuple{"transverse_rate", std::vector<std::size_t>{modes},
+                     "crystal transverse_rate must have shape (n_modes,)"}})
+      require(shaped(crystal.shapes, field, layout), message);
+  }
   if (plasma.envelope) {
     constexpr std::size_t rule = std::size_t{4} * 512;
     const std::vector<std::size_t> layout{plasma.n_channels, 4, 512};
@@ -80,7 +113,7 @@ void Problem::validate() const {
 bool compact_problem(const Problem& problem) noexcept {
   return problem.n_columns() == 1 && problem.dims.n_nodes == 1 &&
          problem.dims.n_pol_transform == 1 && !problem.general.enabled &&
-         !problem.flow.enabled && !problem.separable_geometry() &&
+         !problem.flow.enabled && !problem.has_transverse_grid() &&
          problem.dims.n_to < problem.cpu_execution.compact_max_fine_samples;
 }
 

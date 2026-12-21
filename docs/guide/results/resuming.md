@@ -114,6 +114,63 @@ under another gate or window, or from a held source to a
 [continued](../media/tdse.md#continuing-the-freed-electron-current) one
 ([the edge-free gated source](../media/tdse.md#the-edge-free-gated-source)).
 
+A χ⁽²⁾ crystal run (SEP 8) keys on what its crystal record holds of the request and
+the exact inputs ([a crystal run's record](output.md#a-crystal-runs-record)). Those are
+the transverse grid and its columns, the permittivity at the active frequencies, the
+orientation, the medium and its laboratory tensor, and the frame as requested. They
+also include the gauge rule and its anchor, the label family and the label names, the
+thresholds, the rates and the frequency of the feedback estimate.
+
+What the solver derives is stored but not keyed: the field map, the sample mask, the
+axial wavenumbers, the frame's group delay, the label direction and the feedback index.
+What determines them is keyed, and an eigensolver on another build may round their last
+bit differently. The texts of refusals are not keyed either.
+
+The key also holds the launch as it was realised, in the configuration's
+`realised_launch` entry: the launch budget in force and each forward branch's share of
+the launched energy, rounded to six decimal places, so that a file whose launch went
+onto the other branch is refused. A build that rounds the last bit differently is
+refused only if a share falls within rounding error of the sixth decimal.
+
+Nor is the mask-share warning level: it changes what the run reports, not what it
+computes. It is recorded with the crystal record, though, and a resume states the
+level the file records: another level, `None` included, is refused by name. A resumed
+file keeps one record, written when the run began, so a level changed halfway would
+leave the record untrue of the planes after the resume. To resume, state the file's
+level (`metadata.crystal["mask_warning"]`); to read the run against another level,
+read the `mask_shares` statistic after the run, which holds the ratios the warning
+compares. The boundary check's budget below differs because its monitor records its
+own checks with each plane and continues that record across the resume, so a relaxed
+budget is recorded where it applies; the mask warning has no such per-plane record.
+
+A crystal run's `absorbed_energy` account is carried across a resume: the backend
+writes it with the run's outcome at each saved plane, and the resumed run continues it
+from there. A file that falls back after a low-storage step abandoned in flight
+(below) records the account written with the state it falls back to, not the
+backend's, which ran on past it; where the file holds no account with that state, it
+records none, and a resume that keeps the account is refused by name. An outcome whose
+account was recorded at another position than the state a resume continues from is
+refused by name too. Both backends write the same record and both restore it, so a
+crystal run left at the default backend and the default statistics, which keep the
+account, resumes as it was built, on the native backend. The backend is not part of the resume
+key, so a file either backend wrote resumes on the other with its account. A resume from
+a fixed schedule takes the same steps from the same state, and its fields, statistics
+and account agree with the unbroken run's to rounding: differences of the order of
+1e-15 of the peak field and of the run's energy, on both backends and both marches.
+They are equal to the bit in two cases: on `numpy_ref` under a Runge–Kutta pair, and
+on the native backend under the low-storage march on a CPU build with the same FFT
+plans. Elsewhere they need not be: under a Runge–Kutta pair the native backend
+evaluates again the stage that the unbroken run carries over from the step before. An adaptive
+resume restarts the controller's memory, as on every route (`reset` below), so its
+steps and its account differ from the unbroken run's by an amount of the order of the
+run's own discretisation error (up to about twice it in the cases measured). A file written before the account was recorded resumes as any
+other when `absorbed_energy` is not requested; when it is, the resume is refused by
+name, as is one from a plane interpolated inside a step: rerun from the launch, since a
+crystal run cannot start from a saved plane.
+
+The record and key of every other kind of run carry no crystal entry at all, so output
+schema 4 changed nothing in them but the schema number.
+
 Four things are deliberately outside it: the wall-clock start time, the package
 versions, the git provenance and the backend record. An unrelated commit or a change of
 backend does not refuse to resume a run that is otherwise the same run, and nor does a

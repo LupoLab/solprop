@@ -277,6 +277,7 @@ _SETTINGS_OMITTED: Final = (
     "_default_integrator",
     "_route",
     "_default_controller",
+    "_backend_auto",
 )
 """The settings fields a ``SimulationSettings`` table does not take.
 

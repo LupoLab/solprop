@@ -518,7 +518,16 @@ def spectrum_to_internal(
     """
     values = np.asarray(x_omega)
     _check_spectrum(values, kind)
-    return _origin_shift(values.shape[-1]) * to_internal(values)
+    shift = _origin_shift(values.shape[-1])
+    conjugated = to_internal(values)
+    if (
+        np.iscomplexobj(conjugated)
+        and np.result_type(shift, conjugated) == conjugated.dtype
+    ):
+        # One array the size of the spectrum rather than two, where the product keeps
+        # the conjugate's type; a narrower one (complex64) is promoted as before.
+        return np.multiply(shift, conjugated, out=conjugated)
+    return shift * conjugated
 
 
 def _check_sizes(n_t: int, n_to: int) -> None:

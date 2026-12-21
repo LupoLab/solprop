@@ -122,6 +122,17 @@ public:
     out["fsal_ready"] = state.fsal_ready();
     return out;
   }
+  // The crystal route's absorbed-energy account's numbers (solprop SEP 8 section 6.6),
+  // energy units, the powers energy units per metre; refused where it is not kept.
+  [[nodiscard]] nb::dict crystal_account() const {
+    const auto account = workspace_->built().crystal_account();
+    nb::dict out;
+    out["node_collar"] = account.node_collar;
+    out["temporal"] = account.temporal;
+    out["mask_after_split"] = account.mask_after_split;
+    out["start_powers"] = std::pair{account.start_powers[0], account.start_powers[1]};
+    return out;
+  }
   [[nodiscard]] bool closed() const noexcept { return workspace_->closed(); }
   // Closes a session or probe that leases the workspace first. Python-free: the runtime
   // calls it at shutdown, after the interpreter.

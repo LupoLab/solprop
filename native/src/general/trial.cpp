@@ -13,6 +13,10 @@
 //   trial_low_storage.inc  the low-storage RK4IP march (SEP 24)
 //   trial_adams.inc        the Adams history and trials, and the RK dense output
 //   trial_separable.inc    the separable geometries' stage path
+//   trial_crystal.inc      the crystal route's stage, its in-stage absorbers' input
+//                          and finish, and its split step (solprop SEP 8)
+//   trial_low_storage_crystal.inc
+//                          the crystal route's low-storage pass and table
 //   trial_stage.inc        the stage's orchestration and the synthesis
 //   trial_response.inc     response dispatch, band plasma, Raman, envelope plasma
 //   trial_finish.inc       transforms, projection, absorber, finishes, quadrature, mask
@@ -46,7 +50,8 @@ bool GeneralWorkspace::use_packed_radial_blas() const noexcept {
   // shared conservative twenty-column inventory. Decide before allocation.
   constexpr std::size_t max_samples =
       std::size_t{64} * 1024 * 1024 / (22 * sizeof(Complex));
-  return !problem_.separable_geometry() && !problem_.spatial.spectral_weights.empty() &&
+  return !problem_.has_transverse_grid() &&
+         !problem_.spatial.spectral_weights.empty() &&
          problem_.dims.n_modes == problem_.dims.n_nodes &&
          problem_.dims.node_chunk == problem_.dims.n_nodes &&
          problem_.dims.n_pol_state == 1 && problem_.dims.n_pol_transform == 1 &&
@@ -68,11 +73,12 @@ bool GeneralWorkspace::use_packed_radial_blas() const noexcept {
 // time-domain product; skinny capillary maps would multiply the transforms.
 bool GeneralWorkspace::retained_synthesis() const noexcept {
   return problem_.dims.family == FieldFamily::field_analytic &&
-         !problem_.spatial.spectral_weights.empty() && !problem_.separable_geometry() &&
-         !problem_.general.enabled && !problem_.dispersive.enabled &&
-         !problem_.absorber.in_stage && !problem_.raman.enabled &&
-         problem_.dims.n_modes == problem_.dims.n_nodes && problem_.dims.n_nodes > 1 &&
-         problem_.dims.n_pol_state == 1 && problem_.dims.n_pol_transform == 1 &&
+         !problem_.spatial.spectral_weights.empty() &&
+         !problem_.has_transverse_grid() && !problem_.general.enabled &&
+         !problem_.dispersive.enabled && !problem_.absorber.in_stage &&
+         !problem_.raman.enabled && problem_.dims.n_modes == problem_.dims.n_nodes &&
+         problem_.dims.n_nodes > 1 && problem_.dims.n_pol_state == 1 &&
+         problem_.dims.n_pol_transform == 1 &&
          problem_.dims.n_omega < problem_.dims.n_to;
 }
 
@@ -298,7 +304,7 @@ bool GeneralWorkspace::use_blas_for_synthesis() const noexcept {
   if (use_packed_radial_blas())
     return false;
   // The hybrid planar kind contracts its small x rule per y row natively.
-  if (problem_.separable_geometry())
+  if (problem_.has_transverse_grid())
     return false;
   if (problem_.dims.n_pol_state != 1)
     return false;
@@ -334,14 +340,14 @@ bool GeneralWorkspace::use_blas_for_synthesis() const noexcept {
 // projection's GEMM at 512 radial nodes (an AMD CDNA 3 device, 2026-10-06).
 bool GeneralWorkspace::use_interleaved_synthesis() const noexcept {
   if (problem_.dims.family == FieldFamily::field_real ||
-      problem_.separable_geometry() || problem_.dims.n_pol_state != 1 ||
+      problem_.has_transverse_grid() || problem_.dims.n_pol_state != 1 ||
       problem_.dims.n_pol_transform != 1)
     return false;
   return hybrid_shape_eligible();
 }
 
 bool GeneralWorkspace::use_interleaved_projection() const noexcept {
-  if (problem_.dims.family != FieldFamily::envelope || problem_.separable_geometry() ||
+  if (problem_.dims.family != FieldFamily::envelope || problem_.has_transverse_grid() ||
       problem_.dims.n_pol_state != 1 || problem_.dims.n_pol_transform != 1)
     return false;
   return hybrid_shape_eligible();
@@ -351,7 +357,7 @@ bool GeneralWorkspace::use_blas_for_projection() const noexcept {
   if (use_packed_radial_blas())
     return false;
   // The hybrid planar kind contracts its small x rule per y row natively.
-  if (problem_.separable_geometry())
+  if (problem_.has_transverse_grid())
     return false;
   if (problem_.dims.n_pol_state != 1)
     return false;
@@ -388,7 +394,7 @@ bool GeneralWorkspace::folds_single_node() const noexcept {
   if constexpr (build::device)
     return false;
   return !general_ && !dispersive_ && !held_radial() &&
-         !problem_.separable_geometry() && problem_.dims.n_modes == 1 &&
+         !problem_.has_transverse_grid() && problem_.dims.n_modes == 1 &&
          problem_.dims.n_nodes == 1 && problem_.dims.node_chunk == 1 &&
          problem_.dims.n_pol_state == 1 && problem_.dims.n_pol_transform == 1 &&
          problem_.transform.projection_coarse_matrix.empty() &&
@@ -509,6 +515,24 @@ void GeneralWorkspace::set_initial(const std::span<const Complex> field,
   if (profile_interval_)
     reset_remainder();
   clear_fsal();
+  // The crystal route's absorbed-energy account starts again at every load, from the
+  // loaded state's powers, except that a resumed start's launch continues the record
+  // it was handed, its start powers included (ledger_crystal.inc).
+  if (crystal_account_)
+    crystal_account_launch();
+}
+
+// A test entry: the loaded state replaced by `field` as given, not masked. A cached
+// derivative of the state it replaces is dropped; the stage caches and the account's
+// start powers are not, so no step may follow it before a new load.
+void GeneralWorkspace::overwrite_field(const std::span<const Complex> field) {
+  require_loaded();
+  require_extent(field.size(), problem_.n_columns() * problem_.dims.n_omega, "field");
+  upload_span(execution_space_, crossing_ring_, current_, field);
+  crossed_.from_host += field.size_bytes();
+  clear_fsal();
+  stash_is_current_ = false;
+  execution_space_.fence("solprop_native overwrite_field");
 }
 
 // Point the per-stage scalar views at a slot of the packed buffer.
@@ -789,7 +813,7 @@ void GeneralWorkspace::prepare_trial(const double dz, const TrialScalars& scalar
   // A stage's finish runs in the next stage's entry kernel (solprop SEP 25 section
   // 6.7) unless a coupled flow carries the stage back first, or the stage is the last.
   finish_pending_ = false;
-  const bool deferrable = !flow_ && !problem_.separable_geometry();
+  const bool deferrable = !flow_ && !problem_.has_transverse_grid();
   defer_quadrature_ = deferred_quadrature_eligible();
   for (std::size_t stage = first; stage < problem_.stepper.n_stages; ++stage) {
     try {
@@ -874,6 +898,8 @@ void GeneralWorkspace::adopt(const std::vector<Complex>& field, const double dz)
 #include "trial_low_storage.inc"
 #include "trial_adams.inc"
 #include "trial_separable.inc"
+#include "trial_crystal.inc"
+#include "trial_low_storage_crystal.inc"
 #include "trial_stage.inc"
 #include "trial_response.inc"
 #include "trial_finish.inc"

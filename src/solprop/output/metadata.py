@@ -34,7 +34,7 @@ import numpy as np
 from solprop._display import Displayed, engineering, line
 from solprop._identity import canonical_digest, canonical_json, text_digest
 from solprop.exceptions import MaterialError, OutputError
-from solprop.grid import EnvelopeGrid
+from solprop.grid import EnvelopeGrid, PlaneWaveMeasure
 from solprop.modes.material import JsonValue
 from solprop.modes.protocol import TransverseMeasure
 from solprop.output.provenance import BackendRecord, GitProvenance, package_versions
@@ -54,6 +54,7 @@ from solprop.output.serialisation import (
     _ArrayReference,
     _rebuild,
     _resolved,
+    deserialise,
     serialise,
 )
 from solprop.physdata.selection import MaterialManifest, hashed_document
@@ -82,22 +83,25 @@ _ELEMENT_INDICES = re.compile(r"(?:\[\d+\])+$")
 _ARRAY_PART = re.compile(r"\.__(?:ndarray|imaginary)__$")
 """The key of an array record's real or imaginary part, dropped from its stem."""
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 """Version of the saved-output layout; incremented when a stored field changes meaning.
 
 Schema 1 is the first released layout, 0.1.0's: the record types of this module, written
 by :class:`solprop.output.memory.MemoryOutput` and
 :class:`solprop.output.hdf5.HDF5Output` as ``docs/guide/results/output.md`` describes
-them. Schema 2, 0.2.0's, records ``DataPulse.spectral_phase``. Schema 3 stores a march
-snapshot's state and engine rows without the leading axis of one they kept before, and
-records no basis identities in the plane reference: a plane's basis is derived when it
-is read. A record that declares any other version is refused by name
-(:class:`RunMetadata`): files written by an earlier release or by development versions
-of solprop before 0.1.0, which declared output schemas up to 28, are not read, and nor
-is a file from a later release. Read such a file with the solprop version that wrote it.
+them. Schema 2, 0.2.0's, records ``DataPulse.spectral_phase``. Schema 3, written by 0.3
+and 0.4, stores a march snapshot's state and engine rows without the leading axis of one
+they kept before, and records no basis identities in the plane reference: a plane's
+basis is derived when it is read. Schema 4 adds the simulation kind ``"crystal"`` and
+its run record, :attr:`RunMetadata.crystal` (SEP 8 section 5.6); the record of every
+other kind is unchanged but for its schema number. A record that declares any other
+version is refused by name (:class:`RunMetadata`): files written by an earlier release
+or by development versions of solprop before 0.1.0, which declared output schemas up to
+28, are not read, and nor is a file from a later release. Read such a file with the
+solprop version that wrote it.
 """
 
-_WRITTEN_BY = {1: "0.1", 2: "0.2"}
+_WRITTEN_BY = {1: "0.1", 2: "0.2", 3: "0.3 or 0.4"}
 """The release series that wrote each earlier output schema, which its refusal names."""
 
 PEAK_FIELDS_ANNOTATION = "material_peak_fields"
@@ -184,7 +188,8 @@ def _schema_remedy(declared: object) -> str:
     if release is None:
         return "read it with the solprop version that wrote it"
     return (
-        f"output schema {declared} is solprop {release}.x's: read it with that release"
+        f"output schema {declared} was written by solprop {release}: read it with that "
+        "release"
     )
 
 
@@ -197,6 +202,9 @@ def _stored_hashed(document: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
     stays absent, so the record digests to the stamp its writer computed.
     """
     hashed = {name: document[name] for name in _HASHED_ENTRIES if name in document}
+    crystal = hashed.get("crystal")
+    if isinstance(crystal, dict):
+        hashed["crystal"] = _crystal_key(crystal)
     if "materials" in hashed:
         materials = hashed["materials"]
         hashed["materials"] = cast(
@@ -299,6 +307,42 @@ def _flow_text(flow: object) -> str:
     )
 
 
+def _crystal_rows(crystal: Mapping[str, object] | None) -> list[tuple[str, object]]:
+    """Return the printed rows of a crystal run's record, or none at all.
+
+    The kind, its columns of two forward branches and their measure, the frame, the
+    gauge rule that fixed the branches' signs, and the mask-share warning level, so
+    that a printed record says which crystal route produced the file (SEP 8 section
+    5.6); the rows are absent on every other route.
+
+    - ``crystal``: the record, or ``None`` on another route.
+    """
+    if crystal is None:
+        return []
+    q = crystal.get("q")
+    columns = len(q) if isinstance(q, np.ndarray) else "unknown"
+    frame = crystal.get("frame")
+    if isinstance(frame, Mapping) and frame.get("label") is not None:
+        wavelength = float(cast("float", frame.get("wavelength")))
+        framed = f"{frame.get('label')} branch at {engineering(wavelength, 'm')}"
+    elif isinstance(frame, Mapping):
+        delay = float(cast("float", frame.get("group_delay")))
+        framed = f"direct, group delay {delay:.6g} s/m"
+    else:
+        framed = "none"
+    level = crystal.get("mask_warning")
+    return [
+        (
+            "crystal",
+            f"{crystal.get('kind')}, {columns} column(s) of two forward branches, "
+            f"{crystal.get('transverse_measure')}",
+        ),
+        ("frame", framed),
+        ("gauge rule", crystal.get("gauge_rule")),
+        ("mask warning", "none stated" if level is None else level),
+    ]
+
+
 def _modal_rows(modal: Mapping[str, object] | None) -> list[tuple[str, object]]:
     """Return the printed rows of a general modal identity, or none at all.
 
@@ -393,6 +437,446 @@ def _modes(value: object) -> tuple[ModeRecord, ...]:
 _HASHED = {"hashed": True}
 """A :class:`RunMetadata` field the resume key covers, serialised as stored."""
 
+_CRYSTAL_KINDS = ("plane_wave", "line", "cartesian")
+"""The transverse kinds of a crystal run (SEP 8 section 6.4)."""
+
+_CRYSTAL_UNKEYED = frozenset(
+    {
+        "field_map",
+        "admitted",
+        "k_z",
+        "beta1",
+        "mask_warning",
+        "label_rule.direction",
+        "label_rule.refused",
+        "longitudinal_feedback_n2",
+        "longitudinal_feedback_refused",
+        "synthesis",
+        "carrier",
+    }
+)
+"""The crystal record's entries stored beside the resume key, by dotted path.
+
+The key holds what the caller asked for and the exact inputs: the kind and the grid,
+the permittivity at the active bins, the orientation, the medium and its laboratory
+tensor, the frame as requested, the thresholds, the gauge rule and its anchor, the
+rates and the feedback estimate's frequency. What the solver derives from them -- the
+field map, the mask, the axial wavenumbers, the frame's group delay, the label
+direction and the feedback index -- and the texts of refusals are stored but not keyed,
+so that a resume on a build whose eigensolver rounds the last bit differently, or whose
+messages are worded differently, is not refused. Nor is the mask-share warning level,
+which changes what a run reports and not what it computes, and the synthesis axes,
+which follow from the keyed grid. Nor is an envelope run's carrier group: the keyed
+grid holds the carrier the run used, and the keyed frame the request it was resolved
+from.
+"""
+
+_CRYSTAL_FIELD_CONVENTION = (
+    "equal-flux branch amplitudes in V/m, optics convention: (-1)^k times the "
+    "conjugate of the kernel's DFT samples, k the frequency bin; column c holds the "
+    "physical transverse wavevector q_c"
+)
+"""What a crystal file's stored field is, written as its ``field_convention``."""
+
+_CRYSTAL_SPECTRAL_AXIS = (
+    "physical q_x, q_y of the column (x fastest; the kernel grid's wavenumber axes "
+    "are -q), then branch (slow, fast)"
+)
+"""What a crystal file's transverse spectral axis is, written as an attribute."""
+
+_TEXT = "text"
+"""The units entry of a text entry of the crystal record."""
+
+_COLUMN_WEIGHT_UNITS = {"plane_wave": "1", "line": "m", "cartesian": "m^2"}
+"""The units of a crystal column's weight, by kind."""
+
+_CRYSTAL_ENTRIES: dict[str, tuple[str, str]] = {
+    "kind": (
+        _TEXT,
+        "the transverse kind: 'plane_wave' (one column at q = 0), 'line' (x only, per "
+        "metre of y) or 'cartesian'",
+    ),
+    "transverse_measure": (
+        _TEXT,
+        "what a transverse sum measures: 'per_unit_area' (plane wave; energies in "
+        "J/m^2), 'per_unit_width' (line; J/m) or 'area' (Cartesian; J)",
+    ),
+    "mask_warning": (
+        "1",
+        "the level of the off-mask share of sum |P|^2, relative to the part on the "
+        "sample mask, above which the run warned once (mask_shares[2]); empty when the "
+        "run asked for no warning; not in the resume key",
+    ),
+    "field_map": (
+        "1",
+        "the gauged branch field map F_E, shape (n_columns, 3, 2, n_omega): the "
+        "laboratory (x, y, z) components of each equal-flux branch (0 slow, 1 fast) at "
+        "each frequency bin, so that E = F_E a with the amplitudes a in V/m; F_E is "
+        "real, so this holds for the stored (optics convention) amplitudes and the "
+        "kernel's alike; exactly zero where admitted is false",
+    ),
+    "admitted": (
+        "1",
+        "the sample mask M, shape (n_columns, n_omega): true where a column and bin "
+        "carry the two forward branches",
+    ),
+    "k_z": (
+        "rad/m",
+        "the axial wavenumber of each branch, shape (n_columns, 2, n_omega), as the "
+        "run's linear operator holds it: -Im D + beta1 omega on the mask, 0.0 off it",
+    ),
+    "space": (
+        f"{_TEXT} (JSON; lengths in m)",
+        "the transverse grid: its class and constructor arguments (half-widths in m, "
+        "sample counts), from which its axes and weights are rebuilt",
+    ),
+    "q": (
+        "rad/m",
+        "the physical transverse wavevector (q_x, q_y) each column was solved at, "
+        "shape (n_columns, 2), columns x fastest; the kernel grid's wavenumber axes "
+        "(k_x, k_y of the grid record) are its negative",
+    ),
+    "column_weight": (
+        "1 (plane wave), m (line) or m^2 (Cartesian)",
+        "each column's weight in a transverse sum, shape (n_columns,)",
+    ),
+    "product_box": (
+        "1",
+        "whether each column lies in the box |q| <= product_margin max|q| and "
+        "3|j| < N per axis, j the column's integer DFT index and N the axis's "
+        "sample count, within which the launch may put light, shape (n_columns,)",
+    ),
+    "active": (
+        "index",
+        "the active frequency bins, indices into the kernel's frequency axis, shape "
+        "(n_active,): where the permittivity was evaluated",
+    ),
+    "omega_active": (
+        "rad/s",
+        "the angular frequencies of the active bins, shape (n_active,)",
+    ),
+    "principal_permittivity": (
+        "1",
+        "the relative permittivity along principal axes 1, 2 and 3 at omega_active, "
+        "shape (n_active, 3); the laboratory tensor is R diag(eps) R^T, R the rotation",
+    ),
+    "rotation": (
+        "1",
+        "the rotation R from the crystal's principal frame to the laboratory, shape "
+        "(3, 3): its columns are principal axes 1, 2 and 3 in laboratory components",
+    ),
+    "medium.model_names": (_TEXT, "the index model of each principal axis, shape (3,)"),
+    "medium.model_sources": (
+        _TEXT,
+        "where each principal axis's index model comes from, shape (3,)",
+    ),
+    "medium.model_citations": (
+        _TEXT,
+        "the citation of each principal axis's index model, shape (3,)",
+    ),
+    "medium.model_wavelength_ranges": (
+        "m",
+        "the vacuum wavelengths each principal axis's index model covers, shape (3, 2)",
+    ),
+    "medium.optic_class": (
+        _TEXT,
+        "'uniaxial' (optic axis along principal axis 3), 'biaxial' or 'isotropic'",
+    ),
+    "medium.form": (
+        _TEXT,
+        "whether the tensor was given as d ('d') or as chi2 = 2 d ('chi2')",
+    ),
+    "medium.source": (
+        _TEXT,
+        "the tensor's provenance: citation, reference wavelengths and sign convention",
+    ),
+    "medium.symmetrise": (
+        "1",
+        "whether the model took the given tensor's fully (Kleinman) symmetric part",
+    ),
+    "medium.symmetry_tolerance": (
+        "1",
+        "the largest Kleinman defect, relative to the largest entry, accepted as "
+        "symmetric",
+    ),
+    "medium.discarded": (
+        "1",
+        "the Kleinman defect discarded by symmetrising, relative to the largest entry",
+    ),
+    "medium.d_lab": (
+        "m/V",
+        "the model's second-order tensor d_ijk in the laboratory frame, shape "
+        "(3, 3, 3); it drives P_i = 2 eps0 d_ijk E_j E_k",
+    ),
+    "medium.chi3": (
+        "m^2/V^2",
+        "the coefficient of the isotropic, instantaneous Kerr term "
+        "P = eps0 chi3 (E.E) E on the real three-component field, an approximation "
+        "to the crystal's anisotropic third-order response; empty for none",
+    ),
+    "medium.chi3_source": (_TEXT, "where chi3 comes from; empty for none"),
+    "frame.label": (
+        _TEXT,
+        "the branch whose group delay sets the moving frame: a polarisation label or "
+        "'slow' or 'fast'; empty for a frame given by its group delay",
+    ),
+    "frame.wavelength": (
+        "m",
+        "the vacuum wavelength of the frame's branch; empty for a direct frame",
+    ),
+    "frame.group_delay": (
+        "s/m",
+        "the group delay per length of a direct frame; empty for a branch frame",
+    ),
+    "frame.plane_normal_axis": (
+        "index",
+        "the principal axis (1, 2 or 3) normal to the plane a biaxial label is taken "
+        "in; empty when none was named",
+    ),
+    "beta1": (
+        "s/m",
+        "the frame's group delay per length, which the linear operator subtracts; "
+        "derived by the solver, not in the resume key",
+    ),
+    "anchor_bin": ("index", "the frequency bin of the gauge's anchor at q = 0"),
+    "gauge_rule": (
+        _TEXT,
+        "the identifier of the rule that orders and signs the branches",
+    ),
+    "label_rule.family": (
+        _TEXT,
+        "'uniaxial' or 'principal_plane'; empty when the branches have no labels",
+    ),
+    "label_rule.direction": (
+        "1",
+        "the unit laboratory vector the labels are taken against (the optic axis or "
+        "the principal plane's normal), shape (3,); empty when there are no labels",
+    ),
+    "label_rule.labels": (
+        _TEXT,
+        "the label of the branch whose field is normal to the direction, then the "
+        "other's, shape (2,); empty when there are no labels",
+    ),
+    "label_rule.refused": (
+        _TEXT,
+        "why the branches have no polarisation labels; empty when they have",
+    ),
+    "thresholds.cutoff_fraction": (
+        "1",
+        "a sample whose smaller forward root is at most this fraction of omega/c is "
+        "off the mask",
+    ),
+    "thresholds.separation_margin": (
+        "1 (units of omega/c)",
+        "the least admitted separation of the forward and backward roots",
+    ),
+    "thresholds.angular_margin": (
+        "rad",
+        "the least admitted angle between an optic axis and the cone of wave normals",
+    ),
+    "thresholds.birefringence_tolerance": (
+        "1",
+        "the largest principal-index difference counted as a zero of the birefringence",
+    ),
+    "thresholds.n_band_samples": (
+        "1",
+        "the number of frequencies at which the degeneracy check samples the band",
+    ),
+    "thresholds.anchor_tolerance": (
+        "1",
+        "the least admitted distance of an anchor component from half the column's "
+        "largest, relative to that largest",
+    ),
+    "thresholds.sign_bound": (
+        "1",
+        "the least admitted cosine between a branch's field and the anchor's",
+    ),
+    "thresholds.product_margin": (
+        "1",
+        "the fraction of the largest |q_x| and |q_y| within which the launch may put "
+        "light",
+    ),
+    "evanescent_rate": (
+        "1/m",
+        "the field decay rate of samples off the mask in the active band",
+    ),
+    "spectral_rate": (
+        "1/m",
+        "the spectral absorber's power rate per frequency bin, shape (n_omega,)",
+    ),
+    "transverse_rate": (
+        "1/m",
+        "the transverse safety ramp's power rate per column, shape (n_columns,)",
+    ),
+    "flux_convention": (
+        _TEXT,
+        "'equal-flux': each branch amplitude a carries the axial flux eps0 c |a|^2 / 2",
+    ),
+    "field_units": (
+        _TEXT,
+        "the units of the stored amplitudes and of the laboratory field F_E a",
+    ),
+    "longitudinal_feedback_omega": (
+        "rad/s",
+        "the pump frequency of the estimate of the omitted 2 omega self-phase",
+    ),
+    "longitudinal_feedback_n2": (
+        "m^2/W",
+        "the nonlinear index equivalent to the 2 omega self-phase the forward model "
+        "omits, the longitudinal feedback plus the backward-harmonic cascade, per "
+        "branch (slow, fast) at normal incidence, shape (2,) (SEP 8 section 4.6); "
+        "empty when it could not be formed",
+    ),
+    "longitudinal_feedback_refused": (
+        _TEXT,
+        "why the estimate of the omitted 2 omega self-phase could not be formed; "
+        "empty when it was",
+    ),
+    "synthesis.omega": (
+        "rad/s",
+        "the angular frequency of every bin of the stored spectra, shape (n_omega,)",
+    ),
+    "synthesis.n_t": ("1", "the number of time samples, n_omega = n_t // 2 + 1"),
+    "synthesis.dt": ("s", "the time step"),
+    "synthesis.t_first": (
+        "s",
+        "the time of the first sample, -(n_t / 2) dt: the phase origin of the "
+        "kernel's spectra; t is the time in the frame moving at beta1",
+    ),
+    "synthesis.t_origin": (
+        "s",
+        "the phase origin of the stored (optics convention) spectra: the window "
+        "centre, sample n_t / 2",
+    ),
+    "synthesis.x": (
+        "m",
+        "the x coordinates of the transverse nodes, shape (n_x,); 0.0 alone on the "
+        "plane wave",
+    ),
+    "synthesis.y": (
+        "m",
+        "the y coordinates of the transverse nodes, shape (n_y,); 0.0 alone on the "
+        "plane wave and a line",
+    ),
+    "synthesis.recipe": (
+        _TEXT,
+        "how the laboratory field at the nodes is formed from a saved plane",
+    ),
+    "synthesis.omega0": (
+        "rad/s",
+        "an envelope grid's carrier, the one the run used: the stored spectra are "
+        "of the envelope about it, at omega, omega0 + p domega in FFT order",
+    ),
+    "synthesis.carrier_sign": (
+        "1",
+        "the sign s of the carrier's exponent in the kernel's convention, +1: the "
+        "field is Re(envelope exp(s 1j omega0 t))",
+    ),
+    "carrier.requested_reference_wavelength": (
+        "m",
+        "the reference wavelength of the grid the run was built from, before its "
+        "carrier was moved onto the frequency lattice; for a grid already on the "
+        "lattice, such as one read back from a file, that grid's own carrier, with "
+        "shift 0. The frame the run was built with is frame/wavelength",
+    ),
+    "carrier.reference_wavelength": (
+        "m",
+        "the vacuum wavelength of the carrier the run used, 2 pi c / "
+        "synthesis/omega0: the requested one moved onto the frequency lattice, "
+        "omega0 = bin domega, with domega = 2 pi / (n_t dt) from synthesis/n_t and "
+        "synthesis/dt",
+    ),
+    "carrier.shift": (
+        "rad/s",
+        "the used carrier's angular frequency less the requested one's",
+    ),
+    "carrier.bin": (
+        "index",
+        "the used carrier's bin m on the frequency lattice, omega0 = m domega, "
+        "domega = 2 pi / (n_t dt) from synthesis/n_t and synthesis/dt",
+    ),
+}
+"""Every leaf of a crystal record: its units and its meaning, by dotted path.
+
+What :mod:`solprop.output.hdf5` writes beside each dataset of a crystal file's
+``crystal`` group, so that the file is read without solprop. A text entry's units are
+``"text"``, an index's ``"index"``, a dimensionless number's ``"1"``; an entry that may
+be ``None`` is an empty dataset then, and its description says what that means.
+"""
+
+_ENVELOPE_CRYSTAL_DESCRIPTIONS: dict[str, str] = {
+    "synthesis.omega": (
+        "the angular frequency of every bin of the stored envelope spectra, shape "
+        "(n_omega,), in FFT order, not sorted: omega0 + p domega with the offsets "
+        "p = 0, 1, ..., n_t / 2 - 1, -n_t / 2, ..., -1 and domega = 2 pi / (n_t dt)"
+    ),
+    "synthesis.n_t": "the number of time samples; on an envelope grid n_omega = n_t",
+}
+"""The meaning of the crystal record's entries whose field-grid text is false on an
+envelope grid, by dotted path: :mod:`solprop.output.hdf5` writes these instead on an
+envelope run's file, and the text of :data:`_CRYSTAL_ENTRIES` on a field run's.
+"""
+
+_CRYSTAL_GROUPS = {
+    "": "the record of a crystal run (SEP 8 section 5.6): what a reader needs to form "
+    "the laboratory fields without the solver",
+    "medium": "the crystal: its principal index models and its second-order tensor",
+    "frame": "the moving frame as requested",
+    "label_rule": "the rule that names the branches by polarisation",
+    "thresholds": "the thresholds of SEP 8 Appendix E the run was built with",
+    "synthesis": "the axes and the recipe that form the laboratory field E(r, t) at "
+    "the transverse nodes from a saved plane, with h5py and numpy alone",
+    "carrier": "an envelope grid's carrier, as the run asked for it and as moved onto "
+    "the frequency lattice (SEP 8 section 4.9); not on a field grid",
+}
+"""The meaning of the crystal group and of each of its subgroups."""
+
+
+def _keyed(record: Mapping[str, object], prefix: str) -> dict[str, object]:
+    """Return a crystal record, or one of its groups, without its unkeyed entries."""
+    keyed: dict[str, object] = {}
+    for name, value in record.items():
+        path = f"{prefix}{name}"
+        if path in _CRYSTAL_UNKEYED:
+            continue
+        group = isinstance(value, Mapping) and path in _CRYSTAL_GROUPS
+        keyed[name] = (
+            _keyed(cast("Mapping[str, object]", value), f"{path}.") if group else value
+        )
+    return keyed
+
+
+def _crystal_key(record: Mapping[str, object]) -> JsonValue:
+    """Return the hashed form of a crystal record: all of it but its unkeyed entries.
+
+    The entries of :data:`_CRYSTAL_UNKEYED` are left out, at any depth.
+    """
+    return serialise(_keyed(record, ""))
+
+
+def _omitted(record: object, entry: dataclasses.Field[object]) -> bool:
+    """Whether a field is left out of a record altogether.
+
+    One that is ``None`` and whose metadata says so is, as the crystal record of every
+    kind but the crystal one is.
+    """
+    return bool(entry.metadata.get("omit_none")) and getattr(record, entry.name) is None
+
+
+def _read_crystal(value: object) -> object:
+    """Rebuild every inlined array of a stored crystal record, recursively.
+
+    The large tables come back as arrays already, from beside the record; a small
+    array was written into the text and is rebuilt here with its dtype and shape.
+    """
+    if isinstance(value, dict):
+        if "__ndarray__" in value:
+            return deserialise(value)
+        return {key: _read_crystal(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_read_crystal(item) for item in value]
+    return value
+
 
 @dataclass(frozen=True, eq=False, kw_only=True)
 class RunMetadata(Displayed):
@@ -408,8 +892,9 @@ class RunMetadata(Displayed):
     modes : tuple
         One :class:`~solprop.output.records.ModeRecord` per propagated mode, in state
         order.
-    simulation_kind : {'mode_averaged', 'multimode', 'radial', 'free', 'slab'}
-        Which transform the run used.
+    simulation_kind : str
+        Which transform the run used: ``'mode_averaged'``, ``'multimode'``,
+        ``'radial'``, ``'free'``, ``'slab'`` or ``'crystal'``.
     configuration : dict
         The physics objects that built the run -- responses, profiles, pulses,
         boundaries -- as :func:`~solprop.output.serialisation.serialise` records them.
@@ -503,6 +988,18 @@ class RunMetadata(Displayed):
         and step limit. Derived numbers, so outside the hash; the specification is in
         ``configuration["spatial_absorber"]`` where one was given. ``None`` without
         a transverse boundary.
+    crystal : collections.abc.Mapping or None
+        The record of a **crystal run** (SEP 8 section 5.6), as
+        :func:`solprop.driver.crystal_record.crystal_record` writes it: the gauged field
+        map with its mask and axial wavenumbers, the transverse grid and its columns,
+        the permittivity at the active frequencies, the orientation, the medium and
+        its tensor, the frame, the gauge and label rules, the thresholds, the rates,
+        the flux convention, the mask-share warning level and the estimate of the
+        omitted 2 omega self-phase (the longitudinal part plus the backward-harmonic
+        cascade). Required on a crystal run, which has no `spatial` record, and
+        refused on any other, from whose stored record and resume key it is absent.
+        In the resume key but for its field map, mask and wavenumbers, whose bytes the
+        rest determines; those are stored beside the record (:meth:`record_arrays`).
 
     Examples
     --------
@@ -589,6 +1086,17 @@ class RunMetadata(Displayed):
     quadrature: Mapping[str, object] | None = dataclasses.field(
         default=None, metadata=_HASHED
     )
+    # Omitted from the record and the key where it is None, so that no other kind's
+    # record or resume key gains an entry; its large tables are stored, not hashed.
+    crystal: Mapping[str, object] | None = dataclasses.field(
+        default=None,
+        metadata={
+            **_HASHED,
+            "key": _crystal_key,
+            "omit_none": True,
+            "read": _read_crystal,
+        },
+    )
     # Derived from the hashed problem, so stored beside the key, not in it: a resume
     # on another build may evaluate the frame to a different last bit.
     reference: Mapping[str, object] | None = None
@@ -659,6 +1167,7 @@ class RunMetadata(Displayed):
             ("configuration", self.configuration_hash()),
             *_modal_rows(self.modal),
             *_material_rows(self.materials),
+            *_crystal_rows(self.crystal),
         ]
 
     def __post_init__(self) -> None:
@@ -669,7 +1178,9 @@ class RunMetadata(Displayed):
         OutputError
             If the record declares an output schema other than :data:`SCHEMA_VERSION`,
             if `initial_z` is not finite and nonnegative, or if a spatial record is
-            missing or names no plane measure.
+            missing or names no plane measure, or if a crystal record is missing on a
+            crystal run, present on another, has no known kind or sits beside a
+            spatial record.
         """
         _refuse_schema(self.schema_version)
         if not self.created:
@@ -684,6 +1195,7 @@ class RunMetadata(Displayed):
             "tdse",
             "quadrature",
             "transverse",
+            "crystal",
         ):
             value = getattr(self, name)
             if value is not None:
@@ -699,23 +1211,61 @@ class RunMetadata(Displayed):
                 "(SEP 34)"
             )
             raise OutputError(msg)
+        self._check_crystal()
+
+    def _check_crystal(self) -> None:
+        """Refuse a crystal record without its kind, or one on another kind of run.
+
+        A crystal run has no spatial record: its transverse grid and measure are in
+        its own (SEP 8 section 5.6).
+        """
+        crystal = self.crystal
+        if self.simulation_kind != "crystal":
+            if crystal is not None:
+                msg = (
+                    "the crystal record belongs to a crystal run, and this record's "
+                    f"simulation_kind is {self.simulation_kind!r}"
+                )
+                raise OutputError(msg)
+            return
+        if crystal is None:
+            msg = "a crystal run's metadata requires its crystal record, got None"
+            raise OutputError(msg)
+        if crystal.get("kind") not in _CRYSTAL_KINDS:
+            msg = (
+                f"the crystal record's kind must be one of {_CRYSTAL_KINDS}, got "
+                f"{crystal.get('kind')!r}"
+            )
+            raise OutputError(msg)
+        if self.spatial is not None:
+            msg = (
+                "a crystal run's metadata has no spatial record: its transverse grid "
+                "is in the crystal record"
+            )
+            raise OutputError(msg)
 
     @property
-    def transverse_measure(self) -> TransverseMeasure:  # numpydoc ignore=RT01
+    def transverse_measure(
+        self,
+    ) -> TransverseMeasure | PlaneWaveMeasure:  # numpydoc ignore=RT01
         """What the run's transverse integrals measure.
 
         A run on modes uniform in y (:class:`solprop.modes.slab.SlabMode`) records
         ``configuration["transverse_measure"] = "per_unit_width"``: its powers are
-        W/m, its energies J/m and its intensities still W/m². Every other run measures
-        an area. The key sits in the free-form configuration and is written only
-        where it is not the default.
+        W/m, its energies J/m and its intensities still W/m². A crystal line does too.
+        A plane-wave crystal run measures ``"per_unit_area"``: its energies are
+        fluences, J/m², and its powers intensities, W/m² (SEP 8 section 6.4). Every
+        other run measures an area. The key sits in the free-form configuration and is
+        written only where it is not the default.
 
-        ``"area"`` or ``"per_unit_width"``.
+        ``"area"``, ``"per_unit_width"`` or, on a plane-wave crystal run only,
+        ``"per_unit_area"``.
 
         Raises
         ------
         OutputError
-            If the stored value is neither.
+            If the stored value is none of these, or is ``"per_unit_area"`` on any
+            other run.
 
         Examples
         --------
@@ -723,11 +1273,15 @@ class RunMetadata(Displayed):
         >>> _example_metadata().transverse_measure
         'area'
         """
+        crystal = self.crystal
+        if crystal is not None and crystal.get("kind") == "plane_wave":
+            return "per_unit_area"
         value = self.configuration.get("transverse_measure", "area")
         if value not in ("area", "per_unit_width"):
             msg = (
                 f"configuration.transverse_measure is {value!r}; a run measures "
-                "'area' or 'per_unit_width'"
+                "'area' or 'per_unit_width' ('per_unit_area' on a plane-wave crystal "
+                "run only)"
             )
             raise OutputError(msg)
         return cast("TransverseMeasure", value)
@@ -736,10 +1290,12 @@ class RunMetadata(Displayed):
     def power_convention(self) -> str:  # numpydoc ignore=RT01
         """Amplitude label of the stored field.
 
-        Always ``"poynting"``: the interface modal amplitude, whose squared
-        modulus is the true power in watts (``docs/dev/conventions.md`` §4).
+        ``"poynting"`` on every run but a crystal one: the interface modal amplitude,
+        whose squared modulus is the true power in watts (``docs/dev/conventions.md``
+        §4). ``"equal-flux"`` on a crystal run: each branch amplitude ``a``, in V/m,
+        carries the axial flux ``eps0 c |a|^2 / 2`` (SEP 8 section 4.4).
         """
-        return "poynting"
+        return "poynting" if self.crystal is None else "equal-flux"
 
     def hashed(self) -> dict[str, JsonValue]:
         """Return the part of the record the resume key is taken over.
@@ -780,7 +1336,7 @@ class RunMetadata(Displayed):
         record: dict[str, JsonValue] = {
             entry.name: entry.metadata.get("key", serialise)(getattr(self, entry.name))
             for entry in dataclasses.fields(self)
-            if entry.metadata.get("hashed")
+            if entry.metadata.get("hashed") and not _omitted(self, entry)
         }
         record["power_convention"] = self.power_convention
         return record
@@ -1028,8 +1584,10 @@ class RunMetadata(Displayed):
         # what a file records and what its resume key is taken over are two
         # different questions.
         for entry in dataclasses.fields(self):
-            if entry.init and (
-                not entry.metadata.get("hashed") or "key" in entry.metadata
+            if (
+                entry.init
+                and not _omitted(self, entry)
+                and (not entry.metadata.get("hashed") or "key" in entry.metadata)
             ):
                 store = entry.metadata.get("store", serialise)
                 document[entry.name] = store(getattr(self, entry.name))

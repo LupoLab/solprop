@@ -156,8 +156,10 @@ released sections are copied unchanged.
 After each push to `main`, `.github/workflows/release-notes.yml` creates or refreshes
 one draft PR, **Prepare the next release notes**, on
 `chore/release-after-<last-version>`. The latest released version comes from
-`CITATION.cff`; the next version is chosen by the maintainer. The draft groups every
-pending fragment into `CHANGELOG.md` and removes the collected fragments on its branch.
+`CITATION.cff`; the next version is chosen by the release manager
+([`MAINTAINERS.md`](https://github.com/LupoLab/solprop/blob/main/MAINTAINERS.md)). The
+draft groups every pending fragment into `CHANGELOG.md` and removes the collected
+fragments on its branch.
 Only this PR normally changes the shared changelog. Edit pending fragments in ordinary
 PRs, not the generated draft. A manual refresh is available with:
 

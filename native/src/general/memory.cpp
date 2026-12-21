@@ -5,9 +5,11 @@
 // The platform queries behind memory.hpp: heap_bytes reads the allocator's bytes in
 // use (malloc_zone_statistics on macOS, glibc's mallinfo2 found at run time, zero
 // elsewhere), device_free_bytes the CUDA or HIP runtime's free memory (zero on a host
-// build).
+// build), which `free_device_bytes` (general_state.hpp) gives the bindings.
 
 #include "memory.hpp"
+
+#include "solprop_native/general/general_state.hpp"
 
 #include <Kokkos_Core.hpp>
 
@@ -56,12 +58,12 @@ std::size_t device_free_bytes() {
 #ifdef KOKKOS_ENABLE_CUDA
   std::size_t available{}, total{};
   if (cudaMemGetInfo(&available, &total) != cudaSuccess)
-    throw std::runtime_error("cudaMemGetInfo failed during FFT planning");
+    throw std::runtime_error("cudaMemGetInfo failed reading the device's free memory");
   return available;
 #elif defined(KOKKOS_ENABLE_HIP)
   std::size_t available{}, total{};
   if (hipMemGetInfo(&available, &total) != hipSuccess)
-    throw std::runtime_error("hipMemGetInfo failed during FFT planning");
+    throw std::runtime_error("hipMemGetInfo failed reading the device's free memory");
   return available;
 #else
   return 0;
@@ -69,3 +71,9 @@ std::size_t device_free_bytes() {
 }
 
 } // namespace solprop_native::general
+
+namespace solprop_native {
+
+std::size_t free_device_bytes() { return general::device_free_bytes(); }
+
+} // namespace solprop_native

@@ -16,6 +16,8 @@ end a run from outside are not errors: :class:`RunTerminated` (SIGTERM) is a
 :class:`Exception`, and never return a sentinel where raising is correct.
 """
 
+import functools
+
 __all__ = [
     "AdiabaticTaperWarning",
     "ApertureEdgeWarning",
@@ -28,6 +30,7 @@ __all__ = [
     "ChannelSupportWarning",
     "ConvergenceError",
     "CouplingError",
+    "CrystalError",
     "DiluteScalingWarning",
     "DriverError",
     "ExecutorError",
@@ -46,6 +49,7 @@ __all__ = [
     "OutputError",
     "OutputRequestError",
     "ParameterPath",
+    "PlaneNormalRequiredError",
     "PolarisationError",
     "ProcessingError",
     "PulseError",
@@ -53,6 +57,7 @@ __all__ = [
     "ResponseBudgetError",
     "RunTerminated",
     "SampledPeakWarning",
+    "SignAmbiguityError",
     "SolpropError",
     "SolpropWarning",
     "StepperError",
@@ -230,6 +235,121 @@ class GridError(SolpropError, ValueError):
 
 class MaterialError(SolpropError, ValueError):
     """A material, gas or model is unknown or used outside its validity range."""
+
+
+class CrystalError(SolpropError, ValueError):
+    """A crystal medium, orientation or branch structure is invalid or beyond the model.
+
+    Raised by :mod:`solprop.crystal` (SEP 8) for every refusal of a malformed value,
+    a refused argument as much as a structure the plane-wave model cannot represent,
+    so it is a ``ValueError``, as the material and mode errors are. An argument of
+    another type altogether (an object that is not a medium, an orientation or a
+    table of branches) may raise ``TypeError`` or ``AttributeError`` instead.
+    """
+
+
+class SignAmbiguityError(CrystalError):
+    """A branch field's sign is ambiguous against the anchor's (SEP 8 section 6.3).
+
+    Raised by :func:`~solprop.crystal.gauge.apply_gauge` when, at an admitted sample,
+    the signed cosine ``e_j . e_j^a / (|e_j| |e_j^a|)`` between a branch's electric
+    field and the anchor's signed one is below the sign bound in magnitude, where the
+    rule of a positive dot product would decide the sign by rounding. It names the
+    first such sample and branch; the other refusals of the gauge are plain
+    :class:`CrystalError`. :func:`~solprop.translate.crystal.branch_tiles` restates it
+    with the grid's sample.
+
+    Parameters
+    ----------
+    message : str
+        What was refused and where.
+    sample : tuple of int
+        The index in the batch or grid that was refused: from
+        :func:`~solprop.crystal.gauge.apply_gauge`, the index of the first offending
+        sample in the batch it was given, in the order of its leading axes (C order),
+        ``()`` for a single sample; from
+        :func:`~solprop.translate.crystal.branch_tiles`, the grid's ``(column, bin)``.
+    branch : int
+        The branch at that sample, 0 (slow) or 1 (fast).
+    cosine : float
+        The signed cosine there, of magnitude below the sign bound.
+
+    Attributes
+    ----------
+    sample : tuple of int
+        As given.
+    branch : int
+        As given.
+    cosine : float
+        As given.
+    """
+
+    def __init__(
+        self, message: str, *, sample: tuple[int, ...], branch: int, cosine: float
+    ) -> None:
+        """Carry the offending sample, branch and cosine with the message."""
+        super().__init__(message)
+        self.sample = sample
+        self.branch = branch
+        self.cosine = cosine
+
+    def __reduce__(self) -> tuple[object, ...]:
+        """Pickle the error with its sample, branch and cosine.
+
+        They are keyword-only, which the default exception pickling (the class
+        called with ``args``) would drop, and a refusal in a scan worker crosses a
+        process.
+
+        Returns
+        -------
+        tuple
+            The class with the keywords bound, the message and the attributes.
+        """
+        rebuild = functools.partial(
+            type(self), sample=self.sample, branch=self.branch, cosine=self.cosine
+        )
+        return rebuild, self.args, self.__dict__
+
+
+class PlaneNormalRequiredError(CrystalError):
+    """A biaxial label needs its principal plane named (SEP 8 section 5.4).
+
+    Raised by :func:`~solprop.crystal.labels.label_rule` when the laboratory ``z``
+    axis lies along a principal axis of a biaxial medium: two principal axes are then
+    normal to ``z``, either plane is principal, and the caller must name the plane's
+    normal (``plane_normal_axis``). The other refusals of the rule are plain
+    :class:`CrystalError`.
+
+    Parameters
+    ----------
+    message : str
+        What was refused.
+    axes : tuple of int
+        The two principal axes (1, 2 or 3) normal to ``z``, in increasing order:
+        either names a plane the rule accepts.
+
+    Attributes
+    ----------
+    axes : tuple of int
+        As given.
+    """
+
+    def __init__(self, message: str, *, axes: tuple[int, int]) -> None:
+        """Carry the candidate plane normals with the message."""
+        super().__init__(message)
+        self.axes = axes
+
+    def __reduce__(self) -> tuple[object, ...]:
+        """Pickle the error with its candidate plane normals.
+
+        As :meth:`SignAmbiguityError.__reduce__`: `axes` is keyword-only.
+
+        Returns
+        -------
+        tuple
+            The class with `axes` bound, the message and the attributes.
+        """
+        return functools.partial(type(self), axes=self.axes), self.args, self.__dict__
 
 
 class OpticsGeometryError(MaterialError):

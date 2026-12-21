@@ -89,11 +89,13 @@ the same object as in its home module:
    * - group
      - names
    * - runs
-     - ``prop_capillary``, ``prop_gnlse``, ``prop_waveguide``, ``prop_free``, ``prop_planar``, ``Simulation``, ``SimulationSettings``, ``StatsSpec``, ``Multistep``, ``RungeKutta``, ``Scan``, ``ScanPoint``, ``run_scan``, ``Local``, ``Pool``, ``Queue``, ``Slurm``
+     - ``prop_capillary``, ``prop_gnlse``, ``prop_waveguide``, ``prop_free``, ``prop_planar``, ``Simulation``, ``SimulationSettings``, ``StatsSpec``, ``Multistep``, ``RungeKutta``, ``PIController``, ``Scan``, ``ScanPoint``, ``run_scan``, ``Local``, ``Pool``, ``Queue``, ``Slurm``
    * - outputs
      - ``open_file``, ``MemoryOutput``, ``HDF5Output``, ``CallbackOutput``, ``open_scan``, ``ScanOutput``
    * - building blocks
      - the grids, the pulses, ``MarcatiliMode``, ``VincettiMode``, ``TubeLattice``, ``StepIndexMode``, ``RectMode``, ``SlabMode`` (with ``gaussian_coupling``, ``gaussian_projection``, ``per_unit_width_to_gaussian`` and ``gaussian_to_per_unit_width``), ``PlanarGrid``, ``IndexTable``, the tabulated modes, ``ModeCollection``, ``Gas``, ``Mixture``, ``species``, ``MaterialSelection``, the glasses and ``glass``, ``Constant``, ``Linear``, ``PiecewiseLinear``, ``PressureGradient``, ``DensityPath``, ``OptmatRate``, ``KerrResponse``, ``PlasmaResponse``, ``EnvelopePlasmaResponse``, ``RamanResponse``, ``DampedOscillator``, ``RotationalLines``, ``SpecifiedMode``
+   * - crystals
+     - ``Simulation.from_crystal`` with ``CrystalMedium``, ``CrystalOrientation``, ``CrystalFrame``, ``CrystalLaunch``, ``CrystalThresholds`` and ``PlaneWaveGrid``, ``cutoff_fraction_for_angle``, ``cone_report`` (returning a ``ConeReport``) and ``crystal_phase_matching``; and a crystal file's readers ``crystal_field_map``, ``rebuilt_field_map``, ``laboratory_field``, ``branch_amplitudes`` and ``crystal_statistic`` (of the other readers here, only ``grid_of`` and ``nearest_plane`` read one)
    * - mode and material numbers
      - ``beta``, ``beta1``, ``beta2``, ``alpha``, ``zdw``, ``aeff``, ``loss_length``, ``db_per_m``, ``transmission``, ``n2``, ``refractive_index``, ``density``
    * - design tools

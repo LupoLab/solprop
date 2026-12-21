@@ -13,7 +13,8 @@ Each worker serves commands over its own pipe (``_serve``): ``("run", point)``,
 watched point's reporter calls come back as ``PROGRESS`` messages, each plane's summary
 as :class:`PlaneScalars`, a small picklable copy. :class:`ControlledWork` is what a
 scan's work offers to be stopped and watched through that pipe; :func:`peak_rss` is the
-resident-memory probe. The admission rule is in ``docs/dev/scans.md``.
+resident-memory probe and :func:`memory_limit` the machine's memory limit. The
+admission rule is in ``docs/dev/scans.md``.
 """
 
 import multiprocessing as mp
@@ -48,7 +49,14 @@ from solprop.exceptions import (
 )
 from solprop.log import PlaneSummary, ProgressReporter, StopFlag
 
-__all__ = ["ControlledWork", "MemoryBudget", "PlaneScalars", "Pool", "peak_rss"]
+__all__ = [
+    "ControlledWork",
+    "MemoryBudget",
+    "PlaneScalars",
+    "Pool",
+    "memory_limit",
+    "peak_rss",
+]
 
 # A worker's pipe end: Connection on POSIX, but PipeConnection on Windows, which is a
 # sibling class rather than a subclass, so the annotations name both there.
@@ -305,10 +313,27 @@ def peak_rss() -> int:
     return value
 
 
-def _memory_limit() -> int:
-    """Read the smallest physical or scheduler memory allocation.
+def memory_limit() -> int:
+    """Return the machine's memory limit: the least of the memory allocations.
 
-    - Returns: smallest available memory limit, bytes.
+    The least of the physical memory, the control group's limit (POSIX) and the SLURM
+    allocation (``SLURM_MEM_PER_NODE``, or ``SLURM_MEM_PER_CPU`` times the CPUs this
+    process may use).
+
+    Returns
+    -------
+    int
+        The smallest memory limit, bytes.
+
+    Raises
+    ------
+    ExecutorError
+        When the operating system refuses the physical memory query, or the control
+        group's limit cannot be read.
+    DriverError
+        With ``SLURM_MEM_PER_CPU`` set, when an environment variable it reads to
+        count the CPUs is malformed: ``SOLPROP_SCAN_CPU_OFFSET``,
+        ``SOLPROP_SCAN_CPU_COUNT``, ``SOLPROP_THREADS`` or ``SOLPROP_OVERSUBSCRIBE``.
     """
     physical = _host.physical_memory()
     if physical is None:
@@ -704,7 +729,7 @@ class Pool:
         per_worker = max(
             report["rss"], report["baseline_rss"] + report["ledger"]
         ) + 2 * report.get("output_bytes", 0)
-        limit = _memory_limit()
+        limit = memory_limit()
         if self.memory_limit is not None:
             limit = min(limit, self.memory_limit)
         self.budget = MemoryBudget(

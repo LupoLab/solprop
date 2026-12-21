@@ -8,6 +8,7 @@ import importlib.util
 import os
 import subprocess
 import sys
+import threading
 import warnings
 from pathlib import Path
 from types import SimpleNamespace
@@ -610,16 +611,33 @@ def test_a_small_load_time_blas_width_is_fine_elsewhere(monkeypatch):
         _process._warn_of_load_time_blas_width()
 
 
-def test_parallel_rows_covers_each_row_once_in_threads_when_it_pays(monkeypatch):
+def test_parallel_rows_covers_each_row_once_in_blocks_when_it_pays(monkeypatch):
     monkeypatch.setattr(_process, "PARALLEL_BYTES", 100)
+    monkeypatch.setattr(_process, "BLOCK_BYTES", 20)
     monkeypatch.setattr(_process, "thread_budget", lambda: SimpleNamespace(threads=3))
-    slices = _process.parallel_rows(10, 100, lambda part: part)
-    assert slices == [slice(0, 3), slice(3, 6), slice(6, 10)]
-    # Fewer rows than threads: a thread per row, and none left idle.
+    # A fifth of the pass's bytes a block: two of the ten rows, in the rows' order.
+    blocks = [slice(first, first + 2) for first in range(0, 10, 2)]
+    assert _process.parallel_rows(10, 100, lambda part: part) == blocks
+    # The blocks are the same on one thread: a sum over them does not depend on the
+    # thread count.
+    monkeypatch.setattr(_process, "thread_budget", lambda: SimpleNamespace(threads=1))
+    assert _process.parallel_rows(10, 100, lambda part: part) == blocks
+    # A row larger than a block: a block a row.
     assert _process.parallel_rows(2, 100, lambda part: part) == [
         slice(0, 1),
         slice(1, 2),
     ]
+
+
+def test_parallel_rows_gives_each_thread_a_contiguous_run_of_blocks(monkeypatch):
+    monkeypatch.setattr(_process, "PARALLEL_BYTES", 100)
+    monkeypatch.setattr(_process, "BLOCK_BYTES", 10)
+    monkeypatch.setattr(_process, "thread_budget", lambda: SimpleNamespace(threads=2))
+    owners = _process.parallel_rows(10, 100, lambda part: threading.get_ident())
+    # Ten blocks of a row each: no thread's run is split between two threads.
+    assert len(owners) == 10
+    assert len(set(owners[:5])) == 1
+    assert len(set(owners[5:])) == 1
 
 
 def test_a_small_pass_reads_no_budget(monkeypatch):

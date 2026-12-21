@@ -50,6 +50,7 @@ from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, TypedDict, cast
 
 import numpy as np
+from solprop import fourier
 from solprop.backends.populations import axis_node, axis_refusal
 from solprop.constants import EPS0, C
 from solprop.exceptions import BackendError, GridError, OutputError, TranslationError
@@ -64,7 +65,9 @@ from solprop.stats import (
     ON_AXIS_PLASMA_STATISTICS,
     inband_wavelengths,
 )
+from solprop.stats.catalogue import CATALOGUE, CRYSTAL_SHAPES
 from solprop.translate.chebyshev import PiecewiseChebyshev
+from solprop.translate.routes import crystal_tables_of
 
 from . import _core
 from ._helpers import NATIVE
@@ -78,6 +81,7 @@ if TYPE_CHECKING:
     from solprop.translate.problem import PropagationProblem
 
 __all__ = [
+    "ADMITTED_CRYSTAL_STATISTICS",
     "ADMITTED_GENERAL_STATISTICS",
     "ADMITTED_SPATIAL_STATISTICS",
     "ADMITTED_STATISTICS",
@@ -133,6 +137,12 @@ STATISTIC_IDS: Mapping[str, int] = {
             "zdw",
             *ON_AXIS_PLASMA_STATISTICS,
             "edge_energy",
+            # The crystal route's own (SEP 8 section 6.5).
+            "branch_energy",
+            "branch_spectrum",
+            "absorbed_energy",
+            "product_margin_share",
+            "mask_shares",
         )
     )
 }
@@ -228,11 +238,91 @@ where the metric is constant on each of its intervals, the channels'
 zero-dispersion wavelength, and the energy each channel holds in its own edge band
 (SEP 55), which reads the state itself."""
 
-_ROUTES = {"modal": 0, "spatial": 1, "general": 2}
+# The crystal route's statistics (SEP 8 sections 6.5 and 6.6), in six groups: the
+# whole-plane sums, the boundary monitor's, the account's, the time-domain, the
+# real-space and the mask's. The plan's own checks read the route's names from
+# native's one table of them (`statistics::crystal_statistics`); these tuples say
+# which the adapter lowers: all twenty.
+
+
+# The whole-plane spectral sums of |a|^2 on the stored grid: energy, branch_energy,
+# energy_window, beam_spectrum, spectral_flux, branch_spectrum, region_spectrum,
+# product_margin_share and absorbed_power, from the plan's bin weights, spectral
+# density, windows, regions and the problem's crystal tables.
+_CRYSTAL_WHOLE_PLANE: tuple[str, ...] = (
+    "energy",
+    "branch_energy",
+    "energy_window",
+    "beam_spectrum",
+    "spectral_flux",
+    "branch_spectrum",
+    "region_spectrum",
+    "product_margin_share",
+    "absorbed_power",
+)
+
+
+# The boundary monitor's statistic: analytic_flux, epsilon_0 c times the largest
+# cycle-averaged power of the state's analytic signal over the coarse samples, from the
+# monitor's power pass.
+_CRYSTAL_MONITOR: tuple[str, ...] = ("analytic_flux",)
+
+
+# The absorbed-energy account: absorbed_energy, (node collar, temporal), the energy
+# each finite-step absorber removed since the launch, read from the run's ledger.
+_CRYSTAL_LEDGER: tuple[str, ...] = ("absorbed_energy",)
+
+
+# The time-domain statistics: peak_power, peak_power_window and peak_power_total,
+# the maxima over the coarse samples of the power rows the field map and the magnetic
+# map form from the state, each branch's, each window's pair and the summed field's.
+_CRYSTAL_TIME_DOMAIN: tuple[str, ...] = (
+    "peak_power",
+    "peak_power_window",
+    "peak_power_total",
+)
+
+
+# The real-space statistics: on_axis_intensity and on_axis_spectrum from the four rows
+# at x = y = 0, the columns contracted with the on-axis weights; peak_intensity, the
+# peak over the nodes and the coarse samples of the axial flux, and the fluence widths
+# beam_radius and fwhm_r of the nodes' signed fluence, by the plan's width rule (a line
+# or a plane), from the nodes' partials.
+_CRYSTAL_REAL_SPACE: tuple[str, ...] = (
+    "on_axis_intensity",
+    "on_axis_spectrum",
+    "peak_intensity",
+    "fwhm_r",
+    "beam_radius",
+)
+
+
+# The mask's shares: mask_shares, the polarisation's content below and above the band
+# and in band off the mask, each over its content on the mask, then that over the
+# total, from the mask's four class sums (one pass of the source per plane).
+_CRYSTAL_MASK: tuple[str, ...] = ("mask_shares",)
+
+
+ADMITTED_CRYSTAL_STATISTICS: tuple[str, ...] = (
+    *_CRYSTAL_WHOLE_PLANE,
+    *_CRYSTAL_MONITOR,
+    *_CRYSTAL_LEDGER,
+    *_CRYSTAL_TIME_DOMAIN,
+    *_CRYSTAL_REAL_SPACE,
+    *_CRYSTAL_MASK,
+)
+"""The statistics the native plan evaluates on the crystal route (SEP 8 sections 6.5
+and 6.6), on a field grid: every one of the route's twenty, the whole-plane sums of
+the stored state, the boundary monitor's analytic flux, the absorbed-energy account,
+the time-domain maxima, the real-space statistics and the mask's shares; any other is
+refused by name, by the adapter here and by the plan's own checks."""
+
+_ROUTES = {"modal": 0, "spatial": 1, "general": 2, "crystal": 3}
 _ADMITTED: dict[str, frozenset[str]] = {
     "modal": frozenset(ADMITTED_STATISTICS),
     "spatial": frozenset(ADMITTED_SPATIAL_STATISTICS),
     "general": frozenset(ADMITTED_GENERAL_STATISTICS),
+    "crystal": frozenset(ADMITTED_CRYSTAL_STATISTICS),
 }
 _WEIGHTED = frozenset(
     {
@@ -300,8 +390,13 @@ def translated(error: BaseException) -> BaseException:
 def _route(problem: PropagationProblem) -> str:
     """Return the route a problem's statistics read.
 
-    - Returns: ``"general"``, ``"spatial"`` or ``"modal"``.
+    The crystal route first: its plane wave has no geometry (it would read as the
+    modal route) and its line and plane have one (the spatial route).
+
+    - Returns: ``"crystal"``, ``"general"``, ``"spatial"`` or ``"modal"``.
     """
+    if crystal_tables_of(problem.route) is not None:
+        return "crystal"
     if problem.transform.modal_tables is not None:
         return "general"
     if problem.transform.geometry is not None:
@@ -358,10 +453,20 @@ class StatisticsLowering:
         default_factory=dict[str, dict[str, object]]
     )
 
-    def subset(self, names: Sequence[str]) -> StatisticsLowering:
-        """Return the plan of some of the names, from the same lowered inputs."""
+    def subset(
+        self, names: Sequence[str], *, mask_for_warning: bool = False
+    ) -> StatisticsLowering:
+        """Return the plan of some of the names, from the same lowered inputs.
+
+        ``mask_for_warning``: the last name is a crystal route's ``mask_shares`` taken
+        for the mask-share warning alone, which the plan's refusals do not name.
+        """
         names = tuple(names)
-        values = dict(self.values, outputs=[STATISTIC_IDS[name] for name in names])
+        values = dict(
+            self.values,
+            outputs=[STATISTIC_IDS[name] for name in names],
+            mask_for_warning=mask_for_warning,
+        )
         return StatisticsLowering(
             names,
             _core.StatisticsPlan(values) if names else None,
@@ -632,11 +737,29 @@ def _lowered_profile_table(
     raise BackendError(msg)
 
 
+def _crystal_shape(
+    name: str, n_windows: int, n_omega: int, n_regions: int
+) -> tuple[int, ...]:
+    """Return a crystal statistic's shape: the catalogue's, read from its text.
+
+    :data:`solprop.stats.catalogue.CRYSTAL_SHAPES` where the crystal route's differs
+    from the catalogue's first, the catalogue's own otherwise, e.g. ``"(n_windows,
+    2)"``: window-major, branch-minor.
+    """
+    text = CRYSTAL_SHAPES.get(name, CATALOGUE[name].shape)
+    sizes = {"n_windows": n_windows, "n_omega": n_omega, "n_regions": n_regions}
+    axes = [axis.strip() for axis in text.strip("()").split(",") if axis.strip()]
+    return tuple(sizes[axis] if axis in sizes else int(axis) for axis in axes)
+
+
 def _shape(
     problem: PropagationProblem, name: str, n_windows: int, plan: Mapping[str, object]
 ) -> tuple[int, ...]:
     """Return an output's shape on this problem, without a batch axis."""
     modes, pol, n_omega = problem.shape
+    if plan["route"] == _ROUTES["crystal"]:
+        regions = int(np.asarray(plan["regions"]).shape[0])
+        return _crystal_shape(name, n_windows, n_omega, regions)
     apertures = int(np.asarray(plan["apertures"]).shape[0])
     regions = int(np.asarray(plan["regions"]).shape[0])
     species = int(cast("int", plan["n_species"]))
@@ -1043,6 +1166,34 @@ def _width_rule(problem: PropagationProblem) -> dict[str, object]:
     return rule
 
 
+def _crystal_plan(problem: PropagationProblem, spec: StatsSpec) -> dict[str, object]:
+    """Return the crystal route's own plan inputs (SEP 8 section 6.5).
+
+    The bin weights and the spectral density from the reference's own functions
+    (:func:`solprop.fourier.energy_weights`, :func:`solprop.fourier.spectral_density`)
+    on the problem's grid, so that their end-bin rules have one source: on a field grid
+    the weights are ``dt / n_t`` at bins 0 and ``n_omega - 1`` and ``4 dt / n_t``
+    between, in s, and the density's prefactor ``2 dt^2 / pi``, s^2, at every bin, the
+    end bins included. The regions are the spec's, rows ``(x_lo, x_hi, y_lo, y_hi)``
+    on the stored ``q``, rad/m, half-open on both axes; a spatial route's far-field
+    tables are not read.
+    """
+    n_omega = int(problem.shape[-1])
+    dt = float(problem.grids.dt)
+    kind = problem.grid_kind
+    # One value: the density's prefactor has no end-bin exception.
+    density = fourier.spectral_density(
+        np.ones(n_omega, dtype=np.complex128), dt, kind=kind
+    )
+    return {
+        "bin_weights": np.ascontiguousarray(
+            fourier.energy_weights(n_omega, dt, kind=kind), dtype=np.float64
+        ),
+        "spectral_density": float(density[0]),
+        "regions": np.ascontiguousarray(spec.spectral_regions, dtype=np.float64),
+    }
+
+
 def lower(
     problem: PropagationProblem,
     spec: StatsSpec,
@@ -1121,6 +1272,9 @@ def lower(
         "n_absorbed": len(ABSORBED_CHANNELS),
         "root": None,
         "spectral_prefactor": 0.0,
+        "bin_weights": np.empty(0),
+        "spectral_density": 0.0,
+        "mask_for_warning": False,
         "edges": np.empty(0),
         "profiles": [None, None, None],
         "widths": 0,
@@ -1236,6 +1390,12 @@ def lower(
                 and held.field == "nonlinear"
                 and bool(asked & {"aperture_spectrum", "aperture_on_axis_spectrum"})
             )
+    if route == "crystal":
+        plan.update(_crystal_plan(problem, spec))
+        # The fluence widths read the geometry's rule, as a spatial route's: a line or a
+        # plane (the plane wave has no geometry, and its plan refuses the widths).
+        if asked & {"beam_radius", "fwhm_r"} and transform.geometry is not None:
+            plan.update(_width_rule(problem))
     if route == "general":
         plan["root"] = _root_table(problem)
         if "edge_energy" in asked:

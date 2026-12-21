@@ -1988,7 +1988,7 @@ std::size_t GeneralWorkspace::raman_modal_products() const noexcept {
   return 0;
 #else
   if (!problem_.raman.enabled || problem_.general.enabled ||
-      problem_.dispersive.enabled || problem_.separable_geometry() ||
+      problem_.dispersive.enabled || problem_.has_transverse_grid() ||
       problem_.effective_node_pol() != 1 || problem_.dims.n_pol_state != 1 ||
       problem_.dims.n_pol_transform != 1 || problem_.raman_drives() != 1 ||
       problem_.dims.n_nodes < 2)

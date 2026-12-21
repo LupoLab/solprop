@@ -50,6 +50,7 @@ from solprop.backends.session import (
 from solprop.log import NullReporter
 from solprop.translate.linop import power_weight_at
 from solprop.translate.problem import PropagationProblem
+from solprop.translate.routes import crystal_tables_of
 
 if TYPE_CHECKING:
     # Under TYPE_CHECKING, so that the runtime type checks of the test suite do not
@@ -290,10 +291,14 @@ def export_weight(
     -------
     tuple
         The recipe, without the power conversion on a spatial route, whose field
-        measure is already the stored quantity, and the weight, or ``None`` when no
-        power conversion is made.
+        measure is already the stored quantity, or on a crystal route, whose
+        equal-flux amplitudes are (SEP 8 section 4.4), and the weight, or ``None`` when
+        no power conversion is made.
     """
-    if recipe.power and problem.transform.geometry is not None:
+    if recipe.power and (
+        problem.transform.geometry is not None
+        or crystal_tables_of(problem.route) is not None
+    ):
         recipe = dataclasses.replace(recipe, power=False)
     return recipe, power_weight_at(problem, z) if recipe.power else None
 

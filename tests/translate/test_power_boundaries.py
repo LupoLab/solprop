@@ -12,6 +12,7 @@ import pytest
 from sessions.runs import run as run_session
 from sessions.runs import run_error
 from solprop.backends import available, select
+from solprop.crystal import CrystalLaunch
 from solprop.driver import Simulation, SimulationSettings
 from solprop.exceptions import (
     BackendError,
@@ -162,6 +163,8 @@ def test_spatial_contract_refuses_a_modal_weight(grid):
         grid, space, SpatialMedium(), [], pulse, settings=settings, noise=None
     )
     simulation.translate()
+    # Only a crystal run holds a crystal launch, and it refuses with_input.
+    assert not isinstance(simulation.initial, CrystalLaunch)
     updated = simulation.with_input(simulation.initial)
     np.testing.assert_array_equal(
         updated.translate().initial.field0, problem.initial.field0
@@ -207,6 +210,8 @@ def test_retranslating_the_same_modal_input_is_exactly_identical():
         )
     problem = simulation.translate()
     assert problem.linear.power_weight_representation != "constant"
+    # Only a crystal run holds a crystal launch, and it refuses with_input.
+    assert not isinstance(simulation.initial, CrystalLaunch)
     updated = simulation.with_input(simulation.initial)
     np.testing.assert_array_equal(
         updated.translate().initial.field0, problem.initial.field0

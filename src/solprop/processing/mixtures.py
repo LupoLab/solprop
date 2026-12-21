@@ -26,7 +26,7 @@ from solprop.constants import EPS0, C
 from solprop.exceptions import ProcessingError
 from solprop.grid import TimeGrid
 from solprop.output.store import Output
-from solprop.processing.axes import grid_of, spatial_grid_of
+from solprop.processing.axes import grid_of, refuse_crystal, spatial_grid_of
 from solprop.processing.fields import _spectral_density
 from solprop.processing.planes import _plane_fluence
 
@@ -61,6 +61,7 @@ def species_ionisation(output: Output) -> Float[np.ndarray, "n_z n_species n_nod
     ProcessingError
         If the run did not record this statistic.
     """
+    refuse_crystal(output, "species_ionisation", "species")
     return _statistic(output, "species_ionisation")
 
 
@@ -86,6 +87,7 @@ def species_ionisation_energy(output: Output) -> Float[np.ndarray, "n_z n_specie
     ProcessingError
         If the run did not record this statistic.
     """
+    refuse_crystal(output, "species_ionisation_energy", "species")
     return _statistic(output, "species_ionisation_energy")
 
 
@@ -121,6 +123,7 @@ def absorbed_spectral_energy(
     ProcessingError
         If the label, saved-plane data or species attribution is unavailable.
     """
+    refuse_crystal(output, "absorbed_spectral_energy", "species")
     record = _record(output)
     if record["cross_section_m2"] is None:
         raise ProcessingError(str(record["absorption_unavailable"]))
@@ -176,6 +179,7 @@ def get_power_weight(output: Output) -> Float[np.ndarray, "n_z n_modes n_pol n_o
         run, which propagates a physical field and has no modal weight -- or if its
         saved planes are not recorded positions.
     """
+    refuse_crystal(output, "get_power_weight", "modes")
     record = _record(output)
     if record.get("power_weight_terms") is None:
         raise ProcessingError(
@@ -214,6 +218,7 @@ def node_fluence(output: Output) -> Float[np.ndarray, "n_z n_nodes"]:
         If physical reconstruction data or recorded save positions are absent, or
         the run is a hybrid planar file.
     """
+    refuse_crystal(output, "node_fluence")
     metadata = output.metadata
     assert metadata is not None
     if metadata.simulation_kind in ("multimode", "mode_averaged"):

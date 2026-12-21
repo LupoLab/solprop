@@ -1,0 +1,1 @@
+New `solprop.processing.crystal`: reads a crystal file's stored field map and returns laboratory fields, rebuilds the map under its recorded gauge rule as a check, and returns a stored statistic against `z`; every other reader refuses a crystal file by name, saying what it reads that a crystal file lacks (SEP 8 §5.6).

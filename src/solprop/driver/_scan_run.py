@@ -39,7 +39,7 @@ import numpy as np
 from solprop.backends import select
 from solprop.backends.events import ObservationReady, Terminal
 from solprop.backends.protocol import Backend
-from solprop.backends.registry import _device_build
+from solprop.backends.registry import device_build as _device_build
 from solprop.backends.session import Start
 from solprop.backends.sessions import start_session
 from solprop.driver._scan_context import current_executor
@@ -49,6 +49,8 @@ from solprop.driver.executors._request import ScanRequest
 from solprop.driver.executors.pool import PlaneScalars, peak_rss
 from solprop.driver.executors.queue import Queue, collect
 from solprop.driver.executors.slurm import Slurm
+from solprop.driver.routes import crystal as crystal_route
+from solprop.driver.run import _crystal_binding, _forget_crystal_binding
 from solprop.driver.runner import SimulationRunner
 from solprop.driver.simulation import Simulation
 from solprop.exceptions import DriverError, ExecutorError, OutputError, StopRequested
@@ -106,7 +108,9 @@ class _Job:
 
 
 def launch_statistics(
-    backend: Backend, problem: PropagationProblem
+    backend: Backend,
+    problem: PropagationProblem,
+    bind_level: Callable[[], None] | None = None,
 ) -> Mapping[str, np.ndarray]:
     """Load a probed backend at its problem's entrance and return the launch statistics.
 
@@ -116,11 +120,22 @@ def launch_statistics(
     assembled with: the builders' own is in true sqrt(W), while ``initial.noise0``
     is already divided by the entrance weight.
 
+    - ``bind_level``: the run's binding of a crystal run's mask-share warning level
+      (``solprop.driver.run._crystal_binding``), made just before the session starts
+      as the run makes it, and forgotten if the start fails; ``None`` for nothing to
+      bind.
     - Returns: the launch plane's statistics.
     """
-    session = start_session(
-        backend, problem, backend.request, Start.entrance(problem), owns=False
-    )
+    try:
+        if bind_level is not None:
+            bind_level()
+        session = start_session(
+            backend, problem, backend.request, Start.entrance(problem), owns=False
+        )
+    except BaseException:
+        if bind_level is not None:
+            _forget_crystal_binding(backend)
+        raise
     try:
         launch = session.advance().events[-1]
     finally:
@@ -209,6 +224,28 @@ class _Capture(MemoryOutput):
         super().retain(retention, field_shape)
         if self.spool is not None:
             self.spool.retain(retention, field_shape)
+
+    def held_fields(self) -> tuple[int, str]:
+        """Return the planes of field the capture holds at one time, at least, and why.
+
+        For the crystal route's memory check, before a run that keeps the field of at
+        least one plane left (one that keeps none is counted with none, without
+        asking). The capture keeps a copy of each plane it selects, to the end of the
+        point, and holds the plane in hand while it copies the last; a plane kept only
+        for a reduction (the spool, which writes one plane at a time, or a built-in
+        reduction's target) is held while it is in hand.
+        """
+        selected = len(self.selected)
+        if selected:
+            noun = "plane" if selected == 1 else "planes"
+            return selected + 1, (
+                f"the scan's capture keeps a copy of the {selected} {noun} it selects "
+                "and holds the plane being written"
+            )
+        return 1, (
+            "the scan's capture holds the plane being written, which its "
+            "reductions read"
+        )
 
     def open(self, metadata: RunMetadata, *, force: bool = False) -> None:
         """Initialize retained statistics and any temporary field spool."""
@@ -478,9 +515,11 @@ class _Work:
         a scan in this process keeps it while each point is the last but for its input,
         which a builder arranges with :meth:`Simulation.with_input`. A point that isn't
         closes it first, so that two are never held, and one that raises takes it down.
+        A TDSE or crystal run, which offers no runner, runs on its own backend.
         """
         if (
             not self.keeps_backend
+            or simulation.crystal is not None
             or tdse_of(simulation.translate().route) is not None
             or not _device_build(simulation.settings.backend)
         ):
@@ -578,9 +617,10 @@ class _Work:
         """
         baseline = peak_rss()
         simulation = self.simulation(job)
+        problem = simulation.translate()
         backend = select(
             simulation.settings.backend,
-            simulation.translate(),
+            problem,
             simulation.run_request(),
             grid=simulation.grid,
             modes=simulation.modes,
@@ -588,7 +628,20 @@ class _Work:
             options=simulation.settings.execution_options(),
         )
         try:
-            statistics = launch_statistics(backend, simulation.translate())
+            # The crystal route's statistics read the run's warning level, bound as the
+            # run binds it; another route's probe is unchanged.
+            bind_level = (
+                None
+                if simulation.crystal is None
+                else _crystal_binding(
+                    problem,
+                    backend,
+                    backend.request.observation.stats,
+                    simulation.metadata(),
+                    **crystal_route.run_options(simulation.crystal),
+                )
+            )
+            statistics = launch_statistics(backend, problem, bind_level)
             return {
                 "baseline_rss": baseline,
                 "rss": peak_rss(),

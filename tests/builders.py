@@ -10,6 +10,7 @@ pinned, when it was migrated, by the configuration hash of what the old copies b
 """
 
 import dataclasses
+import math
 import subprocess
 import sys
 import textwrap
@@ -23,11 +24,15 @@ from march_bounds import FIXED_ORDER
 from solprop._helpers import PLAIN, Helpers
 from solprop.backends.numpy_ref import NumpyRefBackend
 from solprop.boundaries import DEFAULT_BOUNDARY_N, Absorber, absorber
-from solprop.constants import C
+from solprop.constants import EPS0, C
+from solprop.crystal.branches import berreman_matrices
+from solprop.crystal.medium import CrystalMedium
+from solprop.crystal.tensor import contract, symmetric_part
 from solprop.driver import Simulation
 from solprop.driver.scan import ScanPoint
 from solprop.exceptions import GridError
 from solprop.grid import EnvelopeGrid, FieldGrid, TimeGrid
+from solprop.physdata.glasses import GlassIndex, SellmeierGlass
 from solprop.stats import StatsSpec
 from solprop.stepper import FixedSchedule
 from solprop.translate.problem import PropagationProblem
@@ -35,6 +40,9 @@ from solprop.translate.run_request import RunRequest
 
 __all__ = [
     "HASH_PROBE",
+    "TEST_INDEX_RANGE",
+    "biaxial_medium",
+    "constant_index",
     "fixed_fibre_point",
     "grid_at",
     "held_collar",
@@ -43,10 +51,16 @@ __all__ = [
     "load_reference",
     "matched_grids",
     "numpy_ref_launch_derivative",
+    "one_pole_index",
+    "polynomial_index",
+    "random_kleinman_tensor",
+    "random_rotation",
     "reference_trial",
     "run_python",
+    "scaled_berreman",
     "stage_helpers",
     "to_envelope",
+    "uniaxial_medium",
 ]
 
 HASH_PROBE = textwrap.dedent(
@@ -281,3 +295,197 @@ def fixed_fibre_point(
         integrator=FIXED_ORDER,
         backend=backend,
     )
+
+
+TEST_INDEX_RANGE = (100e-9, 10e-6)
+"""The wavelength range in m of the crystal tests' index models: 100 nm to 10 um."""
+
+
+def constant_index(
+    n: float, *, wavelength_range: tuple[float, float] = TEST_INDEX_RANGE
+) -> GlassIndex:
+    """Build a dispersionless real index `n`: one Sellmeier pole at zero wavelength.
+
+    A pole at ``lambda_j = 0`` adds ``B_j`` to ``n^2`` at every wavelength, so
+    ``B = n^2 - 1`` gives ``n`` exactly, with a zero derivative.
+    """
+    return SellmeierGlass(
+        name="constant",
+        source=f"constant/{n}",
+        wavelength_range=wavelength_range,
+        citation="a dispersionless test index",
+        poles=((n**2 - 1.0, 0.0),),
+    )
+
+
+def one_pole_index(
+    strength: float,
+    pole: float,
+    *,
+    wavelength_range: tuple[float, float] = TEST_INDEX_RANGE,
+) -> GlassIndex:
+    """Build ``n^2 = 1 + B lambda^2 / (lambda^2 - lambda_0^2)``, `pole` in microns.
+
+    Normally dispersive (``n`` falls with wavelength) above the pole.
+    """
+    return SellmeierGlass(
+        name="one-pole",
+        source=f"one-pole/{strength}/{pole}",
+        wavelength_range=wavelength_range,
+        citation="a one-pole test index",
+        poles=((strength, pole),),
+    )
+
+
+@dataclasses.dataclass(frozen=True, kw_only=True, eq=False)
+class _PolynomialIndex(GlassIndex):
+    """A real index, a polynomial in ``omega - reference_omega``."""
+
+    coefficients: tuple[float, ...]
+    reference_omega: float
+
+    def _index_and_derivative(self, omega: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        offset = np.asarray(omega, dtype=np.float64) - self.reference_omega
+        index = np.polynomial.polynomial.polyval(offset, self.coefficients)
+        slope = np.polynomial.polynomial.polyval(
+            offset, np.polynomial.polynomial.polyder(self.coefficients)
+        )
+        return index.astype(complex), slope.astype(complex)
+
+
+def polynomial_index(
+    coefficients: tuple[float, ...],
+    reference_omega: float,
+    *,
+    wavelength_range: tuple[float, float] = TEST_INDEX_RANGE,
+) -> GlassIndex:
+    """Build ``n = sum_k c_k (omega - reference_omega)^k``, `reference_omega` in rad/s.
+
+    `coefficients` are ``c_0, c_1, ...`` in units of (s/rad)^k, ascending. A
+    difference of two such indices has its zeros where the test puts them, which a
+    Sellmeier pair can only approximate.
+    """
+    return _PolynomialIndex(
+        name="polynomial",
+        source=f"polynomial/{coefficients}/{reference_omega}",
+        wavelength_range=wavelength_range,
+        citation="a polynomial test index",
+        coefficients=coefficients,
+        reference_omega=reference_omega,
+    )
+
+
+def _as_index(n: float | GlassIndex) -> GlassIndex:
+    return n if isinstance(n, GlassIndex) else constant_index(n)
+
+
+def biaxial_medium(
+    n1: float | GlassIndex,
+    n2: float | GlassIndex,
+    n3: float | GlassIndex,
+    d: np.ndarray | None = None,
+    *,
+    symmetry_tolerance: float = 1e-12,
+    chi3: float | None = None,
+) -> CrystalMedium:
+    """Build a crystal with principal indices `n1`, `n2`, `n3` and tensor `d` in m/V.
+
+    A float index is dispersionless (:func:`constant_index`); a model is used as it
+    is. `d` (shape (3, 6), ``form="d"``) defaults to zero. The default
+    `symmetry_tolerance` is far above the rounding of a hand-built symmetric tensor's
+    defect (about 1e-16) and far below any physical asymmetry.
+    """
+    return CrystalMedium(
+        permittivity=(_as_index(n1), _as_index(n2), _as_index(n3)),
+        chi2=np.zeros((3, 6)) if d is None else d,
+        form="d",
+        source="a test tensor",
+        symmetry_tolerance=symmetry_tolerance,
+        chi3=chi3,
+        chi3_source=None if chi3 is None else "a test chi3",
+    )
+
+
+def uniaxial_medium(
+    n_o: float | GlassIndex,
+    n_e: float | GlassIndex,
+    d: np.ndarray | None = None,
+    *,
+    symmetry_tolerance: float = 1e-12,
+    chi3: float | None = None,
+) -> CrystalMedium:
+    """Build a uniaxial crystal, optic axis along principal axis 3, as biaxial_medium.
+
+    Built by :meth:`CrystalMedium.uniaxial`, so the ordinary model serves axes 1 and 2
+    as one object and the medium's ``optic_class`` is "uniaxial".
+    """
+    return CrystalMedium.uniaxial(
+        ordinary=_as_index(n_o),
+        extraordinary=_as_index(n_e),
+        chi2=np.zeros((3, 6)) if d is None else d,
+        form="d",
+        source="a test tensor",
+        symmetry_tolerance=symmetry_tolerance,
+        chi3=chi3,
+        chi3_source=None if chi3 is None else "a test chi3",
+    )
+
+
+def random_rotation(rng: np.random.Generator) -> np.ndarray:
+    """Draw a proper rotation, Haar-distributed on SO(3).
+
+    QR of a Gaussian matrix with the signs of R's diagonal fixed is Haar-distributed on
+    O(3); flipping one column if needed gives a proper rotation.
+    """
+    q, r = np.linalg.qr(rng.standard_normal((3, 3)))
+    q = q * np.sign(np.diag(r))
+    if np.linalg.det(q) < 0:
+        q[:, 0] = -q[:, 0]
+    return q
+
+
+def random_kleinman_tensor(rng: np.random.Generator) -> np.ndarray:
+    """Draw a fully symmetric contracted tensor, entries of order 1 pm/V, in m/V."""
+    return contract(symmetric_part(1e-12 * rng.standard_normal((3, 3, 3))))
+
+
+_IMPEDANCE_SCALE = np.array([1.0, 1.0, 1.0 / (EPS0 * C), 1.0 / (EPS0 * C)])
+"""Multiplies the magnetic rows by the vacuum impedance (SEP 8 section 6.1, rule 2)."""
+
+
+def scaled_berreman(
+    permittivity: np.ndarray,
+    omega: np.ndarray | float,
+    k_x: np.ndarray | float,
+    k_y: np.ndarray | float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return the Berreman ``K`` with ``Z0 H`` in place of ``H``, and ``C`` unscaled.
+
+    One sample, or a batch whose arrays broadcast together.
+
+    The similarity ``S K S^-1``, ``S = diag(1, 1, Z0, Z0)``, puts every entry of ``K``
+    on the scale ``omega / c``, as the solver does before its eigensolve.
+    """
+    k_matrix, c_matrix = berreman_matrices(
+        permittivity, np.asarray(omega), np.asarray(k_x), np.asarray(k_y)
+    )
+    scaled = k_matrix * _IMPEDANCE_SCALE[:, None] / _IMPEDANCE_SCALE[None, :]
+    return scaled, c_matrix
+
+
+def uniaxial_walk_off(theta: float, n_o: float, n_e: float) -> tuple[float, float]:
+    """The extraordinary phase index and walk-off angle at ``theta`` from the axis.
+
+    A closed form, independent of the crystal package. In the principal frame
+    ``k = (sin, 0, cos)``, ``D`` is along ``(cos, 0, -sin)`` and
+    ``E = eps^-1 D = (cos / n_o^2, 0, -sin / n_e^2)``: ``E . D = 1 / n^2`` gives
+    ``1 / n^2 = cos^2 / n_o^2 + sin^2 / n_e^2``, and
+    ``|E x D| = sin cos |1 / n_o^2 - 1 / n_e^2|`` gives
+    ``tan rho = (n^2 / 2) sin 2 theta |1 / n_e^2 - 1 / n_o^2|``. ``D`` is transverse,
+    so ``rho`` is also the field's tilt out of the plane normal to ``k``.
+    """
+    index = (math.cos(theta) ** 2 / n_o**2 + math.sin(theta) ** 2 / n_e**2) ** -0.5
+    rho = math.atan(
+        0.5 * index**2 * math.sin(2.0 * theta) * abs(1.0 / n_e**2 - 1.0 / n_o**2)
+    )
+    return index, rho

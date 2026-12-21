@@ -571,6 +571,7 @@ def test_every_row_of_the_table_is_measured_or_a_named_variant():
         "waveguide slab",
         "radial guide",
         "free guide",
+        "crystal",
     }
     # A transverse index profile's rows: the grid's, stepped by RungeKutta() because a
     # phase plane is a jump an Adams history cannot be carried across (SEP 57).
@@ -583,6 +584,8 @@ def test_every_row_of_the_table_is_measured_or_a_named_variant():
             plain.noise,
         )
     assert route_defaults("capillary tdse").noise_reason == TDSE_NOISE
+    # The crystal route (SEP 8) has no measured tolerance: none is qualified (Q9).
+    assert route_defaults("crystal").rtol is None
     assert route_defaults("waveguide slab").noise == "unmeasured"
     with pytest.raises(DriverError, match="no route defaults for 'fibre'"):
         route_defaults("fibre")

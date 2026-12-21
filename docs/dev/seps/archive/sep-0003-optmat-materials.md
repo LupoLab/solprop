@@ -298,7 +298,7 @@ response now, with full dispersion in [SEP 6](sep-0006-dispersive-nonlinearity.m
 - **Additional materials**: gold and copper are recommended in optmat but not built
   into solprop today, and are admitted only deliberately. The same applies to
   birefringent and quadratic crystals beyond those above
-  ([SEP 8](../sep-0008-quadratic-crystal-optics.md)).
+  ([SEP 8](sep-0008-quadratic-crystal-optics.md)).
 
 No Maxwell–Bloch dynamics, molecular line mixing, new solid ionisation model or
 two-photon absorption is included. Universal constants, numerical tolerances,
@@ -973,7 +973,7 @@ Sellmeier formula with unrelated extinction and inherits the formula's pole near
 either names its ray (`axis="o"` or `"e"`), because optmat refuses to guess. The
 present o-ray-only functions become explicit, a deliberate breaking change.
 Propagation along a general direction in a birefringent crystal is
-[SEP 8](../sep-0008-quadratic-crystal-optics.md)'s scope.
+[SEP 8](sep-0008-quadratic-crystal-optics.md)'s scope.
 
 **Metals.** Silver and aluminium are complex tables with exact interpolant
 derivatives, held at their end values outside their ranges with a warning. Where

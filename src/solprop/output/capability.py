@@ -5,8 +5,9 @@
 """What a stored basis admits: the accessor gate of the run record.
 
 A run's record names the **capability** of its mode axis (:data:`BasisCapability`: an
-ordinary orthogonal modal basis, a general modal guide, or a spatial beam), and every
-accessor that capability does not admit is refused by name rather than redefined.
+ordinary orthogonal modal basis, a general modal guide, a spatial beam, or a crystal's
+equal-flux branch amplitudes), and every accessor that capability does not admit is
+refused by name rather than redefined.
 
 - The gate: :func:`declared_capability` (of a translated problem) and
   :func:`capability_of` (of a stored record) say which capability applies;
@@ -17,7 +18,8 @@ accessor that capability does not admit is refused by name rather than redefined
 - The per-channel readers: :func:`reading_refusal` refuses the processing readers and
   plots on a basis they do not describe, and :data:`COLUMN_READINGS` names the readers
   of a spatial file's columns as modes with the spatial functional to use instead
-  (:func:`spatial_field_unit` gives those columns' unit).
+  (:func:`spatial_field_unit` gives those columns' unit); on a crystal file it admits
+  only :data:`CRYSTAL_READERS`.
 - :func:`quantities` returns a :class:`Quantity` per derived quantity of a file
   (:data:`QuantityKind`: a physical flux or a coordinate quantity, with its unit), and
   :func:`compression_refusal` why the compressors refuse a basis.
@@ -37,8 +39,10 @@ from solprop.stats.catalogue import (
     _STEP_DIAGNOSTICS,
     ACCESSOR_ADVICE,
     CATALOGUE,
+    CRYSTAL_STATISTICS,
     GENERAL_MODAL_ACCESSORS,
     WITHHELD_WITH_A_FLOW,
+    crystal_refusal,
 )
 
 __all__ = [
@@ -46,6 +50,7 @@ __all__ = [
     "ACCESSOR_WHITELIST",
     "CAPABILITIES",
     "COLUMN_READINGS",
+    "CRYSTAL_READERS",
     "GENERAL_MODAL_ACCESSORS",
     "BasisCapability",
     "Quantity",
@@ -61,10 +66,15 @@ __all__ = [
     "withheld_from",
 ]
 
-BasisCapability = Literal["modal", "general_modal", "spatial"]
+BasisCapability = Literal["modal", "general_modal", "spatial", "crystal"]
 """Which kind of basis a run's mode axis is, and so which accessors it admits."""
 
-CAPABILITIES: tuple[BasisCapability, ...] = ("modal", "general_modal", "spatial")
+CAPABILITIES: tuple[BasisCapability, ...] = (
+    "modal",
+    "general_modal",
+    "spatial",
+    "crystal",
+)
 """Every declared basis capability, in the order the manual lists them."""
 
 _GENERAL_ONLY: frozenset[str] = frozenset(
@@ -94,6 +104,7 @@ ACCESSOR_WHITELIST: Mapping[BasisCapability, frozenset[str] | None] = {
     "modal": None,
     "general_modal": GENERAL_MODAL_ACCESSORS,
     "spatial": None,
+    "crystal": CRYSTAL_STATISTICS,
 }
 """Which statistics and accessors each capability admits.
 
@@ -103,7 +114,9 @@ An orthogonal modal run and a spatial run keep every statistic they have always 
 this table never narrows an existing route's statistics -- and refuse the ten names of
 ``_GENERAL_ONLY``, which need a certified flux metric and a stored E/H reference
 they do not carry. A general modal run admits exactly its own list, plus the
-basis-independent step diagnostics section 6 allows.
+basis-independent step diagnostics section 6 allows. A crystal run admits exactly the
+crystal route's statistics (SEP 8 section 6.5), each other name refused with its
+group's reason (:func:`solprop.stats.catalogue.crystal_refusal`).
 
 The table is read at every door, so it speaks of statistic names, and on a spatial
 run those are the physical flux the run recorded. What it does not cover is the
@@ -186,6 +199,28 @@ A plot of the energy is admitted wherever ``energy`` is, and refused with its te
 general modal file.
 """
 
+CRYSTAL_READERS: frozenset[str] = frozenset(
+    {
+        "grid_of",
+        "nearest_plane",
+        "layout",
+        "crystal_field_map",
+        "rebuilt_field_map",
+        "laboratory_field",
+        "branch_amplitudes",
+        "crystal_statistic",
+    }
+)
+"""The readers a crystal file admits, by name; every other reader is refused.
+
+A crystal file's mode axis holds equal-flux branch amplitudes in V/m per transverse
+column, which no reader of modal or spatial columns interprets (SEP 8 section 5.6):
+only the readers of the file's layout and of :mod:`solprop.processing.crystal` read
+it. A separate set from the statistics :data:`ACCESSOR_WHITELIST` admits, because
+the readers named ``energy`` and ``peak_power`` read columns as modes in sqrt(W)
+while the statistics of those names are crystal statistics.
+"""
+
 _WHITELISTED: frozenset[str] = frozenset(
     {*CATALOGUE, *GENERAL_MODAL_ACCESSORS, *_GENERAL_ONLY}
 )
@@ -201,12 +236,15 @@ _GENERIC_ADVICE = (
 )
 
 
-def declared_capability(*, general_modal: bool, spatial: bool) -> BasisCapability:
+def declared_capability(
+    *, general_modal: bool, spatial: bool, crystal: bool = False
+) -> BasisCapability:
     """Return the capability a translated problem declares.
 
     The problem-side companion of :func:`capability_of`, for the two places that hold
     a problem rather than a record: the run loop's statistics admission and the
-    reference backend's own ``stats``.
+    reference backend's own ``stats``. A crystal problem is ``"crystal"`` whatever
+    the other two say: its plane wave has no geometry and would read as modal.
 
     Parameters
     ----------
@@ -216,6 +254,10 @@ def declared_capability(*, general_modal: bool, spatial: bool) -> BasisCapabilit
     spatial : bool
         Whether ``transform.geometry`` is set, which is what makes it a radial or
         Cartesian beam.
+    crystal : bool, optional
+        Whether the route carries crystal tables
+        (:func:`solprop.translate.routes.crystal_tables_of`), which is what makes it
+        a crystal run.
 
     Returns
     -------
@@ -229,7 +271,11 @@ def declared_capability(*, general_modal: bool, spatial: bool) -> BasisCapabilit
     'general_modal'
     >>> declared_capability(general_modal=False, spatial=False)
     'modal'
+    >>> declared_capability(general_modal=False, spatial=True, crystal=True)
+    'crystal'
     """
+    if crystal:
+        return "crystal"
     if general_modal:
         return "general_modal"
     return "spatial" if spatial else "modal"
@@ -247,7 +293,7 @@ def capability_of(metadata: RunMetadata) -> BasisCapability:
     because a second route (a capillary with a coherent wall) carries an identity of
     its own, and a coupled flow through a basis does not change the basis; a general
     modal record declares ``"general_modal"`` there, so nothing already stored reads
-    differently.
+    differently. A record of kind ``"crystal"`` is a crystal run, first.
 
     Parameters
     ----------
@@ -266,6 +312,8 @@ def capability_of(metadata: RunMetadata) -> BasisCapability:
     >>> capability_of(_example_metadata())
     'modal'
     """
+    if metadata.simulation_kind == "crystal":
+        return "crystal"
     if metadata.modal is not None and metadata.modal.get("basis") == "general_modal":
         return "general_modal"
     return (
@@ -278,6 +326,7 @@ def refusal_for(
     names: Sequence[str],
     *,
     withheld: Sequence[str] = (),
+    grid_kind: Literal["field", "envelope"] = "field",
 ) -> str | None:
     """Return why the first inadmissible accessor is inadmissible, or ``None``.
 
@@ -294,9 +343,12 @@ def refusal_for(
 
     Parameters
     ----------
-    capability : {'modal', 'general_modal', 'spatial'}
+    capability : {'modal', 'general_modal', 'spatial', 'crystal'}
         What the run's basis is, from :func:`capability_of` or
-        :func:`declared_capability`.
+        :func:`declared_capability`. A crystal run's refusal is the route's, of
+        :func:`solprop.stats.catalogue.crystal_refusal` on a line or Cartesian grid:
+        a plane wave's two further refusals need its kind, which the problem doors
+        hold.
     names : collections.abc.Sequence
         The accessor or statistic names asked for, in the order they were asked.
     withheld : collections.abc.Sequence, optional
@@ -305,6 +357,11 @@ def refusal_for(
         channels beat, so a per-channel propagation constant is the block's mean and
         ``zdw`` from it is a number that propagates nothing. The route withholds the
         name from its record and every door refuses it by name.
+    grid_kind : {'field', 'envelope'}, optional
+        The kind of the run's time grid, a field grid by default: on an envelope
+        grid a crystal run also refuses the statistics the route refuses there
+        (:data:`~solprop.stats.catalogue.CRYSTAL_ENVELOPE_REFUSED`). A file's is
+        its grid record's ``kind``.
 
     Returns
     -------
@@ -323,6 +380,8 @@ def refusal_for(
     >>> refusal_for("general_modal", ["zdw"], withheld=("zdw",))[:30]
     'zdw is unavailable for this ru'
     """
+    if capability == "crystal":
+        return crystal_refusal(names, "cartesian", grid_kind)
     allowed = ACCESSOR_WHITELIST[capability]
     for name in names:
         if name in withheld:
@@ -378,7 +437,10 @@ def reading_refusal(
     would read each transverse column as a modal amplitude in sqrt(W); otherwise a
     name :data:`ACCESSOR_WHITELIST` speaks of is asked of :func:`refusal_for`, with
     the names the record withholds. A reader of no such name -- a trace, a density, a
-    plot -- is admitted on every modal basis, as it always was.
+    plot -- is admitted on every modal basis, as it always was. On a crystal record
+    every reader but :data:`CRYSTAL_READERS` is refused, first, whatever its name: the
+    readers ``energy`` and ``peak_power`` read columns as modes although the crystal
+    statistics of those names are admitted.
 
     Parameters
     ----------
@@ -411,6 +473,13 @@ def reading_refusal(
     'get_power measures modal amplitudes and this'
     """
     capability = capability_of(metadata)
+    if capability == "crystal":
+        if name in CRYSTAL_READERS:
+            return None
+        return (
+            f"{name} reads modal or spatial columns; a crystal file holds equal-flux "
+            "branch amplitudes in V/m: use solprop.processing.crystal"
+        )
     if capability == "spatial" and name in COLUMN_READINGS:
         return _column_refusal(metadata, name, recorded)
     measured = _MEASURES.get(name, name)
@@ -564,13 +633,14 @@ def quantities(metadata: RunMetadata, basis: BasisCapability) -> dict[str, Quant
     is :func:`solprop.processing.modal.physical_energy`). On a spatial grid there is
     only the field, per transverse column in its route's stored unit: the readers that
     would give the power, energy and spectral density read the columns as modes and
-    refuse the file (:func:`reading_refusal`).
+    refuse the file (:func:`reading_refusal`). A crystal file holds the field alone too,
+    as equal-flux branch amplitudes in V/m.
 
     Parameters
     ----------
     metadata : solprop.output.metadata.RunMetadata
         The stored record, which gives a spatial route's field unit.
-    basis : {'modal', 'general_modal', 'spatial'}
+    basis : {'modal', 'general_modal', 'spatial', 'crystal'}
         The record's basis, from :func:`capability_of`.
 
     Returns
@@ -578,7 +648,7 @@ def quantities(metadata: RunMetadata, basis: BasisCapability) -> dict[str, Quant
     dict
         :class:`Quantity` by name: ``power`` (W), ``energy`` (J),
         ``spectral_density`` (J s/rad) and ``field`` (sqrt(W)) on a modal basis;
-        ``field`` alone on a spatial one.
+        ``field`` alone on a spatial one, and in V/m on a crystal one.
 
     Examples
     --------
@@ -589,6 +659,8 @@ def quantities(metadata: RunMetadata, basis: BasisCapability) -> dict[str, Quant
     """
     if basis == "spatial":
         return {"field": Quantity("coordinate", spatial_field_unit(metadata))}
+    if basis == "crystal":
+        return {"field": Quantity("coordinate", "V/m")}
     kind: QuantityKind = "physical" if basis == "modal" else "coordinate"
     return {
         "power": Quantity(kind, "W"),
@@ -603,12 +675,12 @@ def compression_refusal(basis: BasisCapability) -> str | None:
 
     Every compressor's objective sums ``|a|^2`` over the selected modes and
     polarisations, which is the physical power only on an orthogonal modal basis. A
-    general modal or spatial run's coordinates are not that, so it is refused by name
-    rather than optimised on a quantity that is not a power.
+    general modal, spatial or crystal run's coordinates are not that, so it is refused
+    by name rather than optimised on a quantity that is not a power.
 
     Parameters
     ----------
-    basis : {'modal', 'general_modal', 'spatial'}
+    basis : {'modal', 'general_modal', 'spatial', 'crystal'}
         The output's basis, from :func:`capability_of`.
 
     Returns

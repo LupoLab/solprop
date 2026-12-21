@@ -79,8 +79,23 @@ and what to use for scans are on [Performance tuning](tuning.md).
 ## Features that run on the reference backend
 
 `numpy_ref` is the numerical reference, and it is also the supported way to run any
-feature native does not run yet. None is listed today: the
-[TDSE response](../media/tdse.md), the last, runs on the native CPU build too (a native
+feature native does not run yet. The list today is part of one route, the
+[χ⁽²⁾ crystal route](../free-space/crystals.md#backends) (SEP 8), whose envelope grids
+native does not run. The native CPU build runs a crystal run on a field grid
+under a Runge–Kutta integrator or the low-storage march and a controller with or without
+weights, with every statistic of the route and a mask-share warning level or none, and
+it resumes such a run with its `absorbed_energy` account. A CUDA build runs the same on
+a device; a HIP build refuses the route by name, since its crystal kernels have never
+run on a device, and names a CPU or CUDA build, or `numpy_ref`, as the remedy. One case
+needs `numpy_ref` on every build:
+
+- a crystal run on an envelope grid.
+
+It is refused by name on the native backend, with `backend="numpy_ref"` as the
+remedy, and so it is for a backend left at `"auto"`, which resolves to native on this
+route as on every other: nothing falls back to the reference backend. Nothing else is
+listed: the
+[TDSE response](../media/tdse.md) runs on the native CPU build too (a native
 GPU build refuses it by name). Running `numpy_ref` by
 name on an unsupported platform may keep working, without a support promise. The list is not
 a general waiver: a new feature still lands on both `numpy_ref` and `native`

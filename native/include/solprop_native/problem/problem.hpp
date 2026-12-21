@@ -10,9 +10,9 @@
 //
 // Types: `Problem` and its groups (`Dims`, `Grid`, `Spatial`, `Flux`, `Stepper`,
 // `Linear`, `Absorber`, `Transform`, `Kerr`, `Plasma`, `Raman`, `General`, `Flow`,
-// `Dispersive`), with its CPU execution record, FFT planning and shared set-once
-// `Setup` (workspace/run_records.hpp); `FieldFamily`; the statistics and
-// spatial-statistics flags; the plasma column's bounds (`plasma_max_taps`,
+// `Dispersive`, `Profile`, `Crystal`), with its CPU execution record, FFT planning and
+// shared set-once `Setup` (workspace/run_records.hpp); `FieldFamily`; the statistics
+// and spatial-statistics flags; the plasma column's bounds (`plasma_max_taps`,
 // `plasma_diagnostic_parts`). Functions: each group's `describe` (its field table,
 // solprop SEP 52 section 5.3) and `compact_problem` (whether a problem runs on a
 // compact CPU team).
@@ -24,6 +24,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <memory>
 #include <string>
@@ -100,6 +101,15 @@ struct Problem {
     std::size_t n_pol_transform{1};
     std::size_t n_nodes{1};
     std::size_t node_chunk{1};
+    // The most bytes a device build's shared transform work area may take, an
+    // execution choice of solprop's as the node chunk is: free space's rank-3 plan of
+    // the whole state needs a work area of the state's size, and is held only within
+    // this; past it the stage takes the planes' transforms and the chunked rows.
+    std::size_t transform_work_limit{std::numeric_limits<std::size_t>::max()};
+    // The most bytes the planes' own transforms may take of that work area on a
+    // device, where no rank-3 plan is held: past it they run a slab of the state's
+    // planes at a time, the largest whole division of the planes that fits.
+    std::size_t plane_work_limit{std::numeric_limits<std::size_t>::max()};
     FieldFamily family{FieldFamily::field_real};
   };
   /** The frequency and time grids, their windows and masks. */
@@ -392,6 +402,70 @@ struct Problem {
     std::vector<double> projection_inverse;
   };
 
+  /** solprop SEP 8's crystal route on a field grid (SEP 8 sections 6.4 and 6.7),
+      row-major: the branch field map `F_E^int` (n_modes, 3, 2, n_omega), the
+      laboratory (x, y, z) components of each equal-flux branch, exactly zero off the
+      sample mask; the dense operator D (n_modes, 2, n_omega) in 1/m, solprop's
+      `linear.phi_constant`; the response prefactor (n_omega), the one row every
+      column and branch of `responses.prefactor_constant` shares, the crop scale
+      inside it; the sample mask (n_modes, n_omega); the laboratory tensor (3, 6) in
+      m/V, columns xx, yy, zz, yz, xz, xy (not the general modal route's order); each
+      column's weight in a transverse sum (n_modes), in m^2, m or 1; and the node
+      collar's power rate (n_nodes) in 1/m, which acts inside each stage. Whether the
+      temporal absorber acts inside each stage (`temporal_in_stage`, its power rate
+      `absorber.fine`) rather than as a split step (`absorber.split_step`), stated by
+      solprop's lowering, not read from the rates. `epsilon0` is in F/m and `chi3`, the
+      isotropic Kerr term's coefficient, in m^2/V^2, zero for none. The transverse
+      extents are `spatial.n_x` and `spatial.n_y` (1 and 1 on the plane wave): a
+      crystal problem has the transverse grid and no separable operator.
+
+      The statistics read four more of the tables (SEP 8 section 6.5), copied as they
+      are and never recomputed: `q`, each column's physical transverse wavevector
+      `(q_x, q_y)` in rad/m, `(n_modes, 2)`, columns x fastest, which the tables form
+      as `0.0 - k^(s)` of the stored wavevector, so that it holds no negative zero (a
+      q negated in a lowering would, and is refused) and is exactly zero on the plane
+      wave; `product_box` (n_modes), the columns inside the launch's product box;
+      `spectral_rate` (n_omega) and `transverse_rate` (n_modes), each a power rate in
+      1/m, which `D` carries as `-rate / 2`; and `evanescent_rate`, 1/m, a field
+      rate: `D` carries `-evanescent_rate` on the in-band samples off the mask, so the
+      power there decays at twice it.
+
+      And four the time-domain and real-space statistics read, copied, never
+      recomputed: `beta1`, s/m, the frame's inverse velocity, which the axial root
+      `k_z = -Im D + beta1 omega` on the mask adds back (solprop's `tables.beta1`);
+      `on_axis` (n_modes), each column's complex weight of the field at `x = y = 0`,
+      `exp(-i (k_y y[0] + k_x x[0])) / n_columns` as solprop's geometry stores it,
+      where `k_x`, `k_y` are the transverse grid's own FFT wavenumbers in unshifted
+      order (`geometry.k_x`, `k_y`, rad/m), not the tables' `k^(s)` and not `q`, and
+      `x[0]`, `y[0]` its first samples (columns x fastest; the one entry of the plane
+      wave exactly 1); `inverse_mu0`,
+      `1 / mu0` in m/H, and `impedance`, `Z0 = 1 / (eps0 c)` in ohm, each as solprop
+      forms it (`EPS0 C^2` and `1 / (EPS0 C)`): native holds neither constant of its
+      own. Disabled, every field is empty or zero. */
+  struct Crystal {
+    bool enabled{};
+    double epsilon0{};
+    double chi3{};
+    std::vector<double> field_map;
+    std::vector<Complex> phi;
+    std::vector<Complex> prefactor;
+    std::vector<unsigned char> admitted;
+    std::vector<double> d_lab;
+    std::vector<double> column_weight;
+    std::vector<double> node_rate;
+    bool temporal_in_stage{};
+    std::vector<double> q;
+    std::vector<unsigned char> product_box;
+    std::vector<double> spectral_rate;
+    std::vector<double> transverse_rate;
+    double evanescent_rate{};
+    double beta1{};
+    std::vector<Complex> on_axis;
+    double inverse_mu0{};
+    double impedance{};
+    Shapes shapes;
+  };
+
   Dims dims;
   Grid grid;
   Spatial spatial;
@@ -407,6 +481,7 @@ struct Problem {
   Flow flow;
   Dispersive dispersive;
   Profile profile;
+  Crystal crystal;
   // How the workspace's CPU operations thread (solprop SEP 46): set by the caller,
   // refused when unset (`require_cpu_execution`).
   CpuExecution cpu_execution{};
@@ -423,8 +498,19 @@ struct Problem {
       problem's own flags and extents: the checks that need no execution space. */
   void validate() const;
 
-  /** Free space or the hybrid planar kind: the separable operator and a y FFT. */
-  [[nodiscard]] bool separable_geometry() const noexcept { return spatial.n_x != 0; }
+  /** A transverse FFT grid (free space or the hybrid planar kind): the state's columns
+      are transverse wavenumbers, held in chunked node buffers with transverse scratch
+      and plans, and no modal transform rows. */
+  [[nodiscard]] bool has_transverse_grid() const noexcept { return spatial.n_x != 0; }
+  /** The separable operator's coefficients (`spatial.k_squared` and the arrays checked
+      with it) on a transverse grid. On free space and the hybrid planar kind the
+      checks require them whenever the grid is there, so the two predicates agree.
+      It reads the host array `spatial.k_squared`: a workspace must keep that array for
+      its whole lifetime and never release it after upload, or a free-space run would
+      silently take the modal branches. */
+  [[nodiscard]] bool has_separable_operator() const noexcept {
+    return has_transverse_grid() && !spatial.k_squared.empty();
+  }
   [[nodiscard]] bool slab_geometry() const noexcept { return spatial.n_p != 0; }
   [[nodiscard]] bool free_geometry() const noexcept {
     return spatial.n_x != 0 && spatial.n_p == 0;
@@ -459,7 +545,10 @@ struct Problem {
       fields::value("n_pol_state", &G::n_pol_state),
       fields::value("n_pol_transform", &G::n_pol_transform),
       fields::value("n_nodes", &G::n_nodes),
-      fields::value("node_chunk", &G::node_chunk), fields::value("family", &G::family));
+      fields::value("node_chunk", &G::node_chunk),
+      fields::value("transform_work_limit", &G::transform_work_limit),
+      fields::value("plane_work_limit", &G::plane_work_limit),
+      fields::value("family", &G::family));
 }
 
 [[nodiscard]] constexpr auto describe(const Problem::Grid* /*unused*/) {
@@ -686,6 +775,32 @@ struct Problem {
       fields::array("wavenumber", &G::wavenumber),
       fields::array("kperp_sq", &G::kperp_sq),
       fields::array("projection_inverse", &G::projection_inverse));
+}
+
+[[nodiscard]] constexpr auto describe(const Problem::Crystal* /*unused*/) {
+  using G = Problem::Crystal;
+  using E = fields::Extent;
+  return fields::table<G>(
+      "Problem.Crystal", fields::value("enabled", &G::enabled),
+      fields::value("epsilon0", &G::epsilon0), fields::value("chi3", &G::chi3),
+      fields::array("field_map", &G::field_map, E::of("n_modes"), E::fixed(3),
+                    E::fixed(2), E::of("n_omega")),
+      fields::array("phi", &G::phi, E::of("n_modes"), E::fixed(2), E::of("n_omega")),
+      fields::array("prefactor", &G::prefactor, E::of("n_omega")),
+      fields::array("admitted", &G::admitted, E::of("n_modes"), E::of("n_omega")),
+      fields::array("d_lab", &G::d_lab, E::fixed(3), E::fixed(6)),
+      fields::array("column_weight", &G::column_weight, E::of("n_modes")),
+      fields::array("node_rate", &G::node_rate, E::of("n_nodes")),
+      fields::value("temporal_in_stage", &G::temporal_in_stage),
+      fields::array("q", &G::q, E::of("n_modes"), E::fixed(2)),
+      fields::array("product_box", &G::product_box, E::of("n_modes")),
+      fields::array("spectral_rate", &G::spectral_rate, E::of("n_omega")),
+      fields::array("transverse_rate", &G::transverse_rate, E::of("n_modes")),
+      fields::value("evanescent_rate", &G::evanescent_rate),
+      fields::value("beta1", &G::beta1),
+      fields::array("on_axis", &G::on_axis, E::of("n_modes")),
+      fields::value("inverse_mu0", &G::inverse_mu0),
+      fields::value("impedance", &G::impedance));
 }
 
 /** Whether `problem` runs on a compact CPU team (`CpuExecution::compact_threads`): one

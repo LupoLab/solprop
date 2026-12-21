@@ -32,6 +32,7 @@ from solprop.backends.node_chunk import (
     general_planned_chunk,
     plan_node_chunk,
 )
+from solprop.backends.numpy_ref.crystal_pass import CrystalPass
 from solprop.backends.numpy_ref.general_modal import GeneralMaps, general_source
 from solprop.backends.numpy_ref.passes.plasma import (
     envelope_sources,
@@ -101,6 +102,9 @@ class StageSource:
         (:meth:`~solprop.backends.numpy_ref.workspace.NumpyWorkspace.prefactor`).
     tdse_binding : solprop.translate.tdse.TDSEBinding or None
         The host response binding a TDSE problem declares; ``None`` otherwise.
+    crystal : solprop.backends.numpy_ref.crystal_pass.CrystalPass or None, optional
+        The crystal route's pass, which evaluates every stage of a crystal problem;
+        ``None`` on every other route.
     remainder : callable or None, optional
         ``remainder(lab)``, a transverse index profile's in-stage term ``-i R E`` in
         the lab frame (SEP 57), added to every stage; ``None`` without a profile.
@@ -119,11 +123,13 @@ class StageSource:
         chunk_plan: NodeChunkPlan,
         prefactor: Callable[[StageScalars], _State],
         tdse_binding: TDSEBinding | None,
+        crystal: CrystalPass | None = None,
         remainder: Callable[[_State], _State] | None = None,
     ) -> None:
         """Gather the tables and caches the stages read."""
         self._remainder = remainder
         self._problem = problem
+        self._crystal = crystal
         self._node_chunk = chunk_plan.chunk
         self._prefactor = prefactor
         self._tdse_binding = tdse_binding
@@ -251,7 +257,7 @@ class StageSource:
         # carried back to the anchor by the same factor.
         return derivative + inverse_propagator * self._remainder(lab)
 
-    def _evaluate(
+    def _evaluate(  # noqa: PLR0911 - one return per route's pass
         self,
         lab: Complex[np.ndarray, "n_modes n_pol n_omega"],
         bundle: StageScalars,
@@ -259,6 +265,19 @@ class StageSource:
         purpose: TDSEPurpose,
     ) -> Complex[np.ndarray, "n_modes n_pol n_omega"]:
         """Evaluate the responses' and the absorbers' share of a stage derivative."""
+        if self._crystal is not None:
+            # First: the crystal route's response order is the accumulation alone,
+            # which every branch below reads as no nonlinearity, and its quadratic
+            # source would be dropped (SEP 8 section 6.7). Its in-stage absorbers act
+            # on the branch amplitudes, through the pass alone.
+            crystal = self._crystal
+            return crystal.evaluate(
+                lab,
+                self._prefactor(bundle),
+                self._tables.omega_window,
+                inverse_propagator,
+                crystal.absorber_term(lab),
+            )
         responses = self._problem.responses
         grids = self._problem.grids
         if self._tdse_binding is not None:

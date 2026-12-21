@@ -15,7 +15,7 @@ name it in Part III.
 |---|---|
 | **SEP** | NNNN |
 | **Title** | A short title, in sentence case |
-| **Author** | The person among the maintainers who initiated the SEP and manages it |
+| **Author** | The person who initiated the SEP and manages it (if not a maintainer, name the sponsor in Part III) |
 | **Drafting agent** | — (AI agents that helped draft it, by model and version; add later ones with the date) |
 | **Status** | Draft |
 | **Review status** | Not reviewed |

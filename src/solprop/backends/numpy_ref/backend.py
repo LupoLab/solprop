@@ -56,9 +56,11 @@ from solprop.stepper.settings import PropagatorMode, StepperSettings
 from solprop.translate.plasma_source import plasma_source_record
 from solprop.translate.problem import PropagationProblem, validate_run
 from solprop.translate.routes import (
+    CrystalRoute,
     GeneralRoute,
     ModalRoute,
     SpatialRoute,
+    crystal_tables_of,
     route_name,
     tdse_descriptor,
 )
@@ -87,8 +89,9 @@ class NumpyRefBackend:
     **Refusals.** A problem is refused by name, with
     :class:`solprop.exceptions.BackendError`, when its route is not one of the union's,
     when an Adams method meets what it does not step, when a declared Raman term meets
-    two polarisation components without a tensor kernel, or when the transform and the
-    state would both carry the transverse components. A term silently dropped would
+    two polarisation components without a tensor kernel, when the transform and the
+    state would both carry the transverse components, or when a crystal route meets a
+    multistep integrator. A term silently dropped would
     run, converge and be wrong.
 
     **Convention.** Every array held or returned is in the FFT convention of
@@ -412,6 +415,12 @@ class NumpyRefBackend:
             return "tabulate" if self._problem.flags.constant_linop else "recompute"
         if asked == "auto" and self._problem.linear.separable is not None:
             return "recompute"
+        # SEP 8 section 6.4 and C4: the crystal operator is a dense table per sample,
+        # and the six exponent volumes a tabulated tableau step holds would dwarf the
+        # pass's own memory. The low-storage march above keeps its one held volume,
+        # which `low_storage_flows` counts for every backend.
+        if asked == "auto" and crystal_tables_of(self._problem.route) is not None:
+            return "recompute"
         # The reference forms `exp(+dPhi)` and `exp(-dPhi)` afresh at every stage, so
         # keeping the six distinct exponents of a step is worth its memory here where
         # it is not on a backend that takes both signs from one transcendental.
@@ -441,8 +450,54 @@ class NumpyRefBackend:
         -------
         solprop.backends.session.PreparedExecution
             The prepared execution.
+
+        Raises
+        ------
+        solprop.backends.session.SessionError
+            If the request is not one run of this backend's own.
+        solprop.exceptions.BackendError
+            If the request asks for statistics the problem does not carry, or binds a
+            boundary monitor a crystal problem cannot use (:class:`HostPrepared
+            <solprop.backends.numpy_ref.session.HostPrepared>`).
         """
         return HostPrepared(cast("Backend", self), problem, request)
+
+    def bind_crystal_statistics(self, *, mask_warning: float | None) -> None:
+        """State the crystal statistics' mask-share warning level for later runs.
+
+        :meth:`NumpyWorkspace.bind_crystal_statistics
+        <solprop.backends.numpy_ref.workspace.NumpyWorkspace.bind_crystal_statistics>`
+        on this backend's workspace, which every session of it reads:
+        :func:`solprop.driver.run.run_problem` calls it with its ``mask_warning``.
+
+        Parameters
+        ----------
+        mask_warning : float or None
+            The level of the off-mask share of the polarisation relative to its part
+            on the mask (``mask_shares[2]``), finite and positive; ``None`` for no
+            warning. SEP 8 Appendix E sets no value.
+
+        Raises
+        ------
+        BackendError
+            If the backend is closed, the problem is not a crystal problem, or the
+            level is invalid.
+        """
+        self._check_open()
+        self._workspace.bind_crystal_statistics(mask_warning=mask_warning)
+
+    def forget_crystal_statistics(self) -> None:
+        """Forget the crystal statistics' binding and its level.
+
+        As before :meth:`bind_crystal_statistics`:
+        :meth:`NumpyWorkspace.forget_crystal_statistics
+        <solprop.backends.numpy_ref.workspace.NumpyWorkspace.forget_crystal_statistics>`
+        on this backend's workspace, which a session also calls at its close:
+        :func:`solprop.driver.run.run_problem` calls it when a session fails to start,
+        so that a level bound for that run never serves another. Binding ``None`` is
+        not the same: it leaves the statistics bound. Harmless on a closed backend.
+        """
+        self._workspace.forget_crystal_statistics()
 
     def timing_probe(self, start: Start) -> TimingProbe:
         """Load a start and return single trials of this run's march from it.
@@ -654,7 +709,10 @@ class _TrialProbe:
         if self._length is None:
             raise BackendError("take a trial before reading its field")
         engine = cast("NumpyRungeKutta", self._engine)
-        finished, _ = self._backend.workspace.finish(engine.trial_state, self._length)
+        workspace = self._backend.workspace
+        finished, _ = workspace.finish(engine.trial_state, self._length)
+        # The trial is read, never committed: its held account goes with it.
+        workspace.drop_pending()
         self._length = None
         return np.array(finished)
 
@@ -662,7 +720,8 @@ class _TrialProbe:
 def _refuse_unsupported(problem: PropagationProblem, stepper: StepperSettings) -> None:
     """Refuse, by name, every problem this backend does not execute."""
     # The route first, by its variant (SEP 47 section 6.2): the reference executes
-    # every route of the union and the modal route's TDSE extension.
+    # every route of the union and the modal route's TDSE extension, and refuses on
+    # the crystal route what it does not run there.
     match problem.route:
         case (
             ModalRoute()
@@ -670,8 +729,21 @@ def _refuse_unsupported(problem: PropagationProblem, stepper: StepperSettings) -
             | SpatialRoute(kind="radial" | "cartesian" | "planar" | "line")
         ):
             pass
+        case CrystalRoute() as route:
+            _refuse_crystal(route, stepper)
         case route:
             msg = f"numpy_ref does not execute the {route_name(route)} route"
             raise BackendError(msg)
     # SEP 35: the scalar carrier shift, on the guided routes.
     refuse_adams(problem, stepper, "numpy_ref", delivered=frozenset({"scalar"}))
+
+
+def _refuse_crystal(route: CrystalRoute, stepper: StepperSettings) -> None:
+    """Refuse, by name, what the reference does not run on a crystal route (SEP 8)."""
+    name = route_name(route)
+    # The explicit Runge-Kutta schemes are the ones measured on this route; the
+    # multistep history and its delivered carrier set were written for the guided
+    # routes, and admitting it would need parity tests of its own.
+    if isinstance(stepper.integrator, Multistep):
+        msg = f"numpy_ref does not run the {name} route with a multistep integrator"
+        raise BackendError(msg)

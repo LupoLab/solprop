@@ -6,7 +6,8 @@
 
 Layer D of ``docs/dev/architecture.md`` section 3. The package re-exports ``Simulation``
 (:mod:`~solprop.driver.simulation`, a run that translates once and writes a resumable
-file), ``SimulationSettings`` (:mod:`~solprop.driver.settings`), ``run_problem``
+file; ``Simulation.from_crystal`` builds a χ⁽²⁾ crystal run, SEP 8),
+``SimulationSettings`` (:mod:`~solprop.driver.settings`), ``run_problem``
 (:mod:`~solprop.driver.run`, the loop over save planes), ``SimulationRunner``
 (:mod:`~solprop.driver.runner`), the keyword interfaces ``prop_gnlse``,
 ``prop_capillary``, ``prop_waveguide``, ``prop_free`` and ``prop_planar``
