@@ -15,7 +15,7 @@
 | **Requires** | [SEP 20](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0020-hacc-helium-tdse.md) (the coupled-channel provider route, the atomic window and its check L5); [SEP 26](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0026-edge-free-tdse-source.md) (the held, edge-free gated source); [SEP 12](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0012-tdse-nonlinear-response.md) (the single-active-electron response and its completed current); [SEP 56](sep-0056-argon-tdcis-target.md) (the argon target and the Kerr complement) |
 | **Supersedes** | — |
 | **Superseded-by** | — |
-| **Implementation** | Fable 5.2 (AI) for John Travers, on `feature/sep-0060-freed-electron-continuation`, which starts from the branch of SEP 56's pull request [#986](https://github.com/LupoLab/solprop/pull/986); started 2026-12-15. Phases 1 and 2 in pull request [#1029](https://github.com/LupoLab/solprop/pull/1029); phase 3 not started |
+| **Implementation** | Fable 5.2 (AI) for John Travers, on `feature/sep-0060-freed-electron-continuation`, which starts from the branch of SEP 56's pull request [#986](https://github.com/LupoLab/solprop/pull/986); started 2026-12-15. Phases 1 to 3 in pull request [#1029](https://github.com/LupoLab/solprop/pull/1029); phase 3 is in progress |
 | **Manual pages** | — |
 
 ## Part I — Proposal
@@ -1346,7 +1346,7 @@ host module, so every phase covers both.
   issue 89), which limits the propagated helium check of section 7.4 to fields
   it completes.
 
-### Phase 3 — Propagation and the default (runs set, no result reported yet)
+### Phase 3 — Propagation and the default (helium and argon scored; other work open)
 
 - **Scope:** phase 3 of §11, from 2026-12-16. Implemented by Claude Fable 5.2 for
   John Travers, who authorised the argon runs that day. This entry is written
@@ -1419,8 +1419,94 @@ host module, so every phase covers both.
     - *The single-active-electron runs* are made on the wider lattice only.
     - The maintainer ruled on 21 December 2026 that the wider lattice stands in
       for section 7.4's helium and single-active-electron checks.
-- **Not yet done:** every result. The benchmark of section 7.5, each model's
-  default and the manual follow the results.
+- **Results for helium haCC(1)** (run and scored on 21 December 2026). The nine
+  runs that translate reached the exit: eight steps with none rejected at
+  $10^{-2}$, nine at half of it, 36 to 58 minutes each on 16 cores. The eight
+  steps are at the same positions in every run at $10^{-2}$, because the
+  controller's growth limit sets them on this short segment. A difference
+  between two windows is therefore a difference of the source alone. The
+  half-tolerance run takes the last 5.5 cm in three steps where its pair takes
+  two. Relative differences of the exit spectra, in percent:
+
+  | Lattice | Comparison | Whole band | 90 to 200 nm | 0.9 to 1.6 µm |
+  |---|---|---|---|---|
+  | L6's | noise floor (60 fs with the term) | 0.193 | 1.989 | 0.112 |
+  | L6's | hold, 60 fs against 100 fs | 0.0907 | 0.0872 | 0.1311 |
+  | L6's | term against hold, both at 60 fs | 0.0870 | 0.0577 | 0.1278 |
+  | L6's | term at 60 fs against hold at 100 fs | 0.0082 | 0.0303 | 0.0070 |
+  | wider | noise floor (60 fs with the term) | 0.193 | 1.986 | 0.114 |
+  | wider | hold, 60 fs against 100 fs | 0.0473 | 0.1342 | 0.0878 |
+  | wider | term, 60 fs against 100 fs | 0.0098 | 0.0463 | 0.0098 |
+  | wider | term against hold, both at 60 fs | 0.0505 | 0.0904 | 0.0872 |
+  | wider | term against hold, both at 100 fs | 0.0187 | 0.0131 | 0.0221 |
+
+  - *The hold on L6's lattice* gives SEP 26's figures (0.091%, 0.087%, 0.131%)
+    to the digits that SEP states.
+  - *Verdict: the criterion is met* on the wider lattice in each band, and
+    without its allowance: the sensitivity with the term is 4.8, 2.9 and 9.0
+    times smaller than under the hold on the same lattice. It is also below
+    SEP 26's three figures.
+  - *The noise floor is larger than what it is meant to bound:* two to four
+    times the hold's sensitivity over the band and 15 to 23 times it at 90 to
+    200 nm. It
+    measures a change of the step sequence, not scatter between runs with the
+    same steps. With that allowance the criterion as written would also have
+    passed a term that made the ultraviolet sensitivity ten times worse, so the
+    verdict above does not lean on it.
+  - *The band above 0.9 µm* is SEP 20's, 0.9 to 1.6 µm. A first scoring here
+    took every wavelength above 0.9 µm and read 0.200% for the hold on L6's
+    lattice; the band was corrected on that evidence.
+  - *Warnings.* The 100 fs run with the term raised the norm-rise warning at
+    its last evaluation: 0.0093 against the limit of 0.008, on the third node
+    from the axis, whose escaped norm is 1.6% of the axis node's. Over that
+    run's evaluations the same node reads from -0.0004 to 0.0093 and the axis
+    node from -0.0030 to 0.0007. At 100 fs the pulse has long passed, so this
+    is the scatter of the diagnostic on a weakly ionised node and not an atom
+    that is still ionising. No 60 fs run raised it (largest value 0.0021 on the
+    nodes that count). The late-field diagnostic is at most 0.006. The 100 fs
+    runs lie outside the 60 fs window the provider's preset was tested for, and
+    their records are flagged so. On L6's lattice every run also warned that the
+    launch reaches the edge of the time window (root guard occupancy
+    $1.03\times10^{-3}$ against a budget of $10^{-3}$); no run on the wider
+    lattice did.
+- **Results for argon, section 7.4's criterion** (scored on 21 December 2026 from
+  the six window runs and the tolerance pair, all at the exit of SEP 56's
+  segment at 2.6 m). Relative differences of the exit spectra, in percent:
+
+  | Comparison | Whole band | 125 to 200 nm | Above 900 nm |
+  |---|---|---|---|
+  | noise floor (60 fs with the term) | 0.192 | 0.527 | 0.106 |
+  | hold, 60 fs against 80 fs | 19.05 | 1.346 | 29.55 |
+  | term, 60 fs against 80 fs | 1.164 | 1.259 | 1.254 |
+  | hold, 40 fs against 80 fs | 29.23 | 2.238 | 38.69 |
+  | term, 40 fs against 80 fs | 2.284 | 1.707 | 2.438 |
+  | term against hold, both at 60 fs | 42.56 | 0.303 | 32.72 |
+  | term against hold, both at 80 fs | 38.43 | 0.214 | 28.87 |
+
+  - *Verdict: the criterion is met* in each band, and without its allowance. The
+    sensitivity to the window falls by a factor of 16 over the band and 24 above
+    900 nm. At 125 to 200 nm it is 1.26% against 1.35%, the same within the
+    noise floor: the term changes that band by 0.2 to 0.3%, less than the
+    window does.
+  - *The band above 900 nm* is every longer wavelength of the lattice. Ending it
+    at 4 µm, the long edge of SEP 56's propagation band, changes no figure by
+    more than 0.001 of a percentage point.
+  - *The diagnostics* over every evaluation of the runs with the term. The
+    norm-rise value that the warning rule takes is above its limit of 0.008 in
+    460 of 524 evaluations at 40 fs (largest 0.158), 257 of 527 at 60 fs
+    (largest 0.041) and 250 of 527 at 80 fs (largest 0.058). It does not fall
+    from 60 to 80 fs, and the largest values sit on the outermost node that
+    counts, whose escaped norm is $10^{-5}$ to $5\times10^{-5}$, just above the
+    floor. On the axis node it is above the limit in 261, 80 and 78 evaluations
+    and takes both signs. The late-field value never passes its limit of 0.25
+    (largest 0.249 at 40 fs, 0.174 at 60 and 80 fs). With the helium warning
+    above, this says that at 60 fs and longer the norm-rise warning as it stands
+    reports the scatter of weakly ionised nodes more than a window that ends too
+    early. The limit stays at 0.008 as ruled on 16 December 2026; the evidence
+    is here for the maintainer's review of that ruling.
+- **Not yet done:** the single-active-electron runs (in progress on the wider
+  lattice), the source work of SEP 56's check 7 with the term off and on, the
+  benchmark of section 7.5, each model's default and the manual.
 
 ## Part III — History
 
