@@ -1644,7 +1644,9 @@ host module, so every phase covers both.
     the primer's paragraph, and the release-note fragments.
 - **The norm-rise warning judges a mean** (ruled by the maintainer on
   22 December 2026, on the evidence of *The diagnostics* above and of this
-  entry; the limit stays at 0.008).
+  entry; the limit stays at 0.008). The maintainer confirmed the count of 128
+  and the mean over the last evaluations the same day, after they were
+  implemented.
   - *Why the rule of Phase 2 warned at every window.* That rule took the largest
     $D_1$ among the judged nodes of one evaluation. On the axis node of the
     argon runs the escaped norm moves by about 1% (0.2 to 0.8% rms) over the
@@ -1677,8 +1679,8 @@ host module, so every phase covers both.
     (`CONTINUATION_NORM_RISE_EVALUATIONS`). It is a number of evaluations and
     not a length: these runs make one evaluation per step and 375 per metre,
     so 128 are 0.34 m of fibre here.
-  - *The last 128, and not the run so far* (a choice of this phase, for the
-    maintainer's review, with the count above). A mean over the whole run
+  - *The last 128, and not the run so far* (a choice of this phase, confirmed
+    by the maintainer with the count above). A mean over the whole run
     dilutes a rise that comes late, when a pulse has lengthened along the
     fibre: after $k$ evaluations without a rise it takes $k$ more at twice the
     limit to pass it. A mean over the last 128 takes 65, whatever came before,
