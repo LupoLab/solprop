@@ -402,8 +402,8 @@ already the vector flux inside. The vector flux needs no transform, since `Spati
 already works per column: in a numpy sketch at the worked example's size
 (6400 × 2 × 48 × 48) it took 92 ms against 53 ms for the per-component sum and 138 ms
 for one 2-D FFT of the field, and it is evaluated once per plane, not per step. This
-changes SEP 34's plane statistic, which needs an amendment to SEP 34; this SEP does not
-make it.
+replaces SEP 34's plane statistic. SEP 34 is Final, so its text stays: the phase
+that makes the change records it as a decision (§9).
 
 **Inside.** SEP 8's equal-flux forward branch vectors $v_j=(e_x,e_y,h_x,h_y)^T$ carry
 $\tfrac14v_j^\dagger Gv_j=\varepsilon_0c/2$, with $e_z$ from the linear $E_z$ relation of
@@ -2092,6 +2092,11 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
   hash changes across versions, as the project's hashes may. A run launched from a plane
   also records its axis (the first plane member's position, path origin, normal and x
   axis) in the realised launch, which its exit planes continue.
+- **SEP 34's plane statistic.** A plane's energy becomes the vector flux wherever $E_z$ is
+  defined, with the per-component reading as a diagnostic (§4.2, Q9). SEP 34 is Final, a
+  historical record: the phase that makes the change adds a decision record (ADR), updates
+  the manual's flux page, and names the ADR in SEP 34's **Superseded-by** field, with a
+  note that only the plane statistic is replaced.
 - **SEP 31's elements.** `ThinLens` and `TransmissionMask` gain `centre` and
   `warn_offset`, `Aperture` gains `warn_offset`, and `Aperture.centre` defaults to `None`
   (the path axis). Every centre is now relative to the path axis, and `Alignment`'s tilt
@@ -2287,7 +2292,7 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
 - **Q9 (decided).** Decided by the author on 2026-12-21: a plane's energy is the vector
   flux wherever $E_z$ is defined, with the per-component reading as a diagnostic; a
   run's statistics per step keep the model's own measure; the isotropic reflectionless
-  face conserves the vector flux (§4.2). It needs an amendment to SEP 34. The question
+  face conserves the vector flux (§4.2). It replaces SEP 34's plane statistic (§9). The question
   was: the difference between SEP 34's per-component measure and the vector
   flux for p-polarised content at large tilts (§4.2): whether a plane's energy statistic
   keeps the scalar measure with the vector reading reported beside it, or a vector
@@ -2651,8 +2656,8 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
 - 2026-12-21: Energy measure. The author decided Q9 and Q14 together: a plane's energy
   and every account of this SEP are the vector flux, the per-component reading a
   diagnostic, and a run's statistics per step keep the model's own measure, so that the
-  cost falls once per plane. Changed: §4.2, §4.8, §11, Q9 and Q14. An amendment to SEP 34's
-  plane statistic is needed and is not made here.
+  cost falls once per plane. Changed: §4.2, §4.8, §11, Q9 and Q14. It replaces
+  SEP 34's plane statistic, by a decision record when it is implemented (§9).
 - 2026-12-21: Second review of the revision, by Astra 6.3 (AI), recorded
   below with the response. It found four gaps, which the author agreed to close before
   acceptance, and the prototype closed them. A plate could wrap a
