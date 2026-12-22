@@ -36,6 +36,7 @@ if TYPE_CHECKING:
 
 __all__: list[str] = []
 
+
 def _bytes_text(size: int) -> str:
     """Return a size in bytes in binary units, as the run summary prints memory."""
     # The summary imports the crystal route, which imports this module, so its
@@ -130,7 +131,7 @@ def _native_host_nodes(n_columns: int, grid: TimeGrid, chunk: int) -> int:
         )
 
         return int(crystal_host_nodes(n_columns, grid.n_to, chunk))
-    except (ImportError, AttributeError):
+    except ImportError, AttributeError:
         return chunk
 
 
