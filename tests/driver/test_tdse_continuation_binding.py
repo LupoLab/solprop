@@ -471,8 +471,14 @@ def _late(descriptor, shares):
 def _flags(binding) -> dict[str, Any]:
     """Return the diagnostics the binding has warned of, by name."""
     record: Any = binding.metadata()["continuation"]
-    assert list(record) == ["flags"]
+    assert list(record) == ["flags", "norm_rise"]
     return record["flags"]
+
+
+def _mean_rise(binding) -> dict[str, Any]:
+    """Return the mean ``D_1`` the binding holds and the evaluations it is over."""
+    record: Any = binding.metadata()["continuation"]
+    return record["norm_rise"]
 
 
 def _quiet(binding, fields):
@@ -481,23 +487,127 @@ def _quiet(binding, fields):
         return _evaluate(binding, fields)
 
 
+_CALM = 0.5 * tdse.CONTINUATION_LATE_FIELD_LIMIT
+
+
+@pytest.fixture
+def span(monkeypatch):
+    """Shorten the span of the norm rise's mean, so that few evaluations fill it."""
+    monkeypatch.setattr(tdse, "CONTINUATION_NORM_RISE_EVALUATIONS", 8)
+    return 8
+
+
+class _Run:
+    """Evaluations of one binding, each on a field no earlier one had."""
+
+    def __init__(self, binding, descriptor, shares):
+        self._binding = binding
+        self._pattern = _late(descriptor, shares)
+        self._made = 0
+
+    def field(self):
+        # A new size is a new evaluation and leaves the late field's ratio as it was.
+        self._made += 1
+        return self._made * self._pattern
+
+    def quietly(self, count):
+        for _ in range(count):
+            _quiet(self._binding, self.field())
+
+
+@pytest.mark.medium
 def test_a_norm_still_rising_in_the_taper_is_warned_of_once(fake):
+    # The one test over the span a run has; the others shorten it.
+    span = tdse.CONTINUATION_NORM_RISE_EVALUATIONS
+    assert span == 128
     descriptor = _descriptor(preset_basis(1))
     rise = 1.25 * tdse.CONTINUATION_NORM_RISE_LIMIT
     fake.norm = _rising(descriptor, [rise])
     binding = _bind(descriptor, n_nodes=1)
-    quiet = 0.5 * tdse.CONTINUATION_LATE_FIELD_LIMIT
+    run = _Run(binding, descriptor, [_CALM])
+    # The mean is not judged before it is over the whole of its span.
+    run.quietly(span - 1)
+    assert _flags(binding) == {}
+    assert _mean_rise(binding)["evaluations"] == span - 1
+    assert _mean_rise(binding)["mean"] == pytest.approx(rise, rel=1e-12)
     with pytest.warns(TDSEContinuationWarning, match="still ionising") as caught:
-        _evaluate(binding, _late(descriptor, [quiet]))
+        _evaluate(binding, run.field())
     assert len(caught) == 1
-    assert "lengthen TDSEAtomicWindow" in str(caught[0].message)
+    message = str(caught[0].message)
+    assert f"over the last {span} atomic evaluations" in message
+    assert "lengthen TDSEAtomicWindow" in message
     # Once per run: a later evaluation over the limit is silent.
-    _quiet(binding, 2 * _late(descriptor, [quiet]))
+    run.quietly(1)
     flags = _flags(binding)
     assert list(flags) == ["norm_rise"]
     assert flags["norm_rise"]["value"] == pytest.approx(rise, rel=1e-12)
     assert flags["norm_rise"]["limit"] == tdse.CONTINUATION_NORM_RISE_LIMIT
     assert flags["norm_rise"]["z"] == 0.1
+    assert _mean_rise(binding)["evaluations"] == span
+    binding.close()
+
+
+def test_the_norm_s_rise_is_a_mean_over_the_nodes_weighted_by_their_norm(fake, span):
+    descriptor = _descriptor(preset_basis(1))
+    limit = tdse.CONTINUATION_NORM_RISE_LIMIT
+    # One node in two is four times over the limit. Where it holds a tenth of the
+    # other's norm, 4/11 of the limit arrived through the taper; where it holds ten
+    # times the other's, 40/11.
+    fake.norm = _rising(descriptor, [0.0, 4 * limit], [0.1, 0.01])
+    binding = _bind(descriptor, n_nodes=2)
+    _Run(binding, descriptor, [_CALM] * 2).quietly(span)
+    assert _flags(binding) == {}
+    assert _mean_rise(binding)["mean"] == pytest.approx(4 / 11 * limit, rel=1e-12)
+    binding.close()
+
+    fake.norm = _rising(descriptor, [0.0, 4 * limit], [0.01, 0.1])
+    binding = _bind(descriptor, n_nodes=2)
+    run = _Run(binding, descriptor, [_CALM] * 2)
+    run.quietly(span - 1)
+    with pytest.warns(TDSEContinuationWarning, match="still ionising"):
+        _evaluate(binding, run.field())
+    value = _flags(binding)["norm_rise"]["value"]
+    assert value == pytest.approx(40 / 11 * limit, rel=1e-12)
+    binding.close()
+
+
+def test_the_norm_s_rise_is_a_mean_over_the_last_evaluations_only(fake, span):
+    descriptor = _descriptor(preset_basis(1))
+    limit = tdse.CONTINUATION_NORM_RISE_LIMIT
+    binding = _bind(descriptor, n_nodes=1)
+    run = _Run(binding, descriptor, [_CALM])
+    # A long start with no rise does not hide a rise that comes later: at twice the
+    # limit, the mean passes it when more than half of the span has the rise.
+    fake.norm = _rising(descriptor, [0.0])
+    run.quietly(2 * span)
+    fake.norm = _rising(descriptor, [2 * limit])
+    under = span // 2 - 1
+    run.quietly(under)
+    assert _mean_rise(binding)["mean"] == pytest.approx(
+        2 * limit * under / span, rel=1e-12
+    )
+    # One more brings the mean to the limit within rounding, the next past it.
+    with pytest.warns(TDSEContinuationWarning, match="still ionising") as caught:
+        _evaluate(binding, run.field())
+        _evaluate(binding, run.field())
+    assert len(caught) == 1
+    binding.close()
+
+
+def test_a_rise_and_a_fall_of_the_norm_offset_each_other(fake, span):
+    # While a field is on, norm crosses the closure sphere both ways: evaluations
+    # that scatter about a small mean are not a window that ends too early.
+    descriptor = _descriptor(preset_basis(1))
+    limit = tdse.CONTINUATION_NORM_RISE_LIMIT
+    binding = _bind(descriptor, n_nodes=1)
+    run = _Run(binding, descriptor, [_CALM])
+    for _ in range(span):
+        fake.norm = _rising(descriptor, [3 * limit])
+        run.quietly(1)
+        fake.norm = _rising(descriptor, [-2 * limit])
+        run.quietly(1)
+    assert _flags(binding) == {}
+    assert _mean_rise(binding)["mean"] == pytest.approx(0.5 * limit, rel=1e-12)
     binding.close()
 
 
@@ -506,6 +616,7 @@ def test_a_field_still_strong_after_the_plateau_is_warned_of_once(fake):
     fake.norm = _rising(descriptor, [0.0])
     binding = _bind(descriptor, n_nodes=1)
     share = 1.25 * tdse.CONTINUATION_LATE_FIELD_LIMIT
+    # The field's diagnostic is judged at every evaluation, the first too.
     with pytest.warns(TDSEContinuationWarning, match="inside the pulse") as caught:
         _evaluate(binding, _late(descriptor, [share]))
     assert len(caught) == 1
@@ -516,10 +627,11 @@ def test_a_field_still_strong_after_the_plateau_is_warned_of_once(fake):
     binding.close()
 
 
-def test_both_diagnostics_are_warned_of_in_one_evaluation(fake):
+def test_both_diagnostics_are_warned_of_in_one_evaluation(fake, span):
     descriptor = _descriptor(preset_basis(1))
     fake.norm = _rising(descriptor, [2 * tdse.CONTINUATION_NORM_RISE_LIMIT])
     binding = _bind(descriptor, n_nodes=1)
+    _Run(binding, descriptor, [_CALM]).quietly(span - 1)
     with pytest.warns(TDSEContinuationWarning) as caught:
         _evaluate(binding, _late(descriptor, [1.0]))
     assert len(caught) == 2
@@ -527,30 +639,42 @@ def test_both_diagnostics_are_warned_of_in_one_evaluation(fake):
     binding.close()
 
 
-def test_a_window_inside_both_limits_is_not_warned_of(fake):
+def test_a_window_inside_both_limits_is_not_warned_of(fake, span):
     descriptor = _descriptor(preset_basis(1))
     fake.norm = _rising(descriptor, [0.8 * tdse.CONTINUATION_NORM_RISE_LIMIT] * 2)
     binding = _bind(descriptor, n_nodes=2)
-    _quiet(binding, _late(descriptor, [0.8 * tdse.CONTINUATION_LATE_FIELD_LIMIT] * 2))
+    shares = [0.8 * tdse.CONTINUATION_LATE_FIELD_LIMIT] * 2
+    _Run(binding, descriptor, shares).quietly(span + 1)
     assert _flags(binding) == {}
+    binding.close()
+
+
+def test_no_evaluation_holds_a_mean_of_nothing(fake):
+    binding = _bind(_descriptor(preset_basis(1)), n_nodes=1)
+    assert _flags(binding) == {}
+    assert _mean_rise(binding) == {"mean": None, "evaluations": 0}
     binding.close()
 
 
 def test_a_node_that_carries_none_of_the_term_is_not_judged(fake):
     descriptor = _descriptor(preset_basis(1))
     binding = _bind(descriptor, n_nodes=2)
-    quiet = 0.5 * tdse.CONTINUATION_LATE_FIELD_LIMIT
+    half = 0.5 * tdse.CONTINUATION_NORM_RISE_LIMIT
     # The second node's norm rose wholly in the taper and its field stays on, but it
     # holds less than the judged share of the first node's norm.
     below = 0.5 * tdse.CONTINUATION_NODE_SHARE * 0.1
     assert below > tdse.CONTINUATION_NORM_FLOOR
-    fake.norm = _rising(descriptor, [0.0, 1.0], [0.1, below])
-    _quiet(binding, _late(descriptor, [quiet, 1.0]))
-    # At twice the share it is judged.
-    fake.norm = _rising(descriptor, [0.0, 1.0], [0.1, 4 * below])
-    with pytest.warns(TDSEContinuationWarning) as caught:
-        _evaluate(binding, 2 * _late(descriptor, [quiet, 1.0]))
-    assert len(caught) == 2
+    fake.norm = _rising(descriptor, [half, 1.0], [0.1, below])
+    _quiet(binding, _late(descriptor, [_CALM, 1.0]))
+    # It is no part of the mean either, where it would have added an eighth.
+    assert _mean_rise(binding)["mean"] == pytest.approx(half, rel=1e-12)
+    # At twice the share its field is judged, and its rise is in the mean.
+    fake.norm = _rising(descriptor, [half, 1.0], [0.1, 4 * below])
+    with pytest.warns(TDSEContinuationWarning, match="inside the pulse") as caught:
+        _evaluate(binding, 2 * _late(descriptor, [_CALM, 1.0]))
+    assert len(caught) == 1
+    both = (half * 0.1 + 4 * below) / (0.1 + 4 * below)
+    assert _mean_rise(binding)["mean"] == pytest.approx(0.5 * (half + both), rel=1e-12)
     binding.close()
 
 
@@ -560,6 +684,7 @@ def test_an_atom_that_frees_nothing_is_not_judged(fake):
     binding = _bind(descriptor, n_nodes=1)
     _quiet(binding, _late(descriptor, [1.0]))
     assert _flags(binding) == {}
+    assert _mean_rise(binding)["evaluations"] == 0
     binding.close()
 
 
@@ -573,18 +698,20 @@ def test_a_norm_at_the_provider_s_drift_is_not_judged(fake, size):
     binding = _bind(descriptor, n_nodes=2)
     _quiet(binding, _late(descriptor, [1.0, 1.0]))
     assert _flags(binding) == {}
+    assert _mean_rise(binding)["evaluations"] == 0
     binding.close()
 
 
 def test_the_absolute_floor_is_where_a_node_starts_to_be_judged(fake):
     descriptor = _descriptor(preset_basis(1))
-    quiet = 0.5 * tdse.CONTINUATION_LATE_FIELD_LIMIT
     binding = _bind(descriptor, n_nodes=1)
     fake.norm = _rising(descriptor, [1.0], [0.5 * tdse.CONTINUATION_NORM_FLOOR])
-    _quiet(binding, _late(descriptor, [quiet]))
+    _quiet(binding, _late(descriptor, [1.0]))
+    assert _mean_rise(binding)["evaluations"] == 0
     fake.norm = _rising(descriptor, [1.0], [2 * tdse.CONTINUATION_NORM_FLOOR])
-    with pytest.warns(TDSEContinuationWarning, match="still ionising"):
-        _evaluate(binding, 2 * _late(descriptor, [quiet]))
+    with pytest.warns(TDSEContinuationWarning, match="inside the pulse"):
+        _evaluate(binding, 2 * _late(descriptor, [1.0]))
+    assert _mean_rise(binding) == {"mean": pytest.approx(1.0), "evaluations": 1}
     binding.close()
 
 

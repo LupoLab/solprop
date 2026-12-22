@@ -1147,6 +1147,8 @@ host module, so every phase covers both.
     $10^{-5}$ (`CONTINUATION_NORM_FLOOR`, a hundred times the allowance on the
     norm). Below that floor a norm may be the provider's drift: $D_1$ was
     $-0.027$ on the fourth argon node, which holds $7\times10^{-9}$.
+    Phase 3 changed what is judged of $D_1$ on these nodes, from the largest
+    value of an evaluation to a mean (*The norm-rise warning judges a mean*).
   - *How often.* Each diagnostic warns once per binding, so a run can warn twice,
     where section 5 says "a run warns once", and a resumed run warns again. The
     first evaluation over each limit is recorded under `continuation.flags` of
@@ -1637,12 +1639,82 @@ host module, so every phase covers both.
     rerun: two now name the held source and resolve to the window they had
     before, and the third was not changed.
   - *The manual.* The guide's subsection on the continued source (the default,
-    the propagated comparison with its noise floors, and what the norm-rise
-    warning reported in the argon runs), its limitation on the atomic window,
+    the propagated comparison with its noise floors, and how the two
+    diagnostics are judged), its limitation on the atomic window,
     the primer's paragraph, and the release-note fragments.
-- **Not yet done:** the source work as set above (the evaluations are running),
-  a proposal to the maintainer on the norm-rise warning, which the argon runs
-  raise at every window length, and the independent review of this phase.
+- **The norm-rise warning judges a mean** (ruled by the maintainer on
+  22 December 2026, on the evidence of *The diagnostics* above and of this
+  entry; the limit stays at 0.008).
+  - *Why the rule of Phase 2 warned at every window.* That rule took the largest
+    $D_1$ among the judged nodes of one evaluation. On the axis node of the
+    argon runs the escaped norm moves by about 1% (0.2 to 0.8% rms) over the
+    last 12 fs of the window, with periods of 3 to 6 fs and little trend: the
+    late field is 0.17 of its largest value, and norm crosses the closure
+    sphere both ways. A 5 fs taper samples that movement, so one evaluation's
+    $D_1$ takes both signs and its size does not fall from 60 to 80 fs.
+  - *The mean over the nodes.* Weighted by $n(t_w)$, the mean of $D_1$ over the
+    judged nodes is the share of their summed norm that arrived through the
+    taper, and a node weighs as the term it carries. It is above 0.008 in 273
+    of 524 evaluations at 40 fs, 73 of 527 at 60 fs and 69 of 527 at 80 fs
+    (the Phase 2 rule: 460, 257 and 250). Over each run its mean is 0.0092,
+    0.0013 and 0.0030, and its scatter between evaluations 0.013, 0.0066 and
+    0.0052. On the helium and single-active-electron runs it is never above
+    0.0018.
+  - *The mean over evaluations, and how many.* The proposal put to the
+    maintainer was the mean over a run from its eighth evaluation on, which
+    warns at the eighth evaluation of the 40 fs argon run and never in the
+    others (largest 0.0021 at 60 fs, 0.0045 at 80 fs). Checked on the stored
+    records before it was written, that count does not hold for a run that
+    starts elsewhere along the fibre, as a resumed run does. The scatter is
+    slow: at 60 and 80 fs its correlation is 0.2 to 0.75 after 28 evaluations
+    (7 cm of fibre) and gone after 112. Of every eight evaluations in a row, the mean of 48 runs
+    in 520 passes the limit at 60 fs and of 36 at 80 fs; of every 64 in a
+    row, 11 in 464 at 60 fs (17 in 533 at half the tolerance) and none at
+    80 fs; of every 128 in a row, none (largest 0.0072 at 60 fs, 0.0074 at
+    half the tolerance, 0.0059 at 80 fs), while 245 of 397 do at 40 fs. The
+    count is therefore 128, the smallest power of two that separates the
+    windows that met the criterion of section 7.4 from the 40 fs window
+    (`CONTINUATION_NORM_RISE_EVALUATIONS`). It is a number of evaluations and
+    not a length: these runs make one evaluation per step and 375 per metre,
+    so 128 are 0.34 m of fibre here.
+  - *The last 128, and not the run so far* (a choice of this phase, for the
+    maintainer's review, with the count above). A mean over the whole run
+    dilutes a rise that comes late, when a pulse has lengthened along the
+    fibre: after $k$ evaluations without a rise it takes $k$ more at twice the
+    limit to pass it. A mean over the last 128 takes 65, whatever came before,
+    and holds 128 numbers.
+  - *What the rule is now* (`_flag_continuation` of
+    `src/solprop/driver/tdse.py`). The nodes that are judged are those of
+    Phase 2. $D_2$ is judged as before, the largest among them at every
+    evaluation. $D_1$ is their mean weighted by $n(t_w)$, then the mean of
+    that over the last 128 evaluations, against 0.008, and it is not judged
+    before the binding has made 128; an evaluation with no judged node is not
+    counted. Each diagnostic still warns once per binding, and a resumed run
+    starts its mean again. The execution metadata gains
+    `continuation.norm_rise`, the present mean and the number of evaluations
+    it is over, so that a run too short to be judged still reports its value.
+  - *What it gives up.* A run of fewer than 128 evaluations is not judged on
+    $D_1$: the helium and single-active-electron runs of this phase make 9 or
+    10 each (their means are within 0.0023 of zero). The single calls of the
+    replay are one evaluation each, so the short single-active-electron
+    windows that $D_1$ found there (0.021 to 0.13, Phase 2) would not be
+    warned of by it in a single call; all of them have $D_2$ of 0.57 or more
+    and are warned of by the field. The 40 fs argon run is warned of at its
+    128th evaluation, 0.33 m into a 1.4 m segment, and not at its first.
+  - *Replayed.* The stored per-node records of every run of this phase with
+    the term were passed, in the order they were made, through the new
+    method itself. The 40 fs argon run warns once, at its 128th evaluation
+    (mean 0.0105, at 1.53 m). The 60 fs run, the same at half the tolerance
+    and the 80 fs run do not warn, and neither does any helium or
+    single-active-electron run. No run warns on the field.
+  - *Tests* (`tests/driver/test_tdse_continuation_binding.py`): the warning at
+    the 128th evaluation and not before, with the recorded mean; the weights
+    over the nodes; a rise that comes after a long start without one; a rise
+    and a fall that offset each other; that an evaluation with no judged
+    node is not counted; and the field's diagnostic at the first evaluation.
+    All but the first shorten the span to eight evaluations.
+- **Not yet done:** the source work as set above (the evaluations are running)
+  and the independent review of this phase.
 
 ## Part III — History
 

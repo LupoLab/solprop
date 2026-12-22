@@ -202,17 +202,27 @@ the window's last sample; `norm_rise`, the share of that norm that arrived throu
 trailing taper, when the electrons were still leaving; `late_field_peak`, the largest
 field after the plateau over the largest on it; and `late_field_energy`, the share of
 the field's energy after the window. A large value of any of the three says that the
-window ends too early for the term to be trusted. The first evaluation in which
-`late_field_peak` exceeds 0.25, or `norm_rise` 0.008, on a node that holds at least a
-thousandth of the evaluation's largest escaped norm, and at least $10^{-5}$, raises a
-`TDSEContinuationWarning` and is recorded under `continuation.flags` of the run's
-execution metadata. Each warns once per run (again after a resume), and the remedy
-for both is a longer window. In the argon propagation below the `norm_rise` warning
-was raised with every window, 80 fs included: the values above its limit sit mostly
-on the outer nodes that are just above the floor, where the escaped norm is $10^{-5}$
-to $5\times10^{-5}$, and they do not fall as the window lengthens. On such a field
-the warning reports the scatter of weakly ionised nodes as well as a window that
-ends too early, so compare two windows before lengthening one on its account.
+window ends too early for the term to be trusted. Two of them are judged, over the
+nodes that hold at least a thousandth of the evaluation's largest escaped norm, and
+at least $10^{-5}$:
+
+- `late_field_peak` at every evaluation: the first in which it exceeds 0.25 on such a
+  node raises a `TDSEContinuationWarning`.
+- `norm_rise` as a mean: over those nodes, weighted by their escaped norm, and then
+  over the last 128 evaluations. The warning is raised the first time that mean
+  exceeds 0.008. A run is not judged on it before it has made 128 evaluations.
+
+`norm_rise` is judged as a mean because, while a field is still on, norm crosses the
+escape sphere in both directions. In the argon propagation below, one evaluation's
+value scatters by 0.005 to 0.007 about a mean of 0.001 to 0.003 for the 60 and 80 fs
+windows, and passes 0.008 in one evaluation of seven. Over any 128 evaluations in a
+row it stays below 0.0074 for those windows, and passes the limit in most of the
+40 fs run, whose mean is 0.0092.
+
+Each warns once per run, and again after a resume, which starts the mean again. What
+was warned of is recorded under `continuation.flags` of the run's execution metadata,
+and `continuation.norm_rise` there holds the present mean with the number of
+evaluations it is over. The remedy for both is a longer window.
 
 The term has been checked against atomic calculations on single calls, and between
 windows in propagations (further below). A 25 fs pulse at 800 nm was driven through
@@ -253,8 +263,9 @@ Three things follow for choosing a window.
   agreement between windows and not a check against a reference: the argon field
   still holds 5.5% of its energy after the 80 fs window. The helium fields carry
   ultraviolet after the window, and there the term improves that band too (0.4% to
-  0.14% at 60 fs). The 40 fs window on the argon plane raises the `norm_rise`
-  warning (0.016 to 0.034).
+  0.14% at 60 fs). The 40 fs window on the argon plane has a `norm_rise` of
+  0.016 to 0.034 on its nodes, two to four times the limit that a run's mean is
+  held to.
 
 In a propagation the term makes the result less dependent on the window, or leaves
 that dependence where it was. Each model was propagated over a capillary segment with

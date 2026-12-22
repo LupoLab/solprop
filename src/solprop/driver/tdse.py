@@ -32,6 +32,7 @@ import json
 import math
 import os
 import warnings
+from collections import deque
 from collections.abc import Mapping
 from contextlib import ExitStack
 from dataclasses import asdict, dataclass
@@ -99,6 +100,7 @@ __all__ = [
     "CONTINUATION_LATE_FIELD_LIMIT",
     "CONTINUATION_NODE_SHARE",
     "CONTINUATION_NORM_FLOOR",
+    "CONTINUATION_NORM_RISE_EVALUATIONS",
     "CONTINUATION_NORM_RISE_LIMIT",
     "ESCAPED_NORM_ALLOWANCE",
     "ESCAPE_RADIUS_TOLERANCE",
@@ -137,7 +139,7 @@ is removed.
 """
 
 CONTINUATION_NORM_RISE_LIMIT = 0.008
-"""Largest unwarned ``D_1`` of a continued source (SEP 60, Q4).
+"""Largest unwarned mean ``D_1`` of a continued source (SEP 60, Q4).
 
 ``D_1`` is the share of the escaped norm at the window's last sample that arrived
 through the trailing taper. The limit is the largest value among the windows of the
@@ -145,9 +147,27 @@ SEP's replay that met a criterion written for them, 0.0079 (the
 single-active-electron model, a 60 fs window on a 25 fs pulse), rounded up. On
 that pulse the diagnostic finds only that model's short windows (0.021 to 0.13
 at 40 and 30 fs): for argon and haCC(1) it stays within 0.005 of zero down to a
-40 fs window, and it is the field's diagnostic that finds theirs. On a stored
-argon field, whose 40 fs window has no criterion in the SEP, it is 0.016 to
-0.034, so that window is warned of.
+40 fs window, and it is the field's diagnostic that finds theirs.
+
+What is judged against it is a mean: over the nodes that carry the term, weighted
+by their norm, and over the last :data:`CONTINUATION_NORM_RISE_EVALUATIONS`
+evaluations.
+"""
+
+CONTINUATION_NORM_RISE_EVALUATIONS = 128
+"""The evaluations whose mean ``D_1`` is judged; fewer are not judged (SEP 60, Q4).
+
+In an argon propagation the escaped norm of the axis node moves by about 1% over
+a taper, up or down, while a field is still on: the norm crosses the closure
+sphere both ways. One evaluation's ``D_1``, weighted over the nodes by their norm,
+then scatters by 0.005 to 0.007 about a mean of 0.001 to 0.003 for windows that
+meet the SEP's criterion (60 and 80 fs), and passes the limit in one evaluation
+of seven. The scatter is slow along the fibre (a correlation of 0.2 to 0.75
+after 28 evaluations, none after 112), so a short mean passes it too: of every
+64 evaluations in a row, 11 to 17 runs in about 500 for the 60 fs window. Of
+every 128 in a row none does (largest 0.0074 at 60 fs, 0.0059 at 80 fs), and 245
+of 397 do for a 40 fs window, whose mean over the run is 0.0092. This is the
+smallest power of two that separates them (SEP 60, Phase 3).
 """
 
 CONTINUATION_LATE_FIELD_LIMIT = 0.25
@@ -1285,6 +1305,9 @@ class _ProviderBinding:
         self._domain_reasons: dict[str, object] = {}
         self._domain_flags: list[object] = []
         self._continuation_flags: dict[str, object] = {}
+        self._norm_rises: deque[float] = deque(
+            maxlen=CONTINUATION_NORM_RISE_EVALUATIONS
+        )
         self._consistency: object = None
         self._estimate = _estimated_memory(
             descriptor, self._chunks, self._native_outputs
@@ -2352,56 +2375,72 @@ class _ProviderBinding:
     def _flag_continuation(self, record: Mapping[str, object], z: float) -> None:
         """Warn once per diagnostic when a window ends too early for the term.
 
-        SEP 60 (Q4): ``D_1`` and ``D_2`` of the nodes that carry the term, those
-        whose ``n(t_w)`` is at least :data:`CONTINUATION_NODE_SHARE` of the
-        evaluation's largest and at least :data:`CONTINUATION_NORM_FLOOR`, against
-        :data:`CONTINUATION_NORM_RISE_LIMIT` and
-        :data:`CONTINUATION_LATE_FIELD_LIMIT`. The first evaluation of this binding
-        to exceed a limit is recorded in the metadata and warned of; later ones are
-        not. A resumed run has a new binding and warns again.
+        SEP 60 (Q4), over the nodes that carry the term: those whose ``n(t_w)`` is
+        at least :data:`CONTINUATION_NODE_SHARE` of the evaluation's largest and at
+        least :data:`CONTINUATION_NORM_FLOOR`.
+
+        * ``D_2``: the largest over those nodes, against
+          :data:`CONTINUATION_LATE_FIELD_LIMIT`, at every evaluation.
+        * ``D_1``: its mean over those nodes weighted by ``n(t_w)``, which is the
+          share of their summed norm that arrived through the taper, and then the
+          mean of that over the last :data:`CONTINUATION_NORM_RISE_EVALUATIONS`
+          evaluations, against :data:`CONTINUATION_NORM_RISE_LIMIT`. It is not
+          judged before the binding has made that many, and an evaluation in which
+          no node carries the term is not one of them.
+
+        The first evaluation of this binding to exceed a limit is recorded in the
+        metadata and warned of; later ones are not. A resumed run has a new binding:
+        it starts the mean again and warns again.
         """
         norms = cast("list[float]", record["norm_at_window_end"])
         floor = max(CONTINUATION_NODE_SHARE * max(norms), CONTINUATION_NORM_FLOOR)
-        checks = (
-            (
-                "norm_rise",
-                CONTINUATION_NORM_RISE_LIMIT,
-                "{worst:.3g} of the escaped norm at the atomic window's end arrived "
-                "through its trailing taper: the atom was still ionising when the "
-                "window ended",
-            ),
-            (
-                "late_field_peak",
-                CONTINUATION_LATE_FIELD_LIMIT,
-                "the field after the atomic window's plateau reaches {worst:.3g} of "
-                "its largest value on the plateau: the window ends inside the pulse",
-            ),
+        kept = [node for node, norm in enumerate(norms) if norm >= floor]
+        if not kept:
+            return
+        # A kept node's norm is positive, so its D_1 is a number.
+        rises = cast("list[float]", record["norm_rise"])
+        self._norm_rises.append(
+            math.fsum(rises[node] * norms[node] for node in kept)
+            / math.fsum(norms[node] for node in kept)
         )
-        for name, limit, text in checks:
-            if name in self._continuation_flags:
-                continue
-            values = cast("list[float | None]", record[name])
-            worst = max(
-                (
-                    value
-                    for value, norm in zip(values, norms, strict=True)
-                    if value is not None and norm >= floor
-                ),
-                default=0.0,
+        held = len(self._norm_rises)
+        if held == CONTINUATION_NORM_RISE_EVALUATIONS:
+            self._warn_continuation(
+                "norm_rise",
+                math.fsum(self._norm_rises) / held,
+                CONTINUATION_NORM_RISE_LIMIT,
+                f"over the last {held} atomic evaluations {{value:.3g}} of the "
+                "escaped norm at the atomic window's end arrived through its "
+                "trailing taper: the atom was still ionising when the window ended",
+                z,
             )
-            if worst > limit:
-                self._continuation_flags[name] = {
-                    "value": worst,
-                    "limit": limit,
-                    "z": z,
-                }
-                warnings.warn(
-                    f"{text.format(worst=worst)} (z={z:.6g} m, limit {limit:g}). A "
-                    "continued source omits what is freed after the window; "
-                    "lengthen TDSEAtomicWindow(duration=...)",
-                    TDSEContinuationWarning,
-                    stacklevel=3,
-                )
+        peaks = cast("list[float | None]", record["late_field_peak"])
+        self._warn_continuation(
+            "late_field_peak",
+            max(
+                (peak for node in kept if (peak := peaks[node]) is not None),
+                default=0.0,
+            ),
+            CONTINUATION_LATE_FIELD_LIMIT,
+            "the field after the atomic window's plateau reaches {value:.3g} of "
+            "its largest value on the plateau: the window ends inside the pulse",
+            z,
+        )
+
+    def _warn_continuation(
+        self, name: str, value: float, limit: float, text: str, z: float
+    ) -> None:
+        """Record and warn of a diagnostic's first value over its limit."""
+        if name in self._continuation_flags or value <= limit:
+            return
+        self._continuation_flags[name] = {"value": value, "limit": limit, "z": z}
+        warnings.warn(
+            f"{text.format(value=value)} (z={z:.6g} m, limit {limit:g}). A "
+            "continued source omits what is freed after the window; "
+            "lengthen TDSEAtomicWindow(duration=...)",
+            TDSEContinuationWarning,
+            stacklevel=4,
+        )
 
     def _combine(self, results: list[TDSEResult], identity: str) -> TDSEResult:
         """Concatenate normalized chunks in the original radial row order."""
@@ -2517,7 +2556,14 @@ class _ProviderBinding:
         if self._window is not None:
             record["atomic_window"] = self._window.to_json()
         if self._continued:
-            record["continuation"] = {"flags": self._continuation_flags}
+            held = len(self._norm_rises)
+            record["continuation"] = {
+                "flags": self._continuation_flags,
+                "norm_rise": {
+                    "mean": math.fsum(self._norm_rises) / held if held else None,
+                    "evaluations": held,
+                },
+            }
         if self._hacc is not None:
             record["model"] = self._hacc.family
             record["hacc"] = self._hacc.record()
