@@ -218,9 +218,13 @@ Each source evaluation drives fresh atoms with the local field over a finite ato
 ionised by a strong pulse are still drifting when the window ends. Switching their current off there would
 radiate a spurious near-infrared signal. The source is therefore formed from the gated time derivative of the
 current, which has no such edge, divided by $i\omega$
-([the edge-free gated source](../guide/media/tdse.md#the-edge-free-gated-source)). What the window
-cannot remove is the current after it closes. At the default 60 fs it leaves a sensitivity of a few per cent in the source
-above about 900 nm.
+([the edge-free gated source](../guide/media/tdse.md#the-edge-free-gated-source)). The electrons freed
+inside the window are still in the field after it, and by default the source goes on driving them as a
+plasma whose ionised fraction is the atom's own escaped norm
+([continuing the freed-electron current](../guide/media/tdse.md#continuing-the-freed-electron-current)).
+What the window cannot keep is the atom's own emission after it closes. With the held source alone, a
+60 fs window leaves a sensitivity of a few per cent in the source above about 900 nm, which the continued
+source removes.
 
 Both models are research configurations. haCC propagation is demonstrated over one segment of a capillary,
 not qualified against an exact solution or over a full run, and each source evaluation takes minutes on a

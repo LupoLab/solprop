@@ -56,7 +56,7 @@ from solprop.translate.tdse_source import (
 H = 1e-3
 """Steady remainder amplitude, A/m² per atom; every bound is linear in it."""
 
-WINDOW = TDSEAtomicWindow(40e-15, 5e-15)
+WINDOW = TDSEAtomicWindow(40e-15, 5e-15, "none")
 """A 40 fs window with 5 fs tapers: 180 samples per taper on the fixture lattice."""
 
 
@@ -204,7 +204,7 @@ def _identity_error(fft_size, multiple):
     # A ladder from 128 samples up; 1.0001 keeps 128 dt off a lattice tie.
     taper = 128 * multiple * spacing * 1.0001
     case = make_case(
-        window=TDSEAtomicWindow(2 * taper + 12e-15, taper),
+        window=TDSEAtomicWindow(2 * taper + 12e-15, taper, "none"),
         trange=64e-15,
         limits=(250e-9, 2e-6),
         fft_size=fft_size,
@@ -415,7 +415,7 @@ def test_t7_the_review_counterexample_is_refused_by_its_certificate():
     assert probe.grid.n_to == 16384
     assert spacing == pytest.approx(6.254e-18, rel=1e-3)
     case = make_case(
-        window=TDSEAtomicWindow(80 * spacing, spacing / 4),
+        window=TDSEAtomicWindow(80 * spacing, spacing / 4, "none"),
         limits=HACC_LIMITS,
     )
     assert _certificate(case) > 0.1
@@ -437,7 +437,7 @@ def test_t7_the_certificate_alone_decides_a_taper_on_the_hacc_lattice(
     # the rounding of the transforms.
     probe = make_case(window=WINDOW, limits=HACC_LIMITS)
     case = make_case(
-        window=TDSEAtomicWindow(40e-15, samples * probe.grid.dt_fine),
+        window=TDSEAtomicWindow(40e-15, samples * probe.grid.dt_fine, "none"),
         limits=HACC_LIMITS,
     )
     certificate = _certificate(case)
@@ -497,7 +497,7 @@ def _run_request(case):
 def test_t7_a_resolved_taper_is_certified_in_the_metadata():
     probe = make_case(window=WINDOW)
     spacing = probe.grid.dt_fine
-    case = make_case(window=TDSEAtomicWindow(40e-15, 128 * spacing))
+    case = make_case(window=TDSEAtomicWindow(40e-15, 128 * spacing, "none"))
     window = case.descriptor.atomic_window
     assert window is not None and window.taper == 128 * spacing
     backend = NumpyRefBackend(
@@ -543,7 +543,7 @@ def test_t7_an_alias_dominated_certificate_agrees_with_the_independent_one():
     # Any taper builds a descriptor, so the certificate can be measured where the
     # alias, not rounding, sets it: a 20-sample taper, kappa 1.1e-6.
     probe = make_case(window=WINDOW)
-    case = make_case(window=TDSEAtomicWindow(40e-15, 20 * probe.grid.dt_fine))
+    case = make_case(window=TDSEAtomicWindow(40e-15, 20 * probe.grid.dt_fine, "none"))
     certificate = steady_current_certificate(case.descriptor, case.omega, case.active)
     assert certificate > STEADY_CURRENT_CERTIFICATE_LIMIT
     # Its numerator is a cancellation of two terms of at most the size of ||DFT g||_A
@@ -673,7 +673,7 @@ def test_a_gate_with_no_sample_in_its_leading_taper_says_so():
     # reports the empty taper rather than a ratio over no samples.
     probe = make_case(window=WINDOW)
     spacing = probe.grid.dt_fine
-    case = make_case(window=TDSEAtomicWindow(80 * spacing, spacing / 4))
+    case = make_case(window=TDSEAtomicWindow(80 * spacing, spacing / 4, "none"))
     record = evaluate(case, np.full(case.grid.n_to, H)).diagnostics["edge"]
     assert record["leading_taper"]["ratio"] is None
     assert record["leading_taper"]["reason"] == "empty leading taper"

@@ -525,14 +525,16 @@ def _hacc_response(**changes):
 
 def test_hacc_response_resolves_its_defaults_per_model(response):
     hacc = _hacc_response(atomic_window="auto")
-    assert hacc.atomic_window == TDSEAtomicWindow(continuation="none")
+    assert hacc.atomic_window == TDSEAtomicWindow(continuation="escaped_electrons")
     assert hacc.consistency == tdse.TDSEConsistency()
     sae = dataclasses.replace(response, kerr_model="tdse_native")
     assert sae.atomic_window is None
     # Omission and "auto" store the same resolved record; explicit None is kept.
     assert _hacc_response(atomic_window=None).atomic_window is None
     windowed = dataclasses.replace(sae, atomic_window=TDSEAtomicWindow(60e-15))
-    assert windowed.atomic_window == TDSEAtomicWindow(60e-15, continuation="none")
+    assert windowed.atomic_window == TDSEAtomicWindow(
+        60e-15, continuation="escaped_electrons"
+    )
 
 
 @pytest.mark.parametrize("scale", [1.537, 2.0, math.nextafter(1.0, 2.0)])
@@ -639,8 +641,9 @@ def test_atomic_window_refuses_an_unknown_continuation(value):
         record.__post_init__()
 
 
-def test_the_continuation_resolves_to_the_held_source_for_every_model(response):
-    """SEP 60 section 5: ``None`` is ``"none"`` until its Phase 3 decides otherwise."""
+def test_the_continuation_resolves_to_the_continued_source_for_every_model(response):
+    """SEP 60 section 5: from its Phase 3, ``None`` continues the escaped electrons
+    for each of the three models, which all met their criteria."""
     sae = dataclasses.replace(
         response, kerr_model="tdse_native", atomic_window=TDSEAtomicWindow(60e-15)
     )
@@ -653,11 +656,25 @@ def test_the_continuation_resolves_to_the_held_source_for_every_model(response):
     for declared in responses:
         window = declared.atomic_window
         assert isinstance(window, TDSEAtomicWindow)
-        assert window.continuation == "none"
-        assert dataclasses.asdict(declared)["atomic_window"]["continuation"] == "none"
+        assert window.continuation == "escaped_electrons"
+        recorded = dataclasses.asdict(declared)["atomic_window"]
+        assert recorded["continuation"] == "escaped_electrons"
     # A resolved record is kept as it is, with its duration and taper.
     kept = hacc_response(atomic_window=TDSEAtomicWindow(40e-15, 2e-15, "none"))
     assert kept.atomic_window == TDSEAtomicWindow(40e-15, 2e-15, "none")
+    # A basis that leaves no closure sphere cannot form the term: ``None`` keeps
+    # the held source there, in the velocity gauge and below the fourth edge.
+    for basis in (tiny_basis(gauge_radius=None), tiny_basis(gauge_radius=1.0 * A0)):
+        for window in ("auto", TDSEAtomicWindow(60e-15)):
+            resolved = hacc_response(basis, atomic_window=window).atomic_window
+            assert isinstance(resolved, TDSEAtomicWindow)
+            assert resolved.continuation == "none"
+    velocity = hacc_cases.argon_response(
+        hacc_cases.tiny_argon_basis(gauge_radius=None),
+        kerr_model="tdse_native",
+        atomic_window="auto",
+    )
+    assert velocity.atomic_window == TDSEAtomicWindow(continuation="none")
 
 
 def test_the_continued_window_is_admitted_per_model_and_gauge(response):

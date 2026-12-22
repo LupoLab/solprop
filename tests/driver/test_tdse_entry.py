@@ -104,7 +104,10 @@ def test_hacc_window_duration_resolves_from_the_capillary_request():
     simulation = _capillary(tdse=hacc_response(preset_basis(1), atomic_window="auto"))
     (declared,) = simulation.responses
     assert isinstance(declared, TDSEGasResponse)
-    assert declared.atomic_window == TDSEAtomicWindow(60e-15, continuation="none")
+    # The duration is the request's; the continuation was resolved at declaration.
+    assert declared.atomic_window == TDSEAtomicWindow(
+        60e-15, continuation="escaped_electrons"
+    )
     entry = plain(simulation.configuration["tdse_entry"])
     assert entry["atomic_window_duration"] == "trange"
     explicit = _capillary(

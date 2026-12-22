@@ -469,7 +469,7 @@ def test_native_source_collar_preserves_linear_cancellation(source_case):
 def test_hacc_source_is_the_sae_native_formula_with_its_gate(source_case, window):
 
     problem, grid, bundle, response, fields = source_case
-    declared = TDSEAtomicWindow(6e-15, 1e-15) if window else None
+    declared = TDSEAtomicWindow(6e-15, 1e-15, "none") if window else None
     native = dataclasses.replace(
         response,
         kerr_model="tdse_native",

@@ -150,7 +150,7 @@ _CONTINUED = TDSEAtomicWindow(40e-15, 5e-15, continuation="escaped_electrons")
 
 _SAE_GATES = pytest.mark.parametrize(
     "window",
-    [None, TDSEAtomicWindow(40e-15, 5e-15), _CONTINUED],
+    [None, TDSEAtomicWindow(40e-15, 5e-15, "none"), _CONTINUED],
     ids=["collar", "window", "continued"],
 )
 
@@ -212,7 +212,7 @@ def test_sae_run_records_certificate_round_trips_and_resumes(
 def test_a_run_refuses_to_resume_under_another_gate(bindings, tmp_path):
     # The gate is part of the source: the grid collar and a window are different runs,
     # and so are a window's held and continued sources (SEP 60).
-    window = TDSEAtomicWindow(40e-15, 5e-15)
+    window = TDSEAtomicWindow(40e-15, 5e-15, "none")
     pairs = ((None, window), (window, None), (window, _CONTINUED), (_CONTINUED, window))
     for index, (written, other) in enumerate(pairs):
         path = tmp_path / f"{index}.h5"
@@ -224,7 +224,7 @@ def test_a_run_refuses_to_resume_under_another_gate(bindings, tmp_path):
 
 
 def test_the_fake_drift_keeps_its_rise_and_reports_its_edge_ratio(bindings):
-    window = TDSEAtomicWindow(40e-15, 5e-15)
+    window = TDSEAtomicWindow(40e-15, 5e-15, "none")
     simulation = _sae(window)
     output: Any = simulation.run(progress="none")
     assert output.outcome is not None
@@ -253,7 +253,7 @@ def test_the_fake_drift_keeps_its_rise_and_reports_its_edge_ratio(bindings):
 
 
 def test_the_edge_entry_is_the_last_evaluation_and_keeps_no_history(bindings):
-    simulation = _sae(TDSEAtomicWindow(40e-15, 5e-15))
+    simulation = _sae(TDSEAtomicWindow(40e-15, 5e-15, "none"))
     problem = simulation.translate()
     # Two planes, each a session's observation, read between the session's batches.
     run_request = to_planes(bare(simulation.run_request()), [2 * _STEP, 4 * _STEP])

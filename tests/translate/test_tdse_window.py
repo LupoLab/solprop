@@ -97,11 +97,14 @@ def test_window_on_non_aligned_bounds_and_wider_references():
         )
         assert window.t_s >= -duration / 2 > window.t_s - _GRID.dt_fine
         assert window.t_e <= duration / 2 < window.t_e + _GRID.dt_fine
+    # The held source: a continued window must lie inside the collar's plateau.
     narrow = TDSEDescriptor.from_response(
-        hacc_response(atomic_window=TDSEAtomicWindow(60e-15)), _GRID
+        hacc_response(atomic_window=TDSEAtomicWindow(60e-15, continuation="none")),
+        _GRID,
     )
     wide = TDSEDescriptor.from_response(
-        hacc_response(atomic_window=TDSEAtomicWindow(100e-15)), _GRID
+        hacc_response(atomic_window=TDSEAtomicWindow(100e-15, continuation="none")),
+        _GRID,
     )
     assert narrow.identity != wide.identity
     lattices = [
@@ -221,7 +224,8 @@ def test_continuation_weight_completes_the_squared_gate(duration, taper):
 
 def test_the_continuation_is_recorded_and_enters_the_identity():
     held = TDSEDescriptor.from_response(
-        hacc_response(atomic_window=TDSEAtomicWindow(40e-15)), _GRID
+        hacc_response(atomic_window=TDSEAtomicWindow(40e-15, continuation="none")),
+        _GRID,
     )
     continued = TDSEDescriptor.from_response(_continued(), _GRID)
     full = TDSEDescriptor.from_response(hacc_response(atomic_window=None), _GRID)
@@ -249,8 +253,14 @@ def test_a_continued_window_must_lie_inside_the_collar_plateau(duration):
     with pytest.raises(TranslationError, match="inside the plateau"):
         TDSEDescriptor.from_response(_continued(duration), _GRID)
     TDSEDescriptor.from_response(
-        hacc_response(atomic_window=TDSEAtomicWindow(duration)), _GRID
+        hacc_response(atomic_window=TDSEAtomicWindow(duration, continuation="none")),
+        _GRID,
     )
+    # The default is the continued source, so it is refused in the same way.
+    with pytest.raises(TranslationError, match="inside the plateau"):
+        TDSEDescriptor.from_response(
+            hacc_response(atomic_window=TDSEAtomicWindow(duration)), _GRID
+        )
 
 
 @pytest.mark.parametrize(
@@ -260,7 +270,8 @@ def test_a_descriptor_refuses_a_tampered_continuation(mutation):
     descriptor = TDSEDescriptor.from_response(_continued(), _GRID)
     if mutation == "added":
         descriptor = TDSEDescriptor.from_response(
-            hacc_response(atomic_window=TDSEAtomicWindow(40e-15)), _GRID
+            hacc_response(atomic_window=TDSEAtomicWindow(40e-15, 5e-15, "none")),
+            _GRID,
         )
     record = json.loads(descriptor.configuration_json)
     if mutation == "unresolved":

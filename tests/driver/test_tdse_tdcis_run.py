@@ -21,7 +21,14 @@ from typing import Any
 import numpy as np
 import pytest
 from tests.bounds import departure
-from tests.hacc_cases import alpha_law, argon_response, cubic_current, install, plain
+from tests.hacc_cases import (
+    HELD_WINDOW,
+    alpha_law,
+    argon_response,
+    cubic_current,
+    install,
+    plain,
+)
 from tests.march_bounds import ENVELOPE_FACTOR, TIGHTER, assert_in_envelope
 
 from solprop.constants import E_CHARGE, EPS0, HBAR, C
@@ -76,7 +83,7 @@ def _simulation(**changes):
     backend = changes.pop("backend", "auto")
     energy = changes.pop("energy", 1e-12)
     rtol = changes.pop("rtol", _RTOL)
-    changes.setdefault("atomic_window", "auto")
+    changes.setdefault("atomic_window", HELD_WINDOW)
     response = argon_response(**changes)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", MaterialRangeWarning)
@@ -455,7 +462,8 @@ def test_a_complement_run_keeps_the_whole_kerr_term_on_each_backend(fake, backen
     # receives less of the field and less is subtracted: the share departs from
     # 1 - r by 4e-2 of the effect. This is the size of what a term formed before
     # the gate, or left out of the edge array, would move below.
-    short = TDSEAtomicWindow(14e-15, 6e-15)
+    # The held source: continued, a window this short warns that it ends in the pulse.
+    short = TDSEAtomicWindow(14e-15, 6e-15, "none")
     tapered, _ = final(
         kerr_model="optmat_complement", cubic_ratio=ratio, atomic_window=short
     )
@@ -475,7 +483,7 @@ def test_a_complement_run_keeps_the_whole_kerr_term_on_each_backend(fake, backen
     fake.response = alpha_law(
         1 / 1.17, cubic=ratio, gamma=coefficient.coefficient / EPS0, material="Ar"
     )
-    for window in ("auto", short):
+    for window in (HELD_WINDOW, short):
         for policy in ({}, {"drive_band": band}):
             instantaneous, orders = final(
                 kerr_model="optmat_complement",

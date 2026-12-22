@@ -601,10 +601,12 @@ def test_descriptor_refuses_inconsistent_records(grid, response, mutation):
         )
 
 
-# The identities and response-record digests of three native descriptors in the
-# version-6 layout, pinned so that any later change to either layout is a deliberate
-# one. Version 6 added ``drive_band`` and ``cubic_ratio``, recorded at their defaults,
-# so both digests of every descriptor changed with them (a listed break).
+# The identities and response-record digests of five native descriptors, pinned so
+# that any later change to either layout is a deliberate one. Version 6 added
+# ``drive_band`` and ``cubic_ratio``, recorded at their defaults, so both digests of
+# every descriptor changed with them (a listed break). The two ``_default`` cases
+# leave the window's continuation unset: it resolves to the continued source
+# (SEP 60), whose digests differ from the held source's beside them.
 _PINNED = {
     "sae_collar": (
         "36b4e2ad47bdd3ea5cd8ee18c0682348a26eca7afd92cdf6507745858bd4df77",
@@ -617,6 +619,14 @@ _PINNED = {
     "hacc_window": (
         "0568762753afc69c0c7c3018dbbaaf26ae96d63b0e5cd1365270279416d202ed",
         "a5e8bf66536f307c3867d53dd97d43f93d94fd66d15273a382088082dc61bfaf",
+    ),
+    "sae_window_default": (
+        "b405fdb0836aa265d89234169e7c818e5a7f1879217ae37e79d2c85db47959bf",
+        "a1e8fc7f66cad3237541486cdde6783baca879b2e3f01bffe4c09eaf9348e66b",
+    ),
+    "hacc_window_default": (
+        "05555580090b17d6a7577c7652a3d2d65fd93ab4326840f55caba30bad34debb",
+        "7cda52dccbf2fb96763574b191d0f01915c27ee37103162e0ecca9116b0eb9a2",
     ),
 }
 
@@ -631,9 +641,18 @@ def test_native_descriptors_keep_their_pinned_identities(grid, response, kind):
     declared = {
         "sae_collar": native,
         "sae_window": dataclasses.replace(
-            native, atomic_window=TDSEAtomicWindow(40e-15, 5e-15)
+            native, atomic_window=TDSEAtomicWindow(40e-15, 5e-15, "none")
         ),
         "hacc_window": hacc_response(
+            preset_basis(1),
+            sampling=TDSESampling(4),
+            atomic_window=TDSEAtomicWindow(40e-15, 5e-15, "none"),
+        ),
+        # The default continuation, which is the continued source (SEP 60).
+        "sae_window_default": dataclasses.replace(
+            native, atomic_window=TDSEAtomicWindow(40e-15, 5e-15)
+        ),
+        "hacc_window_default": hacc_response(
             preset_basis(1),
             sampling=TDSESampling(4),
             atomic_window=TDSEAtomicWindow(40e-15, 5e-15),

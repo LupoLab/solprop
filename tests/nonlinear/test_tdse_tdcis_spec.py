@@ -105,7 +105,7 @@ def test_the_response_admits_the_cubic_replacement_and_the_native_control():
     # The window is admitted with the cubic replacement: its remainder is gated.
     assert cubic.atomic_window == TDSEAtomicWindow(8e-15, 1e-15, "none")
     assert argon_response(atomic_window="auto").atomic_window == TDSEAtomicWindow(
-        continuation="none"
+        continuation="escaped_electrons"
     )
     # It is required with it: without one the remainder would be ungated.
     with pytest.raises(MaterialError, match="requires an atomic window"):
@@ -192,7 +192,7 @@ def test_the_complement_keeps_the_native_rules_and_declares_its_cubic_ratio():
     # The remainder is the native one, so the window is admitted in each form.
     assert complement.atomic_window == TDSEAtomicWindow(8e-15, 1e-15, "none")
     for window, resolved in (
-        ("auto", TDSEAtomicWindow(continuation="none")),
+        ("auto", TDSEAtomicWindow(continuation="escaped_electrons")),
         (None, None),
     ):
         changed = dataclasses.replace(complement, atomic_window=window)

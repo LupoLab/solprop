@@ -95,13 +95,16 @@ also goes on driving the escaped electrons' current with the field that follows.
 """
 
 _CONTINUATION_DEFAULT: dict[str, TDSEContinuation] = {
-    "sae": "none",
-    "hacc": "none",
-    "tdcis": "none",
+    "sae": "escaped_electrons",
+    "hacc": "escaped_electrons",
+    "tdcis": "escaped_electrons",
 }
-"""The continuation each model resolves ``None`` to.
+"""The continuation each model resolves ``None`` to, where it admits the term.
 
-SEP 60 keeps ``"none"`` for every model until its Phase 3 has checked the term.
+A model continues the escaped electrons by default once it has met the criteria of
+SEP 60 sections 7.3 and 7.4; all three did in its Phase 3. A coupled-channel basis
+that leaves no closure sphere cannot form the term and resolves ``None`` to
+``"none"``.
 """
 
 _MAX_ANGULAR_ORDER = 4096
@@ -690,7 +693,8 @@ class TDSEAtomicWindow:
         ``"none"`` holds the atom's current there. ``"escaped_electrons"`` also goes
         on driving the escaped electrons with the field after the window, using the
         escaped norm the provider reports at the window's end. ``None`` is resolved
-        from the model when the response is declared; the resolved value is recorded.
+        when the response is declared, to ``"escaped_electrons"`` wherever the basis
+        admits the term and to ``"none"`` otherwise; the resolved value is recorded.
 
     Raises
     ------
@@ -1248,31 +1252,38 @@ class TDSEGasResponse:
         window = self.atomic_window
         if not isinstance(window, TDSEAtomicWindow):
             return
+        refusal = self._continuation_refusal()
         if window.continuation is None:
-            window = replace(window, continuation=_CONTINUATION_DEFAULT[self.model])
+            # A basis that cannot form the term keeps the held source by default;
+            # only an explicit request for the term is refused.
+            resolved = "none" if refusal else _CONTINUATION_DEFAULT[self.model]
+            window = replace(window, continuation=resolved)
             object.__setattr__(self, "atomic_window", window)
-        if (
-            window.continuation == "escaped_electrons"
-            and isinstance(self.basis, HaccBasis | TDCISBasis)
-            and self.basis.gauge_radius is None
-        ):
-            raise MaterialError(
+        elif window.continuation == "escaped_electrons" and refusal:
+            raise MaterialError(refusal)
+
+    def _continuation_refusal(self) -> str | None:
+        """Say why this basis cannot continue the escaped electrons, if it cannot.
+
+        - Returns: the refusal's text, or None when the basis admits the term.
+        """
+        if not isinstance(self.basis, HaccBasis | TDCISBasis):
+            return None
+        if self.basis.gauge_radius is None:
+            return (
                 "continuation='escaped_electrons' needs a mixed gauge: in the "
                 "velocity gauge (gauge_radius=None) the provider has no "
                 "escaped-electron closure, whose escaped norm the term continues"
             )
-        if (
-            window.continuation == "escaped_electrons"
-            and isinstance(self.basis, HaccBasis | TDCISBasis)
-            and self.basis.radial_edges.index(self.basis.gauge_radius) < 3
-        ):
+        if self.basis.radial_edges.index(self.basis.gauge_radius) < 3:
             # The provider's rule for the closure sphere, stated on the record.
-            raise MaterialError(
+            return (
                 "continuation='escaped_electrons' needs the escaped-electron "
                 "closure, whose sphere is the largest element edge below "
                 "gauge_radius with two elements inside it: gauge_radius must be "
                 "the fourth radial edge or beyond"
             )
+        return None
 
     @property
     def escape_radius(self) -> float:  # numpydoc ignore=RT01

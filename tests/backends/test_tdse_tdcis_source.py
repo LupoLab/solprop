@@ -25,7 +25,7 @@ import pytest
 from numpy.testing import assert_array_equal
 from tests.bounds import assert_within, fft_bound
 from tests.edge_source_cases import case_from_problem
-from tests.hacc_cases import argon_response, plain
+from tests.hacc_cases import HELD_WINDOW, argon_response, plain
 
 from solprop.backends.tdse_source import (
     FFT_ERROR_CONSTANT,
@@ -53,7 +53,7 @@ from solprop.translate.tdse import (
 
 
 def _case(kerr_model, **changes):
-    changes.setdefault("atomic_window", "auto")
+    changes.setdefault("atomic_window", HELD_WINDOW)
     response = argon_response(kerr_model=kerr_model, **changes)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", MaterialRangeWarning)

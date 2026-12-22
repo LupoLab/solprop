@@ -71,7 +71,7 @@ atom, native, gauge = _pyroraptor._hacc_objects(provider, hacc, basis)
 def call(order, **changes):
     # One call of the binding and the same rows on the provider itself.
     response = argon_response(
-        basis, atomic_window=TDSEAtomicWindow(8e-15, 1e-15), **changes
+        basis, atomic_window=TDSEAtomicWindow(8e-15, 1e-15, "none"), **changes
     )
     descriptor = TDSEDescriptor.from_response(response, grid)
     with warnings.catch_warnings(record=True) as caught:

@@ -32,6 +32,14 @@ from solprop.nonlinear.tdse import (
 A0 = BOHR_RADIUS
 """Bohr radius in m (CODATA, the provider's value)."""
 
+HELD_WINDOW = TDSEAtomicWindow(continuation="none")
+"""The automatic window with the held source of SEP 26.
+
+Its duration comes from the request's ``trange``, as for ``"auto"``. The default
+continues the escaped electrons (SEP 60) and needs the provider's escaped norm; the
+tests of the held source, and those whose fake provider reports no norm, name this.
+"""
+
 PRESET_IDENTITIES = {
     1: "hacc-helium-1-v1-28f0eae146b1d665",
     2: "hacc-helium-5-v1-5853d5d50c187aa9",
@@ -231,7 +239,7 @@ def argon_response(
         "calibration": calibration(basis),
         "sampling": TDSESampling(4),
         "model": "tdcis",
-        "atomic_window": TDSEAtomicWindow(duration=8e-15, taper=1e-15),
+        "atomic_window": TDSEAtomicWindow(8e-15, 1e-15, "none"),
     }
     values.update(changes)
     return TDSEGasResponse(**values)  # pyright: ignore[reportArgumentType] - test keywords
@@ -286,7 +294,7 @@ def hacc_response(basis: HaccBasis | None = None, **changes: object) -> TDSEGasR
         "calibration": calibration(basis),
         "sampling": TDSESampling(4),
         "model": "hacc",
-        "atomic_window": TDSEAtomicWindow(duration=8e-15, taper=1e-15),
+        "atomic_window": TDSEAtomicWindow(8e-15, 1e-15, "none"),
     }
     values.update(changes)
     return TDSEGasResponse(**values)  # pyright: ignore[reportArgumentType] - test keywords
