@@ -1524,8 +1524,33 @@ host module, so every phase covers both.
     reports the scatter of weakly ionised nodes more than a window that ends too
     early. The limit stays at 0.008 as ruled on 16 December 2026; the evidence
     is here for the maintainer's review of that ruling.
-- **Not yet done:** the source work of SEP 56's check 7 with the term off and
-  on, the benchmark of section 7.5, each model's default and the manual.
+- **Deviation: the source work is not formed from the archives** (set on
+  22 December 2026, before any work figure existed). SEP 56's Phase 4 record
+  takes it from the archives of the two 60 fs argon runs. An archive of a run
+  with a drive band holds the field that drove the atom, which is the pulse
+  without its part between 124.5 and 137 nm, and the work is measured against
+  the whole field. It is evaluated afresh instead.
+  - *The evaluations.* One atomic evaluation at each saved plane of the two
+    finished runs (71 planes, 2 cm apart), launched from that plane's stored
+    spectrum with the run's own settings. The quantity is that of SEP 56's
+    Phase 3: $2\,\mathrm{Re}\langle A,S\rangle/\langle A,A\rangle$, the
+    fraction of the pulse energy the source adds per metre, with $A$ the modal
+    spectrum of the evaluation and $S$ the projected source with the Kerr
+    complement's polarisation set to zero. At the planes of the run with the
+    term it is formed with and without the continuation array from the same
+    atomic result. It is also split over 125 to 200 nm, 200 to 900 nm and above
+    900 nm.
+  - *The sum* is the trapezoid rule over the planes. Its quadrature estimate is
+    its difference from the same rule on every other plane. It is set beside
+    $\ln(E/E_K)$ at the exit, with $E_K$ the energy of the Kerr-only run from
+    the same launch, which has the same linear loss for the same spectrum. Over
+    2 cm Phase 3 compared the sum with the relative change itself; over 1.4 m
+    the rate integrates to the logarithm.
+  - *No criterion,* as section 7.4 says. What had been read before this was
+    fixed: the runs' energies against the Kerr-only run at the exit, 33.50%
+    lower without the term and 33.58% lower with it.
+- **Not yet done:** the source work as set above, the benchmark of section 7.5,
+  each model's default and the manual.
 
 ## Part III — History
 
