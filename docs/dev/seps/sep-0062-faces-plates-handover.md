@@ -908,7 +908,12 @@ window of three periods moves the pulse by the period to $9.3\times10^{-5}$. BK7
 1.000, admitted under `"origin"`, and in a window four times wider the centroid moves
 300.0116 µm against the closed form's 300.000 µm ($3.9\times10^{-5}$). Four existing
 calcite cases had been wrapping a branch round a 400 fs window unseen; their windows now
-hold the differential delay.
+hold the differential delay. The test is on where content lands, not on how far it
+moves, so a plate may over-correct: an $x$ pulse left 130 fs late in a window of
+$\pm200$ fs, moved by calcite 0.380 mm thick 230 fs ahead of the $y$ reference, lands
+at $-100$ fs, past the $y$ pulse, and is admitted, the separation agreeing with the
+closed form to $9.6\times10^{-5}$ (the third-order dispersion over the 30 fs band) and
+a wrap share of $7\times10^{-16}$; the same move from $-130$ fs is refused at 0.500.
 
 **A branch degeneracy.** The reference branch's delay and displacement are derivatives
 of one speed-ordered branch's phase, and where two branches meet (a biaxial optic axis,
