@@ -2101,9 +2101,9 @@ modal stage.
   the samples of M in one vector pass (SLEEF `sincos`, and `exp` only when some sample
   of the run has `Re D != 0`), and scatters; a run of bins with no sample of M is not
   touched, so the state, stage rows and registers stay exactly zero off M. The finish
-  folds the solution and error weights into the same pass. The element kernels remain,
-  for the device and as the test oracle (`_testing.crystal_scalar_propagators`); the
-  two agree within a few ulp a sample (the vector maths' rounding).
+  folds the solution and error weights into the same pass. The element kernels remain
+  as the test oracle (`_testing.crystal_scalar_propagators`), and the low-storage fold's
+  for the device; the two agree within a few ulp a sample (the vector maths' rounding).
 - *Held propagator.* The step's whole propagator `exp(h D)` lives in
   `whole_propagator_`. A stage whose node is the whole step reads it instead of forming
   its own; on lossless D a stage stores its `exp(delta D)` there for the next stage of

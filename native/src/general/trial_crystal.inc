@@ -1138,6 +1138,7 @@ void GeneralWorkspace::evaluate_crystal_stage(const std::size_t stage, const dou
   // accumulates the stage's sums as it writes the row.
   if (!crystal_scalar_propagators_) {
     const bool absorbing = crystal_->in_stage_temporal() || crystal_->collar();
+    ++crystal_counters_.stage_tile_passes;
     crystal_tile_input(stage, dz, absorbing);
     crystal_->evaluate();
     if (absorbing)

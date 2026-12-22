@@ -2421,8 +2421,9 @@ TEST(Crystal, DeadPlanesChangeNoLiveBinOfTheNodePass) {
         << "mask " << static_cast<int>(mask);
     for (std::size_t index = 0; index < result.size(); ++index) {
       const auto w = index % n_omega;
-      if (w < live.first || w >= live.first + live.count)
+      if (w < live.first || w >= live.first + live.count) {
         EXPECT_EQ(result[index], Value{}) << "mask " << static_cast<int>(mask);
+      }
     }
   }
 }

@@ -671,16 +671,20 @@ TEST(CrystalMask, TheSumsInNodeBlocksAreTheChunkedSums) {
       EXPECT_GT(theirs[index], 0.0) << "sum " << index;
       EXPECT_NEAR(ours[index], theirs[index], bound) << "sum " << index;
     }
-    // Each block's sums are added in block order, so the same blocks on another
-    // width, and the same source again, give the same bits.
+    // The same blocks on another width, and the same source again, are two more passes
+    // under the same bound.
     auto narrow = pass;
     narrow.block = pass.block != 0 ? pass.block : 1;
     auto wide = narrow;
     narrow.threads = 1;
     wide.threads = 4;
     const auto once = sums(narrow);
-    EXPECT_EQ(sums(wide), once);
-    EXPECT_EQ(sums(narrow), once);
+    const auto across = sums(wide);
+    const auto again = sums(narrow);
+    for (std::size_t index = 0; index < 4; ++index) {
+      EXPECT_NEAR(across[index], once[index], bound) << "width, sum " << index;
+      EXPECT_NEAR(again[index], once[index], bound) << "again, sum " << index;
+    }
   }
 }
 

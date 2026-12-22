@@ -1992,6 +1992,14 @@ void bind_testing(nb::module_& testing) {
         return owner.workspace().built().crystal_counters().low_storage_tile_passes;
       },
       "workspace"_a);
+  // The Runge-Kutta stages taken in host tiles since the state was built: the same
+  // premise for a pair's stage, whose two forms may round to the same field.
+  testing.def(
+      "crystal_stage_tile_passes",
+      [](BoundWorkspace& owner) {
+        return owner.workspace().built().crystal_counters().stage_tile_passes;
+      },
+      "workspace"_a);
   testing.def(
       "crystal_scalar_propagators",
       [](BoundWorkspace& owner, const bool on) {

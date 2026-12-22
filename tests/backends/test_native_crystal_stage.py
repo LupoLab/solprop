@@ -1504,10 +1504,11 @@ def _sample_departure(got: np.ndarray, expected: np.ndarray) -> float:
     return float(np.max(np.abs(got[live] - expected[live]) / np.abs(expected[live])))
 
 
-def _marched(built: Built, *, scalar: bool) -> np.ndarray:
+def _marched(built: Built, *, scalar: bool) -> tuple[np.ndarray, int]:
     """Return native's field after the row's steps, as the ``steps`` rung runs them,
     in the element-by-element form (`scalar`) or, on a host, the tiles (the switch
-    set right after construction, before the run)."""
+    set right after construction, before the run); and the stages the run took in host
+    tiles."""
     backend = parity_ladder._backend(NativeBackend, built)  # pyright: ignore[reportPrivateUsage]
     _testing.crystal_scalar_propagators(backend._workspace, scalar)  # pyright: ignore[reportPrivateUsage]
     try:
@@ -1515,11 +1516,12 @@ def _marched(built: Built, *, scalar: bool) -> np.ndarray:
             backend,
             built.problem,
             built.run_request.for_run(stats=StatsSpec(names=())),
-            owns=True,
+            owns=False,
         )
+        tiled = _testing.crystal_stage_tile_passes(backend._workspace)  # pyright: ignore[reportPrivateUsage]
     finally:
         backend.close()
-    return np.asarray(result.fields[-1])
+    return np.asarray(result.fields[-1]), tiled
 
 
 @pytest.mark.medium
@@ -1532,9 +1534,9 @@ def test_the_tiled_stage_agrees_with_the_element_stage(monkeypatch, record_prope
     transforms into every sample, so eight steps are compared as the ``steps`` rung
     compares them, at ``field_bound(8)`` of the peak; that leg is the only one here
     that sees the stage factor and the finish. The plane's 1554 nodes leave a tile of
-    two, and its live run of bins a partial tile. On a device both forms are the element
-    one: the bounds still hold, and only the premise that the forms differ is the
-    host's.
+    two, and its live run of bins a partial tile. The premise that
+    the switch acts is a count of the stages taken in host tiles, since two forms may
+    round to the same field; a device takes its team-scratch tiles in both runs.
     """
     pin_plans(monkeypatch)
     case = crystal_statistics_rows.fine_cartesian()
@@ -1553,17 +1555,16 @@ def test_the_tiled_stage_agrees_with_the_element_stage(monkeypatch, record_prope
     eight_built = crystal_statistics_rows.driver_built(
         dataclasses.replace(case, steps=8)
     )
-    marched = _marched(eight_built, scalar=False)
-    reference = _marched(eight_built, scalar=True)
+    marched, tile_stages = _marched(eight_built, scalar=False)
+    reference, element_stages = _marched(eight_built, scalar=True)
     steps = parity_ladder.peak_departure(marched, reference)
     bound = crystal_rows.field_bound(8, eight_built)
     record_property("one trial measured", one)
     record_property("one trial bound", SAMPLE_BOUND)
     record_property("eight steps measured", steps)
     record_property("eight steps bound", bound)
-    if _on_host():
-        # Premise: the switch acts.
-        assert np.any(marched != reference)
+    # Premise: the switch acts, on a host.
+    assert (tile_stages > 0, element_stages) == (_on_host(), 0)
     assert one <= SAMPLE_BOUND
     assert steps <= bound
 
@@ -1699,17 +1700,16 @@ def test_the_absorbing_pair_s_two_forms(row: Row, monkeypatch, record_property):
     assert crystal_rows.in_stage_absorber(built.problem)
     lossy = bool(np.any(np.real(np.asarray(built.problem.linear.phi_constant))))
     assert lossy == ("collar" in row.id)
-    element = _marched(built, scalar=True)
-    tiled = _marched(built, scalar=False)
+    element, element_stages = _marched(built, scalar=True)
+    tiled, tile_stages = _marched(built, scalar=False)
     reference = parity_ladder.steps(NumpyRefBackend, built).field
     against_reference = parity_ladder.peak_departure(element, reference)
     forms = parity_ladder.peak_departure(tiled, element)
     record_property("element against the reference", against_reference)
     record_property("tiled against element", forms)
     record_property("bound", bound)
-    if _on_host():
-        # Premise: the switch acts.
-        assert np.any(tiled != element)
+    # Premise: the switch acts, on a host.
+    assert (tile_stages > 0, element_stages) == (_on_host(), 0)
     assert against_reference <= bound
     assert forms <= bound
 
