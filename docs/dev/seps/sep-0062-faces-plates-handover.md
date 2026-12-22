@@ -888,32 +888,57 @@ plate leaves in the field (each other branch's delay relative to the reference, 
 under `"window"` the whole lateral shift) can move content by a whole period and bring
 it back unseen: a delay of exactly one period changes the transfer between adjacent bins
 by $e^{2\pi i}=1$, and a narrow replica lands on the reference pulse with nothing in the
-collar. An edge test on the output cannot see it. Before it solves, the plate projects
-its input on the carrier eigen-axes and moves each branch's content, unwrapped, by that
-branch's carrier group delay less the removed delay and by its carrier displacement less
-the shift held or removed (all of it under `"window"`); it refuses when the share of the
-input landing outside the time window less its collar, or outside the spatial window
-less its edge band, exceeds $\max(\text{edge\_tolerance},$ the share there before$)$,
-counted as at the hand-over (§4.8). A radial plane is checked in time only. The estimate
-uses carrier delays and displacements, so it is approximate for broadband or strongly
-dispersive input; the output edge test stays, to catch spreading. The report gives both
-shares (`wrap_share_time`, `wrap_share_space`). Measured in the prototype: calcite with its
-axis in the face, input at 45°, $d=0.8414$ mm, whose branches part by one period
-($5.099\times10^{-13}$ s), refused at a share of 0.500, and admitted with one branch
-occupied; in a window of three periods the branches part by
+collar. An edge test on the output cannot see it.
+
+*In time* the plate warns (`WindowDelayWarning`). Each bin's group delay on each branch,
+less the removed delay, is compared with half the time window less its collar, which is
+what a pulse at the window's centre can move and stay inside; the plate warns when more
+than $10^{-6}$ of the energy is delayed by more, and names the share, the wavelength
+where most of it lies, and that delay. The delay is taken per bin, because colours
+part: 800 and 400 nm pulses of equal energy, through BK7 that delays the second by one
+period (508 fs), land on each other while nothing moves at the carrier. It is taken at
+the bin's energy-weighted mean $\boldsymbol\kappa$ and not at the central column, because
+a beam that crosses the plate at an angle has another delay: at 0.2 rad inside an
+$n=1.5$ plate 9.83 mm thick, 1.0 ps more. The test is on energy and not on the largest
+delay, because a spectrum's empty wings are delayed by more than the window in standard
+plates. From the index models: a 30 fs pulse at 800 nm through 3 mm of quartz is spread by
+112 to 127 fs whether bins are counted down to $10^{-3}$ or $10^{-12}$ of the strongest,
+but with a flat background at $10^{-8}$ of the peak the largest delay is 3.0 ps, on
+$4\times10^{-7}$ of the energy. It is a warning and not a refusal because it does not
+look at where in the window the light is: a plate may over-correct. An $x$ pulse left
+130 fs late in a window of $\pm200$ fs, moved by calcite 0.380 mm thick 230 fs ahead of
+the $y$ reference, lands at $-100$ fs, past the $y$ pulse, correctly and with a warning;
+the separation agrees with the closed form to $9.6\times10^{-5}$ (the third-order
+dispersion over the 30 fs band). In the other direction, a pulse near the window's end
+can leave it by a shorter move without a warning, and a part of the field weaker than
+$10^{-6}$ is not warned of; the report gives the share (`late_share`) in every case.
+A mean $\boldsymbol\kappa$ stands for no beam where two cross in one bin.
+
+A test of where the light lands was built first and dropped. Moving each branch at its
+carrier delay missed the second colour; splitting the spectrum into bands to follow the
+colours broadens a short pulse in a long window, which refused a valid 3 mm calcite plate
+and needed more thresholds than it removed.
+
+*In space* the plate refuses. Before it solves, it moves each branch's content,
+unwrapped, by the branch's displacement at the carrier and the input's mean
+$\boldsymbol\kappa$, less the shift held or removed (all of it under `"window"`), and
+refuses when the share landing outside the spatial window less its edge band exceeds
+$\max(\text{edge\_tolerance},$ the share there before$)$, counted as at the hand-over
+(§4.8; `wrap_share_space`). A radial plane holds no displacement. The output edge test
+stays, to catch spreading.
+
+Measured in the prototype: calcite with its axis in the face, input at 45°, $d=0.8414$ mm,
+whose branches part by one period ($5.099\times10^{-13}$ s), warns, and is silent with one
+branch occupied and referenced; in a window of three periods the branches part by
 $5.09912\times10^{-13}$ s against $d\,\Delta n_g/c$ to $4.2\times10^{-5}$ relative. A
-stated reference delay one period from the pulse's, BK7 1 mm, refused at 1.000, and in a
-window of three periods moves the pulse by the period to $9.3\times10^{-5}$. BK7 at
+stated reference delay one period from the pulse's, BK7 1 mm, warns, and in a window of
+three periods moves the pulse by the period to $9.3\times10^{-5}$. The second colour above
+warns at half the energy and at $10^{-5}$ of it. BK7 at
 0.5 rad, $d=1.615$ mm, a shift of one window (0.300 mm) under `"window"`: refused at
 1.000, admitted under `"origin"`, and in a window four times wider the centroid moves
 300.0116 µm against the closed form's 300.000 µm ($3.9\times10^{-5}$). Four existing
 calcite cases had been wrapping a branch round a 400 fs window unseen; their windows now
-hold the differential delay. The test is on where content lands, not on how far it
-moves, so a plate may over-correct: an $x$ pulse left 130 fs late in a window of
-$\pm200$ fs, moved by calcite 0.380 mm thick 230 fs ahead of the $y$ reference, lands
-at $-100$ fs, past the $y$ pulse, and is admitted, the separation agreeing with the
-closed form to $9.6\times10^{-5}$ (the third-order dispersion over the 30 fs band) and
-a wrap share of $7\times10^{-16}$; the same move from $-130$ fs is refused at 0.500.
+hold the differential delay.
 
 **A branch degeneracy.** The reference branch's delay and displacement are derivatives
 of one speed-ordered branch's phase, and where two branches meet (a biaxial optic axis,
@@ -1515,9 +1540,11 @@ far = transport(plane, [FreeSpace(0.5, SpatialMedium(air), output=far_grid,
   `FreeSpace`. Its report gives the group delay and transmission of
   each eigenpolarisation at the carrier and the central column, the displacement, the
   round-trip delay against the pulse, the face losses and the energy removed
-  outside the crystal's model range, by the content floor and at the evanescent columns, and the wrap shares in time and space
-  (§4.7). It refuses a branch that would wrap round the time or space window, and a
-  branch-based reference at a branch degeneracy (§4.7).
+  outside the crystal's model range, by the content floor and at the evanescent columns, the share of the energy delayed by
+  more than half the time window and the share that would wrap in space (§4.7). It warns
+  (`WindowDelayWarning`) of the first above $10^{-6}$, and refuses a branch that would
+  wrap round the space window and a branch-based reference at a branch degeneracy
+  (§4.7).
 - `Recentre()`: moves the beam rigidly so that its energy centroid, over all frequencies
   and both polarisation components in the plane's energy weighting ($n(\omega)|E|^2$ per
   bin in its isotropic medium, the weighting of the edge check), lies at the window centre, and
@@ -1618,9 +1645,8 @@ Each with an error that names it:
   more of its energy outside the time window less its collar, sample by sample, than
   that budget, or puts content in the collar above it; two or more plane members of which any has a reference whose phase or delay
   is not calibrated (§4.8);
-- a plate whose branches, moved unwrapped by their carrier delays and the displacement
-  left in the field, put more of the input outside the time window less its collar or
-  the window less its edge band than $\max(\text{edge\_tolerance},$ the share there
+- a plate whose branches, moved unwrapped by the displacement left in the field, put
+  more of the input outside the window less its edge band than $\max(\text{edge\_tolerance},$ the share there
   before$)$; a plate's branch-based reference (slow, fast, or any held or removed
   displacement) where the one-sided differences of the branch phase disagree by more
   than $10^{-3}$ (§4.7);
@@ -2016,7 +2042,7 @@ None.
 | V17 | Backend parity | A launch through a face and a run from a sampled plane on `numpy_ref` and native | The crystal route's parity budget |
 | V18 | Reflectionless exit near grazing | The reported grazing share for a beam with content near the critical angle; the refusal above the budget | Exact |
 | V19 | Line planes in `transport` | Each admitted element on a line plane against the same element on a Cartesian plane uniform in $y$; the line's cylindrical `ThinLens` against an $x$-only phase screen on the Cartesian plane (§5.5); `Alignment` with an $x$ tilt and an $(x,y)$ displacement; `Mirror` with its s axis along $x$ and along $y$; the 1-D Fresnel output against the 2-D Fresnel output on a Cartesian plane uniform in $y$, and, separately, against the exact angular output on the same nodes | Rounding and the Cartesian window in $y$, for every comparison of line against Cartesian. The Fresnel output against the angular one is a model comparison, not a rounding one: the paraxial kernel's axial wavenumber $k-\kappa_x^2/2k$ leaves a phase error of $L\kappa_x^4/(8k^3)$ at leading order (about $8\times10^{-4}$ rad at 800 nm in air, 0.03 rad and 1 mm), and the tolerance is that phase over the occupied spectrum, the bound the element already reports. Measured in the prototype for every admitted element: below $6\times10^{-16}$ of the peak in the field and $7\times10^{-16}$ in the energy per metre of $y$; the Fresnel output against the angular one at $L=0.3$ m, $7.9\times10^{-8}$ of the peak against a reported paraxial phase bound of $1.2\times10^{-3}$ rad |
-| V20 | Refusals | Each refusal of §5.6, in the phase that introduces it; among them, for re-centring (Phase 3), `Recentre` moving a radial beam; for the positions of §4.8 (Phase 4), plane members whose axes or normals differ, path origins apart along the normal by more than the tolerance, a translation whose unwrapped position lies outside the window less its edge band, a translation into the edge band above its budget, and a re-referencing delay whose unwrapped arrival lies outside the time window less its collar | Fires; does not fire inside the limit. Measured in the prototype, on a line of half-width 1.2 mm (period 2.4 mm): held shifts of 2.4 mm and 5.0 mm, and two plane members with path origins 4.8 mm apart, refused, which the edge test alone admitted; held shifts of 0.3 and 0.6 mm admitted; a free-space bypass 1.9 ps ahead of a 1 mm plate's output on a 1 ps window refused, and an untilted plate's output 0.37 ps ahead of it admitted. The crossing rule (§4.8): two equal lobes at $\pm0.8$ mm moved $+0.8$ mm, refused at a share of 0.500 where the centroid and edge tests admitted them; a satellite at $+1.0$ mm beside a lobe at 0, moved $+0.5$ mm, refused at $10^{-3}$ of the energy (share $9.99\times10^{-4}$) and admitted at $10^{-5}$; two pulses at $\pm0.38$ ps delayed $+0.38$ ps on a 0.9 ps window refused at 0.500; a Cartesian corner counted once (3/8 exactly). The plate's wrap and degeneracy refusals and a held shift of one period at `couple` (§4.7, §4.8) |
+| V20 | Refusals | Each refusal of §5.6, in the phase that introduces it; among them, for re-centring (Phase 3), `Recentre` moving a radial beam; for the positions of §4.8 (Phase 4), plane members whose axes or normals differ, path origins apart along the normal by more than the tolerance, a translation whose unwrapped position lies outside the window less its edge band, a translation into the edge band above its budget, and a re-referencing delay whose unwrapped arrival lies outside the time window less its collar | Fires; does not fire inside the limit. Measured in the prototype, on a line of half-width 1.2 mm (period 2.4 mm): held shifts of 2.4 mm and 5.0 mm, and two plane members with path origins 4.8 mm apart, refused, which the edge test alone admitted; held shifts of 0.3 and 0.6 mm admitted; a free-space bypass 1.9 ps ahead of a 1 mm plate's output on a 1 ps window refused, and an untilted plate's output 0.37 ps ahead of it admitted. The crossing rule (§4.8): two equal lobes at $\pm0.8$ mm moved $+0.8$ mm, refused at a share of 0.500 where the centroid and edge tests admitted them; a satellite at $+1.0$ mm beside a lobe at 0, moved $+0.5$ mm, refused at $10^{-3}$ of the energy (share $9.99\times10^{-4}$) and admitted at $10^{-5}$; two pulses at $\pm0.38$ ps delayed $+0.38$ ps on a 0.9 ps window refused at 0.500; a Cartesian corner counted once (3/8 exactly). The plate's spatial wrap and degeneracy refusals, its warning of a long delay (§4.7) and a held shift of one period at `couple` (§4.7, §4.8) |
 | V21 | The tilted beam on the face (Q10) | A Gaussian at an external angle built in its own frame (§6.4, option A) and by the paraxial tilt screen (option B), each against an exact angular spectrum of the tilted beam computed independently in the test, at the use-case angles (a few degrees) and at Brewster's angle; the energy and centroid of each; positive $\theta_x$ puts the content at stored $k_x^{(s)}<0$ (conventions §2) | Rounding for option A; for option B the error $\epsilon_B$ of §6.4, for $m=1$, 2 and 4, and its refusal above the launch budget. Measured in the prototype for a 10 µm waist: option A within $4\times10^{-13}$; option B $1.5\times10^{-4}$ at 1°, $4.4\times10^{-4}$ at 3°, $1.5\times10^{-3}$ at 10°, $4.9\times10^{-3}$ at 30° and $1.4\times10^{-2}$ at 58.9°, a third of that at 30 µm |
 | V22 | A plate on a radial grid | The azimuthal approximation of §4.7 against the exact plate on a Cartesian grid, for a waveplate cut at $\psi=0$ and 45° and an oblique-axis plate; the reported error against the measured field error; the warning | The sampling of the spectrum: the Cartesian reference's columns against the radial plane's rings and the quadrature's azimuths, compared by interpolation; the computed error against the measured one within 10 % relative and $2\times10^{-7}$ absolute, the floor of that comparison. Measured in the prototype in six cases, from $1.7\times10^{-6}$ (MgF₂, 3 mm) to $2.1\times10^{-2}$ (calcite, 0.2 mm, axis at 45°); the warning fires for the two oblique-axis cuts alone |
 | V23 | A waveplate against its closed form | A uniaxial plate cut with its optic axis in its plane, of a thickness that makes it a half-wave and, separately, a quarter-wave plate at a design wavelength, zero-order and multi-order. **Rotation:** the axis at $\psi$ from 0 to 90° in steps of 15° from the beam's $x$; a linearly polarised input along $x$; at normal incidence the output Jones vector per frequency against $R(\psi)\,{\rm diag}(e^{i\Gamma/2},e^{-i\Gamma/2})\,R(\psi)^{\rm T}$, times the common phase, with $\Gamma(\omega)=(\omega/c)\,d\,(n_e-n_o)$ from the index models; the Stokes parameters, the transmission through a crossed analyser, $\sin^2 2\psi\,\sin^2(\Gamma/2)$, and the rotation by $2\psi$ of a half-wave plate at the design wavelength. **Incidence:** the plate tilted by $\alpha$ from 0 to 40° in steps of 10°, about the axis normal to its optic axis (plane of incidence containing the axis) and about the optic axis itself (plane of incidence normal to it); with reflectionless faces the retardance against $\Gamma=(\omega/c)\,d\,\big[(n_e/n_o)\sqrt{n_o^2-n_a^2\sin^2\alpha}-\sqrt{n_o^2-n_a^2\sin^2\alpha}\,\big]$ and $\Gamma=(\omega/c)\,d\,\big[\sqrt{n_e^2-n_a^2\sin^2\alpha}-\sqrt{n_o^2-n_a^2\sin^2\alpha}\,\big]$ respectively, from the uniaxial dispersion relation; with Fresnel faces the s and p amplitudes also against the products of the two faces' transmissions, s and p being then the eigenpolarisations, from tangential $E$ and $H$ continuity with each eigenwave's own admittance: with the plane of incidence normal to the optic axis both are the isotropic ones for $n_e$ (s) and $n_o$ (p); with the plane of incidence containing the axis, the extraordinary p wave's is $H_t/E_t=\varepsilon_0\omega\,\varepsilon_t/K_{z,e}$, with $\varepsilon_t=n_e^2$ the relative permittivity along the tangential axis in the plane of incidence, not the isotropic substitution of $n_e$ (for $n_o=1.66$, $n_e=1.55$ at 40° in air the two-face power transmission is 0.96859, against 0.96532 from the substitution). On the plane-wave grid, on a Cartesian grid at the beam's centre and, for the rotations, on a radial grid | Rounding on the plane-wave grid; on the spatial grids, the beam's divergence through the angular dependence of $\Gamma$, estimated from the same closed forms. Measured in the prototype with MgF₂: the Jones matrices within $10^{-11}$, the tilted retardances within $10^{-10}$, the Fresnel moduli within $10^{-12}$ relative |
@@ -2070,7 +2096,8 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
   pivots about it: on a plane with no held shift nothing changes, and with one the
   elements act where the beam is rather than about the window centre (§4.8). A
   `TransmissionMask` given as samples is refused on a plane with a held shift. A new
-  warning class, `OffAxisWarning`, joins the package's catalogue of `SolpropWarning`s.
+  warning class, `OffAxisWarning`, joins the package's catalogue of `SolpropWarning`s,
+  as does `WindowDelayWarning` (§4.7).
 - **Exit planes.** A crystal run's exit plane has its path origin on the run's axis
   advanced by the length run (§4.6), where it was at the laboratory origin: a run
   launched at its own axis now has its exit origin at $(0,0,z-z_0)$.
@@ -2652,3 +2679,11 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
   screen omits across the footprint, and is now stated in closed form for each order; it
   goes as $\tan\theta$, so the old estimate was also low for a Gaussian at a large tilt.
   Changed: §6.4, V21 and Q10.
+- 2026-12-22: The plate's wrap test in time. A search for thresholds that hide weak
+  content found that the test missed a second colour, and a weak pulse beside a strong
+  one, and a review found that it could refuse a beam crossing the plate at an angle. The
+  author replaced the refusal with a warning of the energy delayed by more than half the
+  time window. The spatial refusal stays, at the beam's mean direction. Changed: §4.7,
+  §5.5, §5.6, §9 and V20. The hand-over's and the port's tests (§4.8) are
+  unchanged: one delay or shift moves every colour there, and a part of the field below
+  their budget of $10^{-4}$ can still wrap unseen.
