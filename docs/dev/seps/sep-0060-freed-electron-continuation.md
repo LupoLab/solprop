@@ -1346,7 +1346,7 @@ host module, so every phase covers both.
   issue 89), which limits the propagated helium check of section 7.4 to fields
   it completes.
 
-### Phase 3 — Propagation and the default (helium and argon scored; other work open)
+### Phase 3 — Propagation and the default (the three models scored; other work open)
 
 - **Scope:** phase 3 of §11, from 2026-12-16. Implemented by Claude Fable 5.2 for
   John Travers, who authorised the argon runs that day. This entry is written
@@ -1469,6 +1469,26 @@ host module, so every phase covers both.
     launch reaches the edge of the time window (root guard occupancy
     $1.03\times10^{-3}$ against a budget of $10^{-3}$); no run on the wider
     lattice did.
+- **Results for the single-active-electron model** (run on 21 and 22 December
+  2026 on the wider lattice, scored on 22 December). The five runs reached the
+  exit with the same step positions as the haCC(1) runs, none rejected, in 1.7
+  to 3.0 hours each on 16 cores. Relative differences of the exit spectra, in
+  percent:
+
+  | Comparison | Whole band | 90 to 200 nm | 0.9 to 1.6 µm |
+  |---|---|---|---|
+  | noise floor (60 fs with the term) | 0.193 | 2.054 | 0.108 |
+  | hold, 60 fs against 100 fs | 0.0447 | 0.1138 | 0.0785 |
+  | term, 60 fs against 100 fs | 0.0117 | 0.0376 | 0.0123 |
+  | term against hold, both at 60 fs | 0.0468 | 0.0828 | 0.0807 |
+  | term against hold, both at 100 fs | 0.0173 | 0.0120 | 0.0205 |
+
+  - *Verdict: the criterion is met* in each band against this model's own hold,
+    and without the allowance: the sensitivity with the term is 3.8, 3.0 and 6.4
+    times smaller. The noise floor is again far above what it bounds.
+  - *Warnings.* None from the continuation: the norm-rise value that the rule
+    takes is at most 0.0030 (100 fs) and negative at 60 fs; the late-field value
+    is at most 0.004.
 - **Results for argon, section 7.4's criterion** (scored on 21 December 2026 from
   the six window runs and the tolerance pair, all at the exit of SEP 56's
   segment at 2.6 m). Relative differences of the exit spectra, in percent:
@@ -1504,9 +1524,8 @@ host module, so every phase covers both.
     reports the scatter of weakly ionised nodes more than a window that ends too
     early. The limit stays at 0.008 as ruled on 16 December 2026; the evidence
     is here for the maintainer's review of that ruling.
-- **Not yet done:** the single-active-electron runs (in progress on the wider
-  lattice), the source work of SEP 56's check 7 with the term off and on, the
-  benchmark of section 7.5, each model's default and the manual.
+- **Not yet done:** the source work of SEP 56's check 7 with the term off and
+  on, the benchmark of section 7.5, each model's default and the manual.
 
 ## Part III — History
 
