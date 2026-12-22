@@ -1829,7 +1829,7 @@ tables.
 #### 6.8 Cost in time and memory
 
 A face costs one 2×2 overlap $C$ per sample, a 2×4 by 4×4 by 4×2 product, and its 2×2
-inverse (Fresnel) or 2×2 singular-value decomposition (reflectionless); it needs the forward
+inverse (Fresnel) or 2×2 polar factor (reflectionless, in closed form); it needs the forward
 branch vectors, which a crystal run already holds from construction. A plate costs one
 branch solve of SEP 8's kind and one overlap per sample. Each is made once per run or per
 element, in chunks of samples, never per step. Memory is one chunk of 4×4 matrices; no
@@ -1842,12 +1842,13 @@ overlap is cheaper than the 4×4 solve. The prototype's plate took 9.9 µs per s
 the general solve, the faces and the 2×2 algebra adding about 30 %. Solved on every
 sample of the active band, $4.98\times10^6$ samples ($48^2$ columns and the 2162 of 3201
 bins in the band), a plate took 49 to 56 s on one thread; a grid of $256^2$ columns and
-2000 bins would take about 20 min, too slow for a scan of the tilt. Two changes, both in
-the prototype, bring it down, neither of them an approximation.
+2000 bins would take about 20 min, too slow for a scan of the tilt. Three changes, all in
+the prototype, bring it down, none of them an approximation.
 
 *Threads.* The samples are independent, and NumPy releases the interpreter's lock in the
-batched linear algebra that dominates. The plate cuts its samples into fixed blocks and
-shares them among the threads solprop's budget allows (affinity, control-group quota,
+batched operations that dominate. The plate cuts its samples into fixed blocks of 16384
+(about 17 MiB of working memory each; blocks of 4096 took 1.7 times as long on eight
+threads) and shares them among the threads solprop's budget allows (affinity, control-group quota,
 `SOLPROP_THREADS`); the blocks do not depend on the thread count, so the result and the
 reported energies are the same bit for bit. On one core it runs as before.
 
@@ -1875,10 +1876,37 @@ $8\times10^{-12}$ under both face models. The field vectors differ by up to
 $9\times10^{-10}$ near the axis, where the two branches are nearly degenerate; against
 40-digit arithmetic at the worst sample the closed form's extraordinary field is right
 to $1.5\times10^{-13}$ and the general solver's to $7.5\times10^{-10}$, a mixing of the
-two branches that their nearly equal phases hide in $J$. In CPU time per sample the branch solve fell
-from 12.0 to 0.14 µs and the plate's transfer from 15.1 to 3.4 µs, the face maps and the
-2×2 algebra being what remains (the machine was loaded by other work, so
-only the ratios are meaningful).
+two branches that their nearly equal phases hide in $J$. The branch solve takes about a
+ninetieth of the general solver's time.
+
+*The polar factor in closed form.* The reflectionless face needs the orthogonal polar
+factor of the real 2×2 overlap $C$. With $\sigma=\operatorname{sign}\det C$ it is
+
+$$
+U_C=\frac{C+\sigma\,\operatorname{cof}C}{s_1+s_2},
+$$
+
+whose denominator, the sum of the singular values, is the size of either row of the
+numerator, so that it is well conditioned however close to singular $C$ is. It replaced a
+batched singular-value decomposition that took over half of a uniaxial plate's time on
+one thread, agrees with it to $3\times10^{-15}$, and serves the faces of a crystal run
+as well.
+
+Measured in the prototype on an 18-core laptop, for the whole element, per sample and
+scaled to $4.98\times10^6$ samples:
+
+| Plate, reflectionless faces | 1 thread | 8 threads |
+|---|---|---|
+| Uniaxial | 0.97 µs, 4.8 s | 0.36 µs, 1.8 s |
+| Biaxial | 8.3 µs, 41 s | 1.5 µs, 7.6 s |
+
+*Not taken up: biaxial crystals.* What remains there is SEP 8's general solver, 7.7 µs of
+the 8.3, half of it the 4×4 eigenproblem. In a sketch the four roots of the
+characteristic quartic by simultaneous iteration took 0.3 µs per sample against 4.2 µs
+and agreed to $6\times10^{-15}$, at angles up to 0.14 in $q/k_0$. It would still need the
+fields without the singular-value decomposition of the forward subspace, and the general
+solver where roots approach each other, near the optic axes and near grazing. It is an
+option for scans of biaxial plates (LBO, KTP) on few cores.
 
 **What is left unsolved.** By default nothing inside the crystal's model range: every
 sample that holds any field is solved, so a weak seed, or noise that seeds a later
@@ -2611,7 +2639,8 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
 - 2026-12-22: The plate's cost and its content floor. The draft skipped samples below
   $10^{-12}$ of the strongest by default, mainly for speed, which would delete a weak
   seed or noise beside a strong pump. The author agreed to make the solve faster
-  instead: it takes the process's threads and solves a uniaxial crystal in closed form.
+  instead: it takes the process's threads, solves a uniaxial crystal in closed form and
+  takes the reflectionless face's polar factor in closed form.
   `content_floor` is now 0 by default and an option; content outside the crystal's model
   range is still dropped below $10^{-12}$ and refused above it, now on radial planes too.
   Changed: §4.7, §5.5, §5.6, §6.8, §11 and Q18 (settled). The worked example above was
