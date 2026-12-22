@@ -143,7 +143,7 @@ struct CrystalTileFold {
   }
 
   // The tile at pass `Stage + 1`, the pass a constant so that its branches go.
-  template <int Stage> double fold(const CrossingTile& tile) const {
+  template <int Stage> [[nodiscard]] double fold(const CrossingTile& tile) const {
     if (!crystal_tile_live(admitted, tile))
       return 0.0;
     const std::size_t bins = tile.last_bin - tile.first_bin;
