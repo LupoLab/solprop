@@ -1346,7 +1346,7 @@ host module, so every phase covers both.
   issue 89), which limits the propagated helium check of section 7.4 to fields
   it completes.
 
-### Phase 3 — Propagation and the default (the three models scored; other work open)
+### Phase 3 — Propagation and the default (the default is set; the source work is open)
 
 - **Scope:** phase 3 of §11, from 2026-12-16. Implemented by Claude Fable 5.2 for
   John Travers, who authorised the argon runs that day. This entry is written
@@ -1528,18 +1528,28 @@ host module, so every phase covers both.
   22 December 2026, before any work figure existed). SEP 56's Phase 4 record
   takes it from the archives of the two 60 fs argon runs. An archive of a run
   with a drive band holds the field that drove the atom, which is the pulse
-  without its part between 124.5 and 137 nm, and the work is measured against
-  the whole field. It is evaluated afresh instead.
+  with its content tapered away between 137 and 124.5 nm, and the work is
+  measured against the whole field. It is evaluated afresh instead.
   - *The evaluations.* One atomic evaluation at each saved plane of the two
     finished runs (71 planes, 2 cm apart), launched from that plane's stored
-    spectrum with the run's own settings. The quantity is that of SEP 56's
+    spectrum with the run's own settings. The output holds every accepted step
+    (527 planes), and the 71 at the 2 cm spacing are taken. The evaluations run
+    on the reference backend, whose assembly the native CPU build shares: only
+    there does a run call the assembly through the functions the measurement
+    wraps. The quantity is that of SEP 56's
     Phase 3: $2\,\mathrm{Re}\langle A,S\rangle/\langle A,A\rangle$, the
     fraction of the pulse energy the source adds per metre, with $A$ the modal
     spectrum of the evaluation and $S$ the projected source with the Kerr
     complement's polarisation set to zero. At the planes of the run with the
-    term it is formed with and without the continuation array from the same
-    atomic result. It is also split over 125 to 200 nm, 200 to 900 nm and above
-    900 nm.
+    term it is formed twice from the same atomic result: with the continuation
+    array, and with that array set to zero, which is the held source (the
+    projection refuses a continued source that is given no array). It is also
+    split over 125 to 200 nm, 200 to 900 nm and above 900 nm.
+  - *The substitution was checked on the first evaluations* (22 December 2026,
+    a trial of two planes of each run). At the launch plane the two runs have
+    the same field, and there the zeroed figure of the run with the term equals
+    the figure of the run without it in every digit ($-0.0936741589$ per metre
+    over the band).
   - *The sum* is the trapezoid rule over the planes. Its quadrature estimate is
     its difference from the same rule on every other plane. It is set beside
     $\ln(E/E_K)$ at the exit, with $E_K$ the energy of the Kerr-only run from
@@ -1549,8 +1559,90 @@ host module, so every phase covers both.
   - *No criterion,* as section 7.4 says. What had been read before this was
     fixed: the runs' energies against the Kerr-only run at the exit, 33.50%
     lower without the term and 33.58% lower with it.
-- **Not yet done:** the source work as set above, the benchmark of section 7.5,
-  each model's default and the manual.
+- **The benchmark (section 7.5).** One evaluation's assembly on a manufactured
+  result: six radial nodes, an 8192-sample response lattice (257 frequencies),
+  one mode, a 60 fs window with the native remainder. The functions timed are
+  those a backend calls: `atomic_sources`, `atomic_edge_source` and
+  `atomic_continuation_source` (the assembly), and `project_atomic_sources`.
+  - *How.* On an Apple M5 Max laptop under other load (a load average of 5 on
+    18 cores), one thread, Python 3.14.5, NumPy 2.5.2, SciPy 1.18.1, commit
+    `aaad50ef3` with a clean tree. As [benchmarks.md](../benchmarks.md) asks
+    of a busy machine, it is a same-process comparison whose ratios are read:
+    300 rounds after 20 warm-up rounds, the variants called in rotating order
+    within each round, and the held source timed twice per round for the A/A
+    ratio. Medians, with the 5th to 95th percentile of the projection. A
+    second run gave every ratio again to 0.01.
+
+    | Variant | assembly (ms) | projection (ms) | evaluation (ms) | ratio to held |
+    |---|---|---|---|---|
+    | held | 0.21 | 0.39 (0.37 to 0.46) | 0.60 | 1 |
+    | held, timed again | 0.21 | 0.38 (0.37 to 0.45) | 0.59 | 0.99 |
+    | continued | 0.39 | 1.35 (1.30 to 1.47) | 1.74 | 2.89 |
+    | continued, without the alias diagnostic | 0.39 | 0.64 (0.62 to 0.73) | 1.03 | 1.72 |
+    | continued, without its diagnostic entry | 0.39 | 0.52 (0.50 to 0.62) | 0.91 | 1.51 |
+
+  - *Reading.* At this size the term adds 1.1 ms to an evaluation: 0.3 ms for
+    the term, 0.1 ms for its record by band and by node, and 0.7 ms for the
+    alias diagnostic, which Phase 1 left to be timed. An atomic call at six
+    nodes takes minutes (about eight for the argon preset on 16 cores of an
+    AMD EPYC 7763), so the diagnostic stays at every evaluation.
+  - *The script* is not in the tree. It builds the case with
+    `tests/edge_source_cases.py` and removes a diagnostic by replacing the
+    module's function for the duration of the call.
+- **The default (Q2).** `continuation=None` now resolves to
+  `"escaped_electrons"` for argon TDCIS, helium haCC and the
+  single-active-electron model (`_CONTINUATION_DEFAULT` in
+  `src/solprop/nonlinear/tdse.py`).
+  - *The grounds.* Section 7.4's criterion is met by the three models (above).
+    Of section 7.3, the band criterion decides and the ultraviolet figures are
+    reported, by the maintainer's ruling of 16 December 2026; the 60 fs
+    windows met the band tolerance in all six cases of the reference check and
+    on the stored fields (Phase 2).
+  - *haCC(5) takes the default without a check of its own* (a choice of this
+    phase, for the maintainer's review). Q2 sets the default per model whose
+    criteria pass, and every haCC check here used haCC(1). The default is keyed
+    by the model family, and haCC(5) has the same record, closure and binding;
+    it was not run because one of its propagations costs several times
+    haCC(1)'s.
+  - *A basis that cannot form the term keeps the held source* (a choice of this
+    phase). A coupled-channel basis in the velocity gauge, or with a gauge
+    radius below the fourth radial edge, leaves no closure sphere, and Part I
+    refuses the term for it by name. With the term the default, `None` resolves
+    to `"none"` for such a basis, so that its default declaration still works.
+    Asking for the term by name is refused as before, and the resolved value is
+    recorded either way.
+  - *What the default brings with it.* The collar rule of section 5 now applies
+    to a default window. A window of the default duration, the request's
+    `trange`, spans the collar's plateau exactly, so the default configuration
+    is admitted; this was also tried on 36 lattices (both transform sizings,
+    durations of 40 to 300 fs, three bands). A window longer than the requested
+    time range, which the held source admits (SEP 20's 100 fs reference on a
+    60 fs grid), is now refused unless `continuation="none"` is named. A
+    provider that does not return the escaped norm is refused at preparation
+    for every windowed run at the default.
+  - *Tests.* The tests written for the held source now name it
+    (`continuation="none"`, or `HELD_WINDOW` of `tests/hacc_cases.py`) and are
+    otherwise unchanged, with their pinned identities and figures. New
+    assertions: the default's resolution for each model and its fall-back
+    (`tests/nonlinear/test_tdse_spec.py`), the refusal of a default window
+    longer than the plateau (`tests/translate/test_tdse_window.py`), the
+    capillary entry's resolved window (`tests/driver/test_tdse_entry.py`) and
+    two pinned identities of default windows
+    (`tests/translate/test_tdse_contract.py`).
+  - *What was run.* On the laptop, the test folders of the declaration, the
+    translation, the output and the service, and the TDSE files of the
+    backends and the driver, about 5,300 tests, with the lint, format, type,
+    docstring, release-note and size checks. The whole suite and the coverage
+    gate are the pull request's. The three installed-provider files were not
+    rerun: two now name the held source and resolve to the window they had
+    before, and the third was not changed.
+  - *The manual.* The guide's subsection on the continued source (the default,
+    the propagated comparison with its noise floors, and what the norm-rise
+    warning reported in the argon runs), its limitation on the atomic window,
+    the primer's paragraph, and the release-note fragments.
+- **Not yet done:** the source work as set above (the evaluations are running),
+  a proposal to the maintainer on the norm-rise warning, which the argon runs
+  raise at every window length, and the independent review of this phase.
 
 ## Part III — History
 
