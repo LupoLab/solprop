@@ -1764,14 +1764,35 @@ of scope (§4.9); a multiple-reflection model would bring it in.
   closed form for a Gaussian (about 60 lines in the prototype, exact to $10^{-13}$), by an
   interpolated transform for a super-Gaussian.
 - **Option B.** SEP 8's paraxial tilt screen on a waist stretched to the footprint.
-  Simpler, but its field error is first order in the tilt, about $0.7\,\theta/(kw)$,
-  which the omitted Jacobian $k'_z/k_z\approx1+\theta q'/k$, odd in $q'$, would explain
-  (not separated in the prototype; measured in V21: $1.5\times10^{-4}$ at 1° and $1.4\times10^{-2}$ at 58.9° for a 10 µm
-  waist, a third of that at 30 µm).
+  Simpler, but it leaves out the beam's propagation across its tilted footprint, a
+  distance $x'\tan\theta$ at the beam-frame position $x'$. To first order the relative
+  field error, after both are scaled to the same flux, is
+
+$$
+\epsilon_B=c_m\,\frac{\tan\theta}{kw},\qquad
+c_m=\frac w2\,\frac{\lVert x'\nabla_\perp^2u\rVert}{\lVert u\rVert},
+$$
+
+  for the profile $u=e^{-(r/w)^{2m}}$ of `SpatialPulse`, in closed form
+
+$$
+c_m=\frac{m^2}{2}\sqrt{\frac{2^{1/m}}{\Gamma(1/m)}}\ \text{(Cartesian)},\qquad
+c_m=\frac{m^2}{2}\sqrt{2^{1/m}\,(2-a+a^2)\,\frac{\Gamma(2-a)}{\Gamma(a)}},\quad
+a=\frac1{2m}\ \text{(line)} .
+$$
+
+  It grows with the profile's order: $c_m=0.71$, 1.79, 4.58 and 12.2 for $m=1$, 2, 4
+  and 8 on a Cartesian grid, and 0.66, 1.61, 4.27 and 11.7 on a line. Against a direct
+  angular-spectrum calculation of an s-polarised beam (waists of 10 to 100 µm, 800 nm)
+  $\epsilon_B$ holds to 0.5 % up to 0.5 rad while it is below $2\times10^{-2}$, apart from
+  a Gaussian at the calculation's own floor of about $5\times10^{-5}$; beyond that the
+  true error falls below it, by 7 % at 0.09.
 
 Q10 is settled for option A. Option B is admitted only where A is not yet available, for
 super-Gaussian members until the interpolated transform exists, and only while
-$0.7\,\theta/(kw)$ is below the run's launch budget.
+$\epsilon_B$, with the member's own $m$ and waist at its longest occupied wavelength, is
+below the run's launch budget; otherwise the member is refused, naming the error and the
+budget. The prototype has the screen but not this refusal, which Phase 1 adds.
 
 #### 6.5 The kernel contract
 
@@ -1968,7 +1989,7 @@ None.
 | V18 | Reflectionless exit near grazing | The reported grazing share for a beam with content near the critical angle; the refusal above the budget | Exact |
 | V19 | Line planes in `transport` | Each admitted element on a line plane against the same element on a Cartesian plane uniform in $y$; the line's cylindrical `ThinLens` against an $x$-only phase screen on the Cartesian plane (§5.5); `Alignment` with an $x$ tilt and an $(x,y)$ displacement; `Mirror` with its s axis along $x$ and along $y$; the 1-D Fresnel output against the 2-D Fresnel output on a Cartesian plane uniform in $y$, and, separately, against the exact angular output on the same nodes | Rounding and the Cartesian window in $y$, for every comparison of line against Cartesian. The Fresnel output against the angular one is a model comparison, not a rounding one: the paraxial kernel's axial wavenumber $k-\kappa_x^2/2k$ leaves a phase error of $L\kappa_x^4/(8k^3)$ at leading order (about $8\times10^{-4}$ rad at 800 nm in air, 0.03 rad and 1 mm), and the tolerance is that phase over the occupied spectrum, the bound the element already reports. Measured in the prototype for every admitted element: below $6\times10^{-16}$ of the peak in the field and $7\times10^{-16}$ in the energy per metre of $y$; the Fresnel output against the angular one at $L=0.3$ m, $7.9\times10^{-8}$ of the peak against a reported paraxial phase bound of $1.2\times10^{-3}$ rad |
 | V20 | Refusals | Each refusal of §5.6, in the phase that introduces it; among them, for re-centring (Phase 3), `Recentre` moving a radial beam; for the positions of §4.8 (Phase 4), plane members whose axes or normals differ, path origins apart along the normal by more than the tolerance, a translation whose unwrapped position lies outside the window less its edge band, a translation into the edge band above its budget, and a re-referencing delay whose unwrapped arrival lies outside the time window less its collar | Fires; does not fire inside the limit. Measured in the prototype, on a line of half-width 1.2 mm (period 2.4 mm): held shifts of 2.4 mm and 5.0 mm, and two plane members with path origins 4.8 mm apart, refused, which the edge test alone admitted; held shifts of 0.3 and 0.6 mm admitted; a free-space bypass 1.9 ps ahead of a 1 mm plate's output on a 1 ps window refused, and an untilted plate's output 0.37 ps ahead of it admitted. The crossing rule (§4.8): two equal lobes at $\pm0.8$ mm moved $+0.8$ mm, refused at a share of 0.500 where the centroid and edge tests admitted them; a satellite at $+1.0$ mm beside a lobe at 0, moved $+0.5$ mm, refused at $10^{-3}$ of the energy (share $9.99\times10^{-4}$) and admitted at $10^{-5}$; two pulses at $\pm0.38$ ps delayed $+0.38$ ps on a 0.9 ps window refused at 0.500; a Cartesian corner counted once (3/8 exactly). The plate's wrap and degeneracy refusals and a held shift of one period at `couple` (§4.7, §4.8) |
-| V21 | The tilted beam on the face (Q10) | A Gaussian at an external angle built in its own frame (§6.4, option A) and by the paraxial tilt screen (option B), each against an exact angular spectrum of the tilted beam computed independently in the test, at the use-case angles (a few degrees) and at Brewster's angle; the energy and centroid of each; positive $\theta_x$ puts the content at stored $k_x^{(s)}<0$ (conventions §2) | Rounding for option A; for option B the measured error. Measured in the prototype for a 10 µm waist: option A within $4\times10^{-13}$; option B $1.5\times10^{-4}$ at 1°, $4.4\times10^{-4}$ at 3°, $1.5\times10^{-3}$ at 10°, $4.9\times10^{-3}$ at 30° and $1.4\times10^{-2}$ at 58.9°, a third of that at 30 µm |
+| V21 | The tilted beam on the face (Q10) | A Gaussian at an external angle built in its own frame (§6.4, option A) and by the paraxial tilt screen (option B), each against an exact angular spectrum of the tilted beam computed independently in the test, at the use-case angles (a few degrees) and at Brewster's angle; the energy and centroid of each; positive $\theta_x$ puts the content at stored $k_x^{(s)}<0$ (conventions §2) | Rounding for option A; for option B the error $\epsilon_B$ of §6.4, for $m=1$, 2 and 4, and its refusal above the launch budget. Measured in the prototype for a 10 µm waist: option A within $4\times10^{-13}$; option B $1.5\times10^{-4}$ at 1°, $4.4\times10^{-4}$ at 3°, $1.5\times10^{-3}$ at 10°, $4.9\times10^{-3}$ at 30° and $1.4\times10^{-2}$ at 58.9°, a third of that at 30 µm |
 | V22 | A plate on a radial grid | The azimuthal approximation of §4.7 against the exact plate on a Cartesian grid, for a waveplate cut at $\psi=0$ and 45° and an oblique-axis plate; the reported error against the measured field error; the warning | The sampling of the spectrum: the Cartesian reference's columns against the radial plane's rings and the quadrature's azimuths, compared by interpolation; the computed error against the measured one within 10 % relative and $2\times10^{-7}$ absolute, the floor of that comparison. Measured in the prototype in six cases, from $1.7\times10^{-6}$ (MgF₂, 3 mm) to $2.1\times10^{-2}$ (calcite, 0.2 mm, axis at 45°); the warning fires for the two oblique-axis cuts alone |
 | V23 | A waveplate against its closed form | A uniaxial plate cut with its optic axis in its plane, of a thickness that makes it a half-wave and, separately, a quarter-wave plate at a design wavelength, zero-order and multi-order. **Rotation:** the axis at $\psi$ from 0 to 90° in steps of 15° from the beam's $x$; a linearly polarised input along $x$; at normal incidence the output Jones vector per frequency against $R(\psi)\,{\rm diag}(e^{i\Gamma/2},e^{-i\Gamma/2})\,R(\psi)^{\rm T}$, times the common phase, with $\Gamma(\omega)=(\omega/c)\,d\,(n_e-n_o)$ from the index models; the Stokes parameters, the transmission through a crossed analyser, $\sin^2 2\psi\,\sin^2(\Gamma/2)$, and the rotation by $2\psi$ of a half-wave plate at the design wavelength. **Incidence:** the plate tilted by $\alpha$ from 0 to 40° in steps of 10°, about the axis normal to its optic axis (plane of incidence containing the axis) and about the optic axis itself (plane of incidence normal to it); with reflectionless faces the retardance against $\Gamma=(\omega/c)\,d\,\big[(n_e/n_o)\sqrt{n_o^2-n_a^2\sin^2\alpha}-\sqrt{n_o^2-n_a^2\sin^2\alpha}\,\big]$ and $\Gamma=(\omega/c)\,d\,\big[\sqrt{n_e^2-n_a^2\sin^2\alpha}-\sqrt{n_o^2-n_a^2\sin^2\alpha}\,\big]$ respectively, from the uniaxial dispersion relation; with Fresnel faces the s and p amplitudes also against the products of the two faces' transmissions, s and p being then the eigenpolarisations, from tangential $E$ and $H$ continuity with each eigenwave's own admittance: with the plane of incidence normal to the optic axis both are the isotropic ones for $n_e$ (s) and $n_o$ (p); with the plane of incidence containing the axis, the extraordinary p wave's is $H_t/E_t=\varepsilon_0\omega\,\varepsilon_t/K_{z,e}$, with $\varepsilon_t=n_e^2$ the relative permittivity along the tangential axis in the plane of incidence, not the isotropic substitution of $n_e$ (for $n_o=1.66$, $n_e=1.55$ at 40° in air the two-face power transmission is 0.96859, against 0.96532 from the substitution). On the plane-wave grid, on a Cartesian grid at the beam's centre and, for the rotations, on a radial grid | Rounding on the plane-wave grid; on the spatial grids, the beam's divergence through the angular dependence of $\Gamma$, estimated from the same closed forms. Measured in the prototype with MgF₂: the Jones matrices within $10^{-11}$, the tilted retardances within $10^{-10}$, the Fresnel moduli within $10^{-12}$ relative |
 | V24 | A translating-wedge interferometer | The device of [8] built from plates: a plate $A$ with its optic axis along $y$, a variable plate $B$ along $x$, a plate $C$ with its axis along the beam whose thickness falls as $B$'s rises, and a polariser, with the input polarised at 45°. Over a scan of $d_B$ through $d_A$, both quantities taken for the $y$ replica relative to the $x$ replica: the delay against $\tau=(d_A-d_B)\,\delta_{eo}$, and the phase difference against $-\omega_0(\delta_{gpo}-\delta_{gpe})\,\Delta d_B$: the expression $\Delta\phi=\omega_0(\delta_{gpo}-\delta_{gpe})\,\Delta d_B$ of [8] is, in this SEP's conventions, the $x$ replica's phase relative to the $y$ replica's (measured in the prototype); and the constant arrival time of the replica that $C$ holds fixed, which with face-to-face plates is the full group delay of the glass it crosses, constant because $d_B+d_C$ is; the group delays and phase velocities from the index models. On the plane-wave grid, a Cartesian grid and, through the approximation of §4.7, a radial grid | Rounding on the plane-wave grid; on the spatial grids the divergence estimate of V23, and on the radial grid the reported error of §4.7. Measured in the prototype with quartz plates: delay and phase slope to $10^{-6}$ relative, the held replica's arrival constant to $10^{-9}$ |
@@ -2226,9 +2247,9 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
   use cases' angles.
 - **Q10 (settled by the prototype).** The outside beam on the face: built in its own
   frame (§6.4, option A), exact to $10^{-13}$ for a Gaussian. The paraxial screen
-  (option B) has a field error of about $0.7\,\theta/(kw)$ (V21) and is admitted only for
-  super-Gaussian members until the interpolated transform exists, while that error is
-  below the launch budget.
+  (option B) has a field error of $c_m\tan\theta/(kw)$, with $c_m$ set by the profile's
+  order (§6.4, V21), and is admitted only for super-Gaussian members until the
+  interpolated transform exists, while that error is below the launch budget.
 - **Q11 (not in this SEP unless taken up).** A radial-to-Cartesian regrid of a plane, for
   a radial plate run into a crystal (#1018, fourth piece); and an exact rotation of a plane
   onto a tilted beam's own axis, for a tilted exit beam into a fibre. Until then
@@ -2595,3 +2616,10 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
   range is still dropped below $10^{-12}$ and refused above it, now on radial planes too.
   Changed: §4.7, §5.5, §5.6, §6.8, §11 and Q18 (settled). The worked example above was
   run with the earlier default.
+- 2026-12-22: The tilt screen's error. A review found that the draft's estimate,
+  $0.7\,\theta/(kw)$, taken from Gaussians, is too low for the super-Gaussian members the
+  screen is admitted for: at $m=4$, a 20 µm waist, 800 nm and 0.1 rad on a line it gives
+  $4.5\times10^{-4}$ where the error is $2.7\times10^{-3}$. The error is the propagation the
+  screen omits across the footprint, and is now stated in closed form for each order; it
+  goes as $\tan\theta$, so the old estimate was also low for a Gaussian at a large tilt.
+  Changed: §6.4, V21 and Q10.
