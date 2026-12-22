@@ -464,7 +464,11 @@ namespace {
 // vendor's; elsewhere every plan is the vendor's. The inverse's spectrum is not
 // Hermitian at its zero and Nyquist bins, whose imaginary parts both inverses drop.
 // Neither plan may change its input.
-void check_real_rows(const std::size_t rows, const std::size_t length) {
+// `path` is the plan both directions must take on a build with
+// `split_real_rows_enabled`.
+enum class RowPath { vendor, four_step, half_length };
+void check_real_rows(const std::size_t rows, const std::size_t length,
+                     const RowPath path) {
   const std::size_t bins = length / 2 + 1;
   const RealRows real("fft_real_rows.real", rows, length);
   const RealRows restored("fft_real_rows.restored", rows, length);
@@ -491,6 +495,15 @@ void check_real_rows(const std::size_t rows, const std::size_t length) {
       execution, real, spectrum, KokkosFFT::Direction::forward, -1);
   native::RealRowPlan<native::ExecutionSpace, ComplexRows, RealRows> inverse(
       execution, given, restored, KokkosFFT::Direction::backward, -1);
+  // Premise: the plan under test is the one the case names, not a fallback.
+  const auto taken = [](const std::size_t split) {
+    return split == 0   ? RowPath::vendor
+           : split == 1 ? RowPath::half_length
+                        : RowPath::four_step;
+  };
+  const RowPath expected = native::split_real_rows_enabled ? path : RowPath::vendor;
+  ASSERT_EQ(taken(forward.split()), expected);
+  ASSERT_EQ(taken(inverse.split()), expected);
   KokkosFFT::Plan vendor_forward(execution, real, vendor_spectrum,
                                  KokkosFFT::Direction::forward, -1);
   KokkosFFT::Plan vendor_inverse(execution, consumed, vendor_restored,
@@ -550,17 +563,21 @@ TEST(FftProvider, RealRowPlansAgreeWithTheVendorsAtEveryBatch) {
   // `split_real_rows_min_samples` samples (one half-length pass), with odd row counts
   // and lengths that are and are not powers of two, m odd among them; larger ones under
   // that size, and odd lengths (the vendor's plan).
-  constexpr std::array shapes{
-      std::array<std::size_t, 2>{3, 4800},    std::array<std::size_t, 2>{64, 4096},
-      std::array<std::size_t, 2>{65, 4800},   std::array<std::size_t, 2>{1025, 128},
-      std::array<std::size_t, 2>{97, 4096},   std::array<std::size_t, 2>{768, 8192},
-      std::array<std::size_t, 2>{1023, 2400}, std::array<std::size_t, 2>{1001, 250},
-      std::array<std::size_t, 2>{768, 128},   std::array<std::size_t, 2>{129, 2},
-      std::array<std::size_t, 2>{65, 4801},   std::array<std::size_t, 2>{3, 15}};
-  for (const auto& [rows, length] : shapes) {
+  struct Case {
+    std::size_t rows, length;
+    RowPath path;
+  };
+  constexpr std::array cases{
+      Case{3, 4800, RowPath::four_step},      Case{64, 4096, RowPath::four_step},
+      Case{65, 4800, RowPath::half_length},   Case{1025, 128, RowPath::half_length},
+      Case{97, 4096, RowPath::half_length},   Case{768, 8192, RowPath::half_length},
+      Case{1023, 2400, RowPath::half_length}, Case{1001, 250, RowPath::half_length},
+      Case{768, 128, RowPath::vendor},        Case{129, 2, RowPath::vendor},
+      Case{65, 4801, RowPath::vendor},        Case{3, 15, RowPath::vendor}};
+  for (const auto& [rows, length, path] : cases) {
     SCOPED_TRACE(rows);
     SCOPED_TRACE(length);
-    check_real_rows(rows, length);
+    check_real_rows(rows, length, path);
   }
 }
 #else

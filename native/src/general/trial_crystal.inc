@@ -1158,17 +1158,6 @@ void GeneralWorkspace::evaluate_crystal_stage(const std::size_t stage, const dou
     crystal_->evaluate();
     crystal_finish(stage);
   }
-#else
-  // A device's team-scratch tiles over the live bins; the finish accumulates the
-  // stage's sums as it writes the row.
-  const bool absorbing = crystal_->in_stage_temporal() || crystal_->collar();
-  crystal_device_input(stage, dz, absorbing);
-  crystal_->evaluate();
-  if (absorbing)
-    crystal_->evaluate_absorber();
-  crystal_device_finish(stage, absorbing, accumulate);
-#endif
-#if !defined(KOKKOS_ENABLE_CUDA) && !defined(KOKKOS_ENABLE_HIP)
   // The element kernels' sums (the host's scalar switch), in a pass of their own.
   if (!accumulate)
     return;
@@ -1190,5 +1179,14 @@ void GeneralWorkspace::evaluate_crystal_stage(const std::size_t stage, const dou
           error(column, omega) += error_weight * value;
         }
       });
+#else
+  // A device's team-scratch tiles over the live bins; the finish accumulates the
+  // stage's sums as it writes the row.
+  const bool absorbing = crystal_->in_stage_temporal() || crystal_->collar();
+  crystal_device_input(stage, dz, absorbing);
+  crystal_->evaluate();
+  if (absorbing)
+    crystal_->evaluate_absorber();
+  crystal_device_finish(stage, absorbing, accumulate);
 #endif
 }

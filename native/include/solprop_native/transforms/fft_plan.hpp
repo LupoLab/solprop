@@ -446,6 +446,10 @@ public:
         std::make_unique<Pass>(execution, second_, second_out_, direction, -1);
   }
 
+  /** The n1 of the plan's split m = n1 n2: 1 for a large batch's single half-length
+      pass, 0 for Kokkos-FFT's own plan. */
+  [[nodiscard]] std::size_t split() const { return n1_; }
+
   void execute(const Input& input, const Output& output,
                const KokkosFFT::Normalization normalization) const {
     if (direct_) {
