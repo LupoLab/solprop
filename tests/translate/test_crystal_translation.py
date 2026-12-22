@@ -24,6 +24,7 @@ import dataclasses
 import gc
 import math
 import re
+import threading
 import tracemalloc
 
 import numpy as np
@@ -41,6 +42,7 @@ from builders import (
 )
 from crystal_route_cases import box_of_columns
 from runtime_types import unchecked
+from solprop import _process
 from solprop.constants import EPS0, C
 from solprop.crystal import (
     BRANCH_BELOW_CUTOFF,
@@ -305,6 +307,33 @@ def test_tables_do_not_depend_on_the_tile_size(monkeypatch):
         assert np.array_equal(getattr(tiled, name), getattr(reference, name)), name
     assert tiled.anchor_bin == reference.anchor_bin
     assert not np.all(reference.admitted[:, _ACTIVE])  # samples off the mask
+
+
+def test_tables_do_not_depend_on_the_thread_count(monkeypatch):
+    # The tiles write their own columns and no others, so four threads give the tables
+    # of one, bit for bit; the size from which they thread is lifted for the test.
+    medium = uniaxial_medium(1.6, 1.5)
+    monkeypatch.setattr(crystal, "TILE_SAMPLES", 3 * _ACTIVE.size)
+    monkeypatch.setattr(_process, "PARALLEL_BYTES", 0)
+    solve, solvers = crystal._solve_tile, set()
+    # The first tile of each thread's run waits for another thread's.
+    gate = threading.Barrier(2, timeout=30)
+
+    def traced(*args, **kwargs):
+        if threading.get_ident() not in solvers and len(solvers) < 2:
+            solvers.add(threading.get_ident())
+            gate.wait()
+        return solve(*args, **kwargs)
+
+    monkeypatch.setenv("SOLPROP_THREADS", "1")
+    reference = _tables(medium, _ALONG_X, _WIDE_SPACE, _WIDE)
+    monkeypatch.setenv("SOLPROP_THREADS", "4")
+    monkeypatch.setenv("SOLPROP_OVERSUBSCRIBE", "1")
+    monkeypatch.setattr(crystal, "_solve_tile", traced)
+    threaded = _tables(medium, _ALONG_X, _WIDE_SPACE, _WIDE)
+    assert len(solvers) == 2
+    for name in ("field_map", "admitted", "k_z"):
+        assert np.array_equal(getattr(threaded, name), getattr(reference, name)), name
 
 
 def test_degeneracy_is_checked_before_any_branch_is_solved(monkeypatch):

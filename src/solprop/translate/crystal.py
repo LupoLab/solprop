@@ -39,8 +39,10 @@ import numpy as np
 from jaxtyping import Bool, Complex, Float
 
 from solprop._ownership import hold
+from solprop._process import parallel_rows
 from solprop.constants import EPS0, C
 from solprop.crystal.branches import (
+    ForwardBranches,
     MaskedBranches,
     forward_branches,
     masked_branches,
@@ -76,18 +78,23 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
-TILE_SAMPLES: Final = 2**18
+TILE_SAMPLES: Final = 2**13
 """The most samples (columns times active bins) one tile of :func:`branch_tiles` solves.
 
 A tile is a whole number of columns, at least one, so a column with more active bins
 than this is solved alone. The tables do not depend on it, bit for bit; it bounds
 the memory of one tile's intermediates and nothing else. Measured with
 :mod:`tracemalloc` over one tile's masked branches and gauge, the peak is about
-1.1 kB per sample (1112 B at 1328, 10624 and 84992 samples): about 290 MB for a full
-tile, on top of the tables themselves (65 B per sample of the whole grid). Of it,
-about 275 B per sample outlive the calls until the tile is scattered. No test pins
-the figure per sample: the tests bound a run of two tiles against one.
+1.1 kB per sample (1112 B at 1328, 10624 and 84992 samples): about 9 MB for a full
+tile, one in each thread, on top of the tables themselves (65 B per sample of the
+whole grid). Of it, about 275 B per sample outlive the calls until the tile is
+scattered. No test pins the figure per sample: the tests bound a run of two tiles
+against one. On one thread tiles of 2**13 to 2**18 samples take the same time; on
+eight the small ones share the work evenly.
 """
+
+_SAMPLE_BYTES: Final = 1100
+"""The bytes a sample's solve touches (above), which decide whether the tiles thread."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -466,8 +473,10 @@ def branch_tiles(
        anchor by :func:`~solprop.crystal.gauge.apply_gauge` on the mask, and
        scattered into the full tables.
 
-    Only one tile's intermediates and the three tables are held at once. The tables
-    do not depend on the tile size, bit for bit.
+    A large grid's tiles are shared among the threads of the process's budget
+    (:func:`~solprop.backends.thread_budget`). Only one tile's intermediates per thread
+    and the three tables are held at once. The tables do not depend on the tile size or
+    the thread count, bit for bit, and a refusal names the first tile's sample.
 
     Parameters
     ----------
@@ -684,47 +693,82 @@ def branch_tiles_from_permittivity(
         n_active,
         columns,
     )
-    for start in range(0, n_modes, columns):
-        tile = slice(start, min(start + columns, n_modes))
-        count = tile.stop - tile.start
-        shape = (count, n_active)
-        masked = masked_branches(
-            np.broadcast_to(permittivity, (*shape, 3, 3)),
-            np.broadcast_to(omega, shape),
-            np.broadcast_to(q_x[tile, None], shape),
-            np.broadcast_to(q_y[tile, None], shape),
-            **thresholds.masked_keywords(),
-        )
-        try:
-            gauged = apply_gauge(
-                masked.branches,
-                anchor,
-                admitted=masked.admitted,
-                **thresholds.gauge_keywords(),
+
+    def solve(tiles: slice) -> None:
+        """Solve and scatter a run of tiles, one at a time."""
+        for number in range(tiles.start, tiles.stop):
+            start = number * columns
+            _solve_tile(
+                slice(start, min(start + columns, n_modes)),
+                permittivity=permittivity,
+                omega=omega,
+                transverse=(q_x, q_y),
+                anchor=anchor,
+                active=active,
+                thresholds=thresholds,
+                tables=(field_map, admitted, k_z),
             )
-        except SignAmbiguityError as refusal:
-            # The one refusal of the gauge a grid's extent causes: restated with the
-            # run's grid sample. Every other refusal passes through as it is.
-            raise _ambiguous_sign(
-                refusal,
-                masked,
-                thresholds,
-                columns=tile,
-                bins=active,
-                n_high=_largest_index(permittivity, refusal.sample[1]),
-            ) from refusal
-        # Bins last, as the kernel's layout has them; inactive bins stay zero.
-        field_map[tile, :, :, active] = np.moveaxis(gauged.electric, 1, -1)
-        admitted[tile, active] = masked.admitted
-        k_z[tile, :, active] = np.moveaxis(gauged.k_z, 1, -1)
-        # Released before the next tile is solved, so that only one tile is held.
-        del masked, gauged
+
+    n_tiles = math.ceil(n_modes / columns)
+    # A sample refused in several tiles is reported from the first of them: the threads'
+    # results are taken in the tiles' order.
+    parallel_rows(n_tiles, n_modes * n_active * _SAMPLE_BYTES, solve)
     return BranchTables(
         field_map=hold(field_map),
         admitted=hold(admitted),
         k_z=hold(k_z),
         anchor_bin=anchor_bin,
     )
+
+
+def _solve_tile(
+    tile: slice,
+    *,
+    permittivity: np.ndarray,
+    omega: np.ndarray,
+    transverse: tuple[np.ndarray, np.ndarray],
+    anchor: ForwardBranches,
+    active: np.ndarray,
+    thresholds: CrystalThresholds,
+    tables: tuple[np.ndarray, np.ndarray, np.ndarray],
+) -> None:
+    """Solve the branches of one tile of columns and scatter them into the tables.
+
+    `tables` holds the field map, mask and roots of the whole grid; the tile writes its
+    own columns and no others, so tiles may be solved at the same time.
+    """
+    field_map, admitted, k_z = tables
+    q_x, q_y = transverse
+    shape = (tile.stop - tile.start, active.size)
+    masked = masked_branches(
+        np.broadcast_to(permittivity, (*shape, 3, 3)),
+        np.broadcast_to(omega, shape),
+        np.broadcast_to(q_x[tile, None], shape),
+        np.broadcast_to(q_y[tile, None], shape),
+        **thresholds.masked_keywords(),
+    )
+    try:
+        gauged = apply_gauge(
+            masked.branches,
+            anchor,
+            admitted=masked.admitted,
+            **thresholds.gauge_keywords(),
+        )
+    except SignAmbiguityError as refusal:
+        # The one refusal of the gauge a grid's extent causes: restated with the
+        # run's grid sample. Every other refusal passes through as it is.
+        raise _ambiguous_sign(
+            refusal,
+            masked,
+            thresholds,
+            columns=tile,
+            bins=active,
+            n_high=_largest_index(permittivity, refusal.sample[1]),
+        ) from refusal
+    # Bins last, as the kernel's layout has them; inactive bins stay zero.
+    field_map[tile, :, :, active] = np.moveaxis(gauged.electric, 1, -1)
+    admitted[tile, active] = masked.admitted
+    k_z[tile, :, active] = np.moveaxis(gauged.k_z, 1, -1)
 
 
 def _largest_index(permittivity: np.ndarray, position: int) -> float:
