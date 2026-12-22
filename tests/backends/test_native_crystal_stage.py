@@ -1663,7 +1663,7 @@ def test_a_run_with_one_lossy_bin_takes_the_exponential(monkeypatch, record_prop
     live = unlossy[..., lossy] != 0.0
     assert np.any(live)
     ratio = np.abs(element[..., lossy][live]) / np.abs(unlossy[..., lossy][live])
-    assert np.allclose(ratio, 0.5, rtol=1e-12)
+    assert np.allclose(ratio, 0.5, rtol=1e-12, atol=0.0)
     others = np.arange(phi.shape[-1]) != lossy
     assert _sample_departure(element[..., others], unlossy[..., others]) <= SAMPLE_BOUND
     measured = _sample_departure(tiled, element)
