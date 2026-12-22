@@ -7,8 +7,8 @@
 | **Author** | Chris Brahms |
 | **Drafting agent** | Claude Opus 5.5 (2026-12-18) |
 | **Status** | Draft |
-| **Review status** | Not reviewed |
-| **Reviewers** | — |
+| **Review status** | In review |
+| **Reviewers** | Astra 6.3 (AI) |
 | **Type** | Feature |
 | **Created** | 2026-12-18 |
 | **Resolution** | — |
@@ -2069,7 +2069,9 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
   placed at the displacement the plate reports; that a launch from a plane is exempt
   from the product box.
 - [Coupling simulations](../../guide/workflows/coupling.md): line planes in `transport`,
-  the crystal port, the oblique `PlanarInterface`, the plate.
+  the crystal port, the oblique `PlanarInterface`, the plate; that the two storage modes
+  sample a sharp edge at different points, and how to check a result through one for
+  convergence (V26).
 - [Energy and flux in a medium](../../guide/free-space/flux.md): the p-wave difference of
   §4.2, with its size at a given tilt.
 - Docstrings on every public name.
@@ -2651,8 +2653,9 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
   diagnostic, and a run's statistics per step keep the model's own measure, so that the
   cost falls once per plane. Changed: §4.2, §4.8, §11, Q9 and Q14. An amendment to SEP 34's
   plane statistic is needed and is not made here.
-- 2026-12-21: Second review of the revision. A review found four gaps, which the author
-  agreed to close before acceptance, and the prototype closed them. A plate could wrap a
+- 2026-12-21: Second review of the revision, by Astra 6.3 (AI), recorded
+  below with the response. It found four gaps, which the author agreed to close before
+  acceptance, and the prototype closed them. A plate could wrap a
   branch round the time or space window unseen, since only its output's spatial edge was
   tested: it now moves each branch's content unwrapped before it solves (§4.7). The
   hand-over's centroid test admitted two lobes of which one wrapped: it now counts the
@@ -2687,3 +2690,75 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
   §5.5, §5.6, §9 and V20. The hand-over's and the port's tests (§4.8) are
   unchanged: one delay or shift moves every colour there, and a part of the field below
   their budget of $10^{-4}$ can still wrap unseen.
+
+### AI review — 2026-12-21
+
+*Reviewer: Astra 6.3 (AI).* The review read the revision at commit `396b6be58` and parts of
+the prototype's code. Its counterexamples are analytical: it did not rerun the prototype.
+It was written as a separate document and is condensed here by the drafting agent. It
+recommended keeping the proposal in Draft until R1 to R4 were resolved, and made no edits
+to Part I.
+
+**R1. A plate can wrap content round the window unseen.** §4.7, §5.5. Priority: high.
+The plate removes a common phase and leaves the differential delay in the field, and only
+the output's spatial edge is checked. A residual delay of one period $T$ of the time grid
+changes the transfer between adjacent bins by $e^{2\pi i}=1$, so a narrow replica lands on
+the reference pulse with nothing in the collar, and a later nonlinear stage sees a false
+overlap. A lateral shift of one window does the same in space. *Recommended:* check the
+unwrapped motion of each occupied branch before accepting the output, state the limits of
+a carrier-only estimate for broadband input, keep the edge test, and test a one-period
+differential delay, a stated delay and a one-window shift, each with an enlarged window.
+
+**R2. The hand-over's centroid and edge tests miss a separated lobe.** §4.8, V20.
+Priority: high. Two equal lobes at $\pm0.8$ mm on a period of 2.4 mm, moved by $+0.8$ mm,
+have their unwrapped centroid at $+0.8$ mm while one has wrapped to $-0.8$ mm; both tests
+can pass with half the energy wrapped, and likewise in time. *Recommended:* count the
+energy whose moved coordinates lie outside the window, a corner once, against a declared
+budget; keep the edge check; add two-lobe and weak-satellite cases to V20.
+
+**R3. A displaced beam's position at a fibre port is undefined.** §4.8, §9, V13.
+Priority: high. The port compares the held shift and origin as well as the axes, and the
+modal projection uses the stored samples, so the same beam can be refused under
+`"origin"` and admitted under `"window"`; relaxing the comparison alone would drop the
+displacement from the overlap. *Recommended:* define the guide's axis relative to the
+incident plane, apply the displacement exactly once, say how a caller declares coincident
+planes, and extend V13 to both storage modes with a tilted plate and an advanced exit
+origin.
+
+**R4. The reference branch has no derivative at a branch degeneracy.** §4.7, Q4, Q15.
+Priority: medium. For a conical splitting $K_\pm=K_0+aq\pm b|q|$ the centred difference
+gives $a$ at every step, where the one-sided slopes are $a\pm b$, so a test of the step's
+convergence passes although no branch has a unique displacement. The whole Jones transfer
+can stay well behaved. *Recommended:* separate the transfer's accuracy from the choice of
+reference, say what happens without a unique displacement, and test the policy at and
+near a biaxial conical point.
+
+The review asked to keep the polar-factor model of the reflectionless face, the
+face-to-face plate, the laboratory placement of plane members and V26, with the
+manual qualifying V26's equivalence at a sharp edge (0.066 through a hard aperture). It
+suggested settling Q9 and Q14 together.
+
+### Response to review — 2026-12-21
+
+*Drafting agent: Claude Opus 5.6.* The author, Chris Brahms, agreed to close all four
+points before acceptance. The prototype was changed with the text.
+
+- **R1 (accepted; the check in time changed since).** The plate first refused both wraps
+  by where each branch's content lands at its carrier motion. In space that refusal
+  stands, taken since at the beam's mean direction. In time it missed a second colour,
+  and on 2026-12-22 the author replaced it with a warning when more than $10^{-6}$ of the
+  energy is delayed by over half the time window (§4.7). The recommended cases are tested;
+  the two in time warn.
+- **R2 (accepted).** The hand-over counts, node by node and time sample by time sample,
+  the energy that a move carries out of the window, against a budget of $10^{-4}$ (§4.8,
+  §5.6). The review's lobes are refused at a share of 0.500. V20 has the two-lobe and
+  satellite cases. A satellite below the budget is still admitted.
+- **R3 (accepted).** `couple` acts about the path axis and applies the held shift once
+  (§4.8). Coincident planes are declared by the last `transport` before the port, with the
+  port's geometry. V13 is measured. The port's position and its warning stay open as Q22.
+- **R4 (accepted).** One-sided differences now detect the degeneracy, and a branch-based
+  reference or displacement is refused there. A stated delay with `"window"` is admitted,
+  since the transfer is unaffected (§4.7, §5.6, Q4).
+- **Q9 and Q14** were decided together: every account is the vector flux (§4.2, §4.8).
+- **The sharp edge.** V26 gives the difference and its cause, the edge's own sampling
+  error, and the coupling page is to say how to check it (§8).
