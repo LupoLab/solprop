@@ -1888,7 +1888,12 @@ micro-benchmark of the same kernels on an A40 (2026-12-21), the forward transfor
 15.3 ms against cuFFT's 8.8, 8.4 and 22.4 ms, the inverse 5.6, 7.7 and 15.4 ms against
 9.1, 8.7 and 24.1 ms; pairing two real rows as one complex row of n points was slower
 than both (7.7, 10.1 and 25.6 ms forward), its packing a pass more. Batches
-under 2^17 samples, odd n and other builds keep the vendor's plans. Every route's real
+under 2^17 samples, odd n and other builds keep the vendor's plans; from there up the
+half-length transform was the faster or within 4 microseconds at every shape tried (rows
+of 32 to 1536). Its work buffer replaces the work area cuFFT's real plans take at some
+lengths: on the A40 (2026-12-22) a crystal line of 1100 nodes by 16 384 samples held 4.5
+GiB in place of 5.1, and a 96 x 84 plane by 4096 samples, whose cuFFT plans take none,
+4.5 in place of 3.7. Every route's real
 rows (the free route's, the crystal's) take the plan, and it agrees with cuFFT's to
 rounding (`test_fft.cpp`). The
 response column's `if constexpr` blocks carry a capture anchor, because CUDA 13's extended
