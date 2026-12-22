@@ -463,7 +463,8 @@ namespace {
 // four-step split up to `split_real_rows_max` rows, one pass beyond), odd rows the
 // vendor's; elsewhere every plan is the vendor's. The inverse's spectrum is not
 // Hermitian at its zero and Nyquist bins, whose imaginary parts both inverses drop.
-// Neither plan may change its input.
+// The half-length and four-step plans leave their input as it was, and so does every
+// forward plan; the vendor's inverse may consume its spectrum.
 // `path` is the plan both directions must take on a build with
 // `split_real_rows_enabled`.
 enum class RowPath { vendor, four_step, half_length };
@@ -544,7 +545,9 @@ void check_real_rows(const std::size_t rows, const std::size_t length,
     for (std::size_t bin = 0; bin < bins; ++bin) {
       spectrum_error =
           std::max(spectrum_error, Kokkos::abs(ours(row, bin) - theirs(row, bin)));
-      ASSERT_EQ(given_after(row, bin), given_host(row, bin));
+      if (expected != RowPath::vendor) {
+        ASSERT_EQ(given_after(row, bin), given_host(row, bin));
+      }
     }
     for (std::size_t sample = 0; sample < length; ++sample) {
       restored_error = std::max(restored_error, std::abs(ours_restored(row, sample) -
