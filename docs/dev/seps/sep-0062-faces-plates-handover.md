@@ -405,6 +405,31 @@ for one 2-D FFT of the field, and it is evaluated once per plane, not per step. 
 replaces SEP 34's plane statistic. SEP 34 is Final, so its text stays: the phase
 that makes the change records it as a decision (§9).
 
+*The thin-screen certificate changes with it.* SEP 31 admits a `ThinLens`, `Aperture`,
+`TransmissionMask` or `Alignment` tilt by bounding how far the plane's energy departs from
+the reference measure $U_0=\sum w\,Y_0|\mathbf E_\perp|^2$, $Y_0=n_a\varepsilon_0c$ up to the
+common factor, which a phase-only screen conserves. Its bound assumes the factor
+$\cos\theta_a\le1$ of the per-component measure. In the vector flux a p wave carries
+$1/\cos\theta_a$ instead, which has no limit towards grazing, so light scattered to steep
+p waves can change the energy by more than the certificate allows. The defect of each
+plane becomes the sum it stands for, over propagating columns
+
+$$
+\delta=\sum_{\omega,\mathbf q}w\,Y_0\left|\cos\theta_a\left(|\mathbf E_\perp|^2+|E_z|^2\right)
+-|\mathbf E_\perp|^2\right|,
+$$
+
+and $U_0$'s own content for evanescent ones, whose flux is zero. By the triangle
+inequality the energy changes by at most
+$\delta_{\rm in}+\delta_{\rm out}$ through a phase-only screen; the screen is refused when
+that, over the input's vector flux and with the numerical term, exceeds `model_error`, as
+now. On a radial grid $|E_z|^2$ is its azimuthal mean. Checked in a numpy sketch on a line
+plane: a phase grating that puts $2\times10^{-4}$ of a p beam at $\cos\theta_a=0.05$ has a
+certificate of $4.5\times10^{-4}$ by the present rule, under a budget of $10^{-3}$, and
+changes the vector flux by $3.8\times10^{-3}$; the new bound gives $3.8\times10^{-3}$ and
+refuses it. In 4000 random beams and gratings of mixed polarisation the change never
+exceeded the new bound, and reached 0.9997 of it. The prototype does not have this.
+
 **Inside.** SEP 8's equal-flux forward branch vectors $v_j=(e_x,e_y,h_x,h_y)^T$ carry
 $\tfrac14v_j^\dagger Gv_j=\varepsilon_0c/2$, with $e_z$ from the linear $E_z$ relation of
 SEP 8 §4.2, held in the field map $F_E$; $V_+=[v_0\ v_1]$. The crystal's backward pair
@@ -1958,11 +1983,9 @@ which the next stage's temporal absorber removed (Q18, settled).
 the output, the energy weights), not by the solve: about 1.1 GiB for a 113 MiB plane,
 with or without the mask. A face on the worked example's grid (2304 columns, 3201 bins)
 took 13 s at the exit under the reflectionless model and 4 s under Fresnel, and raised no
-peak above the crystal run's own (9.4 to 10.7 GB). Tiling the face's samples, as SEP 8's
+peak above the crystal run's own (9.4 to 10.7 GB); these times precede the closed-form
+polar factor, which the reflectionless face shares. Tiling the face's samples, as SEP 8's
 branch solve tiles its own, would bound the face's memory on larger grids.
-
-The uniaxial closed form for the plate's roots and branch vectors, proposed in the draft
-as a second reduction, was not needed at the sizes measured and is not part of this SEP.
 
 #### 6.9 Expected size
 
@@ -2049,6 +2072,7 @@ None.
 | V24 | A translating-wedge interferometer | The device of [8] built from plates: a plate $A$ with its optic axis along $y$, a variable plate $B$ along $x$, a plate $C$ with its axis along the beam whose thickness falls as $B$'s rises, and a polariser, with the input polarised at 45°. Over a scan of $d_B$ through $d_A$, both quantities taken for the $y$ replica relative to the $x$ replica: the delay against $\tau=(d_A-d_B)\,\delta_{eo}$, and the phase difference against $-\omega_0(\delta_{gpo}-\delta_{gpe})\,\Delta d_B$: the expression $\Delta\phi=\omega_0(\delta_{gpo}-\delta_{gpe})\,\Delta d_B$ of [8] is, in this SEP's conventions, the $x$ replica's phase relative to the $y$ replica's (measured in the prototype); and the constant arrival time of the replica that $C$ holds fixed, which with face-to-face plates is the full group delay of the glass it crosses, constant because $d_B+d_C$ is; the group delays and phase velocities from the index models. On the plane-wave grid, a Cartesian grid and, through the approximation of §4.7, a radial grid | Rounding on the plane-wave grid; on the spatial grids the divergence estimate of V23, and on the radial grid the reported error of §4.7. Measured in the prototype with quartz plates: delay and phase slope to $10^{-6}$ relative, the held replica's arrival constant to $10^{-9}$ |
 | V25 | The worked example (Part III) | The two-crystal OPA chain on a Cartesian grid, with the plate applied face to face between the stages and no `FreeSpace` beside it, which is exact for the plate's thickness (§4.7): the energy across the hand-over against the exit, plate and entrance accounts; under Fresnel faces, the energy entering the second crystal per band against the closed-form transmission of the four faces; the efficiency against an independent radial simulation | The accounts to $10^{-9}$ (measured in the prototype: $2\times10^{-15}$ under reflectionless faces, $2.7\times10^{-10}$ under Fresnel faces, where the plate and the faces report different measures, Q14); the four-face transmission to its five quoted digits; the efficiency is a comparison, not a check with a tolerance |
 | V26 | Positions across a hand-over | Transport-level cases (Phase 3), on a Cartesian grid of 64 × 32 and on a line, a 1 mm BK7 plate tilted by 0.5 rad about $y$: the beam's laboratory position, its held shift plus its window centroid, under `displacement="origin"` and `"window"`, and again after a `Mirror`; after `Recentre()`, the same field from either mode, its centroid at the window centre, its held shift zero and the move reported; under `"recentre"`, the held shift zero and the centroid at the window centre to the lateral colour, since the plate removes the reference branch's displacement at the carrier only. Launch-level cases (Phase 4), on a line grid of 128 columns and half-width 1.2 mm into a BBO run with no $\chi^{(2)}$ tensor, the same plate, each built under `"origin"` and under `"window"`: a plane member through the plate beside an external pump on the axis; and two plane members, one through the plate and one through an untilted plate of the same glass $d\cos\alpha$ thick. The launched states under the two modes against each other; the members' relative offset against the closed form $d\sin(\alpha-\beta)/\cos\beta$ at the carrier. Not tested: a launch on a Cartesian grid, a tilt about $x$ or an oblique axis (a displacement in $y$) | Rounding for the launched states of the two modes, the laboratory positions and the held shift, since the translation is exact in the periodic DFT representation (the tests: $10^{-13}$ relative for the launched states, $10^{-12}$ relative and $10^{-15}$ m for the transport cases); $10^{-5}$ relative for the offset against the closed form, which the lateral colour sets. Measured in the prototype: the launched states under `"origin"` and `"window"` agree to $1.6\times10^{-16}$ (plane member and external pump) and $1.7\times10^{-16}$ (two plane members); the relative offset against the closed form to $1.2\times10^{-6}$ relative, the lateral colour of a 50 fs pulse ($\Delta=185.76$ µm); `Recentre()` after either mode gives the same field to $1.9\times10^{-16}$ with the centroid within $2\times10^{-21}$ m of the centre; `"recentre"` leaves the lateral colour, 0.63 nm ($3.4\times10^{-6}$ of $\Delta$) for 30 fs; through a `Mirror`, the laboratory positions under the two modes agree within $10^{-15}$ m. Position-dependent elements after the plate (Phase 3, 64 × 32, then `Recentre()`): `"origin"` against `"window"` through a `ThinLens(0.1)` $1.7\times10^{-12}$ (on a line $1.7\times10^{-12}$), a smooth `TransmissionMask` $6.6\times10^{-16}$, a 1 mrad `Alignment` tilt $5.4\times10^{-14}$ and a 5 mrad one $1.2\times10^{-9}$ (its spectrum nearer the grid's band edge, where the sampled screen aliases), an `Aperture` centred on the beam with a super-Gaussian edge of order 4 $3.2\times10^{-7}$, a `tanh` edge of 60 µm $4.6\times10^{-4}$ and a hard edge $6.6\times10^{-2}$ (an edge is sampled at other points in the two storages, the displacement not being a whole number of nodes: the agreement is the edge's own sampling error, which a sub-node move of the beam shows as well; tests: $10^{-11}$, $10^{-14}$, $10^{-12}$ and $10^{-6}$); the plate then a `ThinLens(0.1)` steers the beam by $k\Delta/f$, a mean stored wavenumber of $1.4589\times10^4$ rad/m under both modes (it was 0.12 rad/m under `"origin"`); a lens centred at $c=150$ µm steers a beam on the axis by $kc/f$ to $2\times10^{-16}$ relative and one held at $c$ by nothing, to $2\times10^{-16}$ of $kc/f$. Launch level (Phase 4): with a `ThinLens(0.5)` between the plate and the launch the two modes launch states $1.7\times10^{-13}$ apart (0.24 before the rule; test $10^{-12}$); the first member's axis, a pump placed 60 µm apart relative to A between `A + B + pump` and `B + A + pump` to $10^{-9}$; a second stage's exit 40 µm off the first's axis at $(40\ \mu\text{m}, 0, L)$ and a bypass placed $-40$ µm from it to $10^{-9}$. The warning (Phase 3): the plate then a lens on the axis names the plate, $+185.8$ µm in $x$, 2.63 rms radii (70.72 µm) and a steer of $-1.858$ mrad, the same under both modes; none after `Alignment(displacement=)`, `Recentre()`, `"recentre"`, a stated centre $(0,0)$, `warn_offset=False` or a 3.4 µm shift (0.05 rms radius); one per element per call; an aperture and a mask with their own consequence; a beam built 150 µm off centre, or held there, warns without a cause and with a steer of $-1.5$ mrad. Not yet measured: the difference between `Recentre()` and `"recentre"` after a birefringent plate, the share-weighted walk-off; the second trigger from a crystal run's walk-off |
+| V27 | The thin-screen certificate in the vector flux (§4.2) | A phase grating that scatters $2\times10^{-4}$ of a p-polarised beam to $\cos\theta_a=0.05$, against `model_error` $=10^{-3}$; the same grating on an s-polarised beam; and random gratings and polarisations, their change of vector flux against the certificate | The p case refused and the s case admitted; the change never above the certificate, beyond rounding. Not yet in the prototype: a numpy sketch gives the values in §4.2 |
 
 No test runs a full-length propagation. V10 to V13 use short crystals and few steps. V25 is a recorded run of about 45 min, not a test.
 
@@ -2092,6 +2116,8 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
   hash changes across versions, as the project's hashes may. A run launched from a plane
   also records its axis (the first plane member's position, path origin, normal and x
   axis) in the realised launch, which its exit planes continue.
+- **The thin-screen certificate.** Its defect is taken in the vector flux (§4.2), so a
+  screen that scatters p light to steep angles can be refused where it was admitted.
 - **SEP 34's plane statistic.** A plane's energy becomes the vector flux wherever $E_z$ is
   defined, with the per-component reading as a diagnostic (§4.2, Q9). SEP 34 is Final, a
   historical record: the phase that makes the change adds a decision record (ADR), updates
@@ -2220,7 +2246,8 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
    `SpatialState` and the admitted elements, with the `"slit"` shape, the 1-D Fresnel
    output and the line refusals of §5.6; `FieldPlane.from_analytic` on a line; far-field
    and aperture readings outside. Verifies V3, V4 and V5 at the exit, V7, V12, V16, V18
-   and V19. Decides Q5 and Q19, and implements the vector-flux plane energy of Q9.
+   and V19. Decides Q5 and Q19, and implements the vector-flux plane energy of Q9 with
+   the thin-screen certificate in that measure (§4.2, V27).
 3. **Linear plate**, under both models: tilted, isotropic and birefringent, on line and
    Cartesian grids, and untilted on radial grids by the azimuthal approximation of §4.7
    with its computed error and warning (Q12, settled); the held shift carried by
@@ -2695,6 +2722,11 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
   §5.5, §5.6, §9 and V20. The hand-over's and the port's tests (§4.8) are
   unchanged: one delay or shift moves every colour there, and a part of the field below
   their budget of $10^{-4}$ can still wrap unseen.
+- 2026-12-22: Review of the vector-flux energy. An automated review found that SEP 31's thin-screen
+  certificate bounds the per-component measure and can admit a screen whose change of the
+  vector flux exceeds its budget; the defect is now stated in the vector flux. It also
+  found that §6.8 still excluded the uniaxial closed form that it adopts; the sentence is
+  removed. Changed: §4.2, §6.8, §9, §11 and V27 (new).
 
 ### AI review — 2026-12-21
 
