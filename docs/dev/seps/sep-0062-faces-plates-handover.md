@@ -2991,8 +2991,8 @@ overrides the inferred path.
 ### Response to review — 2026-12-22
 
 *Drafting agent: Claude Opus 5.6.* Each example was reproduced by a separate calculation.
-All five points are accepted. The choices are the drafting agent's proposals and wait for
-the author's agreement.
+All five points are accepted. The author, Chris Brahms, agreed to the choices made for S1
+and S2.
 
 - **S1.** What passes the edge of the whole window has a fixed budget: $10^{-4}$ at a
   hand-over and at `couple`, `edge_tolerance` at a plate. The allowance for the edge band
