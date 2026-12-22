@@ -694,7 +694,7 @@ def branch_tiles_from_permittivity(
         columns,
     )
 
-    def solve(tiles: slice) -> None:
+    def _solve_run(tiles: slice) -> None:
         """Solve and scatter a run of tiles, one at a time."""
         for number in range(tiles.start, tiles.stop):
             start = number * columns
@@ -712,7 +712,7 @@ def branch_tiles_from_permittivity(
     n_tiles = math.ceil(n_modes / columns)
     # A sample refused in several tiles is reported from the first of them: the threads'
     # results are taken in the tiles' order.
-    parallel_rows(n_tiles, n_modes * n_active * _SAMPLE_BYTES, solve)
+    parallel_rows(n_tiles, n_modes * n_active * _SAMPLE_BYTES, _solve_run)
     return BranchTables(
         field_map=hold(field_map),
         admitted=hold(admitted),
