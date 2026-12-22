@@ -802,7 +802,7 @@ $U_C^\dagger$ and $U_C$ under reflectionless ones. In the beam
 frame the plate is therefore diagonal in $(\omega,\kappa_x,\kappa_y)$, a Jones matrix per
 column and bin, exact for an infinitely wide plate in a single pass. A column
 evanescent outside or inside the plate has no transfer: it is zeroed, and its energy is
-reported with the energy the content floor removes (§6.8); a plate whose central column
+reported with the energy removed off the crystal's range (§6.8); a plate whose central column
 is evanescent at the carrier is refused, since its reference and displacement are read
 there (§5.6). On stored arrays
 $J$ is evaluated at the physical $\boldsymbol\kappa=-\mathbf k^{(s)}$ and applied to the
@@ -1488,7 +1488,7 @@ far = transport(plane, [FreeSpace(0.5, SpatialMedium(air), output=far_grid,
   transfer. How the existing behaviour is kept is Q5; it is unchanged to rounding at
   normal incidence either way.
 - `LinearPlate(medium, thickness, *, orientation=None, tilt=(axis, angle), outside, face,
-  reference=..., displacement="origin", content_floor=1e-12, warning_level=1e-3,
+  reference=..., displacement="origin", content_floor=0, warning_level=1e-3,
   edge_tolerance=1e-4)`: a
   plate of a `CrystalMedium` with its `CrystalOrientation` in the plate frame, or of an
   isotropic `SpatialMedium`; `thickness` in m; `tilt` an axis in the plane's transverse
@@ -1502,7 +1502,9 @@ far = transport(plane, [FreeSpace(0.5, SpatialMedium(air), output=far_grid,
   report names as such. A stated group delay names no branch, and the displacement held
   or removed is then the slow branch's (the only one of an isotropic plate), as the
   prototype takes it;
-  `content_floor` the relative level below which samples are left unsolved (§6.8);
+  `content_floor` the share of the strongest sample's energy, over the whole plane,
+  below which a sample is removed unsolved: 0, the default, solves every sample that
+  holds any field, and a positive floor trades weak content for time (§6.8);
   `warning_level` the radial approximation's warning level (Q12); `edge_tolerance` the
   share of the output in the window's outer band above which the plate refuses, as
   `FreeSpace` does (the prototype has no ray test like `FreeSpace`'s, which a millimetre
@@ -1512,8 +1514,8 @@ far = transport(plane, [FreeSpace(0.5, SpatialMedium(air), output=far_grid,
   hold the outside medium alone; a plate between two butted crystals needs no
   `FreeSpace`. Its report gives the group delay and transmission of
   each eigenpolarisation at the carrier and the central column, the displacement, the
-  round-trip delay against the pulse, the face losses and the energy removed by the
-  content floor and at the evanescent columns, and the wrap shares in time and space
+  round-trip delay against the pulse, the face losses and the energy removed
+  outside the crystal's model range, by the content floor and at the evanescent columns, and the wrap shares in time and space
   (§4.7). It refuses a branch that would wrap round the time or space window, and a
   branch-based reference at a branch degeneracy (§4.7).
 - `Recentre()`: moves the beam rigidly so that its energy centroid, over all frequencies
@@ -1631,8 +1633,8 @@ Each with an error that names it:
   plane with a held shift, or with a centre off the axis (§5.5);
 - `exit` missing on a crystal file, and `exit` on any other file;
 - a lossy outside medium, or one that varies along $z$;
-- occupied bins of a plate's plane, above its content floor, outside the plate medium's
-  model range (§6.8);
+- content of a plate's plane outside the plate crystal's model range, above $10^{-12}$
+  of the strongest sample's energy or a larger content floor (§6.8);
 - a plate that does not propagate its central column at the carrier (§4.7);
 - a grazing share of a reflectionless exit above its budget (V18).
 
@@ -1818,24 +1820,64 @@ batched 4×4 solve took 0.03 s and a batched 4×4 eigendecomposition 0.41 s; the
 overlap is cheaper than the 4×4 solve. The prototype's plate took 9.9 µs per sample with
 the general solve, the faces and the 2×2 algebra adding about 30 %. Solved on every
 sample of the active band, $4.98\times10^6$ samples ($48^2$ columns and the 2162 of 3201
-bins in the band), a plate took 49 to 56 s; a grid of $256^2$ columns and 2000 bins
-would take about 20 min per application, too slow for a scan of the tilt.
+bins in the band), a plate took 49 to 56 s on one thread; a grid of $256^2$ columns and
+2000 bins would take about 20 min, too slow for a scan of the tilt. Two changes, both in
+the prototype, bring it down, neither of them an approximation.
 
-**The content mask.** The plate solves only the samples whose spectral content is above
-a stated floor relative to the plane's peak, and reports the energy of those left out.
-It is on by default, with a floor of $10^{-12}$, for two reasons measured in the
-prototype. Cost: on the grid above, one beam occupied 1.75 % of the samples, and the
-plate took 1.7 s instead of 49 s; the three widely separated bands of the worked example
-(Part III) occupied 34 %, and the plate took 19 to 22 s. Validity: a broad field grid
-puts tiny but nonzero content on bins outside a `CrystalMedium`'s model range, where the
-medium refuses; the floor removes it ($2\times10^{-12}$ of the energy in the case met), and
-occupied bins above the floor outside the range are refused by name (§5.6). The mask's
-cut is hard, a sharp spectral-angular edge, and its ringing spills into the edges of the
-time window at the floor's level: after the plate of the worked example the old idler's
-band had $1.7\times10^{-8}$ of its energy in the outer 5 % of the window, against
-$7\times10^{-18}$ before, about $10^{-11}$ J of the first stage's 0.63 mJ idler, which
-the next stage's temporal absorber removed. Whether the cut is tapered or its spill
-documented is Q18.
+*Threads.* The samples are independent, and NumPy releases the interpreter's lock in the
+batched linear algebra that dominates. The plate cuts its samples into fixed blocks and
+shares them among the threads solprop's budget allows (affinity, control-group quota,
+`SOLPROP_THREADS`); the blocks do not depend on the thread count, so the result and the
+reported energies are the same bit for bit. On one core it runs as before.
+
+*A closed form for uniaxial crystals.* With optic axis $\hat{\mathbf c}$, principal
+permittivities $\varepsilon_o$ and $\varepsilon_e$ and $k_0=\omega/c$,
+
+$$
+|\mathbf k_o|^2=\varepsilon_ok_0^2,\qquad
+\varepsilon_o|\mathbf k_e|^2+(\varepsilon_e-\varepsilon_o)(\mathbf k_e\cdot\hat{\mathbf c})^2
+=\varepsilon_o\varepsilon_ek_0^2,
+$$
+
+$$
+\mathbf e_o\propto\mathbf k_o\times\hat{\mathbf c},\qquad
+\mathbf e_e\propto(\mathbf k_e\cdot\hat{\mathbf c})\,\mathbf k_e-\varepsilon_ok_0^2\hat{\mathbf c},
+$$
+
+a square root and a quadratic in $k_z$, whose larger roots are the forward ones, with
+the fields scaled to SEP 8's equal flux. Both fields vanish along the axis, so samples
+within $10^{-3}$ rad of it take SEP 8's general solver, as every sample of a biaxial
+crystal does. A crystal run keeps SEP 8's solver throughout. Measured in the prototype
+against that solver, over wide angles and past cutoff: the same mask, $k_z$ to
+$1.1\times10^{-14}\,k_0$, and $J$ of a 1 mm plate on and around the optic axis to
+$8\times10^{-12}$ under both face models. The field vectors differ by up to
+$9\times10^{-10}$ near the axis, where the two branches are nearly degenerate; against
+40-digit arithmetic at the worst sample the closed form's extraordinary field is right
+to $1.5\times10^{-13}$ and the general solver's to $7.5\times10^{-10}$, a mixing of the
+two branches that their nearly equal phases hide in $J$. In CPU time per sample the branch solve fell
+from 12.0 to 0.14 µs and the plate's transfer from 15.1 to 3.4 µs, the face maps and the
+2×2 algebra being what remains (the machine was loaded by other work, so
+only the ratios are meaningful).
+
+**What is left unsolved.** By default nothing inside the crystal's model range: every
+sample that holds any field is solved, so a weak seed, or noise that seeds a later
+stage, survives beside a strong pump. Outside that range the plate has no index, and a
+broad field grid puts tiny but nonzero content there ($2\times10^{-12}$ of the energy in
+the case met). Such content is dropped, and its energy reported, where no sample exceeds
+$10^{-12}$ of the strongest sample's energy; above that the medium refuses it by name
+(§5.6). The rule holds on radial planes too.
+
+A positive `content_floor` also leaves unsolved the samples below it inside the range. It
+is an option for a biaxial plate, or a scan on few cores: with $10^{-12}$ on the grid
+above, one beam occupied 1.75 % of the samples and the plate took 1.7 s instead of 49 s;
+the three separated bands of the worked example (Part III) occupied 34 %, 19 to 22 s. It
+has two costs. The floor is relative to the strongest sample of the whole plane, so a
+strong pump sets it for everything else: content below it is lost, though the energy
+reported as removed looks negligible. And its sharp spectral-angular edge spills into the
+edges of the time window at the floor's level: after the plate of the worked example the
+old idler's band had $1.7\times10^{-8}$ of its energy in the outer 5 % of the window,
+against $7\times10^{-18}$ before, about $10^{-11}$ J of the first stage's 0.63 mJ idler,
+which the next stage's temporal absorber removed (Q18, settled).
 
 **Memory.** Peak memory is set by full-size copies of the plane (the conjugated input,
 the output, the energy weights), not by the solve: about 1.1 GiB for a 113 MiB plane,
@@ -2101,15 +2143,15 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
    with its computed error and warning (Q12, settled); the held shift carried by
    `transport`, the three displacement modes and `Recentre` (Q3, settled); the lens,
    aperture, mask and tilt about the path axis with their `centre` and `warn_offset`,
-   and the ledger and `OffAxisWarning` in `transport` (§4.8, §5.5); the content
-   mask of §6.8. Needs
+   and the ledger and `OffAxisWarning` in `transport` (§4.8, §5.5); the threaded solve,
+   the uniaxial closed form and the range rule of §6.8. Needs
    Phase 1's overlap; its line-grid cases need Phase 2's line planes, and V10 needs
    Phase 2's exit. Verifies V8, V9, V10, V22, V23 and V24, V26's transport-level cases
    (the laboratory position independent of the storage mode through `transport`, a
    `Mirror` and every position-dependent element, `Recentre`, `"recentre"`, the warning)
    and V20 for its refusals, with the face-to-face plate
    and its advance of the plane
-   (§4.7, Q13, decided). Decides Q15 and Q18.
+   (§4.7, Q13, decided). Decides Q15.
 4. **Hand-over into a crystal.** The crystal input port, `couple` with the crystal model,
    `with_input` and `runner` on the route, the start from a plane with the product-box
    exemption (§4.8); the frame, orientation and time origin carried (Q2, settled); the
@@ -2240,10 +2282,10 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
   Options for a later proposal: a cutoff set separately from $\Delta x$, so that a fine
   grid can keep a narrow cone; or a tilted computational frame, whose $z$ follows the
   beam, so that the grid need not hold the tilt at all.
-- **Q18 (Phase 3).** The content floor's hard cut. The plate leaves unsolved the samples
-  below its floor, and the sharp edge of that mask spills into the edges of the time
-  window at the floor's level (§6.8). Options: taper the mask, or document the spill and
-  report it with the removed energy.
+- **Q18 (settled).** The content floor's hard cut, whose edge spills into the edges of
+  the time window at the floor's level. By default there is no floor and so no cut inside
+  the crystal's model range; the spill of a floor the user asks for is documented (§6.8).
+  Agreed by the author on 2026-12-22.
 - **Q19 (Phase 2).** Whether `ThinLens` gains an `axis=` parameter that makes it a
   cylindrical lens on any Cartesian plane, so that a line lens has a Cartesian
   counterpart of the same name (for V19 and the crossed-beam and slit sketches of §5.7),
@@ -2545,3 +2587,11 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
   step: one-sided differences now refuse it there (§4.7, Q4). V13 was measured for the
   first time. Four existing calcite tests had been wrapping a branch round their window.
   The prototype's changes add 459 source lines and remove 75, and add 658 test lines.
+- 2026-12-22: The plate's cost and its content floor. The draft skipped samples below
+  $10^{-12}$ of the strongest by default, mainly for speed, which would delete a weak
+  seed or noise beside a strong pump. The author agreed to make the solve faster
+  instead: it takes the process's threads and solves a uniaxial crystal in closed form.
+  `content_floor` is now 0 by default and an option; content outside the crystal's model
+  range is still dropped below $10^{-12}$ and refused above it, now on radial planes too.
+  Changed: §4.7, §5.5, §5.6, §6.8, §11 and Q18 (settled). The worked example above was
+  run with the earlier default.
