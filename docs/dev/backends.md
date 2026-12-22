@@ -1872,7 +1872,25 @@ weighted-control and statistics partials use persistent fixed-width device reduc
 geometry selected on a data-centre NVIDIA GPU is response team 256 for `n_to < 8192`,
 response team 512 otherwise, and reduction block 512. Persistent packed chunk and tail
 matrices let KokkosBlas dispatch exact node chunks through cuBLAS without trial-time
-conversion or allocation. cuFFT plans are persistent and explicitly none-normalised. The
+conversion or allocation. cuFFT plans are persistent and explicitly none-normalised.
+An NVIDIA GA10x device (compute capability 8.6: the A40, A10, RTX A6000 and RTX 30
+series) runs binary64 at a sixty-fourth of its binary32 rate, and there cuFFT's batched
+real transforms are slow beside its complex ones. A build for it (`KOKKOS_ARCH_AMPERE86`)
+transforms contiguous real rows of n = 2m samples through `RealRowPlan`
+(`transforms/fft_plan.hpp`) as m-point complex rows, the standard half-length real
+transform, with one kernel forming the spectrum from the complex rows' (or the complex
+rows from the spectrum). A batch of at most 64 rows, which would leave most of the device
+idle, splits each row by the four-step method; a larger batch takes one batched m-point
+transform, the real rows read in place as complex rows, the forward transform's spectra
+in one work buffer of the input's size and the inverse's in its output. In a
+micro-benchmark of the same kernels on an A40 (2026-12-21), the forward transform of
+12 288 rows of 4096, 11 520 rows of 4800 and 1 769 472 rows of 128 took 5.6, 7.7 and
+15.3 ms against cuFFT's 8.8, 8.4 and 22.4 ms, the inverse 5.6, 7.7 and 15.4 ms against
+9.1, 8.7 and 24.1 ms; pairing two real rows as one complex row of n points was slower
+than both (7.7, 10.1 and 25.6 ms forward), its packing a pass more. Batches
+under 2^17 samples, odd n and other builds keep the vendor's plans. Every route's real
+rows (the free route's, the crystal's) take the plan, and it agrees with cuFFT's to
+rounding (`test_fft.cpp`). The
 response column's `if constexpr` blocks carry a capture anchor, because CUDA 13's extended
 lambdas otherwise refuse the capture.
 
