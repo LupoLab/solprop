@@ -1750,8 +1750,11 @@ far = transport(plane, [FreeSpace(0.5, SpatialMedium(air), output=far_grid,
   the plane was built from. Before a lens, aperture or mask with no stated centre and
   `warn_offset=True`, `transport` reads the beam's offset, its energy centroid from the
   path axis (the held shift plus the window centroid, weighted as `Recentre` weights it),
-  and its rms radius, the energy-weighted root-mean-square distance from that centroid,
-  $\sqrt{\langle(x-x_c)^2+(y-y_c)^2\rangle}$ ($x$ alone on a line). Nothing is said
+  and its rms radius, the root-mean-square distance from that centroid,
+  $\sqrt{\langle(x-x_c)^2+(y-y_c)^2\rangle}$ ($x$ alone on a line), weighted by
+  $n(\omega)|\mathbf E_\perp|^2$: the axial flux at a node can be negative where waves
+  interfere, and then so can its variance, while the radius only sets the scale the offset
+  is compared with. Nothing is said
   while the offset is within 0.1 rms radius. Beyond it, if the ledger's sum exceeds 0.1
   rms radius the warning names the elements in it (the first trigger); otherwise, if
   the offset less the call's deliberate moves still exceeds it, the warning says the
@@ -2942,8 +2945,9 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
 - 2026-12-23: The centroid's weighting. An automated review found that `Recentre` and the
   off-axis warning weighed the beam by $n(\omega)|\mathbf E_\perp|^2$, which is not the
   energy of §4.2 for oblique light. The centroid is now that of the axial flux at each
-  node. The wrap and edge checks keep the field's own measure. The prototype has it.
-  Changed: §5.5 and V26.
+  node. The wrap and edge checks keep the field's own measure, and so does the warning's
+  rms radius, since the flux at a node can be negative and its variance with it. The
+  prototype has it. Changed: §5.5 and V26.
 
 ### AI review — 2026-12-21
 
