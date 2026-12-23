@@ -1348,7 +1348,7 @@ host module, so every phase covers both.
   issue 89), which limits the propagated helium check of section 7.4 to fields
   it completes.
 
-### Phase 3 — Propagation and the default (the default is set; the source work is open)
+### Phase 3 — Propagation and the default (the default is set; the review of this phase is open)
 
 - **Scope:** phase 3 of §11, from 2026-12-16. Implemented by Claude Fable 5.2 for
   John Travers, who authorised the argon runs that day. This entry is written
@@ -1561,6 +1561,47 @@ host module, so every phase covers both.
   - *No criterion,* as section 7.4 says. What had been read before this was
     fixed: the runs' energies against the Kerr-only run at the exit, 33.50%
     lower without the term and 33.58% lower with it.
+- **The source work** (evaluated on 22 and 23 December 2026; all 71 planes of
+  both runs). The figures are fractions of the pulse energy, summed over the
+  1.4 m segment; a negative figure is energy the atom takes from the field.
+
+  | Source, and the field it is evaluated on | Whole band | 125 to 200 nm | 200 to 900 nm | Above 900 nm |
+  |---|---|---|---|---|
+  | Held, on the run without the term | $-0.40980$ | $+0.01971$ | $-0.33407$ | $-0.09633$ |
+  | Continued, on the run with the term | $-0.41156$ | $+0.01973$ | $-0.32771$ | $-0.10447$ |
+  | Held, on the run with the term | $-0.41024$ | $+0.01973$ | $-0.32396$ | $-0.10689$ |
+  | The term alone (second row less third) | $-0.00132$ | $+2\times10^{-7}$ | $-0.00375$ | $+0.00243$ |
+  | Quadrature estimate, largest of the rows | $0.00006$ | $0.00009$ | $0.00012$ | $0.00015$ |
+
+  - *The sign.* The whole-band rate is negative at every plane for all three
+    sources, between $-0.51$ and $-0.081$ per metre: the atom takes energy from
+    the pulse throughout, and nowhere adds to it. Within a band the rate has
+    both signs, since the source also moves energy between bands: over 125 to
+    200 nm it lies between $-0.049$ and $+0.108$ per metre and sums to $+0.020$,
+    the ultraviolet that the atom generates.
+  - *What the term changes.* On the same field it takes a further 0.0013 of the
+    pulse energy, 0.3% of the sum: 0.0037 more from 200 to 900 nm, and 0.0024
+    less from above 900 nm. The ultraviolet's work is unchanged to
+    $2\times10^{-7}$. The two runs' sums differ by $-0.00175$; the other
+    $-0.00043$ is the held source on the two runs' different fields.
+  - *Beside the energy.* $\ln(E/E_K)$ at the exit is $-0.40790$ without the
+    term and $-0.40921$ with it, a difference of $-0.00130$ between the runs
+    where the sums differ by $-0.00175$. Each sum is below its
+    logarithm, by 0.00190 without the term and 0.00235 with it, about 0.5% of
+    the sum and 30 to 38 times its quadrature estimate, so the quadrature does
+    not account for it. The gap grows along the segment, from under
+    $3\times10^{-5}$ at 1.4 m. The comparison is not a closed balance:
+    $\ln(E/E_K)$ also holds whatever else differs between a run and the
+    Kerr-only run, chiefly the linear loss of two different spectra. The
+    Kerr-only run loses 0.1918 over the segment in the logarithm; a run's own
+    energy change less its source work is 0.1899 without the term and 0.1894
+    with it, 1.0% and 1.2% smaller. The step error does not explain the gap:
+    halving the tolerance moved the exit energy by $1.6\times10^{-4}$ in the
+    logarithm. The gap was not separated further.
+  - *Cost.* An evaluation took a median of 21 minutes with the term and 22
+    without, on 16 cores of a node with two AMD EPYC 7763 processors that other
+    jobs shared; these are costs, not timings. The script and the per-plane
+    records are kept with the campaign's records, not in this repository.
 - **The benchmark (section 7.5).** One evaluation's assembly on a manufactured
   result: six radial nodes, an 8192-sample response lattice (257 frequencies),
   one mode, a 60 fs window with the native remainder. The functions timed are
@@ -1715,8 +1756,7 @@ host module, so every phase covers both.
     and a fall that offset each other; that an evaluation with no judged
     node is not counted; and the field's diagnostic at the first evaluation.
     All but the first shorten the span to eight evaluations.
-- **Not yet done:** the source work as set above (the evaluations are running)
-  and the independent review of this phase.
+- **Not yet done:** the independent review of this phase.
 
 ## Part III — History
 
