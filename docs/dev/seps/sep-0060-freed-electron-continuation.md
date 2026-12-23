@@ -1662,9 +1662,10 @@ host module, so every phase covers both.
     of commit `87f541cbb` and the docstring it added said that the models had
     met the criteria of both sections; the docstring is corrected, and the
     message stands as it was written.
-  - *haCC(5) takes the default without a check of its own.* **Needs a
-    decision:** this is a choice of this phase, and the maintainer has not
-    ruled on it. Q2 sets the default per model whose
+  - *haCC(5) takes the default without a check of its own.* A choice of this
+    phase, which the maintainer confirmed on 23 December 2026 after the
+    review of this phase had marked it as needing his decision. Q2 sets the
+    default per model whose
     criteria pass, and every haCC check here used haCC(1). The default is keyed
     by the model family, and haCC(5) has the same record, closure and binding;
     it was not run because one of its propagations costs several times
@@ -1836,7 +1837,7 @@ host module, so every phase covers both.
   machines at no charge.
 - **Open questions:**
   1. *Whether haCC(5) keeps the continued source as its default without a
-     check of its own.* The maintainer.
+     check of its own.* Ruled on 23 December 2026: it does.
   2. *What makes the ultraviolet current depend on where the window starts*
      ([#1030](https://github.com/LupoLab/solprop/issues/1030)), carried from
      Phase 2. The implementer, with the provider for haCC(1).
@@ -1850,8 +1851,8 @@ host module, so every phase covers both.
 - **Handoff:** the continued source is the default for the three models, with
   a warning that judges the field at every evaluation and the norm's rise as a
   mean of 128. SEP 56's Phase 4 reports the same argon runs for its own
-  checks. What remains for Final is the maintainer's review, with the decision
-  on haCC(5), and the commit that sets the status and moves this document.
+  checks. What remains for Final is the maintainer's review and the commit
+  that sets the status and moves this document.
 
 ## Part III — History
 
@@ -1903,6 +1904,8 @@ host module, so every phase covers both.
 - 2026-12-23: The source work of the two 60 fs argon runs was evaluated and
   recorded. Independent AI review of Phase 3 by Opus 5.5 (P3-R1 to P3-R13,
   below), and the implementer's response.
+- 2026-12-23: The maintainer ruled that haCC(5) keeps the continued source as
+  its default without a propagated check of its own (Part II, Phase 3).
 
 ### AI review — 2026-12-15
 
