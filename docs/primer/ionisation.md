@@ -224,7 +224,7 @@ plasma whose ionised fraction is the atom's own escaped norm
 ([continuing the freed-electron current](../guide/media/tdse.md#continuing-the-freed-electron-current)).
 What the window cannot keep is the atom's own emission after it closes. With the held source alone, a
 60 fs window leaves a sensitivity of a few per cent in the source above about 900 nm, which the continued
-source removes.
+source reduces: for argon to between 1 and 2% (the guide has the figures).
 
 Both models are research configurations. haCC propagation is demonstrated over one segment of a capillary,
 not qualified against an exact solution or over a full run, and each source evaluation takes minutes on a

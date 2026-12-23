@@ -101,10 +101,13 @@ _CONTINUATION_DEFAULT: dict[str, TDSEContinuation] = {
 }
 """The continuation each model resolves ``None`` to, where it admits the term.
 
-A model continues the escaped electrons by default once it has met the criteria of
-SEP 60 sections 7.3 and 7.4; all three did in its Phase 3. A coupled-channel basis
-that leaves no closure sphere cannot form the term and resolves ``None`` to
-``"none"``.
+Set in SEP 60's Phase 3. The three models met the propagated criterion of its
+section 7.4 (helium haCC as haCC(1); haCC(5) was not run) and, of section 7.3, the
+band criterion at 60 fs, which the maintainer ruled on 16 December 2026 decides the
+default. Section 7.3 as written was not met by any model: its 40 fs criterion
+fails, and so does its ultraviolet criterion at each model's higher intensity. A
+coupled-channel basis that leaves no closure sphere cannot form the term and
+resolves ``None`` to ``"none"``.
 """
 
 _MAX_ANGULAR_ORDER = 4096

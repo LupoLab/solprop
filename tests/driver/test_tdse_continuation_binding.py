@@ -515,7 +515,6 @@ class _Run:
             _quiet(self._binding, self.field())
 
 
-@pytest.mark.medium
 def test_a_norm_still_rising_in_the_taper_is_warned_of_once(fake):
     # The one test over the span a run has; the others shorten it.
     span = tdse.CONTINUATION_NORM_RISE_EVALUATIONS

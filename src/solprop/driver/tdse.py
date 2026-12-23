@@ -144,7 +144,9 @@ CONTINUATION_NORM_RISE_LIMIT = 0.008
 ``D_1`` is the share of the escaped norm at the window's last sample that arrived
 through the trailing taper. The limit is the largest value among the windows of the
 SEP's replay that met a criterion written for them, 0.0079 (the
-single-active-electron model, a 60 fs window on a 25 fs pulse), rounded up. On
+single-active-electron model, a 60 fs window on a 25 fs pulse), rounded up. It
+was derived for one evaluation's value on one node and was kept, by the
+maintainer's ruling, for the mean described below; it was not derived again. On
 that pulse the diagnostic finds only that model's short windows (0.021 to 0.13
 at 40 and 30 fs): for argon and haCC(1) it stays within 0.005 of zero down to a
 40 fs window, and it is the field's diagnostic that finds theirs.
@@ -165,9 +167,10 @@ meet the SEP's criterion (60 and 80 fs), and passes the limit in one evaluation
 of seven. The scatter is slow along the fibre (a correlation of 0.2 to 0.75
 after 28 evaluations, none after 112), so a short mean passes it too: of every
 64 evaluations in a row, 11 to 17 runs in about 500 for the 60 fs window. Of
-every 128 in a row none does (largest 0.0074 at 60 fs, 0.0059 at 80 fs), and 245
-of 397 do for a 40 fs window, whose mean over the run is 0.0092. This is the
-smallest power of two that separates them (SEP 60, Phase 3).
+every 128 in a row none does (largest 0.0072 at 60 fs, 0.0074 at 60 fs with half
+the step tolerance, 0.0059 at 80 fs), and 245 of 397 do for a 40 fs window, whose
+mean over the run is 0.0092. This is the smallest power of two that separates
+them, chosen on these runs, and the margin to the limit is 8% (SEP 60, Phase 3).
 """
 
 CONTINUATION_LATE_FIELD_LIMIT = 0.25
@@ -2437,7 +2440,8 @@ class _ProviderBinding:
         warnings.warn(
             f"{text.format(value=value)} (z={z:.6g} m, limit {limit:g}). A "
             "continued source omits what is freed after the window; "
-            "lengthen TDSEAtomicWindow(duration=...)",
+            "lengthen TDSEAtomicWindow(duration=...), on a time grid wide "
+            "enough to hold the longer window",
             TDSEContinuationWarning,
             stacklevel=4,
         )

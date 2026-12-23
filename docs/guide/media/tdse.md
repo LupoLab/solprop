@@ -190,9 +190,11 @@ an older provider: the SAE model's full record already holds the norm beyond the
 so a continued SAE run works with a raw response archive that asks for full records
 (`tdse_archive=TDSEArchive(...)`, whose default is `outputs="full"`). The window must
 lie inside the plateau of the grid's temporal collar, or the run is refused with a
-`TranslationError` when it is set up: a window as long as `trange`, which is the
-default duration, always does, and a longer one needs a wider time grid or the held
-source.
+`TranslationError` when it is set up. A window as long as `trange`, which is the
+default duration, fits the grid a run builds from `trange`, whose collar lies outside
+the requested range. A longer window needs a wider time grid or the held source, and
+so does a default window on a grid of your own with
+`collar_placement="inside"`, where the plateau is shorter than the range.
 
 The last-evaluation diagnostic gains a `continuation` entry beside `edge`. By band it
 holds the term's norm with its rounding floor, its size relative to the whole source,
@@ -254,7 +256,10 @@ Three things follow for choosing a window.
   then drops it: that is the 3 to 15% of the 40 fs windows above, and the 2.2% of
   argon at $2\times10^{14}$ W/cm² and 60 fs. Only a longer window recovers it. These
   40 fs windows end inside the pulse (`late_field_peak` 0.57), and the warning says
-  so.
+  so. A window that is too short is not always warned of: in the argon propagation
+  below, the 40 fs window's `late_field_peak` stays just under its limit (0.249 at
+  most), and the run is warned of by its mean `norm_rise`, which is first judged at
+  the 128th evaluation, a third of a metre into that segment.
 - On fields taken from propagations the windows agree with each other. An argon
   plane and two helium planes were run with windows of 40, 60 and 80 or 100 fs. A
   continued 60 fs window differs from the longest by 0.07 to 0.76% over the band and
@@ -295,6 +300,15 @@ figure is below the noise floor, so what the comparison shows is that the term d
 not make the result depend more on the window; the smaller figures with it are not
 resolved. This is the evidence on which the continued source is the default for the
 three models ([SEP 60](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/sep-0060-freed-electron-continuation.md)).
+
+The default changes an argon result, and not only in the infrared. At the exit of
+that 1.4 m segment the continued and the held source differ by 43% of the field's
+norm with a 60 fs window: 44% between 200 and 900 nm, 33% above 900 nm and 0.3%
+from 125 to 200 nm. Most of it is the spectrum's shape and phase, not its energy,
+which differs by 0.1% or less over the band and by 1 to 5% above 900 nm. The held source moves towards the
+continued one as its window grows (47%, 43% and 38% at 40, 60 and 80 fs), as a
+source that drops the plasma after its window would. Over the 8 cm helium segments
+the two sources differ by less than 0.1%, below the noise floor.
 
 The two helium models at their higher intensity are a separate case: the ultraviolet
 current depends on where the window starts, with the same field inside both windows.
@@ -989,15 +1003,17 @@ against an exact solution.
   uncertainty. Propagation has been demonstrated over short segments, about 8 cm each,
   near the end of helium capillary compressors, not over a full capillary, and an
   optical-tolerance study exists only for one of them.
-- **The atomic window.** The current after the window is lost. For haCC at the default
-  60 fs, the separately driven source differs from a 100 fs one by about 1.2% over the
-  band, 3–4.5% above 900 nm and 0.4% over 90–200 nm; use
-  `TDSEAtomicWindow(duration=100e-15)` where the near infrared matters. The SAE
-  record's history sensitivity is larger (above). The
-  [continued source](#continuing-the-freed-electron-current), the default, restores
-  the infrared part of this loss: on single calls, for those two planes, it leaves
-  0.07 and 0.08% over the band, 0.10 and 0.16% above 900 nm and 0.14% at 90 to
-  200 nm. The figures before it are the held source's (`continuation="none"`). What
+- **The atomic window.** After the window the atom is no longer driven. By default
+  the [continued source](#continuing-the-freed-electron-current) keeps the current
+  of the electrons freed inside it; the held source (`continuation="none"`) loses
+  that too. For haCC at the default 60 fs, the held source of a single call differs
+  from a 100 fs one by about 1.2% over the band, 3–4.5% above 900 nm and 0.4% over
+  90–200 nm, and the SAE record's history sensitivity is larger (above). The
+  continued source restores the infrared part of this loss: on single calls, for
+  those two planes, it leaves 0.07 and 0.08% over the band, 0.10 and 0.16% above
+  900 nm and 0.14% at 90 to 200 nm. A longer window needs a time grid that holds
+  it: with the continued source, `TDSEAtomicWindow(duration=100e-15)` on a
+  `trange=60e-15` grid is refused, so widen `trange` with it. What
   the continued source does not restore is the atom's own emission after the window,
   which is ultraviolet: for argon at $2\times10^{14}$ W/cm², a 60 fs window on a
   25 fs pulse differs from a 90 fs one by 2.2% in the ultraviolet, with or without

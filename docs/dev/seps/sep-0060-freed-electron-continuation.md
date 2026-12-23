@@ -1351,8 +1351,11 @@ host module, so every phase covers both.
 ### Phase 3 — Propagation and the default (the default is set; the review of this phase is open)
 
 - **Scope:** phase 3 of §11, from 2026-12-16. Implemented by Claude Fable 5.2 for
-  John Travers, who authorised the argon runs that day. This entry is written
-  before any of them has produced a number.
+  John Travers, who authorised the argon runs that day. The entry was begun
+  before any of them had produced a number, and each part says when it was set.
+  Commits `d07a84789`, `04f7b0ca4`, `d9a9bc826`, `f6bacab3e`, `f33dc0c4d`,
+  `aaad50ef3`, `87f541cbb`, `882ffc6c6`, `6a7feb662`, `9b5b3eb4d` and
+  `ca1078203`, and the commit that answers the review of 23 December 2026.
 - **The argon runs** are those of SEP 56's Phase 4, whose record lists them with
   their segment, versions and hardware: windows of 40, 60 and 80 fs with the term
   off and on, and the 60 fs run with the term at half the controller's tolerance
@@ -1364,7 +1367,10 @@ host module, so every phase covers both.
   reported.
 - **Deviations:** section 7.4 has the noise floor measured first. It is run beside
   the others, 75 hours each, and all were fixed before any result. It is one
-  pair, at 60 fs with the term.
+  pair, at 60 fs with the term. Three more are recorded where they arise below:
+  the wider lattice of the helium check, the source work evaluated afresh, and
+  the norm-rise warning, which judges a mean where section 5 and Q4 have one
+  evaluation's value.
 - **The helium and single-active-electron runs** (authorised by the maintainer on
   21 December 2026, and fixed here before any of them has produced a number).
   The segment is SEP 20's L6, as SEP 26 ran it: the capillary of SEP 20's
@@ -1447,7 +1453,10 @@ host module, so every phase covers both.
   - *Verdict: the criterion is met* on the wider lattice in each band, and
     without its allowance: the sensitivity with the term is 4.8, 2.9 and 9.0
     times smaller than under the hold on the same lattice. It is also below
-    SEP 26's three figures.
+    SEP 26's three figures. The factors compare runs that share their step
+    positions, so the step sequence does not enter them. The noise floor is
+    what a change of that sequence does, and measured by it neither sensitivity
+    is resolved; the guide states the result that way.
   - *The noise floor is larger than what it is meant to bound:* two to four
     times the hold's sensitivity over the band and 15 to 23 times it at 90 to
     200 nm. It
@@ -1556,7 +1565,7 @@ host module, so every phase covers both.
     its difference from the same rule on every other plane. It is set beside
     $\ln(E/E_K)$ at the exit, with $E_K$ the energy of the Kerr-only run from
     the same launch, which has the same linear loss for the same spectrum. Over
-    2 cm Phase 3 compared the sum with the relative change itself; over 1.4 m
+    2 cm SEP 56's Phase 3 compared the sum with the relative change itself; over 1.4 m
     the rate integrates to the logarithm.
   - *No criterion,* as section 7.4 says. What had been read before this was
     fixed: the runs' energies against the Kerr-only run at the exit, 33.50%
@@ -1564,6 +1573,10 @@ host module, so every phase covers both.
 - **The source work** (evaluated on 22 and 23 December 2026; all 71 planes of
   both runs). The figures are fractions of the pulse energy, summed over the
   1.4 m segment; a negative figure is energy the atom takes from the field.
+  The whole band is the whole lattice. Beside the three bands it holds the
+  wavelengths below 125 nm, where the field has $6\times10^{-6}$ of its energy
+  at the exit and each source's work sums to $+0.00089$ (between $-0.0002$ and
+  $+0.0027$ per metre), so the three columns do not add up to the first.
 
   | Source, and the field it is evaluated on | Whole band | 125 to 200 nm | 200 to 900 nm | Above 900 nm |
   |---|---|---|---|---|
@@ -1586,11 +1599,12 @@ host module, so every phase covers both.
     $-0.00043$ is the held source on the two runs' different fields.
   - *Beside the energy.* $\ln(E/E_K)$ at the exit is $-0.40790$ without the
     term and $-0.40921$ with it, a difference of $-0.00130$ between the runs
-    where the sums differ by $-0.00175$. Each sum is below its
+    where the sums differ by $-0.00175$: the energies bear out the term's own
+    $-0.0013$ to within 0.0005, a third of it, and no better. Each sum is below its
     logarithm, by 0.00190 without the term and 0.00235 with it, about 0.5% of
     the sum and 30 to 38 times its quadrature estimate, so the quadrature does
     not account for it. The gap grows along the segment, from under
-    $3\times10^{-5}$ at 1.4 m. The comparison is not a closed balance:
+    $3\times10^{-5}$ at the plane 20 cm after the launch. The comparison is not a closed balance:
     $\ln(E/E_K)$ also holds whatever else differs between a run and the
     Kerr-only run, chiefly the linear loss of two different spectra. The
     Kerr-only run loses 0.1918 over the segment in the logarithm; a run's own
@@ -1614,7 +1628,7 @@ host module, so every phase covers both.
     300 rounds after 20 warm-up rounds, the variants called in rotating order
     within each round, and the held source timed twice per round for the A/A
     ratio. Medians, with the 5th to 95th percentile of the projection. A
-    second run gave every ratio again to 0.01.
+    second run gave every ratio again to 0.014.
 
     | Variant | assembly (ms) | projection (ms) | evaluation (ms) | ratio to held |
     |---|---|---|---|---|
@@ -1640,9 +1654,17 @@ host module, so every phase covers both.
     Of section 7.3, the band criterion decides and the ultraviolet figures are
     reported, by the maintainer's ruling of 16 December 2026; the 60 fs
     windows met the band tolerance in all six cases of the reference check and
-    on the stored fields (Phase 2).
-  - *haCC(5) takes the default without a check of its own* (a choice of this
-    phase, for the maintainer's review). Q2 sets the default per model whose
+    on the stored fields (Phase 2). Section 7.3 as written is met by no model
+    (Phase 2): its ultraviolet criterion fails at each model's higher
+    intensity, and its 40 fs criterion fails for every model, so a 40 fs
+    window is not an accepted window on this evidence. The default rests on
+    that ruling and on section 7.4, not on section 7.3 as written. The message
+    of commit `87f541cbb` and the docstring it added said that the models had
+    met the criteria of both sections; the docstring is corrected, and the
+    message stands as it was written.
+  - *haCC(5) takes the default without a check of its own.* **Needs a
+    decision:** this is a choice of this phase, and the maintainer has not
+    ruled on it. Q2 sets the default per model whose
     criteria pass, and every haCC check here used haCC(1). The default is keyed
     by the model family, and haCC(5) has the same record, closure and binding;
     it was not run because one of its propagations costs several times
@@ -1688,6 +1710,12 @@ host module, so every phase covers both.
   entry; the limit stays at 0.008). The maintainer confirmed the count of 128
   and the mean over the last evaluations the same day, after they were
   implemented.
+  - *A deviation from section 5 and Q4.* Section 5 warns when $D_1$ is above
+    its threshold, and Q4 derived 0.008 from single evaluations on single
+    nodes (the largest that met a criterion, 0.0079). The rule below holds
+    another statistic to that number: a mean over nodes and over evaluations.
+    The limit was kept by the maintainer's ruling and was not derived again
+    for the mean.
   - *Why the rule of Phase 2 warned at every window.* That rule took the largest
     $D_1$ among the judged nodes of one evaluation. On the axis node of the
     argon runs the escaped norm moves by about 1% (0.2 to 0.8% rms) over the
@@ -1698,7 +1726,8 @@ host module, so every phase covers both.
   - *The mean over the nodes.* Weighted by $n(t_w)$, the mean of $D_1$ over the
     judged nodes is the share of their summed norm that arrived through the
     taper, and a node weighs as the term it carries. It is above 0.008 in 273
-    of 524 evaluations at 40 fs, 73 of 527 at 60 fs and 69 of 527 at 80 fs
+    of 524 evaluations at 40 fs, 73 of 527 at 60 fs (72 if every node is
+    weighed and not the judged ones alone) and 69 of 527 at 80 fs
     (the Phase 2 rule: 460, 257 and 250). Over each run its mean is 0.0092,
     0.0013 and 0.0030, and its scatter between evaluations 0.013, 0.0066 and
     0.0052. On the helium and single-active-electron runs it is never above
@@ -1749,14 +1778,80 @@ host module, so every phase covers both.
     method itself. The 40 fs argon run warns once, at its 128th evaluation
     (mean 0.0105, at 1.53 m). The 60 fs run, the same at half the tolerance
     and the 80 fs run do not warn, and neither does any helium or
-    single-active-electron run. No run warns on the field.
+    single-active-electron run. No run warns on the field. This checks the
+    implementation and not the rule. The count was chosen on these same argon
+    records as the smallest power of two that separates the windows (64 does
+    not, and 256 would too), so that the 60 and 80 fs runs do not warn holds
+    by construction. The margin at 60 fs is 8 to 10%: the largest mean of 128
+    is 0.0072, and 0.0074 at half the tolerance, against 0.008 (0.0059 at
+    80 fs).
   - *Tests* (`tests/driver/test_tdse_continuation_binding.py`): the warning at
     the 128th evaluation and not before, with the recorded mean; the weights
     over the nodes; a rise that comes after a long start without one; a rise
     and a fall that offset each other; that an evaluation with no judged
     node is not counted; and the field's diagnostic at the first evaluation.
     All but the first shorten the span to eight evaluations.
-- **Not yet done:** the independent review of this phase.
+- **Delivered:**
+  - `src/solprop/nonlinear/tdse.py`: the default per model and its fall-back.
+  - `src/solprop/driver/tdse.py`: the norm-rise warning on a mean, with
+    `CONTINUATION_NORM_RISE_EVALUATIONS`, and the record's `norm_rise` entry.
+  - Tests: `tests/nonlinear/test_tdse_spec.py`,
+    `tests/translate/test_tdse_window.py`,
+    `tests/translate/test_tdse_contract.py`, `tests/driver/test_tdse_entry.py`
+    and `tests/driver/test_tdse_continuation_binding.py`; the tests of the held
+    source under `tests/backends`, `tests/driver`, `tests/nonlinear` and
+    `tests/translate` now name it, with `HELD_WINDOW` of `tests/hacc_cases.py`.
+  - `docs/guide/media/tdse.md`, `docs/primer/ionisation.md` and the three
+    fragments `changelog.d/sep60-*.md`.
+  - This entry: the propagated checks of three models, the benchmark and the
+    source work.
+- **Verification:**
+  - *The default* (`87f541cbb`): as *What was run* above says.
+  - *The warning* (`6a7feb662`): on the laptop, the TDSE files of the driver,
+    the backends' continuation file and the SEP tests (846 passed), with the
+    lint, format, type, docstring, spelling, release-note and size checks. The
+    pull request's checks on that commit all passed: the whole suite on every
+    lane and the coverage gate.
+  - *The pull request's checks on `882ffc6c6`* failed in two jobs, both in one
+    test of the output callbacks that fails now and then
+    ([#934](https://github.com/LupoLab/solprop/issues/934)) and that this
+    phase does not touch.
+  - *The review's changes:* the files they touch were run on the laptop, and
+    the rest is the pull request's.
+  - *Figures.* The independent review recomputed the tables of section 7.4
+    for the three models and the source work from the runs' files, and
+    compared the norm-rise and benchmark figures with the stored summaries
+    (Part III).
+  - *Not verified:* haCC(5) with the term; the installed-provider tests under
+    the default, which were not rerun (every propagated run of this phase
+    names its continuation); the documentation build, which is the pull
+    request's.
+- **Sources checked:** none in this phase.
+- **Cost:** 24 files. Counted over the phase's commits before the review, so a
+  line rewritten twice counts twice: 124 lines added and 67 removed under
+  `src`, 269 and 67 under `tests`, 108 and 42 in the guide and the primer, and
+  435 and 38 in this document. The source work took 57 hours of 16-core jobs
+  and the single-active-electron runs 1.7 to 3.0 hours each on 16 cores; the
+  argon runs' times belong to SEP 56's Phase 4 record. All ran on shared
+  machines at no charge.
+- **Open questions:**
+  1. *Whether haCC(5) keeps the continued source as its default without a
+     check of its own.* The maintainer.
+  2. *What makes the ultraviolet current depend on where the window starts*
+     ([#1030](https://github.com/LupoLab/solprop/issues/1030)), carried from
+     Phase 2. The implementer, with the provider for haCC(1).
+  3. *What the source work leaves beside the energy:* 0.002 of the pulse
+     energy over the segment, taken above as mostly the linear loss of two
+     different spectra and not separated. It bears on no criterion.
+  4. Closed here. Phase 2's first question, the default, is set. Its fifth,
+     the term under argon's production Kerr policies, is answered for
+     `optmat_complement`, which every argon run of this phase used;
+     `optmat_cubic` was not propagated with the term.
+- **Handoff:** the continued source is the default for the three models, with
+  a warning that judges the field at every evaluation and the norm's rise as a
+  mean of 128. SEP 56's Phase 4 reports the same argon runs for its own
+  checks. What remains for Final is the maintainer's review, with the decision
+  on haCC(5), and the commit that sets the status and moves this document.
 
 ## Part III — History
 
@@ -1800,6 +1895,14 @@ host module, so every phase covers both.
   maintainer ruled that the same check on a lattice with a 100 fs request stands
   in for it, for helium and for the single-active-electron model (Part II,
   Phase 3).
+- 2026-12-22: The three models met section 7.4's criterion, and the continued
+  source became each model's default (Part II, Phase 3).
+- 2026-12-22: The maintainer ruled that the norm-rise warning judges a mean
+  weighted by the escaped norm, with the limit unchanged, and confirmed the
+  mean over the last 128 evaluations.
+- 2026-12-23: The source work of the two 60 fs argon runs was evaluated and
+  recorded. Independent AI review of Phase 3 by Opus 5.5 (P3-R1 to P3-R13,
+  below), and the implementer's response.
 
 ### AI review — 2026-12-15
 
@@ -2115,3 +2218,92 @@ By the implementing agent (Fable 5.2).
   inference and names the candidate. Two calls with a 12 fs taper tested it, and
   their result was added to the entry afterwards: the dependence falls by a
   factor of about 3.4.
+
+### AI review — 2026-12-23 — Opus 5.5 (Phase 3)
+
+Independent review of the Phase 3 entry and of its code, tests and documents, on
+the eleven commits the entry names, by a reviewer that had not seen the work. It
+changed nothing. It recomputed from the runs' files the three tables of section
+7.4, the source-work table with every statement under it, and the benchmark's
+split; it compared the norm-rise and benchmark figures with the stored summaries;
+it ran the five test files of the phase, the SEP tests and the lint, format and
+type checks on the two changed modules; and it found that the order of the
+commits supports each statement that a criterion was fixed before its result.
+It could not check the installed-provider behaviour under the default, the step
+counts and wall times, or the correlation figures of the norm's movement.
+No finding was blocking.
+
+- **P3-R1 (should fix).** The release note says the default changes results
+  "mostly in the infrared". For argon it changes the exit field by 43% at 60 fs,
+  and most between 200 and 900 nm (44%, against 33% above 900 nm). Section 9
+  expected the infrared part; the entry reports the figures without comment.
+- **P3-R2 (should fix).** A docstring, a test and a commit message say the models
+  met the criteria of sections 7.3 and 7.4. Section 7.3 as written was met by no
+  model; the default rests on the ruling of 16 December. haCC(5) has no check and
+  no recorded decision.
+- **P3-R3 (should fix).** The guide's limitation on the window still says the
+  current after it is lost and advises a 100 fs window, which the default now
+  refuses on a 60 fs grid. The warning's remedy leads into the same refusal.
+- **P3-R4 (should fix).** The norm-rise rule holds a mean to a limit that Q4
+  derived for single values, and this is not recorded as a deviation. The count
+  was chosen on the records the replay then confirms, with a margin of 8 to 10%.
+  A docstring gives 0.0074 for the 60 fs run, which is the half-tolerance run's.
+- **P3-R5 (should fix).** The entry lacks its commits, what was delivered, the
+  verification of the warning's commit, sources, cost, handoff and numbered open
+  questions, and Part III stops at 21 December.
+- **P3-R6 (minor).** The three band columns of the source work fall 0.00089 short
+  of the whole band, and the entry does not say what lies outside them.
+- **P3-R7 (minor).** Three ambiguous sentences on the source work: which Phase 3,
+  which "1.4 m", and that the energies bear out the term's work only to a third.
+- **P3-R8 (minor).** The guide says a window as long as `trange` always fits the
+  collar's plateau. It does not on a grid with the collar inside the range.
+- **P3-R9 (minor).** The helium result reads as met by a factor in this document
+  and as unresolved in the guide.
+- **P3-R10 (minor).** The guide implies that a window too short is always warned
+  of. The 40 fs argon run is not until its 128th evaluation.
+- **P3-R11 (minor).** The primer says the term removes the infrared sensitivity;
+  for argon it reduces it.
+- **P3-R12 (minor).** The test over 128 evaluations is marked medium and takes
+  0.4 s.
+- **P3-R13 (minor).** "Every ratio again to 0.01" is 0.014; two stored analyses
+  give 72 and 73 for one count; the benchmark and source-work scripts are not in
+  the tree; and the guide links this document on the main branch, where it is
+  not yet.
+
+### Response to review — 2026-12-23 (Phase 3)
+
+By the implementer, in the commit after the review.
+
+- **P3-R1. Accepted.** Recomputed (43%, 44%, 33% and 0.3% at 60 fs; 38% at
+  80 fs). The release note and the guide now give the size and where it lies:
+  mostly the shape and phase of the spectrum, with the energy changed by 0.1% or
+  less over the band; the held source moves towards the continued one as its
+  window grows (47%, 43% and 38% at 40, 60 and 80 fs). This is more than
+  section 9 foresaw, which named the infrared part.
+- **P3-R2. Accepted.** The docstring, the test and *The grounds* now say what the
+  default rests on and that section 7.3 as written was met by no model. The
+  commit message cannot be changed and the entry says so. haCC(5) is marked as
+  needing the maintainer's decision.
+- **P3-R3. Accepted.** The limitation is rewritten for the continued default and
+  says that a longer window needs a wider time grid; the warning's text says the
+  same.
+- **P3-R4. Accepted.** Recorded as a deviation from section 5 and Q4, with the
+  statement that the limit was kept by ruling and not derived again. The entry
+  says that the replay checks the implementation and not the rule, and gives the
+  margin. The docstring is corrected.
+- **P3-R5. Accepted.** The entry has them, and Part III its three dates.
+- **P3-R6. Accepted.** The remainder is the lattice below 125 nm; its sum and
+  range are in the entry.
+- **P3-R7. Accepted.** The three sentences are rewritten.
+- **P3-R8. Accepted.** The guide limits the statement to a grid built from
+  `trange` with the collar outside it.
+- **P3-R9. Accepted.** The entry says what the factors rest on and that by the
+  noise floor neither sensitivity is resolved.
+- **P3-R10. Accepted.** The guide says so beside the 40 fs windows.
+- **P3-R11. Accepted.** "Reduces", with argon's range.
+- **P3-R12. Accepted.** Timed again at 0.40 s three times; the mark is removed.
+- **P3-R13. Accepted in part.** The 0.014 is corrected, and the count is said to
+  be over the judged nodes. The two scripts stay out of the tree: the ruling of
+  16 December admits the reference check's script alone, and the entry says of
+  each that it is not here. The link stays as the guide links every SEP, by its
+  address on the main branch, which holds once the pull request is merged.

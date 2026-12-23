@@ -643,7 +643,8 @@ def test_atomic_window_refuses_an_unknown_continuation(value):
 
 def test_the_continuation_resolves_to_the_continued_source_for_every_model(response):
     """SEP 60 section 5: from its Phase 3, ``None`` continues the escaped electrons
-    for each of the three models, which all met their criteria."""
+    for each of the three models (section 7.4, and section 7.3's band criterion at
+    60 fs by the maintainer's ruling)."""
     sae = dataclasses.replace(
         response, kerr_model="tdse_native", atomic_window=TDSEAtomicWindow(60e-15)
     )
