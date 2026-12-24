@@ -43,6 +43,7 @@ from solprop.exceptions import (
     TDSEArchiveError,
 )
 from solprop.nonlinear.tdse import (
+    TDSEAtomicWindow,
     TDSEBasis,
     TDSECalibration,
     TDSEExecution,
@@ -81,6 +82,8 @@ def _case(
     *,
     length=LENGTH,
     noise=None,
+    window=None,
+    sampling=None,
     **changes,
 ):
     """A short helium capillary with a manufactured TDSE response."""
@@ -126,7 +129,8 @@ def _case(
             kerr_model,
             1.0 if kerr_model == "tdse_native" else 2.0,
             calibration,
-            TDSESampling(),
+            TDSESampling() if sampling is None else sampling,
+            atomic_window=window,
         )
     ]
     simulation = Simulation(
@@ -168,6 +172,7 @@ class Unbudgeted(ManufacturedBinding):
             valid=np.ones(fields.shape, dtype=bool),
             shadow_orders=(1, 3) if cubic else (1,),
             third_order_current=third,
+            escaped_norm=self.escaped(fields),
         )
 
 
@@ -674,6 +679,51 @@ def test_a_collar_held_run_agrees_within_its_per_attempt_budget():
     budget = attempts * 16 * EPS
     assert_within(ours, reference, budget, what="collar-held run")
     _unsourced(case, budget, ours)
+
+
+def _windowed(continuation, **changes):
+    """The eight-step case under a 40 fs atomic window with a 5 fs taper.
+
+    At q = 8 the lattice resolves the taper, as the gated source's certificate needs.
+    """
+    return _case(
+        length=2.0**-24,
+        dz_max=2.0**-27,
+        absorber=None,
+        window=TDSEAtomicWindow(40e-15, 5e-15, continuation=continuation),
+        sampling=TDSESampling(8),
+        **changes,
+    )
+
+
+def test_a_continued_source_s_startup_is_the_reference_s(monkeypatch):
+    """SEP 60 section 7.2: the continued source through the C++ gather and the
+    binding is the reference's bit for bit, as the held one is, because both
+    backends call one host assembly; and it is not the held source."""
+    case = _windowed("escaped_electrons")
+    expected = _reference_startup(case, monkeypatch)
+    ours = _native_startup(case)
+    np.testing.assert_array_equal(ours["field"], expected["field"])
+    np.testing.assert_array_equal(ours["source"], expected["source"])
+    held = _native_startup(_windowed("none"))
+    np.testing.assert_array_equal(held["field"], ours["field"])
+    # Measured: the term is 1.6e-3 of this fixture's held source.
+    term = np.linalg.norm(ours["source"] - held["source"])
+    assert term > 1e-3 * np.linalg.norm(held["source"])
+
+
+def test_a_continued_run_agrees_within_the_eight_step_budget():
+    """SEP 60 section 7.2: eight steps of a windowed, continued run agree within the
+    summation bound of the held run's test, 16 eps a step; the term moves the field
+    far above that bound, so the comparison holds it."""
+    case = _windowed("escaped_electrons")
+    ours, reference, attempts = _agreement(case, 256)
+    assert attempts == 8
+    assert_within(ours, reference, 128 * EPS, what="eight continued steps")
+    held, _, _ = _agreement(_windowed("none"), 256)
+    # Measured: 5.9e-8, two million times the bound.
+    effect = np.linalg.norm(ours - held) / np.linalg.norm(ours)
+    assert effect > 1e4 * 128 * EPS, f"the term moves the field by {effect:.3g} only"
 
 
 def test_a_device_build_refuses_the_tdse_response_by_name(monkeypatch):

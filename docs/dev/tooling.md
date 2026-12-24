@@ -86,7 +86,9 @@ positional-count rules (dummies implement protocols with unused arguments, and p
 passes fixtures and parameters by name); the independent oracles under
 `tests/oracles/` are held to the benchmark rules;
 `docs/conf.py` drops docstring and annotation rules; gallery scripts and worked examples
-drop them too and allow `print` and cell-style imports; benchmarks allow `print`.
+drop them too and allow `print` and cell-style imports; benchmarks allow `print`;
+the research scripts kept for a SEP's record under `scripts/research/` are held to the
+benchmark rules and may import where they use.
 
 ## basedpyright
 

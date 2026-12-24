@@ -50,7 +50,8 @@ for ions in (1, 2):
             "step": preset.max_atomic_step,
         }
 grid = FieldGrid.from_limits(1e-3, 800e-9, (400e-9, 1600e-9), 10e-15)
-response = hacc_response(tiny_basis(), atomic_window=TDSEAtomicWindow(8e-15, 1e-15))
+held = TDSEAtomicWindow(8e-15, 1e-15, "none")
+response = hacc_response(tiny_basis(), atomic_window=held)
 descriptor = TDSEDescriptor.from_response(response, grid)
 with warnings.catch_warnings(record=True) as caught:
     warnings.simplefilter("always")
@@ -101,7 +102,7 @@ with hacc.prepare(atom, native, gauge=gauge, cut_energy=control.cut_energy) as m
         report["closure_message"] = str(error)
     else:
         report["closure_message"] = None
-response = hacc_response(control, atomic_window=TDSEAtomicWindow(8e-15, 1e-15))
+response = hacc_response(control, atomic_window=held)
 descriptor = TDSEDescriptor.from_response(response, grid)
 with warnings.catch_warnings(record=True) as caught:
     warnings.simplefilter("always")

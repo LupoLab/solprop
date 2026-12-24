@@ -91,7 +91,9 @@ in its ground state at the window's first sample, the returned currents are padd
 zeros, and $g$ is the window's gate. haCC responses use a window by default, whose
 duration the capillary entry point takes from `trange`; SAE responses default to the full
 lattice. The gate is fixed in the co-moving frame. It is an approximation: what the atom
-would do outside it is dropped.
+would do outside it is dropped, except the current of the electrons it has freed, which
+the source continues after the window by default
+([below](#continuing-the-freed-electron-current)).
 
 ### The edge-free gated source
 
@@ -132,6 +134,192 @@ the run's execution metadata, and the last-evaluation diagnostic
 (`metadata()["tdse_last_evaluation"]`) reports the norms of the truncating source, the
 edge term and the corrected source, with their rounding floors.
 
+### Continuing the freed-electron current
+
+The held source keeps the current constant after the window. Electrons that left the
+atom inside the window are still in the field after it, and the field goes on
+accelerating them: with $n$ the escaped norm per atom, their current changes at the
+rate $(e^2/m_e)\,n\,E$. The held source drops that. The continued source,
+`TDSEAtomicWindow(..., continuation="escaped_electrons")`, adds it, and is the default:
+
+$$
+\hat S_{\rm c}(\omega)=\hat S_{\rm ef}(\omega)
++\frac{e^2}{m_e}\,\frac{\mathcal F[\,c\,\bar n\,E_d\,](\omega)}{i\omega},\qquad
+c(t)=g_L(t)\,\bigl(1-g(t)^2\bigr)\,\Theta(t-t_m).
+$$
+
+- $E_d$ is the field that drove the atom, inside the drive band when one is set and
+  before the window's gate.
+- $\bar n$ is the escaped norm the provider returns with its current: the norm beyond
+  the sphere outside which its total current treats the electrons as free (the closure
+  sphere of haCC and TDCIS, the box of the SAE model). After the window's last sample
+  it is held at its value there. It is used as returned, never clipped or rescaled.
+- $g$ is the window's gate and $g_L$ the grid's temporal collar; $t_m$ is the centre of
+  the window's plateau. The atom is driven by $gE_d$ and its current is gated by $g$, so
+  the gated current carries the share $g^2$ of this acceleration and the term carries
+  the rest: nothing on the plateau, a rising share through the trailing taper, all of
+  it after the window, until the grid's own collar ends it.
+
+The term is the current of free charges, the plasma response of the
+[primer](../../primer/ionisation.md) with the atom's own escaped norm in place of a
+rate model's ionised fraction. It rests on three assumptions: no electron escapes or
+returns after the window; the ion's pull on the escaped electrons is neglected after
+the window, on all of the escaped norm; and the bound electrons after the window
+respond as the Kerr policy and the linear index say. The second is a stronger
+assumption than the provider's closure makes inside the window, which keeps the ion's
+pull on the escaped electrons out to the box radius. With a zero escaped norm the
+source is the held source exactly, and for an atom whose only response is the escaped
+current of a norm that has settled before the plateau ends, the source no longer
+depends on the window.
+
+The setting is recorded with every windowed response. `continuation=None`, the default,
+resolves when the response is declared: to `"escaped_electrons"` for each of the three
+models, and to `"none"` (the held source) for a coupled-channel basis that leaves no
+closure sphere, which is one in the velocity gauge or with a gauge radius below the
+fourth radial edge. `continuation="none"` asks for the held source by name; results
+with it are those of earlier versions. Asking for `"escaped_electrons"` by name with
+such a basis is refused with a `MaterialError`.
+
+The continued source needs a provider that returns the escaped norm with its currents,
+together with the radius of the sphere the norm is counted beyond, which must be the
+one the basis implies (`TDSEGasResponse.escape_radius`). Pyroraptor returns them from
+the commit that added the escaped norm to its response records; no release has it yet,
+so the provider is built from source. A provider without them is refused with a
+`BackendError` when the run is prepared, before any atomic call. One case runs with
+an older provider: the SAE model's full record already holds the norm beyond the box,
+so a continued SAE run works with a raw response archive that asks for full records
+(`tdse_archive=TDSEArchive(...)`, whose default is `outputs="full"`). The window must
+lie inside the plateau of the grid's temporal collar, or the run is refused with a
+`TranslationError` when it is set up. A window as long as `trange`, which is the
+default duration, fits the grid a run builds from `trange`, whose collar lies outside
+the requested range. A longer window needs a wider time grid or the held source, and
+so does a default window on a grid of your own with
+`collar_placement="inside"`, where the plateau is shorter than the range.
+
+The last-evaluation diagnostic gains a `continuation` entry beside `edge`. By band it
+holds the term's norm with its rounding floor, its size relative to the whole source,
+and an alias diagnostic: the term from the lattice against the term from a lattice
+refined twofold. Per node it holds what the assumptions rest on: the escaped norm at
+the window's last sample; `norm_rise`, the share of that norm that arrived through the
+trailing taper, when the electrons were still leaving; `late_field_peak`, the largest
+field after the plateau over the largest on it; and `late_field_energy`, the share of
+the field's energy after the window. A large value of any of the three says that the
+window ends too early for the term to be trusted. Two of them are judged, over the
+nodes that hold at least a thousandth of the evaluation's largest escaped norm, and
+at least $10^{-5}$:
+
+- `late_field_peak` at every evaluation: the first in which it exceeds 0.25 on such a
+  node raises a `TDSEContinuationWarning`.
+- `norm_rise` as a mean: over those nodes, weighted by their escaped norm, and then
+  over the last 128 evaluations. The warning is raised the first time that mean
+  exceeds 0.008. A run is not judged on it before it has made 128 evaluations.
+
+`norm_rise` is judged as a mean because, while a field is still on, norm crosses the
+escape sphere in both directions. In the argon propagation below, one evaluation's
+value scatters by 0.005 to 0.007 about a mean of 0.001 to 0.003 for the 60 and 80 fs
+windows, and passes 0.008 in one evaluation of seven. Over any 128 evaluations in a
+row it stays below 0.0074 for those windows, and passes the limit in most of the
+40 fs run, whose mean is 0.0092.
+
+Each warns once per run, and again after a resume, which starts the mean again. What
+was warned of is recorded under `continuation.flags` of the run's execution metadata,
+and `continuation.norm_rise` there holds the present mean with the number of
+evaluations it is over. The remedy for both is a longer window.
+
+The term has been checked against atomic calculations on single calls, and between
+windows in propagations (further below). A 25 fs pulse at 800 nm was driven through
+windows of 30 to 90 fs, with
+the provider's presets for argon TDCIS and helium haCC(1) and with the SAE research
+configuration. The table gives the difference of each window's source from the 90 fs
+window's, as a share of that source's norm over the run's band, and after the stroke
+over its ultraviolet band (125 to 200 nm for argon, 90 to 200 nm for haCC, 120 to
+200 nm for SAE).
+
+| Model, peak intensity | 60 fs held | 60 fs continued | 40 fs held | 40 fs continued |
+|---|---|---|---|---|
+| argon TDCIS, $1\times10^{14}$ W/cm² | 12.0% / 0.87% | 0.39% / 0.87% | 37.9% / 10.5% | 2.3% / 10.5% |
+| argon TDCIS, $2\times10^{14}$ | 11.5% / 2.2% | 0.36% / 2.2% | 36.5% / 14.7% | 1.2% / 14.7% |
+| helium haCC(1), $4\times10^{14}$ | 12.2% / 0.13% | 0.10% / 0.12% | 38.3% / 7.9% | 2.3% / 7.9% |
+| helium haCC(1), $6\times10^{14}$ | 11.5% / 2.6% | 0.11% / 2.6% | 36.4% / 11.4% | 0.39% / 11.4% |
+| helium SAE, $4\times10^{14}$ | 12.4% / 0.36% | 0.47% / 0.36% | 38.6% / 2.7% | 2.9% / 2.7% |
+| helium SAE, $8\times10^{14}$ | 11.3% / 11.3% | 0.37% / 11.3% | 36.0% / 12.1% | 0.66% / 12.1% |
+
+Three things follow for choosing a window.
+
+- On this pulse the term repairs the infrared and nothing else. Over the band it
+  brings a 60 fs window within half a per cent of the 90 fs one, where the held
+  source is 11 to 12% away. The term is the escaped norm times the field after the
+  window, and this pulse has no ultraviolet of its own, so the term has almost no
+  content below 200 nm and the ultraviolet figure is the same with and without it.
+- The ultraviolet figure is the window's own. The atom goes on emitting ultraviolet
+  for tens of femtoseconds after the pulse's peak, and a window that has closed by
+  then drops it: that is the 3 to 15% of the 40 fs windows above, and the 2.2% of
+  argon at $2\times10^{14}$ W/cm² and 60 fs. Only a longer window recovers it. These
+  40 fs windows end inside the pulse (`late_field_peak` 0.57), and the warning says
+  so. A window that is too short is not always warned of: in the argon propagation
+  below, the 40 fs window's `late_field_peak` stays just under its limit (0.249 at
+  most), and the run is warned of by its mean `norm_rise`, which is first judged at
+  the 128th evaluation, a third of a metre into that segment.
+- On fields taken from propagations the windows agree with each other. An argon
+  plane and two helium planes were run with windows of 40, 60 and 80 or 100 fs. A
+  continued 60 fs window differs from the longest by 0.07 to 0.76% over the band and
+  0.08 to 1.6% in the ultraviolet, and a continued 40 fs window by 0.11 to 1.2% and
+  0.11 to 2.5%, where the held source differs by up to 16% and 18%. This is
+  agreement between windows and not a check against a reference: the argon field
+  still holds 5.5% of its energy after the 80 fs window. The helium fields carry
+  ultraviolet after the window, and there the term improves that band too (0.4% to
+  0.14% at 60 fs). The 40 fs window on the argon plane has a `norm_rise` of
+  0.016 to 0.034 on its nodes, two to four times the limit that a run's mean is
+  held to.
+
+In a propagation the term makes the result less dependent on the window, or leaves
+that dependence where it was. Each model was propagated over a capillary segment with
+two windows, with the held and with the continued source, and the exit spectra
+compared: argon TDCIS over the segment of
+[SEP 56](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/sep-0056-argon-tdcis-target.md),
+and the two helium models over the last 8 cm of the helium capillary of the
+research settings below, on a time grid wide enough for the longer window. Each cell
+is the relative difference of the two exit spectra over the band / in the
+ultraviolet (125 to 200 nm for argon, 90 to 200 nm for helium) / in the infrared
+(above 900 nm for argon, 0.9 to 1.6 µm for helium). The noise floor is the same
+quantity between two runs that differ only in the step controller's tolerance,
+halved in one.
+
+| Model, windows | held | continued | noise floor |
+|---|---|---|---|
+| argon TDCIS, 60 fs against 80 fs | 19.1% / 1.35% / 29.6% | 1.16% / 1.26% / 1.25% | 0.19% / 0.53% / 0.11% |
+| helium haCC(1), 60 fs against 100 fs | 0.047% / 0.134% / 0.088% | 0.010% / 0.046% / 0.010% | 0.19% / 1.99% / 0.11% |
+| helium SAE, 60 fs against 100 fs | 0.045% / 0.114% / 0.079% | 0.012% / 0.038% / 0.012% | 0.19% / 2.05% / 0.11% |
+
+For argon the continued source lowers the window's effect on the exit spectrum 16
+times over the band and 24 times in the infrared, and leaves the ultraviolet where
+it was: the term changes that band by 0.2 to 0.3%, less than the window does. A
+40 fs argon window with the term differs from the 80 fs one by 2.3%, 1.7% and 2.4%,
+where the held source differs by 29%, 2.2% and 39%. For the two helium models every
+figure is below the noise floor, so what the comparison shows is that the term does
+not make the result depend more on the window; the smaller figures with it are not
+resolved. This is the evidence on which the continued source is the default for the
+three models ([SEP 60](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/sep-0060-freed-electron-continuation.md)).
+
+The default changes an argon result, and not only in the infrared. At the exit of
+that 1.4 m segment the continued and the held source differ by 43% of the field's
+norm with a 60 fs window: 44% between 200 and 900 nm, 33% above 900 nm and 0.3%
+from 125 to 200 nm. Most of it is the spectrum's shape and phase, not its energy,
+which differs by 0.1% or less over the band and by 1 to 5% above 900 nm. The held source moves towards the
+continued one as its window grows (47%, 43% and 38% at 40, 60 and 80 fs), as a
+source that drops the plasma after its window would. Over the 8 cm helium segments
+the two sources differ by less than 0.1%, below the noise floor.
+
+The two helium models at their higher intensity are a separate case: the ultraviolet
+current depends on where the window starts, with the same field inside both windows.
+For the SAE configuration at $8\times10^{14}$ W/cm² it differs by 12% between 60 and
+90 fs and still by 2% between 90 and 120 fs. For haCC(1) at $6\times10^{14}$ W/cm² it
+differs by 1.4% at 120 to 200 nm and 3.6% at 90 to 120 nm between 60 and 90 fs, where
+at $4\times10^{14}$ it differs by 0.02%. That holds with and without the term, and
+its cause is not established
+([#1030](https://github.com/LupoLab/solprop/issues/1030)). At $8\times10^{14}$ W/cm²
+the haCC(1) preset does not complete this pulse (see the limitations).
+
 ### The weak-field consistency check
 
 Because nothing rescales the haCC current, every haCC configuration is checked against
@@ -166,7 +354,7 @@ frozen and carries a stable identity digest of its resolved fields.
 | `TDCISBasis` | the argon TDCIS hole energies, radial axis, angular limit of the active electron, exterior scaling, gauge radius, spectral cut and RK4 step ceiling |
 | `TDSECalibration` | the evidence: identity, matching basis identity, wavelength domain, source, and `status="research"` with its limitations or `"qualified"` with an uncertainty |
 | `TDSESampling` | a power-of-two refinement of the fine time lattice for the atomic drive |
-| `TDSEAtomicWindow` | the driven interval and its taper |
+| `TDSEAtomicWindow` | the driven interval, its taper and the `continuation` of the source after it |
 | `TDSEConsistency` | the haCC check's bounds, its `enforce` switch, argon's `band_rule` switch and the Kerr complement's `ratio_rule` switch |
 | `TDSEExecution` | the atomic resources: `device` (`"cpu"`, `"cuda"` or `"hip"`, matching the installed build, with no fallback), `memory_limit`, `max_batch_rows`, `max_atomic_calls`, `complement` and, for haCC, the setup cache directory `hacc_cache` |
 
@@ -228,7 +416,8 @@ response = TDSEGasResponse(
     model="hacc",
 )
 assert basis.label == "haCC(1) (custom)" and not basis.qualified
-assert response.atomic_window == TDSEAtomicWindow()  # duration from trange
+# The duration comes from trange; the continuation is resolved now (continued source).
+assert response.atomic_window == TDSEAtomicWindow(continuation="escaped_electrons")
 ```
 
 A haCC response is refused with a `MaterialError` unless `kerr_model` is
@@ -441,7 +630,10 @@ argon_response = TDSEGasResponse(
     model="tdcis",
 )
 assert argon_basis.label == "argon TDCIS (custom)" and not argon_basis.qualified
-assert argon_response.atomic_window == TDSEAtomicWindow()  # duration from trange
+# The duration comes from trange; the continuation is resolved now (continued source).
+assert argon_response.atomic_window == TDSEAtomicWindow(
+    continuation="escaped_electrons"
+)
 ```
 
 The response goes to the capillary entry point as for helium, with an argon fill
@@ -757,10 +949,17 @@ accounting. Its layout (schema `TDSE_ARCHIVE_SCHEMA`):
     chunk_NNN/                          one provider call
       drive                             the exact float64 field passed, V/m
       raw                               the returned record, through a versioned serializer
+                                        (with the escaped norm and its radius for a
+                                        continued source)
     exception/                          when the evaluation raised
   trials/trial_NNNNNNNNN                whether an optical trial was accepted or rejected,
                                         appended when the stepper decides
 ```
+
+An evaluation of a [continued source](#continuing-the-freed-electron-current) also
+stores, per node, the escaped norm at the window's last sample, the three diagnostics
+of the term and the provider's bound on its neglected current there
+(`ArchivedEvaluation.continuation`).
 
 Groups are flushed as they complete, so a crash leaves every earlier evaluation
 readable: an evaluation without its `outcome`, or missing a chunk or a dataset, is
@@ -804,11 +1003,29 @@ against an exact solution.
   uncertainty. Propagation has been demonstrated over short segments, about 8 cm each,
   near the end of helium capillary compressors, not over a full capillary, and an
   optical-tolerance study exists only for one of them.
-- **The atomic window.** The current after the window is lost. For haCC at the default
-  60 fs, the separately driven source differs from a 100 fs one by about 1.2% over the
-  band, 3–4.5% above 900 nm and 0.4% over 90–200 nm; use
-  `TDSEAtomicWindow(duration=100e-15)` where the near infrared matters. The SAE
-  record's history sensitivity is larger (above).
+- **The atomic window.** After the window the atom is no longer driven. By default
+  the [continued source](#continuing-the-freed-electron-current) keeps the current
+  of the electrons freed inside it; the held source (`continuation="none"`) loses
+  that too. For haCC at the default 60 fs, the held source of a single call differs
+  from a 100 fs one by about 1.2% over the band, 3–4.5% above 900 nm and 0.4% over
+  90–200 nm, and the SAE record's history sensitivity is larger (above). The
+  continued source restores the infrared part of this loss: on single calls, for
+  those two planes, it leaves 0.07 and 0.08% over the band, 0.10 and 0.16% above
+  900 nm and 0.14% at 90 to 200 nm. A longer window needs a time grid that holds
+  it: with the continued source, `TDSEAtomicWindow(duration=100e-15)` on a
+  `trange=60e-15` grid is refused, so widen `trange` with it. What
+  the continued source does not restore is the atom's own emission after the window,
+  which is ultraviolet: for argon at $2\times10^{14}$ W/cm², a 60 fs window on a
+  25 fs pulse differs from a 90 fs one by 2.2% in the ultraviolet, with or without
+  the term. In propagations the exit spectra of a 60 fs and a longer window differ
+  by about 1.2% for argon and by less than the step controller's noise for helium
+  (above).
+- **A long pulse at the helium presets' highest intensity.** With a 25 fs pulse at
+  800 nm and $8\times10^{14}$ W/cm² the haCC(1) preset's atomic call fails for 60 and
+  90 fs windows: the provider reports that the norm inside its box has grown past
+  twice its initial value, about 16 fs after the pulse's peak. At $7\times10^{14}$
+  W/cm² the 60 fs call completes. The presets were qualified on shorter fields of
+  the same peak intensity, on which 100 fs windows run.
 - **The SAE scale** is empirical and sampled at three wavelengths; the ultraviolet
   references and the higher-order scaling are extrapolated, and the radial lattice and
   exterior scaling are unqualified.

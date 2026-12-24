@@ -234,16 +234,16 @@ def test_a_drive_band_enters_the_record_and_its_absence_is_recorded_as_null():
 # ``drive_band`` are recorded at their defaults.
 _PINNED = {
     "cubic": (
-        "9210a7df8c08979a66ddae49a3a0d592c03cf84f27c88645807cebd0dd424f8d",
-        "d8bb58f7b70e8417a3b7781ef0a451bab97fc49b5bc75837d211f3c083417863",
+        "8acc98d63962706f3dd0817b891493471f4d2a9aa97d64dc1ab7a19220e2fba2",
+        "db82f4870604232d38541a73a2b51bbc302303b6d58ec9f28cacb9e70b090f59",
     ),
     "native": (
-        "e623d53cd68f2249357ab4adf7204bd16034f4e7066771afe264b2cc91849918",
-        "2e4f6ec08f733d6a430062e485f0d4797fa9ac85dcc0410808264b7c249f3762",
+        "81308bb86ec881de974bf5d5550c09e8c54d86740e7872b99cbba397959cf319",
+        "baa3533c15abbb496fa21e1d56c8956f117137065084c5ca210737156f760a1a",
     ),
     "banded": (
-        "d8e262b6afc411e27510ccd9c9e88dc9f3769c2163477a545d6bbfc59fa390a8",
-        "45261e26c08d9383bcca9a019e7742d6e115a289d2325f62dbdb0d0efc15383e",
+        "43ae0ede501f3184e3418d99bb1e9fa2990a30c091257a991ffbb35bc2af3310",
+        "88978942a6275985306b324bdf18670ee9cd6955773a03b9b16608cb94f8dad4",
     ),
 }
 

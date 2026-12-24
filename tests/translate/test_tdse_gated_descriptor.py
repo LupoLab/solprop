@@ -4,7 +4,7 @@
 
 """Check the native TDSE descriptor, gated and edge-free (SEP 26), for every gate.
 
-Every descriptor has the one ``solprop.tdse-descriptor.v6`` layout; a recorded source
+Every descriptor has the one ``solprop.tdse-descriptor.v7`` layout; a recorded source
 filter and the earlier versions are refused. Identities are exact (class P): a
 descriptor is canonical JSON and its SHA-256.
 """
@@ -95,7 +95,7 @@ def test_a_gated_descriptor_round_trips_each_kind(grid, kind):
     declared = _kinds()[kind]
     descriptor = TDSEDescriptor.from_response(declared, grid)
     record = json.loads(descriptor.configuration_json)
-    assert record["schema"] == "solprop.tdse-descriptor.v6"
+    assert record["schema"] == "solprop.tdse-descriptor.v7"
     assert "source_filter" not in record["response"]
     assert record["response"]["model"] == declared.model
     assert "atomic_window" in record["response"]

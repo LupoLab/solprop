@@ -103,8 +103,10 @@ def test_the_response_admits_the_cubic_replacement_and_the_native_control():
     assert cubic.whole_atom and cubic.model == "tdcis" and cubic.target == "argon"
     assert cubic.kerr_model == "optmat_cubic"
     # The window is admitted with the cubic replacement: its remainder is gated.
-    assert cubic.atomic_window == TDSEAtomicWindow(duration=8e-15, taper=1e-15)
-    assert argon_response(atomic_window="auto").atomic_window == TDSEAtomicWindow()
+    assert cubic.atomic_window == TDSEAtomicWindow(8e-15, 1e-15, "none")
+    assert argon_response(atomic_window="auto").atomic_window == TDSEAtomicWindow(
+        continuation="escaped_electrons"
+    )
     # It is required with it: without one the remainder would be ungated.
     with pytest.raises(MaterialError, match="requires an atomic window"):
         argon_response(atomic_window=None)
@@ -188,8 +190,11 @@ def test_the_complement_keeps_the_native_rules_and_declares_its_cubic_ratio():
     assert complement.cubic_ratio == 0.4685 and complement.cubic_scale is None
     assert complement.whole_atom and complement.remainder_scale == 1.0
     # The remainder is the native one, so the window is admitted in each form.
-    assert complement.atomic_window == TDSEAtomicWindow(duration=8e-15, taper=1e-15)
-    for window, resolved in (("auto", TDSEAtomicWindow()), (None, None)):
+    assert complement.atomic_window == TDSEAtomicWindow(8e-15, 1e-15, "none")
+    for window, resolved in (
+        ("auto", TDSEAtomicWindow(continuation="escaped_electrons")),
+        (None, None),
+    ):
         changed = dataclasses.replace(complement, atomic_window=window)
         assert changed.atomic_window == resolved
     # No third order is asked for, so the velocity gauge is admitted as it is for

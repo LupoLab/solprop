@@ -377,6 +377,9 @@ class StageSource:
             self._prefactor(bundle),
             edge=tdse_source.atomic_edge_source(result, problem, bundle, fields=fields),
             fields=fields,
+            continuation=tdse_source.atomic_continuation_source(
+                fields, result, problem, bundle
+            ),
         )
         self._tdse_last_purpose, self._tdse_last_z = purpose, bundle.z1
         self._tdse_last_projection = projection
