@@ -325,10 +325,14 @@ def test_tables_do_not_depend_on_the_thread_count(monkeypatch):
             gate.wait()
         return solve(*args, **kwargs)
 
-    monkeypatch.setenv("SOLPROP_THREADS", "1")
+    def budget(threads):
+        # Set here, not read from the machine, which may allow one CPU only.
+        fixed = _process.ThreadBudget(threads, "test")
+        monkeypatch.setattr(_process, "thread_budget", lambda: fixed)
+
+    budget(1)
     reference = _tables(medium, _ALONG_X, _WIDE_SPACE, _WIDE)
-    monkeypatch.setenv("SOLPROP_THREADS", "4")
-    monkeypatch.setenv("SOLPROP_OVERSUBSCRIBE", "1")
+    budget(4)
     monkeypatch.setattr(crystal, "_solve_tile", traced)
     threaded = _tables(medium, _ALONG_X, _WIDE_SPACE, _WIDE)
     assert len(solvers) == 2
