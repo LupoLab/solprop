@@ -247,6 +247,11 @@ measured while it existed.
   0.09 s per 40 source evaluations
   ([measurements](benchmarks.md#multimode-cpu-step-costs)).
 - **General modal: plans for the active tail rows only.** 2–5 %.
+- **Crystal route: per-thread node blocks sized to the L2 cache, stage tiles over the live
+  bins, dead frequency planes skipped.** 0.648 at one thread and 0.688 at eight on an AMD
+  EPYC 7513 ([measurements](benchmarks.md#the-crystal-routes-live-planes-tiles-and-node-blocks-sep-8)).
+  Pack and crop tasks are sized by the elements they touch: one node a task made a plane
+  wave 3.3 times slower.
 - **Raman provider selection with NEON FFTW.** Serial and long rows use Kokkos-FFT;
   short parallel power-of-two rows (≤ 16384 samples) keep vDSP. A non-NEON local
   FFTW retains the previous short-serial FFTW rule. Every contiguous FFTW fallback,

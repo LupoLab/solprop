@@ -151,7 +151,13 @@ the host); `inverse_mu0` (m/H, `1 / mu0` as solprop's `EPS0 * C**2`); and `imped
 (ohm, `Z0 = 1 / (EPS0 * C)`). Each is checked finite, the two constants positive, and
 a problem on another route refuses each that is set, by name. The route's statistic
 `mask_shares` has id 45 in the native plan's enumeration (width four: below, above and
-off the mask over on, and on over the total), which makes 46 ids.
+off the mask over on, and on over the total), which makes 46 ids. Two more are an
+execution choice: `host_block` and `host_buffers`, the host's per-thread node blocks
+as solprop_native's lowering decides them once (`crystal_host_blocks`, from the
+extents, the process's kernel width and the core's L2), both 0 for the chunked pass;
+a CPU build's pass takes them as given and a device build reads neither. Half given,
+or a block over the nodes, more buffers than blocks, or blocks over the node chunk,
+are refused by name.
 
 **The crystal route's march and start on native.** Three fields of the native problem
 and start are held to the route:

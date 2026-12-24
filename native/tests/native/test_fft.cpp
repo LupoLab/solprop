@@ -20,6 +20,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <limits>
 #include <memory>
@@ -453,4 +454,138 @@ TEST(RamanFftProvider, PreservesRawNormalizationInputAndPartialRows) {
     }
   }
 }
+} // namespace
+
+namespace {
+#if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
+// A real-row plan against Kokkos-FFT's own over the same rows, forward and inverse. On
+// a build with `split_real_rows_enabled` even rows take the half-length transform (the
+// four-step split up to `split_real_rows_max` rows, one pass beyond), odd rows the
+// vendor's; elsewhere every plan is the vendor's. The inverse's spectrum is not
+// Hermitian at its zero and Nyquist bins, whose imaginary parts both inverses drop.
+// The half-length and four-step plans leave their input as it was, and so does every
+// forward plan; the vendor's inverse may consume its spectrum.
+// `path` is the plan both directions must take on a build with
+// `split_real_rows_enabled`.
+enum class RowPath { vendor, four_step, half_length };
+void check_real_rows(const std::size_t rows, const std::size_t length,
+                     const RowPath path) {
+  const std::size_t bins = length / 2 + 1;
+  const RealRows real("fft_real_rows.real", rows, length);
+  const RealRows restored("fft_real_rows.restored", rows, length);
+  const RealRows vendor_restored("fft_real_rows.vendor_restored", rows, length);
+  const ComplexRows spectrum("fft_real_rows.spectrum", rows, bins);
+  const ComplexRows vendor_spectrum("fft_real_rows.vendor_spectrum", rows, bins);
+  const ComplexRows given("fft_real_rows.given", rows, bins);
+  const ComplexRows consumed("fft_real_rows.consumed", rows, bins);
+  const auto real_host = Kokkos::create_mirror(real);
+  const auto given_host = Kokkos::create_mirror(given);
+  std::uint64_t state = 0x9E3779B97F4A7C15ULL ^ (rows * 131 + length);
+  const auto uniform = [&state] {
+    state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+    return static_cast<double>(state >> 11) * 0x1p-53 - 0.5;
+  };
+  for (std::size_t row = 0; row < rows; ++row) {
+    for (std::size_t sample = 0; sample < length; ++sample)
+      real_host(row, sample) = uniform();
+    for (std::size_t bin = 0; bin < bins; ++bin)
+      given_host(row, bin) = Complex(uniform(), uniform());
+  }
+  const native::ExecutionSpace execution;
+  native::RealRowPlan<native::ExecutionSpace, RealRows, ComplexRows> forward(
+      execution, real, spectrum, KokkosFFT::Direction::forward, -1);
+  native::RealRowPlan<native::ExecutionSpace, ComplexRows, RealRows> inverse(
+      execution, given, restored, KokkosFFT::Direction::backward, -1);
+  // Premise: the plan under test is the one the case names, not a fallback.
+  const auto taken = [](const std::size_t split) {
+    return split == 0   ? RowPath::vendor
+           : split == 1 ? RowPath::half_length
+                        : RowPath::four_step;
+  };
+  const RowPath expected = native::split_real_rows_enabled ? path : RowPath::vendor;
+  ASSERT_EQ(taken(forward.split()), expected);
+  ASSERT_EQ(taken(inverse.split()), expected);
+  KokkosFFT::Plan vendor_forward(execution, real, vendor_spectrum,
+                                 KokkosFFT::Direction::forward, -1);
+  KokkosFFT::Plan vendor_inverse(execution, consumed, vendor_restored,
+                                 KokkosFFT::Direction::backward, -1);
+  Kokkos::deep_copy(real, real_host);
+  Kokkos::deep_copy(given, given_host);
+  // cuFFT's inverse consumes its input: it gets a copy.
+  Kokkos::deep_copy(consumed, given);
+  forward.execute(real, spectrum, KokkosFFT::Normalization::none);
+  inverse.execute(given, restored, KokkosFFT::Normalization::none);
+  KokkosFFT::execute(vendor_forward, real, vendor_spectrum,
+                     KokkosFFT::Normalization::none);
+  KokkosFFT::execute(vendor_inverse, consumed, vendor_restored,
+                     KokkosFFT::Normalization::none);
+  const auto host = [](const auto& view) {
+    return Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace{}, view);
+  };
+  const auto ours = host(spectrum);
+  const auto theirs = host(vendor_spectrum);
+  const auto ours_restored = host(restored);
+  const auto theirs_restored = host(vendor_restored);
+  const auto real_after = host(real);
+  const auto given_after = host(given);
+  double spectrum_peak = 0.0;
+  double restored_peak = 0.0;
+  for (std::size_t row = 0; row < rows; ++row) {
+    for (std::size_t bin = 0; bin < bins; ++bin)
+      spectrum_peak = std::max(spectrum_peak, Kokkos::abs(theirs(row, bin)));
+    for (std::size_t sample = 0; sample < length; ++sample)
+      restored_peak = std::max(restored_peak, std::abs(theirs_restored(row, sample)));
+  }
+  // The same DFT in two associations: each within the native FFT envelope of its row's
+  // peak, so their difference within it of the batch's.
+  const auto n = static_cast<int>(length);
+  double spectrum_error = 0.0;
+  double restored_error = 0.0;
+  for (std::size_t row = 0; row < rows; ++row) {
+    for (std::size_t bin = 0; bin < bins; ++bin) {
+      spectrum_error =
+          std::max(spectrum_error, Kokkos::abs(ours(row, bin) - theirs(row, bin)));
+      if (expected != RowPath::vendor) {
+        ASSERT_EQ(given_after(row, bin), given_host(row, bin));
+      }
+    }
+    for (std::size_t sample = 0; sample < length; ++sample) {
+      restored_error = std::max(restored_error, std::abs(ours_restored(row, sample) -
+                                                         theirs_restored(row, sample)));
+      ASSERT_EQ(real_after(row, sample), real_host(row, sample));
+    }
+  }
+  ASSERT_GT(spectrum_peak, 0.0);
+  ASSERT_GT(restored_peak, 0.0);
+  EXPECT_LE(spectrum_error, fft_bound(n, spectrum_peak));
+  EXPECT_LE(restored_error, fft_bound(n, restored_peak));
+}
+
+TEST(FftProvider, RealRowPlansAgreeWithTheVendorsAtEveryBatch) {
+  // Small batches (the four-step split); larger ones of at least
+  // `split_real_rows_min_samples` samples (one half-length pass), with odd row counts
+  // and lengths that are and are not powers of two, m odd among them; larger ones under
+  // that size, and odd lengths (the vendor's plan).
+  struct Case {
+    std::size_t rows, length;
+    RowPath path;
+  };
+  constexpr std::array cases{
+      Case{3, 4800, RowPath::four_step},      Case{64, 4096, RowPath::four_step},
+      Case{65, 4800, RowPath::half_length},   Case{1025, 128, RowPath::half_length},
+      Case{97, 4096, RowPath::half_length},   Case{768, 8192, RowPath::half_length},
+      Case{1023, 2400, RowPath::half_length}, Case{1001, 250, RowPath::half_length},
+      Case{768, 128, RowPath::vendor},        Case{129, 2, RowPath::vendor},
+      Case{65, 4801, RowPath::vendor},        Case{3, 15, RowPath::vendor}};
+  for (const auto& [rows, length, path] : cases) {
+    SCOPED_TRACE(rows);
+    SCOPED_TRACE(length);
+    check_real_rows(rows, length, path);
+  }
+}
+#else
+TEST(FftProvider, RealRowPlansAgreeWithTheVendorsAtEveryBatch) {
+  GTEST_SKIP() << "real-row plans exist on device builds only";
+}
+#endif
 } // namespace
