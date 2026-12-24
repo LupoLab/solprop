@@ -36,6 +36,7 @@ Proposals that are active, in draft, accepted, in progress or deferred.
 | [54](sep-0054-shared-hacc-plan.md) | Sharing one haCC response plan between propagations | Deferred | Feature |
 | [56](sep-0056-argon-tdcis-target.md) | Argon TDCIS target for the TDSE response | Accepted | Feature |
 | [62](sep-0062-faces-plates-handover.md) | Faces, linear plates and hand-over between stages | Draft | Feature |
+| [63](sep-0063-multimode-tdse.md) | The TDSE response over several HE₁ₘ modes of one capillary | Draft | Feature |
 
 ## Archived
 
@@ -109,5 +110,6 @@ sep-0032-raman-maxwell-bloch
 sep-0054-shared-hacc-plan
 sep-0056-argon-tdcis-target
 sep-0062-faces-plates-handover
+sep-0063-multimode-tdse
 template
 ```
