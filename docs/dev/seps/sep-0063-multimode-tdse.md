@@ -665,29 +665,29 @@ Each phase is runnable alone, on `main` as it then is and without SEP 64.
 
 ### 12. Open questions
 
-These are questions for the maintainers; the Q1 to Q8 of section 7.3 are checks.
+These were questions for the maintainers; the Q1 to Q8 of section 7.3 are checks.
+John Travers settled Q1 to Q5 on 2026-12-24, each as recommended, and accepted the
+criteria of section 7.3 as written.
 
-- **Q1. Base branch.** `main`, or stacked on #1029 (which is stacked on #986)?
-  *Recommended:* stack on #1029 if the maintainer intends both to merge before the
-  release that carries this. Otherwise Phase 1 on `main` and Phase 2 when #1029 has
-  merged.
-- **Q2. What gates Final, and on which planes.** *Recommended:* Final after Q1 on
-  planes of a rate-model parent, which anyone can regenerate from the commit; the
-  list of section 11 goes to #246, with Q1 on real-atom planes first. The route is
-  then released at research status with one node ladder on rate-model fields, and
-  says so. The alternatives are Q1 on planes of a real-atom four-mode run (a
-  production run before Final) or no qualification before Final.
-- **Q3. Warning or refusal for a default rule at several modes?** *Recommended:* the
+- **Q1. Base branch.** *Settled:* the branch is stacked on #1029 (which is stacked on
+  #986), so that the identities of TDSE runs change once, in one release. If #986 is
+  still waiting for its last phase when Phase 1 here is ready, #1029 is to reach
+  `main` by a delivery exception and this branch follows it.
+- **Q2. What gates Final, and on which planes.** *Settled:* Final after Q1 on planes
+  of a rate-model parent, which anyone can regenerate from the commit; the list of
+  section 11 goes to #246, with Q1 on real-atom planes first. The route is then
+  released at research status with one node ladder on rate-model fields, and says so.
+- **Q3. Warning or refusal for a default rule at several modes?** *Settled:* the
   warning.
-- **Q4. Which policies at several modes.** As drafted: the native remainder for every
-  model; argon's two others when T8(b) exists; the single-active-electron model's two
-  others refused. *Recommended:* as drafted. The alternative adds a manufactured
-  third-order shadow test at two modes for a policy nobody has asked for.
-- **Q5. One fill by identity.** Two separately built, equal gradient paths are
-  refused. *Recommended:* yes; the alternative compares sampled values along the
-  whole guide to some tolerance.
-- **Q6. A rule in the area coordinate.** *Recommended:* an issue, opened when this
-  SEP is accepted, with the numbers of section 10 and a trial on Q1's stored planes.
+- **Q4. Which policies at several modes.** *Settled:* as drafted: the native
+  remainder for every model; argon's two others when T8(b) exists; the
+  single-active-electron model's two others refused.
+- **Q5. One fill by identity.** *Settled:* yes. Two separately built, equal gradient
+  paths are refused. The rule can be relaxed later to a comparison of values without
+  changing any run it admits today.
+- **Q6. A rule in the area coordinate.** *Recommended, not yet decided:* an issue,
+  opened when this SEP is accepted, with the numbers of section 10 and a trial on
+  Q1's stored planes.
 
 ### 13. References
 
@@ -719,6 +719,10 @@ These are questions for the maintainers; the Q1 to Q8 of section 7.3 are checks.
   [#1068](https://github.com/LupoLab/solprop/issues/1068). The review below is
   unchanged: its NN and MM are the placeholders the two drafts carried, for SEP 63
   (several modes) and SEP 64 (an external atom).
+- 2026-12-24: John Travers settled questions Q1 to Q5 of section 12, each as
+  recommended, and accepted the criteria of section 7.3. Section 12 was rewritten to
+  record the answers; nothing else of Part I changed. His review of Part I is
+  pending.
 
 ### AI review — 2026-12-22
 
