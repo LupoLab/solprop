@@ -325,11 +325,15 @@ def test_tables_do_not_depend_on_the_thread_count(monkeypatch):
     monkeypatch.setattr(_process, "PARALLEL_BYTES", 0)
     solve, solvers = crystal._solve_tile, set()
     # The first tile of each thread's run waits for another thread's.
-    gate = threading.Barrier(2, timeout=30)
+    gate, claim = threading.Barrier(2, timeout=30), threading.Lock()
 
     def traced(*args, **kwargs):
-        if threading.get_ident() not in solvers and len(solvers) < 2:
-            solvers.add(threading.get_ident())
+        # The lock lets two threads claim a place, never three; none waits holding it.
+        with claim:
+            first = threading.get_ident() not in solvers and len(solvers) < 2
+            if first:
+                solvers.add(threading.get_ident())
+        if first:
             gate.wait()
         return solve(*args, **kwargs)
 
