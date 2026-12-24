@@ -26,6 +26,7 @@ import subprocess
 import sys
 import textwrap
 import tracemalloc
+import types
 import warnings
 import weakref
 from concurrent.futures import ThreadPoolExecutor
@@ -2891,6 +2892,29 @@ def test_the_node_rows_follow_the_settings_node_budget(backend, nodes):
     count = "1 node" if nodes == 1 else f"{nodes} nodes"
     named = [name for name, _ in memory.run if name.startswith("node")]
     assert named and all(name.endswith(f"({count})") for name in named), named
+
+
+@pytest.mark.parametrize("build", ["absent", "without the function", "stale"])
+def test_the_node_buffers_count_the_chunk_without_native_s_decision(monkeypatch, build):
+    # Where native cannot say how many nodes its pass holds buffers for, the check
+    # counts the whole chunk, the most it can hold: the package absent, a package
+    # older than the function, and one whose extension lacks what the function calls.
+    package = types.ModuleType("solprop_native")
+    device = types.ModuleType("solprop_native._device")
+    if build == "stale":
+
+        def crystal_host_nodes(*_extents: int) -> int:
+            msg = "module 'solprop_native._core' has no attribute"
+            raise AttributeError(msg)
+
+        vars(device)["crystal_host_nodes"] = crystal_host_nodes
+    absent = build == "absent"
+    monkeypatch.setitem(sys.modules, "solprop_native", None if absent else package)
+    monkeypatch.setitem(
+        sys.modules, "solprop_native._device", None if absent else device
+    )
+    held = memory_route._native_host_nodes(64, GRID, 48)  # pyright: ignore[reportPrivateUsage]
+    assert held == 48
 
 
 def _line_builder(point: ScanPoint) -> Simulation:

@@ -57,6 +57,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace solprop_native {
 
@@ -95,6 +96,104 @@ inline constexpr std::size_t crystal_component_alignment_bytes =
  * values, and `absorber.in_stage` beside either in-stage absorber.
  */
 void require_crystal_source(const Problem& problem);
+
+/** A run of coarse bins `[first, first + count)`: the frequency planes the node pass
+    and the absorbers transform (`CrystalSource::live_bins`). */
+struct CrystalBins {
+  std::size_t first{}, count{};
+};
+
+/**
+ * The live bins of a sample mask `admitted`, `(n_modes, n_omega)` bytes row-major: the
+ * smallest run holding every bin that some column admits. A bin no column admits is a
+ * dead plane: the stage's input is exactly zero there (the field map is zero off the
+ * mask, and so is the state) and the finish reads nothing there, so no transform need
+ * touch it. Dead bins between live ones are kept inside the run: transforming them
+ * costs no more than today's full pass, and one run keeps one plan per direction and
+ * contiguous traversals. Every bin (`{0, n_omega}`) when `admitted` is empty or admits
+ * nothing.
+ */
+CrystalBins crystal_live_bins(const std::vector<unsigned char>& admitted,
+                              std::size_t n_omega);
+
+/** How the host runs the node pass, the in-stage absorbers' term and the mask's sums
+    (`CrystalSource`). The default, `automatic` with nothing forced, takes the node
+    blocks the lowering gave the problem (`Problem::Crystal::host_block`,
+    `host_buffers`; the chunked pass where they are 0) and decides nothing. The rest
+    is for tests, and decides by the rule (`crystal_node_blocks`): `chunked` and
+    `fused` force the pass, `block` the nodes a block (0: the rule's), `l2_bytes` the
+    cache the rule fits a block to (0: `core_l2_bytes`), and `threads` the blocks'
+    width (0: the process's kernel width). A device build always runs the chunked
+    pass and reads none of it. */
+struct CrystalHostPass {
+  enum class Mode : std::uint8_t { automatic, chunked, fused };
+  Mode mode{Mode::automatic};
+  std::size_t block{}, l2_bytes{};
+  int threads{};
+};
+
+/** The process's host pass for every `CrystalSource` a workspace builds from here on,
+    a test hook (solprop_native's private `_testing.set_crystal_host_pass`): the
+    default, `{}`, is the rule's. */
+void set_crystal_host_pass(const CrystalHostPass& pass);
+[[nodiscard]] CrystalHostPass crystal_host_pass();
+
+/** The host's node blocks: whether the pass runs in them (`fused`), the nodes a block
+    (`block`) and the blocks held at once, one per thread at most (`buffers`); all
+    zero for the chunked pass. */
+struct CrystalNodeBlocks {
+  bool fused{};
+  std::size_t block{}, buffers{};
+};
+
+/** One node of a block's buffers, bytes: the three components' fine one-sided spectra
+    (`n_to / 2 + 1` complex values each) and fine time rows (`n_to` reals each). The
+    chunked pass's node buffers hold as much a node. */
+[[nodiscard]] constexpr std::size_t
+crystal_node_bytes(const std::size_t n_to) noexcept {
+  return crystal_components *
+         ((n_to / 2 + 1) * sizeof(Complex) + n_to * sizeof(double));
+}
+
+/**
+ * The host's block rule. A block of `B` nodes takes them through the pack, the inverse
+ * transform, the contraction, the forward transform and the crop on one thread's own
+ * rows, so its rows, `B crystal_node_bytes(n_to)`, should stay in that core's level-2
+ * cache while it does. In order:
+ *
+ * - `B` is the most nodes whose rows fill half of `l2_bytes` (the other half for the
+ *   scratch's lines and the transforms' twiddles), at least 4 (fewer leave each
+ *   transform a batch too short to pay for its call), and at most `ceil(nodes /
+ *   threads)`;
+ * - where that leaves fewer blocks than threads, `B = floor(nodes / threads)`, so that
+ *   every thread has a block;
+ * - where `threads * B` exceeds the chunk, `B = floor(chunk / threads)`: the node
+ *   chunk, planned or given, bounds the nodes the pass holds at once;
+ * - `B` is at least 1, and `buffers = min(threads, ceil(nodes / B))`.
+ *
+ * The pass is `fused` where there are at least as many blocks as threads and
+ * `buffers * B <= chunk`. Otherwise it takes the chunked pass, at the chunk: with
+ * fewer nodes than threads (a plane wave's one node), where blocks would idle the
+ * threads the chunked pass's threaded transforms use, and with a chunk smaller than
+ * the threads. One block a thread is enough: a larger multiple would shrink `B` below
+ * the cache's on moderate node counts, and the dynamic schedule balances the blocks
+ * past one a thread. `block` and `buffers` are the rule's in either case.
+ */
+[[nodiscard]] CrystalNodeBlocks crystal_node_blocks(std::size_t nodes, std::size_t n_to,
+                                                    std::size_t chunk, int threads,
+                                                    std::size_t l2_bytes);
+
+/** The host's node blocks for a problem of `nodes` nodes, `n_to` fine samples and a
+    node chunk `chunk`, as solprop_native's lowering decides them once
+    (`Problem::Crystal::host_block`, `host_buffers`) and the driver's memory check
+    counts them: `crystal_node_blocks` at the process's kernel width
+    (`thread_policy().kernels`, the widest a kernel instance takes) and
+    `core_l2_bytes`. Neither reads a workspace's CPU execution record, so a record
+    given to a backend, refined in its stage 2 or refreshed between the check and the
+    build moves only the pass's speed, never what it holds. All zero, the chunked
+    pass, on a device build. */
+[[nodiscard]] CrystalNodeBlocks crystal_host_blocks(std::size_t nodes, std::size_t n_to,
+                                                    std::size_t chunk);
 
 /** The three-component scratch: component `k`'s volume `(n_omega, n_y, n_x)`, x
     fastest, starts at `k * stride`. */
@@ -255,20 +354,21 @@ template <bool Cubic> struct CrystalContraction {
 /**
  * The in-stage absorber term's pack (`CrystalSource::evaluate_absorber`): a chunk's
  * node spectra from the two branch volumes onto the fine grid, row `j * count + node`
- * taking branch j, each coarse bin times `scale` (`1 / n_to`, the inverse transform's
- * missing normalisation: the term has no pad scale), every fine bin past the coarse
- * ones zeroed. The crop is the leading fine bins (`require_crystal_source`), so fine
- * bin `omega` is coarse bin `omega`.
+ * taking branch j, each live coarse bin (`lowest <= bin < lowest + bins`) times `scale`
+ * (`1 / n_to`, the inverse transform's missing normalisation: the term has no pad
+ * scale), every other fine bin zeroed (a dead plane's input is zero: the same value,
+ * not read). The crop is the leading fine bins (`require_crystal_source`), so fine bin
+ * `omega` is coarse bin `omega`.
  */
 struct CrystalAbsorberPack {
   Kokkos::View<Complex**, Layout, MemorySpace> spectrum;
   CrystalCells cells;
-  std::size_t first{}, count{}, n_omega{};
+  std::size_t first{}, count{}, lowest{}, bins{};
   double scale{};
 
   KOKKOS_INLINE_FUNCTION void operator()(const std::size_t row,
                                          const std::size_t bin) const {
-    spectrum(row, bin) = bin < n_omega
+    spectrum(row, bin) = bin >= lowest && bin - lowest < bins
                              ? scale * cells(row / count, bin, first + row % count)
                              : Complex{};
   }
@@ -288,18 +388,20 @@ struct CrystalAbsorberRate {
 };
 
 /** A chunk's timed term back into the branch volumes at its nodes, cropped to the
-    coarse bins with no scale. With a collar (`collared`) the node's own term,
-    `-0.5 * node_rate(node)` (`collar`, n_nodes) times the untransformed spectrum still
-    in the volume, is added (the node rate commutes with the temporal transforms). */
+    coarse bins `lowest + offset` (`offset` the launch's inner index) with no scale.
+    With a collar (`collared`) the node's own term, `-0.5 * node_rate(node)` (`collar`,
+    n_nodes) times the untransformed spectrum still in the volume, is added (the node
+    rate commutes with the temporal transforms). */
 struct CrystalAbsorberCrop {
   Kokkos::View<Complex**, Layout, MemorySpace> spectrum;
   CrystalCells cells;
   ConstRealView collar;
-  std::size_t first{}, count{};
+  std::size_t first{}, count{}, lowest{};
   bool collared{};
 
   KOKKOS_INLINE_FUNCTION void operator()(const std::size_t row,
-                                         const std::size_t omega) const {
+                                         const std::size_t offset) const {
+    const std::size_t omega = lowest + offset;
     const std::size_t node = first + row % count;
     Complex& cell = cells(row / count, omega, node);
     const Complex timed = spectrum(row, omega);
@@ -307,16 +409,17 @@ struct CrystalAbsorberCrop {
   }
 };
 
-/** The collar alone, with no temporal absorber: at row `branch * n_omega + omega` and
-    node, the branch volume's value times `-0.5 * node_rate(node)` (`factor`). */
+/** The collar alone, with no temporal absorber: at row `branch * bins + offset` and
+    node, the branch volume's value at bin `lowest + offset` times
+    `-0.5 * node_rate(node)` (`factor`). */
 struct CrystalCollar {
   CrystalCells cells;
   ConstRealView factor;
-  std::size_t n_omega{};
+  std::size_t lowest{}, bins{};
 
   KOKKOS_INLINE_FUNCTION void operator()(const std::size_t row,
                                          const std::size_t node) const {
-    Complex& cell = cells(row / n_omega, row % n_omega, node);
+    Complex& cell = cells(row / bins, lowest + row % bins, node);
     cell = factor(node) * cell;
   }
 };
@@ -500,6 +603,29 @@ crystal_mask_shares(const std::array<double, 4>& sums) {
  * real-to-complex transform and the copy back; last the forward transverse transform.
  * Its rows, plans, rate and factor are its own; the node collar does not act there.
  *
+ * The live bins (`live_bins`, from the problem's sample mask `crystal.admitted` at
+ * construction; `crystal_live_bins`) bound what the passes touch. `evaluate` and
+ * `evaluate_absorber` read their volumes only at the live bins, pack only those
+ * (zeroing every other fine bin each chunk, since the last chunk's forward transform
+ * wrote them), and write back and transform only those: a volume's dead planes are
+ * left as they were. That changes no value the route reads beyond the transforms'
+ * rounding budget: on a dead plane the input is exactly zero (the field map is zero
+ * off the mask, and the state is zero off it), the live planes' transforms are planned
+ * over fewer planes than the full pass's (so their rounding may differ within that
+ * budget), and the finish reads only admitted samples, which are all live. The readers
+ * that need more get it: `mask_sums` crops and forward-transforms every bin (its on/off
+ * sums cover the band, its fine sums every fine bin), and `apply_split` writes back and
+ * forward-transforms every bin unless the caller says no reader looks off the mask.
+ * With no dead bin the passes are today's, with today's plans.
+ *
+ * On a CPU build `evaluate`, the timed part of `evaluate_absorber` and `mask_sums` run
+ * in the host's node blocks (`CrystalHostPass`, `crystal_node_blocks`) where every
+ * thread's block fits in the node chunk: each thread takes a block of nodes through
+ * the pack, the inverse transform, the contraction (or the absorber's product, or the
+ * mask's fine sums after the forward transform), the forward transform and the crop
+ * on rows of its own, with one-thread plans, and the chunked pass's node rows are not
+ * allocated. The split step keeps its chunked rows. A device build runs chunks.
+ *
  * Every View and plan is allocated at construction and in `plan`; `evaluate`,
  * `evaluate_absorber` and `apply_split` allocate nothing.
  */
@@ -512,8 +638,9 @@ public:
   /** A sample mask on the device, one byte a (row, bin), row-major. */
   using ConstMaskView = Kokkos::View<const unsigned char*, Layout, MemorySpace>;
 
-  /** Check the problem, then allocate and upload every View; `plan` follows. */
-  explicit CrystalSource(const Problem& problem);
+  /** Check the problem, then allocate and upload every View; `plan` follows. `pass`
+      chooses the host's pass (`CrystalHostPass`); the default is the rule's. */
+  explicit CrystalSource(const Problem& problem, CrystalHostPass pass = {});
   ~CrystalSource();
   CrystalSource(const CrystalSource&) = delete;
   CrystalSource& operator=(const CrystalSource&) = delete;
@@ -542,8 +669,11 @@ public:
       stored columns times `1 / (n_x n_y)`, zero off M. Out: the stored columns after
       `exp(-0.5 * coarse(t) * dz)` at every node, no scale left to apply, not yet
       masked. The factor is formed from this call's `dz`; nothing is kept between calls.
-      Needs the split step. */
-  void apply_split(double dz);
+      With `off_mask` (the default) every bin is written back and transformed, as the
+      absorbed-energy account's off-mask energy reads them; without it only the live
+      bins are, and the dead planes keep their input (zero): for a caller that reads
+      the result on M alone. Needs the split step. */
+  void apply_split(double dz, bool off_mask = true);
 
   /** Whether the temporal absorber acts as a split step: `absorber.split_step`. */
   [[nodiscard]] bool split() const noexcept { return split_; }
@@ -586,6 +716,15 @@ public:
       `plan` and an active band that is one interval of bins, else refused by name. */
   [[nodiscard]] std::array<double, 4> mask_sums(const ConstMaskView& admitted,
                                                 const ConstRealView& column_weight);
+  /** The live bins `[first, first + count)` (`crystal_live_bins` of the problem's
+      `crystal.admitted`): every admitted sample lies in them. `evaluate` and
+      `evaluate_absorber` read the scratch and the absorber volumes only there, and a
+      finish (which reads admitted samples alone) need visit only these bins. A
+      caller that writes the volumes only there must leave their dead planes zero:
+      `apply_split` packs every coarse bin of the absorber volumes, and
+      `mask_sums` and the real-space synthesis read every plane. `{0, n_omega}` when no
+      plane is dead. */
+  [[nodiscard]] CrystalBins live_bins() const noexcept { return live_; }
   /** The scratch's addressing. */
   [[nodiscard]] CrystalCells cells() const noexcept {
     return {.values = scratch_, .stride = stride_, .plane = plane_};
@@ -601,10 +740,14 @@ public:
   [[nodiscard]] double inverse_area_count() const noexcept { return inverse_area_; }
   /** Whether the Kerr term is formed: `chi3` is not zero. */
   [[nodiscard]] bool cubic() const noexcept { return cubic_; }
-  /** The chunk's fine time rows, `(3 * node_chunk, n_to)`: row `k * count + node`. */
+  /** The host's node blocks (`CrystalNodeBlocks`): all zero for the chunked pass,
+      which a device build always runs. */
+  [[nodiscard]] CrystalNodeBlocks node_blocks() const noexcept { return blocks_info_; }
+  /** The chunk's fine time rows, `(3 * node_chunk, n_to)`: row `k * count + node`.
+      Empty when the host runs node blocks, whose rows are each thread's own. */
   [[nodiscard]] const RealView2& node_time() const noexcept { return time_; }
   /** The chunk's fine spectra, `(3 * node_chunk, n_to / 2 + 1)`, laid out as the time
-      rows. */
+      rows; empty under node blocks, as `node_time`. */
   [[nodiscard]] const ComplexView2& node_spectrum() const noexcept { return spectrum_; }
 
   /** Persistent allocations made at construction, by row: `crystal_scratch`,
@@ -628,16 +771,25 @@ public:
   void synthesise(const Kokkos::View<const Complex**, Layout, MemorySpace>& lab);
   /** Project the scratch into `out`. */
   void project(const ComplexView2& out);
+  /** The three components' transverse transform, in place, unnormalised. Backward over
+      the live bins only: every dead plane must be zero on entry (any synthesis through
+      the field map, or masked by M, leaves it so), and stays zero, as it would
+      transformed. Forward over every bin, for a reader of the whole volume. */
   void transverse(KokkosFFT::Direction direction);
   /** The source's transverse transform on `volume`, a component volume of the
       scratch's shape and alignment `(n_omega, n_y, n_x)` outside the scratch, in place,
-      unnormalised; none on one node. Its instance is fenced before the return. */
+      unnormalised, over the bins `transverse(direction)` takes (dead planes zero on
+      entry for the backward one); none on one node. Its instance is fenced before the
+      return. */
   void transverse(const ComplexView3& volume, KokkosFFT::Direction direction);
+  /** The chunk's fine spectra from the live bins (every other fine bin zeroed). These
+      five are the chunked pass's stages, refused under node blocks. */
   void pack(std::size_t first, std::size_t count);
   void to_time(std::size_t count);
   void contract(std::size_t count);
   void to_frequency(std::size_t count);
-  void crop(std::size_t first, std::size_t count);
+  /** The chunk's spectra back into the scratch at the bins `bins`. */
+  void crop(std::size_t first, std::size_t count, CrystalBins bins);
 
 private:
 #if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
@@ -653,7 +805,22 @@ private:
 #endif
 
   std::size_t n_omega_{}, n_t_{}, n_to_{}, n_x_{}, n_y_{}, nodes_{}, chunk_{};
+  // The host's node blocks, and on a host build their buffers and plans (crystal.cpp).
+  CrystalNodeBlocks blocks_info_{};
+#if !defined(KOKKOS_ENABLE_CUDA) && !defined(KOKKOS_ENABLE_HIP)
+  struct HostBlocks;
+  std::unique_ptr<HostBlocks> blocks_;
+  void choose_blocks(const CrystalHostPass& pass, const Problem::Crystal& lowered);
+  void plan_blocks();
+  // The node pass, the absorbers' timed term or the mask's sums over the blocks.
+  enum class BlockWork : std::uint8_t { evaluate, absorber, mask };
+  void run_blocks(BlockWork work, bool collared, const ConstRealView& column_weight,
+                  double* below, double* above);
+#endif
   std::size_t plane_{}, stride_{};
+  // The live bins, and whether they are every bin (no plane dead).
+  CrystalBins live_{};
+  bool every_bin_live_{true};
   // The active band's lowest and highest bins (coarse, which on a field grid are the
   // fine bins they are packed into), read from `grid.active_mask` at construction for
   // the mask's sums; `band_` is false when that mask is not one non-empty interval of
@@ -677,18 +844,27 @@ private:
       absorber_tail_transforms_;
   ComplexView scratch_, transform_work_;
   std::array<ComplexView3, crystal_components> components_;
+  // The components' live planes `(live_.count, n_y, n_x)`, views into the scratch at
+  // the live bins' offset (the same modulo the alignment in each), which the live
+  // transverse pair is planned on.
+  std::array<ComplexView3, crystal_components> live_components_;
   RealView field_map_, time_window_;
   IndexView crop_, gaps_;
   ComplexView2 spectrum_, tail_spectrum_;
   RealView2 time_, tail_time_;
   std::unique_ptr<InversePlan> inverse_, tail_inverse_;
   std::unique_ptr<ForwardPlan> forward_, tail_forward_;
-  std::unique_ptr<TransversePlan> transverse_forward_, transverse_inverse_;
+  // The transverse pair over the live planes, and, only when a plane is dead, the
+  // forward transform over every plane for the readers of the whole volume
+  // (`mask_sums`, the split's off-mask energy, `transverse(forward)`); with no dead
+  // plane the pair is over every plane and serves them too.
+  std::unique_ptr<TransversePlan> transverse_forward_, transverse_inverse_,
+      transverse_forward_all_;
   // The absorber volumes, their transverse views, the field factors `-0.5 * rate` of
   // the temporal absorber (n_to) and the collar (n_nodes), and the temporal pair's rows
   // and plans: the node buffers' first `2 * chunk` and `2 * tail` rows.
   ComplexView absorber_;
-  std::array<ComplexView3, crystal_branches> absorber_volumes_;
+  std::array<ComplexView3, crystal_branches> absorber_volumes_, live_absorber_volumes_;
   RealView temporal_factor_, collar_factor_;
   ComplexView2 absorber_spectrum_, absorber_tail_spectrum_;
   RealView2 absorber_time_, absorber_tail_time_;
@@ -705,6 +881,14 @@ private:
   RealView2 split_time_, split_tail_time_;
   std::unique_ptr<InversePlan> split_inverse_, split_tail_inverse_;
   std::unique_ptr<ForwardPlan> split_forward_, split_tail_forward_;
+  // `plan`'s parts: the chunked pass's temporal pairs, and every other plan.
+  void plan_chunks();
+  void plan_shared();
+  void mask_chunks(const ConstRealView& column_weight, double& below, double& above);
+  // Refuse a chunked stage under node blocks.
+  void require_chunks() const;
+  // The node blocks' bytes, none without them.
+  [[nodiscard]] std::size_t block_bytes() const noexcept;
   // The absorber term's temporal plans over `rows` leading rows of the node buffers.
   void plan_absorber_rows(std::size_t rows, ExecutionSpace& space,
                           ComplexView2& spectrum, RealView2& time,
@@ -715,9 +899,13 @@ private:
   void plan_split_rows(ExecutionSpace& space, const ComplexView2& spectrum,
                        const RealView2& time, std::unique_ptr<InversePlan>& inverse,
                        std::unique_ptr<ForwardPlan>& forward);
-  void absorber_transverse(KokkosFFT::Direction direction);
+  // A volume's transverse transform over the live planes (`volume` its live view), or,
+  // `all`, over every plane (`volume` the whole), on the plans above.
+  void transverse_planes(const ComplexView3& volume, KokkosFFT::Direction direction,
+                         bool all);
+  void absorber_transverse(KokkosFFT::Direction direction, bool all = false);
   void absorber_chunk(std::size_t first, std::size_t count, bool collared);
-  void split_chunk(std::size_t first, std::size_t count);
+  void split_chunk(std::size_t first, std::size_t count, CrystalBins bins);
 };
 
 } // namespace solprop_native

@@ -85,7 +85,8 @@ void cartesian_for(const char* label, const ExecutionSpace& execution,
 
 #if !defined(KOKKOS_ENABLE_CUDA) && !defined(KOKKOS_ENABLE_HIP)
 // One host tile of a crossing: its rows `[first_row, last_row)` and bins
-// `[first_bin, last_bin)`, at most `crossing_tile_columns` by `crossing_tile_bins`.
+// `[first_bin, last_bin)`, at most its traversal's tile (`crossing_tile_columns` by
+// `crossing_tile_bins` unless the traversal names its own).
 struct CrossingTile {
   std::size_t first_row, last_row, first_bin, last_bin;
 
@@ -110,30 +111,59 @@ struct CrossingTile {
   }
 };
 
+// Tile `index` of a crossing of `rows` by `width` in tiles of `tile_rows` by
+// `tile_bins`, `bin_tiles` of them along the bins: consecutive indices walk a row of
+// tiles along the bins, so that a thread's static share of the tiles covers whole rows.
+[[nodiscard]] inline CrossingTile
+crossing_tile(const std::size_t index, const std::size_t rows, const std::size_t width,
+              const std::size_t tile_rows, const std::size_t tile_bins,
+              const std::size_t bin_tiles) noexcept {
+  const std::size_t first_row = (index / bin_tiles) * tile_rows;
+  const std::size_t first_bin = (index % bin_tiles) * tile_bins;
+  return {.first_row = first_row,
+          .last_row = rows - first_row < tile_rows ? rows : first_row + tile_rows,
+          .first_bin = first_bin,
+          .last_bin = width - first_bin < tile_bins ? width : first_bin + tile_bins};
+}
+
 // The host tiles of a crossing, one task each: `crossing_for`'s traversal, for a
-// kernel that forms a whole tile's transcendentals in one pass first.
-template <bool Streaming = false, class Function>
+// kernel that forms a whole tile's transcendentals in one pass first. The tile is
+// `TileRows` by `TileBins`, `crossing_for`'s unless a kernel names its own.
+template <bool Streaming = false, std::size_t TileRows = crossing_tile_columns,
+          std::size_t TileBins = crossing_tile_bins, class Function>
 void crossing_tiles(const char* label, const ExecutionSpace& execution,
                     const std::size_t rows, const std::size_t width,
                     const Function& visit) {
-  constexpr std::size_t tile_rows = crossing_tile_columns;
-  constexpr std::size_t tile_bins = crossing_tile_bins;
-  const std::size_t row_tiles = (rows + tile_rows - 1) / tile_rows;
-  const std::size_t bin_tiles = (width + tile_bins - 1) / tile_bins;
+  const std::size_t row_tiles = (rows + TileRows - 1) / TileRows;
+  const std::size_t bin_tiles = (width + TileBins - 1) / TileBins;
   launch::parallel_for(
       label, Kokkos::RangePolicy<ExecutionSpace>(execution, 0, row_tiles * bin_tiles),
       KOKKOS_LAMBDA(const std::size_t index) {
-        const std::size_t first_row = (index / bin_tiles) * tile_rows;
-        const std::size_t first_bin = (index % bin_tiles) * tile_bins;
-        visit(CrossingTile{
-            .first_row = first_row,
-            .last_row = rows - first_row < tile_rows ? rows : first_row + tile_rows,
-            .first_bin = first_bin,
-            .last_bin = width - first_bin < tile_bins ? width : first_bin + tile_bins});
+        visit(crossing_tile(index, rows, width, TileRows, TileBins, bin_tiles));
         // Each thread orders its own streaming stores before the region ends.
         if constexpr (Streaming)
           stream_fence();
       });
+}
+
+// The same tiles with a sum: `visit` returns each tile's share, and the shares are
+// added in whatever order the reduction takes (solprop SEP 25: a reduction's order
+// is free within its rounding bound).
+template <std::size_t TileRows, std::size_t TileBins, class Function>
+[[nodiscard]] double crossing_tiles_sum(const char* label,
+                                        const ExecutionSpace& execution,
+                                        const std::size_t rows, const std::size_t width,
+                                        const Function& visit) {
+  const std::size_t row_tiles = (rows + TileRows - 1) / TileRows;
+  const std::size_t bin_tiles = (width + TileBins - 1) / TileBins;
+  double total = 0.0;
+  launch::parallel_reduce(
+      label, Kokkos::RangePolicy<ExecutionSpace>(execution, 0, row_tiles * bin_tiles),
+      KOKKOS_LAMBDA(const std::size_t index, double& sum) {
+        sum += visit(crossing_tile(index, rows, width, TileRows, TileBins, bin_tiles));
+      },
+      total);
+  return total;
 }
 
 // A tile's propagators `exp(argument)`, as `propagator_exp` forms them, in one pass
