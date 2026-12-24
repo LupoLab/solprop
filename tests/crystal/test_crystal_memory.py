@@ -407,6 +407,22 @@ def test_native_s_bound_is_867_bytes_a_sample_and_the_node_rows_of_its_chunk(
     assert whole.bound == 867 * 8256 + 64 * 32_816 == 9_258_176
 
 
+@pytest.mark.parametrize(("blocks", "held"), [(1, "1 node"), (24, "24 nodes")])
+def test_the_node_blocks_hold_fewer_node_buffers_than_the_chunk(blocks, held):
+    # Per-thread node blocks: the buffers at the blocks' nodes, the monitor rows still
+    # at the chunk's 64, and no other row changed.
+    chunked = _memory(backend="native", integrator=RungeKutta(), node_chunk=64)
+    memory = _memory(
+        backend="native", integrator=RungeKutta(), node_chunk=64, block_nodes=blocks
+    )
+    assert memory.run[:4] == chunked.run[:4]
+    assert memory.run[4:] == (
+        (f"node buffers ({held})", blocks * 24624),
+        ("node monitor rows (64 nodes)", 64 * 8192),
+    )
+    assert chunked.bound - memory.bound == (64 - blocks) * 24624
+
+
 def test_the_native_low_storage_bound_is_515_bytes_a_sample_and_the_node_rows():
     # Native's low-storage march recomputing its flows: the state, its two registers
     # and D, 128 B; the scratch, 48 B; the field map, 48 B; the column mask, 2 B;
@@ -551,6 +567,19 @@ def test_a_device_build_s_host_bound_is_the_translated_rows_and_the_record():
         ({"node_chunk": True}, "node_chunk must be a positive integer"),
         ({"node_chunk": 2.0}, "node_chunk must be a positive integer"),
         ({"kind": "modal"}, "kind must be 'field' or 'envelope', got 'modal'"),
+        ({"block_nodes": 0}, "block_nodes must be a positive integer, got 0"),
+        (
+            {"node_chunk": 4, "block_nodes": 5},
+            r"block_nodes must be at most node_chunk \(4\), .*, got 5$",
+        ),
+        (
+            {"node_chunk": 4, "block_nodes": 2},
+            "block_nodes is native's host pass's: given for backend 'numpy_ref'$",
+        ),
+        (
+            {"backend": "native", "device": True, "node_chunk": 4, "block_nodes": 2},
+            "block_nodes is native's host pass's: .* 'native' on a device build$",
+        ),
         ({"output_planes": -1}, "output_planes must be a non-negative integer"),
         ({"output_planes": True}, "output_planes must be a non-negative integer"),
         ({"output_planes": 1.0}, "output_planes must be a non-negative integer"),

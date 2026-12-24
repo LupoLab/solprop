@@ -523,6 +523,9 @@ bins.
 
 ### Quadratic crystal optics (SEP 8)
 
+These times precede the route's optimisation
+([below](#the-crystal-routes-live-planes-tiles-and-node-blocks-sep-8)).
+
 The `sep8` set: the crystal route over ten fixed steps of 10 µm on a line of 256 nodes
 and a 64 × 64 Cartesian plane, under `RungeKutta()` (a pair) and
 `LowStorageRungeKutta()`, each in four variants (bare; the driver's defaults; with a
@@ -570,6 +573,81 @@ round medians, seconds:
   was inconclusive in both arms, so both ran on the built-in rules.
 
 The full record is in SEP 8's Part II.
+
+### The crystal route's live planes, tiles and node blocks (SEP 8)
+
+The compiled crystal route after its optimisation, against `main` at 1949f4122, whose
+execution the [section above](#quadratic-crystal-optics-sep-8) times. What changed is in
+[backends.md](backends.md): the pass skips frequency planes no column admits; on the host
+the stage runs in tiles over the live bins and the node pass in per-thread blocks sized
+to the L2 cache; on a device the stage runs in team-scratch tiles that also add up the
+step's sums; and on an NVIDIA GA10x device large batches of real rows are transformed at
+half length.
+
+Fifteen cases written for this work, not the `sep8` set the code could have been tuned
+to: ten fixed steps each on a plane wave, lines and Cartesian planes, with sizes that are
+mostly not powers of two, uniaxial and biaxial crystals, with and without Kerr, loss,
+absorbers and a ragged sample mask, under both marches. Ratios are the new time over the
+old, the median of the paired rounds; in brackets the conservative ratio of the
+[rules](#benchmark-rules). "Build" is the ratio of the backend's construction with an
+empty FFTW plan cache. The grid is nodes × frequency bins; "before" is in seconds.
+
+| Case | Grid | 1 thread, before | ratio | 8 threads, before | ratio | build | A40, before | ratio | build |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `small_pw_bbo_shg_rk` | 1 × 1025 | 0.0152 | 0.646 (0.650) | 0.019 | 0.770 (0.819) | 1.01 | 0.015 | 0.997 (1.000) | 1.00 |
+| `small_line_ls_energy` | 24 × 145 | 0.0175 | 0.901 (0.953) | 0.0314 | 0.758 (0.887) | 2.72 | 0.0112 | 1.010 (1.013) | 1.01 |
+| `medium_biaxial_dense_cart_rk` | 1710 × 193 | 5.74 | 0.603 (0.606) | 1.12 | 0.648 (0.667) | 2.50 | 0.269 | 0.743 (0.744) | 1.04 |
+| `medium_bbo_kerr_line_ls` | 360 × 513 | 1.14 | 0.685 (0.700) | 0.368 | 0.908 (1.161) | 1.28 | 0.0855 | 0.808 (0.809) | 1.03 |
+| `medium_opa_noncollinear_line_rk` | 600 × 1025 | 10.2 | 0.556 (0.558) | 2.09 | 0.728 (0.844) | 1.55 | 0.416 | 0.712 (0.713) | 1.06 |
+| `medium_instage_absorbers_cart_rk` | 3224 × 193 | 14.6 | 0.590 (0.596) | 2.98 | 0.633 (0.675) | 2.18 | 0.672 | 0.692 (0.692) | 1.05 |
+| `medium_split_loss_line_ls` | 500 × 257 | 0.826 | 0.777 (0.779) | 0.287 | 0.837 (0.921) | 1.04 | 0.0636 | 0.797 (0.799) | 1.08 |
+| `medium_narrowband_line_rk` | 200 × 1153 | 2.9 | 0.461 (0.466) | 0.715 | 0.614 (0.741) | 1.89 | 0.15 | 0.776 (0.777) | 0.87 |
+| `medium_wideband_line_rk` | 480 × 217 | 1.53 | 0.681 (0.712) | 0.353 | 0.741 (0.819) | 1.64 | 0.0893 | 0.861 (0.864) | 1.03 |
+| `medium_tilted_beams_cart_kerr_all_rk` | 2484 × 193 | 9.02 | 0.653 (0.654) | 1.94 | 0.717 (0.787) | 2.36 | 0.484 | 0.790 (0.792) | 1.05 |
+| `medium_partial_mask_line_rk` | 600 × 193 | 1.39 | 0.546 (0.565) | 0.337 | 0.625 (0.686) | 0.86 | 0.0874 | 0.762 (0.764) | 1.05 |
+| `medium_pw_long_window_rk` | 1 × 13825 | 0.183 | 0.633 (0.639) | 0.292 | 0.545 (0.637) | 0.99 | 0.0561 | 1.002 (1.004) | 1.00 |
+| `medium_fewnode_line_rk` | 5 × 3073 | 0.182 | 0.764 (0.785) | 0.125 | 0.494 (0.590) | 1.92 | 0.0317 | 0.969 (0.970) | 1.02 |
+| `large_cart_ls_energy` | 8064 × 1025 | 47.9 | 0.666 (0.669) | 9.28 | 0.701 (0.783) | 1.40 | 2.7 | 0.688 (0.690) | 1.12 |
+| `large_line_rk_default` | 1100 × 4097 | 82.6 | 0.667 (0.678) | 17 | 0.724 (0.797) | 1.04 | 2.97 | 0.805 (0.805) | 1.05 |
+| **Geometric mean** | | | **0.648 (0.659)** | | **0.688 (0.777)** | | | **0.820 (0.822)** | |
+| A/A, range of the cases | | | 0.996–1.008 | | 0.969–1.035 | | | 0.998–1.001 | |
+
+All three meet the 5 % rule. The fields agree to 3.6e-15 of the peak, against bounds of
+5.6e-12 and more.
+
+- **Slower.** On the A40 `small_line_ls_energy` takes 1.010 of its time, outside the A/A
+  spread (0.1 ms on ten steps), and the plane waves are level: they have no transverse
+  transform and few rows. At 8 threads `medium_bbo_kerr_line_ls` is not resolved (its
+  conservative ratio is above one); at one thread it is.
+- **Construction.** At 8 threads the backend took up to 2.72 times as long to build with
+  an empty plan cache: FFTW measures one more transform pair, the node block's, on one
+  thread. Saved plans remove that cost from later runs. At one thread it is level (0.84
+  to 1.01), and on the A40 at most 1.12.
+- **Memory.** At one thread the process's peak fell by 5 to 12 % on the cases of 200
+  nodes and more. On the A40 the half-length rows' work buffer moved the backend's device
+  memory from 114 to 138 MiB on `medium_bbo_kerr_line_ls`, 299 to 343 on
+  `medium_biaxial_dense_cart_rk`, 3800 to 4558 on `large_cart_ls_energy` and 5173 to 4621
+  on `large_line_rk_default`.
+- **The `sep8` set on the A40** (five rounds, whole runs, a standard calibration of each
+  build): geometric mean 0.798; the Cartesian cases 0.654 to 0.854, the line's 0.813 to
+  0.948, the statistics-heavy ones least.
+- **Other routes on the A40** gain little from the half-length rows (2026-12-21, against
+  the same branch without them): geometric mean 0.991, `radial_filament_256` 0.962,
+  `radial_filament_512` 0.969, none slower.
+- **Tried and dropped.** Transforming two real rows as one complex row on the A40, for
+  the crystal alone, was faster there (0.855 against the half-length rows' 0.902, both
+  over the device tiles), but took about 880 lines that served one route on one GPU
+  generation.
+
+Machine record: the CPU columns on exclusive nodes with two AMD EPYC 7513 (64 cores,
+Slurm; load 0.9 to 1.8 at one thread), 8 threads on 8 cores, not bound: one thread on
+2026-12-22 at f96137412 (4 rounds), 8 threads on 2026-12-21 at 62b1c1372 (10 rounds),
+the same host kernels but for a test counter. The A40 column on a node with two AMD EPYC 7543 and one of its
+A40s, the host shared (load 13 to 15), 2026-12-22 at f96137412 (4 rounds). Three repeats
+a round, the arms alternating, each with a fresh plan cache, the calibration off.
+GCC 14.4, Kokkos 5.2.1, FFTW (measured plans), OpenBLAS and SLEEF 3.9.0 at AVX2; CUDA
+13.4 with cuFFT 12.4; Python 3.14, NumPy 2.5.2, SciPy 1.18.1. Memory per node and the GPU
+driver version were not recorded.
 
 ### General-route symmetric contraction
 

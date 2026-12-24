@@ -6,12 +6,12 @@
 | **Title** | The TDSE response over several HE₁ₘ modes of one capillary |
 | **Author** | John Travers |
 | **Drafting agent** | Fable 5.2 (2026-12-22) |
-| **Status** | Draft |
-| **Review status** | In review |
-| **Reviewers** | GPT-6 (AI) |
+| **Status** | Accepted |
+| **Review status** | Reviewed |
+| **Reviewers** | GPT-6 (AI); John Travers (human) |
 | **Type** | Feature |
 | **Created** | 2026-12-22 |
-| **Resolution** | — |
+| **Resolution** | Accepted 2026-12-24 by John Travers in pull request [#1070](https://github.com/LupoLab/solprop/pull/1070), after the AI review and his own review recorded in Part III. |
 | **Requires** | [SEP 12](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0012-tdse-nonlinear-response.md), [SEP 20](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0020-hacc-helium-tdse.md) and [SEP 26](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0026-edge-free-tdse-source.md) (the TDSE response, its atomic window and its edge-free source); [SEP 49](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0049-tdse-on-native.md) (the response on native: the host source and the provider worker); [SEP 56](sep-0056-argon-tdcis-target.md) (the drive band and the complement policy, whose assembly this SEP runs at several modes); SEP 60 (the freed-electron current after the atomic window; accepted in pull request [#1026](https://github.com/LupoLab/solprop/pull/1026) and not yet on `main`), for Phase 2 |
 | **Supersedes** | — |
 | **Superseded-by** | — |
@@ -721,8 +721,10 @@ criteria of section 7.3 as written.
   (several modes) and SEP 64 (an external atom).
 - 2026-12-24: John Travers settled questions Q1 to Q5 of section 12, each as
   recommended, and accepted the criteria of section 7.3. Section 12 was rewritten to
-  record the answers; nothing else of Part I changed. His review of Part I is
-  pending.
+  record the answers; nothing else of Part I changed.
+- 2026-12-24: Reviewed by John Travers (human), who read Part I and accepted it with
+  the answers to section 12 recorded above. Q6 of section 12 (a rule in the area
+  coordinate) stays with its recommendation: an issue. Accepted.
 
 ### AI review — 2026-12-22
 

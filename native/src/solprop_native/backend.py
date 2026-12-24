@@ -110,6 +110,7 @@ from ._device import (
     _build_facts,
     _on_device,
     _resident_flows,
+    crystal_host_blocks,
     native_node_chunk,
     native_transform_limits,
 )
@@ -328,6 +329,14 @@ class NativeBackend:
             fft_planning=_planning(fft_planning, stored),
             device=_on_device(),
             setup=self._setup(),
+            # The crystal pass's host node blocks, decided once here, as the driver's
+            # memory check decided them, and carried through a stage-2 rebuild below,
+            # whose record moves the pass's speed and never what it holds.
+            crystal_blocks=crystal_host_blocks(
+                problem.transform.n_nodes, problem.grids.n_to, self._node_chunk
+            )
+            if isinstance(problem.route, CrystalRoute) and not _on_device()
+            else None,
         )
         # A crystal problem on a device is refused before its workspace is built where
         # its march's views, scratch, tables and a chunk of node buffers would not fit

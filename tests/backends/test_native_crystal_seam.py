@@ -1452,6 +1452,10 @@ def test_the_monitor_plans_two_rows(source: str, chunk: int):
     else:
         _, _, native = _kind(source)
     _set(native, "dims.node_chunk", chunk)
+    # The chunked pass at the chunk given, whose node rows the monitor's plans share:
+    # the lowered node blocks were decided for the lowering's own chunk.
+    _set(native, "crystal.host_block", 0)
+    _set(native, "crystal.host_buffers", 0)
     n_modes = native.dims.n_modes
     tail = n_modes % chunk
     workspace = _core.Workspace(native)

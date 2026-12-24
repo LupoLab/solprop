@@ -475,6 +475,7 @@ if(SOLPROP_NATIVE_ENABLE_COVERAGE)
 endif()
 
 add_library(solprop_native_core STATIC src/runtime/cpu_execution.cpp src/runtime/crossing.cpp
+  src/runtime/cache_size.cpp
   src/general/checks.cpp src/general/setup.cpp src/general/trial.cpp
   src/general/statistics.cpp src/general/state.cpp src/general/memory.cpp src/response/general_modal.cpp src/response/coupled_flow.cpp src/response/dispersive.cpp src/response/far_field.cpp src/response/crystal.cpp
   src/march/adams_march.cpp src/session/watch.cpp src/march/rk_march.cpp src/march/engines.cpp src/session/session.cpp

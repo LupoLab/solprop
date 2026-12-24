@@ -825,6 +825,20 @@ def _check_settings(backend: str, integrator) -> SimulationSettings:
     )
 
 
+def _hold_native_nodes(monkeypatch, held: int | None) -> None:
+    """Make the check count native's host pass at `held` nodes, or at the chunk.
+
+    How many nodes native's per-thread node blocks hold follows the machine's threads
+    and cache (``solprop_native``'s ``crystal_host_nodes``); the chunk is what its
+    chunked pass holds, which these tests' figures assume unless they say otherwise.
+    """
+    monkeypatch.setattr(
+        memory_route,
+        "_native_host_nodes",
+        lambda n_columns, grid, chunk: chunk if held is None else min(held, chunk),
+    )
+
+
 def test_the_check_refuses_by_the_backend_s_own_bound(monkeypatch):
     # On the 64-column line at 129 bins: numpy_ref's bound is 401 B per sample under
     # the low-storage march and 625 B under a seven-stage pair, with its pass's
@@ -833,6 +847,7 @@ def test_the_check_refuses_by_the_backend_s_own_bound(monkeypatch):
     # name, with its backend, its two largest rows and the part held once
     # translated, and admits the smaller; the limit is the host's.
     space, grid = FINE_LINE, GRID
+    _hold_native_nodes(monkeypatch, None)
     samples = space.n_columns * grid.n_omega
     settings = {
         "low-storage": _check_settings("numpy_ref", LowStorageRungeKutta()),
@@ -887,14 +902,16 @@ def test_the_check_refuses_by_the_backend_s_own_bound(monkeypatch):
         assert words in text, (words, text)
 
 
-def test_native_s_bound_counts_the_mask_the_record_and_every_node_of_the_chunk(
+def test_native_s_bound_counts_the_mask_the_record_and_the_nodes_its_pass_holds(
     monkeypatch,
 ):
     # On the 64-column line native's bound is 867 B per sample and the node rows of
-    # all 64 nodes, with the column mask (2 B) and the record's axial wavenumbers
-    # (16 B). A limit at 849 B per sample and one node's rows, the bound without
-    # them, refuses the run by name with the bound that counts them.
+    # the nodes its pass holds, here all 64 (the chunked pass), with the column mask
+    # (2 B) and the record's axial wavenumbers (16 B). A limit at 849 B per sample
+    # and one node's rows, the bound without them, refuses the run by name with the
+    # bound that counts them.
     space, grid = FINE_LINE, GRID
+    _hold_native_nodes(monkeypatch, None)
     samples = space.n_columns * grid.n_omega
     node = 3 * ((grid.n_to // 2 + 1) * 16 + 8 * grid.n_to) + 32 * grid.n_t
     without = 849 * samples + node
@@ -922,6 +939,7 @@ def test_the_check_names_a_backend_left_at_auto_and_the_reference_s_bound(monkey
         lambda name="auto": "native" if name == "auto" else name,
     )
     space, grid = FINE_LINE, GRID
+    _hold_native_nodes(monkeypatch, None)
     samples = space.n_columns * grid.n_omega
     auto = _check_settings("auto", RungeKutta())
     assert auto.backend == "native"
@@ -943,6 +961,37 @@ def test_the_check_names_a_backend_left_at_auto_and_the_reference_s_bound(monkey
         "use fewer transverse columns or frequency bins; or give "
         f"SimulationSettings(backend='numpy_ref'), whose bound is 7.92 MiB ({limit} B)"
     ), text
+
+
+def test_the_reference_is_offered_only_where_its_bound_fits(monkeypatch):
+    # Left at "auto", the reference is named as a remedy only where its bound is
+    # under the limit: with native's pass at 4 nodes its bound, 7.42 MiB on the
+    # 64-column line, is below the reference's 7.92 MiB, so a limit just under
+    # native's offers no reference; native counted at the line's chunk, 8.83 MiB,
+    # refused at the reference's own bound, offers it.
+    monkeypatch.setattr(
+        "solprop.driver.settings.resolve_name",
+        lambda name="auto": "native" if name == "auto" else name,
+    )
+    space, grid = FINE_LINE, GRID
+    auto = _check_settings("auto", RungeKutta())
+    reference = memory_route._held_memory(  # pyright: ignore[reportPrivateUsage]
+        space, grid, _check_settings("numpy_ref", RungeKutta())
+    )
+    for held, offered in ((4, False), (None, True)):
+        _hold_native_nodes(monkeypatch, held)
+        native = memory_route._held_memory(space, grid, auto)  # pyright: ignore[reportPrivateUsage]
+        limit = reference if offered else native - 1
+        assert native > limit
+        assert (reference <= limit) is offered
+        monkeypatch.setattr(memory_route, "_memory_limit", lambda limit=limit: limit)
+        with pytest.raises(DriverError) as refused:
+            memory_route._check_memory(space, grid, settings=auto)  # pyright: ignore[reportPrivateUsage]
+        text = str(refused.value)
+        assert ("SimulationSettings(backend='numpy_ref')" in text) is offered, text
+        assert text.endswith("use fewer transverse columns or frequency bins") is (
+            not offered
+        ), text
 
 
 def test_a_node_s_row_is_named_whole_in_the_refusal(monkeypatch):

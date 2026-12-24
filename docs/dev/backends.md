@@ -1872,7 +1872,30 @@ weighted-control and statistics partials use persistent fixed-width device reduc
 geometry selected on a data-centre NVIDIA GPU is response team 256 for `n_to < 8192`,
 response team 512 otherwise, and reduction block 512. Persistent packed chunk and tail
 matrices let KokkosBlas dispatch exact node chunks through cuBLAS without trial-time
-conversion or allocation. cuFFT plans are persistent and explicitly none-normalised. The
+conversion or allocation. cuFFT plans are persistent and explicitly none-normalised.
+An NVIDIA GA10x device (compute capability 8.6: the A40, A10, RTX A6000 and RTX 30
+series) runs binary64 at a sixty-fourth of its binary32 rate, and there cuFFT's batched
+real transforms are slow beside its complex ones. A build for it (`KOKKOS_ARCH_AMPERE86`)
+transforms contiguous real rows of n = 2m samples through `RealRowPlan`
+(`transforms/fft_plan.hpp`) as m-point complex rows, the standard half-length real
+transform, with one kernel forming the spectrum from the complex rows' (or the complex
+rows from the spectrum). A batch of at most 64 rows, which would leave most of the device
+idle, splits each row by the four-step method; a larger batch takes one batched m-point
+transform, the real rows read in place as complex rows, the forward transform's spectra
+in one work buffer of the input's size and the inverse's in its output. In a
+micro-benchmark of the same kernels on an A40 (2026-12-21), the forward transform of
+12 288 rows of 4096, 11 520 rows of 4800 and 1 769 472 rows of 128 took 5.6, 7.7 and
+15.3 ms against cuFFT's 8.8, 8.4 and 22.4 ms, the inverse 5.6, 7.7 and 15.4 ms against
+9.1, 8.7 and 24.1 ms; pairing two real rows as one complex row of n points was slower
+than both (7.7, 10.1 and 25.6 ms forward), its packing a pass more. Batches
+under 2^17 samples, odd n and other builds keep the vendor's plans; from there up the
+half-length transform was the faster or within 4 microseconds at every shape tried (rows
+of 32 to 1536). Its work buffer replaces the work area cuFFT's real plans take at some
+lengths: on the A40 (2026-12-22) a crystal line of 1100 nodes by 16 384 samples held 4.5
+GiB in place of 5.1, and a 96 x 84 plane by 4096 samples, whose cuFFT plans take none,
+4.5 in place of 3.7. Every route's real
+rows (the free route's, the crystal's) take the plan, and it agrees with cuFFT's to
+rounding (`test_fft.cpp`). The
 response column's `if constexpr` blocks carry a capture anchor, because CUDA 13's extended
 lambdas otherwise refuse the capture.
 
@@ -2049,6 +2072,104 @@ modal stage.
   and crops.
 - The finish writes `exp(-delta_i D)` times the prefactor, the window and the projection
   on the mask, and zero off it.
+- *Live planes.* At construction `CrystalSource` derives its live bins
+  (`live_bins()`, `crystal_live_bins`) from `crystal.admitted`: the smallest run of bins
+  holding every admitted sample (every bin when the mask is empty or admits nothing). A
+  bin no column admits is a dead plane: its input is exactly zero (the field map and the
+  state are zero off the mask, which `require_crystal_source` checks for the map) and
+  the finish reads nothing there. The node pass, the absorbers' term and the split
+  transform, pack and crop only the live bins, zeroing the other fine bins each chunk;
+  dead bins between live ones stay in the run, which keeps one transverse plan pair and
+  contiguous traversals at no more than the full pass's cost. The readers of a whole
+  volume still get every plane: `mask_sums` crops and forward-transforms every bin (a
+  forward transverse plan over every plane exists only when some plane is dead, and is
+  planned at estimate, unseeded: it runs once a sample of the mask's sums or an
+  off-mask split, and measuring it cost about as much as the live pair), and
+  `apply_split` writes back and transforms every bin unless its caller passes
+  `off_mask = false`, which the step does unless the absorbed-energy account is held
+  (the account's off-mask energy reads the volumes at every bin); its pack and temporal
+  transforms cover every coarse bin either way, and its backward transverse transform
+  the live planes only (its input, the split step's own, is zero off the mask). The
+  public `transverse(direction)` takes the live planes backward (dead planes must be
+  zero on entry, as the real-space synthesis leaves them) and every plane forward. With
+  no dead plane the plans and extents are the full pass's. Every writer of the volumes
+  must leave their dead planes zero.
+- *Host stage tiles* (`trial_crystal.inc`). On a host build the stage input and finish
+  (and their absorbing twins, and the low-storage pass's input and fold) run over tiles
+  of 16 transverse nodes by 32 bins of the live run (`crossing_tiles`, edges at
+  `live_bins().first + 32 k`). A tile gathers its samples, forms the propagators for
+  the samples of M in one vector pass (SLEEF `sincos`, and `exp` only when some sample
+  of the run has `Re D != 0`), and scatters; a run of bins with no sample of M is not
+  touched, so the state, stage rows and registers stay exactly zero off M. The finish
+  folds the solution and error weights into the same pass. The element kernels remain
+  as the test oracle (`_testing.crystal_scalar_propagators`), and the low-storage fold's
+  for the device; the two agree within a few ulp a sample (the vector maths' rounding).
+- *Held propagator.* The step's whole propagator `exp(h D)` lives in
+  `whole_propagator_`. A stage whose node is the whole step reads it instead of forming
+  its own; on lossless D a stage stores its `exp(delta D)` there for the next stage of
+  the same node, and the last stage writes the whole step's if its node is not the
+  whole step (`crystal_held`). `crystal_held_delta_` names what the view holds; the
+  element path resets it.
+- *Conjugate finish.* On lossless D (|exp(i theta)| = 1 on M) the finish takes
+  `exp(-delta D)` as the conjugate of the held `exp(delta D)` rather than forming it.
+  Off M D may be lossy: the finish's select on M discards what it forms there, and the
+  held view must stay finite off M (it does while `Re D <= 0` off M; see `reuse_fsal`).
+- *Thread-count dependence.* The low-storage pass's fold sums its tiles in a
+  `parallel_reduce`, so its partial sums (and the stiffness indicator) depend on the
+  thread count and the tile order, within SEP 25's rounding allowance for reordered
+  reductions. The Runge–Kutta stages do no reduction and are independent of it.
+- *Node blocks (host).* On a CPU build the node pass, the in-stage absorbers' timed
+  term and the mask's sums run in per-thread blocks of `B` nodes instead of chunks:
+  each thread takes the next block from a shared counter (dynamic scheduling) and runs
+  its pack (with the zeros of the dead coarse bins and the fine gaps), inverse
+  transform, contraction (or the absorber's product, or the mask's fine sums after the
+  forward transform), forward transform and crop on its own rows, with no barrier
+  between the stages. The transforms are one single-thread FFTW plan pair (seeded as a
+  one-thread row transform: measured under the default policy), executed on each
+  thread's rows with FFTW's new-array functions, every thread's rows padded to 64 bytes
+  so that they share the plan's alignment (checked with `fftw_alignment_of`). The pair is
+  over a full block's `3 B` rows and is the only one: a short last block and the
+  absorbers' term (two rows a node, in blocks of `floor(3 B / 2)` nodes) run it too,
+  transforming at most one block's spare rows, which hold earlier finite values and
+  are never read. Measuring a pair costs the transform length's planning whatever the
+  rows, so each further pair would cost about as much again at construction. `B` (`crystal_node_blocks`) is the most nodes whose rows,
+  `3 B (16 (n_to / 2 + 1) + 8 n_to)` bytes, fill half of one core's L2
+  (`core_l2_bytes`: sysfs on Linux, glibc's `sysconf` where sysfs does not answer,
+  `hw.perflevel0` on macOS, `GetLogicalProcessorInformation` on Windows, 512 KiB where
+  none answers), at least 4 and at most `ceil(nodes / threads)`; `floor(nodes /
+  threads)` where the ceiling leaves fewer blocks than threads; and `floor(chunk /
+  threads)` where every thread's block would exceed the node chunk, which bounds the
+  nodes held at once, planned or given. The threads are the process's kernel width
+  (`thread_policy().kernels`), not a workspace's: the blocks are decided once, from
+  the extents, that width and the cache (`crystal_host_blocks`), never from a CPU
+  execution record. solprop_native's lowering gives them to the problem
+  (`Problem::Crystal::host_block`, `host_buffers`; both 0 for the chunked pass), the
+  backend decides them before its first lowering and carries them through a stage-2
+  rebuild, and the source takes them as given, running them on its response
+  instance at the pass's samples: a narrower instance than the buffers leaves the
+  counter to spread the blocks over fewer threads, a wider one idles. A record given
+  to a backend, refined in stage 2 or refreshed between the check and the build
+  moves the pass's speed only. The host takes the blocks where
+  there are at least as many blocks as threads and they fit in the chunk, and the
+  chunked pass otherwise: with fewer nodes than threads (a plane wave's one node),
+  where blocks would idle threads the chunked pass's threaded transforms use, and
+  with a chunk smaller than the threads. The pass holds `min(threads, blocks)`
+  blocks' rows, in place of the chunk's, and the ledger's `crystal_node_buffers`
+  counts them. The driver's memory check counts native's host node buffers at the
+  nodes the pass will hold, from the same decision (`crystal_host_nodes`), unpadded
+  (the ledger adds under 64 B a buffer, 16 B a block of mask sums and the counter),
+  and at the chunk where the native package does not load. A scan worker builds its
+  own simulation, so its check and its lowering both read the worker's width.
+  The mask's sums are kept a block
+  each and added in block order, so they do not depend on which thread ran which
+  block. The pack and crop of both forms (and of the absorbers' term
+  and the split) walk the nodes innermost, one contiguous run of the plane-major scratch
+  a (component, bin), where tiles that step a transverse plane a row alias into the
+  same cache sets on power-of-two planes. The chunked pass's tasks are sized by the
+  elements they touch: a run of at most 256 nodes over enough consecutive bins to
+  touch at least 4096 elements, so that at one node (a plane wave) a task is a
+  bin-contiguous run and a short run does not leave each task too little work. The split step keeps its chunked rows (run
+  once a step, on the coarse grid). A device build keeps the chunked, tiled pass.
 - The first-same-as-last stage is recycled, so a step evaluates the pass six times;
   under the split-step scheme it is not, and a step evaluates the pass seven times.
 - *The in-stage absorbers* (the node collar under both schemes; the temporal absorber

@@ -182,13 +182,20 @@ struct CrystalAccount {
 
 /** Counts of the crystal route's passes since the state was built, for tests that
     hold a pass to running only when it is asked for: the whole-plane sums, the
-    monitor's power, the account's absorber terms and the low-storage table's builds. */
+    monitor's power, the account's absorber terms, the low-storage table's builds, and
+    the Runge-Kutta stages and low-storage passes taken in host tiles. */
 struct CrystalCounters {
   std::size_t sums = 0;
   std::size_t monitor_powers = 0;
   std::size_t account_terms = 0;
   /** Builds of the low-storage march's table `exp(h_t D / 2)`. */
   std::size_t low_storage_table_builds = 0;
+  /** Low-storage passes taken in host tiles (`crystal_low_storage_tiles`); none on a
+      device or under the element-by-element form. */
+  std::size_t low_storage_tile_passes = 0;
+  /** Runge-Kutta stages taken in host tiles (`evaluate_crystal_stage`); none on a
+      device or under the element-by-element form. */
+  std::size_t stage_tile_passes = 0;
 };
 
 /** Counts of the crystal route's statistics passes since the last load (every load
@@ -652,6 +659,9 @@ public:
   [[nodiscard]] std::vector<Complex> projected_to_host(bool coarse);
   /** How SEP 6's dispersive response runs: empty without it. */
   [[nodiscard]] std::map<std::string, bool> dispersive_path() const;
+  /** The crystal pass's host node blocks (`CrystalSource::node_blocks`): `fused` (0
+      or 1), `block` and `buffers`; empty off the crystal route. */
+  [[nodiscard]] std::map<std::string, std::size_t> crystal_node_blocks() const;
   [[nodiscard]] std::map<std::string, std::size_t> memory_ledger() const;
   [[nodiscard]] CpuSizing execution_sizing() const;
   /** The CPU execution record the workspace's pools choose widths by. */
