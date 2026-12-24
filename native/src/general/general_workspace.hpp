@@ -233,6 +233,9 @@ public:
   void stage_to_host(std::size_t stage, std::span<Complex> destination) const;
   std::vector<Complex> projected_to_host(bool coarse);
   std::map<std::string, bool> dispersive_path() const;
+  // The crystal pass's host node blocks (`CrystalSource::node_blocks`): `fused` (0 or
+  // 1), `block` and `buffers`; empty off the crystal route.
+  std::map<std::string, std::size_t> crystal_node_blocks() const;
   std::map<std::string, std::size_t> memory_ledger() const;
   void bind_host_source(std::shared_ptr<HostSource> source);
   [[nodiscard]] HostSource* host_source() const noexcept { return host_source_.get(); }
@@ -452,6 +455,32 @@ public:
   // and the finish adding the term on the sample mask M.
   void crystal_stage_input_absorbing(std::size_t stage, double dz);
   void crystal_finish_absorbing(std::size_t stage);
+#if !defined(KOKKOS_ENABLE_CUDA) && !defined(KOKKOS_ENABLE_HIP)
+  // The host tiles of the stage input and the finish, with or without the in-stage
+  // absorber's volumes (trial_crystal.inc).
+  void crystal_tile_input(std::size_t stage, double dz, bool absorbing);
+  void crystal_tile_finish(std::size_t stage, bool absorbing, bool accumulate);
+  // What a tiled stage input does with the whole propagator's view (`crystal_held`):
+  // its deltas, whether it reads, keeps or forms a propagator there, and the delta
+  // the view holds after it.
+  struct CrystalHeld {
+    double delta, whole_delta;
+    bool reuse, store, step;
+    double after;
+  };
+  CrystalHeld crystal_held(std::size_t stage);
+  bool crystal_lossless_on_mask();
+  // The low-storage pass in host tiles (trial_low_storage_crystal.inc).
+  void crystal_low_storage_tiles(std::size_t pass, double dz, const ComplexView2& input,
+                                 bool absorbing);
+#else
+  // A device's team-scratch tiles of the stage input, the finish and the low-storage
+  // pass's input, over the node pass's live bins (trial_crystal.inc,
+  // trial_low_storage_crystal.inc).
+  void crystal_device_input(std::size_t stage, double dz, bool absorbing);
+  void crystal_device_finish(std::size_t stage, bool absorbing, bool accumulate);
+  void crystal_device_low_storage_input(const ComplexView2& input, bool absorbing);
+#endif
   // The split-step temporal absorber after an accepted step, at the laboratory nodes,
   // masked by M before and after (`split_step` dispatches here for a crystal problem).
   void crystal_split_step(double dz, const ComplexView2& state);
@@ -1259,9 +1288,15 @@ public:
   // Whether the crystal route forms its propagators element by element on a host
   // whose vector maths could form them in blocks
   // (`_testing.crystal_scalar_propagators`), so that a test compares the two forms on
-  // one build. Nothing reads it yet: every crystal kernel forms its propagators element
-  // by element.
+  // one build: the Runge-Kutta stage kernels and the low-storage pass's
+  // (trial_crystal.inc, trial_low_storage_crystal.inc).
   bool crystal_scalar_propagators_ = false;
+  // The host stage tiles' record of `whole_propagator_` (trial_crystal.inc,
+  // `crystal_held`): the delta whose `exp(delta D)` it holds at every node with a
+  // sample of M, NaN when unknown; and whether D is lossless on M, -1 until the first
+  // tiled stage asks.
+  double crystal_held_delta_ = Kokkos::Experimental::quiet_NaN_v<double>;
+  int crystal_lossless_ = -1;
   // The three parts' own state, complete in their files only (null where a part keeps
   // none): released with the workspace, before the views declared above them.
   std::shared_ptr<CrystalStatisticsPart> crystal_statistics_;

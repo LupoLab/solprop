@@ -101,6 +101,15 @@ std::vector<Complex> GeneralWorkspace::projected_to_host(const bool coarse) {
   return {host.data(), host.data() + host.size()};
 }
 
+std::map<std::string, std::size_t> GeneralWorkspace::crystal_node_blocks() const {
+  if (!crystal_)
+    return {};
+  const auto blocks = crystal_->node_blocks();
+  return {{"fused", blocks.fused ? 1U : 0U},
+          {"block", blocks.block},
+          {"buffers", blocks.buffers}};
+}
+
 std::map<std::string, bool> GeneralWorkspace::dispersive_path() const {
   if (separable_dispersive_)
     return {{"alone", separable_dispersive_->alone()},
@@ -667,6 +676,9 @@ std::vector<Complex> GeneralState::projected_to_host(const bool coarse) {
 }
 std::map<std::string, bool> GeneralState::dispersive_path() const {
   return with_team(&GeneralWorkspace::dispersive_path);
+}
+std::map<std::string, std::size_t> GeneralState::crystal_node_blocks() const {
+  return with_team(&GeneralWorkspace::crystal_node_blocks);
 }
 std::map<std::string, std::size_t> GeneralState::memory_ledger() const {
   return with_team(&GeneralWorkspace::memory_ledger);

@@ -27,6 +27,7 @@
 #include "solprop_native/march/rk_march.hpp"
 #include "solprop_native/march/stage_tables.hpp"
 #include "solprop_native/problem/problem.hpp"
+#include "solprop_native/response/crystal.hpp"
 #include "solprop_native/response/flow_functions.hpp"
 #include "solprop_native/runtime/cpu_execution.hpp"
 #include "solprop_native/runtime/crossing.hpp"
@@ -745,6 +746,44 @@ void bind_engines(nb::module_& testing) {
 // first argument.
 // NOLINTNEXTLINE(readability-function-size): the test module's one table of bindings
 void bind_testing(nb::module_& testing) {
+  // The crystal route's host pass for workspaces built from here on (crystal.hpp's
+  // `CrystalHostPass`): "automatic" (the rule's), "chunked" or "fused", with a forced
+  // block, cache and width (0: the rule's). A CPU build's test hook; a device build
+  // reads none of it.
+  testing.def(
+      "set_crystal_host_pass",
+      [](const std::string& mode, const std::size_t block, const std::size_t l2_bytes,
+         const int threads) {
+        using Mode = native::CrystalHostPass::Mode;
+        Mode chosen = Mode::automatic;
+        if (mode == "chunked")
+          chosen = Mode::chunked;
+        else if (mode == "fused")
+          chosen = Mode::fused;
+        else if (mode != "automatic")
+          throw std::invalid_argument(
+              "the crystal host pass is 'automatic', 'chunked' or 'fused', got '" +
+              mode + "'");
+        if (threads < 0)
+          throw std::invalid_argument("the crystal host pass's threads must be >= 0");
+        native::set_crystal_host_pass(
+            {.mode = chosen, .block = block, .l2_bytes = l2_bytes, .threads = threads});
+      },
+      "mode"_a, "block"_a = 0, "l2_bytes"_a = 0, "threads"_a = 0);
+  // The host pass in force, as `set_crystal_host_pass` takes it, so that a test can
+  // restore it.
+  testing.def("crystal_host_pass", [] {
+    const auto pass = native::crystal_host_pass();
+    using Mode = native::CrystalHostPass::Mode;
+    nb::dict out;
+    out["mode"] = pass.mode == Mode::chunked ? "chunked"
+                  : pass.mode == Mode::fused ? "fused"
+                                             : "automatic";
+    out["block"] = pass.block;
+    out["l2_bytes"] = pass.l2_bytes;
+    out["threads"] = pass.threads;
+    return out;
+  });
   // solprop SEP 45 phase 1: the boundary watch's predictions, for solprop's tests to
   // hold against its monitor on drawn readings.
   testing.def(
@@ -1942,6 +1981,23 @@ void bind_testing(nb::module_& testing) {
       "crystal_low_storage_table_builds",
       [](BoundWorkspace& owner) {
         return owner.workspace().built().crystal_counters().low_storage_table_builds;
+      },
+      "workspace"_a);
+  // The low-storage passes taken in host tiles since the state was built: the premise
+  // that a run took the tiled form, which its numbers alone cannot show where both
+  // forms do the same arithmetic (a tabulated march reads one table in both).
+  testing.def(
+      "crystal_low_storage_tile_passes",
+      [](BoundWorkspace& owner) {
+        return owner.workspace().built().crystal_counters().low_storage_tile_passes;
+      },
+      "workspace"_a);
+  // The Runge-Kutta stages taken in host tiles since the state was built: the same
+  // premise for a pair's stage, whose two forms may round to the same field.
+  testing.def(
+      "crystal_stage_tile_passes",
+      [](BoundWorkspace& owner) {
+        return owner.workspace().built().crystal_counters().stage_tile_passes;
       },
       "workspace"_a);
   testing.def(

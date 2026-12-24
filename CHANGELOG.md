@@ -149,6 +149,35 @@ All notable changes to solprop are recorded here. The format follows
 
 ### Changed
 
+- The native crystal route on a GPU build moves its stage input, finish and low-storage
+  input between the state and the plane-major scratch in tiles held in team scratch, over
+  the live bins only, and adds each stage into the step's solution and error as it writes
+  it instead of in a pass of its own. Results agree within their rounding budgets.
+- The native crystal route's node pass and in-stage absorber term transform, pack and crop
+  only the frequency planes that some transverse column admits (the run of bins the sample
+  mask spans), and so does the split step's write-back and forward transform when no
+  absorbed-energy account is held (the account reads the volumes off the mask), leaving
+  results unchanged within their rounding budgets.
+- The native crystal route on a CPU build runs its node pass, in-stage absorber term and
+  mask diagnostic in per-thread blocks of nodes sized to the core's L2 cache, each block
+  taken through every stage on its own thread, and packs and crops the plane-major scratch
+  a contiguous run of nodes at a time: less buffer memory and fewer passes over it, with
+  results unchanged within their rounding budgets. The blocks shrink to fit the node chunk;
+  a problem with fewer nodes than threads, or a chunk smaller than the threads, keeps the
+  chunked pass. The blocks are decided once from the problem's extents, the process's
+  thread count and the cache, and the driver's memory check counts the node buffers
+  the pass will hold.
+  The node blocks plan one transform pair, shared by a short last block and the absorber
+  term, and the forward transverse transform over every frequency plane (made only when
+  the mask leaves a plane dead) is no longer measured, which shortens the backend's
+  construction.
+- The native crystal route's stage input and finish (and their absorbing forms and the
+  low-storage pass) run on the CPU build in tiles of transverse nodes and frequency bins
+  over the live bins, with vectorised propagators, skipping runs of bins outside the sample
+  mask, reusing the step's propagator between stages and taking the finish's propagator as
+  the conjugate of the input's on lossless dispersion. Results agree with the earlier kernels
+  within a few ulp a sample; the low-storage march's reductions now depend on the thread
+  count within the documented rounding allowance.
 - A GPU run sizes its transforms' work area and its automatic node chunk from the memory
   left after the state, the march's registers and the transverse scratch; the chunk took a
   quarter of the free memory before any of them existed, and an explicit `node_budget` is
@@ -189,6 +218,10 @@ All notable changes to solprop are recorded here. The format follows
   `n_to / n_t`-th sample: the two coincide exactly for any ratio, where a crop by three
   (an explicit `ffac` of 6, say) had left them an ulp apart; grids whose ratio is a power
   of two are unchanged bit for bit.
+- On an NVIDIA GA10x device (compute capability 8.6, such as the A40), the native backend
+  now transforms every large batch of even-length real rows as half-length complex rows
+  through one batched complex transform, instead of cuFFT's real transforms, which are
+  slower there; every route's real-row transforms take it, and results agree to rounding.
 - Building a Cartesian `SpatialPulse` launch takes about 1.8 times the field's memory on
   the host, where it took about four times. Its normalising sum is now formed block by
   block, so a launch differs from an earlier version's at the level of rounding (#991).
