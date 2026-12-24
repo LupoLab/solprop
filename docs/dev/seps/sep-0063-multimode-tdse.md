@@ -669,10 +669,10 @@ These were questions for the maintainers; the Q1 to Q8 of section 7.3 are checks
 John Travers settled Q1 to Q5 on 2026-12-24, each as recommended, and accepted the
 criteria of section 7.3 as written.
 
-- **Q1. Base branch.** *Settled:* the branch is stacked on #1029 (which is stacked on
-  #986), so that the identities of TDSE runs change once, in one release. If #986 is
-  still waiting for its last phase when Phase 1 here is ready, #1029 is to reach
-  `main` by a delivery exception and this branch follows it.
+- **Q1. Base branch.** *Settled:* on top of SEP 60's continuation, so that the
+  identities of TDSE runs change once, in one release. #1029 was merged into #986's
+  branch on 2026-12-24, so the branch here is stacked on #986, or starts from `main`
+  once #986 has merged.
 - **Q2. What gates Final, and on which planes.** *Settled:* Final after Q1 on planes
   of a rate-model parent, which anyone can regenerate from the commit; the list of
   section 11 goes to #246, with Q1 on real-atom planes first. The route is then
@@ -725,6 +725,8 @@ criteria of section 7.3 as written.
 - 2026-12-24: Reviewed by John Travers (human), who read Part I and accepted it with
   the answers to section 12 recorded above. Q6 of section 12 (a rule in the area
   coordinate) stays with its recommendation: an issue. Accepted.
+- 2026-12-24: Q1 of section 12 reworded before the merge, at the maintainer's
+  instruction: #1029 had been merged into #986's branch, so the base is #986.
 
 ### AI review — 2026-12-22
 
