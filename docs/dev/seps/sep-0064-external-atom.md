@@ -6,12 +6,12 @@
 | **Title** | An external atom for the TDSE response |
 | **Author** | John Travers |
 | **Drafting agent** | Fable 5.2 (2026-12-22) |
-| **Status** | Draft |
-| **Review status** | In review |
-| **Reviewers** | GPT-6 (AI) |
+| **Status** | Accepted |
+| **Review status** | Reviewed |
+| **Reviewers** | GPT-6 (AI); John Travers (human) |
 | **Type** | Feature |
 | **Created** | 2026-12-22 |
-| **Resolution** | — |
+| **Resolution** | Accepted 2026-12-24 by John Travers in pull request [#1071](https://github.com/LupoLab/solprop/pull/1071), after the AI review and his own review recorded in Part III. |
 | **Requires** | [SEP 12](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0012-tdse-nonlinear-response.md), [SEP 20](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0020-hacc-helium-tdse.md) and [SEP 26](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0026-edge-free-tdse-source.md) (the TDSE response, the whole-atom source, the provider contract, the archive and the edge-free gate); [SEP 49](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0049-tdse-on-native.md) (the provider worker, its adapter and the host hook); SEP 60 (the escaped norm and the continuation; accepted in pull request [#1026](https://github.com/LupoLab/solprop/pull/1026) and not yet on `main`), for Phase 2 |
 | **Supersedes** | — |
 | **Superseded-by** | — |
@@ -276,16 +276,17 @@ The subtraction removes the atom's linear response so that the medium's own is n
 counted twice. For haCC the provider guarantees that $j_1$ is the first order of the
 same discrete map. A user's law carries no such guarantee, and an error is silent: a
 residue $\delta\,\partial_t(\epsilon_0\alpha E)$ in $S$ is a change of the linear
-index by $\delta\,(n-1)$. Before propagation the gate makes two diagnostic calls on
-the protocol field of SEP 20 §5.4: the existing one, a single row at amplitude $E$,
-and one new call of two rows, $(E/2,\,E)$, both reserved before the first is made and
-both archived with the role `diagnostic`. From them:
+index by $\delta\,(n-1)$. Before propagation the gate makes three diagnostic calls
+on the protocol field of SEP 20 §5.4: the existing one, a single row at amplitude
+$E$; one of two rows, $(E/2,\,E)$; and one of the single row $E/2$. All three are
+reserved before the first is made and all are archived with the role `diagnostic`.
+From them:
 
 | | Quantity | Outcome |
 |---|---|---|
 | C1 | $\kappa_1=\alpha_{\rm optmat}/\alpha_{\rm atom}$ from $j_1(E)$, against the gas of the declared **target** | as SEP 20: pass, warn or refuse by the policy's bounds |
 | C2 | Homogeneity of the first order: $\lVert j_1(E/2)-j_1(E)/2\rVert\le10^{-8}\lVert j_1(E)\rVert$ | refuse above it. A first order is linear by definition, at any amplitude; the helium cubic at the protocol's intensity would show at about $10^{-5}$ |
-| C3 | Row independence: row $E$ of the second call against the first call, total and first order, within $10^{-10}$ of each norm | refuse above it (§4.2) |
+| C3 | Row independence: each row of the two-row call against the same row evaluated alone (row $E$ against the first call, row $E/2$ against the third), total and first order, within $10^{-10}$ of each norm | refuse above it (§4.2). Both rows are compared because a law that scales by the largest amplitude of its batch leaves the stronger row unchanged, and one that scales by the smallest leaves the weaker |
 | C4 | $\rho=\lVert S(E/2)\rVert/\lVert S(E)\rVert$ | **recorded, never a ground for refusal.** `inconclusive` when $\lVert S(E)\rVert$ is below the subtraction floor, $64\,\epsilon\,(\lVert j_{\rm tot}\rVert+\lVert j_1\rVert)$ |
 
 C4 is a diagnostic because it cannot decide. A remainder $x^3-0.9x^5$ in the
@@ -301,8 +302,8 @@ wrong size or not linear.
 the linear check today. The cache is keyed by everything that affects the result:
 the external record's identity, the target and its material, the reference
 wavelength, `max_atomic_step`, the protocol version and the observed digests of
-section 6.4. A cache hit costs no call. A law is never cached and spends two calls at
-every start, a resume included.
+section 6.4. A cache hit costs no call. A law is never cached and spends three calls
+at every start, a resume included.
 
 ### 5. Proposed interface
 
@@ -666,11 +667,11 @@ require. No tolerance is set from the residual of the case it judges.
 | V4 | **Inert records and identities.** Pinned identities and hashes of one `sae`, one `hacc` and one `tdcis` configuration, before and after; an external descriptor's JSON round trip in both forms; a law that owns a lock; a stored factory record read with the module absent; each recorded field changes the identity and the callable object does not | equal strings; equal records; no copy is attempted; no import occurs; as stated |
 | V5 | **Failures,** in both forms where they apply: `AtomicProviderError` (`native`); `ValueError`, `TypeError` (`interface`); `RuntimeError` (`unexpected`); a wrong shape, a NaN, an invalid sample, a missing or an unexpected norm, a malformed observable (`contract`); a worker that exits (`worker`) or prints (no failure) | the classification, the charge, the failure record and the archive's outcome; the next call is served |
 | V6 | **Declaration and preparation:** each `MaterialError` and `DriverError` of §5.6; a missing `tdse_law`; a module that is not importable; a rejected parameter; a differing identity, flag, radius or digest; a lambda accepted as a law | the messages, each before any atomic call |
-| V7 | **Resume.** A capped factory run resumed; the same with the module changed, and with only its table changed (`model_digest`); a replaced worker with a changed module; a capped law run without and with `trust_declared_identity`, and with the law's text changed; another declared string. Caps are set so that the interrupted and the uninterrupted run reach the same plane, the two diagnostic calls of each start counted | within the rounding bound at equal planes, and the cumulative ledger exact; refused, refused, failed; refused, resumed, resumed with a warning; refused by the hash |
+| V7 | **Resume.** A capped factory run resumed; the same with the module changed, and with only its table changed (`model_digest`); a replaced worker with a changed module; a capped law run without and with `trust_declared_identity`, and with the law's text changed; another declared string. Caps are set so that the interrupted and the uninterrupted run reach the same plane, the three diagnostic calls of each start counted | within the rounding bound at equal planes, and the cumulative ledger exact; refused, refused, failed; refused, resumed, resumed with a warning; refused by the hash |
 | V8 | **Records and the archive,** for `outputs="required"` and `"full"`: the form, the digests and the name in the execution record and in each evaluation's binding record; a law without retrievable source; observables with and without units; an invalid observable on a call whose currents are valid; the memory record with and without `memory_bytes` | exact values; `null`; read back equal; the currents archived, the call a `contract` failure; `unreported` |
 | V9 | **Stopping a law:** a stop pending before dispatch; a stop set during the first of two chunks; a held SIGTERM on native during a diagnostic call; an exception from the atom with a stop pending | as §5.6 in each case: the second chunk never starts, the terminal record and the restored budget agree, no partly evaluated trial is committed |
 | V10 | **Where a law may not go:** a scan on `Pool`; an object with `plan` as `tdse_law`; a device | each refusal names the factory form |
-| V11 | **The gate.** C1 for helium and for argon, and for an argon law declared helium; a changed `max_atomic_step`. C2: a first order with a cubic part. C3: a law that normalises by its largest row. C4: a cubic law; $x^3-0.9x^5$; $x^3-x/4$; a linear atom; a 1% linear leak under a larger cubic. Calls: two at a start, none on a cache hit, none with `enforce=False`; a cap of one call | pass, pass, refused; a new cache key. Refused. Refused. $\rho=1/8$; 0.97, recorded and admitted; 0, recorded and admitted; `inconclusive`; admitted, which is the stated blind spot. The ledger; `ResponseBudgetError` before the first diagnostic call |
+| V11 | **The gate.** C1 for helium and for argon, and for an argon law declared helium; a changed `max_atomic_step`. C2: a first order with a cubic part. C3: a law that normalises by its largest row (refused at the weaker row) and one that normalises by its smallest (refused at the stronger). C4: a cubic law; $x^3-0.9x^5$; $x^3-x/4$; a linear atom; a 1% linear leak under a larger cubic. Calls: three at a start, none on a cache hit, none with `enforce=False`; a cap of one call | pass, pass, refused; a new cache key. Refused. Refused. $\rho=1/8$; 0.97, recorded and admitted; 0, recorded and admitted; `inconclusive`; admitted, which is the stated blind spot. The ledger; `ResponseBudgetError` before the first diagnostic call |
 | V12 | **Batching.** A strong row, a weak one, a duplicate and a zero row: alone, permuted, in uneven chunks, and across a resume with another `max_batch_rows`; both forms; one mode | each row's currents, norm and projected source within $10^{-10}$ of its norm (the zero row, of the largest); row labels and charges exact |
 | V13 | **The escaped norm** (Phase 2). The same nonzero fraction given to all three routes of V1 (the manufactured provider through its own `norm` attribute), born inside every plateau and still rising through the trailing taper: the continued source for windows of 40, 60 and 80 fs against the whole-lattice free-charge solution, for a norm beyond a radius and for an ionised fraction; `continuation="none"`; a norm declared and not returned | within the rounding bound and alias diagnostic of SEP 60's T2; the term above its floor, and the held source alone outside ten times the tolerance; the term absent; refused |
 | V14 | The public module imports neither backend | the existing import test, extended |
@@ -844,7 +845,14 @@ a law's source digest is recorded and never enforced) and the nine below on
   (several modes) and SEP 64 (an external atom).
 - 2026-12-24: John Travers settled questions Q1 to Q9 of section 12, each as
   recommended. Section 12 was rewritten to record the answers; nothing else of Part I
-  changed. His review of Part I is pending.
+  changed.
+- 2026-12-24: Reviewed by John Travers (human), who read Part I and accepted it with
+  the answers to section 12 recorded above.
+- 2026-12-24: The automated review of the documentation pull request raised one
+  point (below). In answer, the gate of section 4.4 makes three diagnostic calls
+  instead of two, so that C3 compares both rows; V7 and V11 follow. This is the one
+  change to Part I after the maintainer's reading; merging the pull request is his
+  acceptance of it. Accepted.
 
 ### AI review — 2026-12-22
 
@@ -1141,3 +1149,29 @@ maintainer (Q2, Q3 and Q4 of section 12).
   section 5.6 gives the stop to the binding, with two polls per chunk and the outcome
   of each case, and says when the callable may be used again; section 6.3 lists the
   change to the interrupt branch. V9 has the four cases.
+
+### Automated review of the pull request — 2026-12-24
+
+Codex (AI), reviewing the documentation pull request
+[#1071](https://github.com/LupoLab/solprop/pull/1071). It is not a review of the
+whole of Part I, so it is not listed among the reviewers. One point:
+
+- **P1 (medium, §4.4, V11). Compare a weaker row with and without a stronger
+  companion.** A law that normalises its nonlinear current by the largest field
+  amplitude of its batch, with a correct first order, passes C1 to C3: both calls
+  have the same largest amplitude, $E$, so the repeated row $E$ is unchanged. That
+  is the batch dependence V11 says must be refused, and it changes results when
+  `max_batch_rows` changes, a resume included. Recommended: compare $E/2$ evaluated
+  alone with $E/2$ beside $E$, and reserve the extra call.
+
+### Response to the automated review — 2026-12-24
+
+- **P1. Accepted.** *Checked:* with the two calls $(E)$ and $(E/2,\,E)$ the only row
+  evaluated twice is the stronger, and a current scaled by the batch's largest
+  amplitude is the same in both; V11's own example was therefore not refused.
+  *Changed:* a third diagnostic call, the single row $E/2$; C3 compares each row of
+  the two-row call with the same row alone, which also refuses a law that scales by
+  the smallest amplitude; the three calls are reserved together, and a law spends
+  three at every start (section 4.4). V7 counts three and V11 names both laws. This
+  replaces "two calls, not three" in the response to R5 and "at no extra call" in
+  the response to R9, above.
