@@ -299,7 +299,7 @@ where the held source differs by 29%, 2.2% and 39%. For the two helium models ev
 figure is below the noise floor, so what the comparison shows is that the term does
 not make the result depend more on the window; the smaller figures with it are not
 resolved. This is the evidence on which the continued source is the default for the
-three models ([SEP 60](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/sep-0060-freed-electron-continuation.md)).
+three models ([SEP 60](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0060-freed-electron-continuation.md)).
 
 The default changes an argon result, and not only in the infrared. At the exit of
 that 1.4 m segment the continued and the held source differ by 43% of the field's

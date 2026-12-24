@@ -6,17 +6,17 @@
 | **Title** | Continuing the freed-electron current after the atomic window |
 | **Author** | John Travers |
 | **Drafting agent** | Fable 5.2 (2026-12-15) |
-| **Status** | In progress |
+| **Status** | Final |
 | **Review status** | Reviewed |
 | **Reviewers** | Opus 5.5 (AI); John Travers (human) |
 | **Type** | Change |
 | **Created** | 2026-12-15 |
 | **Resolution** | Accepted 2026-12-15 by John Travers in pull request [#1026](https://github.com/LupoLab/solprop/pull/1026), after the AI review and his own review recorded in Part III. |
-| **Requires** | [SEP 20](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0020-hacc-helium-tdse.md) (the coupled-channel provider route, the atomic window and its check L5); [SEP 26](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0026-edge-free-tdse-source.md) (the held, edge-free gated source); [SEP 12](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0012-tdse-nonlinear-response.md) (the single-active-electron response and its completed current); [SEP 56](sep-0056-argon-tdcis-target.md) (the argon target and the Kerr complement) |
+| **Requires** | [SEP 20](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0020-hacc-helium-tdse.md) (the coupled-channel provider route, the atomic window and its check L5); [SEP 26](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0026-edge-free-tdse-source.md) (the held, edge-free gated source); [SEP 12](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0012-tdse-nonlinear-response.md) (the single-active-electron response and its completed current); [SEP 56](../sep-0056-argon-tdcis-target.md) (the argon target and the Kerr complement) |
 | **Supersedes** | — |
 | **Superseded-by** | — |
-| **Implementation** | Fable 5.2 (AI) for John Travers, on `feature/sep-0060-freed-electron-continuation`, which starts from the branch of SEP 56's pull request [#986](https://github.com/LupoLab/solprop/pull/986); started 2026-12-15. Phases 1 to 3 in pull request [#1029](https://github.com/LupoLab/solprop/pull/1029); phase 3 is in progress |
-| **Manual pages** | — |
+| **Implementation** | Fable 5.2 (AI) for John Travers, on `feature/sep-0060-freed-electron-continuation`, which starts from the branch of SEP 56's pull request [#986](https://github.com/LupoLab/solprop/pull/986); started 2026-12-15. Phases 1 to 3 in pull request [#1029](https://github.com/LupoLab/solprop/pull/1029), merged 2026-12-24 into the branch of pull request #986, with which they reach `main`. Final 2026-12-24 |
+| **Manual pages** | [TDSE response](../../../guide/media/tdse.md#continuing-the-freed-electron-current) (the term, its assumptions, diagnostics and limits), [Resuming](../../../guide/results/resuming.md) (identities), [Output](../../../guide/results/output.md) (the record and the new arrays), [Ionisation](../../../primer/ionisation.md) (the primer) |
 
 ## Part I — Proposal
 
@@ -141,8 +141,8 @@ fields anyone can make, with the provider's preset (section 7.3).
 ### 3. Context
 
 **Today.** The guide describes the window and the held source
-([the atomic window](../../guide/media/tdse.md#the-atomic-window),
-[the edge-free gated source](../../guide/media/tdse.md#the-edge-free-gated-source))
+([the atomic window](../../../guide/media/tdse.md#the-atomic-window),
+[the edge-free gated source](../../../guide/media/tdse.md#the-edge-free-gated-source))
 and lists the loss under its limitations: "The current after the window is lost."
 The modules are:
 
@@ -183,7 +183,7 @@ No open issue must be resolved first.
 ### 4. Theory
 
 The transforms use solprop's internal FFT convention,
-$\tilde f(\omega)=\int f(t)e^{-i\omega t}\,dt$ ([conventions.md](../conventions.md) §2),
+$\tilde f(\omega)=\int f(t)e^{-i\omega t}\,dt$ ([conventions.md](../../conventions.md) §2),
 in which $\mathcal F[f']=i\omega\mathcal F[f]$, as SEP 26 does. Quantities are SI.
 
 #### 4.1 What the held source keeps
@@ -228,7 +228,7 @@ $$
 
 where $\Phi$ is the surface term. The second term is the acceleration of free charges
 by the field, the current of Brunel [2] and of the plasma term of Geissler et al. [3]
-(the primer's $J_{\rm free}$, [ionisation](../../primer/ionisation.md)). The last
+(the primer's $J_{\rm free}$, [ionisation](../../../primer/ionisation.md)). The last
 term, the pull of the ion on electrons that have left it, falls as $R_c^{-2}$.
 
 A coupled-channel provider with a mixed gauge [4] forms its total current in this way:
@@ -338,7 +338,7 @@ reference check of section 7.3 measures it.
 
 The first definition needs the provider to return a norm it already computes. The
 closure sphere lies at the largest element edge below the gauge radius (the guide's
-[argon section](../../guide/media/tdse.md)), so it moves with the basis and the
+[argon section](../../../guide/media/tdse.md)), so it moves with the basis and the
 figures above do not carry over to another one; Phase 2 measures them on the
 provider's presets for argon and helium (Q1).
 
@@ -613,7 +613,7 @@ the infrared for argon, and no fixed factor is promised.
 
 The time of `project_atomic_sources` for one evaluation with and without the term,
 on a manufactured result with six nodes on an 8192-sample lattice, measured as
-[benchmarking.md](../benchmarking.md) asks and reported in the pull request.
+[benchmarking.md](../../benchmarking.md) asks and reported in the pull request.
 
 ### 8. Documentation
 
@@ -1348,7 +1348,7 @@ host module, so every phase covers both.
   issue 89), which limits the propagated helium check of section 7.4 to fields
   it completes.
 
-### Phase 3 — Propagation and the default (the default is set; the review of this phase is open)
+### Phase 3 — Propagation and the default
 
 - **Scope:** phase 3 of §11, from 2026-12-16. Implemented by Claude Fable 5.2 for
   John Travers, who authorised the argon runs that day. The entry was begun
@@ -1623,7 +1623,7 @@ host module, so every phase covers both.
   `atomic_continuation_source` (the assembly), and `project_atomic_sources`.
   - *How.* On an Apple M5 Max laptop under other load (a load average of 5 on
     18 cores), one thread, Python 3.14.5, NumPy 2.5.2, SciPy 1.18.1, commit
-    `aaad50ef3` with a clean tree. As [benchmarks.md](../benchmarks.md) asks
+    `aaad50ef3` with a clean tree. As [benchmarks.md](../../benchmarks.md) asks
     of a busy machine, it is a same-process comparison whose ratios are read:
     300 rounds after 20 warm-up rounds, the variants called in rotating order
     within each round, and the held source timed twice per round for the A/A
@@ -1844,6 +1844,7 @@ host module, so every phase covers both.
   3. *What the source work leaves beside the energy:* 0.002 of the pulse
      energy over the segment, taken above as mostly the linear loss of two
      different spectra and not separated. It bears on no criterion.
+     Moved to [#1072](https://github.com/LupoLab/solprop/issues/1072).
   4. Closed here. Phase 2's first question, the default, is set. Its fifth,
      the term under argon's production Kerr policies, is answered for
      `optmat_complement`, which every argon run of this phase used;
@@ -1853,6 +1854,29 @@ host module, so every phase covers both.
   mean of 128. SEP 56's Phase 4 reports the same argon runs for its own
   checks. What remains for Final is the maintainer's review and the commit
   that sets the status and moves this document.
+- **Completion (2026-12-24).** The maintainer merged pull request
+  [#1029](https://github.com/LupoLab/solprop/pull/1029) into the branch of
+  SEP 56's pull request #986 and asked for Final; this commit sets it, on that
+  branch, so the SEP and its code reach `main` together when that pull request
+  is merged.
+  - *Which models passed* (section 11). Section 7.4's criterion is met by
+    argon TDCIS, by helium haCC(1) and by the single-active-electron model,
+    and each has the continued source as its default. haCC(5) has that default
+    by the maintainer's ruling, without a check of its own. Section 7.3 as
+    written is met by no model; the default rests on the ruling of 16 December
+    2026 and on section 7.4 (*The default*, above).
+  - *Both backends.* `numpy_ref` and the native CPU build share the host
+    module that forms the term, and Phase 1's tests cover both.
+  - *Open questions, now issues.* The ultraviolet current's dependence on
+    where the window starts:
+    [#1030](https://github.com/LupoLab/solprop/issues/1030). What the source
+    work leaves beside the energy:
+    [#1072](https://github.com/LupoLab/solprop/issues/1072). The cases not run
+    (argon with `optmat_cubic` in a propagation, the installed-provider tests
+    under the default, haCC(5) with the term):
+    [#1073](https://github.com/LupoLab/solprop/issues/1073).
+  - *Not done by this commit:* the documentation build and the whole suite,
+    which are the pull request's checks.
 
 ## Part III — History
 
@@ -1906,6 +1930,10 @@ host module, so every phase covers both.
   below), and the implementer's response.
 - 2026-12-23: The maintainer ruled that haCC(5) keeps the continued source as
   its default without a propagated check of its own (Part II, Phase 3).
+- 2026-12-24: The maintainer merged pull request #1029 into the branch of
+  SEP 56's pull request #986 and asked for Final. Status set to Final, the
+  open points moved to issues #1072 and #1073, and this document moved to the
+  archive (Part II, Phase 3, *Completion*).
 
 ### AI review — 2026-12-15
 
