@@ -178,6 +178,7 @@ All notable changes to solprop are recorded here. The format follows
   the conjugate of the input's on lossless dispersion. Results agree with the earlier kernels
   within a few ulp a sample; the low-storage march's reductions now depend on the thread
   count within the documented rounding allowance.
+- Building a χ⁽²⁾ crystal run's branch tables, most of the time to construct `Simulation.from_crystal`, now uses the threads of solprop's budget (`SOLPROP_THREADS`). On eight cores the tables of a 64 × 64 grid took 0.5 s instead of 2.8 s, with less memory for the intermediates. The tables are the same to rounding.
 - A GPU run sizes its transforms' work area and its automatic node chunk from the memory
   left after the state, the march's registers and the transverse scratch; the chunk took a
   quarter of the free memory before any of them existed, and an explicit `node_budget` is
