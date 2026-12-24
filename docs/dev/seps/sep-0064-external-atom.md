@@ -808,7 +808,9 @@ a law's source digest is recorded and never enforced) and the nine below on
 - **Q7. Limits.** *Settled:* as written: `tdse_native` only; helium and argon only;
   `device="cpu"` only; no band rule; an unqualified-model warning on every run.
 - **Q8. Scans.** *Settled:* a law on `Local` only.
-- **Q9. Base branch.** *Settled:* Phase 1 from `main`; Phase 2 after #1029.
+- **Q9. Base branch.** *Settled:* Phase 1 from `main`; Phase 2 after SEP 60's
+  continuation, which #986 carries since #1029 was merged into its branch on
+  2026-12-24: stacked on #986, or from `main` once #986 has merged.
 
 ### 13. References
 
