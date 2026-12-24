@@ -782,31 +782,32 @@ runnable alone, on `main` as it then is and without SEP 63.
 
 ### 12. Open questions
 
-Three were settled by the maintainer on 2026-12-22 and are no longer open: a law's
-resume is refused by default and allowed by an explicit setting; the law form is
-allowed on both backends; a law's source digest is recorded and never enforced.
+None is open. John Travers settled three on 2026-12-22 (a law's resume is refused by
+default and allowed by an explicit setting; the law form is allowed on both backends;
+a law's source digest is recorded and never enforced) and the nine below on
+2026-12-24, each as recommended.
 
-- **Q1. Names and place.** `ExternalAtom`, `model="external"`, `form`,
-  `declared_identity`, `tdse_law`, `solprop.driver.atomic_provider`, `LawProvider`.
-  *Recommended:* as written.
-- **Q2. The gate.** C2 (homogeneity, $10^{-8}$) and C3 (row independence, $10^{-10}$)
-  refuse; C4 is recorded only; the blind spot of §4.4 is accepted and documented.
-  *Recommended:* yes. The bounds suit a NumPy law; a solver behind a factory that
-  cannot meet them can run with `enforce=False` and its warning.
+- **Q1. Names and place.** *Settled:* as written: `ExternalAtom`, `model="external"`,
+  `form`, `declared_identity`, `tdse_law`, `solprop.driver.atomic_provider`,
+  `LawProvider`.
+- **Q2. The gate.** *Settled:* C2 (homogeneity, $10^{-8}$) and C3 (row independence,
+  $10^{-10}$) refuse; C4 is recorded only; the blind spot of §4.4 is accepted and
+  documented. The bounds suit a NumPy law; a solver behind a factory that cannot meet
+  them can run with `enforce=False` and its warning.
 - **Q3. A known digest mismatch at a factory's resume** refuses unless
-  `trust_declared_identity=True`. *Recommended:* yes. It is the reviewer's
-  recommendation and does not touch the law form's settled rule.
-- **Q4. `tdse_law` as an execution-time keyword.** The alternative that keeps the
-  call shorter is a registry (section 10). *Recommended:* the keyword.
-- **Q5. What enters a factory's identity.** Every recorded field, the import path and
-  the provenance text included. *Recommended:* yes; a resume restarts the same run.
-- **Q6. An escaped norm without a radius.** #1029's binding and continuation record
-  need a branch for it. *Recommended:* yes; a rate model has no sphere, and a made-up
+  `trust_declared_identity=True`. *Settled:* yes. It does not touch the law form's
+  rule.
+- **Q4. `tdse_law` as an execution-time keyword.** *Settled:* the keyword, not a
+  registry (section 10).
+- **Q5. What enters a factory's identity.** *Settled:* every recorded field, the
+  import path and the provenance text included; a resume restarts the same run.
+- **Q6. An escaped norm without a radius.** *Settled:* yes. #1029's binding and
+  continuation record get a branch for it; a rate model has no sphere, and a made-up
   radius would be a false record.
-- **Q7. Limits.** `tdse_native` only; helium and argon only; `device="cpu"` only; no
-  band rule; an unqualified-model warning on every run. *Recommended:* as written.
-- **Q8. Scans.** A law on `Local` only. *Recommended:* yes.
-- **Q9. Base branch.** *Recommended:* Phase 1 from `main`; Phase 2 after #1029.
+- **Q7. Limits.** *Settled:* as written: `tdse_native` only; helium and argon only;
+  `device="cpu"` only; no band rule; an unqualified-model warning on every run.
+- **Q8. Scans.** *Settled:* a law on `Local` only.
+- **Q9. Base branch.** *Settled:* Phase 1 from `main`; Phase 2 after #1029.
 
 ### 13. References
 
@@ -841,6 +842,9 @@ allowed on both backends; a law's source digest is recorded and never enforced.
   [#1069](https://github.com/LupoLab/solprop/issues/1069). The review below is
   unchanged: its NN and MM are the placeholders the two drafts carried, for SEP 63
   (several modes) and SEP 64 (an external atom).
+- 2026-12-24: John Travers settled questions Q1 to Q9 of section 12, each as
+  recommended. Section 12 was rewritten to record the answers; nothing else of Part I
+  changed. His review of Part I is pending.
 
 ### AI review — 2026-12-22
 
