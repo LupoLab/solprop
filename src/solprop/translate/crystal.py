@@ -475,8 +475,9 @@ def branch_tiles(
 
     A large grid's tiles are shared among the threads of the process's budget
     (:func:`~solprop.backends.thread_budget`). Only one tile's intermediates per thread
-    and the three tables are held at once. The tables do not depend on the tile size or
-    the thread count, bit for bit, and a refusal names the first tile's sample.
+    and the three tables are held at once. The tables do not depend on the tile size,
+    bit for bit, nor on the thread count beyond rounding, and a refusal names the first
+    tile's sample.
 
     Parameters
     ----------
