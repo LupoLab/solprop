@@ -263,6 +263,41 @@ def test_tabulated_and_recomputed_runs_agree(row_id: str):
     assert parity_ladder.peak_departure(fields[1], fields[0]) < bound
 
 
+def _tiled_or_element(built: Built, *, element: bool) -> tuple[np.ndarray, int]:
+    """The field after native's run of the built row, with the pass in the
+    element-by-element form (`element`) or, on a host, in tiles; and the passes the
+    run took in tiles."""
+    native = _native(built)
+    try:
+        _testing.crystal_scalar_propagators(native._workspace, element)  # pyright: ignore[reportPrivateUsage]
+        field = _final(native, built)
+        tiled = _testing.crystal_low_storage_tile_passes(native._workspace)  # pyright: ignore[reportPrivateUsage]
+        return field, tiled
+    finally:
+        native.close()
+
+
+@pytest.mark.parametrize("mode", ["tabulate", "recompute"])
+@pytest.mark.parametrize("row_id", [LINE, LOSS, COLLAR, IN_STAGE])
+def test_the_tiled_pass_agrees_with_the_element_pass(row_id: str, mode: str):
+    """The pass in host tiles and element by element agree within the row's ``steps``
+    bound after its steps. The rows cover ``Re D`` (the flows' exponential), the
+    collar (``Re D`` and the absorbing input) and the in-stage temporal absorber; the
+    tiled pass's stiffness indicator is the reference's in
+    :func:`test_the_stiffness_indicator_is_the_reference_s`. Premise: on a host the
+    first run takes every pass of its steps (four a step) in tiles and the second none;
+    on a device neither. The fields cannot show it: a tabulated march reads one table
+    in both forms and does the same arithmetic in the same order, so they may agree to
+    the bit."""
+    built = _built(row_id, mode)
+    bound = low_storage.low_storage_bound(_steps(built), built)
+    tiled, tiled_passes = _tiled_or_element(built, element=False)
+    element, element_passes = _tiled_or_element(built, element=True)
+    on_host = solprop_native.build_info().execution_space not in {"Cuda", "HIP"}
+    assert (tiled_passes, element_passes) == (4 * _steps(built) if on_host else 0, 0)
+    assert parity_ladder.peak_departure(tiled, element) < bound
+
+
 # -- the table -------------------------------------------------------------------------
 
 

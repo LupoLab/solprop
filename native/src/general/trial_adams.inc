@@ -3474,6 +3474,16 @@ std::vector<double> GeneralWorkspace::collect_trial() {
   return result;
 }
 
+// On the crystal route the host's stage tiles (trial_crystal.inc) never write a run of
+// bins with no sample of M, nor a bin outside the node pass's live run, and lean on
+// this copy and `promote_fsal` for three invariants. `solution_`, `error_` and
+// `stages_` stay zero there because nothing writes them there but these copies, which
+// write `whole * stage` with the stage zero there. `whole_propagator_` is read here
+// and by the accepted update at every bin, times zero off M, so it must stay finite
+// off M: it does while Re D <= 0 off M, which the route's tables give (off M D is
+// -evanescent_rate - rates / 2 in the band, -spectral_rate / 2 outside it). And the
+// tiled finish may form an `exp(-delta D)` that overflows off M in a run that holds
+// a sample of M; the select on M discards it, so it reaches no stage row.
 void GeneralWorkspace::reuse_fsal() {
   const auto stages = stages_;
   const auto recycled = recycled_;
