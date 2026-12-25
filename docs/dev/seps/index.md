@@ -38,6 +38,7 @@ Proposals that are active, in draft, accepted, in progress or deferred.
 | [60](sep-0060-freed-electron-continuation.md) | Continuing the freed-electron current after the atomic window | Accepted | Change |
 | [62](sep-0062-faces-plates-handover.md) | Faces, linear plates and hand-over between stages | Draft | Feature |
 | [63](sep-0063-multimode-tdse.md) | The TDSE response over several HE₁ₘ modes of one capillary | Accepted | Feature |
+| [64](sep-0064-external-atom.md) | An external atom for the TDSE response | Accepted | Feature |
 
 ## Archived
 
@@ -113,5 +114,6 @@ sep-0056-argon-tdcis-target
 sep-0060-freed-electron-continuation
 sep-0062-faces-plates-handover
 sep-0063-multimode-tdse
+sep-0064-external-atom
 template
 ```
