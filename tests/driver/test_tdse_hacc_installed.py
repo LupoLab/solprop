@@ -10,7 +10,8 @@ so the provider's native runtime never shares this test process: it resolves bot
 presets through ``hacc_preset``, checks their identities and SI conversion against the
 records the fake-provider tests use, and runs one call of the provider's own tiny
 consumer-example haCC(1) basis through the binding (C3 to C5). It qualifies nothing
-about the atomic physics.
+about the atomic physics. A second check runs a short two-mode capillary (SEP 63) on
+both backends with a call cap, stops it and resumes it, and compares the backends.
 """
 
 import importlib.util
@@ -32,7 +33,9 @@ from solprop.exceptions import TDSEUnqualifiedModelWarning
 from solprop.grid import FieldGrid
 from solprop.nonlinear.tdse import TDSEAtomicWindow, TDSEExecution
 from solprop.translate.tdse import TDSEDescriptor
-from tests.hacc_cases import hacc_response, preset_basis, tiny_basis
+from tests.hacc_cases import (
+    PRESET_RECORDS, hacc_response, preset_basis, tiny_basis
+)
 
 report = {"presets": {}}
 for ions in (1, 2):
@@ -44,13 +47,15 @@ for ions in (1, 2):
             "equal": dataclasses.replace(preset.basis, source=expected.source)
             == expected,
             "variant": preset.basis.variant,
+            "stepper": preset.basis.stepper,
             "step_margin": preset.step_margin,
-            "accuracy": preset.accuracy,
-            "window": preset.window,
-            "step": preset.max_atomic_step,
+            "records": {name: getattr(preset, name) for name in PRESET_RECORDS[ions]},
+            "expected_records": PRESET_RECORDS[ions],
+            "intensity": preset.max_peak_intensity,
         }
 grid = FieldGrid.from_limits(1e-3, 800e-9, (400e-9, 1600e-9), 10e-15)
-response = hacc_response(tiny_basis(), atomic_window=TDSEAtomicWindow(8e-15, 1e-15))
+held = TDSEAtomicWindow(8e-15, 1e-15, "none")
+response = hacc_response(tiny_basis(), atomic_window=held)
 descriptor = TDSEDescriptor.from_response(response, grid)
 with warnings.catch_warnings(record=True) as caught:
     warnings.simplefilter("always")
@@ -75,6 +80,7 @@ report.update(
     closure=metadata["hacc"]["closure"],
     attempted=metadata["ledger"]["attempted"],
     plans=sorted(metadata["plans"]),
+    steppers=sorted({plan["stepper"] for plan in metadata["plans"].values()}),
     native_outputs=metadata["hacc"]["native_outputs"],
 )
 binding.close()
@@ -101,7 +107,7 @@ with hacc.prepare(atom, native, gauge=gauge, cut_energy=control.cut_energy) as m
         report["closure_message"] = str(error)
     else:
         report["closure_message"] = None
-response = hacc_response(control, atomic_window=TDSEAtomicWindow(8e-15, 1e-15))
+response = hacc_response(control, atomic_window=held)
 descriptor = TDSEDescriptor.from_response(response, grid)
 with warnings.catch_warnings(record=True) as caught:
     warnings.simplefilter("always")
@@ -166,23 +172,23 @@ def test_installed_provider_resolves_presets_and_runs_a_tiny_custom_call():
     assert completed.returncode == 0, completed.stderr
     report = json.loads(completed.stdout.strip().splitlines()[-1])
     presets = report["presets"]
-    assert presets["1-standard"]["identity"] == "hacc-helium-1-v1-28f0eae146b1d665"
-    assert presets["2-standard"]["identity"] == "hacc-helium-5-v1-5853d5d50c187aa9"
-    assert presets["1-fast"]["identity"] == "hacc-helium-1-fast-v1-e38292e1b30729c1"
-    assert presets["2-fast"]["identity"] == "hacc-helium-5-fast-v1-e741d3ce524adc7e"
+    assert presets["1-standard"]["identity"] == "hacc-helium-1-v2-254fab52fa87802d"
+    assert presets["2-standard"]["identity"] == "hacc-helium-5-v2-e207732c61a81ea0"
+    assert presets["1-fast"]["identity"] == "hacc-helium-1-fast-v2-8723f4fcee3607cc"
+    assert presets["2-fast"]["identity"] == "hacc-helium-5-fast-v2-b268296e13a2b491"
     assert all(record["equal"] for record in presets.values())
     for name, record in presets.items():
         variant = name.split("-")[1]
         assert record["variant"] == variant
-        assert record["step_margin"] == (0.62 if variant == "standard" else 0.9)
-    # The provider's fast records add its measured 1.5e-4 to the standard 0.0122;
-    # both are sums of the same two binary64 literals there and in the fake.
-    assert presets["1-fast"]["accuracy"] == 0.0122 + 1.5e-4
+        assert (record["stepper"], record["step_margin"]) == ("rk84", 0.996)
+        assert record["records"] == record["expected_records"]
+        assert record["intensity"] == (8.0e18 if variant == "standard" else 2.0e18)
     assert report["warnings"] == ["TDSEUnqualifiedModelWarning"]
     assert report["shape"] == [3, 64] and report["finite"]
     assert report["peak"] > 0 and report["outside"] == 0.0
     assert report["closure"] is True and report["native_outputs"] == "total_current"
     assert report["attempted"] == 2 and report["plans"] == ["1", "2"]
+    assert report["steppers"] == ["rk4"]
     # The binding's closure detection depends on this provider message: a rewording
     # must fail here rather than turn a research control into a refusal.
     assert "needs the escaped-electron closure" in report["closure_message"]
@@ -191,3 +197,89 @@ def test_installed_provider_resolves_presets_and_runs_a_tiny_custom_call():
     assert control["native_outputs"] == "full" and control["plan_outputs"] == ["full"]
     assert control["finite"]
     assert any("escaped-electron closure" in message for message in control["warning"])
+
+
+_MULTIMODE_SCRIPT = """
+import json, os, tempfile, warnings
+import numpy as np
+from solprop.driver import Simulation
+from solprop.exceptions import ResponseBudgetError
+from solprop.nonlinear.tdse import TDSEAtomicWindow, TDSEExecution
+from solprop.output import open_file, read_resume_state
+from tests.hacc_cases import hacc_response, tiny_basis
+
+report, fields = {}, {}
+root = tempfile.mkdtemp()
+for backend in ("numpy_ref", "native"):
+    # Each backend makes its own consistency call, so that both have the same calls
+    # left for the propagation and stop at the same step.
+    os.environ["SOLPROP_CACHE_DIR"] = os.path.join(root, backend + "-cache")
+
+    def build(limit):
+        return Simulation.from_capillary(
+            265e-6, 2e-3, "He", 0.2, wavelength=800e-9, fwhm=5e-15, energy=1e-3,
+            shape="gauss", trange=30e-15, wavelength_limits=(9e-8, 1.6e-6),
+            noise=None, backend=backend, modes=2, radial_rule="gauss", n_r=3,
+            tdse=hacc_response(
+                tiny_basis(), atomic_window=TDSEAtomicWindow(10e-15, 1e-15)
+            ),
+            tdse_execution=TDSEExecution(max_batch_rows=3, max_atomic_calls=limit),
+        )
+
+    path = os.path.join(root, backend + ".h5")
+    statuses = []
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        for limit, resume in ((3, False), (5, True)):
+            try:
+                build(limit).run(path, progress="none", resume=resume)
+            except ResponseBudgetError:
+                pass
+            statuses.append(read_resume_state(path).outcome.status)
+    outcome = read_resume_state(path).outcome
+    with open_file(path) as saved:
+        fields[backend] = saved.fields(convention="fft")[:]
+        report[backend] = {
+            "statuses": statuses,
+            "attempted": outcome.atomic_calls["attempted"],
+            "diagnostic": outcome.atomic_calls["diagnostic_calls"],
+            "z": np.asarray(saved["z"]).tolist(),
+            "hash": saved.metadata.configuration_hash(),
+        }
+reference, ours = fields["numpy_ref"], fields["native"]
+report["differences"] = [
+    float(np.linalg.norm(one - other) / np.linalg.norm(other))
+    for one, other in zip(ours, reference, strict=True)
+]
+last = reference[-1]
+report["higher_mode"] = float(np.linalg.norm(last[1]) / np.linalg.norm(last[0]))
+print(json.dumps(report))
+"""
+
+
+@pytest.mark.skipif(
+    not _provider_installed(),
+    reason="Pyroraptor is not installed",
+)
+def test_installed_provider_runs_a_capped_two_mode_capillary_on_both_backends():
+    """SEP 63 section 7.2: HE_11 and HE_12 on three Gauss nodes with the tiny,
+    unconverged basis: three calls, a stop at the cap and a resume to five, on each
+    backend. It shows the plumbing with real provider records, not accuracy."""
+    completed = subprocess.run(
+        [sys.executable, "-W", "ignore::UserWarning", "-c", _MULTIMODE_SCRIPT],
+        capture_output=True,
+        text=True,
+        timeout=1800,
+        env=_environment(),
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    report = json.loads(completed.stdout.strip().splitlines()[-1])
+    for backend in ("numpy_ref", "native"):
+        record = report[backend]
+        assert record["statuses"] == ["budget_exhausted", "budget_exhausted"]
+        assert record["attempted"] == 5 and record["diagnostic"] == 1
+    assert report["native"]["z"] == pytest.approx(report["numpy_ref"]["z"], rel=1e-12)
+    # The bound is SEP 63's, set and not derived.
+    assert max(report["differences"]) <= 1e-9
+    assert report["higher_mode"] > 0.0

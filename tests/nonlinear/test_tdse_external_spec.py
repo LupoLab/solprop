@@ -188,15 +188,15 @@ def test_the_other_models_keep_the_identities_they_had():
     pinned = {
         "sae": (
             "15149cac619f75e2483ab4bb1d3e19ce78326c1031bf31f9f77cb3f05dfb33d3",
-            "295b6102aa82af677ede0c803a84cd0c8a67cb21aa1cbf157bfb5108871d4cf1",
+            "5ff90909e405b67b165bcd2ddc5124563affe4d9669fde0f31a821dc2ad9998b",
         ),
         "hacc": (
-            "0a029b10ae1b05194f7f7da3dc2d16c9bd449392c1add370c1c5e94e89159d0e",
-            "3c2bd8f30a95d9a63e30737e083991578435b87929893188262d47e2458525a8",
+            "741f5e708897163f98c1ad823f17254314da3a56c9fb3301b857ba411ab8a7bf",
+            "da0e674a71686deb5c587a34a5397ecd0c15f4f85b1a307cd301b9dd2c09ab08",
         ),
         "tdcis": (
             "626530742c7178f3cd84b8142436d344b7055f1d96215f0185b7f3ac8181663c",
-            "9210a7df8c08979a66ddae49a3a0d592c03cf84f27c88645807cebd0dd424f8d",
+            "8acc98d63962706f3dd0817b891493471f4d2a9aa97d64dc1ab7a19220e2fba2",
         ),
     }
     found = {}

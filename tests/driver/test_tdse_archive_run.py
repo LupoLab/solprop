@@ -28,7 +28,7 @@ from tests.driver.test_tdse_natural_output import (
     assert_same_work,
     reference_field,
 )
-from tests.hacc_cases import alpha_law, install, plain, preset_basis
+from tests.hacc_cases import HELD_WINDOW, alpha_law, install, plain, preset_basis
 
 from march_bounds import assert_in_envelope
 from solprop.driver import Simulation, prop_capillary
@@ -390,7 +390,7 @@ def test_prop_capillary_archives_through_the_run(fake, tmp_path):
             dz_init=2.0**-20,
             dz_max=2.0**-20,
             stats=StatsSpec(names=("energy",)),
-            tdse=hacc_response(preset_basis(1), atomic_window="auto"),
+            tdse=hacc_response(preset_basis(1), atomic_window=HELD_WINDOW),
             tdse_execution=TDSEExecution(max_atomic_calls=10_000),
             progress="none",
             output=MemoryOutput(),

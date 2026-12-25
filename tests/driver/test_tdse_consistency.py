@@ -15,7 +15,7 @@ import logging
 import math
 import subprocess
 import sys
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -26,7 +26,9 @@ from tests.hacc_cases import (
     hacc_response,
     helium_alpha,
     install,
+    optmat_gamma_au,
     preset_basis,
+    tiny_argon_basis,
     tiny_basis,
 )
 
@@ -34,12 +36,15 @@ from solprop import _durable
 from solprop.constants import E_CHARGE, EPS0, M_E, C
 from solprop.driver import tdse, tdse_consistency
 from solprop.driver.tdse_consistency import (
+    AU_HYPERPOLARISABILITY,
+    KERR_WAVELENGTH_RANGE,
     PROTOCOL_VERSION,
     apply_outcome,
     cache_directory,
     check_consistency,
     cubic_evidence,
     evaluate_consistency,
+    evaluate_ratio,
     protocol_field,
     reduce_linear,
 )
@@ -913,3 +918,320 @@ def test_explicit_guards_replace_the_remaining_assertions():
         reduction=dataclasses.replace(result.reduction, worst_kappa=None),
     )
     assert "invalid" in tdse_consistency.describe(incomplete)
+
+
+# --- SEP 56, check 17: the measured ratio of the Kerr complement ----------------
+
+# optmat's argon and helium Kerr coefficients at 800 nm in the provider's units and
+# convention (d = gamma E^3 / 6), from the conversion 6 eps0 gamma_3 / ((e a0)^4 /
+# E_h^3) worked by hand from optmat's gamma_3 = 1.47619505e-51 m^5/V^2 for argon.
+_ARGON_GAMMA_AU = 1257.7108
+
+
+class _Kerr:
+    """A Kerr source returning a manufactured coefficient, and counting calls."""
+
+    def __init__(self, gamma_au, residual=0.007, **changes):
+        self.record = {
+            "gamma_au": gamma_au,
+            "alpha_au": 11.9,
+            "residual": residual,
+            "protocol": {"wavelength": _LAMBDA, "envelope": "sin^4"},
+            **changes,
+        }
+        self.wavelengths = []
+
+    def kerr_coefficient(self, wavelength):
+        self.wavelengths.append(wavelength)
+        return dict(self.record)
+
+
+def _ratio(source, declared, policy=None, **changes):
+    values = {"reference_wavelength": _LAMBDA, "provider_revision": _REVISION}
+    values.update(changes)
+    return evaluate_ratio(
+        source,
+        tiny_argon_basis(),
+        declared,
+        TDSEConsistency() if policy is None else policy,
+        **values,
+    )
+
+
+def test_the_atomic_unit_of_the_kerr_coefficient_converts_optmat_s_argon():
+    # (e a0)^4 / E_h^3 from CODATA values worked by hand: 6.2353800e-65 C^4 m^4/J^3.
+    assert pytest.approx(6.2353800e-65, rel=1e-7) == AU_HYPERPOLARISABILITY
+    measured = _ratio(_Kerr(588.83), 0.4682)
+    # 588.83 atomic units is the provider's coefficient of its argon preset at
+    # 800 nm (its REP 6), and 0.46818 the ratio of SEP 56 from it.
+    assert measured.reference_gamma_au == pytest.approx(_ARGON_GAMMA_AU, rel=1e-7)
+    assert measured.measured == pytest.approx(0.46818, abs=5e-6)
+    assert measured.outcome == "passed"
+    # Helium's reference is optmat's helium.
+    helium = evaluate_ratio(
+        _Kerr(1.0),
+        tiny_basis(),
+        1.0,
+        TDSEConsistency(ratio_rule=False),
+        reference_wavelength=_LAMBDA,
+        provider_revision=_REVISION,
+    )
+    assert helium.reference_gamma_au == pytest.approx(
+        optmat_gamma_au("He", _LAMBDA), rel=1e-12
+    )
+    assert helium.reference_gamma_au < 0.1 * _ARGON_GAMMA_AU
+
+
+def test_the_tolerance_is_the_residual_relative_to_the_measured_ratio():
+    reference = optmat_gamma_au("Ar", _LAMBDA)
+    # Measured ratio 0.5 with residual 0.01: the tolerance is 0.005, and both
+    # edges are inside it. The declared values are exact in binary where it matters.
+    source = _Kerr(0.5 * reference, residual=0.01)
+    for declared, outcome in (
+        (0.5, "passed"),
+        (0.5049, "passed"),
+        (0.4951, "passed"),
+        (0.5051, "refused"),
+        (0.4949, "refused"),
+    ):
+        result = _ratio(source, declared, refresh=True)
+        assert result.outcome == outcome, declared
+        assert result.tolerance == pytest.approx(0.005, rel=1e-12)
+        assert result.residual == 0.01 and result.enforced
+    # The override admits the same ratio with a warning and changes nothing else.
+    admitted = _ratio(source, 0.6, TDSEConsistency(ratio_rule=False), refresh=True)
+    assert admitted.outcome == "warned" and not admitted.enforced
+    # A model whose coefficient has the other sign is refused: the tolerance is the
+    # residual of the size of the measured ratio.
+    negative = _ratio(_Kerr(-0.5 * reference, residual=0.01), 0.5, refresh=True)
+    assert negative.outcome == "refused" and negative.measured == -0.5
+    assert negative.tolerance == pytest.approx(0.005, rel=1e-12)
+    # A residual of zero admits only the measured ratio itself.
+    exact = _Kerr(0.5 * reference, residual=0.0)
+    assert _ratio(exact, 0.5, refresh=True).outcome == "passed"
+    assert _ratio(exact, 0.5 + 1e-12, refresh=True).outcome == "refused"
+    # SEP 56: a ratio taken at another pump wavelength of the provider's record is
+    # 4% or more away, far outside the 0.70% residual.
+    wrong = _Kerr(588.83, residual=0.0070)
+    assert _ratio(wrong, 0.4682 * 1.04, refresh=True).outcome == "refused"
+    assert _ratio(wrong, 0.4682, refresh=True).outcome == "passed"
+
+
+def test_the_measurement_is_cached_per_basis_revision_and_wavelength(cache):
+    source = _Kerr(588.83)
+    first = _ratio(source, 0.4682)
+    assert not first.from_cache and source.wavelengths == [_LAMBDA]
+    assert cast("float", first.measurement["wall_seconds"]) >= 0.0
+    # A hit needs no source at all and repeats the provider's record.
+    again = _ratio(None, 0.4682)
+    assert again.from_cache and again.cache_key == first.cache_key
+    assert again.measurement == first.measurement
+    # A changed declared ratio or policy hits and decides again.
+    assert _ratio(None, 0.9).outcome == "refused"
+    assert _ratio(None, 0.9, TDSEConsistency(ratio_rule=False)).outcome == "warned"
+    # Each key input misses.
+    assert not _ratio(source, 0.4682, reference_wavelength=1030e-9).from_cache
+    assert not _ratio(source, 0.4682, provider_revision="other").from_cache
+    other = evaluate_ratio(
+        source,
+        tiny_argon_basis(max_step_au=0.02),
+        0.4682,
+        TDSEConsistency(),
+        reference_wavelength=_LAMBDA,
+        provider_revision=_REVISION,
+    )
+    assert not other.from_cache and other.cache_key != first.cache_key
+    assert len(source.wavelengths) == 4
+    refreshed = _ratio(source, 0.4682, refresh=True)
+    assert not refreshed.from_cache and len(source.wavelengths) == 5
+    # The ratio's entries sit beside the linear check's and never collide with it.
+    linear = _check(_Source(alpha_law(1.0, material="Ar")), tiny_argon_basis())
+    assert linear.cache_key not in {first.cache_key, other.cache_key}
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "not json",
+        '{"inputs": {}}',
+        "[]",
+        "no_measurement",
+        "gamma_string",
+        "gamma_infinite",
+        "residual_negative",
+        "alpha_boolean",
+        "no_protocol",
+    ],
+)
+def test_unusable_kerr_cache_entries_are_ignored_and_measured_again(
+    cache, caplog, damage
+):
+    source = _Kerr(588.83)
+    first = _ratio(source, 0.4682)
+    path = cache / f"{first.cache_key}.json"
+    entry = json.loads(path.read_text(encoding="utf-8"))
+    changes = {
+        "no_measurement": lambda: entry.pop("measurement"),
+        "gamma_string": lambda: entry["measurement"].update(gamma_au="588.83"),
+        "gamma_infinite": lambda: entry["measurement"].update(gamma_au=math.inf),
+        "residual_negative": lambda: entry["measurement"].update(residual=-0.1),
+        "alpha_boolean": lambda: entry["measurement"].update(alpha_au=True),
+        "no_protocol": lambda: entry["measurement"].pop("protocol"),
+    }
+    if damage in changes:
+        changes[damage]()
+        path.write_text(json.dumps(entry), encoding="utf-8")
+    else:
+        path.write_text(damage, encoding="utf-8")
+    with caplog.at_level("WARNING"):
+        again = _ratio(source, 0.4682)
+    assert "ignoring" in caplog.text
+    assert not again.from_cache and len(source.wavelengths) == 2
+    assert _ratio(None, 0.4682).from_cache
+
+
+def test_a_measurement_needs_a_source_with_a_usable_coefficient(cache):
+    with pytest.raises(BackendError, match="reports its Kerr coefficient"):
+        _ratio(None, 0.4682)
+    with pytest.raises(BackendError, match="reports its Kerr coefficient"):
+        _ratio(_Source(alpha_law(1.0)), 0.4682)
+    for record in (
+        {"gamma_au": "588.83"},
+        {"gamma_au": math.inf},
+        {"residual": -1e-3},
+        {"protocol": None},
+    ):
+        with pytest.raises(BackendError, match="not usable"):
+            _ratio(_Kerr(**{"gamma_au": 588.83, **record}), 0.4682)
+    # Nothing unusable is cached.
+    assert not list(cache.glob("*.json"))
+
+
+class _Both(_Source, _Kerr):
+    """A source of both the diagnostic currents and the Kerr coefficient."""
+
+    def __init__(self, law, gamma_au):
+        _Source.__init__(self, law)
+        _Kerr.__init__(self, gamma_au)
+
+
+def test_the_ratio_joins_the_linear_decision_only_for_the_complement(cache):
+    basis = tiny_argon_basis()
+    reference = optmat_gamma_au("Ar", _LAMBDA)
+    # Linear check passed, ratio inside: passed; the linear numbers are unchanged.
+    source = _Both(alpha_law(1.01, material="Ar"), 0.5 * reference)
+    plain_result = _check(source, basis)
+    assert plain_result.ratio is None and source.wavelengths == []
+    passed = _check(source, basis, cubic_ratio=0.5)
+    assert passed.outcome == "passed" and passed.ratio is not None
+    assert passed.ratio.outcome == "passed"
+    assert passed.reduction == plain_result.reduction
+    record = passed.to_record()
+    assert json.loads(json.dumps(record))["ratio"]["measured"] == pytest.approx(0.5)
+    apply_outcome(passed)
+    # Outside the tolerance the run is refused, and the message gives both ratios,
+    # the residual and the two ways on.
+    refused = _check(source, basis, cubic_ratio=0.6)
+    assert refused.outcome == "refused"
+    with pytest.raises(TDSEConsistencyError) as raised:
+        apply_outcome(refused)
+    message = str(raised.value)
+    assert "declared cubic_ratio 0.6" in message and "measured ratio 0.5" in message
+    assert "residual, 0.007" in message and "800.0 nm" in message
+    assert "Declare cubic_ratio=0.5, or admit" in message
+    assert "ratio_rule=False" in message
+    assert raised.value.result is refused
+    # A measured ratio that no response can declare is not offered: one of the
+    # other sign, and one of 1 or more.
+    for gamma in (-0.5 * reference, 1.5 * reference):
+        impossible = _check(
+            _Both(alpha_law(1.01, material="Ar"), gamma),
+            basis,
+            cubic_ratio=0.6,
+            refresh=True,
+        )
+        with pytest.raises(TDSEConsistencyError) as raised:
+            apply_outcome(impossible)
+        assert "Declare" not in str(raised.value)
+        assert ". Admit the run as it is with" in str(raised.value)
+    assert _check(source, basis, cubic_ratio=0.5, refresh=True).outcome == "passed"
+    # The override warns once, with the same numbers.
+    lenient = TDSEConsistency(ratio_rule=False)
+    warned = _check(source, basis, lenient, cubic_ratio=0.6)
+    assert warned.outcome == "warned"
+    with pytest.warns(TDSEConsistencyWarning, match="measured ratio 0.5") as seen:
+        apply_outcome(warned)
+    assert len(seen) == 1
+
+
+@pytest.mark.parametrize("wavelength", [399e-9, 266e-9, 1601e-9, 2000e-9])
+def test_a_wavelength_the_provider_cannot_measure_is_refused_before_any_call(
+    cache, wavelength
+):
+    source = _Both(alpha_law(1.01, material="Ar"), 588.83)
+    basis = tiny_argon_basis()
+    with pytest.raises(BackendError, match="from 400 nm to 1600 nm") as raised:
+        _check(source, basis, cubic_ratio=0.4682, reference_wavelength=wavelength)
+    assert "enforce=False" in str(raised.value)
+    assert source.calls == 0 and source.wavelengths == []
+    assert not list(cache.glob("*.json"))
+    # The range is the provider's, ends included; another policy and a skipped
+    # check are not held to it.
+    assert KERR_WAVELENGTH_RANGE == (400e-9, 1600e-9)
+    assert _check(source, basis, reference_wavelength=wavelength).ratio is None
+    skipped = _check(
+        None,
+        basis,
+        TDSEConsistency(enforce=False),
+        cubic_ratio=0.4682,
+        reference_wavelength=wavelength,
+    )
+    assert skipped.outcome == "skipped"
+
+
+def test_the_ends_of_the_provider_s_range_are_measured(cache):
+    basis = tiny_argon_basis()
+    for wavelength in KERR_WAVELENGTH_RANGE:
+        source = _Both(
+            alpha_law(1.01, material="Ar"), 0.5 * optmat_gamma_au("Ar", wavelength)
+        )
+        result = _check(source, basis, cubic_ratio=0.5, reference_wavelength=wavelength)
+        assert result.ratio is not None and result.ratio.outcome == "passed"
+        assert source.wavelengths == [wavelength]
+
+
+def test_the_two_decisions_combine_to_the_worse_and_warn_separately(cache):
+    basis = tiny_argon_basis()
+    reference = optmat_gamma_au("Ar", _LAMBDA)
+    lenient = TDSEConsistency(ratio_rule=False)
+    source = _Both(alpha_law(1.01, material="Ar"), 0.5 * reference)
+    assert _check(source, basis, cubic_ratio=0.5).outcome == "passed"
+    # A linear warning and a ratio warning are two warnings; a linear warning with
+    # the ratio inside is one, the linear check's.
+    loose = _Both(alpha_law(1.17, material="Ar"), 0.5 * reference)
+    both = _check(loose, basis, lenient, cubic_ratio=0.6, refresh=True)
+    assert both.outcome == "warned"
+    with pytest.warns(TDSEConsistencyWarning) as seen:
+        apply_outcome(both)
+    assert sorted("kappa_1" in str(one.message) for one in seen) == [False, True]
+    linear_only = _check(loose, basis, cubic_ratio=0.5)
+    assert linear_only.outcome == "warned" and linear_only.ratio is not None
+    assert linear_only.ratio.outcome == "passed"
+    with pytest.warns(TDSEConsistencyWarning, match="kappa_1") as seen:
+        apply_outcome(linear_only)
+    assert len(seen) == 1
+    # A linear warning does not soften a ratio refusal.
+    assert _check(loose, basis, cubic_ratio=0.6).outcome == "refused"
+    # A refused or invalid linear check stops before the measurement.
+    calls = len(source.wavelengths) + len(loose.wavelengths)
+    far = _Both(alpha_law(2.0, material="Ar"), 0.5 * reference)
+    assert _check(far, basis, cubic_ratio=0.5, refresh=True).ratio is None
+    silent = _Both(_zero_law, 0.5 * reference)
+    assert _check(silent, basis, cubic_ratio=0.5, refresh=True).outcome == "invalid"
+    assert far.wavelengths == [] and silent.wavelengths == []
+    assert len(source.wavelengths) + len(loose.wavelengths) == calls
+    # A skipped check measures nothing and says so.
+    skipped = _check(None, basis, TDSEConsistency(enforce=False), cubic_ratio=0.5)
+    assert skipped.outcome == "skipped" and skipped.ratio is None
+    with pytest.warns(TDSEConsistencyWarning, match="cubic_ratio is not measured"):
+        apply_outcome(skipped)

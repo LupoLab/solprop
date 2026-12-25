@@ -6,7 +6,7 @@
 | **Title** | The TDSE response over several HE₁ₘ modes of one capillary |
 | **Author** | John Travers |
 | **Drafting agent** | Fable 5.2 (2026-12-22) |
-| **Status** | Accepted |
+| **Status** | In progress |
 | **Review status** | Reviewed |
 | **Reviewers** | GPT-6 (AI); John Travers (human) |
 | **Type** | Feature |
@@ -15,7 +15,7 @@
 | **Requires** | [SEP 12](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0012-tdse-nonlinear-response.md), [SEP 20](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0020-hacc-helium-tdse.md) and [SEP 26](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0026-edge-free-tdse-source.md) (the TDSE response, its atomic window and its edge-free source); [SEP 49](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0049-tdse-on-native.md) (the response on native: the host source and the provider worker); [SEP 56](sep-0056-argon-tdcis-target.md) (the drive band and the complement policy, whose assembly this SEP runs at several modes); SEP 60 (the freed-electron current after the atomic window; accepted in pull request [#1026](https://github.com/LupoLab/solprop/pull/1026) and not yet on `main`), for Phase 2 |
 | **Supersedes** | — |
 | **Superseded-by** | — |
-| **Implementation** | — |
+| **Implementation** | Claude Opus 5.6 (AI), for John Travers, on branch `feature/sep-0063-multimode-tdse`, stacked on the branch that takes version 2 of the helium haCC presets into [#986](https://github.com/LupoLab/solprop/pull/986) |
 | **Manual pages** | — |
 
 ## Part I — Proposal
@@ -697,7 +697,45 @@ criteria of section 7.3 as written.
 
 ## Part II — Implementation record
 
-*Empty: no phase has started.*
+### Phase 1 — admission and the native rows (2026-12-25)
+
+**What was built.** Section 5 for the native remainder. `translate/tdse_source.py` admits
+HE₁₁ to HE₁ₘ of one untapered capillary with one fill, on a radial Gauss or
+Gauss–Kronrod rule; one mode keeps its own checks and messages. The node synthesis, the
+subtraction, the gate and the projection of `backends/tdse_source.py` already ran over
+nodes and modes, so the source needed no new arithmetic. New there are the per-mode
+comparison with the embedded rule, its extrema over the accepted trials, and the
+window's field share. In the native engine the host source's two rows became one row per
+mode column. The driver records each mode's group delay with the integral the
+capillary's walk-off warning already used, and the archive's context holds the modes'
+profiles and the two maps.
+
+**What was tested.** T1 to T7 and T9 to T11 of section 7.1, on both backends where the
+table says so. One mode is unchanged: a one-mode coupled-channel run has the descriptor
+identity and the configuration hash it had before this branch, and the final field
+stored by the earlier code to the last bit on the machine that wrote it (the test allows
+the rounding bound).
+
+**Differences from Part I.**
+
+- Section 5 says that one mode admits an explicit response density and several do not.
+  `translate/validation.py` already refuses one beside every TDSE response, so nothing
+  was added.
+- The per-mode floors are the source's own rounding floors of that mode, so a mode's
+  relative difference is `null` exactly when its rows cancel to rounding.
+
+### Phase 2 — composition (2026-12-25)
+
+**What was built.** Argon's `optmat_cubic` and `optmat_complement` are admitted at
+several modes, with a drive band. No source code was needed for these or for the
+continuation: each is formed node by node before the projection.
+
+**What was tested.** T8 of section 7.1 with references the test assembles itself: (a) a
+cubic atom in the closing taper, (b) both argon policies with light beyond the band's stop
+and light in a taper, (c) free charges for windows of 40, 60 and 80 fs with HE₁₂ behind
+HE₁₁. T1 was added for the manufactured providers of the single-active-electron model and
+of argon's. SEP 64 is not on `main`, so the joint test of one law at two modes is its to
+add.
 
 ## Part III — History
 

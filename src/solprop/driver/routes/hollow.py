@@ -26,6 +26,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Final, Literal, cast
 
 import numpy as np
+from jaxtyping import Float
 from scipy.special import j0, jn_zeros
 
 from solprop._validation import PACKAGE_FILES
@@ -1168,6 +1169,27 @@ def _warn_boreless_gradient(mixture: Mixture, radius: ZProfile | None) -> None:
     )
 
 
+def _group_delay_rates(
+    modes: Sequence[Mode], grid: TimeGrid, start: float, frame: Frame
+) -> tuple[Float[np.ndarray, " n_z"], Float[np.ndarray, "n_z n_modes"]]:
+    """Return each mode's ``beta_1`` at the reference frequency along a segment.
+
+    - ``start``: the segment's start, m; it ends at the grid's length.
+    - ``frame``: the frame whose reference frequency is used and whose fixed
+      ``beta_1``, when it has one, replaces every mode's.
+    - Returns: the positions in m and the group delays per metre in s/m, sampled with
+      the modes' own paths.
+    """
+    positions = np.linspace(start, grid.length, _WALKOFF_SAMPLES)
+    rates = np.array(
+        [
+            [frame_quantities(mode, frame, float(z))[1] for mode in modes]
+            for z in positions
+        ]
+    )
+    return positions, rates
+
+
 def _warn_capillary_walkoff(
     modes: Sequence[Mode], grid: TimeGrid, boundary: Absorber
 ) -> None:
@@ -1186,14 +1208,7 @@ def _warn_capillary_walkoff(
     """
     if len(modes) < 2 or not np.any(boundary.temporal_rate):
         return
-    frame = Frame.comoving(grid)
-    positions = np.linspace(0.0, grid.length, _WALKOFF_SAMPLES)
-    delays = np.array(
-        [
-            [frame_quantities(mode, frame, float(z))[1] for mode in modes]
-            for z in positions
-        ]
-    )
+    positions, delays = _group_delay_rates(modes, grid, 0.0, Frame.comoving(grid))
     spread = np.max(delays, axis=1) - np.min(delays, axis=1)
     span = float(np.trapezoid(spread, positions))
     warn_walkoff(grid, span, boundary_length=boundary.in_stage_length)

@@ -67,6 +67,9 @@ _N = _GRID.n_to
 GAMMA = 5.2e-53
 
 
+HELD = TDSEAtomicWindow(8e-15, 1e-15, "none")
+
+
 def _descriptor(atom, grid=_GRID, **changes):
     return TDSEDescriptor.from_response(external_response(atom, **changes), grid)
 
@@ -487,7 +490,7 @@ def test_the_escaped_norm_is_admitted_as_declared():
     atom = law_atom(escaped_norm=True)
     # Rounding outside [0, 1] is admitted as it is.
     for value in (0.25, -1e-9, 1 + 1e-9):
-        binding = _bind(_descriptor(atom), law=_with_norm(value))
+        binding = _bind(_descriptor(atom, atomic_window=HELD), law=_with_norm(value))
         _evaluate(binding, _fields(3))
         chunk = _plain(binding.metadata())["last_call"]["chunks"][0]
         assert chunk["escaped_norm_max"] == [value, value]
@@ -576,7 +579,8 @@ def _span(binding):
 def test_the_escaped_norm_and_its_radius_are_archived(tmp_path):
     atom = law_atom(escaped_norm=True, escape_radius=2e-9)
     archive = writer(tmp_path / "raw.h5")
-    binding = _bind(_descriptor(atom), law=_with_norm(0.5), archive=archive)
+    descriptor = _descriptor(atom, atomic_window=HELD)
+    binding = _bind(descriptor, law=_with_norm(0.5), archive=archive)
     _evaluate(binding, _fields(3))
     binding.close()
     archive.close()

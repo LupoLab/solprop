@@ -19,7 +19,7 @@ import pytest
 from numpy.testing import assert_allclose, assert_array_equal
 from tests import external_atoms
 from tests.external_atoms import external_response, factory_atom, law_atom
-from tests.hacc_cases import alpha_law, install, plain
+from tests.hacc_cases import HELD_WINDOW, alpha_law, install, plain
 
 import solprop.driver.tdse_consistency as consistency
 from driver.test_tdse_hacc_run import _simulation as hacc_simulation
@@ -34,11 +34,13 @@ from solprop.exceptions import (
     ResponseBudgetError,
     TDSEConsistencyError,
     TDSEConsistencyWarning,
+    TDSECostWarning,
     TDSEDomainWarning,
     TDSEUnqualifiedModelWarning,
 )
 from solprop.nonlinear.tdse import (
     ExternalAtom,
+    TDSEAtomicWindow,
     TDSEConsistency,
     TDSEExecution,
 )
@@ -77,8 +79,8 @@ def _simulation(atom, *, window="auto", limit=1000, trust=False, **changes):
 
 def _run(simulation, output=None, **kwargs):
     with warnings.catch_warnings():
-        warnings.simplefilter("ignore", TDSEDomainWarning)
-        warnings.simplefilter("ignore", TDSEUnqualifiedModelWarning)
+        for quiet in (TDSECostWarning, TDSEDomainWarning, TDSEUnqualifiedModelWarning):
+            warnings.simplefilter("ignore", quiet)
         return simulation.run(output, progress="none", **kwargs)
 
 
@@ -106,7 +108,8 @@ def test_one_law_gives_one_field_by_all_three_routes(monkeypatch, backend, windo
         keys.append(output.metadata.configuration_hash())
     fake = install(monkeypatch)
     fake.response = alpha_law(1.02, lambda5=external_atoms.LAMBDA5)
-    output = _run(hacc_simulation(atomic_window=window, backend=backend))
+    held = None if window is None else HELD_WINDOW
+    output = _run(hacc_simulation(atomic_window=held, backend=backend))
     fields.append(output.fields(convention="fft"))
     keys.append(output.metadata.configuration_hash())
     assert np.any(fields[0][-1] != fields[0][0])
@@ -114,6 +117,42 @@ def test_one_law_gives_one_field_by_all_three_routes(monkeypatch, backend, windo
     assert_array_equal(fields[0], fields[2])
     # A factory, a law and a haCC model are different runs, whatever they return.
     assert len(set(keys)) == 3
+
+
+@pytest.mark.parametrize("backend", ["numpy_ref", "native"])
+def test_one_law_gives_one_field_at_two_modes_with_its_escaped_norm(
+    monkeypatch, backend
+):
+    """The joint test with SEP 63, and V13's three routes in whole runs."""
+    keywords = {
+        "modes": 2,
+        "radial_rule": "gauss",
+        "n_r": 8,
+        "backend": backend,
+        "trange": 60e-15,
+    }
+    window = TDSEAtomicWindow(40e-15, 5e-15)
+    fields = []
+    for atom, law in (
+        (factory_atom("make_counting", escaped_norm=True), None),
+        (law_atom(escaped_norm=True), external_atoms.counting()),
+    ):
+        assert external_response(atom, atomic_window=window).atomic_window == (
+            dataclasses.replace(window, continuation="escaped_electrons")
+        )
+        output = _run(_simulation(atom, window=window, tdse_law=law, **keywords))
+        record = _tdse(output)
+        assert "norm_rise" in record["continuation"]
+        assert record["group_delays"]
+        fields.append(output.fields(convention="fft"))
+    fake = install(monkeypatch)
+    fake.response = alpha_law(1.02, lambda5=external_atoms.LAMBDA5)
+    output = _run(hacc_simulation(atomic_window=window, **keywords))
+    assert "continuation" in _tdse(output)
+    fields.append(output.fields(convention="fft"))
+    assert fields[0].shape[1] == 2 and np.all(np.any(fields[0][-1] != 0, axis=-1))
+    assert_array_equal(fields[0], fields[1])
+    assert_array_equal(fields[0], fields[2])
 
 
 # --- V7: resume -----------------------------------------------------------------------

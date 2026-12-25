@@ -10,17 +10,20 @@ laws for ``ExternalAtom(form="factory", factory="external_atoms:...")``; the fau
 ones misbehave on purpose.
 """
 
+import dataclasses
 import os
 import sys
 
 import numpy as np
 
-from hacc_cases import alpha_law
+from hacc_cases import alpha_law, manufactured_norm
+from solprop.constants import CHARGE_MASS_RATIO
 from solprop.driver.atomic_provider import (
     AtomicProviderError,
     AtomicResponse,
     LawProvider,
 )
+from solprop.grid import planck_taper
 from solprop.nonlinear.tdse import (
     ExternalAtom,
     TDSEAtomicWindow,
@@ -94,6 +97,75 @@ def make(model_digest=None, identity=IDENTITY, closed_current=True, **parameters
         identity=identity,
         closed_current=closed_current,
         model_digest=model_digest,
+    )
+
+
+def counting(**parameters):
+    """Return :func:`law` with the manufactured provider's own escaped norm."""
+    currents = law(**parameters)
+
+    def evaluate(fields, spacing):
+        return dataclasses.replace(
+            currents(fields, spacing), escaped_norm=manufactured_norm(fields)
+        )
+
+    return evaluate
+
+
+def make_counting():
+    """Return the atom of :func:`counting`."""
+    return LawProvider(counting(), identity=IDENTITY, closed_current=True)
+
+
+FREED = 7.0e-4
+"""The fraction of the atoms that :func:`freed` ionises."""
+
+
+def _integral(rate, spacing):
+    """Integrate rows that vanish at both ends, by their trigonometric interpolant."""
+    samples = rate.shape[1]
+    omega = 2 * np.pi * np.fft.rfftfreq(samples, spacing)
+    spectrum = np.fft.rfft(rate, axis=1)
+    mean = spectrum[:, :1].real / samples
+    # The mean integrates to the ramp below; the Nyquist bin has no antiderivative.
+    omega[0] = 1.0
+    spectrum[:, [0, -1]] = 0.0
+    total = np.fft.irfft(spectrum / (1j * omega), n=samples, axis=1)
+    total = total + mean * spacing * np.arange(samples)
+    return total - total[:, :1]
+
+
+def freed(start):
+    """Return a law of freed electrons alone, ``K int f E dt``.
+
+    The lattice begins at `start` in s, which a law is not told. The fraction ``f``
+    rises over -12 to 45 fs whatever the field is, so that it is
+    born inside the plateau of a window of 40, 60 or 80 fs and still rising in the
+    closing taper of each. The first order is zero: the total is the remainder, and no
+    subtraction rounds it.
+    """
+
+    def evaluate(fields, spacing):
+        times = start + spacing * np.arange(fields.shape[1])
+        fraction = FREED * np.broadcast_to(
+            planck_taper(times, -12e-15, 45e-15, 1.0, 2.0), fields.shape
+        )
+        return AtomicResponse(
+            total_current=_integral(CHARGE_MASS_RATIO * fraction * fields, spacing),
+            first_order_current=np.zeros_like(fields),
+            escaped_norm=fraction.copy(),
+        )
+
+    return evaluate
+
+
+def make_freed(start, escape_radius=None):
+    """Return the atom of :func:`freed`."""
+    return LawProvider(
+        freed(start),
+        identity=IDENTITY,
+        closed_current=True,
+        escape_radius=escape_radius,
     )
 
 

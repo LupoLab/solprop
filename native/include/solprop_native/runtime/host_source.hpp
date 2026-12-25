@@ -50,8 +50,9 @@ public:
   /** Before an attempt's first evaluation, after the march's budget check: `cost`
       evaluations will follow. */
   virtual void begin(std::uint64_t cost) = 0;
-  /** One evaluation: the lab-frame spectrum `field` (`n_omega` bins of one column) at
-      `z`, m, into `source`, the spectral source before the spectral collar. */
+  /** One evaluation: the lab-frame spectrum `field` (`n_omega` bins of every
+      mode column, the column slowest) at `z`, m, into `source`, the spectral source
+      before the spectral collar and in the same order. */
   virtual void evaluate(std::span<const std::complex<double>> field, double z,
                         HostPurpose purpose,
                         std::span<std::complex<double>> source) = 0;

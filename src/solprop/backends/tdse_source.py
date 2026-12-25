@@ -23,19 +23,36 @@ replacement with an atomic window (argon TDCIS). The complement (SEP 56 section 
 also takes the model's declared share of optmat's Kerr response out of ``S`` before
 the gate, so the gate and the edge term act on the difference.
 
-The TDSE route is one scalar mode on a field grid (``PropagationProblem._check_tdse``),
-so every transform here is the real-to-complex one and the polarisation axis has length
-one.
+A window with ``continuation="escaped_electrons"`` (SEP 60) adds the current of the
+electrons the atom had freed by the window's end, which the held source leaves out:
+:func:`atomic_continuation_source` forms its rate from the provider's escaped norm and
+the driving field, and :func:`project_atomic_sources` adds its transform over
+``i omega`` beside the edge term's.
+
+The TDSE route is one linear polarisation on a field grid
+(``PropagationProblem._check_tdse``), so every transform here is the real-to-complex one
+and the polarisation axis has length one. It carries one HE_11 mode or HE_11 to HE_1M of
+one capillary (SEP 63): the atom at a node is driven by the sum of every mode's field
+there, and its one current is projected onto each mode with that mode's profile and
+power weight. Every array here is therefore over the modes or over the nodes, and an
+evaluation calls the atom once per node whatever the number of modes.
+
+:class:`EvaluationLog` keeps what both backends record of a run's evaluations: the last
+one, and the extrema of the per-mode embedded indicator over the accepted trials.
 """
 
+import json
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import cast
 
 import numpy as np
 from jaxtyping import Bool, Complex, Float, Int
 from scipy import fft as _fft
 
 from solprop import fourier
+from solprop.constants import CHARGE_MASS_RATIO
 from solprop.exceptions import BackendError
 from solprop.translate.linop import power_weight_at
 from solprop.translate.problem import PropagationProblem
@@ -43,24 +60,30 @@ from solprop.translate.routes import tdse_descriptor, tdse_of
 from solprop.translate.stage import StageScalars
 from solprop.translate.tdse import (
     TDSEDescriptor,
+    TDSEPurpose,
     TDSEResult,
+    band_rule_record,
     drive_band_weight,
     lattice_times,
     waveform_identity,
 )
 from solprop.translate.tdse_source import (
     STEADY_CURRENT_CERTIFICATE_LIMIT,
+    continuation_node_record,
     steady_current_certificate,
 )
 
 __all__ = [
     "FFT_ERROR_CONSTANT",
+    "EvaluationLog",
+    "atomic_continuation_source",
     "atomic_edge_source",
     "atomic_sources",
     "drive_fields",
     "node_fields",
     "project_atomic_sources",
     "source_record",
+    "window_field_share",
 ]
 
 FFT_ERROR_CONSTANT = 8.0
@@ -77,6 +100,25 @@ is flagged in the diagnostic as unqualified. doi:10.1137/1.9780898718027
 """
 
 
+def _modal_amplitudes(
+    problem: PropagationProblem,
+    lab: Complex[np.ndarray, "n_modes n_pol n_omega"],
+) -> Float[np.ndarray, "n_modes n_to"]:
+    """Return the modal time series on the fine lattice, without the pad scale.
+
+    - ``lab``: lab-frame modal spectrum in the square root of watts.
+    - Returns: the raw inverse transform of the spectrum placed on the fine grid's
+      bins, ``n_t / n_to`` times the physical amplitude.
+    """
+    grids = problem.grids
+    n_modes = lab.shape[0]
+    if lab.shape[1] != 1:
+        raise BackendError("the TDSE source takes one polarisation")
+    fine = np.zeros((n_modes, fourier.n_omega_for(grids.n_to, "field")), np.complex128)
+    fine[:, grids.crop_index] = lab.reshape(n_modes, -1)
+    return fourier.inverse(fine, kind="field")
+
+
 def node_fields(
     problem: PropagationProblem,
     lab: Complex[np.ndarray, "n_modes n_pol n_omega"],
@@ -88,11 +130,12 @@ def node_fields(
     added, is placed on the fine grid's bins with no scale (the pad scale is inside
     ``transform.synthesis``), transformed to time and synthesised on the nodes with the
     taper scale at the evaluation's position (``kernel-contract.md`` sections 4 and 5).
+    With several modes a node's field is the sum of every mode's field there.
 
     Parameters
     ----------
     problem : PropagationProblem
-        A TDSE problem: one scalar mode on a field grid.
+        A TDSE problem.
     lab : numpy.ndarray
         Lab-frame modal spectrum in the square root of watts, shape
         ``(n_modes, 1, n_omega)``.
@@ -109,13 +152,7 @@ def node_fields(
     BackendError
         If the spectrum has more than one polarisation.
     """
-    grids = problem.grids
-    n_modes = lab.shape[0]
-    if lab.shape[1] != 1:
-        raise BackendError("the TDSE source takes one polarisation")
-    fine = np.zeros((n_modes, fourier.n_omega_for(grids.n_to, "field")), np.complex128)
-    fine[:, grids.crop_index] = lab.reshape(n_modes, -1)
-    modal_t = fourier.inverse(fine, kind="field")
+    modal_t = _modal_amplitudes(problem, lab)
     scaled = problem.transform.synthesis * bundle.taper_scale
     return np.ascontiguousarray(np.tensordot(scaled, modal_t, axes=([1], [0])))
 
@@ -136,7 +173,7 @@ def drive_fields(
     Parameters
     ----------
     problem : PropagationProblem
-        A TDSE problem: one scalar mode on a field grid.
+        A TDSE problem.
     lab : numpy.ndarray
         Lab-frame modal spectrum in the square root of watts, shape
         ``(n_modes, 1, n_omega)``.
@@ -163,6 +200,86 @@ def drive_fields(
         return whole
     weight = drive_band_weight(band, problem.grids.omega)
     return node_fields(problem, lab * weight, bundle)
+
+
+def window_field_share(
+    problem: PropagationProblem,
+    lab: Complex[np.ndarray, "n_modes n_pol n_omega"],
+    fields: Float[np.ndarray, "n_nodes n_to"],
+) -> dict[str, object] | None:
+    r"""Record how much of each mode's field lies outside the atomic window's plateau.
+
+    The atomic window is fixed in one co-moving frame and higher modes trail HE_11 in
+    it. Light outside the plateau keeps its linear propagation and loses its bound
+    nonlinear response, so this is a record of what the source leaves out, with no
+    threshold and no claim that a small share is harmless (SEP 63 section 4.7).
+
+    A share is ``sum a_m(t)^2`` over the samples before (``leading``) or after
+    (``trailing``) the plateau ``o_- <= t_n <= o_+``, over the same sum on the whole
+    lattice, with ``a_m`` the modal amplitude of the field that drives the atom: after
+    a drive band and before the window's gate. It is a measure of the field and not of
+    energy, which needs the frequency-dependent power weight. The ``field`` entry is
+    the same with ``sum_q A_q E(r_q, t)^2``, ``A_q`` the rule's area weights.
+
+    Parameters
+    ----------
+    problem : PropagationProblem
+        A TDSE problem.
+    lab : numpy.ndarray
+        Lab-frame modal spectrum in the square root of watts, shape
+        ``(n_modes, 1, n_omega)``, as given to :func:`node_fields`.
+    fields : numpy.ndarray
+        :func:`drive_fields`'s array for the same spectrum, in V/m.
+
+    Returns
+    -------
+    dict or None
+        ``modes``, one entry a mode, and ``field``, each a mapping of ``leading`` and
+        ``trailing``. An entry is ``None`` where its sum is at or below the rounding
+        floor of the state's transform, ``(c_F eps log2 N)^2`` of the sum over every
+        mode: HE_12 is exactly empty at an HE_11 launch. ``None`` altogether for a run
+        without an atomic window.
+
+    Raises
+    ------
+    BackendError
+        If the problem has no TDSE descriptor.
+    """
+    descriptor = tdse_descriptor(problem.route)
+    if descriptor is None:
+        raise BackendError("the window's field share requires a TDSE descriptor")
+    window = descriptor.atomic_window
+    if window is None:
+        return None
+    band = descriptor.response.drive_band
+    driven = lab if band is None else lab * drive_band_weight(band, problem.grids.omega)
+    times = lattice_times(descriptor.samples, descriptor.spacing)
+    _, one_low, one_high, _ = window.gate
+    sides = {"leading": times < one_low, "trailing": times > one_high}
+    relative = (
+        FFT_ERROR_CONSTANT
+        * float(np.finfo(float).eps)
+        * math.ceil(math.log2(descriptor.samples))
+    )
+    squared = _modal_amplitudes(problem, driven) ** 2
+    floor = relative**2 * float(np.sum(squared))
+    weights = problem.transform.node_weights
+    return {
+        "modes": [_shares(power, sides, floor) for power in squared],
+        "field": None if weights is None else _shares(weights @ fields**2, sides, 0.0),
+    }
+
+
+def _shares(
+    power: Float[np.ndarray, " n_to"],
+    sides: Mapping[str, Bool[np.ndarray, " n_to"]],
+    floor: float,
+) -> dict[str, float] | None:
+    """Return each side's share of one squared waveform, or None below `floor`."""
+    total = float(np.sum(power))
+    if total <= floor:
+        return None
+    return {side: float(np.sum(power[at])) / total for side, at in sides.items()}
 
 
 def _project(
@@ -500,6 +617,94 @@ def atomic_edge_source(
     return edge
 
 
+def _held_norm(
+    fields: Float[np.ndarray, "n_nodes n_to"],
+    result: TDSEResult,
+    descriptor: TDSEDescriptor,
+) -> Float[np.ndarray, "n_nodes n_to"]:
+    """Return ``n-bar``: the escaped norm inside the window, held from its last sample.
+
+    - Returns: a new array, the result's ``escaped_norm`` up to the window's last
+      sample ``t_w`` and its value there on every later one (SEP 60 section 4.3).
+    - Raises ``BackendError`` when the result is another configuration's, carries no
+      escaped norm, or the fields have another shape.
+    """
+    window = descriptor.atomic_window
+    assert window is not None
+    if (
+        result.configuration_identity != descriptor.identity
+        or result.total_current.shape[-1] != descriptor.samples
+    ):
+        raise BackendError("TDSE result does not identify this configuration")
+    if result.escaped_norm is None:
+        raise BackendError(
+            "continuation='escaped_electrons' requires the provider's escaped norm"
+        )
+    if fields.shape != result.escaped_norm.shape:
+        raise BackendError("TDSE driving fields disagree with the escaped norm")
+    held = np.array(result.escaped_norm, dtype=np.float64, copy=True)
+    held[:, window.last + 1 :] = held[:, window.last, None]
+    return held
+
+
+def atomic_continuation_source(
+    fields: Float[np.ndarray, "n_nodes n_to"],
+    result: TDSEResult,
+    problem: PropagationProblem,
+    bundle: StageScalars,
+) -> Float[np.ndarray, "n_nodes 1 n_to"] | None:
+    r"""Form the rate of the escaped electrons' current that the window leaves out.
+
+    ``rho s (e^2 / m_e) c nbar E_d`` (SEP 60 section 4.3): ``nbar`` is the provider's
+    escaped norm inside the window and its value at the window's last sample after
+    it, ``E_d`` the field that drove the atom and ``c = g_L (1 - g^2)`` from the
+    window's centre, zero before it. The window gates the drive and the source, so it
+    keeps this rate with weight ``g^2``; ``c`` is the rest, up to the lattice's own
+    collar ``g_L``. Density and ``remainder_scale`` enter once, as for the current.
+    Neither gate is differentiated.
+
+    Parameters
+    ----------
+    fields : numpy.ndarray
+        The fields in V/m that drove the atom (:func:`drive_fields`), before the
+        window's gate, shape ``(n_nodes, n_to)``.
+    result : TDSEResult
+        Owning microscopic histories, with the provider's escaped norm.
+    problem : PropagationProblem
+        Compiled optical and atomic scientific specification.
+    bundle : StageScalars
+        Density and other scalars at this evaluation's absolute position.
+
+    Returns
+    -------
+    numpy.ndarray or None
+        The rate in A/(m² s), shape ``(n_nodes, 1, n_to)``; None unless the window's
+        continuation is ``"escaped_electrons"``.
+
+    Raises
+    ------
+    BackendError
+        If the descriptor is absent, the result is not this configuration's or these
+        fields', has no escaped norm, or the array is not finite.
+    """
+    descriptor = tdse_descriptor(problem.route)
+    if descriptor is None:
+        raise BackendError("atomic continuation assembly requires a TDSE descriptor")
+    weight = descriptor.continuation_weight()
+    if weight is None:
+        return None
+    held = _held_norm(fields, result, descriptor)
+    # The term's field must be the one that drove the atom: under a drive band the
+    # whole field is another waveform, and the window's weights would not add to one.
+    if result.input_identity != waveform_identity(fields):
+        raise BackendError("TDSE result does not identify this configuration and field")
+    scale = bundle.density * descriptor.remainder_scale * CHARGE_MASS_RATIO
+    rate = scale * (weight * held * fields)[:, None, :]
+    if not np.all(np.isfinite(rate)):
+        raise BackendError("TDSE continuation assembly produced a non-finite value")
+    return rate
+
+
 def _source_gate(problem: PropagationProblem) -> Float[np.ndarray, " n_to"]:
     """Return the temporal gate of a gated source.
 
@@ -526,6 +731,21 @@ def _project_spectrum(
     return _to_frequency(projected, problem.grids.crop_index)
 
 
+def _levels(
+    values: Complex[np.ndarray, "n_modes 1 n_omega"]
+    | Float[np.ndarray, "n_modes 1 n_omega"],
+) -> Float[np.ndarray, " n_levels"]:
+    """Return the norm over every mode and bin, followed by each mode's own.
+
+    - ``values``: a spectrum, or its per-bin rounding bound.
+    - Returns: ``n_modes + 1`` norms, so that a weak mode's error is not hidden in the
+      whole's (SEP 63 section 4.6).
+    """
+    return np.array(
+        [float(np.linalg.norm(values)), *(float(np.linalg.norm(one)) for one in values)]
+    )
+
+
 def _roundoff_floor(
     magnitudes: Float[np.ndarray, "n_nodes 1 n_to"],
     projection: Float[np.ndarray, "n_modes n_nodes"],
@@ -533,20 +753,20 @@ def _roundoff_floor(
     | Float[np.ndarray, "n_modes 1 n_omega"],
     problem: PropagationProblem,
     bundle: StageScalars,
-) -> float:
+) -> Float[np.ndarray, " n_levels"]:
     """Bound operand cancellation through absolute projection and Fourier sums.
 
     - ``magnitudes``: the sum of absolute microscopic operands after density and
       calibration, in C/m² or A/m².
     - ``factor``: P or J spectral factor including crop scale, shape ``(n_modes, 1,
       n_omega)``.
-    - Returns: the nonnegative absolute rounding floor, in spectral derivative norm
-      units.
+    - Returns: the nonnegative absolute rounding floors of :func:`_levels`, in
+      spectral derivative norm units.
     """
     scaled, accumulation = _roundoff_terms(
         magnitudes, projection, factor, problem, bundle
     )
-    return float(np.linalg.norm(scaled)) * accumulation / (1 - accumulation)
+    return _levels(scaled) * accumulation / (1 - accumulation)
 
 
 def _roundoff_terms(
@@ -615,6 +835,11 @@ class _CurrentOperands:
         Current factor, shape ``(n_modes, 1, n_omega)``.
     inverse : numpy.ndarray or None
         ``1 / (i omega)`` on active bins, for a gated source.
+    continuation : numpy.ndarray or None
+        :func:`atomic_continuation_source`'s rate, for a continued source.
+    continuation_magnitude, weight_magnitude : numpy.ndarray or None
+        Its absolute value, ``|rho s| (e^2/m_e) c |nbar| |E_d|``, and the same with
+        the rounding bound of ``c`` in its place.
     """
 
     current: Float[np.ndarray, "n_nodes 1 n_to"]
@@ -624,6 +849,9 @@ class _CurrentOperands:
     derivative_magnitude: Float[np.ndarray, "n_nodes 1 n_to"] | None
     factor: Float[np.ndarray, "n_modes 1 n_omega"]
     inverse: Complex[np.ndarray, " n_omega"] | None
+    continuation: Float[np.ndarray, "n_nodes 1 n_to"] | None = None
+    continuation_magnitude: Float[np.ndarray, "n_nodes 1 n_to"] | None = None
+    weight_magnitude: Float[np.ndarray, "n_nodes 1 n_to"] | None = None
 
 
 @dataclass(frozen=True)
@@ -638,17 +866,24 @@ class _CurrentPart:
         ``E / (i omega)`` of a gated source, zero off the active bins.
     source : numpy.ndarray
         The current's contribution after its factor: ``factor (X - E/(i omega))``
-        for a gated source, ``factor X`` for an ungated one.
-    floor : float
-        Its rounding floor, the edge term's included.
+        for a gated source, with ``+ K/(i omega)`` inside the bracket for a
+        continued one, and ``factor X`` for an ungated one.
+    floor : numpy.ndarray
+        Its rounding floors (:func:`_levels`), the edge term's and the continuation's
+        included.
     bounds : tuple of numpy.ndarray or None
         Per-bin bounds of ``c X``, the edge term, and the division and subtraction.
+    continuation : numpy.ndarray or None
+        ``K / (i omega)`` of a continued source, zero off the active bins.
+    continuation_bounds : tuple of numpy.ndarray or None
+        Per-bin bounds of the continuation's transform, and of its division and
+        addition.
     """
 
     truncating: Complex[np.ndarray, "n_modes 1 n_omega"]
     edge: Complex[np.ndarray, "n_modes 1 n_omega"] | None
     source: Complex[np.ndarray, "n_modes 1 n_omega"]
-    floor: float
+    floor: Float[np.ndarray, " n_levels"]
     bounds: (
         tuple[
             Float[np.ndarray, "n_modes 1 n_omega"],
@@ -657,6 +892,14 @@ class _CurrentPart:
         ]
         | None
     )
+    continuation: Complex[np.ndarray, "n_modes 1 n_omega"] | None = None
+    continuation_bounds: (
+        tuple[
+            Float[np.ndarray, "n_modes 1 n_omega"],
+            Float[np.ndarray, "n_modes 1 n_omega"],
+        ]
+        | None
+    ) = None
 
 
 def _current_part(
@@ -671,7 +914,7 @@ def _current_part(
     scaled, accumulation = _roundoff_terms(
         operands.magnitude, projection, factor, problem, bundle
     )
-    floor = float(np.linalg.norm(scaled)) * accumulation / (1 - accumulation)
+    floor = _levels(scaled) * accumulation / (1 - accumulation)
     if operands.edge is None:
         return _CurrentPart(truncating, None, factor * truncating, floor, None)
     assert operands.inverse is not None
@@ -691,8 +934,118 @@ def _current_part(
     bounds = (scaled * (accumulation / (1 - accumulation)), edge_bins, division_bins)
     # Subtract the edge term before the current factor; X and E share every linear
     # factor that follows (SEP 26 section 4.6).
-    floor += float(np.linalg.norm(edge_bins)) + float(np.linalg.norm(division_bins))
-    return _CurrentPart(truncating, edge, factor * (truncating - edge), floor, bounds)
+    floor = floor + (_levels(edge_bins) + _levels(division_bins))
+    if operands.continuation is None:
+        return _CurrentPart(
+            truncating, edge, factor * (truncating - edge), floor, bounds
+        )
+    assert operands.continuation_magnitude is not None
+    assert operands.weight_magnitude is not None
+    continued = (
+        _project_spectrum(operands.continuation, projection, problem, bundle)
+        * operands.inverse
+    )
+    continued_bounds = _continuation_rounding(
+        (operands.continuation_magnitude, operands.weight_magnitude),
+        projection,
+        factor,
+        (truncating, edge, continued),
+        problem,
+        bundle,
+    )
+    floor = floor + sum(_levels(bins) for bins in continued_bounds)
+    # A zero norm adds an exact zero: the held source, bit for bit (SEP 60, P1).
+    source = factor * ((truncating - edge) + continued)
+    return _CurrentPart(
+        truncating, edge, source, floor, bounds, continued, continued_bounds
+    )
+
+
+def _transform_bound(
+    magnitudes: tuple[
+        Float[np.ndarray, "n_nodes 1 n_to"], Float[np.ndarray, "n_nodes 1 n_to"]
+    ],
+    projection: Float[np.ndarray, "n_modes n_nodes"],
+    factor: Float[np.ndarray, "n_modes 1 n_omega"],
+    problem: PropagationProblem,
+    bundle: StageScalars,
+) -> Float[np.ndarray, "n_modes 1 n_omega"]:
+    r"""Bound, per bin, the rounding of one transformed array over ``i omega``.
+
+    ``c_k sqrt(N) ((c_F eps log2 N + (n_nodes + 6) u) ||y||_2 + ||y_d||_2) /
+    omega_lo`` with ``c_k = |factor_k W_k|``: the first item of
+    :func:`_edge_rounding` and its second, for the absolute projections ``y`` of the
+    array's raw operands and ``y_d`` of the same with the rounding bound of its
+    analytic weight in the weight's place.
+
+    - ``magnitudes``: the two nodal arrays, each of shape ``(n_nodes, 1, n_to)``.
+    - Returns: the bound in the units of the source after the factor and collar.
+    """
+    grids = problem.grids
+    epsilon = float(np.finfo(float).eps)
+    weights = np.abs(projection)
+    taper = abs(bundle.taper_scale)
+    operands = np.linalg.norm(
+        _project(magnitudes[0], weights, taper), axis=-1, keepdims=True
+    )
+    evaluation = np.linalg.norm(
+        _project(magnitudes[1], weights, taper),
+        axis=-1,
+        keepdims=True,
+    )
+    collar = np.abs(factor * grids.omega_window)
+    omega_lo = float(np.min(grids.omega[grids.active_mask]))
+    root = math.sqrt(grids.n_to)
+    transform = FFT_ERROR_CONSTANT * epsilon * math.ceil(math.log2(grids.n_to)) + (
+        projection.shape[1] + 6
+    ) * (epsilon / 2)
+    return collar * root * (transform * operands + evaluation) / omega_lo
+
+
+def _continuation_rounding(  # noqa: PLR0917 - called positionally
+    magnitudes: tuple[
+        Float[np.ndarray, "n_nodes 1 n_to"], Float[np.ndarray, "n_nodes 1 n_to"]
+    ],
+    projection: Float[np.ndarray, "n_modes n_nodes"],
+    factor: Float[np.ndarray, "n_modes 1 n_omega"],
+    spectra: tuple[
+        Complex[np.ndarray, "n_modes 1 n_omega"],
+        Complex[np.ndarray, "n_modes 1 n_omega"],
+        Complex[np.ndarray, "n_modes 1 n_omega"],
+    ],
+    problem: PropagationProblem,
+    bundle: StageScalars,
+) -> tuple[
+    Float[np.ndarray, "n_modes 1 n_omega"], Float[np.ndarray, "n_modes 1 n_omega"]
+]:
+    r"""Bound, per bin, the rounding the continuation adds (SEP 60 section 4.6).
+
+    One more operand of the edge transform's form (:func:`_transform_bound`): ``y``
+    is the absolute projection of ``|rho s| (e^2/m_e) c |nbar| |E_d|`` and ``y_d``
+    the same with :data:`solprop.translate.tdse.CONTINUATION_WEIGHT_ERROR` for ``c``.
+    The six operations before the transform are the two products of the weight, the
+    norm and the field, the constant's product with density and scale, its product
+    with the array, and the taper division; the node reduction is counted with
+    ``n_nodes``.
+
+    The division by ``i omega`` and one more addition raise the allowance of the
+    last item of :func:`_edge_rounding` from ``2 eps`` to ``3 eps`` on every term:
+    this function returns the increase, ``eps c_k (|X_k| + |E_k| / omega_k) + 3 eps
+    c_k |K_k| / omega_k``.
+
+    - ``magnitudes``: the two arrays above, each ``(n_nodes, 1, n_to)``.
+    - ``spectra``: ``X``, ``E / (i omega)`` and ``K / (i omega)``.
+    - Returns: the bound of the continuation's transform and weight, and the added
+      bound of the division, sum and factor.
+    """
+    transform = _transform_bound(magnitudes, projection, factor, problem, bundle)
+    truncating, edge, continued = spectra
+    collar = np.abs(factor * problem.grids.omega_window)
+    epsilon = float(np.finfo(float).eps)
+    division = (
+        epsilon * collar * (np.abs(truncating) + np.abs(edge) + 3 * np.abs(continued))
+    )
+    return transform, division
 
 
 def _edge_rounding(  # noqa: PLR0917 - called positionally
@@ -740,26 +1093,9 @@ def _edge_rounding(  # noqa: PLR0917 - called positionally
     - Returns: the bound of the edge transform and the derivative evaluation, and the
       bound of the division, subtraction and factor.
     """
-    grids = problem.grids
-    edge_magnitude, derivative_magnitude = magnitudes
+    edge = _transform_bound(magnitudes, projection, factor, problem, bundle)
     epsilon = float(np.finfo(float).eps)
-    weights = np.abs(projection)
-    taper = abs(bundle.taper_scale)
-    operands = np.linalg.norm(
-        _project(edge_magnitude, weights, taper), axis=-1, keepdims=True
-    )
-    evaluation = np.linalg.norm(
-        _project(derivative_magnitude, weights, taper),
-        axis=-1,
-        keepdims=True,
-    )
-    collar = np.abs(factor * grids.omega_window)
-    omega_lo = float(np.min(grids.omega[grids.active_mask]))
-    root = math.sqrt(grids.n_to)
-    transform = FFT_ERROR_CONSTANT * epsilon * math.ceil(math.log2(grids.n_to)) + (
-        projection.shape[1] + 6
-    ) * (epsilon / 2)
-    edge = collar * root * (transform * operands + evaluation) / omega_lo
+    collar = np.abs(factor * problem.grids.omega_window)
     truncating, divided = spectra
     division = 2 * epsilon * collar * (np.abs(truncating) + np.abs(divided))
     return edge, division
@@ -838,22 +1174,47 @@ def _band_entry(
 def _projection_comparison(
     fine: Complex[np.ndarray, "n_modes 1 n_omega"],
     coarse: Complex[np.ndarray, "n_modes 1 n_omega"] | None,
-    fine_floor: float,
-    coarse_floor: float,
+    fine_floor: Float[np.ndarray, " n_levels"],
+    coarse_floor: Float[np.ndarray, " n_levels"],
+) -> dict[str, object]:
+    """Describe one embedded comparison, over every mode and for each mode.
+
+    One norm over all modes hides the error of a weak mode, so each mode has the
+    comparison of its own norm with its own floor.
+
+    - ``coarse``: embedded source on the same coarse spectral bins, or None if absent.
+    - ``fine_floor``, ``coarse_floor``: the rounding floors of :func:`_levels`.
+    - Returns: the entries of :func:`_comparison_entry` over every mode, and the same
+      per mode under ``modes``.
+    """
+    norms = _levels(fine)
+    floors = fine_floor + coarse_floor
+    embedded = None if coarse is None else _levels(coarse)
+    differences = None if coarse is None else _levels(coarse - fine)
+    whole, *modes = (
+        _comparison_entry(
+            float(norms[level]),
+            float(floors[level]),
+            None if embedded is None else float(embedded[level]),
+            None if differences is None else float(differences[level]),
+        )
+        for level in range(norms.size)
+    )
+    return {**whole, "modes": modes}
+
+
+def _comparison_entry(
+    norm: float, floor: float, embedded: float | None, difference: float | None
 ) -> dict[str, object]:
     """Describe one embedded comparison without dividing by cancellation noise.
 
-    - ``coarse``: embedded source on the same coarse spectral bins, or None if absent.
     - Returns: norms, differences, combined absolute floor and a relative difference
       only when a distinct embedded source exists above the floor.
     """
-    norm = float(np.linalg.norm(fine))
-    floor = fine_floor + coarse_floor
     dominated = norm <= floor
-    difference = None if coarse is None else float(np.linalg.norm(coarse - fine))
     return {
         "norm": norm,
-        "embedded_norm": None if coarse is None else float(np.linalg.norm(coarse)),
+        "embedded_norm": embedded,
         "absolute_difference": difference,
         "roundoff_floor": floor,
         "difference_above_floor": None
@@ -981,6 +1342,110 @@ def _edge_diagnostic(  # noqa: PLR0917 - called positionally
     }
 
 
+def _refined_continuation(
+    fields: Float[np.ndarray, "n_nodes n_to"],
+    result: TDSEResult,
+    problem: PropagationProblem,
+    bundle: StageScalars,
+) -> Complex[np.ndarray, "n_modes 1 n_omega"]:
+    r"""Return ``K / (i omega)`` from the lattice refined twofold (SEP 60, 4.6).
+
+    The field is resampled by zero-padding its spectrum, both gates are evaluated
+    analytically on the refined times and ``nbar`` is interpolated linearly. The
+    refined lattice has twice the samples over the same period, so its raw transform
+    has the same bins and twice the scale.
+
+    - Returns: the term on the coarse bins, in the units of
+      :attr:`_CurrentPart.continuation`.
+    """
+    descriptor = tdse_descriptor(problem.route)
+    assert descriptor is not None
+    weight = descriptor.continuation_weight(2)
+    assert weight is not None
+    samples = descriptor.samples
+    spectrum = _fft.rfft(fields, axis=-1)
+    padded = np.zeros((fields.shape[0], samples + 1), dtype=np.complex128)
+    padded[:, : samples // 2 + 1] = spectrum
+    # The Nyquist bin of the fine lattice is an interior pair on the refined one.
+    padded[:, samples // 2] *= 0.5
+    refined = 2.0 * _fft.irfft(padded, n=2 * samples, axis=-1)
+    held = _held_norm(fields, result, descriptor)
+    norm = np.empty_like(refined)
+    norm[:, 0::2] = held
+    norm[:, 1::2] = 0.5 * (held + np.roll(held, -1, axis=-1))
+    scale = bundle.density * descriptor.remainder_scale * CHARGE_MASS_RATIO
+    rate = scale * (weight * norm * refined)[:, None, :]
+    transform = problem.transform
+    projected = _project(rate, transform.projection, bundle.taper_scale)
+    raw = 0.5 * _to_frequency(projected, problem.grids.crop_index)
+    return raw * _inverse_i_omega(problem)
+
+
+def _continuation_diagnostic(  # noqa: PLR0917 - called positionally
+    part: _CurrentPart,
+    factor: Float[np.ndarray, "n_modes 1 n_omega"],
+    fields: Float[np.ndarray, "n_nodes n_to"],
+    result: TDSEResult,
+    problem: PropagationProblem,
+    bundle: StageScalars,
+) -> dict[str, object]:
+    """Describe the last evaluation's continuation on the active and in-band bins.
+
+    Per band: the term's norm and rounding floor, the norm and floor of the
+    current's whole source with it, their ratio, and the alias diagnostic of SEP 60
+    section 4.6, the difference between the term from the fine lattice and from the
+    lattice refined twofold, with its ratio to the refined term. A ratio is None with
+    a reason when its denominator is at or below its floor.
+
+    - ``part``: the fine projection's current, with its continuation.
+    - ``factor``: the current factor.
+    - Returns: the JSON-compatible record of SEP 60 section 5; a diagnostic, never a
+      gate.
+    """
+    descriptor, grids = tdse_descriptor(problem.route), problem.grids
+    assert descriptor is not None and part.edge is not None
+    assert part.bounds is not None and part.continuation is not None
+    assert part.continuation_bounds is not None
+    assert result.escaped_norm is not None
+    weight = factor * grids.omega_window
+    term = weight * part.continuation
+    refined = weight * _refined_continuation(fields, result, problem, bundle)
+    whole = weight * ((part.truncating - part.edge) + part.continuation)
+    bands: dict[str, object] = {}
+    for name, band in (("active", grids.active_mask), ("inband", grids.inband_mask)):
+        term_floor = sum(
+            float(np.linalg.norm(bins[..., band])) for bins in part.continuation_bounds
+        )
+        source_floor = term_floor + sum(
+            float(np.linalg.norm(bins[..., band])) for bins in part.bounds
+        )
+        term_norm = float(np.linalg.norm(term[..., band]))
+        source_norm = float(np.linalg.norm(whole[..., band]))
+        refined_norm = float(np.linalg.norm(refined[..., band]))
+        difference = float(np.linalg.norm((term - refined)[..., band]))
+        over_source, source_reason = _ratio(term_norm, source_norm, source_floor)
+        relative, relative_reason = _ratio(difference, refined_norm, term_floor)
+        bands[name] = {
+            "bins": int(np.count_nonzero(band)),
+            "term_norm": term_norm,
+            "term_floor": term_floor,
+            "source_norm": source_norm,
+            "source_floor": source_floor,
+            "term_over_source": over_source,
+            "term_over_source_reason": source_reason,
+            "refined_norm": refined_norm,
+            "alias_difference": difference,
+            "alias_relative": relative,
+            "alias_relative_reason": relative_reason,
+        }
+    return {
+        "units": "raw FFT modal current derivative after the spectral collar",
+        "coefficient": descriptor.continuation,
+        "bands": bands,
+        "nodes": continuation_node_record(fields, result.escaped_norm, descriptor),
+    }
+
+
 def _driven_samples(descriptor: TDSEDescriptor) -> int:
     """Return the number of lattice samples the atom is driven on.
 
@@ -1014,6 +1479,7 @@ def project_atomic_sources(  # noqa: PLR0917 - called positionally
     *,
     edge: Float[np.ndarray, "n_nodes_e 1 n_to_e"] | None = None,
     fields: Float[np.ndarray, "n_nodes n_to"] | None = None,
+    continuation: Float[np.ndarray, "n_nodes_c 1 n_to_c"] | None = None,
 ) -> tuple[Complex[np.ndarray, "n_modes 1 n_omega"], dict[str, object]]:
     """Project both sources and reuse atomic rows for an embedded radial indicator.
 
@@ -1021,7 +1487,8 @@ def project_atomic_sources(  # noqa: PLR0917 - called positionally
     ``X - E / (i omega)`` on the active bins (SEP 26 section 4.4), ``X`` and ``E`` the
     raw transforms of the projected gated current and edge array, before the current
     factor; ``1/(i omega)`` is never formed at the zero or inactive bins, where the
-    current factor is zero anyway.
+    current factor is zero anyway. A continued source (SEP 60) adds ``K / (i omega)``,
+    ``K`` the raw transform of the projected continuation array, in the same bracket.
 
     Parameters
     ----------
@@ -1045,7 +1512,12 @@ def project_atomic_sources(  # noqa: PLR0917 - called positionally
     fields : numpy.ndarray or None, optional
         The fields in V/m that drove the atom, shape ``(n_nodes, n_to)``. Required
         for ``optmat_complement``, whose rounding floors and leading-taper record
-        include its subtracted Kerr current; unused by the other policies.
+        include its subtracted Kerr current, and for a continued source, whose
+        bounds and diagnostics use them; unused otherwise.
+    continuation : numpy.ndarray or None, optional
+        :func:`atomic_continuation_source`'s array, same shape as ``current``.
+        Required when the window's continuation is ``"escaped_electrons"`` and
+        refused otherwise.
 
     Returns
     -------
@@ -1056,16 +1528,20 @@ def project_atomic_sources(  # noqa: PLR0917 - called positionally
         JSON-compatible complete-source and remainder-source norms after the
         spectral collar, in the same raw FFT modal derivative units. Each reports
         the embedded discrepancy, an absolute floating-point floor, and no relative
-        score when the fine source is floor dominated. ``available=False`` means
+        score when the fine source is floor dominated, over every mode and, under
+        ``modes``, for each mode with its own norm and floor. ``available=False`` means
         there is no distinct embedded map. This same-row indicator is not the
         independent 17-versus-33-node qualification screen. A gated source
-        adds the ``edge`` entry of SEP 26 section 5, on the fine projection.
+        adds the ``edge`` entry of SEP 26 section 5, on the fine projection, and a
+        continued one the ``continuation`` entry of SEP 60 section 5: the term's
+        norm, floor and alias diagnostic by band, and per node the escaped norm at
+        the window's end with the diagnostics ``D_1`` to ``D_3``.
 
     Raises
     ------
     BackendError
         If a required descriptor, map or source shape is absent or nonfinite, or the
-        complement is given no fields.
+        complement or a continued source is given no fields.
     """
     source, transform, grids = tdse_of(problem.route), problem.transform, problem.grids
     descriptor = None if source is None else source.descriptor
@@ -1085,7 +1561,9 @@ def project_atomic_sources(  # noqa: PLR0917 - called positionally
     if not np.all(np.isfinite(polarisation)) or not np.all(np.isfinite(current)):
         raise BackendError("TDSE nodal sources must be finite")
     cubic = _model_cubic(fields, result, problem, bundle)
-    operands = _current_operands(current, edge, result, problem, bundle, cubic)
+    operands = _current_operands(
+        current, edge, result, problem, bundle, cubic, (continuation, fields)
+    )
     fine_p = prefactor * _project_spectrum(
         polarisation, transform.projection, problem, bundle
     )
@@ -1100,7 +1578,7 @@ def project_atomic_sources(  # noqa: PLR0917 - called positionally
     )
     available = not np.array_equal(transform.projection, transform.projection_coarse)
     coarse_j = coarse_source = None
-    coarse_j_floor = coarse_p_floor = 0.0
+    coarse_j_floor = coarse_p_floor = np.zeros(source.shape[0] + 1)
     if available:
         projection = transform.projection_coarse
         coarse_p = prefactor * _project_spectrum(
@@ -1114,7 +1592,7 @@ def project_atomic_sources(  # noqa: PLR0917 - called positionally
             np.abs(polarisation), projection, prefactor, problem, bundle
         )
     floors = (fine_j_floor, fine_p_floor, coarse_j_floor, coarse_p_floor)
-    if not all(np.isfinite(value) for value in floors) or (
+    if not all(np.all(np.isfinite(values)) for values in floors) or (
         coarse_source is not None and not np.all(np.isfinite(coarse_source))
     ):
         raise BackendError("TDSE projected diagnostic is nonfinite")
@@ -1146,7 +1624,120 @@ def project_atomic_sources(  # noqa: PLR0917 - called positionally
             bundle,
             cubic,
         )
+    if fine.continuation is not None:
+        assert fields is not None
+        diagnostics["continuation"] = _continuation_diagnostic(
+            fine, operands.factor, fields, result, problem, bundle
+        )
     return source, diagnostics
+
+
+class EvaluationLog:
+    """Keep what a run records of its TDSE evaluations (SEP 63 section 4.6).
+
+    A backend opens it before each attempt's first evaluation (:meth:`begin`), gives it
+    every evaluation (:meth:`evaluated`) and the attempt's decision (:meth:`decided`);
+    an attempt that ends without one leaves nothing but the last evaluation. It belongs
+    to one session: a resumed run starts its own.
+    """
+
+    def __init__(self) -> None:
+        self._last: dict[str, object] = {"purpose": None, "z": None, "projection": None}
+        self._pending: list[tuple[int, dict[str, object]]] = []
+        self._made = 0
+        self._accepted = 0
+        self._rejected = 0
+        self._largest: dict[str, list[dict[str, object] | None]] = {}
+
+    def begin(self) -> None:
+        """Open an attempt, forgetting the evaluations of an undecided one."""
+        self._pending = []
+
+    def evaluated(
+        self,
+        purpose: TDSEPurpose,
+        z: float,
+        projection: dict[str, object],
+        share: dict[str, object] | None,
+    ) -> None:
+        """Record one evaluation of the open attempt.
+
+        Parameters
+        ----------
+        purpose : {'startup', 'predictor', 'corrected', 'diagnostic'}
+            What the evaluation was for.
+        z : float
+            Its position, m.
+        projection : dict
+            :func:`project_atomic_sources`'s diagnostics.
+        share : dict or None
+            :func:`window_field_share`'s record, absent without a window.
+        """
+        self._last = {"purpose": purpose, "z": z, "projection": projection}
+        if share is not None:
+            self._last["window_field_share"] = share
+        self._pending.append((self._made, self._last))
+        self._made += 1
+
+    def decided(self, *, accepted: bool) -> None:
+        """Rank the attempt's evaluations if it was accepted, else count them.
+
+        Parameters
+        ----------
+        accepted : bool
+            Whether the attempt's step was accepted.
+        """
+        pending, self._pending = self._pending, []
+        if not accepted:
+            self._rejected += len(pending)
+            return
+        self._accepted += len(pending)
+        for number, entry in pending:
+            projection = cast("dict[str, dict[str, object]]", entry["projection"])
+            for source in ("complete_source", "remainder_source"):
+                modes = cast(
+                    "list[dict[str, float | None]]", projection[source]["modes"]
+                )
+                largest = self._largest.setdefault(source, [None] * len(modes))
+                for mode, comparison in enumerate(modes):
+                    value = comparison["relative_difference"]
+                    held = largest[mode]
+                    if value is None or (
+                        held is not None
+                        and value <= cast("float", held["relative_difference"])
+                    ):
+                        continue
+                    largest[mode] = {
+                        "relative_difference": value,
+                        "z": entry["z"],
+                        "evaluation": number,
+                        "purpose": entry["purpose"],
+                    }
+
+    def metadata(self) -> dict[str, object]:
+        """Return the execution record's entries.
+
+        Returns
+        -------
+        dict
+            ``tdse_last_evaluation``, the last evaluation of any attempt; and
+            ``tdse_projection_extrema``: how many evaluations of accepted and of
+            rejected attempts the session made, and for the complete and the remainder
+            source, per mode, the largest relative difference of the embedded rule
+            above its floor over the accepted ones, with its position in m, its number
+            in the session and its purpose. A mode without one is ``None``.
+        """
+        return {
+            "tdse_last_evaluation": dict(self._last),
+            "tdse_projection_extrema": {
+                "accepted_evaluations": self._accepted,
+                "rejected_evaluations": self._rejected,
+                "largest": {
+                    source: [None if one is None else dict(one) for one in modes]
+                    for source, modes in self._largest.items()
+                },
+            },
+        }
 
 
 def _current_operands(  # noqa: PLR0917 - called positionally
@@ -1156,12 +1747,30 @@ def _current_operands(  # noqa: PLR0917 - called positionally
     problem: PropagationProblem,
     bundle: StageScalars,
     cubic: _ModelCubic | None = None,
+    continued: tuple[
+        Float[np.ndarray, "n_nodes_c 1 n_to_c"] | None,
+        Float[np.ndarray, "n_nodes n_to"] | None,
+    ] = (None, None),
 ) -> _CurrentOperands:
-    """Gather one evaluation's current operands and check the edge array."""
+    """Gather one evaluation's current operands and check the edge array.
+
+    - ``continued``: the continuation array and the fields that drove the atom.
+    """
     source = tdse_of(problem.route)
     assert source is not None
     descriptor = source.descriptor
     gated = descriptor.gated
+    continuation, fields = continued
+    if (descriptor.continuation == "escaped_electrons") != (continuation is not None):
+        raise BackendError(
+            "a continued source requires its continuation array, and another has none"
+        )
+    if continuation is not None and (
+        continuation.shape != current.shape or not np.all(np.isfinite(continuation))
+    ):
+        raise BackendError(
+            "TDSE continuation array must be finite and match the transform"
+        )
     if gated != (edge is not None):
         raise BackendError(
             "a gated source requires its edge array, and an ungated source has none"
@@ -1199,6 +1808,16 @@ def _current_operands(  # noqa: PLR0917 - called positionally
             derivative_magnitude = (
                 derivative_magnitude + (extra * slope_error)[:, None, :]
             )
+    weight_magnitude = None
+    if continuation is not None:
+        if fields is None:
+            raise BackendError("a continued source requires the driving fields")
+        bound = descriptor.continuation_weight_error()
+        assert bound is not None
+        held = np.abs(_held_norm(fields, result, descriptor))
+        weight_magnitude = (
+            scale * CHARGE_MASS_RATIO * (bound * held * np.abs(fields))[:, None, :]
+        )
     return _CurrentOperands(
         current=current,
         edge=edge,
@@ -1207,6 +1826,9 @@ def _current_operands(  # noqa: PLR0917 - called positionally
         derivative_magnitude=derivative_magnitude,
         factor=source.current_numerator / power_weight_at(problem, bundle.z1),
         inverse=_inverse_i_omega(problem) if gated else None,
+        continuation=continuation,
+        continuation_magnitude=None if continuation is None else np.abs(continuation),
+        weight_magnitude=weight_magnitude,
     )
 
 
@@ -1225,12 +1847,22 @@ def source_record(problem: PropagationProblem) -> dict[str, object]:
     Returns
     -------
     dict
-        ``gated``, and for a gated source the certificate, its limit and the taper
-        breakpoints in s.
+        ``gated``, the window's ``continuation`` (``"none"`` without a window), and
+        for a gated source the certificate, its limit and the taper breakpoints in s;
+        for argon TDCIS also ``band_rule``, how the run stands against the band rule
+        of SEP 56 (a run with ``kept`` false was admitted by
+        ``TDSEConsistency(band_rule=False)``).
     """
     descriptor = tdse_descriptor(problem.route)
     assert descriptor is not None
-    record: dict[str, object] = {"gated": descriptor.gated}
+    record: dict[str, object] = {
+        "gated": descriptor.gated,
+        "continuation": descriptor.continuation,
+    }
+    lattice = json.loads(descriptor.configuration_json)["lattice"]
+    rule = band_rule_record(descriptor.response, lattice["omega_collar"]["zero_high"])
+    if rule is not None:
+        record["band_rule"] = rule
     if descriptor.gated:
         record |= {
             "steady_current_certificate": steady_current_certificate(

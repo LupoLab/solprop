@@ -9,6 +9,7 @@ as helium, with a manufactured current whose first and third orders are exact dy
 polynomials of the drive, so every array comparison here is bitwise.
 """
 
+import dataclasses
 import json
 import warnings
 from types import SimpleNamespace
@@ -17,8 +18,14 @@ from typing import Any
 import numpy as np
 import pytest
 from numpy.testing import assert_array_equal
+from tests import hacc_cases
 from tests.hacc_cases import (
+    ARGON_PRESET_IDENTITY,
     FakeArgon,
+    FakeBuild,
+    FakeHelium,
+    FakeVelocityGauge,
+    argon_preset_basis,
     argon_response,
     fake_objects,
     hacc_response,
@@ -37,7 +44,7 @@ from solprop.exceptions import (
     TDSEUnqualifiedModelWarning,
 )
 from solprop.grid import FieldGrid
-from solprop.nonlinear.tdse import TDSEExecution
+from solprop.nonlinear.tdse import TDCISBasis, TDSEExecution
 from solprop.output import TDSEArchive, open_tdse_archive
 from solprop.output.tdse_archive import (
     HACC_GRID_RESPONSE,
@@ -112,10 +119,8 @@ def _meta(binding):
     return json.loads(json.dumps(binding.metadata(), allow_nan=False))
 
 
-@pytest.mark.parametrize("window", ["window", None])
-def test_the_cubic_replacement_asks_for_order_three_on_the_reduced_route(fake, window):
-    changes = {} if window else {"atomic_window": None}
-    descriptor = _descriptor(**changes)
+def test_the_cubic_replacement_asks_for_order_three_on_the_reduced_route(fake):
+    descriptor = _descriptor()
     with pytest.warns(TDSEUnqualifiedModelWarning, match="custom TDCIS basis") as seen:
         binding = tdse.prepare_binding(descriptor, TDSEExecution(max_batch_rows=2), 3)
     assert len(seen) == 1 and "escaped-electron" not in str(seen[0].message)
@@ -125,14 +130,15 @@ def test_the_cubic_replacement_asks_for_order_three_on_the_reduced_route(fake, w
     assert fake.prepared == [(atom, native, gauge, tiny_argon_basis().cut_energy)]
     assert fake.prepare_options == [{}]
     atomic = descriptor.atomic_window
-    samples = _N if atomic is None else atomic.samples
+    assert atomic is not None
     assert [arguments["rows"] for arguments in fake.plan_arguments] == [1, 2]
     for arguments in fake.plan_arguments:
         assert arguments == {
             "rows": arguments["rows"],
             "spacing": descriptor.spacing,
-            "samples": samples,
+            "samples": atomic.samples,
             "max_step_au": 0.05,
+            "stepper": "rk4",
             "field": "electric_field",
             "shadow_order": 3,
             "shadow_route": "reduced",
@@ -256,6 +262,7 @@ def test_plans_and_results_must_name_the_reduced_route(fake):
         "spacing": plan_info["spacing"],
         "outputs": "total_current",
         "cut_energy": plan_info["cut_energy"],
+        "stepper": "rk4",
         "closure": True,
         "preset": False,
         "model_match": True,
@@ -356,3 +363,123 @@ def test_the_standalone_check_compares_with_optmat_argon(fake, tmp_path):
         for entry in entries
     }
     assert materials == {"Ar", "He"}
+
+
+# --- the provider's presets by name ------------------------------------------------
+
+
+def test_the_preset_is_verified_against_the_provider_and_warns_unqualified(fake):
+    basis = argon_preset_basis()
+    with pytest.warns(TDSEUnqualifiedModelWarning, match="recorded as unqualified"):
+        binding = tdse.prepare_binding(
+            _descriptor(basis), TDSEExecution(max_batch_rows=2), 3
+        )
+    # The binding asks for the provider's preset once and prepares its model.
+    assert fake.argon_preset_calls == 1
+    assert fake.prepared[0][0] == FakeArgon("experimental_holes")
+    assert {arguments["max_step_au"] for arguments in fake.plan_arguments} == {
+        basis.max_step_au
+    }
+    record = _meta(binding)["hacc"]
+    assert record["label"] == basis.label and record["preset"] == basis.preset
+    assert (record["custom"], record["qualified"], record["closure"]) == (
+        False,
+        False,
+        True,
+    )
+    assert record["preset_record"]["identity"] == ARGON_PRESET_IDENTITY
+    assert record["preset_record"]["window"] == 90e-15
+    # The argon preset has no variant, and its record none.
+    assert "variant" not in record["preset_record"]
+    # The remainder's sensitivity belongs to the cubic replacement's record.
+    assert record["preset_record"]["remainder_accuracy"] == 0.0046
+    binding.close()
+
+
+def test_a_preset_record_is_refused_by_a_provider_with_another_preset(fake):
+    # A moved preset has a new identity: the refusal names it and the record's.
+    fake.preset_changes = {"identity": "tdcis-argon-v1-0123456789abcdef"}
+    message = (
+        "argon TDCIS preset is 'tdcis-argon-v1-0123456789abcdef', not the "
+        "expected 'tdcis-argon-v1-c5f5364e1bf41f42'"
+    )
+    with pytest.raises(BackendError, match=message):
+        _bind(_descriptor(argon_preset_basis()))
+    fake.preset_changes = {}
+    moved = dataclasses.replace(argon_preset_basis(), angular_order=40)
+    with pytest.raises(BackendError, match="does not reproduce the record's fields"):
+        _bind(_descriptor(moved))
+    assert fake.plan_arguments == []
+
+
+def test_a_preset_is_refused_on_a_device_route_that_does_not_admit_it(fake):
+    fake.build = FakeBuild("Cuda")
+    fake.device_admissible = False
+    with pytest.raises(BackendError, match=r"argon TDCIS preset .* cuda device route"):
+        tdse.prepare_binding(
+            _descriptor(argon_preset_basis()), TDSEExecution(device="cuda"), 1
+        )
+    assert fake.prepared == []
+
+
+def test_a_provider_without_argon_presets_is_refused(fake, monkeypatch):
+    monkeypatch.delattr(hacc_cases.FakeHacc, "argon_preset")
+    with pytest.raises(BackendError, match="has no argon TDCIS preset"):
+        _bind(_descriptor(argon_preset_basis()))
+    with pytest.raises(BackendError, match="has no argon TDCIS preset"):
+        tdse.tdcis_preset()
+    assert fake.prepared == []
+
+
+def test_tdcis_preset_returns_si_records_of_the_provider_preset(fake):
+    preset = tdse.tdcis_preset()
+    expected = argon_preset_basis()
+    assert fake.argon_preset_calls == 1
+    assert preset.basis.preset == preset.identity == expected.preset
+    assert dataclasses.replace(preset.basis, source=expected.source) == expected
+    assert preset.basis.source.startswith(f"pyroraptor@{fake.build.source_revision}: ")
+    assert preset.source == preset.basis.source
+    assert not hasattr(preset, "variant") and not hasattr(preset.basis, "variant")
+    assert preset.basis.angular_order == 30
+    assert (preset.step_margin, preset.basis.max_step_au) == (0.9, 0.02045)
+    assert preset.max_atomic_step == expected.max_step_au * hacc_cases.AU_TIME
+    assert (preset.accuracy, preset.box_sensitivity, preset.gauge_sensitivity) == (
+        0.0128,
+        0.0123,
+        6.9e-5,
+    )
+    assert preset.remainder_accuracy == 0.0046
+    # The provider's limit is that of its qualification.
+    assert (preset.max_peak_intensity, preset.wavelength) == (2.0e18, 800e-9)
+    assert preset.window == 90e-15 and preset.device_admissible is True
+    assert fake.prepared == []
+    # The record admits the preset's own response and is not qualified by its name.
+    response = argon_response(preset.basis, max_atomic_step=preset.max_atomic_step)
+    assert isinstance(response.basis, TDCISBasis)
+    assert response.basis.qualified is False
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        # An identity of the removed fast variant, or a malformed one, is no record.
+        ({"identity": "tdcis-argon-fast-v1-6743d5c46f54b2f6"}, "is not a valid record"),
+        ({"identity": "tdcis-argon-v0-0123"}, "is not a valid record"),
+        ({"atom": FakeHelium()}, "atom is not hacc.Argon"),
+        ({"gauge": FakeVelocityGauge()}, "a particle limit and a mixed gauge"),
+    ],
+)
+def test_tdcis_preset_refuses_a_provider_serving_another_preset(fake, change, message):
+    fake.preset_changes = change
+    with pytest.raises(BackendError, match=message):
+        tdse.tdcis_preset()
+
+
+def test_the_consistency_record_of_an_argon_preset_cites_no_helium_evidence(fake):
+    result = tdse_consistency.check_consistency(
+        argon_response(argon_preset_basis()),
+        TDSEExecution(max_atomic_calls=1),
+        reference_wavelength=800e-9,
+    )
+    assert result.model == "argon TDCIS"
+    assert result.cubic_evidence is None

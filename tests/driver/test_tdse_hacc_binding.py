@@ -113,7 +113,8 @@ def test_preset_preparation_passes_the_exact_provider_arguments(fake):
             "rows": arguments["rows"],
             "spacing": descriptor.spacing,
             "samples": window.samples,
-            "max_step_au": 0.0088,
+            "max_step_au": 0.065,
+            "stepper": "rk84",
             "field": "electric_field",
             "shadow_order": 1,
             "outputs": "total_current",
@@ -131,22 +132,28 @@ def test_preset_preparation_passes_the_exact_provider_arguments(fake):
     assert metadata["model"] == "hacc"
     assert metadata["hacc"]["preset"] == preset_basis(2).preset
     assert metadata["hacc"]["preset_record"]["variant"] == "standard"
-    assert metadata["hacc"]["preset_record"]["step_margin"] == 0.62
+    assert metadata["hacc"]["preset_record"]["step_margin"] == 0.996
+    assert metadata["hacc"]["preset_record"]["stepper"] == "rk84"
     assert metadata["hacc"]["qualified"] is True
     assert metadata["hacc"]["closure"] is True
     assert metadata["hacc"]["complement"] == "not_applicable"
     assert metadata["atomic_window"] == window.to_json()
-    assert metadata["plans"]["2"]["total_current_qualified"] is True
+    assert metadata["plans"]["2"]["total_current_closed"] is True
 
 
 @pytest.mark.parametrize("ions", [1, 2])
 def test_fast_preset_is_verified_against_the_fast_variant(fake, ions):
     basis = preset_basis(ions, "fast")
     binding = _bind(_descriptor(basis))
-    # The binding asks the provider for the record's own variant, and the plans
-    # take the fast step ceiling.
+    # The binding asks the provider for the record's own variant, whose smaller
+    # angular limit reaches the model.
     assert fake.preset_requests == [ions] and fake.variant_requests == ["fast"]
-    assert {arguments["max_step_au"] for arguments in fake.plan_arguments} == {0.02045}
+    assert (
+        binding.metadata()["configuration"]["response"]["basis"][  # pyright: ignore[reportIndexIssue]
+            "angular_order"
+        ]
+        == 50
+    )
     metadata = _meta(binding)
     assert (
         metadata["hacc"]["label"]
@@ -155,7 +162,7 @@ def test_fast_preset_is_verified_against_the_fast_variant(fake, ions):
     )
     assert metadata["hacc"]["preset"] == basis.preset
     record = metadata["hacc"]["preset_record"]
-    assert (record["variant"], record["step_margin"]) == ("fast", 0.9)
+    assert (record["variant"], record["max_peak_intensity"]) == ("fast", 2.0e18)
     binding.close()
 
 
@@ -166,6 +173,43 @@ def test_fast_record_is_refused_by_a_provider_serving_the_standard_identity(fake
     with pytest.raises(BackendError, match="expected"):
         _bind(_descriptor(preset_basis(1, "fast")))
     assert fake.plan_arguments == []
+
+
+def test_a_preset_step_fails_without_its_stepper(fake):
+    # 0.065 au at a cut of 125 hartree is within rk84's reach and far beyond RK4's:
+    # the provider flags every row, and the binding refuses the call.
+    fields = _fields(1, 1e9)
+    binding = _bind(_descriptor(preset_basis(1)), n_nodes=1)
+    binding.reserve(1)
+    binding.evaluate(fields, z=0.0, purpose="startup")
+    binding.close()
+    custom = dataclasses.replace(preset_basis(1), preset=None, stepper="rk4")
+    binding = _bind(_descriptor(custom), n_nodes=1)
+    assert fake.plan_arguments[-1]["stepper"] == "rk4"
+    binding.reserve(1)
+    with pytest.raises(BackendError, match="failed atomic row"):
+        binding.evaluate(fields, z=0.0, purpose="startup")
+    binding.close()
+
+
+def test_a_preset_record_with_another_stepper_is_refused(fake):
+    with pytest.raises(BackendError, match="does not reproduce"):
+        _bind(_descriptor(dataclasses.replace(preset_basis(1), stepper="rk4")))
+    assert fake.plan_arguments == []
+
+
+def test_a_provider_whose_presets_name_no_stepper_is_refused(fake):
+    fake.preset_changes = {"stepper": None}
+    with pytest.raises(BackendError, match="name no time stepper"):
+        tdse.hacc_preset(1)
+    with pytest.raises(BackendError, match="name no time stepper"):
+        _bind(_descriptor(preset_basis(1)))
+
+
+def test_a_plan_that_ran_another_stepper_is_refused(fake):
+    fake.failure = "plan_stepper"
+    with pytest.raises(BackendError, match="metadata disagree"):
+        _bind(_descriptor(preset_basis(1)))
 
 
 def test_custom_preparation_calls_prepare_and_warns_once(fake):
@@ -327,6 +371,15 @@ def test_preset_plan_info_must_describe_the_model_and_its_closure(
     with pytest.raises(BackendError, match=message):
         _bind(_descriptor(preset_basis(1)))
     assert fake.events[-1] == "close-model"
+
+
+@pytest.mark.parametrize("preset", [True, False])
+def test_a_provider_without_the_closure_flag_is_refused_by_name(fake, preset):
+    # The flag was renamed in the provider; an older one is named, not a traceback.
+    fake.failure = "plan_old_flag"
+    descriptor = _descriptor(preset_basis(1)) if preset else _descriptor()
+    with pytest.raises(BackendError, match="does not report total_current_closed"):
+        _bind(descriptor)
 
 
 def test_custom_plan_whose_closure_flag_contradicts_its_mode_is_refused(fake):
@@ -631,6 +684,22 @@ def test_call_within_the_preset_domain_carries_no_flag(fake):
     binding.close()
 
 
+def test_the_fast_variant_s_flag_says_what_its_limit_means(fake):
+    above = np.zeros((1, _N))
+    above[0, _N // 2] = 1.01 * _amplitude(2e18)
+    for variant, flagged in (("standard", False), ("fast", True)):
+        binding = _bind(_descriptor(preset_basis(1, variant)), n_nodes=1)
+        binding.reserve(1)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            binding.evaluate(above, z=0.0, purpose="startup")
+        assert len(caught) == flagged
+        if flagged:
+            assert "a pulse of any length" in str(caught[0].message)
+            assert "standard variant" in str(caught[0].message)
+        binding.close()
+
+
 def test_peak_before_the_drive_taper_sets_the_flag(fake):
     descriptor = _descriptor(preset_basis(1))
     window = descriptor.atomic_window
@@ -712,17 +781,13 @@ def test_hacc_preset_returns_si_records_and_a_research_calibration(fake, ions, v
     # The revision the provider's worker reported, not a pin.
     assert preset.basis.source.startswith(f"pyroraptor@{fake.build.source_revision}: ")
     assert preset.variant == preset.basis.variant == variant
-    assert preset.step_margin == (0.62 if variant == "standard" else 0.9)
+    assert (preset.step_margin, preset.basis.stepper) == (0.996, "rk84")
     assert preset.max_atomic_step == expected.max_step_au * hacc_cases.AU_TIME
-    # The fast records are the standard ones plus the measured fast-to-standard
-    # change, as the provider serves them (exact: the fake's own sums).
-    delta = 0.0 if variant == "standard" else hacc_cases.FAST_DELTA
-    assert (preset.accuracy, preset.gauge_sensitivity) == (
-        0.0122 + delta,
-        0.0011 + delta,
-    )
-    assert preset.box_sensitivity == (0.0095 if ions == 1 else 0.0093) + delta
-    assert (preset.max_peak_intensity, preset.wavelength) == (8.0e18, 800e-9)
+    # The variants share their records and differ in the intensity they hold to.
+    for name, value in hacc_cases.PRESET_RECORDS[ions].items():
+        assert getattr(preset, name) == value
+    assert preset.max_peak_intensity == (8.0e18 if variant == "standard" else 2.0e18)
+    assert preset.wavelength == 800e-9
     assert preset.window == 60e-15 and preset.device_admissible is True
     calibration = preset.calibration()
     assert calibration.status == "research" and calibration.uncertainty is None
@@ -732,7 +797,8 @@ def test_hacc_preset_returns_si_records_and_a_research_calibration(fake, ions, v
     text = " ".join(calibration.limitations)
     for word in ("window", "intensity", "closure surface", "diagnostic", "accuracy"):
         assert word in text
-    assert f"numerics variant {variant!r}" in text
+    assert f"numerics variant {variant!r}: rk84 step at 0.996" in text
+    assert ("a pulse of any length" in text) == (variant == "fast")
     assert fake.prepared == []
     # The record admits the preset's own response, at scale one.
     response = hacc_response(
@@ -760,7 +826,7 @@ def test_hacc_preset_refuses_other_variants_before_the_provider(fake, variant):
     ("change", "message"),
     [
         ({"variant": "standard"}, "returned the 'standard' haCC preset"),
-        ({"identity": "hacc-helium-1-v1-28f0eae146b1d665"}, "does not name"),
+        ({"identity": "hacc-helium-1-v2-254fab52fa87802d"}, "does not name"),
     ],
 )
 def test_hacc_preset_refuses_a_provider_serving_another_variant(fake, change, message):
@@ -781,6 +847,17 @@ def test_hacc_basis_converts_provider_objects_into_a_custom_record(fake):
         source=expected.source,
     )
     assert converted == expected and converted.preset is None
+    assert converted.stepper == "rk4"
+    longer = tdse.hacc_basis(
+        atom,
+        native,
+        gauge,
+        expected.cut_energy,
+        0.3,
+        source=expected.source,
+        stepper="rk84",
+    )
+    assert (longer.stepper, longer.max_step_au) == ("rk84", 0.3)
     velocity = tdse.hacc_basis(
         atom,
         native,

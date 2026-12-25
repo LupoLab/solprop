@@ -375,6 +375,7 @@ def _hacc():
         ("cut_energy", math.inf, "cut_energy"),
         ("max_step_au", -0.05, "max_step_au"),
         ("max_step_au", True, "max_step_au"),
+        ("stepper", "euler", "stepper"),
         ("source", " ", "source"),
         ("preset", "hacc-helium-1-v1-28f0", "preset"),
         ("preset", "hacc-helium-2-v1-28f0eae146b1d665", "preset"),
@@ -449,20 +450,19 @@ def test_hacc_basis_variant_is_read_from_the_preset_identity():
     assert preset_basis(1).variant == preset_basis(2).variant == "standard"
     assert preset_basis(1, "fast").variant == preset_basis(2, "fast").variant == "fast"
     # The variant is not a field: a fast record differs from the standard one in its
-    # cut, step and identity only, and the standard identity is unchanged (below).
+    # angular limit and identity only.
     fields = dataclasses.asdict(preset_basis(1, "fast"))
     standard = dataclasses.asdict(preset_basis(1))
     assert {name for name in fields if fields[name] != standard[name]} == {
-        "cut_energy",
-        "max_step_au",
+        "angular_order",
         "preset",
     }
 
 
 # The identities below are the SHA-256 of the canonical record; they change only
 # if a field of the record or its canonical form changes (item 2).
-_CUSTOM_IDENTITY = "a1aa95166f634a14e5fa342809ccbcdb2ca0ddb48dc4d8fb0c3e9e470cd84aa1"
-_PRESET_IDENTITY = "0a029b10ae1b05194f7f7da3dc2d16c9bd449392c1add370c1c5e94e89159d0e"
+_CUSTOM_IDENTITY = "702005f6706b2bce35e45d946111b302efc5827cf877778a504c4b25b321bfe7"
+_PRESET_IDENTITY = "741f5e708897163f98c1ad823f17254314da3a56c9fb3301b857ba411ab8a7bf"
 
 
 def test_hacc_identity_is_a_stable_literal_for_preset_and_custom_records():
@@ -484,6 +484,7 @@ def test_hacc_identity_is_a_stable_literal_for_preset_and_custom_records():
         ("gauge_radius", None),
         ("cut_energy", 1e-17),
         ("max_step_au", 0.04),
+        ("stepper", "rk84"),
         ("source", "another reason"),
     ],
 )
@@ -516,7 +517,8 @@ def test_hacc_identities_separate_models_presets_and_sae():
     )
     assert sae.identity != one.identity
     assert sae.identity != copy.identity
-    assert one.radial_edges[-1] == 80 * A0
+    # The axis reaches 20 bohr beyond the start of the complex scaling.
+    assert (one.scaling_radius, one.radial_edges[-1]) == (80 * A0, 100 * A0)
 
 
 def _hacc_response(**changes):
@@ -525,14 +527,16 @@ def _hacc_response(**changes):
 
 def test_hacc_response_resolves_its_defaults_per_model(response):
     hacc = _hacc_response(atomic_window="auto")
-    assert hacc.atomic_window == TDSEAtomicWindow()
+    assert hacc.atomic_window == TDSEAtomicWindow(continuation="escaped_electrons")
     assert hacc.consistency == tdse.TDSEConsistency()
     sae = dataclasses.replace(response, kerr_model="tdse_native")
     assert sae.atomic_window is None
     # Omission and "auto" store the same resolved record; explicit None is kept.
     assert _hacc_response(atomic_window=None).atomic_window is None
     windowed = dataclasses.replace(sae, atomic_window=TDSEAtomicWindow(60e-15))
-    assert windowed.atomic_window == TDSEAtomicWindow(60e-15)
+    assert windowed.atomic_window == TDSEAtomicWindow(
+        60e-15, continuation="escaped_electrons"
+    )
 
 
 @pytest.mark.parametrize("scale", [1.537, 2.0, math.nextafter(1.0, 2.0)])
@@ -622,8 +626,145 @@ def test_atomic_window_validation(values, message):
 def test_atomic_window_defaults_and_normalisation():
     window = TDSEAtomicWindow()
     assert (window.duration, window.taper) == (None, 5e-15)
+    assert window.continuation is None
     assert TDSEAtomicWindow(duration=60e-15).duration == 60e-15
     assert type(TDSEAtomicWindow(duration=1, taper=0.25).duration) is float
+
+
+@pytest.mark.parametrize("value", ["hold", "", 1, True, b"none"])
+def test_atomic_window_refuses_an_unknown_continuation(value):
+    # The annotation refuses it under runtime type checking, the record without.
+    with pytest.raises((MaterialError, TypeCheckError)):
+        TDSEAtomicWindow(60e-15, continuation=value)
+    # The record's own check, reached directly.
+    record = TDSEAtomicWindow(60e-15)
+    object.__setattr__(record, "continuation", value)
+    with pytest.raises(MaterialError, match="continuation must be"):
+        record.__post_init__()
+
+
+def test_the_continuation_resolves_to_the_continued_source_for_every_model(response):
+    """SEP 60 section 5: from its Phase 3, ``None`` continues the escaped electrons
+    for each of the three models (section 7.4, and section 7.3's band criterion at
+    60 fs by the maintainer's ruling)."""
+    sae = dataclasses.replace(
+        response, kerr_model="tdse_native", atomic_window=TDSEAtomicWindow(60e-15)
+    )
+    responses = (
+        sae,
+        hacc_response(atomic_window="auto"),
+        hacc_response(atomic_window=TDSEAtomicWindow(60e-15)),
+        hacc_cases.argon_response(atomic_window="auto"),
+    )
+    for declared in responses:
+        window = declared.atomic_window
+        assert isinstance(window, TDSEAtomicWindow)
+        assert window.continuation == "escaped_electrons"
+        recorded = dataclasses.asdict(declared)["atomic_window"]
+        assert recorded["continuation"] == "escaped_electrons"
+    # A resolved record is kept as it is, with its duration and taper.
+    kept = hacc_response(atomic_window=TDSEAtomicWindow(40e-15, 2e-15, "none"))
+    assert kept.atomic_window == TDSEAtomicWindow(40e-15, 2e-15, "none")
+    # A basis that leaves no closure sphere cannot form the term: ``None`` keeps
+    # the held source there, in the velocity gauge and below the fourth edge.
+    for basis in (tiny_basis(gauge_radius=None), tiny_basis(gauge_radius=1.0 * A0)):
+        for window in ("auto", TDSEAtomicWindow(60e-15)):
+            resolved = hacc_response(basis, atomic_window=window).atomic_window
+            assert isinstance(resolved, TDSEAtomicWindow)
+            assert resolved.continuation == "none"
+    velocity = hacc_cases.argon_response(
+        hacc_cases.tiny_argon_basis(gauge_radius=None),
+        kerr_model="tdse_native",
+        atomic_window="auto",
+    )
+    assert velocity.atomic_window == TDSEAtomicWindow(continuation="none")
+
+
+def test_the_continued_window_is_admitted_per_model_and_gauge(response):
+    """SEP 60 section 5: every model takes it; the velocity gauge is refused by name."""
+    window = TDSEAtomicWindow(60e-15, continuation="escaped_electrons")
+    sae = dataclasses.replace(response, kerr_model="tdse_native", atomic_window=window)
+    for declared in (
+        sae,
+        hacc_response(atomic_window=window),
+        hacc_cases.argon_response(atomic_window=window),
+    ):
+        assert declared.atomic_window == window
+    for refused in (
+        lambda: hacc_response(tiny_basis(gauge_radius=None), atomic_window=window),
+        lambda: hacc_cases.argon_response(
+            hacc_cases.tiny_argon_basis(gauge_radius=None),
+            kerr_model="tdse_native",
+            atomic_window=window,
+        ),
+    ):
+        with pytest.raises(MaterialError, match="needs a mixed gauge"):
+            refused()
+    # The held source keeps the velocity gauge.
+    held = hacc_response(
+        tiny_basis(gauge_radius=None), atomic_window=TDSEAtomicWindow(60e-15)
+    )
+    assert held.atomic_window == TDSEAtomicWindow(60e-15, continuation="none")
+
+
+def test_the_continued_window_needs_the_closure_sphere_of_its_record(response):
+    """The provider's rule for the closure sphere, read from the record: a gauge
+    radius at the third edge leaves no sphere, and the term is refused when the
+    response is declared, before any provider work."""
+    window = TDSEAtomicWindow(60e-15, continuation="escaped_electrons")
+    for refused in (
+        lambda: hacc_response(tiny_basis(gauge_radius=1.0 * A0), atomic_window=window),
+        lambda: hacc_cases.argon_response(
+            hacc_cases.tiny_argon_basis(gauge_radius=1.0 * A0),
+            kerr_model="tdse_native",
+            atomic_window=window,
+        ),
+    ):
+        with pytest.raises(MaterialError, match="fourth radial edge or beyond"):
+            refused()
+    # The fourth edge is enough, and the held source needs no sphere.
+    fourth = hacc_response(tiny_basis(gauge_radius=2.0 * A0), atomic_window=window)
+    assert fourth.escape_radius == 1.0 * A0
+    held = hacc_response(
+        tiny_basis(gauge_radius=1.0 * A0), atomic_window=TDSEAtomicWindow(60e-15)
+    )
+    # Without a sphere, and in the velocity gauge, the norm is counted beyond the box.
+    assert held.escape_radius == held.basis.scaling_radius == 12 * A0
+    velocity = hacc_response(
+        tiny_basis(gauge_radius=None), atomic_window=TDSEAtomicWindow(60e-15)
+    )
+    assert velocity.escape_radius == 12 * A0
+    # The largest edge strictly below the gauge radius, for both families.
+    assert hacc_response().escape_radius == 2.0 * A0
+    assert hacc_cases.argon_response().escape_radius == 2.0 * A0
+    # The single-active-electron model has one sphere, its box.
+    basis = response.basis
+    assert isinstance(basis, TDSEBasis)
+    scaled = dataclasses.replace(
+        basis,
+        scaling_radius=basis.radial_edges[-2],
+        scaling_angle=0.3,
+        infinite_order=8,
+        decay=1e9,
+        cuts=(),
+    )
+    bare = dataclasses.replace(
+        basis,
+        scaling_radius=None,
+        scaling_angle=None,
+        infinite_order=None,
+        decay=None,
+        cuts=(),
+    )
+    for record, radius in (
+        (scaled, basis.radial_edges[-2]),
+        (bare, basis.radial_edges[-1]),
+    ):
+        calibration = dataclasses.replace(
+            response.calibration, basis_identity=record.identity
+        )
+        declared = dataclasses.replace(response, basis=record, calibration=calibration)
+        assert declared.escape_radius == radius
 
 
 @pytest.mark.parametrize(
@@ -638,6 +779,8 @@ def test_atomic_window_defaults_and_normalisation():
         ({"warn": 0.4, "refuse": 0.3}, "exceed"),
         ({"enforce": 0}, "enforce"),
         ({"enforce": "no"}, "enforce"),
+        ({"band_rule": 1}, "band_rule"),
+        ({"ratio_rule": 1}, "ratio_rule"),
     ],
 )
 def test_consistency_policy_validation(values, message):
@@ -651,5 +794,9 @@ def test_consistency_policy_validation(values, message):
 def test_consistency_policy_defaults_and_equal_bounds():
     policy = tdse.TDSEConsistency()
     assert (policy.warn, policy.refuse, policy.enforce) == (0.1, 0.3, True)
+    assert policy.band_rule is True
+    assert tdse.TDSEConsistency(band_rule=False).band_rule is False
+    assert policy.ratio_rule is True
+    assert tdse.TDSEConsistency(ratio_rule=False).ratio_rule is False
     assert tdse.TDSEConsistency(warn=0.2, refuse=0.2).refuse == 0.2
     assert _hacc_response(consistency=tdse.TDSEConsistency(enforce=False))

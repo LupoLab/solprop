@@ -412,7 +412,33 @@ _SERIALIZERS: dict[tuple[str, str], RecordSchema] = {
 }
 
 
-def record_serializer(model: str, outputs: str) -> RecordSchema:
+def _with_escaped_norm(schema: RecordSchema) -> RecordSchema:
+    """Return the next version of a serializer, with the escaped norm (SEP 60)."""
+    return RecordSchema(
+        schema.name,
+        schema.version + 1,
+        (
+            *schema.fields,
+            # The norm beyond the sphere outside which the total current treats
+            # the electrons as free, and that sphere's radius.
+            _array("escaped_norm", "1"),
+            RecordField("escaped_radius", "scalar", "m"),
+        ),
+    )
+
+
+# The SAE full record already stores both: ``outside`` and the plasma's ``radius``.
+_ESCAPED_SERIALIZERS: dict[tuple[str, str], RecordSchema] = {
+    key: schema
+    if key == ("sae", "full") or key[0] == "external"
+    else _with_escaped_norm(schema)
+    for key, schema in _SERIALIZERS.items()
+}
+
+
+def record_serializer(
+    model: str, outputs: str, *, escaped: bool = False
+) -> RecordSchema:
     """Return the serializer of a model's record for a native output selection.
 
     Parameters
@@ -422,6 +448,13 @@ def record_serializer(model: str, outputs: str) -> RecordSchema:
     outputs : {'full', 'total_current'}
         The provider's construction-time output selection; ``external`` has the second
         only.
+    escaped : bool, optional
+        Whether the record must carry the provider's escaped norm and its radius,
+        as a response with ``continuation="escaped_electrons"`` needs (SEP 60): the
+        serializer is then the next version, with ``escaped_norm`` and
+        ``escaped_radius`` required. The SAE full record stores them already, as
+        ``outside`` and the plasma's ``radius``, and so does the external record
+        whenever the atom returns its norm; both keep their serializer.
 
     Returns
     -------
@@ -440,7 +473,7 @@ def record_serializer(model: str, outputs: str) -> RecordSchema:
     'solprop.tdse-archive.hacc.grid_response.v1'
     """
     try:
-        return _SERIALIZERS[model, outputs]
+        return (_ESCAPED_SERIALIZERS if escaped else _SERIALIZERS)[model, outputs]
     except KeyError:
         msg = f"no TDSE archive serializer for model {model!r} outputs {outputs!r}"
         raise TDSEArchiveError(msg) from None
@@ -1294,7 +1327,11 @@ class TDSEArchiveWriter:
             self._measure(started)
 
     def finish_evaluation(
-        self, evaluation: int, outcome: Literal["returned", "raised"]
+        self,
+        evaluation: int,
+        outcome: Literal["returned", "raised"],
+        *,
+        continuation: Mapping[str, object] | None = None,
     ) -> None:
         """Mark an evaluation complete: the last write of its group.
 
@@ -1304,6 +1341,11 @@ class TDSEArchiveWriter:
             The evaluation identifier.
         outcome : {'returned', 'raised'}
             Whether every chunk returned and validated, or the evaluation raised.
+        continuation : mapping or None, optional
+            The per-node record of a continued source (SEP 60 section 5): the
+            escaped norm at the window's end, ``D_1`` to ``D_3`` and the provider's
+            neglected-current bound there. Stored as JSON in the group's
+            ``continuation`` attribute, before the outcome.
 
         Raises
         ------
@@ -1314,6 +1356,8 @@ class TDSEArchiveWriter:
         started = time.perf_counter()
         try:
             group = self._group(evaluation)
+            if continuation is not None:
+                group.attrs["continuation"] = structured_json(continuation)
             group.attrs["outcome"] = outcome
             file.flush()
             del self._open_evaluations[evaluation]
@@ -1531,6 +1575,10 @@ class ArchivedEvaluation:
     complete : bool
         Whether the group holds everything its outcome promises; False for a
         group truncated by a crash or a failed write.
+    continuation : mapping or None
+        The per-node record of a continued source (SEP 60): ``norm_at_window_end``,
+        ``norm_rise``, ``late_field_peak``, ``late_field_energy`` and
+        ``neglected_current_bound_at_window_end``; None for any other evaluation.
     """
 
     evaluation_id: int
@@ -1546,6 +1594,7 @@ class ArchivedEvaluation:
     outcome: Literal["returned", "raised"] | None
     error: Mapping[str, object] | None
     complete: bool
+    continuation: Mapping[str, object] | None = None
 
 
 @dataclass(frozen=True)
@@ -1864,6 +1913,9 @@ def _evaluation(
         outcome=outcome,
         error=error,
         complete=bool(complete),
+        continuation=None
+        if "continuation" not in labels
+        else json.loads(cast("str", labels["continuation"])),
     )
 
 

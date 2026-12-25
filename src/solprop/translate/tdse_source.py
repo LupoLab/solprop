@@ -4,6 +4,9 @@
 
 """Admit the scalar TDSE route and translate its macroscopic source.
 
+The route is one linear polarisation of an untapered Marcatili capillary: one HE_11
+mode, or HE_11 to HE_1M in order with one fill (SEP 63).
+
 The microscopic provider supplies per-atom current and dipole histories; the ordinary
 Kerr compiler remains the authority for the optmat cubic.
 :func:`solprop.translate.assembly.assemble` calls :func:`admit_tdse`, which replaces the
@@ -17,7 +20,8 @@ the statistics the route cannot record.
 
 import functools
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from typing import Final, cast
 
 import numpy as np
 from jaxtyping import Bool, Float
@@ -40,9 +44,11 @@ from solprop.stepper.multistep import Multistep
 from solprop.translate.tdse import TDSEDescriptor, lattice_times
 
 __all__ = [
+    "MULTIMODE_RADIAL_RULES",
     "STEADY_CURRENT_CERTIFICATE_LIMIT",
     "TDSE_UNAVAILABLE_STATISTICS",
     "admit_tdse",
+    "continuation_node_record",
     "current_numerator",
     "steady_current_certificate",
 ]
@@ -54,6 +60,25 @@ STEADY_CURRENT_CERTIFICATE_LIMIT = 1e-10
 exactly zero in the continuous identity, relative to the full transform of the gate
 (:func:`steady_current_certificate`). It is the whole admission: no fixed taper sample
 count is imposed.
+"""
+
+MULTIMODE_RADIAL_RULES: Final = ("gauss", "gauss_kronrod")
+"""Radial rules a TDSE run of more than one mode admits (SEP 63 section 4.6).
+
+Their convergence is spectral for the products of mode profiles. The field-scale rules
+integrate one HE_11 profile and refuse several modes.
+"""
+
+_MULTIMODE_POLICIES: Final[Mapping[str, tuple[str, ...]]] = {
+    "sae": ("tdse_native",),
+    "hacc": ("tdse_native",),
+    "tdcis": ("tdse_native", "optmat_cubic", "optmat_complement"),
+    "external": ("tdse_native",),
+}
+"""Each atomic model's cubic-source policies at more than one mode (SEP 63).
+
+The single-active-electron model's two other policies are ungated research forms with
+no reference at several modes.
 """
 
 TDSE_UNAVAILABLE_STATISTICS = frozenset(
@@ -97,14 +122,14 @@ def _material(mode: MarcatiliMode, target: str) -> Species:
             raise TranslationError(
                 "TDSE refuses gas mixtures",
                 parameter=("tdse", "gas"),
-                rule="tdse-helium",
+                rule="tdse-target-gas",
             )
         component = mode.mixture.components[0]
         if component.preionisation != 0.0:
             raise TranslationError(
                 "TDSE refuses preionised populations",
                 parameter=("tdse", "gas"),
-                rule="tdse-helium",
+                rule="tdse-target-gas",
             )
         material = component.species
     elif mode.gas == gas:
@@ -113,15 +138,107 @@ def _material(mode: MarcatiliMode, target: str) -> Species:
         raise TranslationError(
             f"TDSE requires a declared {target} fill",
             parameter=("tdse", "gas"),
-            rule="tdse-helium",
+            rule="tdse-target-gas",
         )
     if material.name != name or not isinstance(material.kerr, OptmatKerr):
         raise TranslationError(
             f"TDSE requires the selected optmat {target} material",
             parameter=("tdse", "gas"),
-            rule="tdse-helium",
+            rule="tdse-target-gas",
         )
     return material
+
+
+def _single(modes: Sequence[Mode]) -> MarcatiliMode:
+    """Check the run's one mode is an untapered capillary's x-polarised HE_11.
+
+    - Returns: that mode.
+    """
+    if len(modes) != 1 or not isinstance(modes[0], MarcatiliMode):
+        raise TranslationError("TDSE requires the resolved HE_11 capillary mode")
+    mode = modes[0]
+    if (mode.kind, mode.n, mode.m, mode.phi) != ("HE", 1, 1, 0.0):
+        raise TranslationError("TDSE requires the x-polarised HE_11 capillary mode")
+    if not mode.core_radius.is_constant:
+        raise TranslationError("TDSE refuses tapered capillaries")
+    return mode
+
+
+def _family(modes: Sequence[Mode], n_modes: int, target: str) -> MarcatiliMode:
+    """Check several modes are HE_11 to HE_1M of one capillary with one fill.
+
+    The field at a radial node is then the sum of the modes' real radial profiles
+    times their waveforms in one linear polarisation, and one atom per node samples it
+    completely (SEP 63 section 4.1). A subclass of the Marcatili mode is refused: it may
+    carry another profile or belong to another guide.
+
+    - ``n_modes``: modes the state carries, at least 2.
+    - ``target``: the response's target, whose fill every mode must have.
+    - Returns: the first mode, HE_11.
+    """
+    if len(modes) != n_modes or not all(
+        type(one) is MarcatiliMode
+        and (one.kind, one.n, one.m, one.phi) == ("HE", 1, order, 0.0)
+        for order, one in enumerate(modes, start=1)
+    ):
+        names = ", ".join(repr(one) for one in modes)
+        raise TranslationError(
+            "TDSE over several modes requires the x-polarised Marcatili modes HE_11 to "
+            f"HE_1M in order, one for each of the state's {n_modes}, got [{names}]"
+        )
+    family = cast("Sequence[MarcatiliMode]", modes)
+    if not all(one.core_radius.is_constant for one in family):
+        raise TranslationError("TDSE refuses tapered capillaries")
+    origin = np.zeros(1)
+    radii = [float(one.core_radius(origin)[0]) for one in family]
+    if any(radius != radii[0] for radius in radii):
+        raise TranslationError(
+            f"TDSE requires every mode in one capillary, got core radii {radii} m"
+        )
+    first = family[0]
+    for one in family:
+        _material(one, target)
+        shared = one.density is first.density or (
+            one.density.is_constant
+            and first.density.is_constant
+            and float(one.density(origin)[0]) == float(first.density(origin)[0])
+        )
+        if not shared:
+            raise TranslationError(
+                "TDSE over several modes requires one fill: the atoms' density must be "
+                f"the one in every mode's index, and {one!r} has another density path "
+                "than HE_11. Build the modes on one shared Mixture, as "
+                "Simulation.from_capillary does",
+                parameter=("tdse", "gas"),
+                rule="tdse-target-gas",
+            )
+    return first
+
+
+def _check_multimode(
+    response: TDSEGasResponse, quadrature: TransverseQuadrature
+) -> None:
+    """Refuse a radial rule or a cubic policy several modes do not admit.
+
+    An azimuthal rule would only multiply the atoms of an azimuthally uniform field.
+    """
+    if quadrature.radial_rule not in MULTIMODE_RADIAL_RULES:
+        rules = " or ".join(map(repr, MULTIMODE_RADIAL_RULES))
+        raise TranslationError(
+            f"TDSE over several modes requires a {rules} radial rule, not "
+            f"{quadrature.radial_rule!r}"
+        )
+    if quadrature.kind != "polar" or quadrature.full or quadrature.n_theta != 1:
+        raise TranslationError(
+            "TDSE over several modes requires a radial-only polar rule (n_theta=1)"
+        )
+    admitted = _MULTIMODE_POLICIES[response.model]
+    if response.kerr_model not in admitted:
+        policies = ", ".join(map(repr, admitted))
+        raise TranslationError(
+            f"TDSE over several modes admits kerr_model {policies} for the "
+            f"{response.model!r} model, not {response.kerr_model!r}"
+        )
 
 
 def admit_tdse(
@@ -191,17 +308,15 @@ def admit_tdse(
             "TDSE owns the complete electronic response: duplicate Kerr, plasma "
             "or other response declarations are unsupported"
         )
-    if not isinstance(grid, FieldGrid) or shape[:2] != (1, 1):
-        raise TranslationError("TDSE requires a scalar one-mode field grid")
-    if len(modes) != 1 or not isinstance(modes[0], MarcatiliMode):
-        raise TranslationError("TDSE requires the resolved HE_11 capillary mode")
-    mode = modes[0]
-    if (mode.kind, mode.n, mode.m, mode.phi) != ("HE", 1, 1, 0.0):
-        raise TranslationError("TDSE requires the x-polarised HE_11 capillary mode")
-    if not mode.core_radius.is_constant:
-        raise TranslationError("TDSE refuses tapered capillaries")
+    if not isinstance(grid, FieldGrid) or shape[1] != 1:
+        raise TranslationError("TDSE requires a scalar field grid")
+    response = atomic[0]
+    several = shape[0] > 1
+    mode = _family(modes, shape[0], response.target) if several else _single(modes)
     if quadrature is None:
         raise TranslationError("TDSE requires a resolved radial quadrature")
+    if several:
+        _check_multimode(response, quadrature)
     if not isinstance(integrator, Multistep):
         raise TranslationError("TDSE requires Multistep Adams integration")
     if interpolate_planes:
@@ -217,7 +332,6 @@ def admit_tdse(
         raise TranslationError(
             "TDSE requires physical frequency-dependent normalisation"
         )
-    response = atomic[0]
     material = _material(mode, response.target)
     descriptor = TDSEDescriptor.from_response(response, grid)
     if response.kerr_model not in ("optmat_cubic", "optmat_complement"):
@@ -227,25 +341,46 @@ def admit_tdse(
     return (KerrResponse(chi3=coefficient, thg=True),), descriptor
 
 
-def current_numerator(grid: TimeGrid) -> Float[np.ndarray, "1 1 n_omega"]:
+def current_numerator(
+    grid: TimeGrid, n_modes: int = 1
+) -> Float[np.ndarray, "n_modes 1 n_omega"]:
     """Construct the current prefactor numerator directly in the FFT convention.
 
     Divide this real, negative array by the stage's positive modal power weight
     ``Re(neff)``. The current and polarisation then have the same projection and
     crop normalization without introducing a spurious zero-frequency singularity.
+    The numerator is the same for every mode; each mode's index enters through its
+    own power weight.
 
     Parameters
     ----------
     grid : solprop.grid.TimeGrid
         Resolved field grid supplying active bins and the transform crop scale.
+    n_modes : int, optional
+        Number of propagated modes, at least 1.
 
     Returns
     -------
     numpy.ndarray
         Read-only ``-crop_scale / (2 eps0 c)`` on active bins, zero elsewhere,
-        shape ``(1, 1, n_omega)``.
+        shape ``(n_modes, 1, n_omega)``.
+
+    Raises
+    ------
+    TranslationError
+        If `n_modes` is below 1.
+
+    Examples
+    --------
+    >>> from solprop.grid import FieldGrid
+    >>> from solprop.translate.tdse_source import current_numerator
+    >>> grid = FieldGrid.from_limits(1.5, 800e-9, (90e-9, 4e-6), 400e-15)
+    >>> current_numerator(grid, 2).shape[:2]
+    (2, 1)
     """
-    values = np.zeros((1, 1, grid.n_omega), dtype=np.float64)
+    if n_modes < 1:
+        raise TranslationError(f"a current numerator needs a mode, got {n_modes}")
+    values = np.zeros((n_modes, 1, grid.n_omega), dtype=np.float64)
     values[..., grid.active_mask] = -grid.crop_scale / (2 * EPS0 * C)
     return hold(values)
 
@@ -324,3 +459,68 @@ def _steady_current_certificate(
     denominator = float(np.linalg.norm(spectrum))
     assert denominator > 0.0
     return float(np.linalg.norm(corrected)) / denominator
+
+
+def _per_node(
+    numerator: Float[np.ndarray, " n_nodes"], denominator: Float[np.ndarray, " n_nodes"]
+) -> list[float | None]:
+    """Return each node's ratio, None where its denominator is not positive."""
+    return [
+        float(above / below) if below > 0 else None
+        for above, below in zip(numerator, denominator, strict=True)
+    ]
+
+
+def continuation_node_record(
+    fields: Float[np.ndarray, "n_nodes n_to"],
+    escaped_norm: Float[np.ndarray, "n_nodes n_to"],
+    descriptor: TDSEDescriptor,
+) -> dict[str, object]:
+    r"""Record, per node, what a continued source assumes (SEP 60 section 4.5).
+
+    With ``o_+`` the end of the window's plateau and ``t_w`` its last sample:
+
+    * ``norm_at_window_end``: ``n(t_w)``, the held coefficient;
+    * ``norm_rise``: ``D_1 = [n(t_w) - n(o_+)] / n(t_w)``, the share of the norm that
+      arrived through the trailing taper, None where ``n(t_w)`` is not positive;
+    * ``late_field_peak``: ``D_2``, the largest ``|E_d|`` after ``o_+`` over the
+      largest on the plateau;
+    * ``late_field_energy``: ``D_3``, the share of ``sum E_d^2`` after ``t_w``.
+
+    Parameters
+    ----------
+    fields : numpy.ndarray
+        The fields in V/m that drove the atom, before the window's gate, on the
+        full lattice.
+    escaped_norm : numpy.ndarray
+        The provider's escaped norm on the full lattice, as
+        :class:`solprop.translate.tdse.TDSEResult` holds it.
+    descriptor : TDSEDescriptor
+        A descriptor with an atomic window.
+
+    Returns
+    -------
+    dict
+        The four lists, each of length ``n_nodes`` and JSON-compatible; a ratio is
+        None where its denominator is not positive.
+    """
+    window = descriptor.atomic_window
+    assert window is not None
+    times = lattice_times(descriptor.samples, descriptor.spacing)
+    _, one_low, one_high, _ = window.gate
+    plateau = (times >= one_low) & (times <= one_high)
+    plateau_end = int(np.flatnonzero(plateau)[-1])
+    at_end = escaped_norm[:, window.last]
+    size = np.abs(fields)
+    energy = fields * fields
+    return {
+        "norm_at_window_end": [float(value) for value in at_end],
+        "norm_rise": _per_node(at_end - escaped_norm[:, plateau_end], at_end),
+        "late_field_peak": _per_node(
+            np.max(size[:, plateau_end + 1 :], axis=-1, initial=0.0),
+            np.max(size[:, plateau], axis=-1),
+        ),
+        "late_field_energy": _per_node(
+            np.sum(energy[:, window.last + 1 :], axis=-1), np.sum(energy, axis=-1)
+        ),
+    }

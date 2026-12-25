@@ -1046,7 +1046,7 @@ class NativeBackend:
             # As the reference records them (solprop SEP 49 section 5.1).
             work["atomic_calls"] = dataclasses.asdict(self._tdse_binding.ledger)
             work["tdse_execution"] = dict(self._tdse_binding.metadata())
-            work["tdse_last_evaluation"] = dict(self._host_source.last)
+            work |= self._host_source.log.metadata()
             work["tdse_source"] = tdse_source.source_record(self._problem)
         return {
             **work,
@@ -1173,7 +1173,7 @@ class NativeBackend:
         if self._tdse_binding is not None:
             # The host source's field and source rows (SEP 49), before a run binds
             # them, so that an estimate made before the run counts them.
-            ledger.setdefault("host_source", 2 * 16 * int(self._problem.shape[-1]))
+            ledger.setdefault("host_source", 2 * 16 * math.prod(self._problem.shape))
             ledger |= {
                 f"tdse_{name}": int(size)
                 for name, size in self._tdse_binding.memory_ledger().items()

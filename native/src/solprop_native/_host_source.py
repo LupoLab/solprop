@@ -46,13 +46,8 @@ class TDSEHostSource:
         self._problem = problem
         self._terms = terms
         self.error: BaseException | None = None
-        # The last evaluation's purpose, position and projection diagnostics, as the
-        # reference records them (`tdse_last_evaluation`).
-        self.last: dict[str, object] = {
-            "purpose": None,
-            "z": None,
-            "projection": None,
-        }
+        # What the reference records of its evaluations.
+        self.log = tdse_source.EvaluationLog()
 
     def begin(self, cost: int) -> None:
         """Reserve every atomic call of the attempt's `cost` evaluations.
@@ -61,6 +56,7 @@ class TDSEHostSource:
         the previous attempt's, and was reported with it.
         """
         self.error = None
+        self.log.begin()
         self._kept(lambda: self._binding.reserve(int(cost)))
 
     def evaluate(
@@ -78,7 +74,7 @@ class TDSEHostSource:
 
         def _run() -> None:
             problem = self._problem
-            lab = np.array(field, dtype=np.complex128, copy=True).reshape(1, 1, -1)
+            lab = np.array(field, dtype=np.complex128, copy=True).reshape(problem.shape)
             bundle = scalars(problem, float(z), float(z))
             whole = tdse_source.node_fields(problem, lab, bundle)
             fields = tdse_source.drive_fields(problem, lab, bundle, whole)
@@ -99,9 +95,17 @@ class TDSEHostSource:
                     result, problem, bundle, fields=fields
                 ),
                 fields=fields,
+                continuation=tdse_source.atomic_continuation_source(
+                    fields, result, problem, bundle
+                ),
             )
             out[:] = source.reshape(-1)
-            self.last = {"purpose": purpose, "z": bundle.z1, "projection": projection}
+            self.log.evaluated(
+                purpose,
+                bundle.z1,
+                projection,
+                tdse_source.window_field_share(problem, lab, fields),
+            )
 
         self._kept(_run)
 
@@ -116,6 +120,7 @@ class TDSEHostSource:
         def _run() -> None:
             try:
                 if outcome != _ABANDONED:
+                    self.log.decided(accepted=outcome == _ACCEPTED)
                     self._binding.record_trial(accepted=outcome == _ACCEPTED)
             finally:
                 self._binding.release_reservation()
