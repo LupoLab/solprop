@@ -1014,7 +1014,7 @@ provider call, and needs `enforce=False`, which also skips the linear check.
 
 The atom need not be the provider's. `model="external"` takes the two currents from a
 model of your own: a rate law, a reduced model, a table, another solver
-([SEP 64](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/sep-0064-external-atom.md)).
+([SEP 64](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0064-external-atom.md)).
 Everything around the atom is the same: one mode or [several](#several-modes), the
 radial nodes, the atomic window, the gated source, the archive, the call accounting and
 the resume rules. Pyroraptor is not needed.

@@ -36,7 +36,6 @@ Proposals that are active, in draft, accepted, in progress or deferred.
 | [54](sep-0054-shared-hacc-plan.md) | Sharing one haCC response plan between propagations | Deferred | Feature |
 | [56](sep-0056-argon-tdcis-target.md) | Argon TDCIS target for the TDSE response | In progress | Feature |
 | [62](sep-0062-faces-plates-handover.md) | Faces, linear plates and hand-over between stages | Draft | Feature |
-| [64](sep-0064-external-atom.md) | An external atom for the TDSE response | In progress | Feature |
 
 ## Archived
 
@@ -94,6 +93,7 @@ links the SEP's file on GitHub.
 | [59](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0059-band-filling-fields.md) | Band-filling fields on the free-space grids: the nonlinear aperture and alias-free envelope grids | Final | Change |
 | [60](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0060-freed-electron-continuation.md) | Continuing the freed-electron current after the atomic window | Final | Change |
 | [63](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0063-multimode-tdse.md) | The TDSE response over several HE₁ₘ modes of one capillary | Final | Feature |
+| [64](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0064-external-atom.md) | An external atom for the TDSE response | Final | Feature |
 
 ```{toctree}
 :hidden:
@@ -112,6 +112,5 @@ sep-0032-raman-maxwell-bloch
 sep-0054-shared-hacc-plan
 sep-0056-argon-tdcis-target
 sep-0062-faces-plates-handover
-sep-0064-external-atom
 template
 ```

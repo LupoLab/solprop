@@ -122,7 +122,7 @@ validation, and the reference backend reports each Adams trial's outcome to the
 binding from its step record. It changes no numerical step and adds no call; the
 optical file records the archive's run UUID and relative path.
 
-**An external atom** ([SEP 64](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/sep-0064-external-atom.md)). `TDSEGasResponse.model="external"` puts a user's
+**An external atom** ([SEP 64](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0064-external-atom.md)). `TDSEGasResponse.model="external"` puts a user's
 own model in the provider's place. `ExternalAtom` (`nonlinear/tdse.py`) is an inert
 declaration, the public protocol is `driver/atomic_provider.py`, and `driver/_external.py`
 is the second adapter: it loads a declared factory in the worker, or serves a law on

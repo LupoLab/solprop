@@ -41,7 +41,7 @@ is prepared; ordinary imports and non-TDSE runs never initialise its runtime. A 
 provider, an unsupported interpreter (the provider supports Python 3.14 only) or a
 missing capability is refused with a `BackendError`. An
 [external atom](../guide/media/tdse.md#an-external-atom), a user's own model
-([SEP 64](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/sep-0064-external-atom.md)),
+([SEP 64](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0064-external-atom.md)),
 does not need it.
 
 solprop pins no provider revision: until Pyroraptor has a release, it uses whatever

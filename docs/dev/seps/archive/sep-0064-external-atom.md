@@ -6,7 +6,7 @@
 | **Title** | An external atom for the TDSE response |
 | **Author** | John Travers |
 | **Drafting agent** | Fable 5.2 (2026-12-22) |
-| **Status** | In progress |
+| **Status** | Final |
 | **Review status** | Reviewed |
 | **Reviewers** | GPT-6 (AI); John Travers (human) |
 | **Type** | Feature |
@@ -15,8 +15,8 @@
 | **Requires** | [SEP 12](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0012-tdse-nonlinear-response.md), [SEP 20](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0020-hacc-helium-tdse.md) and [SEP 26](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0026-edge-free-tdse-source.md) (the TDSE response, the whole-atom source, the provider contract, the archive and the edge-free gate); [SEP 49](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0049-tdse-on-native.md) (the provider worker, its adapter and the host hook); SEP 60 (the escaped norm and the continuation; accepted in pull request [#1026](https://github.com/LupoLab/solprop/pull/1026) and not yet on `main`), for Phase 2 |
 | **Supersedes** | — |
 | **Superseded-by** | — |
-| **Implementation** | Claude Opus 5.6 (AI), for John Travers, on branch `feature/sep-0064-external-atom` |
-| **Manual pages** | — |
+| **Implementation** | Claude Opus 5.6 (AI), for John Travers, on branch `feature/sep-0064-external-atom`, stacked on SEP 63's; both phases in pull request [#1081](https://github.com/LupoLab/solprop/pull/1081), 2026-12-25 |
+| **Manual pages** | [TDSE response](../../../guide/media/tdse.md#an-external-atom) (declaring an atom, its two forms, the checks and the demonstration), [Resuming](../../../guide/results/resuming.md) (what a resume compares), [Scans](../../../guide/workflows/scans.md) (a law on the Local executor) |
 
 ## Part I — Proposal
 
@@ -656,7 +656,7 @@ two runs are given the same steps by setting the initial and the largest step eq
 (about ten steps); every comparison first asserts that the accepted positions are
 equal and then compares at equal planes. Equality bit for bit is asserted of
 transported and copied data and of identities. A quantity computed independently is
-held to a rounding bound derived as [testing.md](../testing.md) §3 and SEP 25
+held to a rounding bound derived as [testing.md](../../testing.md) §3 and SEP 25
 require. No tolerance is set from the residual of the case it judges.
 
 | | Test | Quantity and acceptance |
@@ -686,13 +686,13 @@ own comparison (SEP 0 §7). It is reported in Part II if it is made and gates no
 
 ### 8. Documentation
 
-- A section of [the TDSE page](../../guide/media/tdse.md), "An external atom": what
+- A section of [the TDSE page](../../../guide/media/tdse.md), "An external atom": what
   the seam does to the two currents; the two forms with a table of what each can and
   cannot claim; "which form to use"; the worker's import rule; the warning that a law
   must not bring a runtime of its own; row independence; what the gate checks and
   what it cannot (§4.4); and the demonstration above.
-- [Resuming](../../guide/results/resuming.md) and
-  [scans](../../guide/workflows/scans.md): both forms' rules.
+- [Resuming](../../../guide/results/resuming.md) and
+  [scans](../../../guide/workflows/scans.md): both forms' rules.
 - The API reference of `solprop.driver.atomic_provider`.
 - `kernel-contract.md`: the second adapter and the in-process channel.
 - `dependencies.md`: an external atom does not need the optional provider.
@@ -881,6 +881,12 @@ model's own reproducibility: two runs of the monkeypatched route over the first 
 differ by 1.7e-9 to 6.7e-9, probably because the model takes a finite difference, which
 amplifies rounding. The comparison was not made against the campaign's record.
 
+**Completion.** Both backends run both forms and are compared by V1, V13 and the joint test.
+Section 12 left no question open. A tabulated nonlinear dipole response (section 10) is
+[#1077](https://github.com/LupoLab/solprop/issues/1077), and an external atom's own
+qualification is its user's. This SEP is merged with the pull requests it is stacked on,
+#1080, #1079 and #986.
+
 ## Part III — History
 
 - 2026-12-22: Drafted, with the atom in the provider worker only.
@@ -914,6 +920,8 @@ amplifies rounding. The comparison was not made against the campaign's record.
   instead of two, so that C3 compares both rows; V7 and V11 follow. This is the one
   change to Part I after the maintainer's reading; merging the pull request is his
   acceptance of it. Accepted.
+- 2026-12-25: Implemented in pull request #1081 (Part II). Status set to Final, and this
+  document moved to the archive; merging the pull request is the maintainer's approval.
 
 ### AI review — 2026-12-22
 
