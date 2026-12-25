@@ -19,6 +19,7 @@ march, and closes the backend, the binding, the archive and the output in order
 import dataclasses
 import json
 import logging
+import math
 import uuid
 import warnings
 from collections.abc import Mapping, Sequence
@@ -34,10 +35,13 @@ from solprop.backends.session import Start
 from solprop.boundaries import absorber as collar
 from solprop.boundaries import temporal_collar_rate
 from solprop.driver import tdse_consistency
+from solprop.driver.routes.hollow import _group_delay_rates
 from solprop.driver.run import open_run
 from solprop.driver.settings import SimulationSettings, _scheme
 from solprop.exceptions import DriverError, TDSEArchiveError, TDSECostWarning
+from solprop.fourier import pad_scale
 from solprop.grid import TimeGrid
+from solprop.linear import Frame
 from solprop.log import StopFlag
 from solprop.modes.quadrature import TransverseQuadrature
 from solprop.nonlinear.tdse import TDSEExecution, TDSEGasResponse
@@ -93,10 +97,10 @@ def _prepare_atomic(
     """
     descriptor = tdse_descriptor(problem.route)
     assert descriptor is not None
-    _warn_tdse_cost(simulation.settings.quadrature)
     execution = simulation.settings.tdse_execution
     if execution is None:
         raise DriverError("TDSE requires explicit tdse_execution settings")
+    _warn_tdse_cost(simulation.settings.quadrature, problem.shape[0], execution)
     # Opened and validated before any atomic work (SEP 20, 5.8).
     archive = _open_tdse_archive(
         tdse_archive,
@@ -117,11 +121,55 @@ def _prepare_atomic(
             defer_plans=descriptor.whole_atom,
             archive=archive,
             stop=stop,
+            group_delays=_group_delay_record(simulation, problem),
         )
     except BaseException as error:
         _close_tdse_archive(archive, error)
         raise
     return binding, archive
+
+
+def _group_delay_record(
+    simulation: "Simulation", problem: PropagationProblem
+) -> dict[str, object] | None:
+    """Record how far each mode slips in the frame of the fixed atomic window.
+
+    The window and the time grid are fixed in one co-moving frame, and HE_1m trails
+    HE_11 in it (SEP 63 section 4.7). The delays are accumulated over the run's segment
+    from the modes' group delays at the reference frequency, along their own fill.
+
+    - Returns: the delays per mode in s, in the run's frame and relative to HE_11, with
+      the segment's ends in m and the window's plateau in s (None without a window);
+      None for one mode.
+    """
+    modes = simulation.modes
+    if problem.shape[0] == 1 or modes is None:
+        return None
+    grid, frame = simulation.grid, simulation.frame
+    comoving = Frame.comoving(grid)
+    start = simulation.initial_z
+    positions, rates = _group_delay_rates(tuple(modes), grid, start, comoving)
+    # The operator subtracts the frame's one beta_1 from every mode: the first mode's
+    # at each position unless the frame fixes it.
+    removed = (
+        rates[:, 0]
+        if frame is None or frame.beta1 is None
+        else np.full(positions.size, frame.beta1)
+    )
+    descriptor = tdse_descriptor(problem.route)
+    window = None if descriptor is None else descriptor.atomic_window
+
+    def accumulated(slope: np.ndarray) -> list[float]:
+        """Return the integral of one slope per mode over the segment, s."""
+        return [float(one) for one in np.trapezoid(slope, positions, axis=0)]
+
+    return {
+        "reference_omega_rad_per_s": comoving.omega0,
+        "segment_m": [float(positions[0]), float(positions[-1])],
+        "in_frame_s": accumulated(rates - removed[:, None]),
+        "relative_to_first_s": accumulated(rates - rates[:, :1]),
+        "window_plateau_s": None if window is None else list(window.gate[1:3]),
+    }
 
 
 def _restore_atomic(binding: TDSEBinding | None, start: Start) -> None:
@@ -289,6 +337,8 @@ def _open_tdse_archive(  # noqa: PLR0917 - called positionally
         ).configuration_hash(),
         "versions": dict(metadata.versions),
     }
+    if problem.shape[0] > 1:
+        context |= _modal_context(problem)
     return TDSEArchiveWriter.open(
         archive,
         run_uuid=str(uuid.uuid4()) if recorded is None else recorded,
@@ -297,6 +347,29 @@ def _open_tdse_archive(  # noqa: PLR0917 - called positionally
         context=context,
         resume=recorded is not None,
     )
+
+
+def _modal_context(problem: PropagationProblem) -> dict[str, object]:
+    """Return the maps between the modes and the archived node rows (SEP 63 section 5).
+
+    ``modal_profiles`` is ``U``, each mode's normalised profile at each node; the area
+    weights are ``node_weights_m2``. ``transform_synthesis`` is ``pad_scale U``, which
+    acts on the raw inverse transform of the coarse spectrum, and
+    ``transform_projection`` is ``(eps0 c / 2) A U^T``. Projecting an archived current
+    again also needs each mode's power weight at the stage, which the problem rebuilt
+    from the optical file gives.
+
+    - Returns: the extra context of a run of several modes.
+    """
+    transform, grids = problem.transform, problem.grids
+    scale = pad_scale(grids.n_t, grids.n_to)
+    return {
+        "n_modes": problem.shape[0],
+        "modal_profiles": (transform.synthesis / scale).tolist(),
+        "pad_scale": scale,
+        "transform_synthesis": transform.synthesis.tolist(),
+        "transform_projection": transform.projection.tolist(),
+    }
 
 
 def _close_run(
@@ -452,12 +525,33 @@ def _refined_tdse_collar(
     )
 
 
-def _warn_tdse_cost(quadrature: TransverseQuadrature | None) -> None:
-    """Warn once when a TDSE run integrates over a many-node radial rule."""
+def _warn_tdse_cost(
+    quadrature: TransverseQuadrature | None, n_modes: int, execution: TDSEExecution
+) -> None:
+    """Warn once when a TDSE run integrates over a many-node radial rule.
+
+    Several modes have no field-scale rule to take, so their warning gives the calls of
+    an evaluation and points to the node guidance (SEP 63 section 5).
+    """
     if quadrature is None or quadrature.radial_rule in (
         "field_scale",
         "field_scale_radau",
     ):
+        return
+    if n_modes > 1:
+        nodes, rows = quadrature.n_nodes, execution.max_batch_rows
+        calls = math.ceil(nodes / rows)
+        warnings.warn(
+            f"the TDSE response of {n_modes} modes runs on the "
+            f"{quadrature.radial_rule!r} radial rule with {nodes} nodes; each node is "
+            f"one atom in every evaluation, which is {calls} atomic "
+            f"call{'s' if calls > 1 else ''} at max_batch_rows={rows}. Set n_r from a "
+            "convergence check of the observable, and max_batch_rows to the node count "
+            "or a divisor of it (docs/guide/waveguides/radial-quadrature.md, 'Several "
+            "modes')",
+            TDSECostWarning,
+            stacklevel=3,
+        )
         return
     warnings.warn(
         f"the TDSE response runs on the {quadrature.radial_rule!r} radial rule with "

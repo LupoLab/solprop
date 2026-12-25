@@ -3352,7 +3352,10 @@ class Simulation(Displayed):
             ``"numpy_ref"``, the only backend that executes it; statistics default to
             those the route defines; omitted `save_planes` and `n_save` save only the
             final position beside every accepted step. An atomic window whose duration
-            is unresolved takes `trange`. ``None`` keeps the rate-based responses.
+            is unresolved takes `trange`. The modes are HE_11, or HE_11 to HE_1M of one
+            untapered capillary with one fill on a ``"gauss"`` or ``"gauss_kronrod"``
+            radial rule: each node is one atom driven by every mode's field (SEP 63).
+            ``None`` keeps the rate-based responses.
         tdse_execution : solprop.nonlinear.tdse.TDSEExecution or None, optional
             Atomic runtime resources of `tdse`: device, memory limit, rows per call
             and call cap. ``None`` beside `tdse` takes ``TDSEExecution()``; refused

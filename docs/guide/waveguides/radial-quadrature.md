@@ -157,13 +157,35 @@ far from full at 33 rows, so fewer rows save little there (1.2–2.2× on the me
 cards); the same budget may be better spent on more rows.
 
 **What the rules refuse.** The field-scale rules need exactly one Marcatili HE₁₁ mode:
-several modes, a higher HE₁ₘ mode, or a mode whose radial profile is not $J_0$ are
+several modes ([below](#several-modes)), a higher HE₁ₘ mode, or a mode whose radial profile is not $J_0$ are
 refused by name, because the field at a node is then no longer one waveform times a
 scale. They have no embedded coarse rule, so the quadrature alarm is off, as with
 `"gauss"`. Their area weights integrate the *source*, not the area: five Gauss nodes'
 weights sum to 0.96 of the core, and integrated quantities such as the ionised inventory
 `species_ionisation_energy` carry that quadrature error and need their own check. The
 Radau rule needs at least four nodes; one node is admitted for `"field_scale"` alone.
+
+## Several modes
+
+With several HE₁ₘ modes the field at a node is a sum of waveforms with different
+profiles, so the nodes differ in shape and not only in scale, and there is no field-scale
+rule. The rule is Gauss or Gauss–Kronrod in $r/a$, and its integrand holds every mode's
+profile. For a cubic response it is a quartic of the profiles. The largest error over all
+combinations of the modes, relative to the largest overlap, falls with the Gauss nodes as
+
+| Modes | 8 nodes | 12 nodes | 16 nodes | 20 nodes | 24 nodes |
+|---|---|---|---|---|---|
+| 2 | $9.3\times10^{-4}$ | $3.8\times10^{-8}$ | $5.5\times10^{-14}$ | rounding | rounding |
+| 3 | $5.0\times10^{-2}$ | $3.2\times10^{-4}$ | $4.6\times10^{-8}$ | $6.0\times10^{-13}$ | rounding |
+| 4 | $1.9\times10^{-1}$ | $1.8\times10^{-2}$ | $1.2\times10^{-4}$ | $3.3\times10^{-8}$ | $1.3\times10^{-12}$ |
+| 6 | $2.3\times10^{-1}$ | $1.7\times10^{-1}$ | $8.8\times10^{-2}$ | $3.6\times10^{-3}$ | $1.7\times10^{-5}$ |
+
+This worst case is an overlap of the highest mode with itself. It is no tolerance for a
+weak mode, nor for an observable with cancellation, and a TDSE current is not a
+polynomial in the field: on one waveform with one mode it needed 15 to 20 Gauss nodes in
+$r/a$ for a sub-percent source. Starting points for a [TDSE run of several
+modes](../media/tdse.md#several-modes) are 12 Gauss nodes for two to four modes, 16 where
+the budget allows, and 20 or more for six. Converge the observable against a larger rule.
 
 ## The plasma statistics and the axis
 

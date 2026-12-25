@@ -955,6 +955,7 @@ class NumpyWorkspace:
         """
         if self._tdse_binding is not None:
             self._tdse_binding.reserve(count)
+            self.stage_source.tdse_log.begin()
 
     def release_calls(self) -> None:
         """Release the unspent part of a trial's reservation."""
@@ -970,6 +971,7 @@ class NumpyWorkspace:
             Whether it was accepted.
         """
         if self._tdse_binding is not None:
+            self.stage_source.tdse_log.decided(accepted=accepted)
             self._tdse_binding.record_trial(accepted=accepted)
 
     def restore_atomic_ledger(self, atomic: Mapping[str, object]) -> None:
@@ -1013,7 +1015,7 @@ class NumpyWorkspace:
         if self._tdse_binding is not None:
             record["atomic_calls"] = dataclasses.asdict(self._tdse_binding.ledger)
             record["tdse_execution"] = dict(self._tdse_binding.metadata())
-            record["tdse_last_evaluation"] = self.stage_source.tdse_last_evaluation
+            record |= self.stage_source.tdse_log.metadata()
             record["tdse_source"] = tdse_source.source_record(self._problem)
         return record
 
