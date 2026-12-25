@@ -48,6 +48,7 @@ from solprop.driver._pyroraptor import (
     _HACC_PRESET_FIELDS,
     _TDCIS_PRESET_FIELDS,
     _admit_memory,
+    basis_stepper,
     check_info,
 )
 from solprop.driver._source_worker import (
@@ -219,6 +220,11 @@ _ARCHIVE_ROLES: dict[str, str] = {
 # A preset's calibration admission band: from 20 eV (hc / 20 eV = 62 nm), the
 # presets' below-threshold bound, to 1.6 um, the band the 800 nm qualifying drive and
 # run_short's grid occupy (SEP 20 section 5.1). Not an independent qualification.
+# What the fast helium variant's intensity limit means, for its calibration and flag.
+_FAST_LIMIT = (
+    "the largest at which the fast variant's angular limit holds for a pulse of any "
+    "length; beyond it, it was shown to hold on compressed, sub-cycle fields only"
+)
 _PRESET_WAVELENGTH_RANGE = (62e-9, 1.6e-6)
 # The preset records a run's provenance carries (the provider's evidence apart). The
 # argon preset has no variant and adds the remainder's sensitivity.
@@ -412,32 +418,33 @@ class HaccPreset:
     basis : HaccBasis
         Frozen copy of the preset's model and basis, with its provider identity.
     variant : {'standard', 'fast'}
-        The provider's numerics variant: ``'standard'`` (cut 200 hartree, RK4 step
-        at most 0.0088 au) or ``'fast'`` (cut 125 hartree, step at most 0.02045 au,
-        about 2.3 times fewer RK4 steps per call), each with its own identity and
-        measured records.
+        The provider's numerics variant: ``'standard'`` (the active electron's angular
+        momentum up to 90) or ``'fast'`` (up to 50, with a smaller
+        ``max_peak_intensity``), each with its own identity. Nothing else differs.
     step_margin : float
-        The step ceiling over the largest stable RK4 step the provider measured at
-        the preset's cut on the qualifying field: 0.62 (standard) or 0.9 (fast).
+        The step ceiling over the largest stable step of the preset's stepper,
+        ``basis.stepper``, at its cut without a field: 0.996.
     max_atomic_step : float
-        Largest RK4 step in s, ``basis.max_step_au`` converted with solprop's atomic
-        unit of time; pass it as ``TDSEGasResponse.max_atomic_step``.
+        Largest step in s, ``basis.max_step_au`` converted with solprop's atomic
+        unit of time; pass it as ``TDSEGasResponse.max_atomic_step``. It is for
+        ``basis.stepper``, and RK4 is unstable at it.
     accuracy : float
         Largest relative change of the closed total current, ``max_t |dJ| / max_t
-        |J|``, across the preset's numerical ladders (lmax, finite-element order,
-        cut, step) on the qualifying waveform, up to 8 fs after its centre. For the
-        fast variant, the standard value plus the measured largest fast-to-standard
-        change (1.5e-4 of the peak), a triangle-inequality bound.
+        |J|``, under finer numerics on the qualifying waveform: the exterior, the
+        finite-element order with the cut it needs, the angular limit and the step.
+        It is the distance from the converged result of the preset's own model, and
+        says nothing of the model.
     box_sensitivity : float
-        The same measure across the R0 ladder (80, 120 and 160 bohr).
+        The same measure from R0 = 80 to 120 bohr.
     gauge_sensitivity : float
-        The same measure across the Rg ladder (12, 20 and 28 bohr).
+        The same measure from Rg = 20 to 12 or 28 bohr, the larger.
     max_peak_intensity : float
-        Largest qualified peak intensity in W/m^2.
+        Largest peak intensity in W/m^2 at which the angular limit holds for whole
+        pulses of 5 to 25 fs: 8e18 (standard) or 2e18 (fast).
     wavelength : float
         Carrier wavelength of the qualifying drive in m.
     window : float
-        Atomic-window duration the accuracy ladders drove, in s.
+        Duration of the drive over which the accuracy was checked, in s.
     device_admissible : bool
         Whether the provider's device route admits the preset's lattice.
     identity : str
@@ -479,8 +486,15 @@ class HaccPreset:
         """
         metric = (
             "max_t |dJ| / max_t |J| of the closed total current on the run_short "
-            "peak-power waveform (8.0e14 W/cm^2, node 0) up to 8 fs after its centre"
+            "peak-power waveform (8.0e14 W/cm^2, on axis) in a 60 fs window"
         )
+        intensity = (
+            f"qualified up to a peak intensity of {self.max_peak_intensity:.4g} "
+            f"W/m^2 at a {self.wavelength:.4g} m carrier, spectrum below the "
+            "helium threshold"
+        )
+        if self.variant == "fast":
+            intensity += f": {_FAST_LIMIT}"
         return TDSECalibration(
             self.identity,
             "research",
@@ -489,20 +503,17 @@ class HaccPreset:
             source=self.source,
             uncertainty=None,
             limitations=(
-                f"qualified over an atomic window of {self.window:.4g} s; longer "
-                "windows accumulate about 1% of the peak per escape burst",
-                f"qualified up to a peak intensity of {self.max_peak_intensity:.4g} "
-                f"W/m^2 at a {self.wavelength:.4g} m carrier, spectrum below the "
-                "helium threshold",
+                f"accuracy checked over an atomic window of {self.window:.4g} s",
+                intensity,
                 "the order-one shadow equals the closed current's first order only up "
                 "to the states' amplitudes at the closure surface",
                 "neglected_current_bound is a loose diagnostic, not an accuracy bound",
                 f"accuracy {self.accuracy:.4g}, box sensitivity "
                 f"{self.box_sensitivity:.4g}, gauge sensitivity "
                 f"{self.gauge_sensitivity:.4g}: {metric}; not error bounds",
-                f"numerics variant {self.variant!r}: RK4 step at "
-                f"{self.step_margin:.2g} of the provider's measured stability limit "
-                "at the preset's cut; a stronger or different drive can move it",
+                f"numerics variant {self.variant!r}: {self.basis.stepper} step at "
+                f"{self.step_margin:.3g} of that stepper's stability limit at the "
+                "preset's cut without a field",
                 "wavelength_range is an admission band, not independent qualification",
             ),
         )
@@ -517,11 +528,14 @@ def hacc_preset(ions: Literal[1, 2], variant: _HaccVariant = "standard") -> Hacc
         1 for haCC(1) (the He+ 1s channel), 2 for haCC(5) (He+ n <= 2).
     variant : {'standard', 'fast'}, optional
         The provider's numerics variant (``hacc.helium_preset(ions, variant)``).
-        ``'fast'`` lowers the cut to 125 hartree and raises the RK4 step ceiling
-        to 0.02045 au, with the same lattice, box, gauge and validity domain: about
-        2.3 times fewer RK4 steps per call, and a closed current within 1.5e-4 of
-        the standard variant's peak on the qualifying field. It has its own
-        identity, so its own consistency cache entry.
+        ``'standard'`` keeps the active electron's angular momentum up to 90 and
+        holds for whole pulses of 5 to 25 fs up to 8e18 W/m^2. ``'fast'`` keeps it
+        up to 50, everything else the same, and takes about half the time with
+        haCC(5). It holds for such pulses up to 2e18 W/m^2, and beyond that only on
+        the compressed, sub-cycle fields the provider tested: a whole pulse at 6e18
+        changes its nonlinear source by up to 20% of the peak. A run that exceeds
+        the limit is flagged, not refused. The variant has its own identity, so its
+        own consistency cache entry.
 
     Returns
     -------
@@ -543,7 +557,7 @@ def hacc_preset(ions: Literal[1, 2], variant: _HaccVariant = "standard") -> Hacc
     >>> from solprop.driver.tdse import hacc_preset
     >>> preset = hacc_preset(1, "fast")  # doctest: +SKIP
     >>> preset.basis.label, preset.basis.preset  # doctest: +SKIP
-    ('haCC(1) fast', 'hacc-helium-1-fast-v1-e38292e1b30729c1')
+    ('haCC(1) fast', 'hacc-helium-1-fast-v2-8723f4fcee3607cc')
     """
     if type(ions) is not int or ions not in (1, 2):
         raise MaterialError("hacc_preset needs ions=1 (haCC(1)) or ions=2 (haCC(5))")
@@ -708,6 +722,7 @@ def hacc_basis(
     max_step_au: float,
     *,
     source: str,
+    stepper: Literal["rk4", "rk84"] = "rk4",
 ) -> HaccBasis:
     """Convert provider haCC objects into a custom, unqualified ``HaccBasis``.
 
@@ -728,9 +743,11 @@ def hacc_basis(
     cut_energy : float
         Spectral cut in J.
     max_step_au : float
-        RK4 step ceiling in atomic units of time.
+        Step ceiling of ``stepper`` in atomic units of time.
     source : str
         Why this basis was chosen; recorded in its identity.
+    stepper : {'rk4', 'rk84'}, optional
+        The provider's time stepper that the step ceiling is for.
 
     Returns
     -------
@@ -755,6 +772,7 @@ def hacc_basis(
             "gauge": gauge,
             "cut_energy": cut_energy,
             "max_step_au": max_step_au,
+            "stepper": stepper,
         },
     )
     return HaccBasis(**cast("dict[str, Any]", fields), source=source)
@@ -1171,6 +1189,7 @@ class _HaccView:
             spacing=spacing,
             outputs=self.outputs,
             cut_energy=self.basis.cut_energy,
+            stepper=basis_stepper(self.basis),
             closure=self.closure,
             preset=self.preset is not None,
             model_match=_matches(raw),
@@ -2074,7 +2093,14 @@ class _ProviderBinding:
                 "intensity",
                 {"max_peak_intensity_w_per_m2": bound},
                 f"a call's peak input intensity {max(before):.6g} W/m^2 exceeds "
-                f"{bound:.6g} W/m^2",
+                f"{bound:.6g} W/m^2"
+                + (
+                    f" ({_FAST_LIMIT}; compare the strongest planes with the "
+                    "standard variant)"
+                    if isinstance(model.basis, HaccBasis)
+                    and model.basis.variant == "fast"
+                    else ""
+                ),
             )
         return record
 

@@ -41,24 +41,34 @@ tests of the held source, and those whose fake provider reports no norm, name th
 """
 
 PRESET_IDENTITIES = {
-    1: "hacc-helium-1-v1-28f0eae146b1d665",
-    2: "hacc-helium-5-v1-5853d5d50c187aa9",
+    1: "hacc-helium-1-v2-254fab52fa87802d",
+    2: "hacc-helium-5-v2-e207732c61a81ea0",
 }
-"""The provider's version-1 preset identities (SEP 20 section 5.7, C2)."""
+"""The provider's version-2 preset identities (SEP 20 section 5.7, C2)."""
 
 FAST_PRESET_IDENTITIES = {
-    1: "hacc-helium-1-fast-v1-e38292e1b30729c1",
-    2: "hacc-helium-5-fast-v1-e741d3ce524adc7e",
+    1: "hacc-helium-1-fast-v2-8723f4fcee3607cc",
+    2: "hacc-helium-5-fast-v2-b268296e13a2b491",
 }
-"""The provider's version-1 fast-variant identities (cut 125 hartree, step 0.02045)."""
+"""The provider's version-2 fast-variant identities (particle l up to 50)."""
 
-PRESET_NUMERICS = {"standard": (200.0, 0.0088, 0.62), "fast": (125.0, 0.02045, 0.9)}
-"""Each variant's cut (hartree), RK4 step ceiling (au) and step margin."""
+PRESET_NUMERICS = (125.0, 0.065, 0.996)
+"""The helium presets' cut (hartree), ``rk84`` step ceiling (au) and step margin."""
 
-FAST_DELTA = 1.5e-4
-"""The fast variant's addition to the standard records (Pyroraptor's fast preset)."""
+PRESET_ANGULAR_ORDER = {"standard": 90, "fast": 50}
+"""Each variant's largest particle angular momentum, all that differs between them."""
 
-PRESET_EDGES_BOHR = (0.0, 0.5, 1.0, 2.0, 4.0, *(4.0 * k for k in range(2, 21)))
+PRESET_INTENSITY = {"standard": 8.0e18, "fast": 2.0e18}
+"""Each variant's largest qualified peak intensity in W/m^2."""
+
+PRESET_RECORDS = {
+    1: {"accuracy": 0.0013, "box_sensitivity": 0.0019, "gauge_sensitivity": 0.0012},
+    2: {"accuracy": 0.0013, "box_sensitivity": 0.0020, "gauge_sensitivity": 0.0011},
+}
+"""The helium presets' recorded sensitivities, the same for both variants."""
+
+PRESET_EDGES_BOHR = (0.0, 0.5, 1.0, 2.0, 4.0, *(4.0 * k for k in range(2, 26)))
+"""The helium presets' axis: 80 bohr unscaled, then 20 bohr of scaled elements."""
 
 ARGON_PRESET_IDENTITY = "tdcis-argon-v1-c5f5364e1bf41f42"
 """The provider's version-1 argon TDCIS preset identity."""
@@ -141,14 +151,15 @@ def preset_basis(ions: int = 1, variant: str = "standard") -> HaccBasis:
         tuple(x * A0 for x in PRESET_EDGES_BOHR),
         (10,) * (len(PRESET_EDGES_BOHR) - 1),
         "particle",
-        50,
+        PRESET_ANGULAR_ORDER[variant],
         80.0 * A0,
-        0.15,
+        0.10,
         20,
         0.5 / A0,
         20.0 * A0,
-        PRESET_NUMERICS[variant][0] * AU_ENERGY,
-        PRESET_NUMERICS[variant][1],
+        PRESET_NUMERICS[0] * AU_ENERGY,
+        PRESET_NUMERICS[1],
+        "rk84",
         source="provider preset evidence (contract test copy)",
         preset=(PRESET_IDENTITIES if variant == "standard" else FAST_PRESET_IDENTITIES)[
             ions
@@ -564,7 +575,7 @@ class FakeHaccPlan:
             step_au=values["max_step_au"],
             step=values["spacing"],
             steps=values["samples"] - 1,
-            stepper="rk4",
+            stepper=values["stepper"],
             radius=model.basis.scaling.radius,
             gauge_radius=getattr(gauge, "radius", None),
             cut_energy=model.cut_energy,
@@ -587,6 +598,8 @@ class FakeHaccPlan:
         )
         if fake.failure == "plan_info":
             self.info = dataclasses.replace(self.info, atom=FakeHelium(2, 6))
+        elif fake.failure == "plan_stepper":
+            self.info = dataclasses.replace(self.info, stepper="rk4")
         elif fake.failure == "plan_unqualified":
             self.info = dataclasses.replace(self.info, total_current_closed=False)
         elif fake.failure == "plan_old_flag":
@@ -630,6 +643,16 @@ class FakeHaccPlan:
     def escape_radius(self):
         """Return the closure radius with the closure, else the box radius."""
         return _closure_radius(self.model) if self.closure else self.info.radius
+
+    def unstable(self):
+        """Whether the step is beyond the stepper's reach at the model's cut.
+
+        The provider's limits: ``step * cut`` up to about 2.8 for RK4 and 8.16 for
+        ``rk84``, in atomic units.
+        """
+        reach = {"rk4": 2.8, "rk84": 8.16}[self.info.stepper]
+        cut = self.model.cut_energy
+        return cut is not None and self.info.step_au * cut / AU_ENERGY > reach
 
     def evaluate(self, fields):
         fake = self.fake
@@ -704,6 +727,8 @@ class FakeHaccPlan:
                     shadows.copy() if self.closure else None,
                 ),
             )
+        if self.unstable():
+            raw.outcomes = tuple(FakeOutcome("norm_growth", 7) for _ in range(rows))
         raw = inject(raw, failure)
         fake.responses.append(raw)
         return raw
@@ -810,6 +835,7 @@ def inject(raw, failure):  # noqa: PLR0912, PLR0915 - one malformation per branc
 class FakePreset:
     name: str
     variant: str
+    stepper: str | None
     step_margin: float
     identity: str
     atom: object
@@ -953,10 +979,17 @@ class FakeHacc:
             raise AttributeError("kerr_coefficient")
         return self._kerr_coefficient
 
-    def _kerr_coefficient(self, model, *, wavelength, max_step_au, cache=None):
+    def _kerr_coefficient(
+        self, model, *, wavelength, max_step_au, stepper="rk4", cache=None
+    ):
         fake = self.fake
         fake.kerr_calls.append(
-            {"wavelength": wavelength, "max_step_au": max_step_au, "cache": cache}
+            {
+                "wavelength": wavelength,
+                "max_step_au": max_step_au,
+                "stepper": stepper,
+                "cache": cache,
+            }
         )
         fake.events.append("kerr-coefficient")
         if isinstance(fake.kerr, BaseException):
@@ -978,11 +1011,11 @@ class FakeHacc:
         self.fake.variant_requests.append(variant)
         record = preset_basis(ions, variant)
         atom, native, gauge = fake_objects(record)
-        delta = 0.0 if variant == "standard" else FAST_DELTA
         preset = FakePreset(
             name="haCC(1)" if ions == 1 else "haCC(5)",
             variant=variant,
-            step_margin=PRESET_NUMERICS[variant][2],
+            stepper=record.stepper,
+            step_margin=PRESET_NUMERICS[2],
             identity=(
                 PRESET_IDENTITIES if variant == "standard" else FAST_PRESET_IDENTITIES
             )[ions],
@@ -991,10 +1024,8 @@ class FakeHacc:
             gauge=gauge,
             cut_energy=record.cut_energy,
             max_step_au=record.max_step_au,
-            accuracy=0.0122 + delta,
-            box_sensitivity=(0.0095 if ions == 1 else 0.0093) + delta,
-            gauge_sensitivity=0.0011 + delta,
-            max_peak_intensity=8.0e18,
+            **PRESET_RECORDS[ions],
+            max_peak_intensity=PRESET_INTENSITY[variant],
             wavelength=800e-9,
             window=self.fake.preset_window,
             inner_nodes=208,

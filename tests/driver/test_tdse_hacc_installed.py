@@ -32,7 +32,9 @@ from solprop.exceptions import TDSEUnqualifiedModelWarning
 from solprop.grid import FieldGrid
 from solprop.nonlinear.tdse import TDSEAtomicWindow, TDSEExecution
 from solprop.translate.tdse import TDSEDescriptor
-from tests.hacc_cases import hacc_response, preset_basis, tiny_basis
+from tests.hacc_cases import (
+    PRESET_RECORDS, hacc_response, preset_basis, tiny_basis
+)
 
 report = {"presets": {}}
 for ions in (1, 2):
@@ -44,10 +46,11 @@ for ions in (1, 2):
             "equal": dataclasses.replace(preset.basis, source=expected.source)
             == expected,
             "variant": preset.basis.variant,
+            "stepper": preset.basis.stepper,
             "step_margin": preset.step_margin,
-            "accuracy": preset.accuracy,
-            "window": preset.window,
-            "step": preset.max_atomic_step,
+            "records": {name: getattr(preset, name) for name in PRESET_RECORDS[ions]},
+            "expected_records": PRESET_RECORDS[ions],
+            "intensity": preset.max_peak_intensity,
         }
 grid = FieldGrid.from_limits(1e-3, 800e-9, (400e-9, 1600e-9), 10e-15)
 held = TDSEAtomicWindow(8e-15, 1e-15, "none")
@@ -76,6 +79,7 @@ report.update(
     closure=metadata["hacc"]["closure"],
     attempted=metadata["ledger"]["attempted"],
     plans=sorted(metadata["plans"]),
+    steppers=sorted({plan["stepper"] for plan in metadata["plans"].values()}),
     native_outputs=metadata["hacc"]["native_outputs"],
 )
 binding.close()
@@ -167,23 +171,23 @@ def test_installed_provider_resolves_presets_and_runs_a_tiny_custom_call():
     assert completed.returncode == 0, completed.stderr
     report = json.loads(completed.stdout.strip().splitlines()[-1])
     presets = report["presets"]
-    assert presets["1-standard"]["identity"] == "hacc-helium-1-v1-28f0eae146b1d665"
-    assert presets["2-standard"]["identity"] == "hacc-helium-5-v1-5853d5d50c187aa9"
-    assert presets["1-fast"]["identity"] == "hacc-helium-1-fast-v1-e38292e1b30729c1"
-    assert presets["2-fast"]["identity"] == "hacc-helium-5-fast-v1-e741d3ce524adc7e"
+    assert presets["1-standard"]["identity"] == "hacc-helium-1-v2-254fab52fa87802d"
+    assert presets["2-standard"]["identity"] == "hacc-helium-5-v2-e207732c61a81ea0"
+    assert presets["1-fast"]["identity"] == "hacc-helium-1-fast-v2-8723f4fcee3607cc"
+    assert presets["2-fast"]["identity"] == "hacc-helium-5-fast-v2-b268296e13a2b491"
     assert all(record["equal"] for record in presets.values())
     for name, record in presets.items():
         variant = name.split("-")[1]
         assert record["variant"] == variant
-        assert record["step_margin"] == (0.62 if variant == "standard" else 0.9)
-    # The provider's fast records add its measured 1.5e-4 to the standard 0.0122;
-    # both are sums of the same two binary64 literals there and in the fake.
-    assert presets["1-fast"]["accuracy"] == 0.0122 + 1.5e-4
+        assert (record["stepper"], record["step_margin"]) == ("rk84", 0.996)
+        assert record["records"] == record["expected_records"]
+        assert record["intensity"] == (8.0e18 if variant == "standard" else 2.0e18)
     assert report["warnings"] == ["TDSEUnqualifiedModelWarning"]
     assert report["shape"] == [3, 64] and report["finite"]
     assert report["peak"] > 0 and report["outside"] == 0.0
     assert report["closure"] is True and report["native_outputs"] == "total_current"
     assert report["attempted"] == 2 and report["plans"] == ["1", "2"]
+    assert report["steppers"] == ["rk4"]
     # The binding's closure detection depends on this provider message: a rewording
     # must fail here rather than turn a research control into a refusal.
     assert "needs the escaped-electron closure" in report["closure_message"]
