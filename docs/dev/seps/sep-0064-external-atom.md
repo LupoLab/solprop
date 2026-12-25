@@ -878,8 +878,8 @@ haCC provider's response.
 with six nodes, 487 accepted steps, on native. The factory's and the law's final fields
 differ from the monkeypatched route's by 3.2e-9 and 3.8e-9 of the peak. That is the
 model's own reproducibility: two runs of the monkeypatched route over the first 5 cm
-differ by 1.7e-9 to 6.7e-9, because the model takes a finite difference that amplifies
-rounding. The comparison was not made against the campaign's record.
+differ by 1.7e-9 to 6.7e-9, probably because the model takes a finite difference, which
+amplifies rounding. The comparison was not made against the campaign's record.
 
 ## Part III — History
 

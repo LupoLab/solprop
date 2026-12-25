@@ -828,7 +828,7 @@ def test_a_failure_with_a_stop_pending_is_the_failure():
     binding.close()
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process signal delivery")
 def test_a_held_signal_is_raised_between_a_check_s_calls(tmp_path):
     """Native holds SIGTERM for the commit around ``advance``."""
     from solprop._interrupts import interruptible  # noqa: PLC0415
