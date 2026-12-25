@@ -1,0 +1,1 @@
+Building a χ⁽²⁾ crystal run's branch tables, most of the time to construct `Simulation.from_crystal`, now uses the threads of solprop's budget (`SOLPROP_THREADS`). On eight cores the tables of a 64 × 64 grid took 0.5 s instead of 2.8 s, with less memory for the intermediates. The tables are the same to rounding.
