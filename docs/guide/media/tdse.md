@@ -350,7 +350,8 @@ default under `$XDG_CACHE_HOME/solprop/` or `~/.cache/solprop/`); deleting the c
 always safe. {func}`~solprop.driver.tdse_consistency.check_consistency` runs the check on
 its own. For the presets $|\kappa_1-1|$ is 0.035 (haCC(1)) and 0.019 (haCC(5)), worst at
 500 nm. The cubic coefficient is measured as evidence, not gated: its ratio to optmat's
-is 1.052 and 1.004 over 600–1,200 nm.
+is 1.052 and 1.004 over 600–1,200 nm, measured with version 1 of the presets and not
+repeated with version 2, whose first order gives the same $\kappa_1$ to those figures.
 
 ## Declaring a response
 
@@ -496,9 +497,9 @@ several modes on both backends:
 ```text
 simulation = Simulation.from_capillary(
     265e-6, 4.05, "He", fill, wavelength=800e-9, fwhm=5e-15, energy=1.25e-3,
-    modes=4, radial_rule="gauss", n_r=12, noise=None,
+    modes=4, radial_rule="gauss", n_r=24, noise=None,
     trange=60e-15, wavelength_limits=(9e-8, 3.2e-6),
-    tdse=response, tdse_execution=TDSEExecution(max_batch_rows=12),
+    tdse=response, tdse_execution=TDSEExecution(max_batch_rows=24),
 )
 ```
 
@@ -528,7 +529,8 @@ Two things are yours to check.
 **Nodes.** The rule integrates the modes' profiles against a strongly nonlinear function
 of the local field, and the run cannot certify it: a result is converged in nodes only
 when the observable has been shown not to move on a larger rule. [Radial
-nodes](../waveguides/radial-quadrature.md#several-modes) gives starting points. A
+nodes](../waveguides/radial-quadrature.md#several-modes) gives counts measured on one
+four-mode case, where 24 nodes were needed. A
 Gauss–Kronrod rule adds an indicator at no atomic cost: the embedded Gauss rule's
 projection of the same node currents, compared mode by mode in the last-evaluation
 diagnostic. The run's `tdse_projection_extrema` keeps each mode's largest relative
@@ -1350,11 +1352,11 @@ against an exact solution.
   `numpy_ref` and the native CPU build (a native GPU build refuses it by name). Double ionisation, ionic
   channels beyond $n=2$, ion motion, collisions, recombination and space charge are
   omitted.
-- **Cost.** Each source evaluation is a full atomic calculation at every node: minutes
-  per call on a many-core CPU or a data-centre GPU (fast haCC(1), six nodes, 60 fs:
-  about five minutes on 32 cores), so a short segment of nine calls takes about an hour,
-  and haCC(5) several times more. Size `memory_limit` and `max_atomic_calls` before a
-  campaign.
+- **Cost.** Each source evaluation is a full atomic calculation at every node: about a
+  minute or more per call on a many-core CPU or a data-centre GPU (haCC(1), six nodes,
+  60 fs: 55 to 85 seconds on 32 cores of an AMD EPYC 7763 with the version-2 presets,
+  after 10 to 13 minutes of set-up the first time), and several times more for haCC(5).
+  Size `memory_limit` and `max_atomic_calls` before a campaign.
 
 See also §10.6 of the primer's [ionisation chapter](../../primer/ionisation.md),
 [radial nodes for expensive responses](../waveguides/radial-quadrature.md), and the API

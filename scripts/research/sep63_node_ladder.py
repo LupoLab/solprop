@@ -173,7 +173,7 @@ def parent(args):
     fields = np.array([one.field for one in saved])
     grid = simulation.grid
     weights = energy_weights(fields.shape[-1], grid.dt, kind="field")
-    energy = np.sum(weights * np.abs(fields) ** 2, axis=2)
+    energy = np.sum(weights * np.abs(fields) ** 2, axis=(2, 3))
     uv = band_masks(np.asarray(grid.omega))["uv"]
     uv_energy = np.sum((weights * np.abs(fields) ** 2)[..., uv], axis=(1, 2, 3))
     # The analytic signal of each mode's real amplitude: twice its positive bins.
@@ -194,7 +194,7 @@ def parent(args):
         "seconds": seconds,
         "machine": machine(),
         "z_m": z.tolist(),
-        "mode_energy_J": energy[:, :, 0].tolist(),
+        "mode_energy_J": energy.tolist(),
         "uv_energy_J": uv_energy.tolist(),
         "peak_power_W": peak.tolist(),
         "planes": {

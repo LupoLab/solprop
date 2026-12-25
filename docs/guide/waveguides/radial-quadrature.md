@@ -183,9 +183,29 @@ combinations of the modes, relative to the largest overlap, falls with the Gauss
 This worst case is an overlap of the highest mode with itself. It is no tolerance for a
 weak mode, nor for an observable with cancellation, and a TDSE current is not a
 polynomial in the field: on one waveform with one mode it needed 15 to 20 Gauss nodes in
-$r/a$ for a sub-percent source. Starting points for a [TDSE run of several
-modes](../media/tdse.md#several-modes) are 12 Gauss nodes for two to four modes, 16 where
-the budget allows, and 20 or more for six. Converge the observable against a larger rule.
+$r/a$ for a sub-percent source.
+
+For a [TDSE run of several modes](../media/tdse.md#several-modes) the counts were measured
+on one case: four modes, 5 fs and 1.25 mJ at 800 nm in 200 mbar of helium, 265 µm radius,
+haCC(1) fast, three planes of a rate-model run. The largest difference of any mode's source
+from a 64-node rule's, over the three planes:
+
+| Gauss nodes | 90 nm–3.2 µm | 90–200 nm | 900 nm–3.2 µm |
+|---|---|---|---|
+| 8 | 3.98% | 5.64% | 1.68% |
+| 12 | 1.51% | 2.36% | 0.78% |
+| 16 | 1.33% | 2.32% | 0.38% |
+| 24 | 0.43% | 0.75% | 0.13% |
+| 32 | 0.49% | 0.86% | 0.11% |
+| 48 | 0.06% | 0.11% | 0.01% |
+
+**24 nodes** are the fewest that keep every mode within 1% over the whole band and 2% in the
+other two, and stay there on every larger rule. The convergence is not steady: at the first
+plane, a quarter of the way along, 16 nodes are worse than 12, because the atom's response
+there varies quickly with the local intensity and so with radius. HE₁₄ is the worst mode in
+nearly every case; the source summed over modes is within 0.5% at 12 nodes and 0.2% at 24.
+These are one case's numbers, for the source at a plane and not for a propagated spectrum:
+start at 24, or at 12 to explore, and converge the observable against a larger rule.
 
 ## The plasma statistics and the axis
 
