@@ -122,6 +122,16 @@ validation, and the reference backend reports each Adams trial's outcome to the
 binding from its step record. It changes no numerical step and adds no call; the
 optical file records the archive's run UUID and relative path.
 
+**An external atom** ([SEP 64](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0064-external-atom.md)). `TDSEGasResponse.model="external"` puts a user's
+own model in the provider's place. `ExternalAtom` (`nonlinear/tdse.py`) is an inert
+declaration, the public protocol is `driver/atomic_provider.py`, and `driver/_external.py`
+is the second adapter: it loads a declared factory in the worker, or serves a law on
+`driver/_in_process.py`, a channel with the worker's codec and no process. The law reaches
+the binding through the run's execution settings, never through a descriptor. The
+binding's side, `driver/_external_atom.py`, validates each reply and holds the rules for
+resuming and stopping. The source assembly and the backends do not know which atom
+answered.
+
 Plan lifetime, allocation admission and attempted-call budgets
 belong to the driver/binding, which runs the provider in a worker process of its own
 (`driver/_source_worker.py`, provider-agnostic, with `driver/_pyroraptor.py` as the

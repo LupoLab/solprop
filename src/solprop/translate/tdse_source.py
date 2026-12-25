@@ -73,6 +73,7 @@ _MULTIMODE_POLICIES: Final[Mapping[str, tuple[str, ...]]] = {
     "sae": ("tdse_native",),
     "hacc": ("tdse_native",),
     "tdcis": ("tdse_native", "optmat_cubic", "optmat_complement"),
+    "external": ("tdse_native",),
 }
 """Each atomic model's cubic-source policies at more than one mode (SEP 63).
 

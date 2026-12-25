@@ -32,6 +32,7 @@ from solprop.backends.registry import resolve_name
 from solprop.backends.session import ExecutionOptions, positive_count
 from solprop.boundaries import Absorber, SpatialAbsorber, no_absorber
 from solprop.boundaries import absorber as collar
+from solprop.driver.atomic_provider import Law
 from solprop.driver.defaults import (
     default_controller,
     default_integrator,
@@ -117,6 +118,7 @@ _EXECUTION_SETTINGS = (
     "node_budget",
     "resume_history",
     "tdse_execution",
+    "tdse_law",
     "fields",
     "field_planes",
     "boundary_check",
@@ -368,6 +370,12 @@ class SimulationSettings(Displayed):
         Explicit atomic runtime resources for a TDSE response. Requires a Multistep
         integrator. Execution resources are
         outside the scientific resume identity; attempted-call budgets are cumulative.
+    tdse_law : callable or None
+        The callable of an external atom declared with ``form="law"`` (SEP 64),
+        ``law(fields, spacing)`` returning a
+        :class:`~solprop.driver.atomic_provider.AtomicResponse`; ``None`` for any other
+        run. A live object, which the run's record leaves out: the atom's declaration
+        identifies it.
     boundary_check : solprop.monitor.BoundaryCheck or None
         How the run watches its time window's edges (SEP 21): guard and collar
         occupancy at the launch and every committed step, a warning and then a stop
@@ -437,6 +445,9 @@ class SimulationSettings(Displayed):
     integrator: Multistep | RungeKutta | LowStorageRungeKutta | None = None
     resume_history: bool | None = None
     tdse_execution: TDSEExecution | None = None
+    tdse_law: Law | None = dataclasses.field(
+        default=None, repr=False, metadata={"record": False}
+    )
     fields: FieldsChoice = "all"
     field_planes: Sequence[int] = ()
     evanescent_rate: float | None = None

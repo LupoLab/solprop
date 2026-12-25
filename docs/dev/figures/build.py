@@ -893,6 +893,7 @@ MODULES = {
                 "material_output",
                 "tdse",
                 "tdse_consistency",
+                "atomic_provider",
                 "scan",
                 "defaults",
                 "estimate",

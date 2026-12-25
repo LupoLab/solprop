@@ -67,7 +67,9 @@ def fake(monkeypatch):
     return install(monkeypatch)
 
 
-def _case(response: TDSEGasResponse, gas: str, trange: float) -> EdgeCase:
+def _case(
+    response: TDSEGasResponse, gas: str, trange: float, law: Any = None
+) -> EdgeCase:
     """Translate a two-mode capillary on eight Gauss nodes; nothing is propagated."""
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", SolpropWarning)
@@ -86,6 +88,7 @@ def _case(response: TDSEGasResponse, gas: str, trange: float) -> EdgeCase:
             n_r=8,
             noise=None,
             tdse=response,
+            tdse_law=law,
             tdse_execution=TDSEExecution(max_batch_rows=8),
         )
         grid = simulation.grid

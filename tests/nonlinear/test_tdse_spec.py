@@ -20,6 +20,7 @@ from solprop.exceptions import MaterialError
 from solprop.nonlinear import tdse
 from solprop.nonlinear.responses import ResponseTraits
 from solprop.nonlinear.tdse import (
+    HaccBasis,
     TDSEAtomicWindow,
     TDSEBasis,
     TDSECalibration,
@@ -729,6 +730,7 @@ def test_the_continued_window_needs_the_closure_sphere_of_its_record(response):
         tiny_basis(gauge_radius=1.0 * A0), atomic_window=TDSEAtomicWindow(60e-15)
     )
     # Without a sphere, and in the velocity gauge, the norm is counted beyond the box.
+    assert isinstance(held.basis, HaccBasis)
     assert held.escape_radius == held.basis.scaling_radius == 12 * A0
     velocity = hacc_response(
         tiny_basis(gauge_radius=None), atomic_window=TDSEAtomicWindow(60e-15)

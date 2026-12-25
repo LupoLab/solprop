@@ -142,7 +142,7 @@ def test_the_execution_settings_change_after_translation_and_the_refusal_names_t
     simulation.settings = dataclasses.replace(simulation.settings, node_budget=2**20)
     assert simulation.settings.node_budget == 2**20
     allowed = (
-        "only backend, node_budget, resume_history, tdse_execution, fields, "
+        "only backend, node_budget, resume_history, tdse_execution, tdse_law, fields, "
         "field_planes and boundary_check may change after translation"
     )
     with pytest.raises(DriverError, match=re.escape(allowed)):

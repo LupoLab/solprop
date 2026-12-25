@@ -41,7 +41,12 @@ from solprop.exceptions import (
     TDSEUnqualifiedModelWarning,
 )
 from solprop.grid import FieldGrid
-from solprop.nonlinear.tdse import HaccBasis, TDSEAtomicWindow, TDSEExecution
+from solprop.nonlinear.tdse import (
+    HaccBasis,
+    TDSEAtomicWindow,
+    TDSEBasis,
+    TDSEExecution,
+)
 from solprop.output import open_tdse_archive
 from solprop.output import tdse_archive as archive_module
 from solprop.translate.tdse import TDSEDescriptor, lattice_times
@@ -236,7 +241,9 @@ def test_the_radius_is_the_closure_sphere_s_or_the_box_s(fake):
     assert fake.responses[-1].escaped_radius == edges[3]
     binding.close()
     box = sae_descriptor("tdse_native", window=_window("escaped_electrons"))
-    assert box.response.escape_radius == box.response.basis.radial_edges[-1] == 1e-9
+    basis = box.response.basis
+    assert isinstance(basis, TDSEBasis)
+    assert box.response.escape_radius == basis.radial_edges[-1] == 1e-9
 
 
 def test_a_result_whose_plans_lost_the_closure_is_refused(fake, monkeypatch):

@@ -1168,6 +1168,14 @@ def _capillary() -> tuple[Parameter, ...]:
             "Explicit runtime resources of a TDSE response.",
             "guide/media/tdse.md",
         ),
+        Parameter(
+            "tdse_law",
+            (Form("object", types=("callable",), recipe=False),),
+            "nonlinear",
+            "advanced",
+            "The callable of a TDSE response's in-process external atom.",
+            "guide/media/tdse.md",
+        ),
     )
 
 

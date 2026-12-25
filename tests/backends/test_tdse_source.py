@@ -297,10 +297,16 @@ def test_the_edge_floors_are_the_documented_section_4_5_bounds():
     assert np.linalg.norm(division[..., active]) > 0
 
 
-def test_the_shared_source_imports_neither_backend():
-    """Native calls this module and never imports the reference (SEP 49, 6.1)."""
+@pytest.mark.parametrize(
+    "module", ["solprop.backends.tdse_source", "solprop.driver.atomic_provider"]
+)
+def test_the_shared_source_imports_neither_backend(module):
+    """Native calls the first and never imports the reference (SEP 49, 6.1).
+
+    The second is what a user's own atom imports, in the worker (SEP 64, V14).
+    """
     probe = (
-        "import sys, solprop.backends.tdse_source; "
+        f"import sys, {module}; "
         "loaded = [name for name in sys.modules if 'numpy_ref' in name "
         "or name.startswith('solprop_native')]; "
         "assert not loaded, loaded"

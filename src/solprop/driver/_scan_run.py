@@ -476,7 +476,8 @@ class _ScanEvents:
 class _Work:
     """Build and run independent simulations inside the chosen executor.
 
-    ``stop`` and ``events`` belong to the controlling process and are not pickled: a
+    ``keeps_backend`` is true of the Local executor, whose points run in the controlling
+    process. ``stop`` and ``events`` belong to that process and are not pickled: a
     pool worker receives the work without them, and runs each point under a stop flag
     and a reporter of its pipe's (``run_point``).
     """
@@ -568,6 +569,13 @@ class _Work:
         if not isinstance(simulation, Simulation):
             raise DriverError("scan builder must return a Simulation")
         point = job.point
+        if simulation.settings.tdse_law is not None and not self.keeps_backend:
+            raise DriverError(
+                "an in-process law runs in a scan on the Local executor only: a point "
+                "built elsewhere would run whatever version of the law that process "
+                "imports, which nothing records. Declare the atom with "
+                "ExternalAtom(form='factory'), which every executor runs"
+            )
         if simulation.settings.fields != "all" or simulation.settings.field_planes:
             raise DriverError(
                 "a scan keeps the fields run_scan's fields= and field_planes= ask for, "

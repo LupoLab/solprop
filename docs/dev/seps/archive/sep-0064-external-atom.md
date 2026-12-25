@@ -6,7 +6,7 @@
 | **Title** | An external atom for the TDSE response |
 | **Author** | John Travers |
 | **Drafting agent** | Fable 5.2 (2026-12-22) |
-| **Status** | Accepted |
+| **Status** | Final |
 | **Review status** | Reviewed |
 | **Reviewers** | GPT-6 (AI); John Travers (human) |
 | **Type** | Feature |
@@ -15,8 +15,8 @@
 | **Requires** | [SEP 12](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0012-tdse-nonlinear-response.md), [SEP 20](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0020-hacc-helium-tdse.md) and [SEP 26](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0026-edge-free-tdse-source.md) (the TDSE response, the whole-atom source, the provider contract, the archive and the edge-free gate); [SEP 49](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0049-tdse-on-native.md) (the provider worker, its adapter and the host hook); SEP 60 (the escaped norm and the continuation; accepted in pull request [#1026](https://github.com/LupoLab/solprop/pull/1026) and not yet on `main`), for Phase 2 |
 | **Supersedes** | — |
 | **Superseded-by** | — |
-| **Implementation** | — |
-| **Manual pages** | — |
+| **Implementation** | Claude Opus 5.6 (AI), for John Travers, on branch `feature/sep-0064-external-atom`, stacked on SEP 63's; both phases in pull request [#1081](https://github.com/LupoLab/solprop/pull/1081), 2026-12-25 |
+| **Manual pages** | [TDSE response](../../../guide/media/tdse.md#an-external-atom) (declaring an atom, its two forms, the checks and the demonstration), [Resuming](../../../guide/results/resuming.md) (what a resume compares), [Scans](../../../guide/workflows/scans.md) (a law on the Local executor) |
 
 ## Part I — Proposal
 
@@ -656,7 +656,7 @@ two runs are given the same steps by setting the initial and the largest step eq
 (about ten steps); every comparison first asserts that the accepted positions are
 equal and then compares at equal planes. Equality bit for bit is asserted of
 transported and copied data and of identities. A quantity computed independently is
-held to a rounding bound derived as [testing.md](../testing.md) §3 and SEP 25
+held to a rounding bound derived as [testing.md](../../testing.md) §3 and SEP 25
 require. No tolerance is set from the residual of the case it judges.
 
 | | Test | Quantity and acceptance |
@@ -686,13 +686,13 @@ own comparison (SEP 0 §7). It is reported in Part II if it is made and gates no
 
 ### 8. Documentation
 
-- A section of [the TDSE page](../../guide/media/tdse.md), "An external atom": what
+- A section of [the TDSE page](../../../guide/media/tdse.md), "An external atom": what
   the seam does to the two currents; the two forms with a table of what each can and
   cannot claim; "which form to use"; the worker's import rule; the warning that a law
   must not bring a runtime of its own; row independence; what the gate checks and
   what it cannot (§4.4); and the demonstration above.
-- [Resuming](../../guide/results/resuming.md) and
-  [scans](../../guide/workflows/scans.md): both forms' rules.
+- [Resuming](../../../guide/results/resuming.md) and
+  [scans](../../../guide/workflows/scans.md): both forms' rules.
 - The API reference of `solprop.driver.atomic_provider`.
 - `kernel-contract.md`: the second adapter and the in-process channel.
 - `dependencies.md`: an external atom does not need the optional provider.
@@ -820,7 +820,72 @@ a law's source digest is recorded and never enforced) and the nine below on
 
 ## Part II — Implementation record
 
-*Empty: no phase has started.*
+### Phase 1 — both forms (2026-12-25)
+
+Written by Claude Opus 5.6 (AI) on `main` as of 2026-12-24.
+
+**What it has.** Everything section 11 lists for the phase: the `ExternalAtom` record and
+the model's rules; the public module `solprop.driver.atomic_provider`; the adapter
+(`driver/_external.py`), the in-process channel (`driver/_in_process.py`), which the
+tests' channel now wraps, and the binding's side (`driver/_external_atom.py`); `tdse_law`
+on the settings and both capillary entry points; the resume rules and
+`trust_declared_identity`; the archive's serializer; the checks C1 to C4; the refusal in
+scans; the manual section with its demonstration.
+
+**Tests.** V1 to V12 and V14 pass. V1 is bit for bit on both backends, with and without an
+atomic window, through a real worker. V4's identities were computed on `main` and pinned.
+In V9 the held signal is tested inside the scope native opens around its hook, not in a
+native run.
+
+**The demonstration** is a cubic and tunnelling law built from optmat's coefficient and
+rate, over 0.5 mm of a 125 µm radius capillary with 1 bar of helium and 300 µJ in 10 fs.
+Its final field differs from that of the built-in Kerr and plasma responses by 3.4e-7 of
+the norm, 1.8e-4 of the change the nonlinearity made.
+
+**Differences from Part I.**
+
+- The demonstration is not ten steps. A TDSE run takes the adaptive integrator only, whose
+  start-up needs about sixty short steps at the default tolerance. It takes 6 s.
+- Two messages for an SAE response changed: the refusals of a consistency check now say
+  that it applies to "haCC, TDCIS and external responses only", because the old text was
+  no longer true. Section 9 says no message changes.
+- An infinite ratio in C2 or C3 (a first order that vanishes at one amplitude only) is
+  recorded as null and named in the refusal, since the record is JSON.
+
+### Phase 2 — the escaped norm (2026-12-25)
+
+Written by Claude Opus 5.6 (AI) on SEP 63's branch, which holds SEP 60's continuation, and
+not on #986 alone, so that the joint test of the two proposals is here.
+
+**What it has.** `continuation=None` resolves to `"escaped_electrons"` for an atom that
+declares its escaped norm and to `"none"` otherwise, and asking for the term without the
+norm is refused. The binding compares the declared radius when it opens the atom, compares
+none for an ionised fraction, and stores `null` for the neglected-current bound. The
+descriptor is version 7. An external atom is admitted at several modes with
+`kerr_model="tdse_native"`, which SEP 63's table did not name. V4's pinned identities
+are now those of SEP 63's branch, where the other models' own changed.
+
+**V13 passes** at two modes, for windows of 40, 60 and 80 fs and a fraction that rises
+through each closing taper: the three routes' arrays are equal bit for bit, the source is
+the whole-lattice free charges' within SEP 60's four rounding budgets and alias diagnostic,
+the term is over 1,000 budgets, and the held source misses by over ten tolerances.
+
+**The joint test with SEP 63 passes** on both backends: one law with its norm gives the
+same two-mode field bit for bit as a factory, as an in-process law and as the manufactured
+haCC provider's response.
+
+**The reduced helium atom of section 5.5,** by hand and gating nothing: 4.05 m at one mode
+with six nodes, 487 accepted steps, on native. The factory's and the law's final fields
+differ from the monkeypatched route's by 3.2e-9 and 3.8e-9 of the peak. That is the
+model's own reproducibility: two runs of the monkeypatched route over the first 5 cm
+differ by 1.7e-9 to 6.7e-9, probably because the model takes a finite difference, which
+amplifies rounding. The comparison was not made against the campaign's record.
+
+**Completion.** Both backends run both forms and are compared by V1, V13 and the joint test.
+Section 12 left no question open. A tabulated nonlinear dipole response (section 10) is
+[#1077](https://github.com/LupoLab/solprop/issues/1077), and an external atom's own
+qualification is its user's. This SEP is merged with the pull requests it is stacked on,
+#1080, #1079 and #986.
 
 ## Part III — History
 
@@ -855,6 +920,8 @@ a law's source digest is recorded and never enforced) and the nine below on
   instead of two, so that C3 compares both rows; V7 and V11 follow. This is the one
   change to Part I after the maintainer's reading; merging the pull request is his
   acceptance of it. Accepted.
+- 2026-12-25: Implemented in pull request #1081 (Part II). Status set to Final, and this
+  document moved to the archive; merging the pull request is the maintainer's approval.
 
 ### AI review — 2026-12-22
 

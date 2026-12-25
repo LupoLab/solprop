@@ -31,6 +31,7 @@ from scipy.special import j0, jn_zeros
 
 from solprop._validation import PACKAGE_FILES
 from solprop.boundaries import Absorber, warn_walkoff
+from solprop.driver.atomic_provider import Law
 from solprop.driver.defaults import WAVEGUIDE_ATOL, resolve_noise, route_row
 from solprop.driver.inputs import (
     ModalLaunch,
@@ -410,6 +411,7 @@ class _HollowRequest:
     materials: MaterialSelection | None = None
     tdse: TDSEGasResponse | None = None
     tdse_execution: TDSEExecution | None = None
+    tdse_law: Law | None = None
 
 
 def _note_linear_air(
@@ -736,6 +738,7 @@ def _from_hollow(  # noqa: PLR0915 - the route's whole build, keyword by keyword
         polarisation_taper=request.polarisation_taper,
         backend=backend,
         tdse_execution=None if atomic is None else atomic.execution,
+        tdse_law=request.tdse_law,
     )
     noise_model, resolution = resolve_noise(row, request.noise, request.seed)
     draw = functools.partial(_shot_noise, noise_model, working, n_modes=len(mode_set))

@@ -18,15 +18,16 @@ SEP 20 the haCC model, the window and the consistency policy; the manual page is
 ``docs/guide/media/tdse.md``.
 """
 
+import json
 import math
 import os
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import KW_ONLY, asdict, dataclass, field, replace
 from types import MappingProxyType
-from typing import Final, Literal
+from typing import Final, Literal, cast
 
-from solprop._identity import canonical_digest
+from solprop._identity import canonical_digest, canonical_json
 from solprop._validation import positive
 from solprop.constants import AU_TIME, E_CHARGE
 from solprop.exceptions import MaterialError
@@ -35,6 +36,7 @@ from solprop.nonlinear.responses import ResponseTraits
 __all__ = [
     "TDCIS_FIRST_LINE",
     "TDCIS_LINE_MARGIN",
+    "ExternalAtom",
     "HaccBasis",
     "TDCISBasis",
     "TDSEAtomicWindow",
@@ -77,15 +79,25 @@ Phase 3): the strongest low peak of the first-order current that rings after a w
 TDCIS_LINE_MARGIN: Final[float] = 1.0 * E_CHARGE
 """Distance in J that the band rule keeps between the atom's drive and the line."""
 
-TDSEModel = Literal["sae", "hacc", "tdcis"]
+TDSEModel = Literal["sae", "hacc", "tdcis", "external"]
 """The atomic model family.
 
-Single active electron (``sae``), two-electron haCC of helium (``hacc``, SEP 20), or
-argon TDCIS (``tdcis``, research status). The last two are the provider's
-coupled-channel models, whose current is the whole atom's.
+Single active electron (``sae``), two-electron haCC of helium (``hacc``, SEP 20),
+argon TDCIS (``tdcis``, research status), or a user's own atom (``external``, SEP 64).
+The current of the last three is the whole atom's; ``hacc`` and ``tdcis`` are the
+provider's coupled-channel models.
 """
 
-_TARGETS = {"sae": "helium", "hacc": "helium", "tdcis": "argon"}
+_TARGETS = {
+    "sae": ("helium",),
+    "hacc": ("helium",),
+    "tdcis": ("argon",),
+    "external": ("helium", "argon"),
+}
+
+_DECLARED_IDENTITY = re.compile(r"[A-Za-z0-9._+-]{1,128}")
+_FACTORY = re.compile(r"[^\W\d]\w*(\.[^\W\d]\w*)*:[^\W\d]\w*(\.[^\W\d]\w*)*")
+_SHA256 = re.compile(r"[0-9a-f]{64}")
 
 TDSEContinuation = Literal["none", "escaped_electrons"]
 """What the source does with the freed electrons after an atomic window (SEP 60).
@@ -98,8 +110,11 @@ _CONTINUATION_DEFAULT: dict[str, TDSEContinuation] = {
     "sae": "escaped_electrons",
     "hacc": "escaped_electrons",
     "tdcis": "escaped_electrons",
+    "external": "escaped_electrons",
 }
 """The continuation each model resolves ``None`` to, where it admits the term.
+
+An external atom admits it when it declares its escaped norm (SEP 64).
 
 Set in SEP 60's Phase 3. The three models met the propagated criterion of its
 section 7.4 (helium haCC as haCC(1); haCC(5) was not run) and, of section 7.3, the
@@ -679,6 +694,184 @@ class TDCISBasis:
 
 
 @dataclass(frozen=True)
+class ExternalAtom:
+    """Declare a user's own atomic model for the TDSE response (SEP 64).
+
+    An inert record of what the atom is, in the place of a basis record: it holds no
+    callable and reading it imports nothing. The atom itself is one of two forms:
+
+    - ``form="factory"``: an importable function that builds the atom in the provider's
+      worker process. It can be identified, resumed and killed; use it for anything
+      published.
+    - ``form="law"``: a Python callable passed to the run beside this record
+      (``tdse_law=``) and run in solprop's process. Its code is identified only by
+      `declared_identity`.
+
+    What either returns is :class:`solprop.driver.atomic_provider.AtomicResponse`: the
+    total current and its first order in the field, per atom.
+
+    Attributes
+    ----------
+    declared_identity : str
+        Which model and version this is, in the user's words: 1 to 128 characters of
+        ``[A-Za-z0-9._+-]``. A factory's provider must report the same string.
+    form : {'factory', 'law'}
+        Where the atom's code comes from.
+    factory : str or None
+        ``"package.module:function"``, importable in the worker; required for the
+        factory form and refused for a law.
+    parameters : mapping, str or None
+        The factory's keyword arguments: finite numbers, strings, booleans, ``None``,
+        and lists and mappings of them. Held as their canonical JSON text, which
+        :attr:`arguments` reads back. Refused for a law.
+    module_sha256 : str or None
+        SHA-256 the factory's module file must have, 64 lowercase hex digits; ``None``
+        does not pin it. Refused for a law.
+    closed_current : bool
+        Whether the total current includes the current of the electrons that have left
+        the atom. An atom without it is a research control, and the run warns.
+    escaped_norm : bool
+        Whether the atom returns the expected number of electrons that have left it,
+        per atom; requires `closed_current`.
+    escape_radius : float or None
+        Radius in m of the sphere outside which `escaped_norm` counts electrons, or
+        ``None`` for an ionised fraction, which has no sphere.
+    max_peak_intensity : float or None
+        Peak intensity in W/m^2 the model is declared for; a call above it is flagged.
+    source : str
+        Where the model comes from.
+
+    Raises
+    ------
+    MaterialError
+        If a field is malformed, or the form, the closure and the norm disagree.
+
+    Examples
+    --------
+    >>> from solprop.nonlinear.tdse import ExternalAtom
+    >>> atom = ExternalAtom(
+    ...     "cubic-1", form="factory", factory="my_atoms:make_cubic",
+    ...     parameters={"gamma": 5.2e-53}, closed_current=True, source="a test law",
+    ... )
+    >>> atom.label, atom.arguments
+    ('external atom cubic-1', {'gamma': 5.2e-53})
+    """
+
+    declared_identity: str
+    _: KW_ONLY
+    form: Literal["factory", "law"]
+    source: str
+    factory: str | None = None
+    parameters: Mapping[str, object] | str | None = None
+    module_sha256: str | None = None
+    closed_current: bool = False
+    escaped_norm: bool = False
+    escape_radius: float | None = None
+    max_peak_intensity: float | None = None
+
+    def __post_init__(self) -> None:
+        """Validate the record; hold the parameters as canonical JSON."""
+        if not isinstance(
+            self.declared_identity, str
+        ) or not _DECLARED_IDENTITY.fullmatch(self.declared_identity):
+            raise MaterialError(
+                "an external atom's declared_identity must be 1 to 128 characters of "
+                f"[A-Za-z0-9._+-], got {self.declared_identity!r}"
+            )
+        _text(self.source, "an external atom's source")
+        if self.form not in ("factory", "law"):
+            raise MaterialError("an external atom's form must be 'factory' or 'law'")
+        if self.form == "law":
+            given = [
+                name
+                for name in ("factory", "parameters", "module_sha256")
+                if getattr(self, name) is not None
+            ]
+            if given:
+                raise MaterialError(
+                    f"form='law' takes no {', '.join(given)}: a law is a callable "
+                    "passed to the run as tdse_law=, with its parameters bound"
+                )
+        else:
+            self._validate_factory()
+        for name in ("closed_current", "escaped_norm"):
+            if type(getattr(self, name)) is not bool:
+                raise MaterialError(f"an external atom's {name} must be a bool")
+        if self.escaped_norm and not self.closed_current:
+            raise MaterialError(
+                "escaped_norm requires closed_current: the electrons it counts must "
+                "be in the total current"
+            )
+        if self.escape_radius is not None and not self.escaped_norm:
+            raise MaterialError("escape_radius requires escaped_norm")
+        for name in ("escape_radius", "max_peak_intensity"):
+            value = getattr(self, name)
+            if value is not None:
+                positive(value, name, MaterialError, reject_bool=True)
+                object.__setattr__(self, name, float(value))
+
+    def _validate_factory(self) -> None:
+        """Require an importable name, JSON arguments and a well-formed digest."""
+        if not isinstance(self.factory, str) or not _FACTORY.fullmatch(self.factory):
+            raise MaterialError(
+                "form='factory' requires factory='package.module:function', got "
+                f"{self.factory!r}"
+            )
+        parameters: object = {} if self.parameters is None else self.parameters
+        try:
+            if isinstance(parameters, str):
+                parameters = json.loads(parameters)
+            if not isinstance(parameters, Mapping) or not all(
+                isinstance(key, str) and key.isidentifier()
+                for key in cast("Mapping[object, object]", parameters)
+            ):
+                raise TypeError("keyword names must be identifiers")
+            encoded = canonical_json(
+                dict(cast("Mapping[str, object]", parameters)), finite=True
+            )
+        except (TypeError, ValueError) as error:
+            raise MaterialError(
+                "an external atom's parameters must be keyword arguments JSON can "
+                f"hold, with finite numbers: {error}"
+            ) from error
+        object.__setattr__(self, "parameters", encoded)
+        if self.module_sha256 is not None and (
+            not isinstance(self.module_sha256, str)
+            or not _SHA256.fullmatch(self.module_sha256)
+        ):
+            raise MaterialError("module_sha256 must be 64 lowercase hex digits or None")
+
+    @property
+    def arguments(self) -> dict[str, object]:  # numpydoc ignore=RT01
+        """The factory's keyword arguments; empty for a law."""
+        if self.parameters is None:
+            return {}
+        return json.loads(cast("str", self.parameters))
+
+    @property
+    def identity(self) -> str:  # numpydoc ignore=RT01
+        """SHA-256 of every field, tagged as an external atom.
+
+        It identifies the declaration, not the code that carries it out.
+        """
+        return canonical_digest({"kind": "external", **asdict(self)}, finite=True)
+
+    @property
+    def label(self) -> str:  # numpydoc ignore=RT01
+        """Name used in records and messages: ``external atom <declared_identity>``."""
+        return f"external atom {self.declared_identity}"
+
+    @property
+    def preset(self) -> None:  # numpydoc ignore=RT01
+        """None: an external atom is no provider preset."""
+
+    @property
+    def qualified(self) -> bool:  # numpydoc ignore=RT01
+        """False: solprop qualifies no external atom."""
+        return False
+
+
+@dataclass(frozen=True)
 class TDSEAtomicWindow:
     """Drive the atom only over an interval of the optical lattice (SEP 20, 4.6).
 
@@ -959,6 +1152,12 @@ class TDSEExecution:
         ``PYRORAPTOR_HACC_CACHE`` (no cache when that is unset). haCC responses only;
         the provider must accept a ``cache`` argument. Never part of the resume
         identity.
+    trust_declared_identity : bool
+        The user's statement that an external atom's ``declared_identity`` names the
+        same model as before (SEP 64). It lets a run with an in-process law resume, and
+        a run with a factory resume although its module or its data have changed since;
+        a known change is then a warning. False refuses both. Never part of the resume
+        identity.
     """
 
     device: Literal["cpu", "cuda", "hip"] = "cpu"
@@ -967,9 +1166,12 @@ class TDSEExecution:
     max_atomic_calls: int | None = None
     complement: Literal["deterministic", "vendor_blas"] = "deterministic"
     hacc_cache: str | os.PathLike[str] | None = None
+    trust_declared_identity: bool = False
 
     def __post_init__(self) -> None:
         """Validate resource limits without importing or initializing a runtime."""
+        if type(self.trust_declared_identity) is not bool:
+            raise MaterialError("TDSE trust_declared_identity must be a bool")
         if self.device not in ("cpu", "cuda", "hip"):
             raise MaterialError("TDSE device must be cpu, cuda or hip")
         if self.complement not in ("deterministic", "vendor_blas"):
@@ -998,15 +1200,19 @@ class TDSEGasResponse:
     ----------
     target : str
         ``helium`` for ``model="sae"`` and ``model="hacc"``, ``argon`` for
-        ``model="tdcis"``, in its prepared ground state.
-    basis : TDSEBasis, HaccBasis or TDCISBasis
+        ``model="tdcis"``, either for ``model="external"``, in its prepared ground
+        state.
+    basis : TDSEBasis, HaccBasis, TDCISBasis or ExternalAtom
         Fully resolved atomic specification: an SAE radial, angular, spectral-cut and
         potential record for ``model="sae"``, a haCC model and basis for
-        ``model="hacc"``, an argon TDCIS model and basis for ``model="tdcis"``.
+        ``model="hacc"``, an argon TDCIS model and basis for ``model="tdcis"``, or the
+        declaration of a user's own atom for ``model="external"``.
     max_atomic_step : float
         Positive maximum internal atomic step in s; actual subdivision is recorded.
         For haCC and TDCIS it must equal ``basis.max_step_au`` in seconds within two
         units in the last place; the provider receives ``basis.max_step_au`` itself.
+        An external atom's factory receives it as its plan request's ``max_step``; a
+        law does not see it.
     kerr_model : {'optmat_cubic', 'tdse_shadow', 'tdse_native', 'optmat_complement'}
         Cubic replacement policy. The native option retains the complete native
         nonlinear current after first-order subtraction, with explicit scaling, and
@@ -1018,7 +1224,8 @@ class TDSEGasResponse:
         needs a steady-current certificate of at most 1e-10 on the lattice and band,
         checked at translation. Raw provider currents are unchanged; the cubic
         replacements are never gated.
-        haCC admits ``tdse_native`` only. Argon TDCIS admits ``optmat_cubic``, for
+        haCC and an external atom admit ``tdse_native`` only. Argon TDCIS admits
+        ``optmat_cubic``, for
         which the provider returns the third order of the closed whole-atom current,
         and ``tdse_native``; it refuses ``tdse_shadow``. With an atomic window, the
         TDCIS ``optmat_cubic`` remainder (the total current less its first and third
@@ -1041,8 +1248,8 @@ class TDSEGasResponse:
         subtracting the raw first-order current for ``tdse_native``, or the raw
         first- and third-order currents for the other policies. Native scale 1
         retains the unscaled nonlinearity; any other positive value is explicit.
-        haCC and TDCIS require exactly 1.0: their current is already the whole
-        atom's.
+        haCC, TDCIS and an external atom require exactly 1.0: their current is already
+        the whole atom's.
     calibration : TDSECalibration
         Separate evidence identity and domain; never an implicit electron multiplier.
     sampling : TDSESampling
@@ -1063,13 +1270,14 @@ class TDSEGasResponse:
         optmat's coefficient over the model's, ``r = 1 / kappa_3``. Recorded in a
         descriptor and in run metadata whether set or not, as every new
         configuration field is; the descriptor schema that added it is version 6.
-    model : {'sae', 'hacc', 'tdcis'}
+    model : {'sae', 'hacc', 'tdcis', 'external'}
         Atomic model family, which must match the basis type and the target.
     atomic_window : TDSEAtomicWindow, 'auto' or None
         Interval of the optical lattice the atom is driven over. ``"auto"``
         resolves to ``None`` (the full lattice) for SAE and to
-        ``TDSEAtomicWindow()`` (the requested duration, 5 fs tapers) for haCC and
-        TDCIS. An explicit ``None`` selects the full lattice for them too. SAE admits
+        ``TDSEAtomicWindow()`` (the requested duration, 5 fs tapers) for haCC, TDCIS
+        and an external atom. An explicit ``None`` selects the full lattice for them
+        too. SAE admits
         a window with ``tdse_native`` only.
     drive_band : TDSEDriveBand or None
         Low-pass of the field that drives the atom; ``None`` drives it with the whole
@@ -1082,12 +1290,12 @@ class TDSEGasResponse:
         new configuration field is; the descriptor schema that added it is
         version 6.
     consistency : TDSEConsistency
-        Policy of the haCC and TDCIS weak-field linear check; only the default is
-        admitted for SAE. Never part of a descriptor, identity or resume key.
+        Policy of the weak-field check of haCC, TDCIS and an external atom; only the
+        default is admitted for SAE. Never part of a descriptor, identity or resume key.
     """
 
     target: str
-    basis: TDSEBasis | HaccBasis | TDCISBasis
+    basis: TDSEBasis | HaccBasis | TDCISBasis | ExternalAtom
     max_atomic_step: float
     kerr_model: TDSEKerrModel
     remainder_scale: float
@@ -1115,6 +1323,8 @@ class TDSEGasResponse:
         self._validate_policy()
         if isinstance(self.basis, HaccBasis | TDCISBasis):
             self._validate_whole_atom(self.basis)
+        elif isinstance(self.basis, ExternalAtom):
+            self._validate_external()
         elif self.consistency != TDSEConsistency():
             raise MaterialError("the consistency check applies to haCC responses only")
         if self.kerr_model == "tdse_shadow":
@@ -1152,21 +1362,26 @@ class TDSEGasResponse:
     def _validate_records(self) -> None:
         """Require the target, model and the record types each model needs."""
         if self.model not in _TARGETS:
-            raise MaterialError("TDSE model must be sae, hacc or tdcis")
-        if self.target != _TARGETS[self.model]:
+            raise MaterialError("TDSE model must be sae, hacc, tdcis or external")
+        if self.target not in _TARGETS[self.model]:
+            targets = " or ".join(repr(one) for one in _TARGETS[self.model])
             raise MaterialError(
-                "TDSEGasResponse supports helium (sae, hacc) and argon (tdcis) only: "
-                f"model={self.model!r} requires target={_TARGETS[self.model]!r}"
+                "TDSEGasResponse supports helium (sae, hacc, external) and argon "
+                f"(tdcis, external) only: model={self.model!r} requires "
+                f"target={targets}"
             )
         if not isinstance(self.calibration, TDSECalibration):
             raise MaterialError(
                 "TDSEGasResponse requires a basis and calibration record"
             )
-        expected = {"sae": TDSEBasis, "hacc": HaccBasis, "tdcis": TDCISBasis}[
-            self.model
-        ]
+        expected = {
+            "sae": TDSEBasis,
+            "hacc": HaccBasis,
+            "tdcis": TDCISBasis,
+            "external": ExternalAtom,
+        }[self.model]
         if not isinstance(self.basis, expected):
-            if isinstance(self.basis, (TDSEBasis, HaccBasis, TDCISBasis)):
+            if isinstance(self.basis, (TDSEBasis, HaccBasis, TDCISBasis, ExternalAtom)):
                 raise MaterialError(
                     f"model={self.model!r} requires a {expected.__name__}, "
                     f"not a {type(self.basis).__name__}"
@@ -1246,6 +1461,19 @@ class TDSEGasResponse:
                 f"({step!r})"
             )
 
+    def _validate_external(self) -> None:
+        """Apply the rules of SEP 64 section 5.1 to a user's own atom."""
+        if self.kerr_model != "tdse_native":
+            raise MaterialError(
+                f"an external atom refuses kerr_model={self.kerr_model!r}: it returns "
+                "no third order; use tdse_native"
+            )
+        if self.remainder_scale != 1.0:
+            raise MaterialError(
+                "an external atom requires remainder_scale == 1.0: its current is the "
+                "whole atom's; scale the law instead"
+            )
+
     def _resolve_window(self) -> None:
         """Resolve the automatic window per model and validate an explicit one."""
         window = self.atomic_window
@@ -1278,6 +1506,14 @@ class TDSEGasResponse:
 
         - Returns: the refusal's text, or None when the basis admits the term.
         """
+        if isinstance(self.basis, ExternalAtom):
+            if self.basis.escaped_norm:
+                return None
+            return (
+                "continuation='escaped_electrons' continues the electrons an external "
+                "atom reports as freed: declare escaped_norm=True and return the norm, "
+                "or use continuation='none'"
+            )
         if not isinstance(self.basis, HaccBasis | TDCISBasis):
             return None
         if self.basis.gauge_radius is None:
@@ -1297,7 +1533,7 @@ class TDSEGasResponse:
         return None
 
     @property
-    def escape_radius(self) -> float:  # numpydoc ignore=RT01
+    def escape_radius(self) -> float | None:  # numpydoc ignore=RT01
         """The radius in m beyond which the provider counts norm as escaped (SEP 60).
 
         The sphere outside which the provider's total current treats the electrons as
@@ -1305,9 +1541,12 @@ class TDSEGasResponse:
         closure sphere, the largest element edge strictly below ``gauge_radius``
         with two elements inside it; without the closure, and for the
         single-active-electron model, it is the box: ``scaling_radius``, or the last
-        radial edge of a basis without exterior scaling.
+        radial edge of a basis without exterior scaling. For an external atom it is
+        the declared radius, None for an ionised fraction.
         """
         basis = self.basis
+        if isinstance(basis, ExternalAtom):
+            return basis.escape_radius
         if isinstance(basis, HaccBasis | TDCISBasis) and basis.gauge_radius is not None:
             index = basis.radial_edges.index(basis.gauge_radius)
             if index >= 3:
@@ -1358,9 +1597,10 @@ class TDSEGasResponse:
 
     @property
     def whole_atom(self) -> bool:  # numpydoc ignore=RT01
-        """Whether the model is a coupled-channel one whose current is the whole atom's.
+        """Whether the model's current is the whole atom's.
 
-        True for ``model="hacc"`` and ``model="tdcis"``, False for ``model="sae"``.
+        True for ``model="hacc"``, ``model="tdcis"`` and ``model="external"``, False for
+        ``model="sae"``.
         """
         return self.model != "sae"
 

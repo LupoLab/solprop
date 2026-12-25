@@ -197,6 +197,7 @@ _UNTAKEN: Final[Mapping[str, tuple[object, str]]] = {
     "evanescent_rate": (None, "the crystal route fixes its evanescent rate"),
     "adiabatic_accuracy": (None, "a crystal does not vary along z"),
     "tdse_execution": (None, "a crystal has no TDSE response"),
+    "tdse_law": (None, "a crystal has no TDSE response"),
     "nonlinear_aperture": (
         None,
         "the crystal prefactor is the route's own and has no transverse aperture",
