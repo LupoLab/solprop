@@ -22,6 +22,7 @@ import importlib.metadata
 import importlib.util
 import inspect
 import sys
+import tokenize
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, cast
@@ -68,7 +69,8 @@ def observed_law(law: object) -> dict[str, object]:
         code = type(code)
     try:
         text = inspect.getsource(cast("Any", code))
-    except OSError, TypeError:
+    except OSError, TypeError, SyntaxError, tokenize.TokenError:
+        # The last two: code compiled under the name of a file that is not Python.
         text = None
     module = getattr(code, "__module__", None)
     name = getattr(code, "__qualname__", type(code).__qualname__)

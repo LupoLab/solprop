@@ -1012,8 +1012,9 @@ provider call, and needs `enforce=False`, which also skips the linear check.
 The atom need not be the provider's. `model="external"` takes the two currents from a
 model of your own: a rate law, a reduced model, a table, another solver
 ([SEP 64](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/sep-0064-external-atom.md)).
-Everything around the atom is the same: the radial nodes, the atomic window, the gated
-source, the archive, the call accounting and the resume rules. Pyroraptor is not needed.
+Everything around the atom is the same: one mode or [several](#several-modes), the
+radial nodes, the atomic window, the gated source, the archive, the call accounting and
+the resume rules. Pyroraptor is not needed.
 
 The atom receives fields of shape `(rows, samples)` in V/m and their spacing in s, and
 returns an {class}`~solprop.driver.atomic_provider.AtomicResponse` with two arrays of
@@ -1090,8 +1091,7 @@ def cubic_and_rate(fields, spacing):
     return AtomicResponse(
         total_current=first + bound + free + loss,
         first_order_current=first,
-        observables={"ionised_fraction": fraction},
-        units={"ionised_fraction": "1"},
+        escaped_norm=fraction,
     )
 ```
 
@@ -1103,6 +1103,7 @@ atom = ExternalAtom(
     "cubic-and-rate-1",
     form="law",
     closed_current=True,
+    escaped_norm=True,
     source="optmat's third-order coefficient and tunnelling rate for helium",
 )
 law_response = TDSEGasResponse(
@@ -1192,10 +1193,16 @@ prepare for each lattice and row count implements
 ### What is declared, and what is checked
 
 `closed_current=True` states that the total current includes the electrons that have left
-the atom. Without it the run warns: such an atom is a research control. `escaped_norm=True`
-states that the atom also returns how many have left, between 0 and 1, and `escape_radius`
-the radius beyond which it counts them. `max_peak_intensity` is the intensity the model is
-meant for, in W/m²; a call above it is flagged with a `TDSEDomainWarning`.
+the atom. Without it the run warns: such an atom is a research control. `max_peak_intensity`
+is the intensity the model is meant for, in W/m²; a call above it is flagged with a
+`TDSEDomainWarning`.
+
+`escaped_norm=True` states that the atom also returns how many electrons have left, between
+0 and 1. The source then [goes on after the window](#continuing-the-freed-electron-current)
+with their current, as for the built-in atoms; an atom without it gets the held source.
+The number is one of two things. A solver counts the electrons beyond a sphere, whose
+radius is `escape_radius` in m. A rate law returns its ionised fraction, as the one above
+does, and leaves `escape_radius` at `None`.
 
 Every call is checked for shape, dtype, finite values and the declared norm. A call that
 fails is charged, recorded with its reason and kept in the archive. An atom reports a

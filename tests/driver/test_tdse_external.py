@@ -644,7 +644,7 @@ class _Counted:
         return external_atoms.law()(fields, spacing)
 
 
-def test_a_law_is_observed_by_name_and_text():
+def test_a_law_is_observed_by_name_and_text(tmp_path):
     import functools  # noqa: PLC0415
 
     from solprop.driver._external import observed_law  # noqa: PLC0415
@@ -659,6 +659,11 @@ def test_a_law_is_observed_by_name_and_text():
     assert observed_law(np.add.reduce)["source_sha256"] is None
     space = {}
     exec("def made(fields, spacing): return None", space)
+    assert observed_law(space["made"])["source_sha256"] is None
+    # Nor has one compiled under the name of a file that is no Python, as a page's is.
+    page = tmp_path / "page.md"
+    page.write_text("def made(fields, spacing): $\\mathrm{d}p$ and\n" * 3)
+    exec(compile("def made(fields, spacing): ...", str(page), "exec"), space)
     assert observed_law(space["made"])["source_sha256"] is None
 
 
@@ -921,3 +926,35 @@ def test_the_first_order_helper_is_optmat_s_own_susceptibility():
         # susceptibility differently at the ends of it, which this pulse barely has.
         assert _relative(found, expected) <= 1e-9
     assert not np.any(optmat_first_order(np.zeros((2, 64)), spacing, "He"))
+
+
+def test_a_worker_s_adapter_serves_a_factory():
+    from solprop.driver._external import make_adapter  # noqa: PLC0415
+
+    adapter = make_adapter()
+    assert isinstance(adapter, ExternalAdapter)
+    with pytest.raises(BackendError, match="no request 'nothing'"):
+        adapter.handle("nothing", {})
+
+
+def test_a_value_that_is_no_array_is_named_so():
+    from solprop.driver._external_atom import _array_fault  # noqa: PLC0415
+
+    unchecked: Any = _array_fault
+    fault = unchecked.__wrapped__([1.0], (1, 1), np.dtype(np.float64))
+    assert fault == "is not an array"
+
+
+def test_the_latest_record_that_observed_an_atom_is_the_one_resumed_from():
+    from solprop.driver._external_atom import recorded_observation  # noqa: PLC0415
+
+    observed = {"module_sha256": "a"}
+    records = [
+        {},
+        {"tdse": {"hacc": {}}},
+        {"tdse": {"external": {"observed": None}}},
+        {"tdse": {"external": {"observed": observed}}},
+        {"tdse": {"external": {"observed": {"module_sha256": "b"}}}},
+    ]
+    assert recorded_observation(records) == observed
+    assert recorded_observation(records[:3]) is None

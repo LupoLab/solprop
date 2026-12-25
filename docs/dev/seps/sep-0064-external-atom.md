@@ -852,8 +852,33 @@ the norm, 1.8e-4 of the change the nonlinearity made.
 - An infinite ratio in C2 or C3 (a first order that vanishes at one amplitude only) is
   recorded as null and named in the refusal, since the record is JSON.
 
-**Not done here.** Phase 2: the continuation for the escaped norm (V13), and the joint
-test of one law over two modes with SEP 63.
+### Phase 2 — the escaped norm (2026-12-25)
+
+Written by Claude Opus 5.6 (AI) on SEP 63's branch, which holds SEP 60's continuation, and
+not on #986 alone, so that the joint test of the two proposals is here.
+
+**What it has.** `continuation=None` resolves to `"escaped_electrons"` for an atom that
+declares its escaped norm and to `"none"` otherwise, and asking for the term without the
+norm is refused. The binding compares the declared radius when it opens the atom, compares
+none for an ionised fraction, and stores `null` for the neglected-current bound. The
+descriptor is version 7. An external atom is admitted at several modes with
+`kerr_model="tdse_native"`, which SEP 63's table did not name.
+
+**V13 passes** at two modes, for windows of 40, 60 and 80 fs and a fraction that rises
+through each closing taper: the three routes' arrays are equal bit for bit, the source is
+the whole-lattice free charges' within SEP 60's four rounding budgets and alias diagnostic,
+the term is over 1,000 budgets, and the held source misses by over ten tolerances.
+
+**The joint test with SEP 63 passes** on both backends: one law with its norm gives the
+same two-mode field bit for bit as a factory, as an in-process law and as the manufactured
+haCC provider's response.
+
+**The reduced helium atom of section 5.5,** by hand and gating nothing: 4.05 m at one mode
+with six nodes, 487 accepted steps, on native. The factory's and the law's final fields
+differ from the monkeypatched route's by 3.2e-9 and 3.8e-9 of the peak. That is the
+model's own reproducibility: two runs of the monkeypatched route over the first 5 cm
+differ by 1.7e-9 to 6.7e-9, because the model takes a finite difference that amplifies
+rounding. The comparison was not made against the campaign's record.
 
 ## Part III — History
 
