@@ -617,16 +617,16 @@ _PINNED = {
         "35d9ce86dfbc5cc89550344e9763b5978c4528d19c2720d7c47cf449806f19bf",
     ),
     "hacc_window": (
-        "0568762753afc69c0c7c3018dbbaaf26ae96d63b0e5cd1365270279416d202ed",
-        "a5e8bf66536f307c3867d53dd97d43f93d94fd66d15273a382088082dc61bfaf",
+        "d5bcaee2623252d7e1598bd9203f76e418fe7044aea620b40e244d3f235b128f",
+        "0bed83e4cf708991d12704318861767505fffc3a0c3216ab0b994952bc0df2a0",
     ),
     "sae_window_default": (
         "b405fdb0836aa265d89234169e7c818e5a7f1879217ae37e79d2c85db47959bf",
         "a1e8fc7f66cad3237541486cdde6783baca879b2e3f01bffe4c09eaf9348e66b",
     ),
     "hacc_window_default": (
-        "05555580090b17d6a7577c7652a3d2d65fd93ab4326840f55caba30bad34debb",
-        "7cda52dccbf2fb96763574b191d0f01915c27ee37103162e0ecca9116b0eb9a2",
+        "0fc764a2b4290bd919e40bcf846f7c13980cc006a41762c24ffab0b445976539",
+        "adcc77c792950b1113a245d3e1d9e4a383938e4f075e908f46628fd8e9c601d9",
     ),
 }
 
@@ -752,7 +752,7 @@ def _tamper(record, mutation):
     window = lattice.get("atomic_window")
     changes = {
         "preset": lambda: response["basis"].update(
-            preset="hacc-helium-1-v1-28f0eae146b1d665"
+            preset="hacc-helium-1-v2-0123456789abcdef"
         ),
         "ions": lambda: response["basis"].update(ions=2),
         "kind": lambda: response["basis"].update(kind="argon_tdcis"),

@@ -339,7 +339,8 @@ default under `$XDG_CACHE_HOME/solprop/` or `~/.cache/solprop/`); deleting the c
 always safe. {func}`~solprop.driver.tdse_consistency.check_consistency` runs the check on
 its own. For the presets $|\kappa_1-1|$ is 0.035 (haCC(1)) and 0.019 (haCC(5)), worst at
 500 nm. The cubic coefficient is measured as evidence, not gated: its ratio to optmat's
-is 1.052 and 1.004 over 600–1,200 nm.
+is 1.052 and 1.004 over 600–1,200 nm, measured with version 1 of the presets and not
+repeated with version 2, whose first order gives the same $\kappa_1$ to those figures.
 
 ## Declaring a response
 
@@ -350,7 +351,7 @@ frozen and carries a stable identity digest of its resolved fields.
 |---|---|
 | `TDSEGasResponse` | the target (helium, or argon for TDCIS), basis, maximum atomic step in s, `kerr_model`, the explicit scales, the calibration, the sampling, `model`, `atomic_window`, for argon TDCIS `cubic_ratio` and `drive_band`, and, for haCC and TDCIS, `consistency` |
 | `TDSEBasis` | the SAE finite-element radial lattice, angular cutoff, potential identity, spectral cut, complex scaling and observation cuts, in SI units |
-| `HaccBasis` | the haCC ion count, neutral square, radial axis, angular limit, exterior scaling, gauge radius, spectral cut and RK4 step ceiling, with an optional preset identity |
+| `HaccBasis` | the haCC ion count, neutral square, radial axis, angular limit, exterior scaling, gauge radius, spectral cut, step ceiling and the time stepper it is for, with an optional preset identity |
 | `TDCISBasis` | the argon TDCIS hole energies, radial axis, angular limit of the active electron, exterior scaling, gauge radius, spectral cut and RK4 step ceiling |
 | `TDSECalibration` | the evidence: identity, matching basis identity, wavelength domain, source, and `status="research"` with its limitations or `"qualified"` with an uncertainty |
 | `TDSESampling` | a power-of-two refinement of the fine time lattice for the atomic drive |
@@ -362,11 +363,22 @@ Execution resources are not part of the scientific identity. With the provider i
 {func}`~solprop.driver.tdse.basis_from_preset` resolves an SAE preset and
 {func}`~solprop.driver.tdse.hacc_preset` one of the provider's qualified haCC presets:
 `hacc_preset(1)` for haCC(1) and `hacc_preset(2)` for haCC(5), each also as a `"fast"`
-variant with a lower spectral cut and a larger step (2.3 times fewer steps, changing the
-current by at most $1.5\times10^{-4}$ of its peak). A preset supplies its basis, its atomic
-step and a research calibration record. It is qualified for an 800 nm drive below the
-helium threshold, up to $8\times10^{14}$ W/cm², over its window; a run beyond that is
-flagged with a `TDSEDomainWarning`, not refused. A custom basis is for research and is
+variant. These are version 2 of the provider's presets; a provider that has only version 1
+is refused. A preset supplies its basis, its atomic step with the time stepper it is for
+(`rk84`, an eight-stage method; RK4 is unstable at that step) and a research calibration
+record.
+
+The variants differ in the largest angular momentum of the active electron: 90, or 50 for
+the fast one, which takes about half the time with haCC(5). Both are qualified for an
+800 nm drive below the helium threshold, whole pulses of 5 to 25 fs, up to
+$8\times10^{14}$ W/cm² for the standard variant and $2\times10^{14}$ W/cm² for the fast one.
+**Beyond its limit the fast variant depends on the pulse's shape as well as its
+intensity.** On compressed, sub-cycle fields from capillary runs it gave the standard
+variant's source to 0.002%, up to $8\times10^{14}$ W/cm²; on a whole pulse of
+$6\times10^{14}$ W/cm² it changes that source by up to 20% of the peak. Early in a capillary
+the pulse still has several cycles, so compare the strongest planes of a run with both
+variants before relying on the fast one. A call beyond the limit is flagged with a
+`TDSEDomainWarning`, not refused. A custom basis is for research and is
 admitted with a `TDSEUnqualifiedModelWarning`. Constructing the records needs no
 provider:
 
@@ -989,8 +1001,11 @@ The edge-free form reduces the sensitivity of these sources to the gate's width 
 still differs from 120 and 240 fs windows by about 8.7% over the full band.
 
 The haCC presets are the provider's, with stated sensitivities in the closed current of
-about 1.2% (accuracy), 0.95% (box) and 0.11% (gauge) on a strongly driven 800 nm
-waveform. For haCC(1), a 6-node field-scale radial rule agrees with 16 nodes to 0.65%
+about 0.13% (accuracy), 0.2% (box) and 0.12% (gauge) on a strongly driven 800 nm
+waveform. These are distances from the converged result of each model, not from helium:
+haCC(1) and haCC(5) state the same accuracy, and the sources they give on such fields differ
+by 2–5% in the 90–200, 200–320 and 320–1600 nm bands. The propagation comparisons below were
+made with version 1 of the presets. For haCC(1), a 6-node field-scale radial rule agrees with 16 nodes to 0.65%
 over 90 nm–1.6 µm and 1.24% over 90–200 nm. Over an 81 mm segment ending at a capillary's
 exit, haCC(1) and haCC(5) differ by 0.17% over the full band and 1.8% over 90–200 nm,
 SAE and haCC agree to 0.3–0.4% and 1–3%, and the rate model gives 24–27% less 90–200 nm
@@ -1020,12 +1035,6 @@ against an exact solution.
   the term. In propagations the exit spectra of a 60 fs and a longer window differ
   by about 1.2% for argon and by less than the step controller's noise for helium
   (above).
-- **A long pulse at the helium presets' highest intensity.** With a 25 fs pulse at
-  800 nm and $8\times10^{14}$ W/cm² the haCC(1) preset's atomic call fails for 60 and
-  90 fs windows: the provider reports that the norm inside its box has grown past
-  twice its initial value, about 16 fs after the pulse's peak. At $7\times10^{14}$
-  W/cm² the 60 fs call completes. The presets were qualified on shorter fields of
-  the same peak intensity, on which 100 fs windows run.
 - **The SAE scale** is empirical and sampled at three wavelengths; the ultraviolet
   references and the higher-order scaling are extrapolated, and the radial lattice and
   exterior scaling are unqualified.
@@ -1043,11 +1052,11 @@ against an exact solution.
   `numpy_ref` and the native CPU build (a native GPU build refuses it by name). Double ionisation, ionic
   channels beyond $n=2$, ion motion, collisions, recombination and space charge are
   omitted.
-- **Cost.** Each source evaluation is a full atomic calculation at every node: minutes
-  per call on a many-core CPU or a data-centre GPU (fast haCC(1), six nodes, 60 fs:
-  about five minutes on 32 cores), so a short segment of nine calls takes about an hour,
-  and haCC(5) several times more. Size `memory_limit` and `max_atomic_calls` before a
-  campaign.
+- **Cost.** Each source evaluation is a full atomic calculation at every node: about a
+  minute or more per call on a many-core CPU or a data-centre GPU (haCC(1), six nodes,
+  60 fs: 55 to 85 seconds on 32 cores of an AMD EPYC 7763 with the version-2 presets,
+  after 10 to 13 minutes of set-up the first time), and several times more for haCC(5).
+  Size `memory_limit` and `max_atomic_calls` before a campaign.
 
 See also §10.6 of the primer's [ionisation chapter](../../primer/ionisation.md),
 [radial nodes for expensive responses](../waveguides/radial-quadrature.md), and the API
