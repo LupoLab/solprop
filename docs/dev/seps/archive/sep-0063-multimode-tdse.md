@@ -791,16 +791,19 @@ four modes, all of which are scored everywhere, in percent: whole band / 90–20
   the ladder's own differences. The limit concerns whole pulses, not these fields.
 
 **Q8 in part.** Seconds a call, mean of the three planes, on 32 cores of an AMD EPYC 7763
-shared with other jobs: 77 s for 8 rows, 92 for 12, 256 for 16, 305 for 24, 418 for 32, 343
-for 48 and 722 for 64. The spread is the machine's other load and not the row count: treat
-them as an order. The standard variant took 230 s for 24 rows. Set-up was 440 s without a cache and 240 to 420 s with a warm one.
+shared with other jobs: 177 for 8 rows, 125 for 12, 170 for 16, 254 for 24, 410 for 32, 369
+for 48 and 476 for 64. An earlier run of the same calls took 77 s for 8 rows and 722 for 64:
+the machine's other load weighs as much as the row count, so treat them as an order. The
+standard variant took 397 s for 24 rows. Set-up was 220 to 420 s with a warm cache, and 440 s
+without one.
 
-**Provenance.** The implementation is at `f3b22eccf`, the provider at Pyroraptor `31ccce5`,
-the response's descriptor `cc4737899b1c`. Configuration hashes for 8 to 64 nodes:
-`43bd1a1f2010`, `55209063d233`, `c80bb3d3855a`, `7b73066b1226`, `91b5cba0da48`,
-`ca6826e4fcd5`, `5abd88a197d6`. The script at that commit wrote zeros for the parent's mode
-energies; the table's are from the parent's own file, against which the planes were checked
-bit for bit, and the script is corrected.
+**Provenance.** The implementation and the script are at `7bdbe2f8b`, the provider at
+Pyroraptor `31ccce5`, the response's descriptor `cc4737899b1c`. Configuration hashes for 8 to
+64 nodes: `43bd1a1f2010`, `55209063d233`, `c80bb3d3855a`, `7b73066b1226`, `91b5cba0da48`,
+`ca6826e4fcd5`, `5abd88a197d6`. This is the second run of the ladder. The first handed the
+saved planes to the source as true-power amplitudes, without the conversion to the engine's
+own, which the automated review found. That is 3e-6 of the driving spectrum here: the second
+run changed no source by more than 4.3e-5 in any mode and band, and no digit of the table.
 
 **Section 7.2's check passes** with the installed provider: a two-mode run of a small custom
 basis on three nodes, stopped at three calls and resumed to five, on both backends, agrees
@@ -843,15 +846,17 @@ with the pull requests it is stacked on, #1079 and #986.
 - 2026-12-24: Reviewed by John Travers (human), who read Part I and accepted it with
   the answers to section 12 recorded above. Q6 of section 12 (a rule in the area
   coordinate) stays with its recommendation: an issue. Accepted.
+- 2026-12-24: Q1 of section 12 reworded before the merge, at the maintainer's
+  instruction: #1029 had been merged into #986's branch, so the base is #986.
 - 2026-12-25: Implemented in pull request #1080. The gate of section 12's Q2 is met (Part II,
   Phase 3). Status set to Final, the remaining checks moved to #246, and this document moved
   to the archive; merging the pull request is the maintainer's approval.
-- 2026-12-25: The automated review of pull request #1080 raised two points, both right and
-  both corrected there. The group-delay record took the frame's slope at the grid's reference
+- 2026-12-25: The automated review of pull request #1080 raised three points, all right and
+  all corrected there. The group-delay record took the frame's slope at the grid's reference
   frequency, which is wrong for a frame with a reference of its own. The record of
   evaluations outlived a session on a backend kept for another.
-- 2026-12-24: Q1 of section 12 reworded before the merge, at the maintainer's
-  instruction: #1029 had been merged into #986's branch, so the base is #986.
+  The node ladder's script did not convert its saved planes to the engine's amplitude, and
+  the ladder was run again (Part II, Phase 3).
 
 ### AI review — 2026-12-22
 
