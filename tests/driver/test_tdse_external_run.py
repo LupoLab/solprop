@@ -90,13 +90,34 @@ def _tdse(output):
     return plain(output.outcome.execution)["tdse"]
 
 
+def _assert_one_run(outputs) -> None:
+    """Assert that the runs took the same steps and saved the same fields, exactly.
+
+    A structural contract, not an accuracy claim (SEP 64 section 7, V1). The routes
+    differ only in how the law's arrays reach the binding, which copies them without
+    loss; everything after that is one build's code on the same inputs. A change of
+    rounding or contraction moves every route alike, so a difference in the last bit
+    is a route that changed its data or its steps.
+    """
+    first, *others = outputs
+    positions = [plane.z for plane in first.planes()]
+    accepted = plain(first.outcome.logical_calls)["accepted_steps"]
+    # The entrance and every accepted step are saved, so these are all the positions.
+    assert len(positions) == accepted + 1
+    field = first.fields(convention="fft")
+    assert np.any(field[-1] != field[0])
+    for other in others:
+        assert [plane.z for plane in other.planes()] == positions
+        assert_array_equal(other.fields(convention="fft"), field)
+
+
 # --- V1: three routes, one law --------------------------------------------------------
 
 
 @pytest.mark.parametrize("backend", ["numpy_ref", "native"])
 @pytest.mark.parametrize("window", ["auto", None], ids=["window", "full"])
 def test_one_law_gives_one_field_by_all_three_routes(monkeypatch, backend, window):
-    keys, fields = [], []
+    outputs = []
     for atom, law in (
         (factory_atom(), None),
         (law_atom(), external_atoms.law()),
@@ -106,19 +127,14 @@ def test_one_law_gives_one_field_by_all_three_routes(monkeypatch, backend, windo
         assert record["consistency"]["outcome"] == "passed"
         assert record["external"]["form"] == atom.form
         assert plain(output.outcome.atomic_calls)["diagnostic_calls"] == 3
-        fields.append(output.fields(convention="fft"))
-        keys.append(output.metadata.configuration_hash())
+        outputs.append(output)
     fake = install(monkeypatch)
     fake.response = alpha_law(1.02, lambda5=external_atoms.LAMBDA5)
     held = None if window is None else HELD_WINDOW
-    output = _run(hacc_simulation(atomic_window=held, backend=backend))
-    fields.append(output.fields(convention="fft"))
-    keys.append(output.metadata.configuration_hash())
-    assert np.any(fields[0][-1] != fields[0][0])
-    assert_array_equal(fields[0], fields[1])
-    assert_array_equal(fields[0], fields[2])
+    outputs.append(_run(hacc_simulation(atomic_window=held, backend=backend)))
+    _assert_one_run(outputs)
     # A factory, a law and a haCC model are different runs, whatever they return.
-    assert len(set(keys)) == 3
+    assert len({output.metadata.configuration_hash() for output in outputs}) == 3
 
 
 @pytest.mark.parametrize("backend", ["numpy_ref", "native"])
@@ -134,7 +150,7 @@ def test_one_law_gives_one_field_at_two_modes_with_its_escaped_norm(
         "trange": 60e-15,
     }
     window = TDSEAtomicWindow(40e-15, 5e-15)
-    fields = []
+    outputs = []
     for atom, law in (
         (factory_atom("make_counting", escaped_norm=True), None),
         (law_atom(escaped_norm=True), external_atoms.counting()),
@@ -146,15 +162,15 @@ def test_one_law_gives_one_field_at_two_modes_with_its_escaped_norm(
         record = _tdse(output)
         assert "norm_rise" in record["continuation"]
         assert record["group_delays"]
-        fields.append(output.fields(convention="fft"))
+        outputs.append(output)
     fake = install(monkeypatch)
     fake.response = alpha_law(1.02, lambda5=external_atoms.LAMBDA5)
     output = _run(hacc_simulation(atomic_window=window, **keywords))
     assert "continuation" in _tdse(output)
-    fields.append(output.fields(convention="fft"))
-    assert fields[0].shape[1] == 2 and np.all(np.any(fields[0][-1] != 0, axis=-1))
-    assert_array_equal(fields[0], fields[1])
-    assert_array_equal(fields[0], fields[2])
+    outputs.append(output)
+    field = output.fields(convention="fft")
+    assert field.shape[1] == 2 and np.all(np.any(field[-1] != 0, axis=-1))
+    _assert_one_run(outputs)
 
 
 # --- V7: resume -----------------------------------------------------------------------
