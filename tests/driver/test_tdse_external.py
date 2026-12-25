@@ -31,6 +31,7 @@ from tests.tdse_archive_cases import writer
 
 import edge_source_cases
 from hacc_cases import cubic_current
+from runtime_types import unchecked
 from solprop._interrupts import committing, handled
 from solprop.backends.tdse_source import (
     atomic_edge_source,
@@ -404,8 +405,8 @@ def test_a_law_is_required_exactly_when_it_is_declared():
     provider = object.__new__(LawProvider)
     with pytest.raises(TypeError, match="needs a callable"):
         # Past the session's annotation checker, as an unchecked caller arrives.
-        unchecked: Any = LawProvider.__init__
-        unchecked.__wrapped__(provider, "law", identity="x")
+        build: Any = unchecked(LawProvider.__init__)
+        build(provider, "law", identity="x")
 
 
 # --- V5: failures ---------------------------------------------------------------------
@@ -940,8 +941,8 @@ def test_a_worker_s_adapter_serves_a_factory():
 def test_a_value_that_is_no_array_is_named_so():
     from solprop.driver._external_atom import _array_fault  # noqa: PLC0415
 
-    unchecked: Any = _array_fault
-    fault = unchecked.__wrapped__([1.0], (1, 1), np.dtype(np.float64))
+    fault_of: Any = unchecked(_array_fault)
+    fault = fault_of([1.0], (1, 1), np.dtype(np.float64))
     assert fault == "is not an array"
 
 
