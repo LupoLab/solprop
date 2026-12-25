@@ -51,6 +51,7 @@ from solprop.grid import (
     planck_taper_derivative_error,
 )
 from solprop.nonlinear.tdse import (
+    ExternalAtom,
     HaccBasis,
     TDCISBasis,
     TDSEAtomicWindow,
@@ -314,10 +315,12 @@ def resolve_atomic_window(
 
 def _basis_from_json(
     values: Mapping[str, object],
-) -> TDSEBasis | HaccBasis | TDCISBasis:
+) -> TDSEBasis | HaccBasis | TDCISBasis | ExternalAtom:
     """Rebuild a basis of any type from its primitive record."""
     basis = dict(values)
     kind = basis.pop("kind", None)
+    if kind == _EXTERNAL_KIND:
+        return ExternalAtom(**cast("dict[str, Any]", basis))
     if kind in _WHOLE_ATOM_KINDS:
         for name in ("radial_edges", "radial_orders"):
             basis[name] = tuple(cast("list[object]", basis[name]))
@@ -354,12 +357,16 @@ _WHOLE_ATOM_KINDS: dict[object, type[HaccBasis] | type[TDCISBasis]] = {
 }
 """The ``kind`` tag of each coupled-channel basis record."""
 
+_EXTERNAL_KIND = "external"
+"""The ``kind`` tag of a user's own atom (SEP 64)."""
+
 DESCRIPTOR_SCHEMA = "solprop.tdse-descriptor.v6"
 """The one TDSE descriptor schema solprop writes and reads.
 
 Its response record carries every field of the response but the consistency policy:
 ``model`` and ``atomic_window`` (``null`` for the full lattice), with a ``kind``-tagged
-haCC (``hacc_helium``) or argon TDCIS (``tdcis_argon``) basis, ``cubic_ratio``
+haCC (``hacc_helium``) or argon TDCIS (``tdcis_argon``) basis or external atom
+(``external``, which no other record's identity depends on), ``cubic_ratio``
 (``null`` unless the policy is ``optmat_complement``) and ``drive_band`` (``null``
 without a band). Version 6 is version 5 with ``cubic_ratio`` and ``drive_band``
 required; version 5 was SEP 26's version-4 layout without the ``source_filter`` key:
@@ -388,7 +395,7 @@ def _response_record(response: TDSEGasResponse) -> dict[str, object]:
     """
     record = asdict(response)
     del record["consistency"]
-    for kind, basis in _WHOLE_ATOM_KINDS.items():
+    for kind, basis in (*_WHOLE_ATOM_KINDS.items(), (_EXTERNAL_KIND, ExternalAtom)):
         if isinstance(response.basis, basis):
             record["basis"] = {"kind": kind, **record["basis"]}
     return record
@@ -452,6 +459,24 @@ def _hacc_setup() -> dict[str, object]:
         "growing": "refuse_below_cut",
         "norm_growth_limit": HACC_NORM_GROWTH_LIMIT,
     }
+
+
+def _external_setup() -> dict[str, object]:
+    """Return the setup record of an external atom (SEP 64 section 4.2).
+
+    - Returns: every row starts in the ground state at each evaluation; solprop asks
+      nothing of a growing mode or a norm, which only the atom's own code knows.
+    """
+    return {
+        "initial": "ground_state",
+        "restart": "every_evaluation",
+        "growing": "not_applicable",
+    }
+
+
+def _whole_atom_setup(response: TDSEGasResponse) -> dict[str, object]:
+    """Return the setup record of a model whose current is the whole atom's."""
+    return _external_setup() if response.model == "external" else _hacc_setup()
 
 
 @functools.lru_cache(maxsize=_MEMO_SIZE)
@@ -575,7 +600,7 @@ class TDSEDescriptor:
                     "TDSE descriptor atomic window disagrees with its declaration"
                 )
             expected_setup = (
-                _hacc_setup()
+                _whole_atom_setup(response_spec)
                 if response_spec.whole_atom
                 else _setup(
                     lattice["samples"] if window is None else window.samples,
@@ -643,9 +668,9 @@ class TDSEDescriptor:
 
     @property
     def whole_atom(self) -> bool:  # numpydoc ignore=RT01
-        """Whether the model is a coupled-channel one whose current is the whole atom's.
+        """Whether the model's current is the whole atom's.
 
-        True for haCC and TDCIS, False for SAE.
+        True for haCC, TDCIS and an external atom, False for SAE.
         """
         return self.response.whole_atom
 
@@ -760,7 +785,7 @@ class TDSEDescriptor:
                 "fine response lattice"
             )
         if response.whole_atom:
-            setup = _hacc_setup()
+            setup = _whole_atom_setup(response)
         else:
             setup = _setup(
                 grid.n_to if window is None else window.samples, grid.dt_fine
@@ -846,7 +871,8 @@ class _SetupScalars:
     initial_l, initial_index : int
         Prepared SAE ground-state selection, both zero.
     growing : str
-        Growing-mode policy: SAE ``remove``, haCC ``refuse_below_cut``.
+        Growing-mode policy: SAE ``remove``, haCC ``refuse_below_cut``, an external
+        atom ``not_applicable``.
     growth_tolerance : float
         SAE removal threshold; inert for haCC.
     window_duration : float or None

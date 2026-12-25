@@ -49,6 +49,7 @@ from solprop.output._writer_lock import WriterLock
 
 __all__ = [
     "ARCHIVE_METADATA_CACHE_BYTES",
+    "EXTERNAL_RESPONSE",
     "HACC_GRID_RESPONSE",
     "HACC_TOTAL_CURRENT_RESPONSE",
     "SAE_GRID_RESPONSE",
@@ -67,6 +68,7 @@ __all__ = [
     "open_tdse_archive",
     "record_serializer",
     "structured_json",
+    "with_observables",
     "writer_memory",
 ]
 
@@ -384,6 +386,20 @@ HACC_TOTAL_CURRENT_RESPONSE = RecordSchema(
 )
 """The haCC provider's compact record: the total current and its order one."""
 
+EXTERNAL_RESPONSE = RecordSchema(
+    "external.response",
+    1,
+    (
+        _array("total_current", "C m/s"),
+        _array("first_order_current", "C m/s"),
+        _array("valid", ""),
+        _array("escaped_norm", "1", optional=True),
+        # Absent for an ionised fraction, which counts electrons beyond no sphere.
+        RecordField("escaped_radius", "scalar", "m", optional=True),
+    ),
+)
+"""A user's own atom's record: its two currents, validity and escaped norm (SEP 64)."""
+
 _SERIALIZERS: dict[tuple[str, str], RecordSchema] = {
     ("sae", "full"): SAE_GRID_RESPONSE,
     ("sae", "total_current"): SAE_TOTAL_CURRENT_RESPONSE,
@@ -392,6 +408,7 @@ _SERIALIZERS: dict[tuple[str, str], RecordSchema] = {
     # Argon TDCIS runs on the provider's haCC plan and returns its records.
     ("tdcis", "full"): HACC_GRID_RESPONSE,
     ("tdcis", "total_current"): HACC_TOTAL_CURRENT_RESPONSE,
+    ("external", "total_current"): EXTERNAL_RESPONSE,
 }
 
 
@@ -400,10 +417,11 @@ def record_serializer(model: str, outputs: str) -> RecordSchema:
 
     Parameters
     ----------
-    model : {'sae', 'hacc', 'tdcis'}
+    model : {'sae', 'hacc', 'tdcis', 'external'}
         The atomic model; ``tdcis`` takes the haCC serializers.
     outputs : {'full', 'total_current'}
-        The provider's construction-time output selection.
+        The provider's construction-time output selection; ``external`` has the second
+        only.
 
     Returns
     -------
@@ -426,6 +444,40 @@ def record_serializer(model: str, outputs: str) -> RecordSchema:
     except KeyError:
         msg = f"no TDSE archive serializer for model {model!r} outputs {outputs!r}"
         raise TDSEArchiveError(msg) from None
+
+
+def with_observables(schema: RecordSchema, units: Mapping[str, str]) -> RecordSchema:
+    """Return a serializer that also stores a record's named observables (SEP 64).
+
+    Parameters
+    ----------
+    schema : RecordSchema
+        The model's serializer.
+    units : mapping of str to str
+        Unit of each array of the nested record ``observables``, by name.
+
+    Returns
+    -------
+    RecordSchema
+        The same serializer, by name and version, with ``observables`` as a last,
+        nested record. A reader finds it in the stored group.
+
+    Examples
+    --------
+    >>> from solprop.output.tdse_archive import record_serializer, with_observables
+    >>> external = record_serializer("external", "total_current")
+    >>> with_observables(external, {"rate": "1/s"}).fields[-1].name
+    'observables'
+    """
+    nested = RecordSchema(
+        "external.observables",
+        1,
+        tuple(_array(name, unit) for name, unit in sorted(units.items())),
+    )
+    return dataclasses.replace(
+        schema,
+        fields=(*schema.fields, RecordField("observables", "record", record=nested)),
+    )
 
 
 def structured_json(value: object) -> str:

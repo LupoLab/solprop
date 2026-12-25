@@ -6,9 +6,12 @@
 
 The provider runs in a worker process of its own (``solprop.driver._source_worker``,
 with ``solprop.driver._pyroraptor`` as its adapter, SEP 49), and solprop's process never
-imports it; resource admission, call accounting, the archive's records and the
-validation of every returned record live here. Three atomic models are bound (SEP 12,
-SEP 20): the single-active-electron (SAE) response plan, the helium haCC response plan,
+imports it; a user's own atom (SEP 64) runs behind the same seam with
+``solprop.driver._external`` as its adapter, in a worker or, for a law, in this process
+(``solprop.driver._in_process``). Resource admission, call accounting, the archive's
+records and the validation of every returned record live here. Three models of the
+provider are bound (SEP 12, SEP 20): the single-active-electron (SAE) response plan, the
+helium haCC response plan,
 from one of the provider's qualified presets (:func:`hacc_preset`, a
 :class:`HaccPreset`) or from a custom basis (:func:`hacc_basis`), and, on the same
 coupled-channel plan and at research status, argon TDCIS from a
@@ -32,7 +35,7 @@ import json
 import math
 import os
 import warnings
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import asdict, dataclass
 from typing import Any, Literal, Protocol, cast, runtime_checkable
@@ -43,6 +46,16 @@ from jaxtyping import Float
 from solprop import exceptions
 from solprop._process import allowed_cpus, thread_budget
 from solprop.constants import AU_TIME, EPS0, C
+from solprop.driver._external import ExternalAdapter
+from solprop.driver._external_atom import (
+    ExternalView,
+    check_execution,
+    compare_resumed,
+    poll_between_calls,
+    request_record,
+    stop_pending,
+)
+from solprop.driver._in_process import InProcessChannel
 from solprop.driver._pyroraptor import _PRESET_FIELDS, _admit_memory, check_info
 from solprop.driver._source_worker import (
     CONTROL_LIMIT,
@@ -52,6 +65,7 @@ from solprop.driver._source_worker import (
     WorkerError,
     worker_environment,
 )
+from solprop.driver.atomic_provider import Law
 from solprop.exceptions import (
     BackendError,
     MaterialError,
@@ -64,6 +78,7 @@ from solprop.exceptions import (
 )
 from solprop.log import StopFlag
 from solprop.nonlinear.tdse import (
+    ExternalAtom,
     HaccBasis,
     TDCISBasis,
     TDSEBasis,
@@ -103,6 +118,8 @@ _Preset = Literal["production", "high_accuracy", "strong_field"]
 _HaccVariant = Literal["standard", "fast"]
 # The adapter module the worker runs (SEP 49 section 6.5).
 _ADAPTER = "solprop.driver._pyroraptor"
+# The adapter of a user's own atom (SEP 64).
+_EXTERNAL_ADAPTER = "solprop.driver._external"
 # Native classes never reach this process; what the worker returns are records.
 _Native = Any
 # The archive role of each evaluation purpose (SEP 20 section 5.8); a predictor or
@@ -123,7 +140,7 @@ _PRESET_RECORD = tuple(name for name in _PRESET_FIELDS if name != "source")
 
 @runtime_checkable
 class _Channel(Protocol):
-    """The worker the binding talks to, a ``_source_worker.Worker``."""
+    """What the binding talks to: a ``_source_worker.Worker``, or a law's channel."""
 
     identity: Mapping[str, object]
 
@@ -168,7 +185,11 @@ def provider_revision(build: Mapping[str, object]) -> str:
 
 
 def _open_provider(
-    *, stop: StopFlag | None = None, limit: int = CONTROL_LIMIT
+    *,
+    stop: StopFlag | None = None,
+    limit: int = CONTROL_LIMIT,
+    atom: ExternalAtom | None = None,
+    law: Law | None = None,
 ) -> _Channel:
     """Start a worker running the provider's adapter and wait for its handshake.
 
@@ -179,12 +200,25 @@ def _open_provider(
 
     - ``stop``: the run's flag, polled while the worker is awaited.
     - ``limit``: the bound on any frame, bytes.
+    - ``atom``: a user's own atom, which its own adapter serves; None for the provider.
+    - ``law``: the callable of an atom of the law form, served in this process.
     """
-    environment = worker_environment(
-        os.environ, {"PYRORAPTOR_THREADS": str(thread_budget().threads)}
+    if atom is not None and atom.form == "law":
+        if law is None:
+            raise BackendError(f"{atom.label} is a law, and no callable was given")
+        return InProcessChannel(lambda: ExternalAdapter(law), limit)
+    threads = str(thread_budget().threads)
+    adapter, explicit = (
+        (_ADAPTER, {"PYRORAPTOR_THREADS": threads})
+        if atom is None
+        else (_EXTERNAL_ADAPTER, {"SOLPROP_THREADS": threads})
     )
     worker = Worker(
-        _ADAPTER, environment=environment, limit=limit, stop=stop, cpus=allowed_cpus()
+        adapter,
+        environment=worker_environment(os.environ, explicit),
+        limit=limit,
+        stop=stop,
+        cpus=allowed_cpus(),
     )
     try:
         worker.start()
@@ -226,8 +260,11 @@ def _build_record(
 
     - ``identity``: the handshake's provider identity: its build and distribution.
     - ``execution``: required device family, or None when only resolving a preset.
-    - Returns: serializable native build and installed distribution identities.
+    - Returns: serializable native build and installed distribution identities; for a
+      user's own atom, which has no native build, its adapter's versions.
     """
+    if "external" in identity:
+        return {"external": identity["external"]}
     build = cast("Mapping[str, object]", identity["native"])
     space = str(build["execution_space"]).lower()
     devices = {"cpu": {"openmp", "serial", "threads"}, "cuda": {"cuda"}, "hip": {"hip"}}
@@ -807,11 +844,15 @@ def prepare_binding(
     defer_plans: bool = False,
     archive: TDSEArchiveWriter | None = None,
     stop: StopFlag | None = None,
+    law: Law | None = None,
+    resumed: Mapping[str, object] | None = None,
 ) -> TDSEBinding:
     """Prepare persistent, stably chunked atomic plans for one response lattice.
 
     The provider runs in a worker process the binding starts here and owns until it
     is closed (SEP 49): every wait on it is cancelled by Ctrl-C, SIGTERM and `stop`.
+    An external atom of the law form runs in this process instead (SEP 64), and a stop
+    takes effect between its calls.
 
     Parameters
     ----------
@@ -836,6 +877,11 @@ def prepare_binding(
         The run's stop flag, polled while an atomic call is awaited; setting it ends
         the call at once, the worker killed, with
         :class:`~solprop.exceptions.StopRequested`.
+    law : callable or None, optional
+        The callable of an external atom declared with ``form="law"``.
+    resumed : mapping or None, optional
+        What the run being resumed observed of its external atom, which this one's
+        module and data are compared with; None for a fresh run.
 
     Returns
     -------
@@ -848,7 +894,8 @@ def prepare_binding(
     BackendError
         If the provider, device, scientific identity or prepared state is invalid.
     DriverError
-        If estimated or measured persistent data exceed the declared byte limit.
+        If estimated or measured persistent data exceed the declared byte limit, or an
+        external atom has changed since the run being resumed.
     """
     if type(n_nodes) is not int or n_nodes < 1:
         raise BackendError("TDSE binding requires a positive integer n_nodes")
@@ -863,6 +910,8 @@ def prepare_binding(
         defer_plans=defer_plans,
         archive=archive,
         stop=stop,
+        law=law,
+        resumed=resumed,
     )
 
 
@@ -1032,8 +1081,9 @@ def _component(shadow: _Native, quantity: str, order: int) -> np.ndarray:
 class _ProviderBinding:
     """Keep the optional runtime private to the driver and expose only the seam.
 
-    - ``defer_plans``: for haCC, build the propagation plans only in
-      :meth:`build_plans`.
+    - ``defer_plans``: for haCC and an external atom, build the propagation plans only
+      in :meth:`build_plans`.
+    - ``law``, ``resumed``: an external atom's (:func:`prepare_binding`).
     """
 
     def __init__(
@@ -1045,13 +1095,24 @@ class _ProviderBinding:
         defer_plans: bool = False,
         archive: TDSEArchiveWriter | None = None,
         stop: StopFlag | None = None,
+        law: Law | None = None,
+        resumed: Mapping[str, object] | None = None,
     ) -> None:
+        basis = descriptor.response.basis
+        self._atom = basis if isinstance(basis, ExternalAtom) else None
+        self._law, self._resumed = law, resumed
+        if self._atom is not None:
+            check_execution(execution)
+        # A law's channel can be neither killed nor polled during a call, so the
+        # binding polls between its calls (SEP 64 section 5.6).
+        self._polls = self._atom is not None and self._atom.form == "law"
         self._archive = archive
         # A full archive widens the provider's selection, never the descriptor's,
-        # which keeps naming the products the source policy needs (SEP 20, 6.2).
+        # which keeps naming the products the source policy needs (SEP 20, 6.2). An
+        # external atom returns one record, whose observables the archive keeps.
         self._native_outputs: str = (
             "full"
-            if archive is not None and archive.outputs == "full"
+            if archive is not None and archive.outputs == "full" and self._atom is None
             else descriptor.outputs
         )
         self._trial: int | None = None
@@ -1072,6 +1133,7 @@ class _ProviderBinding:
         self._last_call: dict[str, object] = {}
         self._failures: list[object] = []
         self._hacc: _HaccView | None = None
+        self._external: ExternalView | None = None
         self._window: AtomicWindowRecord | None = descriptor.atomic_window
         self._gate = descriptor.source_gate()
         self._samples = _atomic_samples(descriptor)
@@ -1094,9 +1156,7 @@ class _ProviderBinding:
         )
         # The worker is the binding's from here to close: its stack ends it.
         self._stop = stop
-        self._worker = _open_provider(
-            stop=stop, limit=_frame_limit(descriptor, self._chunks)
-        )
+        self._worker = self._open_worker()
         self._stack.callback(self._worker.close)
         try:
             self._build = _build_record(self._worker.identity, execution)
@@ -1109,6 +1169,14 @@ class _ProviderBinding:
             self._worker.kill()
             self._stack.close()
             raise _preparation_error(error) from error
+
+    def _open_worker(self) -> _Channel:
+        """Open the channel the binding's atom is served on."""
+        return _open_provider(
+            stop=self._stop,
+            limit=_frame_limit(self._descriptor, self._chunks),
+            **({} if self._atom is None else {"atom": self._atom, "law": self._law}),
+        )
 
     @property
     def native_outputs(self) -> str | None:
@@ -1135,8 +1203,19 @@ class _ProviderBinding:
             self._hacc = _HaccView.from_reply(basis, reply["hacc"])
             if basis.preset is not None:
                 self._preset_domain_at_start(self._hacc)
-            if not self._defer_plans:
-                self._warn_custom()
+        elif self._atom is not None:
+            self._external = ExternalView(
+                self._atom,
+                reply["external"],
+                observables=self._archive is not None
+                and self._archive.outputs == "full",
+            )
+            if self._resumed is not None:
+                self._external.resumed = compare_resumed(
+                    self._external, self._resumed, self._execution
+                )
+        if not self._defer_plans:
+            self._warn_custom()
         # Include the simultaneously live provider histories, normalized chunks,
         # concatenated result and exact-input diagnostic cache in host admission, and
         # a call's copies on the pipe in each process (SEP 49 section 6.5).
@@ -1152,10 +1231,19 @@ class _ProviderBinding:
         self._memory["transport.worker"] = transport
 
     def _prepare_request(
-        self, basis: TDSEBasis | HaccBasis | TDCISBasis
+        self, basis: TDSEBasis | HaccBasis | TDCISBasis | ExternalAtom
     ) -> dict[str, object]:
         """Return the plain records the worker builds the model and plans from."""
         descriptor, execution = self._descriptor, self._execution
+        if isinstance(basis, ExternalAtom):
+            return {
+                "atom": request_record(basis),
+                "rows": sorted({chunk.rows for chunk in self._chunks}),
+                "samples": self._samples,
+                "spacing": float(descriptor.spacing),
+                "max_atomic_step": descriptor.max_atomic_step,
+                "defer_plans": self._defer_plans,
+            }
         return {
             "model": descriptor.model,
             "basis": asdict(basis),
@@ -1190,9 +1278,7 @@ class _ProviderBinding:
         """
         if self._worker.alive:
             return
-        self._worker = _open_provider(
-            stop=self._stop, limit=_frame_limit(self._descriptor, self._chunks)
-        )
+        self._worker = self._open_worker()
         self._stack.callback(self._worker.close)
         basis = self._descriptor.response.basis
         try:
@@ -1215,11 +1301,17 @@ class _ProviderBinding:
         self._plan_records = dict(cast("Mapping[str, object]", reply["plans"]))
         if self._hacc is not None and reply["hacc"] is not None:
             self._hacc.update(reply["hacc"])
+        if self._external is not None and reply["external"] is not None:
+            self._external.update(reply["external"])
 
     def _warn_custom(self) -> None:
         """Warn that a custom basis is unqualified, once its plans know the closure."""
+        if self._external is not None:
+            self._external.warn(stacklevel=5)
+            return
         model = self._hacc
-        assert model is not None
+        if model is None:
+            return
         basis = model.basis
         if basis.preset is not None:
             return
@@ -1242,13 +1334,14 @@ class _ProviderBinding:
     def plans_built(self) -> bool:
         """Return whether the propagation plans exist.
 
-        - Returns: False only for a haCC binding prepared with ``defer_plans`` before
-          :meth:`build_plans`.
+        - Returns: False only for a haCC or external binding prepared with
+          ``defer_plans`` before :meth:`build_plans`.
         """
-        return self._hacc is None or bool(self._plan_records)
+        deferrable = self._hacc is not None or self._external is not None
+        return not deferrable or bool(self._plan_records)
 
     def build_plans(self) -> None:
-        """Build and admit a deferred haCC binding's propagation plans.
+        """Build and admit a deferred binding's propagation plans.
 
         Call once, after any consistency diagnostic, whose temporary plan is then
         already closed. A failure closes every resource, as at preparation.
@@ -1306,10 +1399,13 @@ class _ProviderBinding:
         if reason in self._domain_reasons:
             return
         self._domain_reasons[reason] = record
-        assert self._hacc is not None
+        if self._hacc is not None:
+            domain = f"{self._hacc.basis.label} preset outside its qualified domain"
+        else:
+            assert self._atom is not None
+            domain = f"{self._atom.label} outside its declared domain"
         warnings.warn(
-            f"{self._hacc.basis.label} preset outside its qualified domain: {message}; "
-            "the run proceeds and the record is flagged",
+            f"{domain}: {message}; the run proceeds and the record is flagged",
             TDSEDomainWarning,
             stacklevel=4,
         )
@@ -1506,6 +1602,7 @@ class _ProviderBinding:
         for index, (chunk, drive) in enumerate(zip(self._chunks, drives, strict=True)):
             # A failed write raises before this point, so no provider call follows
             # one (SEP 20 section 5.8); the writer refuses any later evaluation.
+            self._poll_between_calls(evaluation)
             self._budget.charge(purpose=purpose, z=z)
             raw: _Native = None
             archived: TDSEArchiveError | None = None
@@ -1522,8 +1619,10 @@ class _ProviderBinding:
                 chunk_records.append(self._native_record(raw, chunk))
                 results.append(self._normalize(raw, chunk, identity))
             except (KeyboardInterrupt, RunTerminated, StopRequested) as stopping:
-                # A user's stop during the call: the worker is already killed, the
-                # call stays charged, and it is no provider failure (SEP 49, 6.7).
+                # A user's stop during the call: a worker is already killed and a
+                # law's channel is closed here, the call stays charged, and it is no
+                # provider failure (SEP 49, 6.7).
+                self._worker.kill()
                 self._budget.release_reservation()
                 self._archive_failure(evaluation, index, stopping, "interrupted")
                 raise
@@ -1553,6 +1652,8 @@ class _ProviderBinding:
                     f"input={identity}: {detail} [{classification}]"
                 )
                 _attach_remote(wrapped, error)
+                if self._polls and stop_pending(self._stop):
+                    wrapped.add_note("a stop of the run was pending when this failed")
                 if archived is not None:
                     wrapped.add_note(
                         f"the TDSE archive could not store this result: {archived}"
@@ -1564,6 +1665,7 @@ class _ProviderBinding:
             if archived is not None:
                 self._budget.release_reservation()
                 raise archived
+            self._poll_between_calls(evaluation)
         result = self._combine(results, identity)
         self._cached = result
         self._cached_fields = np.array(fields, dtype=np.float64, order="C", copy=True)
@@ -1575,6 +1677,22 @@ class _ProviderBinding:
                 self._budget.release_reservation()
                 raise
         return result
+
+    def _poll_between_calls(self, evaluation: int | None) -> None:
+        """Take a stop at a law's chunk boundary, abandoning the evaluation.
+
+        Before a chunk nothing of it is charged or started; after one its reply is
+        archived and its charge stands (SEP 64 section 5.6).
+        """
+        if not self._polls:
+            return
+        try:
+            poll_between_calls(self._stop)
+        except (KeyboardInterrupt, RunTerminated, StopRequested) as stopping:
+            self._worker.kill()
+            self._budget.release_reservation()
+            self._archive_failure(evaluation, None, stopping, "interrupted")
+            raise
 
     # -- archive -------------------------------------------------------------------
 
@@ -1633,13 +1751,16 @@ class _ProviderBinding:
 
         - Returns: provider plan/build and execution configuration.
         """
-        return {
+        record: dict[str, object] = {
             "build": self._build,
             "execution": asdict(self._execution),
             "plans": self._plan_records,
             "chunks": [asdict(chunk) for chunk in self._chunks],
             "hacc": None if self._hacc is None else self._hacc.record(),
         }
+        if self._external is not None:
+            record["external"] = self._external.record()
+        return record
 
     def _archive_result(
         self, evaluation: int | None, index: int, raw: _Native
@@ -1657,13 +1778,13 @@ class _ProviderBinding:
             return None
         outputs = self.native_outputs
         assert outputs is not None
+        if self._external is None:
+            schema = record_serializer(self._descriptor.model, outputs)
+        else:
+            shape = (self._chunks[index].rows, self._samples)
+            raw, schema = self._external.archived(raw, shape)
         try:
-            archive.write_result(
-                evaluation,
-                index,
-                raw,
-                record_serializer(self._descriptor.model, outputs),
-            )
+            archive.write_result(evaluation, index, raw, schema)
         except TDSEArchiveError as error:
             return error
         return None
@@ -1703,19 +1824,25 @@ class _ProviderBinding:
         z: float,
         purpose: TDSEPurpose,
     ) -> dict[str, object] | None:
-        """Flag a preset call whose peak input intensity exceeds the preset's bound.
+        """Flag a call whose peak input intensity exceeds its model's bound.
+
+        A preset's own bound, or the one an external atom declares.
 
         The peaks before and after the drive taper are both recorded, and the flag
         uses the larger, so the gate cannot conceal a field above the bound.
 
         - ``fields``: Full-lattice nodal fields in V/m.
         - ``z``: optical position in m.
-        - Returns: the call's domain record for a preset, None otherwise.
+        - Returns: the call's domain record, or None for a model without a bound.
         """
         model = self._hacc
-        if model is None or model.preset is None:
+        if self._atom is not None and self._atom.max_peak_intensity is not None:
+            bound, flag = self._atom.max_peak_intensity, "outside_declared_domain"
+        elif model is not None and model.preset is not None:
+            bound = float(model.preset["max_peak_intensity"])
+            flag = "outside_preset_domain"
+        else:
             return None
-        bound = float(model.preset["max_peak_intensity"])
         before = _peak_intensity(fields)
         after = _peak_intensity(np.concatenate(drives, axis=0))
         outside = max(before) > bound
@@ -1723,7 +1850,7 @@ class _ProviderBinding:
             "peak_intensity_w_per_m2": before,
             "driven_peak_intensity_w_per_m2": after,
             "max_peak_intensity_w_per_m2": bound,
-            "outside_preset_domain": outside,
+            flag: outside,
         }
         if outside:
             self._domain_flags.append({"z": z, "purpose": purpose, **record})
@@ -1746,6 +1873,16 @@ class _ProviderBinding:
 
     def _failed_native_record(self, raw: _Native, chunk: _Chunk) -> object:
         """Retain diagnostic facts even when the native result is malformed."""
+        if self._external is not None:
+            return {
+                "row_start": chunk.start,
+                "row_stop": chunk.stop,
+                "shapes": {
+                    name: list(value.shape)
+                    for name, value in _fields_of(raw).items()
+                    if isinstance(value, np.ndarray)
+                },
+            }
         try:
             return _failure_safe(
                 {
@@ -1763,6 +1900,9 @@ class _ProviderBinding:
 
     def _validate_diagnostics(self, raw: _Native, rows: int, samples: int) -> None:
         """Reject malformed diagnostics before reducing or labelling row arrays."""
+        if self._external is not None:
+            self._external.validate(raw, rows, samples)
+            return
         if self._hacc is not None and (
             not isinstance(raw.total_current, np.ndarray)
             or raw.total_current.shape != (rows, samples)
@@ -1805,6 +1945,8 @@ class _ProviderBinding:
           ``None`` with ``zero_reference`` for a zero-current row; the bound is a
           diagnostic and never compared with a threshold.
         """
+        if self._external is not None:
+            return self._external.summary(raw, chunk.start, chunk.stop)
         bound = self._bound(raw)
         record: dict[str, object] = {
             "row_start": chunk.start,
@@ -1954,16 +2096,26 @@ class _ProviderBinding:
     def _normalize(self, raw: _Native, chunk: _Chunk, identity: str) -> TDSEResult:
         """Validate native labels and copy one chunk into the host seam result."""
         descriptor = self._descriptor
-        if self._hacc is not None:
-            total, first, third = self._hacc_currents(raw, chunk.rows, self._samples)
-            dipole = None
-            orders: tuple[int, ...] = (1,) if third is None else (1, 3)
+        if self._external is not None:
+            total, first = raw.total_current, raw.first_order_current
+            third = dipole = None
+            orders: tuple[int, ...] = (1,)
+            # Its rows were validated whole: one that failed has raised already.
+            outcomes = [{"failure": None} for _ in range(chunk.rows)]
         else:
-            total, first, third, dipole, orders = self._sae_currents(raw, chunk)
-        if len(raw.outcomes) != chunk.rows or any(
-            not outcome.ok for outcome in raw.outcomes
-        ):
-            raise BackendError("TDSE provider reported a failed atomic row")
+            if self._hacc is not None:
+                total, first, third = self._hacc_currents(
+                    raw, chunk.rows, self._samples
+                )
+                dipole = None
+                orders = (1,) if third is None else (1, 3)
+            else:
+                total, first, third, dipole, orders = self._sae_currents(raw, chunk)
+            if len(raw.outcomes) != chunk.rows or any(
+                not outcome.ok for outcome in raw.outcomes
+            ):
+                raise BackendError("TDSE provider reported a failed atomic row")
+            outcomes = [_fields_of(outcome) for outcome in raw.outcomes]
         if total.shape != (chunk.rows, self._samples):
             raise BackendError("TDSE provider returned incorrect current extents")
         # An SAE window admits tdse_native only, so its third-order products are
@@ -1981,8 +2133,8 @@ class _ProviderBinding:
             monitors_json=_encoded(self._native_record(raw, chunk)),
             outcomes_json=_encoded(
                 [
-                    {"row": chunk.start + index, **_fields_of(value)}
-                    for index, value in enumerate(raw.outcomes)
+                    {"row": chunk.start + index, **outcome}
+                    for index, outcome in enumerate(outcomes)
                 ]
             ),
         )
@@ -2040,8 +2192,24 @@ class _ProviderBinding:
         - ``spacing``: positive protocol spacing in s.
         - Returns: ``j_tot`` and ``j_1`` in C m/s per atom on the protocol samples.
         """
+        total, first = self.diagnostic_rows((field,), spacing)[0]
+        return total[0], first[0]
+
+    def diagnostic_rows(
+        self, fields: Sequence[Float[np.ndarray, "_ n_samples"]], spacing: float
+    ) -> list[
+        tuple[Float[np.ndarray, "_ n_samples"], Float[np.ndarray, "_ n_samples"]]
+    ]:
+        """Evaluate several diagnostic calls on the run's open model.
+
+        Their charges are reserved together before the first call. A haCC model takes
+        one-row calls only.
+
+        - ``fields``: the field of each call in V/m, at the spacing `spacing` in s.
+        - Returns: ``j_tot`` and ``j_1`` of each call in C m/s per atom.
+        """
         self._ensure_open()
-        model = self._hacc
+        model = self._hacc if self._external is None else self._external
         if model is None:
             raise BackendError("the consistency diagnostic needs a haCC binding")
         self._ensure_worker()
@@ -2057,8 +2225,15 @@ class _ProviderBinding:
                 "configuration_identity": self._descriptor.identity,
                 "binding": self._binding_record(),
             },
+            polls=self._polls,
+            stop=self._stop,
         )
-        return _diagnostic(context, field, float(spacing))
+        return _diagnostic(context, fields, float(spacing))
+
+    @property
+    def digests(self) -> Mapping[str, object]:
+        """The digests observed of an external atom's code; empty for another model."""
+        return {} if self._external is None else self._external.digests
 
     def record_consistency(self, record: Mapping[str, object]) -> None:
         """Attach the run's consistency provenance to the binding's metadata."""
@@ -2088,6 +2263,14 @@ class _ProviderBinding:
         if self._hacc is not None:
             record["model"] = self._hacc.family
             record["hacc"] = self._hacc.record()
+            record["domain"] = {
+                "reasons": self._domain_reasons,
+                "flagged_calls": self._domain_flags,
+            }
+            record["consistency"] = self._consistency
+        if self._external is not None:
+            record["model"] = self._external.family
+            record["external"] = self._external.record()
             record["domain"] = {
                 "reasons": self._domain_reasons,
                 "flagged_calls": self._domain_flags,
@@ -2123,11 +2306,11 @@ class _ProviderBinding:
 
 @dataclass(frozen=True)
 class _DiagnosticContext:
-    """Collect what one charged haCC diagnostic call needs.
+    """Collect what the charged diagnostic calls of a consistency check need.
 
     Attributes
     ----------
-    model : _HaccView
+    model : _HaccView or ExternalView
         The open prepared model's record.
     budget : AtomicCallBudget
         Ledger the call is charged to, as ``diagnostic``.
@@ -2144,9 +2327,13 @@ class _DiagnosticContext:
     labels : mapping
         The run's identities for the archive record: configuration identity (None
         for a standalone check) and the build and execution records.
+    polls : bool
+        Whether a stop is polled between calls: a law's channel cannot.
+    stop : StopFlag or None
+        The flag polled then.
     """
 
-    model: _HaccView
+    model: _HaccView | ExternalView
     budget: AtomicCallBudget
     failures: list[object]
     worker: _Channel
@@ -2154,48 +2341,58 @@ class _DiagnosticContext:
     limit: int | None
     archive: TDSEArchiveWriter | None = None
     labels: Mapping[str, object] = dataclasses.field(default_factory=dict)
+    polls: bool = False
+    stop: StopFlag | None = None
 
 
 def _diagnostic(
     context: _DiagnosticContext,
-    field: Float[np.ndarray, "1 n_samples"],
+    fields: Sequence[Float[np.ndarray, "_ n_samples"]],
     spacing: float,
-) -> tuple[Float[np.ndarray, " n_samples"], Float[np.ndarray, " n_samples"]]:
-    """Run one charged one-row haCC diagnostic on a temporary plan in the worker.
+) -> list[tuple[Float[np.ndarray, "_ n_samples"], Float[np.ndarray, "_ n_samples"]]]:
+    """Run a consistency check's charged calls on temporary plans in the worker.
 
-    - ``field``: finite float64 field in V/m, shape ``(1, n_samples)``.
+    Every call is reserved before the first is made. A haCC model has one one-row
+    plan; an external atom one for each row count.
+
+    - ``fields``: finite float64 field of each call in V/m, on one lattice.
     - ``spacing``: protocol spacing in s.
-    - Returns: owning ``j_tot`` and ``j_1`` in C m/s.
+    - Returns: owning ``j_tot`` and ``j_1`` of each call in C m/s.
     """
     model, budget, worker = context.model, context.budget, context.worker
-    if (
-        not isinstance(field, np.ndarray)
-        or field.dtype != np.dtype(np.float64)
-        or field.ndim != 2
-        or field.shape[0] != 1
-        or field.shape[1] < 4
-        or not np.all(np.isfinite(field))
-    ):
-        raise BackendError("the consistency field must be finite float64 (1, samples)")
-    samples = int(field.shape[1])
+    external = isinstance(model, ExternalView)
+    for field in fields:
+        if (
+            not isinstance(field, np.ndarray)
+            or field.dtype != np.dtype(np.float64)
+            or field.ndim != 2
+            or (field.shape[0] != 1 and not external)
+            or field.shape[1] < 4
+            or not np.all(np.isfinite(field))
+        ):
+            raise BackendError(
+                "the consistency field must be finite float64 (1, samples)"
+            )
+    samples = int(fields[0].shape[1])
+    request: dict[str, object] = {"samples": samples, "spacing": spacing}
+    if external:
+        request["rows"] = sorted({int(field.shape[0]) for field in fields})
     try:
-        prepared = cast(
-            "Mapping[str, Any]",
-            worker.request("diagnostic_plan", {"samples": samples, "spacing": spacing}),
-        )
+        prepared = cast("Mapping[str, Any]", worker.request("diagnostic_plan", request))
     except RemoteError as error:
         raise _local_error(error, "TDSE diagnostic preparation failed") from error
     try:
-        model.update(prepared["hacc"])
+        if not isinstance(model, ExternalView):
+            model.update(prepared["hacc"])
         extra = cast("Mapping[str, int]", prepared["memory"])
         # The temporary plan overlaps the propagation plans: admit their sum.
         _admit_memory(
             {**context.memory, **extra, "diagnostic.host": 8 * 20 * samples},
             context.limit,
         )
-        budget.reserve(1, calls=1)
+        budget.reserve(len(fields), calls=1)
         try:
-            total, first = _diagnostic_call(context, field, spacing)
+            results = [_diagnostic_call(context, field, spacing) for field in fields]
         finally:
             budget.release_reservation()
     finally:
@@ -2203,32 +2400,41 @@ def _diagnostic(
         # the close at once as not running: nothing is left to close.
         with contextlib.suppress(RemoteError, WorkerError):
             worker.request("diagnostic_close", {})
-    return (
-        np.array(total[0], dtype=np.float64, copy=True),
-        np.array(first[0], dtype=np.float64, copy=True),
-    )
+    return [
+        (
+            np.array(total, dtype=np.float64, copy=True),
+            np.array(first, dtype=np.float64, copy=True),
+        )
+        for total, first in results
+    ]
 
 
 def _diagnostic_call(
     context: _DiagnosticContext,
-    field: Float[np.ndarray, "1 n_samples"],
+    field: Float[np.ndarray, "_ n_samples"],
     spacing: float,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Make, archive and validate the diagnostic's one charged atomic call."""
+    """Make, archive and validate one of the check's charged atomic calls."""
     model, budget = context.model, context.budget
-    samples = int(field.shape[1])
+    rows, samples = int(field.shape[0]), int(field.shape[1])
     drive = np.ascontiguousarray(field)
     evaluation = _diagnostic_archive_begin(context, drive, spacing)
+    _diagnostic_poll(context, evaluation)
     budget.begin_evaluation(purpose="diagnostic", calls=1)
     budget.charge(purpose="diagnostic")
     archived: TDSEArchiveError | None = None
     try:
         raw = _returned(context.worker.request("diagnostic_evaluate", {"drive": drive}))
-        archived = _diagnostic_archive_result(context, evaluation, raw)
-        binding_view = _DiagnosticView(model, spacing)
-        binding_view.validate(raw, samples)
-        total, first = binding_view.currents(raw, samples)
+        archived = _diagnostic_archive_result(context, evaluation, raw, (rows, samples))
+        if isinstance(model, ExternalView):
+            model.validate(raw, rows, samples)
+            total, first = raw.total_current, raw.first_order_current
+        else:
+            binding_view = _DiagnosticView(model, spacing)
+            binding_view.validate(raw, samples)
+            total, first = binding_view.currents(raw, samples)
     except (KeyboardInterrupt, RunTerminated, StopRequested) as stopping:
+        context.worker.kill()
         _diagnostic_archive_failure(
             context, evaluation, stopping, "interrupted", stopping
         )
@@ -2249,6 +2455,8 @@ def _diagnostic_call(
         )
         wrapped = BackendError(f"TDSE consistency diagnostic failed: {detail} [{kind}]")
         _attach_remote(wrapped, error)
+        if context.polls and stop_pending(context.stop):
+            wrapped.add_note("a stop of the run was pending when this failed")
         if archived is not None:
             wrapped.add_note(
                 f"the TDSE archive could not store this result: {archived}"
@@ -2257,14 +2465,29 @@ def _diagnostic_call(
         raise wrapped from error
     if archived is not None:
         raise archived
+    _diagnostic_poll(context, evaluation)
     if context.archive is not None and evaluation is not None:
         context.archive.finish_evaluation(evaluation, "returned")
     return total, first
 
 
+def _diagnostic_poll(context: _DiagnosticContext, evaluation: int | None) -> None:
+    """Take a stop before or after one of a law's diagnostic calls."""
+    if not context.polls:
+        return
+    try:
+        poll_between_calls(context.stop)
+    except (KeyboardInterrupt, RunTerminated, StopRequested) as stopping:
+        context.worker.kill()
+        _diagnostic_archive_failure(
+            context, evaluation, stopping, "interrupted", stopping
+        )
+        raise
+
+
 def _diagnostic_archive_begin(
     context: _DiagnosticContext,
-    field: Float[np.ndarray, "1 n_samples"],
+    field: Float[np.ndarray, "_ n_samples"],
     spacing: float,
 ) -> int | None:
     """Write a consistency diagnostic's labels and input before its provider call.
@@ -2307,14 +2530,17 @@ def _diagnostic_archive_begin(
             **labels,
         },
         prewindow=field,
-        drives=[(0, 1, field)],
+        drives=[(0, int(field.shape[0]), field)],
         gate=None,
         binding=cast("Mapping[str, object]", binding),
     )
 
 
 def _diagnostic_archive_result(
-    context: _DiagnosticContext, evaluation: int | None, raw: _Native
+    context: _DiagnosticContext,
+    evaluation: int | None,
+    raw: _Native,
+    shape: tuple[int, int],
 ) -> TDSEArchiveError | None:
     """Store a consistency diagnostic's returned record before its validation.
 
@@ -2324,12 +2550,13 @@ def _diagnostic_archive_result(
     if archive is None or evaluation is None:
         return None
     model = context.model
-    outputs = model.outputs
-    assert outputs is not None
+    if isinstance(model, ExternalView):
+        raw, schema = model.archived(raw, shape)
+    else:
+        assert model.outputs is not None
+        schema = record_serializer(model.family, model.outputs)
     try:
-        archive.write_result(
-            evaluation, 0, raw, record_serializer(model.family, outputs)
-        )
+        archive.write_result(evaluation, 0, raw, schema)
     except TDSEArchiveError as error:
         return error
     return None
@@ -2414,36 +2641,49 @@ class _DiagnosticView:
 
 
 class DiagnosticSession:
-    """Prepare a haCC or TDCIS model alone for a standalone consistency check.
+    """Prepare a whole-atom model alone for a standalone consistency check.
 
     Used by :func:`solprop.driver.tdse_consistency.check_consistency`, which needs
-    one diagnostic row and no propagation plans. Close it when done.
+    diagnostic rows and no propagation plans. Close it when done.
 
     Parameters
     ----------
-    basis : HaccBasis or TDCISBasis
-        Validated preset or custom record.
+    basis : HaccBasis, TDCISBasis or ExternalAtom
+        Validated preset or custom record, or a user's own atom.
     execution : TDSEExecution
         Device, memory limit and the explicit call budget of the check.
     archive : TDSEArchiveWriter or None, optional
         Archive session receiving the diagnostic call, labelled ``diagnostic``.
     stop : solprop.log.StopFlag or None, optional
-        A flag polled while the provider's worker is awaited.
+        A flag polled while the provider's worker is awaited, or between a law's calls.
+    law : callable or None, optional
+        The callable of an external atom declared with ``form="law"``.
+    max_atomic_step : float, optional
+        Step ceiling in s an external atom's plans are given.
     """
 
     def __init__(
         self,
-        basis: HaccBasis | TDCISBasis,
+        basis: HaccBasis | TDCISBasis | ExternalAtom,
         execution: TDSEExecution,
         *,
         archive: TDSEArchiveWriter | None = None,
         stop: StopFlag | None = None,
+        law: Law | None = None,
+        max_atomic_step: float = 0.0,
     ) -> None:
+        external = isinstance(basis, ExternalAtom)
+        if external:
+            check_execution(execution)
+        self._stop = stop
+        self._polls = external and basis.form == "law"
         self._execution = execution
         self._archive = archive
         self._budget = AtomicCallBudget(execution.max_atomic_calls, 1)
         self._failures: list[object] = []
-        self._worker = _open_provider(stop=stop)
+        self._worker = _open_provider(
+            stop=stop, **({"atom": basis, "law": law} if external else {})
+        )
         try:
             self.build = _build_record(self._worker.identity, execution)
             reply = cast(
@@ -2451,6 +2691,13 @@ class DiagnosticSession:
                 self._worker.request(
                     "prepare",
                     {
+                        "atom": request_record(basis),
+                        "rows": [],
+                        "max_atomic_step": max_atomic_step,
+                        "defer_plans": True,
+                    }
+                    if isinstance(basis, ExternalAtom)
+                    else {
                         "model": "hacc" if isinstance(basis, HaccBasis) else "tdcis",
                         "basis": asdict(basis),
                         "rows": [],
@@ -2466,7 +2713,15 @@ class DiagnosticSession:
                     },
                 ),
             )
-            self._model = _HaccView.from_reply(basis, reply["hacc"])
+            self._model: _HaccView | ExternalView
+            if isinstance(basis, ExternalAtom):
+                self._model = ExternalView(
+                    basis,
+                    reply["external"],
+                    observables=archive is not None and archive.outputs == "full",
+                )
+            else:
+                self._model = _HaccView.from_reply(basis, reply["hacc"])
             self._memory = dict(cast("Mapping[str, int]", reply["memory"]))
             if archive is not None:
                 self._memory.update(archive.memory_ledger(rows=1, samples=1))
@@ -2500,6 +2755,28 @@ class DiagnosticSession:
         tuple of numpy.ndarray
             ``j_tot`` and ``j_1`` in C m/s per atom.
         """
+        total, first = self.diagnostic_rows((field,), spacing)[0]
+        return total[0], first[0]
+
+    def diagnostic_rows(
+        self, fields: Sequence[Float[np.ndarray, "_ n_samples"]], spacing: float
+    ) -> list[
+        tuple[Float[np.ndarray, "_ n_samples"], Float[np.ndarray, "_ n_samples"]]
+    ]:
+        """Evaluate several charged diagnostic calls, reserved together.
+
+        Parameters
+        ----------
+        fields : sequence of numpy.ndarray
+            Finite float64 field of each call in V/m; one row for a haCC model.
+        spacing : float
+            Protocol spacing in s.
+
+        Returns
+        -------
+        list of tuple of numpy.ndarray
+            ``j_tot`` and ``j_1`` of each call in C m/s per atom.
+        """
         context = _DiagnosticContext(
             self._model,
             self._budget,
@@ -2513,11 +2790,23 @@ class DiagnosticSession:
                 "binding": {
                     "build": self.build,
                     "execution": asdict(self._execution),
-                    "hacc": self._model.record(),
+                    self._family: self._model.record(),
                 },
             },
+            polls=self._polls,
+            stop=self._stop,
         )
-        return _diagnostic(context, field, float(spacing))
+        return _diagnostic(context, fields, float(spacing))
+
+    @property
+    def digests(self) -> Mapping[str, object]:  # numpydoc ignore=RT01
+        """The digests observed of an external atom's code; empty for another model."""
+        return self._model.digests if isinstance(self._model, ExternalView) else {}
+
+    @property
+    def _family(self) -> str:
+        """The key a session's model is recorded under."""
+        return "external" if isinstance(self._model, ExternalView) else "hacc"
 
     def metadata(self) -> Mapping[str, object]:
         """Return the session's model, build, ledger and failure records.
@@ -2531,7 +2820,7 @@ class DiagnosticSession:
             "dict[str, object]",
             _failure_safe(
                 {
-                    "hacc": self._model.record(),
+                    self._family: self._model.record(),
                     "build": self.build,
                     "ledger": asdict(self.ledger),
                     "failures": self._failures,

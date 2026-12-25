@@ -34,7 +34,7 @@ import os
 import time
 import uuid
 import warnings
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Literal, Protocol, cast, runtime_checkable
@@ -47,12 +47,15 @@ import solprop.driver.tdse as tdse_runtime
 from solprop._durable import write_atomic
 from solprop._identity import canonical_digest
 from solprop.constants import EPS0, C
+from solprop.driver._external_atom import check_law
+from solprop.driver.atomic_provider import Law
 from solprop.exceptions import (
     BackendError,
     TDSEConsistencyError,
     TDSEConsistencyWarning,
 )
 from solprop.nonlinear.tdse import (
+    ExternalAtom,
     HaccBasis,
     TDCISBasis,
     TDSEConsistency,
@@ -68,6 +71,7 @@ __all__ = [
     "ConsistencyResult",
     "CubicEvidence",
     "DiagnosticSource",
+    "ExternalSource",
     "GateBinding",
     "LinearReduction",
     "apply_outcome",
@@ -76,6 +80,7 @@ __all__ = [
     "cubic_evidence",
     "describe",
     "evaluate_consistency",
+    "evaluate_external",
     "gate_run",
     "protocol_field",
     "reduce_linear",
@@ -100,6 +105,13 @@ _INTENSITY = 1e15
 # optmat's declared support. Below 1e-3 the division amplifies the response's
 # rounding and the extraction no longer measures the model.
 _BAND_FLOOR = 1e-3
+# An external atom's two currents (SEP 64 section 4.4). A first order is linear by
+# definition; the helium cubic at the protocol's intensity would show at about 1e-5.
+_HOMOGENEITY_LIMIT = 1e-8
+# A row alone against the same row beside another: rounding of a NumPy law, no physics.
+_ROW_LIMIT = 1e-10
+# optmat's species of each target gas.
+_GASES = {"helium": "He", "argon": "Ar"}
 # Endpoint leakage: the field and j_1 over the first and last 2% of the window must
 # stay below 1e-6 of their peaks, or the finite record is not a transient.
 _EDGE_FRACTION = 0.02
@@ -506,6 +518,11 @@ class ConsistencyResult:
         inside a run, whose ledger holds them.
     cubic_evidence : Mapping or None
         For a preset, the reference to its L3 kappa_3 evidence; never gated.
+    currents : Mapping or None
+        For an external atom, what the check measured of its two currents beside
+        kappa_1 (SEP 64 section 4.4), with the bounds: ``homogeneity`` of the first
+        order and ``row_independence``, which refuse above theirs (``refused`` names
+        them), and ``remainder_ratio``, recorded only, with its ``remainder`` state.
     """
 
     outcome: Outcome
@@ -521,6 +538,7 @@ class ConsistencyResult:
     enforce: bool
     ledger: AtomicCallLedger | None = None
     cubic_evidence: Mapping[str, object] | None = field(default=None)
+    currents: Mapping[str, object] | None = field(default=None)
 
     def to_record(self) -> dict[str, object]:
         """Return the JSON-compatible record stored under ``tdse.consistency``.
@@ -535,6 +553,9 @@ class ConsistencyResult:
         record["cubic_evidence"] = (
             None if self.cubic_evidence is None else dict(self.cubic_evidence)
         )
+        if self.currents is None:
+            # Another model's record has no such part.
+            del record["currents"]
         # Plain JSON containers (lists, not tuples): the form a file reads back.
         return json.loads(json.dumps(record, allow_nan=False))
 
@@ -597,6 +618,37 @@ class GateBinding(DiagnosticSource, Protocol):
 
     def build_plans(self) -> None:
         """Build the deferred propagation plans after the check."""
+        ...
+
+
+@runtime_checkable
+class ExternalSource(Protocol):
+    """Run the charged diagnostic calls of a prepared external atom."""
+
+    @property
+    def digests(self) -> Mapping[str, object]:  # numpydoc ignore=RT01
+        """The digests observed of the atom's code and data."""
+        ...
+
+    def diagnostic_rows(
+        self, fields: Sequence[Float[np.ndarray, "_ n_samples"]], spacing: float
+    ) -> list[
+        tuple[Float[np.ndarray, "_ n_samples"], Float[np.ndarray, "_ n_samples"]]
+    ]:
+        """Return ``j_tot`` and ``j_1`` of several calls, reserved together.
+
+        Parameters
+        ----------
+        fields : sequence of numpy.ndarray
+            Field of each call in V/m, shape ``(rows, n_samples)``.
+        spacing : float
+            Spacing in s.
+
+        Returns
+        -------
+        list of tuple of numpy.ndarray
+            Currents of each call in C m/s.
+        """
         ...
 
 
@@ -726,6 +778,193 @@ def evaluate_consistency(
     )
 
 
+def _relative(difference: np.ndarray, reference: np.ndarray) -> float:
+    """Return ``||difference|| / ||reference||``, 0 for 0/0 and infinite for x/0."""
+    change, norm = float(np.linalg.norm(difference)), float(np.linalg.norm(reference))
+    if norm == 0:
+        return 0.0 if change == 0 else math.inf
+    return change / norm
+
+
+def _currents_record(
+    full: tuple[np.ndarray, np.ndarray],
+    pair: tuple[np.ndarray, np.ndarray],
+    half: tuple[np.ndarray, np.ndarray],
+) -> dict[str, object]:
+    """Measure what two currents must satisfy whatever the model (C2 to C4).
+
+    - ``full``, ``half``: ``j_tot`` and ``j_1`` of the protocol field and of half of it,
+      each alone; ``pair``: of both in one call, the half first.
+    - Returns: the figures, their bounds and the names of those refused. An infinite
+      figure is recorded as None.
+    """
+    total, first = full
+    homogeneity = _relative(half[1] - 0.5 * first, first)
+    independence = max(
+        _relative(together[row] - alone[0], alone)
+        for row, one in ((0, half), (1, full))
+        for together, alone in zip(pair, one, strict=True)
+    )
+    remainder = float(np.linalg.norm(total - first))
+    # The subtraction's rounding: a remainder below it is no remainder.
+    floor = (
+        _ROUNDING_FACTOR
+        * float(np.finfo(float).eps)
+        * float(np.linalg.norm(total) + np.linalg.norm(first))
+    )
+    resolved = remainder > floor
+    return {
+        "homogeneity": homogeneity if math.isfinite(homogeneity) else None,
+        "homogeneity_limit": _HOMOGENEITY_LIMIT,
+        "row_independence": independence if math.isfinite(independence) else None,
+        "row_independence_limit": _ROW_LIMIT,
+        "remainder_ratio": float(np.linalg.norm(half[0] - half[1])) / remainder
+        if resolved
+        else None,
+        "remainder": "recorded" if resolved else "inconclusive",
+        "refused": [
+            name
+            for name, value, limit in (
+                ("homogeneity", homogeneity, _HOMOGENEITY_LIMIT),
+                ("row_independence", independence, _ROW_LIMIT),
+            )
+            if not value <= limit
+        ],
+    }
+
+
+def evaluate_external(
+    source: ExternalSource | None,
+    response: TDSEGasResponse,
+    *,
+    reference_wavelength: float,
+    computed_on: Mapping[str, object],
+    refresh: bool = False,
+) -> ConsistencyResult:
+    """Check an external atom's two currents, from the cache or by three calls.
+
+    The calls are the protocol field alone, half of it and the whole of it together,
+    and half of it alone (SEP 64 section 4.4). They give kappa_1 against the gas of
+    the declared target, as for a haCC model, and whether the first order is linear
+    and each row independent of the others in its call. A factory's result is cached
+    under everything that affects it, its module's and data's digests included; a
+    law's never is, nor a factory's whose module file could not be read.
+
+    Parameters
+    ----------
+    source : object or None
+        Prepared binding or session; None only when the check is skipped.
+    response : TDSEGasResponse
+        The declared response, carrying the target, the atom and the policy.
+    reference_wavelength : float
+        Carrier of the protocol pulse in m.
+    computed_on : mapping
+        Build and threads; recorded, not keyed.
+    refresh : bool, optional
+        Recompute and overwrite the cache entry.
+
+    Returns
+    -------
+    ConsistencyResult
+        The decision with its provenance. Nothing is raised or warned here.
+    """
+    atom, policy = cast("ExternalAtom", response.basis), response.consistency
+
+    def result(
+        outcome: Outcome,
+        reduction: LinearReduction | None = None,
+        *,
+        key: str | None = None,
+        from_cache: bool = False,
+        computed: Mapping[str, object] | None = None,
+        currents: Mapping[str, object] | None = None,
+    ) -> ConsistencyResult:
+        """Return a decision about this atom.
+
+        - ``key``: the cache entry's key, None for a law.
+        """
+        return ConsistencyResult(
+            outcome,
+            atom.label,
+            None,
+            reduction,
+            PROTOCOL_VERSION,
+            key,
+            from_cache,
+            computed,
+            policy.warn,
+            policy.refuse,
+            policy.enforce,
+            currents=currents,
+        )
+
+    if not policy.enforce:
+        return result("skipped")
+    if source is None:
+        raise BackendError("an enforced consistency check needs an atomic model")
+    reference, support, material = _reference(_GASES[response.target])
+    digests = dict(source.digests)
+    cacheable = atom.form == "factory" and digests.get("module_sha256") is not None
+    inputs = {
+        "basis_identity": atom.identity,
+        "target": response.target,
+        "material": material,
+        "reference_wavelength": float(reference_wavelength),
+        "max_atomic_step": response.max_atomic_step,
+        "protocol_version": PROTOCOL_VERSION,
+        "observed": digests,
+    }
+    key = _key(inputs) if cacheable else None
+    path = None if key is None else cache_directory() / f"{key}.json"
+    cached = None if refresh or path is None else _read_cache(path, inputs)
+    if cached is not None:
+        reduction, computed = cached
+        currents = computed.get("currents")
+        if isinstance(currents, dict) and currents.get("refused") == []:
+            return result(
+                _decide(_deviation(reduction.deviation), policy),
+                reduction,
+                key=key,
+                from_cache=True,
+                computed={
+                    name: value
+                    for name, value in computed.items()
+                    if name != "currents"
+                },
+                currents=cast("dict[str, object]", currents),
+            )
+    spacing, drive = protocol_field(reference_wavelength)
+    wall, cpu = time.perf_counter(), time.process_time()
+    full, pair, half = source.diagnostic_rows(
+        (drive[None, :], np.stack([0.5 * drive, drive]), 0.5 * drive[None, :]), spacing
+    )
+    computed = {
+        **computed_on,
+        "wall_seconds": time.perf_counter() - wall,
+        "cpu_seconds": time.process_time() - cpu,
+        "created_unix": time.time(),
+        "solprop_version": solprop.__version__,
+    }
+    reduction = reduce_linear(spacing, drive, full[1][0], reference, support)
+    currents = _currents_record(full, pair, half)
+    if not reduction.valid:
+        outcome: Outcome = "invalid"
+    elif currents["refused"]:
+        outcome = "refused"
+    else:
+        outcome = _decide(_deviation(reduction.deviation), policy)
+        if path is not None:
+            _write_cache(
+                path,
+                {
+                    "inputs": inputs,
+                    "reduction": asdict(reduction),
+                    "computed": {**computed, "currents": currents},
+                },
+            )
+    return result(outcome, reduction, key=key, computed=computed, currents=currents)
+
+
 def _deviation(value: float | None) -> float:
     """Return a value known to be a float."""
     if value is None:
@@ -756,10 +995,31 @@ def describe(result: ConsistencyResult) -> str:
         reason = "skipped" if reduction is None else reduction.reason
         return f"{result.model}: the kappa_1 extraction is invalid ({reason})"
     real, imag = reduction.worst_kappa
+    refused = _currents_refusal(result)
     return (
         f"{result.model}: |kappa_1 - 1| = {reduction.deviation:.4g} at "
         f"{reduction.worst_wavelength * 1e9:.1f} nm (kappa_1 = {real:.6g}"
         f"{imag:+.3g}j) against warn={result.warn:g}, refuse={result.refuse:g}"
+        f"{refused}"
+    )
+
+
+def _currents_refusal(result: ConsistencyResult) -> str:
+    """Return what an external atom's currents were refused for, as message text."""
+    currents = result.currents
+    if currents is None:
+        return ""
+    texts = {
+        "homogeneity": "its first order is not linear in the field: "
+        "||j_1(E/2) - j_1(E)/2|| / ||j_1(E)||",
+        "row_independence": "a row's result depends on the other rows of its call: the "
+        "largest relative change",
+    }
+    return "".join(
+        f"; {texts[name]} = "
+        + ("infinite" if currents[name] is None else f"{currents[name]:.3g}")
+        + f", above {currents[f'{name}_limit']:g}"
+        for name in cast("list[str]", currents["refused"])
     )
 
 
@@ -786,9 +1046,13 @@ def apply_outcome(result: ConsistencyResult) -> None:
     elif result.outcome == "warned":
         warnings.warn(describe(result), TDSEConsistencyWarning, stacklevel=3)
     elif result.outcome in ("refused", "invalid"):
+        fixed = result.currents is not None and bool(result.currents["refused"])
         hint = (
-            "; widen TDSEConsistency(refuse=...) to admit it, or skip the check with "
-            "TDSEConsistency(enforce=False)"
+            "; these bounds are fixed, and TDSEConsistency(enforce=False) skips the "
+            "check"
+            if fixed and result.outcome == "refused"
+            else "; widen TDSEConsistency(refuse=...) to admit it, or skip the check "
+            "with TDSEConsistency(enforce=False)"
             if result.outcome == "refused"
             else "; an invalid extraction is refused whatever the bounds, and "
             "TDSEConsistency(enforce=False) skips the check"
@@ -808,14 +1072,14 @@ def gate_run(
     provider_revision: str,
     computed_on: Mapping[str, object],
 ) -> ConsistencyResult:
-    """Run the gate before a haCC run's first propagation call.
+    """Run the gate before a whole-atom run's first propagation call.
 
     Parameters
     ----------
     binding : object
         The run's open binding; a computed check is charged to its ledger.
     response : TDSEGasResponse
-        The declared haCC response, carrying the policy.
+        The declared haCC, TDCIS or external response, carrying the policy.
     reference_wavelength : float
         The run's reference wavelength in m.
     provider_revision : str
@@ -830,9 +1094,18 @@ def gate_run(
         The caller records it and then calls :func:`apply_outcome`.
     """
     basis = response.basis
+    if isinstance(basis, ExternalAtom):
+        if not isinstance(binding, ExternalSource):
+            raise BackendError("an external atom's check needs its binding's rows")
+        return evaluate_external(
+            binding,
+            response,
+            reference_wavelength=reference_wavelength,
+            computed_on=computed_on,
+        )
     if not isinstance(basis, HaccBasis | TDCISBasis):
         raise BackendError(
-            "the consistency gate applies to haCC and TDCIS responses only"
+            "the consistency gate applies to haCC, TDCIS and external responses only"
         )
     return evaluate_consistency(
         binding,
@@ -851,8 +1124,9 @@ def check_consistency(
     reference_wavelength: float,
     refresh: bool = False,
     tdse_archive: TDSEArchive | None = None,
+    law: Law | None = None,
 ) -> ConsistencyResult:
-    """Run the haCC weak-field linear check on its own, without a propagation.
+    """Run the weak-field linear check on its own, without a propagation.
 
     The same protocol and cache as a run's gate (SEP 20 sections 4.9 and 6.5): a
     cache hit makes no atomic call; a miss prepares the model alone, makes one
@@ -861,10 +1135,14 @@ def check_consistency(
     With `tdse_archive`, the call is archived with the ``diagnostic`` role in a new
     archive of its own (SEP 20 section 5.8); a cache hit writes no evaluation.
 
+    An external atom (SEP 64) takes three calls, which also check that its first order
+    is linear and its rows independent.
+
     Parameters
     ----------
     response : TDSEGasResponse
-        A haCC response; its ``consistency`` policy supplies the bounds.
+        A haCC, TDCIS or external response; its ``consistency`` policy supplies the
+        bounds.
     execution : TDSEExecution
         Device, memory limit and explicit call budget of the check.
     reference_wavelength : float
@@ -874,6 +1152,8 @@ def check_consistency(
     tdse_archive : solprop.output.TDSEArchive or None, optional
         Archive the provider call in this new HDF5 file; an existing file is
         refused, never overwritten.
+    law : callable or None, optional
+        The callable of an external atom declared with ``form="law"``.
 
     Returns
     -------
@@ -883,13 +1163,19 @@ def check_consistency(
     Raises
     ------
     BackendError
-        If the response is not haCC, or the provider is missing, stale or fails.
+        If the response is SAE, or the provider is missing, stale or fails.
+    DriverError
+        If `law` is missing for an external atom that declares one, or given for
+        another response.
     TDSEArchiveError
         If the archive's path exists, or a write to it fails.
     """
     basis = response.basis
-    if not isinstance(basis, HaccBasis | TDCISBasis):
-        raise BackendError("check_consistency applies to haCC and TDCIS responses only")
+    if not isinstance(basis, HaccBasis | TDCISBasis | ExternalAtom):
+        raise BackendError(
+            "check_consistency applies to haCC, TDCIS and external responses only"
+        )
+    check_law((response,), law)
     if tdse_archive is not None and not isinstance(tdse_archive, TDSEArchive):
         raise BackendError("tdse_archive must be a TDSEArchive or None")
     session = None
@@ -897,26 +1183,42 @@ def check_consistency(
     try:
         if response.consistency.enforce:
             archive = _open_check_archive(tdse_archive, basis, execution)
-            session = tdse_runtime.DiagnosticSession(basis, execution, archive=archive)
+            session = tdse_runtime.DiagnosticSession(
+                basis,
+                execution,
+                archive=archive,
+                law=law,
+                max_atomic_step=response.max_atomic_step,
+            )
         build = {} if session is None else session.build
         native = build.get("native", {})
-        result = evaluate_consistency(
-            session,
-            basis,
-            response.consistency,
-            reference_wavelength=reference_wavelength,
-            provider_revision=tdse_runtime.provider_revision(build),
-            computed_on={
-                "execution_space": native.get("execution_space")
-                if isinstance(native, dict)
-                else None,
-                "build": build,
-                "threads": native.get("requested_threads")
-                if isinstance(native, dict)
-                else None,
-            },
-            refresh=refresh,
-        )
+        computed_on = {
+            "execution_space": native.get("execution_space")
+            if isinstance(native, dict)
+            else None,
+            "build": build,
+            "threads": native.get("requested_threads")
+            if isinstance(native, dict)
+            else None,
+        }
+        if isinstance(basis, ExternalAtom):
+            result = evaluate_external(
+                session,
+                response,
+                reference_wavelength=reference_wavelength,
+                computed_on=computed_on,
+                refresh=refresh,
+            )
+        else:
+            result = evaluate_consistency(
+                session,
+                basis,
+                response.consistency,
+                reference_wavelength=reference_wavelength,
+                provider_revision=tdse_runtime.provider_revision(build),
+                computed_on=computed_on,
+                refresh=refresh,
+            )
         ledger = None if session is None else session.ledger
     finally:
         try:
@@ -932,7 +1234,7 @@ def check_consistency(
 
 def _open_check_archive(
     archive: TDSEArchive | None,
-    basis: HaccBasis | TDCISBasis,
+    basis: HaccBasis | TDCISBasis | ExternalAtom,
     execution: TDSEExecution,
 ) -> TDSEArchiveWriter | None:
     """Open a new archive for a standalone check, before any atomic work.

@@ -274,6 +274,7 @@ _SETTINGS_OMITTED: Final = (
     "components",
     "adiabatic_accuracy",
     "tdse_execution",
+    "tdse_law",
     "_default_integrator",
     "_route",
     "_default_controller",
@@ -284,8 +285,8 @@ _SETTINGS_OMITTED: Final = (
 The execution settings are ``[execution]``'s. The rest are not the free-space routes'
 to give: the start-up rule follows ``dz_init``, the
 density, prefactor index, transverse quadrature and components are set by a route's
-builder, an adiabatic budget and a TDSE's resources have no registered type, and the
-underscored fields are private.
+builder, an adiabatic budget, a TDSE's resources and a law have no registered type, and
+the underscored fields are private.
 """
 
 _FILL_UNITS: Final[Mapping[str, UnitSpec]] = {
