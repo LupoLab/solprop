@@ -43,6 +43,7 @@ from tests.hacc_cases import (
 
 import source_channel
 from bounds import EPS
+from solprop._identity import canonical_digest
 from solprop.backends import tdse_source
 from solprop.constants import EPS0, C
 from solprop.driver import Simulation, _pyroraptor
@@ -460,15 +461,20 @@ def _one_mode() -> Any:
 
 
 def test_one_mode_keeps_its_identities_and_numbers(fake, ndarrays_regression):
-    """The two strings and the stored field were written by the code before several
+    """The two strings and the stored field are those of the code before several
     modes were admitted."""
     output = _run(_one_mode())
     descriptor = tdse_descriptor(_one_mode().translate().route)
     assert descriptor is not None
     assert descriptor.identity == _IDENTITY
     if sys.platform == "linux" and platform.machine() == "x86_64":
-        # The hash covers computed tables, whose last bits are the platform's own.
-        assert output.metadata.configuration_hash() == _CONFIGURATION
+        # What the configuration hash covers, without the radial rule's computed
+        # weights: their last bits are the processor's own, even on one platform.
+        record: Any = output.metadata.hashed()
+        rule = {k: v for k, v in record["quadrature"].items() if k != "weights"}
+        assert len(rule) == len(record["quadrature"]) - 1
+        record |= {"quadrature": rule}
+        assert canonical_digest(record) == _CONFIGURATION
     field = _planes(output)[1][-1, 0]
     scale = float(np.max(np.abs(field)))
     evaluations = plain(output.outcome.execution)["tdse_projection_extrema"][
@@ -481,7 +487,7 @@ def test_one_mode_keeps_its_identities_and_numbers(fake, ndarrays_regression):
 
 
 _IDENTITY = "9c7e7912230e3b7a2890fce08722a0cc83e3fe53baf81aea9e0c62efb0c40b61"
-_CONFIGURATION = "68376a3a8ec8a53739e7e53069c153312d3948127f8a57eea3f7963f92954a2e"
+_CONFIGURATION = "807dfe8f728fb2d03eccaa211757b30f8df9a254264cf6c1df99dacebaff937f"
 
 
 # --- T6: the one-mode machinery at two modes ------------------------------------------
