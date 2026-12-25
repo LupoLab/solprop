@@ -13,6 +13,7 @@ import hashlib
 import json
 import math
 import warnings
+from typing import Any
 
 import numpy as np
 import pytest
@@ -58,7 +59,7 @@ def cache(monkeypatch, tmp_path):
     return tmp_path / "cache" / "tdse-consistency"
 
 
-def _simulation(atom, *, window="auto", limit=1000, trust=False, **changes):
+def _simulation(atom, *, window: Any = "auto", limit=1000, trust=False, **changes):
     response = external_response(
         atom,
         atomic_window=window,
@@ -77,7 +78,7 @@ def _simulation(atom, *, window="auto", limit=1000, trust=False, **changes):
     )
 
 
-def _run(simulation, output=None, **kwargs):
+def _run(simulation, output=None, **kwargs) -> Any:
     with warnings.catch_warnings():
         for quiet in (TDSECostWarning, TDSEDomainWarning, TDSEUnqualifiedModelWarning):
             warnings.simplefilter("ignore", quiet)
@@ -311,7 +312,7 @@ def test_a_law_s_scan_runs_on_the_local_executor_only(tmp_path, caplog):
 # --- V11: the gate --------------------------------------------------------------------
 
 
-def _check(law, atom=None, **changes):
+def _check(law, atom=None, **changes) -> Any:
     execution = changes.pop("execution", TDSEExecution())
     refresh = changes.pop("refresh", False)
     atom = law_atom() if atom is None else atom
@@ -440,7 +441,7 @@ def test_a_bad_first_order_or_a_batched_law_is_refused(law, refused, words):
 
 def test_an_infinite_figure_is_recorded_as_none_and_named():
     one, zero = np.ones(4), np.zeros(4)
-    record = consistency._currents_record(
+    record: Any = consistency._currents_record(
         (one, zero), (np.stack([one, one]), np.stack([one, zero])), (one, one)
     )
     assert record["homogeneity"] is None and "homogeneity" in record["refused"]

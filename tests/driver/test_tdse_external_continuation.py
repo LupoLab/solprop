@@ -41,7 +41,7 @@ from solprop.output.tdse_archive import open_tdse_archive
 RADIUS = 2.0e-9
 
 
-def _through(case, fields, law=None):
+def _through(case, fields, law=None) -> tuple[Any, Any]:
     """Return the binding's result for `fields` and its metadata."""
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", SolpropWarning)
@@ -186,6 +186,7 @@ def test_the_archive_stores_no_bound_for_a_continued_external_atom(tmp_path):
     binding.close()
     archive.close()
     with open_tdse_archive(tmp_path / "raw.h5") as reader:
+        evaluation: Any
         (evaluation,) = reader.evaluations()
         assert "escaped_norm" in reader.raw(evaluation, 0)
         assert evaluation.continuation is not None

@@ -15,6 +15,7 @@ import os
 import signal
 import sys
 import warnings
+from typing import Any
 
 import numpy as np
 import pytest
@@ -80,7 +81,7 @@ def _fields(rows, scale=1e6):
     return scale * (((row + sample) % 7) - 3) / 4
 
 
-def _bind(descriptor, n_nodes=3, execution=None, **options):
+def _bind(descriptor, n_nodes=3, execution=None, **options) -> Any:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", TDSEUnqualifiedModelWarning)
         return tdse.prepare_binding(
@@ -89,6 +90,11 @@ def _bind(descriptor, n_nodes=3, execution=None, **options):
             n_nodes,
             **options,
         )
+
+
+def _reading(path) -> Any:
+    """Open an archive; its records are read untyped."""
+    return open_tdse_archive(path)
 
 
 def _evaluate(binding, fields):
@@ -126,7 +132,7 @@ def _source_case(window):
     """Return an assembled problem whose atom is an external law."""
     case = edge_source_cases.make_case(window=window)
     descriptor = _descriptor(law_atom(), case.grid, atomic_window=window)
-    route = case.problem.route
+    route: Any = case.problem.route
     problem = dataclasses.replace(
         case.problem,
         route=dataclasses.replace(
@@ -398,7 +404,8 @@ def test_a_law_is_required_exactly_when_it_is_declared():
     provider = object.__new__(LawProvider)
     with pytest.raises(TypeError, match="needs a callable"):
         # Past the session's annotation checker, as an unchecked caller arrives.
-        LawProvider.__init__.__wrapped__(provider, "law", identity="x")
+        unchecked: Any = LawProvider.__init__
+        unchecked.__wrapped__(provider, "law", identity="x")
 
 
 # --- V5: failures ---------------------------------------------------------------------
@@ -428,7 +435,7 @@ def test_a_failed_call_is_classified_charged_and_recorded(
     assert len(served) == 2 and binding.ledger.attempted == 2
     binding.close()
     archive.close()
-    with open_tdse_archive(tmp_path / "raw.h5") as reader:
+    with _reading(tmp_path / "raw.h5") as reader:
         stored = [(one.outcome, one.error) for one in reader.evaluations()]
         assert [outcome for outcome, _ in stored] == ["raised", "raised"]
         assert [error["classification"] for _, error in stored] == [kind, kind]
@@ -549,7 +556,7 @@ def test_the_archive_keeps_the_currents_and_the_observables(tmp_path, outputs):
     binding.close()
     archive.close()
     first, last = _span(binding)
-    with open_tdse_archive(tmp_path / "raw.h5") as reader:
+    with _reading(tmp_path / "raw.h5") as reader:
         (evaluation,) = reader.evaluations()
         assert evaluation.outcome == "returned" and evaluation.complete
         raw = reader.raw(evaluation, 0)
@@ -584,7 +591,7 @@ def test_the_escaped_norm_and_its_radius_are_archived(tmp_path):
     _evaluate(binding, _fields(3))
     binding.close()
     archive.close()
-    with open_tdse_archive(tmp_path / "raw.h5") as reader:
+    with _reading(tmp_path / "raw.h5") as reader:
         (evaluation,) = reader.evaluations()
         raw = reader.raw(evaluation, 0)
         assert np.all(raw["escaped_norm"] == 0.5) and raw["escaped_radius"] == 2e-9
@@ -610,7 +617,7 @@ def test_a_malformed_observable_fails_the_call_and_keeps_its_currents(
         _evaluate(binding, _fields(3))
     binding.close()
     archive.close()
-    with open_tdse_archive(tmp_path / "raw.h5") as reader:
+    with _reading(tmp_path / "raw.h5") as reader:
         (evaluation,) = reader.evaluations()
         raw = reader.raw(evaluation, 0)
         assert evaluation.outcome == "raised" and "observables" not in raw
@@ -642,7 +649,7 @@ def test_a_law_is_observed_by_name_and_text():
 
     from solprop.driver._external import observed_law  # noqa: PLC0415
 
-    observed = observed_law(_cubic_law)
+    observed: Any = observed_law(_cubic_law)
     assert observed["callable"] == f"{__name__}._cubic_law"
     assert len(observed["source_sha256"]) == 64 and observed["code"] == "unverified"
     # A partial is its function, and an instance its class.
@@ -754,7 +761,7 @@ def _stopping(stop, *, fail=False, action=None):
 
 def _outcomes(path):
     """Return each archived evaluation's classification and its stored replies."""
-    with open_tdse_archive(path) as reader:
+    with _reading(path) as reader:
         return [
             (
                 one.error["classification"],
