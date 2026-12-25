@@ -16,7 +16,7 @@ The atomic engine, Pyroraptor, is a separate, optional package. It is not yet pu
 available; it is planned to be. solprop declares no dependency on it and never imports
 it into its own process: preparing a TDSE response starts it in a worker process of its
 own, the same interpreter, given the run's whole thread budget (or, for a GPU build, its
-device). Without it, preparing a TDSE response raises a `BackendError` naming the missing
+device). Without it, preparing one of its atoms raises a `BackendError` naming the missing
 provider. The records, their validation, identities
 and descriptors work without it. The TDSE response is a research feature, not a
 qualified replacement for the rate models.
@@ -48,7 +48,8 @@ full ionic-truncation error: both omit higher channels and the ionic continuum. 
 is about eight times cheaper per atom.
 
 A third model, `"tdcis"`, is argon's, at an earlier research stage than the helium
-models; it has [its own section](#argon-tdcis).
+models; it has [its own section](#argon-tdcis). A fourth, `"external"`, is
+[an atom of your own](#an-external-atom).
 
 ## The physics of the response
 
@@ -158,15 +159,16 @@ frozen and carries a stable identity digest of its resolved fields.
 
 | Record | What it declares |
 |---|---|
-| `TDSEGasResponse` | the target (helium, or argon for TDCIS), basis, maximum atomic step in s, `kerr_model`, the explicit scales, the calibration, the sampling, `model`, `atomic_window`, for argon TDCIS `cubic_ratio` and `drive_band`, and, for haCC and TDCIS, `consistency` |
+| `TDSEGasResponse` | the target (helium, or argon for TDCIS), basis, maximum atomic step in s, `kerr_model`, the explicit scales, the calibration, the sampling, `model`, `atomic_window`, for argon TDCIS `cubic_ratio` and `drive_band`, and, for haCC, TDCIS and an external atom, `consistency` |
 | `TDSEBasis` | the SAE finite-element radial lattice, angular cutoff, potential identity, spectral cut, complex scaling and observation cuts, in SI units |
 | `HaccBasis` | the haCC ion count, neutral square, radial axis, angular limit, exterior scaling, gauge radius, spectral cut and RK4 step ceiling, with an optional preset identity |
 | `TDCISBasis` | the argon TDCIS hole energies, radial axis, angular limit of the active electron, exterior scaling, gauge radius, spectral cut and RK4 step ceiling |
+| `ExternalAtom` | [an atom of your own](#an-external-atom): its name, form, factory and parameters, and what its currents include |
 | `TDSECalibration` | the evidence: identity, matching basis identity, wavelength domain, source, and `status="research"` with its limitations or `"qualified"` with an uncertainty |
 | `TDSESampling` | a power-of-two refinement of the fine time lattice for the atomic drive |
 | `TDSEAtomicWindow` | the driven interval and its taper |
-| `TDSEConsistency` | the haCC check's bounds and its `enforce` switch |
-| `TDSEExecution` | the atomic resources: `device` (`"cpu"`, `"cuda"` or `"hip"`, matching the installed build, with no fallback), `memory_limit`, `max_batch_rows`, `max_atomic_calls`, `complement` and, for haCC, the setup cache directory `hacc_cache` |
+| `TDSEConsistency` | the consistency check's bounds and its `enforce` switch |
+| `TDSEExecution` | the atomic resources: `device` (`"cpu"`, `"cuda"` or `"hip"`, matching the installed build, with no fallback), `memory_limit`, `max_batch_rows`, `max_atomic_calls`, `complement` for haCC, the setup cache directory `hacc_cache`, and, for an external atom, `trust_declared_identity` |
 
 Execution resources are not part of the scientific identity. With the provider installed,
 {func}`~solprop.driver.tdse.basis_from_preset` resolves an SAE preset and
@@ -617,6 +619,215 @@ No propagation with this policy is reported here. The ratio above belongs to tho
 presets and to a reference wavelength of 800 nm, and solprop checks neither. A
 consistency diagnostic that measures $r$ and compares it with the declared number is
 planned and not implemented.
+
+## An external atom
+
+The atom need not be the provider's. `model="external"` takes the two currents from a
+model of your own: a rate law, a reduced model, a table, another solver
+([SEP 64](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/sep-0064-external-atom.md)).
+Everything around the atom is the same: the radial nodes, the atomic window, the gated
+source, the archive, the call accounting and the resume rules. Pyroraptor is not needed.
+
+The atom receives fields of shape `(rows, samples)` in V/m and their spacing in s, and
+returns an {class}`~solprop.driver.atomic_provider.AtomicResponse` with two arrays of
+that shape, in C m/s per atom:
+
+- `total_current`, the whole atom's $+\mathrm{d}p/\mathrm{d}t$. For the freed electrons
+  this includes their motion and the current that pays for the ionisation.
+- `first_order_current`, the part of it that is linear in the field. solprop subtracts it,
+  because the medium's dispersion already has it. What is left is the nonlinear source.
+
+The subtraction makes the first order matter. If it is not the linear part of the total,
+the rest of the linear response stays in the source and changes the index.
+{func}`~solprop.driver.atomic_provider.optmat_first_order` returns the first order of the
+gas the run propagates in, so an atom that adds its nonlinear currents to it is right by
+construction.
+
+Each row is an independent atom that starts in its ground state at the first sample. A
+model keeps nothing between calls, its result for a row does not depend on the other rows
+of the call, and a zero field gives zero currents.
+
+### The two forms
+
+{class}`~solprop.nonlinear.tdse.ExternalAtom` declares the atom, in one of two forms:
+
+| | `form="factory"` | `form="law"` |
+|---|---|---|
+| What you give | the name of an importable function, `factory="package.module:make"`, and its `parameters` | a Python callable, passed to the run as `tdse_law=` |
+| Where it runs | in a worker process of its own | in solprop's process |
+| What the record says of its code | the module file's SHA-256, its distribution and version, the model's own `model_digest` | its name and a digest of its own text, marked `unverified` |
+| Resuming a run | allowed; refused if a digest has changed | refused unless you vouch for the law |
+| Ctrl-C and stop flags | end the call at once | take effect when the call returns |
+| A crash of the atom | fails the run, which keeps its checkpoint | takes the process with it |
+| Scans | every executor | `Local` only |
+| The consistency check | cached | three calls at every start |
+
+Use a law while you develop a model, in a notebook for example. Use a factory for
+anything you publish: only then can the file say which code made it.
+
+A law is one function. This one is optmat's cubic coefficient and tunnelling rate for
+helium, the model solprop has built in:
+
+```python
+import numpy as np
+
+from solprop.constants import CHARGE_MASS_RATIO, EPS0
+from solprop.driver import prop_capillary
+from solprop.driver.atomic_provider import AtomicResponse, optmat_first_order
+from solprop.nonlinear.optmat_rates import OptmatRate
+from solprop.nonlinear.tdse import (
+    ExternalAtom,
+    TDSECalibration,
+    TDSEGasResponse,
+    TDSESampling,
+)
+from solprop.physdata import gamma3, ionisation_potential
+
+GAMMA = gamma3("He", wavelength=800e-9)
+RATE = OptmatRate("He", 800e-9)
+WORK = ionisation_potential("He")
+
+
+def cubic_and_rate(fields, spacing):
+    first = optmat_first_order(fields, spacing, "He")
+    # The bound electrons: the current of the dipole eps0 gamma E^3.
+    omega = 2 * np.pi * np.fft.rfftfreq(fields.shape[1], spacing)
+    dipole = np.fft.rfft(EPS0 * GAMMA * fields**3, axis=1)
+    bound = np.fft.irfft(1j * omega * dipole, n=fields.shape[1], axis=1)
+    # The freed ones: their motion in the field, and the work of freeing them.
+    rate = RATE(np.abs(fields))
+    fraction = 1 - np.exp(-np.cumsum(rate, axis=1) * spacing)
+    free = CHARGE_MASS_RATIO * np.cumsum(fraction * fields, axis=1) * spacing
+    births = WORK * rate * (1 - fraction)
+    loss = np.divide(births, fields, out=np.zeros_like(fields), where=rate > 0)
+    return AtomicResponse(
+        total_current=first + bound + free + loss,
+        first_order_current=first,
+        observables={"ionised_fraction": fraction},
+        units={"ionised_fraction": "1"},
+    )
+```
+
+Its declaration names it. The name is the only thing that identifies a law, so change it
+when the law changes:
+
+```python
+atom = ExternalAtom(
+    "cubic-and-rate-1",
+    form="law",
+    closed_current=True,
+    source="optmat's third-order coefficient and tunnelling rate for helium",
+)
+law_response = TDSEGasResponse(
+    "helium",
+    atom,
+    1e-18,  # a law does not see the atomic step
+    "tdse_native",
+    1.0,
+    TDSECalibration(
+        "cubic-and-rate",
+        "research",
+        atom.identity,
+        (200e-9, 3e-6),
+        source="a demonstration",
+        limitations=("no resonance, no excited states",),
+    ),
+    TDSESampling(4),
+    model="external",
+)
+```
+
+Half a millimetre with it, beside the built-in Kerr and plasma responses:
+
+```python
+tube = {
+    "wavelength": 800e-9,
+    "wavelength_limits": (200e-9, 2e-6),
+    "trange": 100e-15,
+    "fwhm": 10e-15,
+    "energy": 300e-6,
+    "modes": 1,
+    "radial_rule": "field_scale",
+    "n_r": 6,
+    "noise": None,
+    "dz_init": 5e-5,
+    "dz_max": 5e-5,
+}
+with_law = prop_capillary(
+    125e-6, 5e-4, "He", 1.0, tdse=law_response, tdse_law=cubic_and_rate, **tube
+)
+built_in = prop_capillary(125e-6, 5e-4, "He", 1.0, **tube)
+last, reference = (run.fields(convention="fft")[-1] for run in (with_law, built_in))
+difference = np.linalg.norm(last - reference) / np.linalg.norm(reference)
+record = with_law.outcome.execution["tdse"]
+assert record["external"]["observed"]["code"] == "unverified"
+assert record["consistency"]["outcome"] == "passed"
+```
+
+The final fields differ by 3 parts in $10^7$ of their norm, which is 2 parts in $10^4$ of
+the change the nonlinearity made. They are not identical because the two sources are built differently: the law's is
+gated by the atomic window and evaluated on the response lattice.
+
+### A factory
+
+A factory returns a provider. For a law that is one line, with
+{class}`~solprop.driver.atomic_provider.LawProvider`:
+
+```text
+# my_atoms.py
+def make(gamma):
+    return LawProvider(
+        CubicLaw(gamma), identity="my-cubic-1", closed_current=True,
+        model_digest=None,  # of the tables that define the model, if it has any
+    )
+
+atom = ExternalAtom(
+    "my-cubic-1", form="factory", factory="my_atoms:make",
+    parameters={"gamma": 5.2e-53}, closed_current=True, source="...",
+)
+```
+
+What the provider reports of itself must equal the declaration. A model with something to
+prepare for each lattice and row count implements
+{class}`~solprop.driver.atomic_provider.AtomicProvider` itself.
+
+- **Importing it.** The worker has the import path of your process without the directory of
+  the script being run. Install the module, or put it on `PYTHONPATH`.
+- **Pinning it.** `module_sha256` makes the run refuse another version of the module's
+  file. It does not cover what the module imports or reads, so give the digests of your
+  tables in `parameters` and have the factory check them.
+- **Threads.** {func}`~solprop.driver.atomic_provider.available_threads` is the run's
+  whole thread budget, in either form. Keeping to it is the atom's business.
+- **Compiled libraries.** An atom that brings an OpenMP runtime, a thread pool or a device
+  of its own must be a factory. solprop cannot detect one in a law, and two runtimes in one
+  process can slow or crash each other.
+
+### What is declared, and what is checked
+
+`closed_current=True` states that the total current includes the electrons that have left
+the atom. Without it the run warns: such an atom is a research control. `escaped_norm=True`
+states that the atom also returns how many have left, between 0 and 1, and `escape_radius`
+the radius beyond which it counts them. `max_peak_intensity` is the intensity the model is
+meant for, in W/m²; a call above it is flagged with a `TDSEDomainWarning`.
+
+Every call is checked for shape, dtype, finite values and the declared norm. A call that
+fails is charged, recorded with its reason and kept in the archive. An atom reports a
+failure of its own by raising
+{class}`~solprop.driver.atomic_provider.AtomicProviderError`. `observables` holds up to
+eight further arrays, which a full [raw archive](#the-raw-response-archive) stores.
+
+Before the first propagation call the
+[consistency check](#the-weak-field-consistency-check) compares the first order with
+optmat's gas, as for haCC, on a field $E$ alone, on $E/2$ and $E$ together and on $E/2$
+alone. The same three calls also refuse
+
+- a first order that is not linear in the field, beyond $10^{-8}$;
+- a row that depends on the others in its call, beyond $10^{-10}$.
+
+They record how the rest scales between $E/2$ and $E$, without judging it: 1/8 is a cubic
+remainder, but other models give other numbers. **A small linear part left in the remainder
+is therefore not detected.** Build the first order with `optmat_first_order`, or derive it
+from the same calculation as the total.
 
 ## The raw response archive
 

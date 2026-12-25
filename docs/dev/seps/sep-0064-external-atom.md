@@ -820,7 +820,40 @@ a law's source digest is recorded and never enforced) and the nine below on
 
 ## Part II — Implementation record
 
-*Empty: no phase has started.*
+### Phase 1 — both forms (2026-12-25)
+
+Written by Claude Opus 5.6 (AI) on `main` as of 2026-12-24.
+
+**What it has.** Everything section 11 lists for the phase: the `ExternalAtom` record and
+the model's rules; the public module `solprop.driver.atomic_provider`; the adapter
+(`driver/_external.py`), the in-process channel (`driver/_in_process.py`), which the
+tests' channel now wraps, and the binding's side (`driver/_external_atom.py`); `tdse_law`
+on the settings and both capillary entry points; the resume rules and
+`trust_declared_identity`; the archive's serializer; the checks C1 to C4; the refusal in
+scans; the manual section with its demonstration.
+
+**Tests.** V1 to V12 and V14 pass. V1 is bit for bit on both backends, with and without an
+atomic window, through a real worker. V4's identities were computed on `main` and pinned.
+In V9 the held signal is tested inside the scope native opens around its hook, not in a
+native run.
+
+**The demonstration** is a cubic and tunnelling law built from optmat's coefficient and
+rate, over 0.5 mm of a 125 µm radius capillary with 1 bar of helium and 300 µJ in 10 fs.
+Its final field differs from that of the built-in Kerr and plasma responses by 3.4e-7 of
+the norm, 1.8e-4 of the change the nonlinearity made.
+
+**Differences from Part I.**
+
+- The demonstration is not ten steps. A TDSE run takes the adaptive integrator only, whose
+  start-up needs about sixty short steps at the default tolerance. It takes 6 s.
+- Two messages for an SAE response changed: the refusals of a consistency check now say
+  that it applies to "haCC, TDCIS and external responses only", because the old text was
+  no longer true. Section 9 says no message changes.
+- An infinite ratio in C2 or C3 (a first order that vanishes at one amplitude only) is
+  recorded as null and named in the refusal, since the record is JSON.
+
+**Not done here.** Phase 2: the continuation for the escaped norm (V13), and the joint
+test of one law over two modes with SEP 63.
 
 ## Part III — History
 
