@@ -20,7 +20,9 @@ polarisation ``eps0 rho gamma E^3``. The names T1 to T11 are SEP 63 section 7.1'
 """
 
 import dataclasses
+import platform
 import signal
+import sys
 import warnings
 from typing import Any
 
@@ -464,7 +466,9 @@ def test_one_mode_keeps_its_identities_and_numbers(fake, ndarrays_regression):
     descriptor = tdse_descriptor(_one_mode().translate().route)
     assert descriptor is not None
     assert descriptor.identity == _IDENTITY
-    assert output.metadata.configuration_hash() == _CONFIGURATION
+    if sys.platform == "linux" and platform.machine() == "x86_64":
+        # The hash covers computed tables, whose last bits are the platform's own.
+        assert output.metadata.configuration_hash() == _CONFIGURATION
     field = _planes(output)[1][-1, 0]
     scale = float(np.max(np.abs(field)))
     evaluations = plain(output.outcome.execution)["tdse_projection_extrema"][
@@ -868,6 +872,12 @@ def test_the_window_record_is_each_mode_s_share_outside_the_plateau(fake, backen
 def test_a_run_without_a_window_has_no_window_record(fake):
     last = plain(_run(_tdse(2)).outcome.execution)["tdse_last_evaluation"]
     assert "window_field_share" not in last
+    problem = _tdse(2).translate()
+    route: Any = problem.route
+    bare = dataclasses.replace(problem, route=dataclasses.replace(route, tdse=None))
+    lab = np.array(problem.initial.field0)
+    with pytest.raises(BackendError, match="requires a TDSE descriptor"):
+        tdse_source.window_field_share(bare, lab, np.zeros((1, problem.grids.n_to)))
 
 
 # --- T10: the per-mode embedded indicator ---------------------------------------------
