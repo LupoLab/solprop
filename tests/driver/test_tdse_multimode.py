@@ -872,6 +872,12 @@ def test_the_window_record_is_each_mode_s_share_outside_the_plateau(fake, backen
 def test_a_run_without_a_window_has_no_window_record(fake):
     last = plain(_run(_tdse(2)).outcome.execution)["tdse_last_evaluation"]
     assert "window_field_share" not in last
+    problem = _tdse(2).translate()
+    route: Any = problem.route
+    bare = dataclasses.replace(problem, route=dataclasses.replace(route, tdse=None))
+    lab = np.array(problem.initial.field0)
+    with pytest.raises(BackendError, match="requires a TDSE descriptor"):
+        tdse_source.window_field_share(bare, lab, np.zeros((1, problem.grids.n_to)))
 
 
 # --- T10: the per-mode embedded indicator ---------------------------------------------
