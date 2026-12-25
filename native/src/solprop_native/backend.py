@@ -472,7 +472,8 @@ class NativeBackend:
         """Form a start's load as a fresh backend's (SEP 22 4.7).
 
         The field and the noise realisation (:func:`solprop_native._load.load`) and the
-        Adams record's history and accounting started afresh; the workspace takes the
+        Adams record's history and accounting started afresh, as is the record of TDSE
+        evaluations; the workspace takes the
         load with the run's start (`_run_start`), which puts the stages' collar back
         in, drops the recycled stage and binds no monitor before a session or a timing
         probe goes on from it.
@@ -493,6 +494,8 @@ class NativeBackend:
             self._adams.reset()
             self._adams.begin_run()
         self._low_storage_evaluations = 0
+        if self._host_source is not None:
+            self._host_source.log = tdse_source.EvaluationLog()
         return loaded
 
     def _restore(self, start: Start, loaded: Loaded) -> _Restored:

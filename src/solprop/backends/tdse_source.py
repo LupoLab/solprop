@@ -1638,7 +1638,7 @@ class EvaluationLog:
     A backend opens it before each attempt's first evaluation (:meth:`begin`), gives it
     every evaluation (:meth:`evaluated`) and the attempt's decision (:meth:`decided`);
     an attempt that ends without one leaves nothing but the last evaluation. It belongs
-    to one session: a resumed run starts its own.
+    to one session: a backend that outlives one starts another as it loads a start.
     """
 
     def __init__(self) -> None:

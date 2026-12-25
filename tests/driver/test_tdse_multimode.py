@@ -824,6 +824,29 @@ def test_a_fixed_frame_s_delays_are_measured_from_it(fake):
     assert record["window_plateau_s"] == list(descriptor.atomic_window.gate[1:3])
 
 
+def test_a_frame_at_another_frequency_moves_the_first_mode(fake):
+    """The operator takes HE_11's beta_1 at the frame's reference, not the grid's."""
+    parent = _tdse(2)
+    grid_frame = Frame.comoving(parent.grid)
+    frame = dataclasses.replace(grid_frame, omega0=1.2 * grid_frame.omega0)
+    simulation = Simulation(
+        parent.grid,
+        parent.modes,
+        parent.responses,
+        parent._field0,
+        settings=parent.settings,
+        noise=None,
+        profiles=parent.profiles,
+        frame=frame,
+    )
+    record = plain(_run(simulation).outcome.execution)["tdse"]["group_delays"]
+    first = parent.modes[0]
+    slip = frame_quantities(first, grid_frame)[1] - frame_quantities(first, frame)[1]
+    assert abs(slip) > 1e-16  # s/m; zero in a record that took the grid's frequency
+    assert record["in_frame_s"][0] == pytest.approx(slip * _LENGTH, rel=1e-6)
+    assert record["relative_to_first_s"][0] == 0.0
+
+
 # --- T9: the window's field share -----------------------------------------------------
 
 

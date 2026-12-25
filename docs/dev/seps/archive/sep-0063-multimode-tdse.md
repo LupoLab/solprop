@@ -846,6 +846,10 @@ with the pull requests it is stacked on, #1079 and #986.
 - 2026-12-25: Implemented in pull request #1080. The gate of section 12's Q2 is met (Part II,
   Phase 3). Status set to Final, the remaining checks moved to #246, and this document moved
   to the archive; merging the pull request is the maintainer's approval.
+- 2026-12-25: The automated review of pull request #1080 raised two points, both right and
+  both corrected there. The group-delay record took the frame's slope at the grid's reference
+  frequency, which is wrong for a frame with a reference of its own. The record of
+  evaluations outlived a session on a backend kept for another.
 - 2026-12-24: Q1 of section 12 reworded before the merge, at the maintainer's
   instruction: #1029 had been merged into #986's branch, so the base is #986.
 

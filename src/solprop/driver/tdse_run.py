@@ -46,7 +46,7 @@ from solprop.driver.settings import SimulationSettings, _scheme
 from solprop.exceptions import DriverError, TDSEArchiveError, TDSECostWarning
 from solprop.fourier import pad_scale
 from solprop.grid import TimeGrid
-from solprop.linear import Frame
+from solprop.linear import Frame, frame_quantities
 from solprop.log import StopFlag
 from solprop.modes.quadrature import TransverseQuadrature
 from solprop.nonlinear.tdse import ExternalAtom, TDSEExecution, TDSEGasResponse
@@ -160,16 +160,16 @@ def _group_delay_record(
     modes = simulation.modes
     if problem.shape[0] == 1 or modes is None:
         return None
-    grid, frame = simulation.grid, simulation.frame
+    grid = simulation.grid
     comoving = Frame.comoving(grid)
+    frame = comoving if simulation.frame is None else simulation.frame
     start = simulation.initial_z
     positions, rates = _group_delay_rates(tuple(modes), grid, start, comoving)
-    # The operator subtracts the frame's one beta_1 from every mode: the first mode's
-    # at each position unless the frame fixes it.
-    removed = (
-        rates[:, 0]
-        if frame is None or frame.beta1 is None
-        else np.full(positions.size, frame.beta1)
+    # The operator subtracts one beta_1 from every mode: the frame's own, or the first
+    # mode's at each position and at the frame's reference, which need not be the
+    # grid's.
+    removed = np.array(
+        [frame_quantities(modes[0], frame, float(z))[1] for z in positions]
     )
     descriptor = tdse_descriptor(problem.route)
     window = None if descriptor is None else descriptor.atomic_window
