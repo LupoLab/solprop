@@ -10,7 +10,8 @@ so the provider's native runtime never shares this test process: it resolves bot
 presets through ``hacc_preset``, checks their identities and SI conversion against the
 records the fake-provider tests use, and runs one call of the provider's own tiny
 consumer-example haCC(1) basis through the binding (C3 to C5). It qualifies nothing
-about the atomic physics.
+about the atomic physics. A second check runs a short two-mode capillary (SEP 63) on
+both backends with a call cap, stops it and resumes it, and compares the backends.
 """
 
 import importlib.util
@@ -196,3 +197,89 @@ def test_installed_provider_resolves_presets_and_runs_a_tiny_custom_call():
     assert control["native_outputs"] == "full" and control["plan_outputs"] == ["full"]
     assert control["finite"]
     assert any("escaped-electron closure" in message for message in control["warning"])
+
+
+_MULTIMODE_SCRIPT = """
+import json, os, tempfile, warnings
+import numpy as np
+from solprop.driver import Simulation
+from solprop.exceptions import ResponseBudgetError
+from solprop.nonlinear.tdse import TDSEAtomicWindow, TDSEExecution
+from solprop.output import open_file, read_resume_state
+from tests.hacc_cases import hacc_response, tiny_basis
+
+report, fields = {}, {}
+root = tempfile.mkdtemp()
+for backend in ("numpy_ref", "native"):
+    # Each backend makes its own consistency call, so that both have the same calls
+    # left for the propagation and stop at the same step.
+    os.environ["SOLPROP_CACHE_DIR"] = os.path.join(root, backend + "-cache")
+
+    def build(limit):
+        return Simulation.from_capillary(
+            265e-6, 2e-3, "He", 0.2, wavelength=800e-9, fwhm=5e-15, energy=1e-3,
+            shape="gauss", trange=30e-15, wavelength_limits=(9e-8, 1.6e-6),
+            noise=None, backend=backend, modes=2, radial_rule="gauss", n_r=3,
+            tdse=hacc_response(
+                tiny_basis(), atomic_window=TDSEAtomicWindow(10e-15, 1e-15)
+            ),
+            tdse_execution=TDSEExecution(max_batch_rows=3, max_atomic_calls=limit),
+        )
+
+    path = os.path.join(root, backend + ".h5")
+    statuses = []
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        for limit, resume in ((3, False), (5, True)):
+            try:
+                build(limit).run(path, progress="none", resume=resume)
+            except ResponseBudgetError:
+                pass
+            statuses.append(read_resume_state(path).outcome.status)
+    outcome = read_resume_state(path).outcome
+    with open_file(path) as saved:
+        fields[backend] = saved.fields(convention="fft")[:]
+        report[backend] = {
+            "statuses": statuses,
+            "attempted": outcome.atomic_calls["attempted"],
+            "diagnostic": outcome.atomic_calls["diagnostic_calls"],
+            "z": np.asarray(saved["z"]).tolist(),
+            "hash": saved.metadata.configuration_hash(),
+        }
+reference, ours = fields["numpy_ref"], fields["native"]
+report["differences"] = [
+    float(np.linalg.norm(one - other) / np.linalg.norm(other))
+    for one, other in zip(ours, reference, strict=True)
+]
+last = reference[-1]
+report["higher_mode"] = float(np.linalg.norm(last[1]) / np.linalg.norm(last[0]))
+print(json.dumps(report))
+"""
+
+
+@pytest.mark.skipif(
+    not _provider_installed(),
+    reason="Pyroraptor is not installed",
+)
+def test_installed_provider_runs_a_capped_two_mode_capillary_on_both_backends():
+    """SEP 63 section 7.2: HE_11 and HE_12 on three Gauss nodes with the tiny,
+    unconverged basis: three calls, a stop at the cap and a resume to five, on each
+    backend. It shows the plumbing with real provider records, not accuracy."""
+    completed = subprocess.run(
+        [sys.executable, "-W", "ignore::UserWarning", "-c", _MULTIMODE_SCRIPT],
+        capture_output=True,
+        text=True,
+        timeout=1800,
+        env=_environment(),
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    report = json.loads(completed.stdout.strip().splitlines()[-1])
+    for backend in ("numpy_ref", "native"):
+        record = report[backend]
+        assert record["statuses"] == ["budget_exhausted", "budget_exhausted"]
+        assert record["attempted"] == 5 and record["diagnostic"] == 1
+    assert report["native"]["z"] == pytest.approx(report["numpy_ref"]["z"], rel=1e-12)
+    # The bound is SEP 63's, set and not derived.
+    assert max(report["differences"]) <= 1e-9
+    assert report["higher_mode"] > 0.0

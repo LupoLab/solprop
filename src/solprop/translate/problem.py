@@ -1132,7 +1132,7 @@ class PropagationProblem:
         flags = self.flags
         checks = [
             (self.grid_kind != "field", "an envelope grid"),
-            (self.shape[:2] != (1, 1), "more than one mode or polarisation"),
+            (self.shape[1] != 1, "more than one polarisation"),
             (self.transform.n_pol != 1, "a polarised transform"),
             (flags.mode_averaged, "a mode-averaged transform"),
             # The input draw is part of the launch and drives the atom with it; the
@@ -1209,7 +1209,7 @@ class PropagationProblem:
             self.grids.active_mask, -self.grids.crop_scale / (2 * EPS0 * C), 0.0
         )
         if source.current_numerator.shape != self.shape or not np.array_equal(
-            source.current_numerator, expected[None, None, :]
+            source.current_numerator, np.broadcast_to(expected, self.shape)
         ):
             raise TranslationError(
                 "TDSE current numerator differs from the physical coefficient"

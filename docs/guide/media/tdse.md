@@ -72,6 +72,14 @@ $-\mathcal Q_m[\widehat J_{\rm NL}]/(2\epsilon_0c\operatorname{Re}n_{{\rm eff},m
 the modal projection, which supplies the area weights; a one-mode run still
 integrates the actual radial field. No mean, pulse area or residual current is removed.
 
+With several modes ([below](#several-modes)) the atom at node $r_q$ is driven by the
+field of all of them, $E(r_q,t)=\sum_mU_{qm}a_m(t)$, with $U_{qm}$ mode $m$'s
+normalised profile at the node and $a_m$ its amplitude in $\sqrt{\rm W}$. The one node
+current $J_{\rm NL}(r_q,t)$ then enters every mode, with that mode's profile and its own
+$\operatorname{Re}n_{{\rm eff},m}$. The first-order current is subtracted at each node
+before the projection, so what is removed is exactly the atom's linear response to the
+local field, whatever the rule.
+
 Two research policies for SAE, `"optmat_cubic"` and `"tdse_shadow"`, instead subtract
 the first and third orders and supply a separate cubic polarisation (optmat's, or a
 calibrated third-order charge dipole). For SAE they are never gated, and haCC refuses
@@ -132,7 +140,9 @@ certificate in the source's qualification is $1.8\times10^{-14}$), and there is 
 truncating source to fall back to. The certificate is recorded in
 the run's execution metadata, and the last-evaluation diagnostic
 (`metadata()["tdse_last_evaluation"]`) reports the norms of the truncating source, the
-edge term and the corrected source, with their rounding floors.
+edge term and the corrected source, with their rounding floors. For a run with an
+atomic window it also reports `window_field_share`, the share of each mode's squared
+field before and after the window's plateau.
 
 ### Continuing the freed-electron current
 
@@ -454,8 +464,8 @@ The response is the complete electronic response of the fill, so `plasma`, `rama
 `thg`, `preionisation` and the other ionisation settings must be left unset, or the call
 is refused naming them. `backend="auto"` resolves to `"native"`, as for every run: the
 native CPU build runs the TDSE response, and `backend="numpy_ref"` runs it too, while a
-native GPU build refuses it by name; the run needs the adaptive `Multistep()` integrator and a single
-scalar HE₁₁ mode. A TDSE run carries no shot noise by default: it is expensive, rarely
+native GPU build refuses it by name; the run needs the adaptive `Multistep()` integrator and
+one scalar HE₁₁ mode, or the modes HE₁₁ to HE₁ₘ ([several modes](#several-modes)). A TDSE run carries no shot noise by default: it is expensive, rarely
 repeated as a noise ensemble, and its checks are coherent. Input shot noise
 (`noise="input"`) can be asked for, with a warning; its draw is part of the
 launch, so the atom is driven by the pulse plus the draw, inside the same gated window
@@ -466,7 +476,8 @@ its response is the certified linear one. `noise="modified"` is refused: its dra
 kept apart from the field the atom is driven by. Each radial node is one atom in every call, so the node
 count is the main cost: a rule other than a field-scale rule, the 33-node default
 included, raises one `TDSECostWarning` (see [radial nodes for expensive
-responses](../waveguides/radial-quadrature.md)). With `tdse=`, every accepted step is
+responses](../waveguides/radial-quadrature.md)); with several modes, which have no
+field-scale rule, the warning gives the atomic calls of one evaluation. With `tdse=`, every accepted step is
 saved and only the final plane is requested by default, so saving never forces an extra
 atomic call; an explicit `n_save`, `save_planes` or `step_planes` is honoured. Every
 attempted provider call is charged against `max_atomic_calls` before it is made, failures
@@ -475,6 +486,77 @@ between steps: the worker is ended at once, the call in flight stays charged, an
 ends at its last accepted step with a terminal checkpoint. A call has no time limit. A
 capped or interrupted run resumes; the gate and window are part of the resume
 identity, so a run never resumes under another one.
+
+### Several modes
+
+`modes=M`, or a supplied list HE₁₁, HE₁₂, …, HE₁ₘ in that order, runs the response over
+several modes on both backends:
+
+```text
+simulation = Simulation.from_capillary(
+    265e-6, 4.05, "He", fill, wavelength=800e-9, fwhm=5e-15, energy=1.25e-3,
+    modes=4, radial_rule="gauss", n_r=24, noise=None,
+    trange=60e-15, wavelength_limits=(9e-8, 3.2e-6),
+    tdse=response, tdse_execution=TDSEExecution(max_batch_rows=24),
+)
+```
+
+Each radial node is still one atom in every evaluation, so an evaluation costs the node
+count and not the mode count. It is $\lceil n_{\rm nodes}/$`max_batch_rows`$\rceil$
+provider calls, each charged against `max_atomic_calls`: set `max_batch_rows` to the node
+count or to a divisor of it. The default rule's 33 nodes at the default 32 rows are two
+calls, of 32 rows and of one.
+
+- **The modes** are the x-polarised Marcatili modes HE₁₁ to HE₁ₘ of one untapered
+  capillary, with one fill: one gas and one density path for all of them, because the
+  atoms' density must be the one in every mode's index. The constructor builds them so;
+  modes supplied to `Simulation` directly are built on one shared `Mixture`, or with
+  equal constant pressures.
+- **The rule** is `"gauss"` or `"gauss_kronrod"`, radial only. The field-scale rules
+  integrate one HE₁₁ profile and are refused.
+- **The source policy** is `"tdse_native"`, or for [argon](#argon-tdcis) also
+  `"optmat_cubic"` or `"optmat_complement"`. The atom then takes the part of every
+  mode's field that the drive band passes, and optmat's cubic term the whole field.
+  The single-active-electron model's two research policies are refused.
+
+Anything else is refused by name before any atomic work, as are the coherent wall and
+`noise="modified"`.
+
+Two things are yours to check.
+
+**Nodes.** The rule integrates the modes' profiles against a strongly nonlinear function
+of the local field, and the run cannot certify it: a result is converged in nodes only
+when the observable has been shown not to move on a larger rule. [Radial
+nodes](../waveguides/radial-quadrature.md#several-modes) gives counts measured on one
+four-mode case, where 24 nodes were needed. A
+Gauss–Kronrod rule adds an indicator at no atomic cost: the embedded Gauss rule's
+projection of the same node currents, compared mode by mode in the last-evaluation
+diagnostic. The run's `tdse_projection_extrema` keeps each mode's largest relative
+difference over the evaluations of accepted steps, with its position. Both projections
+can miss the same radial feature, so a small difference is not a convergence check.
+
+**Walk-off.** The atomic window and the time grid are fixed in one co-moving frame, and
+the higher modes trail HE₁₁ in it, by about 9.5 fs/m (HE₁₂), 27 fs/m (HE₁₃) and 51 fs/m
+(HE₁₄) at 800 nm in a 265 µm capillary. Light that leaves the window's plateau keeps its
+linear propagation and loses its bound nonlinear response; with
+[the continuation](#continuing-the-freed-electron-current) it keeps the plasma response
+of the electrons already freed at its node. The run records each mode's group delay over
+its length (`metadata()["tdse"]["group_delays"]`) and, at the last evaluation, how much of
+each mode's field lay outside the plateau (`window_field_share`). These are records of
+what the source leaves out. They have no threshold, nothing warns from them, and a small
+share has not been shown to be harmless.
+
+The archive of a run of several modes also records `n_modes`, the modes' profiles at the
+nodes (`modal_profiles`) and the two maps the source applies (`transform_synthesis`, which
+includes `pad_scale`, and `transform_projection`).
+
+The route is tested against a manufactured atom with an instantaneous cubic current: it
+reproduces the multimode Kerr run where the two should agree, and its source at the
+launch equals independently computed overlap integrals in SI units. The gate, argon's
+policies with a drive band, and the continuation are each tested at two modes against
+sources assembled separately; with free charges alone, the continued source of each
+mode is the same for windows of 40, 60 and 80 fs.
+The derivation, the tests and the node ladder are in [SEP 63](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0063-multimode-tdse.md).
 
 ### Keeping the haCC setup between starts
 
@@ -1048,7 +1130,8 @@ against an exact solution.
   1 eV of the model's first line: use a drive band and a short-wavelength limit of
   125 nm or longer ([above](#argon-tdcis)). A run that drives the atom closer to the
   line is refused for every policy unless `TDSEConsistency(band_rule=False)`.
-- **Scope.** Helium, and argon at research status, one scalar HE₁₁ mode on the uncoupled modal capillary route,
+- **Scope.** Helium, and argon at research status, one scalar HE₁₁ mode, or HE₁₁ to HE₁ₘ in one
+  polarisation ([several modes](#several-modes)), on the uncoupled modal capillary route,
   `numpy_ref` and the native CPU build (a native GPU build refuses it by name). Double ionisation, ionic
   channels beyond $n=2$, ion motion, collisions, recombination and space charge are
   omitted.

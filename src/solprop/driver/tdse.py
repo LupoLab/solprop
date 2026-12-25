@@ -1050,6 +1050,7 @@ def prepare_binding(
     defer_plans: bool = False,
     archive: TDSEArchiveWriter | None = None,
     stop: StopFlag | None = None,
+    group_delays: Mapping[str, object] | None = None,
 ) -> TDSEBinding:
     """Prepare persistent, stably chunked atomic plans for one response lattice.
 
@@ -1079,6 +1080,9 @@ def prepare_binding(
         The run's stop flag, polled while an atomic call is awaited; setting it ends
         the call at once, the worker killed, with
         :class:`~solprop.exceptions.StopRequested`.
+    group_delays : mapping or None, optional
+        The run's record of each mode's group delay over its segment, kept in the
+        binding's metadata as ``group_delays``; ``None`` for a run of one mode.
 
     Returns
     -------
@@ -1106,6 +1110,7 @@ def prepare_binding(
         defer_plans=defer_plans,
         archive=archive,
         stop=stop,
+        group_delays=group_delays,
     )
 
 
@@ -1294,8 +1299,10 @@ class _ProviderBinding:
         defer_plans: bool = False,
         archive: TDSEArchiveWriter | None = None,
         stop: StopFlag | None = None,
+        group_delays: Mapping[str, object] | None = None,
     ) -> None:
         self._archive = archive
+        self._group_delays = group_delays
         # A full archive widens the provider's selection, never the descriptor's,
         # which keeps naming the products the source policy needs (SEP 20, 6.2).
         self._native_outputs: str = (
@@ -2585,6 +2592,8 @@ class _ProviderBinding:
         }
         if self._window is not None:
             record["atomic_window"] = self._window.to_json()
+        if self._group_delays is not None:
+            record["group_delays"] = dict(self._group_delays)
         if self._continued:
             held = len(self._norm_rises)
             record["continuation"] = {
