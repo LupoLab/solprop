@@ -201,11 +201,12 @@ from a 64-node rule's, over the three planes:
 
 **24 nodes** are the fewest that keep every mode within 1% over the whole band and 2% in the
 other two, and stay there on every larger rule. The convergence is not steady: at the first
-plane, a quarter of the way along, 16 nodes are worse than 12, because the atom's response
-there varies quickly with the local intensity and so with radius. HE₁₄ is the worst mode in
+plane, a quarter of the way along, 16 nodes are worse than 12. The atom's response there
+seems to vary quickly with the local intensity, and so with radius. HE₁₄ is the worst mode in
 nearly every case; the source summed over modes is within 0.5% at 12 nodes and 0.2% at 24.
 These are one case's numbers, for the source at a plane and not for a propagated spectrum:
 start at 24, or at 12 to explore, and converge the observable against a larger rule.
+The ladder is recorded in [SEP 63](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0063-multimode-tdse.md).
 
 ## The plasma statistics and the axis
 

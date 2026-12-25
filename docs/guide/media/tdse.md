@@ -558,6 +558,7 @@ launch equals independently computed overlap integrals in SI units. The gate, ar
 policies with a drive band, and the continuation are each tested at two modes against
 sources assembled separately; with free charges alone, the continued source of each
 mode is the same for windows of 40, 60 and 80 fs.
+The derivation, the tests and the node ladder are in [SEP 63](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0063-multimode-tdse.md).
 
 ### Keeping the haCC setup between starts
 
