@@ -376,7 +376,8 @@ class NumpyWorkspace:
 
         The ``input`` noise model's draw is added at the run's launch, never on a
         resume; the ``modified`` model keeps it apart and adds it at every stage. The
-        quadrature alarm of a previous run is forgotten (SEP 22 section 4.7).
+        quadrature alarm of a previous run is forgotten (SEP 22 section 4.7), and so is
+        its record of TDSE evaluations.
 
         Parameters
         ----------
@@ -427,6 +428,7 @@ class NumpyWorkspace:
         self._noise = drawn if model == "modified" else None
         self._input_floor = drawn if model == "input" else None
         self.stage_source.reset_alarm()
+        self.stage_source.tdse_log = tdse_source.EvaluationLog()
         self._launch = None
         self._mask_warned = False
 

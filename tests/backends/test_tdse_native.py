@@ -295,6 +295,19 @@ def _pair(case, binding_class=Recording, *, limit=1000, **options):
     return runs
 
 
+@pytest.mark.parametrize("construct", [NumpyRefBackend, native.NativeBackend])
+def test_a_kept_backend_s_second_session_records_its_own_evaluations(construct):
+    problem, request, grid = _case()
+    bound = Recording(tdse_descriptor(problem.route), 2000)
+    backend = construct(problem, request, grid=grid, tdse_binding=bound)
+    try:
+        first, second = (_run(backend, problem, request)[1] for _ in range(2))
+    finally:
+        backend.close()
+    assert first["tdse_projection_extrema"]["accepted_evaluations"] > 0
+    assert second["tdse_projection_extrema"] == first["tdse_projection_extrema"]
+
+
 def _unsourced(case, budget, field, *, work_limit=256):
     """Assert that `field` is far from the run with no source: the comparison holds `F`.
 
