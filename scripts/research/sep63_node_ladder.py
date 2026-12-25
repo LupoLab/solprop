@@ -298,6 +298,8 @@ def evaluate(problem, binding, lab, z):
 def calls(args, planes, nodes, variant="fast", only=None):
     """Compute the missing planes of one rule and return every plane's source."""
     from solprop.driver import tdse
+    from solprop.fourier import power_amplitude
+    from solprop.translate.linop import power_weight_at
     from solprop.translate.routes import tdse_descriptor
 
     folder = args.output / ("calls" if variant == "fast" else f"calls-{variant}")
@@ -325,6 +327,11 @@ def calls(args, planes, nodes, variant="fast", only=None):
                     lab = np.array(stored[name])
                     if digest(lab) != entry["sha256"]:
                         raise SystemExit(f"plane {name} is not the one recorded")
+                    # A saved plane is a true-power amplitude; the source takes the
+                    # engine's own.
+                    lab = power_amplitude(
+                        lab, power_weight_at(problem, entry["z_m"]), inverse=True
+                    )
                     source, record = evaluate(problem, binding, lab, entry["z_m"])
                     record |= {
                         "nodes": nodes,
