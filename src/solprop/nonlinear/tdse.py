@@ -784,11 +784,11 @@ class ExternalAtom:
 
     @property
     def preset(self) -> None:  # numpydoc ignore=RT01
-        """Always None: an external atom is no provider preset."""
+        """None: an external atom is no provider preset."""
 
     @property
     def qualified(self) -> bool:  # numpydoc ignore=RT01
-        """Always False: solprop qualifies no external atom."""
+        """False: solprop qualifies no external atom."""
         return False
 
 

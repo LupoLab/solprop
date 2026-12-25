@@ -27,6 +27,7 @@ real part alone. The thresholds are in the manual, ``docs/guide/media/tdse.md`` 
 weak-field consistency check").
 """
 
+import functools
 import json
 import logging
 import math
@@ -870,36 +871,19 @@ def evaluate_external(
     """
     atom, policy = cast("ExternalAtom", response.basis), response.consistency
 
-    def result(
-        outcome: Outcome,
-        reduction: LinearReduction | None = None,
-        *,
-        key: str | None = None,
-        from_cache: bool = False,
-        computed: Mapping[str, object] | None = None,
-        currents: Mapping[str, object] | None = None,
-    ) -> ConsistencyResult:
-        """Return a decision about this atom.
-
-        - ``key``: the cache entry's key, None for a law.
-        """
-        return ConsistencyResult(
-            outcome,
-            atom.label,
-            None,
-            reduction,
-            PROTOCOL_VERSION,
-            key,
-            from_cache,
-            computed,
-            policy.warn,
-            policy.refuse,
-            policy.enforce,
-            currents=currents,
-        )
-
+    result = functools.partial(
+        ConsistencyResult,
+        model=atom.label,
+        preset=None,
+        protocol_version=PROTOCOL_VERSION,
+        warn=policy.warn,
+        refuse=policy.refuse,
+        enforce=policy.enforce,
+    )
     if not policy.enforce:
-        return result("skipped")
+        return result(
+            "skipped", reduction=None, cache_key=None, from_cache=False, computed=None
+        )
     if source is None:
         raise BackendError("an enforced consistency check needs an atomic model")
     reference, support, material = _reference(_GASES[response.target])
@@ -923,8 +907,8 @@ def evaluate_external(
         if isinstance(currents, dict) and currents.get("refused") == []:
             return result(
                 _decide(_deviation(reduction.deviation), policy),
-                reduction,
-                key=key,
+                reduction=reduction,
+                cache_key=key,
                 from_cache=True,
                 computed={
                     name: value
@@ -962,7 +946,14 @@ def evaluate_external(
                     "computed": {**computed, "currents": currents},
                 },
             )
-    return result(outcome, reduction, key=key, computed=computed, currents=currents)
+    return result(
+        outcome,
+        reduction=reduction,
+        cache_key=key,
+        from_cache=False,
+        computed=computed,
+        currents=currents,
+    )
 
 
 def _deviation(value: float | None) -> float:
