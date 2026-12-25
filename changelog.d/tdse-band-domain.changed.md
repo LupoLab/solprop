@@ -1,0 +1,1 @@
+A TDSE run whose requested wavelength band leaves its calibration's `wavelength_range` now raises one `TDSEDomainWarning` and records the domain reason `band`, for presets and custom records alike; run identities do not change. The guides state how strongly the default spectral collar absorbs light beyond the requested band (#1075).
