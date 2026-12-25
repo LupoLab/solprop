@@ -495,9 +495,9 @@ several modes on both backends:
 ```text
 simulation = Simulation.from_capillary(
     265e-6, 4.05, "He", fill, wavelength=800e-9, fwhm=5e-15, energy=1.25e-3,
-    modes=4, radial_rule="gauss", n_r=12, noise=None,
+    modes=4, radial_rule="gauss", n_r=24, noise=None,
     trange=60e-15, wavelength_limits=(9e-8, 3.2e-6),
-    tdse=response, tdse_execution=TDSEExecution(max_batch_rows=12),
+    tdse=response, tdse_execution=TDSEExecution(max_batch_rows=24),
 )
 ```
 
@@ -527,7 +527,8 @@ Two things are yours to check.
 **Nodes.** The rule integrates the modes' profiles against a strongly nonlinear function
 of the local field, and the run cannot certify it: a result is converged in nodes only
 when the observable has been shown not to move on a larger rule. [Radial
-nodes](../waveguides/radial-quadrature.md#several-modes) gives starting points. A
+nodes](../waveguides/radial-quadrature.md#several-modes) gives counts measured on one
+four-mode case, where 24 nodes were needed. A
 Gauss–Kronrod rule adds an indicator at no atomic cost: the embedded Gauss rule's
 projection of the same node currents, compared mode by mode in the last-evaluation
 diagnostic. The run's `tdse_projection_extrema` keeps each mode's largest relative

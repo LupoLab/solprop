@@ -737,6 +737,80 @@ HE₁₁. T1 was added for the manufactured providers of the single-active-elect
 of argon's. SEP 64 is not on `main`, so the joint test of one law at two modes is its to
 add.
 
+### Phase 3 — the node ladder (2026-12-25)
+
+**Q1 is met: 24 Gauss nodes, on rate-model planes.** `scripts/research/sep63_node_ladder.py`
+runs the parent, chooses the planes by the rule of section 7.3, evaluates and scores:
+
+```text
+uv run python scripts/research/sep63_node_ladder.py --output DIR --cache DIR
+```
+
+**The parent** is the built-in rate model on native at 48 Gauss nodes: HE₁₁ to HE₁₄ of a
+265 µm capillary 4.05 m long, a uniform 200 mbar of helium, 5 fs and 1.25 mJ at 800 nm,
+90 nm to 3.2 µm, 82 saved planes. The lossless collar at the grid's long-wavelength end
+removed 1.1e-3 of the launched energy, which the run warns of. Configuration hash
+`27e00d1f4a32`.
+
+| Plane | $z$ | Peak power | Energy in HE₁₁, HE₁₂, HE₁₃, HE₁₄ (µJ) | SHA-256 |
+|---|---|---|---|---|
+| a quarter of the length | 1.00 m | 0.268 TW | 1187, 3.7, 2.1, 0.06 | `b4c999c05c8a` |
+| largest peak power | 2.05 m | 0.396 TW | 1047, 7.7, 4.2, 0.20 | `18857c4fa426` |
+| largest ultraviolet rise | 3.00 m | 0.334 TW | 821, 28, 8.9, 0.92 | `42721d635fc7` |
+
+**The ladder**: haCC(1) fast, version 2, a 60 fs window with its continuation, one call an
+evaluation. An entry is the largest difference from the reference over the total and the
+four modes, all of which are scored everywhere, in percent: whole band / 90–200 nm /
+900 nm–3.2 µm. The criterion is 1 / 2 / 2.
+
+| Nodes | A quarter | Peak power | Ultraviolet rise | Met |
+|---|---|---|---|---|
+| 8 | 1.56 / 2.60 / 1.02 | 3.98 / 5.64 / 1.68 | 3.47 / 5.43 / 1.22 | no |
+| 12 | 0.98 / 1.70 / 0.42 | 1.51 / 2.36 / 0.78 | 0.16 / 0.25 / 0.14 | no |
+| 16 | 1.33 / 2.32 / 0.38 | 0.45 / 0.71 / 0.28 | 0.20 / 0.33 / 0.08 | no |
+| 24 | 0.43 / 0.75 / 0.12 | 0.23 / 0.36 / 0.13 | 0.03 / 0.04 / 0.01 | **yes** |
+| 32 | 0.49 / 0.86 / 0.11 | 0.23 / 0.37 / 0.10 | 0.02 / 0.03 / < 0.01 | yes |
+| 48 | 0.06 / 0.11 / < 0.01 | 0.01 / 0.02 / < 0.01 | < 0.01 | yes |
+
+- **The reference is 64 nodes.** Against 48 the ladder was not yet stable: 32 nodes differed
+  from it by 0.54% at the first plane, where a fifth of the criterion is 0.2%. It was
+  extended by 16 as specified, and 48 against 64 is stable.
+- **The worst mode is HE₁₄** in nearly every entry. The total over modes is within 0.5% at
+  12 nodes and 0.17% at 24.
+- **The convergence is not steady at the first plane**: 16 nodes are worse than 12, and 32 no
+  better than 24. The nodes' escaped norms there lie on one curve for every rule, and the
+  slope of the norm at the window's end oscillates along it, so the rules seem to be
+  resolving a rapid dependence of the atom on the local intensity, not disagreeing about it.
+  This was seen in those records and not tested further.
+- **Scoring.** The $10^{-3}$ of section 7.3 is applied to the source's $L_2$ norm, which
+  scores more than its square would. Nothing fell below either threshold.
+- **The preset.** Every plane exceeds the 2 × 10¹⁴ W/cm² at which version 2's fast variant
+  holds for a pulse of any length, and every call was flagged for it. As an extra beyond
+  Q1, the standard variant at 24 nodes differs from the fast one by 2.2e-6 in total at the
+  plane of largest peak power, and by 1.4e-5 at most in any mode and band.
+
+**Q8 in part.** Seconds a call, mean of the three planes, on 32 cores of an AMD EPYC 7763
+shared with other jobs: 77 s for 8 rows, 92 for 12, 256 for 16, 305 for 24, 418 for 32, 343
+for 48 and 722 for 64. The spread is the machine's other load and not the row count: treat
+them as an order. Set-up was 440 s without a cache and 240 to 420 s with a warm one.
+
+**Provenance.** The implementation is at `f3b22eccf`, the provider at Pyroraptor `31ccce5`,
+the response's descriptor `cc4737899b1c`. Configuration hashes for 8 to 64 nodes:
+`43bd1a1f2010`, `55209063d233`, `c80bb3d3855a`, `7b73066b1226`, `91b5cba0da48`,
+`ca6826e4fcd5`, `5abd88a197d6`. The script at that commit wrote zeros for the parent's mode
+energies; the table's are from the parent's own file, against which the planes were checked
+bit for bit, and the script is corrected.
+
+**Section 7.2's check passes** with the installed provider: a two-mode run of a small custom
+basis on three nodes, stopped at three calls and resumed to five, on both backends, agrees
+at equal planes within 10⁻⁹. It is a test (`tests/driver/test_tdse_hacc_installed.py`), which
+CI skips for want of the provider.
+
+**Not done here**, and moved to [#246](https://github.com/LupoLab/solprop/issues/246) with
+their criteria: Q1 on planes of a real-atom parent, Q2 to Q6, and Q8 in production runs. The
+count is therefore for these fields, this preset and this window, and for a source at a
+plane, not for a propagated spectrum.
+
 ## Part III — History
 
 - 2026-12-22: Drafted. An unpublished first implementation of 2026-12-06 and its draft
