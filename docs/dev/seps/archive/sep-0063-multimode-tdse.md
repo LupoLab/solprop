@@ -6,17 +6,17 @@
 | **Title** | The TDSE response over several HE₁ₘ modes of one capillary |
 | **Author** | John Travers |
 | **Drafting agent** | Fable 5.2 (2026-12-22) |
-| **Status** | In progress |
+| **Status** | Final |
 | **Review status** | Reviewed |
 | **Reviewers** | GPT-6 (AI); John Travers (human) |
 | **Type** | Feature |
 | **Created** | 2026-12-22 |
 | **Resolution** | Accepted 2026-12-24 by John Travers in pull request [#1070](https://github.com/LupoLab/solprop/pull/1070), after the AI review and his own review recorded in Part III. |
-| **Requires** | [SEP 12](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0012-tdse-nonlinear-response.md), [SEP 20](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0020-hacc-helium-tdse.md) and [SEP 26](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0026-edge-free-tdse-source.md) (the TDSE response, its atomic window and its edge-free source); [SEP 49](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0049-tdse-on-native.md) (the response on native: the host source and the provider worker); [SEP 56](sep-0056-argon-tdcis-target.md) (the drive band and the complement policy, whose assembly this SEP runs at several modes); SEP 60 (the freed-electron current after the atomic window; accepted in pull request [#1026](https://github.com/LupoLab/solprop/pull/1026) and not yet on `main`), for Phase 2 |
+| **Requires** | [SEP 12](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0012-tdse-nonlinear-response.md), [SEP 20](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0020-hacc-helium-tdse.md) and [SEP 26](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0026-edge-free-tdse-source.md) (the TDSE response, its atomic window and its edge-free source); [SEP 49](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0049-tdse-on-native.md) (the response on native: the host source and the provider worker); [SEP 56](../sep-0056-argon-tdcis-target.md) (the drive band and the complement policy, whose assembly this SEP runs at several modes); SEP 60 (the freed-electron current after the atomic window; accepted in pull request [#1026](https://github.com/LupoLab/solprop/pull/1026) and not yet on `main`), for Phase 2 |
 | **Supersedes** | — |
 | **Superseded-by** | — |
-| **Implementation** | Claude Opus 5.6 (AI), for John Travers, on branch `feature/sep-0063-multimode-tdse`, stacked on the branch that takes version 2 of the helium haCC presets into [#986](https://github.com/LupoLab/solprop/pull/986) |
-| **Manual pages** | — |
+| **Implementation** | Claude Opus 5.6 (AI), for John Travers, on branch `feature/sep-0063-multimode-tdse`, stacked on the branch that takes version 2 of the helium haCC presets into [#986](https://github.com/LupoLab/solprop/pull/986); phases 1 to 3 in pull request [#1080](https://github.com/LupoLab/solprop/pull/1080), 2026-12-25 |
+| **Manual pages** | [TDSE response](../../../guide/media/tdse.md#several-modes) (several modes: scope, nodes, walk-off, records), [Radial nodes](../../../guide/waveguides/radial-quadrature.md#several-modes) (the measured counts) |
 
 ## Part I — Proposal
 
@@ -117,7 +117,7 @@ SEP 61's (section 3.4).
 #### 3.1 What `main` does today
 
 At `1949f412` (2026-12-20) the TDSE response is one scalar HE₁₁ mode on a field grid
-([the manual page](../../guide/media/tdse.md), "Scope"):
+([the manual page](../../../guide/media/tdse.md), "Scope"):
 
 - `solprop.translate.tdse_source.admit_tdse` refuses a state whose first two
   dimensions are not `(1, 1)` ("TDSE requires a scalar one-mode field grid"), a mode
@@ -253,7 +253,7 @@ identity holds only in a limit.
 Let $e_m(r)$ be mode $m$'s profile, $N_m$ its normalisation, $U_{qm}=e_m(r_q)/\sqrt{N_m}$
 its normalised value at node $q$ and $A_q$ the rule's area weight. With the modal
 amplitude $a_m(t)$ as a physical time series on the fine lattice, in $\sqrt{\rm W}$
-([conventions](../conventions.md) §4), the field that drives the atom at node $q$ is
+([conventions](../../conventions.md) §4), the field that drives the atom at node $q$ is
 
 $$
 E(r_q,t)=\sum_{m=1}^{M}U_{qm}\,a_m(t).
@@ -366,7 +366,7 @@ exact to $10^{-12}$ in absolute terms while the worst case is $1.2\times10^{-4}$
 **What it does not bound.** The atomic current is not a polynomial in the field. The
 one-mode study behind the field-scale rules found structure of about 2% along
 $\eta^2$ needing 15 to 20 Gauss nodes in $r/a$ for a sub-percent source
-([radial nodes](../../guide/waveguides/radial-quadrature.md)), on one waveform and
+([radial nodes](../../../guide/waveguides/radial-quadrature.md)), on one waveform and
 one SAE setup (#250). Several modes add the modes' radial oscillation and a waveform
 that differs from node to node in shape and not only in scale.
 
@@ -540,7 +540,7 @@ that the two accepted sequences of positions are equal and then compares at equa
 planes, whatever retries or diagnostic calls differ. Equality bit for bit is asserted
 only of copied data and identities (stored maps, row labels, hashes, descriptor
 strings). Anything recomputed, a restart included, is held to a rounding bound
-derived as [testing.md](../testing.md) §3 and SEP 25 require.
+derived as [testing.md](../../testing.md) §3 and SEP 25 require.
 
 | | Test | Quantity and acceptance |
 |---|---|---|
@@ -596,11 +596,11 @@ three quarters of a four-mode run; Q3's atomic runs are production runs.
 
 ### 8. Documentation
 
-- [The TDSE page](../../guide/media/tdse.md): the scope and entry-point statements, a
+- [The TDSE page](../../../guide/media/tdse.md): the scope and entry-point statements, a
   subsection "Several modes" (what is synthesised and projected, one fill, the
   admitted rules and policies, calls per evaluation, walk-off and what the window
   record is and is not, the continuation's role), and the limitations list.
-- [Radial nodes](../../guide/waveguides/radial-quadrature.md): a multimode row with
+- [Radial nodes](../../../guide/waveguides/radial-quadrature.md): a multimode row with
   its measured counts, their fields and the warning that they are one case's.
 - The `from_capillary` docstring; `kernel-contract.md` (the hook's rows);
   `architecture.md` where it says one mode.
@@ -786,13 +786,14 @@ four modes, all of which are scored everywhere, in percent: whole band / 90–20
   scores more than its square would. Nothing fell below either threshold.
 - **The preset.** Every plane exceeds the 2 × 10¹⁴ W/cm² at which version 2's fast variant
   holds for a pulse of any length, and every call was flagged for it. As an extra beyond
-  Q1, the standard variant at 24 nodes differs from the fast one by 2.2e-6 in total at the
-  plane of largest peak power, and by 1.4e-5 at most in any mode and band.
+  Q1, the standard variant was run at 24 nodes on all three planes: the fast one differs from
+  it by at most 1.4e-4, 1.4e-5 and 3.8e-7 at the three planes in any mode and band, far below
+  the ladder's own differences. The limit concerns whole pulses, not these fields.
 
 **Q8 in part.** Seconds a call, mean of the three planes, on 32 cores of an AMD EPYC 7763
 shared with other jobs: 77 s for 8 rows, 92 for 12, 256 for 16, 305 for 24, 418 for 32, 343
 for 48 and 722 for 64. The spread is the machine's other load and not the row count: treat
-them as an order. Set-up was 440 s without a cache and 240 to 420 s with a warm one.
+them as an order. The standard variant took 230 s for 24 rows. Set-up was 440 s without a cache and 240 to 420 s with a warm one.
 
 **Provenance.** The implementation is at `f3b22eccf`, the provider at Pyroraptor `31ccce5`,
 the response's descriptor `cc4737899b1c`. Configuration hashes for 8 to 64 nodes:
@@ -810,6 +811,11 @@ CI skips for want of the provider.
 their criteria: Q1 on planes of a real-atom parent, Q2 to Q6, and Q8 in production runs. The
 count is therefore for these fields, this preset and this window, and for a source at a
 plane, not for a propagated spectrum.
+
+**Completion.** Both backends run the feature, and share the module that forms the source;
+section 7.1's tests and section 7.2's check compare them. Section 12's Q6, a rule in the area
+coordinate, is [#1076](https://github.com/LupoLab/solprop/issues/1076). This SEP is merged
+with the pull requests it is stacked on, #1079 and #986.
 
 ## Part III — History
 
@@ -837,6 +843,9 @@ plane, not for a propagated spectrum.
 - 2026-12-24: Reviewed by John Travers (human), who read Part I and accepted it with
   the answers to section 12 recorded above. Q6 of section 12 (a rule in the area
   coordinate) stays with its recommendation: an issue. Accepted.
+- 2026-12-25: Implemented in pull request #1080. The gate of section 12's Q2 is met (Part II,
+  Phase 3). Status set to Final, the remaining checks moved to #246, and this document moved
+  to the archive; merging the pull request is the maintainer's approval.
 - 2026-12-24: Q1 of section 12 reworded before the merge, at the maintainer's
   instruction: #1029 had been merged into #986's branch, so the base is #986.
 
