@@ -24,6 +24,7 @@ from tests.hacc_cases import HELD_WINDOW, alpha_law, install, plain
 
 import solprop.driver.tdse_consistency as consistency
 from driver.test_tdse_hacc_run import _simulation as hacc_simulation
+from solprop.driver._scan_run import _Job, _Options, _Work
 from solprop.driver.atomic_provider import AtomicResponse, optmat_first_order
 from solprop.driver.executors import Local, Pool
 from solprop.driver.scan import Scan, run_scan
@@ -307,6 +308,10 @@ def test_a_law_s_scan_runs_on_the_local_executor_only(tmp_path, caplog):
             expected = "done" if name == "local" else "failed"
             assert result.status.tolist() == [expected]
     assert "form='factory'" in caplog.text
+    # The refusal itself, which the pool raises in its own process.
+    work = _Work(_law_point, _Options((), "none", (), "none"), "worker")
+    with pytest.raises(DriverError, match="on the Local executor only"):
+        work.simulation(_Job(Scan("worker", base_seed=1, index=[0]).point(0)))
 
 
 # --- V11: the gate --------------------------------------------------------------------

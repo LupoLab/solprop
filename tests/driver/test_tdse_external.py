@@ -449,7 +449,7 @@ def test_a_worker_that_exits_or_prints(tmp_path):
     atom = factory_atom("make_faulty", parameters={"fault": "exit"})
     binding = _bind(_descriptor(atom), archive=archive)
     with pytest.raises(
-        BackendError, match=r"without replying \[worker\]\n.*\n.*atom exits"
+        BackendError, match=r"without replying \[worker\]\n(?s:.*)atom exits"
     ):
         _evaluate(binding, _fields(3))
     assert (binding.ledger.attempted, binding.ledger.failed_calls) == (1, 1)
