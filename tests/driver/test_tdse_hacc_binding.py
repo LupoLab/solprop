@@ -679,6 +679,37 @@ def test_carrier_mismatch_is_its_own_recorded_reason(fake):
     binding.close()
 
 
+@pytest.mark.parametrize("basis", [None, preset_basis(1)], ids=["custom", "preset"])
+@pytest.mark.parametrize(
+    ("limits", "flagged"),
+    [
+        ((62e-9, 1.6e-6), False),  # the record's own range, both ends
+        ((400e-9, 1.7e-6), True),
+        ((60e-9, 1.6e-6), True),
+    ],
+)
+def test_a_band_beyond_the_calibration_is_flagged_once(fake, basis, limits, flagged):
+    grid = FieldGrid.from_limits(1e-3, 800e-9, limits, 10e-15)
+    descriptor = TDSEDescriptor.from_response(hacc_response(basis), grid)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        binding = tdse.prepare_binding(descriptor, TDSEExecution(), 1)
+    raised = [one for one in caught if issubclass(one.category, TDSEDomainWarning)]
+    reasons = _meta(binding)["domain"]["reasons"]
+    if not flagged:
+        assert not raised
+        assert reasons == {}
+    else:
+        assert len(raised) == 1
+        assert "requested band" in str(raised[0].message)
+        assert set(reasons) == {"band"}
+        record = reasons["band"]
+        assert record["calibration_wavelength_range"] == [62e-9, 1.6e-6]
+        # Two roundings of the round trip through angular frequency.
+        assert record["requested_band"] == pytest.approx(limits, rel=1e-14)
+    binding.close()
+
+
 def test_custom_basis_has_no_domain_flags(fake):
     fake.preset_window = 1e-18
     binding = _bind(_descriptor(), n_nodes=1)

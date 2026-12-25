@@ -1137,6 +1137,7 @@ class _ProviderBinding:
                 self._preset_domain_at_start(self._hacc)
             if not self._defer_plans:
                 self._warn_custom()
+        self._band_domain_at_start()
         # Include the simultaneously live provider histories, normalized chunks,
         # concatenated result and exact-input diagnostic cache in host admission, and
         # a call's copies on the pipe in each process (SEP 49 section 6.5).
@@ -1300,6 +1301,37 @@ class _ProviderBinding:
                 f"the reference wavelength {carrier:.6g} m differs from the preset's "
                 f"qualifying carrier {preset['wavelength']:.6g} m",
             )
+
+    def _band_domain_at_start(self) -> None:
+        """Flag a grid whose requested band leaves the calibration's wavelength range.
+
+        For every model and custom records too: each calibration states a range. The
+        requested band is compared, not the active one, whose spectral collars reach
+        beyond it on both sides on any grid.
+        """
+        collar = json.loads(self._descriptor.configuration_json)["lattice"][
+            "omega_collar"
+        ]
+        calibration = self._descriptor.response.calibration
+        band = [2 * math.pi * C / collar[edge] for edge in ("one_high", "one_low")]
+        shortest, longest = calibration.wavelength_range
+        # The round trip through angular frequency moves an equal limit by rounding.
+        slack = 1e-12
+        if band[0] >= shortest * (1 - slack) and band[1] <= longest * (1 + slack):
+            return
+        self._domain_reasons["band"] = {
+            "requested_band": band,
+            "calibration_wavelength_range": [shortest, longest],
+        }
+        warnings.warn(
+            f"the grid's requested band, {band[0]:.6g} to {band[1]:.6g} m, leaves the "
+            f"wavelength range {shortest:.6g} to {longest:.6g} m that the TDSE "
+            f"calibration {calibration.identity!r} records, which does not cover the "
+            "atom's response to light beyond it; the run proceeds and the record is "
+            "flagged",
+            TDSEDomainWarning,
+            stacklevel=3,
+        )
 
     def _flag_domain(self, reason: str, record: object, message: str) -> None:
         """Record a domain reason and warn once per reason per run."""
@@ -2088,11 +2120,12 @@ class _ProviderBinding:
         if self._hacc is not None:
             record["model"] = self._hacc.family
             record["hacc"] = self._hacc.record()
+            record["consistency"] = self._consistency
+        if self._hacc is not None or self._domain_reasons:
             record["domain"] = {
                 "reasons": self._domain_reasons,
                 "flagged_calls": self._domain_flags,
             }
-            record["consistency"] = self._consistency
         if self._archive is not None:
             record["archive"] = {
                 **self._archive.reference(),

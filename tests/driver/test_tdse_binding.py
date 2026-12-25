@@ -24,6 +24,7 @@ from solprop.exceptions import (
     DriverError,
     MaterialError,
     ResponseBudgetError,
+    TDSEDomainWarning,
 )
 from solprop.grid import FieldGrid
 from solprop.nonlinear.tdse import (
@@ -388,6 +389,21 @@ def test_sae_binding_refuses_the_hacc_setup_cache(provider, tmp_path):
             _descriptor("tdse_native"), TDSEExecution(hacc_cache=tmp_path), 2
         )
     assert provider.created == []
+
+
+def test_sae_binding_flags_a_band_beyond_its_calibration(provider):
+    inside = tdse.prepare_binding(_descriptor(), TDSEExecution(), 1)
+    assert "domain" not in inside.metadata()
+    inside.close()
+    wide = FieldGrid.from_limits(1e-3, 800e-9, (400e-9, 2e-6), 10e-15)
+    response = replace(_descriptor().response, max_atomic_step=wide.dt_fine / 2)
+    descriptor = TDSEDescriptor.from_response(response, wide)
+    with pytest.warns(TDSEDomainWarning, match="requested band") as caught:
+        binding = tdse.prepare_binding(descriptor, TDSEExecution(), 1)
+    assert len(caught) == 1
+    domain = cast("dict[str, Any]", binding.metadata()["domain"])
+    assert set(domain["reasons"]) == {"band"}
+    binding.close()
 
 
 def test_binding_diagnostic_reuse_requires_exact_fields(provider):

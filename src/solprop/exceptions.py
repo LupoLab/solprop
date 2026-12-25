@@ -625,7 +625,7 @@ class TDSECostWarning(SolpropWarning):
 
 
 class TDSEDomainWarning(SolpropWarning):
-    """A haCC preset is used beyond its qualifying duration, intensity or carrier."""
+    """A TDSE record is used beyond its duration, intensity, carrier or band."""
 
 
 class TDSEConsistencyWarning(SolpropWarning):

@@ -247,6 +247,16 @@ run = prop_capillary(
 )
 ```
 
+The 1.6 µm limit here is the edge of the band that the helium presets' records state, and
+light beyond it is absorbed: 42% of the power 10% beyond the limit and 96% of it 15%
+beyond, over a run of any length
+([the table](../numerics/boundaries.md#light-beyond-the-requested-band)). A pulse that
+compresses itself in the capillary can make light there, and losing it changes what
+follows, an ultraviolet dispersive wave included, so repeat a run with a longer limit
+before relying on it. A run whose requested band leaves its calibration's
+`wavelength_range` goes ahead with one `TDSEDomainWarning` and records the reason `band`,
+because nothing has checked the atom on fields with content out there.
+
 The response is the complete electronic response of the fill, so `plasma`, `raman`,
 `thg`, `preionisation` and the other ionisation settings must be left unset, or the call
 is refused naming them. `backend="auto"` resolves to `"native"`, as for every run: the
