@@ -862,7 +862,8 @@ declares its escaped norm and to `"none"` otherwise, and asking for the term wit
 norm is refused. The binding compares the declared radius when it opens the atom, compares
 none for an ionised fraction, and stores `null` for the neglected-current bound. The
 descriptor is version 7. An external atom is admitted at several modes with
-`kerr_model="tdse_native"`, which SEP 63's table did not name.
+`kerr_model="tdse_native"`, which SEP 63's table did not name. V4's pinned identities
+are now those of SEP 63's branch, where the other models' own changed.
 
 **V13 passes** at two modes, for windows of 40, 60 and 80 fs and a fraction that rises
 through each closing taper: the three routes' arrays are equal bit for bit, the source is
