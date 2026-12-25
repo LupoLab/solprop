@@ -43,6 +43,7 @@ one, and the extrema of the per-mode embedded indicator over the accepted trials
 
 import json
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import cast
 
@@ -260,23 +261,25 @@ def window_field_share(
         * float(np.finfo(float).eps)
         * math.ceil(math.log2(descriptor.samples))
     )
-
-    def shares(
-        power: Float[np.ndarray, " n_to"], floor: float
-    ) -> dict[str, float] | None:
-        """Return the two shares of one squared waveform, or None below `floor`."""
-        total = float(np.sum(power))
-        if total <= floor:
-            return None
-        return {side: float(np.sum(power[at])) / total for side, at in sides.items()}
-
     squared = _modal_amplitudes(problem, driven) ** 2
     floor = relative**2 * float(np.sum(squared))
     weights = problem.transform.node_weights
     return {
-        "modes": [shares(power, floor) for power in squared],
-        "field": None if weights is None else shares(weights @ fields**2, 0.0),
+        "modes": [_shares(power, sides, floor) for power in squared],
+        "field": None if weights is None else _shares(weights @ fields**2, sides, 0.0),
     }
+
+
+def _shares(
+    power: Float[np.ndarray, " n_to"],
+    sides: Mapping[str, Bool[np.ndarray, " n_to"]],
+    floor: float,
+) -> dict[str, float] | None:
+    """Return each side's share of one squared waveform, or None below `floor`."""
+    total = float(np.sum(power))
+    if total <= floor:
+        return None
+    return {side: float(np.sum(power[at])) / total for side, at in sides.items()}
 
 
 def _project(

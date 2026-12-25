@@ -513,7 +513,10 @@ calls, of 32 rows and of one.
   equal constant pressures.
 - **The rule** is `"gauss"` or `"gauss_kronrod"`, radial only. The field-scale rules
   integrate one HE₁₁ profile and are refused.
-- **The source policy** is `"tdse_native"`.
+- **The source policy** is `"tdse_native"`, or for [argon](#argon-tdcis) also
+  `"optmat_cubic"` or `"optmat_complement"`. The atom then takes the part of every
+  mode's field that the drive band passes, and optmat's cubic term the whole field.
+  The single-active-electron model's two research policies are refused.
 
 Anything else is refused by name before any atomic work, as are the coherent wall and
 `noise="modified"`.
@@ -547,7 +550,10 @@ includes `pad_scale`, and `transform_projection`).
 
 The route is tested against a manufactured atom with an instantaneous cubic current: it
 reproduces the multimode Kerr run where the two should agree, and its source at the
-launch equals independently computed overlap integrals in SI units.
+launch equals independently computed overlap integrals in SI units. The gate, argon's
+policies with a drive band, and the continuation are each tested at two modes against
+sources assembled separately; with free charges alone, the continued source of each
+mode is the same for windows of 40, 60 and 80 fs.
 
 ### Keeping the haCC setup between starts
 

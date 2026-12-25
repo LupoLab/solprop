@@ -28,12 +28,22 @@ import numpy as np
 import pytest
 from numpy.testing import assert_array_equal
 from scipy import special
-from tests.hacc_cases import alpha_law, hacc_response, install, plain, preset_basis
+from tests.driver.test_tdse_binding import _Plan as SaePlan
+from tests.driver.test_tdse_binding import _Provider as SaeProvider
+from tests.hacc_cases import (
+    alpha_law,
+    argon_response,
+    hacc_response,
+    install,
+    plain,
+    preset_basis,
+)
 
+import source_channel
 from bounds import EPS
 from solprop.backends import tdse_source
 from solprop.constants import EPS0, C
-from solprop.driver import Simulation
+from solprop.driver import Simulation, _pyroraptor
 from solprop.exceptions import (
     BackendError,
     DriverError,
@@ -51,7 +61,14 @@ from solprop.linear import Frame, frame_quantities
 from solprop.log import NullReporter
 from solprop.modes import CoherentWall
 from solprop.nonlinear.responses import KerrResponse
-from solprop.nonlinear.tdse import TDSEAtomicWindow, TDSEExecution, TDSESampling
+from solprop.nonlinear.tdse import (
+    TDSEAtomicWindow,
+    TDSEBasis,
+    TDSECalibration,
+    TDSEExecution,
+    TDSEGasResponse,
+    TDSESampling,
+)
 from solprop.output import (
     TDSEArchive,
     open_file,
@@ -123,11 +140,10 @@ def _tdse(
     values.update(changes)
     length = values.pop("length", _LENGTH)
     pressure = values.pop("pressure", 0.1)
+    gas = values.pop("gas", "He")
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", MaterialRangeWarning)
-        simulation = Simulation.from_capillary(
-            _RADIUS, length, "He", pressure, **values
-        )
+        simulation = Simulation.from_capillary(_RADIUS, length, gas, pressure, **values)
     if not collar:
         simulation.settings = dataclasses.replace(simulation.settings, absorber=None)
     return simulation
@@ -235,6 +251,56 @@ def test_a_cubic_atom_over_several_modes_is_the_multimode_kerr_run(
     outside = (times < one_low) | (times > one_high)
     peak = np.max(np.abs(fields))
     assert np.max(np.abs(fields[:, outside])) ** 3 < 1e-12 * peak**3
+    _assert_the_kerr_run(simulation)
+
+
+def _cubic_sae(monkeypatch) -> TDSEGasResponse:
+    """Serve the single-active-electron model the cubic law; return its response."""
+    law = alpha_law(1.0, cubic=1.0, gamma=GAMMA)
+
+    class Plan(SaePlan):
+        def evaluate(self, fields):
+            raw: Any = super().evaluate(fields)
+            first, total = law(fields, self.info.spacing)
+            raw.total_current = total
+            raw.shadow_total_current = first[:, None]
+            return raw
+
+    class Provider(SaeProvider):
+        def response_plan(self, setup, **values):
+            return Plan(self, **values)
+
+        ResponsePlan = response_plan
+
+    source_channel.install(monkeypatch, Provider())
+    basis = TDSEBasis("cubic", (0.0, 1e-9), (4,), 3, 1e-17, source="cubic law")
+    calibration = TDSECalibration(
+        "cubic-law",
+        "research",
+        basis.identity,
+        (400e-9, 1.6e-6),
+        source="cubic law",
+        limitations=("no atomic calculation",),
+    )
+    return TDSEGasResponse(
+        "helium", basis, 1e-17, "tdse_native", 1.0, calibration, TDSESampling(1)
+    )
+
+
+@pytest.mark.parametrize("model", ["sae", "tdcis"])
+def test_the_other_atomic_models_are_the_kerr_run_too(monkeypatch, model):
+    """T1 with the manufactured provider of the single-active-electron model and of
+    argon's: what reaches each mode does not depend on the model's records."""
+    monkeypatch.setattr(_pyroraptor.sys, "version_info", (3, 14, 0))
+    if model == "sae":
+        simulation = _tdse(2, tdse=_cubic_sae(monkeypatch), trange=100e-15)
+    else:
+        fake = install(monkeypatch)
+        fake.response = alpha_law(1.0, cubic=1.0, gamma=GAMMA, material="Ar")
+        response = argon_response(kerr_model="tdse_native", atomic_window=None)
+        simulation = _tdse(2, tdse=response, gas="Ar")
+    descriptor = tdse_descriptor(simulation.translate().route)
+    assert descriptor is not None and descriptor.response.model == model
     _assert_the_kerr_run(simulation)
 
 

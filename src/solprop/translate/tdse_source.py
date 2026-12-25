@@ -20,7 +20,7 @@ the statistics the route cannot record.
 
 import functools
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Final, cast
 
 import numpy as np
@@ -69,8 +69,16 @@ Their convergence is spectral for the products of mode profiles. The field-scale
 integrate one HE_11 profile and refuse several modes.
 """
 
-_MULTIMODE_POLICIES: Final = ("tdse_native",)
-"""Cubic-source policies a TDSE run of more than one mode admits."""
+_MULTIMODE_POLICIES: Final[Mapping[str, tuple[str, ...]]] = {
+    "sae": ("tdse_native",),
+    "hacc": ("tdse_native",),
+    "tdcis": ("tdse_native", "optmat_cubic", "optmat_complement"),
+}
+"""Each atomic model's cubic-source policies at more than one mode (SEP 63).
+
+The single-active-electron model's two other policies are ungated research forms with
+no reference at several modes.
+"""
 
 TDSE_UNAVAILABLE_STATISTICS = frozenset(
     {
@@ -223,11 +231,12 @@ def _check_multimode(
         raise TranslationError(
             "TDSE over several modes requires a radial-only polar rule (n_theta=1)"
         )
-    if response.kerr_model not in _MULTIMODE_POLICIES:
-        policies = ", ".join(map(repr, _MULTIMODE_POLICIES))
+    admitted = _MULTIMODE_POLICIES[response.model]
+    if response.kerr_model not in admitted:
+        policies = ", ".join(map(repr, admitted))
         raise TranslationError(
-            f"TDSE over several modes admits kerr_model {policies}, not "
-            f"{response.kerr_model!r}"
+            f"TDSE over several modes admits kerr_model {policies} for the "
+            f"{response.model!r} model, not {response.kerr_model!r}"
         )
 
 
