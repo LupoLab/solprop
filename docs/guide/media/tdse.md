@@ -517,7 +517,8 @@ and a largest angular momentum of 30.
 
 The provider's qualification is of the atom's numerics for that one quantity. It
 says nothing of how well TDCIS describes argon, and this package's own checks of the
-route in a propagation are not complete. Treat a result as a model study.
+route in a propagation are one segment at one pressure
+([below](#the-demonstration-segment)). Treat a result as a model study.
 
 The route needs a Pyroraptor that has that preset and reports its closure as
 `total_current_closed`. No release has them yet: the provider is built from source,
@@ -913,6 +914,56 @@ the cache. The
 provider measures the coefficient for wavelengths from 400 nm to 1,600 nm: a run with
 this policy at a reference wavelength outside that range is refused before any
 provider call, and needs `enforce=False`, which also skips the linear check.
+
+### The demonstration segment
+
+The route has been run over one segment: a 113 µJ, 800 nm pulse over the last
+1.4 m of a hollow fibre filled with argon, from a plane before its compression
+point to the exit, on a grid with a 125 nm limit and the
+[drive band](#the-drive-band), with the provider's preset, six rows, a 60 fs
+[atomic window](#the-atomic-window) with the continued source and the
+[cubic complement](#the-cubic-complement). Thirteen more runs changed one setting
+each, or the window together with the continued source. The measure is the largest change over the saved planes, in the field's
+relative norm and in the energy between 120 and 260 nm, set against the difference
+between the argon run and a run with the default ionisation rate (0.65 in the
+field). A change below one fifth of that difference was the criterion.
+
+| Changed | Field | Energy, of the difference from the default rate |
+|---|---|---|
+| Box, 80 to 120 bohr | 0.2% | 0.4% |
+| Absorber's infinite order, 16 to 24 | 0.05% | 0.1% |
+| Gauge radius, 16 to 24 bohr | 2.0% | 0.1% |
+| Spectral cut and step, 1.2 times the steps | 0.001% | below 0.001% |
+| Rows, six to eight | 0.1% | 0.1% |
+| Drive band's stop, 124.5 to 131 nm | 1.0% | 2.7% |
+| Window, 40 or 80 fs for 60 fs | 1.7%, 1.2% | below 0.1% |
+| Window without the continued source, 40 or 80 fs | 22%, 19% | below 0.1% |
+| Hartree-Fock for the measured thresholds | 9.2% | 27% |
+
+The tolerance of the step controller, halved, changes the field by 0.2% and the
+energy by 0.6% on these measures. A change below that is not resolved: the box,
+the infinite order, the cut and the rows on both measures, and the energy for the
+gauge radius and the window.
+
+- **What passes.** Every numerical setting, and the window with the continued
+  source, is below the criterion on both measures.
+- **The window needs the continued source.** Without it a 40 or an 80 fs window
+  changes the exit field by a fifth.
+- **The thresholds are the route's accuracy.** The ultraviolet energy depends on
+  whether the model has the measured or the Hartree-Fock thresholds by a quarter
+  of the whole effect of the atom. That is a property of the model, not of its
+  numerics.
+- **The source's work does not close against the energy.** The work summed over
+  the segment is 0.5% from the change of the pulse energy, which is 16 to 20
+  times the tolerance the check set
+  ([#1072](https://github.com/LupoLab/solprop/issues/1072)).
+- **Cost.** The baseline made 3.8 calls per centimetre at about 510 s a call on 16
+  cores of a node with two AMD EPYC 7763 processors: 75 hours for the 1.4 m. An
+  80 fs window cost about 780 s a call and eight rows about 900 s. The nodes
+  were shared, so these are costs and not timings.
+- **Not covered.** One pulse energy over the whole segment (a second, 155 µJ, over
+  14 cm for the step record), one pressure, no window beyond 80 fs, no run on a
+  GPU, and no comparison with a measurement.
 
 ## The raw response archive
 
