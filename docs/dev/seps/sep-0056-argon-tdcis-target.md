@@ -6,7 +6,7 @@
 | **Title** | Argon TDCIS target for the TDSE response |
 | **Author** | John Travers |
 | **Drafting agent** | Fable 5.2 (2026-12-05) |
-| **Status** | Accepted |
+| **Status** | In progress |
 | **Review status** | Reviewed |
 | **Reviewers** | Opus 5.5 (AI); Fable 5.2 (AI); John Travers (human) |
 | **Type** | Feature |
@@ -15,7 +15,7 @@
 | **Requires** | [SEP 12](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0012-tdse-nonlinear-response.md) (the TDSE response route and its Kerr policies); [SEP 20](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0020-hacc-helium-tdse.md) (the coupled-channel provider route, the atomic window and the consistency check); [SEP 26](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0026-edge-free-tdse-source.md) (the gated, edge-free source) |
 | **Supersedes** | — |
 | **Superseded-by** | — |
-| **Implementation** | — |
+| **Implementation** | Fable 5.2 (AI) for John Travers. Phase 1 on the branches of [#969](https://github.com/LupoLab/solprop/pull/969) and [#977](https://github.com/LupoLab/solprop/pull/977), merged 2026-12-09 (Q5); phases 2 to 4 on `feature/sep-0056-argon-tdcis-target`; started 2026-12-09 |
 | **Manual pages** | — |
 
 ## Part I — Proposal
@@ -1512,8 +1512,944 @@ acceptance. State on 2026-12-08:
 
 ## Part II — Implementation record
 
-No implementation phases have started. The draft implementation of section 3
-predates this proposal and is not a phase report.
+### Phase 1 — Declaration, binding, source, drive band and schema
+
+- **Scope:** phase 1 of §11, 2026-12-05 to 2026-12-09. Implemented by Claude
+  Fable 5.2 for John Travers. By the decision of Q5 the phase was not made on this
+  SEP's branch: it is the two pull requests that predate the proposal, merged on
+  2026-12-09 as 5bce3ee9
+  ([#969](https://github.com/LupoLab/solprop/pull/969), head 8030b597) and 9bada722
+  ([#977](https://github.com/LupoLab/solprop/pull/977), head 198089df). In #977 the
+  decided form of the complement is 8c9c0d86 and the answer to its review 198089df.
+- **Delivered:**
+  - Declaration: `src/solprop/nonlinear/tdse.py` (`TDCISBasis`, `TDSEDriveBand`,
+    `TDSEGasResponse` with `target="argon"`, `model="tdcis"`, the policy
+    `optmat_complement` and `cubic_ratio`), exported from `src/solprop/nonlinear` and
+    `src/solprop/sol.py`; `src/solprop/capabilities.py`.
+  - Translation: `src/solprop/translate/tdse.py` (descriptor schema version 6, with
+    `drive_band` and `cubic_ratio` recorded whether set or not, and
+    `native_remainder`), `src/solprop/translate/tdse_source.py` (the compiled Kerr
+    coefficient of each policy), `problem.py`, `validation.py`.
+  - Binding: `src/solprop/driver/_pyroraptor.py` (`hacc.Argon`, the order asked of
+    the provider), `src/solprop/driver/tdse.py`, `tdse_consistency.py` (the reference
+    species by target), `tdse_run.py`, `simulation.py`,
+    `src/solprop/output/tdse_archive.py`.
+  - Source: `src/solprop/backends/tdse_source.py` (`drive_fields`, the gated cubic
+    replacement of a whole-atom model, and for the complement `_model_cubic`, `_held`
+    and the operands of the rounding floors), with its two callers,
+    `src/solprop/backends/numpy_ref/source.py` and
+    `native/src/solprop_native/_host_source.py`.
+  - Tests: `tests/nonlinear/test_tdse_tdcis_spec.py`,
+    `tests/translate/test_tdse_tdcis_descriptor.py`,
+    `tests/driver/test_tdse_tdcis_binding.py`, `tests/driver/test_tdse_tdcis_run.py`
+    and `tests/backends/test_tdse_tdcis_source.py` (new), the argon fake provider in
+    `tests/hacc_cases.py`, and the tests that name the schema version.
+  - Pages: `docs/guide/media/tdse.md` (the argon section, the drive band and the
+    complement), `docs/dev/architecture.md`, `kernel-contract.md`, `decisions.md`,
+    `dependencies.md`, and three changelog fragments.
+- **Deviations from the proposal:**
+  - *Check 8 is not verified.* Every run test passes on `numpy_ref` and on the
+    native CPU build, but no test compares the two backends' fields. A TDSE run is
+    adaptive, so that comparison is an accuracy envelope and not a summation bound
+    as check 8 says. It moves to Phase 2 with the installed-provider comparison.
+  - *Check 4's two cases for the complement are tested here* and not in Phase 2,
+    with the fake provider: the share $1-r$ on the window's plateau through a run,
+    and a field outside the window at the source assembly.
+  - *The complement's run comparisons are not at rounding.* Check 18 asks for
+    rounding of the sums, and the source assembly is tested to that. The whole-run
+    forms of checks 4 and 18 compare adaptive runs, and take their tolerance from
+    the measured step-size error of the Kerr effect.
+- **Decisions:**
+  - The source functions `atomic_edge_source` and `project_atomic_sources` take the
+    fields that drove the atom as a keyword, required by the complement alone and
+    checked against the result's input identity.
+  - The rounding operand of the subtracted term is its absolute value plus the
+    2-norm bound of its spectral derivative's rounding, held at every sample. It is
+    a bound and it is loose: where the atom's currents are small beside the Kerr
+    current, as in the tests, it sets the floor.
+  - `fft_constant_qualified` in the edge diagnostic is false when the complement's
+    derivative is taken on a length that is not 2-, 3- and 5-smooth. An atomic
+    window's sample count is not chosen to be smooth, so this is the usual case.
+  - A TDSE run's comparisons with another run are accuracy envelopes
+    (`tests/march_bounds.py`), set from a run at a hundredth of the tolerance.
+- **Verification:**
+  - CI on 198089df, the last head before the merge: every lane passed (42 checks,
+    one skipped), the full gate, the slow and coverage lanes and the native builds
+    among them. This is the check of record. The merge commits on `main` were not
+    checked again by me.
+  - Check 1: the refusals, identity and descriptor of each policy, and the cubic
+    replacement's and the native control's source against their closed forms.
+  - Check 11: one evaluation of an all-pass band at `2 fft_bound(n)`; whole runs
+    inside the envelope $4.4\times10^{-7}$ (four times the run's departure of
+    $1.1\times10^{-7}$ from its reference), with a measured departure of zero; a
+    band from 700 to 600 nm departs by $1.6\times10^{-2}$.
+  - Check 18: the closed form at the source assembly; an instantaneous atom, whose
+    current cancels to $2\times10^{-15}$ of the subtracted term at the source and
+    whose run equals the Kerr-only run to $1.6\times10^{-8}$ of the Kerr effect, on
+    the plateau of a 40 fs window and in the tapers of a 14 fs one, with and without
+    a drive band; the first form recovered to $4\times10^{-16}$ of the share.
+  - Check 4 for the complement: the share $1-r$ to $2.8\times10^{-8}$ of the Kerr
+    effect, against an envelope of $2\times10^{-6}$.
+  - Deliberate mistakes patched into the source assembly once, none kept as a
+    test: the subtracted term formed before the gate, the edge array without it, a
+    flipped sign, no subtraction, and a band weight of $1-10^{-4}$. Each fails the
+    tests, the first four at the source and through a run on both backends.
+  - Independent AI review of 8c9c0d86 (Opus 5.5): no blocking finding; its six
+    points and the answers are in the description of #977.
+  - Not run: any propagation with an installed provider in the decided form. The
+    runs of sections 4.4 and 4.7 used the cubic replacement or the first form.
+- **Sources checked:** none in this phase. The ratio $r$ is declared by the user
+  and the guide's value, 0.4682, is section 4.7's.
+- **Limitations:**
+  - Research status. CI has no provider, so every test here uses the fake one.
+  - Nothing compares the declared $r$ with the model (check 17, Phase 3).
+  - The band rule of section 4.4 is not enforced (Phase 3).
+  - The provider's presets cannot be named; a basis is given in full (Phase 2).
+- **Open questions:** none new. Q6 is carried by Phase 4.
+- **Cost:** 39 files, 3,759 lines added and 378 removed between `main` before the
+  two merges and after them, this document excluded: 1,154 added and 298 removed
+  under `src` and `native`, 2,240 and 63 under `tests`, 365 and 17 in pages and
+  fragments. `poe size` was not run.
+- **Handoff:** Phase 2 needs the provider's first release with phase 6 of its
+  REP 6 for the minimum version (Q10); the presets by name (Q3) and the rule's new
+  name (Q9) do not wait for it. The check that a first-form run of section 4.7
+  cannot be mistaken for a decided-form run rests on its commit: both forms have
+  the same version-6 descriptor.
+
+### Phase 2 — Installed-provider tests and controls
+
+- **Scope:** phase 2 of §11, 2026-12-08 to 2026-12-09, on
+  `feature/sep-0056-argon-tdcis-target`
+  ([#986](https://github.com/LupoLab/solprop/pull/986)). Implemented by Claude
+  Fable 5.2 for John Travers. The provider is Pyroraptor built from the branch of
+  phase 6 of its REP 6, which no release carries yet.
+- **Delivered:**
+  - The provider's closure flag is read by its new name, `total_current_closed`
+    (`src/solprop/driver/_pyroraptor.py`).
+  - The rule `tdse-helium` is now `tdse-target-gas` (Q9).
+  - The provider's argon presets by name (Q3):
+    `solprop.driver.tdse.tdcis_preset()` and `tdcis_preset("fast")` return a
+    `TDCISBasis` that carries the preset's identity, its atomic step and the
+    provider's recorded sensitivities. A run compares the identity and every
+    numerical field with the installed preset and refuses a difference.
+    `basis.qualified` stays false. Since 15 December 2026 the provider has one
+    argon preset, and `tdcis_preset()` takes no argument (the limitations
+    below).
+  - The second refusal of section 5: the cubic replacement of a whole-atom model
+    needs an atomic window and a closure sphere.
+  - `tests/driver/test_tdse_tdcis_installed.py`, which is skipped without a
+    provider: the presets by name, and one call of each policy against a direct
+    call of the provider (check 2).
+  - The guide's argon section: the presets, their status after the provider's
+    test of them, and the provider build the route needs.
+- **Deviations from the proposal:**
+  - *Check 8 with an installed provider is not run.* Phase 1 moved it here. The
+    controls below ran on one backend, the installation's default; the runs'
+    records do not name it.
+  - *Check 14 is not run for the complement.* Its two runs with the cubic
+    replacement predate the proposal and are in section 4.4.
+  - *The minimum provider version has no number* (Q10): no provider release
+    carries phase 6. The guide says the route needs a provider built from source,
+    at or after the change that moved its argon presets (since 15 December 2026,
+    the change that left one argon preset). No earlier provider is supported:
+    the maintainer keeps no compatibility with one (15 December 2026). The
+    package does not hold the provider's preset identity, so it cannot tell a
+    provider from the commits between the split of the argon presets and the
+    removal of the fast one, which answers with its standard preset under that
+    preset's earlier identity; those commits are inside the provider's pull
+    request 84 and its main branch never had them. The renamed flag is read
+    for helium haCC as well as for argon, so a helium run with a mixed gauge needs
+    the same provider. The review of this phase found that an older provider
+    failed there with an attribute error; it is now refused by a message that
+    names the flag, which a test with a fake provider covers and no run with an
+    older provider does. The provider's main branch did not have the name when
+    this was written: its pull requests 83 and 84 carry it and the presets.
+  - *One provider preset, and a removed identity is not named in its refusal.*
+    Section 3 has two provider presets; since 15 December 2026 the provider has
+    one, so `tdcis_preset()` takes no argument and the records have no
+    `variant`. Section 5 says that a configuration with an old identity is
+    refused with a message that names the new one. That holds for an identity
+    of the present form, which the binding refuses naming the installed preset's
+    identity and the record's. An identity of the removed fast preset's form is
+    refused earlier, when the record is built, with a message that gives the
+    form of a preset identity and not the present one.
+  - *Check 5 for the complement does not meet its criterion* in the narrow-band
+    form. A diagnosis made after the run puts the difference at the third
+    harmonic (below); it is a diagnosis and not an established cause. The check
+    is run in two forms. The broadband form, on the case of section 3 at a
+    hundredth of the energy, is reported and not scored: the proposal says the
+    two runs differ there and gives no size. The narrow-band form is the scored
+    one. Its criterion as written before the run added a term to the
+    proposal's, the fifth-order share of the atom's current, and that term was
+    replaced after the result (below). The maintainer has since ruled that the
+    difference is a result of the model and not a failure, and that the
+    criterion asked for an agreement the design does not intend (below).
+  - *Check 4 for the complement has another form and tolerance than the
+    proposal's.* The proposal asks that the run with the atom's current zeroed
+    equal a Kerr-only run with $1-r$ of the coefficient to rounding, with the
+    field's content in the tapers bounded in the test, and that a field outside
+    the window give the Kerr-only run itself. What ran is a comparison of
+    effects, $|(C_0-L)-(1-r)(K-L)|$ against the Kerr effect, with a tolerance of
+    second order in the Kerr coefficient plus $2\times10^{-3}$ for the tapers.
+    That $2\times10^{-3}$ was set and not derived. No Kerr-only run with a
+    scaled coefficient was made, and the case of a field outside the window was
+    not run.
+  - *Check 4's linear run is a Kerr-only run at a thousandth of the amplitude,*
+    scaled back: the driver refuses a capillary run with neither Kerr nor plasma.
+  - *Checks 4 and 5 were not run for the cubic replacement in this phase.*
+    Section 11 asks for checks 2 to 7 for both policies. For the cubic
+    replacement the numbers of checks 4 and 5 are the proposal's own
+    ($8\times10^{-17}$ and $2.5\times10^{-7}$), from before this phase.
+  - *Check 7's tolerance is wider than the proposal's.* The proposal's is the
+    energy error of check 6 alone. Before the run the difference of two
+    quadratures of the work over the calls was added to it. Against the
+    proposal's tolerance alone ($4.9\times10^{-6}$) the two differences,
+    $1.4\times10^{-5}$ and $6.8\times10^{-6}$, do not pass.
+  - *Check 2 compares the provider's currents, not the assembled source.* The
+    proposal asks that the rows, evaluated directly, reproduce the source of
+    the run. The test compares the total current and the first and third orders
+    that the binding returns with a direct call. The gate, the edge term and the
+    complement's subtraction are tested with a fake provider only (check 1 and
+    check 18), and no drive band is exercised with an installed provider.
+- **Verification.** The controls ran on 16 cores of an AMD EPYC 7763 with the
+  installed provider. "Small basis" is that of section 3 with particle
+  $l\le 3$ and a 40 bohr box. Tolerances and criteria were written down before
+  each run, with one exception: a term of check 5's criterion was replaced
+  after its result, as that check says.
+  - *Tests.* In an environment with the provider, the installed-provider tests
+    of argon and of helium haCC pass together with the argon tests of the
+    declaration, the translation, the binding, the source and the run (220
+    tests). The installed-provider test of the complement's call was added after
+    that run and passed on its own. That provider had the argon presets at a
+    largest angular momentum of 20. The tests' copy of the presets has since
+    followed the provider's moves (to 30, and then to a gauge radius of 16 bohr
+    with 30 and 20 for the two presets). On 14 December 2026 the same tests
+    were run again with a provider that has those presets (Intel Xeon Gold
+    6240): the installed-provider tests of argon and of helium haCC and the
+    argon tests of the declaration, the translation, the binding, the source
+    and the run pass together (223 tests). Until then the installed-provider
+    test of the presets expected the standard preset's earlier step margin and
+    would have failed, which a review of the provider's change found; it now
+    also compares the provider's records with the tests' copy. CI has no provider
+    and skips the installed-provider tests: its result on this branch is in the
+    pull request. Lint and the type check were run by CI, where the type check
+    found one error in a test of this phase, since corrected.
+  - *Check 2,* both policies: the total current and the first and third orders
+    that the binding returns on the rows of the window equal a direct call of
+    the provider's plan, bit for bit. The assembled source is not compared
+    (deviations).
+  - *Check 3.* One call through the binding on rows that are one two-colour
+    waveform (800 nm with 0.3 of its third harmonic, 6 fs) at peak fields halved
+    from 0.005 atomic units, on a grid to 95 nm so that the fifth order reaches
+    the line. A triplet of scales is scored where the next order's share is below
+    a tenth and the weakest is above ten floors of the subtraction, and passes
+    when its departure from the power law is no larger than that share.
+
+    | Current | Bins | Peak (a.u.) | Exponent | Departure | Share | |
+    |---|---|---|---|---|---|---|
+    | complement, $j_{\rm tot}-j_1$ | whole band | 0.0025 | 3.019 | $3.2\times10^{-2}$ | $4.7\times10^{-2}$ | pass |
+    | complement | within 1 eV of the line | 0.0025 | 3.033 | $5.3\times10^{-2}$ | $7.7\times10^{-2}$ | pass |
+    | cubic replacement, $j_{\rm tot}-j_1-j_3$ | within 1 eV of the line | 0.00125 | 4.973 | $2.3\times10^{-2}$ | $3.1\times10^{-2}$ | pass |
+    | cubic replacement | whole band | none scored | 4.68, 4.90, 4.95 | | | not scored |
+
+    A first run of the same waveform at peak fields from 0.02 to 0.00125
+    atomic units scored nothing, since no triplet met the rule for the next
+    order's share; the table is the rerun at weaker fields, under the same rules.
+    The cubic replacement's remainder over the whole band is not scored at any
+    scale: at 0.005 the next order's share is 0.46, and from 0.0025 down the
+    weakest scale is within ten floors (2.5 and 0.44 floors). Its exponents
+    approach five and are reported only. The results with and without the drive
+    band are identical, since this waveform has nothing above the band's pass edge.
+  - *The ratio on the small basis.* The model's Kerr coefficient is 588.83329
+    atomic units on the small basis and 588.83329 on the fast preset (they differ
+    in the tenth digit), so one ratio serves both. The controls declared
+    $r=0.4684$, the value of the first fit; section 4.7's is 0.4682. The
+    declared ratio leaves the complement's Kerr coefficient $2\times10^{-4}$
+    below optmat's at 800 nm, which is small beside what checks 4 and 5 measure.
+  - *Check 5, broadband form.* The measured pulse of section 3 at a hundredth of
+    its energy, 2 cm, 125 nm, seven steps in each run: the complement run against
+    the Kerr-only run $2.2\times10^{-5}$ at the exit. The proposal's number for
+    the cubic replacement, from before this phase, is $2.5\times10^{-7}$. A
+    default-rate relaunch equals the Kerr-only run to $2\times10^{-17}$ at this
+    energy.
+  - *Checks 4 and 5, narrow-band form.* Small basis, a 25 fs Gaussian pulse at
+    800 nm with 28 µJ (a peak field of about 0.011 atomic units), 2 cm from the
+    entrance, 125 nm, the drive band from 137 to 124.5 nm, a 90 fs window,
+    `rtol=1e-6`; 129 to 131 steps a run, 8,300 and 10,200 s for the two runs with
+    the atom.
+    Runs: Kerr only ($K$), the complement ($C$), the complement with the atom's
+    current replaced by zero ($C_0$), and the linear exit $L$. The unit is the Kerr
+    effect $|K-L|$ at the exit, which is $3.2\times10^{-3}$ of the field.
+  - *Check 5 does not meet its criterion as written, and the maintainer rules
+    the difference a result* (the last item here). Measured:
+    $|C-K|/|K-L|=0.106$.
+    - The proposal's criterion is the controller's tolerance plus the residual
+      of the fit that gives $r$, $7\times10^{-3}$ of the Kerr term. Against it
+      the check fails by a factor of fifteen.
+    - The criterion written before the run added to that "the fifth-order share
+      of the atom's current at 0.011 atomic units, from the order check" and the
+      relaunch error. Read as written, that share is 0.53 on the band and 0.84
+      near the line (the first run of check 3, at a peak of 0.01 atomic units),
+      and 0.106 would pass. That waveform is a two-colour pulse of 6 fs and its
+      share does not describe a 25 fs pulse at 800 nm; the term as written made
+      the criterion empty.
+    - After the result the term was replaced by the provider's measurement for
+      an 800 nm pulse: $8.7\times10^{-3}$ at a peak of 0.008 atomic units (its
+      REP 6, phase 6), scaled with the square of the field to
+      $1.6\times10^{-2}$ at 0.011. That gives $2.3\times10^{-2}$, and the check
+      fails against it as well. The replacement is the stricter reading, but it
+      was chosen after the result and is recorded as such.
+    - The "relaunch error" is $3\times10^{-13}$: a default-rate run against a
+      parent that the same run computed from the entrance. It is a replay and
+      does not measure the controller's error.
+
+    Split after the run, which is a diagnosis and not a pass: 99.5% of $|C-K|^2$
+    lies around the third harmonic (214 to 380 nm), where $C-K$ is $0.158$ of the
+    Kerr effect there and in phase with it. Within 40 bins of the pump (674 to
+    984 nm) it is $7.1\times10^{-3}$ of the Kerr effect there, at the fit's
+    residual of $7.0\times10^{-3}$ and not below it. So in this reading the
+    complement reproduces optmat's Kerr term at the pump about as well as the
+    fit allows, and generates 16% more third harmonic. Section 4.7 holds the
+    single-atom prediction: for the third harmonic of 800 nm the complement's
+    coefficient is 1438 atomic units against the 1258 of optmat's constant, 14%
+    more. The measured 16% is 1.5 points above that, and the gap is not
+    explained. The proposal's statement that at the reference wavelength
+    "the complement's third order is optmat's if $r$ is right" holds for the term
+    at the pump and not for the third harmonic, and the criterion took it for
+    both. The third harmonic is 44% of $|K-L|^2$ in this case. Against the fit
+    to measurements in section 4.7 (1484 atomic units) the complement's third
+    harmonic is 3% low and optmat's constant is 15% low, so at the third
+    harmonic the Kerr-only run is the less accurate of the two that the check
+    compares. Nothing was changed to make the check pass.
+    - *The maintainer's ruling, 12 December 2026:* this is a result and not a
+      failure. A larger response at the third harmonic than optmat's Kerr term
+      gives is expected of the atom's model and is part of why the complement
+      was made: the measured response in the ultraviolet is larger than that
+      term predicts (section 4.7, where the fit to measurements has 1484
+      atomic units for the third harmonic of 800 nm against the constant's
+      1258). The criterion asked the two runs to agree over the whole band,
+      which the design does not intend. The number against the criterion as
+      written stays in this record. The part of the check that the design does
+      intend is the agreement at the pump, $7.1\times10^{-3}$ of the Kerr
+      effect against a fit residual of $7.0\times10^{-3}$. It is reported and
+      not scored, since no criterion for the pump's band was written before the
+      run. A form of the check for the pump's band, with its tolerance written
+      first, is carried to Phase 3.
+  - *Check 4 passes in the form that was run* (deviations). Written before the run:
+    $|(C_0-L)-(1-r)(K-L)|/|K-L|\le|K-L|/|L|+2\times10^{-3}$ (the second order
+    in the Kerr coefficient, and the pulse's content in the tapers) plus the
+    relaunch error. Measured: $2.2\times10^{-3}$ against $5.2\times10^{-3}$.
+    The effect of the run without the atom's current is 0.5318 of the Kerr effect
+    and $1-r$ is 0.5316.
+  - *Check 6.* Small basis, 125 nm, the drive band from 137 to 124.5 nm, 2 cm
+    from 1.5 m at full energy, `rtol=1e-3`: the default-rate relaunch against its
+    parent is $4.8\times10^{-5}$ in the exit field and $4.9\times10^{-6}$ in the
+    pulse energy. The proposal's tolerance is the controller's, $10^{-3}$ here:
+    it passes.
+  - *Check 7,* same case. The source's work is summed over the calls, by the
+    left rule and by the trapezoid rule over the call positions, and compared with
+    the change of the exit energy against the Kerr-only run, which has the same
+    linear loss. Tolerance, written before the run: check 6's energy error plus
+    the difference of the two sums, which is wider than the proposal's
+    (deviations). The trapezoid sum is the one compared, as set before the run.
+
+    | Policy | Work, left | Work, trapezoid | Energy change | Difference | Tolerance |
+    |---|---|---|---|---|---|
+    | cubic replacement | $-4.770\times10^{-3}$ | $-4.710\times10^{-3}$ | $-4.696\times10^{-3}$ | $1.4\times10^{-5}$ | $6.5\times10^{-5}$ |
+    | complement | $-4.614\times10^{-3}$ | $-4.542\times10^{-3}$ | $-4.535\times10^{-3}$ | $6.8\times10^{-6}$ | $7.6\times10^{-5}$ |
+
+    Both pass against that tolerance. The left sum would not: it misses the
+    energy change by $7.4\times10^{-5}$ and $7.8\times10^{-5}$. The collars and
+    the flux out of the band, which the proposal names, are not accounted
+    separately: the Kerr-only run is taken to carry them. The work is negative:
+    the source absorbs 0.47% and 0.45% of the pulse energy in 2 cm. The atom's part of the source does all of it: with the
+    polarisation set to zero the work is the same to seven digits. Twelve calls,
+    eleven steps, none rejected; 1,189 s and 612 s. A 125 nm grid has no bin
+    within 1 eV of the line, so that part of the check has nothing to report.
+    At the exit the default-rate run differs from the cubic replacement by
+    $1.5\times10^{-2}$ and from the complement by $1.9\times10^{-2}$, and the two
+    policies differ by $4.3\times10^{-3}$.
+  - *Independent review,* 10 December 2026: a separate AI session with no part
+    in the work (Claude Opus) reviewed the phase's commits, this report and the
+    pulled data of the controls, and recomputed the measured numbers of checks
+    3 to 7 with its own code. They stand, and Part I is untouched. It found two
+    things that had to be fixed: an older provider failed with an attribute
+    error, for helium too, where the guide pointed at a branch that did not have
+    the flag; and a term of check 5's criterion was replaced after the result
+    without the report saying so. It also found the diagnosis of check 5 resting
+    on the wrong numbers and a limitation that section 4.7 contradicts, the
+    changed form of check 4, the checks not run for the cubic replacement, what
+    check 2 compares, the declared ratio, two wrong tolerances in check 7's
+    table, and smaller points. All are answered in this text and in the commits
+    after it. It could not run the installed-provider tests. The maintainer has
+    not yet reviewed the phase.
+- **Sources checked:** none in this phase.
+- **Limitations:**
+  - The provider's first test. The provider tested its presets on five fields and they did
+    not qualify (phase 7 of its REP 6): for pulses of about 10 fs the source's
+    current changed by 1.7% to 4.4% at one step of the largest angular momentum
+    or of the gauge radius.
+  - The provider then moved both presets from a largest angular momentum of 20
+    to 30, still at research status and not qualified (its pull request 84, not
+    merged when this was written). The tests' copy of the presets and their
+    identities follows the move, so the installed-provider tests of the presets
+    need a provider that has it. The controls ran on the small basis and do not
+    depend on it.
+  - On 14 December 2026 the provider moved the presets again, to a gauge radius
+    of 16 bohr with a largest angular momentum of 30 (standard) and 20 (fast),
+    both with the cut of 125 hartree. About them its ladders change the source's
+    current by at most 0.31% a step, on all five fields for the standard preset
+    and on four for the fast one; it has not declared either qualified. The
+    tests' copy follows this move too.
+  - On 15 December 2026 the provider's maintainer ruled the standard preset
+    qualified for the part of the current that the source keeps, and then had
+    the fast preset removed: on a 10 fs pulse above 10¹⁴ W/cm² it was not to
+    be relied on, and its call was only about 1.3 times faster. One preset
+    remains (the deviations above). Here `tdcis_preset()` takes no
+    argument, `TDCISPreset` and `TDCISBasis` have no `variant`, an identity of
+    the form `tdcis-argon-fast-…` is refused as no preset identity, and a
+    run's record of the preset has no variant. The preset's identity changed
+    with the removal and its numerics did not. This package still records
+    every argon run as unqualified.
+  - The controls are one case each, on the small basis, on one backend.
+  - With the complement the third harmonic of an 800 nm pulse is 16% larger in
+    field than optmat's Kerr term gives (check 5). Section 4.7 compares the
+    single-atom coefficient with a fit to measurements, where it is 3% low; the
+    propagated third harmonic itself is not compared with a measurement.
+  - Nothing compares the declared $r$ with the model in a run (check 17, Phase 3),
+    and the band rule is not enforced (Phase 3).
+- **Open questions:** none new.
+- **Cost:** 20 files, 778 lines added and 71 removed before this report: 318 and
+  30 under `src`, 427 and 30 under `tests`, 33 and 11 in pages and fragments.
+- **Handoff:** Phase 3 has a draft of the band rule on a branch from this one,
+  with the model's first line measured on the provider: 11.94 eV with measured
+  thresholds and 12.21 eV with Hartree-Fock ones. Check 8 with an installed
+  provider, check 14 for the complement and check 5 in a form for the pump's
+  band are carried to it.
+
+### Phase 3 — The band rule and the measured ratio
+
+- **Scope:** phase 3 of §11, from 2026-12-15, on `feature/sep-0056-band-rule`, a
+  branch from the branch of pull request
+  [#986](https://github.com/LupoLab/solprop/pull/986). Implemented by Claude
+  Fable 5.2 for John Travers. This entry is written before the phase is complete:
+  the items under *Not yet done* are open.
+- **Delivered:**
+  - The band rule with its refusal for every policy (Q1) and the line energy from
+    a table in solprop (Q4): `TDCIS_FIRST_LINE` and `TDCIS_LINE_MARGIN` in
+    `solprop.nonlinear.tdse`, `TDCISBasis.first_line`, the comparison in
+    `TDSEDescriptor.from_response`, and the override
+    `TDSEConsistency(band_rule=False)`, which admits the run with a warning.
+    The two line energies were measured on 9 December 2026 on a laptop with the
+    provider as it then was: the strongest low peak of the first-order current
+    that rings after a weak 1 fs pulse at 11.9 eV, on the preset's radial axis
+    with $l\le3$, over a 90 fs record with a Hann window and tenfold padding
+    (bins of 4.6 meV). They are 11.9398 eV with the measured hole energies and
+    12.2085 eV with Hartree-Fock ones.
+  - The rule's record in every argon TDCIS run, under `tdse_source.band_rule`:
+    the line, the margin, how far the atom is driven, whether a drive band or
+    the grid's frequency window set that, and whether the rule is kept
+    (`solprop.translate.tdse.band_rule_record`).
+  - Check 17, the measured ratio. A run with the complement asks the provider
+    for the Kerr coefficient of its own basis at the reference wavelength
+    (`hacc.kerr_coefficient`, through a new request of the worker and
+    `kerr_coefficient(wavelength)` on the run's binding and on
+    `DiagnosticSession`). `evaluate_ratio` in `solprop.driver.tdse_consistency`
+    divides it by optmat's coefficient in the same units and convention
+    (`AU_HYPERPOLARISABILITY`), compares the result with `cubic_ratio` at the
+    tolerance of section 7 and returns a `RatioCheck`. A ratio outside the
+    tolerance is refused with both ratios, both coefficients and the residual
+    in the message. `TDSEConsistency(ratio_rule=False)` admits the run with a
+    warning. The check's result is `ConsistencyResult.ratio`, recorded under
+    `tdse.consistency.ratio`.
+  - Check 13, first numbers (below).
+- **Deviations from the proposal, and choices it left open:**
+  - *How far the atom is driven.* Section 5 compares the stop of the drive band
+    with the line. The implementation compares the lower of the band's stop and
+    the foot of the grid's frequency window, since the grid holds nothing above
+    its window. A band whose stop lies above the window no longer refuses a run
+    on a grid that does not reach the line. The record says which of the two
+    set the reach.
+  - *When the band rule is applied.* Section 5 says at run start. It is applied
+    when the run is set up (at translation), before any provider is loaded.
+  - *A reference wavelength the provider cannot measure* is refused before any
+    provider call (`KERR_WAVELENGTH_RANGE`, the provider's 400 nm to 1,600 nm,
+    repeated in solprop).
+  - *The override of check 17 still measures.* With `ratio_rule=False` the
+    coefficient is measured and the warning gives both ratios. Only
+    `enforce=False` skips the measurement, with the linear check, and that
+    run's warning says the ratio is unchecked.
+  - *The order of the two decisions.* The ratio is measured only when the linear
+    check has passed or warned. A run that the linear check refuses is refused
+    without the second provider call. A run's outcome is the worse of the two
+    decisions, and a refusal for the ratio is raised without the linear check's
+    warning.
+  - *The tolerance uses the size of the measured ratio:*
+    $|r_{\rm declared}-r_{\rm measured}|\le{\rm residual}\,|r_{\rm measured}|$.
+    A model whose coefficient has the other sign is refused by the same rule.
+  - *The call is charged and is not archived.* It counts as one diagnostic call
+    against `max_atomic_calls`, and a failure is recorded as the linear
+    diagnostic's is. It is not written to a raw response archive: the provider's
+    own pulse and record define the coefficient, and the call returns no
+    response record. The run's record holds the provider's numbers and protocol.
+  - *The cache.* The provider's record is cached per basis identity, provider
+    revision and reference wavelength, beside the linear check's entries. The
+    decision is formed again on every run, so a changed `cubic_ratio` or
+    `ratio_rule` needs no new call.
+  - *A reference wavelength outside the provider's range.* A complement run
+    there needs `enforce=False`, which also skips the linear check.
+    `ratio_rule=False` does not admit it: that switch covers a disagreement,
+    which is what section 7 decided. Section 7 did not consider this case.
+  - *Memory.* The call's memory is not admitted against `memory_limit`. The
+    provider marches the orders on a reduced record whose size it does not
+    report.
+  - *The helium branch.* `evaluate_ratio` takes optmat's helium for a haCC
+    basis. No run reaches it, since the complement is refused for
+    `model="hacc"`.
+- **Verification.** On an Apple M-series laptop with manufactured providers,
+  except check 13.
+  - *The unit conversion.* optmat's argon $\gamma_3$ at 800 nm,
+    $1.4762\times10^{-51}$ m⁵/V², is 1257.71 atomic units in the provider's
+    convention ($d=\alpha E+\gamma E^3/6$), the number of section 4.7. The
+    provider's 588.83 atomic units gives $r=0.46818$. A test holds both.
+  - *The decision.* Tests of the tolerance at both edges, of a residual of
+    zero, of a coefficient of the other sign, of the override, of the cache (a
+    hit without a source, a miss for each key input, damaged entries ignored
+    and measured again) and of the combination with the linear check.
+  - *The provider call.* Tests through the worker and both bindings: one
+    charged call at the basis's step and no plan built, the call limit, seven
+    failures of the call or of its record, an interrupt, a coefficient given
+    as a fixed number in atomic units rather than through the conversion, and a whole run that
+    is refused, then admitted with the override, then served from the cache
+    without a provider call.
+  - *Check 13 (first numbers, 2026-12-15).* On the drives of the first provider
+    call of the complement runs of section 4.7 (the launch plane at 1.2 m, six
+    radial nodes, the basis of section 3 with $l\le14$ and a gauge radius of 20
+    bohr, an on-axis peak of $8.8\times10^{13}$ W/cm²). The model's counts are
+    from one provider call per window on a laptop (eight threads), with the
+    provider at the commit of its pull request 87, and reproduce the runs'
+    stored currents to $7\times10^{-8}$. The default rate of
+    solprop for argon ionises $5.853\times10^{-4}$ of the atoms on axis and
+    $1.122\times10^{-4}$ and $3.38\times10^{-6}$ at the next two nodes. The model
+    has $7.240\times10^{-4}$, $1.399\times10^{-4}$ and $4.38\times10^{-6}$ beyond
+    its closure sphere of 16 bohr at the end of an 80 fs window (1.24, 1.25 and
+    1.30 times the rate's), and $6.425\times10^{-4}$, $1.191\times10^{-4}$ and
+    $3.05\times10^{-6}$ beyond the box of 80 bohr (1.10, 1.06 and 0.90 times).
+    The count beyond the sphere includes bound population that reaches beyond
+    16 bohr, and the count beyond the box omits slow electrons that have not
+    reached 80 bohr, so the model's ionised fraction lies between the two. The
+    40 fs and 60 fs windows give the same numbers within 1% beyond the sphere.
+    At the outer three nodes the model's count is below its own drift of about
+    $10^{-8}$. No tolerance applies (section 7).
+  - *Check 13 on the provider's preset (2026-12-15).* The same drives at the
+    three inner nodes with the provider's present preset ($l\le30$, a closure
+    sphere of 12 bohr), one call for the 80 fs window on eight cores of a
+    cluster node (773 s), with the provider's main branch before its pull
+    request 87. At
+    the window's end the model has $7.324\times10^{-4}$, $1.421\times10^{-4}$
+    and $4.49\times10^{-6}$ beyond the sphere (1.25, 1.27 and 1.33 times the
+    rate's) and $6.482\times10^{-4}$, $1.166\times10^{-4}$ and
+    $3.06\times10^{-6}$ beyond the box (1.11, 1.04 and 0.91 times). The preset
+    and the smaller basis agree within 2.5% beyond the sphere, where the
+    spheres differ, and within 2.1% beyond the box. Ten femtoseconds before
+    the window's end both counts are within 0.5% of their final values; 24 fs
+    before it the count beyond the box is 10% lower and the count beyond the
+    sphere 2% lower.
+  - *Check 17 on the provider's preset (2026-12-15).* `check_consistency` of a
+    complement response on the preset at 800 nm, on 16 cores of a shared
+    cluster node, with the code of this phase before its review. The measured
+    ratio is 0.468179 (588.833 over 1257.711 atomic units) with a residual of
+    $7.03\times10^{-3}$, so the tolerance is $3.29\times10^{-3}$; the
+    declared 0.4682 differs by $2\times10^{-5}$ and passes. The Kerr
+    call took 73 s. The whole check took 1,012 s the first time, most of it the
+    linear diagnostic call and the model's preparation, and 55 s from the cache
+    with no provider call.
+  - *What ran.* The test files of the changed modules ran on the laptop with
+    the changed driver modules at 100% line and branch coverage; ruff,
+    basedpyright (0 errors), codespell, the release-note check, the size check
+    and numpydoc lint pass. The whole suite and the documentation build were
+    left to CI.
+  - *The installed-provider tests* (`tests/driver/test_tdse_tdcis_installed.py`,
+    with the Kerr call through the binding against the provider's own, and the
+    haCC one) pass on a two-socket Xeon Gold 6240 workstation with the provider
+    at its merge of pull request 87 and solprop at the head of SEP 60's branch,
+    which holds this phase's code as reviewed. An earlier run on the cluster
+    failed for a reason of the job: the test's subprocess imported an older
+    installed solprop.
+- **Checks run after the first form of this entry** (16 December 2026, with the
+  provider at the merge of its pull request 87):
+  - *Check 12 from the provider's repository.* The script of the provider's pull
+    request 88 (`scripts/research/hacc/argon_near_line.py`), run unchanged on 16
+    cores of an AMD EPYC 7763 node (5.6 minutes a call of six rows). The closed
+    against the in-box current for the weak pulse alone, over the linear
+    response: $1.51\times10^{-8}$ at a gauge radius of 20 bohr,
+    $3.07\times10^{-13}$ at 28 and $3.05\times10^{-13}$ at 36, against a tolerance
+    of $1.6\times10^{-6}$. It passes, and these are the figures of section 7. The
+    table of section 4.4 is reproduced as well: $X$ of the closed current 0.971,
+    0.970 and 0.971 at the three radii at $a=0.045$ and 1.010 at a tenth of the
+    intensity; $X$ of $j_3$ 107.4 and 10.74 at every radius; and $X$ of the closed
+    less $X$ of the in-box current $9.8\times10^{-4}$, $1.3\times10^{-3}$ and
+    $1.1\times10^{-3}$ at $a=0.045$, and $3.3\times10^{-7}$, $3.1\times10^{-7}$
+    and $3.1\times10^{-7}$ at a tenth of the intensity.
+  - *Check 14 for the complement.* The small basis, the 110 nm grid, no drive
+    band, 2 cm from 1.5 m at `rtol=1e-3`, a budget of 40 calls, on 12 cores of two
+    Intel Xeon Gold 6240. The band rule refuses this grid without a band, so the
+    run switches the rule off (`TDSEConsistency(band_rule=False)`), as a
+    diagnostic may. The cubic replacement was rerun beside it and repeats
+    section 4.4: at a tenth of the amplitude 7 steps with none rejected and an
+    exit field $8.4\times10^{-6}$ from the default-rate run; at 0.316 of the
+    amplitude 10 of 38 trial steps rejected and a stop on the budget 0.8 mm short
+    of the end. The complement, with the ratio measured on this basis (0.46818),
+    takes 7 steps with none rejected at a tenth of the amplitude and 8 steps with
+    none rejected at 0.316, its largest step 5.2 mm. Its exit field is
+    $7.7\times10^{-5}$ and $9.4\times10^{-4}$ from the default-rate run. So at a
+    tenth of the intensity the complement is not limited on this grid where the
+    cubic replacement is. At the full amplitude both are (sections 4.4 and 4.7),
+    and the complement was not rerun there. No tolerance: a diagnostic.
+  - *Check 5 at the pump: not met, by 1.2% of its tolerance.* The run the
+    criterion below was written for: the small basis ($l\le3$, a 40 bohr box,
+    three radial nodes), a 35 fs pulse at 800 nm at the 25 fs run's peak
+    intensity, 2 cm from the entrance on the 125 nm grid with the drive band, a
+    90 fs window, `rtol=1e-6`, the ratio measured on this basis (0.46818), on 12
+    cores of two Intel Xeon Gold 6240. The complement took 129 steps with none
+    rejected in 3.4 hours. Within 0.5 eV of the pump its exit field differs from
+    the Kerr-only run's by $7.112\times10^{-3}$ of the Kerr effect in that band.
+    The tolerance is $7.028\times10^{-3}$: the fit's residual on this basis, with
+    a controller term of $7\times10^{-13}$ (the default-rate run against its
+    parent). So the difference exceeds the tolerance by $8\times10^{-5}$ of the
+    Kerr effect. It is the same figure as the 25 fs run of Phase 2
+    ($7.1\times10^{-3}$), so it does not depend on the pulse's duration, and it
+    sits at the fit's residual and not below it. Over the whole band the two
+    runs differ by 0.106 of the Kerr effect, which is the complement's larger
+    third harmonic, ruled a result. Nothing was changed after the run. The
+    maintainer ruled on 16 December 2026, with these figures before him: the
+    check stays recorded as not met against the tolerance as written, and the
+    figure is accepted as the route's stated accuracy at the pump, where the
+    complement reproduces optmat's Kerr term to the residual of the fit that
+    gives its ratio. Phase 4 runs the complement.
+  - *Check 8 with an installed provider: passes, on a run without the time
+    window's collar.* The small basis, the complement with its drive band on the
+    125 nm grid, the 35 fs pulse of check 5 from the entrance, ten equal steps
+    of $2^{-16}$ m (15 µm), on 12 cores of two Intel Xeon Gold 6240. `numpy_ref`
+    and the native CPU build take the same ten steps and their exit fields differ
+    by $3.0\times10^{-14}$ of the field's norm ($1.5\times10^{-14}$ in the
+    largest bin), against the summation bound of $3.6\times10^{-14}$ (16 units
+    of rounding a step). The entrance fields are equal. Beside it: the atom's
+    remainder changes the exit field by $1.4\times10^{-5}$ and the propagation
+    by $7.4\times10^{-3}$.
+
+    The run has `absorber=False`, and that is a departure from a production run
+    which the check as written did not foresee. solprop sizes the collar from
+    the run's length, so a ten-step run has a very strong one, and in the
+    in-stage scheme, which a TDSE run requires, equal steps are then unstable at
+    the edge of the time window: with the collar on, the two backends' fields
+    differ by $8.4\times10^{-4}$ after ten steps at 1, 4 and 15 µm alike, having
+    grown eighteenfold a step from rounding. This is not the atomic route's: the
+    same growth appears with no atom (plain argon, the same pulse and grid), and
+    with no atom and no collar the two backends agree to $6\times10^{-16}$ after
+    16 steps. It is solprop's documented limit of that scheme
+    (`solprop.boundaries.stable_step`), which an adaptive run finds for itself
+    and a replayed schedule is refused for. With the default step control on the
+    same run, the two backends reject a step at the seventh, take different
+    steps from there, and end $2.1\times10^{-9}$ apart. So parity of the atomic
+    route is shown without the collar, and parity of a run with the collar is
+    shown only to the controller's tolerance.
+- **Not yet done:** nothing of this phase.
+- **Two criteria of check 10 ruled before the Phase 4 runs** (the maintainer, 16
+  December 2026; section 7 left the first to Phase 4, and the second follows
+  the provider's preset).
+  - *The denominator.* Check 10 calls a sensitivity acceptable when it is below
+    one fifth of the difference between the argon run and the default-rate run
+    on the same measure, and for the energy between 120 and 260 nm that
+    difference passes through zero at 2.52 m. The denominator is now, for each
+    measure, the largest difference between the argon run and the default-rate
+    run over all saved planes, and the sensitivity's own largest value over the
+    planes is compared with one fifth of it.
+  - *The gauge radius.* Check 10 names 20 against 28 bohr, the radii of the
+    preset as it then was. The preset's gauge radius is now 16 bohr, and the
+    comparison is 16 against 24 bohr.
+- **A criterion agreed before its run (check 5 at the pump).** The maintainer
+  ruled on 12 December 2026 that the complement's larger third harmonic is a
+  result, and that the part of check 5 the design intends is the agreement at
+  the pump. The criterion, proposed on 15 December 2026 and accepted by the
+  maintainer the same day, before the run it will score: within 0.5 eV of the
+  pump's photon energy, the exit fields of the complement run and of the
+  Kerr-only run at one hundredth of the pulse energy differ by no more than the
+  controller's tolerance plus the residual of the fit that gives the model's
+  Kerr coefficient on the run's basis, relative to the Kerr effect in that
+  band. It is scored on a new run with a 35 fs pulse, because the 25 fs number
+  of Phase 2 ($7.1\times10^{-3}$ against a residual of $7.0\times10^{-3}$)
+  was known when the criterion was written. Run on 16 December 2026: not met,
+  and accepted by the maintainer's ruling of that day (above).
+- **Review:** an independent AI review on 15 December 2026 (Opus 5.5, a
+  separate agent in a clean context that took no part in the work) read the
+  range from the Phase 2 head to the first form of this entry, with sections
+  4.4, 4.7, 5, 7 and 11, the guide and the provider's `kerr.py`. It ran no
+  test, as instructed. It recomputed the unit conversion (1257.71 atomic
+  units, $r=0.46818$), the wavelength limits of the band rule for both
+  threshold options, and the foot of a 125 nm grid. It found nothing blocking
+  and nothing wrong in how the two decisions combine, in the cache keys, in
+  the call accounting, in the validation or in the identities. Its findings
+  and the answers:
+  1. *With a drive band the rule ignored the grid* (should fix): a band with a
+     stop near the line was refused on a 400 nm grid, with a message that the
+     atom was driven to 10.94 eV. Fixed: the reach is the lower of the band's
+     stop and the window's foot (deviations).
+  2. *A reference wavelength the provider cannot measure* cost a linear
+     diagnostic and a failed call before it stopped the run (should fix).
+     Fixed: refused before any call. Whether `ratio_rule=False` should admit
+     such a run is left to the maintainer (deviations).
+  3. *The refusal's advice* could name a ratio that no response can declare,
+     and four figures could fail the check they advise. Fixed: six figures,
+     and only for a measured ratio between 0 and 1.
+  4. *The band rule's message* said "within 1 eV of the line" for a drive
+     beyond the line. Reworded.
+  5. *The guide's and the fragment's wavelength limits* held for the measured
+     hole energies only. The Hartree-Fock figures are now given.
+  6. *This record:* a wrong date for check 13, a count of eight failures where
+     the test has seven, no host or provider revision for check 13, quotients
+     that did not follow from the rounded counts, no account of how the line
+     energies were measured, and the band rule's place at translation. All
+     corrected above.
+  7. *The call's memory is not admitted.* Stated, with the reason
+     (deviations).
+  8. *The fake provider builds its coefficient with the conversion under
+     test*, so a wrong factor would cancel in its tests. A test now gives the
+     provider's number, 588.83 atomic units, directly: 0.4685 passes and 1%
+     more is refused.
+  9. *Tests:* a cache-damage case named for a NaN that set a boolean is
+     renamed. The refusal before any call is tested at both ends of the range
+     and outside it. Not added: a whole run whose band-rule record says the
+     rule is broken under `band_rule=False` (the record is tested at
+     translation), and a whole run at another reference wavelength (the
+     wavelength is tested through the binding).
+  10. *The `ratio_rule` docstring* left out that nothing is measured after a
+      linear refusal. Corrected.
+  11. *The band rule's warning* points inside the translation and is given at
+      every translation, a resume included. Not changed: the translation is
+      reached through call chains of different depths, so no one stack level
+      names the user's line, and a run that overrides the rule is meant to say
+      so each time it is set up.
+  The maintainer has not yet reviewed the phase.
+- **Sources checked:** none in this phase.
+
+### Phase 4 — The demonstration and its sensitivities
+
+- **Scope:** phase 4 of §11, from 2026-12-16. Implemented by Claude Fable 5.2 for
+  John Travers, who authorised the runs that day. This entry is written before
+  any of its runs has produced a number: it fixes the runs and how they are
+  scored. The results, the cost record and the manual section follow in this
+  entry, from *The runs as made* on, written on 2026-12-26 when the last run
+  had ended.
+- **The segment:** the relaunch of section 3 and check 10: the 113 µJ pulse from
+  the default-rate parent's plane at 1.20 m to the exit at 2.60 m, saved every
+  2 cm, on the 125 nm grid with the drive band (pass 137 nm, stop 124.5 nm), six
+  rows, a controller tolerance of $10^{-3}$, the provider's preset
+  ($l\le30$, 80 bohr, a gauge radius of 16 bohr) and the complement with the
+  declared ratio 0.4682. Every run starts from one launch field. solprop is at
+  commit `40cb9529` (the branch of SEP 60's pull request, which holds this
+  branch) and the provider at `302e6de` of its main branch. Each run has 16 cores
+  of an AMD EPYC 7763. Measured before the runs on that hardware: a call takes
+  340, 516 and 681 s with a window of 40, 60 and 80 fs, and the earlier 60 fs run
+  of this segment made 524 calls, so a run is expected to take 49, 75 and 99
+  hours.
+- **The runs** (each differs from the baseline in what its row names; "term" is
+  SEP 60's `continuation="escaped_electrons"`, which SEP 60 scores on the same
+  runs):
+
+  | Run | Window | Term | Differs from the baseline in |
+  |---|---|---|---|
+  | baseline | 60 fs | on | |
+  | windows | 40, 60, 80 fs | off, and on at 40 and 80 fs | the window, with and without the term |
+  | tolerance | 60 fs | on | the controller's tolerance, $5\times10^{-4}$ |
+  | box | 60 fs | on | 120 bohr: the preset's 4 bohr elements continued |
+  | infinite order | 60 fs | on | 24 in place of 16 |
+  | gauge radius | 60 fs | on | 24 bohr in place of 16 |
+  | cut and step | 60 fs | on | a cut of 150 hartree and a step of 0.01704 au (1.2 times the steps) |
+  | thresholds | 60 fs | on | Hartree-Fock in place of the measured ones |
+  | rows | 60 fs | on | eight in place of six |
+  | band stop | 60 fs | on | pass 145 nm, stop 131 nm: 2.48 eV below the line in place of 1.98, the same width |
+
+  The baseline carries the term because the maintainer wants it on by default
+  where SEP 60's criteria pass; the window series is run both ways. The provider
+  measured its cut and step at 200 hartree and 0.0088 au, 2.3 times the steps;
+  the smaller rung is chosen for its cost. On this grid the band's stop is at
+  the grid's edge and can only move down. A run on another basis (box, infinite
+  order, gauge radius, cut, thresholds) declares the ratio measured on that
+  basis at 800 nm, to four figures, as a user of that basis must (section 4.7);
+  the measured ratios are reported. The other runs keep 0.4682.
+- **Check 10, as it will be scored** (the criterion of section 7 with the
+  rulings of 16 December 2026). Two measures at each saved plane: the relative
+  norm of the difference of two runs' fields, and the difference of their
+  energies between 120 and 260 nm. For each measure the denominator $D$ is the
+  largest difference between the baseline and the default-rate relaunch over the
+  planes. A run's sensitivity is its largest difference from the baseline over
+  the planes, and it is acceptable when below $D/5$. A window is compared with
+  the 60 fs run that has the same term setting. The tolerance run gives the
+  integration noise of every comparison: a sensitivity below it is reported as
+  not resolved, and counts as acceptable only if the noise is itself below
+  $D/5$. The others are reported as the route's stated accuracy.
+- **Check 7** (source work) is reported for the 60 fs runs with the term off and
+  on, from their archives.
+- **Check 9, the second case:** the same segment at a pulse energy of 155 µJ,
+  from its own default-rate parent at 1.20 m, for the first 60 calls: on the
+  125 nm grid with the drive band above, and on a 150 nm grid without a band.
+  The rule holds if the first run rejects no step and its mean step is at least
+  half of the second's (the criterion of section 7).
+- **The runs as made.** All sixteen ran between 16 and 26 December 2026 and all
+  fourteen runs of the segment reached the exit at 2.60 m. No run rejected a
+  step. The two runs of check 9 ended at their 60 calls, as set. The baseline
+  made 526 steps and 527 evaluations of the source. Runs warned as set up to:
+  the baseline that 0.0095 of the escaped norm arrived through the window's
+  trailing taper at one plane (limit 0.008; 0.0137 with Hartree-Fock
+  thresholds, 0.0083 with the larger box), and the Hartree-Fock run that its
+  linear response is 12.6% from the reference at 500 nm (warning level 10%).
+- **Check 10.** $D$, the largest difference between the baseline and the
+  default-rate relaunch over the 70 planes after the launch, is 0.647 in the
+  field (at 2.58 m) and, in the energy between 120 and 260 nm, 2.9% of the pulse
+  energy (at 2.14 m, where the band holds 4.6% of the pulse in the baseline and
+  1.6% in the default-rate run); the energies below are in units of it. The limit $D/5$ is 0.129 in
+  the field and 0.2 in the energy. The integration noise, from the tolerance
+  run, is $1.9\times10^{-3}$ in the field and 0.0064 in the energy: below the
+  limit on both measures, so a sensitivity below the noise counts as acceptable.
+  Each row gives the largest difference from its reference over the planes, with
+  the plane in brackets.
+
+  | Run | Field | Of the limit | Energy, of $D$ | Of the limit | Result |
+  |---|---|---|---|---|---|
+  | Box, 120 bohr | $1.7\times10^{-3}$ (2.60 m) | 0.01 | 0.0040 (2.60 m) | 0.02 | acceptable; neither resolved |
+  | Infinite order, 24 | $4.8\times10^{-4}$ (2.60 m) | 0.00 | 0.0014 (2.60 m) | 0.01 | acceptable; neither resolved |
+  | Gauge radius, 24 bohr | $2.0\times10^{-2}$ (2.60 m) | 0.16 | 0.0013 (2.20 m) | 0.01 | acceptable; energy not resolved |
+  | Cut and step | $1.0\times10^{-5}$ (2.60 m) | 0.00 | $4.5\times10^{-6}$ (2.50 m) | 0.00 | acceptable; neither resolved |
+  | Rows, eight | $1.3\times10^{-3}$ (2.54 m) | 0.01 | 0.0012 (1.78 m) | 0.01 | acceptable; neither resolved |
+  | Band stop, 131 nm | $9.7\times10^{-3}$ (2.60 m) | 0.07 | 0.027 (2.34 m) | 0.13 | acceptable |
+  | Thresholds, Hartree-Fock | $9.2\times10^{-2}$ (2.60 m) | 0.71 | 0.27 (2.60 m) | 1.35 | field acceptable; energy not |
+  | 40 fs against 60 fs, term on | $1.7\times10^{-2}$ (2.60 m) | 0.13 | 0.0004 (1.86 m) | 0.00 | acceptable; energy not resolved |
+  | 80 fs against 60 fs, term on | $1.2\times10^{-2}$ (2.60 m) | 0.09 | 0.0005 (2.60 m) | 0.00 | acceptable; energy not resolved |
+  | 40 fs against 60 fs, term off | 0.22 (2.60 m) | 1.68 | 0.0006 (1.86 m) | 0.00 | field not acceptable; energy not resolved |
+  | 80 fs against 60 fs, term off | 0.19 (2.60 m) | 1.47 | 0.0006 (2.44 m) | 0.00 | field not acceptable; energy not resolved |
+
+  - *With the continued source every setting but the thresholds passes*, the
+    window included. The largest is the gauge radius, 0.16 of the limit in the
+    field.
+  - *Without the term the window fails in the field*, by 1.5 to 1.7 times the
+    limit, as it did with the first form of the source (section 7). That is the
+    case for the term as the default, which SEP 60 decided on these runs.
+  - *The thresholds are the route's stated accuracy.* Hartree-Fock in place of
+    the measured thresholds changes the exit field by 9% and the energy between
+    120 and 260 nm at the exit by 14%. That is 0.27 of $D$, above the limit,
+    and it is as large as the whole difference between the argon run and the
+    default-rate run at the exit, which is 0.27 of $D$ there. Part I lists the
+    thresholds among the provider's numerical terms; they are a choice of
+    model, and a result of this route depends on them to that degree.
+  - *At the exit plane alone*, as Part I first wrote the criterion, every
+    result is the same: the thresholds are at 5.0 times that limit in the
+    energy, the band stop at 0.42, and the windows without the term at 1.69
+    and 1.48 in the field.
+  - The window is compared at 40 and 80 fs alone. A window beyond 80 fs was not
+    run; the provider's preset is qualified for a march of at most 90 fs.
+- **The measured ratios** (section 4.7). Each run on another basis measured its
+  ratio at 800 nm before its first step and declared it to four figures. The
+  box, the infinite order, the gauge radius and the cut each gave 0.46818, so
+  those runs declared the preset's 0.4682. With Hartree-Fock thresholds the
+  measurement gave 0.43169: the check refused the preset's 0.4682 there, as it
+  should, and the run declared 0.4317.
+- **Check 7** (source work), on the two 60 fs runs, is in SEP 60's Phase 3 with
+  its table by band. It was not formed from the runs' archives, which hold the
+  band-limited drive and not the field: the source was evaluated afresh at each
+  of the 71 saved planes, from that plane's stored spectrum, and the work
+  summed by the trapezoid rule over the planes. Summed over the segment the
+  work is $-0.4098$ of the pulse energy without the term and $-0.4116$ with it,
+  negative at every plane. Against the change of the energy relative to the
+  Kerr-only run the sums are low by 0.0019 and 0.0024, about 0.5% of the sum.
+  - *The tolerance.* Check 7's is the energy error of the default-rate relaunch
+    against its parent. At the exit that error is $8.9\times10^{-7}$ (the two
+    fields differ by $6.1\times10^{-5}$ in relative norm). **The tolerance is
+    not met**: the gaps are 2,100 and 2,600 times it.
+  - *This evaluation could not have met it.* Its quadrature estimate
+    ($6\times10^{-5}$) and the step error of the runs ($1.6\times10^{-4}$) are
+    70 and 180 times the tolerance.
+  - *It is not the comparison section 7 defines.* The linear loss, the collars
+    and the flux out of the band were not accounted for: the Kerr-only run was
+    taken to carry them, and its spectrum differs from an argon run's. An
+    estimate made in the independent review of this entry, from the fibre's
+    loss weighted by each stored spectrum, puts the Kerr-only run's loss above
+    each argon run's own by 0.0022 and 0.0026, which would leave about 0.0003
+    in both runs. The same estimate leaves 0.0013 unexplained in the Kerr-only
+    run itself, so it is indicative only, and it was not repeated by the
+    author. The balance is open
+    ([#1072](https://github.com/LupoLab/solprop/issues/1072)).
+  - The work within 1 eV of the line was not evaluated on its own: those bins
+    lie below 125 nm, where each source's work sums to $+0.0009$.
+- **Check 9, the second case.** At 155 µJ, over the first 59 steps from 1.20 m:
+  on the 125 nm grid with the drive band no step was rejected and the mean step
+  was 2.415 mm; on the 150 nm grid without a band, none rejected and 2.712 mm.
+  The ratio is 0.89, above one half: the rule holds on the second case. It is
+  one more pulse energy at the same pressure, over 14 cm.
+- **Cost record** (the benchmarks of section 7). Each run had 16 cores of a node
+  with two AMD EPYC 7763 processors that other jobs shared, so these are costs
+  and not timings. A run whose cores were spread over both processors cost more
+  per step: 35% between the two 60 fs runs. A step is one evaluation of the
+  source; seconds per call were not recorded apart from it.
+
+  | Run | Wall time | Steps | Wall time per step |
+  |---|---|---|---|
+  | 40 fs, term off / on | 52.5 h / 58.9 h | 523 | 361 s / 405 s |
+  | 60 fs, term on (baseline) | 74.7 h | 526 | 511 s |
+  | 60 fs, term off | 100.8 h | 526 | 690 s |
+  | 60 fs, tolerance $5\times10^{-4}$ | 84.8 h | 595 | 513 s |
+  | 80 fs, term off / on | 132.2 h / 113.7 h | 526 | 905 s / 778 s |
+  | Box, 120 bohr | 98.7 h | 526 | 676 s |
+  | Infinite order, 24 | 97.0 h | 526 | 664 s |
+  | Gauge radius, 24 bohr | 78.3 h | 525 | 537 s |
+  | Cut and step | 103.7 h | 526 | 709 s |
+  | Thresholds, Hartree-Fock | 104.2 h | 496 | 757 s |
+  | Rows, eight | 130.6 h | 525 | 895 s |
+  | Band stop, 131 nm | 71.9 h | 515 | 502 s |
+  | 155 µJ, each of the two | 10.5 h | 59 | 640 s, 639 s |
+
+  The baseline made 3.8 evaluations per centimetre at 510 s each. The sixteen
+  runs took 1,323 hours of wall time, 21,200 core-hours. The times with the term
+  off at 60 and 80 fs are not the cost of leaving it off: those runs had the
+  worse placements.
+- **Deviations from the proposal.**
+  - Check 10 is scored over the planes and not at the exit alone, with the
+    denominator and the gauge radii of the rulings of 16 December 2026 (Phase 3).
+  - The cut and step are one rung of 1.2 times the steps, not the provider's own
+    rung of 2.3 times, for its cost.
+  - Check 7 is taken from SEP 60's evaluation: fresh evaluations of the source
+    from the stored spectra at the saved planes and a trapezoid over them, not
+    the runs' archives (which the first part of this entry named) and not a
+    sum over the calls. The accounting of the loss that section 7 specifies was
+    not made, and the work near the line was not separated.
+  - The thresholds are reported as a choice of model, where Part I lists them
+    among the provider's numerical terms. Their row is scored as written.
+  - The benchmarks are per step; section 7 asks for seconds per call.
+  - The second case of check 9 is another pulse energy alone, over its first 60
+    calls.
+  - The runs were made at solprop `40cb9529` and the provider's `302e6de`. The
+    provider has since changed its argon currents by about $10^{-8}$ of their
+    peak (a correction of a drift of the norm without a field); nothing was run
+    again on it.
+- **Verification.** The scores are from a script written before any result,
+  run on copies of the runs' outputs; the script and the outputs are kept with
+  the campaign's records, not in this repository. The repository's tests are
+  those of the earlier phases; this phase adds no code.
+- **Not done:** a second pressure; a window beyond 80 fs; the cubic replacement,
+  which is not run again by decision (§11); a run on a GPU; a closed balance of
+  the source's work, and that work near the line (check 7).
+- **Sources checked:** none in this phase.
+- **Cost in lines, against section 6.** Phase 1 was 3,759 lines added and 378
+  removed. Phases 2 to 4, on this branch against `main`: 2,209 added and 114
+  removed under `src`, 3,936 and 124 under `tests`, 3,764 and 911 under `docs`.
+  Section 6 had the two drafts of phase 1 at 3,205 added and estimated the
+  band rule at 150 lines of code and 500 of tests; it did not estimate the
+  measured ratio or the installed-provider tests, which are most of the rest.
+  This phase adds no code.
+- **Manual:** the section "Argon TDCIS" of the
+  [TDSE response page](../../guide/media/tdse.md#the-demonstration-segment) gains
+  "The demonstration segment", and its notice of the route's status is brought
+  up to date.
 
 ## Part III — History
 
@@ -1615,6 +2551,95 @@ predates this proposal and is not a phase report.
   bound had been counted from six steps where the run takes 234. Check 11 now
   asks for the rounding bound on one evaluation and an accuracy envelope on
   whole runs. The maintainer accepted the correction the same day.
+- 2026-12-09: Accepted with the merge of #973. Phase 1 reported in Part II, after
+  the merge of #969 and #977; status In progress.
+- 2026-12-09: Phase 2 implemented
+  ([#986](https://github.com/LupoLab/solprop/pull/986)): the presets by name,
+  the rule's new name, the renamed closure flag, the second refusal, and the
+  controls with an installed provider. Checks 2, 3, 4, 6 and 7 pass; check 5
+  for the complement does not meet its criterion, and a diagnosis after the run
+  puts the difference at the third harmonic; checks 8 and 14 were not run. No
+  independent review of the phase yet.
+- 2026-12-10: independent AI review of Phase 2 (Claude Opus, a separate session
+  with no part in the work). The measured numbers stand. Two findings had to be
+  fixed and are: an older provider is now refused by name, and the report says
+  that a term of check 5's criterion was replaced after the result. Checks 4
+  and 7 passed in forms wider than the proposal's, check 2 compares currents
+  and not the assembled source, and checks 4 and 5 were not run for the cubic
+  replacement: each is now a recorded deviation. The tests' copy of the
+  provider's presets follows their move to a largest angular momentum of 30.
+- 2026-12-12: the maintainer ruled on check 5 of Phase 2. The larger third
+  harmonic with the complement is a result of the model and not a failure:
+  the criterion asked for agreement with optmat's Kerr term over the whole
+  band, which the design does not intend. The record keeps the number against
+  the criterion as written, and a form of the check for the pump's band is
+  carried to Phase 3.
+- 2026-12-14: the provider moved its argon presets, on its maintainer's
+  decision, to a gauge radius of 16 bohr and split them by the largest angular
+  momentum (30 standard, 20 fast). Both now have the cut of 125 hartree. The
+  tests' copy of the presets, their identities and the guide follow. Phase 2's
+  runs used custom bases and the earlier numerics, and were not made again.
+- 2026-12-14: the provider's independent review of that change found the
+  installed-provider test of the presets stale, and its identities and one
+  record changed in answer to it. The tests' copy follows, the guide gives the
+  provider's steps as steps with the change band by band on the strong 10 fs
+  pulse, and the installed-provider tests pass with that provider (223 tests
+  with the argon tests, Phase 2's report).
+- 2026-12-15: the provider's maintainer ruled its standard argon preset
+  qualified for the part of the current that the source keeps under the
+  complement policy, between 0.4 and 10.9 eV and up to 2 × 10¹⁴ W/cm², and its
+  fast preset not. The provider's presets gain a `qualified` field, and their
+  intensity limits become 2 × 10¹⁴ and 10¹⁴ W/cm²; their identities do not
+  change. The tests' copy of the limits and the guide follow. This package
+  still records every argon run as unqualified: carrying the provider's status
+  needs the rule for the drive band and the checks in a propagation, which are
+  Phases 3 and 4. The installed-provider tests, which now compare the limits
+  too, pass with a provider at that ruling (223 tests with the argon tests, on
+  an Intel Xeon Gold 6240).
+- 2026-12-15: the provider's maintainer had its fast argon preset removed, so
+  the provider has one argon preset, with a new identity and the numerics of
+  the standard one. `tdcis_preset()` loses its argument and the records their
+  `variant`; the tests' copy, the guide and the changelog fragment follow.
+  The installed-provider tests pass with that provider (215 tests with the
+  argon tests, on an Intel Xeon Gold 6240; fewer than before because the tests
+  of the second variant are gone).
+- 2026-12-15: an independent AI review (a separate Claude Opus session with no
+  part in the work) of the provider's ruling and removal as this package
+  follows them: the sources, the tests, the guide and this record. It ran the
+  argon and haCC tests and the linters and found no error in the code: nothing
+  reads a variant of an argon preset, the helium records keep their fields
+  and order, and Part I is unchanged. Findings, answered in the commit after
+  it: the guide said "every numerical parameter refined" of a level that
+  refines four; the removal's departures from sections 3 and 5 were listed as
+  limitations and are now deviations, with the refusal message's limit stated;
+  a provider from just before the removal is accepted under its own identity,
+  which the guide and a new test now state; the fake provider's argon preset
+  was made by deleting a field and is now a record of its own; the guide tied
+  the domain warning to the envelope's intensity where the test is of the
+  largest field; and smaller wording. It could not run the installed-provider
+  tests.
+- 2026-12-15: the maintainer, on reading that answer, said that no
+  compatibility with an older provider is to be kept. The package had no
+  code for one: it takes the installed provider's preset and records the
+  identity that provider gives. The guide's sentence that such a provider is
+  accepted and the test that fixed it were removed, so nothing states it as
+  supported; the deviation of Phase 2 says what is left.
+- 2026-12-16: the four checks that Phase 3 had left were run (Part II). Check
+  12 passes from the provider's repository. Check 14 is run for the complement.
+  Check 8 with an installed provider passes on a run without the time window's
+  collar, which is unstable at equal steps on a run that short. The run of
+  check 5 at the pump does not meet its criterion, by 1.2% of the tolerance.
+- 2026-12-16: the maintainer ruled on that run of check 5: recorded as not met
+  against the tolerance as written, and accepted as the route's stated accuracy
+  at the pump. He also ruled two criteria of check 10 before the Phase 4 runs:
+  its denominator is the largest difference over the saved planes, and its
+  gauge-radius comparison is 16 against 24 bohr (Part II, Phase 3).
+- 2026-12-16: the maintainer authorised the Phase 4 runs. Their list and
+  scoring were recorded before any of them produced a number (Part II, Phase 4).
+- 2026-12-26: the last of the Phase 4 runs ended and the phase's results, cost
+  record and manual section were written (Part II). An independent AI review of
+  that entry followed the same day; its findings and the answers are below
+  ("AI review — 2026-12-26").
 
 ### AI review — 2026-12-06 — Opus 5.5
 
@@ -2117,3 +3142,82 @@ reading. Check 11 was corrected once more after his reply of 9 December (see the
 history), and he accepted that correction the same day. He accepts the proposal with
 the merge of pull request [#973](https://github.com/LupoLab/solprop/pull/973), as the
 text stands there.
+
+### AI review — 2026-12-26 — Fable 5.2 (the Phase 4 entry)
+
+A separate Claude Fable 5.2 session with a clean context and no part in the work
+reviewed the Phase 4 results and the manual's new section at commit 8480ea019
+against the runs' outputs and records, the scoring script, the criteria of section 7
+and SEP 60. It is the drafting model, so this is not a review by a different model.
+It ran the scoring script again and reproduced the scores exactly, and it read the
+runs' files with short scripts of its own; it built and ran nothing else. Its
+verdict: the check 10 table, the ratios, check 9 and the cost record are right
+against the files and every verdict in the table follows the criterion as written;
+the paragraph on check 7 and the statement of the Hartree-Fock result needed
+rewriting. Nothing private had leaked.
+
+- **P4-R1. Check 7's tolerance was a bound, not the tolerance (must fix).** The entry
+  compared the gap with a bound on the relaunch's energy error, $1.2\times10^{-4}$,
+  and called the miss "a factor of 16 to 20". The error itself is in the stored
+  files: $8.9\times10^{-7}$. Against it the gaps are 2,100 and 2,600 times the
+  tolerance, and the evaluation's own errors are 70 and 180 times it.
+- **P4-R2. The deviation on check 7 contradicted SEP 60 (must fix).** The work was
+  not formed from the archives: it was evaluated afresh at the saved planes.
+- **P4-R3. The comparison is not the one check 7 defines.** The loss was not
+  accounted for; the Kerr-only run stood in for it. The reviewer's own estimate of
+  the two runs' losses accounts for most of the gap and leaves about 0.0003, with
+  0.0013 unexplained by the same estimate in the Kerr-only run.
+- **P4-R4. The Hartree-Fock result was understated.** At the exit the change is 14%
+  of the band's energy and as large as the whole difference from the default-rate
+  run there; $D$ for the energy was in no unit a reader could use; the manual called
+  $D$ "the whole effect of the atom".
+- **P4-R5. "Every numerical parameter passes" rested on calling the thresholds a
+  choice of model**, which Part I lists among the numerical terms, without a
+  deviation.
+- **P4-R6. "This grid cannot hold a longer window" was not supported.** The runs'
+  time grid holds 100 fs; the limit is the preset's validity.
+- **P4-R7. "Not done" and the deviations were incomplete:** the work near the line,
+  the closed balance, seconds per call, and the scores at the exit plane alone
+  (which it computed: no verdict changes).
+- **P4-R8. Structure:** no history line, no "Sources checked", no totals against
+  section 6, and Phase 3's heading still said "in progress".
+- **Minor (P4-R9 to R18).** Seconds per step off by one in five rows; the baseline's
+  call count (527 evaluations of the source; 528 was the archive's count); the
+  placement penalty (35% between the 60 fs runs, not 15 to 25%, and at 40 fs the run
+  with the term had the worse placement); "energy not resolved" missing from two
+  rows; the manual's band-stop row omitted the pass edge; "a call" for a step; the
+  segment's pressure, radius and length; the Hartree-Fock run's warning on the
+  linear check; the order of two cost rows; the manual's status lines.
+
+Checked by it and found right: every figure of the check 10 table, $D$, the noise
+and the labels; that each run's configuration differs from the baseline only in
+what its row names; the ratios and the refusal of 0.4682 on the Hartree-Fock basis;
+check 9; the wall times, steps and totals; the figures quoted from SEP 60. Not
+checked by it: the docs build, the provider's later change, SEP 60's figures against
+their per-plane records, and the placements of runs without an allocation record.
+
+### Response to review — 2026-12-26
+
+All findings are accepted and answered in the next commit. The author recomputed
+from the runs' files, before using them, the relaunch's energy error, the scores at
+the exit plane, the Hartree-Fock figures at the exit, $D$ as a fraction of the pulse
+energy, the seconds per step and the baseline's call counts; they agree with the
+review. The estimate of the losses in P4-R3 was not repeated and is reported as the
+reviewer's.
+
+- **P4-R1, R2, R3.** The check 7 bullet is rewritten: how the work was evaluated,
+  the tolerance as section 7 defines it and the miss against it, that this
+  evaluation could not have met it, and that the comparison is not the one the check
+  defines, with the reviewer's estimate. The deviation is corrected, and the manual
+  now says that the balance was not closed and why.
+- **P4-R4.** The exit figures and $D$ in units of the pulse energy are in the entry;
+  the manual's sentence is replaced.
+- **P4-R5.** The headline reads "every setting but the thresholds", and the
+  reclassification is a listed deviation.
+- **P4-R6.** The sentence is replaced by the preset's limit of 90 fs.
+- **P4-R7, R8.** "Not done", the deviations, a paragraph on the exit plane alone,
+  "Sources checked", the totals in lines, the history line and Phase 3's heading
+  are added or corrected.
+- **Minor.** All corrected as found, in the entry and the manual.
+
+The answers have not been read by a reviewer.

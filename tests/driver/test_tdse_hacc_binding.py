@@ -136,7 +136,7 @@ def test_preset_preparation_passes_the_exact_provider_arguments(fake):
     assert metadata["hacc"]["closure"] is True
     assert metadata["hacc"]["complement"] == "not_applicable"
     assert metadata["atomic_window"] == window.to_json()
-    assert metadata["plans"]["2"]["total_current_qualified"] is True
+    assert metadata["plans"]["2"]["total_current_closed"] is True
 
 
 @pytest.mark.parametrize("ions", [1, 2])
@@ -327,6 +327,15 @@ def test_preset_plan_info_must_describe_the_model_and_its_closure(
     with pytest.raises(BackendError, match=message):
         _bind(_descriptor(preset_basis(1)))
     assert fake.events[-1] == "close-model"
+
+
+@pytest.mark.parametrize("preset", [True, False])
+def test_a_provider_without_the_closure_flag_is_refused_by_name(fake, preset):
+    # The flag was renamed in the provider; an older one is named, not a traceback.
+    fake.failure = "plan_old_flag"
+    descriptor = _descriptor(preset_basis(1)) if preset else _descriptor()
+    with pytest.raises(BackendError, match="does not report total_current_closed"):
+        _bind(descriptor)
 
 
 def test_custom_plan_whose_closure_flag_contradicts_its_mode_is_refused(fake):

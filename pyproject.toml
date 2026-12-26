@@ -240,6 +240,9 @@ max-positional-args = 5           # past this, parameters are keyword-only
 "tests/**"          = ["D", "ANN", "PLR2004", "ARG", "PLR0917"]
 "benchmarks/**"     = ["D", "ANN", "T20"]
 "tools/setup_light.py" = ["T20"]                     # it tells a contributor what to do
+# Research scripts kept for a SEP's record: held to the benchmark rules, and the
+# package is imported where it is used so that `--help` needs no provider.
+"scripts/research/**" = ["D", "ANN", "T20", "PLR2004", "PLC0415"]
 # Independent oracles that tests compare against: research code, held to the benchmark
 # rules rather than the package's.
 "tests/oracles/**"   = ["D", "ANN", "T20", "PLR2004", "ARG"]

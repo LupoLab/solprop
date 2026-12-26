@@ -17,7 +17,14 @@ from typing import cast
 
 import numpy as np
 import pytest
-from tests.hacc_cases import alpha_law, hacc_response, install, plain, preset_basis
+from tests.hacc_cases import (
+    HELD_WINDOW,
+    alpha_law,
+    hacc_response,
+    install,
+    plain,
+    preset_basis,
+)
 
 from bounds import assert_work_within
 from march_bounds import TIGHTER, assert_in_envelope
@@ -66,7 +73,7 @@ def _simulation(**changes):
         "dz_init": 2.0**-20,
         "dz_max": 2.0**-20,
         "stats": StatsSpec(names=("energy",)),
-        "tdse": hacc_response(preset_basis(1), atomic_window="auto"),
+        "tdse": hacc_response(preset_basis(1), atomic_window=HELD_WINDOW),
         "tdse_execution": TDSEExecution(max_atomic_calls=10_000),
     }
     values.update(changes)

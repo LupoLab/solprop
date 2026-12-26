@@ -26,6 +26,7 @@ import functools
 import hashlib
 import json
 import math
+import warnings
 from collections.abc import Mapping
 from dataclasses import KW_ONLY, asdict, dataclass, field, replace
 from typing import Any, Literal, Protocol, cast, runtime_checkable
@@ -35,11 +36,12 @@ from jaxtyping import Bool, Float
 
 from solprop._identity import canonical_json, text_digest
 from solprop._ownership import frozen_copy, hold
-from solprop.constants import C
+from solprop.constants import E_CHARGE, HBAR, C
 from solprop.exceptions import (
     BackendError,
     ResponseBudgetError,
     SolpropError,
+    TDSEConsistencyWarning,
     TranslationError,
 )
 from solprop.grid import (
@@ -51,12 +53,14 @@ from solprop.grid import (
     planck_taper_derivative_error,
 )
 from solprop.nonlinear.tdse import (
+    TDCIS_LINE_MARGIN,
     HaccBasis,
     TDCISBasis,
     TDSEAtomicWindow,
     TDSEBasis,
     TDSECalibration,
     TDSEConsistency,
+    TDSEContinuation,
     TDSEDriveBand,
     TDSEGasResponse,
     TDSEKerrModel,
@@ -65,6 +69,8 @@ from solprop.nonlinear.tdse import (
 )
 
 __all__ = [
+    "CONTINUATION_RECORD",
+    "CONTINUATION_WEIGHT_ERROR",
     "DESCRIPTOR_SCHEMA",
     "HACC_NORM_GROWTH_LIMIT",
     "AtomicCallBudget",
@@ -74,6 +80,7 @@ __all__ = [
     "TDSEDescriptor",
     "TDSEPurpose",
     "TDSEResult",
+    "band_rule_record",
     "drive_band_weight",
     "lattice_times",
     "refine_response_grid",
@@ -354,17 +361,49 @@ _WHOLE_ATOM_KINDS: dict[object, type[HaccBasis] | type[TDCISBasis]] = {
 }
 """The ``kind`` tag of each coupled-channel basis record."""
 
-DESCRIPTOR_SCHEMA = "solprop.tdse-descriptor.v6"
+DESCRIPTOR_SCHEMA = "solprop.tdse-descriptor.v7"
 """The one TDSE descriptor schema solprop writes and reads.
 
 Its response record carries every field of the response but the consistency policy:
 ``model`` and ``atomic_window`` (``null`` for the full lattice), with a ``kind``-tagged
 haCC (``hacc_helium``) or argon TDCIS (``tdcis_argon``) basis, ``cubic_ratio``
 (``null`` unless the policy is ``optmat_complement``) and ``drive_band`` (``null``
-without a band). Version 6 is version 5 with ``cubic_ratio`` and ``drive_band``
-required; version 5 was SEP 26's version-4 layout without the ``source_filter`` key:
-the source form follows from ``kerr_model``, the native closure's source being always
-the edge-free gated one. Earlier versions are not read.
+without a band). Version 7 is version 6 with the window's resolved ``continuation``
+in the response record and, for a windowed response, the lattice's ``continuation``
+record (``null``, or the definition of the continued current; SEP 60). Version 6 was
+version 5 with ``cubic_ratio`` and ``drive_band`` required; version 5 was SEP 26's
+version-4 layout without the ``source_filter`` key: the source form follows from
+``kerr_model``, the native closure's source being always the edge-free gated one.
+Earlier versions are not read.
+"""
+
+CONTINUATION_RECORD: dict[str, str] = {
+    "coefficient": "provider_escaped_norm_held_from_last_window_sample",
+    "field": "drive",
+    "weight": "time_collar * (1 - gate**2) from the window's centre",
+}
+"""The lattice record of a continued escaped-electron current (SEP 60 section 4.3).
+
+It names the three choices that define the term, so each enters the identity: the
+coefficient (the provider's escaped norm inside the window, held from the window's
+last sample), the field (the one that drove the atom, after any drive band) and the
+weight ``c(t)``.
+"""
+
+CONTINUATION_WEIGHT_ERROR: float = 8 * float(np.finfo(float).eps)
+r"""Absolute rounding bound of the continuation weight ``c = g_L (1 - g^2)``.
+
+A Planck edge is ``1 / (1 + exp(zeta))`` with ``zeta = 1/s - 1/(1 - s)`` at the
+fraction ``s`` of its width. Each reciprocal carries a subtraction and a division, so
+with unit roundoff ``u`` the exponent's error is at most ``3 u (1/s + 1/(1 - s))``;
+the edge's sensitivity to it is ``g (1 - g)``, and ``g (1 - g) (1/s + 1/(1 - s)) <= 1``
+(its value at the midpoint). The edge's absolute error is then at most ``3 u`` from
+the exponent, ``u / 2`` from the exponential's own rounding (``2 u`` at a sensitivity
+of at most a quarter) and ``2 u`` from the sum and the reciprocal: under ``6 u = 3
+eps``. Through the trailing taper the collar is exactly one (the window lies inside
+its plateau), the square doubles that bound and the square and the difference each
+round once: under ``7 eps``. After the window the gate is exactly zero and the
+weight is the collar's edge, within ``3 eps``.
 """
 
 
@@ -405,6 +444,11 @@ def _validate_schema(encoded: str) -> None:
     if not {"model", "atomic_window", "cubic_ratio", "drive_band"} <= response.keys():
         raise TranslationError(
             "TDSE descriptor records model, atomic_window, cubic_ratio and drive_band"
+        )
+    window = response["atomic_window"]
+    if window is not None and window.get("continuation") is None:
+        raise TranslationError(
+            "TDSE descriptor records the atomic window's resolved continuation"
         )
     _validated_collar(configuration)
     if configuration["lattice"]["tail_policy"] != "unchanged":
@@ -574,6 +618,12 @@ class TDSEDescriptor:
                 raise TranslationError(
                     "TDSE descriptor atomic window disagrees with its declaration"
                 )
+            if _continuation_lattice(
+                response_spec, window, _validated_collar(configuration)
+            ) != {k: v for k, v in lattice.items() if k == "continuation"}:
+                raise TranslationError(
+                    "TDSE descriptor continuation disagrees with its declaration"
+                )
             expected_setup = (
                 _hacc_setup()
                 if response_spec.whole_atom
@@ -674,6 +724,59 @@ class TDSEDescriptor:
         """
         return _window_from_json(self.configuration_json)
 
+    @property
+    def continuation(self) -> TDSEContinuation:  # numpydoc ignore=RT01
+        """What the source does with the freed electrons after the window (SEP 60).
+
+        ``"none"`` without a window.
+        """
+        window = self.response.atomic_window
+        if not isinstance(window, TDSEAtomicWindow) or window.continuation is None:
+            return "none"
+        return window.continuation
+
+    def continuation_weight(
+        self, refinement: int = 1
+    ) -> Float[np.ndarray, " n_weight"] | None:
+        """Return the weight ``c(t)`` of the continued current on the lattice.
+
+        Parameters
+        ----------
+        refinement : int, optional
+            1 for the fine lattice; 2 for the lattice of twice the samples at half
+            the spacing, whose even samples are the fine lattice's, for the alias
+            diagnostic of SEP 60 section 4.6. Both gates are evaluated analytically
+            on its times.
+
+        Returns
+        -------
+        numpy.ndarray or None
+            Read-only ``g_L(t_n) (1 - g(t_n)^2)`` from the window's centre onwards
+            and zero before it, shape ``(refinement * samples,)``: ``g`` the window's
+            gate and ``g_L`` the recorded fine temporal collar (SEP 60 section 4.3).
+            It is zero on the window's plateau and before it, rises through the
+            trailing taper and is the collar after the window. None unless the
+            continuation is ``"escaped_electrons"``.
+        """
+        if self.continuation != "escaped_electrons":
+            return None
+        return _continuation_weight_from_json(self.configuration_json, refinement)
+
+    def continuation_weight_error(self) -> Float[np.ndarray, " n_to"] | None:
+        """Return the rounding bound of :meth:`continuation_weight` on the lattice.
+
+        Returns
+        -------
+        numpy.ndarray or None
+            Read-only absolute bound, shape ``(samples,)``:
+            :data:`CONTINUATION_WEIGHT_ERROR` after the window's plateau and zero up
+            to its end, where the weight is exactly zero. None unless the
+            continuation is ``"escaped_electrons"``.
+        """
+        if self.continuation != "escaped_electrons":
+            return None
+        return _continuation_weight_from_json(self.configuration_json, 0)
+
     def source_gate(self) -> Float[np.ndarray, " n_to"] | None:
         """Return the window's gate on the full lattice, or None without a window.
 
@@ -742,8 +845,9 @@ class TDSEDescriptor:
         ------
         TranslationError
             If the window's duration is unresolved, exceeds the lattice period or
-            holds fewer than four samples, or the grid's fine times are not the
-            standard lattice.
+            holds fewer than four samples, the grid's fine times are not the
+            standard lattice, or a window with ``continuation="escaped_electrons"``
+            does not lie inside the plateau of the grid's fine temporal collar.
         """
         grid.validate()
         order = _shadow_order(response.kerr_model)
@@ -752,6 +856,7 @@ class TDSEDescriptor:
         )
         window = _resolved_window(response, grid.n_to, grid.dt_fine)
         _check_drive_band(response, grid.reference_wavelength)
+        _check_band_rule(response, grid.omega_max_window)
         if (
             window is not None or response.kerr_model in _NATIVE_REMAINDER
         ) and not np.array_equal(grid.t_fine, lattice_times(grid.n_to, grid.dt_fine)):
@@ -784,6 +889,7 @@ class TDSEDescriptor:
         }
         if window is not None:
             lattice["atomic_window"] = window.to_json()
+        lattice |= _continuation_lattice(response, window, grid.t_collar)
         specification = {
             "schema": DESCRIPTOR_SCHEMA,
             "response": response_record,
@@ -835,6 +941,33 @@ def _resolved_window(
     if window is None or isinstance(window, str):
         return None
     return resolve_atomic_window(window, samples, spacing)
+
+
+def _continuation_lattice(
+    response: TDSEGasResponse, window: AtomicWindowRecord | None, collar: Collar
+) -> dict[str, object]:
+    """Return the lattice's continuation entry and admit the window for it (SEP 60).
+
+    - ``collar``: the fine temporal collar in s.
+    - Returns: nothing without a window; else ``continuation``, ``None`` for the held
+      source and :data:`CONTINUATION_RECORD` for the continued one.
+    - Raises ``TranslationError`` when the continued window leaves the collar's
+      plateau: the weight relies on the collar being one wherever the gate is not
+      zero.
+    """
+    declared = response.atomic_window
+    if window is None or not isinstance(declared, TDSEAtomicWindow):
+        return {}
+    if declared.continuation != "escaped_electrons":
+        return {"continuation": None}
+    if not collar.one_low <= window.start < window.stop <= collar.one_high:
+        raise TranslationError(
+            "continuation='escaped_electrons' needs the atomic window "
+            f"[{window.start:g}, {window.stop:g}] s inside the plateau of the "
+            f"lattice's temporal collar [{collar.one_low:g}, {collar.one_high:g}] s: "
+            "shorten the window or widen the time grid"
+        )
+    return {"continuation": dict(CONTINUATION_RECORD)}
 
 
 @dataclass(frozen=True)
@@ -920,6 +1053,135 @@ def _gate_from_json(encoded: str) -> Float[np.ndarray, " n_to"] | None:
     lattice = json.loads(encoded)["lattice"]
     gate = window.gate_values(lattice_times(lattice["samples"], lattice["spacing"]))
     return hold(gate)
+
+
+@functools.lru_cache(maxsize=_MEMO_SIZE)
+def _continuation_weight_from_json(
+    encoded: str, refinement: int
+) -> Float[np.ndarray, " n_weight"]:
+    """Evaluate a descriptor's continuation weight once per configuration.
+
+    - ``refinement``: 1 or 2 for the weight on the lattice refined that many times;
+      0 for the rounding bound of the weight on the fine lattice.
+    - Returns: Read-only ``c``, or its bound, from the two analytic gates; the
+      descriptor has a window whose continuation is ``"escaped_electrons"``.
+    """
+    configuration = json.loads(encoded)
+    lattice = configuration["lattice"]
+    window = _window_from_json(encoded)
+    assert window is not None
+    samples, spacing = lattice["samples"], lattice["spacing"]
+    if refinement == 0:
+        late = lattice_times(samples, spacing) > window.gate[2]
+        return hold(np.where(late, CONTINUATION_WEIGHT_ERROR, 0.0))
+    collar = _validated_collar(configuration)
+    times = lattice_times(refinement * samples, spacing / refinement)
+    gate = window.gate_values(times)
+    whole = planck_taper(
+        times, collar.zero_low, collar.one_low, collar.one_high, collar.zero_high
+    )
+    # The centre of the plateau: before it the atom is in its ground state.
+    centre = 0.5 * (window.gate[1] + window.gate[2])
+    return hold(np.where(times >= centre, whole * (1.0 - gate * gate), 0.0))
+
+
+def _tenth_above(wavelength: float) -> float:
+    """Return a wavelength in m rounded up to a tenth of a nanometre."""
+    return math.ceil(wavelength * 1e10) / 1e10
+
+
+def band_rule_record(
+    response: TDSEGasResponse, window_foot: float
+) -> dict[str, object] | None:
+    """Return how an argon TDCIS response stands against the band rule (SEP 56).
+
+    The atom is driven up to the foot of the grid's frequency window, or up to the
+    stop of the drive band when the response has one and it lies lower. The rule
+    asks that this photon energy lie at least ``TDCIS_LINE_MARGIN`` below the
+    model's first line.
+
+    Parameters
+    ----------
+    response : TDSEGasResponse
+        A validated response.
+    window_foot : float
+        The upper edge of the grid's apodised frequency window in rad/s, where the
+        spectral collar reaches zero.
+
+    Returns
+    -------
+    dict or None
+        ``first_line``, ``margin`` and ``drive_reach`` in J, ``reach_of``
+        (``"drive_band"`` or ``"frequency_window"``, whichever is lower) and
+        ``kept``; None for a model the rule does not apply to.
+    """
+    basis = response.basis
+    if not isinstance(basis, TDCISBasis):
+        return None
+    band = response.drive_band
+    reach, reach_of = HBAR * window_foot, "frequency_window"
+    if band is not None:
+        stop = 2 * math.pi * HBAR * C / band.stop_wavelength
+        # A band whose stop lies above the window removes nothing the grid holds.
+        if stop < reach:
+            reach, reach_of = stop, "drive_band"
+    return {
+        "first_line": basis.first_line,
+        "margin": TDCIS_LINE_MARGIN,
+        "drive_reach": reach,
+        "reach_of": reach_of,
+        "kept": reach <= basis.first_line - TDCIS_LINE_MARGIN,
+    }
+
+
+def _check_band_rule(response: TDSEGasResponse, window_foot: float) -> None:
+    """Keep the drive of an argon TDCIS atom below the model's first line (SEP 56).
+
+    The rule of :func:`band_rule_record`, for every Kerr policy. A response that
+    breaks it is refused; with ``TDSEConsistency(band_rule=False)`` it is admitted
+    with a warning.
+
+    - ``window_foot``: the upper edge of the grid's apodised frequency window in
+      rad/s, where the spectral collar reaches zero.
+    """
+    record = band_rule_record(response, window_foot)
+    if record is None or record["kept"]:
+        return
+    basis = response.basis
+    assert isinstance(basis, TDCISBasis)
+    reach = record["drive_reach"]
+    assert isinstance(reach, float)
+    what = (
+        "the stop of the drive band"
+        if record["reach_of"] == "drive_band"
+        else "the foot of the frequency window"
+    )
+    limit = basis.first_line - TDCIS_LINE_MARGIN
+    # Wavelengths rounded up to a tenth of a nanometre, so that the band the message
+    # names keeps the rule as printed. The roll-off is 0.9 eV wide, as in the runs
+    # of SEP 56.
+    stop = _tenth_above(2 * math.pi * HBAR * C / limit)
+    pass_ = _tenth_above(2 * math.pi * HBAR * C / (limit - 0.9 * E_CHARGE))
+    example = TDSEDriveBand(pass_, stop)
+    message = (
+        f"argon TDCIS drives the atom up to {reach / E_CHARGE:.2f} eV ({what}), "
+        f"which is not {TDCIS_LINE_MARGIN / E_CHARGE:g} eV or more below the "
+        f"model's first line at {basis.first_line / E_CHARGE:.2f} eV: its source is "
+        f"not valid there. A drive band whose stop_wavelength is {stop * 1e9:.1f} nm "
+        f"or longer keeps the rule, for example "
+        f"TDSEDriveBand({example.pass_wavelength:.4g}, "
+        f"{example.stop_wavelength:.4g})"
+    )
+    if response.consistency.band_rule:
+        raise TranslationError(
+            f"{message}. TDSEConsistency(band_rule=False) admits the run as it is, "
+            "for a study of the line"
+        )
+    warnings.warn(
+        f"{message}. The run is admitted because band_rule is False",
+        TDSEConsistencyWarning,
+        stacklevel=2,
+    )
 
 
 def drive_band_weight(
@@ -1031,6 +1293,12 @@ class TDSEResult:
         Exact same-map third-order current, required for cubic replacements.
     third_order_dipole : numpy.ndarray or None
         Third-order charge dipole, required for calibrated-dipole replacement.
+    escaped_norm : numpy.ndarray or None
+        The provider's escaped norm (SEP 60 section 5), dimensionless and with the
+        currents' shape: the norm at the first marched sample less the norm inside
+        the sphere beyond which the total current treats the electrons as free, on
+        the samples the provider marched and zero on the others. Not clipped: it may
+        be negative at rounding. None when the provider reports none.
     monitors_json : str
         Immutable JSON object describing available numerical monitors.
     outcomes_json : str
@@ -1046,6 +1314,7 @@ class TDSEResult:
     shadow_orders: tuple[int, ...]
     third_order_current: Float[np.ndarray, "n_nodes_third n_to_third"] | None = None
     third_order_dipole: Float[np.ndarray, "n_nodes_dipole n_to_dipole"] | None = None
+    escaped_norm: Float[np.ndarray, "n_nodes_escaped n_to_escaped"] | None = None
     monitors_json: str = "{}"
     outcomes_json: str = "[]"
 
@@ -1082,6 +1351,7 @@ class TDSEResult:
             "first_order_current",
             "third_order_current",
             "third_order_dipole",
+            "escaped_norm",
         ):
             values = getattr(self, name)
             if values is None:

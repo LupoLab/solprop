@@ -23,6 +23,7 @@ from solprop.backends.tdse_source import (
     FFT_ERROR_CONSTANT,
     _current_operands,
     _current_part,
+    atomic_continuation_source,
     atomic_edge_source,
     atomic_sources,
     project_atomic_sources,
@@ -252,15 +253,26 @@ class Evaluation:
         The projection diagnostic.
     budget : numpy.ndarray or None
         Per-bin section 4.5 rounding budget of the current, in source units, for a
-        gated filter.
+        gated filter; a continued source's includes its continuation (SEP 60).
+    part : object or None
+        The fine projection's current part: its spectra and per-bin bounds.
     """
 
     source: np.ndarray
     diagnostics: dict
     budget: np.ndarray | None
+    part: object | None = None
 
 
-def evaluate(case: EdgeCase, remainder: np.ndarray, first=None) -> Evaluation:
+def evaluate(
+    case: EdgeCase,
+    remainder: np.ndarray,
+    first=None,
+    *,
+    fields=None,
+    escaped=None,
+    density=None,
+) -> Evaluation:
     """Assemble and project a manufactured remainder on every node.
 
     Parameters
@@ -271,6 +283,12 @@ def evaluate(case: EdgeCase, remainder: np.ndarray, first=None) -> Evaluation:
         ``S`` in A/m² per atom, shape ``(n_to,)`` or ``(n_nodes, n_to)``.
     first : numpy.ndarray or None
         Optional first-order current; it cancels in ``J - j_1``.
+    fields : numpy.ndarray or None
+        The fields that drove the atom, in V/m, same shapes; zero by default.
+    escaped : numpy.ndarray or None
+        The provider's escaped norm, same shapes; none by default.
+    density : float or None
+        Density in m⁻³ in place of the case's.
 
     Returns
     -------
@@ -283,28 +301,49 @@ def evaluate(case: EdgeCase, remainder: np.ndarray, first=None) -> Evaluation:
     linear = (
         np.zeros_like(values) if first is None else np.broadcast_to(first, values.shape)
     )
-    fields = np.zeros_like(values)
+    drive = np.zeros_like(values)
+    if fields is not None:
+        drive = np.array(np.broadcast_to(fields, values.shape), dtype=float)
+    norm = None
+    if escaped is not None:
+        norm = np.array(np.broadcast_to(escaped, values.shape), dtype=float)
+    bundle = case.bundle
+    if density is not None:
+        bundle = dataclasses.replace(bundle, density=density)
     result = TDSEResult(
         values + linear,
         np.array(linear, dtype=float),
-        input_identity=waveform_identity(fields),
+        input_identity=waveform_identity(drive),
         configuration_identity=case.descriptor.identity,
         valid=np.ones(values.shape, dtype=bool),
         shadow_orders=(1,),
+        escaped_norm=norm,
     )
-    polarisation, current = atomic_sources(fields, result, problem, case.bundle)
-    edge = atomic_edge_source(result, problem, case.bundle)
+    polarisation, current = atomic_sources(drive, result, problem, bundle)
+    edge = atomic_edge_source(result, problem, bundle)
+    continuation = atomic_continuation_source(drive, result, problem, bundle)
+    given = None if fields is None and continuation is None else drive
     source, diagnostics = project_atomic_sources(
-        polarisation, current, result, problem, case.bundle, case.prefactor, edge=edge
+        polarisation,
+        current,
+        result,
+        problem,
+        bundle,
+        case.prefactor,
+        edge=edge,
+        fields=given,
+        continuation=continuation,
     )
-    operands = _current_operands(current, edge, result, problem, case.bundle)
-    part = _current_part(operands, problem.transform.projection, problem, case.bundle)
-    budget = (
-        None
-        if part.bounds is None
-        else part.bounds[0] + part.bounds[1] + part.bounds[2]
+    operands = _current_operands(
+        current, edge, result, problem, bundle, None, (continuation, given)
     )
-    return Evaluation(source, diagnostics, budget)
+    part = _current_part(operands, problem.transform.projection, problem, bundle)
+    budget = None
+    if part.bounds is not None:
+        budget = part.bounds[0] + part.bounds[1] + part.bounds[2]
+        if part.continuation_bounds is not None:
+            budget = budget + sum(part.continuation_bounds)
+    return Evaluation(source, diagnostics, budget, part)
 
 
 def spectral_derivative_oracle(case: EdgeCase, remainder: np.ndarray):
@@ -375,6 +414,15 @@ def steady_residual(case: EdgeCase) -> np.ndarray:
     return residual
 
 
+def rising_norm(times):
+    """A manufactured escaped norm: a logistic rise to 1e-2 about ``t = 0``, 2 fs wide.
+
+    At 1e-2 the continued current of a 1e6 V/m field is of the order of the fixtures'
+    1e-18 A m remainders, so a run's field holds the term far above its budgets.
+    """
+    return 1e-2 / (1 + np.exp(-times / 2e-15))
+
+
 class ManufacturedBinding:
     """Return a manufactured remainder ``S(t)`` beside a large linear shadow.
 
@@ -383,10 +431,16 @@ class ManufacturedBinding:
     the lattice, independent of the field, and two chunks are charged per call. The
     default ``linear = 2^-90`` keeps ``u |j_1|`` (about 1e-37 A m at 1e6 V/m) ten
     orders below a 1e-27 A m remainder, so the cancellation keeps ``S``.
+
+    For a descriptor whose window continues the escaped electrons, each result
+    carries the escaped norm ``norm(times)``, the same for every row.
     """
 
-    def __init__(self, descriptor, limit, law=None, *, linear=2.0**-90):
+    def __init__(
+        self, descriptor, limit, law=None, *, linear=2.0**-90, norm=rising_norm
+    ):
         self.linear = linear
+        self.norm = norm
         self.descriptor = descriptor
         self.budget = AtomicCallBudget(limit, 2)
         self.law = law
@@ -429,7 +483,15 @@ class ManufacturedBinding:
             configuration_identity=self.descriptor.identity,
             valid=np.ones(fields.shape, dtype=bool),
             shadow_orders=(1,),
+            escaped_norm=self.escaped(fields),
         )
+
+    def escaped(self, fields):
+        """Return the escaped norm of a continued source's result, else None."""
+        if self.descriptor.continuation != "escaped_electrons":
+            return None
+        times = lattice_times(self.descriptor.samples, self.descriptor.spacing)
+        return np.broadcast_to(self.norm(times), fields.shape)
 
     def metadata(self):
         return {"kind": "manufactured edge-free fixture", "closed": self.closed}
