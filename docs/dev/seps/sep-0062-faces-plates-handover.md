@@ -6,12 +6,12 @@
 | **Title** | Faces, linear plates and hand-over between stages |
 | **Author** | Chris Brahms |
 | **Drafting agent** | Claude Opus 5.5 (2026-12-18) |
-| **Status** | Draft |
-| **Review status** | In review |
-| **Reviewers** | Astra 6.3 (AI) |
+| **Status** | Accepted |
+| **Review status** | Reviewed |
+| **Reviewers** | Astra 6.3 (AI); Chris Brahms (human) |
 | **Type** | Feature |
 | **Created** | 2026-12-18 |
-| **Resolution** | — |
+| **Resolution** | Accepted 2026-12-27 by Chris Brahms in pull request [#1082](https://github.com/LupoLab/solprop/pull/1082), after the AI reviews and the author's own review recorded in Part III. |
 | **Requires** | [SEP 8](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0008-quadratic-crystal-optics.md) (the crystal route: branch amplitudes, field maps, the branch solver); [SEP 31](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0031-simulation-coupling.md) (field planes, `transport`, `couple`, input ports); [SEP 34](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0034-medium-flux.md) (the axial-admittance flux measure) |
 | **Supersedes** | — |
 | **Superseded-by** | — |
@@ -3070,6 +3070,9 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
   only. The prototype has it. Building it showed that the crystal launch refused scalar
   planes, which most radial runs give; it now reads them as §4.2 does. Changed: §2, §3,
   §4.8, §5.5, §5.6, §6.8, §6.9, §8, §10, §11, Q11 and V30 (new).
+- 2026-12-27: The author completed the human review (below) and accepted the SEP. The
+  rest of Q11 is left to a later proposal, and §6.8 states the agreement of threaded
+  results to rounding, as the testing policy does. Changed: §6.8 and Q11.
 
 ### AI review — 2026-12-21
 
@@ -3201,3 +3204,18 @@ and S2.
 - **S5.** The report uses the backward root, which is the forward one at $-\mathbf Q$.
 - **The report at a degeneracy** gives the branch delays and displacements as NaN. The
   manual's warning on a port's declared geometry is added to §8.
+
+### Human review — 2026-12-27
+
+*Reviewer: Chris Brahms, the author.* The review raised two points on Part I and one
+question, all answered in the text before it was completed:
+
+- how the energy of a beam entering a crystal is set when a sampled launch is never
+  rescaled, which added `Attenuator` (§4.5, §5.5, V29);
+- that the radial-to-Cartesian regrid of Q11 belongs in this SEP, for radial runs that
+  would be expensive on a Cartesian grid, which added `to_cartesian` (§4.8, §5.5, V30);
+- whether the two grids may differ much in resolution: they may, and §4.8 now says how to
+  size the Cartesian one.
+
+The reviewer found no further issues and accepted the SEP. The AI reviews above were made
+before these additions and do not cover them.
