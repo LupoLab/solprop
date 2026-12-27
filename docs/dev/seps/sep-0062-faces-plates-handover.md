@@ -2158,7 +2158,7 @@ batched operations that dominate. The plate cuts its samples into fixed blocks o
 (about 17 MiB of working memory each; blocks of 4096 took 1.7 times as long on eight
 threads) and shares them among the threads solprop's budget allows (affinity, control-group quota,
 `SOLPROP_THREADS`); the blocks do not depend on the thread count, so the result and the
-reported energies are the same bit for bit. On one core it runs as before.
+reported energies are the same to rounding. On one core it runs as before.
 
 *A closed form for uniaxial crystals.* With optic axis $\hat{\mathbf c}$, principal
 permittivities $\varepsilon_o$ and $\varepsilon_e$ and $k_0=\omega/c$,
@@ -2628,11 +2628,11 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
   (option B) has a field error of $c_m\tan\theta/(kw)$, with $c_m$ set by the profile's
   order (§6.4, V21), and is admitted only for super-Gaussian members until the
   interpolated transform exists, while that error is below the launch budget.
-- **Q11 (settled in part).** The radial-to-Cartesian regrid of a plane, for a radial plate
+- **Q11 (settled in part; the rest is follow-on).** The radial-to-Cartesian regrid of a plane, for a radial plate
   run into a crystal (#1018, fourth piece), was taken up by the author on 2026-12-24 and
-  prototyped (§4.8, §5.5, V30). Not in this SEP unless taken up: an exact rotation of a plane
-  onto a tilted beam's own axis, for a tilted exit beam into a fibre. Until then
-  `Alignment`'s paraxial tilt is the tool on a Cartesian plane.
+  prototyped (§4.8, §5.5, V30). Left to a later proposal, and in no phase of this one: an
+  exact rotation of a plane onto a tilted beam's own axis, for a tilted exit beam into a
+  fibre. Until then `Alignment`'s paraxial tilt is the tool on a Cartesian plane.
 - **Q12 (settled by the prototype).** The level at which the radial approximation of
   §4.7 warns: an rms relative field error of $10^{-3}$. In V22 the in-plane-axis plates
   ($10^{-6}$ to $2.5\times10^{-5}$) stay far below it, and the oblique-axis plates
