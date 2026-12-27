@@ -1521,8 +1521,18 @@ radial grid's band is zero. The rule is applied to each component of $\mathbf E_
 the radial measure of §4.2 is the azimuthal mean of the Cartesian vector flux of that
 same field, so the energy is kept with no factor to choose.
 
-A spectral sum is preferred to interpolating onto the nodes because it cannot alias: a
-wave beyond the Cartesian band is left out, not folded back to another angle. The two
+A spectral sum is preferred to interpolating onto the nodes because it cannot alias in
+angle: a wave beyond the Cartesian band is left out, not folded back. In space it does
+fold: columns sampled at a period $L$'s wavenumbers hold the sum of the field's images in
+every period, and a weak halo much wider than the window adds in phase. A Gaussian halo of
+waist $w$ would add $2\pi(w/L)^2$ times its own energy: at $w=20L$, 12.6 % of the pulse for
+a halo with $5\times10^{-5}$ of it, which passes the test of the window below. The field
+beyond the circle through the period's corners, which is outside the window at every
+azimuth, is therefore left out of the sum over $n$. What then remains outside the period
+folds onto any node from at most $M$ images, $M=1$ for a square window and about the ratio
+of the sides for a long one, so its energy there is at most $M$ times the share outside.
+
+The two
 things the Cartesian grid cannot hold are measured on the radial plane first, from the
 arcs of each circle that lie outside a centred rectangle: the field outside the
 window's requested half-widths, in the edge check's measure, and the energy beyond the
@@ -1540,8 +1550,8 @@ $$
 
 of its flux, and all of it once $\alpha_x+\alpha_y\ge\pi/2$. The second term vanishes for
 equal bands. For light along $x$ at 30°, cut at $K_x=q/2$ only, the fraction is 0.706 where
-the arcs are 0.667. Either share is refused above a tolerance, $10^{-4}$ by default as for the other moves of
-this section. Both are also given per frequency, since the useful seed may hold a small
+the arcs are 0.667. The first share, times $M$, and the second are each refused above a
+tolerance, $10^{-4}$ by default as for the other moves of this section. Both are also given per frequency, since the useful seed may hold a small
 share of a white-light pulse's energy: a loss of all of it can pass a test of the total.
 Filtering out the driving pulse first, as on the bench, makes the total mean what it says.
 
@@ -1937,7 +1947,8 @@ Each with an error that names it:
 - an `Attenuator` whose transmission is not finite or lies outside $[0,1]$ at any
   frequency of the band (§5.5);
 - `to_cartesian` of a plane that is not radial or carries no medium, onto a line grid, or
-  with more than its tolerance outside the window or beyond the band (§4.8); a radial plane
+  with more than its tolerance outside the window, times the images that can fold, or
+  beyond the band (§4.8); a radial plane
   given to a crystal launch, with `to_cartesian` named as the remedy;
 - `exit` missing on a crystal file, and `exit` on any other file;
 - a lossy outside medium, or one that varies along $z$;
@@ -2357,7 +2368,7 @@ None.
 | V27 | The thin-screen certificate in the vector flux (§4.2) | A phase grating that scatters $2\times10^{-4}$ of a p-polarised beam to $\cos\theta_a=0.05$, against `model_error` $=10^{-3}$; the same grating on an s-polarised beam; and random gratings and polarisations, their change of vector flux against the certificate | The p case refused and the s case admitted; the change never above the certificate, beyond rounding. Measured in the prototype: the values in §4.2 |
 | V28 | Uniform Jones maps in the vector flux (§4.2) | On a line and a Cartesian plane, a beam tilted by 30° through `PolarisationTransform`: a half-wave map s to p and back, random unitary and passive maps, and a multiple of the identity; `Mirror` with $r_p\ne r_s$ and with $r_p=-r_s$, on content off both grid axes, on an occupied Nyquist column of the reflected axis with a component along the other, and on its neighbour; the same maps on a radial plane; and a swap, a random unitary map and a lossless mirror in an absorbing medium, $n=1.5+0.5i$, its flux against $\mathrm{Re}(\mathbf E\times\mathbf H^*)_z$ from $\mathbf k\times\mathbf E$ | Vector flux conserved per bin to rounding for a unitary map and never raised by a passive one, no negative specified loss; the multiple of the identity and the radial plane as before; the perfect conductor as before on every column but the Nyquist one, which keeps its flux. Measured in the prototype: within $10^{-13}$ |
 | V29 | Setting a sampled launch's energy (§4.5, §5.5) | `Attenuator` with a number and with a function of frequency, on line, Cartesian and radial planes and on a beam tilted by 30°: the vector flux per bin; its reference and geometry; $T$ and $1-T$ of one plane; $T=0$ and $T=1$. An exit plane attenuated and launched into a second crystal, against the state launched from the whole plane | The flux per bin is $T(\omega)$ times the input's, the two outputs' energies add to it, and the second crystal's launched state is $\sqrt T$ times the whole plane's, all to rounding; $T=1$ returns the samples unchanged; reference and geometry unchanged |
-| V30 | A radial plane on a Cartesian grid (§4.8) | (a) A Gaussian beam, scalar and elliptically polarised, on field and envelope grids, onto even, odd, unequal and collared Cartesian grids, against the beam built there; a ring with a curved, frequency-dependent core against its samples at the nodes. (b) A lens and `FreeSpace` before the conversion against after it. (c) The energies on both sides; the shares outside the window and beyond the band against their closed forms for a Gaussian, $1-{\rm erf}^2(\sqrt2a/w)$ and $1-{\rm erf}^2(Kw/\sqrt2)$; a weak wide wing whose own share is lost within a small total; a ring at 30° on a grid with $K_x=q/2$ and $K_y>q$, polarised along $x$, along $y$, circularly and elliptically, against the flux-weighted fraction of §4.8 and the energy the columns lose. Recorded, not a test: a 60 µm waist from radial spacings of 6.3, 0.78 and 0.39 µm onto one of 15 µm, alone and with a 5 µm core added. (d) The launched state in a crystal cut off its principal planes; a scalar plane against the same with $E_y=0$. (e) Recorded, not a test: a 40 fs pulse of 60 µm waist through 1 mm of a BK7-like glass with a Kerr response, run on 128 radial nodes and converted, against the same run on the Cartesian grid | (a) $10^{-7}$ and $10^{-6}$, the beam's tails at the window's edge. (b) $10^{-6}$. (c) $10^{-12}$ for the energy; 1 % and 4 % of the shares, the quadrature across the kink where a circle first leaves the rectangle, which falls as the radial grid is refined; for the ring 0.005 and 0.01 absolute, set by its width of 5 % of $q$, where the four polarisations span 0.627 to 0.706. Measured in the prototype for the three radial spacings: the same departure, $7.2\times10^{-8}$, and the energy to $5\times10^{-14}$; a core with 1 % of the energy is refused, 0.5 % of the energy lying beyond the band, and one with $10^{-5}$ is admitted with $5\times10^{-6}$ left out and reported. (d) $10^{-6}$, the aliasing of the reference beam's own samples; exact for the scalar plane. (e) Measured in the prototype: $1.8\times10^{-6}$ relative on $64^2$ columns at 1.6 µJ; at 4 µJ, broadened to 718–894 nm at $10^{-3}$ of the peak, $5.9\times10^{-5}$ on $64^2$ and $2.0\times10^{-6}$ on $96^2$, so the difference is the Cartesian grid's resolution; on $32^2$ at 1.6 µJ $3.5\times10^{-4}$, the same after 0.1 mm of BBO. Not yet measured: an octave-wide spectrum or ionisation |
+| V30 | A radial plane on a Cartesian grid (§4.8) | (a) A Gaussian beam, scalar and elliptically polarised, on field and envelope grids, onto even, odd, unequal and collared Cartesian grids, against the beam built there; a ring with a curved, frequency-dependent core against its samples at the nodes. (b) A lens and `FreeSpace` before the conversion against after it. (c) The energies on both sides; the shares outside the window and beyond the band against their closed forms for a Gaussian, $1-{\rm erf}^2(\sqrt2a/w)$ and $1-{\rm erf}^2(Kw/\sqrt2)$; a weak wide wing whose own share is lost within a small total; a ring at 30° on a grid with $K_x=q/2$ and $K_y>q$, polarised along $x$, along $y$, circularly and elliptically, against the flux-weighted fraction of §4.8 and the energy the columns lose; a halo of 1 mm waist with $5\times10^{-5}$ of the energy of a 30 µm core, polarised with it and across it, in a window of period 0.2 mm, against the field at the nodes, and the same refused in a 5 to 1 window. Recorded, not a test: a 60 µm waist from radial spacings of 6.3, 0.78 and 0.39 µm onto one of 15 µm, alone and with a 5 µm core added. (d) The launched state in a crystal cut off its principal planes; a scalar plane against the same with $E_y=0$. (e) Recorded, not a test: a 40 fs pulse of 60 µm waist through 1 mm of a BK7-like glass with a Kerr response, run on 128 radial nodes and converted, against the same run on the Cartesian grid | (a) $10^{-7}$ and $10^{-6}$, the beam's tails at the window's edge. (b) $10^{-6}$. (c) $10^{-12}$ for the energy; 1 % and 4 % of the shares, the quadrature across the kink where a circle first leaves the rectangle, which falls as the radial grid is refined; for the ring 0.005 and 0.01 absolute, set by its width of 5 % of $q$, where the four polarisations span 0.627 to 0.706; for the halo, an error energy below the share outside, measured $7.5\times10^{-7}$ where the whole sum gave $7.6\times10^{-3}$. Measured in the prototype for the three radial spacings: the same departure, $7.2\times10^{-8}$, and the energy to $5\times10^{-14}$; a core with 1 % of the energy is refused, 0.5 % of the energy lying beyond the band, and one with $10^{-5}$ is admitted with $5\times10^{-6}$ left out and reported. (d) $10^{-6}$, the aliasing of the reference beam's own samples; exact for the scalar plane. (e) Measured in the prototype: $1.8\times10^{-6}$ relative on $64^2$ columns at 1.6 µJ; at 4 µJ, broadened to 718–894 nm at $10^{-3}$ of the peak, $5.9\times10^{-5}$ on $64^2$ and $2.0\times10^{-6}$ on $96^2$, so the difference is the Cartesian grid's resolution; on $32^2$ at 1.6 µJ $3.5\times10^{-4}$, the same after 0.1 mm of BBO. Not yet measured: an octave-wide spectrum or ionisation |
 
 No test runs a full-length propagation. V10 to V13 use short crystals and few steps. V25 is a recorded run of about 45 min, not a test.
 
@@ -3090,6 +3101,9 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
   results to rounding, as the testing policy does. Changed: §6.8 and Q11.
 - 2026-12-27: The automated review of the acceptance pull request (below) corrected two
   statements on the radial-to-Cartesian conversion. Changed: §4.8 and V30.
+- 2026-12-27: Its second round found that a wide, weak halo folds into the window in
+  phase. The conversion now leaves out the field beyond the period's corners. Changed:
+  §4.8, §5.6 and V30.
 
 ### AI review — 2026-12-21
 
@@ -3263,3 +3277,24 @@ are accepted.
   every polarisation and failed the new test; it now uses the closed form. A grid with
   equal bands was not affected.
 - **P2.** The index is in the rule, and the example gives both numbers.
+
+### Automated review of the pull request, second round — 2026-12-27
+
+Codex (AI), on the revision above. One point:
+
+- **P3 (medium, §4.8, V30). The window's share does not bound the folding.** Columns on a
+  periodic lattice sum translated images of the field. A halo of waist $20L$ with
+  $5\times10^{-5}$ of the energy of a core of waist $0.1L$ passes both tests, and adds
+  about 12.6 % to the converted energy. Recommended: exclude the exterior before the
+  transform or bound the periodisation, and test a wide halo.
+
+### Response to the second round — 2026-12-27
+
+*Drafting agent: Claude Opus 5.6.*
+
+- **P3.** Accepted. The number follows from $2\pi(w/L)^2$, and a smaller case of the same
+  kind in the prototype gained the 0.8 % this predicts. The exterior is excluded before
+  the transform, not refused, since a wide, weak halo is to be expected of white light.
+  A rectangle would break the symmetry, so the cut is the circle through the period's
+  corners, and the few images left are counted in the test of the window. The prototype
+  has it.
