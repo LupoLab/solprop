@@ -699,9 +699,12 @@ edges of its range: for optmat's fused silica $\mathrm{Im}\,n/\mathrm{Re}\,n$ re
 $4\times10^{-4}$ on a band of 500 to 1400 nm, with nothing at 800 nm. `PlanarInterface`
 today refuses above $10^{-12}$ on any bin, light or none, and so refuses fused silica. The
 isotropic faces of this SEP, `PlanarInterface`'s and an isotropic plate's, use the real
-index. They refuse a medium whose $|\mathrm{Im}\,n|/\mathrm{Re}\,n$, averaged over the
-plane's energy, exceeds $10^{-4}$, which bounds the error in the face's coefficient. Glass
-above it absorbs $1-e^{-4\pi n\,10^{-4}d/\lambda}$ of the light, 90 % in 1 mm at 800 nm
+index. They refuse a medium in which $\epsilon=|\mathrm{Im}\,n|/(\mathrm{Re}\,n\,\cos^2\theta)$,
+averaged over the plane's energy, exceeds $10^{-4}$, with $\theta$ each wave's angle in that
+medium and the totally reflected waves left out. The factor $1/\cos^2\theta$ is the
+relative change of $k_z$, which diverges at the critical angle; with it $\epsilon$ bounds
+the relative error of $t_s$ and $t_p$ (over random index pairs and angles the error never
+exceeded it). Near normal incidence, glass above the limit absorbs $1-e^{-4\pi n\,10^{-4}d/\lambda}$ of the light, 90 % in 1 mm at 800 nm
 for $n=1.45$, so a plate in use is far below it. The bulk absorption of a plate is kept (§4.7).
 
 #### 4.5 Launch through a face
@@ -2019,8 +2022,8 @@ Each with an error that names it:
   fluence at the window's edge exceeds $10^{-6}$ of its peak, or whose centre lies outside
   the window; a `propz` with the paraxial tilt screen, which has no beam frame (§4.5);
 - a lossy outside medium, or one that varies along $z$; a medium of a `PlanarInterface` or
-  of an isotropic plate whose $|\mathrm{Im}\,n|/\mathrm{Re}\,n$ over the plane's energy exceeds
-  $10^{-4}$ (§4.4);
+  of an isotropic plate whose $|\mathrm{Im}\,n|/(\mathrm{Re}\,n\,\cos^2\theta)$ over the plane's energy
+  exceeds $10^{-4}$ (§4.4);
 - content of a plate's plane outside the plate crystal's model range, above $10^{-12}$
   of the strongest sample's energy or a larger content floor (§6.8);
 - a plate that does not propagate its central column at the carrier (§4.7);
@@ -3188,7 +3191,8 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
   where there is no light, and a plate keeps its absorption; the grazing budget has
   numbers; the limits of a tilted launch are stated as SEP 8 sets them; a free-space
   port applies the held shift; `to_cartesian` compares the norm. The prototype has the
-  external beam, the interface and the norm. Changed: §4.3, §4.4, §4.5, §4.7, §4.8, §5.2,
+  external beam, the interface and the norm. A fifth automated round added the angle to
+  the limit on absorption. Changed: §4.3, §4.4, §4.5, §4.7, §4.8, §5.2,
   §5.5, §5.6, §6.1, §6.9, §10, §11, Q17, V8, V16, V20, V21, V23, V24, V26 and V30.
 
 ### AI review — 2026-12-21
@@ -3464,3 +3468,16 @@ Codex (AI), at `63be6671a`. One point:
 
 *Response, drafting agent Claude Opus 5.6:* accepted. The prototype gave the same 1.16 %,
 and now refuses it. The allowance is the triangle inequality's (§4.8).
+
+### Automated review of the pull request, fifth round — 2026-12-27
+
+Codex (AI), at `15b09a4de`. One point:
+
+- **P6 (medium, §4.4). The absorption limit does not bound the face's error near the
+  critical angle.** For $n_1=1.5$, $n_2=1+9\times10^{-5}i$ and $qc/\omega=0.999999$ the limit
+  is met and $t_s$ is about 1.1 % off. Recommended: complex coefficients, or a limit that
+  depends on the angle.
+
+*Response, drafting agent Claude Opus 5.6:* accepted. The limit now carries
+$1/\cos^2\theta$, which leaves it unchanged near normal incidence. The prototype's
+interface acts at normal incidence only and does not have the factor.
