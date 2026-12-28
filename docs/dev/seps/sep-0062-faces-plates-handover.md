@@ -6,12 +6,12 @@
 | **Title** | Faces, linear plates and hand-over between stages |
 | **Author** | Chris Brahms |
 | **Drafting agent** | Claude Opus 5.5 (2026-12-18) |
-| **Status** | Draft |
-| **Review status** | In review |
-| **Reviewers** | Astra 6.3 (AI) |
+| **Status** | Accepted |
+| **Review status** | Reviewed |
+| **Reviewers** | Astra 6.3 (AI); Opus 5.6 (AI); Chris Brahms (human) |
 | **Type** | Feature |
 | **Created** | 2026-12-18 |
-| **Resolution** | — |
+| **Resolution** | Accepted 2026-12-27 by Chris Brahms in pull request [#1082](https://github.com/LupoLab/solprop/pull/1082), after the AI reviews and the author's own review recorded in Part III. |
 | **Requires** | [SEP 8](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0008-quadratic-crystal-optics.md) (the crystal route: branch amplitudes, field maps, the branch solver); [SEP 31](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0031-simulation-coupling.md) (field planes, `transport`, `couple`, input ports); [SEP 34](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0034-medium-flux.md) (the axial-admittance flux measure) |
 | **Supersedes** | — |
 | **Superseded-by** | — |
@@ -86,7 +86,7 @@ of this SEP each needs.
 | Crystal → crystal, shared grid | Sampled launch, or exit and entrance | Plane wave, line, Cartesian |
 | Crystal → optics → crystal | Exit, line or Cartesian `transport`, input port | Line, Cartesian |
 | Crystal → plate → crystal | Exit, plate, input port | Line, Cartesian |
-| Free-space plate run → crystal | Input port with a face | Cartesian (a radial run needs Q11) |
+| Free-space plate run → crystal | Input port with a face; for a radial run, `to_cartesian` (§5.5) | Cartesian, from a radial or Cartesian run |
 | Crystal → fibre | Exit, `transport`, `couple` | Cartesian |
 
 **In scope.**
@@ -101,6 +101,8 @@ of this SEP each needs.
   a field plane outside.
 - A linear plate element, isotropic or birefringent, tilted.
 - Line-grid planes in `transport` for the elements of §5.5.
+- A radial plane put on a Cartesian grid (§4.8, §5.5), so that an axisymmetric run can
+  feed a crystal.
 - The crystal route's input port, and a crystal run that starts from a field plane,
   exempt from SEP 8's product box (§4.8).
 - The identity key of the realised launch (#1028, item 6), and where an energy request
@@ -120,8 +122,7 @@ of this SEP each needs.
 - A physically tilted face on a nonlinear crystal run: a crystal run's faces are normal
   to its laboratory $z$. A tilted crystal is a crystal whose beams arrive at an external
   angle.
-- An exact rotation of a field plane onto a tilted beam's own axis, and a
-  radial-to-Cartesian regrid (Q11).
+- An exact rotation of a field plane onto a tilted beam's own axis (Q11).
 - Elements with non-parallel faces: single wedges and prisms such as Wollaston and
   Rochon prisms, which send each polarisation in its own direction and so mix the
   columns of a plane; faces between two crystals of different orientation; and wedge
@@ -212,7 +213,7 @@ crystal interface solver. SEP 8 §2.4 then deferred it to #955. This SEP takes i
 - [#955](https://github.com/LupoLab/solprop/issues/955), the crystal's faces: fixed by
   Phases 1, 2, 5 and 6.
 - [#1018](https://github.com/LupoLab/solprop/issues/1018), chaining crystal runs: fixed
-  by Phases 1 to 4, apart from the radial-to-Cartesian regrid of its fourth piece (Q11).
+  by Phases 1 to 4.
 - [#1028](https://github.com/LupoLab/solprop/issues/1028), item 6, the identity key of
   the realised launch: fixed by Phase 1. Item 2, peak- and average-power launches, will
   follow the placement fixed here. Items 1, 3, 4, 5, 7, 8 and 9 stay in #1028.
@@ -588,9 +589,10 @@ and the polarisation where the branches meet s and p one to one. It loses the
 reflection, a few per cent per bare face; the difference in transmission between s and p
 and between branches; the polarisation change of an oblique face; and the phase of total
 reflection. Near a grazing exit $\eta'\to0$, and the outside field $E'=b'/\sqrt{\eta'}$
-grows without bound where a Fresnel face would transmit little. The share of flux in
-columns with $\eta'$ below a stated fraction of $n_a$ is reported, and above a stated
-budget the exit is refused (V18).
+grows without bound where a Fresnel face would transmit little. The share of the transmitted flux in
+columns with $\eta'<0.1\,n_a$, within 5.7° of grazing, is reported, and above $10^{-4}$
+the exit is refused (V18). Both numbers are fixed, like the other budgets of a hand-over.
+The reflectionless `PlanarInterface` has the same rule on its second side.
 
 #### 4.4 The Fresnel model
 
@@ -692,6 +694,19 @@ near normal incidence is unchanged to rounding (V16). A radial plane holds one a
 order and cannot carry the s/p split of an oblique column; it keeps the
 normal-incidence coefficient, with its error reported, as today.
 
+**Glass that absorbs.** An index model of a real glass has a small imaginary part near the
+edges of its range: for optmat's fused silica $\mathrm{Im}\,n/\mathrm{Re}\,n$ reaches
+$4\times10^{-4}$ on a band of 500 to 1400 nm, with nothing at 800 nm. `PlanarInterface`
+today refuses above $10^{-12}$ on any bin, light or none, and so refuses fused silica. The
+isotropic faces of this SEP, `PlanarInterface`'s and an isotropic plate's, use the real
+index. They refuse a medium in which $\epsilon=|\mathrm{Im}\,n|/(\mathrm{Re}\,n\,\cos^2\theta)$,
+averaged over the plane's energy, exceeds $10^{-4}$, with $\theta$ each wave's angle in that
+medium and the totally reflected waves left out. The factor $1/\cos^2\theta$ is the
+relative change of $k_z$, which diverges at the critical angle; with it $\epsilon$ bounds
+the relative error of $t_s$ and $t_p$ (over random index pairs and angles the error never
+exceeded it). Near normal incidence, glass above the limit absorbs $1-e^{-4\pi n\,10^{-4}d/\lambda}$ of the light, 90 % in 1 mm at 800 nm
+for $n=1.45$, so a plate in use is far below it. The bulk absorption of a plate is kept (§4.7).
+
 #### 4.5 Launch through a face
 
 **A member from outside.** Each member of an outside launch is a beam in the outside
@@ -752,21 +767,50 @@ $\mathbf E'=\big(J_1,\,J_2,\,-(\boldsymbol\kappa'\cdot\mathbf J)/k'_z\big)$, whi
 rotated into the laboratory. Measured in the prototype: an s beam of 20 µm waist at
 (0.02, 0.015) rad is cross-polarised by $2.5\times10^{-8}$ about its central ray's s.
 
+**Where and when it arrives.** The beam's axis crosses the face at the `SpatialPulse`'s
+`displacement`, measured in the face plane, and the pulse's centre reaches that point at
+the run's $t=0$, which beside a plane member is the plane's (§4.8). The waist lies on the
+axis, `propz` before the face (behind it if negative): each plane wave gains
+$e^{i(k'_z-\beta_a\omega)\,\mathrm{propz}}$ in the optics convention, with $\beta_a$ the
+outside medium's inverse group velocity at the grid's reference frequency. A beam's
+`tilt`, and a Jones vector of two components, are refused, since `angle` and
+`polarisation` state them.
+
+**A beam that would wrap.** The member is written in closed form on the columns and bins of
+periodic windows, so a part that leaves a window returns on the other side, and the mask,
+the box and the budget do not see it. The front of a tilted beam arrives
+$n_a x\sin\theta_a/c$ late across its footprint: for a 300 µm waist at 0.2 rad on a period
+of 253 fs, the pulse at $x=200$ µm is due at 132 fs and appeared at $-119$ fs. An outside
+member is therefore held to the rules of `SpatialPulse` for a moved beam, tilted or not.
+The front's delay across the footprint, out to a fluence of $10^{-6}$ of the peak, may be
+at most half the time window; the fluence of its transverse field at the window's edge may
+be at most $10^{-6}$ of the peak; and its centre must lie inside the window. The footprint
+is the beam's width at the face, `propz` included, over $\cos\theta_a$.
+
 The alternatives are compared in §6.4 and measured in V21. Q10 is settled: the beam is
 built in its own frame (§6.4, option A).
 
-**The tilted launch and SEP 8's limits.** A tilted beam needs a fine transverse grid: the
-product box is the product margin times $\pi/\Delta x$, and a beam at 0.1 rad outside, at
-800 nm, needs $\Delta x$ below about 1 µm to stay inside it. SEP 8's thresholds have no
-defaults; the mask admits wave normals within $\arccos(f/n_{\rm hi})$ of $z$, with $f$ the
-`cutoff_fraction` and $n_{\rm hi}$ the largest index, and a grid this fine reaches that
-edge. At the $f=0.05$ of half of SEP 8's docstring examples the cone is 88° at
-$n=1.66$ (53° at $f=1$), and SEP 8 then refuses it:
-an optic axis inside it, or wave normals beyond its sign bound of 60°, fail the
-degeneracy check and the sign gauge. Every tilted launch of the prototype needed
-`cutoff_fraction` set by hand (1.5 for BBO with its optic axis 40° from $z$; 0.85 with the
-axis along $y$). The cutoff is tied to $\Delta x$, so a fine grid and a narrow cone are
-set together, not separately. This SEP states the limits and leaves the remedy to Q17.
+**The tilted launch and SEP 8's limits.** Two of SEP 8's limits set the grid. The product
+box, the product margin $f_p$ times $\pi/\Delta x$, must hold the beam's transverse
+wavenumber, so $\Delta x<f_p\lambda/(2n_a\sin\theta_a)$ less the room for its divergence and
+bandwidth: at 0.1 rad, 800 nm and $f_p=1/2$ the bound is 2 µm, and a 60 µm beam of 30 fs
+was admitted at 1.5 µm. The degeneracy check and the sign gauge then cover a cone of wave
+normals of half-angle
+
+$$
+\theta_c=\min\!\Big(\arcsin\min\big(1,\tfrac{q_{\max}c}{n_{\rm lo}\omega_{\rm low}}\big),\
+\arccos\tfrac{f}{n_{\rm hi}}\Big),
+$$
+
+with $q_{\max}$ the grid's corner, $\omega_{\rm low}$ the lowest active frequency,
+$n_{\rm lo}$ and $n_{\rm hi}$ the least and largest index, and $f$ the `cutoff_fraction`.
+SEP 8 refuses the run if an optic axis lies inside it, or wave normals beyond its sign
+bound of 60°. A fine grid with a long-wavelength band edge opens the first term: for BBO
+with its optic axis 40° from $z$ and $f=0.05$, $\Delta x=1$ µm gives 36°, 40° and 51° for
+active bands that reach 1815, 1981 and 2370 nm, and the last two are refused. The remedy is
+a larger $f$, which closes the second term whatever the grid: 1.5 gives 26° to 29° there,
+and 0.85 served with the axis along $y$. It also removes light generated at steeper angles, so the
+manual gives both formulas (§8). What it cannot reach is left to Q17.
 
 **Where the energy applies (decided).** The author decided on 2026-12-18 that an energy
 request on an outside launch applies before the face, measured in the outside medium,
@@ -785,6 +829,14 @@ face, is part of the realised launch (§4.8).
   normalisation and basis, with the recorded identifier of its gauge (SEP 8 §6.3);
 - laboratory $(E_x,E_y)$ per column and bin inside the crystal, projected by SEP 8's
   2×2 inverse of the transverse rows of $F_E$.
+
+The energy of a sampled launch is set before the launch, where the change is visible and
+recorded. A fraction of a plane is taken with `Attenuator` in `transport` (§5.5). To reach
+a stated energy below the plane's own, the transmission is the stated energy over the
+plane's, both in the outside medium before the face, as for an outside launch. Arrays inside the
+crystal are the caller's to scale, by the square root of the energy ratio. A launch takes
+no energy beside a sampled field, since that would replace a computed energy without a
+trace (§10).
 
 The last two need no face. Their convention, optics or internal, is stated with the
 array, and their transverse axis is the grid's stored one; they are converted with the
@@ -932,7 +984,10 @@ $$
 
 the phase $K_zd$ between the faces, with $K_z=\sqrt{n^2\omega^2/c^2-|\mathbf Q|^2}$ and
 $|\mathbf Q|=n_a(\omega/c)\sin\Theta$ the conserved tangential wavenumber of a plane wave
-at the angle $\Theta$ to the normal. With Fresnel faces it gains the product of the two
+at the angle $\Theta$ to the normal. In a glass that absorbs (§4.4) $K_z$ is the complex
+root with $\mathrm{Im}\,K_z\ge0$, so that $J$ attenuates each wave by
+$e^{-d\,\mathrm{Im}K_z}$; the energy absorbed is reported as a specified loss, and the
+delay and displacement use $\mathrm{Re}\,K_z$. With Fresnel faces it gains the product of the two
 faces' s or p transmissions in the plate's s/p basis, and is no longer a scalar off
 normal incidence.
 
@@ -1313,15 +1368,17 @@ A receiving run needs the following from a plane.
   turned by π about $z$ is a different orientation, and in a walk-off-compensating pair it
   back-converts the harmonic, as #1018 records from a run on SEP 8's branch. Of a
   plane's geometry the receiving run reads only the transverse positions of its plane
-  members (below): its $z$ restarts at 0 whatever the sender's plane position, and a
-  plane whose axes `Alignment` has turned enters as if untilted.
+  members (below): its $z$ restarts at 0 whatever the sender's plane position. A tilt by
+  `Alignment` is a phase on the samples, so it is kept and the beam enters tilted. A
+  `Mirror` turns the plane's axes, and the crystal's laboratory frame is then the turned
+  one.
 - **The time origin (Q2, settled)**: the plane's `PlaneReference`. The receiving run has
   its own `CrystalFrame`, which must be stated, since a plane member has no branch label;
   it takes the plane's reference as its time origin and uses the samples unshifted, so
   that each of its planes has the reference $\text{plane reference}+\beta_{1,B}(z-z_0)$.
   This is SEP 31's coupling origin, and it needs no further mechanism. A second plane
   member with another reference is re-referenced to the first by the exact factor
-  $e^{i(\Delta\phi+\omega\Delta\tau)}$ in the optics convention; inside members combined
+  $e^{i(\Delta\phi+\omega\Delta\tau)}$ in the optics convention; inside and external members combined
   with a plane member are timed from the plane's $t=0$. The difference is known only
   where both references are calibrated (`PlaneReference` records which of its phase and
   delay are), so plane members are combined only when the phase and delay of each are
@@ -1406,12 +1463,13 @@ A receiving run needs the following from a plane.
   displaced the beam when it knows it, and saying how to centre the beam (`Recentre()`,
   `displacement="recentre"`), keep the shift (a stated `centre`), or silence the warning.
 
-  A guide's input port acts about the path axis too. `couple` compares the plane's path
+  Every other input port, a guide's or a free-space run's, acts about the path axis too.
+  `couple` compares the plane's path
   (origin, normal and axes) with the port's, not its held shift; it translates the field
   by the held shift into the port's coordinates, once, by the same
   $e^{-i\boldsymbol\kappa\cdot\mathbf h}$ and under the same wrap rule as a hand-over,
-  before it projects onto the modes, so that a displaced beam couples alike under
-  `"origin"` and `"window"`. Before this rule the same beam was refused under `"origin"`
+  before it projects onto a guide's modes or takes the samples as they are
+  (`same_basis`), so that a displaced beam couples alike under `"origin"` and `"window"`. Before this rule the same beam was refused under `"origin"`
   (its held shift differed from the port's) and admitted under `"window"`. Measured in the
   prototype, BK7 0.5 mm at 0.1 rad ($\Delta=16.94$ µm) into a 75 µm argon capillary, 4
   modes: the complex amplitudes under the two storages agree to $1.0\times10^{-16}$
@@ -1490,6 +1548,97 @@ hand-over is cut at the box and the split run departs from the one run by the sq
 share (measured in the prototype: a share of $1.49\times10^{-9}$ gave a departure of
 $3.87\times10^{-5}$, 3900 times the step tolerance); with it, V11 holds to the step
 tolerance.
+
+**From a radial run into a crystal.** White-light seeding of an OPA is the case in mind:
+self-focusing, ionisation and broadening in a plate keep the beam's symmetry and need a
+fine grid, which is cheap in one radial dimension and may be out of reach in two. A
+crystal has no such symmetry and its route needs a Cartesian grid. The radial plane is
+therefore converted once, between the runs. The two-dimensional Fourier transform of an
+axisymmetric field depends on $|\boldsymbol\kappa|$ alone and is its Hankel transform, so
+each Cartesian column takes
+
+$$
+\tilde E(\boldsymbol\kappa)=2\pi\int_0^RE(\rho)\,J_0(|\boldsymbol\kappa|\rho)\,\rho\,d\rho
+\approx\sum_n w_n\,E(\rho_n)\,J_0(|\boldsymbol\kappa|\rho_n),
+$$
+
+with the radial grid's own nodes and area weights $w_n$, over the cell area and with the
+phase of the first node (§4). At the radial grid's own wavenumbers the sum is $2\pi$ times
+its stored spectrum, whose convention leaves the factor out. Between them it is as accurate as
+the grid's quadrature, $10^{-15}$ of the peak for a Gaussian that its grid holds. A column beyond the
+radial grid's band is zero. The rule is applied to each component of $\mathbf E_\perp$:
+the radial measure of §4.2 is the azimuthal mean of the Cartesian vector flux of that
+same field, so the energy is kept with no factor to choose, as far as the two grids'
+sums resolve the flux. They do not near grazing, where a p wave's $1/\cos\theta$ has no
+limit and a single column can hold any weight. For $w=\lambda$ the energy changes by more
+than $10^{-4}$ only if a column lies within about $10^{-12}$ relative of grazing; for
+$w=\lambda/2$ it changes by 0.3 to 0.5 % at an ordinary period, and by 9 % with a column
+$10^{-6}$ from grazing. The vector flux per $n|\mathbf E_\perp|^2$ is therefore compared
+between the two planes, and a relative difference above the tolerance below is refused. The ratio
+is used because light lost or folded at the window's edge changes both of its parts alike.
+It does not see a field that the radial grid itself does not resolve, whose norm and flux
+change together: light at the last wavenumber of a 32-node grid gained 1.2 % with no loss
+to report. The norm, $n|\mathbf E_\perp|^2$ summed over each plane, is therefore compared
+too. With $\delta=(1+\sqrt M)\sqrt{s_w}+\sqrt{s_b}$, for the shares $s_w$ outside the window
+and $s_b$ beyond the band and the images $M$ below, the losses can change it by at most
+$2\delta+\delta^2$, and a change beyond that by more than the tolerance is refused.
+
+A spectral sum is preferred to interpolating onto the nodes because it cannot alias in
+angle: a wave beyond the Cartesian band is left out, not folded back. In space it does
+fold: columns sampled at a period $L$'s wavenumbers hold the sum of the field's images in
+every period, and a weak halo much wider than the window adds in phase. A Gaussian halo of
+waist $w$ would add $2\pi(w/L)^2$ times its own energy: at $w=20L$, 12.6 % of the pulse for
+a halo with $5\times10^{-5}$ of it, which passes the test of the window below. The field
+beyond the circle through the period's corners, which is outside the window at every
+azimuth, is therefore left out of the sum over $n$. What then remains outside the period
+folds onto any node from at most $M$ images, $M=1$ for a square window and about the ratio
+of the sides for a long one, so the folded field's energy is at most $M$ times the share outside. The pulse's energy can change
+by more, since that field interferes with the light at the window's edge.
+
+The two
+things the Cartesian grid cannot hold are measured on the radial plane first, from the
+arcs of each circle that lie outside a centred rectangle: the field outside the
+window's requested half-widths, in the edge check's measure, and the energy beyond the
+band. The first is the fraction of the circle. The second is not, when the two axes have
+different bands: the field points one way all round a ring of wavenumber $q$, so its
+split into s and p turns with the azimuth, and the arcs lost can be mostly one of them.
+With $\alpha_{x,y}=\arccos\min(1,K_{x,y}/q)$ for the band's half-widths $K_x$ and $K_y$,
+and $Y_s$, $Y_p$ the vector flux per $|\mathbf E_\perp|^2$ of an s and of a p wave
+(§4.2; $n\cos\theta$ and $n/\cos\theta$ in a lossless medium), the ring loses the fraction
+
+$$
+\frac{2}{\pi}(\alpha_x+\alpha_y)+\frac{\sin2\alpha_x-\sin2\alpha_y}{\pi}\,
+\frac{Y_p-Y_s}{Y_p+Y_s}\,\frac{|E_x|^2-|E_y|^2}{|E_x|^2+|E_y|^2}
+$$
+
+of its flux, and all of it once $\alpha_x+\alpha_y\ge\pi/2$. The second term vanishes for
+equal bands. For light along $x$ at 30°, cut at $K_x=q/2$ only, the fraction is 0.706 where
+the arcs are 0.667. The first share, times $M$, and the second are each refused above a
+tolerance, $10^{-4}$ by default as for the other moves of this section. Both are also given per frequency, since the useful seed may hold a small
+share of a white-light pulse's energy: a loss of all of it can pass a test of the total.
+Filtering out the driving pulse first, as on the bench, makes the total mean what it says.
+
+*Sizing the Cartesian grid.* The two grids are independent: the Cartesian one is set by
+the light at the plane that is converted, not by the resolution its run needed. Its
+half-width $H$ must hold the beam and its spacing the steepest wave to be kept, at an
+angle $\theta$ in the plane's medium, of index $n_a$: $\Delta x\le\lambda/(2n_a\sin\theta)$
+at each vacuum wavelength $\lambda$, so about $4n_aH\theta/\lambda$ points per axis. A seed at
+600 nm within 10 mrad in a window of $\pm0.5$ mm needs 34 in air, and 50 in a medium of
+index 1.5. Fine structure left in the beam, such as a filament's core at the
+plate's exit, is steep light: it is refused, or removed and reported under a larger
+`tolerance`, which then acts as a sharp angular filter.
+
+The order on the bench is also the cheap one: exit the plate through a normal-incidence
+`PlanarInterface`, collimate or image with lenses and `FreeSpace` on the radial plane, and
+convert last, where the beam has the size and divergence the crystal's grid is built for.
+The beam is axisymmetric until then, so tilted elements come after the conversion. The
+crystal run needs the plane's temporal lattice; `regrid` moves it, and is cheapest on the
+radial plane. A radial run is usually scalar, and a scalar plane is polarised along its $x$ axis
+(§4.2): the crystal launch reads it as $(E_x,0)$, and a `PolarisationTransform` turns it.
+
+A line grid is refused: a round beam is not uniform in $y$, and its energy in J has no
+counterpart in J/m. The reverse, a Cartesian plane onto a radial grid, would discard
+every azimuthal order but one and is not offered.
 
 **Energy across a hand-over.** Five readings of the energy meet along one hand-over: the
 crystal's equal-flux branch energy, the exit report's vector flux, the exit plane's SEP 34
@@ -1583,8 +1732,9 @@ simulation = Simulation.from_crystal(
   transverse axes. At normal incidence without `azimuth`, s and p take the convention of
   §4.2 at $\mathbf q=0$: s along $y$, p along $x$, as for the pump above. The beam's
   energy is measured in the outside medium before the face
-  (§4.5), and its waist is its own, normal to its axis. On a line grid only
-  $\theta_y=0$ is admitted.
+  (§4.5), and its waist is its own, normal to its axis and `propz` before the face. The
+  beam's `displacement` is where its axis crosses the face; it has no `tilt` and no
+  two-component `jones` of its own (§4.5). On a line grid only $\theta_y=0$ is admitted.
 - `entrance`: the run's entrance `Face`. Every external member crosses it. A run without
   `entrance` refuses external members, and takes SEP 8's inside members as today. Inside
   members (`CrystalLaunch.branch`, `fields`, `sampled`) may be combined with external ones
@@ -1608,6 +1758,8 @@ simulation = Simulation.from_crystal(
 port = simulation.input_port()                 # a crystal port: outside medium, face, frame
 launch = couple(plane, port, model="crystal")  # one plane member; the port's face applied
 second = simulation.with_input(launch)
+part, _ = transport(plane, [Attenuator(0.3)])  # 30 % of the plane's energy (§5.5)
+seeded = simulation.with_input(couple(part, port, model="crystal"))
 
 pump = CrystalLaunch.external(beam, angle=(0.0, 0.0), polarisation="s")
 second = simulation.with_input(launch + pump)  # members combined by +, as SEP 8's are
@@ -1637,8 +1789,8 @@ CrystalLaunch.sampled(fields=e_xy, convention="optics")              # inside, p
   port's face model, the constructor the prototype built and tested; `couple` adds the
   port's checks of medium, lattice and basis.
 - `Simulation.with_input(launch)` starts the run from a launch that holds a plane
-  member, alone or combined, never rescaled, cut at the mask but not at the product box
-  (§4.8). The run's `frame` must be given.
+  member, alone or combined, never rescaled (its energy is set on the plane, §4.5), cut
+  at the mask but not at the product box (§4.8). The run's `frame` must be given.
 - `CrystalLaunch.sampled(...)` takes arrays inside the crystal, as SEP 8's equal-flux
   branch amplitudes with their gauge identifier, or as laboratory fields; the convention
   is stated.
@@ -1671,7 +1823,8 @@ far = transport(plane, [FreeSpace(0.5, SpatialMedium(air), output=far_grid,
 - `PlanarInterface(first, second, model=...)`: `"fresnel"` applies the exact oblique s/p
   coefficients per column on a Cartesian or line plane, `"reflectionless"` the equal-flux
   transfer. How the existing behaviour is kept is Q5; it is unchanged to rounding at
-  normal incidence either way.
+  normal incidence either way, except that a glass with a small absorption is admitted
+  (§4.4).
 - `LinearPlate(medium, thickness, *, orientation=None, tilt=(axis, angle), outside, face,
   reference=..., displacement="origin", content_floor=0, warning_level=1e-3,
   edge_tolerance=1e-4)`: a
@@ -1707,6 +1860,24 @@ far = transport(plane, [FreeSpace(0.5, SpatialMedium(air), output=far_grid,
   (`WindowDelayWarning`, `WindowShiftWarning`), and refuses a branch that would
   wrap round the space window and a branch-based reference at a branch degeneracy
   (§4.7).
+- `Attenuator(transmission)`: multiplies the field by $\sqrt{T(\omega)}$, alike in both
+  polarisations and at every node. `transmission` is a power fraction in $[0,1]$, a number
+  or a function of positive angular frequency in rad/s. It stands for a neutral filter,
+  or for one output of a beam splitter: the two outputs are two calls on the same plane,
+  with $T$ and $1-T$. It adds no phase, delay or displacement; the glass of a real
+  splitter is a `LinearPlate` or a `SpectralTransfer` beside it, and a splitter whose s
+  and p transmissions differ is a `PolarisationTransform`. A scalar commutes with every
+  plane wave's metric, so the vector flux of each frequency falls by exactly $T(\omega)$
+  on any grid. The report gives the energy taken as the element's specified loss. It is
+  passive, as every element is: a sampled field is scaled up only by its samples, for
+  example to match a measured energy, and that is the caller's statement about the data.
+- `to_cartesian(plane, space, *, tolerance=1e-4)`: a radial plane on the `FreeGrid`
+  `space` (§4.8). Like `regrid`, its counterpart in time, it is a function that returns
+  the new plane and a report, not an element, since it changes the representation and
+  not the light. The reference, geometry, medium and polarisation components are kept, and
+  the plane's history records the conversion. The report gives the energy on both sides,
+  the share outside the window and the share beyond the band, each in total and per
+  frequency, to the radial quadrature (a few per cent of the share).
 - `Recentre()`: moves the beam rigidly so that its energy centroid, over all frequencies
   and both polarisation components, lies at the window centre, and sets the held shift to
   zero, so that the beam lies on the plane's path axis (§4.7,
@@ -1781,7 +1952,8 @@ far = transport(plane, [FreeSpace(0.5, SpatialMedium(air), output=far_grid,
 - Line-grid planes are admitted by `FreeSpace`, `Aperture` (a new `"slit"` shape of full
   width $D_x$, or a half-plane in $x$), `ThinLens`, `Alignment` (in $x$: a displacement in
   $x$ and $y$, a tilt in $x$ only), `Mirror` (its s axis along $x$ or $y$),
-  `PolarisationTransform`, `SpectralTransfer`, `PlanarInterface`, `LinearPlate` (tilted
+  `PolarisationTransform`, `SpectralTransfer`, `Attenuator`, `PlanarInterface`,
+  `LinearPlate` (tilted
   about $y$ only) and `Recentre` (in $x$), in J/m per unit width as a line run measures energy. On a line a
   `ThinLens` is the cylindrical lens $e^{-ikx^2/2f}$, focusing in $x$; on a Cartesian plane
   the same element is spherical, so a line lens has no Cartesian counterpart of the same
@@ -1837,12 +2009,25 @@ Each with an error that names it:
 - a lens, aperture or mask on a radial plane with a nonzero centre or held shift; a
   lens centre with a nonzero $y$ on a line; a `TransmissionMask` given as samples on a
   plane with a held shift, or with a centre off the axis (§5.5);
+- an `Attenuator` whose transmission is not finite or lies outside $[0,1]$ at any
+  frequency of the band (§5.5);
+- `to_cartesian` of a plane that is not radial or carries no medium, onto a line grid, or
+  with more than its tolerance outside the window, times the images that can fold, or
+  beyond the band, or with content near grazing whose flux the two grids weigh
+  differently, or with a norm that changes by more than its losses allow (§4.8); a radial plane
+  given to a crystal launch, with `to_cartesian` named as the remedy;
 - `exit` missing on a crystal file, and `exit` on any other file;
-- a lossy outside medium, or one that varies along $z$;
+- an external member whose `SpatialPulse` has a `tilt` or a two-component `jones`, whose
+  pulse front is delayed across its footprint by more than half the time window, whose
+  fluence at the window's edge exceeds $10^{-6}$ of its peak, or whose centre lies outside
+  the window; a `propz` with the paraxial tilt screen, which has no beam frame (§4.5);
+- a lossy outside medium, or one that varies along $z$; a medium of a `PlanarInterface` or
+  of an isotropic plate whose $|\mathrm{Im}\,n|/(\mathrm{Re}\,n\,\cos^2\theta)$ over the plane's energy
+  exceeds $10^{-4}$ (§4.4);
 - content of a plate's plane outside the plate crystal's model range, above $10^{-12}$
   of the strongest sample's energy or a larger content floor (§6.8);
 - a plate that does not propagate its central column at the carrier (§4.7);
-- a grazing share of a reflectionless exit above its budget (V18).
+- a grazing share of a reflectionless exit or interface above $10^{-4}$ (§4.3, V18).
 
 An entrance column that is evanescent inside is not refused by name: it lies off SEP 8's
 mask and is counted against the launch budget (§4.1).
@@ -1922,6 +2107,7 @@ capillary's modal port, as SEP 31 does.
 - **Processing.** The exit: `crystal_exit`, and `field_plane` with `exit` on a crystal
   file (`processing/crystal_exit.py`).
 - **Coupling.** `PlanarInterface`'s oblique models, `LinearPlate` (`coupling/plate.py`),
+  `Attenuator` beside the other elements, `to_cartesian` (`coupling/cartesian.py`),
   line planes in `SpatialState` and the admitted elements, the crystal port in `couple`,
   in `transport` the held shift and the advance of the plane's position that an element
   reports (§4.7), and `Recentre` (§5.5).
@@ -2071,7 +2257,7 @@ batched operations that dominate. The plate cuts its samples into fixed blocks o
 (about 17 MiB of working memory each; blocks of 4096 took 1.7 times as long on eight
 threads) and shares them among the threads solprop's budget allows (affinity, control-group quota,
 `SOLPROP_THREADS`); the blocks do not depend on the thread count, so the result and the
-reported energies are the same bit for bit. On one core it runs as before.
+reported energies are the same to rounding. On one core it runs as before.
 
 *A closed form for uniaxial crystals.* With optic axis $\hat{\mathbf c}$, principal
 permittivities $\varepsilon_o$ and $\varepsilon_e$ and $k_0=\omega/c$,
@@ -2160,6 +2346,12 @@ peak above the crystal run's own (9.4 to 10.7 GB); these times precede the close
 polar factor, which the reflectionless face shares. Tiling the face's samples, as SEP 8's
 branch solve tiles its own, would bound the face's memory on larger grids.
 
+**The radial conversion.** One Bessel function per distinct $|\boldsymbol\kappa|$ and
+radial node, and one matrix product. From 512 radial nodes and 384 frequency bins it took
+0.3 s onto $128^2$ columns and 1.2 s onto $256^2$, with a peak of 4.6 GB for a plane of
+0.4 GB, again from full-size copies. In the comparison of V30 at $96^2$ columns the glass
+run took 0.9 s on the radial grid and 5.6 s on the Cartesian one.
+
 #### 6.9 Expected size
 
 **Measured in the prototype**, as lines added (source with its docstrings, about half of
@@ -2172,6 +2364,7 @@ it docstrings; tests), inside the package:
 | Product-box exemption (Phase 4) | about 40 | replaced two tests by one | — |
 | Linear plate (Phase 3) | 922 | 840 | Biaxial tests, a test of Fresnel faces on radial planes |
 | Line planes in `transport` (Phase 2) | 82 | 287 | The `"slit"` shape, `ThinLens(axis=)`, the `Outcouple` refusal and `FieldPlane.from_analytic` on a line, estimated at 30 to 60 source and 40 to 80 test lines |
+| Radial plane to a Cartesian grid (Phase 4) | 275 | 275 | — |
 | Laboratory positions and re-centring (Phases 3 and 4) | 1022 | 863 | A launch on a Cartesian grid, a tilt off $y$, the input port's spelling of §5.3, a ledger that survives across `transport` calls (Q21) |
 
 The plate's counts are net lines against the SEP 8 base at the end of the prototype, with
@@ -2208,6 +2401,11 @@ source, docstrings and tests, revised from the prototype:
 | 5. Native parity | 100 | 50 | 300 |
 | **Total** | **2600** | **1850** | **3650** |
 
+These figures date from 2026-12-20, before the laboratory positions and the off-axis
+warning, the certificate and Jones maps in the vector flux, the plate's threads and closed
+forms, `Attenuator` and `to_cartesian`. The parts in the table above already came to 4456 lines of source
+and docstrings, against 4450 here for the whole, so Final is expected to exceed them.
+
 Phase 6 adds about 900 lines of manual pages and three gallery examples of about 200
 lines each.
 
@@ -2226,7 +2424,7 @@ None.
 | V5 | Fresnel against an independent solve | Tangential $E$ and $H$ continuity of the solution, and $a$, $\rho$ and $\tau$ against the 4×4 systems of §4.4 built in the test from the eigensolver's full basis, backward pair included; the exit's reported reflection $|a|^2-|\tau|^2$ against that reference's $|a_-|^2$ | The condition number of each solve; measured in the prototype: $a$, $\rho$, $\tau$ within $10^{-15}$, the reflection within $1.4\times10^{-15}$ (one case $3.4\times10^{-14}$), against $10^{-12}$ times the 4×4 condition number, about 650 from the scale of $E$ against $H$ |
 | V6 | $E_z$ through the face | A uniaxial crystal with its optic axis along the laboratory $y$, so that a p wave in the $x$–$z$ plane is ordinary at every angle, and whose only tensor element is $d_{zzz}$ (SEP 8 §4.11's $d$, with $P=2\varepsilon_0dE^2$ for a scalar response): a p-polarised fundamental at an external angle; the second harmonic against SEP 8 §4.11's undepleted coupling $\partial_za_2=i\tfrac{\omega_2}{2c}d_{zzz}\,e^{(2)}_z(e^{(1)}_z)^2a_1^2e^{-i\Delta kz}$ with $|e^{(r)}_z|=\sin\theta_r/\sqrt{n_r\cos\theta_r}$ and $\Delta k=k_{z,2}-2k_{z,1}$, times the face's transmission. $|a_2|^2$ is compared, since the sign of $e_z$ is the branch solver's gauge, not the closed form's. The χ⁽²⁾ term runs only through $E_z$ | The undepleted-pump order estimate and the beam's angular spread, which falls as $(kw\theta)^{-2}$; measured in the prototype on a line grid: +0.87 % at 0.3 rad and +0.11 % at 0.6 rad for a 10 µm waist, +0.22 % and +0.03 % at 20 µm; an s beam gives a harmonic $10^{-13}$ times smaller |
 | V7 | Exit, total reflection | Columns beyond $n_a\omega/c$: zero transmitted flux; all their energy reported | Exact; measured in the prototype to $10^{-12}$ relative, with the report closing as inside = transmitted + totally reflected + reflected, in a crystal with its optic axis along $y$ and a 58° cone (§4.1) |
-| V8 | Plate, untilted | $\arg J$ per bin against $d\,K_{z,j}$ from the index models; the group delay of each eigenpolarisation against $d\,n_{g,j}/c$ and the differential group delay of o and e against $d\,\Delta n_g/c$; the plane advanced by $d$; where the plate's eigenpolarisations are not the beam's axes, the eigenvalues of $J$ against $e^{iK_{z,j}d}$ | Rounding; the index model's derivative for the delay. Measured in the prototype: the isotropic $J$ within $10^{-11}$ absolute on a phase of $10^4$ rad, and the plate against the air-relative $J$ followed by `FreeSpace(d)` to $2.3\times10^{-12}$ (Cartesian) and $3.8\times10^{-12}$ (radial) of the peak; BK7, 2 mm: the removed delay $d\,n_g/c=10.1847$ ps to $1.2\times10^{-11}$ relative; calcite's o and e delays to $10^{-8}$; the group-delay dispersion, from a quartic fit of the central column's phase, to $7\times10^{-9}$ relative |
+| V8 | Plate, untilted | $\arg J$ per bin against $d\,K_{z,j}$ from the index models; the group delay of each eigenpolarisation against $d\,n_{g,j}/c$ and the differential group delay of o and e against $d\,\Delta n_g/c$; the plane advanced by $d$; where the plate's eigenpolarisations are not the beam's axes, the eigenvalues of $J$ against $e^{iK_{z,j}d}$; a plate of fused silica from its index model, and one with a uniform small $\mathrm{Im}\,n$ against $e^{-2d\,\mathrm{Im}K_z}$ in energy | Rounding; the index model's derivative for the delay. Measured in the prototype: the isotropic $J$ within $10^{-11}$ absolute on a phase of $10^4$ rad, and the plate against the air-relative $J$ followed by `FreeSpace(d)` to $2.3\times10^{-12}$ (Cartesian) and $3.8\times10^{-12}$ (radial) of the peak; BK7, 2 mm: the removed delay $d\,n_g/c=10.1847$ ps to $1.2\times10^{-11}$ relative; calcite's o and e delays to $10^{-8}$; the group-delay dispersion, from a quartic fit of the central column's phase, to $7\times10^{-9}$ relative. Not yet measured: the absorbing plate, which the prototype refuses |
 | V9 | Plate, tilted | The isotropic $J$ of §4.7 per column, with no outside-medium term; the plane advanced by $d\cos\alpha$; the group delay at a fixed external angle against $d\,[n\,n_g-n_an_{g,a}\sin^2\alpha]/(c\,n\cos\beta)$; the displacement $d\sin(\alpha-\beta)/\cos\beta$ from the input axis, the sum of the origin's offset $d\sin\alpha$ and the field's $-d\tan\beta\cos\alpha$, under `"origin"` and `"window"`; the e branch's walk-off against SEP 8 §4.7; the round-trip delay of a crystal with its axis at 45° to the normal in the plane of incidence, against the two roots of the dispersion equation, and with its axis in the face, against twice the forward delay | Rounding; the centroid's window error. Measured in the prototype: the reported displacement to $3\times10^{-11}$ relative, the centroid against a ray trace to $3.4\times10^{-6}$ (BK7, 1 mm, at 0.3 and 0.524 rad, the lateral colour), the walk-off of calcite at 45° to $7\times10^{-12}$ relative; the tilted group delay to $10^{-11}$ relative (reported) and $4.6\times10^{-11}$ (phase slope of the central column) for $\alpha$ from 0 to 0.9 rad; the round trip of §4.7's example 3.022603 $d/c$ to $10^{-6}$ relative |
 | V10 | Plate against a crystal run with χ⁽²⁾ = 0 | The field after an untilted birefringent plate, with no `FreeSpace` added on either side (the plate is face to face, §4.7), against a crystal run of the same medium and length launched and read through reflectionless faces | The run's step tolerance; measured in the prototype on a Cartesian grid: $4.18\times10^{-9}$ rms relative, after the affine phase is fitted |
 | V11 | A split run equals one run | Crystal → exit → entrance → crystal with reflectionless faces, one medium and orientation, against one run of the summed length | The run's step tolerance, with the product-box exemption of §4.8; rounding at the faces, which cancel. Needs the content well inside the outside acceptance cone, or the total reflection at the exit breaks the equality. Measured in the prototype: $1.4\times10^{-10}$ (χ⁽²⁾) and $1.3\times10^{-10}$ (χ⁽²⁾ and Kerr) at a relative tolerance of $10^{-8}$, $7.3\times10^{-13}$ at $10^{-10}$; the faces' round trip $9.5\times10^{-17}$. Under Fresnel faces with χ⁽²⁾ off, the transmission per bin against $(4n_o/(1+n_o)^2)^2$ to $3\times10^{-5}$, the beam's angular spread |
@@ -2234,19 +2432,21 @@ None.
 | V13 | Crystal → fibre | A Gaussian from a crystal run with a zero tensor, through the exit, a lens and `couple`, into a capillary's fundamental mode: the coupled energy against the overlap of the coupling chapter's Gaussian-into-capillary example | Quadrature. Measured in the prototype: zero-tensor BBO 50 µm, the o wave (the crystal turned 90° about $z$ to put it along $x$, the capillary port being $x$-polarised: in $y$ it coupled $6.6\times10^{-34}$, reported as uncaptured with no warning), a reflectionless exit into argon at 3 bar, a thin lens of 11.14 mm and 4.874 mm of `FreeSpace`, into HE₁₁ of a 75 µm capillary: captured over incident 0.906996 against 0.907004 from the Gaussian–$J_0$ overlap by quadrature per bin of the beam the ABCD law gives at the port, weighted by the incident spectrum ($-8.8\times10^{-6}$ relative); the port's plane declared through `transport`'s output geometry (§4.8). With a tilted plate before the port, the modal amplitudes under `"origin"` and `"window"` agree to $1.0\times10^{-16}$ (§4.8) |
 | V14 | Identity key | A changed face, model, outside medium or realised array changes the hash; the same physics recomputed does not (Phase 1). A launch from a sampled plane records the plane's provenance and digest, and a changed plane, or a changed path origin or held shift of a plane member, changes the hash (Phase 4) | Exact; measured in the prototype for a plane launch: the same plane twice gives one hash; another face model, upstream exit model, outside medium, or samples scaled by $1+10^{-9}$ give others |
 | V15 | No double application | A face given a plane in another medium than its outside medium is refused, the receiving port's face included. A plane already inside the receiving crystal cannot exist, since a `FieldPlane`'s medium is isotropic (§4.8) | Exact |
-| V16 | `PlanarInterface` at normal incidence | The existing tests and outputs unchanged | Rounding |
+| V16 | `PlanarInterface` at normal incidence | The existing tests and outputs unchanged; fused silica from its index model, with $\mathrm{Im}\,n/\mathrm{Re}\,n$ up to $4\times10^{-4}$ where there is no light, into air; a medium that absorbs where there is light refused | Rounding; for fused silica the energy against $4n/(1+n)^2$ at the carrier to $10^{-4}$, the index's change over the pulse (the prototype passes) |
 | V17 | Backend parity | A launch through a face and a run from a sampled plane on `numpy_ref` and native | The crystal route's parity budget |
 | V18 | Reflectionless exit near grazing | The reported grazing share for a beam with content near the critical angle; the refusal above the budget | Exact |
 | V19 | Line planes in `transport` | Each admitted element on a line plane against the same element on a Cartesian plane uniform in $y$; the line's cylindrical `ThinLens` against an $x$-only phase screen on the Cartesian plane (§5.5); `Alignment` with an $x$ tilt and an $(x,y)$ displacement; `Mirror` with its s axis along $x$ and along $y$; the 1-D Fresnel output against the 2-D Fresnel output on a Cartesian plane uniform in $y$, and, separately, against the exact angular output on the same nodes | Rounding and the Cartesian window in $y$, for every comparison of line against Cartesian. The Fresnel output against the angular one is a model comparison, not a rounding one: the paraxial kernel's axial wavenumber $k-\kappa_x^2/2k$ leaves a phase error of $L\kappa_x^4/(8k^3)$ at leading order (about $8\times10^{-4}$ rad at 800 nm in air, 0.03 rad and 1 mm), and the tolerance is that phase over the occupied spectrum, the bound the element already reports. Measured in the prototype for every admitted element: below $6\times10^{-16}$ of the peak in the field and $7\times10^{-16}$ in the energy per metre of $y$; the Fresnel output against the angular one at $L=0.3$ m, $7.9\times10^{-8}$ of the peak against a reported paraxial phase bound of $1.2\times10^{-3}$ rad |
-| V20 | Refusals | Each refusal of §5.6, in the phase that introduces it; among them, for re-centring (Phase 3), `Recentre` moving a radial beam; for the positions of §4.8 (Phase 4), plane members whose axes or normals differ, path origins apart along the normal by more than the tolerance, a translation whose unwrapped position lies outside the window less its edge band, a translation into the edge band above its budget, and a re-referencing delay whose unwrapped arrival lies outside the time window less its collar | Fires; does not fire inside the limit. Measured in the prototype, on a line of half-width 1.2 mm (period 2.4 mm): held shifts of 2.4 mm and 5.0 mm, and two plane members with path origins 4.8 mm apart, refused, which the edge test alone admitted; held shifts of 0.3 and 0.6 mm admitted; a free-space bypass 1.9 ps ahead of a 1 mm plate's output on a 1 ps window refused, and an untilted plate's output 0.37 ps ahead of it admitted. The crossing rule (§4.8): two equal lobes at $\pm0.8$ mm moved $+0.8$ mm, refused at a share of 0.500 where the centroid and edge tests admitted them; a satellite at $+1.0$ mm beside a lobe at 0, moved $+0.5$ mm, refused at $10^{-3}$ of the energy (share $9.99\times10^{-4}$) and admitted at $10^{-5}$; two pulses at $\pm0.38$ ps delayed $+0.38$ ps on a 0.9 ps window refused at 0.500; a Cartesian corner counted once (3/8 exactly). Light that leaves the edge band while other light wraps (§4.8): lobes of 2 %, 97 % and 1 % at $-1.14$, 0 and $+0.94$ mm moved $+0.48$ mm refused, admitted without the last; on the count alone, the last at $5\times10^{-5}$ of the energy, under the budget, and the same lobes in time. A central beam with a wave at 40° beside it on a plate tilted by 60°: on the side away from the normal, reported at $10^{-6}$ of the energy and refused at $10^{-2}$, and nothing on the other side. The plate's spatial wrap and degeneracy refusals, its warnings of a long delay and a long shift, for two colours and for crossed beams (§4.7), and a held shift of one period at `couple` (§4.7, §4.8) |
-| V21 | The tilted beam on the face (Q10) | A Gaussian at an external angle built in its own frame (§6.4, option A) and by the paraxial tilt screen (option B), each against an exact angular spectrum of the tilted beam computed independently in the test, at the use-case angles (a few degrees) and at Brewster's angle; the energy and centroid of each; positive $\theta_x$ puts the content at stored $k_x^{(s)}<0$ (conventions §2) | Rounding for option A; for option B the error $\epsilon_B$ of §6.4, for $m=1$, 2 and 4 in s and p, and its refusal above the launch budget. Measured in the prototype for a 10 µm waist: option A within $4\times10^{-13}$; option B $1.5\times10^{-4}$ at 1°, $4.4\times10^{-4}$ at 3°, $1.5\times10^{-3}$ at 10°, $4.9\times10^{-3}$ at 30° and $1.4\times10^{-2}$ at 58.9°, a third of that at 30 µm. For super-Gaussians of 30 µm at 0.1 rad the measured error is within 0.1 % of $\epsilon_B$ on a line and on a Cartesian grid ($m=2$ and 4, s and p); the reference is the requested beam, round about its own axis; the rms footprint is longer by $1/\cos\theta$ along the plane of incidence and unchanged across it, to $10^{-3}$, for tilts about $x$, $y$ and both; the refusal is tested on both sides of the budget |
+| V20 | Refusals | Each refusal of §5.6, in the phase that introduces it; among them, for an external member (Phase 1), a 300 µm beam at 0.2 rad on a period of about 0.3 ps, a beam displaced to the window's edge, one displaced by a whole period, which returns to the centre, and a wide beam on the axis; for re-centring (Phase 3), `Recentre` moving a radial beam; for the positions of §4.8 (Phase 4), plane members whose axes or normals differ, path origins apart along the normal by more than the tolerance, a translation whose unwrapped position lies outside the window less its edge band, a translation into the edge band above its budget, and a re-referencing delay whose unwrapped arrival lies outside the time window less its collar | Fires; does not fire inside the limit. Measured in the prototype, on a line of half-width 1.2 mm (period 2.4 mm): held shifts of 2.4 mm and 5.0 mm, and two plane members with path origins 4.8 mm apart, refused, which the edge test alone admitted; held shifts of 0.3 and 0.6 mm admitted; a free-space bypass 1.9 ps ahead of a 1 mm plate's output on a 1 ps window refused, and an untilted plate's output 0.37 ps ahead of it admitted. The crossing rule (§4.8): two equal lobes at $\pm0.8$ mm moved $+0.8$ mm, refused at a share of 0.500 where the centroid and edge tests admitted them; a satellite at $+1.0$ mm beside a lobe at 0, moved $+0.5$ mm, refused at $10^{-3}$ of the energy (share $9.99\times10^{-4}$) and admitted at $10^{-5}$; two pulses at $\pm0.38$ ps delayed $+0.38$ ps on a 0.9 ps window refused at 0.500; a Cartesian corner counted once (3/8 exactly). Light that leaves the edge band while other light wraps (§4.8): lobes of 2 %, 97 % and 1 % at $-1.14$, 0 and $+0.94$ mm moved $+0.48$ mm refused, admitted without the last; on the count alone, the last at $5\times10^{-5}$ of the energy, under the budget, and the same lobes in time. A central beam with a wave at 40° beside it on a plate tilted by 60°: on the side away from the normal, reported at $10^{-6}$ of the energy and refused at $10^{-2}$, and nothing on the other side. The plate's spatial wrap and degeneracy refusals, its warnings of a long delay and a long shift, for two colours and for crossed beams (§4.7), and a held shift of one period at `couple` (§4.7, §4.8) |
+| V21 | The tilted beam on the face (Q10) | A Gaussian at an external angle built in its own frame (§6.4, option A) and by the paraxial tilt screen (option B), each against an exact angular spectrum of the tilted beam computed independently in the test, at the use-case angles (a few degrees) and at Brewster's angle; the energy and centroid of each; positive $\theta_x$ puts the content at stored $k_x^{(s)}<0$ (conventions §2); a beam with `propz` against the beam at its waist carried by $k_z\,{\rm propz}\cos\theta$ and moved by ${\rm propz}\sin\theta$ | Rounding for option A; for option B the error $\epsilon_B$ of §6.4, for $m=1$, 2 and 4 in s and p, and its refusal above the launch budget. For `propz`, $10^{-9}$, the rounding of the group velocity's numerical derivative. Measured in the prototype for a 10 µm waist: option A within $4\times10^{-13}$; option B $1.5\times10^{-4}$ at 1°, $4.4\times10^{-4}$ at 3°, $1.5\times10^{-3}$ at 10°, $4.9\times10^{-3}$ at 30° and $1.4\times10^{-2}$ at 58.9°, a third of that at 30 µm. For super-Gaussians of 30 µm at 0.1 rad the measured error is within 0.1 % of $\epsilon_B$ on a line and on a Cartesian grid ($m=2$ and 4, s and p); the reference is the requested beam, round about its own axis; the rms footprint is longer by $1/\cos\theta$ along the plane of incidence and unchanged across it, to $10^{-3}$, for tilts about $x$, $y$ and both; the refusal is tested on both sides of the budget |
 | V22 | A plate on a radial grid | The azimuthal approximation of §4.7 against the exact plate on a Cartesian grid, for a waveplate cut at $\psi=0$ and 45° and an oblique-axis plate; the reported error against the measured field error; the warning; one ring with the optic axis along the beam, retardance from 0.05 rad through $\pi$, and from two starting azimuths: flux, reported error and loss each by itself; Fresnel faces against the azimuthal mean of the exact transmittance | The sampling of the spectrum: the Cartesian reference's columns against the radial plane's rings and the quadrature's azimuths, compared by interpolation; the computed error against the measured one within 10 % relative and $2\times10^{-7}$ absolute, the floor of that comparison. Measured in the prototype in six cases, from $1.7\times10^{-6}$ (MgF₂, 3 mm) to $2.1\times10^{-2}$ (calcite, 0.2 mm, axis at 45°); the warning fires for the two oblique-axis cuts alone; the ring's flux kept to $10^{-12}$ at every retardance with 16 and 128 azimuths, its matrix a multiple of the identity, and the Fresnel transmittance the exact mean to $10^{-12}$ |
-| V23 | A waveplate against its closed form | A uniaxial plate cut with its optic axis in its plane, of a thickness that makes it a half-wave and, separately, a quarter-wave plate at a design wavelength, zero-order and multi-order. **Rotation:** the axis at $\psi$ from 0 to 90° in steps of 15° from the beam's $x$; a linearly polarised input along $x$; at normal incidence the output Jones vector per frequency against $R(\psi)\,{\rm diag}(e^{i\Gamma/2},e^{-i\Gamma/2})\,R(\psi)^{\rm T}$, times the common phase, with $\Gamma(\omega)=(\omega/c)\,d\,(n_e-n_o)$ from the index models; the Stokes parameters, the transmission through a crossed analyser, $\sin^2 2\psi\,\sin^2(\Gamma/2)$, and the rotation by $2\psi$ of a half-wave plate at the design wavelength. **Incidence:** the plate tilted by $\alpha$ from 0 to 40° in steps of 10°, about the axis normal to its optic axis (plane of incidence containing the axis) and about the optic axis itself (plane of incidence normal to it); with reflectionless faces the retardance against $\Gamma=(\omega/c)\,d\,\big[(n_e/n_o)\sqrt{n_o^2-n_a^2\sin^2\alpha}-\sqrt{n_o^2-n_a^2\sin^2\alpha}\,\big]$ and $\Gamma=(\omega/c)\,d\,\big[\sqrt{n_e^2-n_a^2\sin^2\alpha}-\sqrt{n_o^2-n_a^2\sin^2\alpha}\,\big]$ respectively, from the uniaxial dispersion relation; with Fresnel faces the s and p amplitudes also against the products of the two faces' transmissions, s and p being then the eigenpolarisations, from tangential $E$ and $H$ continuity with each eigenwave's own admittance: with the plane of incidence normal to the optic axis both are the isotropic ones for $n_e$ (s) and $n_o$ (p); with the plane of incidence containing the axis, the extraordinary p wave's is $H_t/E_t=\varepsilon_0\omega\,\varepsilon_t/K_{z,e}$, with $\varepsilon_t=n_e^2$ the relative permittivity along the tangential axis in the plane of incidence, not the isotropic substitution of $n_e$ (for $n_o=1.66$, $n_e=1.55$ at 40° in air the two-face power transmission is 0.96859, against 0.96532 from the substitution). On the plane-wave grid, on a Cartesian grid at the beam's centre and, for the rotations, on a radial grid | Rounding on the plane-wave grid; on the spatial grids, the beam's divergence through the angular dependence of $\Gamma$, estimated from the same closed forms. Measured in the prototype with MgF₂: the Jones matrices within $10^{-11}$, the tilted retardances within $10^{-10}$, the Fresnel moduli within $10^{-12}$ relative |
-| V24 | A translating-wedge interferometer | The device of [8] built from plates: a plate $A$ with its optic axis along $y$, a variable plate $B$ along $x$, a plate $C$ with its axis along the beam whose thickness falls as $B$'s rises, and a polariser, with the input polarised at 45°. Over a scan of $d_B$ through $d_A$, both quantities taken for the $y$ replica relative to the $x$ replica: the delay against $\tau=(d_A-d_B)\,\delta_{eo}$, and the phase difference against $-\omega_0(\delta_{gpo}-\delta_{gpe})\,\Delta d_B$: the expression $\Delta\phi=\omega_0(\delta_{gpo}-\delta_{gpe})\,\Delta d_B$ of [8] is, in this SEP's conventions, the $x$ replica's phase relative to the $y$ replica's (measured in the prototype); and the constant arrival time of the replica that $C$ holds fixed, which with face-to-face plates is the full group delay of the glass it crosses, constant because $d_B+d_C$ is; the group delays and phase velocities from the index models. On the plane-wave grid, a Cartesian grid and, through the approximation of §4.7, a radial grid | Rounding on the plane-wave grid; on the spatial grids the divergence estimate of V23, and on the radial grid the reported error of §4.7. Measured in the prototype with quartz plates: delay and phase slope to $10^{-6}$ relative, the held replica's arrival constant to $10^{-9}$ |
+| V23 | A waveplate against its closed form | A uniaxial plate cut with its optic axis in its plane, of a thickness that makes it a half-wave and, separately, a quarter-wave plate at a design wavelength, zero-order and multi-order. **Rotation:** the axis at $\psi$ from 0 to 90° in steps of 15° from the beam's $x$; a linearly polarised input along $x$; at normal incidence the output Jones vector per frequency against $R(\psi)\,{\rm diag}(e^{i\Gamma/2},e^{-i\Gamma/2})\,R(\psi)^{\rm T}$, times the common phase, with $\Gamma(\omega)=(\omega/c)\,d\,(n_e-n_o)$ from the index models; the Stokes parameters, the transmission through a crossed analyser, $\sin^2 2\psi\,\sin^2(\Gamma/2)$, and the rotation by $2\psi$ of a half-wave plate at the design wavelength. **Incidence:** the plate tilted by $\alpha$ from 0 to 40° in steps of 10°, about the axis normal to its optic axis (plane of incidence containing the axis) and about the optic axis itself (plane of incidence normal to it); with reflectionless faces the retardance against $\Gamma=(\omega/c)\,d\,\big[(n_e/n_o)\sqrt{n_o^2-n_a^2\sin^2\alpha}-\sqrt{n_o^2-n_a^2\sin^2\alpha}\,\big]$ and $\Gamma=(\omega/c)\,d\,\big[\sqrt{n_e^2-n_a^2\sin^2\alpha}-\sqrt{n_o^2-n_a^2\sin^2\alpha}\,\big]$ respectively, from the uniaxial dispersion relation; with Fresnel faces the s and p amplitudes also against the products of the two faces' transmissions, s and p being then the eigenpolarisations, from tangential $E$ and $H$ continuity with each eigenwave's own admittance: with the plane of incidence normal to the optic axis both are the isotropic ones for $n_e$ (s) and $n_o$ (p); with the plane of incidence containing the axis, the extraordinary p wave's is $H_t/E_t=\varepsilon_0\omega\,\varepsilon_t/K_{z,e}$, with $\varepsilon_t=n_e^2$ the relative permittivity along the tangential axis in the plane of incidence, not the isotropic substitution of $n_e$ (for $n_o=1.66$, $n_e=1.55$ at 40° in air the two-face power transmission is 0.96859, against 0.96532 from the substitution). For one plane wave, by the plate function of §6.7, on a Cartesian grid at the beam's centre and, for the rotations, on a radial grid | Rounding for one plane wave; on the spatial grids, the beam's divergence through the angular dependence of $\Gamma$, estimated from the same closed forms. Measured in the prototype with MgF₂: the Jones matrices within $10^{-11}$, the tilted retardances within $10^{-10}$, the Fresnel moduli within $10^{-12}$ relative |
+| V24 | A translating-wedge interferometer | The device of [8] built from plates: a plate $A$ with its optic axis along $y$, a variable plate $B$ along $x$, a plate $C$ with its axis along the beam whose thickness falls as $B$'s rises, and a polariser, with the input polarised at 45°. Over a scan of $d_B$ through $d_A$, both quantities taken for the $y$ replica relative to the $x$ replica: the delay against $\tau=(d_A-d_B)\,\delta_{eo}$, and the phase difference against $-\omega_0(\delta_{gpo}-\delta_{gpe})\,\Delta d_B$: the expression $\Delta\phi=\omega_0(\delta_{gpo}-\delta_{gpe})\,\Delta d_B$ of [8] is, in this SEP's conventions, the $x$ replica's phase relative to the $y$ replica's (measured in the prototype); and the constant arrival time of the replica that $C$ holds fixed, which with face-to-face plates is the full group delay of the glass it crosses, constant because $d_B+d_C$ is; the group delays and phase velocities from the index models. For one plane wave, by the plate function of §6.7, on a Cartesian grid and, through the approximation of §4.7, a radial grid | Rounding for one plane wave; on the spatial grids the divergence estimate of V23, and on the radial grid the reported error of §4.7. Measured in the prototype with quartz plates: delay and phase slope to $10^{-6}$ relative, the held replica's arrival constant to $10^{-9}$ |
 | V25 | The worked example (Part III) | The two-crystal OPA chain on a Cartesian grid, with the plate applied face to face between the stages and no `FreeSpace` beside it, which is exact for the plate's thickness (§4.7): the energy across the hand-over against the exit, plate and entrance accounts; under Fresnel faces, the energy entering the second crystal per band against the closed-form transmission of the four faces; the efficiency against an independent radial simulation | The accounts to $10^{-9}$ (measured in the prototype: $2\times10^{-15}$ under reflectionless faces, $2.7\times10^{-10}$ under Fresnel faces, where the plate and the faces report different measures, Q14); the four-face transmission to its five quoted digits; the efficiency is a comparison, not a check with a tolerance |
-| V26 | Positions across a hand-over | Transport-level cases (Phase 3), on a Cartesian grid of 64 × 32 and on a line, a 1 mm BK7 plate tilted by 0.5 rad about $y$: the beam's laboratory position, its held shift plus its window centroid, under `displacement="origin"` and `"window"`, and again after a `Mirror`; after `Recentre()`, the same field from either mode, its centroid at the window centre, its held shift zero and the move reported; under `"recentre"`, the held shift zero and the centroid at the window centre to the lateral colour, since the plate removes the reference branch's displacement at the carrier only. Launch-level cases (Phase 4), on a line grid of 128 columns and half-width 1.2 mm into a BBO run with no $\chi^{(2)}$ tensor, the same plate, each built under `"origin"` and under `"window"`: a plane member through the plate beside an external pump on the axis; and two plane members, one through the plate and one through an untilted plate of the same glass $d\cos\alpha$ thick. The launched states under the two modes against each other; the members' relative offset against the closed form $d\sin(\alpha-\beta)/\cos\beta$ at the carrier. Not tested: a launch on a Cartesian grid, a tilt about $x$ or an oblique axis (a displacement in $y$) | Rounding for the launched states of the two modes, the laboratory positions and the held shift, since the translation is exact in the periodic DFT representation (the tests: $10^{-13}$ relative for the launched states, $10^{-12}$ relative and $10^{-15}$ m for the transport cases); $10^{-5}$ relative for the offset against the closed form, which the lateral colour sets. Measured in the prototype: the launched states under `"origin"` and `"window"` agree to $1.6\times10^{-16}$ (plane member and external pump) and $1.7\times10^{-16}$ (two plane members); the relative offset against the closed form to $1.2\times10^{-6}$ relative, the lateral colour of a 50 fs pulse ($\Delta=185.76$ µm); two lobes of 80 % at $-0.9$ mm and 20 % at $+0.9$ mm on a line of period 2.4 mm, which `Recentre()` moved by $+0.54$ mm to a centroid of $-0.48$ mm with nothing in the edge band, are refused with a wrapped share of 0.200, as is the same move by `Alignment`; at $\pm0.6$ mm they are centred, and a lobe of $5\times10^{-5}$ at $+0.9$ mm is moved and reported; two packets at 30° and $\pm80$ µm with equal $|\mathbf E_\perp|^2$, one p and one s, have their centroid 11.43 µm towards the p one, $a/7$ (0 with the edge check's weighting), and `Recentre()` moves it to the axis; `Recentre()` after either mode gives the same field to $1.9\times10^{-16}$ with the centroid within $2\times10^{-21}$ m of the centre; `"recentre"` leaves the lateral colour, 0.63 nm ($3.4\times10^{-6}$ of $\Delta$) for 30 fs; through a `Mirror`, the laboratory positions under the two modes agree within $10^{-15}$ m. Position-dependent elements after the plate (Phase 3, 64 × 32, then `Recentre()`): `"origin"` against `"window"` through a `ThinLens(0.1)` $1.7\times10^{-12}$ (on a line $1.7\times10^{-12}$), a smooth `TransmissionMask` $6.6\times10^{-16}$, a 1 mrad `Alignment` tilt $5.4\times10^{-14}$ and a 5 mrad one $1.2\times10^{-9}$ (its spectrum nearer the grid's band edge, where the sampled screen aliases), an `Aperture` centred on the beam with a super-Gaussian edge of order 4 $3.2\times10^{-7}$, a `tanh` edge of 60 µm $4.6\times10^{-4}$ and a hard edge $6.6\times10^{-2}$ (an edge is sampled at other points in the two storages, the displacement not being a whole number of nodes: the agreement is the edge's own sampling error, which a sub-node move of the beam shows as well; tests: $10^{-11}$, $10^{-14}$, $10^{-12}$ and $10^{-6}$); the plate then a `ThinLens(0.1)` steers the beam by $k\Delta/f$, a mean stored wavenumber of $1.4589\times10^4$ rad/m under both modes (it was 0.12 rad/m under `"origin"`); a lens centred at $c=150$ µm steers a beam on the axis by $kc/f$ to $2\times10^{-16}$ relative and one held at $c$ by nothing, to $2\times10^{-16}$ of $kc/f$. Launch level (Phase 4): with a `ThinLens(0.5)` between the plate and the launch the two modes launch states $1.7\times10^{-13}$ apart (0.24 before the rule; test $10^{-12}$); the first member's axis, a pump placed 60 µm apart relative to A between `A + B + pump` and `B + A + pump` to $10^{-9}$; a second stage's exit 40 µm off the first's axis at $(40\ \mu\text{m}, 0, L)$ and a bypass placed $-40$ µm from it to $10^{-9}$. The warning (Phase 3): the plate then a lens on the axis names the plate, $+185.8$ µm in $x$, 2.63 rms radii (70.72 µm) and a steer of $-1.858$ mrad, the same under both modes; none after `Alignment(displacement=)`, `Recentre()`, `"recentre"`, a stated centre $(0,0)$, `warn_offset=False` or a 3.4 µm shift (0.05 rms radius); one per element per call; an aperture and a mask with their own consequence; a beam built 150 µm off centre, or held there, warns without a cause and with a steer of $-1.5$ mrad. Not yet measured: the difference between `Recentre()` and `"recentre"` after a birefringent plate, the share-weighted walk-off; the second trigger from a crystal run's walk-off |
+| V26 | Positions across a hand-over | Transport-level cases (Phase 3), on a Cartesian grid of 64 × 32 and on a line, a 1 mm BK7 plate tilted by 0.5 rad about $y$: the beam's laboratory position, its held shift plus its window centroid, under `displacement="origin"` and `"window"`, and again after a `Mirror`; after `Recentre()`, the same field from either mode, its centroid at the window centre, its held shift zero and the move reported; under `"recentre"`, the held shift zero and the centroid at the window centre to the lateral colour, since the plate removes the reference branch's displacement at the carrier only. Launch-level cases (Phase 4), on a line grid of 128 columns and half-width 1.2 mm into a BBO run with no $\chi^{(2)}$ tensor, the same plate, each built under `"origin"` and under `"window"`: a plane member through the plate beside an external pump on the axis; and two plane members, one through the plate and one through an untilted plate of the same glass $d\cos\alpha$ thick. The launched states under the two modes against each other; the members' relative offset against the closed form $d\sin(\alpha-\beta)/\cos\beta$ at the carrier. A displaced plane into a free-space run's port under the two modes. Not tested: that port, a launch on a Cartesian grid, a tilt about $x$ or an oblique axis (a displacement in $y$) | Rounding for the launched states of the two modes, the laboratory positions and the held shift, since the translation is exact in the periodic DFT representation (the tests: $10^{-13}$ relative for the launched states, $10^{-12}$ relative and $10^{-15}$ m for the transport cases); $10^{-5}$ relative for the offset against the closed form, which the lateral colour sets. Measured in the prototype: the launched states under `"origin"` and `"window"` agree to $1.6\times10^{-16}$ (plane member and external pump) and $1.7\times10^{-16}$ (two plane members); the relative offset against the closed form to $1.2\times10^{-6}$ relative, the lateral colour of a 50 fs pulse ($\Delta=185.76$ µm); two lobes of 80 % at $-0.9$ mm and 20 % at $+0.9$ mm on a line of period 2.4 mm, which `Recentre()` moved by $+0.54$ mm to a centroid of $-0.48$ mm with nothing in the edge band, are refused with a wrapped share of 0.200, as is the same move by `Alignment`; at $\pm0.6$ mm they are centred, and a lobe of $5\times10^{-5}$ at $+0.9$ mm is moved and reported; two packets at 30° and $\pm80$ µm with equal $|\mathbf E_\perp|^2$, one p and one s, have their centroid 11.43 µm towards the p one, $a/7$ (0 with the edge check's weighting), and `Recentre()` moves it to the axis; `Recentre()` after either mode gives the same field to $1.9\times10^{-16}$ with the centroid within $2\times10^{-21}$ m of the centre; `"recentre"` leaves the lateral colour, 0.63 nm ($3.4\times10^{-6}$ of $\Delta$) for 30 fs; through a `Mirror`, the laboratory positions under the two modes agree within $10^{-15}$ m. Position-dependent elements after the plate (Phase 3, 64 × 32, then `Recentre()`): `"origin"` against `"window"` through a `ThinLens(0.1)` $1.7\times10^{-12}$ (on a line $1.7\times10^{-12}$), a smooth `TransmissionMask` $6.6\times10^{-16}$, a 1 mrad `Alignment` tilt $5.4\times10^{-14}$ and a 5 mrad one $1.2\times10^{-9}$ (its spectrum nearer the grid's band edge, where the sampled screen aliases), an `Aperture` centred on the beam with a super-Gaussian edge of order 4 $3.2\times10^{-7}$, a `tanh` edge of 60 µm $4.6\times10^{-4}$ and a hard edge $6.6\times10^{-2}$ (an edge is sampled at other points in the two storages, the displacement not being a whole number of nodes: the agreement is the edge's own sampling error, which a sub-node move of the beam shows as well; tests: $10^{-11}$, $10^{-14}$, $10^{-12}$ and $10^{-6}$); the plate then a `ThinLens(0.1)` steers the beam by $k\Delta/f$, a mean stored wavenumber of $1.4589\times10^4$ rad/m under both modes (it was 0.12 rad/m under `"origin"`); a lens centred at $c=150$ µm steers a beam on the axis by $kc/f$ to $2\times10^{-16}$ relative and one held at $c$ by nothing, to $2\times10^{-16}$ of $kc/f$. Launch level (Phase 4): with a `ThinLens(0.5)` between the plate and the launch the two modes launch states $1.7\times10^{-13}$ apart (0.24 before the rule; test $10^{-12}$); the first member's axis, a pump placed 60 µm apart relative to A between `A + B + pump` and `B + A + pump` to $10^{-9}$; a second stage's exit 40 µm off the first's axis at $(40\ \mu\text{m}, 0, L)$ and a bypass placed $-40$ µm from it to $10^{-9}$. The warning (Phase 3): the plate then a lens on the axis names the plate, $+185.8$ µm in $x$, 2.63 rms radii (70.72 µm) and a steer of $-1.858$ mrad, the same under both modes; none after `Alignment(displacement=)`, `Recentre()`, `"recentre"`, a stated centre $(0,0)$, `warn_offset=False` or a 3.4 µm shift (0.05 rms radius); one per element per call; an aperture and a mask with their own consequence; a beam built 150 µm off centre, or held there, warns without a cause and with a steer of $-1.5$ mrad. Not yet measured: the difference between `Recentre()` and `"recentre"` after a birefringent plate, the share-weighted walk-off; the second trigger from a crystal run's walk-off |
 | V27 | The thin-screen certificate in the vector flux (§4.2) | A phase grating that scatters $2\times10^{-4}$ of a p-polarised beam to $\cos\theta_a=0.05$, against `model_error` $=10^{-3}$; the same grating on an s-polarised beam; and random gratings and polarisations, their change of vector flux against the certificate | The p case refused and the s case admitted; the change never above the certificate, beyond rounding. Measured in the prototype: the values in §4.2 |
 | V28 | Uniform Jones maps in the vector flux (§4.2) | On a line and a Cartesian plane, a beam tilted by 30° through `PolarisationTransform`: a half-wave map s to p and back, random unitary and passive maps, and a multiple of the identity; `Mirror` with $r_p\ne r_s$ and with $r_p=-r_s$, on content off both grid axes, on an occupied Nyquist column of the reflected axis with a component along the other, and on its neighbour; the same maps on a radial plane; and a swap, a random unitary map and a lossless mirror in an absorbing medium, $n=1.5+0.5i$, its flux against $\mathrm{Re}(\mathbf E\times\mathbf H^*)_z$ from $\mathbf k\times\mathbf E$ | Vector flux conserved per bin to rounding for a unitary map and never raised by a passive one, no negative specified loss; the multiple of the identity and the radial plane as before; the perfect conductor as before on every column but the Nyquist one, which keeps its flux. Measured in the prototype: within $10^{-13}$ |
+| V29 | Setting a sampled launch's energy (§4.5, §5.5) | `Attenuator` with a number and with a function of frequency, on line, Cartesian and radial planes and on a beam tilted by 30°: the vector flux per bin; its reference and geometry; $T$ and $1-T$ of one plane; $T=0$ and $T=1$. An exit plane attenuated and launched into a second crystal, against the state launched from the whole plane | The flux per bin is $T(\omega)$ times the input's, the two outputs' energies add to it, and the second crystal's launched state is $\sqrt T$ times the whole plane's, all to rounding; $T=1$ returns the samples unchanged; reference and geometry unchanged |
+| V30 | A radial plane on a Cartesian grid (§4.8) | (a) A Gaussian beam, scalar and elliptically polarised, on field and envelope grids, onto even, odd, unequal and collared Cartesian grids, against the beam built there; a ring with a curved, frequency-dependent core against its samples at the nodes. (b) A lens and `FreeSpace` before the conversion against after it. (c) The energies on both sides; the shares outside the window and beyond the band against their closed forms for a Gaussian, $1-{\rm erf}^2(\sqrt2a/w)$ and $1-{\rm erf}^2(Kw/\sqrt2)$; a weak wide wing whose own share is lost within a small total; a ring at 30° on a grid with $K_x=q/2$ and $K_y>q$, polarised along $x$, along $y$, circularly and elliptically, against the flux-weighted fraction of §4.8 and the energy the columns lose; a halo of 1 mm waist with $5\times10^{-5}$ of the energy of a 30 µm core, polarised with it and across it, in a window of period 0.2 mm, against the field at the nodes, and the same refused in a 5 to 1 window; a focus of $w=\lambda/2$ in vacuum on periods of 20 wavelengths, $10^{-6}$ and $10^{-3}$ above it, refused, and one of $w=2\lambda$ admitted; the last wavenumber of a 32-node radial grid, refused for its norm. Recorded, not a test: a 60 µm waist from radial spacings of 6.3, 0.78 and 0.39 µm onto one of 15 µm, alone and with a 5 µm core added. (d) The launched state in a crystal cut off its principal planes; a scalar plane against the same with $E_y=0$. (e) Recorded, not a test: a 40 fs pulse of 60 µm waist through 1 mm of a BK7-like glass with a Kerr response, run on 128 radial nodes and converted, against the same run on the Cartesian grid | (a) $10^{-7}$ and $10^{-6}$, the beam's tails at the window's edge. (b) $10^{-6}$. (c) $10^{-12}$ for the energy; 1 % and 4 % of the shares, the quadrature across the kink where a circle first leaves the rectangle, which falls as the radial grid is refined; for the ring 0.005 and 0.01 absolute, set by its width of 5 % of $q$, where the four polarisations span 0.627 to 0.706; for the halo, an error energy below the share outside, measured $7.5\times10^{-7}$ where the whole sum gave $7.6\times10^{-3}$; for the admitted focus, the energy to $10^{-6}$. Measured in the prototype for the three radial spacings: the same departure, $7.2\times10^{-8}$, and the energy to $5\times10^{-14}$; a core with 1 % of the energy is refused, 0.5 % of the energy lying beyond the band, and one with $10^{-5}$ is admitted with $5\times10^{-6}$ left out and reported. (d) $10^{-6}$, the aliasing of the reference beam's own samples; exact for the scalar plane. (e) Measured in the prototype: $1.8\times10^{-6}$ relative on $64^2$ columns at 1.6 µJ; at 4 µJ, broadened to 718–894 nm at $10^{-3}$ of the peak, $5.9\times10^{-5}$ on $64^2$ and $2.0\times10^{-6}$ on $96^2$, so the difference is the Cartesian grid's resolution; on $32^2$ at 1.6 µJ $3.5\times10^{-4}$, the same after 0.1 mm of BBO. Not yet measured: an octave-wide spectrum or ionisation |
 
 No test runs a full-length propagation. V10 to V13 use short crystals and few steps. V25 is a recorded run of about 45 min, not a test.
 
@@ -2260,7 +2460,8 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
   floor); what a single pass leaves out; the
   vector and scalar flux readings, and which one each account across a hand-over reports.
 - The crystals page (`docs/guide/free-space/crystals.md`): the outside
-  launch, the sampled launch, the input port and the exit; that a receiving run needs its
+  launch, the sampled launch and how to set its energy (§4.5), a seed from a radial run
+  (§4.8), the input port and the exit; that a receiving run needs its
   own `frame`; that it places each plane member at its laboratory position relative to
   the first plane member's path axis, and external and inside members at their requested
   positions relative to that axis, so that a pump realigned onto a displaced beam is
@@ -2401,6 +2602,18 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
 - **Dropping each plane member's origin**, the earlier rule. A displacement held under
   `"origin"` was lost and the same one held under `"window"` kept, so the storage mode
   changed the overlap of the beams and the conversion (§4.8).
+- **Interpolating a radial field onto the Cartesian nodes.** Its error depends on the
+  interpolant, and waves beyond the Cartesian band fold back to other angles unseen (§4.8).
+- **A radial-to-Cartesian step inside `couple` or the crystal launch.** It would choose the
+  place of the conversion for the user, who gains most by imaging the beam first, and would
+  hide its two losses.
+- **An `energy` argument on `couple` or `CrystalLaunch.plane`.** Shorter, but it would
+  replace the energy that the first stage computed, up or down, with nothing in the
+  plane's history to say so. An `Attenuator` records the loss and cannot add energy (§5.5).
+- **A multiple of the identity in `PolarisationTransform`** as the only attenuator. It
+  works, but the user must find it, and must take the square root by hand.
+  `SpectralTransfer(..., efficiency=)` takes the root itself, but asks for a phase element
+  to go with it.
 - **An entrance column evanescent inside refused by name.** Counting it against the
   launch budget has the same effect when it matters and needs no separate refusal (§4.1).
 - **Line grids deferred to a later proposal.** The prototype admitted line planes in
@@ -2423,11 +2636,12 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
    and `field_plane` with `exit` on a crystal file, under both models, from the overlap
    of Phase 1; the crystal frame's tables in the plane-reference record (§4.6); total
    reflection; the grazing share; the oblique s/p `PlanarInterface`; line planes in
-   `SpatialState` and the admitted elements, with the `"slit"` shape, the 1-D Fresnel
+   `SpatialState` and the admitted elements, with `Attenuator`, the `"slit"` shape, the 1-D Fresnel
    output and the line refusals of §5.6; `FieldPlane.from_analytic` on a line; far-field
    and aperture readings outside. Verifies V3, V4 and V5 at the exit, V7, V12, V16, V18
    and V19. Decides Q5 and Q19, and implements the vector-flux plane energy of Q9 with
    the thin-screen certificate and the uniform Jones maps in that measure (§4.2, V27, V28).
+   Verifies V29 on planes.
 3. **Linear plate**, under both models: tilted, isotropic and birefringent, on line and
    Cartesian grids, and untilted on radial grids by the azimuthal approximation of §4.7
    with its computed error and warning (Q12, settled); the held shift carried by
@@ -2441,15 +2655,16 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
    `Mirror` and every position-dependent element, `Recentre`, `"recentre"`, the warning)
    and V20 for its refusals, with the face-to-face plate
    and its advance of the plane
-   (§4.7, Q13, decided). Decides Q15.
+   (§4.7, Q13, decided). Decides Q15, Q20 and Q21.
 4. **Hand-over into a crystal.** The crystal input port, `couple` with the crystal model,
    `with_input` and `runner` on the route, the start from a plane with the product-box
    exemption (§4.8); the frame, orientation and time origin carried (Q2, settled); the
    placement of plane members at their laboratory positions and its refusals (§4.8);
    the run's axis recorded in the realised launch and the exit plane continuing it
    (§4.6; the exit itself is Phase 2's);
-   crystal → fibre on Cartesian grids. Verifies V11, V13, V15, V14 for sampled planes
-   and plane members' positions, V26's launch-level cases and V20 for its refusals, and records V25. Decides Q8 and Q22, implements Q14's vector-flux accounts, and decides Q16 for a launch from a plane, and
+   crystal → fibre on Cartesian grids; a radial plane into a crystal by `to_cartesian`, and
+   scalar planes in the crystal launch (V30). Verifies V11, V13, V15, V14 for sampled planes
+   and plane members' positions, V26's launch-level cases, V29's launch and V20 for its refusals, and records V25. Decides Q8 and Q22, implements Q14's vector-flux accounts, and decides Q16 for a launch from a plane, and
    confirms §6.5.
 5. **Native backend.** The launched state and the start from a plane on the native CPU
    build. Verifies V17.
@@ -2519,10 +2734,11 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
   (option B) has a field error of $c_m\tan\theta/(kw)$, with $c_m$ set by the profile's
   order (§6.4, V21), and is admitted only for super-Gaussian members until the
   interpolated transform exists, while that error is below the launch budget.
-- **Q11 (not in this SEP unless taken up).** A radial-to-Cartesian regrid of a plane, for
-  a radial plate run into a crystal (#1018, fourth piece); and an exact rotation of a plane
-  onto a tilted beam's own axis, for a tilted exit beam into a fibre. Until then
-  `Alignment`'s paraxial tilt is the tool on a Cartesian plane.
+- **Q11 (settled in part; the rest is follow-on).** The radial-to-Cartesian regrid of a plane, for a radial plate
+  run into a crystal (#1018, fourth piece), was taken up by the author on 2026-12-24 and
+  prototyped (§4.8, §5.5, V30). Left to a later proposal, and in no phase of this one: an
+  exact rotation of a plane onto a tilted beam's own axis, for a tilted exit beam into a
+  fibre. Until then `Alignment`'s paraxial tilt is the tool on a Cartesian plane.
 - **Q12 (settled by the prototype).** The level at which the radial approximation of
   §4.7 warns: an rms relative field error of $10^{-3}$. In V22 the in-plane-axis plates
   ($10^{-6}$ to $2.5\times10^{-5}$) stay far below it, and the oblique-axis plates
@@ -2564,14 +2780,12 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
   entering as an ordinary wave because the second crystal's azimuth was wrong. In the
   worked example the pump band entered the second crystal's extraordinary branch to
   $1-3.4\times10^{-9}$.
-- **Q17 (follow-on).** How tilted launches meet SEP 8's admitted cone and
-  `cutoff_fraction`. The measured limits are in §4.5: a beam at 0.1 rad at 800 nm needs a
-  grid that, at the small `cutoff_fraction` of half of SEP 8's docstring examples,
-  admits a cone SEP 8 refuses, so every tilted launch of the prototype needed `cutoff_fraction` raised
-  by hand, and in a type I BBO run the cone stays below about 26°.
-  Options for a later proposal: a cutoff set separately from $\Delta x$, so that a fine
-  grid can keep a narrow cone; or a tilted computational frame, whose $z$ follows the
-  beam, so that the grid need not hold the tilt at all.
+- **Q17 (follow-on).** How launches at large tilts meet SEP 8's admitted cone. The cone is
+  set by the grid and, separately, by `cutoff_fraction` (§4.5); raising the latter admits
+  a tilted launch on a fine grid, until the cone that must exclude the optic axis is too
+  narrow for the beam itself (about 26° in a type I BBO run). An option for a later
+  proposal: a tilted computational frame, whose $z$ follows the beam, so that the grid
+  need not hold the tilt at all.
 - **Q18 (settled).** The content floor's hard cut, whose edge spills into the edges of
   the time window at the floor's level. By default there is no floor and so no cut inside
   the crystal's model range; the spill of a floor the user asks for is documented (§6.8).
@@ -2948,6 +3162,38 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
   node. The wrap and edge checks keep the field's own measure, and so does the warning's
   rms radius, since the flux at a node can be negative and its variance with it. The
   prototype has it. Changed: §5.5 and V26.
+- 2026-12-24: The energy of a sampled launch. The author asked how to take a fraction of
+  an external beam, since a sampled launch is never rescaled; the draft did not say. The
+  energy is set on the plane, with a new element, `Attenuator`. The prototype does not
+  have the element; there, the same scalar given to `PolarisationTransform` put 0.3 of an
+  exit plane's energy into a second crystal, its launched state $\sqrt{0.3}$ times the
+  whole plane's, both to rounding. Changed: §4.5, §5.3, §5.5, §5.6, §8, §10, §11 and
+  V29 (new).
+- 2026-12-24: Radial runs into a crystal. The author took up the first half of Q11, for
+  white-light seeding of an OPA, where the plate's run may be affordable on a radial grid
+  only. The prototype has it. Building it showed that the crystal launch refused scalar
+  planes, which most radial runs give; it now reads them as §4.2 does. Changed: §2, §3,
+  §4.8, §5.5, §5.6, §6.8, §6.9, §8, §10, §11, Q11 and V30 (new).
+- 2026-12-27: The author completed the human review (below) and accepted the SEP. The
+  rest of Q11 is left to a later proposal, and §6.8 states the agreement of threaded
+  results to rounding, as the testing policy does. Changed: §6.8 and Q11.
+- 2026-12-27: The automated review of the acceptance pull request (below) corrected two
+  statements on the radial-to-Cartesian conversion. Changed: §4.8 and V30.
+- 2026-12-27: Its second round found that a wide, weak halo folds into the window in
+  phase. The conversion now leaves out the field beyond the period's corners. Changed:
+  §4.8, §5.6 and V30.
+- 2026-12-27: Its third round found that the conversion can change the energy of a field
+  that reaches grazing angles. The two grids' flux is now compared. Changed: §4.8, §5.6
+  and V30.
+- 2026-12-27: Third AI review (below), of the whole of Part I, and a fourth round of the
+  automated one. An external beam that would wrap round a window is refused; its `propz`,
+  `displacement` and timing are defined; isotropic faces take glass that absorbs only
+  where there is no light, and a plate keeps its absorption; the grazing budget has
+  numbers; the limits of a tilted launch are stated as SEP 8 sets them; a free-space
+  port applies the held shift; `to_cartesian` compares the norm. The prototype has the
+  external beam, the interface and the norm. A fifth automated round added the angle to
+  the limit on absorption. Changed: §4.3, §4.4, §4.5, §4.7, §4.8, §5.2,
+  §5.5, §5.6, §6.1, §6.9, §10, §11, Q17, V8, V16, V20, V21, V23, V24, V26 and V30.
 
 ### AI review — 2026-12-21
 
@@ -3079,3 +3325,159 @@ and S2.
 - **S5.** The report uses the backward root, which is the forward one at $-\mathbf Q$.
 - **The report at a degeneracy** gives the branch delays and displacements as NaN. The
   manual's warning on a port's declared geometry is added to §8.
+
+### Human review — 2026-12-27
+
+*Reviewer: Chris Brahms, the author.* The review raised two points on Part I and one
+question, all answered in the text before it was completed:
+
+- how the energy of a beam entering a crystal is set when a sampled launch is never
+  rescaled, which added `Attenuator` (§4.5, §5.5, V29);
+- that the radial-to-Cartesian regrid of Q11 belongs in this SEP, for radial runs that
+  would be expensive on a Cartesian grid, which added `to_cartesian` (§4.8, §5.5, V30);
+- whether the two grids may differ much in resolution: they may, and §4.8 now says how to
+  size the Cartesian one.
+
+The reviewer found no further issues and accepted the SEP. The AI reviews above were made
+before these additions and do not cover them.
+
+### Automated review of the pull request — 2026-12-27
+
+Codex (AI), reviewing the acceptance pull request
+[#1082](https://github.com/LupoLab/solprop/pull/1082). It is not a review of the whole of
+Part I, so it is not listed among the reviewers. Two points:
+
+- **P1 (medium, §4.8, V30). The band loss of a rectangle is not the arcs' fraction.** On a
+  grid with different bands in $x$ and $y$, the arcs lost of a polarised ring can be mostly
+  p or mostly s. An $x$-polarised ring at 30° cut at $K_x=q/2$ loses 70.6 % of its vector
+  flux and 66.7 % of its circumference, so a loss above the tolerance can be admitted.
+  Recommended: integrate the vector flux over the arcs, and test a polarised ring on an
+  unequal grid.
+- **P2 (medium, §4.8). The spacing rule lacks the medium's index.** The wavelength is the
+  vacuum one, so $\Delta x\le\lambda/(2n_a\sin\theta)$, and the example needs 50 points at
+  index 1.5, not 34.
+
+### Response to the automated review — 2026-12-27
+
+*Drafting agent: Claude Opus 5.6.* Both points were checked by a separate calculation and
+are accepted.
+
+- **P1.** A direct integral over the azimuth gives 0.706. The integral has a closed form,
+  now in §4.8, and V30 gains the ring. The prototype had the arcs' fraction, gave 0.666 for
+  every polarisation and failed the new test; it now uses the closed form. A grid with
+  equal bands was not affected.
+- **P2.** The index is in the rule, and the example gives both numbers.
+
+### Automated review of the pull request, second round — 2026-12-27
+
+Codex (AI), on the revision above. One point:
+
+- **P3 (medium, §4.8, V30). The window's share does not bound the folding.** Columns on a
+  periodic lattice sum translated images of the field. A halo of waist $20L$ with
+  $5\times10^{-5}$ of the energy of a core of waist $0.1L$ passes both tests, and adds
+  about 12.6 % to the converted energy. Recommended: exclude the exterior before the
+  transform or bound the periodisation, and test a wide halo.
+
+### Response to the second round — 2026-12-27
+
+*Drafting agent: Claude Opus 5.6.*
+
+- **P3.** Accepted. The number follows from $2\pi(w/L)^2$, and a smaller case of the same
+  kind in the prototype gained the 0.8 % this predicts. The exterior is excluded before
+  the transform, not refused, since a wide, weak halo is to be expected of white light.
+  A rectangle would break the symmetry, so the cut is the circle through the period's
+  corners, and the few images left are counted in the test of the window. The prototype
+  has it.
+
+### Automated review of the pull request, third round — 2026-12-27
+
+Codex (AI), on the revision above. One point:
+
+- **P4 (medium, §4.8, V30). The two energy sums part near grazing.** A Cartesian column
+  just below grazing carries a p-flux weight far above those of the radial nodes. For
+  $w=\lambda$ and a period immediately above $20\lambda$ the energy rises at the per cent
+  scale with both loss shares zero. Recommended: a guard on grazing or on the conversion's
+  error, and a test.
+
+### Response to the third round — 2026-12-27
+
+*Drafting agent: Claude Opus 5.6.*
+
+- **P4.** Accepted. In the prototype the reviewer's case gave 0.4 % at a period $10^{-15}$
+  relative above $20\lambda$ and $4.6\times10^{-6}$ at $10^{-9}$, so at $w=\lambda$ it needs a
+  coincidence; at $w=\lambda/2$ it does not. The conversion compares the flux per
+  $n|\mathbf E_\perp|^2$ of the two planes and refuses a difference above its tolerance.
+  Comparing the energies themselves was tried and dropped: it also refuses light folded at
+  the window's edge, which has its own test, and names the wrong cause.
+
+### AI review — 2026-12-27
+
+*Reviewer: Claude Opus 5.6 (AI), in a fresh context, at `63be6671a`.* It read the whole of
+Part I and the history, re-derived the main equations and ran small cases in the prototype.
+It found no error in the core equations and nothing settled to reopen.
+
+- **R1. An external beam can wrap unseen** (blocking; §4.5, §5.6, V20, V21). A 300 µm beam
+  at 0.2 rad on a period of 253 fs is admitted with nothing removed, and its pulse at
+  $x=200$ µm, due at 132 fs, appears at $-119$ fs. A beam displaced to 0.9 mm in a ±1 mm
+  window is admitted with 0.80 of its peak fluence at the edge. `SpatialPulse` and SEP 8's
+  inside launch refuse both. *Recommended:* the same refusals.
+- **R2. Glass that absorbs is undefined, and today's rule refuses fused silica** (blocking;
+  §4.4, §4.7, §4.8, §5.6). `PlanarInterface` refuses optmat's fused silica on each of five
+  ordinary grids, so the white-light route of §4.8 fails for it. *Recommended:* real
+  indices at the faces, the absorption kept in the plate, a refusal weighted by energy.
+- **R3. An external beam's own `tilt`, `jones`, `propz` and `displacement`** (should fix;
+  §4.5, §4.8, §5.2) are not specified, nor its timing beside a plane member.
+- **R4. The grazing refusal has no numbers** and nowhere to give them (should fix; §4.3,
+  §5.4, V18).
+- **R5. The cutoff is not tied to $\Delta x$** (should fix; §4.5, Q17). The cone is the
+  smaller of a term set by the grid and one set by `cutoff_fraction`; the 88° cone is not
+  reached, and 1 µm is stricter than needed at 0.1 rad.
+- **R6. `Alignment` does not turn a plane's axes** (should fix; §4.8). Its tilt is in the
+  samples and is kept.
+- **R7. The held shift is stated for a guide's port only** (should fix; §4.8, V26).
+- **R8. Stale statements** (should fix): the questions Phase 3 decides (§11), the layers of
+  two elements (§6.1), the size estimates (§6.9).
+- **R9. Smaller points** (can wait): V23 and V24 name a grid that `transport` does not
+  take; `SpectralTransfer`'s efficiency is missing from §10.
+
+### Response to review — 2026-12-27
+
+*Drafting agent: Claude Opus 5.6.* R1, R2 and R5 were reproduced and the others checked
+against the text and the code. All are accepted.
+
+- **R1.** The refusals are in §4.5 and §5.6 and in the prototype, with the edge test on
+  every external beam. A beam displaced by a whole period, which returns to the centre
+  and passes the edge test, is refused by its position.
+- **R2.** As recommended, with a limit of $10^{-4}$ on the energy's mean
+  $|\mathrm{Im}\,n|/\mathrm{Re}\,n$. The prototype has it for `PlanarInterface`; its plate still takes
+  lossless glass only.
+- **R3.** `tilt` and a two-component `jones` are refused, `displacement` is the point where
+  the axis crosses the face, and external members are timed as inside ones. `propz` is
+  admitted, since the beam's own frame gives it in closed form; the prototype has it.
+- **R4.** Fixed at $0.1\,n_a$ and $10^{-4}$. Not in the prototype.
+- **R5.** §4.5 gives both formulas, and Q17 keeps only the tilted frame.
+- **R6 to R9.** Changed as recommended. The size estimates are dated, not redone.
+
+### Automated review of the pull request, fourth round — 2026-12-27
+
+Codex (AI), at `63be6671a`. One point:
+
+- **P5 (medium, §4.8, V30). The flux ratio does not bound the norm.** A 32-node plane with
+  only its highest Hankel column occupied gains 1.16 % on a $128^2$ grid, with no loss and
+  the ratio unchanged. Recommended: bound the norm by itself, allowing for the losses.
+
+*Response, drafting agent Claude Opus 5.6:* accepted. The prototype gave the same 1.16 %,
+and now refuses it. The allowance is the triangle inequality's (§4.8).
+
+### Automated review of the pull request, fifth round — 2026-12-27
+
+Codex (AI), at `15b09a4de`. One point:
+
+- **P6 (medium, §4.4). The absorption limit does not bound the face's error near the
+  critical angle.** For $n_1=1.5$, $n_2=1+9\times10^{-5}i$ and $qc/\omega=0.999999$ the limit
+  is met and $t_s$ is about 1.1 % off. Recommended: complex coefficients, or a limit that
+  depends on the angle.
+
+*Response, drafting agent Claude Opus 5.6:* accepted. The limit now carries
+$1/\cos^2\theta$, which leaves it unchanged near normal incidence. The prototype's
+interface acts at normal incidence only and does not have the factor.
