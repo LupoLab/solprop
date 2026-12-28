@@ -33,7 +33,9 @@ from solprop.crystal.plate import (
 from solprop.crystal.uniaxial import uniaxial_branches
 from solprop.exceptions import CrystalError
 from solprop.physdata import SellmeierGlass, magnesium_fluoride
+from solprop.profiles import Linear
 from solprop.spatial import SpatialMedium
+from solprop.transverse_profile import PowerLawProfile
 
 LAMBDA = 800e-9
 OMEGA = 2 * math.pi * C / LAMBDA
@@ -79,6 +81,8 @@ CALCITE = uniaxial_medium(CALCITE_O, CALCITE_E)
 MGF2 = uniaxial_medium(magnesium_fluoride(axis="o"), magnesium_fluoride(axis="e"))
 BIAXIAL = biaxial_medium(1.5, 1.6, 1.7)
 GLASS = SpatialMedium(material=BK7)
+GRADED = SpatialMedium(material=BK7, profile=PowerLawProfile(1e-2, 25e-6))
+RAMPED = SpatialMedium("Air", pressure=Linear(0.5, 1.0, 1e-3))
 
 
 def _along(axis) -> CrystalOrientation:
@@ -277,7 +281,7 @@ def test_the_plate_moves_the_beam_towards_plus_x(alpha):
     ):
         shift = _plate(GLASS, d, tilt=(axis, alpha)).centre(OMEGA).shift
         for branch in shift:
-            # Rounding (the prototype measured 3e-11 with differences).
+            # A few operations' rounding, with a margin: no difference is taken.
             assert branch @ towards == pytest.approx(expected, rel=1e-10)
             # Normal to the plane of incidence: rounding of d, 1e-3 m.
             assert abs(branch @ axis) < 1e-18
@@ -285,7 +289,8 @@ def test_the_plate_moves_the_beam_towards_plus_x(alpha):
 
 @pytest.mark.parametrize("alpha", [0.0, 0.3, 0.9])
 def test_group_delays_and_walk_off(alpha):
-    # The tolerance is the plan's for a delay from the index model's own derivative.
+    # The tolerances allow for the rounding of the index model's own derivative and of
+    # the closed form; no difference is taken.
     d, n, n_g = 1e-3, _index(BK7), _group_index(BK7)
     centre = _plate(GLASS, d, tilt=((0.0, 1.0), alpha)).centre(OMEGA)
     cos_beta = math.sqrt(1 - (math.sin(alpha) / n) ** 2)
@@ -372,13 +377,13 @@ def test_each_wave_moves_as_its_phase_says(medium, axis, outside):
     assert own.delay is not None and own.shift is not None
     h, k = 1e-5, OMEGA / C
     delay = _phase(omega * (1 + h), x, y) - _phase(omega * (1 - h), x, y)
-    # The step's truncation and the phase's rounding over it (the prototype measured
-    # 3e-7 and 1e-7 d).
-    np.testing.assert_allclose(own.delay, delay / (2 * h * omega[:, None]), rtol=1e-6)
+    # The roots' rounding over the step, 1e-16 / 1e-5, and the difference's truncation,
+    # of the order of h^2 = 1e-10, with a margin of ten.
+    np.testing.assert_allclose(own.delay, delay / (2 * h * omega[:, None]), rtol=1e-9)
     for axis_, (dx, dy) in enumerate(((h * k, 0.0), (0.0, h * k))):
         ends = _phase(omega, x + dx, y + dy) - _phase(omega, x - dx, y - dy)
         np.testing.assert_allclose(
-            own.shift[..., axis_], -ends / (2 * h * k), rtol=0, atol=1e-6 * d
+            own.shift[..., axis_], -ends / (2 * h * k), rtol=0, atol=1e-9 * d
         )
 
 
@@ -566,13 +571,28 @@ def test_a_wave_that_meets_the_other_face_is_told_from_evanescent_light():
     assert not np.any(transfer.totally_reflected | transfer.masked)
 
 
+def test_every_wave_near_grazing_the_entrance_has_one_reason():
+    # Within 6e-9 rad of the face the sign of K_z and that of (n omega / c)^2 - Q^2
+    # round differently; whichever way a wave falls, exactly one category holds it.
+    angle = 0.9
+    off = np.concatenate([[0.0], 10.0 ** np.arange(-17.0, -5.0, 0.125)])
+    x = np.sin(angle - math.pi / 2 + np.concatenate([-off, off]))
+    for medium, axis in ((GLASS, None), (CALCITE, X), (BIAXIAL, _off_axis(0.3))):
+        transfer = _many(_plate(medium, axis=axis, tilt=((0.0, 1.0), angle)), x, 0.0)
+        reasons = (transfer.live, transfer.totally_reflected, transfer.masked)
+        count = np.sum([*reasons, ~transfer.facing], axis=0)
+        np.testing.assert_array_equal(count, 1)
+        assert not transfer.facing[0]
+        assert transfer.facing[-1]
+
+
 @pytest.mark.parametrize(
     ("medium", "outside", "kappa", "why"),
     [
         (SpatialMedium(material=1.0 + 0j), 1.5, 0.0, "totally reflected"),
         (uniaxial_medium(1.0, 1.4), 1.5, 0.0, "grazes"),
-        (GLASS, 1.0, -0.9, "entrance face"),
-        (GLASS, 1.0, 1.2, "entrance face"),
+        (GLASS, 1.0, -0.9, "does not travel towards the entrance face"),
+        (GLASS, 1.0, 1.2, "evanescent outside"),
     ],
 )
 def test_a_plate_dark_at_its_centre_is_refused(medium, outside, kappa, why):
@@ -823,6 +843,51 @@ def test_a_plate_off_a_biaxial_optic_axis_has_two_modes():
     assert reference_branch(centre, "fast")[0] == 1
 
 
+@pytest.mark.parametrize("cos_inside", [0.3, 0.2, 0.1])
+@pytest.mark.parametrize(
+    ("medium", "axis", "index"),
+    [
+        (SpatialMedium(material=1.0 + 0j), None, 1.0),
+        (uniaxial_medium(1.0, 1.01), X, 1.0),
+        (uniaxial_medium(1.01, 1.0), (1.0, 1.0, 1.0), 1.0),
+        (biaxial_medium(1.0, 1.01, 1.02), CrystalOrientation(np.eye(3)), 1.0),
+    ],
+    ids=["glass", "positive", "negative", "biaxial"],
+)
+def test_a_wave_near_the_critical_angle_is_on_no_optic_axis(
+    medium, axis, index, cos_inside
+):
+    # In glass of 1.5 the phase of a wave near the critical angle curves as
+    # 1 / cos_inside^3: over one step its slopes part by more than 1e-3 below 0.2.
+    dense = SpatialMedium(material=1.5 + 0j)
+    angle = math.asin(index * math.sqrt(1 - cos_inside**2) / 1.5)
+    plate = _plate(medium, axis=axis, tilt=((0.0, 1.0), angle), outside=dense)
+    centre = plate.centre(OMEGA)
+    assert centre.kink_shift < 1e-4
+    assert centre.kink_delay < 1e-4
+    assert reference_branch(centre, "slow")[0] == 0
+
+
+def test_an_optic_axis_near_the_critical_angle_is_found():
+    # The biaxial medium's optic axis along the wave inside, 0.2 from grazing the face.
+    dense = SpatialMedium(material=2.5 + 0j)
+    beta = math.acos(0.2)
+    angle = math.asin(1.6 * math.sin(beta) / 2.5)
+    # In the plate's frame the wave leans towards -x for a positive tilt about y.
+    inside = np.array([-math.sin(beta), 0.0, math.cos(beta)])
+    principal = optic_axes(BIAXIAL.principal_permittivity(np.array(OMEGA)))[0]
+    first = np.cross(X, principal)
+    first /= np.linalg.norm(first)
+    inner = np.stack([first, np.cross(principal, first), principal], axis=-1)
+    outer = np.stack([Y, np.cross(inside, Y), inside], axis=-1)
+    orientation = CrystalOrientation(outer @ inner.T)
+    plate = _plate(BIAXIAL, axis=orientation, tilt=((0.0, 1.0), angle), outside=dense)
+    centre = plate.centre(OMEGA)
+    assert centre.kink_shift > 0.1
+    with pytest.raises(CrystalError, match="optic axis"):
+        reference_branch(centre, "slow")
+
+
 @pytest.mark.parametrize("tilt_axis", [(0.0, 1.0), (1.0, 1.0)])
 def test_every_name_is_one_reference_for_glass(tilt_axis):
     centre = _plate(GLASS, tilt=(tilt_axis, 0.5)).centre(OMEGA)
@@ -870,6 +935,10 @@ def test_a_delay_names_no_mode():
         ({"orientation": CrystalOrientation(np.eye(3))}, "no orientation"),
         ({"medium": CALCITE}, "needs its orientation"),
         ({"rotation": np.diag([1.0, 1.0, -1.0])}, "rotation"),
+        ({"medium": GRADED}, "the plate's medium .* its index varies across the beam"),
+        ({"outside": GRADED}, "the outside medium .* its index varies across the beam"),
+        ({"medium": RAMPED}, "the plate's medium .* its density varies along z"),
+        ({"outside": RAMPED}, "the outside medium .* its density varies along z"),
     ],
 )
 def test_a_plate_that_is_none_is_refused(options, message):

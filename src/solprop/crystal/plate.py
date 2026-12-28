@@ -65,6 +65,7 @@ from solprop.crystal.face import (
     FaceModel,
     branch_vectors,
     face_maps,
+    inhomogeneity,
     outside_vectors,
     sp_frame,
 )
@@ -102,10 +103,10 @@ _STEP: Final = 1e-5
 _AGREEMENT: Final = 1e-3
 """What two slopes of a phase may differ by, as a group index and as an angle in rad.
 
-One mode's slopes on either side of the centre: a smooth mode's differ by the step
-times its curvature, about 7e-6, and those of a conical point by twice the cone's angle,
-0.1 for indices 1.5, 1.6 and 1.7 (SEP 62 section 4.7). And the slopes of the two modes:
-where they agree to this, 1 um per mm, one stands for the other.
+One mode's slopes on either side of a branch degeneracy, where the two modes' phases
+bend apart: by twice the cone's angle at a conical point, 0.1 for indices 1.5, 1.6 and
+1.7 (SEP 62 section 4.7). And the slopes of the two modes: where they agree to this,
+1 um per mm, one stands for the other.
 """
 
 _LEAST_SHARE: Final = 0.9
@@ -287,7 +288,8 @@ class PlateCentre:
         column sums to 1.
     kink_delay : float
         What the slopes of a mode's phase on either side in frequency differ by, as a
-        group index: large where two modes meet and neither has a delay.
+        group index, where the two modes bend apart: large where they meet and neither
+        has a delay. 0 where they bend the same way, as one smooth mode does.
     kink_shift : float
         The same in ``kappa``, as an angle, rad.
     thickness : float
@@ -444,6 +446,13 @@ class PlateSolver:
         if not isinstance(self.outside, SpatialMedium):
             msg = f"outside must be a SpatialMedium, got {self.outside!r}"
             raise CrystalError(msg)
+        for name, medium in (("plate's", self.medium), ("outside", self.outside)):
+            if isinstance(medium, CrystalMedium):
+                continue
+            varies = inhomogeneity(medium)
+            if varies is not None:
+                msg = f"the {name} medium must be homogeneous, but {varies}"
+                raise CrystalError(msg)
         thickness = positive(self.thickness, "thickness", CrystalError)
         choice(self.face, "face", get_args(FaceModel.__value__), CrystalError)
         if isinstance(self.medium, SpatialMedium):
@@ -544,7 +553,11 @@ class PlateSolver:
         lateral = (k_x * self.rotation[0, 2] + k_y * self.rotation[1, 2]) * d
         phase = near.phase - lateral[:, None]
         # Second differences: a centred slope would be the mean of the two at a kink.
-        kinks = np.max(np.abs(phase[2::2] - 2.0 * phase[0] + phase[1::2]), axis=1) / h
+        # Where two modes meet the slow one's phase bends up and the fast one's down, by
+        # as much. Away from there both bend the same way, however strongly: near the
+        # critical angle as 1 / cos^3, which is no degeneracy.
+        bends = (phase[2::2] - 2.0 * phase[0] + phase[1::2]) / h
+        kinks = np.maximum(np.minimum(bends[:, 0], -bends[:, 1]), 0.0)
 
         # The permittivity is even in K, so the backward root at Q is minus the forward
         # one at -Q, which a half turn about the normal gives.
@@ -588,12 +601,14 @@ class PlateSolver:
                 "it grazes the face inside the crystal, or only one of its two waves "
                 "propagates there"
             )
-        else:
+        elif not np.all(transfer.facing):
             why = "it does not travel towards the entrance face"
+        else:
+            why = "it is evanescent outside the plate"
         msg = (
             f"the plate does not carry the plane wave at omega={omega0!r} rad/s and "
-            f"kappa={kappa!r} rad/m, where its reference is taken: {why}. Reduce the "
-            "wave's angle to the plate's normal"
+            f"kappa={kappa!r} rad/m, where its reference is taken: {why}. Reduce "
+            "kappa, or the wave's angle to the plate's normal"
         )
         raise CrystalError(msg)
 
@@ -644,9 +659,11 @@ class PlateSolver:
         k_z = np.sqrt(np.where(travels, k_z_squared, 1.0))
         wave = np.stack([kappa_x, kappa_y, k_z], axis=-1)
         q_x, q_y, k_n = np.moveaxis(wave @ rotation, -1, 0)  # K = R^T k
-        facing = ~travels | (k_n > 0.0)
-        outside, _, reaches = outside_vectors(n_a, w, q_x, q_y)
-        reaches = reaches & travels & facing
+        # Within rounding of grazing, k_n and k_a^2 - Q^2 can differ in sign: a wave
+        # faces the entrance where both are positive.
+        outside, _, oblique = outside_vectors(n_a, w, q_x, q_y)
+        reaches = travels & oblique & (k_n > 0.0)
+        facing = ~travels | reaches
 
         samples = _Samples(which, w, q_x, q_y)
         inside = self._inside(bins, samples, reaches)
