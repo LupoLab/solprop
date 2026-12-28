@@ -3399,7 +3399,8 @@ run of this code; what is inferred is said to be.*
   ed53b4101, fe31ccad3 and 40065d313 (elements about the path axis), 09164eabd, f17f4fa83,
   052ee4557, e10019553, f437175ea, a7a314485 and c58020329 (radial planes), 20056aadb,
   57d037b89, c47e5e1dd, 5640c5e17, a1d810f1a, b5cbf1ab4, d52c91587, 822ef5f93 and 8b8c7d48a (the
-  element), 736472095 and 8cd764b1a (tests), 2028f6435 (the manual), the merges between them and
+  element), 736472095, 8cd764b1a and 1fe12b9b3 (tests), 2028f6435 and 0cf856737 (the manual),
+  66ca5a6a6 (memory and the plate's label), d555e5388 (the warning's words), the merges between them and
   the commit of this report.
 - **Delivered:**
   - The plate per plane wave: `src/solprop/crystal/plate.py` (`PlateSolver`) and
@@ -3548,7 +3549,7 @@ run of this code; what is inferred is said to be.*
   - `Mirror` refused a lossless matrix as active in 1 of 180 cases on radial planes, by rounding.
     This is older than the phase and is not mended here.
 - **Open questions:** Q15, Q20 and Q21 are closed, as above. No new question is raised.
-- **Cost:** net lines added from ca4b571e4 to 2028f6435, counted as `poe size` counts them, without
+- **Cost:** net lines added from ca4b571e4 to 2028f6435 (what came later is not counted), counted as `poe size` counts them, without
   e92139e96, which belongs to Phase 4:
 
   | | §6.9's estimate | Added |
@@ -3572,11 +3573,12 @@ run of this code; what is inferred is said to be.*
   | line, 2304 | 742 | 1.95 s |
   | radial, 256 rings | 209 | 0.88 s |
 
+  The times were taken before 66ca5a6a6, which does not slow the plate.
+
   A plate allocates 4.8 times its plane's samples beside them at the peak, measured on 128 × 128
   nodes with 1728 frequencies and on 256 × 256 with 192 and 768. A line of 2304 nodes takes 5.2
   times. For 256 × 256 nodes, 742 frequencies and two components this scales to 9.0 GB, the 1.6 GB
-  of the plane included. The figure was 6.3 times before the records of the wrap count were
-  released early, and 11.05 GB for the whole process.
+  of the plane included. Before 66ca5a6a6 the figure was 6.3 times on 128 × 128 nodes.
 
   A plane wave at one frequency costs 0.40 to 0.55 µs in a glass or a uniaxial crystal and
   9.5 µs in a biaxial one.
