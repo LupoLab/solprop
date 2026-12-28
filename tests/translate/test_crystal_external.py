@@ -13,6 +13,7 @@ a wrong sign, conjugate or direction fails them.
 
 import dataclasses
 import functools
+import logging
 import math
 import re
 import tracemalloc
@@ -930,7 +931,8 @@ def test_the_two_delays_add_against_the_window():
     formed = outside_amplitudes(member, grid, space, index)
     fluence = _node_fluence(sp_to_transverse(formed, index, grid, space), grid, space)
     delays = _front_delays(member, formed, fluence, space, index, grid)
-    assert max(delays) < _span(grid) / 4 < sum(delays)
+    tilt, divergence = delays.tilt, delays.divergence
+    assert max(tilt, divergence) < _span(grid) / 4 < tilt + divergence
     with pytest.raises(TranslationError, match="the pulse front"):
         _wrap(member, space, grid)
 
@@ -946,7 +948,8 @@ def test_the_delays_are_the_same_for_a_tilt_in_x_and_in_y():
         fluence = _node_fluence(
             sp_to_transverse(formed, index, GRID, space), GRID, space
         )
-        delays.append(_front_delays(member, formed, fluence, space, index, GRID))
+        front = _front_delays(member, formed, fluence, space, index, GRID)
+        delays.append((front.tilt, front.divergence))
     # One beam turned by a right angle on a square grid: rounding alone.
     np.testing.assert_allclose(delays[1], delays[0], rtol=1e-9)
 
@@ -962,7 +965,7 @@ def test_the_predicted_delay_is_the_front_s_own(waist, propz, angle):
     space = LineGrid(1e-3, 4096)
     member = _diverged(waist, propz, angle)
     formed = outside_amplitudes(member, grid, space, index)
-    tilt, divergence = _front_delays(
+    front = _front_delays(
         member,
         formed,
         _node_fluence(sp_to_transverse(formed, index, grid, space), grid, space),
@@ -970,6 +973,7 @@ def test_the_predicted_delay_is_the_front_s_own(waist, propz, angle):
         index,
         grid,
     )
+    tilt, divergence = front.tilt, front.divergence
     # On a line, erfc(kappa' w / sqrt(2)) of a Gaussian's energy lies beyond kappa'.
     sine = math.sqrt(2) * float(erfcinv(1e-6)) / waist / WAVENUMBER
     expected = 5e-3 * (1 / math.sqrt(1 - sine**2) - 1) / C
@@ -1096,28 +1100,58 @@ def test_the_arrival_of_a_plane_wave_is_held_to_the_window():
 OMEGA_0 = 2 * math.pi * C / 800e-9
 
 
-def _record(centre=0.0, fwhm=30e-15, *, chirp=0.0, echo=0.0, **keywords):
-    """A record over 1.2 ps of a pulse centred at `centre`, and an echo 360 fs later."""
-    t = np.linspace(-600e-15, 600e-15, 8001)
+def _record(
+    centre=0.0,
+    fwhm=30e-15,
+    *,
+    chirp=0.0,
+    echo=(0.0, 0.0),
+    floor=0.0,
+    half=600e-15,
+    **keywords,
+):
+    """A record from `-half` to `half` of a pulse at `centre`.
+
+    `echo` is a second pulse's share of the peak power and its delay; `floor` the mean
+    power of white noise within 1e15 rad/s of band about the carrier, over the peak's.
+    """
+    t = np.linspace(-half, half, 8001)
 
     def pulse(at):
         late = t - at
         envelope = np.exp(-2 * math.log(2) * (late / fwhm) ** 2)
         return envelope * np.cos(OMEGA_0 * late + chirp * late**2)
 
-    field = pulse(centre) + echo * pulse(centre + 360e-15)
+    field = pulse(centre) + math.sqrt(echo[0]) * pulse(centre + echo[1])
+    if floor:
+        noise = np.fft.rfft(np.random.default_rng(1).normal(size=t.size))
+        omega = 2 * math.pi * np.fft.rfftfreq(t.size, t[1] - t[0])
+        noise = np.fft.irfft(np.where(abs(omega - OMEGA_0) < 5e14, noise, 0), t.size)
+        # The mean square of a field is half its power's, whose peak is 1 here.
+        field += noise * math.sqrt(floor / 2 / np.mean(noise**2))
     return TimeDataPulse(t=t, field=field, energy=1e-6, **keywords)
 
 
-def _measured_spectrum(delay=0.0, gdd=0.0, *, noise=False, **keywords) -> DataPulse:
-    """A 30 fs pulse's measured spectrum, its own phase a delay and a dispersion."""
-    omega = np.linspace(1.6e15, 3.1e15, 4000)
+def _measured_spectrum(
+    delay=0.0, gdd=0.0, *, noise=False, floor=0.0, omega=None, **keywords
+) -> DataPulse:
+    """A 30 fs pulse's measured spectrum, its own phase a delay and a dispersion.
+
+    Over a `floor` of the peak its density is noise, and its phase random near it.
+    """
+    if omega is None:
+        omega = np.linspace(1.6e15, 3.1e15, 4000)
     offset = omega - OMEGA_0
     density = np.exp(-((offset * 30e-15) ** 2) / (4 * math.log(2)))
     phase = offset * delay + gdd / 2 * offset**2
     if noise:
         dark = density < 1e-12
         phase[dark] += np.random.default_rng(1).uniform(-3, 3, np.sum(dark))
+    if floor:
+        rng = np.random.default_rng(1)
+        dark = density < 10 * floor
+        phase[dark] = rng.uniform(-math.pi, math.pi, np.sum(dark))
+        density += floor * rng.exponential(size=omega.size)
     return DataPulse.from_spectral_density(
         omega, density, phase, energy=1e-6, wavelength=800e-9, **keywords
     )
@@ -1130,7 +1164,7 @@ def _measured_spectrum(delay=0.0, gdd=0.0, *, noise=False, **keywords) -> DataPu
         (_record(300e-15), 0.3),
         (_record(-300e-15), 0.3),
         (_record(360e-15), 0.3),
-        (_record(250e-15, t0=100e-15), 0.0),
+        (_record(270e-15, t0=100e-15), 0.0),
         (PulseSum((_pulse(), _record(300e-15))), 0.3),
         (_measured_spectrum(300e-15), 0.3),
         (_measured_spectrum(300e-15, noise=True), 0.3),
@@ -1191,25 +1225,139 @@ def test_a_plane_wave_of_a_recentred_record_is_admitted():
     refuse_wrap(member, formed, ARRIVAL, space, index)
 
 
-@pytest.mark.parametrize(
-    "pulse",
-    [
-        _measured_spectrum(gdd=4000e-30),
-        _record(fwhm=370e-15, chirp=1.2e26),
-        _record(echo=0.03),
-    ],
-    ids=["spectrum", "record", "echo"],
-)
-def test_a_measured_pulse_too_long_for_the_window_is_refused(pulse):
-    # Centred, but its chirp, or an echo of 1e-3 of its energy at 360 fs, reaches out.
-    # The remedy is not a delay: none helps.
-    with pytest.raises(TranslationError, match=r"lasts on either side.*undo its chirp"):
-        _held(pulse, 0.3)
+def test_a_chirp_held_by_measured_data_is_refused():
+    # Centred, so that no delay helps; 4000 fs^2 stretch the 30 fs to 370 fs.
+    chirped = _measured_spectrum(gdd=4000e-30)
+    for pulse in (chirped, _record(fwhm=370e-15, chirp=1.2e26)):
+        with pytest.raises(TranslationError, match="lasts on either side") as refused:
+            _held(pulse, 0.2)
+        assert "widen the window, or use phases that undo" in str(refused.value)
+        assert "t0=" not in str(refused.value)
+    # Either remedy admits it.
+    _held(dataclasses.replace(chirped, phases=(0.0, 0.0, -4000e-30)), 0.2)
+    wide = FieldGrid.from_limits(1e-3, 800e-9, (450e-9, 1.7e-6), 1.2e-12)
+    _held(chirped, 0.2, grid=wide)
 
 
-def test_measured_data_at_the_centre_keep_to_the_rule_of_the_front():
-    # As a pulse with no stated delay: one that is moved and stretched by nothing is not
-    # held to its own length, 330 fs of the 384 fs beside 185 fs of front.
+def test_a_chirped_and_late_measured_pulse_is_told_both_remedies():
+    late = _measured_spectrum(gdd=4000e-30, delay=100e-15)
+    with pytest.raises(TranslationError, match="phases that undo") as refused:
+        _held(late, 0.2)
+    named = re.search(r"together with t0=(\S+) s", str(refused.value))
+    assert named is not None
+    delay = float(named[1])
+    _held(dataclasses.replace(late, t0=delay, phases=(0.0, 0.0, -4000e-30)), 0.2)
+
+
+FROG_AXIS = OMEGA_0 + 2 * math.pi * np.arange(-128, 128) / (256 * 2e-15)
+"""The frequencies of a 256-point retrieval at 2 fs; those a pulse can have, below."""
+
+SPECTROMETER_AXIS = 2 * math.pi * C / np.arange(1100e-9, 550e-9, -0.5e-9)
+
+
+def _noisy(kind, floor, delay=0.0) -> DataPulse | TimeDataPulse:
+    """A pulse over a noise floor, as one of three instruments gives it."""
+    if kind == "record":
+        return _record(delay, floor=floor)
+    axis = SPECTROMETER_AXIS
+    if kind == "frog":
+        axis = FROG_AXIS[(FROG_AXIS > 1e15) & (FROG_AXIS < 4.4e15)]
+    return _measured_spectrum(delay, floor=floor, omega=axis)
+
+
+@pytest.mark.parametrize("floor", [1e-4, 1e-3, 1e-2])
+@pytest.mark.parametrize("kind", ["record", "frog", "spectrometer"])
+def test_a_noise_floor_is_not_the_pulse(kind, floor):
+    # The noise reaches past the window's ends, 1e-3 to 0.1 of the energy there, as it
+    # does in a run in a fibre. The pulse above it alone is held to the window.
+    pulse = _noisy(kind, floor)
+    for angle in (0.0, 0.2):
+        _held(pulse, angle)
+    with pytest.raises(TranslationError, match="use t0="):
+        _held(_noisy(kind, floor, 300e-15), 0.2)
+
+
+def test_a_noise_floor_is_not_the_pulse_on_the_other_grids(caplog):
+    envelope = EnvelopeGrid.from_limits(1e-3, 800e-9, (450e-9, 1.7e-6), 600e-15)
+    _held(_record(floor=1e-3), 0.2, grid=envelope)
+    beam = SpatialPulse(_record(floor=1e-3), 12e-6)
+    launch = CrystalLaunch.external(beam, angle=(0.03, -0.04), polarisation="s")
+    with caplog.at_level(logging.WARNING, logger=LAUNCH_LOGGER):
+        _realise(launch, SQUARE, grid=NARROW)
+    assert len([one for one in caplog.records if one.name == LAUNCH_LOGGER]) == 1
+
+
+@pytest.mark.parametrize("energy", [2e-12, 0.9e-12, 1e-14])
+def test_a_faint_measured_part_of_a_sum_is_admitted(energy):
+    # Below 1e-6 of the sum's energy the measured part is still read on its own peak.
+    faint = dataclasses.replace(_record(), energy=energy)
+    _held(PulseSum((_pulse(), faint)), 0.05)
+
+
+LAUNCH_LOGGER = "solprop.translate.crystal_launch"
+
+
+def _warned(caplog, *pulses, angle=0.0) -> list[str]:
+    """What the launch of these pulses, one member each, says beyond the window."""
+    launches = [
+        CrystalLaunch.external(
+            SpatialPulse(pulse, 40e-6), angle=(angle, 0.0), polarisation="s"
+        )
+        for pulse in pulses
+    ]
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger=LAUNCH_LOGGER):
+        _realise(sum(launches[1:], launches[0]), LineGrid(200e-6, 1024), grid=ARRIVAL)
+    return [one.getMessage() for one in caplog.records if one.name == LAUNCH_LOGGER]
+
+
+def test_measured_light_beyond_the_window_is_warned_about_once(caplog):
+    # A second pulse of 9 % of the peak 600 fs away holds 0.09 / 1.09 of the energy.
+    double = _record(half=900e-15, echo=(0.09, 600e-15))
+    (message,) = _warned(caplog, double)
+    assert message.startswith("0.083 of the energy")
+    assert "noise floor, cut the record" in message
+    assert "second pulse outside the window, widen the window" in message
+    # One warning for a launch of several members, with the largest share.
+    (message,) = _warned(caplog, _record(floor=1e-3), double, _record())
+    assert message.startswith("0.083 of the energy")
+    # Either remedy is silent: the record cut to the pulse, and here its noise too.
+    assert _warned(caplog, _record(half=300e-15)) == []
+    assert len(_warned(caplog, _record(floor=1e-2))) == 1
+    assert _warned(caplog, _record(floor=1e-2, half=300e-15)) == []
+
+
+def test_measured_light_that_only_the_tilt_carries_out_is_warned_about(caplog):
+    # A second pulse of 9 % 340 fs late lies inside the window's 384 fs on the axis; at
+    # 0.2 rad the front puts it 44 fs later, and out, 65 um across, and at 0 rad not.
+    double = _record(half=900e-15, echo=(0.09, 340e-15))
+    assert _warned(caplog, double) == []
+    (message,) = _warned(caplog, double, angle=0.2)
+    share = float(message.split()[0])
+    # 65 um at the footprint's 40.8 um waist on the face leave 7e-4 of a Gaussian's
+    # fluence on one side, times 0.083; the pulse's own 30 fs raise that tenfold.
+    assert 1e-4 < share < 5e-3
+
+
+def test_faint_light_near_the_window_s_end_is_left_to_the_warning(caplog):
+    # What exceeds a tenth of the peak ends 377 fs from the centre, inside the 384 fs;
+    # and an echo of 1e-3 is not the pulse. Both put more than 1e-4 beyond the end.
+    late = _record(250e-15, t0=100e-15)
+    echo = _record(half=900e-15, echo=(1e-3, 360e-15))
+    assert len(_warned(caplog, late)) == 1
+    assert len(_warned(caplog, echo, angle=0.3)) == 1
+
+
+def test_a_clean_measured_pulse_is_launched_in_silence(caplog):
+    assert _warned(caplog, _record()) == []
+    assert _warned(caplog, _record(), _measured_spectrum(), angle=0.2) == []
+    # A stated pulse is not measured, whatever its length.
+    assert _warned(caplog, _pulse(fwhm=300e-15)) == []
+
+
+def test_a_long_measured_pulse_at_the_centre_is_admitted():
+    # A tenth of the peak lies 146 fs from the centre, and 185 fs of front fit beside it
+    # in the 384 fs. The stated pulse is not held to its own length at all.
     _held(_record(fwhm=160e-15), 0.3)
     _held(_pulse(fwhm=160e-15), 0.3)
     _held(_measured_spectrum(noise=True), 0.3)

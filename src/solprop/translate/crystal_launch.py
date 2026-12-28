@@ -144,6 +144,7 @@ plane, so the sum is the time-integrated ``int S_z`` exactly. It is the sum
 """
 
 import dataclasses
+import logging
 import math
 import numbers
 from typing import Final, NamedTuple, cast
@@ -215,6 +216,14 @@ __all__ = [
 
 _ROOT_ORDER: Final = {"slow": 0, "fast": 1}
 """The root of each root-order label."""
+
+logger = logging.getLogger(__name__)
+
+_WRAPPED_SHARE = 1e-4
+"""The share of a measured pulse's energy beyond the time window that is warned about.
+
+Where a launch is refused by the default :class:`~solprop.monitor.BoundaryCheck`, for
+its light near the window's ends."""
 
 _LIT_BIN = 1e-6
 """The share of a beam's strongest bin above which a bin counts as holding light."""
@@ -387,7 +396,9 @@ def crystal_launch_state(
         refused. One axis serves the whole run.
     entrance : Face or None, optional
         The crystal's entrance face, which every member from outside crosses and no
-        other member does. None (the default) refuses a member from outside.
+        other member does. None (the default) refuses a member from outside. A warning
+        is logged, once, when more than 1e-4 of the energy of a measured pulse launched
+        through it lies beyond the time window.
 
     Returns
     -------
@@ -514,6 +525,7 @@ def crystal_launch_state(
     condition = 1.0
     accounts: list[MemberAccount] = []
     oblique = np.zeros(grid.n_omega)
+    latest = 0.0
     for member in launch.members:
         if member.sampled is not None:
             amplitudes, account, member_condition = _as_sampled(member, run)
@@ -521,10 +533,11 @@ def crystal_launch_state(
         elif (
             member.external is not None and entrance is not None and outside is not None
         ):
-            amplitudes, account, slanted = _from_outside(
+            amplitudes, account, slanted, late = _from_outside(
                 member, run, entrance, np.real(outside)
             )
             oblique += slanted
+            latest = max(latest, late)
         else:
             amplitudes, account, member_condition = _inside(member, run)
             condition = max(condition, member_condition)
@@ -533,6 +546,14 @@ def crystal_launch_state(
     if outside is not None:
         incident = sum(account.given for account in accounts if account.crossed)
         refuse_absorption(outside, oblique, incident, grid)
+    if latest > _WRAPPED_SHARE:
+        logger.warning(
+            "%.2g of the energy of a measured pulse launched from outside lies beyond "
+            "the time window and wraps round it. If it is a noise floor, cut the "
+            "record, or the dark part of a spectrum, to the pulse; if it is a second "
+            "pulse outside the window, widen the window",
+            latest,
+        )
     removed = max(account.removed_share for account in accounts)
     return LaunchState(state, removed, condition, run.budget, tuple(accounts)), tables
 
@@ -778,15 +799,17 @@ def _from_outside(
     Complex[np.ndarray, "n_modes 2 n_omega"],
     MemberAccount,
     Float[np.ndarray, " n_omega"],
+    float,
 ]:
     """Realise a member from outside (SEP 62 4.5): its amplitudes and its account.
 
     And the :func:`~solprop.translate.crystal_face.oblique_energy` of its light before
-    the face. `index` is the outside medium's per bin.
+    the face, and the share of measured data beyond the time window. `index` is the
+    outside medium's per bin.
     """
     grid, space = run.grid, run.space
     formed = outside_amplitudes(member, grid, space, index)
-    lost = share_on_no_column(member, formed, grid, space, index, run.budget)
+    lost, late = share_on_no_column(member, formed, grid, space, index, run.budget)
     keep = run.kept()
     share = _judged(formed, keep, member, run, unreached=lost)
     formed = np.where(keep[:, None, :], formed, 0.0)
@@ -805,7 +828,7 @@ def _from_outside(
         directions=_directions(member, run, entrance.outside),
         removed_share=share,
     )
-    return amplitudes, account, slanted
+    return amplitudes, account, slanted, late
 
 
 def _crossed(

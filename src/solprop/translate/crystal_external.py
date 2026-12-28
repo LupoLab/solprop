@@ -95,6 +95,9 @@ _DIVERGED_SHARE = 1e-6
 _ARRIVAL_SHARE = 1e-6
 """The share of a member's energy that may lie beyond its pulse's reach in time."""
 
+_MEASURED_PULSE = 0.1
+"""The share of its peak power above which measured light counts as the pulse."""
+
 _LONGER_WINDOW = 8
 """The least number of the run's time windows measured data's arrival is read on."""
 
@@ -498,8 +501,10 @@ def share_on_no_column(  # noqa: PLR0917 - called positionally
     space: PlaneWaveGrid | FreeGrid,
     index: Float[np.ndarray, " n_omega"],
     budget: float,
-) -> float:
-    """Return the share of an outside beam's energy on no column, or refuse the beam.
+) -> tuple[float, float]:
+    """Return the shares of an outside beam's energy that are lost, or refuse the beam.
+
+    That on no column of the grid, and that of measured data beyond the time window.
 
     :func:`outside_amplitudes` samples the beam on the grid's columns, so the plane
     waves beyond the outermost columns, and those a steep beam sends away from the face,
@@ -534,9 +539,10 @@ def share_on_no_column(  # noqa: PLR0917 - called positionally
 
     Returns
     -------
-    float
-        In [0, `budget`]; exactly 0.0 for a beam whose cone lies inside the grid's
-        limits at every bin, which is not integrated.
+    tuple of float
+        The share on no column, in [0, `budget`]; exactly 0.0 for a beam whose cone lies
+        inside the grid's limits at every bin, which is not integrated. Then the share
+        :func:`refuse_wrap` returns.
 
     Raises
     ------
@@ -563,13 +569,12 @@ def share_on_no_column(  # noqa: PLR0917 - called positionally
     ...     angle=(0.3, 0.0), polarisation="s").members[0]
     >>> run = grid, LineGrid(300e-6, 400), outside_index(SpatialMedium(), grid)
     >>> formed = outside_amplitudes(member, *run)
-    >>> f"{share_on_no_column(member, formed, *run, budget=0.6):.3f}"
+    >>> f"{share_on_no_column(member, formed, *run, budget=0.6)[0]:.3f}"
     '0.500'
     """
     energy = _beam_energy(member, grid, space, index)
     if energy is None:
-        refuse_wrap(member, formed, grid, space, index)
-        return 0.0
+        return 0.0, refuse_wrap(member, formed, grid, space, index)
     band, grazing = energy.unreached
     share = band + grazing
     if share > budget:
@@ -592,7 +597,7 @@ def share_on_no_column(  # noqa: PLR0917 - called positionally
             f"{budget:.3e}, most of it {where}: {remedy}"
         )
         raise TranslationError(msg)
-    refuse_wrap(member, formed, grid, space, index)
+    late = refuse_wrap(member, formed, grid, space, index)
     error = _column_error(energy, formed, grid, space)
     allowed = max(budget, _COLUMN_ERROR)
     if error > allowed:
@@ -609,7 +614,7 @@ def share_on_no_column(  # noqa: PLR0917 - called positionally
             "smaller angle or a wider waist"
         )
         raise TranslationError(msg)
-    return share
+    return share, late
 
 
 class _BeamEnergy(NamedTuple):
@@ -862,7 +867,7 @@ def refuse_wrap(
     grid: TimeGrid,
     space: PlaneWaveGrid | FreeGrid,
     index: Float[np.ndarray, " n_omega"],
-) -> None:
+) -> float:
     """Refuse an outside beam that would wrap round the time or the space window.
 
     The beam is written in closed form on the columns and bins of periodic windows, so
@@ -894,13 +899,18 @@ def refuse_wrap(
     energy lies, plus the largest group delay that they and the outside medium over
     `propz` together give a bin holding light (all but 1e-6 of the energy). The group
     delays are read from the phases and not from a field, which a delay of a whole
-    window leaves unchanged. Of measured data (:class:`~solprop.pulses.DataPulse`,
-    :class:`~solprop.pulses.TimeDataPulse`) ``T`` is read directly instead, since they
-    hold a delay and phases of their own: the pulse is formed on a window at least eight
-    times longer with those, `phases`, `t0` and `propz` together, so that one may undo
-    another, and all its light counts, a record's noise floor included. The rule is for
-    a pulse that is moved, or if measured lengthened, by a time step or more: one at the
-    centre is held to the rule of the front alone, however short its window.
+    window leaves unchanged. The rule is for a pulse that they move by a time step or
+    more: one at the centre is held to the rule of the front alone, however short its
+    window.
+
+    Measured data (:class:`~solprop.pulses.DataPulse`,
+    :class:`~solprop.pulses.TimeDataPulse`) hold a delay and phases of their own. Such a
+    pulse is formed on a window at least eight times longer with those, `phases`, `t0`
+    and `propz` together, so that one may undo another, and ``T`` is the furthest time
+    at which its power exceeds a tenth of its peak, whether it is moved or not. Fainter
+    light, a noise floor or a second pulse, is never refused: the share of the energy
+    beyond the window is returned, over the footprint and with the delay of its tilt,
+    but not that of the divergence.
 
     A delay inside a pulse class of the caller's own, or inside the shape of a
     :class:`~solprop.pulses.CustomPulse`, is not known, and does not count as moving
@@ -920,6 +930,12 @@ def refuse_wrap(
         its pulse's arrival is held.
     index : numpy.ndarray
         The outside medium's real index per bin, shape (n_omega,).
+
+    Returns
+    -------
+    float
+        The share of a measured pulse's energy beyond the time window, the largest of
+        the member's pulses; 0.0 for a member with none.
 
     Raises
     ------
@@ -946,8 +962,8 @@ def refuse_wrap(
     """
     beam = member.beam
     if isinstance(space, PlaneWaveGrid) or not isinstance(beam, SpatialPulse):
-        _refuse_late_arrival(member, (0.0, 0.0), index, grid)
-        return
+        front = _Front(0.0, 0.0, np.zeros(1), np.ones(1))
+        return _refuse_late_arrival(member, front, index, grid)
     external = cast("ExternalBeam", member.external)
     d_x, d_y = beam.displacement
     # A line has no window in y, and takes no displacement along it.
@@ -968,8 +984,9 @@ def refuse_wrap(
     )
     if not np.any(fluence):
         # No light in the band: the launch's realisation refuses it for that.
-        return
-    tilt, divergence = _front_delays(member, formed, fluence, space, index, grid)
+        return 0.0
+    front = _front_delays(member, formed, fluence, space, index, grid)
+    tilt, divergence = front.tilt, front.divergence
     delay = 2.0 * (tilt + divergence)
     span = float(grid.t[-1] - grid.t[0])
     if delay > span / 2.0:
@@ -985,28 +1002,42 @@ def refuse_wrap(
             f"widen the window, or use {remedy}"
         )
         raise TranslationError(msg)
-    _refuse_late_arrival(member, (tilt, divergence), index, grid)
+    return _refuse_late_arrival(member, front, index, grid)
+
+
+class _Front(NamedTuple):
+    """How late a pulse front is across the beam, s.
+
+    ``L`` and ``C`` of :func:`refuse_wrap`, both nonnegative, and the tilt's signed
+    delay at each node of the footprint beside the node's fluence.
+    """
+
+    tilt: float
+    divergence: float
+    delays: Float[np.ndarray, " n_inside"]
+    fluence: Float[np.ndarray, " n_inside"]
 
 
 def _refuse_late_arrival(
     member: LaunchMember,
-    front: tuple[float, float],
+    front: _Front,
     index: Float[np.ndarray, " n_omega"],
     grid: TimeGrid,
-) -> None:
+) -> float:
     """Refuse a pulse that its delay, phases or `propz` carry past the window's end.
 
-    `front` holds ``L`` and ``C`` of :func:`refuse_wrap`, s.
+    Return the largest share of a measured pulse's energy beyond the window.
     """
     span = float(grid.t[-1] - grid.t[0])
-    arrival = _arrival(member, grid, index)
-    reach = arrival.reach + sum(front)
+    arrivals = _arrivals(member, grid, index, front)
+    arrival = max(arrivals, key=lambda one: one.reach)
+    tilt, divergence = front.tilt, front.divergence
+    reach = arrival.reach + tilt + divergence
     if reach <= span / 2.0:
-        return
+        return max(one.beyond for one in arrivals)
     beam = member.beam
     propz = beam.propz if isinstance(beam, SpatialPulse) else 0.0
     angle = cast("ExternalBeam", member.external).angle
-    tilt, divergence = front
     causes = [
         *arrival.causes,
         _Cause(
@@ -1021,6 +1052,11 @@ def _refuse_late_arrival(
         ),
     ]
     time, cause, remedy = max(causes, key=lambda entry: entry.time)
+    if arrival.off_centre is not None:
+        if reach - arrival.off_centre.time <= span / 2.0:
+            time, cause, remedy = arrival.off_centre
+        elif arrival.off_centre.time >= grid.dt:
+            remedy = f"{remedy}, together with {arrival.off_centre.remedy}"
     msg = (
         f"{cause} {time:.3g} s: with its own length and every other delay the pulse "
         f"reaches {reach:.3g} s from the window's centre, more than half of the "
@@ -1039,16 +1075,25 @@ class _Cause(NamedTuple):
 
 
 class _Arrival(NamedTuple):
-    """How far from the window's centre a pulse reaches in time, s, and what does it."""
+    """How far from the window's centre a pulse reaches in time, s, and what does it.
+
+    For measured data `off_centre` is the part of the reach that a delay takes away, and
+    `beyond` the share of the energy outside the window.
+    """
 
     reach: float
     causes: tuple[_Cause, ...]
+    off_centre: _Cause | None = None
+    beyond: float = 0.0
 
 
-def _arrival(
-    member: LaunchMember, grid: TimeGrid, index: Float[np.ndarray, " n_omega"]
-) -> _Arrival:
-    """Return the furthest reach of a member's pulses, zero if none is moved."""
+def _arrivals(
+    member: LaunchMember,
+    grid: TimeGrid,
+    index: Float[np.ndarray, " n_omega"],
+    front: _Front,
+) -> list[_Arrival]:
+    """Return the reach of each of a member's pulses, zero for one that is not moved."""
     active = active_bins(grid)
     active = active[np.argsort(np.asarray(grid.omega)[active])]
     omega = np.asarray(grid.omega, dtype=np.float64)[active]
@@ -1069,13 +1114,12 @@ def _arrival(
     allowed = _ARRIVAL_SHARE * float(
         np.sum([weights * np.abs(spectrum) ** 2 for spectrum in spectra])
     )
-    arrivals = [
-        _measured_arrival(pulse, grid, outside, allowed)
+    return [
+        _measured_arrival(pulse, grid, outside, front)
         if isinstance(pulse, DataPulse | TimeDataPulse)
         else _stated_arrival(pulse, spectrum, grid, outside, allowed)
         for pulse, spectrum in zip(pulses, spectra, strict=True)
     ]
-    return max(arrivals, key=lambda one: one.reach)
 
 
 class _Outside(NamedTuple):
@@ -1155,13 +1199,13 @@ def _stated_arrival(
 
 
 def _measured_arrival(
-    pulse: DataPulse | TimeDataPulse, grid: TimeGrid, outside: _Outside, allowed: float
+    pulse: DataPulse | TimeDataPulse, grid: TimeGrid, outside: _Outside, front: _Front
 ) -> _Arrival:
     """Return the reach of a pulse of measured data, all its delays together.
 
     The data hold a delay and phases that no parameter states, so the pulse is formed
     with `phases`, `t0` and `propz` on a window several times longer, about the time its
-    light is centred at, and its first and last light are read there.
+    light is centred at, and the pulse is read there above the noise.
     """
     window = grid.n_t * grid.dt
     centre, length = _data_delay(pulse)
@@ -1181,35 +1225,34 @@ def _measured_arrival(
     # The kernel's spectrum carries the conjugate of the optics-convention phase.
     formed = spectrum * np.exp(-1j * (phase - (omega - grid.omega0) * centre))
     in_time = _power_in_time(formed, long)
-    first, last = (centre + end for end in _first_and_last(in_time, long, allowed))
+    times = centre + np.asarray(long.t)
+    pulse_times = times[in_time > _MEASURED_PULSE * np.max(in_time)]
+    first, last = float(pulse_times[0]), float(pulse_times[-1])
     middle, half = 0.5 * (first + last), 0.5 * (last - first)
-    # The variance in time is that of the same spectrum with a flat phase plus the
-    # variance of the group delay over the spectrum: the difference is the chirp's.
-    flat = fourier.spectrum_to_internal(
-        np.abs(spectrum).astype(np.complex128), kind=grid.kind
-    )
-    stretch = _variance(in_time, long) - _variance(_power_in_time(flat, long), long)
-    if abs(middle) + math.sqrt(max(stretch, 0.0)) < grid.dt:
-        return _Arrival(0.0, ())
     # Taken off t0, the middle leaves the least reach a delay can give.
     t0 = pulse.t0 - middle
-    causes = (
-        _Cause(
-            abs(middle),
-            "the delay in the measured data, t0, phases and propz together centre the "
-            "pulse at a time off zero by",
-            f"t0={t0:.4g} s, which centres it"
-            if abs(t0) < 0.5 * window
-            else "data whose own delay is taken out",
-        ),
-        _Cause(
-            half,
-            "the measured pulse, with its phases and propz, lasts on either side of "
-            "its middle for",
-            "data cut to the pulse or phases that undo its chirp",
-        ),
+    off_centre = _Cause(
+        abs(middle),
+        "the delay in the measured data, t0, phases and propz together centre the "
+        "pulse at a time off zero by",
+        f"t0={t0:.4g} s, which centres it"
+        if abs(t0) < 0.5 * window
+        else f"data whose own delay is taken out, {middle:.4g} s",
     )
-    return _Arrival(max(-first, last), causes)
+    length = _Cause(
+        half,
+        "the measured pulse, with its phases and propz, lasts on either side of its "
+        "middle for",
+        "phases that undo its chirp, if it has one",
+    )
+    # The share before each time, and so outside the window at a node that the light
+    # reaches later by the front's delay.
+    before = np.cumsum(in_time) / np.sum(in_time)
+    outside_window = np.interp(-0.5 * window - front.delays, times, before) + (
+        1.0 - np.interp(0.5 * window - front.delays, times, before)
+    )
+    beyond = float(np.average(outside_window, weights=front.fluence))
+    return _Arrival(max(-first, last), (length,), off_centre, beyond)
 
 
 def _data_delay(pulse: DataPulse | TimeDataPulse) -> tuple[float, float]:
@@ -1257,24 +1300,6 @@ def _power_in_time(
     return np.abs(samples) ** 2
 
 
-def _first_and_last(
-    power: Float[np.ndarray, " n_t"], grid: TimeGrid, allowed: float
-) -> tuple[float, float]:
-    """Return the times before and after which half of `allowed` lies each, s."""
-    before = np.cumsum(power) * grid.dt
-    inside = np.flatnonzero(
-        (before > 0.5 * allowed) & (before < before[-1] - 0.5 * allowed)
-    )
-    return float(grid.t[inside[0]]), float(grid.t[inside[-1]])
-
-
-def _variance(power: Float[np.ndarray, " n_t"], grid: TimeGrid) -> float:
-    """Return the variance in time of a pulse's power, s^2."""
-    weight = power / np.sum(power)
-    mean = np.sum(weight * grid.t)
-    return float(np.sum(weight * (grid.t - mean) ** 2))
-
-
 def _front_delays(  # noqa: PLR0917 - called positionally
     member: LaunchMember,
     formed: Complex[np.ndarray, "n_modes 2 n_omega"],
@@ -1282,11 +1307,8 @@ def _front_delays(  # noqa: PLR0917 - called positionally
     space: FreeGrid,
     index: Float[np.ndarray, " n_omega"],
     grid: TimeGrid,
-) -> tuple[float, float]:
-    """Return how late the beam's last light is: by its tilt and by its divergence.
-
-    ``L`` and ``C`` of :func:`refuse_wrap`, s, both nonnegative.
-    """
+) -> _Front:
+    """Return how late the beam's light is, by its tilt and by its divergence."""
     beam = cast("SpatialPulse", member.beam)
     angle = cast("ExternalBeam", member.external).angle
     sin_x, sin_y = abs(math.sin(angle[0])), abs(math.sin(angle[1]))
@@ -1294,8 +1316,8 @@ def _front_delays(  # noqa: PLR0917 - called positionally
     y = (space.y - beam.displacement[1])[:, None]
     inside = fluence > _FOOTPRINT_FLUENCE * np.max(fluence)
     # The distance along the plane of incidence times sin(theta_a).
-    projection = np.abs(x * math.sin(angle[0]) + y * math.sin(angle[1]))
-    along = float(np.max(projection[inside]))
+    projection = (x * math.sin(angle[0]) + y * math.sin(angle[1]))[inside]
+    along = float(np.max(np.abs(projection)))
     # One node further: the footprint ends between two nodes. A line has one y.
     along += sin_x * float(space.x[1] - space.x[0])
     if sin_y != 0.0:
@@ -1306,7 +1328,12 @@ def _front_delays(  # noqa: PLR0917 - called positionally
     slowness = float(np.max(index[occupied])) / C
     wavenumber = np.array([index[strongest] * grid.omega[strongest] / C])
     cosine = _edge_cosine(formed[..., strongest], beam_axes(angle), wavenumber, space)
-    return slowness * along, slowness * abs(beam.propz) * (1.0 / cosine - 1.0)
+    return _Front(
+        slowness * along,
+        slowness * abs(beam.propz) * (1.0 / cosine - 1.0),
+        slowness * projection,
+        fluence[inside],
+    )
 
 
 def _edge_cosine(
