@@ -11,9 +11,11 @@ import numpy as np
 import pytest
 
 from processing.test_planes import capillary, general_simulation_and_output, spatial
+from runtime_types import unchecked
 from solprop.coupling import (
     CouplingModel,
     FieldPlane,
+    FreeSpace,
     PlaneBasis,
     PlaneGeometry,
     PlaneKind,
@@ -21,8 +23,9 @@ from solprop.coupling import (
     PlaneReference,
     basis_identity,
     couple,
+    transport,
 )
-from solprop.exceptions import OutputError, ProcessingError
+from solprop.exceptions import CouplingError, OutputError, ProcessingError
 from solprop.fourier import spectrum_to_optics
 from solprop.grid import EnvelopeGrid, FreeGrid, LineGrid, RadialGrid
 from solprop.output.hdf5 import open_file
@@ -36,6 +39,7 @@ from solprop.processing.plane_file import _plain
 from solprop.profiles import PressureGradient
 from solprop.pulses import GaussianPulse, SpatialPulse
 from solprop.spatial import SpatialMedium
+from translate.test_crystal_external import _stepped
 
 pytestmark = [
     pytest.mark.filterwarnings("ignore::solprop.exceptions.BoundaryWarning"),
@@ -201,22 +205,78 @@ def test_an_analytic_record_comes_back(tmp_path):
     assert_same_plane(round_trip(plane, tmp_path), plane)
 
 
-def test_a_live_medium_is_refused_by_name(tmp_path):
+AIR = SpatialMedium()
+
+
+def _beam_plane(medium: SpatialMedium = AIR) -> FieldPlane:
+    """A radial pulse in a medium it holds, with its measure."""
     grid = EnvelopeGrid.from_limits(1e-3, 800e-9, (600e-9, 1.2e-6), 200e-15)
-    plane = FieldPlane.from_pulse(
+    return FieldPlane.from_pulse(
         SpatialPulse(GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-9), 1e-4),
         grid,
         PlaneGeometry(0.0),
         space=RadialGrid(6e-4, 32),
-        medium=SpatialMedium(),
+        medium=medium,
     )
+
+
+@pytest.mark.parametrize("material", ["constant", "gas"])
+def test_a_plane_is_transported_after_a_file_as_before_it(tmp_path, material):
+    # The file leaves out the medium; the load takes it back and resolves the measure.
+    medium = AIR if material == "constant" else SpatialMedium("Air", 1.0)
+    plane = _beam_plane(medium)
+    gap = [FreeSpace(0.02, medium)]
     path = tmp_path / "plane.h5"
-    with pytest.raises(ProcessingError, match="live medium"):
-        save_field_plane(plane, path)
-    assert not path.exists()
-    with_flux_only = dataclasses.replace(plane, medium=None)
-    with pytest.raises(ProcessingError, match="live medium"):
-        save_field_plane(with_flux_only, path)
+    save_field_plane(plane, path)
+    loaded = load_field_plane(path)
+    assert loaded.medium is None and loaded.metric.flux is None
+    assert loaded.energy() == plane.energy()
+    with pytest.raises(CouplingError, match=r"load_field_plane\(path, medium="):
+        transport(loaded, gap)
+    whole = load_field_plane(path, medium=medium)
+    assert whole.medium is medium and whole.metric.flux is not None
+    assert equal(whole.metric.admittance, plane.metric.admittance)
+    (far, _), (direct, _) = transport(whole, gap), transport(plane, gap)
+    # The same numbers in, the same arithmetic: to the last bit.
+    assert np.array_equal(far.samples, direct.samples)
+    assert far.energy() == direct.energy()
+
+
+def test_a_run_s_plane_takes_its_medium_from_a_file(tmp_path):
+    # The run's file records its measure; the medium gives the same one.
+    simulation = spatial(RadialGrid(6e-4, 32))
+    medium = simulation.medium
+    assert medium is not None
+    output = simulation.run(progress="none")
+    path = tmp_path / "plane.h5"
+    save_field_plane(field_plane(output), path)
+    loaded = load_field_plane(path, medium=medium)
+    direct = field_plane(output, source=simulation)
+    gap = [FreeSpace(0.02, medium)]
+    np.testing.assert_array_equal(
+        transport(loaded, gap)[0].samples, transport(direct, gap)[0].samples
+    )
+
+
+def test_a_medium_that_is_not_the_plane_s_is_refused(tmp_path):
+    path = tmp_path / "plane.h5"
+    save_field_plane(_beam_plane(), path)
+    for index in (1.5, 1.0 + 1e-8):
+        with pytest.raises(ProcessingError, match="not the medium this plane was"):
+            load_field_plane(path, medium=SpatialMedium(material=index))
+    # The agreement is of 1e-9, far above rounding.
+    load_field_plane(path, medium=SpatialMedium(material=1.0 + 1e-10))
+    # Beyond 1.2 um, where this pulse has no light, any index will do.
+    load_field_plane(path, medium=_stepped(1.0 + 0j, 1.4 + 0j))
+    with pytest.raises(ProcessingError, match=r"must be a SpatialMedium .* got str"):
+        unchecked(load_field_plane)(path, medium="Air")
+
+
+def test_a_plane_with_no_measure_takes_no_medium(tmp_path):
+    modal = tmp_path / "modal.h5"
+    save_field_plane(_bare_plane(), modal)
+    with pytest.raises(ProcessingError, match=r"a modal plane with a.* 'identity' met"):
+        load_field_plane(modal, medium=AIR)
 
 
 def _bare_plane(kind: PlaneKind = "modal") -> FieldPlane:

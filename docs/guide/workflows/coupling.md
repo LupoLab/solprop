@@ -183,11 +183,18 @@ and its identity, the reference, the geometry, the path certificate and the prov
 is not replaced.
 
 The file has its own schema version (`solprop.processing.PLANE_FILE_SCHEMA`), and a file
-of any other version is refused by name. A plane's live medium has no file form, so a plane
-holding one is refused: read the run without `source=`, or, for a crystal run's exit
-plane, save it without its medium as the message shows. That means a loaded plane cannot
-resolve its metric again on another temporal grid, and `regrid` gives it an `unknown`
-metric there. Planar planes and runs with the modified noise model are refused as
+of any other version is refused by name. A plane's live medium has no file form, so the file
+leaves it out. `couple` does not need it, but `transport` does, and so does `regrid` to
+keep the metric on another temporal grid (without it the metric there is `unknown`). Give it
+back when you load the plane:
+
+```{code-block} python
+plane = load_field_plane("exit_plane.h5", medium=SpatialMedium("Air", pressure=1.0))
+focus, report = transport(plane, [ThinLens(0.1, model_error=1e-3), FreeSpace(0.1, plane.medium)])
+```
+
+A medium other than the plane's own is refused: it must give the stored metric wherever the
+plane holds light. Planar planes and runs with the modified noise model are refused as
 `field_plane` refuses them. A recipe can't yet name a saved plane as its launch.
 
 ## Relaunching into the same basis

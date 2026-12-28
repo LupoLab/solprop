@@ -189,8 +189,9 @@ def _state(plane: FieldPlane) -> SpatialState:
         raise CouplingError(msg)
     if plane.medium is None:
         msg = (
-            "transport needs the plane's medium: read a saved plane with "
-            "field_plane(..., source=simulation), or build it with its medium"
+            "transport needs the plane's medium: read a run's plane with "
+            "field_plane(..., source=simulation) and a plane file with "
+            "load_field_plane(path, medium=...), or build the plane with its medium"
         )
         raise CouplingError(msg)
     geometry = plane.geometry
