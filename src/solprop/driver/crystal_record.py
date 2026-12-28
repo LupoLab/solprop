@@ -23,7 +23,7 @@ import dataclasses
 import math
 import numbers
 import weakref
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 
 import numpy as np
 
@@ -41,6 +41,7 @@ from solprop.exceptions import CrystalError, DriverError
 from solprop.grid import FreeGrid, LineGrid, PlaneWaveGrid, TimeGrid
 from solprop.translate.crystal import crystal_columns
 from solprop.translate.crystal_envelope import LATTICE_TOLERANCE
+from solprop.translate.crystal_launch import MemberAccount
 from solprop.translate.crystal_tables import CrystalTables
 from solprop.translate.problem import PropagationProblem
 from solprop.translate.routes import CrystalKind, crystal_tables_of
@@ -395,6 +396,29 @@ def _carrier(
     }
 
 
+def _launch(members: Sequence[MemberAccount]) -> dict[str, object]:
+    """Return the ``launch`` group, one row per member; empty without members.
+
+    The directions inside stay in the construction report: their number differs by
+    member, as the carriers of its pulse do.
+    """
+    if not members:
+        return {}
+    readings = [one.component_reading for one in members]
+    return {
+        "launch": {
+            "crossed": np.array([one.crossed for one in members]),
+            "given": np.array([one.given for one in members]),
+            "reflected": np.array([one.reflected for one in members]),
+            "removed_share": np.array([one.removed_share for one in members]),
+            "component_reading": np.array(
+                [math.nan if one is None else one for one in readings]
+            ),
+            "launched": np.stack([one.launched for one in members]),
+        }
+    }
+
+
 def _checked_columns(tables: CrystalTables) -> np.ndarray:
     """Return the columns the branches are compared on: ``q = 0`` and one off-axis.
 
@@ -498,6 +522,7 @@ def crystal_record(
     feedback_omega: float | None,
     mask_warning: float | None,
     carrier: Mapping[str, float | int] | None = None,
+    launch: Sequence[MemberAccount] = (),
 ) -> dict[str, object]:
     r"""Return the record a crystal run's output keeps (SEP 8 section 5.6).
 
@@ -559,14 +584,20 @@ def crystal_record(
       ``reference_wavelength`` (m), the one the run used, moved onto the frequency
       lattice; ``shift`` (rad/s), the used carrier's angular frequency less the
       requested one's; and ``bin``, the used carrier's bin ``m``,
-      ``omega0 = m d_omega``.
+      ``omega0 = m d_omega``;
+    - ``launch``, when `launch` is given (SEP 62 section 5.2), one row per launch
+      member: ``crossed``, whether it came through the entrance face; ``given``,
+      ``reflected`` and ``component_reading`` (J, J/m or J/m² by kind; the last NaN
+      for a member that did not cross), and ``removed_share`` (dimensionless), each
+      ``(n_members,)``; and ``launched``, its energy per branch and bin,
+      ``(n_members, 2, n_omega)``.
 
     The resume key holds what the caller asked for and the exact inputs. It leaves
     out what the solver derives (the map, the mask, ``k_z``, ``beta1``, the label
     direction and the feedback index), the texts of refusals, the warning level,
     which changes what a run reports and not what it computes, ``synthesis``,
-    which follows from the keyed grid, and ``carrier``, which the keyed grid and
-    frame hold.
+    which follows from the keyed grid, ``carrier``, which the keyed grid and
+    frame hold, and ``launch``, which follows from the keyed launch and entrance.
 
     Parameters
     ----------
@@ -597,6 +628,10 @@ def crystal_record(
         grid off the frequency lattice, whose carrier has no bin. An envelope grid
         on the lattice refuses ``None``: a record without the group would not say
         which carrier the run's grid was built from, nor whether it was moved.
+    launch : sequence of MemberAccount, optional
+        The realised launch's energy accounts
+        (:attr:`~solprop.translate.crystal_launch.LaunchState.members`), in the
+        launch's order. Empty, the default, writes no ``launch`` group.
 
     Returns
     -------
@@ -777,6 +812,7 @@ def crystal_record(
         ),
         "synthesis": _synthesis(problem, space),
         **carrier_group,
+        **_launch(launch),
     }
 
 

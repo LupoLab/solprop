@@ -51,6 +51,7 @@ from solprop.crystal import (
     CrystalFrame,
     CrystalLaunch,
     CrystalOrientation,
+    Face,
     construction_memory,
     crystal_phase_matching,
     kerr_index_transverse,
@@ -74,6 +75,7 @@ from solprop.exceptions import (
 from solprop.grid import FieldGrid, FreeGrid, LineGrid, PlaneWaveGrid
 from solprop.physdata import OptmatGlass
 from solprop.pulses import GaussianPulse, SpatialPulse
+from solprop.spatial import SpatialMedium
 from solprop.stepper import (
     FixedSchedule,
     LowStorageRungeKutta,
@@ -812,6 +814,56 @@ def test_report_launch_of_a_labelled_member():
     assert 0.0 < report.launch_removed_share <= BUDGET
     assert report.launch_budget == BUDGET
     assert report.thresholds is TEST_THRESHOLDS
+
+
+def test_report_gives_each_member_its_energy_account():
+    # SEP 62 section 5.2: a member from outside has its energy before the face, what
+    # the face reflected, the per-component reading and its directions inside; one
+    # launched inside does not cross the face and has none of them.
+    beam = SpatialPulse(_pulse(energy=2e-3), 60e-6)
+    inside = CrystalLaunch.ordinary(dataclasses.replace(beam, temporal=_pulse()))
+    outside = CrystalLaunch.external(beam, angle=(0.005, 0.0), polarisation="p")
+    simulation = _build(
+        LINE,
+        MEDIUM,
+        ORIENTATION,
+        inside + outside,
+        entrance=Face(SpatialMedium(material=1.0 + 0j), "fresnel"),
+        frame=CrystalFrame.branch("ordinary", wavelength=1030e-9),
+    )
+    report = simulation.crystal_report()
+    assert simulation.crystal is not None
+    assert report.launch_members is simulation.crystal.launch_state.members
+    first, second = report.launch_members
+    # p light in the plane of the optic axis is extraordinary, the fast branch; a
+    # normal-incidence index of 1.63 reflects about 5.8 %.
+    slow, fast = np.sum(second.launched, axis=1)
+    assert slow < 1e-6 * fast < fast < 0.95 * 2e-3
+    assert second.directions is not None
+    (normals,) = second.directions
+    vectors = ["(" + ", ".join(f"{one:.4g}" for one in row) + ")" for row in normals]
+    # The transverse part is Snell's: sin(0.005) over each branch's index.
+    assert vectors[0].startswith(f"({0.005 / 1.66:.4g}, 0, ")
+    flat = " ".join(str(report).split())
+    assert (
+        "launch member 0: inside the crystal: 1 J/m given (of sampled fields, the "
+        "part the sample mask admits); launched 1 J/m slow, "
+        f"0 J/m fast; removed share {first.removed_share:.4g} launch member 1:"
+    ) in flat
+    assert (
+        "launch member 1: from outside: 0.002 J/m before the face "
+        f"({second.component_reading:.4g} J/m as the per-component measure reads it), "
+        f"{second.reflected:.4g} J/m reflected; launched {slow:.4g} J/m slow, "
+        f"{fast:.4g} J/m fast; removed share {second.removed_share:.4g} wave normal "
+        f"inside, carrier 1: slow {vectors[0]}, fast {vectors[1]}"
+    ) in flat
+    assert "rescaled to the requested energy (a sampled field is not);" in flat
+    # A carrier the branches cannot be solved at has no direction to print.
+    unsolved = second._replace(directions=np.full((1, 2, 3), math.nan))
+    flat = " ".join(
+        str(dataclasses.replace(report, launch_members=(unsolved,))).split()
+    )
+    assert "carrier 1: slow not evaluated, fast not evaluated" in flat
 
 
 def test_report_reuses_the_translation(monkeypatch):

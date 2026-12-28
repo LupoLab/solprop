@@ -31,7 +31,7 @@ import warnings
 import weakref
 from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
-from typing import cast
+from typing import Literal, cast
 
 import jaxtyping
 import numpy as np
@@ -65,6 +65,7 @@ from solprop.crystal import (
     CrystalLaunch,
     CrystalOrientation,
     CrystalThresholds,
+    Face,
     construction_memory,
     frame_group_delay,
 )
@@ -81,6 +82,7 @@ from solprop.driver.routes.crystal import (
     crystal_translation,
     cutoff_fraction_for_angle,
     describe,
+    launch_text,
 )
 from solprop.driver.scan import Scan, run_scan
 from solprop.driver.settings import keyword_settings
@@ -122,6 +124,7 @@ from solprop.stepper.runge_kutta import RungeKutta
 from solprop.stepper.schedule import FixedSchedule
 from solprop.translate.crystal import BranchTables, branch_tiles, degeneracy_cone
 from solprop.translate.crystal_assembly import assemble_crystal
+from solprop.translate.crystal_face import equal_flux_energy
 from solprop.translate.masks import build_masks
 from solprop.translate.problem import _walk_arrays
 from solprop.translate.routes import crystal_tables_of, route_name
@@ -208,6 +211,24 @@ def _simulation(kind: str = "plane_wave", launch=None, **keywords) -> Simulation
         ORIENTATION,
         CrystalLaunch.ordinary(_beam(kind)) if launch is None else launch,
         **arguments,
+    )
+
+
+AIR = SpatialMedium(material=1.0 + 0j)
+"""A dispersionless outside medium of index 1."""
+
+_REFLECTIONLESS = Face(AIR, "reflectionless")
+_FRESNEL = Face(AIR, "fresnel")
+
+
+def _entered(entrance: Face | None = _REFLECTIONLESS, **aim) -> Simulation:
+    """A line run of one beam from outside, by default s at normal incidence."""
+    stated = {"angle": (0.0, 0.0), "polarisation": "s"} | aim
+    return _simulation(
+        "line",
+        CrystalLaunch.external(_beam("line"), **stated),
+        frame=CrystalFrame.branch("ordinary", wavelength=WAVELENGTH),
+        entrance=entrance,
     )
 
 
@@ -1092,6 +1113,7 @@ def _unchecked_body(**overrides) -> Simulation:
         "settings": _settings(),
         "frame": None,
         "launch_budget": BUDGET,
+        "entrance": None,
     } | overrides
     return unchecked(crystal_route.from_crystal)(
         Simulation,
@@ -1109,6 +1131,7 @@ def _unchecked_body(**overrides) -> Simulation:
         absorber_scheme=None,
         spatial_absorber=None,
         boundary_check=None,
+        entrance=arguments["entrance"],
     )
 
 
@@ -1122,6 +1145,7 @@ def _unchecked_body(**overrides) -> Simulation:
         ("thresholds", None, "a CrystalThresholds"),
         ("settings", None, "a SimulationSettings"),
         ("frame", 5.5e-9, "a CrystalFrame"),
+        ("entrance", SpatialMedium(), "a Face"),
     ],
 )
 def test_from_crystal_refuses_an_input_of_the_wrong_type(
@@ -1164,6 +1188,16 @@ def test_from_crystal_frame_default_and_requirement(no_tables):
     fields = CrystalLaunch.fields(_beam("plane_wave"), jones=(0.6, 0.8j))
     with pytest.raises(DriverError, match=r"^a launch of laboratory fields has no"):
         _simulation(launch=fields)
+    outside = CrystalLaunch.external(
+        _beam("plane_wave"), angle=(0.0, 0.0), polarisation="s"
+    )
+    samples = np.ones((1, 2, GRID.n_omega))
+    sampled = CrystalLaunch.sampled(fields=samples, convention="optics")
+    for launch, what in ((outside, "from outside"), (sampled, "of a sampled field")):
+        with pytest.raises(
+            DriverError, match=rf"^a launch {what} has no single branch.*give frame="
+        ):
+            _simulation(launch=launch, entrance=_REFLECTIONLESS)
 
 
 @pytest.mark.parametrize("label", ["ordinary", "extraordinary", "slow"])
@@ -1319,6 +1353,49 @@ def test_configuration_hash_keys_the_launch_and_boundaries():
         "line", launched(jones=(0.6, 0.8j)), frame=frame, launch_budget=BUDGET
     )
     assert _hash(first) != _hash(second)
+
+
+@pytest.mark.parametrize(
+    ("change", "path"),
+    [
+        ({"entrance": Face(SpatialMedium(material=1.0 + 0j), "reflectionless")}, None),
+        ({"entrance": _FRESNEL}, "entrance.model"),
+        (
+            {"entrance": Face(SpatialMedium(material=1.3 + 0j), "reflectionless")},
+            "entrance.outside.material",
+        ),
+        ({"angle": (0.005, 0.0)}, "initial.members[0].external.angle"),
+        ({"polarisation": "p"}, "initial.members[0].external.polarisation"),
+        ({"angle": 0.0, "azimuth": 0.5}, "initial.members[0].external.azimuth"),
+    ],
+    ids=["same", "model", "outside", "angle", "polarisation", "azimuth"],
+)
+def test_configuration_hash_keys_an_outside_launch(change, path):
+    # V14: each part of an outside launch is another run, by the entry that states it
+    # and not only through the realised launch's shares; the same one built again,
+    # its face and beam new objects, is the same run.
+    base, other = _entered().metadata(), _entered(**change).metadata()
+    if path is None:
+        assert other.configuration_hash() == base.configuration_hash()
+        return
+    assert other.configuration_hash() != base.configuration_hash()
+    named = other.differences(base)
+    assert any(one.startswith(f"configuration.{path}") for one in named), named
+
+
+def test_an_entrance_without_an_outside_member_is_recorded():
+    # Inside members do not cross the face: the launch is the one without it, but
+    # the face is a stated input of the run, None included.
+    plain, faced = _simulation(), _simulation(entrance=_FRESNEL)
+    assert plain.crystal is not None and faced.crystal is not None
+    assert np.array_equal(
+        faced.crystal.launch_state.state, plain.crystal.launch_state.state
+    )
+    assert faced.crystal.entrance is _FRESNEL
+    assert faced.metadata().configuration["entrance"] is _FRESNEL
+    configuration = plain.metadata().configuration
+    assert "entrance" in configuration and configuration["entrance"] is None
+    assert _hash(plain) != _hash(faced)
 
 
 @pytest.mark.medium
@@ -2103,6 +2180,28 @@ def test_a_specification_copied_with_another_medium_realises_its_launch_again(bu
     )
     assert copy.metadata().configuration_hash() == fresh.metadata().configuration_hash()
     assert spec.launch_state is source.crystal.launch_state  # pyright: ignore[reportOptionalMemberAccess]
+
+
+def test_replacing_the_entrance_realises_the_launch_again():
+    # A copy with another entrance launches and is keyed as a run built with it,
+    # even where its caller hands on a configuration that names the old one.
+    source, fresh = _entered(), _entered(_FRESNEL)
+    spec = source.crystal
+    assert spec is not None and fresh.crystal is not None
+    copy = Simulation(
+        GRID,
+        (),
+        (),
+        spec.launch,
+        settings=source.settings,
+        configuration=dict(source.metadata().configuration),
+        crystal=dataclasses.replace(spec, entrance=_FRESNEL),
+    )
+    assert copy.crystal is not None
+    state = copy.crystal.launch_state.state
+    assert np.array_equal(state, fresh.crystal.launch_state.state)
+    assert not np.array_equal(state, spec.launch_state.state)
+    assert _hash(copy) == _hash(fresh) != _hash(source)
 
 
 def test_a_copied_specification_keeps_the_budget_as_stated():
@@ -3148,3 +3247,85 @@ def test_a_band_weight_on_every_active_bin_runs_as_rtol_times_the_weight():
     # an ulp, which is not what this checks.
     for name in ("z", "h", "norm"):
         assert np.array_equal(weighted[name], plain[name]), name
+
+
+# ------------------------------------------------------------- a launch from outside
+
+
+def test_launch_text_says_what_is_rescaled():
+    # Beams are rescaled to their requests; a sampled field is launched as given.
+    pulse = _beam("plane_wave")
+    outside = CrystalLaunch.external(pulse, angle=(0.0, 0.0), polarisation="p")
+    sampled = CrystalLaunch.sampled(fields=np.ones((1, 2, 4)), convention="optics")
+    text = launch_text(outside, "J/m^2", BUDGET)
+    assert text.startswith(f"from outside at (0.0, 0.0) rad, 'p': {pulse!r}; energies")
+    assert "each member rescaled to its request" in text
+    text = launch_text(outside + sampled, "J/m^2", BUDGET)
+    assert "; sampled fields in the optics convention, as given" in text
+    assert "each member rescaled" not in text
+    assert "each beam rescaled to its request and no sampled field" in text
+
+
+def _second_harmonic(theta: float, polarisation: Literal["s", "p"]) -> float:
+    """The second harmonic's energy after 20 um of a d_zzz crystal, J/m.
+
+    Constant indices (1.6, 1.5), the optic axis along the laboratory y, and one
+    tensor element, d_zzz = 1 pm/V (principal d_11, principal axis 1 along z). A
+    50 fs, 1 mJ/m pulse of waist 10 um enters from air at `theta`.
+    """
+    length, steps = 20e-6, 4
+    tensor = np.zeros((3, 6))
+    tensor[0, 0] = 1e-12
+    grid = FieldGrid.from_limits(length, 800e-9, (330e-9, 1.3e-6), 300e-15)
+    space = LineGrid(40e-6, 512)
+    pulse = GaussianPulse(wavelength=800e-9, fwhm=50e-15, energy=1e-3)
+    simulation = Simulation.from_crystal(
+        grid,
+        space,
+        uniaxial_medium(1.6, 1.5, tensor),
+        CrystalOrientation(np.array([[0.0, 1, 0], [0, 0, 1], [1, 0, 0]])),
+        CrystalLaunch.external(
+            SpatialPulse(pulse, 10e-6), angle=(theta, 0.0), polarisation=polarisation
+        ),
+        entrance=_REFLECTIONLESS,
+        # Test values: a cone of 58 deg inside, which the sign gauge admits.
+        thresholds=dataclasses.replace(TEST_THRESHOLDS, cutoff_fraction=0.85),
+        settings=_settings(
+            schedule=FixedSchedule.uniform(0.0, length, length / steps),
+            dz_init=length / steps,
+            dz_max=length / steps,
+        ),
+        mask_warning=None,
+        frame=CrystalFrame.branch("ordinary", wavelength=800e-9),
+        absorber=False,
+        spatial_absorber=False,
+        launch_budget=BUDGET,
+    )
+    output = cast("MemoryOutput", simulation.run(progress="none"))
+    harmonic = np.asarray(grid.omega) > 3.0 * math.pi * C / 800e-9
+    energy = equal_flux_energy(np.asarray(output.planes()[-1].field), grid, space)
+    return float(np.sum(energy[:, harmonic]))
+
+
+@pytest.mark.medium
+def test_second_harmonic_driven_through_e_z_alone():
+    # V6: with the optic axis along y a p wave in the x-z plane is ordinary at every
+    # angle, and only its E_z drives d_zzz. Undepleted and phase-matched (constant
+    # index, q_2 = 2 q_1): U_2 = (2 / (eps0 c)) kappa^2 L^2 U_1^2 R_x R_t, with
+    # kappa = (omega_2 / 2c) d |e_z|^3, |e_z| = sin(t) / sqrt(n cos(t)) at the
+    # internal angle t, R_x = cos(theta) / (w sqrt(pi)) of the footprint and
+    # R_t = sqrt(2 ln 2 / pi) / fwhm of the pulse. The tolerances are set by the
+    # beam's angular spread, (1 / (k w t))^2, which the closed form leaves out: 0.87 %
+    # above it at 0.3 rad and 0.11 % at 0.6 rad when written.
+    omega = 2.0 * math.pi * C / 800e-9
+    for theta, tolerance in ((0.3, 0.015), (0.6, 0.004)):
+        internal = math.asin(math.sin(theta) / 1.6)
+        e_z = math.sin(internal) / math.sqrt(1.6 * math.cos(internal))
+        kappa = omega / C * 1e-12 * e_z**3
+        r_x = math.cos(theta) / (10e-6 * math.sqrt(math.pi))
+        r_t = math.sqrt(2.0 * math.log(2.0) / math.pi) / 50e-15
+        expected = 2.0 / (EPS0 * C) * (kappa * 20e-6 * 1e-3) ** 2 * r_x * r_t
+        assert _second_harmonic(theta, "p") == pytest.approx(expected, rel=tolerance)
+    # s lies along y: no E_z, so nothing beyond the fundamental's own spectral tail in
+    # the harmonic's band (8.4e-24 J/m when written).
+    assert _second_harmonic(0.6, "s") < 1e-20

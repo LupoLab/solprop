@@ -64,7 +64,8 @@ from solprop.crystal import (
     longitudinal_feedback_index,
     optic_axes,
 )
-from solprop.crystal.launch import CrystalLaunch
+from solprop.crystal.face import Face
+from solprop.crystal.launch import CrystalLaunch, member_text
 from solprop.driver.crystal_record import (
     _remember_crystal_record,  # pyright: ignore[reportPrivateUsage] - the driver's own derivation
     crystal_record,
@@ -118,6 +119,7 @@ from solprop.translate.crystal_envelope import (
 )
 from solprop.translate.crystal_launch import (
     LaunchState,
+    MemberAccount,
     crystal_launch_state,
     launch_budget_refusal,
 )
@@ -336,13 +338,17 @@ class CrystalSpec:
         the lattice, which is kept as given. A carrier exactly half-way between two
         bins goes to the even one (NumPy's ``rint``). The default frame was resolved
         at its reference wavelength. ``None`` (the default) on a field grid.
+    entrance : solprop.crystal.Face or None
+        The entrance face, which every member from outside crosses and no other;
+        ``None`` (the default) for a run without one.
     realised_from : tuple
         Internal: `launch_state` and what it was realised from: the launch, the run's
-        grid, the space, medium, orientation, frame and thresholds, the budget as
-        stated and the budget in force. A simulation built on a specification whose
-        fields are not those (a copy made with :func:`dataclasses.replace` that
-        changed any of them, or one built by hand) realises its launch again from
-        its own fields (:func:`realised`). Empty by default.
+        grid, the space, medium, orientation, frame, thresholds and entrance, the
+        budget as stated and the budget in force. A simulation built on a
+        specification whose fields are not those (a copy made with
+        :func:`dataclasses.replace` that changed any of them, or one built by hand)
+        realises its launch again from its own fields (:func:`realised`). Empty by
+        default.
     """
 
     space: PlaneWaveGrid | LineGrid | FreeGrid
@@ -361,6 +367,7 @@ class CrystalSpec:
     memory_limit: int | None = None
     memory_unknown: str = "the specification was not built by Simulation.from_crystal"
     requested_grid: EnvelopeGrid | None = None
+    entrance: Face | None = None
     realised_from: tuple[object, ...] = dataclasses.field(default=(), repr=False)
 
 
@@ -1004,9 +1011,10 @@ class CrystalReport(Displayed):
         sample mask, in ``[0, 1]``. Samples outside the active band are not counted.
     launch_removed_share : float
         The largest share of a launch member's weighted squared field norm in the
-        active band zeroed off the mask or outside the product box; each member was
-        then rescaled to its requested energy. Spectrum outside the active band is
-        cut and not counted, as on the free-space route.
+        active band zeroed off the mask or outside the product box; each beam was
+        then rescaled to its requested energy. A beam's spectrum outside the active
+        band is cut and not counted, as on the free-space route; a sampled field's
+        share is over every bin of the array as given, and it is not rescaled.
     launch_condition : float
         The largest 2 x 2 condition number of the ``F_xy`` solves that project a
         laboratory-field member onto the branches; 1.0 when every member is
@@ -1120,6 +1128,11 @@ class CrystalReport(Displayed):
         refuses there and leaves out of them. Empty on a field grid and on a run
         whose settings name their own statistics. An envelope grid's run has no
         boundary monitor either way.
+    launch_members : tuple of MemberAccount
+        Each launch member's energy account, in the launch's order
+        (:class:`~solprop.translate.crystal_launch.MemberAccount`; J, J/m or J/m^2
+        by grid): for one from outside, its energy before the entrance face, what the
+        face reflected and its directions inside.
 
     Examples
     --------
@@ -1162,6 +1175,7 @@ class CrystalReport(Displayed):
     memory_samples: int = 0
     memory_plane: int = 0
     memory_kept_fields: int = 0
+    launch_members: tuple[MemberAccount, ...] = ()
 
     def __repr__(self) -> str:
         """Return a one-line description: the feedback, the cone and its clearance.
@@ -1254,8 +1268,12 @@ class CrystalReport(Displayed):
                 "launch",
                 f"removed share {self.launch_removed_share:.4g} of the band's "
                 f"norm, launch budget in force {self.launch_budget:.4g}; rescaled to "
-                "the requested energy; 2 x 2 condition number "
+                "the requested energy (a sampled field is not); 2 x 2 condition number "
                 f"{self.launch_condition:.4g}",
+            ),
+            *(
+                (f"launch member {index}", _account_text(account, self.kind))
+                for index, account in enumerate(self.launch_members)
             ),
             (
                 "phase matching",
@@ -1339,6 +1357,35 @@ class CrystalReport(Displayed):
                 "estimates what the forward model omits.",
             ),
         ]
+
+
+def _account_text(account: MemberAccount, kind: str) -> str:
+    """Return a launch member's energy account, a line for each carrier inside."""
+    unit = _ENERGY_UNITS[kind]
+    slow, fast = np.sum(account.launched, axis=1)
+    if account.component_reading is None:
+        text = (
+            f"inside the crystal: {account.given:.4g} {unit} given (of sampled "
+            "fields, the part the sample mask admits)"
+        )
+    else:
+        text = (
+            f"from outside: {account.given:.4g} {unit} before the face "
+            f"({account.component_reading:.4g} {unit} as the per-component measure "
+            f"reads it), {account.reflected:.4g} {unit} reflected"
+        )
+    text += (
+        f"; launched {slow:.4g} {unit} slow, {fast:.4g} {unit} fast; removed share "
+        f"{account.removed_share:.4g}"
+    )
+    normals = () if account.directions is None else account.directions
+    for number, pair in enumerate(normals, 1):
+        first, second = (
+            _vector(tuple(normal)) if np.all(np.isfinite(normal)) else "not evaluated"
+            for normal in pair
+        )
+        text += f"\nwave normal inside, carrier {number}: slow {first}, fast {second}"
+    return text
 
 
 def _rules_text(report: CrystalReport) -> str:
@@ -1668,6 +1715,7 @@ def crystal_report(
         admitted_share=float(np.count_nonzero(admitted)) / admitted.size,
         launch_removed_share=spec.launch_state.removed_share,
         launch_condition=spec.launch_state.condition,
+        launch_members=spec.launch_state.members,
         phase_matching=None
         if arguments is None
         else crystal_phase_matching(
@@ -2120,7 +2168,9 @@ _INPUT_TYPES: Final[tuple[tuple[str, type, str], ...]] = (
 """The inputs of ``Simulation.from_crystal`` refused by type, with what each takes."""
 
 
-def _refuse_input_types(given: Mapping[str, object], frame: object) -> None:
+def _refuse_input_types(
+    given: Mapping[str, object], frame: object, entrance: object
+) -> None:
     """Refuse an input of the wrong type by name, before any of it is read."""
     for name, kind, expected in _INPUT_TYPES:
         value = given[name]
@@ -2134,6 +2184,12 @@ def _refuse_input_types(given: Mapping[str, object], frame: object) -> None:
             f"{frame!r}"
         )
         raise DriverError(msg, parameter="frame")
+    if entrance is not None and not isinstance(entrance, Face):
+        msg = (
+            "entrance must be a Face (the outside medium and the face's model) or "
+            f"None, got {type(entrance).__name__}: {entrance!r}"
+        )
+        raise DriverError(msg, parameter="entrance")
 
 
 def _refuse_inputs(
@@ -2225,11 +2281,15 @@ def _default_frame(launch: CrystalLaunch, grid: TimeGrid) -> CrystalFrame:
     """Return the frame of a launch's one branch at the grid's reference wavelength."""
     label = launch.single_label
     if label is None:
-        what = (
-            f"a launch of {len(launch.members)} members"
-            if len(launch.members) > 1
-            else "a launch of laboratory fields"
-        )
+        member = launch.members[0]
+        if len(launch.members) > 1:
+            what = f"a launch of {len(launch.members)} members"
+        elif member.external is not None:
+            what = "a launch from outside"
+        elif member.sampled is not None:
+            what = "a launch of a sampled field"
+        else:
+            what = "a launch of laboratory fields"
         msg = (
             f"{what} has no single branch to default the frame to (SEP 8 section "
             "5.2): give frame=CrystalFrame.branch(...) or CrystalFrame.direct(...)"
@@ -2699,6 +2759,7 @@ def from_crystal(  # noqa: PLR0917 - called positionally, as the constructor is
     absorber_scheme: AbsorberScheme | None = None,
     spatial_absorber: SpatialAbsorber | Literal[False] | None = None,
     boundary_check: BoundaryCheck | None = DEFAULT_BOUNDARY_CHECK,
+    entrance: Face | None = None,
 ) -> "Simulation":
     """Build a χ⁽²⁾ crystal run on a plane wave, a line or a Cartesian grid (SEP 8).
 
@@ -2762,6 +2823,10 @@ def from_crystal(  # noqa: PLR0917 - called positionally, as the constructor is
     absorber, absorber_scheme, spatial_absorber, boundary_check : optional
         As :meth:`~solprop.driver.settings.SimulationSettings.with_boundaries`;
         the plane wave takes no spatial absorber.
+    entrance : solprop.crystal.Face or None, optional
+        The entrance face (SEP 62 section 5.2): the medium outside and the face's
+        model. Every member from outside (``CrystalLaunch.external``) crosses it, its
+        energy read before it, and is refused without one; no other member does.
 
     Returns
     -------
@@ -2777,11 +2842,11 @@ def from_crystal(  # noqa: PLR0917 - called positionally, as the constructor is
         defaulted controller, settings resolved for another route, a
         multistep integrator, a setting the route does not take (the polarisation
         taper among them), a boundary check asking for a transverse edge, a
-        `medium`, `orientation`, `thresholds`, `settings` or `frame` of the wrong
-        type, a plane-wave spatial absorber, a radial or planar grid, a missing
-        frame, a bad `mask_warning` or `launch_budget`; with a nonzero ``chi3`` on a
-        field grid, a fine Nyquist bin not above twice the highest active bin or a
-        product margin of one half or more
+        `medium`, `orientation`, `thresholds`, `settings`, `frame` or `entrance` of
+        the wrong type, a plane-wave spatial absorber, a radial or planar grid, a
+        missing frame, a bad `mask_warning` or `launch_budget`; with a nonzero
+        ``chi3`` on a field grid, a fine Nyquist bin not above twice the highest
+        active bin or a product margin of one half or more
         (:func:`~solprop.translate.crystal_assembly.kerr_support_refusal`); on an
         envelope grid, a temporal collar narrower than the qualified one or a periodic
         window, the
@@ -2801,7 +2866,8 @@ def from_crystal(  # noqa: PLR0917 - called positionally, as the constructor is
         whose carrier lies nearer lattice bin 0 than bin 1.
     TranslationError
         As :func:`~solprop.translate.crystal_launch.crystal_launch_state`: a member
-        on the plane wave with no light on the mask, among others.
+        on the plane wave with no light on the mask, or one from outside without an
+        `entrance`, among others.
     CrystalError
         As :func:`~solprop.translate.crystal.branch_tiles`, but for an optic axis
         inside the cone, which is re-raised as a DriverError with its remedies.
@@ -2878,6 +2944,7 @@ def from_crystal(  # noqa: PLR0917 - called positionally, as the constructor is
             "settings": settings,
         },
         frame,
+        entrance,
     )
     _refuse_inputs(grid, space, launch, spatial_absorber)
     # The run's grid: an envelope grid's carrier moved onto the frequency lattice
@@ -2906,7 +2973,9 @@ def from_crystal(  # noqa: PLR0917 - called positionally, as the constructor is
         # would delay every output by beta2 times the shift times the length.
         frame = _default_frame(launch, grid if requested is None else requested)
     memory_limit, memory_unknown = _check_memory(space, grid, settings=settings)
-    inputs = _LaunchInputs(launch, grid, space, medium, orientation, frame, thresholds)
+    inputs = _LaunchInputs(
+        launch, grid, space, medium, orientation, frame, thresholds, entrance
+    )
     state, tables = _realise(inputs, float(launch_budget))
     kind = crystal_kind_name(space)
     spec = CrystalSpec(
@@ -2924,6 +2993,7 @@ def from_crystal(  # noqa: PLR0917 - called positionally, as the constructor is
         memory_limit=memory_limit,
         memory_unknown=memory_unknown,
         requested_grid=requested,
+        entrance=entrance,
         realised_from=(state, *inputs, float(launch_budget), state.budget),
     )
     simulation = cls(
@@ -3088,6 +3158,7 @@ def record(
         feedback_omega=2.0 * math.pi * C / grid.reference_wavelength,
         mask_warning=spec.mask_warning,
         carrier=carrier,
+        launch=spec.launch_state.members,
     )
 
 
@@ -3523,15 +3594,14 @@ def launch_text(launch: CrystalLaunch, energy_unit: str, budget: float) -> str:
     str
         One part per member, then the unit and the budget.
     """
-    members = "; ".join(
-        f"{member.label} branch: {member.beam!r}"
-        if member.label is not None
-        else f"laboratory fields {member.jones!r}: {member.beam!r}"
-        for member in launch.members
-    )
+    members = "; ".join(member_text(member) for member in launch.members)
+    rescaled, norm = "each member rescaled to its request", "in-band field norm"
+    if any(member.sampled is not None for member in launch.members):
+        rescaled = "each beam rescaled to its request and no sampled field"
+        norm += " (a sampled field's over every bin)"
     return (
-        f"{members}; energies read in {energy_unit}, each member rescaled to its "
-        f"request; launch budget in force {budget!r} of a member's in-band field norm"
+        f"{members}; energies read in {energy_unit}, {rescaled}; launch budget in "
+        f"force {budget!r} of a member's {norm}"
     )
 
 
@@ -3568,6 +3638,7 @@ class _LaunchInputs(NamedTuple):
     orientation: CrystalOrientation
     frame: CrystalFrame
     thresholds: CrystalThresholds
+    entrance: Face | None
 
     def handover(self, tables: BranchTables) -> _TableHandover:
         """Return a holder of `tables`, with the six inputs they were built from."""
@@ -3591,7 +3662,7 @@ def _realise(inputs: _LaunchInputs, budget: float) -> tuple[LaunchState, BranchT
     of an optic axis inside the degeneracy cone is re-raised as a DriverError with
     :func:`cone_report`'s numbers.
     """
-    launch, grid, space, medium, orientation, frame, thresholds = inputs
+    launch, grid, space, medium, orientation, frame, thresholds, entrance = inputs
     try:
         realised, tables = crystal_launch_state(
             launch,
@@ -3602,6 +3673,7 @@ def _realise(inputs: _LaunchInputs, budget: float) -> tuple[LaunchState, BranchT
             frame=frame,
             thresholds=thresholds,
             launch_budget=budget,
+            entrance=entrance,
         )
     except CrystalError as error:
         refusal = _cone_refusal(
@@ -3618,8 +3690,8 @@ def realised(spec: CrystalSpec, grid: TimeGrid) -> CrystalSpec:
     """Return a specification whose launch is realised from its own fields.
 
     A specification is returned as it is when its `launch_state` was realised from
-    its launch, space, medium, orientation, frame, thresholds and budget in force,
-    the very objects it holds, and from `grid`
+    its launch, space, medium, orientation, frame, thresholds, entrance and budget in
+    force, the very objects it holds, and from `grid`
     (:attr:`CrystalSpec.realised_from`), as one built by
     :func:`from_crystal` and a copy that replaced none of these are. Otherwise the
     launch is realised again from them, as :func:`from_crystal` realises it, and a
@@ -3657,6 +3729,7 @@ def realised(spec: CrystalSpec, grid: TimeGrid) -> CrystalSpec:
         spec.orientation,
         spec.frame,
         spec.thresholds,
+        spec.entrance,
     )
     held = (spec.launch_state, *inputs)
     recorded = spec.realised_from

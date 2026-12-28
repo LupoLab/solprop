@@ -1476,6 +1476,7 @@ def test_field_report_and_record_unchanged():
         space=spec.space,
         feedback_omega=2.0 * math.pi * C / FIELD.reference_wavelength,
         mask_warning=spec.mask_warning,
+        launch=spec.launch_state.members,
     )
     assert json.dumps(record, sort_keys=True, default=repr) == json.dumps(
         plain, sort_keys=True, default=repr
