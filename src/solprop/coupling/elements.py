@@ -2463,8 +2463,8 @@ class FreeSpace:
     fixed transverse wave number, and what falls outside is counted. The Fresnel output
     uses its own kernel's :math:`k-\kappa^2/2k`. Above 1e-6 a
     :class:`~solprop.exceptions.WindowDelayWarning` is issued: the remedy is a longer
-    time window or, where a declared `frame_delay` displaces the whole pulse, a delay at
-    its arrival. The count covers the pulse's duration, chirp and place in the window,
+    time window or, if all the light is late together, a `frame_delay` at its arrival,
+    about :math:`\beta_1L(1+\theta^2/2)`. The count covers the pulse's duration, chirp and place in the window,
     and so every gap of a chain; light that wrapped in an earlier gap is taken where
     the window shows it, the ringing in time of an angular band that `band_limit` or
     `beyond_window` cuts is not counted on its own, and other elements, a
@@ -2710,8 +2710,9 @@ class FreeSpace:
     def _check_arrival(self, report: ElementReport, own: float) -> None:
         """Warn where the gap moves light out of the time window.
 
-        - ``own``: the medium's group delay over the gap, s. A caller may have stated
-          this same delay, as `transport` does, and then it is not what to change.
+        - ``own``: the medium's group delay over the gap, s. Where another was removed,
+          the caller chose it, perhaps to keep the phase ``k L``, and the message says
+          how to read that phase.
         """
         share = report.diagnostics["delay_wrap_share"]
         if share <= _DELAY_WRAP:
@@ -2720,12 +2721,12 @@ class FreeSpace:
             f"{report.element}: {share:.3e} of the energy leaves the time window over "
             f"the gap, relative to the {report.diagnostics['delay_removed']:.4g} s it "
             "removes, so it wraps round the window and is read at a wrong time. Use a "
-            "longer time window"
+            "longer time window, or, if all the light is late together, a frame_delay "
+            "at its arrival, about beta1 L (1 + theta^2 / 2) for light at an angle theta"
         )
         if not math.isclose(report.diagnostics["delay_removed"], own, rel_tol=1e-9):
             msg += (
-                " or, for a pulse displaced as a whole, a frame_delay at its arrival. "
-                "The spectrum stays exact. If only the phase k L is wanted, remove the "
+                ". The spectrum stays exact. If only the phase k L is wanted, remove the "
                 "arrival delay and read plane.absolute(), which restores the phase"
             )
         warnings.warn(WindowDelayWarning(msg), skip_file_prefixes=PACKAGE_FILES)

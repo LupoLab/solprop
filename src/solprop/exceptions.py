@@ -654,5 +654,6 @@ class WindowDelayWarning(SolpropWarning):
     delay a :class:`solprop.coupling.elements.FreeSpace` removes from the whole field.
     Issued where a gap moves more than 1e-6 of the energy out of the time window, given
     the light's duration and place in the window at its input, so that it appears at a
-    wrong time (SEP 62 section 5.5). The remedy is a longer window.
+    wrong time (SEP 62 section 5.5). The remedy is a longer window or, if
+    all the light is late together, a ``frame_delay`` at its arrival.
     """

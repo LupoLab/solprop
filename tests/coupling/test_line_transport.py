@@ -39,6 +39,7 @@ from solprop.coupling import (
     ThinLens,
     TransmissionMask,
     couple,
+    regrid,
     transport,
 )
 from solprop.coupling.elements import Element, ElementResult, SpatialState
@@ -703,28 +704,44 @@ def test_a_chain_of_gaps_warns_where_the_light_leaves(long_grid: EnvelopeGrid):
         warnings.simplefilter("error")
         first = gap.apply(state)
     with pytest.warns(
-        WindowDelayWarning, match=r"FreeSpace\(L=0.05 m\).*longer time window$"
+        WindowDelayWarning, match=r"FreeSpace\(L=0.05 m\).*longer time window"
     ):
         second = gap.apply(first.state)
     assert second.report.diagnostics["delay_wrap_share"] > 0.99
 
 
-def test_transport_names_a_delay_only_where_one_was_declared():
-    # `transport` states the medium's own delay for the gap: no delay to correct.
-    grid = EnvelopeGrid.from_limits(0.1, 800e-9, (750e-9, 850e-9), 500e-15)
+def test_either_remedy_the_delay_warning_names_clears_it():
+    pulse = GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-6)
+    short, longer = (
+        EnvelopeGrid.from_limits(0.1, 800e-9, (750e-9, 850e-9), window)
+        for window in (500e-15, 2e-12)
+    )
     plane = FieldPlane.from_pulse(
-        SpatialPulse(
-            GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-6),
-            0.2e-3,
-            tilt=(0.05, 0.0),
-        ),
-        grid,
+        SpatialPulse(pulse, 0.2e-3, tilt=(0.05, 0.0)),
+        short,
         PlaneGeometry(0.0),
         space=LineGrid(8e-3, 2560),
         medium=VACUUM,
     )
-    with pytest.warns(WindowDelayWarning, match="longer time window$"):
-        transport(plane, [FreeSpace(0.1, VACUUM)])
+    both = "longer time window, or, if all the light is late together, a frame_delay"
+    with pytest.warns(WindowDelayWarning, match=both) as caught:
+        wrapped, _ = transport(plane, [FreeSpace(0.1, VACUUM)])
+    # Nothing was said of a delay, so nothing is said of the phase k L.
+    assert "plane.absolute()" not in str(caught[0].message)
+
+    delay = 0.1 / C * (1 + 0.05**2 / 2)  # the message's own estimate, 417 fs late
+    moved, _ = regrid(plane, longer)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        late, first = transport(plane, [FreeSpace(0.1, VACUUM, frame_delay=delay)])
+        _, second = transport(moved, [FreeSpace(0.1, VACUUM)])
+    for report in (first, second):  # measured 5e-12 and 1e-15
+        assert report.elements[0].diagnostics["delay_wrap_share"] < 1e-10
+    # The window follows the light: the same field, at its true arrival.
+    np.testing.assert_allclose(
+        np.abs(late.samples), np.abs(wrapped.samples), rtol=0, atol=1e-12 * np.max(np.abs(late.samples))
+    )
+    assert late.reference.delay - plane.reference.delay == pytest.approx(delay)
 
 
 @pytest.mark.parametrize("fresnel", [False, True], ids=["same grid", "fresnel"])

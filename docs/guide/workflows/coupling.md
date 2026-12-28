@@ -685,15 +685,19 @@ window. Each column's own temporal profile, as it lies in the window at the gap'
 moved and dispersed by its delay $L\,dk_z/d\omega$, at fixed transverse wave number, less the
 delay removed, and what falls outside is counted; the Fresnel output takes the delay of its
 own kernel. Above $10^{-6}$ the gap issues a
-{py:class}`~solprop.exceptions.WindowDelayWarning`, and the remedy is a longer time window.
+{py:class}`~solprop.exceptions.WindowDelayWarning`. The remedy is a longer time window or, if
+all the light is late together, a `frame_delay=` at its arrival, about
+$\beta_1L(1+\theta^2/2)$. That delay moves the window with the light, and the plane's
+`reference.delay` records it.
 The share counts the pulse's duration, its chirp and its place in the window, so each gap of
 a chain is judged on the light as it arrives there. It does not count light that had already
 wrapped before the gap, which is taken where the window shows it, nor the ringing in time of
 an angular band that `band_limit` or `beyond_window="remove"` cuts, and other elements, a
 `SpectralTransfer` among them, are not checked.
 
-A `frame_delay=` far from the pulse's own delay moves the whole pulse out and warns too. The
-spectrum stays exact, bin by bin. Where only the phase $kL$ is wanted, leave `frame_delay`
+A `frame_delay=` far from the pulse's own delay moves the whole pulse out and warns too. So
+does `transport(..., frame=...)` with the frame of another wavelength or another medium: every
+gap then removes that frame's delay, not its own medium's. The spectrum stays exact, bin by bin. Where only the phase $kL$ is wanted, leave `frame_delay`
 out, so that the arrival delay is removed, and read `plane.absolute()`, which restores it.
 
 **The thin-screen certificate.** A lens, an aperture, a mask and a tilt are local
@@ -846,10 +850,10 @@ for:
 
 | warning | what has happened | what to do |
 |---|---|---|
-| {py:class}`~solprop.exceptions.WindowDelayWarning` | A gap has delayed more than $10^{-6}$ of the energy past the end of the time window, and that light now appears at a wrong time. Energies, spectra and fluences are still right. Pulse shapes, durations and arrival times are not, nor is any later nonlinear run. | Use a longer time window. The run need not be repeated: put the plane on a longer window with `regrid` before the gap, as below. With a `frame_delay` of your own, check that it is the pulse's delay. |
+| {py:class}`~solprop.exceptions.WindowDelayWarning` | A gap has delayed more than $10^{-6}$ of the energy past the end of the time window, and that light now appears at a wrong time. Energies, spectra and fluences are still right. Pulse shapes, durations and arrival times are not, nor is any later nonlinear run. | Use a longer time window: put the plane on one with `regrid` before the gap, as below, without repeating the run. If all the light is late together, a `frame_delay` at its arrival also does it. If you gave a `frame_delay` or a `frame=`, check that its delay is the light's. |
 | {py:class}`~solprop.exceptions.SlitWidthWarning` | A hard slit keeps whole grid points, and the width it keeps is more than 5 % off the width asked for. The energy it passes is that of the `realised_width` in its report. | Use a finer grid, a width of a whole number of spacings, or a soft edge at least one spacing wide. |
 
-A beam at 0.05 rad needs the longer window over 0.1 m:
+A beam at 0.05 rad over 0.1 m, with each remedy:
 
 ```python
 from solprop.coupling import FieldPlane, FreeSpace, PlaneGeometry, regrid, transport
@@ -870,9 +874,15 @@ _, wrapped = transport(plane, [gap])  # warns
 longer = EnvelopeGrid.from_limits(0.1, 800e-9, (750e-9, 850e-9), 2e-12)
 moved, _ = regrid(plane, longer)
 _, clear = transport(moved, [gap])  # does not
-for ledger in (wrapped, clear):
+arrival = 0.1 / 299792458 * (1 + 0.05**2 / 2)  # s; beta_1 is 1/c here
+_, followed = transport(plane, [FreeSpace(0.1, air, frame_delay=arrival)])  # nor does this
+for ledger in (wrapped, clear, followed):
     print(f"{ledger.elements[0].diagnostics['delay_wrap_share']:.1e}")
 ```
+
+It prints 1.0e+00, 1.3e-15 and 5.4e-12. One `frame_delay` serves one direction. Light that
+leaves at several angles, as crossed beams do, needs the longer window, unless each beam is
+[taken out and carried alone](../free-space/crystals.md#one-colour-or-one-beam).
 
 If the pulse's wings reach the absorbing edges of the short window, `regrid` asks for
 `truncate=True`, which takes the field to be zero beyond that window.
