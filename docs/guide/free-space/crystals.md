@@ -518,12 +518,12 @@ unit:
 | `given` | the energy in front of the face, as requested |
 | `reflected` | the energy the face reflects; zero to rounding for a reflectionless face |
 | `launched` | the energy in the crystal per branch (slow, fast) and frequency bin; summed, it is `given` less `reflected` |
-| `component_reading` | the same field in front of the face as the free-space routes' [energy measure](flux.md) reads it. They weigh $E_x$ and $E_y$ alone, so p light reads low by $\cos^2\theta_a$: 1 % at 0.1 rad |
+| `component_energy` | the same field in front of the face as the free-space routes' [energy measure](flux.md) reads it. They weigh $E_x$ and $E_y$ alone, so p light reads low by $\cos^2\theta_a$: 1 % at 0.1 rad |
 | `directions` | the unit wave normal of the beam's axis inside, per carrier and branch; NaN at a carrier the run does not hold |
 | `removed_share` | the share of the beam cut before it was scaled to `given` |
 
 A member launched inside the crystal has the same account: its `given` is the energy inside,
-`reflected` is 0, and `component_reading` and `directions` are `None`.
+`reflected` is 0, and `component_energy` and `directions` are `None`.
 
 The resolution in frequency tells which branch each colour of a broadband or two-colour
 pulse enters. A crystal turned to the wrong azimuth shows here, as a pump on the wrong
@@ -707,7 +707,8 @@ spreads less.
 - It keeps its arrival time and its place: `exit_plane.reference.delay` is the delay that the
   run's moving frame removed, and `exit_plane.geometry.origin` lies at the length run, on the
   $z$ axis. Walk-off is in the field, not in the origin.
-- It always has two components, so a run that takes it over on the same grid needs two.
+- It always has two components, so a run that takes it over on the same grid needs two:
+  give that run's own beam `jones=(1, 0)`.
 - A plane wave has no field plane, and is refused: run it on a line.
 
 **The account**, an {py:class}`~solprop.processing.crystal_exit.ExitReport`. Its four
@@ -825,7 +826,8 @@ an angle $\theta$ is
 
 Look at these three, not at the bound. The energy is not affected, provided that the screen
 holds the beam and resolves its angle, with nodes closer than $\lambda L/2X$;
-`ledger.approximation_error` shows it if not. At 100 mm, nodes 11 µm apart read the energy
+`ledger.removed` shows the light beside the screen, with a warning above 1 %, and
+`ledger.approximation_error` a screen that is too coarse. At 100 mm, nodes 11 µm apart read the energy
 0.4 % too high, and nodes 2.8 µm apart read it right to 0.01 %. A coarse screen still gives the
 right profile, but not the light's direction, so don't carry the field on from it. The screen
 above, 3 µm apart, resolves the pump's angle and not the harmonic's.

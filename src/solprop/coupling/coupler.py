@@ -682,6 +682,11 @@ def _same_basis(
                 f"the plane's shape {plane.samples.shape} is not the port's "
                 f"{port.shape}"
             )
+            if plane.samples.shape[1] == 2 and port.shape[1] == 1:
+                msg += (
+                    ": the plane has two polarisation components and the run one "
+                    "component. Give the run two, with jones=(1, 0) in its own beam"
+                )
             raise CouplingError(msg)
         check_same_medium(plane.metric, port.metric)
         samples = np.array(plane.samples)

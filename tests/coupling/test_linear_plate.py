@@ -1150,7 +1150,7 @@ KEYS = {
     *("floor_energy", "evanescent_energy", "back_facing_share", "grazing_share"),
     *("masked_share", "wrap_share_space", "delay_wrap_share"),
     *("shift_wrap_share_x", "shift_wrap_share_y", "edge_share", "solved_samples"),
-    *("per_component_in", "per_component_out"),
+    *("component_energy_in", "component_energy_out"),
 }
 RADIAL_KEYS = {
     *("radial_error_estimate", "radial_azimuths"),
@@ -1409,7 +1409,7 @@ def test_a_crystal_drops_dust_outside_its_range_and_refuses_light():
     with pytest.raises(CrystalError, match="outside its model's range") as refused:
         run(strong, plate)
     text = str(refused.value)
-    assert text.startswith(f"{report.element}: ")
+    assert text.startswith(f"transport[0]: {report.element}: ")
     _, eased = run(strong, dataclasses.replace(plate, content_floor=_offered(text)))
     known = eased.diagnostics
     assert eased.removed == known["out_of_range_energy"] + known["floor_energy"]

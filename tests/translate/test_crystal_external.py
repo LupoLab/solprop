@@ -1603,7 +1603,7 @@ def test_external_launch_energy_applies_before_the_face(model, polarisation):
     # beam's angular spread (a waist of 30 um: about 1e-2 rad).
     p_share = {"s": 0.0, "p": 1.0}.get(cast("str", polarisation), 0.36)
     expected = ENERGY * (1 - p_share * math.sin(0.1) ** 2)
-    assert account.component_reading == pytest.approx(expected, rel=2e-4)
+    assert account.component_energy == pytest.approx(expected, rel=2e-4)
 
 
 def _incident_columns(space, grid, waist, angle, jones) -> np.ndarray:
@@ -2355,7 +2355,7 @@ def test_an_external_launch_on_an_envelope_grid_matches_the_field_grid():
     totals = [np.sum(account.launched, axis=1) for account in (field, other)]
     np.testing.assert_allclose(totals[1], totals[0], rtol=1e-12)
     assert other.reflected == pytest.approx(field.reflected, rel=1e-12)
-    assert other.component_reading == pytest.approx(field.component_reading, rel=1e-12)
+    assert other.component_energy == pytest.approx(field.component_energy, rel=1e-12)
 
 
 # The transparent model says what it drops at the end of the band.

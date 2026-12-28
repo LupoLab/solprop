@@ -227,7 +227,7 @@ def test_a_beam_from_outside_launches_the_same_on_both_grid_kinds():
         (account,) = simulation.crystal.launch_state.members
         slow, fast = np.sum(account.launched, axis=1)
         accounts.append(
-            (account.given, account.reflected, account.component_reading, slow, fast)
+            (account.given, account.reflected, account.component_energy, slow, fast)
         )
     field, envelope = accounts
     assert min(field) > 0.0

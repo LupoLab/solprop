@@ -645,9 +645,9 @@ sequence directly: it is one frequency-only block, its factors commute among
 themselves, and it is never moved past focusing, clipping, propagation or a Jones map.
 Every element reports its input and output energies in joules (the exact axial Poynting
 flux, [medium flux](../free-space/flux.md#a-field-planes-energy-includes-the-axial-field)), the per-frequency spectra of both,
-the declared loss, any intentional removal and the signed approximation error that
-closes its ledger. Its diagnostics give the same two energies without the axial field
-component, `per_component_in` and `per_component_out`, the reading of
+the declared loss, the light it removes or that misses its output plane, and the signed
+approximation error that closes its ledger. Its diagnostics give the same two energies without the axial field
+component, `component_energy_in` and `component_energy_out`, the reading of
 `plane.component_energy()`. The report of the sequence chains them: each element's input
 energy is the previous one's output, losses add in joules, and broadband efficiencies are
 never multiplied. A source plane's path certificate is carried as its own item,
@@ -700,7 +700,12 @@ between them automatically:
   read `fresnel_phase_bound`, in rad. The result is paraxial in angle and in delay. Light at
   an angle θ lands at $L\sin\theta$ instead of $L\tan\theta$, and arrives
   $3L\theta^4/8c$ early. At 0.1 rad over 20 mm that is 10 µm and 2.5 fs, and at 0.05 rad
-  1.3 µm and 0.16 fs.
+  1.3 µm and 0.16 fs. The output can miss the beam. The light that falls outside its edges is
+  counted in `removed`, with its share of the energy that arrives as `output_missed_share`.
+  The share comes from the source field and the kernel, not from the output's nodes, so a
+  coarse screen's own error stays in the approximation error. Above 1 % an
+  {py:class}`~solprop.exceptions.OutputWindowWarning` says where the light is centred and
+  how wide it is, so that the output can be widened to hold it.
 
 Both build their kernels in blocks; no transverse-by-transverse-by-frequency array is
 formed.
@@ -753,7 +758,9 @@ $1.9\times10^{-4}$ for s light and $3.9\times10^{-3}$ for p. In an absorbing med
 weights are those of its complex $k_z$. The certificate,
 `report.elements[i].certificate`, applies to that one field. A screen whose phase changes
 by π or more between neighbouring nodes where the field is, or one with gain, is
-refused. An aperture's `weighting` has the meaning it has for the in-run aperture
+refused. The change is judged along x and along y by the spacing of each, so a cylindrical
+lens needs fine nodes only along the axis it focuses, and the refusal names the axis.
+An aperture's `weighting` has the meaning it has for the in-run aperture
 statistics: `"amplitude"` (the default) applies $W$ to the field, so the power goes as
 $W^2$; `"quadrature"` takes $W$ as a power weight and applies $\sqrt W$. The
 intensity-defined aperture of SEP 31 is the `"quadrature"` case; a hard aperture is the
@@ -766,9 +773,10 @@ node and passes what a 10 µm slit would. The report gives `realised_width`, and
 {py:class}`~solprop.exceptions.SlitWidthWarning` says where it is more than 5 % off the
 width asked for. The slit is half-open, $X-D_x/2\le x<X+D_x/2$, so a width of a whole
 number of spacings keeps that number of nodes wherever its centre $X$ is. Refine the grid,
-or use a soft edge at least about one grid spacing wide. A soft edge narrower than that is
-not resolved and passes the wrong share of the light, without a warning. A slit that keeps
-no node is refused.
+or use a soft edge about one grid spacing wide on a slit at least two spacings wide. A soft
+slit that is narrower, or has a much sharper edge, is not resolved; the same warning says so
+where its nodes pass more than 5 % more or less light than its profile. A slit that keeps no
+node is refused.
 
 **Mirrors and Jones frames.** A mirror takes its incoming and outgoing propagation
 directions and an s axis perpendicular to both (at normal incidence the s axis
@@ -860,7 +868,8 @@ warning says so and names how to remove it.
 The two oblique models need a Cartesian or line plane: a radial one cannot hold the
 difference between s and p, and keeps the default. On a Cartesian plane a one-component beam
 gains its second component, because a wave off the grid's axes holds s and p at once; a run
-that continues the plane must then have two components too. Their reports give
+that continues the plane must then have two components too, with `jones=(1, 0)` in its own
+beam. Their reports give
 
 - `totally_reflected`, the energy in waves beyond the critical angle, part of the loss;
 - `grazing_share`, the share of the transmitted energy within 5.7° of grazing
@@ -972,7 +981,8 @@ for:
 | {py:class}`~solprop.exceptions.RadialPlateWarning` | A plate on a radial plane does not keep the field axisymmetric, and the radial plane has dropped the rest: the rms error of the field is above the plate's `warning_level`, $10^{-3}$. | Use a Cartesian plane, or raise `warning_level` if the error in the message will do. |
 | {py:class}`~solprop.exceptions.OffAxisWarning` | A lens, an aperture or a mask on the path axis has met a beam that lies [off it](#elements-act-about-the-path-axis), and has steered or clipped it. The result is right for that arrangement. | `Recentre()` before the element, `centre=` on the beam, or `warn_offset=False` if it is meant. |
 | {py:class}`~solprop.exceptions.OutputSpacingWarning` | An angular `output=` grid is too coarse for the angle of more than $10^{-4}$ of the light, the `output_folded_share`. The field at its nodes is right, but it is read at another angle there and by every later element. A Fresnel output reports the share and does not warn, since a coarse, distant screen is ordinary use: read its profile, and don't carry the field on from it. | Use an output at least as fine as the spacing in the message. |
-| {py:class}`~solprop.exceptions.SlitWidthWarning` | A hard slit keeps whole grid points, and the width it keeps is more than 5 % off the width asked for. The energy it passes is that of the `realised_width` in its report. | Use a finer grid, a width of a whole number of spacings, or a soft edge at least one spacing wide. |
+| {py:class}`~solprop.exceptions.OutputWindowWarning` | More than 1 % of the energy that arrives falls outside a Fresnel `output=` grid, the `output_missed_share`. The field on the grid is right, and the rest is counted as `removed`. A screen smaller than the beam on purpose warns too. | Widen the output until it holds the light, whose centre and rms radius the message gives, or turn the beam onto it with the tilt of an `Alignment`. |
+| {py:class}`~solprop.exceptions.SlitWidthWarning` | A hard slit keeps whole grid points, and the width it keeps is more than 5 % off the width asked for. The energy it passes is that of the `realised_width` in its report. Or a soft slit is too narrow or too sharp for the grid, and passes more than 5 % more or less light than its profile. | Use a finer grid, a width of a whole number of spacings, or a soft edge about one spacing wide on a slit of at least two. |
 
 A beam at 0.05 rad over 0.1 m, with each remedy:
 

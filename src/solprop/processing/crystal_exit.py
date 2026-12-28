@@ -31,7 +31,7 @@ of the waves outside (SEP 62 section 4.2): J on a Cartesian grid, J/m on a line.
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import cast
+from typing import Literal, cast
 
 import numpy as np
 from jaxtyping import Complex, Float
@@ -66,7 +66,7 @@ from solprop.translate.crystal_face import (
 
 __all__ = ["ExitReport", "crystal_exit"]
 
-_UNITS: Mapping[object, str] = {"area": "J", "per_unit_width": "J/m"}
+_UNITS: Mapping[object, Literal["J", "J/m"]] = {"area": "J", "per_unit_width": "J/m"}
 """The unit of an energy by the record's transverse measure."""
 
 
@@ -106,8 +106,8 @@ class ExitReport(Displayed):
         Twice the root-mean-square width of the transmitted power in time, summed over
         the plane, s; 0 if nothing leaves. The run follows a single pass, and a pulse
         much shorter than `round_trip` does not overlap its own echo.
-    unit : str
-        The unit of every energy here: "J" on a Cartesian grid, "J/m" on a line.
+    energy_unit : {'J', 'J/m'}
+        The unit of every energy here: J on a Cartesian grid, J/m on a line.
     """
 
     model: FaceModel
@@ -119,12 +119,12 @@ class ExitReport(Displayed):
     grazing_share: float
     round_trip: tuple[float, float]
     duration: float
-    unit: str
+    energy_unit: Literal["J", "J/m"]
 
     def _sums(self) -> list[tuple[str, str]]:
         """Return each energy's name and its sum over the bins, with its unit."""
         return [
-            (name.replace("_", " "), _text(getattr(self, name), self.unit))
+            (name.replace("_", " "), _text(getattr(self, name), self.energy_unit))
             for name in ("inside", "transmitted", "reflected", "totally_reflected")
         ]
 
@@ -148,7 +148,7 @@ class ExitReport(Displayed):
         rows: list[tuple[str, object]] = [
             ("model", self.model),
             *self._sums(),
-            ("component energy", engineering(self.component_energy, self.unit)),
+            ("component energy", engineering(self.component_energy, self.energy_unit)),
             ("grazing share", f"{self.grazing_share:.3e} of the transmitted energy"),
             (
                 "round trip",
@@ -304,7 +304,7 @@ def crystal_exit(
         grazing_share=fluxes.grazing_share,
         round_trip=_round_trip(tables, fluxes.inside, length, grid),
         duration=_duration(amplitudes, grid, space),
-        unit=unit,
+        energy_unit=unit,
     )
     return result, report
 

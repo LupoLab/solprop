@@ -462,7 +462,7 @@ the launch's order ([the account](../free-space/crystals.md#launching-from-outsi
 | `given` | `(n_members,)` | its energy as given: in front of the face for one that crossed it, in the crystal for the others |
 | `reflected` | `(n_members,)` | the energy the face reflected |
 | `launched` | `(n_members, 2, n_omega)` | its energy in the crystal per branch (slow, fast) and bin, the member alone |
-| `component_reading` | `(n_members,)` | the energy in front of the face as $E_x$ and $E_y$ alone give it; NaN for a member that did not cross |
+| `component_energy` | `(n_members,)` | the energy in front of the face as $E_x$ and $E_y$ alone give it; NaN for a member that did not cross |
 | `removed_share` | `(n_members,)` | the share of the member that the run does not hold |
 
 The energies are in the run's own unit, which `/crystal/kind` settles (J/m² on the plane

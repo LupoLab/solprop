@@ -48,9 +48,9 @@ from solprop.coupling import (
 )
 from solprop.coupling.elements import ElementResult, SpatialState
 from solprop.coupling.off_axis import OFFSET_THRESHOLD, OffAxisLedger
-from solprop.exceptions import CouplingError, OffAxisWarning
+from solprop.exceptions import CouplingError, OffAxisWarning, SlitWidthWarning
 from solprop.fourier import spectrum_to_internal
-from solprop.grid import FreeGrid
+from solprop.grid import FreeGrid, LineGrid
 from solprop.optics import TaylorPhase
 
 K0 = 2 * math.pi / WAVELENGTH
@@ -147,6 +147,34 @@ def test_an_aperture_agrees_to_its_edge_sampling(name):
     # The two storages sample the edge at different points, and a soft edge is resolved
     # to this: 3e-7 to 6e-7 measured.
     assert _behind(SPACE, (SHIFT, 0.0), APERTURES[name]) < 1e-6
+
+
+def test_a_soft_slit_is_judged_where_it_lies_in_the_window():
+    # 50.5 um with a sharp edge, on nodes 8.3 um apart: centred on a node it keeps 7 of
+    # them, 15 % too much light, and off one 6, within 1 %. The held shift counts as a
+    # stated centre does.
+    space = LineGrid(400e-6, 96)
+
+    def warned(held: float, centre: tuple[float, float] | None) -> bool:
+        plane = beam_plane(space, held=(held, 0.0))
+        slit = Aperture(
+            0.0,
+            shape="slit",
+            extent=50.5e-6,
+            edge=0.1e-6,
+            kind="tanh",
+            centre=centre,
+            **QUIET,
+        )
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            transport(plane, [slit])
+        return any(one.category is SlitWidthWarning for one in caught)
+
+    step = 800e-6 / 96
+    at = [warned(0.0, (share * step, 0.0)) for share in (0.0, 0.25, 0.5)]
+    assert at == [True, False, False]
+    assert at == [warned(-share * step, None) for share in (0.0, 0.25, 0.5)]
 
 
 def test_a_lens_steers_a_beam_by_its_distance():

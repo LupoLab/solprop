@@ -29,6 +29,7 @@ from typing import Literal
 import numpy as np
 from jaxtyping import Complex, Float
 
+from solprop._display import Displayed, engineering, line
 from solprop.coupling.plane import (
     FieldPlane,
     NodalField,
@@ -37,7 +38,7 @@ from solprop.coupling.plane import (
     lattice_identity,
 )
 from solprop.exceptions import CouplingError
-from solprop.grid import TimeGrid
+from solprop.grid import LineGrid, TimeGrid
 from solprop.spatial import SpatialFlux
 
 __all__ = ["DEFAULT_TOLERANCE", "RegridReport", "regrid"]
@@ -55,7 +56,7 @@ _CHUNK_ELEMENTS = 2**22
 
 
 @dataclass(frozen=True)
-class RegridReport:
+class RegridReport(Displayed):
     """What a temporal conversion did, and what it removed.
 
     The shares are of the source's **record norm**: the time-integrated squared
@@ -93,6 +94,9 @@ class RegridReport:
     energy_out : float or None
         Physical energy of the result, J, or J/m for a line plane; None when its
         metric is unknown.
+    energy_unit : {'J', 'J/m'}
+        The unit of both: J/m for a plane on a :class:`solprop.grid.LineGrid`, and J,
+        the default, otherwise.
     """
 
     method: Literal["copy", "direct"]
@@ -107,6 +111,47 @@ class RegridReport:
     truncated: bool
     energy_in: float | None
     energy_out: float | None
+    energy_unit: Literal["J", "J/m"] = "J"
+
+    def _energies(self) -> list[str]:
+        """Return both energies with their unit, ``unknown`` where there is none."""
+        return [
+            "unknown" if energy is None else engineering(energy, self.energy_unit)
+            for energy in (self.energy_in, self.energy_out)
+        ]
+
+    def __repr__(self) -> str:
+        """Return a one-line description.
+
+        Returns
+        -------
+        str
+            For example ``RegridReport(direct, 1 uJ in, 1 uJ out)``.
+        """
+        before, after = self._energies()
+        return line(
+            "RegridReport",
+            [("", self.method), ("", f"{before} in"), ("", f"{after} out")],
+        )
+
+    def _describe(self) -> tuple[str, list[tuple[str, object]]]:
+        """Return the title and rows of the printed block.
+
+        - Returns: the title and ``(key, value)`` rows.
+        """
+        before, after = self._energies()
+        rows: list[tuple[str, object]] = [
+            ("method", self.method),
+            ("energy in", before),
+            ("energy out", after),
+            ("time shift", engineering(self.shift, "s")),
+            ("phase shift", f"{self.phase_shift:.4g} rad"),
+            ("window loss", f"{self.window_loss:.3e} of the record"),
+            ("band loss", f"{self.band_loss:.3e} of the record"),
+            ("edge share", f"{self.edge_share:.3e} of the record"),
+            ("truncated", self.truncated),
+        ]
+        return "RegridReport: a plane moved to another time grid", rows
 
 
 def _q(grid: TimeGrid) -> Float[np.ndarray, " n_omega"]:
@@ -366,6 +411,7 @@ def regrid(
         truncate,
         energy_in,
         energy_out,
+        "J/m" if isinstance(plane.basis.space, LineGrid) else "J",
     )
     return moved, report
 

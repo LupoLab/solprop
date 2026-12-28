@@ -43,7 +43,7 @@ from solprop.coupling.elements import (
     _measure,
     _node_content,
     _report,
-    _spacing,
+    _spacings,
     _to_field,
     _translated,
 )
@@ -162,7 +162,7 @@ class Recentre:
         moved = state.with_spectrum(spectrum, held=(0.0, 0.0))
         across = 0.0 if isinstance(space, LineGrid) else held[1]
         total = 0.0 - held[0] - x, 0.0 - across - y
-        floor = _PLACED * _spacing(space)
+        floor = _PLACED * max(_spacings(space).values())
         shown = [one if abs(one) > floor else 0.0 for one in total]
         name = f"moved by ({shown[0]:.6g}, {shown[1]:.6g}) m" if any(shown) else "none"
         flux = _flux(state)

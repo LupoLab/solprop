@@ -170,11 +170,11 @@ class LiveObserver(NullReporter):
         if plane.basis == "spatial":  # pyright: ignore[reportAttributeAccessIssue]
             if self.space is None:
                 return  # a continued run: its file is read when it ends
+            plane.field_plane()  # pyright: ignore[reportAttributeAccessIssue] - refuses a plane with no beam
             reading = beam_reading(
                 *self.space,
                 z,
                 plane.stored(),  # pyright: ignore[reportAttributeAccessIssue]
-                np.asarray(plane.field_plane().spectral_energy()),  # pyright: ignore[reportAttributeAccessIssue]
                 bandpass=bandpass,
             )
             spectra = reading["spectra"]

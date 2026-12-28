@@ -2962,7 +2962,7 @@ run of this code; what is inferred is said to be.*
     such member is recorded and changes nothing else.
   - *Q16, for the entrance: per bin and per branch.* Each member's `launched` has the shape
     `(2, n_omega)`, 16 bytes per bin; the printed report gives the branch totals and the file
-    the arrays. `given`, `reflected`, `component_reading` and `removed_share` are totals.
+    the arrays. `given`, `reflected`, `component_energy` and `removed_share` are totals.
     Q16 stays open for a launch from a plane (Phase 4).
   - *A sampled array is cut at the mask and at the product box, and judged over every bin.*
     It is never rescaled, so light outside the active band would otherwise vanish without a
@@ -3162,8 +3162,8 @@ run of this code; what is inferred is said to be.*
   - A plane's energy: `src/solprop/coupling/flux.py` (new), the exact axial flux of a column,
     its s and p parts and the equal-flux amplitudes. `FieldPlane.energy()`, every energy of
     `transport` and `couple`, and the request met by `FieldPlane.from_pulse` are in this
-    measure. `FieldPlane.component_energy()` and the diagnostics `per_component_in` and
-    `per_component_out` give the reading without the axial field.
+    measure. `FieldPlane.component_energy()` and the diagnostics `component_energy_in` and
+    `component_energy_out` give the reading without the axial field.
   - Thin screens and uniform maps in the same measure: `ScreenCertificate`,
     `PolarisationTransform` and `Mirror` (`src/solprop/coupling/elements.py`).
   - Line planes in `transport`: every element of §5.5 that makes sense on a line,
@@ -3176,7 +3176,8 @@ run of this code; what is inferred is said to be.*
     `src/solprop/coupling/interface.py` (new).
   - Light that leaves the time window: `src/solprop/coupling/moves.py` (new) and
     `WindowDelayWarning`. Also new:
-    `SlitWidthWarning`, `OutputSpacingWarning` and `ObliqueInterfaceWarning`.
+    `SlitWidthWarning`, `OutputSpacingWarning`, `OutputWindowWarning` and
+    `ObliqueInterfaceWarning`.
   - Tests: `tests/coupling/test_flux.py`, `test_line_transport.py`, `test_moves.py` and
     `test_interface.py`, and `tests/processing/test_crystal_exit.py` (new);
     `tests/coupling/test_elements.py`, `test_transport.py` and `test_couple.py`, and
@@ -3228,7 +3229,8 @@ run of this code; what is inferred is said to be.*
     the crystal was launched from, which needs Phase 4.
   - *A hard slit keeps the nodes with $X-D_x/2\le x<X+D_x/2$* (§5.5). With a closed rule rounding
     set their number: a 60 µm slit passed 50 to 70 µm. The report gives the width realised, and
-    a warning is issued beyond 5 %. A slit wider than the window clips nothing and does not warn.
+    a warning is issued beyond 5 %; a soft slit that the grid does not resolve warns where the
+    light it passes is as far off. A slit wider than the window clips nothing and does not warn.
   - *The two-dimensional Fresnel output is divided by its own sum over $y$ in V19* (§7). The
     Cartesian window's edge in $y$ changes it by up to 31 %, which is not an error of the line.
   - *V12's gap is behind a filter* (§7). The two inputs leave at 17 mrad and put $1.7\times10^{-4}$ of the
@@ -3254,15 +3256,22 @@ run of this code; what is inferred is said to be.*
     `OutputSpacingWarning` above $10^{-4}$ for the angular one. On a grid too coarse for its angle
     light was read at another angle without a word: a beam at −0.1 rad, put on a line with nodes
     6 µm apart, read +0.033 rad.
-  - `CouplingReport.energy_unit`, and a message of `couple` that names both origins, their
-    sideways offset and the remedy when a plane does not lie where the port is.
+  - `output_missed_share` in the report of a `FreeSpace` with a Fresnel output, that light
+    counted as `removed`, and `OutputWindowWarning` above 1 %. A screen that missed the beam
+    returned an almost empty plane and showed the loss as a negative approximation error. The
+    share is the integral of the Fresnel field over the output's window, in closed form in the
+    source samples, so the output's own sampling error stays apart from it. It agrees with a
+    Gaussian beam's closed form to $10^{-4}$ in the tests, the spread of the band.
+  - `energy_unit`, J or J/m, in the reports of `couple`, `transport`, `regrid` and the exit,
+    and a message of `couple` that names both origins, their sideways offset and the remedy
+    when a plane does not lie where the port is.
   - `ScreenCertificate.cone_cosine` is removed, since the certificate of §4.2 has no cone.
 - **Decisions:** ADR-083 records the measure of a plane's energy.
   - *Q5 is settled: a keyword.* `PlanarInterface(model=)` takes `"normal"`, `"fresnel"` or
     `"reflectionless"`. The default stays `"normal"`, so existing results do not change. It
     warns where its estimated error exceeds 1 % of the energy.
   - *Q19 is settled: `ThinLens(axis="x")`* focuses along $x$ alone, on a line or a Cartesian
-    plane. A line plane needs the keyword.
+    plane. On a line the default, `axis=None`, is the same lens.
   - *Grazing light under `"fresnel"` is reported and not refused.* §4.3 refuses it for the
     reflectionless model alone.
 - **Verification:** on macOS arm64, double precision. Tests are in
@@ -3334,12 +3343,14 @@ run of this code; what is inferred is said to be.*
     it. It should refuse it, as the crystal's faces do.
   - A gap warns when the light leaves the time window. Other elements that delay light,
     `SpectralTransfer` among them, do not, and light that had wrapped before is not seen.
-  - A slit with a soft edge narrower than the grid spacing passes the wrong share without a
-    warning.
   - A `FreeSpace` over a long negative distance fails with a message on a non-finite spectrum
     when empty columns lie beyond cutoff: at −100 µm for a 5 µm beam. The code before this SEP
     does the same, and it is not mended here.
   - The interface on $256^2$ columns and 71 frequencies takes 1.6 to 1.7 s with six threads.
+  - The exact energy costs time in every element. On $256^2$ columns and 216 frequencies, with
+    four threads, a gap takes 3.8 s where it took 2.7 s, the default interface 2.3 s where it
+    took 1.2 s, and `plane.energy()` 0.19 s where it took 0.06 s. These are the shortest of five
+    runs each, before (a47882c36) and after, on a laptop with other work on it.
     The exit's memory is 1.05 times the state's on $256^2$ columns and 193 frequencies.
 - **Open questions:** Q5 and Q19 are closed, as above. No new question is raised.
 - **Cost:** net lines added from a47882c36 to f625b6597, counted as `poe size` counts them:
