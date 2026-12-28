@@ -49,6 +49,7 @@ __all__ = [
     "OpticsGeometryError",
     "OutputError",
     "OutputRequestError",
+    "OutputSpacingWarning",
     "ParameterPath",
     "PlaneNormalRequiredError",
     "PolarisationError",
