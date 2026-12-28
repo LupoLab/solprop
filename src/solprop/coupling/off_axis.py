@@ -325,6 +325,11 @@ class OffAxisLedger:
             f"but {source}; {_consequence(element, axes * beam.offset)}. "
             f"{_remedies(element, axes * beam.offset, by_plate=by_plate)}"
         )
+        if not np.allclose(self._image, np.eye(2), rtol=0.0, atol=1e-9):
+            msg += (
+                " The figures are along the plane's own x and y, which a mirror has "
+                "turned."
+            )
         warnings.warn(OffAxisWarning(msg), skip_file_prefixes=PACKAGE_FILES)
 
     def after(self, element: Element, report: ElementReport, position: int) -> None:
@@ -384,14 +389,14 @@ class OffAxisLedger:
         # A deliberate move may hide what a steering element did, or undo what the
         # plane brought, so each sum is taken with it and without.
         if max(math.hypot(*since), math.hypot(*(since - deliberate))) <= part:
-            origin = (
-                "from the plane's field (for example walk-off in a preceding crystal "
-                "run)"
-            )
+            origin = f"from {self._brought(arrived, axes, part)}"
+            if not any(self._start.held):
+                # A plane that holds a shift is no crystal run's.
+                origin += " (for example walk-off in a preceding crystal run)"
         elif min(math.hypot(*arrived), math.hypot(*(arrived + deliberate))) > part:
             origin = (
-                f"of which the plane's field brought {_in_microns(arrived)} and the "
-                "elements before this one the rest"
+                f"of which {self._brought(arrived, axes, part)} brought "
+                f"{_in_microns(arrived)} and the elements before this one the rest"
             )
         else:
             origin = "where the elements before it have sent it"
@@ -399,6 +404,25 @@ class OffAxisLedger:
             f"the beam's centroid is {_in_microns(offset)} off it "
             f"{_in_radii(offset, beam, axes)}, {origin}"
         )
+
+    def _brought(
+        self,
+        arrived: Float[np.ndarray, " 2"],
+        axes: Float[np.ndarray, " 2"],
+        part: float,
+    ) -> str:
+        """Say what in the plane the call began with put its beam off the axis.
+
+        - ``arrived``: that beam's offset, m, imaged by the mirrors since.
+        - ``part``: a distance, m, that does not count.
+        """
+        assert self._start is not None
+        held = axes * (self._image @ np.array(self._start.held))
+        if math.hypot(*held) <= part:
+            return "the plane's field"
+        if math.hypot(*(arrived - held)) <= part:
+            return "the shift that the plane holds (geometry.held)"
+        return "the plane's field and the shift that it holds (geometry.held)"
 
 
 def _refuses(
