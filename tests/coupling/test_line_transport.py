@@ -255,6 +255,44 @@ def test_the_cylindrical_lens_is_an_x_phase_screen(beam: BeamFactory):
     assert along_y.report.element == "ThinLens(f=3 m, axis=y)"
 
 
+def test_a_phase_screen_is_judged_along_each_axis_by_its_own_spacing(
+    beam: BeamFactory, grid: EnvelopeGrid
+):
+    # 12 um in x and 188 um in y, which only a gradient along y has to respect.
+    line = LineGrid(HALF_X, 256)
+    coarse = FreeGrid(HALF_X, 256, HALF_X, 16)
+    states = beam(line, WAIST), beam(coarse, WAIST)
+    tilt = Alignment(tilt=(0.02, 0.0), model_error=BUDGET)
+    for screen in (ThinLens(0.1, BUDGET, axis="x"), tilt):
+        steps = [
+            screen.apply(state).report.diagnostics["phase_step"] for state in states
+        ]
+        # The Cartesian beam's occupied nodes reach as far in x, on its row y = 0.
+        assert steps[1] == pytest.approx(steps[0], rel=1e-12)
+        assert 0.5 < steps[0] < math.pi
+    # The largest slope of the occupied field is k x / f, over one spacing in x.
+    reach = WAIST * math.sqrt(math.log(1e12) / 2)
+    largest = np.max(grid.omega[grid.active_mask]) / C * reach / 0.1 * HALF_X / 128
+    lens = ThinLens(0.1, BUDGET, axis="x").apply(states[1])
+    # The outermost node falls short of the reach by up to a spacing, 1 %.
+    assert lens.report.diagnostics["phase_step"] == pytest.approx(largest, rel=0.02)
+    refused = (
+        (ThinLens(0.02, BUDGET, axis="x"), "x"),
+        (ThinLens(0.1, BUDGET, axis="y"), "y"),
+        (ThinLens(0.1, BUDGET), "y"),
+        (Alignment(tilt=(0.0, 0.02), model_error=BUDGET), "y"),
+        (Alignment(tilt=(0.05, 0.0), model_error=BUDGET), "x"),
+    )
+    for screen, axis in refused:
+        with pytest.raises(
+            CouplingError,
+            match=f"nodes along {axis} where.*refine the transverse grid along {axis}",
+        ):
+            screen.apply(states[1])
+    with pytest.raises(CouplingError, match="nodes along the radius where"):
+        ThinLens(5e-3, BUDGET).apply(beam(RadialGrid(HALF_X, 128), WAIST))
+
+
 def test_a_cylindrical_lens_focuses_a_line_to_its_one_dimensional_waist(
     beam: BeamFactory, centre: int
 ):

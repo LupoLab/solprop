@@ -878,12 +878,12 @@ def _occupied(content: Float[np.ndarray, " n_modes"]) -> Bool[np.ndarray, " n_mo
     return content > _OCCUPIED * peak if peak > 0 else np.zeros(content.shape, bool)
 
 
-def _phase_step(
+def _phase_steps(
     space: RadialGrid | FreeGrid,
     transmission: Complex[np.ndarray, "n_modes n_band"],
     occupied: Bool[np.ndarray, " n_modes"],
-) -> float:
-    """Return a screen's largest phase change between occupied neighbouring nodes.
+) -> list[float]:
+    """Return a screen's largest phase change between occupied neighbours, per axis.
 
     A step of pi or more samples the screen's phase below its Nyquist rate: the
     spatial frequencies it generates alias onto the grid.
@@ -891,7 +891,7 @@ def _phase_step(
     - ``transmission``: Optics-convention transmission at the nodes, shape ``(n_modes,
       n_band)``.
     - Returns: the largest step in rad over neighbours that are both occupied and both
-      transmitting; zero if there are none.
+      transmitting, along each axis of :func:`_spacings`; zero if there are none.
     """
     pairs: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
     if isinstance(space, RadialGrid):
@@ -903,13 +903,12 @@ def _phase_step(
         mask = occupied.reshape(space.n_y, space.n_x)
         pairs.append((values[:, 1:], values[:, :-1], mask[:, 1:] & mask[:, :-1]))
         pairs.append((values[1:], values[:-1], mask[1:] & mask[:-1]))
-    step = 0.0
-    for later, earlier, both in pairs:
+    steps = []
+    for later, earlier, both in pairs[: len(_spacings(space))]:
         ratio = later * np.conj(earlier)
         valid = both[..., None] & (np.abs(ratio) > 0)
-        if np.any(valid):
-            step = max(step, float(np.max(np.abs(np.angle(ratio[valid])))))
-    return step
+        steps.append(float(np.max(np.abs(np.angle(ratio[valid])), initial=0.0)))
+    return steps
 
 
 def _apply_screen(
@@ -919,7 +918,7 @@ def _apply_screen(
     element: str,
     model_error: float,
     phase_only: bool,
-    gradient: Float[np.ndarray, "n_modes n_band"] | None = None,
+    gradient: Sequence[Float[np.ndarray, "n_modes n_band"]] | None = None,
     notes: tuple[str, ...] = (),
 ) -> ElementResult:
     """Apply a thin local screen and certify it against its budget.
@@ -928,9 +927,10 @@ def _apply_screen(
       bins, shape ``(n_modes, n_band)``.
     - ``model_error``: the required budget in (0, 1).
     - ``phase_only``: the screen is declared unit-modulus, so its local loss is zero.
-    - ``gradient``: the screen's analytic phase gradient magnitude in rad/m at the
-      nodes, shape ``(n_modes, n_band)``, when it is known. Sampled phases wrap, so only
-      an analytic gradient detects a step beyond pi.
+    - ``gradient``: the magnitudes of the x and y components of the screen's analytic
+      phase gradient in rad/m at the nodes, each of shape ``(n_modes, n_band)``, when
+      it is known; along the radius the first counts. Sampled phases wrap, so only an
+      analytic gradient detects a step beyond pi.
     """
     _check_model_error(model_error)
     if not np.all(np.isfinite(transmission)):
@@ -946,15 +946,22 @@ def _apply_screen(
     index = np.real(_index(state.medium, state.grid))
     samples = _to_field(state.space, state.spectrum)
     occupied = _occupied(_node_content(state.space, state.grid, index, samples))
-    step = _phase_step(state.space, transmission, occupied)
+    axes = _spacings(state.space)
+    steps = _phase_steps(state.space, transmission, occupied)
     if gradient is not None and np.any(occupied):
-        analytic = float(np.max(gradient[occupied])) * _spacing(state.space)
-        step = max(step, analytic)
+        # Each component against its own spacing: a line has no y, whose slope is zero.
+        steps = [
+            max(sampled, float(np.max(slope[occupied])) * spacing)
+            for sampled, slope, spacing in zip(
+                steps, gradient, axes.values(), strict=False
+            )
+        ]
+    step, axis = max(zip(steps, axes, strict=True))
     if step >= math.pi:
         msg = (
             f"{element}: the screen's phase changes by {step:.3g} rad between "
-            "neighbouring nodes where the field is, beyond the grid's Nyquist rate; "
-            "refine the transverse grid"
+            f"neighbouring nodes along {axis} where the field is, beyond the grid's "
+            f"Nyquist rate; refine the transverse grid along {axis}"
         )
         raise CouplingError(msg)
     factor = np.ones((state.space.n_columns, state.grid.n_omega), dtype=np.complex128)
@@ -1147,10 +1154,12 @@ class ThinLens:
             raise CouplingError(msg)
         wavenumber = np.real(_index(state.medium, state.grid))[band] * omega / C
         x, y = _nodes(state.space)
-        square = {None: x * x + y * y, "x": x * x, "y": y * y}[self.axis]
+        x, y = x * (self.axis != "y"), y * (self.axis != "x")
+        square = x * x + y * y
         curvature = wavenumber / (2 * focal)
         transmission = np.exp(-1j * square[:, None] * curvature[None, :])
-        gradient = np.sqrt(square)[:, None] * np.abs(2 * curvature)[None, :]
+        slope = np.abs(2 * curvature)
+        gradient = [np.outer(np.abs(x), slope), np.outer(np.abs(y), slope)]
         focus = (
             f"f={self.focal_length:g} m"
             if isinstance(self.focal_length, float | int)
@@ -1638,15 +1647,18 @@ class Alignment:
             index = np.real(_index(state.medium, state.grid))[band]
             wavenumber = index * state.grid.omega[band] / C
             x, y = _nodes(space)
-            projection = x * math.sin(self.tilt[0]) + y * math.sin(self.tilt[1])
-            slope = math.hypot(math.sin(self.tilt[0]), math.sin(self.tilt[1]))
+            sines = [math.sin(angle) for angle in self.tilt]
+            projection = x * sines[0] + y * sines[1]
             result = _apply_screen(
                 state,
                 np.exp(1j * projection[:, None] * wavenumber[None, :]),
                 element=f"Alignment(tilt={self.tilt} rad)",
                 model_error=self.model_error,
                 phase_only=True,
-                gradient=np.broadcast_to(slope * wavenumber, (x.size, wavenumber.size)),
+                gradient=[
+                    np.broadcast_to(abs(sine) * wavenumber, (x.size, wavenumber.size))
+                    for sine in sines
+                ],
             )
             current = result.state
         shift = np.exp(
@@ -3087,7 +3099,7 @@ class FreeSpace:
         out_reach = float(np.max(np.hypot(out_x, out_y)))
         wavenumber = real_index * grid.omega / C
         k_max = float(np.max(wavenumber[band], initial=0.0))
-        spacing = _spacing(kept.space)
+        spacing = max(_spacings(kept.space).values())
         # The integrand's local spatial frequency is the source's own transverse
         # wave number plus the kernel's chirp; content whose sum passes the nodes'
         # Nyquist rate aliases in the node rule.
@@ -3286,16 +3298,17 @@ def _folded(
     return float(np.sum(energy[beyond])) / total, finest
 
 
-def _spacing(space: RadialGrid | FreeGrid) -> float:
-    """Return the largest spacing between neighbouring nodes.
+def _spacings(space: RadialGrid | FreeGrid) -> dict[str, float]:
+    """Return the largest spacing in m between neighbouring nodes along each axis.
 
-    - Returns: spacing in m.
+    - Returns: x and y, x alone on a line, or the radius.
     """
     if isinstance(space, RadialGrid):
-        return float(np.max(np.diff(np.concatenate([[0.0], space.r]))))
-    if isinstance(space, LineGrid):
-        return float(space.x[1] - space.x[0])
-    return max(float(space.x[1] - space.x[0]), float(space.y[1] - space.y[0]))
+        return {"the radius": float(np.max(np.diff(np.concatenate([[0.0], space.r]))))}
+    spacings = {"x": float(space.x[1] - space.x[0])}
+    if not isinstance(space, LineGrid):
+        spacings["y"] = float(space.y[1] - space.y[0])
+    return spacings
 
 
 def _angular_output(

@@ -726,7 +726,9 @@ $1.9\times10^{-4}$ for s light and $3.9\times10^{-3}$ for p. In an absorbing med
 weights are those of its complex $k_z$. The certificate,
 `report.elements[i].certificate`, applies to that one field. A screen whose phase changes
 by π or more between neighbouring nodes where the field is, or one with gain, is
-refused. An aperture's `weighting` has the meaning it has for the in-run aperture
+refused. The change is judged along x and along y by the spacing of each, so a cylindrical
+lens needs fine nodes only along the axis it focuses, and the refusal names the axis.
+An aperture's `weighting` has the meaning it has for the in-run aperture
 statistics: `"amplitude"` (the default) applies $W$ to the field, so the power goes as
 $W^2$; `"quadrature"` takes $W$ as a power weight and applies $\sqrt W$. The
 intensity-defined aperture of SEP 31 is the `"quadrature"` case; a hard aperture is the
