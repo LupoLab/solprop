@@ -4,11 +4,12 @@
 
 r"""A linear plate as an element between planes (SEP 62 section 4.7).
 
-:class:`LinearPlate` takes a Cartesian or line plane through a waveplate, a compensator,
-a window or a tilted slab. Every plane wave of the plane is solved exactly by
-:class:`~solprop.crystal.plate.PlateSolver`; this module decides which waves those are,
-what is moved out of the field into the plane's reference and position, and what must be
-refused or warned of.
+:class:`LinearPlate` takes a plane through a waveplate, a compensator, a window or a
+tilted slab. Every plane wave of a Cartesian or line plane is solved exactly by
+:class:`~solprop.crystal.plate.PlateSolver`, and a radial plane takes one matrix a ring
+(:func:`~solprop.coupling.plate_radial.radial_plate`). This module decides which waves
+those are, what is moved out of the field into the plane's reference and position, and
+what must be refused or warned of.
 
 **From face to face.** The input plane passes through the point where the beam's axis
 meets the entrance face, the output plane through the exit-face point opposite,
@@ -57,6 +58,7 @@ from solprop.coupling.elements import (
     _same_medium,
 )
 from solprop.coupling.flux import column_flux
+from solprop.coupling.plate_radial import radial_plate, rms_radius
 from solprop.coupling.plate_wrap import ModeMoves, late_share, shifted_shares
 from solprop.coupling.position import crossing_shares, translation_factor
 from solprop.crystal.face import FaceModel, inhomogeneity
@@ -109,8 +111,13 @@ class LinearPlate:
     An element of :func:`~solprop.coupling.transport`, exact for every plane wave of a
     Cartesian or line plane: refraction, birefringence, walk-off, dispersion and
     diffraction inside the plate, and its faces' losses. It goes from face to face, with
-    no air of its own: the output plane lies ``thickness * cos(angle)`` downstream. A
-    radial plane is refused.
+    no air of its own: the output plane lies ``thickness * cos(angle)`` downstream.
+
+    A radial plane takes an untilted plate only. Its field is kept axisymmetric, by one
+    matrix a ring that is exact on the axis and keeps each ring's energy; the error of
+    that, computed from the plane's own light, is reported and warned of. It is exact
+    for an isotropic plate with reflectionless faces, and drops a birefringent one's
+    walk-off (SEP 62 section 4.7).
 
     A scalar plane stays scalar only through an isotropic plate with reflectionless
     faces; any other gives it two components.
@@ -144,13 +151,13 @@ class LinearPlate:
         geometry with the beam centred in the window (``"origin"``, the default), left
         in the field (``"window"``), or removed as if the optics behind were realigned
         (``"recentre"``). A stated delay names no mode, and the slow mode's shift is
-        then taken.
+        then taken. A radial plane holds no shift, and all three are the same there.
     content_floor : float
         Plane waves at or below this share of the strongest one's energy are dropped,
         in [0, 1). Default 0: every wave with light is solved.
     warning_level : float
-        On a radial plane, the field error above which the plate warns. Default 1e-3. A
-        Cartesian or line plane has no such error.
+        On a radial plane, the rms relative field error above which the plate warns.
+        Default 1e-3. A Cartesian or line plane has no such error.
     edge_tolerance : float
         Largest share of the light that may leave the space window, or lie in its outer
         band behind the plate. Default 1e-4.
@@ -189,7 +196,11 @@ class LinearPlate:
     - ``wrap_share_space``, the input that the modes' shifts at the beam's centre carry
       past the window's edge; ``delay_wrap_share`` and ``shift_wrap_share_x`` and
       ``_y``, the energy that leaves the window when every wave moves by its own delay
-      and shift; ``edge_share`` of the output; and ``solved_samples``.
+      and shift; ``edge_share`` of the output; and ``solved_samples``;
+    - on a radial plane only, ``radial_error_estimate``, the rms relative field error,
+      the ``radial_azimuths`` a ring behind it, and ``walkoff_over_radius_slow`` and
+      ``_fast`` with ``light_share_slow`` and ``_fast``: each mode's walk-off over the
+      beam's rms radius, and its share of the light.
 
     Examples
     --------
@@ -282,38 +293,46 @@ class LinearPlate:
         Raises
         ------
         CouplingError
-            If the plane is radial, lies in another medium, or is a line and the tilt
-            is not about y; if the outside medium or the plate absorbs too strongly for
-            faces that take the real index; if a mode's shift would carry light round
-            the window; if more than 1e-4 of the energy is light that the plate cannot
-            carry; or if the output fills the window's outer band.
+            If the plane lies in another medium; if it is a line and the tilt is not
+            about y, or radial and the plate is tilted or the plane holds a shift; if
+            the outside medium or the plate absorbs too strongly for faces that take
+            the real index; if a mode's shift would carry light round the window; if
+            more than 1e-4 of the energy is light that the plate cannot carry; or if
+            the output fills the window's outer band.
         CrystalError
             If the plate does not carry the central wave at the carrier; if `reference`
             names no mode there; or if a crystal has no index where there is light.
 
         Warns
         -----
+        RadialPlateWarning
+            If a radial plane's field error exceeds `warning_level`.
         WindowDelayWarning
             If the plate moves more than 1e-6 of the energy out of the time window.
         WindowShiftWarning
             If it moves more than 1e-4 of the energy out of the space window.
         """
-        space = self._check_plane(state)
-        solver, omega0 = self._solver, float(state.grid.omega0)
-        frame = self._frame(solver.centre(omega0), omega0, isinstance(space, LineGrid))
-        light = _Light.of(state, space)
+        self._check_plane(state)
+        space, omega0 = state.space, float(state.grid.omega0)
+        frame = self._frame(self._solver.centre(omega0), omega0, space)
+        light = _Light.of(state)
         self._check_losses(light)
         solvable = self._solvable(light)
-        wrapped = self._check_wrap(light, frame, omega0)
-
-        waves = _Waves(solver, light, solvable, frame)
-        spectrum, counts = waves.solve()
+        wrapped, own = 0.0, {}
+        if isinstance(space, FreeGrid):
+            wrapped = self._check_wrap(light, space, frame, omega0)
+            waves = _Waves(self._solver, light, space, solvable, frame)
+            spectrum, counts = waves.solve()
+            moves = waves.moves
+        else:
+            spectrum, counts, moves, own = self._rings(light, space, solvable, frame)
         shares = counts.shares(light.total)
         self._check_carried(shares)
         late, aside = 0.0, (0.0, 0.0)
         if solvable.samples.size:
-            late = late_share(waves.moves, frame.delay, light.window[0])
-            aside = shifted_shares(waves.moves, frame.removed, space)
+            late = late_share(moves, frame.delay, light.window[0])
+            if isinstance(space, FreeGrid):
+                aside = shifted_shares(moves, frame.removed, space)
         self._warn(late, aside, counts, light)
 
         held = (0.0, 0.0) if self.displacement == "recentre" else frame.removed
@@ -337,14 +356,15 @@ class LinearPlate:
             "shift_wrap_share_x": aside[0],
             "shift_wrap_share_y": aside[1],
             "edge_share": edge,
-            "solved_samples": solvable.samples.size,
+            "solved_samples": solvable.samples.size * own.get("radial_azimuths", 1.0),
+            **own,
         }
         return ElementResult(after, self._account(state, after, counts, known))
 
     # ------------------------------------------------------------ before the solve
 
-    def _check_plane(self, state: SpatialState) -> FreeGrid:
-        """Refuse a plane that the plate cannot take, and return its grid."""
+    def _check_plane(self, state: SpatialState) -> None:
+        """Refuse a plane that the plate cannot take."""
         varies = inhomogeneity(state.medium)
         if varies or not _same_medium(state.medium, self.outside, state.grid):
             msg = (
@@ -355,13 +375,15 @@ class LinearPlate:
             )
             raise CouplingError(msg)
         space = state.space
-        if isinstance(space, RadialGrid):
+        if isinstance(space, RadialGrid) and (self.tilt or any(state.held)):
+            what = (
+                "a tilted plate moves the beam"
+                if self.tilt
+                else f"a held shift of {state.held} m puts the beam"
+            )
             msg = (
-                "a tilted plate moves the beam off the axis of a radial plane, which "
-                "cannot hold it: use a Cartesian plane (FreeGrid)"
-                if self.tilt is not None
-                else "a LinearPlate does not take a radial plane: use a Cartesian "
-                "plane (FreeGrid)"
+                f"{what} off the axis of a radial plane, which cannot hold it: use a "
+                "Cartesian plane (FreeGrid)"
             )
             raise CouplingError(msg)
         if isinstance(space, LineGrid) and self.tilt and self.tilt[0] != (0.0, 1.0):
@@ -371,12 +393,13 @@ class LinearPlate:
                 "(FreeGrid)"
             )
             raise CouplingError(msg)
-        return space
 
-    def _frame(self, centre: PlateCentre, omega0: float, line: bool) -> "_Frame":
+    def _frame(
+        self, centre: PlateCentre, omega0: float, space: RadialGrid | FreeGrid
+    ) -> "_Frame":
         """Return what goes from the field to the plane's reference and position.
 
-        - ``line``: whether the plane is uniform in y, so that no shift in y applies.
+        A radial plane holds no shift, and a line, uniform in y, none in y.
         """
         reference = self.reference
         stated = not isinstance(reference, str)
@@ -394,7 +417,10 @@ class LinearPlate:
             delay = float(centre.delay[branch])
             phase = float(centre.phase[branch]) - omega0 * delay
         shift = np.mean(centre.shift, axis=0) if degenerate else centre.shift[branch]
-        moved = float(shift[0]), 0.0 if line else float(shift[1])
+        moved = (
+            0.0 if isinstance(space, RadialGrid) else float(shift[0]),
+            0.0 if isinstance(space, RadialGrid | LineGrid) else float(shift[1]),
+        )
         return _Frame(
             centre=centre,
             branch=math.nan if stated else float(branch),
@@ -474,7 +500,9 @@ class LinearPlate:
             floor_energy=float(np.sum(energy[~above & inside])),
         )
 
-    def _check_wrap(self, light: "_Light", frame: "_Frame", omega0: float) -> float:
+    def _check_wrap(
+        self, light: "_Light", space: FreeGrid, frame: "_Frame", omega0: float
+    ) -> float:
         """Refuse a plate that would carry a mode's light round the space window.
 
         Each mode's part of the input is moved, unwrapped, by the mode's shift at the
@@ -489,12 +517,12 @@ class LinearPlate:
         near = self._solver.solve(np.array([omega0]), np.array(0), *kappa, moves=True)
         assert near.shift is not None
         shift = near.shift if near.live else frame.centre.shift
-        contents = light.mode_contents(frame.centre.axes)
+        contents = light.mode_contents(space, frame.centre.axes)
 
         def crossing(removed: Sequence[float]) -> tuple[bool, float, float]:
             """Return whether the window holds the moves, and the shares it loses."""
             after, before, past = crossing_shares(
-                contents, light.space, shift - np.asarray(removed)
+                contents, space, shift - np.asarray(removed)
             )
             level = self.edge_tolerance
             return after <= max(level, before) and past <= level, after, past
@@ -522,6 +550,58 @@ class LinearPlate:
                 "displacement='origin'"
             )
         raise CouplingError(msg)
+
+    # -------------------------------------------------------------- a radial plane
+
+    def _rings(
+        self,
+        light: "_Light",
+        space: RadialGrid,
+        solvable: "_Solvable",
+        frame: "_Frame",
+    ) -> tuple[np.ndarray, "_Counts", ModeMoves, dict[str, float]]:
+        """Take the light through an untilted plate, one matrix a ring.
+
+        - Returns: the stored spectrum behind the plate, the energies, the moves of each
+          azimuth, and the numbers that a radial plane adds to the report.
+        """
+        n_r, n_pol, n_omega = light.spectrum.shape
+        taken = np.zeros(light.energy.shape, dtype=bool)
+        taken.flat[solvable.samples] = True
+        optics = np.zeros((n_r, 2, light.bins.size), complex)
+        optics[:, :n_pol] = np.conj(light.spectrum[:, :, light.bins]) * taken[:, None]
+        rings = radial_plate(
+            self._solver,
+            np.asarray(space.k_r),
+            light.omega,
+            optics,
+            light.energy * taken,
+            radius=rms_radius(space, np.conj(optics), light.content),
+            warning_level=self.warning_level,
+        )
+        affine = np.exp(1j * (frame.phase + light.omega * frame.delay))
+        n_out = _components(self._solver, n_pol)
+        out = np.zeros((n_r, n_out, n_omega), complex)
+        out[:, :, light.bins] = np.conj(rings.field[:, :n_out]) * affine
+        lost = rings.losses
+        counts = _Counts(
+            face_loss=lost.faces,
+            absorbed=lost.absorbed,
+            totally_reflected=lost.totally_reflected,
+            masked=lost.masked,
+            back_facing=0.0,
+            evanescent=lost.evanescent,
+            grazing=rings.grazing,
+            far=_far_in_time(rings.moves, light, frame.delay),
+        )
+        own = {
+            "radial_error_estimate": rings.error,
+            "radial_azimuths": float(rings.azimuths),
+        }
+        for at, mode in enumerate(_MODES):
+            own[f"walkoff_over_radius_{mode}"] = float(rings.walk_off[at])
+            own[f"light_share_{mode}"] = float(rings.shares[at])
+        return out, counts, rings.moves, own
 
     # ------------------------------------------------------------- after the solve
 
@@ -804,7 +884,6 @@ class _Solvable(NamedTuple):
 class _Light:
     """A plane's light on the bins that hold any, neighbours in ascending frequency."""
 
-    space: FreeGrid
     spectrum: np.ndarray
     """The stored spectrum on the whole grid."""
     bins: np.ndarray
@@ -813,7 +892,8 @@ class _Light:
     """Real wavenumber outside, rad/m, (n_bin,)."""
     k_x: np.ndarray
     k_y: np.ndarray
-    """Stored transverse wavenumbers of the columns, minus the physical ones."""
+    """Stored transverse wavenumbers of the columns, minus the physical ones; a ring's
+    wavenumber and zero on a radial plane."""
     energy: np.ndarray
     """Axial flux per column and bin, J."""
     content: np.ndarray
@@ -822,12 +902,13 @@ class _Light:
     decaying: float
     """``n |E|^2`` of the field that carries no flux, J."""
     window: tuple[float, float, float]
-    """The periods in time, s, and in x and y, m; infinite in y on a line."""
+    """The periods in time, s, and in x and y, m; infinite in y on a line, and in both
+    on a radial plane."""
 
     @classmethod
-    def of(cls, state: SpatialState, space: FreeGrid) -> "_Light":
+    def of(cls, state: SpatialState) -> "_Light":
         """Measure a state's light."""
-        grid, spectrum = state.grid, state.spectrum
+        grid, space, spectrum = state.grid, state.space, state.spectrum
         order = np.argsort(grid.omega)
         lit = np.flatnonzero(np.any(spectrum, axis=(0, 1))[order])
         bins = order[lit[0] : lit[-1] + 1] if lit.size else order[:0]
@@ -846,18 +927,22 @@ class _Light:
             )
             content = scale * index * np.sum(np.abs(samples) ** 2, axis=1)
             decaying += float(np.sum(content[energy[columns] <= 0.0]))
-        periods = [
-            2 * np.pi / float(k[1]) if k.size > 1 else math.inf
-            for k in (space.k_x, space.k_y)
-        ]
+        if isinstance(space, RadialGrid):
+            k_x, k_y = np.asarray(space.k_r), np.zeros(space.n_columns)
+            periods = [math.inf, math.inf]
+        else:
+            k_x, k_y = np.tile(space.k_x, space.n_y), np.repeat(space.k_y, space.n_x)
+            periods = [
+                2 * np.pi / float(k[1]) if k.size > 1 else math.inf
+                for k in (space.k_x, space.k_y)
+            ]
         return cls(
-            space=space,
             spectrum=spectrum,
             bins=bins,
             omega=omega,
             wave=index * omega / C,
-            k_x=np.tile(space.k_x, space.n_y),
-            k_y=np.repeat(space.k_y, space.n_x),
+            k_x=k_x,
+            k_y=k_y,
             energy=energy,
             content=weights * index,
             total=float(np.sum(energy)),
@@ -870,14 +955,15 @@ class _Light:
         columns = np.sum(self.energy, axis=1) / self.total
         return -float(columns @ self.k_x), -float(columns @ self.k_y)
 
-    def mode_contents(self, axes: np.ndarray) -> Float[np.ndarray, "2 n_nodes"]:
+    def mode_contents(
+        self, space: FreeGrid, axes: np.ndarray
+    ) -> Float[np.ndarray, "2 n_nodes"]:
         """Return each mode's ``n |E|^2`` at the nodes, any unit.
 
         - ``axes``: the modes' polarisations, columns; real, so that they serve the
           stored field too.
         """
-        space, n_pol = self.space, self.spectrum.shape[1]
-        parts = np.linalg.inv(axes)[:, :n_pol]
+        parts = np.linalg.inv(axes)[:, : self.spectrum.shape[1]]
 
         def content(some: slice) -> np.ndarray:
             """Return the content of some bins."""
@@ -927,17 +1013,21 @@ class _Waves:
     """The plate's solution on a plane's light."""
 
     def __init__(
-        self, solver: PlateSolver, light: _Light, solvable: _Solvable, frame: _Frame
+        self,
+        solver: PlateSolver,
+        light: _Light,
+        space: FreeGrid,
+        solvable: _Solvable,
+        frame: _Frame,
     ) -> None:
         """Prepare the stores and what every wave of a column or a bin shares."""
         self.solver, self.light, self.samples = solver, light, solvable.samples
         shape = light.energy.shape
-        scalar = solver.orientation is None and solver.face == "reflectionless"
-        self.n_out = light.spectrum.shape[1] if scalar else 2
+        self.n_out = _components(solver, light.spectrum.shape[1])
         self.delay, self.removed = frame.delay, np.asarray(frame.removed)
         # On the stored spectrum, the conjugate of the module docstring's factors.
         aside = solver.thickness * solver.rotation[:2, 2] - self.removed
-        self.aside = translation_factor(light.space, (float(aside[0]), float(aside[1])))
+        self.aside = translation_factor(space, (float(aside[0]), float(aside[1])))
         self.affine = np.exp(1j * (frame.phase + light.omega * frame.delay))
         self.moves = ModeMoves(
             field=np.zeros((shape[0], 2, shape[1]), np.complex64),
@@ -1056,6 +1146,32 @@ class _Waves:
             for row, values in enumerate((weight, weight * move)):
                 far[row, which] = np.bincount(at, np.sum(values, axis=1), n_bin)
         return far
+
+
+def _components(solver: PlateSolver, n_pol: int) -> int:
+    """Return how many field components leave a plate that `n_pol` enter."""
+    scalar = solver.orientation is None and solver.face == "reflectionless"
+    return n_pol if scalar else 2
+
+
+def _far_in_time(
+    moves: ModeMoves, light: _Light, removed: float
+) -> Float[np.ndarray, "2 3 n_bin"]:
+    """Return :attr:`_Counts.far` from the records of a radial plane's azimuths.
+
+    Each mode's delay is the mean one and half the slope of the retardance either way.
+    """
+    far = np.zeros((2, 3, light.omega.size))
+    half = np.zeros(moves.delay.shape)
+    if light.omega.size > 1:
+        half = np.gradient(moves.retardance, light.omega, axis=1) / 2
+    cosine, sine = np.cos(moves.direction), np.sin(moves.direction)
+    x, y = moves.field[:, 0], moves.field[:, 1]
+    for sign, along in ((1, cosine * x + sine * y), (-1, cosine * y - sine * x)):
+        move = np.abs(moves.delay + sign * half - removed)
+        weight = np.abs(along) ** 2 * np.minimum(2.0 * move / light.window[0], 1.0) ** 8
+        far[:, 0] += np.sum(weight, axis=0), np.sum(weight * move, axis=0)
+    return far
 
 
 def _absorbed(waves: PlateTransfer, incident: np.ndarray) -> np.ndarray:

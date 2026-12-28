@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""A linear plate between Cartesian and line planes (SEP 62 section 4.7).
+"""A linear plate between Cartesian, line and radial planes (SEP 62 section 4.7).
 
 The rows V8, V9, V20 and V23 of SEP 62 section 7 as the element applies them. The
 references are ray traces, index models and closed forms, or the same light in a window
@@ -61,6 +61,7 @@ from solprop.crystal import optic_axes
 from solprop.exceptions import (
     CouplingError,
     CrystalError,
+    RadialPlateWarning,
     WindowDelayWarning,
     WindowShiftWarning,
 )
@@ -123,7 +124,12 @@ SPLIT = group_index(CALCITE_O) - group_index(CALCITE_E)
 
 
 @pytest.mark.parametrize(
-    "space", [FreeGrid(600e-6, 32, 600e-6, 32), LineGrid(600e-6, 64)]
+    "space",
+    [
+        FreeGrid(600e-6, 32, 600e-6, 32),
+        LineGrid(600e-6, 64),
+        RadialGrid(600e-6, 64),
+    ],
 )
 def test_a_plate_is_free_space_and_its_excess(space):
     # The plate is face to face: its phase K_z d is the excess over air,
@@ -134,7 +140,8 @@ def test_a_plate_is_free_space_and_its_excess(space):
     band = np.any(plane.samples, axis=(0, 1))
     k = np.where(band, omega, OMEGA) / C
     index = np.real(BK7.index(k * C))
-    square = np.asarray(space.kperp_sq)[:, None]
+    radial = isinstance(space, RadialGrid)
+    square = np.asarray(space.k_r**2 if radial else space.kperp_sq)[:, None]
     excess = np.sqrt((index * k) ** 2 - square) - np.sqrt(k**2 - square)
     ahead = with_samples(plane, plane.samples * np.exp(1j * excess * d)[:, None])
     air, gap = transport(ahead, [FreeSpace(d, AIR)])
@@ -1122,6 +1129,7 @@ def test_a_label_names_the_material_and_its_axes():
 
 # ------------------------------------------------------------------------ the report
 
+RADIAL_NAMES = ("walkoff_over_radius", "light_share")
 PER_MODE = ("group_delay", "transmission", "round_trip_delay")
 KEYS = {
     *(f"{name}_{mode}" for name in PER_MODE for mode in SLOW_FAST),
@@ -1138,6 +1146,10 @@ KEYS = {
     *("masked_share", "wrap_share_space", "delay_wrap_share"),
     *("shift_wrap_share_x", "shift_wrap_share_y", "edge_share", "solved_samples"),
     *("per_component_in", "per_component_out"),
+}
+RADIAL_KEYS = {
+    *("radial_error_estimate", "radial_azimuths"),
+    *(f"{name}_{mode}" for name in RADIAL_NAMES for mode in SLOW_FAST),
 }
 
 
@@ -1202,6 +1214,163 @@ def test_the_thread_count_changes_nothing(medium, monkeypatch):
     assert first.energy_out == second.energy_out
 
 
+# -------------------------------------------------------------------- a radial plane
+
+RINGS = RadialGrid(200e-6, 32)
+
+
+def test_a_waveplate_on_the_first_ring():
+    # The ring lies at 6e-5 rad, whose square over the 260 rad of the plate is 1e-6.
+    plane = pulsed(RadialGrid(5e-3, 32), waist=1.5e-3)
+    n_o, n_e = (index_at(MGF2.permittivity[i]) for i in (0, 2))
+    d, psi = 0.5 * 800e-9 / (n_e - n_o), math.radians(22.5)
+    plate = crystal(MGF2, d, in_face(psi))
+    out, report = run(plane, plate)
+    lit = np.abs(plane.samples[0, 0]) > 0
+    omega = np.asarray(plane.grid.omega)[lit]
+    slow, fast = (
+        np.exp(1j * d * omega / C * np.real(MGF2.permittivity[i].index(omega)))
+        for i in (2, 0)
+    )
+    cos, sin = math.cos(psi), math.sin(psi)
+    expected = [cos**2 * slow + sin**2 * fast, cos * sin * (slow - fast)]
+    got = restored(out, report)[0][:, lit] / plane.samples[0, 0, lit]
+    np.testing.assert_allclose(got, expected, rtol=0, atol=2e-6)
+    # Light along x is 85 % in one mode at 22.5 degrees, and all in it at 0.
+    named = dataclasses.replace(plate, reference="x")
+    with pytest.raises(CrystalError, match=r"85\.4 %"):
+        run(plane, named)
+    run(plane, dataclasses.replace(named, orientation=in_face(0.0)))
+
+
+def test_a_radial_plane_holds_no_shift():
+    plane = pulsed(RINGS)
+    with pytest.raises(CouplingError, match=r"tilted plate .* Cartesian"):
+        run(plane, dataclasses.replace(PLATE, tilt=("y", 0.1)))
+    geometry = dataclasses.replace(plane.geometry, held=(1e-6, 0.0))
+    with pytest.raises(CouplingError, match=r"held shift .* Cartesian"):
+        run(dataclasses.replace(plane, geometry=geometry), PLATE)
+    # An oblique cut walks the beam off by 11 um: said, and neither held nor applied.
+    plate = crystal(CALCITE, 0.1e-3, along((1.0, 0.0, 1.0)), reference="fast")
+    results = []
+    for mode in ("origin", "window", "recentre"):
+        with pytest.warns(RadialPlateWarning, match=r"walk-off 0\.\d+ rms radii"):
+            results.append(run(plane, dataclasses.replace(plate, displacement=mode)))
+    for out, report in results:
+        assert out.geometry.held == (0.0, 0.0)
+        np.testing.assert_array_equal(out.samples, results[0][0].samples)
+        known = report.diagnostics
+        assert abs(known["displacement_fast_x"]) > 1e-5
+        for name in ("held_shift", "side_shift", "recentred"):
+            assert known[f"{name}_x"] == known[f"{name}_y"] == 0.0
+
+
+def test_a_radial_plane_reports_its_error():
+    plane = pulsed(RINGS)
+    plate = crystal(CALCITE, 0.1e-3, along((1.0, 0.0, 1.0)))
+    with pytest.warns(RadialPlateWarning):
+        _, report = run(plane, plate)
+    known = report.diagnostics
+    assert set(known) == KEYS | RADIAL_KEYS
+    assert all(type(value) is float for value in known.values())
+    lit = np.count_nonzero(np.any(plane.samples, axis=1))
+    assert known["solved_samples"] == lit * known["radial_azimuths"]
+    # The extraordinary wave, the fast one, takes the light along x. The rms radius of
+    # a beam at its waist is w / sqrt(2); its spectrum is even in the pulse's band.
+    moved = abs(known["displacement_fast_x"])
+    walk = moved / (40e-6 / math.sqrt(2))
+    assert known["walkoff_over_radius_fast"] == pytest.approx(walk, rel=1e-2)
+    assert known["light_share_fast"] == pytest.approx(1.0, abs=1e-6)
+    assert known["walkoff_over_radius_slow"] == 0.0
+    # The error is the walk-off over the waist, to the astigmatism of the wave.
+    assert known["radial_error_estimate"] == pytest.approx(moved / 40e-6, rel=5e-2)
+    # A level above it is silent, and warnings are errors here.
+    _, quiet = run(plane, dataclasses.replace(plate, warning_level=1.0))
+    assert quiet.diagnostics["radial_error_estimate"] == known["radial_error_estimate"]
+    # Glass keeps the field axisymmetric.
+    _, glassy = run(plane, PLATE)
+    assert glassy.diagnostics["radial_error_estimate"] < 1e-12
+
+
+@pytest.mark.parametrize("face", ["reflectionless", "fresnel"])
+def test_the_ledger_closes_on_rings(face):
+    plane = pulsed(RadialGrid(60e-6, 32), waist=12e-6, jones=(1.0, 0.5j))
+    for medium, orientation in (
+        (GLASS, None),
+        (MGF2, along((0.3, 0.2, 1.0))),
+        (glass(1.5 + 1e-5j), None),
+    ):
+        plate = LinearPlate(
+            medium,
+            20e-6,
+            outside=AIR,
+            face=face,
+            orientation=orientation,
+            warning_level=1.0,
+        )
+        _, report = run(plane, plate)
+        assert abs(report.approximation_error) < LEDGER * report.energy_in
+        known = report.diagnostics
+        named = known["face_loss"] + known["absorbed"] + known["totally_reflected"]
+        assert report.specified_loss == named
+        assert (known["face_loss"] > 0.03 * report.energy_in) == (face == "fresnel")
+        lossy = np.iscomplex(getattr(medium, "material", 1.0))
+        assert (known["absorbed"] > 0.0) == bool(lossy)
+
+
+@pytest.mark.parametrize("windows", [1.0, 0.0, 0.4])
+def test_rings_count_the_light_that_leaves_in_time(windows):
+    # As the Cartesian plane does, message and all: the beam is nearly collimated. The
+    # slow mode comes that many windows after the delay removed, and the fast one the
+    # rest of a window and a half before it. At 0.4 only one of the two leaves.
+    light, axis = 0.3, 0.8
+    jones = (math.cos(light), math.sin(light))
+    said, shares = [], []
+    for space in (RINGS, FreeGrid(200e-6, 32, 200e-6, 32)):
+        plane = pulsed(space, jones=jones)
+        d = 1.5 * C * period(plane) / SPLIT
+        plate = crystal(
+            CALCITE,
+            d,
+            in_face(axis),
+            reference=d * group_index(CALCITE_O) / C - windows * period(plane),
+            displacement="window",
+            warning_level=1.0,
+        )
+        with pytest.warns(WindowDelayWarning) as caught:
+            _, report = run(plane, plate)
+        said.append(re.findall(r"near (\S+) nm, by (\S+) s", str(caught[0].message))[0])
+        shares.append(report.diagnostics["delay_wrap_share"])
+    # The two quadratures of one beam.
+    assert shares[0] == pytest.approx(shares[1], abs=1e-3)
+    assert float(said[0][0]) == pytest.approx(float(said[1][0]), rel=1e-2)
+    assert float(said[0][1]) == pytest.approx(float(said[1][1]), rel=1e-2)
+
+
+def test_rings_of_one_bin_have_no_delay_to_count():
+    plane = pulsed(RINGS)
+    samples = np.array(plane.samples)
+    at = int(np.argmax(np.abs(samples[0, 0])))
+    samples[:, :, np.arange(samples.shape[2]) != at] = 0.0
+    out, report = run(with_samples(plane, samples), crystal(MGF2, 1e-5, in_face(0.0)))
+    assert report.energy_out == pytest.approx(report.energy_in, rel=LEDGER)
+    assert np.flatnonzero(np.any(out.samples, axis=(0, 1))).tolist() == [at]
+
+
+@filled
+def test_rings_drop_what_is_not_solved_and_say_how_much():
+    # Every other bin holds only a y seed at 1e-14 of the energy.
+    plane = pulsed(RINGS, jones=(1.0, 1e-7))
+    samples = np.array(plane.samples)
+    samples[:, 0, ::2] = 0.0
+    plane = with_samples(plane, samples)
+    plate = crystal(MGF2, 1e-5, in_face(0.0), content_floor=1e-12, warning_level=1.0)
+    out, report = run(plane, plate)
+    assert not np.any(out.samples[:, :, ::2])
+    assert 0.0 < report.diagnostics["floor_energy"] < 1e-9 * plane.energy()
+    assert report.removed == report.diagnostics["floor_energy"]
+
+
 # ------------------------------------------------------------------- what is not solved
 
 
@@ -1254,11 +1423,14 @@ def test_a_content_floor_drops_weak_light_and_says_how_much():
     assert report.removed == report.diagnostics["floor_energy"]
 
 
-@pytest.mark.parametrize("space", [FreeGrid(200e-6, 16, 200e-6, 16), TIGHT])
+@pytest.mark.parametrize(
+    "space", [FreeGrid(200e-6, 16, 200e-6, 16), TIGHT, RadialGrid(200e-6, 16)]
+)
 def test_an_empty_plane_passes(space):
     plane = pulsed(space)
     dark = with_samples(plane, np.zeros_like(plane.samples))
-    plate = crystal(CALCITE, 1e-4, along((1.0, 0.0, 1.0)), tilt=("y", 0.2))
+    tilt = None if isinstance(space, RadialGrid) else ("y", 0.2)
+    plate = crystal(CALCITE, 1e-4, along((1.0, 0.0, 1.0)), tilt=tilt)
     for one in (plate, PLATE):
         out, report = run(dark, one)
         assert not np.any(out.samples)
@@ -1303,12 +1475,6 @@ def test_a_plate_that_is_none_is_refused(change, said):
 def test_a_choice_that_is_none_is_refused(change, said):
     with pytest.raises(CrystalError, match=said):
         dataclasses.replace(PLATE, **change)
-
-
-def test_a_radial_plane_is_refused_by_name():
-    plane = pulsed(RadialGrid(500e-6, 32), waist=100e-6)
-    with pytest.raises(CouplingError, match="radial plane"):
-        run(plane, PLATE)
 
 
 def test_a_line_takes_a_tilt_about_y_only():
