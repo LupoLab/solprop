@@ -76,6 +76,7 @@ from solprop.exceptions import (
 from solprop.grid import FieldGrid, FreeGrid, LineGrid, PlaneWaveGrid
 from solprop.physdata import OptmatGlass, glass
 from solprop.physdata.mixtures import Mixture
+from solprop.profiles import Linear
 from solprop.pulses import GaussianPulse, SpatialPulse
 from solprop.spatial import SpatialMedium
 from solprop.stepper import (
@@ -909,13 +910,17 @@ def test_report_gives_each_member_its_energy_account(given):
         (SpatialMedium(material=1.5 + 0.1j), "constant index 1.5+0.1j"),
         (SpatialMedium("Air", pressure=0.5), "Air 0.5 bar, 293.15 K"),
         (SpatialMedium("Air", pressure=np.float64(2.0)), "Air 2.0 bar, 293.15 K"),
+        (
+            SpatialMedium("Air", pressure=Linear(0.5, 1.0, 1.0)),
+            f"Air {Linear(0.5, 1.0, 1.0)!r} bar, 293.15 K",
+        ),
         (SpatialMedium(glass("CaF2")), f"CaF2 ({glass('CaF2').source})"),
         (
             SpatialMedium(Mixture.fill({"He": 0.5, "Ar": 0.5}, 1.0)),
             "Mixture(He+Ar, 1 bar, 293.15 K)",
         ),
     ],
-    ids=["index", "gas", "gas-numpy-pressure", "glass", "mixture"],
+    ids=["index", "gas", "gas-numpy-pressure", "gas-path", "glass", "mixture"],
 )
 def test_report_names_the_entrance_s_outside_medium(outside, text):
     # On one short row, without the models a gas or a glass carries.

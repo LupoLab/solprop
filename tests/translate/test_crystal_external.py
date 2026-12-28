@@ -14,6 +14,7 @@ a wrong sign, conjugate or direction fails them.
 import dataclasses
 import functools
 import math
+import re
 import tracemalloc
 import warnings
 from types import SimpleNamespace
@@ -1067,6 +1068,10 @@ def test_a_delay_of_a_whole_window_is_refused(kind):
     # One of a sum's pulses is enough, and a measured pulse's phases count as well.
     with pytest.raises(TranslationError, match="delay and phases"):
         _held(PulseSum((_pulse(), late)), grid=grid)
+    # The one named is the furthest, whatever the order.
+    furthest = f"move its light by {window:.3g} s"
+    with pytest.raises(TranslationError, match=re.escape(furthest)):
+        _held(PulseSum((late, _pulse(t0=50e-15))), grid=grid)
     omega = np.linspace(2.0e15, 2.7e15, 256)
     measured = DataPulse.from_spectral_density(
         omega,
