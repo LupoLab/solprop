@@ -22,6 +22,8 @@
   it): :func:`solprop.coupling.transport` carries a spatial plane through an
   ordered sequence of linear elements, with its
   :class:`~solprop.coupling.transport.TransportReport`.
+- :mod:`~solprop.coupling.position`: where a beam sits on its transverse grid by its
+  energy flux, and the share of it that a move carries past the window's edge (SEP 62).
 
 A physics-layer package: it imports no translation, driver or backend module. A
 spatial plane's power metric is a :class:`solprop.spatial.SpatialFlux` (SEP 34), whose
