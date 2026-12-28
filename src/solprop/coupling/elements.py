@@ -2220,8 +2220,9 @@ class PlanarInterface:
         Warns
         -----
         ObliqueInterfaceWarning
-            If the estimated error of the default model exceeds 1 % of the input, or
-            all the light is evanescent in `first` and some comes out in `second`.
+            If the estimated error of the default model exceeds 1 % of the input. Where
+            most of it comes from light that is evanescent in `first`, the warning says
+            so and names how to remove that light.
         """
         grid = state.grid
         if not _same_medium(state.medium, self.first, grid):
@@ -2286,15 +2287,18 @@ class PlanarInterface:
             transmission[None, None, :] * state.spectrum, medium=self.second
         )
         defect = np.max(np.abs(reflectance + (n_2 / n_1) * transmission**2 - 1))
-        departure = normal_departure(state.spectrum, fluxes, transmission, reflectance)
+        departure, evanescent = normal_departure(
+            state.spectrum, fluxes, transmission, reflectance
+        )
         if departure > _OBLIQUE_DEPARTURE:
-            if math.isinf(departure):
+            if evanescent > 0.5:
                 msg = (
-                    "PlanarInterface: all the light is evanescent in the first medium "
-                    "and carries no energy there, yet the normal-incidence coefficient "
-                    "gives it some in the second. No model here describes light that "
-                    "tunnels: remove it first, FreeSpace(0.0, first, band_limit=1.57), "
-                    "or widen the beam"
+                    "PlanarInterface: light that is evanescent in the first medium "
+                    "carries no energy there, yet the normal-incidence coefficient "
+                    "gives it some in the second, and that is most of the error "
+                    "estimated here. No model here describes light that tunnels: "
+                    "remove it first, FreeSpace(0.0, first, band_limit=1.57), or widen "
+                    "the beam"
                 )
             else:
                 msg = (

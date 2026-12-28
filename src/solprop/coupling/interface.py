@@ -226,7 +226,8 @@ def refuse_absorption(
 
     Elsewhere the change of the reflected share is at most about 4 times the weight,
     reached by steep p light that is totally reflected, and far below it for light that
-    crosses.
+    crosses, except between nearly equal media, where it reaches 20 at the critical
+    angle.
 
     Parameters
     ----------
@@ -311,7 +312,7 @@ def normal_departure(
     fluxes: tuple[SpatialFlux, SpatialFlux],
     factor: Float[np.ndarray, " n_omega"],
     reflectance: Float[np.ndarray, " n_omega"],
-) -> float:
+) -> tuple[float, float]:
     """Estimate the error of one coefficient for every wave from its energy balance.
 
     Over the s and the p part of every plane wave, the output flux less ``1 -
@@ -335,9 +336,12 @@ def normal_departure(
 
     Returns
     -------
-    float
+    departure : float
         The share of the incident energy: infinite where energy comes out of light that
         is evanescent in the first medium and carries none, and 0 where none does.
+    evanescent : float
+        The part of the departure, 0 to 1, that comes from waves which are evanescent in
+        the first medium.
 
     Examples
     --------
@@ -355,12 +359,14 @@ def normal_departure(
     >>> field = np.zeros((16, 1, grid.n_omega), complex)
     >>> field[5, 0, 0] = 1.0
     >>> ones = np.ones(grid.n_omega)
-    >>> round(normal_departure(field, fluxes, 1.2 * ones, 0.04 * ones), 4)
-    0.2969
+    >>> departure, evanescent = normal_departure(
+    ...     field, fluxes, 1.2 * ones, 0.04 * ones)
+    >>> round(departure, 4), evanescent
+    (0.2969, 0.0)
     """
     omega, space = fluxes[0].grid.omega, _transverse_grid(fluxes[0])
     scale = _bin_energy(fluxes[0])
-    incident = departure = 0.0
+    incident = departure = unborne = 0.0
     for columns in fluxes[0].chunks():
         weight = scale * space.spectral_weights[columns, None]
         parts = polarised_density(spectrum[columns], space, columns=columns)
@@ -372,10 +378,13 @@ def normal_departure(
             content = weight * part
             incident += float(np.sum(content * given))
             error = np.abs(factor**2 * taken - (1.0 - reflectance) * given)
-            departure += float(np.sum(content * error))
-    if incident > 0:
-        return departure / incident
-    return math.inf if departure > 0 else 0.0
+            error = content * error
+            departure += float(np.sum(error))
+            unborne += float(np.sum(error, where=given == 0))
+    if departure == 0:
+        return 0.0, 0.0
+    share = departure / incident if incident > 0 else math.inf
+    return share, unborne / departure
 
 
 def cross_interface(

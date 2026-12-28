@@ -488,6 +488,27 @@ def test_a_beam_reflected_inside_glass_against_air_is_admitted(broad: EnvelopeGr
         assert report.specified_loss == pytest.approx(report.energy_in, rel=1e-12)
 
 
+@pytest.mark.parametrize("propagating", [1e-6, 1e-1])
+def test_a_trace_of_propagating_light_leaves_the_evanescent_warning(
+    grid: EnvelopeGrid, propagating: float
+):
+    # 1e-12 and 1e-2 of the light, by |E|^2, travels along the axis; the rest is
+    # evanescent in the vacuum and gets energy in the glass from the default model.
+    state = _waves(grid, _tilted(1.2), {0: (propagating,), 5: (1.0,)})
+    with pytest.warns(ObliqueInterfaceWarning, match="evanescent") as caught:
+        report = PlanarInterface(VACUUM, GLASS).apply(state).report
+    assert 10 < report.diagnostics["oblique_departure"] < math.inf
+    assert "model=" not in str(caught[0].message)
+    assert "of the incident energy" not in str(caught[0].message)
+    # The remedy leaves the light along the axis, for which the default is exact. One
+    # plane wave fills the window, as a beam would not.
+    gap = FreeSpace(0.0, VACUUM, band_limit=1.57, edge_tolerance=1.0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        report = PlanarInterface(VACUUM, GLASS).apply(gap.apply(state).state).report
+    assert report.energy_out / report.energy_in == pytest.approx(0.96, rel=1e-12)
+
+
 def test_evanescent_light_alone_makes_the_default_warn(grid: EnvelopeGrid):
     state = _waves(grid, _tilted(1.2), {5: (1.0,)})
     with pytest.warns(ObliqueInterfaceWarning, match="evanescent") as caught:
