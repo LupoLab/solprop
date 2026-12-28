@@ -4,10 +4,11 @@
 
 r"""Transport a field plane through an ordered sequence of linear elements (SEP 31).
 
-:func:`transport` takes a radial or Cartesian
+:func:`transport` takes a radial, Cartesian or line
 :class:`~solprop.coupling.plane.FieldPlane`, applies spatial and spectral elements in
 the order given and returns the plane at the last element's output with a sequential
-ledger in joules (SEP 31 §4.7). A frequency-only block -- an
+ledger in joules (SEP 31 §4.7), or in joules per metre of y on a line (SEP 62 section
+5.5). A frequency-only block -- an
 :class:`solprop.optics.Chain` or any known :class:`solprop.optics.TransferFunction` --
 may appear directly in the sequence; it is adapted by
 :class:`solprop.coupling.elements.SpectralTransfer`, reported at its position, and never
@@ -74,7 +75,8 @@ class TransportReport:
 
     Every element's input energy is the previous element's output energy, so
     ``energy_out = energy_in - specified_loss - removed + approximation_error``
-    holds for the whole sequence as for each element, to the rounding of the sums.
+    holds for the whole sequence as for each element, to the rounding of the sums. On a
+    line (:class:`solprop.grid.LineGrid`) every energy is per metre of y, J/m.
 
     Attributes
     ----------
@@ -172,7 +174,7 @@ def _frame_term(
 
 
 def _state(plane: FieldPlane) -> SpatialState:
-    """Return the internal spatial state of a radial or Cartesian plane.
+    """Return the internal spatial state of a radial, Cartesian or line plane.
 
     - Returns: its internal-convention spectrum on its grids, medium and local frame.
     """
@@ -185,7 +187,10 @@ def _state(plane: FieldPlane) -> SpatialState:
         raise CouplingError(msg)
     space = plane.basis.space
     if plane.kind not in ("radial", "cartesian") or space is None:
-        msg = f"transport takes a radial or Cartesian plane, got a {plane.kind} plane"
+        msg = (
+            "transport takes a radial, Cartesian or line plane, got a "
+            f"{plane.kind} plane"
+        )
         raise CouplingError(msg)
     if plane.medium is None:
         msg = (
@@ -334,7 +339,7 @@ def transport(
     Parameters
     ----------
     plane : solprop.coupling.FieldPlane
-        A radial or Cartesian plane with its medium. A modal plane is refused:
+        A radial, Cartesian or line plane with its medium. A modal plane is refused:
         its guide field is synthesised first by ``Outcouple``.
     elements : sequence
         Elements of :mod:`solprop.coupling.elements`, applied in order. A

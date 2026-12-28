@@ -629,6 +629,7 @@ MODULES = {
                 "envelopes",
                 "transport",
                 "elements",
+                "moves",
             ),
         ),
         Module(

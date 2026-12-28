@@ -22,6 +22,8 @@
   it): :func:`solprop.coupling.transport` carries a spatial plane through an
   ordered sequence of linear elements, with its
   :class:`~solprop.coupling.transport.TransportReport`.
+- :mod:`~solprop.coupling.moves`: the share of a plane's energy that an element's delays
+  move out of the time window.
 
 A physics-layer package: it imports no translation, driver or backend module. A
 spatial plane's power metric is its exact axial Poynting flux
@@ -43,6 +45,7 @@ from solprop.coupling.coupler import (
 from solprop.coupling.elements import (
     Alignment,
     Aperture,
+    Attenuator,
     FreeSpace,
     Mirror,
     PlanarInterface,
@@ -108,6 +111,7 @@ __all__ = [
     "Alignment",
     "AnalyticRecord",
     "Aperture",
+    "Attenuator",
     "BasisChange",
     "Calibration",
     "CouplingLaunch",
