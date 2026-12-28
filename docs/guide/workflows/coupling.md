@@ -222,7 +222,11 @@ steepest wave to keep, at the angle $\theta$ in a medium of index $n$. Collimate
 the beam with `transport` on the radial plane first, and convert last. The
 {py:class}`~solprop.coupling.cartesian.CartesianReport` gives the energy on both sides and
 what the grid could not hold, in total and for each frequency: a weak wing of a broad
-spectrum can lose most of its light within a small total.
+spectrum can lose most of its light within a small total. The same holds for the radial
+grid itself. `report.edge_spectrum` is, for each frequency in `report.omega`, the share of
+its own content near the end of the radial grid's band, and a colour with a large share is
+not resolved even when the total, `source_edge`, passes. Look at the seed's own colours; a
+frequency that holds only noise has a large share by nature.
 
 A conversion is refused, with the cause named, for the first of these that fails:
 
@@ -230,7 +234,8 @@ A conversion is refused, with the cause named, for the first of these that fails
   by $n|E|^2$, lies above 0.9 of the radial grid's own band. No option lifts this, since no
   Cartesian grid repairs it: rerun the radial stage with more nodes. Light that a run made
   far beyond its band has already folded to smaller angles, where the test cannot tell it
-  from light that belongs there, so check a radial run by refining it.
+  from light that belongs there, and a wave at the very end of the band vanishes at every
+  node, so check a radial run by refining it.
 - **The window.** More than `tolerance`, $10^{-4}$ by default, lies outside the requested
   half-widths. In a long, narrow window the light outside can fold onto a node from several
   periods, and the share is counted once for each.
@@ -239,9 +244,12 @@ A conversion is refused, with the cause named, for the first of these that fails
   them.
 - **Grazing waves.** The flux of p-polarised light per $n|E|^2$ grows as $1/\cos\theta$, and
   the two grids' sums of it differ by more than `tolerance`. It takes a focus of about half a
-  wavelength.
+  wavelength. Remove the steep and the evanescent light on the radial plane, with
+  `FreeSpace(0.0, medium, band_limit=1.2)` (an angle in rad) in a window wide enough for the
+  cut beam, or raise `tolerance`.
 - **The norm.** $n|E|^2$, summed over each plane, changes by more than the losses allow, as
-  for a field that fills the radial window up to its wall.
+  for a field that fills the radial window up to its wall. Use more radial nodes or a wider
+  radial window; if the norm falls, a finer Cartesian spacing can also be the remedy.
 
 ## Saving a plane to a file
 

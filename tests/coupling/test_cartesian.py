@@ -32,6 +32,7 @@ from solprop.coupling import (
 )
 from solprop.exceptions import CouplingError
 from solprop.grid import EnvelopeGrid, FieldGrid, FreeGrid, LineGrid, RadialGrid
+from solprop.physdata.glasses import SellmeierGlass
 from solprop.spatial import SpatialMedium
 
 GLASS = SpatialMedium(1.45)
@@ -249,9 +250,11 @@ def test_an_empty_plane_and_dark_bins_stay_dark():
     moved, report = to_cartesian(_plane(RADIAL, samples, grid), SQUARE)
     assert not np.any(moved.samples[:, :, dark])
     assert np.all(np.isfinite(report.window_spectrum))
+    assert np.all(np.isfinite(report.edge_spectrum))
     in_report = dark[grid.active_mask & (grid.omega > 0)]
     assert not np.any(report.window_spectrum[in_report])
     assert not np.any(report.band_spectrum[in_report])
+    assert not np.any(report.edge_spectrum[in_report])
 
 
 # -------------------------------------------------------------- the window and the band
@@ -436,6 +439,23 @@ def test_a_column_exactly_on_grazing():
     assert report.energy_out == pytest.approx(report.energy_in, rel=1e-6)
 
 
+def test_a_band_limit_clears_the_grazing_refusal():
+    # The message's remedy: the steep light removed on the radial plane, over no
+    # distance. The cut beam has a wide, weak foot, so the window is twice that above.
+    source = RadialGrid(20 * WAVELENGTH, 256)
+    space = FreeGrid(20.02 * WAVELENGTH, 128, 20.02 * WAVELENGTH, 128)
+    steep = _focus(0.5 * WAVELENGTH, source)
+    with pytest.raises(
+        CouplingError, match=r"FreeSpace\(0\.0, medium, band_limit=1\.2"
+    ):
+        to_cartesian(steep, space)
+    cut, ledger = transport(steep, [FreeSpace(0.0, VACUUM, band_limit=1.2)])
+    assert 0.01 < ledger.removed / steep.energy() < 0.03
+    _, report = to_cartesian(cut, space)
+    # The sharp edge of the band across two sets of columns, within the tolerance.
+    assert report.energy_out == pytest.approx(report.energy_in, rel=1e-4)
+
+
 def test_light_that_only_decays_is_refused():
     # A ring steeper than grazing at every colour: a field, but no flux to compare.
     grid = _grid()
@@ -530,6 +550,97 @@ def test_the_band_edge_limit_lies_at_a_share_of_1e_4(share):
         assert report.source_edge == pytest.approx(share, rel=1e-2)
 
 
+def test_a_weak_wing_the_radial_grid_does_not_resolve_shows_in_its_own_share():
+    # A pump and a wing with 1e-5 of the energy, a ring at 0.95 of the band's end. The
+    # total passes the limit, and the field in the wing is wrong by some per cent of
+    # its energy: only the wing's own share says so.
+    grid = _grid()
+    source = RadialGrid(EDGE_RADIUS, 64)
+    pump = grid.active_mask & (grid.omega < 2 * np.pi * C / 850e-9)
+    wing = grid.active_mask & (grid.omega > 2 * np.pi * C / 650e-9)
+    waist = 0.2 * EDGE_RADIUS
+    ring = _ring(64, 0.95)
+    ring_norm = quad(lambda r: r * ring(r) ** 2, 0, EDGE_RADIUS, limit=500)[0]
+    share = 1e-5 * waist**2 / 4 * np.sum(pump) / (ring_norm * np.sum(wing))
+
+    def field(space):
+        r = np.asarray(space.r)[:, None, None]
+        core = np.exp(-((r / waist) ** 2)) * pump
+        return 1e9 * (core + np.sqrt(share) * ring(r) * wing).astype(complex)
+
+    space = _finer(64)
+    moved, report = to_cartesian(_plane(source, field(source), grid, VACUUM), space)
+    assert 0.8e-5 < report.source_edge < 1e-5
+    colour = 2 * np.pi * C / report.omega
+    # The ring's width puts some of it below 0.9 of the band's end.
+    assert np.all(report.edge_spectrum[colour < 650e-9] > 0.9)
+    assert np.all(report.edge_spectrum[colour > 850e-9] < 1e-12)  # rounding
+    assert not report.edge_spectrum.flags.writeable
+    error = _at_nodes(moved)[:, :, wing] - field(space)[:, :, wing]
+    assert (
+        np.linalg.norm(error) ** 2 > 1e-2 * np.linalg.norm(field(space)[..., wing]) ** 2
+    )
+
+
+def test_the_shares_weigh_each_colour_by_its_index():
+    # n |E|^2, in a medium of 2.1 in the red and 2.2 in the blue, with all of the light
+    # that is counted in the blue. A share without the index is 5 % lower.
+    grid = _grid()
+    glass = SellmeierGlass(
+        name="dispersive",
+        source="test",
+        wavelength_range=(1e-9, 1.0),
+        citation="none",
+        poles=((3.0, 0.3),),
+    )
+    medium = SpatialMedium(glass)
+    red = grid.active_mask & (grid.omega < 2 * np.pi * C / 1000e-9)
+    blue = grid.active_mask & (np.abs(2 * np.pi * C / grid.omega - 620e-9) < 20e-9)
+
+    def index(bins):
+        micron = 2e6 * np.pi * C / grid.omega[bins]
+        return np.sum(np.sqrt(1 + 3 / (1 - (0.3 / micron) ** 2)))
+
+    def plane(n_r, red_profile, blue_profile):
+        source = RadialGrid(EDGE_RADIUS, n_r)
+        r = np.asarray(source.r)[:, None, None]
+        samples = 1e9 * (red_profile(r) * red + blue_profile(r) * blue)
+        return _plane(source, samples.astype(complex), grid, medium)
+
+    # The edge: a core in the red, an eigenring of the outer band in the blue. Their
+    # norms are pi w^2 / 2 and pi R^2 J1(j_m)^2.
+    zero, waist = jn_zeros(0, 62)[-1], 0.15 * EDGE_RADIUS
+    height = 1e-2
+    _, report = to_cartesian(
+        plane(
+            64,
+            lambda r: np.exp(-((r / waist) ** 2)),
+            lambda r: height * j0(zero * r / EDGE_RADIUS),
+        ),
+        _finer(64),
+    )
+    ring = index(blue) * (height * EDGE_RADIUS * j1(zero)) ** 2
+    expected = ring / (ring + index(red) * waist**2 / 2)
+    # The discrete weights near the end of the band against the integral's.
+    assert report.source_edge == pytest.approx(expected, rel=1e-2)
+
+    # The window: narrow in the red, one waist from the edge in the blue.
+    narrow, wide = 0.1 * EDGE_RADIUS, 0.3 * EDGE_RADIUS
+    _, report = to_cartesian(
+        plane(
+            256,
+            lambda r: np.exp(-((r / narrow) ** 2)),
+            lambda r: np.exp(-((r / wide) ** 2)),
+        ),
+        FreeGrid(wide, 64, wide, 64),
+        tolerance=0.9,
+    )
+    blue_light, red_light = index(blue) * wide**2, index(red) * narrow**2
+    expected = (1 - erf(np.sqrt(2)) ** 2) * blue_light / (blue_light + red_light)
+    # The rule's sum across the arcs' kink, at 77 nodes to the edge.
+    assert report.window_loss == pytest.approx(expected, rel=1e-2)
+
+
 def test_the_band_of_a_radial_grid_with_a_collar_ends_at_its_outer_radius():
     # The nodes reach over the collar's room, so the band of 64 ends at the last
     # zero over the outer radius, not over the aperture, 1.25 times less.
@@ -577,6 +688,36 @@ def test_a_norm_the_radial_grid_does_not_keep_is_refused():
     assert report.source_edge < 1e-15
     change = abs(report.energy_out / report.energy_in - 1)
     assert change == pytest.approx(3.7e-4, rel=0.05)  # measured, to two figures
+
+
+@pytest.mark.parametrize(("height", "admitted"), [(1.25e-3, False), (1.4e-3, True)])
+def test_the_norm_may_change_by_what_the_losses_allow(height, admitted):
+    # The eigenring above on a spacing that cuts the waves of its kink: its norm falls
+    # by 1.43e-3. A steep eigenring beside it, partly beyond the Cartesian band, is a
+    # loss that allows a change of 2 sqrt(s_b): 1.29e-3 and 1.45e-3, on either side of
+    # the change less the tolerance, 1e-4.
+    source, grid = RadialGrid(EDGE_RADIUS, 32), _few_colours()
+    low, steep = jn_zeros(0, 28)[[15, 27]] / EDGE_RADIUS
+    samples = _nodes(source, lambda r: j0(low * r) + height * j0(steep * r), grid)
+    plane = _plane(source, samples, grid, VACUUM)
+    space = FreeGrid(1.005 * EDGE_RADIUS, 52, 1.005 * EDGE_RADIUS, 52)
+    if admitted:
+        _, report = to_cartesian(plane, space)
+        assert 1e-7 < report.band_loss < 1e-6
+    else:
+        with pytest.raises(CouplingError, match="finer spacing"):
+            to_cartesian(plane, space)
+
+
+def test_a_finer_spacing_keeps_the_norm_of_a_field_that_reaches_the_wall():
+    # The same eigenring on 64 nodes, whose band holds its kink's waves up to 201 / R:
+    # a spacing of 74 nodes holds them up to 116 / R only.
+    plane = _eigenring(64, 16)
+    half = 1.005 * EDGE_RADIUS
+    with pytest.raises(CouplingError, match="finer spacing"):
+        to_cartesian(plane, FreeGrid(half, 74, half, 74))
+    _, report = to_cartesian(plane, FreeGrid(half, 300, half, 300))
+    assert report.energy_out == pytest.approx(report.energy_in, rel=1e-4)
 
 
 def test_more_nodes_clear_the_refusal():

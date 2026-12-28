@@ -88,6 +88,11 @@ class CartesianReport:
     source_edge : float
         Share of the field, weighted by ``n |E|^2`` so that evanescent waves count,
         above 0.9 of the radial plane's own band.
+    edge_spectrum : numpy.ndarray
+        `source_edge` of each active frequency's own content, zero where it has none. A
+        frequency with a large share is not resolved by the radial grid, even when the
+        total passes: look at the ones that are to be used, such as a seed's. A
+        frequency that holds only noise has a large share by nature.
     """
 
     energy_in: float
@@ -98,10 +103,11 @@ class CartesianReport:
     window_spectrum: Float[np.ndarray, " n_active"]
     band_spectrum: Float[np.ndarray, " n_active"]
     source_edge: float
+    edge_spectrum: Float[np.ndarray, " n_active"]
 
     def __post_init__(self) -> None:
         """Freeze the arrays."""
-        for name in ("omega", "window_spectrum", "band_spectrum"):
+        for name in ("omega", "window_spectrum", "band_spectrum", "edge_spectrum"):
             values = np.array(getattr(self, name), dtype=np.float64)
             values.setflags(write=False)
             object.__setattr__(self, name, values)
@@ -176,12 +182,15 @@ def _shares(
 
 def _source_edge(
     state: SpatialState, source: RadialGrid, weights: Float[np.ndarray, " n_omega"]
-) -> float:
-    """Return the share of the norm in the outer part of the radial grid's band."""
-    density = np.sum(np.abs(state.spectrum) ** 2, axis=1)
-    rings = source.spectral_weights * (density @ weights)
+) -> tuple[float, Float[np.ndarray, " n_omega"]]:
+    """Return the share of the norm in the outer part of the radial grid's band.
+
+    In total and of each frequency's own.
+    """
+    rings = np.sum(np.abs(state.spectrum) ** 2, axis=1) * weights
+    rings *= source.spectral_weights[:, None]
     outer = source.k_r > _EDGE * _band_end(source)
-    return _shares(np.where(outer, rings, 0.0), rings)[0]
+    return _shares(np.sum(rings[outer], axis=0), np.sum(rings, axis=0))
 
 
 def _band_end(source: RadialGrid) -> float:
@@ -233,7 +242,9 @@ def _check_sums(
         tolerance,
         f"the field's flux on the Cartesian grid departs by {error:.3e} from that on "
         f"the radial one, above {tolerance:.1e}: it reaches grazing angles, where the "
-        "grids do not resolve it. Collimate the beam on the radial plane first",
+        "grids do not resolve it. Remove the steep and the evanescent light on the "
+        "radial plane with FreeSpace(0.0, medium, band_limit=1.2), an angle in rad, in "
+        "a window wide enough for the cut beam, or raise the tolerance",
     )
     # By the triangle inequality.
     slack = (2.0 + moved) * moved
@@ -243,7 +254,8 @@ def _check_sums(
         f"the field's norm changes by {change - 1.0:.3e} on the Cartesian grid, beyond "
         f"what its losses allow ({slack:.3e}) by over {tolerance:.1e}: the radial grid "
         "does not resolve the field. Rerun the radial stage with more nodes, or in a "
-        "wider window if the field reaches its edge",
+        "wider window if the field reaches its edge. If the norm falls, the waves of "
+        "such an edge may lie beyond the Cartesian band: a finer spacing keeps them",
     )
 
 
@@ -332,9 +344,12 @@ def to_cartesian(
     The radial plane must hold at most 1e-4 of its field above 0.9 of its own grid's
     band, whatever `tolerance` is: its nodes do not fix a field there between them, and
     no Cartesian grid repairs that. The remedy is to run the radial stage with more
-    nodes. The test sees what the plane holds. Light that a run made well beyond the
+    nodes. The limit is on the total. A weak wing of the spectrum can be unresolved
+    within it, so look at :attr:`CartesianReport.edge_spectrum` at the colours to be
+    used. The test sees what the plane holds. Light that a run made well beyond the
     band, above some 1.1 times its end, has already folded to smaller angles and cannot
-    be told from light that belongs there: a radial run is converged by refining it.
+    be told from light that belongs there, and a wave at the very end of the band
+    vanishes at every node: a radial run is converged by refining it.
 
     Parameters
     ----------
@@ -387,7 +402,7 @@ def to_cartesian(
     index = np.real(_index(state.medium, grid))
     weights = fourier.energy_weights(grid.n_omega, grid.dt, kind=grid.kind) * index
 
-    source_edge = _source_edge(state, source, weights)
+    source_edge, edge_spectrum = _source_edge(state, source, weights)
     _refuse_above(
         source_edge,
         _EDGE_SHARE,
@@ -485,5 +500,6 @@ def to_cartesian(
         window_spectrum[band],
         band_spectrum[band],
         source_edge,
+        edge_spectrum[band],
     )
     return moved, report
