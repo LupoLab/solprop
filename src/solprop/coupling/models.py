@@ -17,7 +17,7 @@ which :func:`cone_angle` gives the admitted cone half-angle:
   true-power coefficients;
 - ``vector_paraxial``, the flux-pairing recovery onto a general modal provider's E/H;
 - ``crystal``, the launch of a plane through a χ⁽²⁾ crystal's entrance face (SEP 62
-  section 5.6), which has no budget and is named in
+  section 5.3), which has no budget and is named in
   :func:`~solprop.coupling.coupler.couple` by the word alone.
 
 :class:`ScalarModeBasis` (:data:`ProfileFamily`) is the scalar profile set: the
@@ -61,7 +61,7 @@ __all__ = [
 ]
 
 ModelKind = Literal["same_basis", "scalar_paraxial", "vector_paraxial", "crystal"]
-"""A coupling model of SEP 31 section 4.3, or the crystal's of SEP 62 section 5.6."""
+"""A coupling model of SEP 31 section 4.3, or the crystal's of SEP 62 section 5.3."""
 
 MODEL_KINDS: tuple[ModelKind, ...] = (
     "same_basis",

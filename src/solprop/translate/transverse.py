@@ -20,6 +20,7 @@ from __future__ import annotations
 import dataclasses
 import math
 from dataclasses import dataclass
+from typing import cast
 
 import numpy as np
 from jaxtyping import Complex, Float
@@ -47,7 +48,14 @@ from solprop.spatial_absorber import (
 )
 from solprop.translate.collar_check import BUDGET, design_check
 
-__all__ = ["LADDER", "band_wavenumbers", "checked_design", "resolve_transverse"]
+__all__ = [
+    "LADDER",
+    "band_wavenumbers",
+    "checked_design",
+    "launch_band",
+    "relaunched_notes",
+    "resolve_transverse",
+]
 
 
 @dataclass(frozen=True)
@@ -172,6 +180,144 @@ def _column_power(
     # A large launch's single pass took 2 s of translation (solprop issue #347).
     parallel_rows(field0.shape[0], field0.nbytes, columns)
     return np.asarray(space.spectral_weights) * density
+
+
+def launch_band(
+    space: RadialGrid | FreeGrid | PlanarGrid,
+    grid: TimeGrid,
+    field0: Complex[np.ndarray, "n_modes n_pol n_omega"],
+) -> tuple[float, ...]:
+    """Return the protected band a launch gives a collar, per axis (SEP 40 section 5.2).
+
+    ``c_b sqrt(2) kappa_rms`` over the requested band's bins, radially ``c_b
+    kappa_rms`` on ``|k_perp|``.
+
+    Parameters
+    ----------
+    space : solprop.grid.RadialGrid, solprop.grid.FreeGrid or PlanarGrid
+        The transverse grid.
+    grid : solprop.grid.TimeGrid
+        The temporal grid.
+    field0 : numpy.ndarray
+        The noise-free launch, spectral columns, shape ``(n_modes, n_pol, n_omega)``.
+
+    Returns
+    -------
+    tuple of float
+        The band's edge per axis, rad/m; zero for a launch that is zero everywhere.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.grid import FieldGrid, LineGrid
+    >>> from solprop.translate.transverse import launch_band
+    >>> grid, line = FieldGrid.from_limits(
+    ...     1e-3, 800e-9, (500e-9, 2e-6), 200e-15), LineGrid(500e-6, 64)
+    >>> beam = np.fft.fft(np.exp(-(np.asarray(line.x) / 100e-6) ** 2))
+    >>> launch = np.repeat(beam, grid.n_omega).reshape(64, 1, -1)
+    >>> [round(1e-4 * edge, 3) for edge in launch_band(line, grid, launch)]
+    [4.243]
+    """
+    power = _column_power(
+        space, np.asarray(field0), grid.inband_mask & grid.active_mask
+    )
+    return _band_edges(_axes(space), power)
+
+
+def _band_edges(
+    axes: tuple[_Axis, ...], power: Float[np.ndarray, " n_columns"]
+) -> tuple[float, ...]:
+    """Return :func:`launch_band` from a launch's energy per column."""
+    return tuple(
+        LAUNCH_BAND_FACTOR
+        * (1.0 if axis.radial else math.sqrt(2.0))
+        * rms_wavenumber(power, axis.columns)
+        for axis in axes
+    )
+
+
+def _ramp_share(
+    power: Float[np.ndarray, " n_columns"], ramp: Float[np.ndarray, " n_columns"]
+) -> float:
+    """Return the share of a launch in the columns the safety ramp absorbs.
+
+    - ``power``: the launch's energy per column (:func:`_column_power`).
+    - ``ramp``: the ramp's rate or profile on them.
+    """
+    total = float(np.sum(power))
+    return float(np.sum(power[ramp > 0.0])) / total if total > 0.0 else 0.0
+
+
+def relaunched_notes(
+    design: SpatialAbsorberDesign,
+    space: RadialGrid | FreeGrid | PlanarGrid,
+    dispersion: SpatialDispersion,
+    field0: Complex[np.ndarray, "n_modes n_pol n_omega"],
+    z_max: float,
+) -> SpatialAbsorberDesign:
+    """Return a design with the shares it notes of its launch formed for another.
+
+    They are ``ramp_band_share``, the share in the safety ramp's band, and with a
+    collar ``intermediate_return``. The rates and the band stay the design's.
+
+    Parameters
+    ----------
+    design : solprop.spatial_absorber.SpatialAbsorberDesign
+        The design, resolved for another launch on these grids.
+    space : solprop.grid.RadialGrid, solprop.grid.FreeGrid or PlanarGrid
+        The transverse grid.
+    dispersion : solprop.spatial.SpatialDispersion
+        The medium and the temporal grid.
+    field0 : numpy.ndarray
+        The noise-free launch, spectral columns, shape ``(n_modes, n_pol, n_omega)``.
+    z_max : float
+        The run's length, m.
+
+    Returns
+    -------
+    solprop.spatial_absorber.SpatialAbsorberDesign
+        A copy with those notes.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.grid import FieldGrid, LineGrid
+    >>> from solprop.linear import Frame
+    >>> from solprop.spatial import SpatialDispersion, SpatialMedium
+    >>> from solprop.spatial_absorber import SpatialAbsorber
+    >>> from solprop.translate.transverse import relaunched_notes, resolve_transverse
+    >>> grid, line = FieldGrid.from_limits(
+    ...     1e-3, 800e-9, (500e-9, 2e-6), 200e-15), LineGrid(500e-6, 64)
+    >>> dispersion = SpatialDispersion(SpatialMedium(), grid, Frame.comoving(grid))
+    >>> def beam(waist):
+    ...     columns = np.fft.fft(np.exp(-(np.asarray(line.x) / waist) ** 2))
+    ...     return np.repeat(columns, grid.n_omega).reshape(64, 1, -1)
+    >>> ramp = SpatialAbsorber(real_space=False)
+    >>> design = resolve_transverse(ramp, line, dispersion, beam(100e-6), 1e-3)
+    >>> tight = relaunched_notes(design, line, dispersion, beam(10e-6), 1e-3)
+    >>> design.notes["ramp_band_share"] < 1e-20 < tight.notes["ramp_band_share"]
+    True
+    """
+    grid = dispersion.grid
+    launch = np.asarray(field0)
+    power = _column_power(space, launch, grid.inband_mask & grid.active_mask)
+    notes = design.notes | {"ramp_band_share": _ramp_share(power, design.ramp_rate)}
+    if design.has_collar:
+        k, _ = band_wavenumbers(space, dispersion, z_max)
+        # The bluest edge of each axis's band is where the intermediate band starts.
+        bands = cast("tuple[tuple[float, float], ...]", design.notes["kappa_p_band"])
+        notes["intermediate_return"] = _intermediate_return(
+            _axes(space),
+            [np.asarray(band) for band in bands],
+            design.width,
+            list(design.kappa_s),
+            design.alpha0,
+            launch,
+            space,
+            grid,
+            k,
+        )
+    return dataclasses.replace(design, notes=notes)
 
 
 def _ramp_profile(
@@ -315,7 +461,7 @@ def resolve_transverse(  # noqa: PLR0912, PLR0915 - one resolution, in order
     kappa_p: list[np.ndarray] = []
     if collar:
         source = specification.band_source
-        for axis in axes:
+        for band in _band_edges(axes, power):
             if source == "kappa":
                 assert specification.kappa is not None
                 edge = np.full(k.size, specification.kappa)
@@ -323,15 +469,13 @@ def resolve_transverse(  # noqa: PLR0912, PLR0915 - one resolution, in order
                 assert specification.angle is not None
                 edge = omega * math.sin(specification.angle) / C
             else:
-                rms = rms_wavenumber(power, axis.columns)
-                if not rms > 0.0:
+                if not band > 0.0:
                     msg = (
                         "a requested collar takes its band from the launch, which is "
                         "zero everywhere here: declare the band with kappa or angle"
                     )
                     raise TranslationError(msg)
-                factor = LAUNCH_BAND_FACTOR * (1.0 if axis.radial else math.sqrt(2.0))
-                edge = np.full(k.size, factor * rms)
+                edge = np.full(k.size, band)
             kappa_p.append(edge)
 
     # The safety ramp, per axis.
@@ -354,13 +498,10 @@ def resolve_transverse(  # noqa: PLR0912, PLR0915 - one resolution, in order
         profile = np.maximum(profile, _ramp_profile(axis.columns, start, top))
     ramp_strength = max(strengths)
     ramp_rate = ramp_strength * profile
-    total = float(np.sum(power))
     notes: dict[str, object] = {
         "band_k": (float(np.min(k)), float(np.max(k))),
         "ramp_strengths": tuple(strengths),
-        "ramp_band_share": float(np.sum(power[profile > 0.0])) / total
-        if total > 0.0
-        else 0.0,
+        "ramp_band_share": _ramp_share(power, profile),
     }
     if not collar:
         return SpatialAbsorberDesign(

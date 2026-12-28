@@ -55,7 +55,13 @@ from solprop.boundaries import (
 )
 from solprop.boundaries import absorber as default_absorber
 from solprop.constants import C
-from solprop.coupling.plane import PlaneGeometry
+from solprop.coupling.plane import (
+    PlaneBasis,
+    PlaneGeometry,
+    PlaneMetric,
+    PlaneReference,
+)
+from solprop.coupling.port import CrystalEntrance, InputPort, moved_carrier_refusal
 from solprop.crystal import (
     CrystalFrame,
     CrystalMedium,
@@ -117,6 +123,7 @@ from solprop.grid import (
 from solprop.monitor import DEFAULT_BOUNDARY_CHECK, BoundaryCheck
 from solprop.physdata.glasses import GlassIndex
 from solprop.physdata.mixtures import Mixture
+from solprop.spatial import SpatialFlux
 from solprop.stats import StatsSpec, default_spec
 from solprop.stats.catalogue import CRYSTAL_ENVELOPE_REFUSED, crystal_refusal
 from solprop.stepper.controller import PIController
@@ -133,6 +140,7 @@ from solprop.translate.crystal_envelope import (
     envelope_support_refusal,
     moved_grid,
 )
+from solprop.translate.crystal_face import complex_outside_index
 from solprop.translate.crystal_launch import (
     LaunchState,
     MemberAccount,
@@ -142,7 +150,7 @@ from solprop.translate.crystal_launch import (
 from solprop.translate.crystal_tables import CrystalTables
 from solprop.translate.masks import AbsorberScheme, build_masks, temporal_rates
 from solprop.translate.problem import PropagationProblem, Translation
-from solprop.translate.routes import crystal_tables_of, route_name
+from solprop.translate.routes import crystal_tables_of, route_name, transverse_of
 
 if TYPE_CHECKING:
     from solprop.driver.simulation import Simulation
@@ -154,6 +162,7 @@ __all__ = [
     "CrystalSpec",
     "adopted_settings",
     "check_crystal",
+    "collar_band",
     "cone_report",
     "coupling_record",
     "crystal_kind_name",
@@ -1866,21 +1875,22 @@ def _refuse_moved_samples(
     The shift is read from the pair of grids: a specification copied with its
     `requested_grid` set to None no longer records it, and cannot be refused.
     """
-    if requested is None or not isinstance(grid, EnvelopeGrid):
-        return
     given = {
         "a field plane" if member.plane else "a sampled launch"
         for member in launch.members
         if member.beam is None
     }
-    if given and requested.omega0 != grid.omega0:
-        msg = (
-            f"{min(given)} belongs to the grid as given, whose carrier this route "
-            f"moves by {(grid.omega0 - requested.omega0) / grid.d_omega:+.4f} of a bin "
-            "onto the frequency lattice (SEP 8 section 5.5): sample it on, and build "
-            "the simulation with, solprop.translate.crystal_envelope.moved_grid(grid)"
-        )
-        raise DriverError(msg, parameter="launch")
+    if given:
+        refusal = moved_carrier_refusal(min(given), _carrier_shift(requested, grid))
+        if refusal is not None:
+            raise DriverError(refusal, parameter="launch")
+
+
+def _carrier_shift(requested: EnvelopeGrid | None, grid: TimeGrid) -> float:
+    """Return how far the route moved an envelope grid's carrier, bins; 0 if not."""
+    if requested is None or not isinstance(grid, EnvelopeGrid):
+        return 0.0
+    return (grid.omega0 - requested.omega0) / grid.d_omega
 
 
 def _transverse_boundary(
@@ -3259,6 +3269,7 @@ def _realise(
     :func:`~solprop.driver.routes.crystal_cone.cone_report`'s numbers.
     """
     launch, grid, space, medium, orientation, frame, thresholds, entrance = inputs
+    _refuse_another_port(launch, grid, space, entrance)
     try:
         realised, tables = crystal_launch_state(
             launch,
@@ -3281,6 +3292,62 @@ def _realise(
         raise refusal from error
     realised.state.setflags(write=False)
     return realised, tables
+
+
+def _entrance_port(
+    grid: TimeGrid,
+    space: FreeGrid,
+    face: Face | None,
+    *,
+    requested: EnvelopeGrid | None = None,
+) -> InputPort:
+    """Return the input port of a crystal run on a line or a Cartesian grid.
+
+    - ``requested``: the envelope grid as given, where the route moved its carrier.
+    """
+    index = None
+    metric = PlaneMetric("unknown", reason="the run has no entrance face")
+    if face is not None:
+        index = np.real(complex_outside_index(face.outside, grid))
+        metric = PlaneMetric.from_flux(SpatialFlux.resolve(grid, space, face.outside))
+    return InputPort(
+        "cartesian",
+        grid,
+        PlaneBasis.of_space(space),
+        (space.n_columns, 2, grid.n_omega),
+        PlaneGeometry(0.0),
+        PlaneReference(),
+        metric,
+        index,
+        models=("crystal",),
+        crystal=CrystalEntrance(
+            face,
+            "J/m" if isinstance(space, LineGrid) else "J",
+            carrier_shift=_carrier_shift(requested, grid),
+        ),
+    )
+
+
+def _refuse_another_port(
+    launch: CrystalLaunch,
+    grid: TimeGrid,
+    space: PlaneWaveGrid | FreeGrid,
+    face: Face | None,
+) -> None:
+    """Refuse a launch with a field plane coupled to another run's port."""
+    bound = {one.plane.port for one in launch.members if one.plane and one.plane.port}
+    # A plane wave has no port, and takes no field plane: the launch says so.
+    if not bound or isinstance(space, PlaneWaveGrid):
+        return
+    if bound != {_entrance_port(grid, space, face).identity}:
+        msg = (
+            "this launch was computed for another input port: its field plane was "
+            "coupled to a run on other grids or with another entrance face. Give this "
+            "run that face and those grids, couple the plane to this run, "
+            'couple(plane, simulation.input_port(), model="crystal"), or launch it '
+            "uncoupled, CrystalLaunch.plane(plane)"
+        )
+        raise DriverError(msg, parameter="launch")
 
 
 def realised(spec: CrystalSpec, grid: TimeGrid) -> CrystalSpec:
@@ -3515,6 +3582,40 @@ def coupling_record(spec: CrystalSpec) -> dict[str, object] | None:
         "origin": origin.record(),
         "source": {"plane": dict(first.source), "reference": dict(first.reference)},
     }
+
+
+def collar_band(problem: PropagationProblem) -> list[float] | None:
+    """Return the band a crystal run's transverse collar was made for, for its key.
+
+    The band is read from a launch unless it is stated, and a run whose launch was
+    replaced keeps the collar of the first one, so neither the setting nor the launch
+    tells two operators apart.
+
+    Parameters
+    ----------
+    problem : solprop.translate.problem.PropagationProblem
+        The translated crystal problem.
+
+    Returns
+    -------
+    list of float or None
+        The protected band's edge per transverse axis, rad/m; None without a collar.
+
+    Examples
+    --------
+    >>> from solprop.driver import Simulation
+    >>> from solprop.driver.routes.crystal import collar_band
+    >>> fibre = Simulation.from_gnlse(
+    ...     0.11, 0.01, [0.0, 0.0, -1.183e-26], wavelength=835e-9,
+    ...     wavelength_limits=(500e-9, 2e-6), trange=1e-12,
+    ...     width=100e-15, peak_power=9.8, shape="sech")
+    >>> collar_band(fibre.translate()) is None
+    True
+    """
+    design = transverse_of(problem.route)
+    if design is None or not design.has_collar:
+        return None
+    return list(design.kappa_p)
 
 
 def launch_identity(spec: CrystalSpec, grid: TimeGrid) -> dict[str, object]:

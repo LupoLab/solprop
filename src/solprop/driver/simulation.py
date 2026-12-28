@@ -1446,7 +1446,8 @@ class Simulation(Displayed):
         Raises
         ------
         DriverError
-            If the run has a TDSE response.
+            If the run has a TDSE response. The runner's own ``run`` refuses what one
+            backend cannot take, as a crystal launch that needs another step limit.
         """
         return SimulationRunner(self)
 
@@ -1668,6 +1669,9 @@ class Simulation(Displayed):
             coupling = crystal_route.coupling_record(self._crystal)
             if coupling is not None:
                 configuration["coupling"] = coupling
+            band = crystal_route.collar_band(self.translate())
+            if band is not None:
+                configuration["collar_band"] = band
         # The operator settings of SEP 22 phase 2, recorded only where set: unset,
         # each is its documented default, which its absence implies, so the record
         # stays short. A collar as its two numbers.

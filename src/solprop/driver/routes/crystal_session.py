@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""The session methods of a crystal simulation: port and replaced launch (SEP 62 5.6).
+"""The session methods of a crystal simulation: port and replaced launch (SEP 62 5.3).
 
 :func:`crystal_port` is the entrance another stage couples into, and
 :func:`crystal_with_input` the simulation of another launch into the same crystal. The
@@ -26,18 +26,13 @@ from typing import TYPE_CHECKING, cast
 
 import numpy as np
 
-from solprop.coupling.plane import (
-    PlaneBasis,
-    PlaneGeometry,
-    PlaneMetric,
-    PlaneReference,
-)
-from solprop.coupling.port import CrystalEntrance, InputPort
+from solprop.coupling.port import InputPort
 from solprop.crystal.launch import CrystalLaunch
 from solprop.driver.crystal_record import _remember_crystal_record
 from solprop.driver.inputs import _check_input_identity
 from solprop.driver.routes.crystal import (
     CrystalSpec,
+    _entrance_port,
     check_crystal,
     coupling_record,
     record,
@@ -45,14 +40,12 @@ from solprop.driver.routes.crystal import (
 )
 from solprop.driver.routes.spatial import _rechecked_design
 from solprop.exceptions import DriverError
-from solprop.grid import LineGrid, PlaneWaveGrid
-from solprop.spatial import SpatialFlux
+from solprop.grid import PlaneWaveGrid
 from solprop.translate.crystal_assembly import (
     problem_branches,
     reference_dispersion,
     relaunch_crystal,
 )
-from solprop.translate.crystal_face import complex_outside_index
 from solprop.translate.problem import PropagationProblem
 from solprop.translate.routes import CrystalRoute
 
@@ -70,7 +63,7 @@ def _spec(simulation: "Simulation") -> CrystalSpec:
 
 
 def crystal_port(simulation: "Simulation", z: float | None = None) -> InputPort:
-    """Return what a crystal simulation can receive at its entrance (SEP 62 5.6).
+    """Return what a crystal simulation can receive at its entrance (SEP 62 5.3).
 
     Parameters
     ----------
@@ -148,23 +141,7 @@ def crystal_port(simulation: "Simulation", z: float | None = None) -> InputPort:
             "with_input() a CrystalLaunch"
         )
         raise DriverError(msg)
-    index = None
-    metric = PlaneMetric("unknown", reason="the run has no entrance face")
-    if face is not None:
-        index = np.real(complex_outside_index(face.outside, grid))
-        metric = PlaneMetric.from_flux(SpatialFlux.resolve(grid, space, face.outside))
-    return InputPort(
-        "cartesian",
-        grid,
-        PlaneBasis.of_space(space),
-        (space.n_columns, 2, grid.n_omega),
-        PlaneGeometry(0.0),
-        PlaneReference(),
-        metric,
-        index,
-        models=("crystal",),
-        crystal=CrystalEntrance(face, "J/m" if isinstance(space, LineGrid) else "J"),
-    )
+    return _entrance_port(grid, space, face, requested=spec.requested_grid)
 
 
 def launch_input(
@@ -245,25 +222,13 @@ def launch_input(
     return initial
 
 
-def _refuse_another_port(simulation: "Simulation", launch: CrystalLaunch) -> None:
-    """Refuse a launch with a field plane coupled to another run's port."""
-    bound = {one.plane.port for one in launch.members if one.plane and one.plane.port}
-    if bound and bound != {crystal_port(simulation).identity}:
-        msg = (
-            "this launch was computed for another input port: its field plane was "
-            "coupled to a run on other grids or with another entrance face. Couple the "
-            'plane to this run, couple(plane, simulation.input_port(), model="crystal")'
-        )
-        raise DriverError(msg, parameter="initial")
-
-
 def crystal_with_input(
     simulation: "Simulation",
     launch: CrystalLaunch,
     *,
     configuration: Mapping[str, object] | None,
 ) -> "Simulation":
-    """Return the simulation of another launch into the same crystal (SEP 62 5.6).
+    """Return the simulation of another launch into the same crystal (SEP 62 5.3).
 
     The parent is translated and does not change: its specification, launch and record
     stay its own. Called in the material context the derived run is to keep, which the
@@ -345,7 +310,6 @@ def crystal_with_input(
     True
     """
     original = simulation.translate()
-    _refuse_another_port(simulation, launch)
     spec = relaunched_spec(
         _spec(simulation), launch, simulation.grid, problem_branches(original)
     )
@@ -384,13 +348,14 @@ def _collar_checked(
     original: PropagationProblem,
     problem: PropagationProblem,
 ) -> PropagationProblem:
-    """Return the problem with its transverse collar's check run on its own launch.
+    """Return the problem with its transverse design's check and notes of its launch.
 
-    The collar is the parent's, since the operator and the transform hold it
-    (SEP 40 section 5.2).
+    The design itself is the parent's, since the operator and the transform hold its
+    ramp and collar (SEP 40 section 5.2); a collar's band is in the resume key
+    (:func:`~solprop.driver.routes.crystal.collar_band`).
     """
     route = cast("CrystalRoute", problem.route)
-    if route.transverse is None or not route.transverse.has_collar:
+    if route.transverse is None:
         return problem
     # A plane wave has no transverse design.
     assert not isinstance(spec.space, PlaneWaveGrid)
@@ -400,6 +365,7 @@ def _collar_checked(
         reference_dispersion(spec.medium, simulation.grid, spec.frame),
         (original.initial.field0, problem.initial.field0),
         float(np.max(np.asarray(simulation.settings.save_planes))),
+        stacklevel=5,
     )
     return dataclasses.replace(
         problem, route=dataclasses.replace(route, transverse=design)

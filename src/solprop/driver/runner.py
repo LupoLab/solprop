@@ -331,8 +331,10 @@ class SimulationRunner(Displayed):
             simulation's backend or execution options have changed since the runner
             was built; if the derived problem is not the runner's but for its input
             (a different launch position, or a shared leaf replaced); if the noise
-            model differs from the runner's, which the backend could not carry; or if
-            `input_identity` is empty or names anything but an array input.
+            model differs from the runner's, which the backend could not carry; if a
+            crystal launch's light holds a split temporal collar to another largest step
+            than the runner was built with; or if `input_identity` is empty or names
+            anything but an array input.
         """
         if not self._lock.acquire(blocking=False):
             msg = (

@@ -13,6 +13,7 @@ steps of the reference backend on a type I ``o + o -> e`` one-pole crystal at 10
 
 import dataclasses
 import functools
+import warnings
 from typing import Any, cast
 
 import numpy as np
@@ -421,19 +422,99 @@ def test_a_fixed_step_past_the_launch_s_limit_is_refused():
     assert str(derived.value) == str(fresh.value)
 
 
+COLLARED = LineGrid(300e-6, 128, collar_fraction=1.7)
+"""The line of :data:`LINE` at half its spacing, with room for a collar."""
+
+
+def _collared(waist: float = 90e-6, **changes) -> CrystalLaunch:
+    return CrystalLaunch.ordinary(_beam(COLLARED, waist=waist, **changes))
+
+
+def _transverse(simulation: Simulation) -> Any:
+    return cast("Any", simulation.translate().route).transverse
+
+
+def _check(simulation: Simulation) -> dict[str, object]:
+    """The design check's record but for the time it took."""
+    record = dict(_transverse(simulation).check)
+    assert record.pop("wall_time") > 0.0
+    return record
+
+
 def test_a_transverse_collar_is_checked_for_the_new_launch():
-    space = LineGrid(300e-6, 128, collar_fraction=1.7)
-    parent = _parent(GRID, space, spatial_absorber=SpatialAbsorber(real_space=True))
-    route: Any = parent.translate().route
-    assert route.transverse.has_collar
-    launch = _pump(space, wavelength=900e-9)
-    derived: Any = parent.with_input(launch).translate().route
-    assert dict(derived.transverse.check) != dict(route.transverse.check)
-    # The operator and the transform are the parent's, and so is the collar in them.
-    assert derived.transverse.crossing_step == route.transverse.crossing_step
-    # A tighter beam spreads beyond the band the parent's collar was made for.
+    # A stated band, so that a fresh run has the same collar, and so the same check.
+    kept: Any = {"spatial_absorber": SpatialAbsorber(real_space=True, kappa=7e4)}
+    parent = _parent(GRID, COLLARED, **kept)
+    derived = parent.with_input(_collared())
+    fresh = _fresh(_collared(), GRID, COLLARED, **kept)
+    assert _check(derived) == _check(fresh) != _check(parent)
+    assert _key(derived) == _key(fresh)
+
+
+def test_a_collar_made_for_another_launch_is_in_the_key(tmp_path):
+    # The collar's band is the launch's: a derived run keeps its parent's operator.
+    kept: Any = {"spatial_absorber": SpatialAbsorber(real_space=True)}
+    parent = _fresh(_collared(), GRID, COLLARED, **kept)
+    fresh = _fresh(_collared(60e-6), GRID, COLLARED, **kept)
     with pytest.warns(BoundaryWarning, match="spreads beyond the band"):
-        parent.with_input(CrystalLaunch.ordinary(_beam(space, waist=45e-6)))
+        derived = parent.with_input(_collared(60e-6))
+    assert _transverse(derived).kappa_p == _transverse(parent).kappa_p
+    assert _transverse(derived).kappa_p != _transverse(fresh).kappa_p
+    assert _key(derived) != _key(fresh)
+    # The same launch again has the same collar, and the same key.
+    assert _key(parent.with_input(_collared())) == _key(parent)
+    path = tmp_path / "run.h5"
+    with pytest.raises(CrashError):
+        derived.run(path, progress=Interrupt(2))
+    with pytest.raises(OutputError, match="configuration"):
+        fresh.run(path, resume=True, progress="none")
+    # Without a collar the operator is no launch's, and nothing is recorded.
+    assert "collar_band" in fresh.metadata().configuration
+    assert "collar_band" not in _parent().metadata().configuration
+
+
+def test_a_chain_of_launches_is_held_to_the_collar_s_own_band():
+    kept: Any = {"spatial_absorber": SpatialAbsorber(real_space=True)}
+    run = _fresh(_collared(), GRID, COLLARED, **kept)
+    # Narrower than the parent's each time, a rescaled copy too; the last is wider than
+    # the launch before it, but not than the one the collar was made for.
+    for launch in (_collared(60e-6), _collared(62e-6), _collared(62e-6, energy=1e-9)):
+        with pytest.warns(BoundaryWarning, match=r"> 4\.71e\+04 rad/m"):
+            run = run.with_input(launch)
+    # The same waist through the face differs by 2e-6 of the band, and is no wider.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", BoundaryWarning)
+        run.with_input(CrystalLaunch.plane(_plane(GRID, COLLARED)))
+
+
+@pytest.mark.parametrize("collar", [False, True])
+def test_the_record_s_shares_are_the_new_launch_s(collar):
+    space = COLLARED if collar else LINE
+    kept: Any = {"spatial_absorber": SpatialAbsorber(real_space=True, kappa=7e4)}
+    if not collar:
+        kept = {"spatial_absorber": None}
+
+    def launch(waist: float) -> CrystalLaunch:
+        return CrystalLaunch.plane(_plane(GRID, space, waist=waist))
+
+    # A grid too coarse for 12 um holds some of that beam in the ramp, and a plane is
+    # not cut to the product box, which ends below it.
+    kept |= {"launch_budget": 0.5}
+    parent = _fresh(launch(90e-6), GRID, space, **kept)
+    fresh = _fresh(launch(12e-6), GRID, space, **kept)
+    expected = cast("dict[str, Any]", fresh.metadata().transverse)["notes"]
+    before = cast("dict[str, Any]", parent.metadata().transverse)["notes"]
+    assert expected["ramp_band_share"] > 1e-6 > before["ramp_band_share"]
+    if collar:
+        assert expected["intermediate_return"] != before["intermediate_return"]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", BoundaryWarning)
+        derived = parent.with_input(launch(12e-6)).metadata().transverse
+        with parent.runner() as runner:
+            output = runner.run(launch(12e-6), progress="none")
+    assert output.metadata is not None
+    for record in (derived, output.metadata.transverse):
+        assert cast("dict[str, Any]", record)["notes"] == expected
 
 
 def test_a_derived_launch_is_checked():
@@ -692,6 +773,12 @@ def test_launches_of_two_ports_do_not_add():
         with pytest.raises(DriverError, match="another input port"):
             other.with_input(launch)
     line.with_input(_pump() + first)
+    # A run built with it is held to the port as well.
+    with pytest.raises(DriverError, match="another input port"):
+        _fresh(first, entrance=Face(AIR, "reflectionless"))
+    with pytest.raises(DriverError, match="another input port"):
+        _fresh(first, entrance=None)
+    _fresh(first)
 
 
 def test_couple_checks_the_plane_against_the_port():
@@ -714,6 +801,21 @@ def test_couple_checks_the_plane_against_the_port():
     assert couple(_plane(geometry=turned), port, model="crystal").members
     with pytest.raises(CouplingError, match="no entrance face"):
         couple(_plane(), _parent(entrance=None).input_port(), model="crystal")
+
+
+def test_couple_names_the_moved_grid_of_an_envelope_run():
+    # The route moves this grid's carrier onto its lattice, and takes no samples there.
+    asked = EnvelopeGrid.from_limits(
+        LENGTH, 1030e-9, (450e-9, 2.2e-6), 250e-15, thg=True
+    )
+    run = _parent(asked)
+    assert run.grid.omega0 != asked.omega0
+    plane = _plane(run.grid)
+    with pytest.raises(CouplingError, match=r"moved_grid\(grid\)"):
+        couple(plane, run.input_port(), model="crystal")
+    with pytest.raises(DriverError, match=r"moved_grid\(grid\)"):
+        run.with_input(CrystalLaunch.plane(plane))
+    assert couple(plane, _parent(ENVELOPE).input_port(), model="crystal").members
 
 
 def test_each_port_names_its_own_model():

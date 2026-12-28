@@ -759,7 +759,7 @@ def test_transverse_design_reads_only_the_grid_and_the_index():
     assert reference.medium.profile is None
 
 
-def testreference_dispersion_takes_the_least_index_at_the_frame():
+def test_reference_dispersion_takes_the_least_index_at_the_frame():
     # The least principal index at the frame's frequency: 1.5 of (1.5, 1.6, 1.7), and
     # 1.55 of the uniaxial (1.66, 1.55) at a branch frame's wavelength.
     reference = assembly.reference_dispersion(_MEDIUM, _GRID, _FRAME)
@@ -770,7 +770,7 @@ def testreference_dispersion_takes_the_least_index_at_the_frame():
     assert reference.medium.material is uniaxial.permittivity[2]
 
 
-def testreference_dispersion_reads_the_index_at_the_branch_frames_wavelength():
+def test_reference_dispersion_reads_the_index_at_the_branch_frames_wavelength():
     # A branch frame away from the grid's reference: an ordinary index with one pole
     # at 0.3 um, n_o^2 = 1 + 1.31 lambda^2 / (lambda^2 - 0.09), is 1.562 at the grid's
     # 1 um and 1.535 at 1.6 um, against n_e = 1.55, so the least index changes model

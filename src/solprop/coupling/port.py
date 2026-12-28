@@ -69,6 +69,7 @@ __all__ = [
     "CrystalEntrance",
     "InputPort",
     "check_same_medium",
+    "moved_carrier_refusal",
     "occupied_outside",
     "plane_grid_refusal",
     "plane_medium_refusal",
@@ -245,9 +246,42 @@ def plane_medium_refusal(plane: FieldPlane, outside: SpatialMedium) -> str | Non
     )
 
 
+def moved_carrier_refusal(what: str, shift: float) -> str | None:
+    """Return why samples cannot enter a crystal run that moved its grid's carrier.
+
+    Parameters
+    ----------
+    what : str
+        What was given, with its article: ``"a field plane"``.
+    shift : float
+        How far the run moved the carrier, in frequency bins.
+
+    Returns
+    -------
+    str or None
+        The refusal with the way out; None for no shift.
+
+    Examples
+    --------
+    >>> from solprop.coupling.port import moved_carrier_refusal
+    >>> moved_carrier_refusal("a field plane", 0.0) is None
+    True
+    >>> "moved_grid(grid)" in moved_carrier_refusal("a field plane", 0.25)
+    True
+    """
+    if shift == 0.0:
+        return None
+    return (
+        f"{what} belongs to the grid as given, whose carrier this route moves by "
+        f"{shift:+.4f} of a bin onto the frequency lattice (SEP 8 section 5.5): sample "
+        "it on, and build the simulation with, "
+        "solprop.translate.crystal_envelope.moved_grid(grid)"
+    )
+
+
 @dataclass(frozen=True, eq=False)
 class CrystalEntrance:
-    """What a χ⁽²⁾ crystal run's port has beside every other's (SEP 62 section 5.6).
+    """What a χ⁽²⁾ crystal run's port has beside every other's (SEP 62 section 5.3).
 
     The laboratory frame that the crystal's orientation is stated in is the port's: the
     normal and the x axis of :attr:`InputPort.geometry`. A field plane launched there
@@ -260,6 +294,11 @@ class CrystalEntrance:
         face's model. None for a run without one, which takes no field plane.
     energy_unit : {'J', 'J/m'}
         The unit of the run's energies: J on a Cartesian grid, J/m on a line.
+    carrier_shift : float
+        How far the run moved the carrier of the envelope grid it was given, in
+        frequency bins; 0 for a run on the grid as given. Any other value refuses every
+        field plane (:func:`moved_carrier_refusal`). Not in the port's identity, whose
+        lattice is the moved one.
 
     Examples
     --------
@@ -272,6 +311,7 @@ class CrystalEntrance:
 
     face: "Face | None"
     energy_unit: Literal["J", "J/m"]
+    carrier_shift: float = 0.0
 
 
 @dataclass(frozen=True, eq=False)

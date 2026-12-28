@@ -659,7 +659,7 @@ def relaunch_crystal(
     dz_max: float,
     dz_init: float,
 ) -> Translation:
-    """Return a crystal problem and its request with another launch (SEP 62 5.6).
+    """Return a crystal problem and its request with another launch (SEP 62 5.3).
 
     The operator, the responses, the transform and the tables' arrays are `problem`'s
     own, by identity. What :func:`assemble_crystal` forms from the launch is formed

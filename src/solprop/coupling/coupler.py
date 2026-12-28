@@ -74,6 +74,7 @@ from solprop.coupling.port import (
     CouplingLaunch,
     InputPort,
     check_same_medium,
+    moved_carrier_refusal,
     occupied_outside,
     plane_grid_refusal,
     plane_medium_refusal,
@@ -458,7 +459,7 @@ def couple(
         forward closure :math:`H_t = Y_0\hat z\times E_t`.
     ``"crystal"``
         A line or Cartesian plane into the port of a χ⁽²⁾ crystal run, named by the word
-        alone (SEP 62 section 5.6). It is bound to the port and not changed: the run
+        alone (SEP 62 section 5.3). It is bound to the port and not changed: the run
         launches it through its entrance face. Only its time samples, transverse grid,
         band and medium are checked here. The port's path is not, because the first
         plane of a launch sets the run's axis, wherever it lies. The launch is the one
@@ -492,7 +493,8 @@ def couple(
         for, or an admission item or the total budget is exceeded. For ``"crystal"``, if
         the port is not a crystal run's, its run has no entrance face, or the plane is
         on other grids than the run's, holds light outside its band or lies in another
-        medium than the one outside the face.
+        medium than the one outside the face, or the run moved its envelope grid's
+        carrier.
     CrystalError
         For ``"crystal"``, if the plane is radial or modal, has no medium or holds no
         light.
@@ -540,7 +542,7 @@ def couple(
 
 
 def _crystal(plane: FieldPlane, port: InputPort) -> "CrystalLaunch":
-    """Bind a plane to a crystal run's port, as given (SEP 62 section 5.6)."""
+    """Bind a plane to a crystal run's port, as given (SEP 62 section 5.3)."""
     # The crystal package imports the planes of this one.
     from solprop.crystal.launch import (  # noqa: PLC0415 - as said above
         CrystalLaunch,
@@ -563,9 +565,12 @@ def _crystal(plane: FieldPlane, port: InputPort) -> "CrystalLaunch":
         )
         raise CouplingError(msg)
     # A crystal's port lies on a line or a Cartesian grid.
-    refusal = plane_grid_refusal(
-        plane, port.grid, cast("FreeGrid", port.basis.space)
-    ) or plane_medium_refusal(plane, face.outside)
+    space = cast("FreeGrid", port.basis.space)
+    refusal = (
+        moved_carrier_refusal("a field plane", port.crystal.carrier_shift)
+        or plane_grid_refusal(plane, port.grid, space)
+        or plane_medium_refusal(plane, face.outside)
+    )
     if refusal is not None:
         raise CouplingError(refusal)
     return CrystalLaunch((LaunchMember(None, None, plane=bound),))
