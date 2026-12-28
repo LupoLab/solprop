@@ -426,6 +426,7 @@ class SpatialPulse(Displayed):
         xy: Float[np.ndarray, "n_nodes 2"],
         *,
         index: Float[np.ndarray, " n_omega"],
+        line: bool = False,
     ) -> "IncidentField":
         r"""Sample the beam, normalised over its whole incident plane, at given points.
 
@@ -439,7 +440,10 @@ class SpatialPulse(Displayed):
         what an energy meter in that medium reads (SEP 34). The plane integral of the
         super-Gaussian profile :math:`u = \exp(-(r/w)^{2N})` is exact,
         :math:`\int|u|^2 dA = \pi w^2 2^{-1/N}\Gamma(1 + 1/N)`, so no transverse
-        window or quadrature enters the incident energy.
+        window or quadrature enters the incident energy. With `line` the beam is
+        uniform in y, as on a :class:`~solprop.grid.LineGrid`: its request is per
+        metre of y, and the integral is :math:`\int|u|^2 dx = 2w\,2^{-1/2N}
+        \Gamma(1 + 1/2N)`.
 
         A one-component Jones vector is polarised along x; two components are the
         x and y components. The beam is centred on the origin of `xy`.
@@ -454,6 +458,9 @@ class SpatialPulse(Displayed):
             Real phase index of the launch medium at each of the grid's frequencies,
             shape ``(n_omega,)``, positive on every bin that carries flux; a zero
             bin carries none and is masked.
+        line : bool, optional
+            Whether the beam is uniform in y, its request per metre of y; `xy` then
+            has ``y = 0``.
 
         Returns
         -------
@@ -512,14 +519,22 @@ class SpatialPulse(Displayed):
             raise PulseError(msg)
         live = grid.active_mask & (grid.omega > 0) & (reference > 0.0)
         order = self.m
-        area = (
-            math.pi * self.waist**2 * 2.0 ** (-1.0 / order) * math.gamma(1 + 1 / order)
-        )
-        # One "column", the whole plane: its transverse integral is the exact `area`.
+        # The integral of |u|^2 over a line or a plane, in m or m^2.
+        if line:
+            half = 1 / (2 * order)
+            integral = 2.0 * self.waist * 2.0**-half * math.gamma(1 + half)
+        else:
+            integral = (
+                math.pi
+                * self.waist**2
+                * 2.0 ** (-1.0 / order)
+                * math.gamma(1 + 1 / order)
+            )
+        # One "column", the whole plane: its transverse integral is the exact one.
         plane = _Plane(
             weights=np.ones(1),
             admittance=np.where(live, reference, 0.0).astype(np.complex128)[None, :],
-            scale=0.5 * EPS0 * C * area,
+            scale=0.5 * EPS0 * C * integral,
         )
         jones = _unit_jones(self.jones)
         if jones.size == 1:
@@ -985,7 +1000,8 @@ class IncidentField:
         channel amplitudes.
     energy : numpy.ndarray
         The energy each bin carries through the **whole** plane, float64, shape
-        ``(n_omega,)``, J; its sum is the beam's incident energy.
+        ``(n_omega,)``, J, or J per metre of y for a beam sampled as a line; its sum
+        is the beam's incident energy.
     """
 
     field: Complex[np.ndarray, "n_nodes n_pol n_omega"]

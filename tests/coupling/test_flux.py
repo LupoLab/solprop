@@ -4,6 +4,8 @@
 
 """A spatial plane's energy as its exact axial Poynting flux (SEP 62 section 4.2)."""
 
+import math
+
 import h5py
 import numpy as np
 import pytest
@@ -20,6 +22,7 @@ from solprop.spatial import SpatialFlux, SpatialMedium, spatial_energy_spectrum
 MU0 = 1.0 / (EPS0 * C**2)
 VACUUM = SpatialMedium()
 PULSE = GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-6)
+PEAK = GaussianPulse(wavelength=850e-9, fwhm=40e-15, peak_power=2e7)
 
 
 def narrow_grid() -> EnvelopeGrid:
@@ -203,6 +206,47 @@ def test_a_clipped_beam_is_not_restored(window, share):
     assert plane.energy() == pytest.approx(share * 1e-6, abs=6e-10)
 
 
+@pytest.mark.parametrize("order", [1, 2, 3])
+@pytest.mark.parametrize(
+    "temporal",
+    [PULSE, PEAK, PulseSum((PULSE, PEAK))],
+    ids=["energy", "peak-power", "sum"],
+)
+def test_a_request_on_a_line_is_per_metre(temporal, order):
+    grid = narrow_grid()
+    waist = 10e-6
+    index = np.where(grid.omega > 0, 1.0, 0.0)
+    plane = FieldPlane.from_pulse(
+        SpatialPulse(temporal, waist, m=order),
+        grid,
+        PlaneGeometry(0.0),
+        space=LineGrid(4 * waist, 384),
+        index=index,
+    )
+    # In a medium without dispersion each member's profile integrates to one, so the
+    # line carries per metre what the temporal pulse carries by itself.
+    power = np.abs(temporal.build(grid)[0, 0]) ** 2
+    bins = energy_weights(grid.n_omega, grid.dt, kind=grid.kind)
+    # The pulses' content outside the grid's band, which the plane does not hold.
+    assert plane.energy() == pytest.approx(float(np.sum(bins * power)), rel=1e-11)
+
+
+def test_a_beam_clipped_by_a_line_is_not_restored():
+    grid = narrow_grid()
+    waist = 100e-6
+    plane = FieldPlane.from_pulse(
+        SpatialPulse(PULSE, waist),
+        grid,
+        PlaneGeometry(0.0),
+        space=LineGrid(0.7 * waist, 256),
+        index=np.where(grid.omega > 0, 1.0, 0.0),
+    )
+    # A Gaussian's share within |x| < X is erf(sqrt(2) X / w). The periodic sum over
+    # the cut profile is a trapezoid rule, whose end correction is 5e-6 of it.
+    expected = 1e-6 * math.erf(math.sqrt(2) * 0.7)
+    assert plane.energy() == pytest.approx(expected, rel=1e-5)
+
+
 def test_overlapping_members_interfere():
     space = RadialGrid(60e-6, 64)
 
@@ -232,9 +276,8 @@ def test_overlapping_members_interfere():
     assert np.sum(spectrum[blue]) == pytest.approx(1e-6, rel=1e-9)
     assert np.sum(spectrum[~blue]) == pytest.approx(1e-6, rel=1e-9)
 
-    peak = GaussianPulse(wavelength=850e-9, fwhm=40e-15, peak_power=2e7)
     grid = narrow_grid()
-    mixed, built = launched(grid, PULSE, peak)
+    mixed, built = launched(grid, PULSE, PEAK)
     flux = SpatialFlux.resolve(grid, space, VACUUM)
     # A square root, a product and the two sums over 64 columns, per bin.
     np.testing.assert_allclose(

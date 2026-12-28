@@ -144,10 +144,13 @@ Where each measure is used:
 
 {py:meth}`FieldPlane.from_pulse <solprop.coupling.plane.FieldPlane.from_pulse>` builds
 its beam in the approximate measure and then rescales each frequency by one real factor,
-so that the plane's exact energy is the one requested. The factor is taken on the plane
-as built: light that the window cuts off is not restored, and overlapping pulses still
-interfere. Here a beam tilted by 0.1 rad carries 1 µJ in either polarisation, and only
-the p beam's axial field, 1 % of the energy, is missing from the per-component reading:
+so that the plane's exact energy is the one that measure gave. With `medium=` the request
+is met by the light on the grid, so a beam that the window cuts still reads what was
+asked. With `index=` it is met over the beam's whole plane, and the light outside the
+window is lost: a beam of 100 µm waist in a radial window of 70 µm reads 0.62 µJ of 1 µJ.
+On a line grid both take the request per metre of y. Overlapping pulses still interfere.
+Here a beam tilted by 0.1 rad carries 1 µJ in either polarisation, and only the p beam's
+axial field, 1 % of the energy, is missing from the per-component reading:
 
 ```python
 from solprop.coupling import FieldPlane, PlaneGeometry

@@ -47,7 +47,7 @@ from solprop.constants import EPS0, C
 from solprop.coupling.flux import column_flux, per_component_flux
 from solprop.coupling.models import ScalarModeBasis
 from solprop.exceptions import CouplingError, PulseError
-from solprop.grid import FreeGrid, RadialGrid, TimeGrid
+from solprop.grid import FreeGrid, LineGrid, RadialGrid, TimeGrid
 from solprop.modes.protocol import Mode
 from solprop.modes.slab import PlanarGrid
 from solprop.spatial import FluxSide, SpatialFlux, SpatialMedium
@@ -1454,13 +1454,17 @@ class FieldPlane:
           plane's metric is the axial admittance :math:`\sqrt{n^2 - (c\kappa/
           \omega)^2}` of that index.
 
+        On a :class:`~solprop.grid.LineGrid` both take the request per metre of y.
+        They treat a beam that the window cuts differently: `medium` meets the
+        request with the light on the grid, and `index` loses the light outside.
+
         Both measures leave out the axial field component, and the second the beam's
         obliquity too. The samples are therefore rescaled, by one real factor per
         frequency, so that the plane's exact energy (:meth:`energy`) is what that
         measure gives for the beam as sampled. The change is second order in the
         beam's angles: for an untilted 800 nm beam, 1.6e-4 of the energy at a waist
-        of 10 um with `medium`. Light the window cuts off is not restored, and
-        overlapping pulses still interfere.
+        of 10 um with `medium`. Overlapping pulses still interfere, so their plane's
+        energy need not be the sum of their requests.
 
         The exterior is zero: the closed-form beam is resolved on the grid's window.
 
@@ -1531,7 +1535,7 @@ class FieldPlane:
         values = np.asarray(index, dtype=np.float64)
         xy = _node_positions(space)
         try:
-            sampled = incident(grid, xy, index=values)
+            sampled = incident(grid, xy, index=values, line=isinstance(space, LineGrid))
         except PulseError as error:
             raise CouplingError(str(error)) from error
         nodal = np.asarray(getattr(sampled, "field"), dtype=np.complex128)  # noqa: B009 - the pulse is duck-typed in this P module
