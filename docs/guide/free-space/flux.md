@@ -124,7 +124,9 @@ $S_z=\tfrac12Y_z|\mathbf E_\perp|^2(1+q^2/2|k_z|^2)$. Per $|\mathbf E_\perp|^2$,
 polarised across its plane of incidence (s) carries $n\cos\theta$, as in the scalar
 measure above, and one polarised in it (p) carries $n/\cos\theta$. The scalar measure is
 therefore exact for s and low by $\cos^2\theta$ for p: by 0.3 % at 3°, 6.7 % at 15° and
-25 % at 30°.
+25 % at 30°. A wave within $10^{-6}$ of grazing in $\cos\theta$ is counted as evanescent,
+without flux: on a window of a whole number of half wavelengths a column lies on
+$q=k$ itself, and $1/\cos\theta$ would be the reciprocal of a rounding error.
 
 Where each measure is used:
 
@@ -133,8 +135,12 @@ Where each measure is used:
   {py:func}`~solprop.coupling.coupler.couple` that are taken in a spatial plane's own
   metric, and every energy a {py:func}`solprop.coupling.transport` report gives are the
   exact flux ({py:func}`solprop.coupling.flux.column_flux`).
+- A thin screen's
+  [certificate](../workflows/coupling.md#transporting-a-plane-between-planes) bounds the
+  change of the exact flux, and a uniform Jones map acts on the amplitudes whose squares
+  are that flux.
 - `FieldPlane.component_energy()` is the scalar, per-component reading of the same
-  plane, as a diagnostic.
+  plane, as a diagnostic; a transport element's report has it in its diagnostics.
 - A run's launch, its `stats/energy`, and the functions of {py:mod}`solprop.spatial`
   keep the per-component measure, which is the one the scalar forward equation
   conserves. **A run's energy statistic and the energy of the plane read from it

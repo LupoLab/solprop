@@ -10,6 +10,7 @@ import pytest
 from legacy_geometry import bare_absorber
 from solprop.coupling import (
     Aperture,
+    CouplingModel,
     FieldPlane,
     FreeSpace,
     Mirror,
@@ -17,9 +18,11 @@ from solprop.coupling import (
     PlaneBasis,
     PlaneGeometry,
     PlaneMetric,
+    PolarisationTransform,
     SpectralTransfer,
     ThinLens,
     basis_identity,
+    couple,
     transport,
 )
 from solprop.driver import Simulation, SimulationSettings
@@ -320,3 +323,40 @@ def test_a_planar_plane_is_refused():
     )
     with pytest.raises(CouplingError, match="planar plane"):
         transport(planar, [])
+
+
+def test_a_retarder_along_the_axes_still_launches_a_one_component_run():
+    grid = EnvelopeGrid.from_limits(1e-3, 800e-9, (700e-9, 900e-9), 200e-15)
+    space, medium, waist = FreeGrid(1e-4, 48, 1e-4, 48), SpatialMedium(), 25e-6
+    retarder = PolarisationTransform(np.diag([1.0, 1j]))
+    for jones in ((1.0,), (1.0, 0.0)):
+        simulation = Simulation.from_free(
+            grid,
+            space,
+            medium,
+            [],
+            SpatialPulse(
+                GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-9),
+                waist,
+                jones=jones,
+            ),
+            settings=SimulationSettings(
+                save_planes=[1e-3], absorber=bare_absorber(grid), spatial_absorber=False
+            ),
+            noise=None,
+        )
+        plane = _plane(grid, space, medium, waist=waist, jones=jones)
+        turned, report = transport(plane, [retarder])
+        # The full map runs where the plane stores the second component, of zero.
+        assert turned.samples.shape[1] == len(jones)
+        assert np.any(turned.samples[:, 1:]) == (len(jones) == 2)
+        # Products of a few roundings, summed over the columns.
+        assert report.energy_out == pytest.approx(report.energy_in, rel=1e-13)
+        assert report.removed == 0.0
+        bound = couple(
+            turned, simulation.input_port(), model=CouplingModel("same_basis")
+        )
+        assert bound.report.efficiency == pytest.approx(1.0, rel=1e-13)
+        # The x field is the plane's own, to the fourth order in the angle.
+        difference = np.linalg.norm(turned.samples[:, 0] - plane.samples[:, 0])
+        assert difference <= 2e-9 * np.linalg.norm(plane.samples)

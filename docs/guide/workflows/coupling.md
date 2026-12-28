@@ -303,7 +303,7 @@ these items, every one a relative energy discrepancy:
 | `angular` | $[(1 - \cos\theta_*)U_{\rm cone} + U_{\rm tail}]/U$ of the incident field, and of the worst unit field in the retained target subspace; the cone term is the cone rule's allocation, about $\epsilon_m/8$ of the cone share, not a measured defect | the total |
 | `contrast` | the weak-guidance screen $\Delta = \max|n^2 - n_{\rm ref}^2|/(2n_{\rm ref}^2)$ of a solid guide; not applied to a capillary wall; a recorded pair envelope may replace it | $\epsilon_m/8$ |
 | `target metric` | $G$ (or $F$) against the target's native $Q$, whitened | $\epsilon_m/8$ |
-| `source metric` | the common measure $M_0$ against the source's native metric, bin by bin; for a spatial plane that is the net exact flux, in which s light at an angle $\theta$ weighs $\cos\theta$ and p light $1/\cos\theta$, so that a beam holding both cancels to leading order and one of p light alone does not | $\epsilon_m/8$ |
+| `source metric` | the common measure $M_0$ against the source's native metric, bin by bin; for a spatial plane that is the net exact flux, in which s light at an angle $\theta$ weighs $\cos\theta$ and p light $1/\cos\theta$, so that the two cancel to leading order in a beam with equal shares of both, as a round one has, and not in any other | $\epsilon_m/8$ |
 | `closure` | $2\delta + \delta^2$ of the H-closure's field error $\delta$ (vector model) | $\epsilon_m/8$ |
 | `passivity` | the whitened certificate $C^\dagger Q_BC \preceq Q_A$: an apparent gain within the model's own defects is reported here, never rescaled or clipped; a larger one refuses | the total |
 | `envelope` | the recorded provider-pair envelope's allowance -- for a capillary, the discrepancy evaluated for this field -- plus the incident share of any bins outside its range | the total |
@@ -610,9 +610,11 @@ themselves, and it is never moved past focusing, clipping, propagation or a Jone
 Every element reports its input and output energies in joules (the exact axial Poynting
 flux, [medium flux](../free-space/flux.md#a-field-planes-energy-includes-the-axial-field)), the per-frequency spectra of both,
 the declared loss, any intentional removal and the signed approximation error that
-closes its ledger. The report of the sequence chains them: each element's input energy
-is the previous one's output, losses add in joules, and broadband efficiencies are never
-multiplied. A source plane's path certificate is carried as its own item,
+closes its ledger. Its diagnostics give the same two energies without the axial field
+component, `per_component_in` and `per_component_out`, the reading of
+`plane.component_energy()`. The report of the sequence chains them: each element's input
+energy is the previous one's output, losses add in joules, and broadband efficiencies are
+never multiplied. A source plane's path certificate is carried as its own item,
 `report.source_certificate`, because it bounds the producing run, not the transport.
 
 **The plane's record follows the field.** Each `FreeSpace` removes a frame term from the
@@ -635,10 +637,13 @@ A column at angle θ moves its rays by $L\tan\theta$; content whose rays would l
 window wraps back, which is the same as sampling the propagator's phase below its
 Nyquist rate, and is refused beyond `sampling_tolerance`. `beyond_window="remove"`
 declares the removal of that angular band instead, and the removed energy is reported.
-Significant nonpropagating content is refused too, or removed explicitly with
-`band_limit=`. The ray test does not see a field that has already spread into the
-window's outer band (the declared collar, or the outer tenth of each half-width), where
-the representation wraps or reflects it; a propagated field whose share there exceeds
+Significant nonpropagating content is refused too, and any at all over a negative
+distance, along which it would grow; or it is removed explicitly with `band_limit=`. A wave
+within $10^{-6}$ of grazing in $\cos\theta$ is not counted there: its $k_z$ is zero to
+rounding, so it neither grows nor decays. The ray test does count it, since it leaves any
+window. The ray test does not see a field that has already spread into the window's outer
+band (the declared collar, or the outer tenth of each half-width), where the
+representation wraps or reflects it; a propagated field whose share there exceeds
 `edge_tolerance` (default $10^{-4}$) is refused too, and the refusal suggests a larger
 window, `beyond_window="remove"` when the removal is not yet declared, or a Fresnel
 output plane. The share is reported as `edge_share` either way. An output plane of
@@ -677,13 +682,25 @@ out, so that the arrival delay is removed, and read `plane.absolute()`, which re
 
 **The thin-screen certificate.** A lens, an aperture, a mask and a tilt are local
 electric-field screens at each frequency. A screen is exact in the local reference
-measure $U_0$, which weighs every plane wave by $\operatorname{Re} n\,\varepsilon_0 c$;
-the physical axial energy $U_Y$ weighs it by a further $\cos\theta$. With the required
-`model_error` $\epsilon_m$ and the cone $1-\cos\theta_*=\epsilon_m/8$, the defect
-$d(E)=(1-\cos\theta_*)U_{0,\rm cone}+U_{0,\rm tail}$ bounds $U_0-U_Y$ for the input
-and for the output field, and the screen is admitted only when
-$[d(E_{\rm in})+d(E_{\rm out})]/U_Y(E_{\rm in})$, plus the transform's round-trip and
-edge error, is at most $\epsilon_m$ (SEP 31 §4.6). The certificate,
+measure $U_0$, which weighs the transverse field of every plane wave by
+$\operatorname{Re} n\,\varepsilon_0 c$. The energy $U$, the exact axial flux, weighs an s
+wave at an angle $\theta$ by $\cos\theta$ of that and a p wave by $1/\cos\theta$. The
+defect
+
+$$
+d(E)=\sum\left[(1-\cos\theta)\,U_{0,s}+\left(\frac1{\cos\theta}-1\right)U_{0,p}\right],
+$$
+
+summed over the plane waves and with an evanescent wave's whole content, bounds
+$|U_0-U|$, and the screen is admitted only when
+$[d(E_{\rm in})+d(E_{\rm out})]/U(E_{\rm in})$, plus the transform's round-trip and edge
+error, is at most the required `model_error` $\epsilon_m$ (SEP 62 §4.2). The two terms are
+added although the flux changes in opposite directions: in a round beam their difference
+nearly vanishes, which says nothing of how steep the beam is. Light sent close to grazing
+counts for much more when it is p-polarised, since its flux grows without limit: a phase
+grating that puts $2\times10^{-4}$ of a beam at $\cos\theta=0.05$ has a defect of
+$1.9\times10^{-4}$ for s light and $3.9\times10^{-3}$ for p. In an absorbing medium the two
+weights are those of its complex $k_z$. The certificate,
 `report.elements[i].certificate`, applies to that one field. A screen whose phase changes
 by π or more between neighbouring nodes where the field is, or one with gain, is
 refused. An aperture's `weighting` has the meaning it has for the in-run aperture
@@ -712,6 +729,41 @@ components of the incoming ones, so the reflection appears as a mirror image of 
 transverse pattern along p. In this convention a perfect conductor has $r_p=+1$,
 $r_s=-1$ at any incidence; coefficients calibrated in another convention are converted
 first. Two reflections restore the field and its frame.
+
+A `Mirror` or a `PolarisationTransform` holds one Jones matrix for the whole beam, and a
+wave at an angle $\theta$ to the axis has a transverse field that weighs differently in s
+and in p. On a Cartesian or line plane the matrix $J$ therefore acts on amplitudes whose
+squares are the flux:
+
+$$
+\mathbf E_\perp(\mathbf q_{\rm out})=S(\mathbf q_{\rm out})^{-1}JS(\mathbf q_{\rm in})\,
+\mathbf E_\perp(\mathbf q_{\rm in}),\qquad
+S=\frac{\hat{\mathbf q}\hat{\mathbf q}^T}{\sqrt{\cos\theta}}
++\sqrt{\cos\theta}\,\hat{\mathbf s}\hat{\mathbf s}^T
+$$
+
+in a lossless medium, with $\hat{\mathbf q}$ and $\hat{\mathbf s}$ along and across the
+wave's transverse wave vector $\mathbf q$, which a mirror reverses along p. A passive
+matrix then never raises the energy of any wave, and a unitary one keeps it: a half-wave
+plate that turns s light at 30° into p light would otherwise gain a third. The element is
+the ideal one, which treats each wave as it treats the central one; it is not a model of a
+real plate or coating at that wave's own angle. It differs from $J$ on $(E_x,E_y)$ at second
+order in the angle, and a multiple of the identity in a `PolarisationTransform` not at all.
+A perfect conductor acts exactly as $J$ alone does, except in the last (Nyquist) column of
+an axis it reverses, whose reflected direction is not on the grid; that column keeps its
+energy. A radial plane takes $J$ as it is, and so do evanescent waves, which carry no flux
+(in an absorbing medium, the waves with $\operatorname{Re}k_z^2\le0$, whose small flux the
+package does not count). A wave within $10^{-6}$ of grazing in $\cos\theta$ counts as
+evanescent, in the energies and the certificate too.
+
+A plane of one component, polarised along x, stays so when the element makes no y field of
+an x one: a retarder or a polariser along the axes, or a mirror. Its field is multiplied by
+the one coefficient, $J_{xx}$, $r_p$ or $r_s$, which never raises the energy of any wave,
+and the plane still launches a one-component run. The map above would add a y field of the
+second order in the angle, because a wave off the grid's axes holds s and p at once; the x
+field differs from that map's by $6\times10^{-7}$ at a 5 µm waist and $10^{-9}$ at 25 µm, at
+800 nm. For the full map give the plane two components, `jones=(1, 0)` in its
+`SpatialPulse`.
 
 **The Fresnel interface.** {py:class}`~solprop.coupling.elements.PlanarInterface`
 applies $t_E=2n_1/(n_1+n_2)$ per frequency, with power transmission
@@ -801,10 +853,10 @@ print(focus.geometry.z, focus.energy(), report.elements[0].certificate.ratio)
 The second-moment radius at the focus is the Fourier-plane waist
 $\lambda f/\pi w_0 \approx 127$ µm to about $10^{-6}$ here (the tests hold the lens
 and the free-space output to their analytic references); the focal plane carries the
-launched microjoule less $10^{-6}$ of it. That is the lens's own axial-flux defect: the
-converging plane waves cross the plane obliquely, carrying $\cos\theta$ of their local
-measure, and the report books it as the lens's approximation error, inside its
-certificate (ratio $2.5\times10^{-4}$ against the budget of $10^{-3}$).
+launched microjoule to about $10^{-12}$ of it. The lens turns the plane waves towards the
+axis, which lowers the flux of their s parts and raises that of their p parts by
+$\theta^2/2$; in a round beam the two cancel. The certificate adds them, and its ratio is
+$1.0\times10^{-6}$ against the budget of $10^{-3}$.
 
 ## Composing simulations
 
