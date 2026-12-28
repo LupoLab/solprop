@@ -4,6 +4,8 @@
 
 """The crystal launch's description and its construction-time checks (SEP 8 5.2)."""
 
+import copy
+import json
 import math
 import pickle
 from typing import cast
@@ -477,3 +479,87 @@ def test_external_and_sampled_members_are_printed():
     text = str(launch)
     assert "member 1: from outside at" in text
     assert "member 2: sampled fields" in text
+
+
+def _record(angle=(0.0, 0.0), polarisation: object = "p", azimuth=None) -> str:
+    """The text of an external launch's record, which shows the sign of a zero."""
+    return json.dumps(serialise(_external(angle, polarisation, azimuth=azimuth)))
+
+
+@pytest.mark.parametrize(
+    ("one", "other"),
+    [
+        ({}, {"angle": 0.0, "azimuth": 0.0}),
+        ({}, {"angle": 0.0, "azimuth": -0.0}),
+        ({}, {"angle": 0.0, "azimuth": 2 * math.pi}),
+        ({}, {"angle": -0.0, "azimuth": 0.0}),
+        (
+            {"angle": 0.0, "azimuth": math.pi},
+            {"angle": 0.0, "azimuth": -math.pi},
+        ),
+        ({"angle": 0.1, "azimuth": math.pi}, {"angle": 0.1, "azimuth": -math.pi}),
+        ({"polarisation": (1.0, 0.0)}, {"polarisation": (1.0, -0.0)}),
+        ({"polarisation": (1.0, 0.0)}, {"polarisation": (1.0, np.conj(0j))}),
+        (
+            {"polarisation": (1j, 1.0)},
+            {"polarisation": (complex(-0.0, 1.0), complex(1.0, -0.0))},
+        ),
+    ],
+)
+def test_one_external_launch_has_one_record(one, other):
+    # The record is the run's resume key (SEP 62 section 6.6).
+    assert _record(**one) == _record(**other)
+
+
+@pytest.mark.parametrize("azimuth", [math.pi, -math.pi, math.pi / 2])
+def test_azimuths_that_turn_the_field_have_their_own_records(azimuth):
+    # Half a turn flips the sign of s and p: it is not reduced away.
+    normal = _record(angle=0.0, azimuth=0.0)
+    assert _record(angle=0.0, azimuth=azimuth) != normal
+
+
+def test_the_record_of_an_external_launch():
+    stored = cast(
+        "dict[str, list[dict[str, object]]]",
+        serialise(_external(angle=0.0, azimuth=-math.pi, polarisation="s")),
+    )
+    member = stored["members"][0]
+    assert member["external"] == {
+        "__class__": "solprop.crystal.launch.ExternalBeam",
+        "angle": [0.0, 0.0],
+        "polarisation": "s",
+        "azimuth": math.pi,
+    }
+    assert (member["label"], member["jones"], member["sampled"]) == (None, None, None)
+
+
+def test_a_small_tilt_keeps_its_plane_of_incidence():
+    # The zero rule is relative to sin(angle): a tiny angle, and a small share of
+    # an ordinary one, survive. 1e-12 relative: rounding of the elementary functions.
+    theta_x, theta_y = _outside(_external(angle=5e-15, azimuth=0.15)).angle
+    assert theta_x == pytest.approx(5e-15 * math.cos(0.15), rel=1e-12, abs=0.0)
+    assert theta_y == pytest.approx(5e-15 * math.sin(0.15), rel=1e-12, abs=0.0)
+    theta_y = _outside(_external(angle=0.1, azimuth=1e-12)).angle[1]
+    assert theta_y == pytest.approx(math.sin(0.1) * 1e-12, rel=1e-12, abs=0.0)
+    for azimuth, axis in ((math.pi / 2, 0), (math.pi, 1)):
+        assert _outside(_external(angle=5e-15, azimuth=azimuth)).angle[axis] == 0.0
+
+
+@pytest.mark.parametrize("azimuth", [0.0, 0.7])
+def test_a_grazing_angle_is_refused_by_the_angle_given(azimuth):
+    # sin(pi/2 - 1e-8) rounds to 1, so the tilts formed name no direction.
+    angle = math.pi / 2 - 1e-8
+    with pytest.raises(CrystalError, match=f"angle={angle!r} with azimuth={azimuth!r}"):
+        _external(angle=angle, azimuth=azimuth)
+
+
+def test_an_angle_held_in_a_zero_dimensional_array_is_one_angle():
+    crossing = _outside(_external(angle=np.array(0.1), azimuth=0.0))
+    assert crossing == _crossing((math.asin(math.sin(0.1)), 0.0), "p")
+
+
+def test_a_deep_copy_of_a_sampled_launch_stays_read_only():
+    launch = _sampled()
+    for held in (_held(copy.deepcopy(launch)), _held(copy.copy(launch))):
+        assert not held.samples.flags.writeable
+        assert held.digest == _held(launch).digest

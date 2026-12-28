@@ -111,7 +111,8 @@ _LABELS: tuple[str, ...] = (
 """Every accepted label, polarisation labels first."""
 
 _NO_TILT = 1e-15
-"""A sine of a tilt below this in magnitude, from one angle and its azimuth, is 0."""
+"""From one angle and its azimuth, a tilt's sine below this share of ``sin(angle)``
+in magnitude is 0: the rounding of an azimuth of pi/2 or pi, not a tilt."""
 
 
 @dataclass(frozen=True)
@@ -132,7 +133,9 @@ class ExternalBeam:
     azimuth : float or None, optional
         The azimuth of the plane of incidence in rad, from ``x`` towards ``y``, for
         "s" or "p" at normal incidence, where the tilts name no plane. None
-        (default) takes "s" along ``y`` and "p" along ``x`` there.
+        (default) takes "s" along ``y`` and "p" along ``x`` there. Stored in
+        ``(-pi, pi]``, and as None where that gives 0; half a turn stays, since it
+        flips the sign of the field.
 
     Raises
     ------
@@ -159,10 +162,10 @@ class ExternalBeam:
         if len(angle) != 2 or not all(math.isfinite(value) for value in angle):
             msg = f"angle must be two finite tilts, got {self.angle!r}"
             raise CrystalError(msg)
-        if any(abs(value) >= math.pi / 2 for value in angle):
+        if _too_steep(angle):
             msg = f"each tilt must be below pi/2 in magnitude, got {self.angle!r}"
             raise CrystalError(msg)
-        if sum(math.sin(value) ** 2 for value in angle) >= 1.0:
+        if _no_direction(angle):
             msg = (
                 "the tilts name no direction: they need sin^2(theta_x) + "
                 f"sin^2(theta_y) < 1, got {self.angle!r}"
@@ -189,13 +192,15 @@ class ExternalBeam:
                     f"got {self.polarisation!r}"
                 )
                 raise CrystalError(msg)
-            object.__setattr__(self, "polarisation", components)
+            # Adding 0j turns a -0.0 part into 0.0: one vector has one record.
+            object.__setattr__(
+                self, "polarisation", tuple(value + 0j for value in components)
+            )
         if self.azimuth is None:
             return
         if not math.isfinite(self.azimuth):
             msg = f"azimuth must be finite, got {self.azimuth!r}"
             raise CrystalError(msg)
-        object.__setattr__(self, "azimuth", float(self.azimuth) + 0.0)
         if not linear or any(angle):
             msg = (
                 "azimuth is kept only for 's' or 'p' at normal incidence, where the "
@@ -203,6 +208,11 @@ class ExternalBeam:
                 f"angle={angle!r} and polarisation={self.polarisation!r}"
             )
             raise CrystalError(msg)
+        # One plane of incidence has one record. -pi and pi are one direction; 0 is
+        # what None states. Nothing is reduced by pi, which would flip the field.
+        turn = math.remainder(self.azimuth, 2 * math.pi)
+        kept = math.pi if turn == -math.pi else turn
+        object.__setattr__(self, "azimuth", kept or None)
 
 
 @dataclass(frozen=True, eq=False)
@@ -257,6 +267,24 @@ class SampledLaunch:
     convention: Literal["optics", "internal"]
     gauge: str | None
     digest: str = ""
+
+    def __deepcopy__(self, memo: dict[int, object]) -> "SampledLaunch":
+        """Return this record itself, which nothing can change.
+
+        A copied array would be writeable, and editing it would leave the digest
+        behind.
+
+        Parameters
+        ----------
+        memo : dict
+            The memo of :func:`copy.deepcopy`.
+
+        Returns
+        -------
+        SampledLaunch
+            This object.
+        """
+        return self
 
     def __post_init__(self) -> None:
         """Copy the array, refuse a malformed statement and form the digest."""
@@ -740,7 +768,8 @@ class CrystalLaunch(Displayed):
         >>> launch.members[0].external.angle
         (0.05, 0.0)
         """
-        if not isinstance(angle, Iterable):
+        if np.ndim(angle) == 0:
+            angle = float(cast("float", angle))
             if azimuth is None:
                 msg = (
                     "one angle needs the azimuth of its plane of incidence: give "
@@ -756,9 +785,17 @@ class CrystalLaunch(Displayed):
             sine = math.sin(angle)
             sines = (sine * math.cos(azimuth), sine * math.sin(azimuth))
             theta_x, theta_y = (
-                0.0 if abs(value) < _NO_TILT else math.asin(value) for value in sines
+                0.0 if abs(value) < _NO_TILT * sine else math.asin(value)
+                for value in sines
             )
             tilts = (theta_x, theta_y)
+            # Within about 1e-8 rad of pi/2 the sine rounds to 1.
+            if _too_steep(tilts) or _no_direction(tilts):
+                msg = (
+                    "the angle is too close to pi/2 to name a direction in double "
+                    f"precision, got angle={angle!r} with azimuth={azimuth!r}"
+                )
+                raise CrystalError(msg)
             # Kept where it still says something: s or p with no tilt.
             kept = azimuth if isinstance(polarisation, str) and not any(tilts) else None
         else:
@@ -768,7 +805,7 @@ class CrystalLaunch(Displayed):
                     f"angle={angle!r} with azimuth={azimuth!r}"
                 )
                 raise CrystalError(msg)
-            tilts, kept = angle, None
+            tilts, kept = cast("tuple[float, float]", angle), None
         crossing = ExternalBeam(tilts, polarisation, kept)
         return cls((LaunchMember(beam, None, external=crossing),))
 
@@ -925,6 +962,16 @@ def _kind(member: LaunchMember) -> str:
     if member.sampled is not None:
         return "sampled"
     return "fields" if member.external is None else "external"
+
+
+def _too_steep(tilts: tuple[float, ...]) -> bool:
+    """Return whether a tilt reaches pi/2 in magnitude."""
+    return any(abs(value) >= math.pi / 2 for value in tilts)
+
+
+def _no_direction(tilts: tuple[float, ...]) -> bool:
+    """Return whether the two tilts' sines leave no axial component."""
+    return sum(math.sin(value) ** 2 for value in tilts) >= 1.0
 
 
 def _refuse_beside_sampled(member: LaunchMember) -> None:
