@@ -3524,12 +3524,11 @@ run of this code; what is inferred is said to be.*
     plate $10^{-9}$ thicker, a wrong face, no `Recentre()`): each made its test fail. A plate
     that advanced the plane by $d$ and not $d\cos\alpha$ passed them all; a test of a tilted plate
     in a gap was added, which it fails.
-  - Local tests, the whole suite on macOS arm64 at 2028f6435: 28546 passed, 63 skipped, 5
-    expected failures and 2 failures. One is
-    `test_the_node_rows_follow_the_settings_node_budget[10-native]`, as in Phase 1. The other is
-    `test_every_numpy_comparison_states_its_absolute_tolerance`, which named two comparisons in
-    new tests; 8cd764b1a states them. After it only that check and the two test files were
-    run, without a failure. The whole suite has not been run again.
+  - Local tests, the whole suite on macOS arm64 at 663f03559: 28590 passed, 63 skipped, 5
+    expected failures and 1 failure,
+    `test_the_node_rows_follow_the_settings_node_budget[10-native]`, as in Phase 1. Only this
+    report has changed since. An earlier run at 2028f6435 also failed
+    `test_every_numpy_comparison_states_its_absolute_tolerance`, which 8cd764b1a mends.
 - **Sources checked:** the closed forms are those of §4.7 and of [8] as §7 states them. No paper
   was opened again for this phase. The Sellmeier coefficients in the tests are illustrative.
 - **Limitations:**
