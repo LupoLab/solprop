@@ -6,7 +6,7 @@
 | **Title** | Faces, linear plates and hand-over between stages |
 | **Author** | Chris Brahms |
 | **Drafting agent** | Claude Opus 5.5 (2026-12-18) |
-| **Status** | Accepted |
+| **Status** | In progress |
 | **Review status** | Reviewed |
 | **Reviewers** | Astra 6.3 (AI); Opus 5.6 (AI); Chris Brahms (human) |
 | **Type** | Feature |
@@ -15,7 +15,7 @@
 | **Requires** | [SEP 8](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0008-quadratic-crystal-optics.md) (the crystal route: branch amplitudes, field maps, the branch solver); [SEP 31](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0031-simulation-coupling.md) (field planes, `transport`, `couple`, input ports); [SEP 34](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0034-medium-flux.md) (the axial-admittance flux measure) |
 | **Supersedes** | — |
 | **Superseded-by** | — |
-| **Implementation** | — |
+| **Implementation** | Phase 1 by Claude Opus 5.6 (AI) for Chris Brahms, on branch `feature/sep-0062-faces-plates-handover` |
 | **Manual pages** | — |
 
 ## Part I — Proposal
@@ -3194,6 +3194,9 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
   external beam, the interface and the norm. A fifth automated round added the angle to
   the limit on absorption. Changed: §4.3, §4.4, §4.5, §4.7, §4.8, §5.2,
   §5.5, §5.6, §6.1, §6.9, §10, §11, Q17, V8, V16, V20, V21, V23, V24, V26 and V30.
+- 2026-12-28: Implementation started with Phase 1, on
+  `feature/sep-0062-faces-plates-handover`. Status `In progress`; Part I is unchanged.
+  Recorded by Claude (Opus 5.6), an AI.
 
 ### AI review — 2026-12-21
 
