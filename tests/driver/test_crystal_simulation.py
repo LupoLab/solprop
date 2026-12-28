@@ -3358,10 +3358,11 @@ def test_second_harmonic_driven_through_e_z_alone():
     # kappa = (omega_2 / 2c) d |e_z|^3, |e_z| = sin(t) / sqrt(n cos(t)) at the
     # internal angle t (sin(t) = n_a sin(theta) / n from an outside index n_a),
     # R_x = cos(theta) / (w sqrt(pi)) of the footprint and
-    # R_t = sqrt(2 ln 2 / pi) / fwhm of the pulse. The tolerances are set by the
-    # beam's angular spread, (1 / (k w t))^2, which the closed form leaves out: from
-    # air 0.87 % above it at 0.3 rad and 0.11 % at 0.6 rad when written, and 0.28 % at
-    # 0.4 rad from an index of 1.3.
+    # R_t = sqrt(2 ln 2 / pi) / fwhm of the pulse. The closed form leaves out the
+    # beam's angular spread. At small angles, where |e_z| goes as q_x, averaging over a
+    # Gaussian's plane waves adds 5.5 / (q_x w)^2, q_x = n_a (omega / c) sin(theta):
+    # 1.0, 0.28 and 0.35 %. The tolerances are about one and a half times that; the
+    # run was 0.87, 0.11 and 0.28 % above the closed form when written.
     omega = 2.0 * math.pi * C / 800e-9
     for theta, index, tolerance in (
         (0.3, 1.0, 0.015),

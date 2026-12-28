@@ -25,7 +25,7 @@ from optmat.solid.models.registry import default_model
 from scipy.spatial.transform import Rotation
 from scipy.special import erfcinv, j0
 
-from builders import uniaxial_medium
+from builders import biaxial_medium, uniaxial_medium
 from crystal_route_cases import THRESHOLDS
 from envelope_grids import state_map, twin_envelope_grid
 from runtime_types import unchecked
@@ -1221,6 +1221,15 @@ TILTED_AXIS = CrystalOrientation(
 )
 """BBO turned so that principal axis 3, the optic axis, lies along `OPTIC_AXIS`."""
 
+BIAXIAL = (
+    biaxial_medium(1.74, 1.78, 1.86),
+    CrystalOrientation(
+        Rotation.from_euler("zxz", [25, 78, 20], degrees=True).as_matrix()
+    ),
+)
+"""A crystal of three indices, no principal axis along z and both optic axes well off
+it: they lie across principal axis 2."""
+
 CONE = dataclasses.replace(THRESHOLDS, cutoff_fraction=1.5)
 """Test values: a cone that clears BBO's optic axis, 40 deg from z, on a fine grid."""
 
@@ -1240,6 +1249,7 @@ def _realise(
     model: FaceModel = "fresnel",
     outside: SpatialMedium = AIR,
     medium: CrystalMedium = BBO,
+    orientation: CrystalOrientation = TILTED_AXIS,
     **changes,
 ):
     """Realise a launch in a crystal behind a face; the state and the branch tables."""
@@ -1248,10 +1258,13 @@ def _realise(
         grid,
         space,
         medium,
-        TILTED_AXIS,
-        frame=CrystalFrame.branch("ordinary", wavelength=800e-9),
+        orientation,
         thresholds=CONE,
-        **{"entrance": Face(outside, model), **changes},
+        **{
+            "entrance": Face(outside, model),
+            "frame": CrystalFrame.branch("ordinary", wavelength=800e-9),
+            **changes,
+        },
     )
 
 
@@ -1337,12 +1350,16 @@ def _tangential(wave, electric, omega) -> np.ndarray:
 
 @pytest.mark.parametrize("model", ["reflectionless", "fresnel"])
 @pytest.mark.parametrize(
-    ("space", "grid", "waist", "angle"),
-    [(LINE, GRID, 30e-6, (0.1, 0.0)), (SQUARE, NARROW, 12e-6, (0.03, -0.04))],
-    ids=["line", "cartesian"],
+    ("space", "grid", "waist", "angle", "crystal"),
+    [
+        (LINE, GRID, 30e-6, (0.1, 0.0), (BBO, TILTED_AXIS)),
+        (SQUARE, NARROW, 12e-6, (0.03, -0.04), (BBO, TILTED_AXIS)),
+        (LINE, GRID, 30e-6, (0.1, 0.0), BIAXIAL),
+    ],
+    ids=["line", "cartesian", "biaxial"],
 )
 def test_the_launched_amplitudes_are_the_continuous_fields(
-    model, space, grid, waist, angle
+    model, space, grid, waist, angle, crystal
 ):
     # The state itself, sign and phase, against the continuity of E_x, E_y, H_x and
     # H_y with two reflected waves at every sample: an elliptical beam, s and p
@@ -1350,7 +1367,13 @@ def test_the_launched_amplitudes_are_the_continuous_fields(
     # request over its own incident flux.
     jones = (0.6, 0.8j)
     realised, tables = _realise(
-        _external(waist, angle, jones), space, grid=grid, model=model
+        _external(waist, angle, jones),
+        space,
+        grid=grid,
+        model=model,
+        medium=crystal[0],
+        orientation=crystal[1],
+        frame=CrystalFrame.branch("slow", wavelength=800e-9),
     )
     incident = _incident_columns(space, grid, waist, angle, jones)
     box = product_box(space, CONE.product_margin)
