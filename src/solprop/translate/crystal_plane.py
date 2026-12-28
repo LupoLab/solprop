@@ -442,7 +442,8 @@ def _refuse_late(
     """Refuse a delay that carries a member's light out of the time window.
 
     The share in the collar after the periodic delay needs no test: what lies there was
-    beyond the inner window in unwrapped time, so the first share bounds it.
+    beyond the inner window in unwrapped time, so the first share bounds it, to half a
+    time step.
     """
     if delay == 0.0:
         return

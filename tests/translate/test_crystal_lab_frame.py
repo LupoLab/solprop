@@ -266,6 +266,19 @@ def test_a_delay_of_rounding_moves_no_light():
     assert before == pytest.approx(1.0 - 1.0 / 1.4801, abs=2.0 / GRID.n_t)
 
 
+@pytest.mark.parametrize("sign", [1, -1])
+def test_a_time_sample_leaves_with_its_whole_step(sign):
+    # As a node's cell in space: continuous light delayed by less than half a step loses
+    # no sample, whose true share is that part of a step in n_t; by more, one sample.
+    power = np.ones(GRID.n_t)
+    before = delayed_shares(power, GRID, 0.0)[1]
+    for steps, lost in ((0.001, 0), (0.499, 0), (0.501, 1), (1.499, 1), (1.501, 2)):
+        after, _, past = delayed_shares(power, GRID, sign * steps * GRID.dt)
+        assert past == pytest.approx(lost / GRID.n_t, abs=1e-15)  # a sum's rounding
+        # What passes one end of the inner window is made up at its other end.
+        assert after == pytest.approx(before, abs=1e-15)
+
+
 def test_the_collar_holds_no_more_after_a_delay_than_the_unwrapped_share():
     # Why the share in the collar after a periodic delay is no test of its own: what
     # lies there was beyond the inner window before it wrapped.
@@ -280,7 +293,11 @@ def test_the_collar_holds_no_more_after_a_delay_than_the_unwrapped_share():
     for delay in np.linspace(-1.6e-12, 1.6e-12, 641):
         moved = fourier.inverse(spectrum * np.exp(-1j * omega * delay), kind="envelope")
         held = np.sum(np.abs(moved[outer]) ** 2) / total
-        after, _, _ = delayed_shares(np.abs(waves) ** 2, GRID, delay)
+        # A sample goes with its step, whose edge lies half a step from it.
+        after = max(
+            delayed_shares(np.abs(waves) ** 2, GRID, delay + half)[0]
+            for half in (-0.5 * GRID.dt, 0.5 * GRID.dt)
+        )
         # The sums' rounding.
         assert held <= after + 1e-13
 
@@ -544,12 +561,17 @@ def test_light_leaving_the_edge_band_does_not_hide_light_that_wraps(right):
 
 def test_light_moved_into_the_edge_band_is_refused():
     # A lobe of waist 40 um at 1.11 mm: 90 um from the edge, past which 3e-6 of it
-    # lies, and 30 um inside the band from 1.08 mm, with 0.5 erfc(-1.5 / sqrt(2)) of it.
+    # lies, and 30 um inside the band from 1.08 mm.
+    held = 1.11e-3
     with pytest.raises(TranslationError, match="less its outer band") as refused:
-        _launched(_lobes((0.0, 1.0, 0.0), held=1.11e-3))
-    expected = 0.5 * math.erfc(-1.5 / math.sqrt(2))
-    # The band's edge falls between nodes 19 um apart, half the lobe's width.
-    assert _share(refused) == pytest.approx(expected, abs=0.05)
+        _launched(_lobes((0.0, 1.0, 0.0), held=held))
+    # Each node goes with its cell, 19 um wide, against the last inner node's cell.
+    x = np.asarray(SPACE.x)
+    power = np.exp(-2 * (x / 40e-6) ** 2)
+    edge = np.max(x[np.abs(x) <= 0.9 * 1.2e-3]) + 0.5 * (x[1] - x[0])
+    expected = np.sum(power[x + held > edge]) / np.sum(power)
+    # The digits printed; the vector flux and the spectrum of waists add below that.
+    assert _share(refused) == pytest.approx(expected, rel=1e-3)
 
 
 SHORT = FieldGrid.from_limits(1e-3, 800e-9, (650e-9, 1.0e-6), 0.9e-12)
@@ -633,7 +655,8 @@ def test_a_measured_pulse_goes_through(noise, delay):
     plane, power = _measured(noise)
     late = dataclasses.replace(plane, reference=PlaneReference(delay=delay))
     moved = np.asarray(GRID.t) + delay
-    past = (moved > GRID.t[-1]) | (moved < GRID.t[0])
+    half = 0.5 * GRID.dt  # a sample leaves with its whole step
+    past = (moved > GRID.t[-1] + half) | (moved < GRID.t[0] - half)
     share = float(np.sum(power[past]) / np.sum(power))
     if share <= 1e-4:
         assert noise <= 1e-6
@@ -642,8 +665,8 @@ def test_a_measured_pulse_goes_through(noise, delay):
     assert noise >= 1e-3
     with pytest.raises(TranslationError, match="time window") as refused:
         _launched(plane, late)
-    if "past the window's end" in str(refused.value):
-        assert _share(refused) == pytest.approx(share, rel=1e-3)  # the digits printed
+    assert "past the window's end" in str(refused.value)
+    assert _share(refused) == pytest.approx(share, rel=1e-3)  # the digits printed
 
 
 # --- One plane, one set of axes, known references -------------------------------------

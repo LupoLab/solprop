@@ -35,8 +35,8 @@ _HELD = 1.25
 """Largest move applied, in windows: beyond one window all of a record is outside."""
 _EMPTY = 1e-9
 """Share of the energy, in the emptiest parts, that the count leaves out."""
-_STILL = 1e-6
-"""Share of a time step below which a delay moves no sample out of the window."""
+_STEP_ROUNDING = 1e-6
+"""Share of a time step by which a sample's own step gives way to rounding."""
 _TILE = 2**20
 """Complex elements of one tile's longer record (16 MiB)."""
 
@@ -60,7 +60,8 @@ def delayed_shares(
 ) -> tuple[float, float, float]:
     """Return the shares of a pulse's energy that one delay carries out of the window.
 
-    Each sample moves by `delay`, unwrapped: the counterpart in time of
+    Each sample moves by `delay`, unwrapped, and with it the step of time it stands for,
+    half on each side: the counterpart in time of
     :func:`~solprop.coupling.position.crossing_shares`, for a delay common to every
     frequency, where a sample's own time says whether it leaves. The inner window is the
     time window less its collar, which is the window the grid was asked for.
@@ -68,7 +69,8 @@ def delayed_shares(
     Compare the first share with the second, so that a pulse that already reaches into
     the collar may move, and the third with a fixed budget, since the light in the
     collar before need not be the light that wraps. The delay is periodic in the record,
-    and what it then puts in the collar is no more than the first share.
+    and what it then puts in the collar is no more than the first share, to half a step
+    of the delay.
 
     Parameters
     ----------
@@ -101,12 +103,13 @@ def delayed_shares(
     t = np.asarray(grid.t)
     collar = grid.t_collar
     inner = t[(t >= collar.one_low) & (t <= collar.one_high)]
-    # The rounding of a delay between two equal references is no move.
-    slack = _STILL * grid.dt
+    # Half a step past the end samples, as in space: the record is one period long, so a
+    # delay far below a step does not count a whole sample of continuous light as lost.
+    half = (0.5 + _STEP_ROUNDING) * grid.dt
 
     def _outside(moved: np.ndarray, held: np.ndarray) -> float:
         """Return the share of the power at times beyond those of `held`."""
-        within = (moved >= held[0] - slack) & (moved <= held[-1] + slack)
+        within = (moved >= held[0] - half) & (moved <= held[-1] + half)
         return float(np.sum(power[~within])) / total
 
     return _outside(t + delay, inner), _outside(t, inner), _outside(t + delay, t)

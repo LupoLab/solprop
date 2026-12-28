@@ -528,23 +528,25 @@ def test_the_account_closes(model):
     assert account.component_reading == pytest.approx(
         plane.component_energy(), rel=1e-12
     )
-    optics = np.abs(plane.samples) ** 2
-    metric = plane.metric
-    before = np.sum(
-        cast("np.ndarray", metric.weights)[:, None]
-        * np.real(cast("np.ndarray", metric.admittance))
-        * np.sum(optics, axis=1),
-        axis=0,
-    )
-    lit = before > 1e-20 * np.max(before)
-    shares = np.sum(account.launched, axis=0)[lit] / before[lit]
+    # Bin by bin, against the plane's own flux.
+    flux = plane.spectral_energy()
+    launched = np.sum(account.launched, axis=0)
+    lit = np.flatnonzero(flux > 1e-20 * np.max(flux))
     if model == "reflectionless":
-        # The same share in every bin: the energy weight alone, to the p light's
-        # 1 / cos^2 = 1 + 1e-5 in the component measure.
-        np.testing.assert_allclose(shares, shares[0], rtol=1e-4)
+        np.testing.assert_allclose(launched[lit], flux[lit], rtol=1e-12)
         assert abs(account.reflected) < 1e-12 * account.given
-    else:
-        assert 0.0 < account.reflected < 0.2 * account.given
+        return
+    assert 0.0 < account.reflected < 0.2 * account.given
+    # The reflected energy, formed from the reflected fields, is one number: launched
+    # one bin at a time, it is that bin's.
+    for bin_ in lit[:: lit.size // 6]:
+        samples = np.zeros_like(plane.samples)
+        samples[..., bin_] = plane.samples[..., bin_]
+        alone = _realise(
+            CrystalLaunch.plane(dataclasses.replace(plane, samples=samples)),
+            entrance=Face(AIR, model),
+        ).members[0]
+        assert launched[bin_] + alone.reflected == pytest.approx(flux[bin_], rel=1e-12)
 
 
 def test_a_scalar_plane_is_polarised_along_its_x_axis():
