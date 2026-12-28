@@ -50,6 +50,7 @@ from solprop import fourier
 from solprop._validation import PACKAGE_FILES
 from solprop.constants import C
 from solprop.coupling.flux import (
+    CUTOFF_COSINE,
     column_flux,
     equal_flux_frame,
     per_component_flux,
@@ -614,14 +615,27 @@ class _Reference:
     total : float
         The whole content ``U_0``, J.
     evanescent : float
-        Content of nonpropagating columns, J; part of `total` and of `defect`.
+        Content of the columns without flux, J; part of `total` and of `defect`.
+    beyond_cutoff : float
+        Content of the columns that decay along z, J: `evanescent` without the columns
+        at cutoff, whose k_z is zero to rounding.
     defect : float
         The bound on ``|U_0 - U|``, ``U`` the plane's energy, J.
     """
 
     total: float
     evanescent: float
+    beyond_cutoff: float
     defect: float
+
+
+def _less_rounding(squares: Float[np.ndarray, " n"]) -> Float[np.ndarray, " n"]:
+    """Return squared transverse wave numbers less the margin of a column at cutoff.
+
+    A column with ``|k_z| <= CUTOFF_COSINE q`` lies at cutoff: which side of ``q = k``
+    it falls on is rounding, and with the margin off it is always on the near side.
+    """
+    return squares * (1 - CUTOFF_COSINE**2)
 
 
 def _reference_content(state: SpatialState, flux: SpatialFlux) -> _Reference:
@@ -636,7 +650,11 @@ def _reference_content(state: SpatialState, flux: SpatialFlux) -> _Reference:
     grid, space = state.grid, state.space
     weights = fourier.energy_weights(grid.n_omega, grid.dt, kind=grid.kind)
     index = np.real(_index(state.medium, grid))
-    total = evanescent = defect = 0.0
+    band = _band(grid)
+    square = np.zeros(grid.n_omega)
+    square[band] = np.real((grid.omega * _index(state.medium, grid) / C)[band] ** 2)
+    squares = _less_rounding(transverse_squares(space))[:, None]
+    total = evanescent = beyond_cutoff = defect = 0.0
     for columns in flux.chunks():
         scale = flux.energy_scale * weights * space.spectral_weights[columns, None]
         parts = polarised_density(state.spectrum[columns], space, columns=columns)
@@ -646,9 +664,10 @@ def _reference_content(state: SpatialState, flux: SpatialFlux) -> _Reference:
         content = scale * index * (parts[0] + parts[1])
         total += float(np.sum(content))
         evanescent += float(np.sum(content[measures[0] <= 0]))
+        beyond_cutoff += float(np.sum(content[squares[columns] > square]))
         for part, measure in zip(parts, measures, strict=True):
             defect += float(np.sum(scale * np.abs(measure - index) * part))
-    return _Reference(total, evanescent, defect)
+    return _Reference(total, evanescent, beyond_cutoff, defect)
 
 
 def _reference_norm(
@@ -2466,8 +2485,9 @@ class FreeSpace:
         How an `output` plane is evaluated. Default ``'angular'``.
     band_limit : float or None
         Largest retained propagation angle in rad, in (0, pi/2]; columns beyond it,
-        and every nonpropagating column, are removed and reported. None removes
-        nothing.
+        and every nonpropagating column, are removed and reported. A column within
+        1e-6 of grazing in the cosine lies at pi/2, so any smaller limit removes it;
+        it carries no energy to report. None removes nothing.
     frame_delay : float or None
         Delay :math:`\tau_f` in s removed from the whole field; None removes the
         group delay of the medium at the grid's reference frequency,
@@ -2477,7 +2497,9 @@ class FreeSpace:
         Constant phase :math:`\phi_f` in rad removed with the delay. Default 0.
     evanescent_tolerance : float or None
         Largest admitted reference-measure share of nonpropagating content; None is
-        the rounding budget of the transforms that formed the field.
+        the rounding budget of the transforms that formed the field. Backwards none is
+        admitted. A column within 1e-6 of grazing in the cosine neither grows nor
+        decays and is not counted.
     sampling_tolerance : float
         Largest admitted reference-measure share of content whose rays leave the
         window (same-grid and angular routes), of field at the source edge
@@ -2727,6 +2749,9 @@ class FreeSpace:
     ) -> tuple[SpatialState, float]:
         """Refuse evanescent content, or remove the declared angular band.
 
+        A column at cutoff neither grows nor decays over a gap, so it is not refused,
+        and it lies at 90 degrees for `band_limit`.
+
         - Returns: the retained plane and the physical energy removed, J.
         """
         content = _reference_content(state, flux)
@@ -2734,8 +2759,8 @@ class FreeSpace:
             tolerance = self.evanescent_tolerance
             if tolerance is None:
                 tolerance = 8 * state.space.n_columns * state.grid.n_omega * _EPS
-            share = 0.0 if content.total == 0 else content.evanescent / content.total
-            if share > tolerance or (self.distance < 0 and content.evanescent > 0):
+            share = 0.0 if content.total == 0 else content.beyond_cutoff / content.total
+            if share > tolerance or (self.distance < 0 and content.beyond_cutoff > 0):
                 msg = (
                     f"the field puts {share:.3e} of its reference measure into "
                     "nonpropagating columns, which no forward plane carries; remove "
@@ -2745,9 +2770,9 @@ class FreeSpace:
             return state, 0.0
         index = np.real(_index(state.medium, state.grid))
         reach = (index * state.grid.omega / C * math.sin(self.band_limit)) ** 2
-        squares = transverse_squares(state.space)
+        squares = _less_rounding(transverse_squares(state.space))
         keep = (squares[:, None] <= reach[None, :]) & _band(state.grid)[None, :]
-        # A nonpropagating column is never kept, whatever the angle: sin <= 1.
+        # A column beyond cutoff is never kept, whatever the angle: sin <= 1.
         kept = state.with_spectrum(keep[:, None, :] * state.spectrum)
         return kept, measured.energy - _measure(kept, flux).energy
 
@@ -2758,15 +2783,21 @@ class FreeSpace:
 
         - Returns: :math:`k_z` in m^-1 with nonnegative imaginary part for a lossless
           medium (decay of a nonpropagating column), shape ``(n_chunk, n_omega)``; zero
-          off band.
+          off band. At cutoff the root is a rounding error of either sign; its size is
+          returned, real and above zero, so the wave keeps its magnitude and the ray
+          test sees it at grazing.
         """
         grid = state.grid
         band = _band(grid)
         square = np.zeros(grid.n_omega, dtype=np.complex128)
         square[band] = (grid.omega[band] * _index(state.medium, grid)[band] / C) ** 2
-        longitudinal = square[None, :] - transverse_squares(state.space)[columns, None]
+        squares = transverse_squares(state.space)[columns, None]
+        longitudinal = square[None, :] - squares
         # +0j keeps the principal root's branch at +i|k_z| on the cutoff side.
         root = np.sqrt(longitudinal + 0j)
+        size, across = np.abs(root), np.sqrt(squares)
+        at_cutoff = size <= CUTOFF_COSINE * across
+        root = np.where(at_cutoff, np.maximum(size, _EPS * across), root)
         return np.where(band[None, :], root, 0.0)
 
     def _propagate(
