@@ -67,6 +67,12 @@ _SAMPLE_BYTES = 512
 """About what a sample's vectors and maps take while they are formed."""
 _LARGEST_LOSS = 1e-4
 """The largest loss of a medium, averaged over the light (SEP 62 4.4)."""
+_CRITICAL_CHANGE = 8.0
+"""How far a small loss x changes a reflected share at the critical angle, over sqrt(x).
+
+The larger of s and p between glass and air. It is 16 from 1.5 into 1.45 and 15 from 3.5
+into 1, and grows further only for nearly equal media, whose critical angle is grazing.
+"""
 _GRAZING_COSINE = 0.1
 """The cosine in the second medium below which light counts as grazing (SEP 62 4.3)."""
 _LARGEST_GRAZING = 1e-4
@@ -203,10 +209,10 @@ def refuse_absorption(
 ) -> None:
     r"""Refuse a medium that absorbs the light at the interface (SEP 62 section 4.4).
 
-    An interface uses the real index. That is right to
-    :math:`|\operatorname{Im}n|/(\operatorname{Re}n|\cos^2\theta|)`, with
-    :math:`\theta` the wave's angle in that medium, at most 1 for each wave, which
-    averaged over all the incident energy may be at most 1e-4.
+    An interface uses the real index. With :math:`x=|\operatorname{Im}n|/
+    \operatorname{Re}n` and :math:`\theta` the wave's angle in that medium, the error is
+    judged by :math:`x/|\cos^2\theta|`, at most the smaller of :math:`8\sqrt{x}` and 1
+    for each wave. Averaged over all the incident energy it may be at most 1e-4.
 
     This departs from SEP 62, which leaves totally reflected waves out. Of a beam that
     is totally reflected only a vanishing tail, or a transform's noise, crosses, and
@@ -214,8 +220,13 @@ def refuse_absorption(
     too, so that a metal of low real index would pass for a perfect mirror. Beyond the
     critical angle :math:`\cos^2\theta` is negative, and its magnitude measures the loss
     alike. At the critical angle itself absorption changes :math:`\cos\theta` by about
-    :math:`\sqrt{\operatorname{Im}n/\operatorname{Re}n}` and not without limit, hence
-    the cap.
+    :math:`\sqrt{x}` and not without limit, and the reflected share by up to 8 times
+    that between glass and air, hence the cap: without it one column that a grid puts
+    exactly there would refuse a beam at any absorption.
+
+    Elsewhere the change of the reflected share is at most about 4 times the weight,
+    reached by steep p light that is totally reflected, and far below it for light that
+    crosses.
 
     Parameters
     ----------
@@ -269,11 +280,10 @@ def refuse_absorption(
             real, loss = np.real(index)[band], np.abs(np.imag(index))[band]
             loss = np.broadcast_to(loss / real, density.shape)
             square = np.abs(1.0 - squares[columns, None] / (real * omega / C) ** 2)
+            cap = np.minimum(_CRITICAL_CHANGE * np.sqrt(loss), 1.0)
             # The cap also stands for a wave at the critical angle, where square is 0.
-            weight = np.divide(
-                loss, square, out=np.ones_like(density), where=loss < square
-            )
-            total[band] += np.sum(np.where(loss > 0, weight, 0.0) * density, axis=0)
+            weight = np.divide(loss, square, out=cap.copy(), where=loss < cap * square)
+            total[band] += np.sum(weight * density, axis=0)
     if energy == 0:
         return
     for side, index, light in zip(("first", "second"), indices, shares, strict=True):
@@ -283,7 +293,7 @@ def refuse_absorption(
         worst = int(np.argmax(light))
         msg = (
             f"the interface's {side} medium absorbs the light at it: |Im n| / "
-            "(Re n |cos^2(theta)|), at most 1 for a wave and averaged over the "
+            "(Re n |cos^2(theta)|), capped at the critical angle and averaged over the "
             f"incident energy, is {average:.3e}, above {_LARGEST_LOSS:g}, most "
             f"of it from the light at {2e9 * np.pi * C / grid.omega[worst]:.4g} nm, "
             "where |Im n| / Re n is "

@@ -6,6 +6,7 @@
 
 import dataclasses
 import math
+import re
 import warnings
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -441,6 +442,39 @@ def test_absorption_beyond_the_critical_angle_is_judged_alike(
         report = interface.apply(state).report
         # All of it is reflected; round-off in sums over the plane.
         assert report.specified_loss == pytest.approx(report.energy_in, rel=1e-12)
+
+
+@pytest.mark.parametrize("half_width", [60e-6, 61.3e-6])
+def test_no_grid_decides_for_a_beam_at_the_critical_angle(
+    grid: EnvelopeGrid, half_width
+):
+    # Of 60 um a column falls on the critical angle at 800 nm; of 61.3 um none does.
+    state = _beam(grid, LineGrid(half_width, 512), GLASS, 0.02, math.asin(1 / 1.5))
+    result = PlanarInterface(GLASS, SpatialMedium(1.0 + 1e-10j), "fresnel").apply(state)
+    assert 0 < result.report.energy_out < result.report.energy_in
+
+
+@pytest.mark.parametrize("polarisation", [(1.0, 0.0), (0.0, 1.0)])
+def test_the_weight_bounds_what_absorption_changes(grid: EnvelopeGrid, polarisation):
+    # At the critical angle, where the weight is capped: the exact change of the
+    # reflected share, from the complex index, against the energy the rule reports.
+    state = _waves(grid, _tilted(1.0), {5: polarisation}, GLASS)
+    loss, cosine = 1e-6, math.sqrt(1 - 1 / 1.5**2)
+    index = 1 + 1j * loss
+    beyond = np.sqrt(1 - 1 / index**2)
+    if polarisation[0]:
+        ratio = (index * cosine - 1.5 * beyond) / (index * cosine + 1.5 * beyond)
+    else:
+        ratio = (1.5 * cosine - index * beyond) / (1.5 * cosine + index * beyond)
+    change = 1 - abs(ratio) ** 2  # the real index reflects it all
+    with pytest.raises(CouplingError, match="averaged over") as caught:
+        PlanarInterface(GLASS, SpatialMedium(index), "fresnel").apply(state)
+    found = re.search(r"energy, is ([\d.e+-]+),", str(caught.value))
+    assert found is not None
+    weight = float(found[1])
+    # The cap is set to the larger change, p between glass and air; 1 % for its last
+    # digits. The s change is under half of it.
+    assert 0.4 * weight < change < 1.01 * weight
 
 
 def test_a_beam_reflected_inside_glass_against_air_is_admitted(broad: EnvelopeGrid):

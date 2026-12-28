@@ -813,10 +813,11 @@ that continues the plane must then have two components too. Their reports give
 
 The coefficients use the real index. A medium may absorb where there is no light, as a real
 glass does at the ends of its range; it is refused where
-$|\operatorname{Im}n|/(\operatorname{Re}n\,|\cos^2\theta|)$, at most 1 for a wave and averaged
-over the incident energy, exceeds $10^{-4}$. Totally reflected light counts, so a metal is
-refused at any angle. The output plane is in the second medium, so
-applying the same factor twice -- in an element and again in a launch -- is refused.
+$x/|\cos^2\theta|$, with $x=|\operatorname{Im}n|/\operatorname{Re}n$, averaged over the incident
+energy exceeds $10^{-4}$. One wave counts at most $8\sqrt{x}$, about what absorption changes at
+the critical angle, and at most 1. Totally reflected light counts, so a metal is refused at
+any angle. The output plane is in the second medium, so applying the same factor twice -- in
+an element and again in a launch -- is refused.
 
 ```python
 import math

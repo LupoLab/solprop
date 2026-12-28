@@ -2157,10 +2157,11 @@ class PlanarInterface:
     off the grid's axes mixes s and p; a receiving run needs two components then.
 
     The coefficients use the real index. Each medium may absorb a little: it is refused
-    where :math:`|\operatorname{Im}n|/(\operatorname{Re}n|\cos^2\theta|)`, at most 1
-    for a wave and averaged over the incident light, exceeds 1e-4. The output plane is
-    in `second`, so a second application of the same interface is refused: a Fresnel
-    factor is applied once.
+    where :math:`x/|\cos^2\theta|`, with :math:`x=|\operatorname{Im}n|/
+    \operatorname{Re}n`, averaged over the incident light exceeds 1e-4. For one wave it
+    counts at most :math:`8\sqrt{x}`, about what absorption changes at the critical
+    angle, and at most 1. The output plane is in `second`, so a second application of
+    the same interface is refused: a Fresnel factor is applied once.
 
     Attributes
     ----------
