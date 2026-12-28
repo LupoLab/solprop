@@ -32,6 +32,7 @@ from solprop.constants import C
 from solprop.grid import FreeGrid, RadialGrid
 
 __all__ = [
+    "CUTOFF_COSINE",
     "column_flux",
     "equal_flux_frame",
     "per_component_flux",
@@ -41,8 +42,8 @@ __all__ = [
 ]
 
 
-_CUTOFF = 1e-6
-"""Cosine to the axis below which a column counts as evanescent."""
+CUTOFF_COSINE = 1e-6
+"""Cosine to the axis below which a column lies at cutoff and carries no flux."""
 
 
 def transverse_squares(space: RadialGrid | FreeGrid) -> Float[np.ndarray, " n_modes"]:
@@ -78,8 +79,8 @@ def _forward(
 ) -> tuple[Float[np.ndarray, "n_modes n_omega"], Float[np.ndarray, "n_modes n_omega"]]:
     r"""Return ``Re(Y)`` and ``1 / |k_z|^2``, both zero in a column without flux.
 
-    A column whose cosine to the axis is below ``_CUTOFF`` counts as evanescent. On a
-    window of a whole number of half wavelengths a column lies on :math:`q=k` itself,
+    A column whose cosine to the axis is below `CUTOFF_COSINE` counts as evanescent. On
+    a window of a whole number of half wavelengths a column lies on :math:`q=k` itself,
     where :math:`k_z=0` and rounding leaves a cosine of some 1e-8: a p wave there would
     weigh 1e8 times its content. The limit is far above that rounding and far below the
     smallest cosine a column off cutoff has, 3e-3 on windows of some hundred
@@ -87,7 +88,7 @@ def _forward(
     """
     size = (np.abs(admittance) * omega / C) ** 2
     # At cutoff q = |k|, so |k_z| / q is the cosine.
-    live = size > _CUTOFF**2 * transverse_squares(space)[columns, None]
+    live = size > CUTOFF_COSINE**2 * transverse_squares(space)[columns, None]
     inverse = np.divide(1.0, size, out=np.zeros_like(size), where=live)
     return np.where(live, np.real(admittance), 0.0), inverse
 

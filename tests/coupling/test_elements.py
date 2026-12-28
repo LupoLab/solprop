@@ -29,6 +29,7 @@ from solprop.coupling.elements import (
     TransmissionMask,
     _apply_screen,
     _flux,
+    _measure,
     _reference_content,
 )
 from solprop.coupling.flux import column_flux, per_component_flux
@@ -1177,6 +1178,8 @@ def test_light_at_cutoff_counts_as_evanescent(space, other, waist, grid: Envelop
     assert np.sum(metric.spectral_energy(np.conj(only), grid)) == 0.0
     content = _reference_content(alone, _flux(lit))
     assert content.total == content.evanescent == content.defect > 0
+    # It does not decay along z, on whichever side of cutoff rounding puts it.
+    assert content.beyond_cutoff == 0.0
     # Each map takes it as it is, without gain.
     both = _random_unitary(rng)
     turned = PolarisationTransform(both).apply(alone).state.spectrum
@@ -1185,13 +1188,109 @@ def test_light_at_cutoff_counts_as_evanescent(space, other, waist, grid: Envelop
     assert np.linalg.norm(folded.spectrum) == pytest.approx(
         np.linalg.norm(only), rel=1e-13
     )
-    # A gap refuses it, as it refuses an evanescent wave, or removes it when told to.
-    with pytest.raises(CouplingError, match="nonpropagating"):
+    # An angular limit below 90 degrees removes it, as it does any steeper wave; it had
+    # no flux to report as removed. At 90 degrees it stays.
+    for angle, left in ((1.5, 0), (math.pi / 2, np.count_nonzero(field[cutoff]))):
+        gap = FreeSpace(0.0, lit.medium, band_limit=angle, edge_tolerance=1.0)
+        limited = gap.apply(lit)
+        assert np.count_nonzero(limited.state.spectrum[cutoff]) == left
+        lost = _measure(lit.with_spectrum(field - limited.state.spectrum), _flux(lit))
+        assert limited.report.removed == pytest.approx(
+            lost.energy, abs=1e-13 * limited.report.energy_in
+        )
+    # Removing it alone removes no energy.
+    clean = lit.with_spectrum(field - only)
+    assert _measure(clean, _flux(lit)).energy == _measure(lit, _flux(lit)).energy
+
+
+# Windows of a whole number of half wavelengths: rounding leaves k_z real at the cutoff
+# column of some, and imaginary at that of others.
+ROUNDED_LINES = [LineGrid(m * 400e-9, 2 * m + 12) for m in range(150, 170)]
+
+
+def test_rounding_puts_cutoff_columns_on_both_sides(grid: EnvelopeGrid):
+    signs = set()
+    for space in ROUNDED_LINES:
+        cutoff = _cutoff_columns(space, grid)
+        assert cutoff.size
+        flux = SpatialFlux.resolve(grid, space, SpatialMedium())
+        signs |= set((np.real(flux.admittance())[cutoff, _carrier(grid)] > 0).tolist())
+    assert signs == {True, False}
+
+
+@pytest.mark.parametrize(
+    "space", [*ROUNDED_LINES, *(c.values[0] for c in CUTOFF_CASES)]
+)
+def test_a_gap_carries_light_at_cutoff_unchanged(
+    beam: BeamFactory, grid: EnvelopeGrid, space
+):
+    state = beam(space, 5e-6 if space.n_y > 1 else 20e-6)
+    cutoff, carrier = _cutoff_columns(space, grid), _carrier(grid)
+    field = np.array(state.spectrum)
+    field[cutoff, 0, carrier] = 1e-2 * np.max(np.abs(field))
+    lit = state.with_spectrum(field)
+    # Its rays leave any window, whichever sign rounding gave k_z^2.
+    with pytest.raises(CouplingError, match="travels beyond the window"):
         FreeSpace(1e-6, lit.medium).apply(lit)
-    limited = FreeSpace(0.0, lit.medium, band_limit=1.5, edge_tolerance=1.0).apply(lit)
-    assert not np.any(limited.state.spectrum[cutoff])
-    # It had no flux to report as removed.
-    assert abs(limited.report.removed) <= 1e-13 * limited.report.energy_in
+    for distance in (1e-6, -1e-6):
+        gap = FreeSpace(
+            distance, lit.medium, sampling_tolerance=0.99, edge_tolerance=1.0
+        )
+        carried = gap.apply(lit).state.spectrum[cutoff, 0, carrier]
+        np.testing.assert_allclose(
+            np.abs(carried), np.abs(field[cutoff, 0, carrier]), rtol=1e-14
+        )
+
+
+@pytest.mark.parametrize(
+    ("space", "waist"),
+    [
+        *((case.values[i], case.values[2]) for case in CUTOFF_CASES for i in (0, 1)),
+        *((space, 20e-6) for space in ROUNDED_LINES[:6]),
+    ],
+)
+def test_a_beam_goes_there_and_back_on_a_grid_with_a_column_at_cutoff(
+    beam: BeamFactory, grid: EnvelopeGrid, space, waist
+):
+    state = beam(space, waist)
+    there = FreeSpace(5e-6, state.medium, edge_tolerance=1e-3).apply(state).state
+    back = FreeSpace(-5e-6, state.medium, edge_tolerance=1e-3).apply(there)
+    assert back.report.reconstruction
+    # Two phases of 40 rad per value, and the rounding of k_z times the distance.
+    np.testing.assert_allclose(
+        back.state.spectrum,
+        state.spectrum,
+        rtol=0,
+        atol=1e-13 * np.max(np.abs(state.spectrum)),
+    )
+    # A trace of light beyond cutoff grows backwards, and is still refused; forward,
+    # so is more than a trace.
+    beyond = np.argmax(np.asarray(space.kperp_sq))
+    for share, distance in ((1e-20, -5e-6), (1e-2, 5e-6)):
+        steep = np.array(state.spectrum)
+        steep[beyond, 0, _carrier(grid)] = share * np.max(np.abs(steep))
+        with pytest.raises(CouplingError, match="nonpropagating"):
+            FreeSpace(distance, state.medium).apply(state.with_spectrum(steep))
+
+
+@pytest.mark.parametrize("half", [100e-6, 100.3e-6])
+def test_a_gap_judges_a_slit_alike_with_and_without_a_column_at_cutoff(
+    beam: BeamFactory, half
+):
+    slit = Aperture(0.0, model_error=0.01, shape="slit", extent=20e-6)
+    cut = slit.apply(beam(LineGrid(half, 512), 30e-6)).state
+    # The hard edge sends light beyond cutoff on either line; a run removes it.
+    with pytest.raises(CouplingError, match="nonpropagating"):
+        FreeSpace(1e-6, cut.medium).apply(cut)
+    live = np.real(_flux(cut).admittance()) > 0
+    cut = cut.with_spectrum(live[:, None, :] * cut.spectrum)
+    # 1.4e-6 of it lies at cutoff on the first line and leaves the window by its rays.
+    for distance in (1e-6, -1e-6):
+        gap = FreeSpace(
+            distance, cut.medium, sampling_tolerance=2e-6, edge_tolerance=1.0
+        )
+        report = gap.apply(cut).report
+        assert report.energy_out == pytest.approx(report.energy_in, rel=1e-13)
 
 
 def test_a_report_gives_the_component_reading_beside_the_flux(

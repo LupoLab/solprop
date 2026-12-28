@@ -637,10 +637,13 @@ A column at angle θ moves its rays by $L\tan\theta$; content whose rays would l
 window wraps back, which is the same as sampling the propagator's phase below its
 Nyquist rate, and is refused beyond `sampling_tolerance`. `beyond_window="remove"`
 declares the removal of that angular band instead, and the removed energy is reported.
-Significant nonpropagating content is refused too, or removed explicitly with
-`band_limit=`. The ray test does not see a field that has already spread into the
-window's outer band (the declared collar, or the outer tenth of each half-width), where
-the representation wraps or reflects it; a propagated field whose share there exceeds
+Significant nonpropagating content is refused too, and any at all over a negative
+distance, along which it would grow; or it is removed explicitly with `band_limit=`. A wave
+within $10^{-6}$ of grazing in $\cos\theta$ is not counted there: its $k_z$ is zero to
+rounding, so it neither grows nor decays. The ray test does count it, since it leaves any
+window. The ray test does not see a field that has already spread into the window's outer
+band (the declared collar, or the outer tenth of each half-width), where the
+representation wraps or reflects it; a propagated field whose share there exceeds
 `edge_tolerance` (default $10^{-4}$) is refused too, and the refusal suggests a larger
 window, `beyond_window="remove"` when the removal is not yet declared, or a Fresnel
 output plane. The share is reported as `edge_share` either way. An output plane of
