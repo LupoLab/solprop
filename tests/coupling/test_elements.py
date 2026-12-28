@@ -260,7 +260,7 @@ def test_fresnel_interface_conserves_energy_and_tracks_the_medium(
     with pytest.raises(CouplingError, match="PlanarInterface"):
         FreeSpace(0.1, air).apply(result.state)
     FreeSpace(0.1, glass).apply(result.state)
-    with pytest.raises(CouplingError, match="lossless"):
+    with pytest.raises(CouplingError, match="second medium absorbs"):
         PlanarInterface(air, SpatialMedium(1.5 + 0.01j)).apply(state)
     assert grid.n_omega > 0
 

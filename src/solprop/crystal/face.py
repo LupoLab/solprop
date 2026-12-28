@@ -52,10 +52,10 @@ isotropic medium on the inside is given by its own :func:`outside_vectors` in pl
 """
 
 from dataclasses import dataclass
-from typing import Literal, get_args
+from typing import Final, Literal, get_args
 
 import numpy as np
-from jaxtyping import Bool, Float, Inexact
+from jaxtyping import Bool, Complex, Float, Inexact
 
 from solprop._validation import real_finite
 from solprop.constants import EPS0, C
@@ -65,9 +65,11 @@ from solprop.exceptions import CrystalError
 from solprop.spatial import SpatialMedium
 
 __all__ = [
+    "LARGEST_LOSS",
     "Face",
     "FaceMaps",
     "FaceModel",
+    "absorption_shares",
     "branch_vectors",
     "entrance_reflection",
     "face_maps",
@@ -127,6 +129,13 @@ class Face:
             msg = f"model must be one of {_MODELS!r}, got {self.model!r}"
             raise CrystalError(msg)
 
+
+LARGEST_LOSS: Final = 1e-4
+"""The largest loss of an isotropic medium at a face, averaged over the light.
+
+The sum of :func:`absorption_shares`, above which a face refuses the medium (SEP 62
+section 4.4).
+"""
 
 _ADMITTANCE = EPS0 * C
 """``Y = eps0 c`` in S: ``H = n Y k_hat x E`` in a medium of index ``n``."""
@@ -266,6 +275,43 @@ def outside_vectors(
     vectors = np.stack([psi_s, psi_p], axis=-1) / root[..., None, None]
     vectors = np.where(propagating[..., None, None], vectors, 0.0)
     return vectors, eta, propagating
+
+
+def absorption_shares(
+    index: Complex[np.ndarray, " n_omega"],
+    oblique: Float[np.ndarray, " n_omega"],
+    energy: float,
+) -> Float[np.ndarray, " n_omega"]:
+    """Return each bin's part of a medium's loss averaged over the light at a face.
+
+    A face uses the real index, which is right to ``|Im n| / (Re n cos^2(theta))``: the
+    relative change of a wave's ``k_z``. Its average over the light is the sum of the
+    shares, which may be at most :data:`LARGEST_LOSS` (SEP 62 section 4.4).
+
+    Parameters
+    ----------
+    index : numpy.ndarray
+        The medium's complex index, its real part positive, shape (n_omega,).
+    oblique : numpy.ndarray
+        The energy of each bin, every wave's over its ``cos^2(theta)`` in the medium,
+        shape (n_omega,).
+    energy : float
+        The energy of all the light, positive, in the same unit.
+
+    Returns
+    -------
+    numpy.ndarray
+        The shares, dimensionless, shape (n_omega,).
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.crystal.face import absorption_shares
+    >>> index = np.array([2.0 + 1e-3j, 2.0 + 0j])
+    >>> absorption_shares(index, np.array([1.0, 3.0]), 4.0).tolist()
+    [0.000125, 0.0]
+    """
+    return np.abs(np.imag(index)) / np.real(index) * oblique / energy
 
 
 def branch_vectors(

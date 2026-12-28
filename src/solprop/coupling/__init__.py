@@ -22,6 +22,8 @@
   it): :func:`solprop.coupling.transport` carries a spatial plane through an
   ordered sequence of linear elements, with its
   :class:`~solprop.coupling.transport.TransportReport`.
+- :mod:`~solprop.coupling.interface`: the plane waves of a field at an interface between
+  two isotropic media, for :class:`~solprop.coupling.elements.PlanarInterface`.
 - :mod:`~solprop.coupling.moves`: the share of a plane's energy that an element's delays
   move out of the time window.
 
@@ -63,6 +65,7 @@ from solprop.coupling.envelopes import (
     FieldEnvelope,
     PairEnvelope,
 )
+from solprop.coupling.interface import InterfaceModel
 from solprop.coupling.models import (
     BasisChange,
     CouplingModel,
@@ -123,6 +126,7 @@ __all__ = [
     "FieldPlane",
     "FreeSpace",
     "InputPort",
+    "InterfaceModel",
     "MetricKind",
     "Mirror",
     "NodalField",
