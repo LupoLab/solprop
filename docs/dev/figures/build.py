@@ -886,6 +886,7 @@ MODULES = {
                 "crystal",
                 "crystal_cone",
                 "crystal_memory",
+                "crystal_session",
             ),
         ),
         Module(

@@ -93,6 +93,7 @@ from solprop.driver.resume import (
 )
 from solprop.driver.routes import crystal as crystal_route
 from solprop.driver.routes import crystal_memory as crystal_memory_route
+from solprop.driver.routes import crystal_session
 from solprop.driver.routes.general import (
     GAS_KEYWORD_DEFAULTS,
     _from_general,
@@ -1033,7 +1034,8 @@ class Simulation(Displayed):
         need: an ordinary mode set's scalar profiles, or a general guide's E/H
         reference at its nodes and its regions' contrast. A launch computed for it
         (:func:`solprop.coupling.coupler.couple`) is accepted by :meth:`with_input`,
-        and a launch computed for any other port is refused.
+        and a launch computed for any other port is refused. The port of a crystal run
+        admits ``model="crystal"`` alone, and holds the entrance face (SEP 62).
 
         Parameters
         ----------
@@ -1050,10 +1052,12 @@ class Simulation(Displayed):
         ------
         DriverError
             For a hybrid planar run, whose slab columns are not exchanged in this
-            release, or an interior entrance outside the run.
+            release, a plane-wave crystal run, or an interior entrance outside the run
+            or of a crystal run.
         """
         if self._crystal is not None:
-            crystal_route.refuse_session_method("input_port")
+            with _optmat.material_context(self._material_log):
+                return crystal_session.crystal_port(self, z)
         return self._port(z, sampled=True)
 
     def _port(self, z: float | None, *, sampled: bool) -> InputPort:
@@ -1110,7 +1114,12 @@ class Simulation(Displayed):
 
     def with_input(
         self,
-        initial: Pulse | SpatialPulse | SpatialPulseSum | np.ndarray | CouplingLaunch,
+        initial: Pulse
+        | SpatialPulse
+        | SpatialPulseSum
+        | np.ndarray
+        | CouplingLaunch
+        | CrystalLaunch,
         *,
         noise: NoiseRealisation | Literal["keep"] | None = "keep",
         initial_z: float | None = None,
@@ -1131,7 +1140,7 @@ class Simulation(Displayed):
 
         Parameters
         ----------
-        initial : Pulse, SpatialPulse, numpy.ndarray or solprop.coupling.CouplingLaunch
+        initial : Pulse, SpatialPulse, numpy.ndarray, CouplingLaunch or CrystalLaunch
             Pulse or internal-convention spectrum on the existing grid. The built
             shape must match the original input, including modes and polarisation.
             Modal amplitudes are in sqrt(W); spatial units follow the spatial grid.
@@ -1142,6 +1151,9 @@ class Simulation(Displayed):
             entrance and metric -- or it is refused whatever its shape; its
             entrance sets the launch position, and its provenance and inherited
             reference origin are recorded as ``configuration["coupling"]``.
+            A crystal run takes a :class:`~solprop.crystal.launch.CrystalLaunch` and
+            nothing else, with neither `noise` nor `initial_z`; it keeps its frame,
+            its entrance face and the launch budget it was built with (SEP 62).
         noise : NoiseRealisation, {'keep'} or None, optional
             Keep the existing noise, replace it explicitly, or disable it with None.
             Noise spectra must match the existing grid and input shape. A launch
@@ -1184,7 +1196,8 @@ class Simulation(Displayed):
             If the new field or noise shape differs or any sample is not finite, a
             `configuration` key is one the run records itself, a launch is bound
             to another port or given beside an `initial_z`, or `input_identity` is
-            empty or names anything but an array input.
+            empty or names anything but an array input; on a crystal run, also for an
+            input that is not a CrystalLaunch, and as :meth:`from_crystal`.
 
         Warns
         -----
@@ -1193,8 +1206,15 @@ class Simulation(Displayed):
             field, or the input is not linearly polarised at a Keldysh parameter
             above one there (SEP 3, D12).
         """
-        if self._crystal is not None:
-            crystal_route.refuse_session_method("with_input")
+        if self._crystal is not None or isinstance(initial, CrystalLaunch):
+            launch = crystal_session.launch_input(
+                self, initial, noise=noise, initial_z=initial_z, identity=input_identity
+            )
+            # A derived run starts from what its parent's has warned, as below.
+            with _optmat.material_context(self._material_log.copy()):
+                return crystal_session.crystal_with_input(
+                    self, launch, configuration=configuration
+                )
         if isinstance(noise, str) and noise != "keep":
             raise DriverError("noise must be keep, None, or a NoiseRealisation")
         _check_input_identity(input_identity, initial)
@@ -1426,10 +1446,8 @@ class Simulation(Displayed):
         Raises
         ------
         DriverError
-            If the run has a TDSE response, or is a crystal run.
+            If the run has a TDSE response.
         """
-        if self._crystal is not None:
-            crystal_route.refuse_session_method("runner")
         return SimulationRunner(self)
 
     def _drop_recipe(self, reason: str) -> None:
@@ -1647,6 +1665,9 @@ class Simulation(Displayed):
             configuration["realised_launch"] = crystal_route.launch_identity(
                 self._crystal, self.grid
             )
+            coupling = crystal_route.coupling_record(self._crystal)
+            if coupling is not None:
+                configuration["coupling"] = coupling
         # The operator settings of SEP 22 phase 2, recorded only where set: unset,
         # each is its documented default, which its absence implies, so the record
         # stays short. A collar as its two numbers.

@@ -4,9 +4,9 @@
 
 r"""The coupling models of SEP 31 section 4.3 and the scalar mode profiles they use.
 
-:class:`CouplingModel` selects one of the three models (:data:`ModelKind`,
-:data:`MODEL_KINDS`) and carries its approximation budget, from which
-:func:`cone_angle` gives the admitted cone half-angle:
+:class:`CouplingModel` selects one of the first three models below
+(:data:`ModelKind`, :data:`MODEL_KINDS`) and carries its approximation budget, from
+which :func:`cone_angle` gives the admitted cone half-angle:
 
 - ``same_basis``, exact coordinate recovery in a checked common reference (a copy, a
   declared invertible :class:`BasisChange`, or the flux-pairing recovery
@@ -15,7 +15,10 @@ r"""The coupling models of SEP 31 section 4.3 and the scalar mode profiles they 
 - ``scalar_paraxial``, the weighted least-squares fit onto scalar target profiles in
   the common paraxial measure :math:`M_0 = Y_0\,dA/2`, converted to the target's
   true-power coefficients;
-- ``vector_paraxial``, the flux-pairing recovery onto a general modal provider's E/H.
+- ``vector_paraxial``, the flux-pairing recovery onto a general modal provider's E/H;
+- ``crystal``, the launch of a plane through a χ⁽²⁾ crystal's entrance face (SEP 62
+  section 5.6), which has no budget and is named in
+  :func:`~solprop.coupling.coupler.couple` by the word alone.
 
 :class:`ScalarModeBasis` (:data:`ProfileFamily`) is the scalar profile set: the
 capillary :math:`HE_{1m}` family :math:`J_0(u_m r/a)`, zero outside the core, and the
@@ -57,13 +60,14 @@ __all__ = [
     "radial_rule",
 ]
 
-ModelKind = Literal["same_basis", "scalar_paraxial", "vector_paraxial"]
-"""A coupling model of SEP 31 section 4.3."""
+ModelKind = Literal["same_basis", "scalar_paraxial", "vector_paraxial", "crystal"]
+"""A coupling model of SEP 31 section 4.3, or the crystal's of SEP 62 section 5.6."""
 
 MODEL_KINDS: tuple[ModelKind, ...] = (
     "same_basis",
     "scalar_paraxial",
     "vector_paraxial",
+    "crystal",
 )
 """Every :data:`ModelKind`, in a fixed order."""
 
@@ -180,8 +184,9 @@ class CouplingModel:
 
     Attributes
     ----------
-    kind : {'same_basis', 'scalar_paraxial', 'vector_paraxial'}
-        The model.
+    kind : {'same_basis', 'scalar_paraxial', 'vector_paraxial', 'crystal'}
+        The model. ``crystal`` is refused here: it approximates nothing and has nothing
+        to declare, so :func:`~solprop.coupling.coupler.couple` takes the word.
     model_error : float or None, optional
         The dimensionless energy budget :math:`\epsilon_m` in (0, 1) that the
         approximation's defects, angular tails, closure, passivity excess and
@@ -194,8 +199,8 @@ class CouplingModel:
     Raises
     ------
     CouplingError
-        If a budget is missing, outside (0, 1) or given to ``same_basis``, or a
-        basis change is given to an approximate model.
+        If a budget is missing, outside (0, 1) or given to ``same_basis``, a
+        basis change is given to an approximate model, or the kind is ``crystal``.
 
     Examples
     --------
@@ -211,6 +216,12 @@ class CouplingModel:
         """Check the budget against the kind."""
         # The kind's membership is the Literal's: static typing and the test
         # session's runtime checks hold it, so no unreachable check is repeated here.
+        if self.kind == "crystal":
+            msg = (
+                "the crystal model has no budget and nothing to declare: name it "
+                'alone, couple(plane, port, model="crystal")'
+            )
+            raise CouplingError(msg)
         if self.kind == "same_basis":
             if self.model_error is not None:
                 msg = "same_basis approximates nothing, so it takes no model_error"

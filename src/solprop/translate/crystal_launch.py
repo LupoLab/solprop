@@ -381,6 +381,7 @@ def crystal_launch_state(
     launch_budget: float = 0.0,
     plane_normal_axis: int | None = None,
     entrance: Face | None = None,
+    branches: BranchTables | None = None,
 ) -> tuple[LaunchState, BranchTables]:
     """Return a crystal launch's branch amplitudes on a run's grid (SEP 8 5.2; V-G4).
 
@@ -433,6 +434,11 @@ def crystal_launch_state(
         plane crosses and no other member does. None (the default) refuses both. A
         warning is logged, once, when more than 1e-4 of the energy of a measured pulse
         launched through it lies beyond the time window.
+    branches : BranchTables or None, optional
+        The branch tables of this very run, from an earlier launch into it
+        (:func:`~solprop.translate.crystal_assembly.problem_branches`), used and
+        returned in place of building them; that they are this medium's, on these grids,
+        is the caller's to know. None (the default) builds them.
 
     Returns
     -------
@@ -554,8 +560,12 @@ def crystal_launch_state(
     outside = _entrance_index(launch, entrance, grid)
     refuse_another_medium(launch, entrance)
     axis = _plane_normal_axis(plane_normal_axis, frame)
-    tables = branch_tiles(
-        medium, orientation, grid, space, frame=frame, thresholds=thresholds
+    tables = (
+        branch_tiles(
+            medium, orientation, grid, space, frame=frame, thresholds=thresholds
+        )
+        if branches is None
+        else branches
     )
     run = _Run(
         grid=grid,

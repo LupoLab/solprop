@@ -30,6 +30,7 @@ from solprop.coupling import (
     PlaneGeometry,
     couple,
 )
+from solprop.crystal.launch import CrystalLaunch
 from solprop.driver._launch import launch_pulse
 from solprop.driver.defaults import NoiseModel
 from solprop.driver.routes.keywords import _about
@@ -184,7 +185,12 @@ def _replaced_launch(
 
 def _check_input_identity(
     identity: str | None,
-    initial: Pulse | SpatialPulse | SpatialPulseSum | np.ndarray | CouplingLaunch,
+    initial: Pulse
+    | SpatialPulse
+    | SpatialPulseSum
+    | np.ndarray
+    | CouplingLaunch
+    | CrystalLaunch,
 ) -> None:
     """Refuse a stated identity that is empty, or of anything but an array input."""
     if identity is None:
@@ -1030,8 +1036,10 @@ def _bound_rates(
 
 
 def _borrowed_input(
-    initial: Pulse | SpatialPulse | SpatialPulseSum | np.ndarray, *, stated: bool
-) -> Pulse | SpatialPulse | SpatialPulseSum | np.ndarray:
+    initial: Pulse | SpatialPulse | SpatialPulseSum | np.ndarray | CrystalLaunch,
+    *,
+    stated: bool,
+) -> Pulse | SpatialPulse | SpatialPulseSum | np.ndarray | CrystalLaunch:
     """Return a runner's input as its private derived simulation may take it, uncopied.
 
     A derived simulation copies an array so that its record and its run outlive the

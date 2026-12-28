@@ -29,7 +29,7 @@ import warnings
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
-from typing import Literal, cast
+from typing import TYPE_CHECKING, Literal, cast, overload
 
 import numpy as np
 from jaxtyping import Bool, Complex, Float, Inexact, Int
@@ -75,10 +75,15 @@ from solprop.coupling.port import (
     InputPort,
     check_same_medium,
     occupied_outside,
+    plane_grid_refusal,
+    plane_medium_refusal,
 )
 from solprop.coupling.position import crossing_shares, translation_factor
 from solprop.exceptions import CouplingError, OffAxisWarning
 from solprop.grid import FreeGrid, LineGrid, RadialGrid
+
+if TYPE_CHECKING:
+    from solprop.crystal.launch import CrystalLaunch
 
 __all__ = [
     "PASSIVITY_ROUNDING",
@@ -408,10 +413,22 @@ class CouplingResult:
     report: CouplingReport
 
 
+@overload
+def couple(  # numpydoc ignore=GL08
+    plane: FieldPlane, port: InputPort, *, model: Literal["crystal"]
+) -> "CrystalLaunch": ...
+
+
+@overload
+def couple(  # numpydoc ignore=GL08
+    plane: FieldPlane, port: InputPort, *, model: CouplingModel
+) -> CouplingResult: ...
+
+
 @host_blas()
 def couple(
-    plane: FieldPlane, port: InputPort, *, model: CouplingModel
-) -> CouplingResult:
+    plane: FieldPlane, port: InputPort, *, model: CouplingModel | Literal["crystal"]
+) -> "CouplingResult | CrystalLaunch":
     r"""Couple a field plane into an input port under a declared model.
 
     SEP 31 section 4.3. The plane must already be on the port's temporal lattice
@@ -439,6 +456,14 @@ def couple(
         A radial or Cartesian plane, or an ordinary modal plane with its profiles,
         into a general modal guide that carries E/H at fixed nodes, with the
         forward closure :math:`H_t = Y_0\hat z\times E_t`.
+    ``"crystal"``
+        A line or Cartesian plane into the port of a χ⁽²⁾ crystal run, named by the word
+        alone (SEP 62 section 5.6). It is bound to the port and not changed: the run
+        launches it through its entrance face. Only its time samples, transverse grid,
+        band and medium are checked here. The port's path is not, because the first
+        plane of a launch sets the run's axis, wherever it lies. The launch is the one
+        :meth:`CrystalLaunch.plane <solprop.crystal.launch.CrystalLaunch.plane>` builds,
+        and can be added to others.
 
     Parameters
     ----------
@@ -446,13 +471,16 @@ def couple(
         The source plane.
     port : solprop.coupling.port.InputPort
         The receiving port.
-    model : solprop.coupling.models.CouplingModel
-        The model and its budget.
+    model : solprop.coupling.models.CouplingModel or {'crystal'}
+        The model and its budget, or ``"crystal"`` for a crystal run's port.
 
     Returns
     -------
-    CouplingResult
-        The launch, bound to `port`, and its report.
+    CouplingResult or solprop.crystal.CrystalLaunch
+        The launch, bound to `port`, and its report. For ``"crystal"`` the launch alone:
+        its account is the receiving run's, which knows the other members and the
+        crystal (:meth:`Simulation.crystal_report
+        <solprop.driver.simulation.Simulation.crystal_report>`).
 
     Raises
     ------
@@ -461,7 +489,13 @@ def couple(
         the port does not admit the model, the lattice, path or band differ, a held
         shift would carry light past the edge of the window or into its outer band, or
         is held by a radial or modal plane, the pair is not one the model is qualified
-        for, or an admission item or the total budget is exceeded.
+        for, or an admission item or the total budget is exceeded. For ``"crystal"``, if
+        the port is not a crystal run's, its run has no entrance face, or the plane is
+        on other grids than the run's, holds light outside its band or lies in another
+        medium than the one outside the face.
+    CrystalError
+        For ``"crystal"``, if the plane is radial or modal, has no medium or holds no
+        light.
 
     Warns
     -----
@@ -471,9 +505,14 @@ def couple(
         both. ``same_basis`` launches the beam where it is, and a shift in the window
         may be meant: neither warns.
     """
+    if model == "crystal":
+        return _crystal(plane, port)
+    model = cast("CouplingModel", model)
     _refuse_line(plane, port)
     if model.kind not in port.models:
         msg = f"this port admits {port.models}, not {model.kind}"
+        if port.crystal is not None:
+            msg += ': it is a crystal run\'s, couple(plane, port, model="crystal")'
         raise CouplingError(msg)
     _check_common(plane, port)
     placed = _on_port_axis(plane)
@@ -498,6 +537,38 @@ def couple(
         port, samples, plane.reference.minus(port.frame), model.kind, provenance
     )
     return CouplingResult(launch, report)
+
+
+def _crystal(plane: FieldPlane, port: InputPort) -> "CrystalLaunch":
+    """Bind a plane to a crystal run's port, as given (SEP 62 section 5.6)."""
+    # The crystal package imports the planes of this one.
+    from solprop.crystal.launch import (  # noqa: PLC0415 - as said above
+        CrystalLaunch,
+        LaunchMember,
+        PlaneLaunch,
+    )
+
+    if port.crystal is None:
+        msg = (
+            f"this port admits {port.models}, not crystal, which is the model of a "
+            "run built with Simulation.from_crystal"
+        )
+        raise CouplingError(msg)
+    bound = PlaneLaunch(plane, port.identity)
+    face = port.crystal.face
+    if face is None:
+        msg = (
+            "this crystal run has no entrance face for a field plane to cross: build "
+            "it with entrance=Face(plane.medium, ...)"
+        )
+        raise CouplingError(msg)
+    # A crystal's port lies on a line or a Cartesian grid.
+    refusal = plane_grid_refusal(
+        plane, port.grid, cast("FreeGrid", port.basis.space)
+    ) or plane_medium_refusal(plane, face.outside)
+    if refusal is not None:
+        raise CouplingError(refusal)
+    return CrystalLaunch((LaunchMember(None, None, plane=bound),))
 
 
 def _refuse_line(plane: FieldPlane, port: InputPort) -> None:

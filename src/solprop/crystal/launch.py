@@ -377,8 +377,9 @@ class PlaneLaunch:
         A line or Cartesian plane in the medium outside the entrance face. One stored
         component is polarised along the plane's x axis.
     port : str or None
-        The identity of the input port the plane was coupled to, or None; not
-        recorded.
+        The identity of the input port the plane was coupled to
+        (:func:`~solprop.coupling.coupler.couple`), which alone the launch then enters,
+        or None; not recorded.
     outside : SpatialMedium
         The plane's medium.
     source : dict
@@ -657,7 +658,8 @@ class CrystalLaunch(Displayed):
     Raises
     ------
     CrystalError
-        If there is no member or a member is not a :class:`LaunchMember`.
+        If there is no member, a member is not a :class:`LaunchMember`, or two field
+        planes were coupled to different input ports.
 
     Examples
     --------
@@ -690,6 +692,12 @@ class CrystalLaunch(Displayed):
                     f"{type(member).__name__}"
                 )
                 raise CrystalError(msg)
+        if len({one.plane.port for one in members if one.plane and one.plane.port}) > 1:
+            msg = (
+                "the field planes of one launch were coupled to different input ports, "
+                "and a launch enters one run: couple each to that run's input_port()"
+            )
+            raise CrystalError(msg)
         object.__setattr__(self, "members", members)
 
     @classmethod
@@ -1121,6 +1129,11 @@ class CrystalLaunch(Displayed):
         -------
         CrystalLaunch
             Every member of both.
+
+        Raises
+        ------
+        CrystalError
+            If the two hold field planes coupled to different input ports.
         """
         if not isinstance(other, CrystalLaunch):
             return NotImplemented

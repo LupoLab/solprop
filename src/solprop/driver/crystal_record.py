@@ -40,6 +40,7 @@ from solprop.crystal.tensor import contract, expand_contracted, rotate_tensor
 from solprop.exceptions import CrystalError, DriverError
 from solprop.grid import FreeGrid, LineGrid, PlaneWaveGrid, TimeGrid
 from solprop.translate.crystal import crystal_columns
+from solprop.translate.crystal_assembly import problem_branches
 from solprop.translate.crystal_envelope import LATTICE_TOLERANCE
 from solprop.translate.crystal_launch import MemberAccount
 from solprop.translate.crystal_tables import CrystalTables
@@ -51,10 +52,13 @@ __all__ = ["ENVELOPE_SYNTHESIS_RECIPE", "SYNTHESIS_RECIPE", "crystal_record"]
 type _CrystalRecorder = Callable[[PropagationProblem, TimeGrid], dict[str, object]]
 """What builds a crystal problem's record from the problem and its run's time grid."""
 
-_RECORDERS: weakref.WeakKeyDictionary[PropagationProblem, _CrystalRecorder] = (
-    weakref.WeakKeyDictionary()
-)
-"""The recorder of each crystal problem a simulation translated, held while it lives.
+type _CouplingRecorder = Callable[[], dict[str, object] | None]
+"""What builds the coupling record of a crystal problem's launch, None without one."""
+
+_RECORDERS: weakref.WeakKeyDictionary[
+    PropagationProblem, tuple[_CrystalRecorder, _CouplingRecorder]
+] = weakref.WeakKeyDictionary()
+"""The recorders of each crystal problem a simulation translated, held while it lives.
 
 Keyed weakly, so a problem's entry goes with it; a recorder must not hold its problem,
 which would keep the entry alive.
@@ -774,10 +778,8 @@ def crystal_record(
     omega = np.asarray(grids.omega)
     active = np.flatnonzero(grids.active_mask)
     omega_active = omega[active]
-    # The axial wavenumber the run stepped with: the operator on the mask is
-    # -i (k_z - beta1 omega) less half the absorbers' power rates.
-    phase = -np.imag(np.asarray(problem.linear.phi_constant)) + tables.beta1 * omega
-    k_z = np.where(tables.admitted[:, None, :], phase, 0.0)
+    # The axial wavenumber the run stepped with, from its operator.
+    k_z = problem_branches(problem).k_z
     d_lab = _check_crystal(tables, k_z, medium, orientation, omega)
     kind = _kind(space)
     return {
@@ -829,17 +831,31 @@ def crystal_record(
 
 
 def _remember_crystal_record(
-    problem: PropagationProblem, recorder: _CrystalRecorder
+    problem: PropagationProblem,
+    recorder: _CrystalRecorder,
+    coupling: _CouplingRecorder,
 ) -> None:
-    """Remember how to build a translated crystal problem's record.
+    """Remember how to build a translated crystal problem's record and coupling.
 
     The problem carries the crystal's tables but not the crystal (its medium's models
     and provenance, its orientation, its transverse grid, its warning level), which
     the record states: the translation that made it remembers them here, so that
     ``metadata_for`` without a record derives the one the simulation writes.
     `recorder(problem, grid)` must not hold `problem`, which is held weakly.
+    `coupling()` is the field plane the run was launched from, whose reference is the
+    run's time origin.
     """
-    _RECORDERS[problem] = recorder
+    _RECORDERS[problem] = recorder, coupling
+
+
+def _derived_coupling(problem: PropagationProblem) -> dict[str, object] | None:
+    """Return a crystal problem's coupling record, from the simulation that made it.
+
+    ``None`` for a problem of another route, one launched from no field plane, and one
+    that no simulation translated.
+    """
+    recorders = _RECORDERS.get(problem)
+    return None if recorders is None else recorders[1]()
 
 
 def _derived_crystal_record(
@@ -853,8 +869,8 @@ def _derived_crystal_record(
     """
     if crystal_tables_of(problem.route) is None:
         return None
-    recorder = _RECORDERS.get(problem)
-    if recorder is None:
+    recorders = _RECORDERS.get(problem)
+    if recorders is None:
         msg = (
             "this crystal problem was not translated by Simulation.from_crystal, so "
             "its record (medium, orientation, transverse grid, warning level) cannot "
@@ -875,4 +891,4 @@ def _derived_crystal_record(
             "the moved carrier. Pass the simulation's grid, simulation.grid"
         )
         raise DriverError(msg)
-    return recorder(problem, grid)
+    return recorders[0](problem, grid)

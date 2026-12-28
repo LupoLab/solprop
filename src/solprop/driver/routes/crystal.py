@@ -155,6 +155,7 @@ __all__ = [
     "adopted_settings",
     "check_crystal",
     "cone_report",
+    "coupling_record",
     "crystal_kind_name",
     "crystal_report",
     "crystal_translation",
@@ -171,6 +172,7 @@ __all__ = [
     "record",
     "refuse_session_method",
     "refuse_settings",
+    "relaunched_spec",
     "representation",
     "resolved_backend",
     "resolved_settings",
@@ -2659,7 +2661,11 @@ def crystal_translation(
         raise
     # The problem carries the tables, not the crystal its record states: remembered,
     # so that metadata_for without a record derives the one record() writes.
-    _remember_crystal_record(translation.problem, functools.partial(record, spec))
+    _remember_crystal_record(
+        translation.problem,
+        functools.partial(record, spec),
+        functools.partial(coupling_record, spec),
+    )
     return translation
 
 
@@ -3207,9 +3213,6 @@ def refuse_session_method(method: str) -> None:
     DriverError
         Always, naming the method.
     """
-    # Simulation.runner is among these: driver/runner.py's run_problem call passes no
-    # mask_warning (run_options), so a crystal run through it would warn at no level;
-    # lifting this refusal for runner() must pass run_options(spec) there as well.
     msg = (
         f"Simulation.{method} is not offered on the crystal route: "
         "build a new simulation with Simulation.from_crystal"
@@ -3244,8 +3247,12 @@ class _LaunchInputs(NamedTuple):
         )
 
 
-def _realise(inputs: _LaunchInputs, budget: float) -> tuple[LaunchState, BranchTables]:
+def _realise(
+    inputs: _LaunchInputs, budget: float, branches: BranchTables | None = None
+) -> tuple[LaunchState, BranchTables]:
     """Realise a launch, read-only, with its tables; an axis in the cone explained.
+
+    On `branches`, the run's own from an earlier launch, or on tables built here.
 
     As :func:`~solprop.translate.crystal_launch.crystal_launch_state`, whose refusal
     of an optic axis inside the degeneracy cone is re-raised as a DriverError with
@@ -3263,6 +3270,7 @@ def _realise(inputs: _LaunchInputs, budget: float) -> tuple[LaunchState, BranchT
             thresholds=thresholds,
             launch_budget=budget,
             entrance=entrance,
+            branches=branches,
         )
     except CrystalError as error:
         refusal = _cone_refusal(
@@ -3340,6 +3348,88 @@ def realised(spec: CrystalSpec, grid: TimeGrid) -> CrystalSpec:
         handover=inputs.handover(tables),
         realised_from=(state, *inputs, stated, state.budget),
     )
+
+
+def relaunched_spec(
+    spec: CrystalSpec, launch: CrystalLaunch, grid: TimeGrid, branches: BranchTables
+) -> CrystalSpec:
+    """Return a specification with another launch, realised on the run's own tables.
+
+    Parameters
+    ----------
+    spec : CrystalSpec
+        The simulation's crystal.
+    launch : CrystalLaunch
+        The launch to realise in place of its own.
+    grid : solprop.grid.TimeGrid
+        The simulation's grid: on an envelope grid, the moved one.
+    branches : BranchTables
+        The run's branch tables
+        (:func:`~solprop.translate.crystal_assembly.problem_branches`).
+
+    Returns
+    -------
+    CrystalSpec
+        A copy with the launch, its realised state and the budget in force, from the
+        budget as stated for `spec`. It holds no branch tables.
+
+    Raises
+    ------
+    DriverError, TranslationError, CrystalError, PulseError
+        As :func:`from_crystal` refuses the launch.
+    """
+    _refuse_moved_samples(launch, spec.requested_grid, grid)
+    # A simulation's specification is realised: it records the budget as stated.
+    stated = cast("float", spec.realised_from[-2])
+    inputs = _LaunchInputs(
+        launch,
+        grid,
+        spec.space,
+        spec.medium,
+        spec.orientation,
+        spec.frame,
+        spec.thresholds,
+        spec.entrance,
+    )
+    state, _ = _realise(inputs, stated, branches)
+    return dataclasses.replace(
+        spec,
+        launch=launch,
+        launch_state=state,
+        launch_budget=state.budget,
+        handover=_TableHandover(),
+        realised_from=(state, *inputs, stated, state.budget),
+    )
+
+
+def coupling_record(spec: CrystalSpec) -> dict[str, object] | None:
+    """Return the coupling provenance of a crystal run launched from a field plane.
+
+    The form :meth:`CouplingLaunch.record <solprop.coupling.port.CouplingLaunch.record>`
+    gives every other route's, less the port, which is not part of the run: a plane
+    coupled to it and one launched directly are one input (SEP 62 section 6.6).
+
+    Parameters
+    ----------
+    spec : CrystalSpec
+        The simulation's crystal.
+
+    Returns
+    -------
+    dict or None
+        ``model``, ``"crystal"``; ``origin``, the record of the first plane's reference,
+        which is the run's time origin; and ``source``, that plane's provenance and
+        reference. None for a launch without a field plane.
+    """
+    origin = spec.launch_state.origin
+    if origin is None:
+        return None
+    first = next(one.plane for one in spec.launch.members if one.plane is not None)
+    return {
+        "model": "crystal",
+        "origin": origin.record(),
+        "source": {"plane": dict(first.source), "reference": dict(first.reference)},
+    }
 
 
 def launch_identity(spec: CrystalSpec, grid: TimeGrid) -> dict[str, object]:

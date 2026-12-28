@@ -18,7 +18,7 @@ import logging
 import threading
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import numpy as np
 
@@ -26,12 +26,15 @@ from solprop._display import Displayed, line
 from solprop.backends.protocol import Backend
 from solprop.backends.registry import select
 from solprop.backends.session import Start
+from solprop.crystal.launch import CrystalLaunch
 from solprop.driver.inputs import (
     _borrowed_input,
     _realisation,
     _without_input,
 )
 from solprop.driver.resume import _open_output
+from solprop.driver.routes.crystal import run_options
+from solprop.driver.routes.crystal_memory import _check_output_memory
 from solprop.driver.routes.hollow import _warn_sampled_peak
 from solprop.driver.run import field_retention, run_problem
 from solprop.driver.settings import SimulationSettings, _same_setting
@@ -60,7 +63,12 @@ from solprop.physdata.selection import MaterialLog
 from solprop.pulses import Pulse, SpatialPulse, SpatialPulseSum
 from solprop.translate.envelope_plasma import CycleIntegralData, cycle_moments
 from solprop.translate.problem import PropagationProblem
-from solprop.translate.routes import flux_of, tdse_descriptor, tdse_of
+from solprop.translate.routes import (
+    crystal_tables_of,
+    flux_of,
+    tdse_descriptor,
+    tdse_of,
+)
 from solprop.translate.run_request import RunRequest
 
 if TYPE_CHECKING:
@@ -92,6 +100,10 @@ class _LoadedRun:
         The run's monitor of the window's edges.
     material_log : solprop.physdata.selection.MaterialLog
         The derived run's material log, which the march goes on with.
+    options : dict
+        A crystal run's own arguments of ``run_problem``
+        (:func:`~solprop.driver.routes.crystal.run_options`); empty on other routes,
+        which refuse them.
     """
 
     problem: PropagationProblem
@@ -101,6 +113,7 @@ class _LoadedRun:
     retention: FieldRetention
     boundary_monitor: BoundaryMonitor | None
     material_log: MaterialLog
+    options: dict[str, Any]
 
 
 class SimulationRunner(Displayed):
@@ -266,7 +279,7 @@ class SimulationRunner(Displayed):
 
     def run(
         self,
-        initial: Pulse | SpatialPulse | SpatialPulseSum | np.ndarray,
+        initial: Pulse | SpatialPulse | SpatialPulseSum | np.ndarray | CrystalLaunch,
         *,
         output: Output | Path | str | None = None,
         configuration: Mapping[str, object] | None = None,
@@ -279,9 +292,10 @@ class SimulationRunner(Displayed):
 
         Parameters
         ----------
-        initial : Pulse, SpatialPulse or numpy.ndarray
+        initial : Pulse, SpatialPulse, numpy.ndarray or CrystalLaunch
             The input, as :meth:`~solprop.driver.simulation.Simulation.with_input` takes
-            it. An array the record keeps by digest
+            it: a crystal run's is a :class:`~solprop.crystal.launch.CrystalLaunch`. An
+            array the record keeps by digest
             (:func:`~solprop.output.serialisation.recorded_input`) is not copied: it is
             read while this call loads it, and the runner holds no reference to it, nor
             to any copy, once it is loaded, so a caller that keeps none itself has it
@@ -408,7 +422,7 @@ class SimulationRunner(Displayed):
 
     def _load(
         self,
-        initial: Pulse | SpatialPulse | SpatialPulseSum | np.ndarray,
+        initial: Pulse | SpatialPulse | SpatialPulseSum | np.ndarray | CrystalLaunch,
         *,
         output: Output | Path | str | None,
         configuration: Mapping[str, object] | None,
@@ -436,6 +450,9 @@ class SimulationRunner(Displayed):
             metadata = derived.metadata()
             handler, _ = _open_output(output, metadata, resume=False)
             retention = field_retention(request, settings.fields, settings.field_planes)
+            if derived.crystal is not None:
+                # The run's stage of the memory check: the output is known here.
+                _check_output_memory(derived, handler, request, retention, None)
             monitor = derived._boundary_monitor()
             start = Start.entrance(
                 problem, noise=None if isinstance(noise, str) else _realisation(problem)
@@ -448,6 +465,7 @@ class SimulationRunner(Displayed):
             retention,
             monitor,
             derived._material_log,
+            run_options(derived.crystal),
         )
 
     def _march(
@@ -477,6 +495,7 @@ class SimulationRunner(Displayed):
                 fields=loaded.retention.fields,
                 field_planes=loaded.retention.field_planes,
                 boundary_monitor=loaded.boundary_monitor,
+                **loaded.options,
             )
             reports = _peak_field_reports(problem, handler, self._simulation.responses)
         if reports and isinstance(handler, PlaneStore):
@@ -588,6 +607,7 @@ def check_derived_problem(
             "carries the model it was built with, and would drop or misapply another"
         )
         raise DriverError(msg)
+    _refuse_other_limit(derived, constructed_request, derived_request)
     for record, built, name in (
         (derived_request.stepper, constructed_request.stepper, "stepper"),
         (derived.flags, constructed.flags, "flags"),
@@ -601,6 +621,27 @@ def check_derived_problem(
                     "runner steps one translated problem and changes only its input"
                 )
                 raise DriverError(msg)
+
+
+def _refuse_other_limit(
+    derived: PropagationProblem, built: RunRequest, request: RunRequest
+) -> None:
+    """Refuse a launch whose split collar holds the step to another limit than built.
+
+    Only a crystal's derived problem reads that limit again from its launch
+    (:func:`~solprop.translate.crystal_assembly.relaunch_crystal`).
+    """
+    steps = built.stepper.dz_max, request.stepper.dz_max
+    if crystal_tables_of(derived.route) is None or steps[0] == steps[1]:
+        return
+    msg = (
+        f"this launch's light allows steps of up to {steps[1]:.3e} m and the runner's "
+        f"simulation steps up to {steps[0]:.3e} m: the split temporal collar holds "
+        "dz_max to how fast the launched light walks, and a runner keeps one dz_max. "
+        "Build the simulation with a dz_max at or below the smallest limit of the "
+        "launches, or run this one with with_input(launch).run()"
+    )
+    raise DriverError(msg)
 
 
 def _peak_field_reports(

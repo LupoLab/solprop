@@ -820,10 +820,42 @@ assert abs(account.given / leaving.transmitted.sum() - 1) < 1e-9
   energy, so `given` is the sum of `launched`, `reflected` and `cut`. `removed_share`, which
   `launch_budget` judges, is a share of the field's norm instead, and counts evanescent light,
   which carries no energy. Light outside the product box is *kept*, since the run that made the
-  plane held it too: a crystal split in two gives the result of the whole one. `outside_box` is
+  plane held it too: a crystal split in two gives the result of the whole one, if every run has
+  the same absorber (the rate of the default one follows the run's own length). `outside_box` is
   its share, and more than 1e-6 (or the launch budget, if larger) is warned about: it can fold
   back onto the grid, and needs a finer line from the first stage on.
-- `crystal_exit` of such a run lies on the run's axis, further along it by the length run.
+- `crystal_exit` of such a run lies on the run's axis, further along it by the length run. Its
+  `reference` is the first plane's plus what the crystal adds, so it is timed from the same
+  origin as light that went round the crystal, and is calibrated if the first plane was.
+
+**Another launch into the same crystal.** `couple(plane, port, model="crystal")` checks a plane
+against the run's {py:meth}`~solprop.driver.simulation.Simulation.input_port` and returns the
+same `CrystalLaunch`, bound to that port.
+{py:meth}`~solprop.driver.simulation.Simulation.with_input` launches it, or any other
+`CrystalLaunch`, without solving the crystal's branch tables again:
+
+```python
+from solprop.coupling import couple
+from solprop.coupling.elements import Attenuator
+
+weaker, _ = transport(arriving, [Attenuator(0.5)])
+launch = couple(weaker, next_stage.input_port(), model="crystal")
+half = next_stage.with_input(launch)
+(weaker_account,) = half.crystal_report().launch_members
+assert abs(weaker_account.given / account.given - 0.5) < 1e-12
+```
+
+- The frame, the face and the stated `launch_budget` are the first run's. The account, the record
+  and the resume key are the new launch's.
+- {py:meth}`~solprop.driver.simulation.Simulation.runner` takes the same launches one after
+  another on [one backend](../setup/running.md#many-inputs-one-backend-the-runner).
+- A split temporal collar limits the step to how fast the launched light walks off.
+  `with_input` finds that limit again for each launch. A runner keeps one step limit, and refuses
+  a launch that needs another: build its simulation with a `dz_max` below them all.
+- A collar at the transverse grid's edge stays the first launch's; a launch that spreads beyond
+  the band it was made for is warned about, or refused.
+- A plane-wave crystal run has no input port, but takes a `CrystalLaunch` of pulses in the same
+  way.
 
 ### A beam that leaves at an angle
 
@@ -2012,8 +2044,7 @@ names the build and the two remedies: a CPU or CUDA build of solprop-native, or
 `backend='numpy_ref'`.
 
 On every backend, the multistep integrator, the polarisation taper and
-`Simulation.runner()`, `input_port`, `with_input` and `with_mixture` are refused by name
-on this route, and so is every setting the route does not take, such as
+`Simulation.with_mixture` are refused by name on this route, and so is every setting the route does not take, such as
 `interpolate_planes`, `step_planes`, `stretch` and `interval_cap`, unless left at its
 default.
 

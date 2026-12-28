@@ -57,13 +57,10 @@ from solprop.constants import EPS0, C
 from solprop.coupling.moves import delayed_shares
 from solprop.coupling.plane import (
     FieldPlane,
-    PlaneBasis,
     PlaneGeometry,
     PlaneReference,
-    lattice_identity,
-    light_in_another_medium,
 )
-from solprop.coupling.port import occupied_outside
+from solprop.coupling.port import plane_grid_refusal, plane_medium_refusal
 from solprop.coupling.position import (
     crossing_shares,
     flux_content,
@@ -73,7 +70,6 @@ from solprop.crystal.face import Face
 from solprop.crystal.launch import CrystalLaunch, LaunchMember, PlaneLaunch
 from solprop.exceptions import TranslationError
 from solprop.grid import FreeGrid, LineGrid, PlaneWaveGrid, TimeGrid
-from solprop.spatial import SpatialFlux, SpatialMedium
 from solprop.translate.crystal_face import (
     column_tiles,
     equal_flux_energy,
@@ -102,9 +98,6 @@ of 3.3e-18 s."""
 _WRAPPED = 1e-4
 """The share of a member's energy that a move may take past the window's edge or end."""
 
-_OTHER_MEDIUM = 1e-6
-"""The share of a plane's light that may lie where the entrance's medium differs."""
-
 _BOX_SHARE = 1e-6
 """The least share outside the product box that is warned about: a split run's own exit
 has some 1e-9 there, above a launch budget that admits rounding only."""
@@ -119,6 +112,8 @@ def refuse_planes(
     launch: CrystalLaunch, grid: TimeGrid, space: PlaneWaveGrid | FreeGrid
 ) -> None:
     """Refuse a field plane that is not on the run's grids (SEP 62 section 4.8).
+
+    By :func:`~solprop.coupling.port.plane_grid_refusal`.
 
     Parameters
     ----------
@@ -149,43 +144,15 @@ def refuse_planes(
     >>> refuse_planes(CrystalLaunch.ordinary(pulse), grid, PlaneWaveGrid())
     """
     for plane in _planes(launch):
-        if isinstance(space, PlaneWaveGrid):
-            msg = (
-                "a field plane has a transverse shape, which a plane-wave run cannot "
-                "carry: run the crystal on the plane's own line or Cartesian grid"
-            )
-            raise TranslationError(msg)
-        if lattice_identity(plane.grid) != lattice_identity(grid):
-            msg = (
-                "the field plane's time samples are not the run's: put it on the run's "
-                "grid first, solprop.coupling.regrid(plane, grid)"
-            )
-            raise TranslationError(msg)
-        if plane.basis.identity != PlaneBasis.of_space(space).identity:
-            msg = (
-                f"the field plane's transverse grid is not the run's {space!r}: a "
-                "plane is launched as given, not resampled, so run the crystal on the "
-                "plane's own grid"
-            )
-            raise TranslationError(msg)
-        beyond = occupied_outside(plane.samples, grid)
-        # The rounding of a transform, as solprop.coupling.couple admits it.
-        if not beyond <= (grid.n_omega * float(np.finfo(float).eps)) ** 2:
-            msg = (
-                f"{beyond:.3e} of the field plane lies outside the run's active band, "
-                "which the run would remove: widen the run's band, or remove that "
-                "light first and see how much it was, solprop.coupling.regrid(plane, "
-                "grid, crop_band=True)"
-            )
-            raise TranslationError(msg)
+        refusal = plane_grid_refusal(plane, grid, space)
+        if refusal is not None:
+            raise TranslationError(refusal)
 
 
 def refuse_another_medium(launch: CrystalLaunch, entrance: Face | None) -> None:
     """Refuse a field plane in another medium than the entrance face's (SEP 62 V15).
 
-    The face would be applied to light on neither of its sides. The media are compared
-    where the plane holds light, by what they do to it
-    (:func:`~solprop.coupling.plane.light_in_another_medium`).
+    By :func:`~solprop.coupling.port.plane_medium_refusal`.
 
     Parameters
     ----------
@@ -210,25 +177,9 @@ def refuse_another_medium(launch: CrystalLaunch, entrance: Face | None) -> None:
     if entrance is None:
         return
     for plane in _planes(launch):
-        space = cast("FreeGrid", plane.basis.space)
-        where, own = plane.geometry, cast("SpatialMedium", plane.medium)
-        media = [
-            SpatialFlux.resolve(plane.grid, space, own, z=where.z, side=where.side),
-            SpatialFlux.resolve(plane.grid, space, entrance.outside),
-        ]
-        one, other = (flux.admittance() for flux in media)
-        changed = light_in_another_medium(
-            plane.samples, one, other, np.asarray(space.spectral_weights)
-        )
-        if not changed <= _OTHER_MEDIUM:
-            msg = (
-                f"the field plane lies in {own!r}, which for {changed:.3e} of its "
-                "light is not the medium outside the entrance face, "
-                f"{entrance.outside!r}: state the plane's medium, "
-                "entrance=Face(plane.medium, ...), or carry the light into the face's "
-                "medium first (PlanarInterface)"
-            )
-            raise TranslationError(msg)
+        refusal = plane_medium_refusal(plane, entrance.outside)
+        if refusal is not None:
+            raise TranslationError(refusal)
 
 
 def plane_axis(launch: CrystalLaunch) -> tuple[PlaneGeometry | None, float]:

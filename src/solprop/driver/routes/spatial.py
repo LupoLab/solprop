@@ -189,18 +189,35 @@ def _rechecked(
     medium = simulation.medium
     assert isinstance(space, RadialGrid | FreeGrid | PlanarGrid)
     assert medium is not None
-    old = np.asarray(original.initial.field0)
-    new = np.asarray(derived.initial.field0)
+    return _rechecked_design(
+        design,
+        space,
+        SpatialDispersion(medium, simulation.grid, Frame.comoving(simulation.grid)),
+        (original.initial.field0, derived.initial.field0),
+        float(np.max(planes)) - float(derived.initial.z),
+    )
+
+
+def _rechecked_design(
+    design: SpatialAbsorberDesign,
+    space: RadialGrid | FreeGrid | PlanarGrid,
+    dispersion: SpatialDispersion,
+    launches: tuple[np.ndarray, np.ndarray],
+    length: float,
+) -> SpatialAbsorberDesign:
+    """Return a collar's design with its check rerun (:func:`_rechecked`'s rule).
+
+    - ``launches``: the launch the design was made for and the new one, canonical
+      layout.
+    - ``length``: the run's length, m.
+    """
+    old, new = (np.asarray(launch) for launch in launches)
     reference = float(np.vdot(old, old).real)
     if reference > 0.0:
         scale = np.vdot(old, new) / reference
         residual = float(np.linalg.norm(new - scale * old))
         if residual <= 1e-12 * float(np.linalg.norm(new)):
             return design
-    length = float(np.max(planes)) - float(derived.initial.z)
-    dispersion = SpatialDispersion(
-        medium, simulation.grid, Frame.comoving(simulation.grid)
-    )
     if design.specification.band_source == "launch":
         before = resolve_transverse(
             design.specification, space, dispersion, old, length
