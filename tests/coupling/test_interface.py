@@ -341,6 +341,16 @@ def test_a_column_exactly_at_cutoff_is_not_amplified(
     assert not np.any(result.state.spectrum[250])
 
 
+def test_the_default_does_not_amplify_a_column_at_cutoff(grid: EnvelopeGrid):
+    space = LineGrid(100e-6, 512)
+    state = _waves(grid, space, {0: (1.0, 1.0), 250: (1e-2, 1e-2)}, GLASS)
+    report = PlanarInterface(GLASS, VACUUM).apply(state).report
+    # The column's light counts as totally reflected, 1e-4 of the content on the axis;
+    # its p part, over a cosine that rounding sets, would be 1e4 times the plane.
+    assert report.energy_out / report.energy_in == pytest.approx(0.96, abs=2e-4)
+    assert report.diagnostics["oblique_departure"] < 2e-4
+
+
 @pytest.fixture(scope="module")
 def broad() -> EnvelopeGrid:
     """Return a grid from 500 to 1400 nm, where silica's model begins to absorb."""
@@ -377,6 +387,14 @@ def test_absorption_is_judged_where_the_light_is(broad: EnvelopeGrid, model):
         lit = _waves(broad, line, {0: (1.0,)}, first, red)
         with pytest.raises(CouplingError, match=f"{name} medium absorbs"):
             interface.apply(lit)
+
+
+@pytest.mark.parametrize("model", ["normal", *OBLIQUE])
+def test_a_metal_absorbs_and_does_not_reflect_totally(grid: EnvelopeGrid, model):
+    # Its square index is negative, so its own k_z propagates nowhere.
+    metal = PlanarInterface(VACUUM, SpatialMedium(0.2 + 5j), model)
+    with pytest.raises(CouplingError, match="second medium absorbs"):
+        metal.apply(_waves(grid, LineGrid(1e-3, 8), {0: (1.0,)}))
 
 
 @pytest.mark.parametrize("model", ["normal", *OBLIQUE])

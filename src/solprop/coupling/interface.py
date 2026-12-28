@@ -17,9 +17,9 @@ isotropic medium on each side:
   is.
 
 The coefficients use the real index of each medium, and are real on a wave that
-propagates on both sides, so they act on the stored (conjugate) spectrum as they are. A
-wave within :math:`\cos\theta=10^{-6}` of grazing counts as evanescent: on a grid whose
-column lies exactly at cutoff, rounding would otherwise decide.
+propagates on both sides, so they act on the stored (conjugate) spectrum as they are.
+Which waves propagate is the rule of :mod:`solprop.coupling.flux`, on both sides: a
+column that lies on cutoff, where rounding would otherwise decide, counts as evanescent.
 """
 
 from dataclasses import dataclass
@@ -30,7 +30,12 @@ from jaxtyping import Bool, Complex, Float
 
 from solprop import fourier
 from solprop.constants import C
-from solprop.coupling.flux import column_flux, polarised_density, polarised_weights
+from solprop.coupling.flux import (
+    column_flux,
+    polarised_density,
+    polarised_weights,
+    transverse_squares,
+)
 from solprop.crystal.face import (
     LARGEST_LOSS,
     FaceModel,
@@ -58,8 +63,6 @@ type InterfaceModel = Literal["normal", "fresnel", "reflectionless"]
 _EPS = float(np.finfo(float).eps)
 _TILE_SAMPLES = 2**13
 """Columns times band bins mapped at a time: a sample's vectors and maps take 0.5 kB."""
-_CUTOFF_COSINE = 1e-6
-"""The cosine of a wave's angle below which it counts as evanescent."""
 _GRAZING_COSINE = 0.1
 """The cosine in the second medium below which light counts as grazing (SEP 62 4.3)."""
 _LARGEST_GRAZING = 1e-4
@@ -113,17 +116,22 @@ def _transverse_grid(flux: SpatialFlux) -> RadialGrid | FreeGrid:
     return flux.space
 
 
-def _squared_cosine(
-    index: Float[np.ndarray, " n_band"],
-    omega: Float[np.ndarray, " n_band"],
-    squares: Float[np.ndarray, " n_columns"],
+def _real_admittance(
+    index: Float[np.ndarray, " n_omega"], flux: SpatialFlux, columns: slice
 ) -> Float[np.ndarray, "n_columns n_band"]:
-    """Return ``cos^2(theta)`` of waves of squared transverse wave number, m^-2.
+    """Return ``n cos(theta)`` of a block of columns in a medium of real index.
 
-    Zero for a wave that does not propagate, or only just.
+    Zero in a wave that carries no flux, by the rule of :mod:`solprop.coupling.flux`.
+    The index is real so that a metal, in which no wave propagates, is judged by its
+    absorption and does not pass for a total reflector.
     """
-    squared = 1.0 - squares[:, None] / (index * omega / C) ** 2
-    return np.where(squared >= _CUTOFF_COSINE**2, squared, 0.0)
+    grid, space, band = flux.grid, _transverse_grid(flux), _band(flux.grid)
+    omega = grid.omega[band]
+    square = index[band] ** 2 - transverse_squares(space)[columns, None] / (
+        (omega / C) ** 2
+    )
+    admittance = np.sqrt(np.maximum(square, 0.0)) + 0j
+    return polarised_weights(admittance, omega, space, columns=columns)[0]
 
 
 def interface_index(
@@ -229,8 +237,7 @@ def refuse_absorption(
     if not any(np.any(np.imag(index)) for index in indices):
         return
     grid, space, band = flux.grid, _transverse_grid(flux), _band(flux.grid)
-    omega, scale = grid.omega[band], _bin_energy(flux)[band]
-    squares = space.k_r**2 if isinstance(space, RadialGrid) else space.kperp_sq
+    scale = _bin_energy(flux)[band]
     energy, oblique = 0.0, np.zeros((2, grid.n_omega))
     for columns in flux.chunks():
         density = column_flux(
@@ -241,15 +248,14 @@ def refuse_absorption(
             columns=columns,
         )[:, band]
         density = scale * space.spectral_weights[columns, None] * density
-        cosines = [
-            _squared_cosine(np.real(index)[band], omega, squares[columns])
-            for index in indices
-        ]
-        crosses = (cosines[0] > 0) & (cosines[1] > 0)
+        real = [np.real(index) for index in indices]
+        axial = [_real_admittance(index, flux, columns) for index in real]
+        crosses = (axial[0] > 0) & (axial[1] > 0)
         energy += float(np.sum(density[crosses]))
-        for total, cosine in zip(oblique, cosines, strict=True):
+        for total, index, admittance in zip(oblique, real, axial, strict=True):
+            cosine = admittance / index[band]
             slanted = np.divide(
-                density, cosine, out=np.zeros_like(density), where=crosses
+                density, cosine**2, out=np.zeros_like(density), where=crosses
             )
             total[band] += np.sum(slanted, axis=0)
     if energy == 0:
@@ -443,15 +449,13 @@ def _cross_tile(
     q_y = -np.repeat(space.k_y, space.n_x)[columns]
     field = np.zeros((q_x.size, band.size, 2), dtype=np.complex128)
     field[..., : spectrum.shape[1]] = np.moveaxis(spectrum[..., band], 1, 2)
-    cosines = [
-        _squared_cosine(index, omega, q_x**2 + q_y**2) for index in (first, second)
-    ]
-    arriving = cosines[0] > 0
-    crossing = arriving & (cosines[1] > 0)
-
     wave = (omega, q_x[:, None], q_y[:, None])
     incident, _, _ = outside_vectors(first, *wave)
-    leaving, _, _ = outside_vectors(second, *wave)
+    leaving, eta, _ = outside_vectors(second, *wave)
+    arriving, propagating = (
+        _real_admittance(index, flux, columns) > 0 for index in indices
+    )
+    crossing = arriving & propagating
     amplitudes = _equal_flux_pair(field, incident, arriving)
     maps = face_maps(incident, leaving, crossing, model)
     crossed = (maps.entrance @ amplitudes[..., None])[..., 0]
@@ -474,7 +478,7 @@ def _cross_tile(
         reflected += float(np.sum(share * given))
     content = weight * first * _power(field)
     passed = weight * _power(crossed)
-    grazing = np.sum(passed[cosines[1] < _GRAZING_COSINE**2])
+    grazing = np.sum(passed[eta < _GRAZING_COSINE * second])
     sums = [np.sum(content), np.sum(content[~arriving]), reflected, beyond]
     return transverse, np.array([*sums, np.sum(passed), grazing])
 

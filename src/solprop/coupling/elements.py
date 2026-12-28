@@ -2214,23 +2214,26 @@ class PlanarInterface:
                 'angle. Use model="normal" on it, or build the plane on a FreeGrid'
             )
             raise CouplingError(msg)
-        flux = _flux(state)
-        measured_in = _measure(state, flux)
+        fluxes = (
+            _flux(state),
+            SpatialFlux.resolve(grid, state.space, self.second, z=0.0),
+        )
+        measured_in = _measure(state, fluxes[0])
         first, second = (
             interface_index(_index(medium, grid), measured_in.spectrum, grid, side)
             for medium, side in ((self.first, "first"), (self.second, "second"))
         )
-        refuse_absorption(state.spectrum, flux, (first, second))
+        refuse_absorption(state.spectrum, fluxes[0], (first, second))
         if self.model == "normal":
-            return self._normal(state, np.real(first), np.real(second))
+            return self._normal(state, fluxes, np.real(first), np.real(second))
         crossing = cross_interface(
-            state.spectrum, flux, (np.real(first), np.real(second)), self.model
+            state.spectrum, fluxes[0], (np.real(first), np.real(second)), self.model
         )
         after = state.with_spectrum(crossing.spectrum, medium=self.second)
         report = _report(
             f"PlanarInterface({self.model})",
             measured_in,
-            _measure(after, _flux(after)),
+            _measure(after, fluxes[1]),
             specified_loss=crossing.reflected,
             extras=_Extras(
                 diagnostics={
@@ -2245,11 +2248,13 @@ class PlanarInterface:
     def _normal(
         self,
         state: SpatialState,
+        fluxes: tuple[SpatialFlux, SpatialFlux],
         n_1: Float[np.ndarray, " n_omega"],
         n_2: Float[np.ndarray, " n_omega"],
     ) -> ElementResult:
         """Apply the normal-incidence coefficient to every wave, and judge its error.
 
+        - ``fluxes``: the plane's measures in the two media.
         - ``n_1``, ``n_2``: the real indices, 1 in a bin that cannot hold light.
         """
         transmission = 2 * n_1 / (n_1 + n_2)
@@ -2258,9 +2263,7 @@ class PlanarInterface:
             transmission[None, None, :] * state.spectrum, medium=self.second
         )
         defect = np.max(np.abs(reflectance + (n_2 / n_1) * transmission**2 - 1))
-        departure = normal_departure(
-            state.spectrum, (_flux(state), _flux(after)), transmission, reflectance
-        )
+        departure = normal_departure(state.spectrum, fluxes, transmission, reflectance)
         if departure > _OBLIQUE_DEPARTURE:
             msg = (
                 "PlanarInterface: the normal-incidence coefficient is wrong by "
