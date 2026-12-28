@@ -15,6 +15,7 @@ certificate, and the refusals. A propagation is ten steps at most.
 import dataclasses
 import itertools
 import math
+import warnings
 from collections.abc import Sequence
 
 import numpy as np
@@ -33,6 +34,7 @@ from solprop.coupling import (
     CouplingModel,
     FieldPlane,
     InputPort,
+    Mirror,
     Outcouple,
     PlaneBasis,
     PlaneGeometry,
@@ -1215,6 +1217,39 @@ def test_only_a_held_shift_warns(port):
     couple(holding(plane, (PLATE_SHIFT, 0.0)), free_port(port.grid, NARROW), model=SAME)
 
 
+@pytest.mark.parametrize(
+    ("window", "held", "centroid"),
+    [(0.0, 17e-6, "+17"), (-34e-6, 17e-6, "-17")],
+)
+def test_the_warning_states_the_offset_and_what_of_it_is_held(
+    port, window, held, centroid
+):
+    """The held shift may make the offset, or make less of the window's own."""
+    beam = holding(in_the_window(placed_beam(port.grid), (window, 0.0)), (held, 0.0))
+    with pytest.warns(OffAxisWarning) as caught:
+        couple(beam, port, model=SCALAR)
+    message = str(caught[0].message)
+    assert f"centroid lies {centroid} µm in x (0.64 of its rms radius" in message
+    assert "of which the plane holds +17 µm in x" in message
+    assert 'displacement="recentre") takes away the held part alone' in message
+    # The remedy that is right in both cases.
+    centred, _ = transport(beam, [Recentre()])
+    offset = couple(centred, port, model=SCALAR).report.offset
+    # The beam 34 um off centre has 3.1e-10 of its energy past the edge of the window,
+    # which wraps by the period of 300 um: at most 9.2e-14 m in the centroid.
+    assert offset == pytest.approx((0.0, 0.0), abs=1e-13)
+
+
+def test_a_held_shift_of_rounding_size_moves_nothing(port):
+    """Below the 1e-12 m to which positions are compared, the samples stay."""
+    plane = placed_beam(port.grid)
+    for shift in ((1e-12, 0.0), (0.0, -1e-12), (5e-13, 5e-13)):
+        beam = holding(plane, shift)
+        assert _on_port_axis(beam) is beam
+    beyond = holding(plane, (0.0, 1.1e-12))
+    assert _on_port_axis(beyond).geometry.held == (0.0, 0.0)
+
+
 def test_a_launch_records_the_shift_it_was_moved_by(port):
     """The plane's history says that its beam was moved into the port's window."""
     plane = placed_beam(port.grid)
@@ -1240,6 +1275,102 @@ def test_a_plane_off_the_port_s_path_is_named(port):
     declared, _ = transport(away, [], geometry=port.geometry)
     with pytest.warns(OffAxisWarning):
         couple(declared, port, model=SCALAR)
+
+
+def test_a_modal_plane_off_the_port_s_path_is_restated(port):
+    """No transport takes a modal plane: its geometry is restated instead."""
+    plane = modal_plane(capillary(), [1.0, 0.5, 0.0, 0.0])
+    away = dataclasses.replace(plane, geometry=PlaneGeometry(1e-4, origin=(0, 0, 1e-4)))
+    with pytest.raises(CouplingError) as refused:
+        couple(away, port, model=SCALAR)
+    message = str(refused.value)
+    assert "transport(" not in message
+    assert "dataclasses.replace(plane, geometry=port.geometry)" in message
+    restated = dataclasses.replace(away, geometry=port.geometry)
+    launched = couple(restated, port, model=SCALAR).launch.samples
+    np.testing.assert_array_equal(
+        launched, couple(plane, port, model=SCALAR).launch.samples
+    )
+
+
+@pytest.mark.parametrize("outgoing", [(0.0, 0.0, -1.0), (1.0, 0.0, 0.0)])
+@pytest.mark.parametrize("held", [(0.0, 0.0), (6e-6, -9e-6)])
+def test_a_beam_folded_by_one_mirror_enters_in_its_own_axes(port, outgoing, held):
+    """A plane turned by a mirror is restated in the run's coordinates.
+
+    Both sets of axes are right-handed with the light going forward, so restating the
+    geometry turns the laboratory and leaves the light alone: the run is mounted along
+    the folded beam. The reference is the law of reflection in laboratory vectors,
+    ``E - 2 n (n . E)`` with the sign of a perfect conductor, read on the folded plane's
+    axes: an elliptical beam off the axis on both x and y and tilted on both, so that a
+    wrong hand, a swapped component or a reversed tilt shows.
+    """
+    grid = port.grid
+    space = FreeGrid(300e-6, 96, 300e-6, 96)
+    at, tilt, jones = (15e-6, -8e-6), (2e-3, 3e-3), (1.0, 0.5j)
+
+    def _incoming(x, y, omega):
+        spatial = np.exp(-((x - at[0]) ** 2 + (y - at[1]) ** 2) / 40e-6**2)
+        phase = np.exp(1j * np.outer(x * tilt[0] + y * tilt[1], omega / C))
+        values = spatial[:, None] * phase * spectral(grid, omega)
+        values[:, ~np.isin(omega, grid.omega[grid.active_mask])] = 0
+        return np.stack([jones[0] * values, jones[1] * values], axis=1)
+
+    def _shown(x, y, omega):
+        return _incoming(x + held[0], y + held[1], omega)
+
+    def _plane(field, geometry):
+        return FieldPlane.from_analytic(
+            grid, geometry, field, space=space, medium=MEDIUM
+        )
+
+    incident = np.array([0.0, 0.0, 1.0])
+    fold = Mirror(1.0, -1.0, incident, outgoing, (0.0, 1.0, 0.0))
+    folded, _ = transport(_plane(_shown, PlaneGeometry(0.0, held=held)), [fold])
+    with pytest.raises(CouplingError) as refused:
+        couple(folded, port, model=SCALAR)
+    message = str(refused.value)
+    assert "transport(" not in message
+    remedy = "geometry=dataclasses.replace(port.geometry, held=plane.geometry.held)"
+    assert remedy in message
+    geometry = dataclasses.replace(port.geometry, held=folded.geometry.held)
+    restated = dataclasses.replace(folded, geometry=geometry)
+
+    normal = incident - np.array(outgoing)
+    normal = normal / np.linalg.norm(normal)
+    axes = np.array([folded.geometry.x_axis, folded.geometry.y_axis])
+    assert np.allclose(np.cross(*axes), outgoing, atol=1e-15)
+
+    def _reflected(x, y, omega):
+        there = np.outer(x, axes[0]) + np.outer(y, axes[1])
+        source = there - 2 * np.outer(there @ normal, normal)
+        field = _incoming(source[:, 0], source[:, 1], omega)
+        # The transverse components in the laboratory; E_z reflects along the outgoing
+        # axis and has no share in the folded plane's x and y.
+        vector = np.concatenate([field, np.zeros_like(field[:, :1])], axis=1)
+        along = np.einsum("c,ncw->nw", normal, vector)
+        reflected = 2 * normal[None, :, None] * along[:, None] - vector
+        return np.einsum("ac,ncw->naw", axes, reflected)
+
+    expected = _plane(_reflected, port.geometry)
+    pulse = GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-6)
+    receiver = Simulation.from_free(
+        grid,
+        space,
+        MEDIUM,
+        [],
+        SpatialPulse(pulse, 5e-5, jones=jones),
+        settings=SimulationSettings(backend="numpy_ref"),
+        noise=None,
+    ).input_port()
+    # The grid resolves the beam and holds it to exp(-80) in intensity: rounding.
+    launched = couple(restated, receiver, model=SAME)
+    assert distance(launched, couple(expected, receiver, model=SAME)) <= 1e-10
+    fibre = polarised_capillary(RADIUS, 2).input_port()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", OffAxisWarning)  # known here
+        guided = couple(restated, fibre, model=SCALAR)
+    assert distance(guided, couple(expected, fibre, model=SCALAR)) <= 1e-10
 
 
 def test_a_tilted_beam_is_admitted_as_the_cone_says():

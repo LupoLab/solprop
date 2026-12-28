@@ -439,10 +439,13 @@ field cannot leave the axis.
 
 The report prints the beam's offset from the port's axis, the centroid of its energy flux,
 beside its rms radius (`report.offset` and `report.radius`, in metres; `None` for a radial or
-modal plane). `couple` issues an {py:class}`~solprop.exceptions.OffAxisWarning` where a held
-shift puts the beam more than a tenth of its rms radius off a guide's axis. A displacement in
-the window may be meant, and `same_basis` launches the beam where it is: neither warns.
-`Recentre()` before the port brings the beam onto the axis.
+modal plane). `couple` issues an {py:class}`~solprop.exceptions.OffAxisWarning` where the
+beam's centroid lies more than a tenth of its rms radius off a guide's axis and the plane
+holds a shift larger than that. It states the offset and the held shift, which may make the
+offset or undo part of a displacement in the window. A displacement in the window alone may
+be meant, and `same_basis` launches the beam where it is: neither warns. `Recentre()` before
+the port brings the beam onto the axis in every case; a plate's `displacement="recentre"`
+removes only the shift that the plate made.
 
 The move is periodic on the grid, so it is refused where more than $10^{-4}$ of the field would
 pass the window's edge and come back in at the other side, or would end in the window's outer
@@ -1042,7 +1045,16 @@ Three things to keep in mind when chaining:
   than the port's, naming both origins. Pass `geometry=port.geometry` to `transport`
   to declare the last plane in the receiving run's own coordinates; its axes must be the
   ones the field arrives with. The declaration is trusted: nothing checks that the path
-  ends at the port. A shift the plane holds stays with it.
+  ends at the port. A shift the plane holds stays with it. A modal plane, which no
+  transport takes, is declared with `dataclasses.replace(plane, geometry=port.geometry)`.
+- **After a mirror.** One `Mirror` leaves the plane with another normal, so
+  `transport(..., geometry=port.geometry)` refuses it. A run has no place in the laboratory
+  but the one its port is given: mount it along the folded beam by restating the geometry,
+  `dataclasses.replace(plane, geometry=dataclasses.replace(port.geometry,
+  held=plane.geometry.held))`. Every plane's axes are right-handed with the light going
+  forward, and the mirror image is already in the samples, so this turns the laboratory and
+  leaves the light as it is. The run's x axis then lies along the folded plane's
+  (`plane.geometry.x_axis`).
 - **Budgets.** Every approximate step has its own budget: a coupling's `model_error`, a
   thin screen's `model_error`, a free-space gap's `sampling_tolerance` (or
   `beyond_window="remove"`, which books the removed angular band). They are reported

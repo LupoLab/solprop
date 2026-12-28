@@ -5,7 +5,7 @@ keeps it: a file written before has none, and a plane that holds a shift is writ
 schema 2, which earlier releases refuse. `PlaneGeometry.oriented_as` compares it. `couple`
 moves a Cartesian or line field by the shift into the port's window, so a displaced beam
 couples alike whether the plane holds its displacement or shows it, warns
-(`OffAxisWarning`) where that puts the beam off a guide's axis, and refuses a shift held by
+(`OffAxisWarning`) where such a beam lies off a guide's axis, and refuses a shift held by
 a radial or modal plane. `CouplingReport` gains `offset` and `radius`, the beam's distance
 from the port's axis and its rms radius, and prints them; the report is part of the record of
 a run made with `from_waveguide(incident=...)`, so such a run saved before does not resume

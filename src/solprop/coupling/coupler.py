@@ -63,7 +63,12 @@ from solprop.coupling.off_axis import (
     _locate_plane,
     _plane_content,
 )
-from solprop.coupling.plane import FieldPlane, PlaneMetric, lattice_identity
+from solprop.coupling.plane import (
+    FieldPlane,
+    PlaneGeometry,
+    PlaneMetric,
+    lattice_identity,
+)
 from solprop.coupling.port import (
     METRIC_TOLERANCE,
     CouplingLaunch,
@@ -114,6 +119,9 @@ _PHASE_BLOCK = 1 << 22
 
 A fine node table and a wide cone make the whole matrix several GiB.
 """
+
+_UNMOVED = 1e-12
+"""Held shift that counts as none, m: the tolerance of a plane's origin and axes."""
 
 _SCALE = 0.5 * EPS0 * C
 """``eps0 c / 2``: joules per weighted ``|E|^2`` sum of a field in V/m."""
@@ -458,9 +466,10 @@ def couple(
     Warns
     -----
     OffAxisWarning
-        If a held shift puts the beam more than a tenth of its rms radius off the axis
-        of a guide's port. ``same_basis`` launches the beam where it is, and a shift in
-        the window may be meant: neither warns.
+        If the beam's centroid lies more than a tenth of its rms radius off the axis of
+        a guide's port and the plane holds a shift larger than that; the warning states
+        both. ``same_basis`` launches the beam where it is, and a shift in the window
+        may be meant: neither warns.
     """
     _refuse_line(plane, port)
     if model.kind not in port.models:
@@ -515,8 +524,7 @@ def _refuse_line(plane: FieldPlane, port: InputPort) -> None:
 def _refuse_held(plane: FieldPlane) -> None:
     """Refuse a shift held by a plane whose field cannot be moved across the axis."""
     x, y = plane.geometry.held
-    # The tolerance, in m, is that of a plane's origin and axes.
-    if plane.kind == "cartesian" or max(abs(x), abs(y)) <= 1e-12:
+    if plane.kind == "cartesian" or max(abs(x), abs(y)) <= _UNMOVED:
         return
     msg = (
         f"the plane's beam is held ({1e6 * x:+.4g}, {1e6 * y:+.4g}) µm off the "
@@ -538,7 +546,7 @@ def _on_port_axis(plane: FieldPlane) -> FieldPlane:
     """
     space, held = plane.basis.space, plane.geometry.held
     shift = held[0], 0.0 if isinstance(space, LineGrid) else held[1]
-    if plane.kind != "cartesian" or not any(shift):
+    if plane.kind != "cartesian" or max(map(abs, shift)) <= _UNMOVED:
         return plane
     admittance = plane.metric.admittance
     label = f"the held shift ({1e6 * shift[0]:+.4g}, {1e6 * shift[1]:+.4g}) µm"
@@ -572,20 +580,22 @@ def _on_port_axis(plane: FieldPlane) -> FieldPlane:
 
 
 def _warn_off_axis(plane: FieldPlane, beam: _Beam) -> None:
-    """Warn of a guide that meets a beam which a held shift puts off its axis.
+    """Warn of a guide that meets, off its axis, a beam whose plane holds a shift.
 
     A plane holds a shift only as an element's side effect. One in the window cannot be
-    told from a deliberate one, so nothing is said where it alone moves the beam.
+    told from a deliberate one, so nothing is said where it alone moves the beam. The
+    held shift may also undo part of it, so both are stated.
     """
     axes = np.ones(2)
     if not beam.off(axes) or math.hypot(*plane.geometry.held) <= beam.limit(axes):
         return
     msg = (
-        "the port is centred on the plane's path axis, but the plane holds a shift "
-        f"that puts the beam's centroid off it by {_in_microns(beam.offset)} "
-        f"{_in_radii(beam.offset, beam, axes)}: it couples as a displaced beam. To "
-        "centre it, add Recentre() to the transport before the port, or use "
-        'LinearPlate(..., displacement="recentre") for the plate that displaced it'
+        "the port is centred on the plane's path axis, but the beam's centroid lies "
+        f"{_in_microns(beam.offset)} {_in_radii(beam.offset, beam, axes)} off it, of "
+        f"which the plane holds {_in_microns(np.array(plane.geometry.held))}: it "
+        "couples as a displaced beam. To centre it, add Recentre() to the transport "
+        'before the port; LinearPlate(..., displacement="recentre") takes away the '
+        "held part alone, where a plate made it"
     )
     # host_blas decorates couple through contextlib, whose frame lies in between.
     skipped = (*PACKAGE_FILES, contextlib.__file__)
@@ -606,9 +616,8 @@ def _check_common(plane: FieldPlane, port: InputPort) -> None:
         msg = (
             "the plane and the entrance are placed or oriented differently: origins "
             f"{here.origin} and {there.origin} m, normals {here.normal} and "
-            f"{there.normal}, x axes {here.x_axis} and {there.x_axis}. Where only the "
-            "origins differ, declare the plane in the port's coordinates with "
-            "transport(..., geometry=port.geometry)"
+            f"{there.normal}, x axes {here.x_axis} and {there.x_axis}. "
+            f"{_path_remedy(plane, there)}"
         )
         raise CouplingError(msg)
     outside = occupied_outside(plane.samples, port.grid)
@@ -620,6 +629,35 @@ def _check_common(plane: FieldPlane, port: InputPort) -> None:
             "it explicitly"
         )
         raise CouplingError(msg)
+
+
+def _path_remedy(plane: FieldPlane, entrance: PlaneGeometry) -> str:
+    """Say how to declare a plane on another path in the port's coordinates.
+
+    Every plane's axes are right-handed with its light going forward, and its samples
+    are read on them. Restating the geometry is therefore a rotation of the laboratory,
+    which leaves the light as it is; a mirror's image is already in the samples.
+    """
+    here = plane.geometry
+    turned = not replace(here, origin=entrance.origin, held=entrance.held).oriented_as(
+        entrance
+    )
+    if plane.kind not in ("radial", "cartesian"):
+        restated = "dataclasses.replace(plane, geometry=port.geometry)"
+    elif turned:
+        restated = (
+            "dataclasses.replace(plane, geometry=dataclasses.replace(port.geometry, "
+            "held=plane.geometry.held))"
+        )
+    else:
+        restated = "transport(..., geometry=port.geometry)"
+    remedy = f"Declare the plane in the port's coordinates with {restated}"
+    if turned:
+        remedy += (
+            ". That is right where the run is mounted along the beam, its x axis along "
+            f"the plane's, {here.x_axis}, as after a mirror"
+        )
+    return remedy
 
 
 def _report(
