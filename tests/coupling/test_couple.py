@@ -1011,6 +1011,29 @@ def test_couple_names_a_held_shift(port, receiver):
         couple(dataclasses.replace(plane, geometry=turned), port, model=model)
 
 
+@pytest.mark.parametrize("kind", ["radial", "modal"])
+def test_couple_s_remedy_for_a_held_shift_fits_the_plane(port, kind):
+    """No element re-centres these planes: the remedy given is one that works."""
+    if kind == "modal":
+        plane = modal_plane(capillary(), [1.0, 0.0, 0.0, 0.0])
+    else:
+        plane = FieldPlane.from_analytic(
+            port.grid,
+            PlaneGeometry(0.0),
+            radial_beam(port.grid, 0.64 * RADIUS),
+            space=RadialGrid(300e-6, 128),
+            medium=MEDIUM,
+        )
+    geometry = dataclasses.replace(plane.geometry, held=(1e-5, 0.0))
+    held = dataclasses.replace(plane, geometry=geometry)
+    with pytest.raises(CouplingError, match="Cartesian") as refused:
+        couple(held, port, model=SCALAR)
+    assert "Recentre" not in str(refused.value)
+    assert "held=(0.0, 0.0)" in str(refused.value)
+    bare = dataclasses.replace(geometry, held=(0.0, 0.0))
+    couple(dataclasses.replace(held, geometry=bare), port, model=SCALAR)
+
+
 def test_couple_refuses_unqualified_pairs_by_name(port):
     """A port without profiles, a plane without them, beyond the envelope, a fibre
     target for a beam beyond its envelope, mixed families, a general plane, another

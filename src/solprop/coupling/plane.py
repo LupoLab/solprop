@@ -358,8 +358,8 @@ class PlaneGeometry:
     Raises
     ------
     CouplingError
-        If a value is not finite, an axis is not of unit length, or the two axes
-        are not orthogonal.
+        If a value is not finite, an axis is not of unit length, the two axes are not
+        orthogonal, or the held shift is not two lengths.
 
     Examples
     --------
@@ -377,9 +377,10 @@ class PlaneGeometry:
 
     def __post_init__(self) -> None:
         """Check the position, the side, the axes and the held shift."""
-        values = [self.z, *self.origin, *self.normal, *self.x_axis, *self.held]
+        held = _frozen(self.held, float, "a plane's held shift", (2,))
+        values = [self.z, *self.origin, *self.normal, *self.x_axis]
         if not all(math.isfinite(value) for value in values):
-            msg = "a plane's position, origin, axes and held shift must be finite"
+            msg = "a plane's position, origin and axes must be finite"
             raise CouplingError(msg)
         normal = np.asarray(self.normal, dtype=float)
         x_axis = np.asarray(self.x_axis, dtype=float)
@@ -397,7 +398,7 @@ class PlaneGeometry:
         object.__setattr__(self, "origin", tuple(float(one) for one in self.origin))
         object.__setattr__(self, "normal", tuple(float(one) for one in self.normal))
         object.__setattr__(self, "x_axis", tuple(float(one) for one in self.x_axis))
-        object.__setattr__(self, "held", tuple(float(one) for one in self.held))
+        object.__setattr__(self, "held", (float(held[0]), float(held[1])))
 
     @property
     def y_axis(self) -> tuple[float, float, float]:  # numpydoc ignore=RT01
@@ -1328,12 +1329,14 @@ class FieldPlane:
         Returns
         -------
         str
-            The kind, shape, layout and position.
+            The kind, shape, layout and position, with the held shift if there is one.
         """
         n_modes, n_pol, n_omega = self.samples.shape
+        x, y = self.geometry.held
+        held = f"held ({1e6 * x:+.4g}, {1e6 * y:+.4g}) µm, " if x or y else ""
         return (
             f"FieldPlane({self.kind}, {n_modes}x{n_pol}x{n_omega} {self.grid.kind}, "
-            f"z={self.geometry.z:.6g} m, {self.units})"
+            f"z={self.geometry.z:.6g} m, {held}{self.units})"
         )
 
     @property
@@ -1483,7 +1486,8 @@ class FieldPlane:
         grid : solprop.grid.TimeGrid
             Temporal grid.
         geometry : PlaneGeometry
-            The plane; its ``z`` and ``side`` select the medium's sample.
+            The plane; its ``z`` and ``side`` select the medium's sample. The pulse's
+            own displacement is a position in the window, and the held shift adds to it.
         space : solprop.grid.RadialGrid or solprop.grid.FreeGrid
             Transverse grid.
         medium : solprop.spatial.SpatialMedium or None, optional
@@ -1616,7 +1620,8 @@ class FieldPlane:
         grid : solprop.grid.TimeGrid
             Temporal grid.
         geometry : PlaneGeometry
-            The plane.
+            The plane. The callable's coordinates are positions in the window, and the
+            held shift adds to them.
         field : callable
             The analytic field, as above.
         space : RadialGrid, FreeGrid or LineGrid

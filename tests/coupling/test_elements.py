@@ -488,6 +488,10 @@ def test_state_validation(grid: EnvelopeGrid, air: SpatialMedium, beam: BeamFact
     with pytest.raises(CouplingError, match="held shift"):
         SpatialState(grid, space, zero, air, held=(0.0, float("nan")))
     held = SpatialState(grid, space, zero, air, held=(1e-4, 0))
+    three = SpatialState(grid, space, zero, air)
+    object.__setattr__(three, "held", (0.0, 0.0, 0.0))
+    with pytest.raises(CouplingError, match="held shift"):
+        three.__post_init__()
     assert held.with_spectrum(zero).held == (1e-4, 0.0)
     assert held.with_spectrum(zero, held=(0.0, 0.0)).held == (0.0, 0.0)
     state = beam(space, 0.3e-3)

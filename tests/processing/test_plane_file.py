@@ -269,7 +269,7 @@ def test_another_schema_is_refused_by_name(tmp_path):
     save_field_plane(_bare_plane(), path)
     with h5py.File(path, "a") as file:
         file.attrs["field_plane_schema"] = PLANE_FILE_SCHEMA + 1
-    with pytest.raises(OutputError, match="reads schema 1 only"):
+    with pytest.raises(OutputError, match=r"schema 3.*reads schemas 1 to 2"):
         load_field_plane(path)
 
 
@@ -296,6 +296,11 @@ def test_damaged_scalars_are_refused(tmp_path):
 def test_held_survives_a_file(tmp_path, shift):
     geometry = PlaneGeometry(0.1, origin=(1e-3, 0.0, 0.2), held=shift)
     plane = dataclasses.replace(_bare_plane(), geometry=geometry)
+    path = tmp_path / "declared.h5"
+    save_field_plane(plane, path)
+    with h5py.File(path, "r") as file:
+        # A release that knows of no held shift reads 1, and refuses 2.
+        assert file.attrs["field_plane_schema"] == (2 if any(shift) else 1)
     # Lossless, as every part of the file: a structural check.
     assert round_trip(plane, tmp_path).geometry == geometry
 
