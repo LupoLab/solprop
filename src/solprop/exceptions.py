@@ -53,6 +53,7 @@ __all__ = [
     "PolarisationError",
     "ProcessingError",
     "PulseError",
+    "RadialPlateWarning",
     "RamanTemperatureWarning",
     "ResponseBudgetError",
     "RunTerminated",
