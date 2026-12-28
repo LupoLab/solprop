@@ -976,6 +976,41 @@ def test_couple_refuses_by_name(port):
         couple(beam, port, model=CouplingModel("scalar_paraxial", model_error=3e-3))
 
 
+@pytest.mark.parametrize("receiver", ["fibre", "free space"])
+def test_couple_names_a_held_shift(port, receiver):
+    """A beam held off its window's centre is refused, not launched on the axis."""
+    model = SCALAR
+    space = FreeGrid(300e-6, 32, 300e-6, 32)
+    pulse = GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-6)
+    beam = SpatialPulse(pulse, 5e-5)
+    if receiver == "free space":
+        model = SAME
+        port = Simulation.from_free(
+            port.grid,
+            space,
+            MEDIUM,
+            [],
+            beam,
+            settings=SimulationSettings(backend="numpy_ref"),
+            noise=None,
+        ).input_port()
+    plane = FieldPlane.from_pulse(
+        beam, port.grid, PlaneGeometry(0.0), space=space, medium=MEDIUM
+    )
+    couple(plane, port, model=model)  # admitted on the axis
+    held = PlaneGeometry(0.0, held=(1.8576e-4, -2e-5))
+    with pytest.raises(CouplingError) as refused:
+        couple(dataclasses.replace(plane, geometry=held), port, model=model)
+    message = str(refused.value)
+    assert "the plane's beam is held (+185.8, -20) µm off" in message
+    for name in ("Recentre()", 'displacement="recentre"', 'displacement="window"'):
+        assert name in message
+    # The shift is named even where the plane's axes differ too.
+    turned = dataclasses.replace(held, x_axis=(0.0, 1.0, 0.0))
+    with pytest.raises(CouplingError, match="Recentre"):
+        couple(dataclasses.replace(plane, geometry=turned), port, model=model)
+
+
 def test_couple_refuses_unqualified_pairs_by_name(port):
     """A port without profiles, a plane without them, beyond the envelope, a fibre
     target for a beam beyond its envelope, mixed families, a general plane, another

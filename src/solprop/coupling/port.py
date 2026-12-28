@@ -56,6 +56,7 @@ __all__ = [
     "CouplingLaunch",
     "InputPort",
     "check_same_medium",
+    "held_refusal",
     "occupied_outside",
 ]
 
@@ -95,6 +96,41 @@ def occupied_outside(
     power = np.sum(np.abs(samples) ** 2, axis=(0, 1))
     total = float(np.sum(power))
     return 0.0 if total == 0.0 else float(np.sum(power[~grid.active_mask]) / total)
+
+
+def held_refusal(plane: PlaneGeometry, entrance: PlaneGeometry) -> str | None:
+    """Return why a plane's held shift keeps it out of an entrance, or None.
+
+    The samples alone would put the beam on the entrance's axis, where it is not.
+
+    Parameters
+    ----------
+    plane, entrance : PlaneGeometry
+        The plane the beam arrives on and the one that receives it.
+
+    Returns
+    -------
+    str or None
+        The shift between them in µm and its remedies; None where the two agree to
+        rounding.
+
+    Examples
+    --------
+    >>> from solprop.coupling import PlaneGeometry
+    >>> from solprop.coupling.port import held_refusal
+    >>> entrance = PlaneGeometry(0.0)
+    >>> held_refusal(PlaneGeometry(0.0, held=(2e-4, 0.0)), entrance).split(":")[0]
+    "beam is held (+200, +0) µm off the entrance's axis"
+    """
+    if np.allclose(plane.held, entrance.held, rtol=0.0, atol=1e-12):
+        return None
+    x, y = (1e6 * (a - b) for a, b in zip(plane.held, entrance.held, strict=True))
+    return (
+        f"beam is held ({x:+.4g}, {y:+.4g}) µm off the entrance's axis: put it on the "
+        "axis with Recentre() before the coupling, or with displacement="
+        '"recentre" in the plate that moved it; displacement="window" keeps the beam '
+        "off the axis, in a window wide enough for the shift"
+    )
 
 
 @dataclass(frozen=True, eq=False)
@@ -277,9 +313,9 @@ class InputPort:
         Returns
         -------
         str or None
-            The first disagreement -- route, lattice, basis, shape, entrance,
-            orientation or metric (the medium) -- named; None when the two are the
-            same port.
+            The first disagreement -- route, lattice, basis, shape, entrance, held
+            shift, orientation or metric (the medium) -- named; None when the two are
+            the same port.
         """
         for name, mine, theirs in (
             ("route", self.route, other.route),
@@ -296,6 +332,8 @@ class InputPort:
                 f"the launch enters at z = {other.geometry.z!r} m and this simulation "
                 f"at z = {self.geometry.z!r} m"
             )
+        if (shifted := held_refusal(other.geometry, self.geometry)) is not None:
+            return f"the launch's {shifted}"
         if not self.geometry.oriented_as(other.geometry):
             return "the launch's entrance plane is oriented differently"
         try:

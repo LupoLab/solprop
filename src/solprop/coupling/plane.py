@@ -348,6 +348,12 @@ class PlaneGeometry:
         Unit forward normal, laboratory frame. Default ``(0, 0, 1)``.
     x_axis : tuple of float, optional
         Unit local x axis, orthogonal to the normal. Default ``(1, 0, 0)``.
+    held : tuple of float, optional
+        Held shift ``(h_x, h_y)`` along the local axes, m: a displacement of the beam
+        kept here and not in the samples, so that a beam moved further than its window
+        reaches stays in it. The point ``(x, y)`` of the window lies at ``origin +
+        (h_x + x) x_axis + (h_y + y) y_axis``, and the path axis runs through `origin`
+        (SEP 62 section 4.7). Default ``(0, 0)``: the window is centred on the axis.
 
     Raises
     ------
@@ -367,12 +373,13 @@ class PlaneGeometry:
     origin: tuple[float, float, float] = (0.0, 0.0, 0.0)
     normal: tuple[float, float, float] = (0.0, 0.0, 1.0)
     x_axis: tuple[float, float, float] = (1.0, 0.0, 0.0)
+    held: tuple[float, float] = (0.0, 0.0)
 
     def __post_init__(self) -> None:
-        """Check the position, the side and the axes."""
-        values = [self.z, *self.origin, *self.normal, *self.x_axis]
+        """Check the position, the side, the axes and the held shift."""
+        values = [self.z, *self.origin, *self.normal, *self.x_axis, *self.held]
         if not all(math.isfinite(value) for value in values):
-            msg = "a plane's position, origin and axes must be finite"
+            msg = "a plane's position, origin, axes and held shift must be finite"
             raise CouplingError(msg)
         normal = np.asarray(self.normal, dtype=float)
         x_axis = np.asarray(self.x_axis, dtype=float)
@@ -390,6 +397,7 @@ class PlaneGeometry:
         object.__setattr__(self, "origin", tuple(float(one) for one in self.origin))
         object.__setattr__(self, "normal", tuple(float(one) for one in self.normal))
         object.__setattr__(self, "x_axis", tuple(float(one) for one in self.x_axis))
+        object.__setattr__(self, "held", tuple(float(one) for one in self.held))
 
     @property
     def y_axis(self) -> tuple[float, float, float]:  # numpydoc ignore=RT01
@@ -398,7 +406,7 @@ class PlaneGeometry:
         return (float(value[0]), float(value[1]), float(value[2]))
 
     def oriented_as(self, other: "PlaneGeometry") -> bool:
-        """Return whether two planes share their normal, axes and origin.
+        """Return whether two planes share their normal, axes, origin and held shift.
 
         Parameters
         ----------
@@ -408,11 +416,11 @@ class PlaneGeometry:
         Returns
         -------
         bool
-            True when origin, normal and x axis agree to rounding.
+            True when origin, normal, x axis and held shift agree to rounding.
         """
         return all(
             np.allclose(getattr(self, name), getattr(other, name), rtol=0.0, atol=1e-12)
-            for name in ("origin", "normal", "x_axis")
+            for name in ("origin", "normal", "x_axis", "held")
         )
 
 

@@ -5,6 +5,7 @@
 """A field plane's file form: every part comes back, and a loaded plane couples."""
 
 import dataclasses
+import json
 
 import h5py
 import numpy as np
@@ -289,6 +290,27 @@ def test_damaged_scalars_are_refused(tmp_path):
         file.attrs["scalars"] = "{not json"
     with pytest.raises(OutputError, match="cannot read"):
         load_field_plane(path)
+
+
+@pytest.mark.parametrize("shift", [(1.8576e-4, -3e-5), (0.0, 0.0)])
+def test_held_survives_a_file(tmp_path, shift):
+    geometry = PlaneGeometry(0.1, origin=(1e-3, 0.0, 0.2), held=shift)
+    plane = dataclasses.replace(_bare_plane(), geometry=geometry)
+    # Lossless, as every part of the file: a structural check.
+    assert round_trip(plane, tmp_path).geometry == geometry
+
+
+def test_an_old_plane_file_has_no_held_shift(tmp_path):
+    path = tmp_path / "plane.h5"
+    plane = _bare_plane()
+    save_field_plane(plane, path)
+    with h5py.File(path, "a") as file:
+        attributes = file["geometry"].attrs
+        scalars = json.loads(str(attributes["scalars"]))
+        del scalars["held"]  # as a release that knew of no held shift wrote it
+        attributes["scalars"] = json.dumps(scalars)
+    assert load_field_plane(path).geometry == plane.geometry
+    assert load_field_plane(path).geometry.held == (0.0, 0.0)
 
 
 def test_a_path_may_be_text(tmp_path):

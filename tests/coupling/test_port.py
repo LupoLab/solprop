@@ -102,6 +102,9 @@ def test_a_port_names_every_disagreement_with_another():
         "side": port_of(geometry=PlaneGeometry(0.02, "after")),
         "enters at": port_of(geometry=PlaneGeometry(0.03)),
         "oriented": port_of(geometry=PlaneGeometry(0.02, x_axis=(0.0, 1.0, 0.0))),
+        "held (+0, -20) µm off": port_of(
+            geometry=PlaneGeometry(0.02, held=(0.0, -2e-5))
+        ),
         "metric": port_of(
             metric=PlaneMetric("dense", matrix=np.ones((1, 1, 512), complex))
         ),

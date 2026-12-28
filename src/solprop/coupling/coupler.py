@@ -58,6 +58,7 @@ from solprop.coupling.port import (
     CouplingLaunch,
     InputPort,
     check_same_medium,
+    held_refusal,
     occupied_outside,
 )
 from solprop.exceptions import CouplingError
@@ -409,9 +410,10 @@ def couple(
     ------
     CouplingError
         If a line plane is coupled into anything but a line run of its own basis,
-        the port does not admit the model, the lattice, orientation or band
-        differ, the pair is not one the model is qualified for, or an admission
-        item or the total budget is exceeded.
+        the port does not admit the model, the plane holds a shift
+        (:attr:`~solprop.coupling.plane.PlaneGeometry.held`), the lattice,
+        orientation or band differ, the pair is not one the model is qualified for,
+        or an admission item or the total budget is exceeded.
     """
     _refuse_line(plane, port)
     if model.kind not in port.models:
@@ -456,7 +458,10 @@ def _refuse_line(plane: FieldPlane, port: InputPort) -> None:
 
 
 def _check_common(plane: FieldPlane, port: InputPort) -> None:
-    """Refuse a plane on another lattice, orientation or outside the port's band."""
+    """Refuse a plane on another lattice, position or outside the port's band."""
+    if (shifted := held_refusal(plane.geometry, port.geometry)) is not None:
+        msg = f"the plane's {shifted}"
+        raise CouplingError(msg)
     if lattice_identity(plane.grid) != port.lattice or not np.array_equal(
         plane.grid.omega, port.grid.omega
     ):

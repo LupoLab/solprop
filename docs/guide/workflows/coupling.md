@@ -25,7 +25,7 @@ together with everything needed to use them:
 | `kind`, `units`, `basis` | the representation: ordinary true-power mode coefficients $b = \sqrt{\operatorname{Re}n_{\rm eff}}\,a$ (`modal`, √W), general-modal coordinates (`general_modal`, √W), the order-zero Hankel spectrum of a radial field (`radial`, V m), the transverse DFT of a Cartesian one (`cartesian`, V/m) or the slab amplitude per y frequency of a planar one (`planar`, √(W/m)); the basis carries an identity digest |
 | `grid` | the temporal grid: field or envelope layout, time samples, the absolute frequency of every bin, the carrier |
 | `reference` | the affine reference of the stored spectrum (below) |
-| `geometry` | the plane's position, the side of a declared index jump, and its oriented right-handed transverse frame |
+| `geometry` | the plane's position, the side of a declared index jump, its oriented right-handed transverse frame, and the shift it holds (below) |
 | `metric` | how energy is measured there: the identity for true-power coefficients, a general basis's Gram, or for a spatial plane the exact axial Poynting flux from the medium's axial admittance and the transverse grid ([medium flux](../free-space/flux.md#a-field-planes-energy-includes-the-axial-field)) |
 | `exterior` | whether the record is zero outside its samples or unknown there |
 | `certificate` | the scoped path certificate of a run through a gas gradient: it bounds the linear background path, not the whole nonlinear run |
@@ -36,6 +36,23 @@ alias. `plane.energy()` is the physical energy crossing the plane in joules,
 `plane.spectral_energy()` the energy per bin. A spatial plane's includes the axial field
 component; `plane.component_energy()` leaves it out, as the source run's `stats/energy`
 does.
+
+**The held shift.** A beam can be displaced by more than its window reaches, as a thick
+tilted plate displaces it. `plane.geometry.held`, `(h_x, h_y)` in metres along the plane's
+own axes, records a displacement that is kept out of the samples: the point $(x, y)$ of the
+window lies at $(h_x + x, h_y + y)$ from the path axis, which runs through
+`geometry.origin` along the normal, so a beam centred in its window is really $h$ off the
+axis. It is zero unless something sets it:
+
+```python
+from solprop.coupling import PlaneGeometry
+
+print(PlaneGeometry(0.0).held, PlaneGeometry(0.0, held=(1.858e-4, 0.0)).held)
+```
+
+A free-space gap keeps the shift and a mirror images it with the pattern. `couple` does not
+move the beam by it: a plane that holds a shift is refused by name, rather than launched on
+the entrance's axis, where the beam is not.
 
 **The reference.** A run's spectrum is stored in its moving frame: the linear operator
 removed $R(\omega,z) = \beta_0(z) + \beta_1(z)(\omega - \omega_o)$ (the
@@ -178,9 +195,9 @@ plane = load_field_plane("exit_plane.h5")  # couple(plane, port, model=...) as b
 ```
 
 The samples, the grid and the metric's arrays come back to the last bit, with the basis
-and its identity, the reference, the geometry, the path certificate and the provenance, so
-`couple` accepts or refuses the loaded plane as it would the original. An existing file
-is not replaced.
+and its identity, the reference, the geometry with its held shift, the path certificate and
+the provenance, so `couple` accepts or refuses the loaded plane as it would the original. An
+existing file is not replaced. A file written before planes held a shift reads with none.
 
 The file has its own schema version (`solprop.processing.PLANE_FILE_SCHEMA`), and a file
 of any other version is refused by name. A plane's live medium has no file form, so a plane
@@ -626,10 +643,12 @@ then has the same stored spectrum and reference as continuing the run. Without a
 gap removes only the group delay $\beta_1(\omega_0)L$ of its medium, and the report says
 so. A spectral element that drops its own constant phase or group delay (a grating or
 prism pair, a chirped mirror's data) leaves that term of the reference uncalibrated. An
-interface changes the plane's medium, a mirror turns its axes, and the power metric is
+interface changes the plane's medium, a mirror turns its axes and images its held shift, and
+the power metric is
 resolved again in the output medium and grid. Every operation is appended to
 `plane.provenance.history`. `geometry=` declares the output plane in the receiving
-system's coordinates; its axes must be the ones the field arrives with.
+system's coordinates; its axes must be the ones the field arrives with, and the shift the
+beam holds is kept with it.
 
 **Free space and its output plane.** Without `output=`, the field stays on its grid,
 propagated exactly in its periodic (Cartesian) or reflecting (radial) representation.

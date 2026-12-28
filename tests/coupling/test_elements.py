@@ -475,7 +475,13 @@ def test_state_validation(grid: EnvelopeGrid, air: SpatialMedium, beam: BeamFact
         SpatialState(grid, space, zero, taper)
     with pytest.raises(CouplingError, match="right-handed"):
         SpatialState(grid, space, zero, air, np.diag([1.0, 1.0, -1.0]))
+    with pytest.raises(CouplingError, match="held shift"):
+        SpatialState(grid, space, zero, air, held=(0.0, float("nan")))
+    held = SpatialState(grid, space, zero, air, held=(1e-4, 0))
+    assert held.with_spectrum(zero).held == (1e-4, 0.0)
+    assert held.with_spectrum(zero, held=(0.0, 0.0)).held == (0.0, 0.0)
     state = beam(space, 0.3e-3)
+    assert state.held == (0.0, 0.0)
     assert not state.spectrum.flags.writeable
     assert not state.frame.flags.writeable
     with pytest.raises(CouplingError, match="neither"):

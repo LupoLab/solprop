@@ -56,12 +56,22 @@ def test_a_plane_s_geometry_is_right_handed():
     assert not geometry.oriented_as(PlaneGeometry(0.1))
 
 
+def test_a_held_shift_is_part_of_where_a_plane_s_beam_is():
+    centred, held = PlaneGeometry(0.1), PlaneGeometry(0.1, held=(2e-4, 0))
+    assert centred.held == (0.0, 0.0)
+    assert held.held == (2e-4, 0.0) and isinstance(held.held[1], float)
+    assert held.oriented_as(PlaneGeometry(0.2, held=(2e-4, 0.0)))
+    assert not held.oriented_as(centred)
+    assert not centred.oriented_as(PlaneGeometry(0.1, held=(0.0, 1e-9)))
+
+
 @pytest.mark.parametrize(
     "changes",
     [
         {"normal": (0.0, 0.0, 2.0)},
         {"x_axis": (0.0, 0.0, 1.0)},
         {"z": float("nan")},
+        {"held": (0.0, float("inf"))},
     ],
 )
 def test_a_plane_s_geometry_refuses_what_is_not_a_frame(changes):

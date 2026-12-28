@@ -20,7 +20,8 @@ The plane's record follows the field. The frame term every
 reference, so the absolute spectrum
 (:meth:`~solprop.coupling.plane.FieldPlane.absolute`) stays exact over any distance;
 a spectral element that drops its own constant phase or group delay leaves that term
-of the reference uncalibrated; a mirror turns the plane's axes with its polarisation;
+of the reference uncalibrated; a mirror turns the plane's axes with its polarisation and
+images its held shift (:attr:`~solprop.coupling.plane.PlaneGeometry.held`);
 an interface changes its medium; and the power metric, the exact axial Poynting flux of
 :func:`solprop.coupling.flux.column_flux`, takes the admittance of the output medium and
 grid (:meth:`solprop.spatial.SpatialFlux.resolve`).
@@ -66,7 +67,7 @@ from solprop.spatial import FluxSide, SpatialFlux, SpatialMedium
 __all__ = ["TransportReport", "transport"]
 
 _AXIS_TOLERANCE = 1e-12
-"""Agreement required between a declared output axis and the transported one."""
+"""Agreement of a declared output axis or held shift (m) with the transported one."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -201,7 +202,7 @@ def _state(plane: FieldPlane) -> SpatialState:
     geometry = plane.geometry
     frame = np.array([geometry.x_axis, geometry.y_axis, geometry.normal])
     internal = spectrum_to_internal(plane.samples, kind=plane.grid.kind)
-    return SpatialState(plane.grid, space, internal, plane.medium, frame)
+    return SpatialState(plane.grid, space, internal, plane.medium, frame, geometry.held)
 
 
 def _sequence(
@@ -278,16 +279,21 @@ def _geometry(
     plane: FieldPlane,
     state: SpatialState,
     elements: Sequence[object],
+    reports: Sequence[ElementReport],
     declared: PlaneGeometry | None,
 ) -> PlaneGeometry:
     """Return the output plane's geometry.
 
-    Without a declaration the plane moves forward by every gap's distance along its
-    current normal and keeps its origin otherwise; a gap leaves it away from any
-    declared jump (no side); its axes are the state's frame, turned by any mirror.
+    Without a declaration the plane moves forward along its current normal by every
+    gap's distance and by the ``axial_advance`` an element reports, and keeps its origin
+    otherwise; either leaves it away from any declared jump (no side); its axes are the
+    state's frame, turned by any mirror. A declaration states the path; the held shift
+    is the beam's own and stays with it.
 
-    - ``state``: the output state, whose frame holds the output axes.
-    - ``declared``: the caller's output geometry, checked against the output axes.
+    - ``state``: the output state, with the output axes and held shift.
+    - ``reports``: one per element.
+    - ``declared``: the caller's output geometry, checked against the output axes and,
+      where it states one, the held shift.
     """
     row_normal, row_x = state.frame[2], state.frame[0]
     normal = (float(row_normal[0]), float(row_normal[1]), float(row_normal[2]))
@@ -303,18 +309,31 @@ def _geometry(
                 f"{normal} and x axis {x_axis}"
             )
             raise CouplingError(msg)
-        return declared
+        if np.allclose(declared.held, state.held, rtol=0.0, atol=_AXIS_TOLERANCE):
+            return declared
+        if any(declared.held):
+            msg = (
+                f"the declared output plane holds a shift of {declared.held} m, but "
+                f"the beam arrives with {state.held} m held: declare the plane without "
+                "one, and it takes the beam's"
+            )
+            raise CouplingError(msg)
+        return dataclasses.replace(declared, held=state.held)
     geometry = plane.geometry
     z = geometry.z
     origin = np.array(geometry.origin)
     side: FluxSide | None = geometry.side
     direction = np.array(geometry.normal)
-    for item in elements:
+    for item, report in zip(elements, reports, strict=True):
         if isinstance(item, FreeSpace):
-            z += item.distance
-            origin = origin + item.distance * direction
+            advance = item.distance
+        else:
+            advance = float(report.diagnostics.get("axial_advance", 0.0))
+        if advance != 0 or isinstance(item, FreeSpace):
+            z += advance
+            origin = origin + advance * direction
             side = None
-        elif isinstance(item, Mirror):
+        if isinstance(item, Mirror):
             outgoing = np.asarray(item.outgoing, dtype=float)
             direction = outgoing / np.linalg.norm(outgoing)
     return PlaneGeometry(
@@ -323,6 +342,7 @@ def _geometry(
         (float(origin[0]), float(origin[1]), float(origin[2])),
         normal,
         x_axis,
+        state.held,
     )
 
 
@@ -347,7 +367,8 @@ def transport(
         :class:`solprop.coupling.elements.SpectralTransfer` with its calibration.
     geometry : solprop.coupling.PlaneGeometry or None, optional
         The output plane, declared in the receiving system's coordinates; its axes
-        must be the transported ones. None moves the input plane along its path.
+        must be the transported ones. The shift the beam holds is kept with it, and
+        another one declared is refused. None moves the input plane along its path.
     frame : solprop.linear.Frame or None, optional
         The frame the plane is written in, such as the source simulation's
         ``frame``: every :class:`~solprop.coupling.elements.FreeSpace` without
@@ -399,7 +420,7 @@ def transport(
         raise CouplingError(msg)
     final, report = _sequence(state, elements, frame, track=True)
     reference = _reference(plane.reference, report.elements)
-    output = _geometry(plane, final, elements, geometry)
+    output = _geometry(plane, final, elements, report.elements, geometry)
     flux = SpatialFlux.resolve(
         final.grid, final.space, final.medium, z=output.z, side=output.side
     )
