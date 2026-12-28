@@ -285,7 +285,8 @@ def refuse_absorption(
             f"the interface's {side} medium absorbs the light at it: |Im n| / "
             "(Re n |cos^2(theta)|), at most 1 for a wave and averaged over the "
             f"incident energy, is {average:.3e}, above {_LARGEST_LOSS:g}, most "
-            f"of it from the light at {2e9 * np.pi * C / grid.omega[worst]:.4g} nm, where |Im n| / Re n is "
+            f"of it from the light at {2e9 * np.pi * C / grid.omega[worst]:.4g} nm, "
+            "where |Im n| / Re n is "
             f"{abs(index[worst].imag) / index[worst].real:.3e}. Keep the light clear "
             "of that wavelength and of the critical angle, or, to neglect the "
             "absorption, give a medium with a real index"
@@ -557,6 +558,7 @@ def _refuse_grazing(share: float) -> None:
         f"the reflectionless interface sends {share:.3e} of the transmitted light "
         f"within 5.7 degrees of grazing (cos(theta) < {_GRAZING_COSINE:g} in the "
         f"second medium), above {_LARGEST_GRAZING:g}: a real interface reflects most "
-        'of that light, and this model none of it. Use model="fresnel", which reflects it'
+        'of that light, and this model none of it. Use model="fresnel", which '
+        "reflects it"
     )
     raise CouplingError(msg)

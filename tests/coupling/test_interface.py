@@ -392,6 +392,18 @@ def test_absorption_is_judged_where_the_light_is(broad: EnvelopeGrid, model):
 
 
 @pytest.mark.parametrize("model", ["normal", *OBLIQUE])
+def test_absorption_counts_more_near_the_critical_angle(grid: EnvelopeGrid, model):
+    # |Im n| / Re n = 5e-5 is admitted along the axis, at half the limit; 80 degrees in
+    # the second medium multiplies it by 33.
+    tinted = SpatialMedium(1.0 + 5e-5j)
+    interface = PlanarInterface(GLASS, tinted, model)
+    space = _tilted(math.sin(math.radians(80.0)))
+    interface.apply(_waves(grid, space, {0: (1.0,)}, GLASS))
+    with pytest.raises(CouplingError, match="critical angle"):
+        _quietly(interface, _waves(grid, space, {5: (1.0,)}, GLASS))
+
+
+@pytest.mark.parametrize("model", ["normal", *OBLIQUE])
 def test_a_metal_absorbs_and_does_not_reflect_totally(grid: EnvelopeGrid, model):
     # Its square index is negative, so its own k_z propagates nowhere.
     metal = PlanarInterface(VACUUM, SpatialMedium(0.2 + 5j), model)
@@ -427,6 +439,7 @@ def test_absorption_beyond_the_critical_angle_is_judged_alike(
             interface.apply(state)
     else:
         report = interface.apply(state).report
+        # All of it is reflected; round-off in sums over the plane.
         assert report.specified_loss == pytest.approx(report.energy_in, rel=1e-12)
 
 
@@ -437,6 +450,7 @@ def test_a_beam_reflected_inside_glass_against_air_is_admitted(broad: EnvelopeGr
     air = SpatialMedium("Air", pressure=1.0)
     for model in OBLIQUE:
         report = PlanarInterface(silica, air, model).apply(state).report
+        # All of it is reflected; round-off in sums over the plane.
         assert report.specified_loss == pytest.approx(report.energy_in, rel=1e-12)
 
 
@@ -448,6 +462,12 @@ def test_evanescent_light_alone_makes_the_default_warn(grid: EnvelopeGrid):
     assert report.diagnostics["oblique_departure"] == math.inf
     # The oblique models would refuse it, so the warning does not name one.
     assert "model=" not in str(caught[0].message)
+    # The remedy the warning names: no light is left, and nothing is said.
+    gap = FreeSpace(0.0, VACUUM, band_limit=1.57)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        empty = PlanarInterface(VACUUM, GLASS).apply(gap.apply(state).state).report
+    assert empty.energy_out == 0 and empty.diagnostics["oblique_departure"] == 0
     # Evanescent in both media, it gives nothing out.
     beyond = _waves(grid, _tilted(1.8), {5: (1.0,)})
     assert PlanarInterface(VACUUM, GLASS).apply(beyond).report.energy_out == 0
@@ -540,6 +560,7 @@ def test_light_near_grazing_is_refused_without_reflection(grid: EnvelopeGrid):
     line = LineGrid(60e-6, 512)
     beam_60 = _beam(grid, line, GLASS, 0.02, math.radians(60.0))
     report = interface.apply(beam_60).report
+    # The first bound is the model's own; the second only says that the trace grazes.
     assert report.energy_out < 1e-12 * report.energy_in
     assert report.diagnostics["grazing_share"] > 0.9
     # Fresnel's model reflects that light, and only reports what is left of it.
