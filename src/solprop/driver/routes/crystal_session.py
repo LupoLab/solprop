@@ -269,6 +269,11 @@ def crystal_with_input(
     stay its own. Called in the material context the derived run is to keep, which the
     simulation built here adopts.
 
+    While it works it holds the axial wavenumbers of the branch tables, read back from
+    the operator: 16 B per sample (transverse column and frequency), beside the parent's
+    problem. The run's memory check does not count them, as it leaves out every
+    transient.
+
     Parameters
     ----------
     simulation : Simulation

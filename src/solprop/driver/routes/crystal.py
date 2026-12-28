@@ -3377,6 +3377,47 @@ def relaunched_spec(
     ------
     DriverError, TranslationError, CrystalError, PulseError
         As :func:`from_crystal` refuses the launch.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.crystal import (
+    ...     CrystalLaunch, CrystalMedium, CrystalOrientation, CrystalThresholds)
+    >>> from solprop.driver import Simulation, SimulationSettings
+    >>> from solprop.driver.routes.crystal import relaunched_spec
+    >>> from solprop.grid import FieldGrid, PlaneWaveGrid
+    >>> from solprop.physdata import SellmeierGlass
+    >>> from solprop.pulses import GaussianPulse
+    >>> from solprop.stepper import PIController
+    >>> from solprop.translate.crystal_assembly import problem_branches
+    >>> def constant(n):
+    ...     return SellmeierGlass(
+    ...         name="test", source="constant", wavelength_range=(2e-7, 5e-6),
+    ...         citation="a dispersionless index", poles=((n**2 - 1.0, 0.0),))
+    >>> medium = CrystalMedium.uniaxial(
+    ...     ordinary=constant(1.6), extraordinary=constant(1.5),
+    ...     chi2=np.zeros((3, 6)), form="d", source="no tensor",
+    ...     symmetry_tolerance=0.0)
+    >>> def launched(energy):  # J/m^2
+    ...     return CrystalLaunch.ordinary(
+    ...         GaussianPulse(wavelength=1e-6, fwhm=2e-14, energy=energy))
+    >>> grid = FieldGrid.from_limits(1e-5, 1e-6, (6e-7, 2e-6), 1e-13)
+    >>> simulation = Simulation.from_crystal(  # illustrative values throughout
+    ...     grid, PlaneWaveGrid(), medium,
+    ...     CrystalOrientation.from_wave_normal(0.5, 0.0), launched(1.0),
+    ...     thresholds=CrystalThresholds(
+    ...         cutoff_fraction=0.05, separation_margin=1e-3, angular_margin=0.05,
+    ...         birefringence_tolerance=1e-4, n_band_samples=16, anchor_tolerance=1e-3,
+    ...         sign_bound=0.5, product_margin=0.5),
+    ...     settings=SimulationSettings(
+    ...         controller=PIController(rtol=1e-6, atol=0.0), backend="numpy_ref"),
+    ...     mask_warning=None)
+    >>> weaker = relaunched_spec(
+    ...     simulation.crystal, launched(0.25), simulation.grid,
+    ...     problem_branches(simulation.translate()))
+    >>> states = [one.launch_state.state for one in (weaker, simulation.crystal)]
+    >>> bool(np.allclose(states[0], 0.5 * states[1]))
+    True
     """
     _refuse_moved_samples(launch, spec.requested_grid, grid)
     # A simulation's specification is realised: it records the budget as stated.
@@ -3420,6 +3461,50 @@ def coupling_record(spec: CrystalSpec) -> dict[str, object] | None:
         ``model``, ``"crystal"``; ``origin``, the record of the first plane's reference,
         which is the run's time origin; and ``source``, that plane's provenance and
         reference. None for a launch without a field plane.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.coupling import FieldPlane, PlaneGeometry, PlaneReference
+    >>> from solprop.crystal import (
+    ...     CrystalFrame, CrystalLaunch, CrystalMedium, CrystalOrientation,
+    ...     CrystalThresholds, Face)
+    >>> from solprop.driver import Simulation, SimulationSettings
+    >>> from solprop.driver.routes.crystal import coupling_record
+    >>> from solprop.grid import FieldGrid, LineGrid
+    >>> from solprop.physdata import SellmeierGlass
+    >>> from solprop.pulses import GaussianPulse, SpatialPulse
+    >>> from solprop.spatial import SpatialMedium
+    >>> from solprop.stepper import PIController
+    >>> def constant(n):
+    ...     return SellmeierGlass(
+    ...         name="test", source="constant", wavelength_range=(2e-7, 5e-6),
+    ...         citation="a dispersionless index", poles=((n**2 - 1.0, 0.0),))
+    >>> medium = CrystalMedium.uniaxial(
+    ...     ordinary=constant(1.6), extraordinary=constant(1.5),
+    ...     chi2=np.zeros((3, 6)), form="d", source="no tensor",
+    ...     symmetry_tolerance=0.0)
+    >>> grid = FieldGrid.from_limits(1e-5, 1e-6, (6e-7, 2e-6), 1e-13)
+    >>> line, air = LineGrid(2e-4, 32), SpatialMedium()
+    >>> beam = SpatialPulse(
+    ...     GaussianPulse(wavelength=1e-6, fwhm=2e-14, energy=1.0), 5e-5)
+    >>> plane = FieldPlane.from_pulse(
+    ...     beam, grid, PlaneGeometry(0.0), space=line, medium=air,
+    ...     reference=PlaneReference(0.0, 2e-12))
+    >>> simulation = Simulation.from_crystal(  # illustrative values throughout
+    ...     grid, line, medium,
+    ...     CrystalOrientation.from_wave_normal(0.5, 0.0), CrystalLaunch.plane(plane),
+    ...     entrance=Face(air, "fresnel"), frame=CrystalFrame.direct(5.4e-9),
+    ...     thresholds=CrystalThresholds(
+    ...         cutoff_fraction=0.05, separation_margin=1e-3, angular_margin=0.05,
+    ...         birefringence_tolerance=1e-4, n_band_samples=16, anchor_tolerance=1e-3,
+    ...         sign_bound=0.5, product_margin=0.5),
+    ...     settings=SimulationSettings(
+    ...         controller=PIController(rtol=1e-6, atol=0.0), backend="numpy_ref"),
+    ...     mask_warning=None, launch_budget=1e-3)
+    >>> record = coupling_record(simulation.crystal)
+    >>> record["model"], record["origin"]["delay"]  # s
+    ('crystal', 2e-12)
     """
     origin = spec.launch_state.origin
     if origin is None:
