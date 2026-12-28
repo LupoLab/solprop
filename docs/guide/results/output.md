@@ -438,8 +438,11 @@ a check, and refuses a gauge rule other than its own by name; and
 against `z`. As every reader does, they read the saved plane nearest the position asked
 for ({py:func}`~solprop.processing.fields.nearest_plane` names it), the first or the
 last for a position outside the saved planes; a NaN position is refused. Besides these,
-`grid_of`, `nearest_plane` and `layout` read a crystal file; every other processing and
-plotting reader refuses it by name and says why: most read modal or spatial columns,
+`grid_of`, `nearest_plane` and `layout` read a crystal file, and so do
+{py:func}`~solprop.processing.crystal_exit.crystal_exit` and
+{py:func}`~solprop.processing.planes.field_plane` with `exit=`, which give the field
+[outside the crystal](../free-space/crystals.md#the-field-outside-the-crystal) and take only
+a position that was saved. Every other processing and plotting reader refuses it by name and says why: most read modal or spatial columns,
 which a crystal file does not hold; the plot of statistics reads them in the units of
 modal and spatial runs. A file's capability statement names the readers it admits,
 `solprop.capabilities.output(handler).admitted_readers` on a crystal file. A live view of

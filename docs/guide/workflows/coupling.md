@@ -194,7 +194,10 @@ focus, report = transport(plane, [ThinLens(0.1, model_error=1e-3), FreeSpace(0.1
 ```
 
 A medium other than the plane's own is refused: it must give the stored metric wherever the
-plane holds light. Planar planes and runs with the modified noise model are refused as
+plane holds light. For the exit plane of a crystal run it is the medium behind the exit face
+([the field outside the crystal](../free-space/crystals.md#the-field-outside-the-crystal)).
+Radial, Cartesian and line planes go on from a file exactly as they do from the run.
+Planar planes and runs with the modified noise model are refused as
 `field_plane` refuses them. A recipe can't yet name a saved plane as its launch.
 
 ## Relaunching into the same basis
@@ -596,7 +599,8 @@ the last element's output together with a
 {py:class}`~solprop.coupling.transport.TransportReport`. A modal plane holds guide
 coefficients, not a field on a transverse grid, and is refused: its exit field is
 synthesised first by `Outcouple`. The plane needs its medium, so a saved plane is read
-with `field_plane(run, source=simulation)`.
+with `field_plane(run, source=simulation)`. The exit plane of a crystal run has its medium
+already ([the field outside the crystal](../free-space/crystals.md#the-field-outside-the-crystal)).
 
 | element | what it does |
 |---|---|
@@ -664,7 +668,11 @@ between them automatically:
 - `output_method="fresnel"` evaluates the paraxial Fresnel integral of the source
   samples at the output nodes. It reaches any observation window, including the far
   field; it reports its paraxial phase bound $k(\rho_{\max}+r_{\rm occ})^4/8L^3$ and
-  refuses a kernel that would alias on the source nodes.
+  refuses a kernel that would alias on the source nodes. It does not refuse a large bound:
+  read `fresnel_phase_bound`, in rad. The result is paraxial in angle and in delay. Light at
+  an angle θ lands at $L\sin\theta$ instead of $L\tan\theta$, and arrives
+  $3L\theta^4/8c$ early. At 0.1 rad over 20 mm that is 10 µm and 2.5 fs, and at 0.05 rad
+  1.3 µm and 0.16 fs.
 
 Both build their kernels in blocks; no transverse-by-transverse-by-frequency array is
 formed.
@@ -833,6 +841,42 @@ focus, report = transport(
 print(report.energy_in, report.energy_out)  # J/m
 ```
 
+**What the warnings mean.** Each comes with a result, which is not quite what was asked
+for:
+
+| warning | what has happened | what to do |
+|---|---|---|
+| {py:class}`~solprop.exceptions.WindowDelayWarning` | A gap has delayed more than $10^{-6}$ of the energy past the end of the time window, and that light now appears at a wrong time. Energies, spectra and fluences are still right. Pulse shapes, durations and arrival times are not, nor is any later nonlinear run. | Use a longer time window. The run need not be repeated: put the plane on a longer window with `regrid` before the gap, as below. With a `frame_delay` of your own, check that it is the pulse's delay. |
+| {py:class}`~solprop.exceptions.SlitWidthWarning` | A hard slit keeps whole grid points, and the width it keeps is more than 5 % off the width asked for. The energy it passes is that of the `realised_width` in its report. | Use a finer grid, a width of a whole number of spacings, or a soft edge at least one spacing wide. |
+
+A beam at 0.05 rad needs the longer window over 0.1 m:
+
+```python
+from solprop.coupling import FieldPlane, FreeSpace, PlaneGeometry, regrid, transport
+from solprop.grid import EnvelopeGrid, LineGrid
+from solprop.pulses import GaussianPulse, SpatialPulse
+from solprop.spatial import SpatialMedium
+
+air = SpatialMedium()
+short = EnvelopeGrid.from_limits(0.1, 800e-9, (750e-9, 850e-9), 500e-15)
+tilted = SpatialPulse(
+    GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-3), 0.2e-3, tilt=(0.05, 0.0)
+)
+plane = FieldPlane.from_pulse(
+    tilted, short, PlaneGeometry(0.0), space=LineGrid(8e-3, 2560), medium=air
+)
+gap = FreeSpace(0.1, air)
+_, wrapped = transport(plane, [gap])  # warns
+longer = EnvelopeGrid.from_limits(0.1, 800e-9, (750e-9, 850e-9), 2e-12)
+moved, _ = regrid(plane, longer)
+_, clear = transport(moved, [gap])  # does not
+for ledger in (wrapped, clear):
+    print(f"{ledger.elements[0].diagnostics['delay_wrap_share']:.1e}")
+```
+
+If the pulse's wings reach the absorbing edges of the short window, `regrid` asks for
+`truncate=True`, which takes the field to be zero beyond that window.
+
 **Example: a Gaussian focused by a lens.**
 
 ```python
@@ -883,6 +927,8 @@ step control. The test suite runs every one of them as a short integrated case
 | an arbitrary analytic field into a guide | `FieldPlane.from_analytic`, a callable of the nodes and the absolute frequency; nonseparable fields (a waist that changes with frequency) are fine |
 | an arbitrary Cartesian beam into a guide | a Cartesian plane, aligned with `Alignment` (displacement and tilt) or sampled directly; a radial plane refuses anything that would break its symmetry |
 | a capillary's output at a distant plane | `Outcouple` onto a spatial grid in the exit medium, then `FreeSpace(L, medium, output=..., output_method="fresnel")` to any observation plane, the far field included |
+| a crystal's output behind a lens or at a distant plane | `crystal_exit(run, Face(medium, ...))`, then `transport` ([the field outside the crystal](../free-space/crystals.md#the-field-outside-the-crystal)) |
+| a crystal's output into a free-space run on the same grids | the exit plane, `transport(plane, [], geometry=port.geometry)` to state it in the receiving run's coordinates, then `couple` with `same_basis`; the receiving run needs two polarisation components |
 | SPM, a compressor and another capillary | the first capillary's exit, `Outcouple`, `SpectralTransfer` of an optics element or `Chain`, lenses, apertures and free space, then `couple` into the second capillary |
 
 Three things to keep in mind when chaining:

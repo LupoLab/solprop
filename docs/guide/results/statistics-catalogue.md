@@ -435,7 +435,8 @@ no transverse profile, and its one column is the axis. Every other name is refus
 name, with its reason ({py:func}`~solprop.stats.catalogue.crystal_refusal`): the modal
 centroid and widths, the general modal metric, a mode's zero-dispersion wavelength,
 the gas profiles, the plasma and species statistics, the far-field apertures (which
-need the crystal's exit face) and the modal quadrature error. No statistic is
+need the crystal's exit face; [read them outside](../free-space/crystals.md#the-field-outside-the-crystal))
+and the modal quadrature error. No statistic is
 evaluated between save planes on this route yet, and a custom absorber rate is
 refused: loss in a crystal is out of scope.
 

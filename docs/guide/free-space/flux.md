@@ -139,11 +139,18 @@ Where each measure is used:
   [certificate](../workflows/coupling.md#transporting-a-plane-between-planes) bounds the
   change of the exact flux, and a uniform Jones map acts on the amplitudes whose squares
   are that flux.
+- The incident energy in a `couple` report under `scalar_paraxial` or `vector_paraxial` is
+  neither: it is taken in the common measure $M_0$, which weighs all angles alike
+  ([the models](../workflows/coupling.md#coupling-between-different-representations)).
+- A crystal run's `energy` and `branch_energy`, the account of a launch from outside and
+  that of the exit ([crystals](crystals.md#the-field-outside-the-crystal)) are the exact flux
+  too, inside the crystal and out.
 - `FieldPlane.component_energy()` is the scalar, per-component reading of the same
-  plane, as a diagnostic; a transport element's report has it in its diagnostics.
-- A run's launch, its `stats/energy`, and the functions of {py:mod}`solprop.spatial`
+  plane, as a diagnostic; a transport element's report has it in its diagnostics, and a
+  crystal's launch and exit accounts as `component_reading` and `component_energy`.
+- A free-space run's launch, its `stats/energy`, and the functions of {py:mod}`solprop.spatial`
   keep the per-component measure, which is the one the scalar forward equation
-  conserves. **A run's energy statistic and the energy of the plane read from it
+  conserves. **A free-space run's energy statistic and the energy of the plane read from it
   therefore differ at second order in the beam's angles**, by $1/(kw)^2$ for a Gaussian
   beam of waist $w$: $1.6\times10^{-6}$ at 100 µm and $1.6\times10^{-4}$ at 10 µm, at
   800 nm.

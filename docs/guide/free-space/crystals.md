@@ -372,7 +372,7 @@ phase and wavelength dependence are left out, nor light reflected back and forth
 the two faces: the reflected energy is reported and not followed further. The
 run's output is the field inside the crystal at the last plane;
 {py:func}`~solprop.processing.crystal_exit.crystal_exit` reads it outside, through an
-exit face, on a line or Cartesian grid.
+exit face, on a line or Cartesian grid ([below](#the-field-outside-the-crystal)).
 
 **What to state.**
 
@@ -620,6 +620,119 @@ refused either.
   `launch_budget` above the share, which drops that light.
 - `given` in its account is the energy of the array; for `fields=`, of the part the sample
   mask admits.
+
+### The field outside the crystal
+
+A run ends inside the crystal, just before its back face. `crystal_exit` takes a saved
+plane through that face and returns the field outside, as a
+{py:class}`~solprop.coupling.plane.FieldPlane`, with an account of the energy. The exit
+face is stated like the entrance: the medium behind it, and `"reflectionless"` or
+`"fresnel"`. It has no default. This takes the beam of the example above along $z$, lets
+it out through a bare face, and follows it to a screen 10 cm away with a 1 mm slit:
+
+```python
+from solprop.coupling import Aperture, FreeSpace, transport
+from solprop.processing.crystal_exit import crystal_exit
+
+angle = inside = 0.0  # the outside beam again, now along z
+straight_output = outside_run("fresnel").run(progress="none")
+air = SpatialMedium("Air", pressure=1.0)
+exit_plane, leaving = crystal_exit(straight_output, Face(air, "fresnel"))
+print(leaving)
+
+screen = LineGrid(3e-3, 300)  # x from -3 to 3 mm, 20 um apart
+to_screen = FreeSpace(0.1, air, output=screen, output_method="fresnel")
+slit = Aperture(0.0, model_error=1e-3, shape="slit", extent=1e-3)
+behind, ledger = transport(exit_plane, [to_screen, slit])
+
+at_slit = ledger.elements[1]
+second = exit_plane.grid.omega > 1.5 * omega  # the bins of the second harmonic
+for name, bins, quoted in (("pump", ~second, 0.884), ("harmonic", second, 0.974)):
+    share = at_slit.spectrum_out[bins].sum() / at_slit.spectrum_in[bins].sum()
+    print(f"{name}: {share:.3f} of it passes the slit")
+    assert abs(share - quoted) < 1e-3  # the numbers below
+
+assert abs(leaving.transmitted.sum() / leaving.inside.sum() - 0.938) < 1e-3
+```
+
+It prints
+
+```text
+ExitReport: light leaving a crystal through its exit face
+  model:             fresnel
+  inside:            938.4 uJ/m
+  transmitted:       880.6 uJ/m
+  reflected:         57.83 uJ/m
+  totally reflected: 0 J/m
+  component energy:  880.6 uJ/m
+  grazing share:     0.000e+00 of the transmitted energy
+  round trip:        1.124 ps slow, 1.102 ps fast
+  pulse duration:    42.52 fs (twice the rms)
+pump: 0.884 of it passes the slit
+harmonic: 0.974 of it passes the slit
+```
+
+The bare face lets 93.8 % of the light through. The slit passes more of the harmonic, which
+spreads less.
+
+**The plane.** It holds $E_x$ and $E_y$ outside, in V/m, on the run's own grids.
+
+- Any saved plane can be read (`plane=` or `z=`), as if the crystal ended there. The last is
+  the default. `field_plane(output, exit=face)` gives the plane without the account.
+- It keeps its arrival time and its place: `exit_plane.reference.delay` is the delay that the
+  run's moving frame removed, and `exit_plane.geometry.origin` lies at the length run, on the
+  $z$ axis. Walk-off is in the field, not in the origin. A crystal file written before the
+  frame was recorded gives a plane whose arrival time is marked as not calibrated.
+- It always has two components, so a run that takes it over on the same grid needs two.
+- A plane wave has no field plane, and is refused: run it on a line.
+
+**The account**, an {py:class}`~solprop.processing.crystal_exit.ExitReport`. Its four
+energies are arrays over frequency:
+
+| field | what it is |
+|---|---|
+| `inside` | the energy in the crystal just before the face |
+| `transmitted` | what leaves; its sum is `exit_plane.energy()` |
+| `reflected` | what a Fresnel face reflects; zero to rounding for a reflectionless one |
+| `totally_reflected` | what lies beyond the critical angle, all of which stays inside |
+| `component_energy` | the transmitted energy as $E_x$ and $E_y$ alone give it, without the axial field |
+| `grazing_share` | the share of the transmitted energy within 5.7° of grazing |
+| `round_trip`, `duration` | the time to the front face and back, slow and fast, and the pulse's length |
+
+`inside` is the sum of the next three. Reflected light is counted and not followed. The
+last row says whether that matters: here the first echo leaves 1.1 ps after a pulse of
+43 fs, so the two don't overlap. With a pulse longer than the round trip they interfere,
+which a single pass does not describe.
+
+**What is refused.** A reflectionless face, when more than 1e-4 of the energy leaves within
+5.7° of grazing, where a bare face reflects much of it: take `"fresnel"`. An outside
+medium that absorbs where the light is, by the rule of the entrance.
+
+**Which energies are the exact flux.** The run's `energy` and `branch_energy`, the four
+energies of the account, `exit_plane.energy()` and every energy of `transport` are the
+exact axial flux, so they can be compared directly. `component_energy` is not: it is low by
+$\sin^2\theta$ for p light. The statistics of a free-space run are not either
+([where each measure is used](flux.md#a-field-planes-energy-includes-the-axial-field)): a
+run launched from this plane reports slightly less than the plane holds when the beam is
+steep and p-polarised.
+
+**Going on.** {py:func}`~solprop.coupling.transport` carries the plane through lenses,
+slits, mirrors and free space
+([transport](../workflows/coupling.md#transporting-a-plane-between-planes)). The far-field
+and aperture spectra that a crystal run refuses as statistics are read this way. A Fresnel
+output plane is paraxial, in where light lands and in when it arrives. To keep the plane for
+later, save it, and give its medium back when you load it. That is the medium behind the exit
+face, not the crystal:
+
+```python
+from solprop.processing import load_field_plane, save_field_plane
+
+save_field_plane(exit_plane, "crystal_exit.h5")
+kept = load_field_plane("crystal_exit.h5", medium=air)
+near, _ = transport(kept, [FreeSpace(1e-3, air)])  # 1 mm behind the crystal
+```
+
+The result is the same, to the last bit, as from the plane that was not saved.
 
 ## Thresholds have no defaults
 
@@ -1740,8 +1853,9 @@ the field map the run used and a synthesis recipe ([a crystal run's
 record](../results/output.md#a-crystal-runs-record)). Its readers are
 {py:mod}`solprop.processing.crystal`'s: `branch_amplitudes`, `laboratory_field`,
 `crystal_field_map`, `rebuilt_field_map` and `crystal_statistic`, beside `grid_of`,
-`nearest_plane` and `layout`. Every other processing and plotting reader refuses a crystal
-file by name, and `solprop.capabilities.output(handler).admitted_readers` lists the ones
+`nearest_plane` and `layout`, and `crystal_exit` and `field_plane` with `exit=`, which read
+[the field outside](#the-field-outside-the-crystal). Every other processing and plotting
+reader refuses a crystal file by name, and `solprop.capabilities.output(handler).admitted_readers` lists the ones
 that read it:
 
 ```python
