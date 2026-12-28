@@ -2119,9 +2119,11 @@ class PlanarInterface:
       :math:`R=(n_1-n_2)^2/(n_1+n_2)^2` of the input, and what an oblique wave does
       otherwise is reported as approximation error. For steep light that is wrong, and
       can come out above the input. An
-      :class:`~solprop.exceptions.ObliqueInterfaceWarning` is issued where the error,
-      added in magnitude over the s and p parts of every wave (``oblique_departure`` in
-      the diagnostics), exceeds 1 % of the input.
+      :class:`~solprop.exceptions.ObliqueInterfaceWarning` is issued where an estimate
+      of the error exceeds 1 % of the input: ``oblique_departure`` in the diagnostics,
+      the departure of each wave's s and p energy from :math:`1-R`, added in magnitude.
+      Where the warning begins it is within about 25 % of the error between glass and
+      air, and within about a factor of 2 at a high contrast of index.
     - ``"fresnel"`` gives each wave its own s and p coefficients, which are exact, on a
       Cartesian or line plane. The reflected light is the loss.
     - ``"reflectionless"`` refracts each wave at equal flux, as a perfect coating would,
@@ -2136,10 +2138,10 @@ class PlanarInterface:
     off the grid's axes mixes s and p; a receiving run needs two components then.
 
     The coefficients use the real index. Each medium may absorb a little: it is refused
-    where :math:`|\operatorname{Im}n|/(\operatorname{Re}n\cos^2\theta)`, averaged over
-    the light that is not totally reflected, exceeds 1e-4. The output plane is in
-    `second`, so a second application of the same interface is refused: a Fresnel factor
-    is applied once.
+    where :math:`|\operatorname{Im}n|/(\operatorname{Re}n|\cos^2\theta|)`, at most 1
+    for a wave and averaged over the incident light, exceeds 1e-4. The output plane is
+    in `second`, so a second application of the same interface is refused: a Fresnel
+    factor is applied once.
 
     Attributes
     ----------
@@ -2198,7 +2200,8 @@ class PlanarInterface:
         Warns
         -----
         ObliqueInterfaceWarning
-            If the default model's error exceeds 1 % of the input.
+            If the estimated error of the default model exceeds 1 % of the input, or
+            all the light is evanescent in `first` and some comes out in `second`.
         """
         grid = state.grid
         if not _same_medium(state.medium, self.first, grid):
@@ -2265,17 +2268,27 @@ class PlanarInterface:
         defect = np.max(np.abs(reflectance + (n_2 / n_1) * transmission**2 - 1))
         departure = normal_departure(state.spectrum, fluxes, transmission, reflectance)
         if departure > _OBLIQUE_DEPARTURE:
-            msg = (
-                "PlanarInterface: the normal-incidence coefficient is wrong by "
-                f"{departure:.3g} of the incident energy, added up over the s and p "
-                "parts of every plane wave: the light is too steep for it. Use "
-                'model="fresnel", which gives each wave its own coefficient'
-            )
-            if isinstance(state.space, RadialGrid):
-                msg += (
-                    ", with the plane built on a Cartesian grid (FreeGrid): a radial "
-                    "plane cannot hold the difference between s and p"
+            if math.isinf(departure):
+                msg = (
+                    "PlanarInterface: all the light is evanescent in the first medium "
+                    "and carries no energy there, yet the normal-incidence coefficient "
+                    "gives it some in the second. No model here describes light that "
+                    "tunnels: remove it first, FreeSpace(0.0, first, band_limit=1.57), "
+                    "or widen the beam"
                 )
+            else:
+                msg = (
+                    "PlanarInterface: the error of the normal-incidence coefficient is "
+                    f"estimated at {departure:.3g} of the incident energy, added up "
+                    "over the s and p parts of every plane wave: the light is too "
+                    'steep for it. Use model="fresnel", which gives each wave its own '
+                    "coefficient"
+                )
+                if isinstance(state.space, RadialGrid):
+                    msg += (
+                        ", with the plane built on a Cartesian grid (FreeGrid): a "
+                        "radial plane cannot hold the difference between s and p"
+                    )
             warnings.warn(
                 ObliqueInterfaceWarning(msg), skip_file_prefixes=PACKAGE_FILES
             )

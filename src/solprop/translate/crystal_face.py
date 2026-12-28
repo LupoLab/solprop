@@ -40,10 +40,8 @@ from jaxtyping import Bool, Complex, Float, Int
 from solprop import fourier
 from solprop.constants import EPS0, C
 from solprop.crystal.face import (
-    LARGEST_LOSS,
     Face,
     FaceMaps,
-    absorption_shares,
     branch_vectors,
     face_maps,
     outside_vectors,
@@ -65,6 +63,9 @@ __all__ = [
     "refuse_absorption",
     "sp_to_transverse",
 ]
+
+_LARGEST_LOSS = 1e-4
+"""The largest loss of a face's outside medium, averaged over the light (SEP 62 4.4)."""
 
 
 def active_bins(grid: TimeGrid) -> Int[np.ndarray, " n_active"]:
@@ -334,15 +335,15 @@ def refuse_absorption(
     solprop.exceptions.TranslationError: the medium outside the entrance face ...
     """
     loss = np.abs(np.imag(index)) / np.real(index)
-    shares = absorption_shares(index, oblique, energy)
+    shares = loss * oblique / energy
     average = float(np.sum(shares))
-    if average <= LARGEST_LOSS:
+    if average <= _LARGEST_LOSS:
         return
     worst = int(np.argmax(shares))
     msg = (
         "the medium outside the entrance face absorbs the light launched through it: "
         "|Im n| / (Re n cos^2(theta)), averaged over the energy of every beam from "
-        f"outside, is {average:.3e}, above {LARGEST_LOSS:g}, most of it from the "
+        f"outside, is {average:.3e}, above {_LARGEST_LOSS:g}, most of it from the "
         f"light at {2e9 * np.pi * C / grid.omega[worst]:.4g} nm, where |Im n| / Re n "
         f"is {loss[worst]:.3e}. Keep the light clear of that wavelength, or state a "
         "medium with a real index if its absorption is to be neglected"

@@ -22,6 +22,7 @@ Which waves propagate is the rule of :mod:`solprop.coupling.flux`, on both sides
 column that lies on cutoff, where rounding would otherwise decide, counts as evanescent.
 """
 
+import math
 from dataclasses import dataclass
 from typing import Literal
 
@@ -29,6 +30,7 @@ import numpy as np
 from jaxtyping import Bool, Complex, Float
 
 from solprop import fourier
+from solprop._process import parallel_rows
 from solprop.constants import C
 from solprop.coupling.flux import (
     column_flux,
@@ -37,9 +39,7 @@ from solprop.coupling.flux import (
     transverse_squares,
 )
 from solprop.crystal.face import (
-    LARGEST_LOSS,
     FaceModel,
-    absorption_shares,
     entrance_reflection,
     face_maps,
     outside_vectors,
@@ -62,11 +62,17 @@ type InterfaceModel = Literal["normal", "fresnel", "reflectionless"]
 
 _EPS = float(np.finfo(float).eps)
 _TILE_SAMPLES = 2**13
-"""Columns times band bins mapped at a time: a sample's vectors and maps take 0.5 kB."""
+"""Columns times band bins mapped at a time."""
+_SAMPLE_BYTES = 512
+"""About what a sample's vectors and maps take while they are formed."""
+_LARGEST_LOSS = 1e-4
+"""The largest loss of a medium, averaged over the light (SEP 62 4.4)."""
 _GRAZING_COSINE = 0.1
 """The cosine in the second medium below which light counts as grazing (SEP 62 4.3)."""
 _LARGEST_GRAZING = 1e-4
 """The largest share of grazing light the reflectionless model admits (SEP 62 4.3)."""
+_TRACE = 1e-12
+"""The share of the incident energy below which transmitted light is not judged."""
 _LIT_BIN = 1e-6
 """The share of the strongest bin above which a bin counts as holding light."""
 
@@ -122,8 +128,8 @@ def _real_admittance(
     """Return ``n cos(theta)`` of a block of columns in a medium of real index.
 
     Zero in a wave that carries no flux, by the rule of :mod:`solprop.coupling.flux`.
-    The index is real so that a metal, in which no wave propagates, is judged by its
-    absorption and does not pass for a total reflector.
+    The index is real, as the coefficients are; :func:`refuse_absorption` has judged the
+    rest of it.
     """
     grid, space, band = flux.grid, _transverse_grid(flux), _band(flux.grid)
     omega = grid.omega[band]
@@ -195,12 +201,21 @@ def refuse_absorption(
     flux: SpatialFlux,
     indices: tuple[Complex[np.ndarray, " n_omega"], Complex[np.ndarray, " n_omega"]],
 ) -> None:
-    r"""Refuse a medium that absorbs the light that crosses (SEP 62 section 4.4).
+    r"""Refuse a medium that absorbs the light at the interface (SEP 62 section 4.4).
 
     An interface uses the real index. That is right to
-    :math:`|\operatorname{Im}n|/(\operatorname{Re}n\cos^2\theta)`, with :math:`\theta`
-    the wave's angle in that medium, which averaged over the incident energy may be at
-    most 1e-4. Waves that are totally reflected are left out.
+    :math:`|\operatorname{Im}n|/(\operatorname{Re}n|\cos^2\theta|)`, with
+    :math:`\theta` the wave's angle in that medium, at most 1 for each wave, which
+    averaged over all the incident energy may be at most 1e-4.
+
+    This departs from SEP 62, which leaves totally reflected waves out. Of a beam that
+    is totally reflected only a vanishing tail, or a transform's noise, crosses, and
+    rounding would decide whether that is judged; and absorption spoils total reflection
+    too, so that a metal of low real index would pass for a perfect mirror. Beyond the
+    critical angle :math:`\cos^2\theta` is negative, and its magnitude measures the loss
+    alike. At the critical angle itself absorption changes :math:`\cos\theta` by about
+    :math:`\sqrt{\operatorname{Im}n/\operatorname{Re}n}` and not without limit, hence
+    the cap.
 
     Parameters
     ----------
@@ -237,8 +252,9 @@ def refuse_absorption(
     if not any(np.any(np.imag(index)) for index in indices):
         return
     grid, space, band = flux.grid, _transverse_grid(flux), _band(flux.grid)
-    scale = _bin_energy(flux)[band]
-    energy, oblique = 0.0, np.zeros((2, grid.n_omega))
+    omega, scale = grid.omega[band], _bin_energy(flux)[band]
+    squares = transverse_squares(space)
+    energy, shares = 0.0, np.zeros((2, grid.n_omega))
     for columns in flux.chunks():
         density = column_flux(
             spectrum[columns],
@@ -248,29 +264,28 @@ def refuse_absorption(
             columns=columns,
         )[:, band]
         density = scale * space.spectral_weights[columns, None] * density
-        real = [np.real(index) for index in indices]
-        axial = [_real_admittance(index, flux, columns) for index in real]
-        crosses = (axial[0] > 0) & (axial[1] > 0)
-        energy += float(np.sum(density[crosses]))
-        for total, index, admittance in zip(oblique, real, axial, strict=True):
-            cosine = admittance / index[band]
-            slanted = np.divide(
-                density, cosine**2, out=np.zeros_like(density), where=crosses
+        energy += float(np.sum(density))
+        for total, index in zip(shares, indices, strict=True):
+            real, loss = np.real(index)[band], np.abs(np.imag(index))[band]
+            loss = np.broadcast_to(loss / real, density.shape)
+            square = np.abs(1.0 - squares[columns, None] / (real * omega / C) ** 2)
+            # The cap also stands for a wave at the critical angle, where square is 0.
+            weight = np.divide(
+                loss, square, out=np.ones_like(density), where=loss < square
             )
-            total[band] += np.sum(slanted, axis=0)
+            total[band] += np.sum(np.where(loss > 0, weight, 0.0) * density, axis=0)
     if energy == 0:
         return
-    for side, index, light in zip(("first", "second"), indices, oblique, strict=True):
-        shares = absorption_shares(index, light, energy)
-        average = float(np.sum(shares))
-        if average <= LARGEST_LOSS:
+    for side, index, light in zip(("first", "second"), indices, shares, strict=True):
+        average = float(np.sum(light)) / energy
+        if average <= _LARGEST_LOSS:
             continue
-        worst = int(np.argmax(shares))
+        worst = int(np.argmax(light))
         msg = (
-            f"the interface's {side} medium absorbs the light that crosses: |Im n| / "
-            f"(Re n cos^2(theta)), averaged over its energy, is {average:.3e}, above "
-            f"{LARGEST_LOSS:g}, most of it from the light at "
-            f"{2e9 * np.pi * C / grid.omega[worst]:.4g} nm, where |Im n| / Re n is "
+            f"the interface's {side} medium absorbs the light at it: |Im n| / "
+            "(Re n |cos^2(theta)|), at most 1 for a wave and averaged over the "
+            f"incident energy, is {average:.3e}, above {_LARGEST_LOSS:g}, most "
+            f"of it from the light at {2e9 * np.pi * C / grid.omega[worst]:.4g} nm, where |Im n| / Re n is "
             f"{abs(index[worst].imag) / index[worst].real:.3e}. Keep the light clear "
             "of that wavelength and of the critical angle, or, to neglect the "
             "absorption, give a medium with a real index"
@@ -286,11 +301,14 @@ def normal_departure(
     factor: Float[np.ndarray, " n_omega"],
     reflectance: Float[np.ndarray, " n_omega"],
 ) -> float:
-    """Return how far one coefficient for every wave is from its own energy balance.
+    """Estimate the error of one coefficient for every wave from its energy balance.
 
     Over the s and the p part of every plane wave, the output flux less ``1 -
     reflectance`` times the input flux, added in magnitude, over the whole input. In
-    the sum with signs s and p cancel in a round beam, however steep.
+    the sum with signs s and p cancel in a round beam, however steep. This is not the
+    coefficient's error itself, the distance from Fresnel's transmitted energies:
+    at the angles where the default begins to warn it is within about 25 % of it between
+    glass and air, and within about a factor of 2 at a high contrast of index.
 
     Parameters
     ----------
@@ -307,7 +325,8 @@ def normal_departure(
     Returns
     -------
     float
-        The share of the incident energy; 0 without any.
+        The share of the incident energy: infinite where energy comes out of light that
+        is evanescent in the first medium and carries none, and 0 where none does.
 
     Examples
     --------
@@ -343,7 +362,9 @@ def normal_departure(
             incident += float(np.sum(content * given))
             error = np.abs(factor**2 * taken - (1.0 - reflectance) * given)
             departure += float(np.sum(content * error))
-    return departure / incident if incident > 0 else 0.0
+    if incident > 0:
+        return departure / incident
+    return math.inf if departure > 0 else 0.0
 
 
 def cross_interface(
@@ -382,7 +403,8 @@ def cross_interface(
     ------
     CouplingError
         If the plane holds evanescent light above rounding, or if the reflectionless
-        model would transmit more than 1e-4 of the energy at a cosine below 0.1.
+        model would send more than 1e-4 of the transmitted energy out at a cosine below
+        0.1, and that is more than 1e-12 of the incident energy.
 
     Examples
     --------
@@ -403,21 +425,30 @@ def cross_interface(
     assert isinstance(space, FreeGrid)  # the element refuses a radial plane
     band = _band(grid)
     result = np.zeros((space.n_columns, 2, grid.n_omega), dtype=np.complex128)
-    sums = np.zeros(6)
     step = max(1, _TILE_SAMPLES // band.size)
-    for start in range(0, space.n_columns, step):
-        columns = slice(start, start + step)
-        transverse, parts = _cross_tile(
-            spectrum[columns], flux, space, indices, model, columns=columns
-        )
-        result[columns][..., band] = np.moveaxis(transverse, 2, 1)
-        sums += parts
-    content, evanescent, reflected, beyond, transmitted, grazing = sums.tolist()
-    evanescent = evanescent / content if content > 0 else 0.0
-    grazing = grazing / transmitted if transmitted > 0 else 0.0
+
+    def _cross_run(tiles: slice) -> list[Float[np.ndarray, "7"]]:
+        """Cross a run of tiles, in one thread."""
+        sums = []
+        for number in range(tiles.start, tiles.stop):
+            columns = slice(number * step, (number + 1) * step)
+            transverse, parts = _cross_tile(
+                spectrum[columns], flux, space, indices, model, columns=columns
+            )
+            result[columns][..., band] = np.moveaxis(transverse, 2, 1)
+            sums.append(parts)
+        return sums
+
+    n_bytes = space.n_columns * band.size * _SAMPLE_BYTES
+    runs = parallel_rows(math.ceil(space.n_columns / step), n_bytes, _cross_run)
+    # Tile by tile in order, so that the threads do not regroup the sums.
+    sums = np.add.reduce([parts for run in runs for parts in run])
+    content, unborne, incident, reflected, beyond, transmitted, steep = sums.tolist()
+    evanescent = unborne / content if content > 0 else 0.0
+    grazing = steep / transmitted if transmitted > 0 else 0.0
     # The rounding budget of FreeSpace, for the same transforms.
     _refuse_evanescent(evanescent, 8 * space.n_columns * grid.n_omega * _EPS)
-    if model == "reflectionless":
+    if model == "reflectionless" and steep > _TRACE * incident:
         _refuse_grazing(grazing)
     if spectrum.shape[1] == 1:
         kept, made = (float(np.sum(np.abs(result[:, i]) ** 2)) for i in (0, 1))
@@ -434,11 +465,12 @@ def _cross_tile(
     model: FaceModel,
     *,
     columns: slice,
-) -> tuple[Complex[np.ndarray, "n_columns n_band 2"], Float[np.ndarray, "6"]]:
+) -> tuple[Complex[np.ndarray, "n_columns n_band 2"], Float[np.ndarray, "7"]]:
     """Cross a tile of columns: the transmitted ``(E_x, E_y)``, and the tile's sums.
 
     The sums are the content in the reference measure and its evanescent part, then the
-    energies reflected, totally reflected, transmitted, and transmitted near grazing.
+    energies incident, reflected, totally reflected, transmitted, and transmitted near
+    grazing.
     """
     grid, band = flux.grid, _band(flux.grid)
     omega = grid.omega[band]
@@ -479,8 +511,8 @@ def _cross_tile(
     content = weight * first * _power(field)
     passed = weight * _power(crossed)
     grazing = np.sum(passed[eta < _GRAZING_COSINE * second])
-    sums = [np.sum(content), np.sum(content[~arriving]), reflected, beyond]
-    return transverse, np.array([*sums, np.sum(passed), grazing])
+    sums = [np.sum(content), np.sum(content[~arriving]), np.sum(given)]
+    return transverse, np.array([*sums, reflected, beyond, np.sum(passed), grazing])
 
 
 def _power(
@@ -522,9 +554,9 @@ def _refuse_grazing(share: float) -> None:
     if share <= _LARGEST_GRAZING:
         return
     msg = (
-        f"the reflectionless interface would transmit {share:.3e} of the light within "
-        f"5.7 degrees of grazing (cos(theta) < {_GRAZING_COSINE:g} in the second "
-        f"medium), above {_LARGEST_GRAZING:g}: a real interface reflects most of that "
-        'light, and this model none of it. Use model="fresnel", which reflects it'
+        f"the reflectionless interface sends {share:.3e} of the transmitted light "
+        f"within 5.7 degrees of grazing (cos(theta) < {_GRAZING_COSINE:g} in the "
+        f"second medium), above {_LARGEST_GRAZING:g}: a real interface reflects most "
+        'of that light, and this model none of it. Use model="fresnel", which reflects it'
     )
     raise CouplingError(msg)

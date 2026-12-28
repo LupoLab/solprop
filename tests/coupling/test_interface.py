@@ -8,6 +8,8 @@ import dataclasses
 import math
 import warnings
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -397,20 +399,58 @@ def test_a_metal_absorbs_and_does_not_reflect_totally(grid: EnvelopeGrid, model)
         metal.apply(_waves(grid, LineGrid(1e-3, 8), {0: (1.0,)}))
 
 
-@pytest.mark.parametrize("model", ["normal", *OBLIQUE])
-def test_absorption_counts_more_near_the_critical_angle(grid: EnvelopeGrid, model):
-    # |Im n| / Re n = 5e-5 is admitted along the axis, at half the limit; 80 degrees in
-    # the second medium multiplies it by 33.
-    tinted = SpatialMedium(1.0 + 5e-5j)
-    interface = PlanarInterface(GLASS, tinted, model)
-    space = _tilted(math.sin(math.radians(80.0)))
-    interface.apply(_waves(grid, space, {0: (1.0,)}, GLASS))
-    with pytest.raises(CouplingError, match="critical angle"):
-        _quietly(interface, _waves(grid, space, {5: (1.0,)}, GLASS))
-    # A totally reflected wave does not count.
-    beyond = _tilted(1.2)
-    result = _quietly(interface, _waves(grid, beyond, {0: (1.0,), 5: (1.0,)}, GLASS))
-    assert np.any(result.state.spectrum[0])
+@pytest.mark.parametrize("noise", [0.0, 1e-16])
+@pytest.mark.parametrize(
+    ("n_1", "second", "angle", "model", "refused"),
+    [
+        (1.0, 0.2 + 5j, 45.0, "normal", True),
+        (1.0, 0.2 + 5j, 45.0, "fresnel", True),
+        (1.5, 1.0 + 1e-7j, 60.0, "fresnel", False),
+        (1.5, 1.0 + 1e-5j, 60.0, "fresnel", False),
+        (1.5, 1.0 + 0.3j, 60.0, "fresnel", True),
+    ],
+)
+def test_absorption_beyond_the_critical_angle_is_judged_alike(
+    grid: EnvelopeGrid, n_1, second, angle, model, refused, noise
+):
+    # Nothing crosses here but the beam's vanishing tail, or the noise that a transform
+    # leaves: neither may decide.
+    line, first = LineGrid(60e-6, 512), SpatialMedium(n_1)
+    clean = _beam(grid, line, first, 0.02, math.radians(angle))
+    band = grid.active_mask & (grid.omega > 0)
+    floor = (np.abs(line.k_x) < 0.9 * n_1 * K_0)[:, None, None] * band
+    peak = np.max(np.abs(clean.spectrum))
+    state = clean.with_spectrum(clean.spectrum + noise * peak * floor)
+    interface = PlanarInterface(first, SpatialMedium(second), model)
+    if refused:
+        with pytest.raises(CouplingError, match="second medium absorbs"):
+            interface.apply(state)
+    else:
+        report = interface.apply(state).report
+        assert report.specified_loss == pytest.approx(report.energy_in, rel=1e-12)
+
+
+def test_a_beam_reflected_inside_glass_against_air_is_admitted(broad: EnvelopeGrid):
+    # Both media from their models, whose loss is nothing where the light is.
+    silica = SpatialMedium(fused_silica())
+    state = _beam(broad, LineGrid(60e-6, 512), silica, 0.02, math.radians(60.0))
+    air = SpatialMedium("Air", pressure=1.0)
+    for model in OBLIQUE:
+        report = PlanarInterface(silica, air, model).apply(state).report
+        assert report.specified_loss == pytest.approx(report.energy_in, rel=1e-12)
+
+
+def test_evanescent_light_alone_makes_the_default_warn(grid: EnvelopeGrid):
+    state = _waves(grid, _tilted(1.2), {5: (1.0,)})
+    with pytest.warns(ObliqueInterfaceWarning, match="evanescent") as caught:
+        report = PlanarInterface(VACUUM, GLASS).apply(state).report
+    assert report.energy_in == 0 and report.energy_out > 0
+    assert report.diagnostics["oblique_departure"] == math.inf
+    # The oblique models would refuse it, so the warning does not name one.
+    assert "model=" not in str(caught[0].message)
+    # Evanescent in both media, it gives nothing out.
+    beyond = _waves(grid, _tilted(1.8), {5: (1.0,)})
+    assert PlanarInterface(VACUUM, GLASS).apply(beyond).report.energy_out == 0
 
 
 @dataclasses.dataclass(frozen=True)
@@ -494,8 +534,14 @@ def test_light_near_grazing_is_refused_without_reflection(grid: EnvelopeGrid):
     admitted = interface.apply(beam(0.99e-4)).report
     # The share as set, through a square root and a few sums.
     assert admitted.diagnostics["grazing_share"] == pytest.approx(0.99e-4, rel=1e-12)
-    with pytest.raises(CouplingError, match='"fresnel"'):
+    with pytest.raises(CouplingError, match=r'of the transmitted light.*"fresnel"'):
         interface.apply(beam(1.01e-4))
+    # A totally reflected beam transmits a trace, all of it near grazing.
+    line = LineGrid(60e-6, 512)
+    beam_60 = _beam(grid, line, GLASS, 0.02, math.radians(60.0))
+    report = interface.apply(beam_60).report
+    assert report.energy_out < 1e-12 * report.energy_in
+    assert report.diagnostics["grazing_share"] > 0.9
     # Fresnel's model reflects that light, and only reports what is left of it.
     report = PlanarInterface(GLASS, VACUUM, "fresnel").apply(beam(1.01e-4)).report
     assert 0 < report.diagnostics["grazing_share"] < 1.01e-4
@@ -523,3 +569,31 @@ def test_an_unknown_model_is_refused():
     interface = object.__new__(PlanarInterface)
     with pytest.raises(CouplingError, match=r"model must be one of .*'brewster'"):
         unchecked(PlanarInterface.__init__)(interface, VACUUM, GLASS, model="brewster")
+
+
+def test_threads_change_nothing(monkeypatch, grid: EnvelopeGrid):
+    space = FreeGrid(6e-6, 12, 6e-6, 10)
+    state = _beam(grid, space, GLASS, 0.1)
+    interface = PlanarInterface(GLASS, VACUUM, "fresnel")
+    monkeypatch.setattr("solprop.coupling.interface._TILE_SAMPLES", 200)
+    alone = interface.apply(state)
+    pools = []
+
+    class Pool(ThreadPoolExecutor):
+        """A pool that notes its size."""
+
+        def __init__(self, workers):
+            pools.append(workers)
+            super().__init__(workers)
+
+    monkeypatch.setattr("solprop._process.PARALLEL_BYTES", 1)
+    monkeypatch.setattr("solprop._process.BLOCK_BYTES", 2**17)
+    monkeypatch.setattr("solprop._process.ThreadPoolExecutor", Pool)
+    monkeypatch.setattr(
+        "solprop._process.thread_budget", lambda: SimpleNamespace(threads=3)
+    )
+    threaded = interface.apply(state)
+    assert 3 in pools
+    # The same tiles, summed in the same order: a structural contract.
+    assert np.array_equal(threaded.state.spectrum, alone.state.spectrum)
+    assert threaded.report.specified_loss == alone.report.specified_loss

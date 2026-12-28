@@ -784,11 +784,14 @@ what its amplitude does (SEP 62 §4.3 and §4.4).
 
 Steep light makes the default wrong, and not only by a little: from glass ($n=1.5$) into
 air, p-polarised light at 20° in the glass comes out with 1.05 times the energy it had, and
-at 30° with 1.26 times. The error is added in magnitude over the s and p parts of every
-plane wave, since in a round beam the two cancel in the energy but not in the field. The
-report gives it as `oblique_departure`, a share of the input, and above 1 % an
+at 30° with 1.26 times. The report estimates the error as `oblique_departure`, a share of the
+input: how far the energy of each plane wave's s and p part departs from $1-R$, added in
+magnitude, since in a round beam the two cancel in the energy but not in the field. Where
+the warning begins, the estimate is within about 25 % of the true error between glass and
+air, and within about a factor of 2 at a high contrast of index. Above 1 % an
 {py:class}`~solprop.exceptions.ObliqueInterfaceWarning` names `model="fresnel"`. For a p beam
-that begins near 7° in the glass.
+from glass into air that begins near 7° in the glass. The default also warns where all the
+light is evanescent in the first medium and energy comes out of none.
 
 The two oblique models need a Cartesian or line plane: a radial one cannot hold the
 difference between s and p, and keeps the default. On a Cartesian plane a one-component beam
@@ -798,7 +801,7 @@ that continues the plane must then have two components too. Their reports give
 - `totally_reflected`, the energy in waves beyond the critical angle, part of the loss;
 - `grazing_share`, the share of the transmitted energy within 5.7° of grazing
   ($\cos\theta_2<0.1$). The reflectionless model is refused above $10^{-4}$, since a real
-  surface reflects most of that light;
+  surface reflects most of that light, unless it is below $10^{-12}$ of the input;
 - `evanescent_share`, the share of the input, by $|\mathbf E_\perp|^2$, in waves that are
   evanescent in the first medium. They carry no energy but could tunnel into a denser second
   medium, which no model here describes: above the rounding of the transforms they are
@@ -807,8 +810,9 @@ that continues the plane must then have two components too. Their reports give
 
 The coefficients use the real index. A medium may absorb where there is no light, as a real
 glass does at the ends of its range; it is refused where
-$|\operatorname{Im}n|/(\operatorname{Re}n\cos^2\theta)$, averaged over the energy of the light
-that is not totally reflected, exceeds $10^{-4}$. The output plane is in the second medium, so
+$|\operatorname{Im}n|/(\operatorname{Re}n\,|\cos^2\theta|)$, at most 1 for a wave and averaged
+over the incident energy, exceeds $10^{-4}$. Totally reflected light counts, so a metal is
+refused at any angle. The output plane is in the second medium, so
 applying the same factor twice -- in an element and again in a launch -- is refused.
 
 ```python
