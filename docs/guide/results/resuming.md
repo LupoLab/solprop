@@ -131,7 +131,9 @@ onto the other branch is refused. A build that rounds the last bit differently i
 refused only if a share falls within rounding error of the sixth decimal.
 
 The launch as stated and the entrance face are in the configuration too, so another
-angle, polarisation, face model or outside medium is refused. A
+angle, polarisation, face model or outside medium is refused. The medium is keyed as it was
+stated: `SpatialMedium()`, `SpatialMedium(material=1)` and `SpatialMedium(material=1+0j)`
+are the same vacuum with three different keys. A
 [sampled field](../free-space/crystals.md#launching-a-sampled-field) is keyed by its shape
 and by a digest of its values rounded to 40 of their 53 significant bits. A change of one
 unit in the last place still alters the rounding of about one value in 8192, so a large

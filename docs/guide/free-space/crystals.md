@@ -263,9 +263,9 @@ requested limits.
 A `CrystalSpec` copied with `dataclasses.replace` and given to `Simulation` launches as
 a fresh `Simulation.from_crystal` of its fields does: when the copy changed anything the
 launch is realised from (the launch, the transverse grid, the medium, the orientation,
-the frame, the thresholds, the entrance face or the launch budget), or the run is built on another time
-grid, the launch is realised again, and with a medium whose ordinary wave is the other
-branch, goes onto it. The frame is one of those fields: a copy keeps a defaulted frame
+the frame, the thresholds, the entrance face or the launch budget), or the run is built
+on another time grid, the launch is realised again, and with a medium whose ordinary wave
+is the other branch, goes onto it. The frame is one of those fields: a copy keeps a defaulted frame
 (the original launch's branch at the original carrier), so replace `frame` too when
 changing the launch's label or the grid's carrier.
 
@@ -353,6 +353,11 @@ field normal to the plane of incidence. Here that plane holds the optic axis, so
 beam becomes the ordinary wave. With the axis out of that plane s and p each feed both
 branches, and the launched energies say in what shares.
 
+For a beam from the other side, `angle=(0.1, 0.0)`, turn the crystal with it: the same
+cut and half a turn about $z$, `from_wave_normal(match.theta - inside, math.pi / 2,
+math.pi)` with `inside` still that of −0.1 rad. The run is then the mirror image, with the
+same energies.
+
 **Which face model.**
 
 - `"reflectionless"` refracts each plane wave and keeps its energy: nothing is reflected.
@@ -374,7 +379,8 @@ face yet; the run's output is the field inside the crystal at the last plane.
   `azimuth` of the plane of incidence. A line grid takes a tilt in $x$ alone, and a plane
   wave takes normal incidence alone.
 - `polarisation` is `"s"`, `"p"`, or two complex components $(x', y')$ in the beam's own
-  transverse axes, which are $x$ and $y$ turned with the beam. At normal incidence s is
+  transverse axes, which are $x$ and $y$ turned with the beam, in the optics convention
+  ($e^{-i\omega t}$). Only their ratio matters: the energy is the beam's. At normal incidence s is
   along $y$ and p along $x$, unless `azimuth` says otherwise.
 - The beam's waist is its own, measured across its axis, not across the face. `propz` is
   the distance from the waist to the face along the axis (negative for a waist beyond the
@@ -391,15 +397,18 @@ face yet; the run's output is the field inside the crystal at the last plane.
 **Sizing the grid.** A beam at an angle needs more of the grid than one along $z$:
 
 - *The spacing.* The beam's transverse wavenumber, $2\pi n_a\sin\theta_a/\lambda$, must lie
-  inside the product box, the fraction $f$ (`product_margin`) of the grid's largest. So
+  inside the product box, the fraction $f$ (`product_margin`) of the grid's largest, and so
+  must the beam's divergence and the blue side of its spectrum. For a Gaussian of waist $w$
+  at the default launch budget,
 
-  $$\Delta x<\frac{f\lambda}{2n_a\sin\theta_a},$$
+  $$\Delta x<\frac{f\lambda_s}{2\,(n_a\sin\theta_a+\lambda_s/w)},$$
 
-  at the shortest wavelength of the pulse, less some room for the beam's divergence. At
-  0.1 rad, 800 nm and $f=0.5$ that is 2.0 µm: the example's beam is admitted at 1.48 µm and
-  refused at 2.0 µm. At a spacing coarser than $1/f$ times this the columns do not reach
-  the beam's direction at all, and the refusal says so. In a pulse of several colours each
-  is judged: one that the grid cannot hold is not made up from the others.
+  with $\lambda_s$ the short wavelength at which the spectrum has fallen to about 1e-10 of
+  its peak: a Gaussian beam has about 1e-10 of its energy beyond the transverse wavenumber
+  $2\pi/w$. For the example $\lambda_s$ is 749 nm and the bound 1.58 µm; the beam is
+  admitted at 1.65 µm and refused at 1.68 µm. For the same beam at 0.4 rad the bound is
+  0.459 µm. A super-Gaussian has wider wings and needs a finer grid. In a pulse of several
+  colours each is judged: one that the grid cannot hold is not made up from the others.
 - *The cutoff fraction.* A fine grid also admits steep waves, and the run is refused if an
   optic axis lies among them, within `angular_margin`. The
   [admitted cone](#the-admitted-cone-and-the-gauges-tilt-limit) has the half-angle
@@ -409,24 +418,41 @@ face yet; the run's output is the field inside the crystal at the last plane.
   The first term is the grid's and grows as $\Delta x$ falls; the second closes with
   `cutoff_fraction`, $f_c$, whatever the grid. In the example the axis lies 0.570 rad from
   $z$. The grid term alone gives 0.553 rad, which the margin of 0.05 rad takes past it;
-  $f_c=1.55$ brings the cone to 0.449 rad. The cutoff must still let the beam through:
-  $f_c$ below $n\cos\theta$ inside, for both branches and at every wavelength of the beam,
-  whichever branch the light is on. The example's fast branch has 1.628 at 800 nm, so the
-  beam is refused at $f_c=1.64$. A larger $f_c$ also removes light generated at steeper
-  angles.
+  $f_c=1.55$ brings the cone to 0.449 rad. The cutoff must also let the beam through, so
+  where the grid term does not clear the axis by itself it lies between two bounds:
+
+  $$n_{hi}\cos(\theta_\text{axis}-\theta_\text{margin})<f_c<n\cos\theta,$$
+
+  with $\theta_\text{axis}$ the axis's angle from $z$, $\theta_\text{margin}$ the
+  `angular_margin`, and $n\cos\theta$ that of the refracted beam, the smaller of the two
+  branches' at every wavelength of the beam, whichever branch the light is on. The
+  construction report gives the lower bound (`cone.cutoff_to_clear`), 1.493 for the
+  example. The upper one is 1.628, that of the fast branch at 800 nm, and a little less at
+  the red end: 1.61 is admitted and 1.63 refused. For the same beam at 0.4 rad, with the
+  crystal cut to match, 1.32 to 1.58 is admitted, 1.30 and 1.59 refused. Take $f_c$ near the lower bound, since a
+  larger one also removes light generated at steeper angles.
 - *The windows.* The pulse front of a tilted beam reaches one side of its footprint later
   than the other, and a beam far from its waist arrives later at its edge than on its axis.
   The grids are periodic, so what does not fit would come back at the other end of the
   window. Such a beam is refused: when the delay across the footprint, tilt and divergence
   together, exceeds half the time window; when the fluence at the edge of the space window
-  exceeds 1e-6 of the peak; or when the beam's centre lies outside it. Widen the window the
-  message names. With a waist of 60 µm and a window of 199 fs the example's delay is
-  106 fs, and is refused.
+  exceeds 1e-6 of the peak; or when the beam's centre lies outside it. For a Gaussian at
+  its waist the delay is about $5.3\,n_aw\tan\theta_a/c$, and the time window must be at
+  least twice that, besides holding the pulse itself. With a waist of 60 µm the example's
+  delay is 106 fs, refused in a window of 199 fs. At 0.4 rad and 40 µm it is 297 fs, refused
+  in a window of 448 fs and admitted in one of 597 fs. These are the realised windows,
+  `simulation.grid.t[-1] - simulation.grid.t[0]`: `from_limits` may make the window longer
+  than the one asked for (398 fs for the example's 300 fs).
 - *Close to grazing.* Light of a tightly focused, steep beam that travels along the face
   or away from it counts against the launch budget. Where the beam's cone reaches grazing,
   a column of the grid may fall so close to it that the sum over columns misreads the
-  beam's energy; the launch is then refused, and a slightly different window or spacing, a
-  smaller angle or a wider waist avoids it.
+  beam's energy, and the launch is then refused. The columns lie at multiples of $2\pi$ over
+  the width of the window, so only another width moves one off grazing, and a fraction of a
+  wavelength is enough; on a Cartesian grid change the width along the tilt. More points in
+  the same window change nothing. A waist of a few wavelengths at a steep angle may be
+  refused at any width: it needs a smaller angle, a wider waist or a larger launch budget.
+  With a budget above 1e-6, colours may trade energy up to the budget, and `removed_share`
+  does not show it.
 
 **Reading the account.** `crystal_report().launch_members` holds one
 {py:class}`~solprop.translate.crystal_launch.MemberAccount` per member, in the launch's
@@ -441,6 +467,9 @@ unit:
 | `component_reading` | the same field in front of the face as the free-space routes' [energy measure](flux.md) reads it. They weigh $E_x$ and $E_y$ alone, so p light reads low by $\cos^2\theta_a$: 1 % at 0.1 rad |
 | `directions` | the unit wave normal of the beam's axis inside, per carrier and branch; NaN at a carrier the run does not hold |
 | `removed_share` | the share of the beam cut before it was scaled to `given` |
+
+A member launched inside the crystal has the same account: its `given` is the energy inside,
+`reflected` is 0, and `component_reading` and `directions` are `None`.
 
 The resolution in frequency tells which branch each colour of a broadband or two-colour
 pulse enters. A crystal turned to the wrong azimuth shows here, as a pump on the wrong
@@ -459,7 +488,7 @@ plane: another run's output, or a field computed elsewhere. It crosses no face, 
 
 Either has the shape `(n_columns, 2, n_omega)`, on the run's own transverse columns and
 frequency bins, and `convention` says whether it is in the optics convention, as files are,
-or in the kernel's (`"internal"`). To launch another energy, scale the array by the square
+or in the kernel's (`"internal"`, which `branch_amplitudes` calls `"kernel"`). To launch another energy, scale the array by the square
 root of the energy ratio. This sends half of the first example's output into a second
 crystal like the first:
 
@@ -486,6 +515,48 @@ print(f"{account.given:.4f} J/m^2 launched, share removed {account.removed_share
 assert abs(account.given / output["stats/energy"][-1].sum() - 0.5) < 1e-9
 ```
 
+A field computed elsewhere is transformed first. The values are unnormalised forward
+transforms, over time and, on a line or Cartesian grid, across the beam, with the columns
+in the order of the transverse grid's `k_x` and `k_y` (NumPy's, unshifted). In the optics
+convention the spectrum is conjugated and its time origin is the centre of the window,
+$t=0$; {py:func}`~solprop.fourier.spectrum_to_optics` does both
+([the formula](../results/output.md#what-goes-in-and-in-which-convention)). This launches a real field in V/m, a pulse that
+arrives 100 fs late, as the first crystal's ordinary wave, which is polarised along $y$:
+
+```python
+from solprop.fourier import spectrum_to_optics
+
+t = simulation.grid.t
+delayed = t - 100e-15
+e_y = 1e9 * np.exp(-2 * math.log(2) * (delayed / 50e-15) ** 2) * np.cos(omega * delayed)
+fields = np.zeros((1, 2, simulation.grid.n_omega), dtype=complex)  # one column; x, y
+fields[0, 1] = spectrum_to_optics(np.fft.rfft(e_y), kind="field")
+from_field = Simulation.from_crystal(
+    simulation.grid,
+    PlaneWaveGrid(),
+    medium,
+    CrystalOrientation.from_wave_normal(match.theta, math.pi / 2),
+    CrystalLaunch.sampled(fields=fields, convention="optics"),
+    frame=CrystalFrame.branch("ordinary", wavelength=wavelength),
+    thresholds=thresholds,
+    settings=simulation.settings,
+    mask_warning=None,
+)
+(account,) = from_field.crystal_report().launch_members
+
+# By hand: n eps0 c / 2 times the integral of the squared envelope.
+duration = 50e-15 * math.sqrt(math.pi / (4 * math.log(2)))
+expected = 0.5 * index * 8.8541878e-12 * 299792458 * 1e9**2 * duration
+print(f"{account.given:.3f} J/m^2 launched, {expected:.3f} by hand")
+assert abs(account.given / expected - 1) < 1e-5
+```
+
+`np.conj(np.fft.rfft(np.fft.ifftshift(e_y)))` is the same spectrum. On a line grid, with
+the samples of $E(x,t)$ in rows of `LineGrid.x`, take
+`np.fft.fft(np.fft.rfft(field, axis=-1), axis=0)` before the conversion; the transform
+across the beam is not conjugated. Given as `"internal"`, the values are the plain
+transforms, without `spectrum_to_optics`.
+
 - The values are raw transform coefficients, whose scale depends on the grid. The run's grid
   must have the spacings and windows of the grid the array was made on. Only the shape can
   be checked: an array from another grid of the same shape is launched with a wrong energy,
@@ -495,8 +566,12 @@ assert abs(account.given / output["stats/energy"][-1].sum() - 0.5) < 1e-9
   away from the samples, and the launch is refused with the grid to sample on.
 - What lies off the sample mask or outside the product box is zeroed and not made up for,
   so its share is judged over every bin of the array, those outside the active band
-  included. A field that has filled columns beyond the product box while it propagated is
-  refused at the default budget: launch it on a finer grid, or state a `launch_budget`.
+  included. A field that filled columns beyond the product box while it propagated is
+  refused at the default budget. The harmonic of a tilted beam does: its transverse
+  wavenumber is twice the pump's. The output of the tilted run above has 1.2 % of its norm
+  there, all of its harmonic. Run the first crystal again on a finer grid and launch that
+  output: with half the spacing (`LineGrid(200e-6, 540)`) it is launched whole. Or state a
+  `launch_budget` above the share, which drops that light.
 - `given` in its account is the energy of the array; for `fields=`, of the part the sample
   mask admits.
 
