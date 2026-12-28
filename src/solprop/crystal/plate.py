@@ -47,6 +47,7 @@ although a wave propagates inside (``masked``; SEP 8 section 4.5).
 
 import dataclasses
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Final, Literal, NamedTuple, get_args
 
@@ -96,6 +97,9 @@ _SEPARATION_MARGIN: Final = 1e-3
 
 _CUTOFF_FRACTION: Final = 0.05
 """The mask's least forward root, in ``omega / c``."""
+
+_CUTOFF_ROUNDING: Final = 8 * float(np.finfo(float).eps)
+"""``K_z^2`` over ``(n omega / c)^2`` that is zero within rounding, without a mask."""
 
 _STEP: Final = 1e-5
 """Relative step in frequency, and in ``kappa / k``, of the one-sided differences."""
@@ -506,16 +510,53 @@ class PlateSolver:
             If a medium has no positive real index at a bin, the plate has gain, or a
             crystal's index models do not hold there.
         """
-        arrays = (np.asarray(which), np.asarray(kappa_x), np.asarray(kappa_y))
-        shape = np.broadcast_shapes(*(array.shape for array in arrays))
-        flat = (np.broadcast_to(array, shape).reshape(-1) for array in arrays)
-        transfer = self._solve_flat(self._bins(omega, moves), omega, *flat)
-        shaped = {
-            name: value.reshape(shape + value.shape[1:])
-            for name, value in vars(transfer).items()
-            if value is not None
-        }
-        return dataclasses.replace(transfer, **shaped)
+        return self.at(omega, moves=moves)(which, kappa_x, kappa_y)
+
+    def at(
+        self, omega: Float[np.ndarray, " n_bin"], *, moves: bool = False
+    ) -> Callable[[np.ndarray, np.ndarray, np.ndarray], PlateTransfer]:
+        """Evaluate the media at some frequencies, for solves in several calls.
+
+        A solve in blocks evaluates the index models once this way, and may run its
+        blocks in threads: a crystal's evaluation sets warning filters, which belong to
+        the whole process.
+
+        Parameters
+        ----------
+        omega : numpy.ndarray
+            The angular frequencies of the bins, as for :meth:`solve`.
+        moves : bool, optional
+            As for :meth:`solve`. Default False.
+
+        Returns
+        -------
+        callable
+            :meth:`solve` on these bins, as a function of `which`, `kappa_x` and
+            `kappa_y`.
+
+        Raises
+        ------
+        CrystalError
+            As :meth:`solve`.
+        """
+        bins = self._bins(omega, moves)
+
+        def _solve(
+            which: np.ndarray, kappa_x: np.ndarray, kappa_y: np.ndarray
+        ) -> PlateTransfer:
+            """Solve some waves on these bins."""
+            arrays = (np.asarray(which), np.asarray(kappa_x), np.asarray(kappa_y))
+            shape = np.broadcast_shapes(*(array.shape for array in arrays))
+            flat = (np.broadcast_to(array, shape).reshape(-1) for array in arrays)
+            transfer = self._solve_flat(bins, omega, *flat)
+            shaped = {
+                name: value.reshape(shape + value.shape[1:])
+                for name, value in vars(transfer).items()
+                if value is not None
+            }
+            return dataclasses.replace(transfer, **shaped)
+
+        return _solve
 
     def centre(
         self, omega0: float, kappa: tuple[float, float] = (0.0, 0.0)
@@ -736,6 +777,11 @@ class PlateSolver:
             index = bins.inside[which]
             vectors, _, passes = outside_vectors(np.real(index), omega, q_x, q_y)
             square = (index * omega / C) ** 2 - q_x**2 - q_y**2
+            # K_z = 0 within rounding is no wave: its delay would be infinite. Where the
+            # medium absorbs, K_z has an imaginary part.
+            floor = _CUTOFF_ROUNDING * (np.real(index) * omega / C) ** 2
+            passes = passes & ((np.real(square) > floor) | (np.imag(index) > 0.0))
+            vectors = np.where(passes[:, None, None], vectors, 0.0)
             # The principal root: Im K_z >= 0 for Im n >= 0.
             root = np.sqrt(np.where(passes, square, 1.0))
             both = np.stack([root, root], axis=-1)

@@ -72,6 +72,7 @@ from solprop.coupling.position import (
     edge_nodes,
     translation_factor,
 )
+from solprop.crystal.face import inhomogeneity
 from solprop.exceptions import (
     CouplingError,
     ObliqueInterfaceWarning,
@@ -2323,7 +2324,7 @@ class PlanarInterface:
     first : solprop.spatial.SpatialMedium
         The incident medium; must be the plane's medium.
     second : solprop.spatial.SpatialMedium
-        The transmitted medium.
+        The transmitted medium, homogeneous.
     model : {'normal', 'fresnel', 'reflectionless'}
         The coefficients. Default ``'normal'``, the only one for a radial plane.
 
@@ -2367,10 +2368,10 @@ class PlanarInterface:
         Raises
         ------
         CouplingError
-            If the plane is not in `first`, a medium absorbs the light or has no
-            positive real index where it is, or, under an oblique model, the plane is
-            radial or holds evanescent light, or the reflectionless model would send
-            light out close to grazing.
+            If the plane is not in `first`, `second` is not homogeneous, a medium
+            absorbs the light or has no positive real index where it is, or, under an
+            oblique model, the plane is radial or holds evanescent light, or the
+            reflectionless model would send light out close to grazing.
 
         Warns
         -----
@@ -2385,6 +2386,9 @@ class PlanarInterface:
                 "the plane is not in the interface's first medium; a Fresnel factor "
                 "is applied once, at the declared interface"
             )
+            raise CouplingError(msg)
+        if varies := inhomogeneity(self.second):
+            msg = f"the interface's second medium must be homogeneous, but {varies}"
             raise CouplingError(msg)
         if self.model != "normal" and isinstance(state.space, RadialGrid):
             msg = (
