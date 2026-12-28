@@ -55,6 +55,7 @@ from solprop.coupling.flux import (
     per_component_flux,
     polarised_density,
     polarised_weights,
+    transverse_squares,
 )
 from solprop.coupling.interface import (
     InterfaceModel,
@@ -519,14 +520,6 @@ def _same_medium(first: SpatialMedium, second: SpatialMedium, grid: TimeGrid) ->
     return first is second or bool(
         np.array_equal(_index(first, grid), _index(second, grid))
     )
-
-
-def _transverse_squares(space: RadialGrid | FreeGrid) -> Float[np.ndarray, " n_modes"]:
-    """Return the squared transverse wave number of each stored column.
-
-    - Returns: ``k_r**2`` or ``kperp_sq`` in m^-2, shape ``(n_modes,)``.
-    """
-    return space.k_r**2 if isinstance(space, RadialGrid) else space.kperp_sq
 
 
 def _to_field(
@@ -1719,15 +1712,17 @@ def _apply_jones(
 ) -> Complex[np.ndarray, "n_modes n_components n_omega"]:
     """Apply an optics-convention Jones matrix per band bin to the stored spectrum.
 
-    On a Cartesian or line plane the matrix acts on equal-flux amplitudes,
-    ``S(q_out)^-1 J S(q_in)`` (:func:`solprop.coupling.flux.equal_flux_frame`), so a
-    passive matrix never raises the flux of any column (SEP 62 section 4.2). On a radial
-    plane, whose mean metric is the same for both components, in an evanescent column,
-    and where it is a multiple of the identity with no image, it acts on the field.
+    On a Cartesian or line plane of two components the matrix acts on equal-flux
+    amplitudes, ``S(q_out)^-1 J S(q_in)``
+    (:func:`solprop.coupling.flux.equal_flux_frame`), so a passive matrix never raises
+    the flux of any column (SEP 62 section 4.2). On a radial plane, whose mean metric is
+    the same for both components, in an evanescent column, and where it is a multiple of
+    the identity with no image, it acts on the field.
 
-    A scalar state is polarised along x. It stays scalar when the map creates no y
-    component, or one below the rounding of its energy, and becomes a two-component
-    state otherwise.
+    A scalar state is polarised along x. Where the matrix makes no y of x, to rounding,
+    the state stays scalar and takes the x coefficient alone, which is passive in every
+    column too: a wave along x and its image carry the same flux. Otherwise it gains
+    its second component, and the full map.
 
     - ``flips``: the axes, x and y, that a mirror images. Each column then lands on its
       image and takes that column's own ``S``. An even axis' Nyquist column is its own
@@ -1738,23 +1733,17 @@ def _apply_jones(
     stored[:] = np.eye(2)
     stored[_band(state.grid)] = fourier.to_internal(jones)
     spectrum, space = state.spectrum, state.space
-    scalar = state.n_pol == 1
+    if state.n_pol == 1:
+        if np.max(np.abs(stored[:, 1, 0])) <= 8 * _EPS:
+            return _imaged(space, stored[None, None, :, 0, 0] * spectrum, flips)
+        spectrum = np.concatenate([spectrum, np.zeros_like(spectrum)], axis=1)
     multiple = np.array_equal(stored, stored[:, :1, :1] * np.eye(2))
     # A reflected wave has another direction, so even the identity needs both S.
     if isinstance(space, RadialGrid) or (multiple and not any(flips)):
-        if scalar and not np.any(stored[:, 1, 0]):
-            return stored[None, None, :, 0, 0] * spectrum
-        return np.einsum("kab,jbk->jak", stored[:, :, : state.n_pol], spectrum)
-    if scalar:
-        spectrum = np.concatenate([spectrum, np.zeros_like(spectrum)], axis=1)
+        return np.einsum("kab,jbk->jak", stored, spectrum)
     amplitudes = _equal_flux(state, spectrum)
     mapped = _imaged(space, np.einsum("kab,jbk->jak", stored, amplitudes), flips)
-    result = _equal_flux(state, mapped, inverse=True)
-    if scalar:
-        kept, made = (float(np.sum(np.abs(result[:, i]) ** 2)) for i in (0, 1))
-        if made <= _EPS * kept:
-            return result[:, :1]
-    return result
+    return _equal_flux(state, mapped, inverse=True)
 
 
 def _equal_flux(
@@ -1778,14 +1767,17 @@ def _equal_flux(
 
 
 def _imaged(
-    space: FreeGrid,
+    space: RadialGrid | FreeGrid,
     spectrum: Complex[np.ndarray, "n_modes n_components n_omega"],
     flips: tuple[bool, bool],
 ) -> Complex[np.ndarray, "n_modes n_components n_omega"]:
     """Reverse a spectrum's x and y axes where asked, ``X[k]`` to ``X[-k]``.
 
     The mirror image of the samples about the node at zero, exact on the DFT's columns.
+    A radial plane, symmetric about the axis, is its own image.
     """
+    if isinstance(space, RadialGrid) or not any(flips):
+        return spectrum
     cube = spectrum.reshape(space.n_y, space.n_x, *spectrum.shape[1:])
     for axis, count, flip in ((1, space.n_x, flips[0]), (0, space.n_y, flips[1])):
         if flip:
@@ -1811,15 +1803,24 @@ def _check_passive_jones(
 class PolarisationTransform:
     r"""A spatially uniform Jones matrix in the plane's local ``(x, y)`` axes.
 
-    On a Cartesian or line plane the matrix acts on each plane wave's equal-flux
-    amplitudes (SEP 62 section 4.2): the wave's transverse field is turned to the
-    plane's axis, mapped, and turned back to the wave's direction, which the element
+    On a Cartesian or line plane of two components the matrix acts on each plane wave's
+    equal-flux amplitudes (SEP 62 section 4.2): the wave's transverse field is turned to
+    the plane's axis, mapped, and turned back to the wave's direction, which the element
     leaves alone. A passive matrix therefore never raises the energy of any wave, and a
     unitary one conserves it. The map differs from the same matrix on
     :math:`(E_x,E_y)` at second order in the wave's angle to the axis, and not at all
-    for a multiple of the identity. One component becomes two where the map mixes them,
-    which off the grid's axes a diagonal matrix does too, at the fourth order of the
-    angle in energy. On a radial plane the matrix acts on :math:`(E_x,E_y)`.
+    for a multiple of the identity. On a radial plane the matrix acts on
+    :math:`(E_x,E_y)`.
+
+    A plane of one component, polarised along x, stays so when the matrix makes no y
+    field of an x one, as a retarder or a polariser along the axes: the field is
+    multiplied by :math:`J_{xx}`, which is passive for every wave. This departs from
+    SEP 62 section 4.2, whose map adds a y field of the second order in the angle, since
+    a wave off the grid's axes holds s and p at once. The x field differs from that
+    map's by 6e-7 of itself at a 5 um waist and 1e-9 at 25 um, at 800 nm. For the full
+    map give the plane two components, the second zero, as ``jones=(1, 0)`` of a
+    :class:`solprop.pulses.SpatialPulse` does. Any other matrix gives the plane its
+    second component, and the full map.
 
     Attributes
     ----------
@@ -1961,12 +1962,17 @@ class Mirror:
     :math:`r_p=-r_s`; coefficients calibrated in another p/s convention must be
     converted first.
 
-    On a Cartesian or line plane the coefficients act on equal-flux amplitudes, as a
-    :class:`PolarisationTransform` does, with the incoming wave's metric on one side and
-    the reflected wave's on the other, so a lossless mirror keeps the energy of every
-    wave. The perfect conductor's map is the plain one in every column but the Nyquist
-    one of the p axis, whose reflected direction is not on the grid and which keeps its
-    energy instead.
+    On a Cartesian or line plane of two components the coefficients act on equal-flux
+    amplitudes, as a :class:`PolarisationTransform` does, with the incoming wave's
+    metric on one side and the reflected wave's on the other, so a lossless mirror keeps
+    the energy of every wave. The perfect conductor's map is the plain one in every
+    column but the Nyquist one of the p axis, whose reflected direction is not on the
+    grid and which keeps its energy instead.
+
+    A one-component Cartesian or line plane keeps its one component: its mirror image is
+    multiplied by the coefficient of its own axis, :math:`r_p` or :math:`r_s`. This
+    departs from SEP 62 section 4.2 as :class:`PolarisationTransform` says; for the full
+    map give the plane two components.
 
     Attributes
     ----------
@@ -2775,7 +2781,7 @@ class FreeSpace:
         slope = np.real(state.medium.dindex_domega(omega))
         axial = self.distance * (index + omega * slope) / C
         square = (index * omega / C) ** 2
-        transverse = _transverse_squares(space)
+        transverse = transverse_squares(space)
         weights = fourier.energy_weights(grid.n_omega, grid.dt, kind=grid.kind)[band]
 
         def parts(columns: slice) -> tuple[np.ndarray, np.ndarray]:
@@ -2855,7 +2861,7 @@ class FreeSpace:
             return state, 0.0
         index = np.real(_index(state.medium, state.grid))
         reach = (index * state.grid.omega / C * math.sin(self.band_limit)) ** 2
-        squares = _transverse_squares(state.space)
+        squares = transverse_squares(state.space)
         keep = (squares[:, None] <= reach[None, :]) & _band(state.grid)[None, :]
         # A nonpropagating column is never kept, whatever the angle: sin <= 1.
         kept = state.with_spectrum(keep[:, None, :] * state.spectrum)
@@ -2874,7 +2880,7 @@ class FreeSpace:
         band = _band(grid)
         square = np.zeros(grid.n_omega, dtype=np.complex128)
         square[band] = (grid.omega[band] * _index(state.medium, grid)[band] / C) ** 2
-        longitudinal = square[None, :] - _transverse_squares(state.space)[columns, None]
+        longitudinal = square[None, :] - transverse_squares(state.space)[columns, None]
         # +0j keeps the principal root's branch at +i|k_z| on the cutoff side.
         root = np.sqrt(longitudinal + 0j)
         return np.where(band[None, :], root, 0.0)
@@ -3119,7 +3125,7 @@ def _share_beyond(
     total = float(np.sum(content))
     if total == 0:
         return 0.0
-    beyond = _transverse_squares(state.space) > max(limit, 0.0) ** 2
+    beyond = transverse_squares(state.space) > max(limit, 0.0) ** 2
     if limit <= 0:
         beyond[:] = True
     return float(np.sum(content[beyond])) / total

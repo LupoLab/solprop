@@ -13,6 +13,7 @@ from tests.coupling.sequence_cases import apply_sequence
 from tests.coupling.test_flux import poynting
 
 from solprop.constants import C
+from solprop.coupling import PlaneMetric
 from solprop.coupling.elements import (
     Alignment,
     Aperture,
@@ -1039,28 +1040,158 @@ def test_uniform_maps_keep_the_poynting_flux_in_an_absorbing_medium(
     assert report.energy_out == pytest.approx(report.energy_in, rel=1e-13)
 
 
-def test_a_scalar_plane_gains_a_component_only_where_s_and_p_mix(beam: BeamFactory):
-    fold = Mirror(**CONDUCTOR, incident=(0, 0, 1), outgoing=(1, 0, 0), s_axis=(0, 1, 0))
-    retarder = PolarisationTransform(np.diag([1.0, 1j]))
-    space = FreeGrid(60e-6, 32, 60e-6, 32)
-    state = beam(space, 20e-6)
-    assert fold.apply(state).state.n_pol == 1
-    assert PolarisationTransform(0.5 * np.eye(2)).apply(state).state.n_pol == 1
-    # A line's q lies along x, so a wave along x is p and stays so.
-    line = beam(LineGrid(60e-6, 32), 20e-6)
-    for element in (fold, retarder):
-        assert element.apply(line).state.n_pol == 1
+RETARDER = PolarisationTransform(np.diag([1.0, 1j]))
+# A dichroic fold, whose r_p and r_s are not the perfect conductor's.
+FOLD = Mirror(0.9, -0.7j, (0, 0, 1), (1, 0, 0), (0, 1, 0))
+
+
+def _imaged_columns(space: FreeGrid) -> np.ndarray:
+    """Return the column each column of a Cartesian grid lands on by ``x -> -x``."""
+    rows = np.arange(space.n_columns).reshape(space.n_y, space.n_x)
+    return rows[:, (-np.arange(space.n_x)) % space.n_x].ravel()
+
+
+@pytest.mark.parametrize("space", OBLIQUE_SPACES)
+def test_a_one_component_plane_takes_the_x_coefficient_alone(space, grid: EnvelopeGrid):
+    state = _random_columns(space, grid, np.random.default_rng(12), reach=2.0)
+    scalar = state.with_spectrum(state.spectrum[:, :1])
+    order = _imaged_columns(space)
+    before = _column_energies(scalar)
+    # The stored spectrum is the conjugate of the optics-convention field.
+    for element, factor, columns in (
+        (RETARDER, 1.0, slice(None)),
+        (PolarisationTransform(np.diag([0.6j, 0.2])), -0.6j, slice(None)),
+        (FOLD, 0.9, order),
+    ):
+        result = element.apply(scalar)
+        assert result.state.n_pol == 1
+        # One product per value.
+        np.testing.assert_allclose(
+            result.state.spectrum[:, 0, _carrier(grid)],
+            factor * scalar.spectrum[columns, 0, _carrier(grid)],
+            rtol=1e-14,
+        )
+        # A wave along x and its image carry one flux: passive in every column.
+        np.testing.assert_allclose(
+            _column_energies(result.state),
+            abs(factor) ** 2 * before[columns],
+            rtol=1e-13,
+        )
+        assert result.report.removed == 0.0
+    # A map from x to y makes the second component.
+    assert SWAP.apply(scalar).state.n_pol == 2
+
+
+def test_a_direction_off_by_rounding_makes_no_second_component(beam: BeamFactory):
+    state = beam(FreeGrid(60e-6, 32, 60e-6, 32), 20e-6)
+    tilted = np.array([[1.0, 1e-17], [1e-17, -1.0]])
+    assert PolarisationTransform(tilted).apply(state).state.n_pol == 1
+    # 1e-14 is above the rounding of a rotation's products: a map the user gave.
+    given = np.array([[1.0, 1e-14], [-1e-14, 1.0]])
+    assert PolarisationTransform(given).apply(state).state.n_pol == 2
+
+
+def test_the_full_map_acts_on_a_stored_zero_component(beam: BeamFactory):
     # Off both axes a wave along x holds s and p, which the retarder turns apart.
-    mixed = retarder.apply(state)
-    assert mixed.state.n_pol == 2
-    share = np.sum(np.abs(mixed.state.spectrum[:, 1]) ** 2) / np.sum(
-        np.abs(state.spectrum) ** 2
-    )
-    # Of the fourth order in the angle, lambda / (pi w) = 0.013.
-    assert 0 < share < 0.013**4
-    report = mixed.report
+    space = FreeGrid(15e-6, 64, 15e-6, 64)
+    state = beam(space, 5e-6)
+    padded = np.concatenate([state.spectrum, np.zeros_like(state.spectrum)], axis=1)
+    full = RETARDER.apply(state.with_spectrum(padded))
+    alone = RETARDER.apply(state).state.spectrum[:, 0]
+    norm = np.linalg.norm(state.spectrum)
+    assert full.state.n_pol == 2
+    # Of the second order in the angle, lambda / (pi w) = 0.05, for the field made.
+    assert 1e-5 < np.linalg.norm(full.state.spectrum[:, 1]) / norm < 0.05**2
+    # The x field differs from the short map's at the fourth.
+    assert np.linalg.norm(full.state.spectrum[:, 0] - alone) / norm < 0.05**4
+    report = full.report
     # As for any unitary map.
     assert abs(report.specified_loss) <= 1e-13 * report.energy_in
+
+
+# Whole numbers of half wavelengths at 800 nm: a column lies on q = k_0, where rounding
+# leaves a cosine of about 1e-8. The second width of each pair puts none there.
+CUTOFF_CASES = [
+    pytest.param(LineGrid(100e-6, 512), LineGrid(100.3e-6, 512), 30e-6, id="line"),
+    pytest.param(
+        FreeGrid(20e-6, 128, 20e-6, 128),
+        FreeGrid(20.03e-6, 128, 20.03e-6, 128),
+        5e-6,
+        id="cartesian",
+    ),
+]
+
+
+def test_a_slit_does_not_see_a_column_at_cutoff(beam: BeamFactory):
+    ratios, kept = [], []
+    slit = Aperture(0.0, model_error=0.01, shape="slit", extent=20e-6)
+    for half in (100e-6, 100.3e-6):
+        report = slit.apply(beam(LineGrid(half, 512), 30e-6)).report
+        assert report.certificate is not None
+        ratios.append(report.certificate.ratio)
+        kept.append(report.energy_out / report.energy_in)
+    # The slit keeps 51 nodes on either line, whose spacings differ by 0.3 %; the steep
+    # end of the diffraction, near 1 / cos(theta), is sampled by a few columns.
+    assert kept[0] == pytest.approx(kept[1], rel=5e-3)
+    assert ratios == pytest.approx([2.9e-3, 2.9e-3], rel=0.1)
+
+
+def _cutoff_columns(space: FreeGrid, grid: EnvelopeGrid) -> np.ndarray:
+    size = np.sqrt(np.asarray(space.kperp_sq)) / _wave_number(grid)
+    return np.flatnonzero(np.abs(size - 1) < 1e-12)
+
+
+@pytest.mark.parametrize(("space", "other", "waist"), CUTOFF_CASES)
+def test_a_column_at_cutoff_does_not_blow_up_a_map(
+    beam: BeamFactory, grid: EnvelopeGrid, space, other, waist
+):
+    assert _cutoff_columns(space, grid).size and not _cutoff_columns(other, grid).size
+    departures = []
+    for each in (space, other):
+        state = beam(each, waist)
+        mapped = SWAP.apply(state)
+        made = mapped.state.spectrum[:, 1] - state.spectrum[:, 0]
+        departures.append(np.linalg.norm(made) / np.linalg.norm(state.spectrum))
+        # Sums over the columns, each mapped with a few roundings.
+        assert abs(mapped.report.specified_loss) <= 1e-13 * mapped.report.energy_in
+    # The mean square angle's share, which the width of the window does not move.
+    assert departures[0] == pytest.approx(departures[1], rel=0.01)
+
+
+@pytest.mark.parametrize(("space", "other", "waist"), CUTOFF_CASES)
+def test_light_at_cutoff_counts_as_evanescent(space, other, waist, grid: EnvelopeGrid):
+    cutoff = _cutoff_columns(space, grid)
+    rng = np.random.default_rng(13)
+    state = _random_columns(space, grid, rng)
+    field = np.array(state.spectrum)
+    field[cutoff] = rng.normal(size=(cutoff.size, 2, 1)) * np.any(
+        field, axis=(0, 1), keepdims=True
+    )
+    lit = state.with_spectrum(field)
+    only = np.zeros_like(field)
+    only[cutoff] = field[cutoff]
+    alone = lit.with_spectrum(only)
+    # No flux in either measure of the plane, and no weight in the maps.
+    assert np.all(_column_energies(lit)[cutoff] == 0.0)
+    metric = PlaneMetric.from_flux(_flux(lit))
+    assert np.sum(metric.spectral_energy(np.conj(only), grid)) == 0.0
+    content = _reference_content(alone, _flux(lit))
+    assert content.total == content.evanescent == content.defect > 0
+    # Each map takes it as it is, without gain.
+    both = _random_unitary(rng)
+    turned = PolarisationTransform(both).apply(alone).state.spectrum
+    assert np.linalg.norm(turned) == pytest.approx(np.linalg.norm(only), rel=1e-13)
+    folded = Mirror(1.0, 1j, (0, 0, 1), (1, 0, 0), (0, 1, 0)).apply(alone).state
+    assert np.linalg.norm(folded.spectrum) == pytest.approx(
+        np.linalg.norm(only), rel=1e-13
+    )
+    # A gap refuses it, as it refuses an evanescent wave, or removes it when told to.
+    with pytest.raises(CouplingError, match="nonpropagating"):
+        FreeSpace(1e-6, lit.medium).apply(lit)
+    limited = FreeSpace(0.0, lit.medium, band_limit=1.5, edge_tolerance=1.0).apply(lit)
+    assert not np.any(limited.state.spectrum[cutoff])
+    # It had no flux to report as removed.
+    assert abs(limited.report.removed) <= 1e-13 * limited.report.energy_in
 
 
 def test_a_report_gives_the_component_reading_beside_the_flux(

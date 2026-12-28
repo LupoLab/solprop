@@ -2654,7 +2654,10 @@ Withdrawn (development-process record, not a design decision).
     bounds the change of the exact flux, its s and p defects added in magnitude, and
     replaces the cone of [SEP 31](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0031-simulation-coupling.md),
     section 4.6. `PolarisationTransform` and `Mirror` act on equal-flux amplitudes on
-    Cartesian and line planes, so a passive matrix is passive for every wave.
+    Cartesian and line planes, so a passive matrix is passive for every wave. A plane of
+    one component keeps it where the matrix makes no y of x, and takes the x coefficient
+    alone, also passive: SEP 62's map would give it a second component of the second
+    order in the angle, which a one-component run cannot take.
   - *Run statistics, launches and noise keep SEP 34's measure.* The scalar forward
     equation conserves it, and its error for oblique p light is the model's.
 - **Why:** one flux for every account across a face, a plate or a hand-over, exact for
