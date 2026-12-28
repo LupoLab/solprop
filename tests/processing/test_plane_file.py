@@ -371,17 +371,32 @@ def test_held_survives_a_file(tmp_path, shift):
     assert round_trip(plane, tmp_path).geometry == geometry
 
 
+def _drop_held(path) -> None:
+    """Take the held shift's entry out of a plane file."""
+    with h5py.File(path, "a") as file:
+        attributes = file["geometry"].attrs
+        scalars = json.loads(str(attributes["scalars"]))
+        del scalars["held"]
+        attributes["scalars"] = json.dumps(scalars)
+
+
 def test_an_old_plane_file_has_no_held_shift(tmp_path):
     path = tmp_path / "plane.h5"
     plane = _bare_plane()
     save_field_plane(plane, path)
-    with h5py.File(path, "a") as file:
-        attributes = file["geometry"].attrs
-        scalars = json.loads(str(attributes["scalars"]))
-        del scalars["held"]  # as a release that knew of no held shift wrote it
-        attributes["scalars"] = json.dumps(scalars)
+    _drop_held(path)  # as a release that knew of no held shift wrote it
     assert load_field_plane(path).geometry == plane.geometry
     assert load_field_plane(path).geometry.held == (0.0, 0.0)
+
+
+def test_a_file_that_lost_its_held_shift_is_refused(tmp_path):
+    # Schema 2 says that the plane holds one, so its absence is damage, not zero.
+    path = tmp_path / "plane.h5"
+    geometry = PlaneGeometry(0.0, held=(1.8576e-4, 0.0))
+    save_field_plane(dataclasses.replace(_bare_plane(), geometry=geometry), path)
+    _drop_held(path)
+    with pytest.raises(OutputError, match=r"cannot read.*held"):
+        load_field_plane(path)
 
 
 def test_a_path_may_be_text(tmp_path):

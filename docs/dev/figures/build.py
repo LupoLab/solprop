@@ -630,6 +630,7 @@ MODULES = {
                 "transport",
                 "elements",
                 "interface",
+                "off_axis",
                 "moves",
                 "position",
                 "plate_wrap",

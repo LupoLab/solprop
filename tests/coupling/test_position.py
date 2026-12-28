@@ -16,6 +16,7 @@ from solprop.coupling.position import (
     crossing_shares,
     edge_nodes,
     flux_content,
+    rms_widths,
     translation_factor,
 )
 from solprop.fourier import energy_weights
@@ -379,3 +380,20 @@ def test_an_undefined_move_counts_as_leaving():
     content = content_at(LINE, (0, 0, 1))
     shares = crossing_shares(content[None], LINE, np.array([[math.nan, 0.0]]))
     assert shares == (1.0, 0.0, 1.0)
+
+
+@SPACES
+def test_the_rms_widths_are_the_moments_about_a_point(space: FreeGrid):
+    rng = np.random.default_rng(3)
+    content = rng.uniform(size=space.n_columns)
+    x, y = nodes(space)
+    about = (1.3e-6, -0.7e-6)
+    expected = [
+        math.sqrt(np.average((at - one) ** 2, weights=content))
+        for at, one in zip((x, y), about, strict=True)
+    ]
+    if isinstance(space, LineGrid):
+        expected[1] = 0.0
+    # Rounding of sums of some hundred positive terms.
+    assert rms_widths(content, space, about) == pytest.approx(expected, rel=1e-13)
+    assert rms_widths(np.zeros(space.n_columns), space, about) == (0.0, 0.0)

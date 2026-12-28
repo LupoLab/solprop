@@ -50,9 +50,11 @@ from solprop.coupling import PlaneGeometry
 print(PlaneGeometry(0.0).held, PlaneGeometry(0.0, held=(1.858e-4, 0.0)).held)
 ```
 
-A free-space gap keeps the shift and a mirror images it with the pattern. `couple` does not
-move the beam by it: a plane that holds a shift is refused by name, rather than launched on
-the entrance's axis, where the beam is not.
+A free-space gap keeps the shift and a mirror images it with the pattern. A lens or an
+aperture [acts about the path axis](#elements-act-about-the-path-axis), so it meets the beam
+where it really is, and `Recentre()` puts the beam back on the axis. `couple` moves the
+field by it into the receiving run's window
+([below](#a-beam-off-the-ports-axis)), so the beam enters where it is.
 
 **The reference.** A run's spectrum is stored in its moving frame: the linear operator
 removed $R(\omega,z) = \beta_0(z) + \beta_1(z)(\omega - \omega_o)$ (the
@@ -427,6 +429,77 @@ A pair outside its envelope's range is refused, not extrapolated; bins of a cove
 whose $\delta$, V or contrast leave the range carry an unbounded discrepancy, so their share of
 the incident energy is added to the item in full.
 
+**Tilted beams.** The cone above is the only limit on light at an angle, and the budget is a
+share of the *incident* energy, so it says nothing of how much is coupled. A 48 µm beam into
+the fundamental mode of a 75 µm capillary, under `model_error=0.01` ($\theta_*$ = 50 mrad),
+is admitted at a tilt of 25 mrad with 0.29 of its budget used and couples
+$4.6\times10^{-7}$ of its energy: the report's launched share is the only sign. At 45 mrad
+the beam's own spread crosses the cone, and it is refused. Light all s or all p reaches the
+`source metric`'s limit at the same angle $\theta_*$. `same_basis` is exact at any angle
+and has no cone.
+
+### A beam off the port's axis
+
+A port acts about the plane's path axis, as [an element
+does](#elements-act-about-the-path-axis). A Cartesian or line plane that holds a shift
+(`plane.geometry.held`) is moved by it into the window before any model, once, so a
+displaced beam couples alike whether the plane holds its displacement or shows it: the
+amplitudes agree to rounding. A radial or modal plane that holds one is refused, since its
+field cannot leave the axis.
+
+The report prints the beam's offset from the port's axis, the centroid of its energy flux,
+beside its rms radius (`report.offset` and `report.radius`, in metres; `None` for a radial or
+modal plane). `couple` issues an {py:class}`~solprop.exceptions.OffAxisWarning` where the
+beam's centroid lies more than a tenth of its rms radius off a guide's axis and the plane
+holds a shift larger than that. It states the offset and the held shift, which may make the
+offset or undo part of a displacement in the window. A displacement in the window alone may
+be meant, and `same_basis` launches the beam where it is: neither warns. `Recentre()` before
+the port brings the beam onto the axis in every case; a plate's `displacement="recentre"`
+removes only the shift that the plate made.
+
+The move is periodic on the grid, so it is refused where more than $10^{-4}$ of the field would
+pass the window's edge and come back in at the other side, or would end in the window's outer
+band or beyond, unless as much lay in that band before.
+
+```python
+import warnings
+
+from solprop.coupling import CouplingModel, FieldPlane, PlaneGeometry, couple
+from solprop.exceptions import OffAxisWarning
+from solprop.grid import FreeGrid
+from solprop.pulses import GaussianPulse, SpatialPulse
+from solprop.spatial import SpatialMedium
+
+tube = Simulation.from_capillary(
+    75e-6,
+    1e-3,
+    "Ar",
+    1.0,
+    wavelength=800e-9,
+    wavelength_limits=(700e-9, 920e-9),
+    trange=200e-15,
+    fwhm=30e-15,
+    energy=1e-6,
+    modes=4,
+    n_save=2,
+    noise=None,
+)
+entrance = tube.input_port()
+displaced = FieldPlane.from_pulse(  # a tilted plate moved this beam by 17 um
+    SpatialPulse(GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-6), 37.5e-6),
+    entrance.grid,
+    PlaneGeometry(0.0, held=(1.7e-5, 0.0)),
+    space=FreeGrid(150e-6, 48, 150e-6, 48),
+    medium=SpatialMedium("Ar", 1.0),
+)
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore", OffAxisWarning)  # the offset is known here
+    off_axis = couple(
+        displaced, entrance, model=CouplingModel("scalar_paraxial", model_error=0.05)
+    )
+print(off_axis.report.offset, off_axis.report.efficiency)  # 0.82; on the axis 0.999
+```
+
 ### A Gaussian beam into a capillary
 
 A beam is a field plane: {py:meth}`~solprop.coupling.plane.FieldPlane.from_pulse` builds
@@ -627,6 +700,7 @@ already ([the field outside the crystal](../free-space/crystals.md#the-field-out
 | {py:class}`~solprop.coupling.elements.Aperture` | the edge profile $W$ of {py:func}`~solprop.spatial.aperture_profile` on a circle, or on the [other outlines](../results/statistics.md#aperture-shapes) of the in-run aperture statistics on a Cartesian plane, with their weighting; or a slit, `shape="slit", extent=D_x` |
 | {py:class}`~solprop.coupling.elements.TransmissionMask` | a complex field transmission $T(x, y, \omega)$, as a function or as samples |
 | {py:class}`~solprop.coupling.elements.Alignment` | a lateral displacement and a tilt of a Cartesian or line field |
+| {py:class}`~solprop.coupling.off_axis.Recentre` | an ideal realignment: the beam moved onto the path axis |
 | {py:class}`~solprop.coupling.elements.Attenuator` | a neutral loss: a power fraction $T(\omega)$, a number or a function, applied as $\sqrt T$ |
 | {py:class}`~solprop.coupling.elements.PolarisationTransform` | a uniform Jones matrix in the plane's local axes |
 | {py:class}`~solprop.coupling.elements.Mirror` | spectral p/s reflection and the change of frame |
@@ -1027,6 +1101,67 @@ axis, which lowers the flux of their s parts and raises that of their p parts by
 $\theta^2/2$; in a round beam the two cancel. The certificate adds them, and its ratio is
 $1.0\times10^{-6}$ against the budget of $10^{-3}$.
 
+### Elements act about the path axis
+
+A `ThinLens`, an `Aperture` or a `TransmissionMask` sits on the plane's path axis unless its
+`centre=(x, y)`, in metres along the plane's own axes, puts it elsewhere, and an `Alignment`
+tilts about that axis. A plane that holds a shift $\mathbf h$ (`plane.geometry.held`) has
+its beam off the axis by $\mathbf h$ more than its window shows, so an element centred at
+$\mathbf c$ acts at the window position $\mathbf c-\mathbf h$. Whether a displacement
+is held or lies in the window therefore changes nothing behind the element: the two agree to
+rounding, or for an edge to the error with which the grid samples it ($3\times10^{-7}$
+for a super-Gaussian aperture of order 4 and a radius of six nodes). A line takes a centre in
+x alone. A radial plane takes neither a centre nor a held shift. A mask given as samples is
+tied to the window's own nodes, so it needs the axis and a plane that holds no shift.
+
+A lens on the axis that meets a beam a distance $\mathbf a$ off it steers the beam by
+$-\mathbf a/f$. This is right, and seldom meant, so `transport` issues an
+{py:class}`~solprop.exceptions.OffAxisWarning` where a lens, an aperture or a mask without a
+stated centre meets a beam whose energy centroid is more than a tenth of its rms radius from
+the axis. It counts only the axes the element acts on: x for `axis="x"`, a slit or a
+half-plane in x. The warning names the element that displaced the beam, if one reported it.
+Otherwise it compares the offset with the one the plane arrived with, and says that it came
+with the plane, that the elements before made it, or, where both did, how much the plane
+brought. Each element warns once in a call, and an `Alignment`'s own displacement, a deliberate move,
+draws no warning. The next call does not know what an earlier one did: to it, that
+offset came with the plane.
+
+- `Recentre()` before the element moves the beam's centroid onto the axis and clears the held
+  shift. Its report gives the move, `recentred_x` and `recentred_y`.
+- `centre=` puts the element on the beam, and any stated centre, `(0, 0)` too, draws no
+  warning.
+- `warn_offset=False` says that the offset is intended.
+
+Crossed beams of unequal energy have their common centroid off the axis, and draw the warning
+(energies of 1 and 0.8 at ±300 µm do): there `warn_offset=False` or `centre=(0, 0)` is the
+answer, not `Recentre()`, which would move both beams.
+
+A translation is periodic on the grid. `Recentre`, or an `Alignment`'s displacement, that
+carries more than $10^{-4}$ of the field past the window's edge is refused, since that light
+would come back in at the other side; the share is reported as `wrapped_share`.
+
+```python
+from solprop.coupling import FieldPlane, PlaneGeometry, Recentre, ThinLens, transport
+from solprop.grid import EnvelopeGrid, LineGrid
+from solprop.pulses import GaussianPulse, SpatialPulse
+from solprop.spatial import SpatialMedium
+
+grid = EnvelopeGrid.from_limits(0.1, 800e-9, (750e-9, 850e-9), 200e-15)
+sheet = SpatialPulse(GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-3), 100e-6)
+plane = FieldPlane.from_pulse(  # its beam is 186 um off the path axis
+    sheet,
+    grid,
+    PlaneGeometry(0.0, held=(1.858e-4, 0.0)),
+    space=LineGrid(1e-3, 128),
+    medium=SpatialMedium(),
+)
+on_axis, report = transport(plane, [Recentre(), ThinLens(0.1, model_error=1e-2)])
+print(on_axis.geometry.held, report.elements[0].diagnostics["recentred_x"])
+followed, _ = transport(
+    plane, [ThinLens(0.1, model_error=1e-2, centre=plane.geometry.held)]
+)
+```
+
 ## Composing simulations
 
 The blocks above compose into the calculations
@@ -1057,9 +1192,20 @@ Three things to keep in mind when chaining:
   holds it: the active band is checked, and light outside it is refused unless cropped
   explicitly.
 - **Planes in the receiver's coordinates.** A transported plane moves along its normal,
-  so its origin is where the optics put it. Pass `geometry=port.geometry` to `transport`
+  so its origin is where the optics put it, and `couple` refuses a plane on another path
+  than the port's, naming both origins. Pass `geometry=port.geometry` to `transport`
   to declare the last plane in the receiving run's own coordinates; its axes must be the
-  ones the field arrives with, or the coupling is refused as oriented differently.
+  ones the field arrives with. The declaration is trusted: nothing checks that the path
+  ends at the port. A shift the plane holds stays with it. A modal plane, which no
+  transport takes, is declared with `dataclasses.replace(plane, geometry=port.geometry)`.
+- **After a mirror.** One `Mirror` leaves the plane with another normal, so
+  `transport(..., geometry=port.geometry)` refuses it. A run has no place in the laboratory
+  but the one its port is given: mount it along the folded beam by restating the geometry,
+  `dataclasses.replace(plane, geometry=dataclasses.replace(port.geometry,
+  held=plane.geometry.held))`. Every plane's axes are right-handed with the light going
+  forward, and the mirror image is already in the samples, so this turns the laboratory and
+  leaves the light as it is. The run's x axis then lies along the folded plane's
+  (`plane.geometry.x_axis`).
 - **Budgets.** Every approximate step has its own budget: a coupling's `model_error`, a
   thin screen's `model_error`, a free-space gap's `sampling_tolerance` (or
   `beyond_window="remove"`, which books the removed angular band). They are reported

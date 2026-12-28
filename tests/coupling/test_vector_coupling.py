@@ -34,7 +34,7 @@ from solprop.coupling import (
 )
 from solprop.coupling.coupler import _probe_bins
 from solprop.driver import Simulation
-from solprop.exceptions import CouplingError
+from solprop.exceptions import CouplingError, OffAxisWarning
 from solprop.grid import FreeGrid, RadialGrid
 from solprop.modes import StepIndexMode
 from solprop.processing import field_plane
@@ -194,6 +194,40 @@ def test_a_cartesian_plane_launches_what_the_radial_plane_of_the_beam_does(
     numerical = next(i for i in second.report.items if i.name == "numerical")
     assert numerical.value is not None and numerical.value < 1e-12
     assert 0.0 < second.report.launched_energy < second.report.incident_energy
+
+
+def test_a_held_shift_enters_a_general_guide_as_the_displaced_beam(grid, pair_port):
+    """The vector model takes the beam where the plane's held shift puts it.
+
+    The beam lies off its window's centre too, so that a shift of either sign, or none,
+    leaves it at another distance from the axis of the round guide.
+    """
+    index = np.asarray(pair_port.reference_index)
+    live = grid.omega[grid.active_mask]
+
+    def _plane(at, held):
+        def _field(x, y, omega):
+            profile = np.exp(-((x - at[0]) ** 2 + (y - at[1]) ** 2) / 6e-6**2)
+            width = FWHM / (2 * math.sqrt(math.log(2)))
+            envelope = np.exp(-(((omega - grid.omega0) * width) ** 2) / 2)
+            return np.outer(profile, envelope * np.isin(omega, live))
+
+        geometry = PlaneGeometry(0.0, held=held)
+        space = FreeGrid(40e-6, 96, 40e-6, 96)
+        return FieldPlane.from_analytic(
+            grid, geometry, _field, space=space, index=index
+        )
+
+    with pytest.warns(OffAxisWarning, match=r"\+3 µm in x and -1\.5 µm in y"):
+        held = couple(_plane((1e-6, 0.5e-6), (2e-6, -2e-6)), pair_port, model=VECTOR)
+    there = couple(_plane((3e-6, -1.5e-6), (0.0, 0.0)), pair_port, model=VECTOR)
+    scale = float(np.max(np.abs(there.launch.samples)))
+    # The window holds the beam to exp(-70) in intensity: rounding of the overlaps.
+    np.testing.assert_allclose(
+        held.launch.samples, there.launch.samples, rtol=0.0, atol=1e-12 * scale
+    )
+    centred = couple(_plane((0.0, 0.0), (0.0, 0.0)), pair_port, model=VECTOR)
+    assert held.report.launched_energy < 0.9 * centred.report.launched_energy
 
 
 def test_an_ordinary_modal_plane_enters_through_its_synthesised_field(grid, pair_port):

@@ -5,7 +5,8 @@
 r"""Where a beam sits on its transverse grid, and what a move carries off it (SEP 62).
 
 :func:`flux_content` gives the energy flux at each node, which sums to the plane's
-energy (SEP 62 section 4.2), and :func:`centroid` the position it puts the beam at.
+energy (SEP 62 section 4.2), :func:`centroid` the position it puts the beam at and
+:func:`rms_widths` how far the light lies from a point.
 :func:`translation_factor` moves a stored spectrum. The grid is periodic, so light moved
 past an edge comes back in at the other side, where no test of the result can see it:
 :func:`crossing_shares` counts it from unwrapped positions (SEP 62 section 4.8).
@@ -31,8 +32,12 @@ __all__ = [
     "crossing_shares",
     "edge_nodes",
     "flux_content",
+    "rms_widths",
     "translation_factor",
 ]
+
+_CELL_ROUNDING = 1e-6
+"""Share of the node spacing by which a cell's edges give way to rounding."""
 
 
 def translation_factor(
@@ -201,6 +206,52 @@ def centroid(
     return float(x) / total, float(y) / total
 
 
+def rms_widths(
+    content: Float[np.ndarray, " n_nodes"],
+    space: FreeGrid,
+    about: tuple[float, float],
+) -> tuple[float, float]:
+    """Return the root-mean-square distances of node content from a point, per axis.
+
+    Their hypotenuse is the rms radius. Take a content that is nowhere negative, such
+    as the squared field: the variance of an energy flux can be negative where waves
+    interfere.
+
+    Parameters
+    ----------
+    content : numpy.ndarray
+        Nonnegative weight of each node, shape ``(n_nodes,)``, x fastest.
+    space : solprop.grid.FreeGrid
+        The Cartesian or line grid of the nodes.
+    about : tuple of float
+        The point ``(x, y)`` of the window, m; a line grid ignores y.
+
+    Returns
+    -------
+    tuple of float
+        ``(x, y)`` in m; y is 0 on a line grid, and both are 0 without content.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.coupling.position import rms_widths
+    >>> from solprop.grid import LineGrid
+    >>> line = LineGrid(4e-6, 8)
+    >>> x, y = rms_widths(np.array([0, 0, 0, 1.0, 0, 1.0, 0, 0]), line, (0.0, 0.0))
+    >>> f"{x:.2e}", y
+    ('1.00e-06', 0.0)
+    """
+    total = float(np.sum(content))
+    if total <= 0:
+        return 0.0, 0.0
+    plane = content.reshape(space.n_y, space.n_x)
+    x = float(np.sum(plane, axis=0) @ (space.x - about[0]) ** 2)
+    if space.n_y == 1:
+        return math.sqrt(x / total), 0.0
+    y = float(np.sum(plane, axis=1) @ (space.y - about[1]) ** 2)
+    return math.sqrt(x / total), math.sqrt(y / total)
+
+
 def crossing_shares(
     contents: Float[np.ndarray, "n_part n_nodes"],
     space: FreeGrid,
@@ -322,8 +373,10 @@ def _within(
     if axis.size == 1:
         return np.ones(1, dtype=bool)
     # Half a cell past the end nodes: one period for the whole axis, and no node lands
-    # on a boundary by a move of whole cells, where rounding would decide its side.
-    half = 0.5 * (axis[1] - axis[0])
+    # on a boundary by a move of whole cells, where rounding would decide its side. A
+    # move of half a cell, which centres a field that fills the window, does land there:
+    # the allowance keeps that node in.
+    half = (0.5 + _CELL_ROUNDING) * (axis[1] - axis[0])
     low = np.min(axis[kept], initial=math.inf) - half
     high = np.max(axis[kept], initial=-math.inf) + half
     moved = axis + move

@@ -26,6 +26,11 @@ an interface changes its medium; and the power metric, the exact axial Poynting 
 :func:`solprop.coupling.flux.column_flux`, takes the admittance of the output medium and
 grid (:meth:`solprop.spatial.SpatialFlux.resolve`).
 
+A lens, an aperture or a mask acts about the path axis. Where one without a stated
+centre meets a beam off that axis, :func:`transport` warns
+(:class:`~solprop.exceptions.OffAxisWarning`) and names what displaced the beam where it
+knows (:class:`~solprop.coupling.off_axis.OffAxisLedger`, SEP 62 section 5.5).
+
 The elements themselves act on the plain internal record
 :class:`~solprop.coupling.elements.SpatialState`, the documented interface for
 writing a new element; :func:`transport` is the one public way to run a sequence.
@@ -49,6 +54,7 @@ from solprop.coupling.elements import (
     _flux,
     _measure,
 )
+from solprop.coupling.off_axis import OffAxisLedger
 from solprop.coupling.plane import (
     Calibration,
     FieldPlane,
@@ -222,8 +228,10 @@ def _sequence(
     current = state
     reports: list[ElementReport] = []
     sources: list[str] = []
+    ledger = OffAxisLedger()
     for position, item in enumerate(elements):
         element = _as_element(item, position)
+        ledger.check(element, current, position)
         if track and isinstance(element, FreeSpace) and element.frame_delay is None:
             phase, delay, source = _frame_term(
                 frame, element.medium, state.grid, element.distance
@@ -232,6 +240,7 @@ def _sequence(
             sources.append(f"item {position}: {source}")
         applied = element.apply(current)
         reports.append(dataclasses.replace(applied.report, position=position))
+        ledger.after(element, applied.report, position)
         current = applied.state
     if reports:
         energy_in = reports[0].energy_in
@@ -391,6 +400,13 @@ def transport(
         propagates it, an item is neither an element nor a transfer function, an
         element refuses, or a declared geometry disagrees with the transported
         axes.
+
+    Warns
+    -----
+    OffAxisWarning
+        If a lens, an aperture or a mask without a stated centre meets a beam whose
+        energy centroid is more than a tenth of its rms radius from the path axis; once
+        for each element.
 
     Examples
     --------
