@@ -42,6 +42,7 @@ from solprop.coupling import (
     ScalarModeBasis,
     reference_at,
 )
+from solprop.crystal.face import Face
 from solprop.exceptions import CouplingError, OutputError, ProcessingError
 from solprop.grid import FreeGrid, LineGrid, RadialGrid, TimeGrid
 from solprop.modes.guide import ModalGuide
@@ -290,6 +291,17 @@ def _lineage(metadata: RunMetadata) -> tuple[str, ...]:
     return (*earlier, cast("str", record["source"]))
 
 
+def _reference_record(metadata: RunMetadata) -> Mapping[str, object]:
+    """Return a run's plane-reference record; refuse a run without one."""
+    if metadata.reference is None:
+        msg = (
+            "this output's record carries no plane-reference record (SEP 31): its "
+            "planes cannot be exchanged"
+        )
+        raise ProcessingError(msg)
+    return metadata.reference
+
+
 def _source_modes(metadata: RunMetadata, source: object) -> Sequence[Mode]:
     """Return the source simulation's mode set, checked by configuration hash."""
     record = cast(
@@ -358,6 +370,7 @@ def _spatial_metric(
         weights=space.spectral_weights,
         scale=0.5 * EPS0 * C,
         flux=flux,
+        space=space,
     )
     return metric, medium, plan.admission
 
@@ -456,12 +469,45 @@ def _general_parts(
     return metric, nodal
 
 
+def _outside_crystal(
+    output: Output,
+    exit: object,
+    plane: int | None,
+    z: float | None,
+    source: object | None,
+) -> FieldPlane:
+    """Return a crystal run's plane outside its exit face; refuse it without one."""
+    # Here: the exit module selects its plane with this module's helpers.
+    from solprop.processing.crystal_exit import (  # noqa: PLC0415
+        _refuse_no_face,
+        crystal_exit,
+    )
+
+    if exit is None:
+        msg = (
+            "field_plane reads a crystal run's plane outside the crystal, through its "
+            "exit face, which has no default: state it, exit=Face(outside, model), "
+            "with the outside SpatialMedium and the model 'reflectionless' or "
+            "'fresnel'. The field inside is read by solprop.processing.crystal"
+        )
+        raise ProcessingError(msg)
+    _refuse_no_face(exit, "exit")
+    if source is not None:
+        msg = (
+            "source= is not used with exit=: a crystal file holds all that its exit "
+            "needs. Leave source= out"
+        )
+        raise ProcessingError(msg)
+    return crystal_exit(output, cast("Face", exit), plane, z=z)[0]
+
+
 def field_plane(
     output: Output,
     plane: int | None = None,
     *,
     z: float | None = None,
     source: object | None = None,
+    exit: Face | None = None,
 ) -> FieldPlane:
     """Read one saved plane of a run as a :class:`~solprop.coupling.plane.FieldPlane`.
 
@@ -481,6 +527,10 @@ def field_plane(
     planar run is refused by name, and so is a run with the modified noise model,
     whose auxiliary noise phase is not reconstructed into the plane.
 
+    A crystal run's plane is read outside the crystal, through the exit face `exit`
+    (:func:`~solprop.processing.crystal_exit.crystal_exit`, which returns the exit's
+    energy account beside it).
+
     Parameters
     ----------
     output : solprop.output.store.Output
@@ -498,6 +548,9 @@ def field_plane(
         basis and scalar profiles (:class:`~solprop.coupling.models.ScalarModeBasis`,
         for a capillary's HE1m or a step-index fibre's HE1m modes), checked by
         configuration hash. Not needed otherwise.
+    exit : solprop.crystal.Face or None, optional
+        The exit face of a crystal run: the medium outside it and its model. Required
+        on a crystal run, which has no default face, and refused on any other.
 
     Returns
     -------
@@ -509,7 +562,11 @@ def field_plane(
     ProcessingError
         If the output holds no record or no plane reference, both `plane` and `z`
         are given, the selection names no stored plane, the run is planar or used
-        the modified noise model, or `source` is not the run that wrote it.
+        the modified noise model, `source` is not the run that wrote it, `exit` is
+        missing on a crystal run or given on another, or `source` is given with it;
+        and as :func:`~solprop.processing.crystal_exit.crystal_exit`.
+    solprop.exceptions.TranslationError
+        As :func:`~solprop.processing.crystal_exit.crystal_exit`.
     solprop.recipe.RecipeError
         If the recipe the output records no longer builds its simulation.
 
@@ -528,17 +585,19 @@ def field_plane(
     >>> plane.basis.identity is None  # a run from a script, read without its source
     True
     """
-    refuse_crystal(output, "field_plane")
     metadata = output.metadata
     if metadata is None:
         msg = "field_plane needs an opened output holding its run record"
         raise ProcessingError(msg)
-    if metadata.reference is None:
+    if metadata.crystal is not None:
+        return _outside_crystal(output, exit, plane, z, source)
+    if exit is not None:
         msg = (
-            "this output's record carries no plane-reference record (SEP 31): its "
-            "planes cannot be exchanged"
+            "exit= is the exit face of a crystal run, and this is a "
+            f"{metadata.simulation_kind!r} run: read its plane without exit="
         )
         raise ProcessingError(msg)
+    record = _reference_record(metadata)
     if metadata.noise is not None and metadata.noise.model == "modified":
         # A modified-noise run injects its one-photon background as a source term
         # and saves the field without it; the auxiliary ``noise_phase`` is what lets
@@ -560,7 +619,7 @@ def field_plane(
             "planar planes are not exchanged in this release"
         )
         raise ProcessingError(msg)
-    reference = reference_at(metadata.reference, position)
+    reference = reference_at(record, position)
     provenance = PlaneProvenance(
         metadata.configuration_hash(), index, position, _lineage(metadata), ()
     )

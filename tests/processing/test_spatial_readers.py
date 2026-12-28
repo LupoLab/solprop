@@ -16,9 +16,11 @@ import pytest
 
 from solprop import capabilities
 from solprop._host import ObserverSpend
+from solprop.coupling.flux import per_component_flux
 from solprop.driver import Simulation, SimulationSettings
 from solprop.driver.plane_view import PlaneView
 from solprop.exceptions import OutputError, ProcessingError
+from solprop.fourier import energy_weights
 from solprop.grid import EnvelopeGrid, FieldGrid, FreeGrid, LineGrid, RadialGrid
 from solprop.modes import PlanarGrid, SlabMode
 from solprop.output.capability import COLUMN_READINGS, reading_refusal
@@ -255,18 +257,26 @@ def test_the_advice_names_only_what_works_on_the_route(spatial_run):
     for name in SPECTRAL:
         assert "solprop.spatial.spatial_energy_spectrum" in advice[name]
         assert "field_plane" in advice[name] and "on_axis_spectrum" in advice[name]
-    # The plane's energy per bin sums to the beam's energy: the same weighted terms
-    # accumulated per bin rather than in total, a few rounding errors apart.
-    per_bin = field_plane(output).spectral_energy()
-    assert float(np.sum(per_bin)) == pytest.approx(recorded, rel=1e-12)
+    # The plane's per-component reading is the beam's recorded energy: the same weighted
+    # terms accumulated per bin rather than in total, a few rounding errors apart.
+    plane = field_plane(output)
+    assert plane.component_energy() == pytest.approx(recorded, rel=1e-12)
     # The spatial functional the advice names first is that split, computed from the
     # stored plane and its SpatialFlux: the same weighted terms (equal to the bit on
     # each route when measured), so the bound leaves room only for a reordered sum.
     functional = spatial_energy_spectrum(stored, flux)
     assert functional.shape == (simulation.grid.n_omega,)
     assert float(np.sum(functional)) == pytest.approx(recorded, rel=1e-12)
+    # The plane's per-component flux is that split in every bin: the same weighted
+    # terms, the optics convention's conjugate and the order of the products apart.
+    metric, grid = plane.metric, plane.grid
+    assert metric.weights is not None and metric.admittance is not None
+    weighted = metric.weights[:, None] * metric.admittance
+    bins = energy_weights(grid.n_omega, grid.dt, kind=grid.kind)
+    components = per_component_flux(plane.samples, weighted)
+    per_bin = metric.scale * bins * np.sum(components, axis=0)
     np.testing.assert_allclose(
-        functional, per_bin, rtol=1e-12, atol=1e-12 * float(np.max(per_bin))
+        per_bin, functional, rtol=1e-12, atol=1e-12 * np.max(functional)
     )
     assert on_axis_spectrum(stored, flux).shape == (simulation.grid.n_omega,)
 

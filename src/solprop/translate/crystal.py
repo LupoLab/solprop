@@ -131,7 +131,8 @@ class BranchTables:
 
 def crystal_columns(
     space: PlaneWaveGrid | FreeGrid,
-) -> tuple[Float[np.ndarray, " n_modes"], Float[np.ndarray, " n_modes"]]:
+    columns: slice = slice(None),
+) -> tuple[Float[np.ndarray, " n_columns"], Float[np.ndarray, " n_columns"]]:
     """Return the physical transverse wavevector ``(q_x, q_y)`` of each column.
 
     The stored transverse axes ``space.k_x`` and ``space.k_y`` are those of the
@@ -148,11 +149,13 @@ def crystal_columns(
     space : PlaneWaveGrid or FreeGrid
         The transverse grid: the plane wave, a line (:class:`~solprop.grid.LineGrid`)
         or a Cartesian grid.
+    columns : slice, optional
+        The columns to form, such as one tile of them; all by default.
 
     Returns
     -------
     tuple of numpy.ndarray
-        ``q_x`` and ``q_y`` in rad/m, each of shape (n_modes,).
+        ``q_x`` and ``q_y`` in rad/m, each of shape (n_columns,).
 
     Examples
     --------
@@ -167,8 +170,9 @@ def crystal_columns(
     (array([0.]), array([0.]))
     """
     k_x, k_y = np.asarray(space.k_x), np.asarray(space.k_y)
-    q_x = 0.0 - np.tile(k_x, k_y.size)
-    q_y = 0.0 - np.repeat(k_y, k_x.size)
+    column = np.arange(*columns.indices(k_x.size * k_y.size))
+    q_x = 0.0 - k_x[column % k_x.size]
+    q_y = 0.0 - k_y[column // k_x.size]
     return hold(q_x), hold(q_y)
 
 

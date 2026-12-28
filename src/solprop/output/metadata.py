@@ -1023,9 +1023,10 @@ class RunMetadata(Displayed):
         path origin (phase, delay, calibrated), inherited from a parent plane for a
         run launched from one; ``parent``, that parent's provenance or ``None``;
         ``frame``, the frame integral of
-        :func:`solprop.translate.coupling.frame_record`, or ``None`` for an operator
-        supplied without frame tables. It holds no basis identity: a plane's basis is
-        derived when the plane is read
+        :func:`solprop.translate.coupling.frame_record` (on a crystal run
+        :func:`~solprop.translate.coupling.crystal_frame_record`), or ``None`` for an
+        operator supplied without frame tables. It holds no basis identity: a plane's
+        basis is derived when the plane is read
         (:meth:`solprop.coupling.plane.PlaneBasis.of_run`).
         :func:`solprop.coupling.plane.reference_at` rebuilds any saved plane's
         reference from it. Derived numbers, so outside

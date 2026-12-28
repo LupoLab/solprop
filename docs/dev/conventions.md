@@ -272,7 +272,10 @@ they are signed and never clipped, and widths refuse a fluence negative beyond i
 rounding budget. `peak_field` is the named physical-field diagnostic, `max |E_a|` in
 V/m, which ionisation uses. A launch normalises physical energy or peak axial power at
 its plane in the medium there; a plane at a declared index jump names its side
-(`before` or `after`). The hybrid planar guide uses the slab metric
+(`before` or `after`). A `FieldPlane` and the transport elements instead measure the
+exact axial flux of each column's transverse vector wave, `Y_z (|E_x|² + |E_y|² +
+|E_z|²)` with `E_z = -q.E_perp/k_z` (`solprop.coupling.flux.column_flux`,
+[ADR-083](decisions.md)). The hybrid planar guide uses the slab metric
 `w = c Re q/omega`, `q = sqrt((omega n_eff/c)² - k_y²)`, on its vacuum-normalised slab
 amplitudes, without a second `eps0 c/2`.
 

@@ -23,6 +23,7 @@ admission item and the recorded envelopes are in ``docs/guide/workflows/coupling
 section "Coupling between different representations".
 """
 
+import dataclasses
 import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -61,7 +62,7 @@ from solprop.coupling.port import (
     occupied_outside,
 )
 from solprop.exceptions import CouplingError
-from solprop.grid import FreeGrid, RadialGrid
+from solprop.grid import FreeGrid, LineGrid, RadialGrid
 
 __all__ = [
     "PASSIVITY_ROUNDING",
@@ -156,7 +157,8 @@ class AdmissionItem:
 class CouplingReport(Displayed):
     r"""The structured account of one coupling (SEP 31, sections 4.7 and 5.3).
 
-    Energies are per bin, J, in the measure each names; the totals are their sums.
+    Energies are per bin, J, in the measure each names; the totals are their sums. For
+    a line plane they are per metre of y, J/m, as `energy_unit` says.
 
     Attributes
     ----------
@@ -192,6 +194,9 @@ class CouplingReport(Displayed):
         The source plane's provenance.
     port : str
         The target port's identity.
+    energy_unit : {'J', 'J/m'}
+        The unit of every energy here: J/m for a plane on a
+        :class:`solprop.grid.LineGrid`, and J, the default, otherwise.
     """
 
     model: str
@@ -206,6 +211,7 @@ class CouplingReport(Displayed):
     certificate: AdiabaticAdmission | None
     source: Mapping[str, object]
     port: str
+    energy_unit: Literal["J", "J/m"] = "J"
 
     def __post_init__(self) -> None:
         """Own read-only arrays and mappings, checked against one another."""
@@ -287,12 +293,13 @@ class CouplingReport(Displayed):
             For example ``CouplingReport(scalar_paraxial, 1 uJ incident, 906 nJ
             launched)``.
         """
+        unit = self.energy_unit
         return line(
             "CouplingReport",
             [
                 ("", self.model),
-                ("", f"{engineering(self.incident_energy, 'J')} incident"),
-                ("", f"{engineering(self.launched_energy, 'J')} launched"),
+                ("", f"{engineering(self.incident_energy, unit)} incident"),
+                ("", f"{engineering(self.launched_energy, unit)} launched"),
             ],
         )
 
@@ -302,10 +309,11 @@ class CouplingReport(Displayed):
         - Returns: the title and ``(key, value)`` rows.
         """
         efficiency = self.efficiency
+        unit = self.energy_unit
         rows: list[tuple[str, object]] = [
             ("model", self.model),
-            ("incident", engineering(self.incident_energy, "J")),
-            ("launched", engineering(self.launched_energy, "J")),
+            ("incident", engineering(self.incident_energy, unit)),
+            ("launched", engineering(self.launched_energy, unit)),
             (
                 "launched share",
                 "undefined (nothing incident)"
@@ -317,7 +325,7 @@ class CouplingReport(Displayed):
         rows.append(
             (
                 "uncaptured",
-                engineering(uncaptured, "J")
+                engineering(uncaptured, unit)
                 if uncaptured is not None
                 else "not defined",
             )
@@ -401,10 +409,12 @@ def couple(
     Raises
     ------
     CouplingError
-        If the port does not admit the model, the lattice, orientation or band
+        If a line plane is coupled into anything but a line run of its own basis,
+        the port does not admit the model, the lattice, orientation or band
         differ, the pair is not one the model is qualified for, or an admission
         item or the total budget is exceeded.
     """
+    _refuse_line(plane, port)
     if model.kind not in port.models:
         msg = f"this port admits {port.models}, not {model.kind}"
         raise CouplingError(msg)
@@ -425,6 +435,27 @@ def couple(
     return CouplingResult(launch, report)
 
 
+def _refuse_line(plane: FieldPlane, port: InputPort) -> None:
+    """Refuse a line plane into any port but an identical line basis.
+
+    A line is uniform and unbounded in y and measured in J/m, a guide captures a finite
+    energy in J from it, and so the two energies have no common measure (SEP 62 section
+    5.6).
+    """
+    if (
+        not isinstance(plane.basis.space, LineGrid)
+        or plane.basis.identity == port.basis.identity
+    ):
+        return
+    msg = (
+        "a line plane (LineGrid, uniform in y, energy in J/m) couples only into a line "
+        "run on the identical grid, by same_basis: it has no common measure with any "
+        "other port. Give the run the plane's own LineGrid, or build the beam on a "
+        "Cartesian FreeGrid"
+    )
+    raise CouplingError(msg)
+
+
 def _check_common(plane: FieldPlane, port: InputPort) -> None:
     """Refuse a plane on another lattice, orientation or outside the port's band."""
     if lattice_identity(plane.grid) != port.lattice or not np.array_equal(
@@ -432,8 +463,31 @@ def _check_common(plane: FieldPlane, port: InputPort) -> None:
     ):
         msg = "the plane's temporal lattice is not the port's: regrid it first"
         raise CouplingError(msg)
-    if not plane.geometry.oriented_as(port.geometry):
+    here, there = plane.geometry, port.geometry
+    if not dataclasses.replace(here, origin=there.origin).oriented_as(there):
         msg = "the plane and the entrance are oriented differently"
+        raise CouplingError(msg)
+    if not here.oriented_as(there):
+        spatial = plane.kind in ("radial", "cartesian")
+        msg = (
+            f"the plane's origin is {here.origin} m and the entrance's {there.origin} "
+            "m. If they are one place in two coordinate systems, as a crystal's exit "
+            "and the next run's entrance, state the plane in the port's: "
+            + (
+                "plane, _ = transport(plane, [], geometry=port.geometry)"
+                if spatial
+                else "plane = dataclasses.replace(plane, geometry=port.geometry)"
+            )
+        )
+        offset = np.subtract(here.origin, there.origin)
+        aside = [float(np.dot(offset, axis)) for axis in (there.x_axis, there.y_axis)]
+        if not np.allclose(aside, 0.0, rtol=0.0, atol=1e-12):  # as oriented_as
+            msg += (
+                f". The plane also lies {engineering(aside[0], 'm')} along x and "
+                f"{engineering(aside[1], 'm')} along y off the entrance's axis: "
+                "restating it drops that offset, and the light enters as if there were "
+                "none"
+            )
         raise CouplingError(msg)
     outside = occupied_outside(plane.samples, port.grid)
     floor = (plane.grid.n_omega * float(np.finfo(float).eps)) ** 2
@@ -477,6 +531,7 @@ def _report(
         plane.certificate,
         plane.provenance.record(),
         port.identity,
+        "J/m" if isinstance(plane.basis.space, LineGrid) else "J",
     )
     failed = [item for item in items if not item.passed]
     if failed:
@@ -1663,6 +1718,12 @@ def _source_metric_item(
     epsilon: float,
 ) -> AdmissionItem:
     """Return the relative defect between the common measure and the source's own.
+
+    For a spatial plane the native measure is the exact axial flux: against ``M0`` it
+    weighs an s wave by ``cos(theta)`` and a p wave by ``1 / cos(theta)``. The defect is
+    taken per bin, so where a beam holds both, as a round one does, the two cancel to
+    leading order, and what it bounds is the energy and not the angles, which the
+    angular item bounds.
 
     - ``incident``: the incident energy per bin in the common measure, J.
     - ``native``: the plane's energy per bin in its native metric, J.

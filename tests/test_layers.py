@@ -82,6 +82,10 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("solprop.processing.planes", "solprop.translate.spatial"): _RECORD,
     ("solprop.processing.beams", "solprop.translate.flux"): _RECORD,
     ("solprop.processing.crystal", "solprop.translate.crystal"): _RECORD,
+    ("solprop.processing.crystal_exit", "solprop.translate.crystal"): _RECORD,
+    ("solprop.processing.crystal_exit", "solprop.translate.crystal_face"): (
+        "a crystal run's exit plane is formed by the face maps its entrance uses"
+    ),
     ("solprop.processing._examples", "solprop.translate.crystal_assembly"): (
         "the doctests' crystal fixture is a plane-wave problem assembled by hand, "
         "nothing solved"

@@ -22,11 +22,17 @@
   it): :func:`solprop.coupling.transport` carries a spatial plane through an
   ordered sequence of linear elements, with its
   :class:`~solprop.coupling.transport.TransportReport`.
+- :mod:`~solprop.coupling.interface`: the plane waves of a field at an interface between
+  two isotropic media, for :class:`~solprop.coupling.elements.PlanarInterface`.
+- :mod:`~solprop.coupling.moves`: the share of a plane's energy that an element's delays
+  move out of the time window.
 
 A physics-layer package: it imports no translation, driver or backend module. A
-spatial plane's power metric is a :class:`solprop.spatial.SpatialFlux` (SEP 34), whose
-resolution and admittance call translation code through lazy imports in
-:mod:`solprop.spatial`, so a coupling that measures a plane runs it at runtime.
+spatial plane's power metric is its exact axial Poynting flux
+(:mod:`solprop.coupling.flux`), with the admittance of a
+:class:`solprop.spatial.SpatialFlux` (SEP 34). Its resolution and admittance call
+translation code through lazy imports in :mod:`solprop.spatial`, so a coupling that
+measures a plane runs it at runtime.
 Extraction from a saved run is :func:`solprop.processing.planes.field_plane`;
 installing a launch is :meth:`solprop.driver.simulation.Simulation.with_input`. The
 manual page is ``docs/guide/workflows/coupling.md``.
@@ -41,6 +47,7 @@ from solprop.coupling.coupler import (
 from solprop.coupling.elements import (
     Alignment,
     Aperture,
+    Attenuator,
     FreeSpace,
     Mirror,
     PlanarInterface,
@@ -58,6 +65,7 @@ from solprop.coupling.envelopes import (
     FieldEnvelope,
     PairEnvelope,
 )
+from solprop.coupling.interface import InterfaceModel
 from solprop.coupling.models import (
     BasisChange,
     CouplingModel,
@@ -106,6 +114,7 @@ __all__ = [
     "Alignment",
     "AnalyticRecord",
     "Aperture",
+    "Attenuator",
     "BasisChange",
     "Calibration",
     "CouplingLaunch",
@@ -117,6 +126,7 @@ __all__ = [
     "FieldPlane",
     "FreeSpace",
     "InputPort",
+    "InterfaceModel",
     "MetricKind",
     "Mirror",
     "NodalField",

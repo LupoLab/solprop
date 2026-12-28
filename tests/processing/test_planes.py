@@ -196,10 +196,11 @@ def test_a_spatial_plane_carries_its_medium_s_measure(space, tmp_path):
             "radial" if isinstance(space, RadialGrid) else "cartesian"
         )
         assert plane.metric.kind == "admittance" and plane.metric.flux is None
-        # The run's own energy statistic reads the same plane measure (SEP 34);
-        # two orders of the same weighted sum.
+        # The run's own energy statistic is the plane's per-component reading (SEP
+        # 34); two orders of the same weighted sum.
         energy = float(output["stats/energy"][1])
-        assert plane.energy() == pytest.approx(energy, rel=1e-12)
+        assert plane.component_energy() == pytest.approx(energy, rel=1e-12)
+        assert plane.energy() > plane.component_energy()
         assert plane.certificate is None
         assert plane.basis.identity == simulation.input_port().basis.identity
     with_source = field_plane(memory, 1, source=simulation)

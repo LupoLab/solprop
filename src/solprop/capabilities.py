@@ -135,8 +135,8 @@ class OutputCapabilities:
         these column readers, and every other processing and plotting reader refuses
         a crystal file as well, but for those of
         :data:`~solprop.output.capability.CRYSTAL_READERS` (the readers of
-        :mod:`solprop.processing.crystal`, ``grid_of``, ``nearest_plane`` and
-        ``layout``).
+        :mod:`solprop.processing.crystal`, ``crystal_exit``, ``field_plane`` with
+        ``exit=``, ``grid_of``, ``nearest_plane`` and ``layout``).
     needs : collections.abc.Mapping
         For an operation a reader admits only with something the file does not hold,
         what it needs: a general modal file's reconstruction needs its guide and
