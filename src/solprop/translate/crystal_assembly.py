@@ -159,6 +159,7 @@ def assemble_crystal(
     branches: BranchTables | None = None,
     branches_inputs: tuple[object, ...] | None = None,
     unqualified_envelope: bool = False,
+    handed_over: bool = False,
 ) -> Translation:
     r"""Turn a χ⁽²⁾ crystal and its launch into a validated kernel problem (SEP 8).
 
@@ -220,7 +221,8 @@ def assemble_crystal(
         grid.n_omega)``, equal-flux, in V/m, in the internal convention, columns
         ``x`` fastest and branch 0 the slow one. It must already be exactly zero off
         the sample mask ``M`` (every inactive bin included) and in every column
-        outside the product box (:func:`~solprop.translate.crystal.product_box`).
+        outside the product box (:func:`~solprop.translate.crystal.product_box`),
+        unless `handed_over`.
     frame : solprop.crystal.CrystalFrame
         The moving frame, which places the gauge's anchor.
     thresholds : solprop.crystal.CrystalThresholds
@@ -283,6 +285,12 @@ def assemble_crystal(
         rules are necessary, not sufficient: products leak across all bins there.
         The product rules, the margin and every other refusal still apply. Default
         False; no effect on a field grid.
+    handed_over : bool, optional
+        `launch` holds a state handed over from an earlier stage's field plane (SEP 62
+        section 4.8), which may fill columns outside the product box: it is then held
+        to the sample mask alone, here and by the problem's validation
+        (``CrystalTables.handed_over``). The launch is taken as given either way.
+        Default False.
 
     Returns
     -------
@@ -312,9 +320,10 @@ def assemble_crystal(
         object given here, naming it; and as
         :func:`~solprop.translate.crystal.branch_tiles`, the transverse design and
         :func:`~solprop.translate.problem.validate_run`, which refuses a launch that
-        is not exactly zero off the mask and outside the product box. The box half
-        of that refusal is also made before the branch tables are built, with the
-        same message, whose count then covers the samples outside the box alone.
+        is not exactly zero off the mask and, unless `handed_over`, outside the
+        product box. The box half of that refusal is also made before the branch
+        tables are built, with the same message, whose count then covers the samples
+        outside the box alone.
     CrystalError
         As :func:`~solprop.crystal.frame.frame_group_delay` and
         :func:`~solprop.translate.crystal.branch_tiles` (a degeneracy in the domain, an
@@ -413,7 +422,8 @@ def assemble_crystal(
     # The box half of the launch's check, in the shared message, whose count here
     # covers the samples outside the box alone; the mask half needs the tables.
     box = product_box(space, thresholds.product_margin)
-    _refuse_crystal_launch(state, box[:, np.newaxis, np.newaxis])
+    # A handed-over state is exempt from the box (SEP 62 section 4.8), not the mask.
+    _refuse_crystal_launch(state, (box | handed_over)[:, np.newaxis, np.newaxis])
     branches = (
         branch_tiles(
             medium, orientation, grid, space, frame=frame, thresholds=thresholds
@@ -498,6 +508,7 @@ def assemble_crystal(
         thresholds=thresholds,
         chi3=0.0 if medium.chi3 is None else medium.chi3,
         **_carrier_tables(grid, medium.chi3),
+        handed_over=handed_over,
     )
     route = CrystalRoute(
         kind=_kind(space), transform=transform, tables=tables, transverse=design

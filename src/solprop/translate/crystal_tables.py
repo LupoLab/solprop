@@ -197,6 +197,12 @@ class CrystalTables:
         admits only with a Kerr term whose groups lie off the active band. ``True`` is
         the default, and the only value the problem admits on a field grid, whose real
         cubic is evaluated whole, and in tables without a Kerr term.
+    handed_over : bool, optional
+        Whether the launch holds a state handed over from an earlier stage's field
+        plane (SEP 62 section 4.8). Such a state may fill columns outside
+        `product_box`, as a running state does, so the problem's validation holds it to
+        the sample mask `admitted` alone. ``False``, the default, holds the launch to
+        the box as well. It changes what is checked, not what runs.
 
     Raises
     ------
@@ -245,6 +251,7 @@ class CrystalTables:
     chi3: float = 0.0
     carrier: Complex[np.ndarray, " n_to"] | None = None
     kerr_harmonics: bool = True
+    handed_over: bool = False
 
     def __post_init__(self) -> None:
         """Check the tables on construction (:meth:`validate`).
@@ -265,7 +272,7 @@ class CrystalTables:
         the thresholds' product margin, with the strict two-thirds limit; the Kerr
         coefficient finite and real, and zero unless that margin is below one half;
         the carrier, when present, a frozen, finite, one-dimensional complex128 array
-        of pure phases; and ``kerr_harmonics`` a ``bool``.
+        of pure phases; and ``kerr_harmonics`` and ``handed_over`` each a ``bool``.
 
         Raises
         ------
@@ -321,12 +328,14 @@ class CrystalTables:
         self._check_product_box()
         self._check_chi3()
         self._check_carrier()
-        if not isinstance(self.kerr_harmonics, bool):
-            msg = (
-                "CrystalTables.kerr_harmonics must be a bool, got a "
-                f"{type(self.kerr_harmonics).__name__} ({self.kerr_harmonics!r})"
-            )
-            raise TranslationError(msg)
+        for name in ("kerr_harmonics", "handed_over"):
+            value = getattr(self, name)
+            if not isinstance(value, bool):
+                msg = (
+                    f"CrystalTables.{name} must be a bool, got a "
+                    f"{type(value).__name__} ({value!r})"
+                )
+                raise TranslationError(msg)
 
     def _check_field_map(self) -> tuple[int, int]:
         """Check the field map, whose shape sets ``(n_modes, n_omega)``."""

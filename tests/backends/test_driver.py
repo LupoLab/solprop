@@ -1077,6 +1077,7 @@ CRYSTAL_TABLES_FIELDS = (
     "chi3",
     "carrier",
     "kerr_harmonics",
+    "handed_over",
 )
 """The crystal route's leaf (SEP 8 section 6.5), its fields in order."""
 CRYSTAL_KINDS = ("plane_wave", "line", "cartesian")
