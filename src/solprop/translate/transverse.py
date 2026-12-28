@@ -18,6 +18,7 @@ larger collar fraction of :data:`LADDER` that passes. The formulas are
 from __future__ import annotations
 
 import dataclasses
+import itertools
 import math
 from dataclasses import dataclass
 from typing import cast
@@ -161,6 +162,10 @@ def band_wavenumbers(
     return np.concatenate(rows), np.tile(omega, len(rows))
 
 
+_COLUMN_BYTES = 2**20
+"""The bytes of a launch whose columns :func:`_column_power` sums at once."""
+
+
 def _column_power(
     space: RadialGrid | FreeGrid | PlanarGrid,
     field0: Complex[np.ndarray, "n_modes n_pol n_omega"],
@@ -172,10 +177,18 @@ def _column_power(
     - Returns: energy per column in the field's own units.
     """
     density = np.empty(field0.shape[0])
+    # The bins are copied, and the copy squared: a block of columns at a time, a launch
+    # of any size needs no second one's memory beside it.
+    step = max(2, field0.shape[0] * _COLUMN_BYTES // max(1, field0.nbytes))
 
     def columns(rows: slice) -> None:
-        """Sum one block of columns; each column's own sum is unchanged by blocking."""
-        density[rows] = np.sum(np.abs(field0[rows][..., mask]) ** 2, axis=(1, 2))
+        """Sum some columns; each column's own sum is unchanged by blocking."""
+        # Never one column of several: NumPy adds a lone column's polarisations in one
+        # run, which rounds differently.
+        starts = range(rows.start, max(rows.stop - 1, rows.start + 1), step)
+        for first, last in itertools.pairwise((*starts, rows.stop)):
+            block = slice(first, last)
+            density[block] = np.sum(np.abs(field0[block][..., mask]) ** 2, axis=(1, 2))
 
     # A large launch's single pass took 2 s of translation (solprop issue #347).
     parallel_rows(field0.shape[0], field0.nbytes, columns)
