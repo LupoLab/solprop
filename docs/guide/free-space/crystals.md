@@ -861,6 +861,39 @@ assert abs(weaker_account.given / account.given - 0.5) < 1e-12
 - A plane-wave crystal run has no input port, but takes a `CrystalLaunch` of pulses in the same
   way.
 
+**A chain of stages** is these calls one after another: `crystal_exit`, `transport` through
+plates, lenses and gaps, then the next crystal, or `couple` into a fibre. Two rules hold it
+together.
+
+- **State the geometry for a fibre, not for a crystal.** A guide or a free-space run has its
+  entrance at the place its port says, so tell `transport` that the path ends there, with
+  `geometry=port.geometry`. A crystal run takes its axis from the first plane it is given. Leave
+  the planes as `transport` returns them: put into the port's coordinates, two beams lose the
+  distance between their paths.
+- **Four accounts follow the energy**, each to rounding, and what one hands on the next is given:
+
+  | stage | what it is given | where it goes |
+  |---|---|---|
+  | exit face, `crystal_exit` | `inside` | `transmitted`, `reflected`, `totally_reflected` |
+  | plates, lenses and gaps, `transport` | `energy_in` | `energy_out`, `specified_loss`, `removed`, `approximation_error` |
+  | into a crystal, `crystal_report().launch_members` | `given` | `launched`, `reflected`, `cut` |
+  | into a fibre, `couple(...).report` | `incident_energy` | `captured_energy`, and what the modes do not take |
+
+  `regrid` with `truncate` or `crop_band` sits outside them: it reports what it drops itself. A
+  polarisation that a fibre run does not carry is not captured either: an ordinary wave along $y$
+  gives an efficiency of zero in a run of one polarisation along $x$, and no error.
+
+A crystal launch is exact at any angle. A coupling into a fibre under `scalar_paraxial` is not:
+light steeper than $\theta_*$, where $1-\cos\theta_*$ is an eighth of `model_error`, counts in full
+against the budget ([tilted beams](../workflows/coupling.md#the-admission-budget-and-the-report)). A
+beam within the budget can still couple almost nothing, and the report's efficiency is the only
+sign of it.
+
+A beam from a radial run goes through
+[`to_cartesian`](../workflows/coupling.md#a-radial-plane-on-a-cartesian-grid) before a crystal. Its
+spacing there must hold the light in the *crystal's* product box as well, which ends at
+`product_margin` $\times\,\pi/\Delta x$, not at $\pi/\Delta x$: watch `outside_box`.
+
 ### A beam that leaves at an angle
 
 A crystal's grid is narrow, and a tilted beam soon walks off it. The tilted run above leaves at
@@ -2094,6 +2127,14 @@ where their results are kept. What has been measured so far:
 - **The Kerr term's carrier groups on an envelope grid** (V-K2, V-K3): the energy
   exchange between a wave and its third harmonic, and the doubly conjugated group on
   the mask, against the field grid's pass and run.
+- **Light handed from stage to stage** (SEP 62 §7, V11, V13, V25, V30). A crystal split in two
+  gives the whole one's field to 1.4e-10, at a step tolerance of 1e-8, with and without the Kerr
+  term. Two crystals with a waveplate between them, all four faces bare, transmit the product of
+  the four normal-incidence transmittances to 3e-9 in each of three bands, and every account
+  closes to rounding. A crystal's exit focused into a capillary couples what a quadrature of the
+  paraxial beam gives, to 9e-6. These are runs on the reference backend. On the native backend one
+  split run has been compared, over ten fixed steps, and agrees to 3e-16 of the peak. Not
+  covered in a chain: biaxial crystals, and envelope grids.
 
 ## Reading the output
 

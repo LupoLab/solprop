@@ -1385,7 +1385,8 @@ tilted and its faces are bare. Reflections between the faces are left out;
 256 × 256 nodes with 742 frequencies and two components holds 1.6 GB, peaks at about 9 GB and
 takes about a minute on eight threads: a plate needs some five times the plane's samples beside
 them. With 185 frequencies it takes 14 s. A line of 2304 nodes with 742 frequencies takes 2 s. `content_floor=1e-12` saves time, not memory: it
-leaves out the plane waves below that share of the strongest one.
+leaves out the plane waves below that share of the strongest one, whatever their colour. An idler
+$4\times10^7$ times weaker than its pump lost $7\times10^{-4}$ of itself that way, in `removed`.
 
 ## Composing simulations
 
