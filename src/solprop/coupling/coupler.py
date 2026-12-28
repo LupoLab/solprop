@@ -23,6 +23,7 @@ admission item and the recorded envelopes are in ``docs/guide/workflows/coupling
 section "Coupling between different representations".
 """
 
+import dataclasses
 import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -432,8 +433,22 @@ def _check_common(plane: FieldPlane, port: InputPort) -> None:
     ):
         msg = "the plane's temporal lattice is not the port's: regrid it first"
         raise CouplingError(msg)
-    if not plane.geometry.oriented_as(port.geometry):
+    here, there = plane.geometry, port.geometry
+    if not dataclasses.replace(here, origin=there.origin).oriented_as(there):
         msg = "the plane and the entrance are oriented differently"
+        raise CouplingError(msg)
+    if not here.oriented_as(there):
+        spatial = plane.kind in ("radial", "cartesian")
+        msg = (
+            f"the plane's origin is {here.origin} m and the entrance's {there.origin} "
+            "m. If they are one place in two coordinate systems, as a crystal's exit "
+            "and the next run's entrance, state the plane in the port's: "
+            + (
+                "plane, _ = transport(plane, [], geometry=port.geometry)"
+                if spatial
+                else "plane = dataclasses.replace(plane, geometry=port.geometry)"
+            )
+        )
         raise CouplingError(msg)
     outside = occupied_outside(plane.samples, port.grid)
     floor = (plane.grid.n_omega * float(np.finfo(float).eps)) ** 2

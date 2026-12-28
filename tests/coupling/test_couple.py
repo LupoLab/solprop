@@ -40,6 +40,7 @@ from solprop.coupling import (
     ScalarModeBasis,
     basis_identity,
     couple,
+    transport,
 )
 from solprop.coupling.coupler import (
     _contrast_items,
@@ -1045,6 +1046,33 @@ def test_couple_refuses_unqualified_pairs_by_name(port):
     with pytest.raises(CouplingError, match="regrid it first"):
         couple(beam, longer.input_port(), model=SCALAR)
     del other
+
+
+def test_a_plane_elsewhere_is_told_where_and_how_to_be_restated():
+    # Only the origins differ: each is named, and each kind's remedy is taken.
+    port = capillary().input_port()
+    away = PlaneGeometry(0.0, origin=(0.0, 0.0, 1e-3))
+    pulse = GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-6)
+    beam = FieldPlane.from_pulse(
+        SpatialPulse(pulse, 0.64 * RADIUS),
+        port.grid,
+        away,
+        space=RadialGrid(300e-6, 64),
+        medium=MEDIUM,
+    )
+    named = r"\(0\.0, 0\.0, 0\.001\).*\(0\.0, 0\.0, 0\.0\)"
+    with pytest.raises(CouplingError, match=named + r".*transport\(plane, \[\], geom"):
+        couple(beam, port, model=SCALAR)
+    placed, _ = transport(beam, [], geometry=port.geometry)
+    couple(placed, port, model=SCALAR)
+    modal = dataclasses.replace(
+        modal_plane(capillary(), [1.0, 0.0, 0.0, 0.0]),
+        geometry=away,
+        basis=port.basis,
+    )
+    with pytest.raises(CouplingError, match=named + r".*replace\(plane, geometry=port"):
+        couple(modal, port, model=SAME)
+    couple(dataclasses.replace(modal, geometry=port.geometry), port, model=SAME)
 
 
 def cast_profiles_or_none(port):
