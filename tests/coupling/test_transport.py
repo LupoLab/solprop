@@ -341,7 +341,9 @@ def test_element_order_matters_and_a_chain_commutes_only_internally(
     # declared, and the 1.9e-3 left in the outer band admitted, which keeps both
     # orders on the same small grid.
     gap = FreeSpace(0.2, air, beyond_window="remove", edge_tolerance=1e-2)
-    # The light diffracted widest, a few parts in 1e6, arrives past the time window.
+    # The light diffracted widest arrives past the time window. The gap reports a few
+    # parts in 1e6 of the energy; 2.7e-5 lands outside, with the ringing in time of the
+    # angular band the removal cuts, which the report does not count.
     with pytest.warns(WindowDelayWarning):
         first = apply_sequence(state, [aperture, gap])
     second = apply_sequence(state, [gap, aperture])
