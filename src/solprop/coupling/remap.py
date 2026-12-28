@@ -62,7 +62,8 @@ class RegridReport:
     analytic signal of every column, weighted by the column's transverse weight
     (one for a modal basis, the Parseval weight times ``eps0 c / 2`` for a spatial
     one), so that on an identity metric it is the energy in joules, and on a
-    spatial one the vacuum-equivalent energy. The energies are physical.
+    spatial one the vacuum-equivalent energy. The energies are physical, and those of a
+    line plane, record norm included, are per metre of y.
 
     Attributes
     ----------
@@ -87,9 +88,11 @@ class RegridReport:
         Whether the record was declared zero outside its window or cropped to the
         target's (`truncate`).
     energy_in : float or None
-        Physical energy of the source, J; None when its metric is unknown.
+        Physical energy of the source, J, or J/m for a line plane; None when its
+        metric is unknown.
     energy_out : float or None
-        Physical energy of the result, J; None when its metric is unknown.
+        Physical energy of the result, J, or J/m for a line plane; None when its
+        metric is unknown.
     """
 
     method: Literal["copy", "direct"]

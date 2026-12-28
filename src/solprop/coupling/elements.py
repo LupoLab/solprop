@@ -47,7 +47,9 @@ from numpy.typing import ArrayLike
 from scipy.special import j0
 
 from solprop import fourier
+from solprop._validation import PACKAGE_FILES
 from solprop.constants import C
+from solprop.coupling.moves import share_outside_window
 from solprop.exceptions import (
     CouplingError,
     OutputError,
@@ -102,9 +104,11 @@ _OCCUPIED = 1e-12
 _FRAME_TOLERANCE = 1e-12
 """Orthonormality tolerance of a local frame and of a declared direction."""
 _DELAY_WRAP = 1e-6
-"""Energy share moved by more than half the time window above which a gap warns."""
+"""Energy share moved out of the time window above which a gap warns."""
 _SLIT_WIDTH = 0.05
 """Relative departure of a hard slit's realised width above which it warns."""
+_SLIT_ROUNDING = 1e-6
+"""Share of the node spacing by which a hard slit's edges give way to rounding."""
 
 _Positions = Float[np.ndarray, " n_nodes"]
 _Band = Float[np.ndarray, " n_band"]
@@ -799,7 +803,15 @@ def _spectral_values(
     - ``omega``: band frequencies in rad/s, shape ``(n_band,)``.
     """
     result = values(omega) if callable(values) else values
-    array = np.broadcast_to(np.asarray(result, dtype=np.complex128), omega.shape)
+    array = np.asarray(result, dtype=np.complex128)
+    try:
+        array = np.broadcast_to(array, omega.shape)
+    except ValueError as error:
+        msg = (
+            f"{name} is one value or one per band frequency, shape {omega.shape}, got "
+            f"shape {array.shape}"
+        )
+        raise CouplingError(msg) from error
     if not np.all(np.isfinite(array)):
         msg = f"{name} must be finite on every band frequency"
         raise CouplingError(msg)
@@ -1155,12 +1167,15 @@ class Aperture:
     ``shape="slit"`` is a slit along y of full width ``D_x``, on a Cartesian or line
     grid: the edge profile of the distance in x from the centre. A line
     (:class:`solprop.grid.LineGrid`) takes it and the half-planes in x, and refuses the
-    shapes with an edge in y. A hard slit keeps whole nodes, so what it passes is the
-    light of its realised width, the nodes kept times the spacing. The report gives
-    that as ``realised_width`` (m) in its diagnostics, and
+    shapes with an edge in y. A hard slit keeps the nodes with
+    ``X - D_x/2 <= x < X + D_x/2``, half-open as the half-planes are, so what it passes
+    is the light of its realised width, the nodes kept times the spacing. The report
+    gives that as ``realised_width`` (m) in its diagnostics, and
     :class:`~solprop.exceptions.SlitWidthWarning` says where it is more than 5 % off
-    `extent`; a slit that keeps no node is refused. A soft edge is resolved by its own
-    width and has no such number.
+    `extent`, unless the slit keeps every node and clips nothing. A soft edge has no
+    such number: the grid resolves a soft edge at least about one grid spacing wide,
+    and a narrower one passes the wrong share of the light, without a warning. A slit
+    that keeps no node, hard or soft, is refused.
 
     Attributes
     ----------
@@ -1230,13 +1245,14 @@ class Aperture:
         CouplingError
             If the weighting is unknown; the centre is not finite; an off-axis aperture
             or anything but a circle is asked of a radial grid; a shape with an edge in
-            y is asked of a line; the shape's measures break their rules; or a hard
-            slit keeps no node.
+            y is asked of a line; the shape's measures break their rules; or a slit
+            keeps no node.
 
         Warns
         -----
         SlitWidthWarning
-            If a hard slit's realised width is more than 5 % off the requested one.
+            If a hard slit's realised width is more than 5 % off the requested one
+            and it does not keep every node.
         """
         if self.weighting not in ("amplitude", "quadrature"):
             msg = f"weighting is 'amplitude' or 'quadrature', got {self.weighting!r}"
@@ -1275,9 +1291,11 @@ class Aperture:
         transmission = np.repeat(amplitude[:, None], n_band, axis=1).astype(complex)
         outline = f"radius={self.radius:g} m" if self.shape is None else f"{self.shape}"
         realised: dict[str, float] = {}
-        if self.shape == "slit" and self.kind == "hard":
+        if self.shape == "slit":
             assert isinstance(state.space, FreeGrid)  # a radial grid refused the slit
-            realised["realised_width"] = self._realised_width(state.space, weight)
+            width = self._realised_width(state.space, weight)
+            if self.kind == "hard":
+                realised["realised_width"] = width
         result = _apply_screen(
             state,
             transmission,
@@ -1299,27 +1317,36 @@ class Aperture:
     def _realised_width(
         self, space: FreeGrid, weight: Float[np.ndarray, " n_nodes"]
     ) -> float:
-        """Return a hard slit's width on the grid, m, and warn where it is far off.
+        """Return the width of the nodes a slit keeps, m, and check a hard one's.
 
-        - ``weight``: the slit's weight at the nodes, zero or one.
+        A slit that keeps none is refused, and a hard one far off its width warns.
+
+        - ``weight``: the slit's weight at the nodes, in ``[0, 1]``.
         """
-        kept = int(np.count_nonzero(weight[: space.n_x]))  # every row is the same
+        row = weight[: space.n_x]  # every row is the same
+        kept = int(np.count_nonzero(row > _OCCUPIED))
         spacing = float(space.x[1] - space.x[0])
+        asked = self._slit_width()
         if kept == 0:
             msg = (
-                f"a hard slit of {self._slit_width():.4g} m keeps no node of a grid of "
-                f"{spacing:.3g} m spacing: refine the grid, or use a soft edge"
+                f"a {self.kind} slit of {asked:.4g} m keeps no node of a grid of "
+                f"{spacing:.3g} m spacing: refine the grid, or use a soft edge at "
+                "least about one grid spacing wide"
             )
             raise CouplingError(msg)
-        width, asked = kept * spacing, self._slit_width()
-        if abs(width - asked) > _SLIT_WIDTH * asked:
+        width = kept * spacing
+        if (
+            self.kind == "hard"
+            and kept < space.n_x
+            and abs(width - asked) > _SLIT_WIDTH * asked
+        ):
             msg = (
                 f"a hard slit of {asked:.4g} m keeps {kept} of the grid's nodes "
                 f"in x, {spacing:.3g} m apart, and passes the light of one of "
                 f"{width:.4g} m: refine or widen the grid, ask for a width it "
-                "realises, or use a soft edge"
+                "realises, or use a soft edge at least about one grid spacing wide"
             )
-            warnings.warn(SlitWidthWarning(msg), stacklevel=3)
+            warnings.warn(SlitWidthWarning(msg), skip_file_prefixes=PACKAGE_FILES)
         return width
 
     def _slit_width(self) -> float:
@@ -1362,9 +1389,15 @@ class Aperture:
             raise CouplingError(msg)
         try:
             if shape == "slit":
-                distance = np.abs(x - self.centre[0])
+                offset = x - self.centre[0]
                 half = self._slit_width() / 2
-                return aperture_profile(distance, half, self.edge, self.kind)
+                if self.kind == "hard":
+                    # A node on an edge is in at the left one and out at the right one,
+                    # whichever side of it rounding has put the difference.
+                    slack = _SLIT_ROUNDING * float(x[1] - x[0])
+                    inside = (offset >= -half - slack) & (offset < half - slack)
+                    return inside.astype(float)
+                return aperture_profile(np.abs(offset), half, self.edge, self.kind)
             widths = self._full_widths(shape, half_plane)
             outline = aperture_outline(shape, 0.0, widths, self.edge, self.kind)
         except OutputError as error:
@@ -1947,7 +1980,8 @@ def _mirror_image(
     if np.max(np.abs(image - np.diag(flips))) > _FRAME_TOLERANCE:
         msg = (
             "this mirror image is a reflection through an axis oblique to the grid; "
-            "align the s axis with the local x or y axis"
+            "align the s axis with the local x or y axis, or build the plane on a "
+            "Cartesian FreeGrid whose x or y axis is the mirror's s axis"
         )
         raise CouplingError(msg)
     shape = (space.n_y, space.n_x, *spectrum.shape[1:])
@@ -2307,14 +2341,18 @@ class FreeSpace:
 
     **Delay.** Light at an angle arrives later than the one delay removed from the
     field, and its arrival is read modulo the time window. The report's
-    ``delay_wrap_share`` is the share of the energy in samples with
-    :math:`|L\,dk_z/d\omega-\tau_f|` above half the window, the derivative taken at
-    fixed transverse wave number; the Fresnel output uses its own kernel's
-    :math:`k-\kappa^2/2k`. Above 1e-6 a :class:`~solprop.exceptions.WindowDelayWarning`
-    is issued: the remedy is a longer time window or, where a declared `frame_delay`
-    displaces the whole pulse, a delay at its arrival. This takes the pulse to be near
-    the window's centre at the input; one already away from it can wrap unreported, or
-    be reported and not wrap.
+    ``delay_wrap_share`` is the share of the energy this gap moves out of the window:
+    each column's own temporal profile, as it lies in the window at the input, is moved
+    and dispersed by its delay :math:`L\,dk_z/d\omega-\tau_f`, the derivative taken at
+    fixed transverse wave number, and what falls outside is counted. The Fresnel output
+    uses its own kernel's :math:`k-\kappa^2/2k`. Above 1e-6 a
+    :class:`~solprop.exceptions.WindowDelayWarning` is issued: the remedy is a longer
+    time window or, where a declared `frame_delay` displaces the whole pulse, a delay at
+    its arrival. The count covers the pulse's duration, chirp and place in the window,
+    and so every gap of a chain; light that wrapped in an earlier gap is taken where
+    the window shows it, the ringing in time of an angular band that `band_limit` or
+    `beyond_window` cuts is not counted on its own, and other elements, a
+    :class:`SpectralTransfer` among them, are not checked.
 
     Attributes
     ----------
@@ -2452,7 +2490,7 @@ class FreeSpace:
         Warns
         -----
         WindowDelayWarning
-            If more than 1e-6 of the energy is delayed by over half the time window.
+            If the gap moves more than 1e-6 of the energy out of the time window.
         """
         self._validate(state)
         delay = self._delay(state)
@@ -2460,7 +2498,9 @@ class FreeSpace:
         measured_in = _measure(state, flux)
         kept, removed = self._limited(state, flux, measured_in)
         if self.output is not None and self.output_method == "fresnel":
-            return self._fresnel(state, kept, measured_in, removed, delay)
+            result = self._fresnel(state, kept, measured_in, removed, delay)
+            self._check_arrival(result.report)
+            return result
         propagated, absorbed, window_removed, diagnostics = self._propagate(
             kept, flux, delay
         )
@@ -2487,9 +2527,6 @@ class FreeSpace:
         diagnostics["delay_removed"] = delay
         diagnostics["phase_removed"] = self.frame_phase
         element = f"FreeSpace(L={self.distance:g} m)"
-        diagnostics["delay_wrap_share"] = _delay_wrap_share(
-            propagated, self.distance, delay, element, paraxial=False
-        )
         measured_out = _measure(result, _flux(result))
         report = _report(
             element,
@@ -2505,7 +2542,67 @@ class FreeSpace:
                 reconstruction=self.distance < 0, diagnostics=diagnostics, notes=notes
             ),
         )
+        self._check_arrival(report)
         return ElementResult(result, report)
+
+    def _outside(
+        self, state: SpatialState, flux: SpatialFlux, delay: float, *, paraxial: bool
+    ) -> float:
+        r"""Return the share of the energy the gap moves out of the time window.
+
+        At fixed :math:`\kappa` the delay is :math:`L\,dk_z/d\omega=Lk'k/k_z` for the
+        exact propagator and :math:`Lk'(1+\kappa^2/2k^2)` for the Fresnel kernel's
+        :math:`k-\kappa^2/2k`, with :math:`k'=dk/d\omega`. A nonpropagating column
+        carries no energy, and is given its bin's delay on the axis.
+
+        - ``state``: the input plane, with the gap's absorption already applied.
+        - ``flux``: the plane's measure, which weighs the amplitudes.
+        - ``delay``: delay removed from the whole field, s.
+        """
+        grid, space = state.grid, state.space
+        band = np.flatnonzero(_band(grid))
+        # An envelope grid may store its one run of band bins in another order.
+        band = band[np.argsort(grid.omega[band])]
+        omega = grid.omega[band]
+        index = np.real(_index(state.medium, grid)[band])
+        slope = np.real(state.medium.dindex_domega(omega))
+        axial = self.distance * (index + omega * slope) / C
+        square = (index * omega / C) ** 2
+        transverse = _transverse_squares(space)
+        weights = fourier.energy_weights(grid.n_omega, grid.dt, kind=grid.kind)[band]
+
+        def parts(columns: slice) -> tuple[np.ndarray, np.ndarray]:
+            admittance = np.real(flux.admittance(columns))[:, band]
+            measure = space.spectral_weights[columns, None] * weights * admittance
+            # The stored spectrum is the conjugate of the optics-convention one.
+            amplitudes = np.conj(state.spectrum[columns][:, :, band])
+            amplitudes *= np.sqrt(measure)[:, None, :]
+            ratio = transverse[columns, None] / square
+            ratio = np.where(ratio < 1, ratio, 0.0)
+            obliquity = 1 + ratio / 2 if paraxial else 1 / np.sqrt(1 - ratio)
+            delays = (axial * obliquity)[:, None, :]
+            return amplitudes, np.broadcast_to(delays, amplitudes.shape)
+
+        return share_outside_window(parts, flux.chunks(), delay, grid.n_t * grid.dt)
+
+    def _check_arrival(self, report: ElementReport) -> None:
+        """Warn where the gap moves light out of the time window."""
+        share = report.diagnostics["delay_wrap_share"]
+        if share <= _DELAY_WRAP:
+            return
+        msg = (
+            f"{report.element}: {share:.3e} of the energy leaves the time window over "
+            f"the gap, relative to the {report.diagnostics['delay_removed']:.4g} s it "
+            "removes, so it wraps round the window and is read at a wrong time. Use a "
+            "longer time window"
+        )
+        if self.frame_delay is not None:
+            msg += (
+                " or, for a pulse displaced as a whole, a frame_delay at its arrival. "
+                "The spectrum stays exact. If only the phase k L is wanted, remove the "
+                "arrival delay and read plane.absolute(), which restores the phase"
+            )
+        warnings.warn(WindowDelayWarning(msg), skip_file_prefixes=PACKAGE_FILES)
 
     def _check_edge(self, edge: float) -> None:
         """Refuse a same-grid result that fills the window's outer band."""
@@ -2637,6 +2734,9 @@ class FreeSpace:
             "max_ray_shift_ratio": wrap.max_ratio,
             "edge_share": _edge_share(propagated),
             "window_removed": window_removed,
+            "delay_wrap_share": self._outside(
+                state.with_spectrum(attenuated), flux, delay, paraxial=False
+            ),
         }
         return propagated, absorbed, window_removed, diagnostics
 
@@ -2703,7 +2803,9 @@ class FreeSpace:
             )
         )
         element = f"FreeSpace(L={self.distance:g} m, Fresnel output)"
-        late = _delay_wrap_share(kept, self.distance, delay, element, paraxial=True)
+        loss = np.exp(-np.imag(index) * grid.omega / C * self.distance)
+        attenuated = kept.with_spectrum(kept.spectrum * loss)
+        late = self._outside(attenuated, _flux(kept), delay, paraxial=True)
         report = _report(
             element,
             measured_in,
@@ -2724,54 +2826,6 @@ class FreeSpace:
             ),
         )
         return ElementResult(result, report)
-
-
-def _delay_wrap_share(
-    state: SpatialState, distance: float, delay: float, element: str, *, paraxial: bool
-) -> float:
-    r"""Return the energy share a gap moves by over half the time window, and warn.
-
-    At fixed :math:`\kappa`, :math:`dk_z/d\omega=k'k/k_z` for the exact propagator and
-    :math:`k'(1+\kappa^2/2k^2)` for the Fresnel kernel's :math:`k-\kappa^2/2k`, with
-    :math:`k'=dk/d\omega`. Nonpropagating columns carry no flux and are not counted.
-
-    - ``distance``, ``delay``: the gap's length in m and the delay it removes in s.
-    - ``element``: the gap's description, which the warning names.
-    """
-    grid = state.grid
-    band = _band(grid)
-    omega = grid.omega[band]
-    index = np.real(_index(state.medium, grid)[band])
-    slope = np.real(state.medium.dindex_domega(omega))
-    square = (index * omega / C) ** 2
-    slowness = (index + omega * slope) / C
-    half_window = grid.n_t * grid.dt / 2
-    flux = _flux(state)
-    late = np.zeros((state.space.n_columns, grid.n_omega), dtype=bool)
-    for columns in flux.chunks():
-        ratio = _transverse_squares(state.space)[columns, None] / square
-        propagating = ratio < 1
-        obliquity = (
-            1 + ratio / 2
-            if paraxial
-            else 1 / np.sqrt(1 - np.where(propagating, ratio, 0.0))
-        )
-        shift = np.abs(distance * slowness * obliquity - delay)
-        late[columns, band] = propagating & (shift > half_window)
-    total = _measure(state, flux).energy
-    if total == 0 or not np.any(late):
-        return 0.0
-    moved = state.with_spectrum(late[:, None, :] * state.spectrum)
-    share = _measure(moved, flux).energy / total
-    if share > _DELAY_WRAP:
-        msg = (
-            f"{element}: {share:.3e} of the energy arrives more than half the time "
-            f"window ({half_window:.3g} s) from the {delay:.4g} s the gap removes, so "
-            "it wraps round the window and is read at a wrong time. Use a longer time "
-            "window or, for a pulse displaced as a whole, a frame_delay at its arrival"
-        )
-        warnings.warn(WindowDelayWarning(msg), stacklevel=3)
-    return share
 
 
 class _WrapCount:

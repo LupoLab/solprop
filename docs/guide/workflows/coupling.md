@@ -657,13 +657,21 @@ formed.
 **Light that leaves the time window.** One delay is removed from the whole field, but
 light at an angle θ arrives later than light along the axis, by about $L\theta^2/2c$, and
 its arrival is read modulo the time window. A beam at 0.05 rad is 417 fs late after 0.1 m.
-Every gap reports `delay_wrap_share`, the share of the energy in samples whose own delay
-$L\,dk_z/d\omega$, at fixed transverse wave number, is more than half the window from the
-delay removed; the Fresnel output takes the delay of its own kernel. Above $10^{-6}$ it
-issues a {py:class}`~solprop.exceptions.WindowDelayWarning`, and the remedy is a longer
-time window. A `frame_delay=` far from the pulse's own delay displaces the whole pulse and
-is reported in the same way. The measure takes the pulse to be near the window's centre
-at the gap's input.
+Every gap reports `delay_wrap_share`, the share of the energy that it moves out of the time
+window. Each column's own temporal profile, as it lies in the window at the gap's input, is
+moved and dispersed by its delay $L\,dk_z/d\omega$, at fixed transverse wave number, less the
+delay removed, and what falls outside is counted; the Fresnel output takes the delay of its
+own kernel. Above $10^{-6}$ the gap issues a
+{py:class}`~solprop.exceptions.WindowDelayWarning`, and the remedy is a longer time window.
+The share counts the pulse's duration, its chirp and its place in the window, so each gap of
+a chain is judged on the light as it arrives there. It does not count light that had already
+wrapped before the gap, which is taken where the window shows it, nor the ringing in time of
+an angular band that `band_limit` or `beyond_window="remove"` cuts, and other elements, a
+`SpectralTransfer` among them, are not checked.
+
+A `frame_delay=` far from the pulse's own delay moves the whole pulse out and warns too. The
+spectrum stays exact, bin by bin. Where only the phase $kL$ is wanted, leave `frame_delay`
+out, so that the arrival delay is removed, and read `plane.absolute()`, which restores it.
 
 **The thin-screen certificate.** A lens, an aperture, a mask and a tilt are local
 electric-field screens at each frequency. A screen is exact in the local reference
@@ -687,7 +695,11 @@ $D_x$ in x and no edge in y. A hard slit keeps whole nodes, so it passes the lig
 realised width, the nodes kept times the spacing: on a 10 µm grid a 15 µm slit keeps one
 node and passes what a 10 µm slit would. The report gives `realised_width`, and a
 {py:class}`~solprop.exceptions.SlitWidthWarning` says where it is more than 5 % off the
-width asked for. Refine the grid, or use a soft edge, which its own width resolves.
+width asked for. The slit is half-open, $X-D_x/2\le x<X+D_x/2$, so a width of a whole
+number of spacings keeps that number of nodes wherever its centre $X$ is. Refine the grid,
+or use a soft edge at least about one grid spacing wide. A soft edge narrower than that is
+not resolved and passes the wrong share of the light, without a warning. A slit that keeps
+no node is refused.
 
 **Mirrors and Jones frames.** A mirror takes its incoming and outgoing propagation
 directions and an s axis perpendicular to both (at normal incidence the s axis

@@ -652,6 +652,7 @@ class WindowDelayWarning(SolpropWarning):
 
     Light at an angle arrives later than light along the axis, by more than the one
     delay a :class:`solprop.coupling.elements.FreeSpace` removes from the whole field.
-    Issued where more than 1e-6 of the energy is moved by over half the time window,
-    and so appears at a wrong time (SEP 62 section 5.5). The remedy is a longer window.
+    Issued where a gap moves more than 1e-6 of the energy out of the time window, given
+    the light's duration and place in the window at its input, so that it appears at a
+    wrong time (SEP 62 section 5.5). The remedy is a longer window.
     """

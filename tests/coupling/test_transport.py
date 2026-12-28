@@ -6,6 +6,7 @@
 
 import itertools
 import math
+import warnings
 from collections.abc import Callable
 
 import numpy as np
@@ -340,7 +341,9 @@ def test_element_order_matters_and_a_chain_commutes_only_internally(
     # declared, and the 1.9e-3 left in the outer band admitted, which keeps both
     # orders on the same small grid.
     gap = FreeSpace(0.2, air, beyond_window="remove", edge_tolerance=1e-2)
-    first = apply_sequence(state, [aperture, gap])
+    # The light diffracted widest, a few parts in 1e6, arrives past the time window.
+    with pytest.warns(WindowDelayWarning):
+        first = apply_sequence(state, [aperture, gap])
     second = apply_sequence(state, [gap, aperture])
     assert not np.allclose(
         first.state.spectrum,
@@ -371,15 +374,18 @@ def test_sequential_ledger_adds_losses_in_joules(beam: BeamFactory, air: Spatial
     # certificate counts the field at the window's edge as domain error.
     space = RadialGrid(3e-3, 256)
     state = beam(space, 0.3e-3)
-    result = apply_sequence(
-        state,
-        [
-            Aperture(0.3e-3, model_error=0.05, edge=20e-6, kind="rcos"),
-            FreeSpace(0.1, air),
-            ThinLens(0.5, model_error=1e-3),
-            Aperture(0.2e-3, model_error=0.05, edge=20e-6, kind="rcos"),
-        ],
-    )
+    # The light the first aperture diffracts widest, 1.3e-6 of it, arrives past the
+    # time window.
+    with pytest.warns(WindowDelayWarning):
+        result = apply_sequence(
+            state,
+            [
+                Aperture(0.3e-3, model_error=0.05, edge=20e-6, kind="rcos"),
+                FreeSpace(0.1, air),
+                ThinLens(0.5, model_error=1e-3),
+                Aperture(0.2e-3, model_error=0.05, edge=20e-6, kind="rcos"),
+            ],
+        )
     report = result.report
     reports = report.elements
     for before, after in itertools.pairwise(reports):
@@ -466,7 +472,10 @@ def test_evanescent_content_is_refused_or_removed_explicitly(
         FreeSpace(1e-6, air).apply(state)
     # The sub-wavelength beam rings across this 64-node window, 1.4e-3 of it in the
     # outer band before any propagation; only the band removal is under test.
-    limited = FreeSpace(1e-6, air, band_limit=0.5, edge_tolerance=1e-2).apply(state)
+    # Cutting a column's band in mid-spectrum spreads it over the whole time window, so
+    # that any delay moves some of it out.
+    with pytest.warns(WindowDelayWarning):
+        limited = FreeSpace(1e-6, air, band_limit=0.5, edge_tolerance=1e-2).apply(state)
     report = limited.report
     assert report.removed > 0
     assert abs(report.approximation_error) <= 1e-12 * report.energy_in
@@ -619,7 +628,10 @@ def test_windows_without_a_collar_use_their_outer_tenth(
             removing.apply(state)
         assert "beyond_window" not in str(refusal.value)
         admitted = FreeSpace(0.5, air, beyond_window="remove", edge_tolerance=1.0)
-        report = admitted.apply(state).report
+        with warnings.catch_warnings():
+            # The radial grid holds wider angles, which arrive past the time window.
+            warnings.simplefilter("ignore", WindowDelayWarning)
+            report = admitted.apply(state).report
         assert report.diagnostics["edge_share"] > 1e-3
         assert report.diagnostics["wrap_share"] > 0
         assert report.removed == report.diagnostics["window_removed"] > 0

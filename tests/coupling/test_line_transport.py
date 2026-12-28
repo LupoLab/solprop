@@ -19,6 +19,7 @@ import pytest
 from scipy.special import erf
 
 from legacy_geometry import bare_absorber
+from solprop._validation import PACKAGE_FILES
 from solprop.constants import EPS0, C
 from solprop.coupling import (
     Alignment,
@@ -91,13 +92,23 @@ def _steep(
     angle: float,
     waist: float,
     fwhm: float = 30e-15,
+    *,
+    arrival: float = 0.0,
+    gdd: float = 0.0,
+    medium: SpatialMedium = VACUUM,
 ) -> SpatialState:
-    """Return a two-component Gaussian beam at an angle in x, built at the nodes."""
+    """Return a two-component Gaussian beam at an angle in x, built at the nodes.
+
+    The pulse arrives ``arrival`` after the window's centre, with a chirp ``gdd``.
+    """
     band = grid.active_mask & (grid.omega > 0)
     omega = grid.omega[band]
     width = fwhm / (2 * math.sqrt(math.log(2)))
     x, y = np.tile(space.x, space.n_y), np.repeat(space.y, space.n_x)
-    pulse = np.exp(-(((omega - grid.omega0) * width / 2) ** 2))
+    offset = omega - grid.omega0
+    # The stored spectrum's phase counts from the window's first sample.
+    late = offset * (arrival - float(grid.t[0])) + gdd / 2 * offset**2
+    pulse = np.exp(-((offset * width) ** 2) / 2 - 1j * late)
     # The stored spectrum is the conjugate of the optics-convention field.
     phase = np.exp(-1j * math.sin(angle) * np.outer(x, omega / C))
     field = np.exp(-(x**2 + y**2) / waist**2)[:, None] * phase * pulse
@@ -105,7 +116,7 @@ def _steep(
     samples[:, 0, band], samples[:, 1, band] = field, 0.5j * field
     shaped = samples.reshape(space.n_y, space.n_x, 2, -1)
     spectrum = np.fft.fft2(shaped, axes=(0, 1)).reshape(samples.shape)
-    return SpatialState(grid, space, spectrum, VACUUM)
+    return SpatialState(grid, space, spectrum, medium)
 
 
 def _assert_same(line_result: ElementResult, flat_result: ElementResult) -> None:
@@ -396,6 +407,8 @@ def test_an_attenuator_refuses_what_is_no_power_fraction(
             Attenuator(transmission).apply(state)
     with pytest.raises(CouplingError, match="finite"):
         Attenuator(math.nan).apply(state)
+    with pytest.raises(CouplingError, match=r"one per band frequency.*shape \(3,\)"):
+        Attenuator(lambda omega: np.full(3, 0.5)).apply(state)
     # Off the band it is not evaluated.
     np.testing.assert_array_equal(seen[0], band)
 
@@ -493,11 +506,53 @@ def test_a_slit_near_the_spacing_warns_of_what_it_passes(
     assert report.diagnostics["realised_width"] == pytest.approx(1e-5, rel=1e-12)
     with pytest.raises(CouplingError, match=r"keeps no node.*refine"):
         _slit(4e-6, centre=(5e-6, 0.0)).apply(state)
-    # A soft edge resolves its width itself, so it reports no count of nodes.
+    # A soft edge reports no count of nodes; one that reaches none is refused as well.
+    with pytest.raises(CouplingError, match=r"rcos slit.*keeps no node.*one grid spac"):
+        _slit(4e-6, centre=(5e-6, 0.0), edge=1e-6, kind="rcos").apply(state)
     soft = Aperture(
         0.0, BUDGET, shape="slit", extent=55e-6, edge=20e-6, kind="tanh"
     ).apply(state)
     assert "realised_width" not in soft.report.diagnostics
+
+
+@pytest.mark.parametrize("nodes", [5, 6, 10, 20])
+def test_a_slit_of_whole_spacings_keeps_as_many_nodes_wherever_it_is(
+    beam: BeamFactory, nodes: int
+):
+    # The edges fall on nodes or midway between them, where rounding must not count.
+    space = LineGrid(1.2e-3, 240)
+    state = beam(space, 300e-6)
+    centres = [*space.x[60:180:7], *(space.x[60:180:7] + 5e-6), 3e-6]
+    for centre in centres:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            slit = Aperture(
+                0.0, 0.95, shape="slit", extent=nodes * 1e-5, centre=(float(centre), 0)
+            )
+            result = slit.apply(state)
+        assert result.report.diagnostics["realised_width"] == pytest.approx(
+            nodes * 1e-5, rel=1e-12
+        )
+        lit = np.max(np.abs(_nodes(result.state)), axis=(0, 2, 3))
+        kept = space.x[lit > 1e-9 * np.max(lit)]
+        assert kept.size == nodes
+        # Half-open: the left edge's node is in, the right edge's is out.
+        assert kept[0] - centre >= -nodes * 5e-6 - 1e-10
+        assert kept[-1] - centre < nodes * 5e-6 - 1e-10
+
+
+def test_a_slit_wider_than_the_window_clips_nothing(beam: BeamFactory):
+    state = beam(LineGrid(1.2e-3, 240), 300e-6)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        result = _slit(3e-3).apply(state)
+    # The transform round trip alone.
+    np.testing.assert_allclose(
+        result.state.spectrum,
+        state.spectrum,
+        rtol=0,
+        atol=1e-13 * np.max(np.abs(state.spectrum)),
+    )
 
 
 @pytest.fixture(scope="module")
@@ -506,77 +561,197 @@ def long_grid() -> EnvelopeGrid:
     return EnvelopeGrid.from_limits(0.1, 800e-9, (750e-9, 850e-9), 500e-15)
 
 
-def test_oblique_light_past_the_time_window_warns(long_grid: EnvelopeGrid):
-    state = _steep(long_grid, LineGrid(7e-3, 2048), 0.05, 0.2e-3)
-    # The delay past the one the gap removes is L (1 / cos(0.05) - 1) / c: 209 fs over
-    # 0.05 m and 417 fs over 0.10 m, against half the window.
-    half = long_grid.n_t * long_grid.dt / 2
-    assert 250e-15 < half < 330e-15
+def _share_outside(state: SpatialState, half: float) -> float:
+    """Return the share of a state's energy later or earlier than ``half``.
+
+    Read from the profile in the state's own window, which must hold the whole pulse.
+    """
+    grid = state.grid
+    record = np.zeros((*state.spectrum.shape[:2], grid.n_t), complex)
+    bins = np.rint((grid.omega - grid.omega0) / grid.d_omega).astype(int)
+    record[:, :, bins % grid.n_t] = state.spectrum
+    columns = np.sum(np.abs(np.fft.ifft(record, axis=2)) ** 2, axis=1)
+    power = state.space.spectral_weights @ columns
+    # A sample stands for the cell around it, half of which is out at either edge.
+    past = (np.abs(grid.t) - half) / grid.dt
+    return float(np.sum(power * np.clip(past + 0.5, 0.0, 1.0)) / np.sum(power))
+
+
+NARROW, BROAD = (750e-9, 850e-9), (650e-9, 1.05e-6)
+SILICA = SpatialMedium(fused_silica())
+STEEP = LineGrid(7e-3, 2048)
+STRAIGHT = LineGrid(1e-3, 64)
+FAR_LINE = LineGrid(5e-3, 2000)
+# Each case: the band, the window asked for, the beam, its gap and whether it warns.
+# The delay past the one removed is L (1 / cos(0.05) - 1) / c, 4.2 ps/m, and fused
+# silica's dispersion at 800 nm is 36 fs^2/mm.
+ARRIVALS: dict[str, tuple[tuple[float, float], float, dict, FreeSpace, bool]] = {
+    "steep, inside": (
+        NARROW,
+        500e-15,
+        {"space": STEEP, "angle": 0.05, "waist": 0.2e-3},
+        FreeSpace(0.05, VACUUM),
+        False,
+    ),
+    "steep, a long pulse's tail outside": (
+        NARROW,
+        500e-15,
+        {"space": STEEP, "angle": 0.05, "waist": 0.2e-3, "fwhm": 70e-15},
+        FreeSpace(0.065, VACUUM),
+        True,
+    ),
+    "steep, outside": (
+        NARROW,
+        500e-15,
+        {"space": STEEP, "angle": 0.05, "waist": 0.2e-3},
+        FreeSpace(0.1, VACUUM),
+        True,
+    ),
+    "steep, late at the input": (
+        NARROW,
+        500e-15,
+        {"space": STEEP, "angle": 0.05, "waist": 0.2e-3, "arrival": 150e-15},
+        FreeSpace(0.04, VACUUM),
+        True,
+    ),
+    "steep, early at the input": (
+        NARROW,
+        500e-15,
+        {"space": STEEP, "angle": 0.05, "waist": 0.2e-3, "arrival": -200e-15},
+        FreeSpace(0.09, VACUUM),
+        False,
+    ),
+    "steep, Fresnel output": (
+        NARROW,
+        500e-15,
+        {"space": LineGrid(1e-3, 800), "angle": 0.05, "waist": 0.2e-3, "fwhm": 70e-15},
+        FreeSpace(0.07, VACUUM, output=FAR_LINE, output_method="fresnel"),
+        True,
+    ),
+    "stretched in glass": (
+        BROAD,
+        600e-15,
+        {"space": STRAIGHT, "waist": 0.3e-3, "fwhm": 12e-15, "gdd": 540e-30},
+        FreeSpace(30e-3, SILICA),
+        True,
+    ),
+    "compressed in glass": (
+        BROAD,
+        600e-15,
+        {"space": STRAIGHT, "waist": 0.3e-3, "fwhm": 12e-15, "gdd": -540e-30},
+        FreeSpace(30e-3, SILICA),
+        False,
+    ),
+    "a narrow pulse in a broad band of glass": (
+        (200e-9, 2e-6),
+        300e-15,
+        {"space": STRAIGHT, "waist": 0.3e-3, "fwhm": 50e-15},
+        FreeSpace(10e-3, SILICA),
+        False,
+    ),
+}
+
+
+@pytest.mark.parametrize("name", ARRIVALS)
+def test_the_delay_share_is_what_a_long_window_finds_outside(name: str):
+    limits, window, beam, gap, warns = ARRIVALS[name]
+    options = {"angle": 0.0, "medium": gap.medium, **beam}
+    short, long = (
+        EnvelopeGrid.from_limits(0.1, 800e-9, limits, length)
+        for length in (window, 8 * window)
+    )
+    truth = gap.apply(_steep(long, **options)).state
+    outside = _share_outside(truth, short.n_t * short.dt / 2)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        report = gap.apply(_steep(short, **options)).report
+    share = report.diagnostics["delay_wrap_share"]
+    assert [one.category for one in caught] == [WindowDelayWarning] * warns
+    assert (outside > 1e-6) == warns
+    # The share in a steep tail moves by 1 % for a boundary moved by 0.1 fs. Below 1e-7
+    # the two windows' own tails, of the band's hard edges, differ.
+    assert share == pytest.approx(outside, rel=0.03, abs=1e-7)
+
+
+def test_a_chain_of_gaps_warns_where_the_light_leaves(long_grid: EnvelopeGrid):
+    state = _steep(long_grid, LineGrid(14e-3, 4096), 0.05, 0.2e-3)
+    gap = FreeSpace(0.05, VACUUM)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        near = FreeSpace(0.05, VACUUM).apply(state)
-    assert near.report.diagnostics["delay_wrap_share"] <= 1e-6
+        first = gap.apply(state)
     with pytest.warns(
-        WindowDelayWarning, match=r"FreeSpace\(L=0.1 m\).*longer time window"
+        WindowDelayWarning, match=r"FreeSpace\(L=0.05 m\).*longer time window$"
     ):
-        far = FreeSpace(0.10, VACUUM).apply(state)
-    assert far.report.diagnostics["delay_wrap_share"] > 0.99
+        second = gap.apply(first.state)
+    assert second.report.diagnostics["delay_wrap_share"] > 0.99
 
 
-def test_oblique_light_past_the_time_window_warns_through_the_fresnel_output(
-    long_grid: EnvelopeGrid,
+@pytest.mark.parametrize("fresnel", [False, True], ids=["same grid", "fresnel"])
+def test_a_kept_phase_warns_and_is_read_with_the_delay_removed(
+    grid: EnvelopeGrid, fresnel: bool
 ):
-    state = _steep(long_grid, LineGrid(1e-3, 800), 0.05, 0.2e-3)
-    gap = FreeSpace(0.3, VACUUM, output=LineGrid(17e-3, 5000), output_method="fresnel")
-    with pytest.warns(WindowDelayWarning, match=r"L=0.3 m, Fresnel output"):
-        report = gap.apply(state).report
-    assert report.diagnostics["delay_wrap_share"] > 0.99
-    # The beam is on the output, 15 mm off the axis: its energy, to the obliquity's
-    # 1e-3 that the paraxial kernel leaves in the angle.
-    assert report.energy_out == pytest.approx(report.energy_in, rel=5e-3)
+    pulse = GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-6)
+    space = LineGrid(HALF_X, 256)
+    plane = FieldPlane.from_pulse(
+        SpatialPulse(pulse, WAIST),
+        grid,
+        PlaneGeometry(0.0),
+        space=space,
+        medium=VACUUM,
+    )
+    options = {"output": space, "output_method": "fresnel"} if fresnel else {}
+    with pytest.warns(WindowDelayWarning, match=r"plane\.absolute\(\)") as caught:
+        kept, _ = transport(plane, [FreeSpace(0.1, VACUUM, frame_delay=0.0, **options)])
+    # The first line outside the package, which the type checks of a test run may hold.
+    assert len(caught) == 1
+    assert not caught[0].filename.startswith(PACKAGE_FILES)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        moved, _ = transport(plane, [FreeSpace(0.1, VACUUM, **options)])
+    # The phase omega tau is some 8e5 rad, so rounding leaves 1e-10 of the peak.
+    np.testing.assert_allclose(
+        moved.absolute(),
+        kept.samples,
+        rtol=0,
+        atol=1e-9 * np.max(np.abs(kept.samples)),
+    )
 
 
-def test_the_delay_share_follows_the_medium_and_the_kernel(beam: BeamFactory):
+@pytest.mark.parametrize("paraxial", [False, True], ids=["exact", "paraxial"])
+@pytest.mark.parametrize("margin", [-60e-15, 0.0, 15e-15])
+def test_the_delay_share_follows_the_medium_and_the_kernel(
+    beam: BeamFactory, paraxial: bool, margin: float
+):
     """The light's own delay at fixed transverse wavenumber, against a difference.
 
-    ``frame_delay`` moves the window over the arrival, so the share steps from none to
-    all of a narrow beam where the arrival leaves the window.
+    ``frame_delay`` puts the arrival a margin past the window's edge, where the share is
+    that of a Gaussian pulse beyond it.
     """
-    fused = SpatialMedium(fused_silica())
-    straight = beam(LineGrid(0.6e-3, 2048), 0.1e-3, medium=fused, fwhm=100e-15)
+    straight = beam(LineGrid(0.6e-3, 2048), 0.1e-3, medium=SILICA, fwhm=100e-15)
     state = Alignment(tilt=(0.05, 0.0), model_error=0.05).apply(straight).state
     grid, distance = state.grid, 5e-3
     omega0 = grid.omega0
-    index0 = float(np.real(fused.index(np.array([omega0])))[0])
+    index0 = float(np.real(SILICA.index(np.array([omega0])))[0])
     q = index0 * omega0 / C * math.sin(0.05)
-    half = grid.n_t * grid.dt / 2
 
-    def phase(omega: float, paraxial: bool) -> float:
-        k = float(np.real(fused.index(np.array([omega])))[0]) * omega / C
+    def phase(omega: float) -> float:
+        k = float(np.real(SILICA.index(np.array([omega])))[0]) * omega / C
         return distance * (k - q**2 / (2 * k) if paraxial else math.sqrt(k**2 - q**2))
 
     step = 1e-4 * omega0
-    for paraxial in (False, True):
-        arrival = (phase(omega0 + step, paraxial) - phase(omega0 - step, paraxial)) / (
-            2 * step
-        )
-        shares = []
-        # 15 fs inside and outside the edge: more than the spread of the band's and the
-        # beam's delays, a few fs each.
-        for margin in (-15e-15, 15e-15):
-            gap = FreeSpace(
-                distance,
-                fused,
-                output=LineGrid(0.45e-3, 400),
-                output_method="fresnel" if paraxial else "angular",
-                frame_delay=arrival - half - margin,
-            )
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", WindowDelayWarning)
-                report = gap.apply(state).report
-            shares.append(report.diagnostics["delay_wrap_share"])
-        assert shares[0] < 1e-3
-        assert shares[1] > 1 - 1e-3
+    arrival = (phase(omega0 + step) - phase(omega0 - step)) / (2 * step)
+    gap = FreeSpace(
+        distance,
+        SILICA,
+        output=LineGrid(0.45e-3, 400),
+        output_method="fresnel" if paraxial else "angular",
+        frame_delay=arrival - grid.n_t * grid.dt / 2 - margin,
+    )
+    with pytest.warns(WindowDelayWarning):
+        report = gap.apply(state).report
+    # The beam's own spread of delays, a few fs, is all that is left out.
+    expected = (1 + erf(2 * math.sqrt(math.log(2)) * margin / 100e-15)) / 2
+    assert report.diagnostics["delay_wrap_share"] == pytest.approx(expected, abs=0.01)
 
 
 def test_a_dark_plane_has_no_delay_share(beam: BeamFactory):
@@ -722,7 +897,7 @@ REFUSED: dict[str, tuple[str, Element, str]] = {
     "oblique mirror": (
         LINE,
         Mirror(1.0, -1.0, (0, 0, 1), (0, 0, -1), OBLIQUE_S),
-        "align the s axis with the local x or y axis",
+        "align the s axis with the local x or y axis.*FreeGrid whose x or y axis",
     ),
     "output of another kind": (
         LINE,
