@@ -177,7 +177,7 @@ def _transmission(omega: np.ndarray, band: str) -> np.ndarray:
     else:
         cuts, plate = [ordinary, ordinary], _index(MGF2_O, omega)
     faces = (cuts[0], plate, plate, cuts[1])
-    return math.prod(4 * index / (1 + index) ** 2 for index in faces)
+    return np.prod([4 * index / (1 + index) ** 2 for index in faces], axis=0)
 
 
 @pytest.mark.medium

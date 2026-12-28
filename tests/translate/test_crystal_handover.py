@@ -22,10 +22,12 @@ import h5py
 import numpy as np
 import pytest
 
+from backends.crystal_rows import field_bound
 from backends.crystal_runs import mixed_matching_angle
 from builders import one_pole_index, uniaxial_medium
 from crystal_route_cases import THRESHOLDS
 from driver.test_resume import CrashError, Interrupt
+from parity_ladder import Built
 from runtime_types import unchecked
 from solprop import fourier
 from solprop.constants import EPS0, C
@@ -358,6 +360,40 @@ def test_an_exit_continues_the_run_s_axis():
 def _simulation_state(plane: FieldPlane) -> np.ndarray:
     simulation = _simulation(CrystalLaunch.plane(plane), entrance=FACE)
     return _spec(simulation).launch_state.state
+
+
+@pytest.mark.medium
+def test_a_handed_over_state_marches_alike_on_native():
+    # V11's split run on both backends: the second crystal in ten equal steps, on
+    # native and on the reference, from one launch that holds light outside the box.
+    pytest.importorskip("solprop_native")
+    length, steps = LENGTH / 2, 10
+    step = length / steps
+    fixed = SimulationSettings(
+        backend="numpy_ref",
+        controller=PIController(rtol=RTOL, atol=0.0),
+        schedule=FixedSchedule.uniform(0.0, length, step),
+        save_planes=[length],
+        dz_init=step,
+        dz_max=step,
+    )
+    parent = _simulation(PUMP, entrance=FACE, settings=fixed)
+    launch = couple(_exit(), parent.input_port(), model="crystal")
+    runs = {}
+    for backend in ("native", "numpy_ref"):
+        second = parent.with_input(launch)
+        second.settings = dataclasses.replace(second.settings, backend=backend)
+        assert _spec(second).launch_state.handed_over
+        run = _run(second)
+        record = cast("RunMetadata", run.metadata).backend
+        assert record is not None and record.name == backend
+        runs[backend] = _last(run)
+    built = Built(parent.translate(), cast("Any", None), parent.grid)
+    # The route's parity budget: the rounding of each step's transforms and sums.
+    bound = field_bound(steps, built)
+    assert bound < 1e-10  # a cut at the box moves the state by 4e-5
+    peak = np.max(np.abs(runs["numpy_ref"]))
+    assert np.max(np.abs(runs["native"] - runs["numpy_ref"])) <= bound * peak
 
 
 @pytest.mark.medium
