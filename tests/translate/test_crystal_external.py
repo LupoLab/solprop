@@ -1,0 +1,823 @@
+# SPDX-FileCopyrightText: 2026 John C. Travers and contributors
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""An outside beam on a crystal run's columns (SEP 62 sections 4.2, 4.5 and 6.4).
+
+The beam at normal incidence against :class:`~solprop.pulses.SpatialPulse`, the tilted
+beam against its exact angular spectrum (V21), the rules that refuse a beam that would
+wrap, and the face maps on a grid's columns. References are scaled by a positive number
+only, so a wrong sign, conjugate or direction fails them.
+"""
+
+import dataclasses
+import functools
+import math
+import tracemalloc
+from typing import Literal, cast
+
+import numpy as np
+import pytest
+from scipy.spatial.transform import Rotation
+from scipy.special import j0
+
+from builders import uniaxial_medium
+from crystal_route_cases import THRESHOLDS
+from solprop import fourier
+from solprop.constants import EPS0, C
+from solprop.crystal import CrystalFrame, CrystalLaunch, CrystalOrientation
+from solprop.crystal.face import Face, branch_vectors, outside_vectors
+from solprop.crystal.launch import ExternalBeam, LaunchMember
+from solprop.exceptions import MaterialRangeWarning, TranslationError
+from solprop.grid import (
+    EnvelopeGrid,
+    FieldGrid,
+    FreeGrid,
+    LineGrid,
+    PlaneWaveGrid,
+    TimeGrid,
+)
+from solprop.physdata import GlassIndex, OptmatGlass, fused_silica
+from solprop.profiles import Linear
+from solprop.pulses import GaussianPulse, SpatialPulse
+from solprop.spatial import SpatialMedium
+from solprop.translate import crystal_external, crystal_face
+from solprop.translate.crystal import TILE_SAMPLES, branch_tiles, crystal_columns
+from solprop.translate.crystal_external import (
+    _beam_transform,
+    beam_axes,
+    beam_spectrum,
+    central_polarisation,
+    outside_amplitudes,
+    refuse_wrap,
+)
+from solprop.translate.crystal_face import (
+    column_tiles,
+    crystal_face_maps,
+    equal_flux_energy,
+    outside_index,
+    sp_to_transverse,
+)
+from solprop.transverse_profile import PowerLawProfile
+
+AIR = SpatialMedium(material=1.0 + 0j)
+"""A dispersionless outside medium of index 1."""
+
+LIMITS = (500e-9, 1.6e-6)
+GRID = FieldGrid.from_limits(1e-3, 800e-9, LIMITS, 300e-15)
+INDEX = outside_index(AIR, GRID)
+PULSE = GaussianPulse(wavelength=800e-9, fwhm=50e-15, energy=1e-6)
+
+
+def _carrier(grid: TimeGrid = GRID) -> int:
+    """The bin nearest 800 nm."""
+    return int(np.argmin(np.abs(np.asarray(grid.omega) - 2 * math.pi * C / 800e-9)))
+
+
+CARRIER = _carrier()
+WAVENUMBER = float(GRID.omega[CARRIER] / C)
+"""The carrier bin's wavenumber in air, rad/m."""
+
+
+def _member(
+    waist,
+    angle: float | tuple[float, float] = (0.0, 0.0),
+    polarisation: Literal["s", "p"] = "s",
+    **beam,
+) -> LaunchMember:
+    """A beam from outside; a single tilt lies in the x-z plane."""
+    tilts = angle if isinstance(angle, tuple) else (angle, 0.0)
+    return CrystalLaunch.external(
+        SpatialPulse(PULSE, waist, **beam), angle=tilts, polarisation=polarisation
+    ).members[0]
+
+
+def _carrier_field(member, space) -> np.ndarray:
+    """The stored (E_x, E_y) at the carrier bin, over the pulse's own spectrum there."""
+    formed = outside_amplitudes(member, GRID, space, INDEX)
+    field = sp_to_transverse(formed, INDEX, GRID, space)[:, :, CARRIER]
+    return field / PULSE.build(GRID)[0, 0, CARRIER]
+
+
+def _error(trial: np.ndarray, exact: np.ndarray) -> float:
+    """The relative rms difference of two fields, each scaled to unit norm."""
+    difference = trial / np.linalg.norm(trial) - exact / np.linalg.norm(exact)
+    return float(np.linalg.norm(difference))
+
+
+# ---------------------------------------------------------------- the outside medium
+
+
+def test_an_outside_index_is_read_on_the_active_band_only():
+    # The grid's axis runs to 167 nm, beyond the air model's shortest qualified
+    # wavelength of 195 nm; its active band stops at 227 nm.
+    grid = FieldGrid.from_limits(1e-3, 800e-9, (250e-9, 2e-6), 300e-15)
+    air = SpatialMedium("Air", pressure=1.0)
+    active = np.asarray(grid.active_mask)
+    with pytest.warns(MaterialRangeWarning):
+        air.index(grid.omega[1:])
+    index = outside_index(air, grid)
+    assert np.array_equal(index[active], np.real(air.index(grid.omega[active])))
+    assert np.all(index[active] > 1.0002)
+    assert np.all(index[~active] == 1.0)
+
+
+class _NegativeIndex(GlassIndex):
+    """A material whose index is -1.5 at every frequency."""
+
+    def _index_and_derivative(self, omega):
+        return np.full(omega.shape, -1.5 + 0j), np.zeros(omega.shape, dtype=complex)
+
+
+@pytest.mark.parametrize(
+    ("medium", "match"),
+    [
+        (SpatialMedium(material=1.5 + 1e-9j), "lossless"),
+        (SpatialMedium(material=1.5 - 1e-9j), "lossless"),
+        (
+            SpatialMedium(
+                material=_NegativeIndex(
+                    name="test",
+                    source="constant",
+                    wavelength_range=(0.0, math.inf),
+                    citation="a negative index",
+                )
+            ),
+            "positive",
+        ),
+        (SpatialMedium("Air", pressure=Linear(0.5, 1.0, 1.0)), "along z"),
+        (
+            SpatialMedium(material=1.5 + 0j, profile=PowerLawProfile(1e-4, 1e-2)),
+            "across the beam",
+        ),
+    ],
+)
+def test_an_unsuitable_outside_medium_is_refused(medium, match):
+    with pytest.raises(TranslationError, match=match):
+        outside_index(medium, GRID)
+
+
+def test_rounding_in_an_outside_index_is_no_loss():
+    index = outside_index(SpatialMedium(material=1.5 + 1e-13j), GRID)
+    assert np.all(index[np.asarray(GRID.active_mask)] == 1.5)
+
+
+# ------------------------------------------------------------------ the face on a grid
+
+GLASS_AXIS_Y = CrystalOrientation(np.array([[0.0, 1, 0], [0, 0, 1], [1, 0, 0]]))
+"""The optic axis along the laboratory y, outside the cone of `WIDE`."""
+
+WIDE = dataclasses.replace(THRESHOLDS, cutoff_fraction=0.85)
+"""Test values: a cone of 58 deg inside, beyond total reflection into air at 39 deg."""
+
+
+@pytest.mark.parametrize("model", ["reflectionless", "fresnel"])
+def test_the_face_maps_follow_the_columns(model):
+    # A tile of columns beside the same samples solved one at a time at the physical
+    # q = -k^(s): the four transverse components of E and H are continuous.
+    space = FreeGrid(3e-6, 16, 2.4e-6, 8)
+    tables = branch_tiles(
+        uniaxial_medium(1.6, 1.5),
+        GLASS_AXIS_Y,
+        GRID,
+        space,
+        frame=CrystalFrame.branch("slow", wavelength=800e-9),
+        thresholds=WIDE,
+    )
+    columns = slice(5, 90)
+    maps = crystal_face_maps(Face(AIR, model), tables, GRID, space, columns=columns)
+    n_columns = columns.stop - columns.start
+    assert maps.entrance.shape == (n_columns, GRID.n_omega, 2, 2)
+    omega = np.asarray(GRID.omega)
+    stored_x = np.tile(np.asarray(space.k_x), space.n_y)[columns, None]
+    stored_y = np.repeat(np.asarray(space.k_y), space.n_x)[columns, None]
+    admitted = tables.admitted[columns]
+    live = admitted & (stored_x**2 + stored_y**2 < (omega / C) ** 2)
+    assert np.array_equal(maps.propagating, live)
+    # The grid holds columns the crystal carries and total reflection keeps inside.
+    assert np.any(admitted & ~live)
+    for part in (maps.entrance, maps.exit, maps.overlap):
+        assert not np.any(part[~live])
+    samples = np.argwhere(live)
+    assert len(samples) > 100
+    for column, position in samples[:: len(samples) // 40]:
+        q = (-stored_x[column, 0], -stored_y[column, 0])
+        at = tuple(np.asarray(value) for value in (omega[position], *q))
+        forward, _, _ = outside_vectors(np.asarray(1.0), *at)
+        backward, _, _ = outside_vectors(np.asarray(1.0), *at, direction=-1)
+        inside = branch_vectors(
+            tables.field_map[columns][column, :, :, position],
+            tables.k_z[columns][column, :, position],
+            *at,
+        )
+        # The magnetic rows in units of the electric ones, for the conditioning.
+        units = np.array([1.0, 1.0, 1 / (EPS0 * C), 1 / (EPS0 * C)])[:, None]
+        solved = np.linalg.solve(
+            units * np.hstack([inside, -backward]), units * forward
+        )[:2]
+        if model == "reflectionless":
+            left, _, right = np.linalg.svd(solved)
+            solved = left @ right
+        # A well-conditioned 4 x 4 solve: some tens of rounding units.
+        np.testing.assert_allclose(
+            maps.entrance[column, position], solved, rtol=0, atol=1e-13
+        )
+
+
+def _random_amplitudes(space, seed: int) -> np.ndarray:
+    """Complex normal (b_s, b_p) on the active bins, zero elsewhere."""
+    rng = np.random.default_rng(seed)
+    shape = (space.n_columns, 2, GRID.n_omega)
+    values = rng.normal(size=shape) + 1j * rng.normal(size=shape)
+    return np.where(np.asarray(GRID.active_mask), values, 0.0)
+
+
+def test_the_transverse_field_of_s_and_p():
+    # s_hat = z x q_hat and the transverse part cos(theta) q_hat of p_hat at each
+    # column's physical q, over sqrt(eta); in glass, so that eta is not cos(theta).
+    space = FreeGrid(1.5e-6, 16, 1.2e-6, 8)
+    index = outside_index(SpatialMedium(material=1.5 + 0j), GRID)
+    amplitudes = _random_amplitudes(space, 3)
+    field = sp_to_transverse(amplitudes, index, GRID, space)
+    n_live = 0
+    for column in range(space.n_columns):
+        q = -np.array(
+            [space.k_x[column % space.n_x], space.k_y[column // space.n_x], 0.0]
+        )
+        k = 1.5 * GRID.omega[CARRIER] / C
+        b_s, b_p = amplitudes[column, :, CARRIER]
+        size = np.linalg.norm(q)
+        if size >= k:
+            assert not np.any(field[column, :, CARRIER])
+            continue
+        n_live += 1
+        cosine = math.sqrt(1 - (size / k) ** 2)
+        along = q / size if size else np.array([1.0, 0.0, 0.0])
+        s_hat = np.cross([0.0, 0.0, 1.0], along)
+        expected = (b_s * s_hat + b_p * cosine * along) / math.sqrt(1.5 * cosine)
+        # Rounding of a few products.
+        np.testing.assert_allclose(
+            field[column, :, CARRIER], expected[:2], rtol=1e-13, atol=1e-15
+        )
+    assert 0 < n_live < space.n_columns
+
+
+def test_equal_flux_energy_is_the_time_integrated_flux():
+    # (eps0 c / 2) int |x_a|^2 = eps0 c int x^2 of each component's real waveform,
+    # summed over the nodes.
+    space = LineGrid(30e-6, 32)
+    amplitudes = _random_amplitudes(space, 4)
+    energy = equal_flux_energy(amplitudes, GRID, space)
+    assert energy.shape == (2, GRID.n_omega)
+    nodes = np.fft.ifft(amplitudes, axis=0)
+    waveform = np.fft.irfft(nodes, n=GRID.n_t, axis=-1)
+    step = float(space.x[1] - space.x[0])
+    expected = EPS0 * C * np.sum(waveform**2, axis=(0, 2)) * GRID.dt * step
+    np.testing.assert_allclose(np.sum(energy, axis=1), expected, rtol=1e-12)
+    # One component's light is counted in that component and at its own bin alone.
+    single = np.zeros_like(amplitudes)
+    single[7, 1, CARRIER] = 2.0
+    alone = equal_flux_energy(single, GRID, space)
+    assert np.argwhere(alone).tolist() == [[1, CARRIER]]
+
+
+# --------------------------------------------------------------- the beam's direction
+
+
+@pytest.mark.parametrize("angle", [(0.3, 0.0), (0.0, -0.4), (0.2, -0.35)])
+def test_beam_axes_are_the_least_rotation(angle):
+    axes = beam_axes(angle)
+    x, y = np.sin(angle)
+    axis = np.array([x, y, math.sqrt(1 - x**2 - y**2)])
+    turn = np.cross([0.0, 0.0, 1.0], axis)
+    vector = turn / np.linalg.norm(turn) * math.acos(axis[2])
+    # Rounding of a few products.
+    expected = Rotation.from_rotvec(vector).as_matrix().T
+    np.testing.assert_allclose(axes, expected, rtol=0, atol=1e-14)
+    np.testing.assert_allclose(axes[2], axis, rtol=0, atol=1e-14)
+
+
+def test_beam_axes_at_normal_incidence_are_the_laboratory_s():
+    assert np.array_equal(beam_axes((0.0, 0.0)), np.eye(3))
+
+
+@pytest.mark.parametrize("phi", [None, math.pi / 2, math.pi, -0.7])
+def test_an_azimuth_turns_s_and_p_at_normal_incidence(phi):
+    # s = z x (cos phi, sin phi, 0): along -x for a plane of incidence along y, and
+    # reversed, with p, by half a turn.
+    at = 0.0 if phi is None else phi
+    s = np.array([-math.sin(at), math.cos(at), 0.0])
+    p = np.array([math.cos(at), math.sin(at), 0.0])
+    if phi == math.pi / 2:
+        np.testing.assert_allclose(s, [-1.0, 0.0, 0.0], rtol=0, atol=1e-15)
+    expected_of: dict[Literal["s", "p"], np.ndarray] = {"s": s, "p": p}
+    for polarisation, expected in expected_of.items():
+        jones, s_central, p_central = central_polarisation(
+            ExternalBeam((0.0, 0.0), polarisation, phi)
+        )
+        # Rounding of the sine and cosine.
+        np.testing.assert_allclose(s_central, s, rtol=0, atol=1e-15)
+        np.testing.assert_allclose(p_central, p, rtol=0, atol=1e-15)
+        np.testing.assert_allclose(jones, expected[:2], rtol=0, atol=1e-15)
+
+
+def test_a_jones_vector_is_normalised_whatever_its_size():
+    for size in (1e-200, 1.0, 1e200):
+        jones, _, _ = central_polarisation(
+            ExternalBeam((0.1, 0.0), (3.0 * size, 4.0j * size))
+        )
+        # Rounding of a quotient.
+        np.testing.assert_allclose(jones, [0.6, 0.8j], rtol=1e-15, atol=0)
+
+
+# ---------------------------------------------------------- the beam's own spectrum
+
+
+@pytest.mark.parametrize("line", [True, False])
+def test_the_beam_transform_of_a_gaussian(line):
+    s = np.linspace(0.0, 60.0, 601)
+    values = _beam_transform(s, 1, line=line)
+    # The integrals of exp(-r^2) over the line and the plane.
+    assert values[0] == pytest.approx(
+        math.sqrt(math.pi) if line else math.pi, rel=1e-13
+    )
+    # The quadrature's rounding, up to 1.3e-13 of the peak.
+    np.testing.assert_allclose(
+        values / values[0], np.exp(-(s**2) / 4), rtol=0, atol=1e-12
+    )
+
+
+@pytest.mark.parametrize("line", [True, False])
+@pytest.mark.parametrize("m", [1, 2, 20])
+def test_a_beam_spectrum_is_the_transform_of_its_profile(m, line):
+    s = np.array([[0.0, 0.013, 1.0, 3.337], [7.99, 25.01, 79.5, 131.313]])
+    step = 1e-4
+    r = np.arange(0.0, 6.5 if m == 1 else 2.6, step)
+    profile = np.exp(-(r ** (2 * m)))
+    weight = np.full(r.size, step)
+    weight[0] /= 2
+    expected = np.empty(s.shape)
+    for at, value in np.ndenumerate(s):
+        if line:
+            expected[at] = np.sum(weight * profile * np.cos(value * r))
+        else:
+            # The trapezoidal rule's end correction at r = 0, where the integrand is r.
+            total = np.sum(weight * profile * r * j0(value * r))
+            expected[at] = total + step**2 / 12
+    # The table's spacing of 0.02 leaves 1e-9 of the peak.
+    np.testing.assert_allclose(
+        beam_spectrum(s, m, line=line), expected / expected[0, 0], rtol=0, atol=2e-9
+    )
+
+
+@pytest.mark.parametrize("line", [True, False])
+def test_a_beam_spectrum_is_even_and_ends(line, monkeypatch):
+    # The table stops where the transform has died, not at the largest argument.
+    ends = []
+
+    def _recorded(s, m, *, line):
+        ends.append(float(s[-1]))
+        return _beam_transform(s, m, line=line)
+
+    monkeypatch.setattr(crystal_external, "_beam_transform", _recorded)
+    values = beam_spectrum(np.array([-3.0, 3.0, 0.0, 1e6]), 2, line=line)
+    assert values[0] == values[1] != 0.0
+    assert values[2] == pytest.approx(1.0, rel=1e-15)
+    assert values[3] == 0.0
+    assert 20.0 < ends[-1] < 100.0
+    # A larger order dies later, and its table stops at the largest argument.
+    ends.clear()
+    beam_spectrum(np.array([0.0, 41.0]), 20, line=line)
+    assert 41.0 <= ends[-1] < 49.0
+
+
+# -------------------------------------------------------------- the beam on the columns
+
+
+@pytest.mark.parametrize("kind", ["field", "envelope"])
+@pytest.mark.parametrize("shape", ["line", "cartesian"])
+def test_a_beam_at_normal_incidence_is_spatial_pulse_s(kind, shape):
+    # The stored transverse field of an untilted beam is what SpatialPulse stores for
+    # it, phase origin, displacement, propz, phase and polarisation included.
+    if kind == "field":
+        grid = FieldGrid.from_limits(1e-3, 800e-9, (600e-9, 1.2e-6), 300e-15)
+    else:
+        grid = EnvelopeGrid.from_limits(1e-3, 800e-9, (600e-9, 1.2e-6), 300e-15)
+    line = shape == "line"
+    space = LineGrid(150e-6, 256) if line else FreeGrid(90e-6, 48, 100e-6, 54)
+    glass = SpatialMedium(material=1.5 + 0j)
+    index = outside_index(glass, grid)
+    beam = SpatialPulse(
+        dataclasses.replace(PULSE, t0=20e-15),
+        15e-6,
+        propz=0.3e-3,
+        displacement=(5e-6, 0.0 if line else -8e-6),
+        jones=(2j,),
+    )
+    member = CrystalLaunch.external(
+        beam, angle=(0.0, 0.0), polarisation=(0.6, 0.8j)
+    ).members[0]
+    formed = outside_amplitudes(member, grid, space, index)
+    trial = sp_to_transverse(formed, index, grid, space)
+    exact = dataclasses.replace(beam, jones=(0.6j, -0.8)).build(
+        grid, space, medium=glass
+    )
+    # The sampled profile's aliasing, and the group delay's numerical derivative.
+    assert _error(trial, exact) < 1e-9
+
+
+@pytest.mark.parametrize("theta", [0.03, -0.03])
+def test_positive_tilt_lies_at_negative_stored_k(theta):
+    # Conventions section 2 and SEP 62 section 4.5: a positive tilt puts the content
+    # at physical q_x > 0, stored k^(s)_x < 0; its centroid at (omega / c) sin(theta).
+    space = LineGrid(200e-6, 256)
+    b = outside_amplitudes(_member(30e-6, theta), GRID, space, INDEX)
+    weight = np.sum(np.abs(b[:, :, CARRIER]) ** 2, axis=1)
+    stored = float(np.sum(weight * np.asarray(space.k_x)) / np.sum(weight))
+    # The centroid of a beam of finite spread, (1 / k w)^2 of itself away.
+    assert stored == pytest.approx(-WAVENUMBER * math.sin(theta), rel=1e-3)
+
+
+def _exact_line_field(x, waist, theta, polarisation) -> np.ndarray:
+    """The optics-convention (E_x, E_y) on z = 0 of a 2-D Gaussian beam at theta.
+
+    The beam's own angular spectrum exp(-kappa^2 w^2 / 4) integrated over its plane
+    waves in its own frame, exp(i (kappa x' + k'_z z')), at the face points (x, 0),
+    whose beam coordinates are x' = x cos(theta), z' = x sin(theta). An s wave is
+    along z x u, +y or -y by the sign of theta; a p wave is along s x u, with the
+    longitudinal field of each plane wave. Trapezoidal rule over +-12 / w in kappa,
+    where the integrand is below exp(-36).
+    """
+    kappa = np.linspace(-12.0 / waist, 12.0 / waist, 6001)
+    k_z = np.sqrt(WAVENUMBER**2 - kappa**2)
+    spectrum = np.exp(-(kappa**2) * waist**2 / 4.0) * math.copysign(1.0, theta)
+    if polarisation == "p":
+        spectrum = spectrum * (math.cos(theta) - math.sin(theta) * kappa / k_z)
+    phase = np.exp(
+        1j * (np.outer(x * math.cos(theta), kappa) + np.outer(x * math.sin(theta), k_z))
+    )
+    field = np.zeros((x.size, 2), dtype=complex)
+    field[:, 1 if polarisation == "s" else 0] = np.trapezoid(
+        spectrum * phase, kappa, axis=1
+    )
+    return field
+
+
+@pytest.mark.parametrize("theta", [math.radians(3.0), -0.1, math.atan(1.66)])
+@pytest.mark.parametrize("polarisation", ["s", "p"])
+def test_a_gaussian_matches_the_exact_tilted_beam(theta, polarisation):
+    # V21, at a few degrees, a negative tilt and Brewster's angle: the field on the
+    # face line, sampled at the nodes, conjugated and transformed as the kernel stores
+    # it. What is left is the reference's quadrature and window.
+    space = LineGrid(120e-6 / math.cos(theta), 4096)
+    trial = _carrier_field(_member(10e-6, theta, polarisation), space)
+    field = _exact_line_field(np.asarray(space.x), 10e-6, theta, polarisation)
+    assert _error(trial, np.fft.fft(np.conj(field), axis=0)) < 1e-11
+
+
+def _exact_columns(space, m, waist, angle, polarisation) -> np.ndarray:
+    """The stored (E_x, E_y) of a tilted super-Gaussian by direct quadrature.
+
+    Its own-frame field transformed by the trapezoidal rule at each column's kappa',
+    in axes turned by SciPy's rotation, with the Jacobian k'_z / k_z.
+    """
+    q_x, q_y = crystal_columns(space)
+    k_z_squared = WAVENUMBER**2 - q_x**2 - q_y**2
+    k_z = np.sqrt(np.maximum(k_z_squared, 1.0))
+    sines = np.sin(angle)
+    axis = np.array([*sines, math.sqrt(1 - np.sum(sines**2))])
+    turn = np.cross([0.0, 0.0, 1.0], axis)
+    s_hat = turn / np.linalg.norm(turn)
+    to_lab = Rotation.from_rotvec(s_hat * math.acos(axis[2]))
+    kappa_1, kappa_2, along = to_lab.inv().apply(np.stack([q_x, q_y, k_z], axis=1)).T
+    if isinstance(space, LineGrid):
+        x = np.linspace(-3 * waist, 3 * waist, 601)
+        profile = np.exp(-((np.abs(x) / waist) ** (2 * m)))
+        shape = np.cos(np.outer(kappa_1, x)) @ profile * (x[1] - x[0])
+    else:
+        r = np.linspace(0, 3 * waist, 2401)
+        step = r[1] - r[0]
+        profile = np.exp(-((r / waist) ** (2 * m))) * r
+        # The trapezoidal rule's end correction at r = 0, where the integrand is r.
+        shape = j0(np.outer(np.hypot(kappa_1, kappa_2), r)) @ profile * step
+        shape = shape + step**2 / 12
+    jones = to_lab.inv().apply(s_hat if polarisation == "s" else np.cross(s_hat, axis))
+    own = np.stack(
+        [
+            np.full(q_x.shape, jones[0]),
+            np.full(q_x.shape, jones[1]),
+            -(kappa_1 * jones[0] + kappa_2 * jones[1]) / along,
+        ],
+        axis=1,
+    )
+    origin = np.exp(-1j * (q_x * float(space.x[0]) + q_y * float(space.y[0])))
+    field = to_lab.apply(own)[:, :2] * (shape * along / k_z * origin)[:, None]
+    return np.where((k_z_squared > 0)[:, None], field, 0.0)
+
+
+@pytest.mark.parametrize("m", [2, 4])
+@pytest.mark.parametrize("polarisation", ["s", "p"])
+@pytest.mark.parametrize(
+    ("kind", "angle"),
+    [("line", (0.1, 0.0)), ("cartesian", (0.1, 0.0)), ("cartesian", (0.06, -0.08))],
+)
+def test_a_super_gaussian_matches_a_direct_transform(m, polarisation, kind, angle):
+    # V21 for the interpolated transform. The spline's spacing of 0.02 leaves 1e-9 of
+    # the peak, over the few hundred columns that hold light.
+    if kind == "line":
+        space = LineGrid(150e-6, 1024)
+    else:
+        space = FreeGrid(75e-6, 160, 75e-6, 160)
+    trial = _carrier_field(_member(30e-6, angle, polarisation, m=m), space)
+    exact = _exact_columns(space, m, 30e-6, angle, polarisation)
+    assert _error(trial, exact) < 1e-7
+
+
+def test_two_tilts_on_a_cartesian_grid_keep_their_polarisation():
+    # An "s" beam at (0.02, 0.015) rad is polarised along its central ray's s in the
+    # laboratory, to second order in the tilt and the angular spread (2.5e-8 of its
+    # energy across), and its centroid lies at the tilts' q. The column-wise split is
+    # not the beam's: 6.5 % of it lies in the column-wise p (SEP 62 section 4.2).
+    space = FreeGrid(80e-6, 64, 80e-6, 64)
+    angle = (0.02, 0.015)
+    member = _member(20e-6, angle)
+    b = outside_amplitudes(member, GRID, space, INDEX)[:, :, CARRIER]
+    field = _carrier_field(member, space)
+    across = np.array([0.02, 0.015]) / math.hypot(0.02, 0.015)
+    power = np.sum(np.abs(field) ** 2)
+    assert np.sum(np.abs(field @ across) ** 2) < 1e-7 * power
+    share = np.sum(np.abs(b[:, 1]) ** 2) / np.sum(np.abs(b) ** 2)
+    # The mean of sin^2 of the azimuth of q about the tilt's, over an energy density of
+    # exp(-|q - q_0|^2 w^2 / 2); paraxial, so to the square of the tilt.
+    ratio = WAVENUMBER * math.hypot(*np.sin(angle)) * 20e-6
+    expected = (1 - math.exp(-(ratio**2) / 2)) / ratio**2
+    assert share == pytest.approx(expected, rel=2e-3)
+    weight = np.sum(np.abs(b) ** 2, axis=1)
+    for q, tilt in zip(crystal_columns(space), angle, strict=True):
+        centroid = float(np.sum(weight * q) / np.sum(weight))
+        # The angular spread moves the centroid by (1 / k w)^2 of itself.
+        assert centroid == pytest.approx(WAVENUMBER * math.sin(tilt), rel=1e-3)
+
+
+@pytest.mark.parametrize("angle", [0.0, 0.12])
+@pytest.mark.parametrize("propz", [-1.5e-3, 1.5e-3])
+def test_a_beam_past_its_waist_is_the_waist_beam_carried_along_its_axis(angle, propz):
+    # Going propz along the axis u is propz cos(theta) along z and propz sin(theta)
+    # along x: the beam at its waist, carried by exp(-i k_z propz cos(theta)) and moved
+    # back by -propz sin(theta), less the delay propz / c of the axis.
+    space = LineGrid(200e-6, 512)
+    waist, carried = (
+        outside_amplitudes(_member(20e-6, angle, propz=z), GRID, space, INDEX)
+        for z in (0.0, propz)
+    )
+    omega = np.asarray(GRID.omega)
+    stored = np.asarray(space.k_x)[:, None]
+    k_z = np.sqrt(np.maximum((omega / C) ** 2 - stored**2, 0.0))
+    phase = (
+        k_z * propz * math.cos(angle)
+        - stored * propz * math.sin(angle)
+        - omega * propz / C
+    )
+    expected = waist * np.exp(-1j * phase)[:, None, :]
+    size = np.max(np.abs(waist))
+    # The delay's numerical derivative rounds at 1e-14 relative, on a phase of 1e4 rad.
+    assert np.max(np.abs(carried - expected)) < 1e-9 * size
+    assert np.max(np.abs(carried - waist)) > 0.1 * size
+
+
+def test_a_pulse_past_its_waist_keeps_its_time_in_a_dispersive_medium():
+    # The delay taken off is the group's: 5 mm of silica, whose phase and group delays
+    # differ by 0.23 ps there, leave the pulse at t = 0 on the axis.
+    grid = FieldGrid.from_limits(1e-3, 800e-9, (650e-9, 1.05e-6), 300e-15)
+    silica = cast("OptmatGlass", fused_silica(model="recommended")).as_transparent()
+    index = outside_index(SpatialMedium(material=silica), grid)
+    space = LineGrid(300e-6, 128)
+    waist, formed = (
+        outside_amplitudes(_member(60e-6, propz=z), grid, space, index)
+        for z in (0.0, 5e-3)
+    )
+    # The whole phase: the glass's own dispersion stays, about its analytic group
+    # velocity at the reference. The code's central difference is of second order in
+    # the bin: with silica's third-order dispersion, 0.012 rad over the 5 mm.
+    omega = np.asarray(grid.omega)
+    reference = np.array([grid.omega0])
+    slope = silica.index(reference) + reference * silica.dindex_domega(reference)
+    k_z_squared = (index * omega / C) ** 2 - np.asarray(space.k_x)[:, None] ** 2
+    k_z = np.sqrt(np.maximum(k_z_squared, 0.0))
+    carried = (k_z - float(np.real(slope)[0]) / C * omega) * 5e-3
+    expected = waist * np.exp(-1j * carried)[:, None, :]
+    assert np.max(np.abs(formed - expected)) < 0.02 * np.max(np.abs(waist))
+    nodes = np.fft.ifft(sp_to_transverse(formed, index, grid, space)[:, 1], axis=0)
+    axis = nodes[int(np.argmin(np.abs(space.x)))]
+    waveform = fourier.analytic_signal(fourier.inverse(axis, kind="field"))
+    intensity = np.abs(waveform) ** 2
+    centre = float(np.sum(grid.t * intensity) / np.sum(intensity))
+    # Diffraction and the slope across the pulse's band shift it by under 1 fs.
+    assert abs(centre) < 1e-15
+
+
+def test_a_plane_wave_member_is_its_pulse():
+    # On the column q = 0 the equal-flux amplitudes are sqrt(n) (E_y, E_x).
+    index = outside_index(SpatialMedium(material=1.5 + 0j), GRID)
+    member = CrystalLaunch.external(
+        PULSE, angle=(0.0, 0.0), polarisation=(0.6, 0.8j)
+    ).members[0]
+    formed = outside_amplitudes(member, GRID, PlaneWaveGrid(), index)
+    pulse = np.where(GRID.active_mask, PULSE.build(GRID)[0, 0], 0.0) * math.sqrt(1.5)
+    # The Jones vector is an optics-convention one: conjugated in the kernel's.
+    expected = np.stack([-0.8j * pulse, 0.6 * pulse])[None]
+    np.testing.assert_allclose(
+        formed, expected, rtol=0, atol=1e-14 * np.max(np.abs(pulse))
+    )
+    refuse_wrap(member, formed, GRID, PlaneWaveGrid(), index)
+
+
+# ----------------------------------------------------------------------- the refusals
+
+
+@dataclasses.dataclass(frozen=True)
+class _TwoColumns:
+    """A pulse whose spectrum has two modal columns."""
+
+    def build(self, grid):
+        return np.ones((2, 1, grid.n_omega), dtype=complex)
+
+
+def test_a_beam_the_grid_cannot_carry_is_refused():
+    line = LineGrid(100e-6, 64)
+    with pytest.raises(TranslationError, match="uniform in y"):
+        outside_amplitudes(_member(20e-6, (0.0, 0.1)), GRID, line, INDEX)
+    tilted = CrystalLaunch.external(PULSE, angle=(0.1, 0.0), polarisation="s")
+    with pytest.raises(TranslationError, match="normal incidence"):
+        outside_amplitudes(tilted.members[0], GRID, PlaneWaveGrid(), INDEX)
+    odd = CrystalLaunch.external(_TwoColumns(), angle=(0.0, 0.0), polarisation="s")
+    with pytest.raises(TranslationError, match="scalar"):
+        outside_amplitudes(odd.members[0], GRID, PlaneWaveGrid(), INDEX)
+
+
+def test_a_y_displacement_on_a_line_is_refused():
+    member = _member(20e-6, displacement=(0.0, 1e-6))
+    with pytest.raises(TranslationError, match="uniform in y"):
+        outside_amplitudes(member, GRID, LineGrid(100e-6, 64), INDEX)
+
+
+def _wrap(member, space, grid: TimeGrid = GRID) -> None:
+    """Form a beam from air and hold it to the rules of the windows."""
+    index = outside_index(AIR, grid)
+    refuse_wrap(
+        member, outside_amplitudes(member, grid, space, index), grid, space, index
+    )
+
+
+def test_a_beam_that_would_wrap_is_refused():
+    # In time: the front of a beam at theta arrives x sin(theta) / c late across its
+    # footprint; at 0.2 rad and 200 um off the axis, 133 fs. In space: a displaced beam
+    # at the edge, one a whole period away, which returns to the centre, and a wide one
+    # on the axis. Each is written in closed form on periodic axes, so nothing cut from
+    # the field would show it.
+    fine = LineGrid(1e-3, 2700)
+    for angle in (0.2, -0.2):
+        with pytest.raises(TranslationError, match="delays the pulse front"):
+            _wrap(_member(300e-6, angle), fine)
+    coarse = LineGrid(1e-3, 256)
+    for edge in (0.9e-3, -0.9e-3):
+        with pytest.raises(TranslationError, match="reaches the window's edge"):
+            _wrap(_member(100e-6, displacement=(edge, 0.0)), coarse)
+    with pytest.raises(TranslationError, match="lies outside the window"):
+        _wrap(_member(100e-6, displacement=(2e-3, 0.0)), coarse)
+    with pytest.raises(TranslationError, match="reaches the window's edge"):
+        _wrap(_member(600e-6), coarse)
+    # The same beams inside the window pass.
+    _wrap(_member(100e-6, displacement=(0.6e-3, 0.0)), coarse)
+    _wrap(_member(50e-6, 0.2), fine)
+
+
+def test_a_cartesian_beam_that_would_wrap_is_refused():
+    space = FreeGrid(200e-6, 64, 100e-6, 32)
+    with pytest.raises(TranslationError, match="lies outside the window"):
+        _wrap(_member(20e-6, displacement=(0.0, 150e-6)), space)
+    with pytest.raises(TranslationError, match="reaches the window's edge"):
+        _wrap(_member(20e-6, displacement=(0.0, 80e-6)), space)
+    _wrap(_member(20e-6, displacement=(140e-6, 0.0)), space)
+
+
+@pytest.mark.parametrize("angle", [(0.1, 0.0), (0.0, 0.1), (-0.06, 0.08)])
+@pytest.mark.parametrize("displacement", [(0.0, 0.0), (40e-6, -30e-6)])
+def test_the_front_s_delay_is_measured_along_the_plane_of_incidence(
+    angle, displacement
+):
+    # A Gaussian of waist w falls to 1e-6 of its peak at w sqrt(ln(1e6) / 2) from its
+    # own centre, over cos(theta) in the plane of incidence: twice that, times
+    # sin(theta) / c, is refused above half the time window. The footprint is read to
+    # one node spacing beyond the last node inside it, so within two of the formula.
+    waist = 40e-6
+    space = FreeGrid(200e-6, 144, 200e-6, 144)
+    sines = np.sin(angle)
+    sine = float(np.hypot(*sines))
+    reach = waist * math.sqrt(math.log(1e6) / 2) / math.sqrt(1 - sine**2)
+    spacing = float(np.abs(sines).sum() / sine) * float(space.x[1] - space.x[0])
+    member = _member(waist, angle, displacement=displacement)
+    formed = outside_amplitudes(member, GRID, space, INDEX)
+
+    def _refused(half_window: float) -> bool:
+        # The rule reads the time axis alone beside the field.
+        grid = dataclasses.replace(GRID)
+        times = np.linspace(-half_window, half_window, GRID.n_t)
+        object.__setattr__(grid, "t", times)
+        try:
+            refuse_wrap(member, formed, grid, space, INDEX)
+        except TranslationError as error:
+            assert "delays the pulse front" in str(error)
+            return True
+        return False
+
+    assert _refused(2 * (reach - spacing) * sine / C)
+    assert not _refused(2 * (reach + 2 * spacing) * sine / C)
+
+
+def test_a_spread_super_gaussian_is_refused_by_its_own_width():
+    # 5 mm past a 30 um waist an m = 4 beam is several times wider at 1e-6 of its peak
+    # than a Gaussian's spreading law says, which would admit it in this time window.
+    waist, propz, theta = 30e-6, 5e-3, 0.1
+    member = _member(waist, theta, m=4, propz=propz)
+    space = LineGrid(2.5e-3, 6000)
+    spread = waist * math.hypot(1.0, 2 * propz / (WAVENUMBER * waist**2))
+    width = 2 * spread * (math.log(1e6) / 2) ** (1 / 8) / math.cos(theta)
+    law = width * math.sin(theta) / C
+    span = float(GRID.t[-1] - GRID.t[0])
+    assert law < span / 4
+    with pytest.raises(TranslationError, match="delays the pulse front"):
+        _wrap(member, space)
+    wide = FieldGrid.from_limits(1e-3, 800e-9, LIMITS, 3e-12)
+    _wrap(member, space, wide)
+
+
+def test_a_beam_with_no_light_on_the_grid_does_not_wrap():
+    # The launch refuses it for having no light; the rules here have nothing to judge.
+    space = LineGrid(100e-6, 64)
+    dark = np.zeros((64, 2, GRID.n_omega), dtype=complex)
+    refuse_wrap(_member(20e-6, 0.1), dark, GRID, space, INDEX)
+
+
+# -------------------------------------------------------------------------- the tiles
+
+
+def test_column_tiles_cover_the_columns_once():
+    tiles = list(column_tiles(GRID, 1000))
+    n_active = int(np.count_nonzero(GRID.active_mask))
+    covered = np.concatenate([np.arange(1000)[tile] for tile in tiles])
+    assert np.array_equal(covered, np.arange(1000))
+    sizes = [tile.stop - tile.start for tile in tiles]
+    assert max(sizes) * n_active <= TILE_SAMPLES < (max(sizes) + 1) * n_active
+
+
+def test_a_tile_holds_at_least_one_column(monkeypatch):
+    monkeypatch.setattr(crystal_face, "TILE_SAMPLES", 1)
+    assert list(column_tiles(GRID, 2)) == [slice(0, 1), slice(1, 2)]
+
+
+def test_the_tiles_do_not_change_the_beam(monkeypatch):
+    space = LineGrid(150e-6, 256)
+    member = _member(30e-6, 0.1, "p", m=2, propz=1e-3)
+    whole = outside_amplitudes(member, GRID, space, INDEX)
+    field = sp_to_transverse(whole, INDEX, GRID, space)
+    monkeypatch.setattr(crystal_face, "TILE_SAMPLES", 1)
+    monkeypatch.setattr(crystal_external, "TILE_SAMPLES", 1)
+    tiled = outside_amplitudes(member, GRID, space, INDEX)
+    # Vectorised loops may round a sample by its place in the array.
+    np.testing.assert_allclose(tiled, whole, rtol=0, atol=1e-14 * np.max(np.abs(whole)))
+    np.testing.assert_allclose(
+        sp_to_transverse(whole, INDEX, GRID, space),
+        field,
+        rtol=0,
+        atol=1e-14 * np.max(np.abs(field)),
+    )
+    refuse_wrap(member, tiled, GRID, space, INDEX)
+
+
+def _peak(work) -> int:
+    """tracemalloc's peak over one call, bytes."""
+    tracemalloc.start()
+    try:
+        work()
+        return tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+
+@pytest.mark.parametrize("step", ["form", "transverse", "wrap"])
+def test_a_beam_is_formed_in_the_memory_of_its_result(step):
+    # Whole arrays of (b_s, b_p) or (E_x, E_y) take 32 B per column and bin. Beside
+    # them there is one tile's work, at most 500 B per sample of the tile, and arrays
+    # of one value per column. Formed whole, each step peaks near 300 B per sample.
+    n_active = int(np.count_nonzero(GRID.active_mask))
+    space = LineGrid(2e-3, 2 * (32 * TILE_SAMPLES // n_active))
+    member = _member(200e-6, 0.05, m=2, propz=1e-3)
+    formed = outside_amplitudes(member, GRID, space, INDEX)
+    work = {
+        "form": functools.partial(outside_amplitudes, member, GRID, space, INDEX),
+        "transverse": functools.partial(sp_to_transverse, formed, INDEX, GRID, space),
+        "wrap": functools.partial(refuse_wrap, member, formed, GRID, space, INDEX),
+    }[step]
+    bound = formed.nbytes + 500 * TILE_SAMPLES + 200 * space.n_columns
+    assert _peak(work) <= bound
