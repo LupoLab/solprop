@@ -881,7 +881,7 @@ def test_report_gives_each_member_its_energy_account(given):
         "launch member 0": "inside the crystal: 1 J/m given; launched 1 J/m slow, "
         f"0 J/m fast; removed share {first.removed_share:.4g}",
         "launch member 1": "from outside: 0.002 J/m before the face "
-        f"({second.component_reading:.4g} J/m as the per-component measure reads it), "
+        f"({second.component_energy:.4g} J/m as the per-component measure reads it), "
         f"{second.reflected:.4g} J/m reflected; launched {slow:.4g} J/m slow, "
         f"{fast:.4g} J/m fast; removed share {second.removed_share:.4g} wave normal "
         f"inside, carrier 1: slow {vectors[0]}, fast {vectors[1]}",

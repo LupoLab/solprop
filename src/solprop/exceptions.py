@@ -50,6 +50,7 @@ __all__ = [
     "OutputError",
     "OutputRequestError",
     "OutputSpacingWarning",
+    "OutputWindowWarning",
     "ParameterPath",
     "PlaneNormalRequiredError",
     "PolarisationError",
@@ -642,12 +643,22 @@ class OutputSpacingWarning(SolpropWarning):
     """
 
 
-class SlitWidthWarning(SolpropWarning):
-    """A hard slit on a transverse grid is not as wide as the one asked for.
+class OutputWindowWarning(SolpropWarning):
+    """Part of the light a gap carries falls outside its output plane.
 
-    It keeps whole nodes, so its width is their number times the spacing. Issued by
-    :class:`solprop.coupling.elements.Aperture` where that is more than 5 % off the
-    requested width (SEP 62 section 5.5).
+    Issued by a :class:`solprop.coupling.elements.FreeSpace` with a Fresnel output where
+    more than 1 % of the energy that arrives lies beyond the edges of that plane. It is
+    booked as removed, and the message says where the light is (SEP 62 section 5.5).
+    """
+
+
+class SlitWidthWarning(SolpropWarning):
+    """A slit on a transverse grid passes more or less light than the one asked for.
+
+    A hard slit keeps whole nodes, so its width is their number times the spacing. A
+    soft one narrower than about two spacings, or with a much sharper edge than one, is
+    not resolved. Issued by :class:`solprop.coupling.elements.Aperture` where the width,
+    or the light a soft slit passes, is more than 5 % off (SEP 62 section 5.5).
     """
 
 

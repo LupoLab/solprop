@@ -1315,10 +1315,10 @@ def test_a_report_gives_the_component_reading_beside_the_flux(
         result = element.apply(state)
         diagnostics = result.report.diagnostics
         # Two orders of one sum.
-        assert diagnostics["per_component_in"] == pytest.approx(
+        assert diagnostics["component_energy_in"] == pytest.approx(
             reading(state), rel=1e-13
         )
-        assert diagnostics["per_component_out"] == pytest.approx(
+        assert diagnostics["component_energy_out"] == pytest.approx(
             reading(result.state), rel=1e-13
         )
-        assert diagnostics["per_component_in"] < result.report.energy_in
+        assert diagnostics["component_energy_in"] < result.report.energy_in

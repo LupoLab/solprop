@@ -132,8 +132,8 @@ def spatial_plane(
 
     The column readers refuse a spatial file (its columns are field samples); the
     physical readings are the plane's energy per frequency bin
-    (``field_plane(...).spectral_energy``) and the axial flux through it
-    (``spatial.spatial_power``), the latter with the run's grids and medium.
+    (``spatial.spatial_energy_spectrum``) and the axial flux through it
+    (``spatial.spatial_power``), one measure with the run's grids and medium.
 
     Parameters
     ----------
@@ -163,7 +163,7 @@ def spatial_plane(
     stored = np.asarray(handler.fields("fft")[index])  # pyright: ignore[reportAttributeAccessIssue]
     space = (simulation.grid, simulation.spatial_grid, simulation.medium)
     try:
-        energy = np.asarray(field_plane(handler, index).spectral_energy())
+        field_plane(handler, index)
     except SolpropError as error:
         # A plane solprop does not read as a field plane (a planar run): its flux.
         flux = SpatialFlux.resolve(*space, z=z)  # pyright: ignore[reportArgumentType]
@@ -179,7 +179,7 @@ def spatial_plane(
                 ),
             },
         }
-    reading = beam_reading(*space, z, stored, energy, bandpass=bandpass)
+    reading = beam_reading(*space, z, stored, bandpass=bandpass)
     spectra: Mapping[str, tuple[np.ndarray, np.ndarray]] = reading["spectra"]  # pyright: ignore[reportAssignmentType]
     x, y = spectra["f" if axis == "f" else "wavelength"]
     order = np.argsort(x)  # ascending, as the modal readers give it

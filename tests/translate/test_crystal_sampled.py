@@ -148,7 +148,7 @@ def test_a_run_s_own_amplitudes_relaunch_exactly(case, convention):
     (account,) = again.members
     assert not account.crossed
     assert account.reflected == 0.0
-    assert account.component_reading is None
+    assert account.component_energy is None
     assert account.directions is None
     assert account.given == float(np.sum(account.launched))
     # The two sums differ in the order of their products and additions alone.

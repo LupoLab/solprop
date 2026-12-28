@@ -253,7 +253,7 @@ class MemberAccount(NamedTuple):
         The energy reflected at the face: under a Fresnel face that of the reflected
         waves themselves, under a reflectionless one the incident energy less the
         launched, zero to rounding. 0.0 for a member that does not cross.
-    component_reading : float or None
+    component_energy : float or None
         The outside field's energy before the face as the per-component measure of a
         plane reads it, low by ``cos^2(theta)`` for p light; None for a member that
         does not cross.
@@ -277,7 +277,7 @@ class MemberAccount(NamedTuple):
     >>> from solprop.translate.crystal_launch import MemberAccount
     >>> account = MemberAccount(
     ...     kind="external", given=1.0, launched=np.array([[0.25, 0.7], [0.0, 0.0]]),
-    ...     reflected=0.05, component_reading=1.0, directions=None, removed_share=0.0)
+    ...     reflected=0.05, component_energy=1.0, directions=None, removed_share=0.0)
     >>> np.sum(account.launched, axis=1).tolist()  # per branch
     [0.95, 0.0]
     >>> bool(np.isclose(np.sum(account.launched) + account.reflected, account.given))
@@ -288,7 +288,7 @@ class MemberAccount(NamedTuple):
     given: float
     launched: Float[np.ndarray, "2 n_omega"]
     reflected: float
-    component_reading: float | None
+    component_energy: float | None
     directions: Float[np.ndarray, "n_carriers 2 3"] | None
     removed_share: float
 
@@ -653,7 +653,7 @@ def _inside(
         given=requested,
         launched=equal_flux_energy(amplitudes, grid, run.space),
         reflected=0.0,
-        component_reading=None,
+        component_energy=None,
         directions=None,
         removed_share=share,
     )
@@ -707,7 +707,7 @@ def _as_sampled(
         given=given,
         launched=equal_flux_energy(amplitudes, grid, space),
         reflected=0.0,
-        component_reading=None,
+        component_energy=None,
         directions=None,
         removed_share=share,
     )
@@ -814,7 +814,7 @@ def _from_outside(
     # The energy is requested before the face, so it is set there.
     requested = _requested(member, grid)
     formed = _scaled(formed, requested, member, run)
-    reading = _component_reading(formed, index, grid, space)
+    reading = _component_energy(formed, index, grid, space)
     slanted = oblique_energy(formed, index, grid, space)
     amplitudes, reflected = _crossed(formed, run, entrance, index)
     account = MemberAccount(
@@ -822,7 +822,7 @@ def _from_outside(
         given=requested,
         launched=equal_flux_energy(amplitudes, grid, space),
         reflected=reflected,
-        component_reading=reading,
+        component_energy=reading,
         directions=_directions(member, run, entrance.outside),
         removed_share=share,
     )
@@ -875,7 +875,7 @@ def _crossed(
     return amplitudes, energy
 
 
-def _component_reading(
+def _component_energy(
     amplitudes: Complex[np.ndarray, "n_modes 2 n_omega"],
     index: Float[np.ndarray, " n_omega"],
     grid: TimeGrid,

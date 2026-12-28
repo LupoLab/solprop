@@ -33,9 +33,11 @@ writing a new element; :func:`transport` is the one public way to run a sequence
 import dataclasses
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Literal
 
 import numpy as np
 
+from solprop._display import Displayed, engineering, line
 from solprop.adiabatic import AdiabaticAdmission
 from solprop.constants import C
 from solprop.coupling.elements import (
@@ -56,9 +58,9 @@ from solprop.coupling.plane import (
     PlaneMetric,
     PlaneReference,
 )
-from solprop.exceptions import CouplingError
+from solprop.exceptions import CouplingError, SolpropError
 from solprop.fourier import spectrum_to_internal, spectrum_to_optics
-from solprop.grid import TimeGrid
+from solprop.grid import LineGrid, TimeGrid
 from solprop.linear import Frame, frame_origin
 from solprop.optics import TransferFunction
 from solprop.spatial import FluxSide, SpatialFlux, SpatialMedium
@@ -70,13 +72,14 @@ _AXIS_TOLERANCE = 1e-12
 
 
 @dataclass(frozen=True, eq=False)
-class TransportReport:
+class TransportReport(Displayed):
     """The sequential ledger of a transport.
 
     Every element's input energy is the previous element's output energy, so
     ``energy_out = energy_in - specified_loss - removed + approximation_error``
     holds for the whole sequence as for each element, to the rounding of the sums. On a
-    line (:class:`solprop.grid.LineGrid`) every energy is per metre of y, J/m.
+    line (:class:`solprop.grid.LineGrid`) every energy is per metre of y, J/m, as
+    `energy_unit` says.
 
     Attributes
     ----------
@@ -99,6 +102,9 @@ class TransportReport:
     source_certificate : solprop.adiabatic.AdiabaticAdmission or None
         The source plane's path certificate (SEP 34 §4.5), carried as its own item:
         it bounds the producing run's linear background path, not this transport.
+    energy_unit : {'J', 'J/m'}
+        The unit of every energy here and in `elements`: J/m for a plane on a
+        :class:`solprop.grid.LineGrid`, and J, the default, otherwise.
     """
 
     elements: tuple[ElementReport, ...]
@@ -112,6 +118,7 @@ class TransportReport:
     reference_out: PlaneReference | None = None
     frame: str = ""
     source_certificate: AdiabaticAdmission | None = None
+    energy_unit: Literal["J", "J/m"] = "J"
 
     @property
     def ledger_residual(self) -> float:  # numpydoc ignore=RT01
@@ -122,6 +129,49 @@ class TransportReport:
         """
         explained = self.energy_in - self.specified_loss - self.removed
         return self.energy_out - (explained + self.approximation_error)
+
+    def __repr__(self) -> str:
+        """Return a one-line description, never an array.
+
+        Returns
+        -------
+        str
+            For example ``TransportReport(2 elements, 1 uJ in, 500 nJ out)``.
+        """
+        return line(
+            "TransportReport",
+            [
+                ("", f"{len(self.elements)} elements"),
+                ("", f"{engineering(self.energy_in, self.energy_unit)} in"),
+                ("", f"{engineering(self.energy_out, self.energy_unit)} out"),
+            ],
+        )
+
+    def _describe(self) -> tuple[str, list[tuple[str, object]]]:
+        """Return the title and rows of the printed block.
+
+        - Returns: the title and ``(key, value)`` rows.
+        """
+        unit = self.energy_unit
+        rows: list[tuple[str, object]] = [
+            (name.replace("_", " "), engineering(getattr(self, name), unit))
+            for name in (
+                "energy_in",
+                "energy_out",
+                "specified_loss",
+                "removed",
+                "approximation_error",
+                "numerical_error",
+            )
+        ]
+        rows += [
+            (
+                f"[{item.position}]",
+                f"{item.element}: {engineering(item.energy_out, unit)} out",
+            )
+            for item in self.elements
+        ]
+        return "TransportReport: a plane carried through elements", rows
 
 
 def _as_element(item: object, position: int) -> Element:
@@ -135,6 +185,17 @@ def _as_element(item: object, position: int) -> Element:
         f"transfer function: {type(item).__name__}"
     )
     raise CouplingError(msg)
+
+
+def _name_element(error: SolpropError, element: Element, position: int) -> None:
+    """Put a refusing element's place in the sequence before its message.
+
+    The error is changed in place, so its type and what else it carries are kept.
+    """
+    message, *rest = error.args or ("",)
+    name = type(element).__name__
+    named = str(message) if str(message).startswith(name) else f"{name}: {message}"
+    error.args = (f"transport[{position}]: {named}", *rest)
 
 
 def _frame_term(
@@ -229,7 +290,11 @@ def _sequence(
             )
             element = dataclasses.replace(element, frame_delay=delay, frame_phase=phase)
             sources.append(f"item {position}: {source}")
-        applied = element.apply(current)
+        try:
+            applied = element.apply(current)
+        except SolpropError as error:
+            _name_element(error, element, position)
+            raise
         reports.append(dataclasses.replace(applied.report, position=position))
         current = applied.state
     if reports:
@@ -246,6 +311,7 @@ def _sequence(
         approximation_error=sum(item.approximation_error for item in reports),
         numerical_error=sum(item.numerical_error for item in reports),
         frame="; ".join(sources),
+        energy_unit="J/m" if isinstance(state.space, LineGrid) else "J",
     )
     return current, report
 
@@ -369,7 +435,8 @@ def transport(
         If the plane cannot be transported, its exterior is unknown and a gap
         propagates it, an item is neither an element nor a transfer function, an
         element refuses, or a declared geometry disagrees with the transported
-        axes.
+        axes. An element's refusal keeps its type, and its message begins with the
+        element's place and name, as ``transport[1]: PlanarInterface: ...``.
 
     Examples
     --------
