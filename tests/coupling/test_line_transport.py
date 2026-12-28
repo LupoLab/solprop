@@ -1127,7 +1127,7 @@ def test_a_dark_plane_has_no_delay_share(beam: BeamFactory):
     assert report.diagnostics["delay_wrap_share"] == 0.0
 
 
-def _line_run(space: LineGrid) -> Simulation:
+def _line_run(space: LineGrid, jones: tuple[complex, ...] = (1.0,)) -> Simulation:
     """Return a short linear line run in argon."""
     grid = EnvelopeGrid.from_limits(2e-3, 800e-9, (600e-9, 1.2e-6), 400e-15)
     pulse = GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=3e-9)
@@ -1136,7 +1136,7 @@ def _line_run(space: LineGrid) -> Simulation:
         space,
         SpatialMedium("Ar", 1.0),
         [],
-        SpatialPulse(pulse, 2.5e-5),
+        SpatialPulse(pulse, 2.5e-5, jones=jones),
         settings=SimulationSettings(
             controller=PIController(rtol=1e-8, atol=1e-14),
             save_planes=[1e-3, 2e-3],
@@ -1169,11 +1169,13 @@ def test_free_space_continues_a_line_run():
     assert abs(report.ledger_residual) <= 1e-14 * report.energy_in
 
 
-def _line_plane(port, space: LineGrid) -> FieldPlane:
+def _line_plane(
+    port, space: LineGrid, jones: tuple[complex, ...] = (1.0,)
+) -> FieldPlane:
     """Return a microjoule-per-metre line plane on a port's temporal grid."""
     pulse = GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-6)
     return FieldPlane.from_pulse(
-        SpatialPulse(pulse, 5e-5),
+        SpatialPulse(pulse, 5e-5, jones=jones),
         port.grid,
         PlaneGeometry(0.0),
         space=space,
@@ -1231,6 +1233,23 @@ def test_the_reports_and_the_plane_print_what_a_line_s_energy_is(
     assert f"1 u{unit}" in str(moved)
     unknown = dataclasses.replace(moved, energy_in=None, energy_out=None)
     assert repr(unknown) == "RegridReport(direct, unknown in, unknown out)"
+
+
+def test_a_two_component_plane_names_what_a_one_component_run_needs():
+    space, same = LineGrid(3e-4, 128), CouplingModel("same_basis")
+    port = _line_run(space).input_port()
+    plane = _line_plane(port, space, jones=(0.8, 0.6j))
+    with pytest.raises(CouplingError, match=r"one component.*jones=\(1, 0\)"):
+        couple(plane, port, model=same)
+    # The remedy, on the receiving run's own beam.
+    receiver = _line_run(space, jones=(1.0, 0.0))
+    launch = couple(plane, receiver.input_port(), model=same).launch
+    continued = receiver.with_input(launch)
+    first = field_plane(continued.run(progress="none"), 0, source=continued)
+    assert first.samples.shape == plane.samples.shape
+    # Both components, 0.64 and 0.36 of the energy, are launched as they are.
+    shares = np.sum(np.abs(first.samples) ** 2, axis=(0, 2))
+    assert shares[1] / shares[0] == pytest.approx(0.36 / 0.64, rel=1e-12)
 
 
 def test_couple_refuses_a_line_plane_into_any_other_port():

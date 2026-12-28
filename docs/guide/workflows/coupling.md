@@ -840,7 +840,8 @@ warning says so and names how to remove it.
 The two oblique models need a Cartesian or line plane: a radial one cannot hold the
 difference between s and p, and keeps the default. On a Cartesian plane a one-component beam
 gains its second component, because a wave off the grid's axes holds s and p at once; a run
-that continues the plane must then have two components too. Their reports give
+that continues the plane must then have two components too, with `jones=(1, 0)` in its own
+beam. Their reports give
 
 - `totally_reflected`, the energy in waves beyond the critical angle, part of the loss;
 - `grazing_share`, the share of the transmitted energy within 5.7° of grazing

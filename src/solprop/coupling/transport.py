@@ -58,7 +58,7 @@ from solprop.coupling.plane import (
     PlaneMetric,
     PlaneReference,
 )
-from solprop.exceptions import CouplingError
+from solprop.exceptions import CouplingError, SolpropError
 from solprop.fourier import spectrum_to_internal, spectrum_to_optics
 from solprop.grid import LineGrid, TimeGrid
 from solprop.linear import Frame, frame_origin
@@ -187,6 +187,17 @@ def _as_element(item: object, position: int) -> Element:
     raise CouplingError(msg)
 
 
+def _name_element(error: SolpropError, element: Element, position: int) -> None:
+    """Put a refusing element's place in the sequence before its message.
+
+    The error is changed in place, so its type and what else it carries are kept.
+    """
+    message, *rest = error.args or ("",)
+    name = type(element).__name__
+    named = str(message) if str(message).startswith(name) else f"{name}: {message}"
+    error.args = (f"transport[{position}]: {named}", *rest)
+
+
 def _frame_term(
     frame: Frame | None, medium: SpatialMedium, grid: TimeGrid, distance: float
 ) -> tuple[float, float, str]:
@@ -279,7 +290,11 @@ def _sequence(
             )
             element = dataclasses.replace(element, frame_delay=delay, frame_phase=phase)
             sources.append(f"item {position}: {source}")
-        applied = element.apply(current)
+        try:
+            applied = element.apply(current)
+        except SolpropError as error:
+            _name_element(error, element, position)
+            raise
         reports.append(dataclasses.replace(applied.report, position=position))
         current = applied.state
     if reports:
@@ -420,7 +435,8 @@ def transport(
         If the plane cannot be transported, its exterior is unknown and a gap
         propagates it, an item is neither an element nor a transfer function, an
         element refuses, or a declared geometry disagrees with the transported
-        axes.
+        axes. An element's refusal keeps its type, and its message begins with the
+        element's place and name, as ``transport[1]: PlanarInterface: ...``.
 
     Examples
     --------

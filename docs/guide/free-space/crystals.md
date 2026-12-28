@@ -707,7 +707,8 @@ spreads less.
 - It keeps its arrival time and its place: `exit_plane.reference.delay` is the delay that the
   run's moving frame removed, and `exit_plane.geometry.origin` lies at the length run, on the
   $z$ axis. Walk-off is in the field, not in the origin.
-- It always has two components, so a run that takes it over on the same grid needs two.
+- It always has two components, so a run that takes it over on the same grid needs two:
+  give that run's own beam `jones=(1, 0)`.
 - A plane wave has no field plane, and is refused: run it on a line.
 
 **The account**, an {py:class}`~solprop.processing.crystal_exit.ExitReport`. Its four
