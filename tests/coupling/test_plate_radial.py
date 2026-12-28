@@ -514,6 +514,9 @@ def test_the_faces_and_the_bulk_share_the_loss():
     faces = (1 - face) * (1 + face * bulk)
     assert result.losses.faces == pytest.approx(faces, rel=ROUNDING)
     assert result.losses.total == pytest.approx(1 - face**2 * bulk, rel=ROUNDING)
+    # The records hold what leaves the bulk, in single precision.
+    recorded = np.sum(np.abs(result.moves.field.astype(complex)) ** 2)
+    assert recorded == pytest.approx(bulk, rel=1e-6)
 
 
 @pytest.mark.parametrize("face", ["reflectionless", "fresnel"])
@@ -627,19 +630,22 @@ def test_light_that_is_not_finite_is_refused(dark):
 
 
 def _in_time(solver, arrival=0.0, *, window=600e-15, keep=slice(None)):
-    """A 30 fs pulse polarised at 45 degrees, `arrival` after the window's middle."""
+    """A 30 fs pulse, 0.36 of it along x, `arrival` after the window's middle.
+
+    Returns the plate's result and the energy that went in.
+    """
     reach = round(40 * window / 600e-15)
     omega = OMEGA + 2 * math.pi / window * np.arange(-reach, reach + 1)
     k_r = K0 * np.array([1e-4, 1e-3])
-    half = math.sqrt(0.5)
-    optics = _pulse(omega, 50e-6, k_r, (half, half), fwhm=30e-15)
+    optics = _pulse(omega, 50e-6, k_r, (0.6, 0.8), fwhm=30e-15)
     optics = optics * np.exp(1j * (omega - omega[0]) * (window / 2 + arrival))
     kept = np.zeros_like(optics)
     kept[..., keep] = optics[..., keep]
     optics = kept
     energy = _energy(k_r, omega, optics)
     # A level that no estimate meets keeps this about time.
-    return radial_plate(solver, k_r, omega, optics, energy, warning_level=10.0)
+    result = radial_plate(solver, k_r, omega, optics, energy, warning_level=10.0)
+    return result, float(np.sum(energy))
 
 
 def test_light_that_leaves_the_time_window_is_counted_on_each_azimuth():
@@ -651,15 +657,16 @@ def test_light_that_leaves_the_time_window_is_counted_on_each_azimuth():
     # One mode a whole window behind the other; the fast one is the reference.
     solver = _plate("calcite", window * C / (n_o - n_e), _in_face(0.0))
     fast = float(solver.centre(OMEGA).delay[1])
-    result = _in_time(solver)
+    result, energy = _in_time(solver)
     rows, _, n_bin = result.moves.field.shape
     assert (rows, n_bin) == (2 * result.azimuths, 81)
-    # Half the light, to the wings of a 30 fs pulse 300 fs away and single precision.
-    assert late_share(result.moves, fast, window) == pytest.approx(0.5, abs=1e-6)
-    wide = _in_time(solver, window=4 * window)
+    # The light along y, to the wings of a 30 fs pulse 300 fs away and single precision.
+    assert late_share(result.moves, fast, window) == pytest.approx(0.64, abs=1e-6)
+    wide, _ = _in_time(solver, window=4 * window)
     assert late_share(wide.moves, fast, 4 * window) < 1e-6
     # The records hold the energy that leaves, each azimuth its part of the ring's.
     left = np.sum(np.abs(result.moves.field.astype(complex)) ** 2, axis=(1, 2))
+    assert np.sum(left) == pytest.approx(energy, rel=1e-6)  # single precision
     by_ring = left.reshape(2, -1)
     mean = np.mean(by_ring, axis=1, keepdims=True)
     # s and p light differ by 1e-6 at an angle of 1e-3; single precision adds 1e-7.
@@ -672,7 +679,9 @@ def test_dark_bins_put_no_light_outside_the_window():
     solver = _plate("calcite", 0.1e-3, _in_face(0.3))
     delay = float(np.mean(solver.centre(OMEGA).delay))
     window = 2.4e-12
-    result = _in_time(solver, 0.25 * window, window=window, keep=slice(None, None, 2))
+    result, _ = _in_time(
+        solver, 0.25 * window, window=window, keep=slice(None, None, 2)
+    )
     # The pulse's last lit bins hold 1e-7 of its peak.
     assert late_share(result.moves, delay, window) < 1e-6
 
