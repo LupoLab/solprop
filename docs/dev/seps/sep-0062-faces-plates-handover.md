@@ -15,7 +15,7 @@
 | **Requires** | [SEP 8](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0008-quadratic-crystal-optics.md) (the crystal route: branch amplitudes, field maps, the branch solver); [SEP 31](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0031-simulation-coupling.md) (field planes, `transport`, `couple`, input ports); [SEP 34](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0034-medium-flux.md) (the axial-admittance flux measure) |
 | **Supersedes** | — |
 | **Superseded-by** | — |
-| **Implementation** | Phase 1 by Claude Opus 5.6 (AI) for Chris Brahms, on branch `feature/sep-0062-faces-plates-handover` |
+| **Implementation** | By Claude Opus 5.6 (AI) for Chris Brahms, on branch `feature/sep-0062-faces-plates-handover`: Phase 1 built and reported (2026-12-28); Phases 2 to 6 not started |
 | **Manual pages** | — |
 
 ## Part I — Proposal
@@ -2839,6 +2839,189 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
 
 ## Part II — Implementation record
 
+### Phase 1 report — The entrance face and the launches from outside
+
+*Written by Claude (Opus 5.6), an AI, on 2026-12-28, from the phase's commits, the
+measurements recorded while it was built and runs made for this report. "Measured" means a
+run of this code; what is inferred is said to be.*
+
+- **Scope:** phase 1 of §11, 2026-12-28, on `numpy_ref`. Implemented by Claude Opus 5.6
+  (AI) for Chris Brahms on `feature/sep-0062-faces-plates-handover`: commits 0e06bffef
+  (status), da7762a2f and 73392d53a (the face), 5c3c4b96b and c30341478 (the records),
+  53f0ad688, c71f81d06 and 7ce8b1f60 (the tilted beam), b74539ad2, e677a7175 and 8759be4c1
+  (the launch through the face), ac3aaa1a7 and 84dbda1ba (sampled fields), 0526e36d7 (the
+  run's entrance, report and file), bc7a8e199 (merge) and 70c04e91b, and the two commits
+  that add the manual and this report.
+- **Delivered:**
+  - Physics: `src/solprop/crystal/face.py` (new): `Face`, `FaceModel`, the outside waves,
+    the overlap $C$ and both entrance maps. `src/solprop/crystal/launch.py`:
+    `CrystalLaunch.external` and `.sampled`, `ExternalBeam`, `SampledLaunch`.
+  - Translation: `src/solprop/translate/crystal_external.py` (new): the beam in its own
+    frame on the grid's columns, the wrap rule, the light that no column holds and the
+    check next to grazing. `src/solprop/translate/crystal_face.py` (new): the maps over a
+    grid, and the outside index. `src/solprop/translate/crystal_launch.py`: the three
+    kinds of member, their budget and `MemberAccount`.
+  - Driver and file: `Simulation.from_crystal(..., entrance=)`, the entrance and
+    launch-member rows of the construction report (`src/solprop/driver/routes/crystal.py`),
+    the group `/crystal/launch` (`src/solprop/driver/crystal_record.py`), the entrance in
+    the configuration, and the digest of a sampled array
+    (`quantised_digest`, `src/solprop/coupling/plane.py`).
+  - Tests: `tests/crystal/test_crystal_face.py`, `tests/translate/test_crystal_external.py`
+    and `tests/translate/test_crystal_sampled.py` (new);
+    `tests/crystal/test_crystal_launch.py`, `tests/translate/test_crystal_launch_state.py`
+    and `tests/driver/test_crystal_{simulation,envelope,records,report}.py`.
+  - Pages: `docs/guide/free-space/crystals.md` (launching from outside, launching a sampled
+    field, the construction report), `docs/guide/results/output.md`,
+    `docs/guide/results/resuming.md`, `docs/api/index.md`, `docs/dev/architecture.md`, the
+    noncollinear OPA example's stored output, and
+    `changelog.d/crystal-outside-launch.added.md`.
+- **Deviations from the proposal:**
+  - *No paraxial tilt screen.* §6.4 admits option B only until the interpolated transform
+    exists. The transform of $e^{-(r/w)^{2m}}$ depends on $\kappa'w$ alone, so a
+    one-dimensional table and a cubic spline at a spacing of 0.02 in $\kappa'w$ give every
+    super-Gaussian, within $1.1\times10^{-9}$ of the peak for $m$ = 2, 4, 8 and 20. Every
+    shape is therefore built by option A, and V21's rows on option B have nothing left to
+    test.
+  - *The front's delay is measured from the formed beam.* A Gaussian's spreading formula
+    understates the width of a super-Gaussian with `propz` by 3 to 16 times ($m$ = 2 to 8,
+    30 µm, 5 mm). The footprint is instead read from the beam's fluence at the face.
+  - *The wrap rule also counts the delay of the beam's divergence.* §4.5 counts the front's
+    tilt alone. A beam far from its waist is also late at its edge, whatever its angle.
+    The rule is now $2(L+D)\le$ half the time window, with $L=n_aX\sin\theta_a/c$ for the
+    footprint's reach $X$ and $D=n_a|{\tt propz}|(1/\cos\theta'_e-1)/c$, $\theta'_e$ the
+    angle beyond which $10^{-6}$ of the energy lies in the strongest bin. Of 64
+    super-Gaussian cases 27 are admitted, the worst with $8\times10^{-9}$ of its energy
+    outside the window. The lowest prediction was 55 fs for a measured 75 fs, a factor of
+    1.37, which the factor of two in the rule covers; Gaussians are predicted 1 to 15 % low.
+  - *Light that no column holds is counted directly.* §4.5 judges what the mask, the box and
+    grazing remove from the columns. Light beyond the grid's last column is on no column, so
+    that share cannot see it. In a measured case, 800 nm and 2400 nm of equal energy at
+    0.30 rad, the grid held none of the 800 nm light; the launch was admitted and the
+    2400 nm light was given the energy of both. The lost light is now integrated in the
+    beam's own frame, against the whole beam, and is refused above the launch budget with the
+    remedy named. The same pair is admitted at 0.1 rad with 1.000 µJ/m in each colour, and
+    refused at 0.28 rad (lost share 0.4953) and from 0.29 to 0.32 rad (0.5000). The count
+    agrees with an independent integral over laboratory directions within the 3 % asserted,
+    on line and Cartesian grids.
+  - *The columns' energy is compared with the beam's own next to grazing.* $|b|^2$ grows as
+    $1/k_z$ towards grazing, so a column that falls on $k_z=0$ to rounding, as on a window of
+    a whole number of wavelengths, can outweigh all the others, and the scaling to the
+    requested energy then moves energy from one colour to another. In every bin whose cone
+    reaches grazing the columns' energy is compared with the beam's own integral. The launch
+    is refused if the summed difference exceeds $10^{-6}$ of the beam, or the launch budget
+    if that is larger. A launch with no such bin is not touched.
+  - *The outside index is read on the active bins only.* A real air or glass model need not
+    cover bins that hold no light.
+- **Decisions:** none needed an ADR.
+  - *The face is the run's, not the member's*: `ExternalBeam` holds the direction and the
+    polarisation, and one `entrance` serves every member from outside. An entrance with no
+    such member is recorded and changes nothing else.
+  - *Q16, for the entrance: per bin and per branch.* Each member's `launched` has the shape
+    `(2, n_omega)`, 16 bytes per bin; the printed report gives the branch totals and the file
+    the arrays. `given`, `reflected`, `component_reading` and `removed_share` are totals.
+    Q16 stays open for a launch from a plane (Phase 4).
+  - *A sampled array is cut at the mask and at the product box, and judged over every bin.*
+    It is never rescaled, so light outside the active band would otherwise vanish without a
+    word. §4.8 exempts plane members only.
+  - *The file gains the group `/crystal/launch`*, outside the resume key; the output schema
+    stays 4.
+  - *The digest of a sampled array* rounds its values to 40 of their 53 significant bits. A
+    change of one unit in the last place still alters the rounding of about one value in
+    8192, so a large array computed again on another machine may give another key. The resume
+    is then refused; it is never a wrong result.
+  - *Every crystal run's configuration changes*, since it records the entrance and the new
+    fields of a launch member even when they are unused. A crystal file written before this
+    phase is read as before, and its run cannot be resumed.
+- **Corrections to figures of Part I**, which is left as accepted:
+  - *§4.2's 6.9 % is 6.48 %.* The share of the 20 µm s beam at (0.02, 0.015) rad in the
+    column-wise p is $(1-e^{-r^2/2})/r^2$ with $r=k w\sin\theta$, 6.48 % at 800 nm. The
+    launch gives it (`test_two_tilts_on_a_cartesian_grid_keep_their_polarisation`), and so
+    does the prototype when run again.
+  - *§4.5's 5.4 % for BBO at 0.1 rad is a principal-plane figure.* The orientation used in
+    the prototype's line-grid tests, `from_wave_normal(40°, 30°)`, leaves the optic axis in
+    the $x$–$z$ plane, so s and p do not mix. The 5.4 % is a p beam on the extraordinary
+    branch alone, at its index for that angle, which lies between the principal indices. Run
+    again: s 6.243 %, p 5.400 %. With the axis turned 30° out of the plane both branches are
+    filled, and s loses 6.066 % and p 5.575 %. This phase's tests turn the axis out of the
+    plane. The figures of V4 and V5 are per plane wave, with $\mathbf q$ at several azimuths,
+    and do not depend on this. V30(d), on a Cartesian grid, was not checked here.
+  - *§4.5's delay $n_ax\sin\theta_a/c$* uses the phase index, and the code follows it,
+    with the largest index over the bins that hold light. Physically the front moves with
+    the group index, about 1 % larger in fused silica: well inside the factor of two.
+- **Verification:** on the phase's branches, on macOS arm64, double precision. Tests are in
+  `tests/crystal/test_crystal_face.py` (F), `tests/crystal/test_crystal_launch.py` (L),
+  `tests/translate/test_crystal_external.py` (E), `tests/translate/test_crystal_sampled.py`
+  (S) and `tests/driver/test_crystal_simulation.py` (D).
+
+  | # | Measured | Test |
+  |---|---|---|
+  | V1 | Flux equal on both sides to the last bit at 179 angles from 0 to 89°, for indices 1 to 1.5, 1 to 1.66 and 1.33 to 1.5; the factor at normal incidence within $4.5\times10^{-16}$ | F `test_reflectionless_isotropic_face_keeps_equal_flux_amplitudes` |
+  | V2 | Biaxial: largest relative error $6.7\times10^{-16}$; uniaxial within the same tolerance of $10^{-10}$; the directions a launch reports, $4.4\times10^{-16}$ | F `test_snell_per_branch_in_bbo`, `test_snell_per_branch_in_a_biaxial_crystal`; E `test_directions_obey_snell` |
+  | V4, entrance | Balance $6.2\times10^{-15}$; cond $C\le1.30$ | F `test_face_against_the_four_by_four_solve` |
+  | V5, entrance | Continuity $6.8\times10^{-16}$ (uniaxial) and $5.5\times10^{-16}$ (biaxial); $a$ $9.2\times10^{-16}$ and $\rho$ $6.7\times10^{-16}$ against the 4×4 solve. Of the exit's side, already covered per plane wave: $\tau$ $2.3\times10^{-15}$, the reflection $6.2\times10^{-15}$ with one case at $3.3\times10^{-13}$ (Part I records $3.4\times10^{-14}$). The 4×4 condition number is 642 to 675 | F the same, and `test_the_solution_is_continuous_across_the_face`; on a launched state, within $10^{-11}$ of the peak, E `test_the_launched_amplitudes_are_the_continuous_fields` |
+  | V6 | Second harmonic against the closed form: +0.87 % at 0.3 rad and +0.11 % at 0.6 rad from vacuum, +0.28 % at 0.4 rad from an index of 1.3 (tolerances 1.5, 0.4 and 0.6 %); an s wave gives $8.4\times10^{-24}$ J/m against $10^{-10}$ to $10^{-8}$ | D `test_second_harmonic_driven_through_e_z_alone` |
+  | V14, realised launch | Exact | D `test_configuration_hash_keys_an_outside_launch`, `test_an_entrance_without_an_outside_member_is_recorded`, `test_replacing_the_entrance_realises_the_launch_again`, `test_a_checkpoint_under_another_entrance_model_is_not_resumed`; S `test_the_configuration_hash_keys_the_samples`; L `test_one_external_launch_has_one_record` |
+  | V20, Phase 1 | Each refused, with its cause named | E `test_a_beam_that_would_wrap_is_refused`, `test_a_cartesian_beam_that_would_wrap_is_refused`, `test_a_diverged_beam_that_would_wrap_is_refused`, `test_a_tilt_beyond_the_grid_s_band_is_refused`, `test_a_colour_off_the_grid_is_refused`, `test_light_past_grazing_is_refused_by_name`, `test_a_column_on_grazing_is_refused`, `test_an_external_member_needs_an_entrance`; L `test_external_and_sampled_refusals`. Admitted: E `test_a_beam_whose_front_fits_the_window_is_admitted` |
+  | V21, option A | Gaussian, 10 µm on a line, against the exact spectrum: $2.8\times10^{-15}$ at 3°, $6.1\times10^{-15}$ at −0.1 rad, $1.3\times10^{-13}$ at 58.9°. Super-Gaussians against a direct transform: at most $6.7\times10^{-11}$ on a line and $6.4\times10^{-9}$ on Cartesian axes ($m$ = 2 and 4). `propz` against the waist beam carried by $k_z$: $4.5\times10^{-10}$ at ±5 mm | E `test_a_gaussian_matches_the_exact_tilted_beam`, `test_a_super_gaussian_matches_a_direct_transform`, `test_a_beam_past_its_waist_is_the_waist_beam_carried_along_its_axis`, `test_positive_tilt_lies_at_negative_stored_k` |
+
+  - Energy: the request equals reflected plus launched within $2.1\times10^{-16}$, and field
+    and envelope grids give the same branch energies within $1.9\times10^{-14}$.
+  - V3 belongs to Phase 2, but the isotropic Fresnel coefficients are already tested against
+    [2] (F `test_fresnel_isotropic_limit_against_byrnes`).
+  - Tests run: the directly affected files, with every new statement and branch of the
+    translation and physics modules covered. One test failed,
+    `test_the_node_rows_follow_the_settings_node_budget[10-native]`; it fails in the same
+    way without this phase's changes. The full suite had not been run on the merged tree when
+    this report was written.
+  - The native backend already takes a launch as an array of amplitudes, so a run of this
+    phase on `backend="auto"` uses it where it is installed. That path was run by hand only:
+    V6's values agree with `numpy_ref` to about $10^{-15}$. Phase 5 tests it.
+- **Sources checked:** the face's equations were derived again from §4 and tested against
+  the 4×4 system built in the test, and the isotropic coefficients against the formulae of
+  [2]. No paper was opened again for this phase, and no reference or material constant is
+  new.
+- **Limitations:**
+  - One plane face at the entrance, normal to $z$; no exit face, no coating and no
+    reflections between the faces.
+  - A plane wave takes normal incidence only, and a line grid a tilt in $x$ only.
+  - The divergence delay is read at the strongest bin and grows as $\lambda^2$. The red side
+    of a very broad or two-colour beam is later than the rule supposes: a 3.5 fs pulse with a
+    5 µm waist is admitted with $6.1\times10^{-7}$ of its energy outside the window.
+  - Only the shape of a sampled array can be checked. One from a grid with other spacings is
+    launched with a wrong energy.
+  - `SpatialMedium()`, `SpatialMedium(material=1)` and `SpatialMedium(material=1+0j)` are the
+    same vacuum but give three keys, so a resume must state the medium as the first run did.
+  - The run summary does not name the entrance; the construction report does.
+  - Memory of a launch from outside: 122 (reflectionless) and 135 (Fresnel) bytes per column
+    and bin on a line grid of 2168 columns and 385 bins.
+- **Open questions:** Q10 is closed in code, by option A alone. Q16 is decided for the
+  entrance, as above, and stays open for Phase 4. No new question is raised.
+- **Cost:** net lines added since d5b34f785, up to 8759be4c1 and 70c04e91b, counted as
+  `poe size` counts them, without this report's commits:
+
+  | | §6.9's estimate | Added |
+  |---|---|---|
+  | Source | 1000 | 1603 |
+  | Docstrings | 800 | 1557 |
+  | Tests, all lines | 1100 | 3795 |
+
+  The source is 1.6 times the estimate, the docstrings 1.9 times and the tests 3.5 times.
+  §6.9 scaled the prototype, which had none of the following: the exact transform of
+  super-Gaussians, the divergence delay, the light that no column holds, the comparison next
+  to grazing, the account per member with its report rows and file group, and the sampled
+  launches' checks on convention, gauge and carrier. The tests grew most, because each refusal
+  has an independent reference and the modules are covered in every branch. The estimates of the
+  later phases rest on the same prototype and should be expected to be low too.
+- **Handoff:**
+  - `src/solprop/driver/routes/crystal.py` has 3935 of the 4000 lines a module may have. It
+    needs a split before Phase 2 or Phase 4 adds to it.
+  - Phase 2 can build the exit on `crystal/face.py`: the overlap $C$ and the outside waves are
+    there, and the tests already hold the 4×4 reference with the backward pair.
+  - Phase 4's plane members join the kinds of `CrystalLaunch` and `MemberAccount`. They are
+    exempt from the cut at the product box (§4.8), which sampled arrays are not.
+  - Phase 6 writes the page on faces and plates; until then the crystal page holds what a
+    user of the entrance needs.
+
 ## Part III — History
 
 - 2026-12-18: Drafted. Tracking issue [#1054](https://github.com/LupoLab/solprop/issues/1054).
@@ -3197,6 +3380,10 @@ No test runs a full-length propagation. V10 to V13 use short crystals and few st
 - 2026-12-28: Implementation started with Phase 1, on
   `feature/sep-0062-faces-plates-handover`. Status `In progress`; Part I is unchanged.
   Recorded by Claude (Opus 5.6), an AI.
+- 2026-12-28: Phase 1 built and reported in Part II. Q16 is decided for the entrance: per
+  bin and per branch. Q10 is closed with option A for every beam shape, so V21's option B
+  rows are not tested. The report corrects two figures of §4.2 and §4.5; Part I is
+  unchanged. Recorded by Claude (Opus 5.6), an AI.
 
 ### AI review — 2026-12-21
 
