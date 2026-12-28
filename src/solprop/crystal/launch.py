@@ -78,6 +78,7 @@ from typing import Literal, cast, get_args
 import numpy as np
 
 from solprop._display import Displayed, line
+from solprop._validation import finite_real
 from solprop.coupling.plane import quantised_digest
 from solprop.crystal.labels import BranchLabel
 from solprop.exceptions import CrystalError
@@ -96,9 +97,16 @@ __all__ = [
     "ExternalBeam",
     "LaunchLabel",
     "LaunchMember",
+    "MemberKind",
     "SampledLaunch",
     "member_text",
 ]
+
+type MemberKind = Literal[
+    "branch", "fields", "external", "sampled branches", "sampled fields"
+]
+"""What a launch member is: a beam on a branch, as laboratory fields or from outside the
+crystal, or a sampled array of branch amplitudes or of laboratory fields."""
 
 type LaunchLabel = BranchLabel | Literal["slow", "fast"]
 """The branch of a labelled launch member: a polarisation label or a root order."""
@@ -157,11 +165,14 @@ class ExternalBeam:
 
     def __post_init__(self) -> None:
         """Refuse a direction, polarisation or azimuth that is not one."""
-        # Adding 0.0 turns -0.0 into 0.0: one direction has one record.
-        angle = tuple(float(value) + 0.0 for value in self.angle)
-        if len(angle) != 2 or not all(math.isfinite(value) for value in angle):
+        needed = "each of the two finite tilts of angle"
+        if np.shape(self.angle) != (2,):
             msg = f"angle must be two finite tilts, got {self.angle!r}"
             raise CrystalError(msg)
+        # Adding 0.0 turns -0.0 into 0.0: one direction has one record.
+        angle = tuple(
+            finite_real(value, needed, CrystalError) + 0.0 for value in self.angle
+        )
         if _too_steep(angle):
             msg = f"each tilt must be below pi/2 in magnitude, got {self.angle!r}"
             raise CrystalError(msg)
@@ -198,9 +209,7 @@ class ExternalBeam:
             )
         if self.azimuth is None:
             return
-        if not math.isfinite(self.azimuth):
-            msg = f"azimuth must be finite, got {self.azimuth!r}"
-            raise CrystalError(msg)
+        azimuth = finite_real(self.azimuth, "azimuth", CrystalError)
         if not linear or any(angle):
             msg = (
                 "azimuth is kept only for 's' or 'p' at normal incidence, where the "
@@ -210,7 +219,7 @@ class ExternalBeam:
             raise CrystalError(msg)
         # One plane of incidence has one record. -pi and pi are one direction; 0 is
         # what None states. Nothing is reduced by pi, which would flip the field.
-        turn = math.remainder(self.azimuth, 2 * math.pi)
+        turn = math.remainder(azimuth, 2 * math.pi)
         kept = math.pi if turn == -math.pi else turn
         object.__setattr__(self, "azimuth", kept or None)
 
@@ -228,12 +237,28 @@ class SampledLaunch:
     checked, and samples from another grid of the same shape are launched with another
     energy, unrefused.
 
+    Columns are flattened with x fastest, ``c = i_x + n_x i_y``. In both conventions
+    column ``c`` holds the plane wave that travels towards the physical transverse
+    wavevector ``-(k_x[i_x], k_y[i_y])`` of the grid's axes: the conventions differ by
+    a conjugation and the origin of time, not in the order of the columns. For a real
+    field ``e`` in V/m, shape ``(n_y, n_x, n_t)`` on the grid's nodes and times, one
+    component's columns in the optics convention are::
+
+        across = np.fft.fft2(np.fft.rfft(e, axis=-1), axes=(0, 1))
+        columns = spectrum_to_optics(across.reshape(-1, n_omega), kind="field")
+
+    with :func:`~solprop.fourier.spectrum_to_optics`. From an optics-convention
+    spectrum at each node, ``spectrum``, they are
+    ``n_x * n_y * np.fft.ifft2(spectrum, axes=(0, 1))``, the transform with
+    ``exp(+i k . r)``. ``np.fft.fft2`` of it gives the field's mirror image, displaced
+    and tilted the other way, which nothing can tell from a field meant so.
+
     Attributes
     ----------
     samples : numpy.ndarray
         Complex128, shape ``(n_modes, 2, n_omega)``: a read-only copy of the array
-        given, on the grid's stored transverse columns and frequency bins. For
-        "branches" the two rows are the equal-flux branch amplitudes (SEP 8
+        given, on the grid's stored transverse columns, x fastest, and frequency bins.
+        For "branches" the two rows are the equal-flux branch amplitudes (SEP 8
         section 4.4); for "fields" the laboratory ``E_x`` and ``E_y`` in V/m.
     kind : str
         "branches" or "fields".
@@ -380,6 +405,19 @@ class LaunchMember:
     jones: tuple[complex, complex] | None = None
     external: ExternalBeam | None = None
     sampled: SampledLaunch | None = None
+
+    @property
+    def kind(self) -> MemberKind:  # numpydoc ignore=RT01
+        """What the member is, a :data:`MemberKind`."""
+        if self.sampled is not None:
+            return (
+                "sampled branches"
+                if self.sampled.kind == "branches"
+                else "sampled fields"
+            )
+        if self.external is not None:
+            return "external"
+        return "fields" if self.label is None else "branch"
 
     def __post_init__(self) -> None:
         """Refuse a beam, label or polarisation the launch cannot carry."""
@@ -742,7 +780,10 @@ class CrystalLaunch(Displayed):
             A spatial beam with a one-component Jones vector and no tilt, or, on the
             plane wave, a temporal pulse. Its `displacement` (m) is where its axis
             crosses the face, and its waist lies `propz` metres before the face along
-            its axis.
+            its axis. Light at the grid's reference frequency crosses the face at the
+            pulse's `t0`; another colour arrives
+            ``propz (1 / v_g(carrier) - 1 / v_g(reference))`` away from it, in the
+            outside medium (17.8 fs for 515 nm against 800 nm over 0.5 m of air).
         angle : float or tuple of float
             The external direction in rad: two tilts ``(theta_x, theta_y)``, or one
             angle from ``z`` in ``[0, pi/2)`` with `azimuth`.
@@ -775,7 +816,7 @@ class CrystalLaunch(Displayed):
         (0.05, 0.0)
         """
         if np.ndim(angle) == 0:
-            angle = float(cast("float", angle))
+            angle = finite_real(angle, "angle", CrystalError)
             if azimuth is None:
                 msg = (
                     "one angle needs the azimuth of its plane of incidence: give "
@@ -785,9 +826,7 @@ class CrystalLaunch(Displayed):
             if not 0.0 <= angle < math.pi / 2:
                 msg = f"one angle must satisfy 0 <= angle < pi/2, got {angle!r}"
                 raise CrystalError(msg)
-            if not math.isfinite(azimuth):
-                msg = f"azimuth must be finite, got {azimuth!r}"
-                raise CrystalError(msg)
+            azimuth = finite_real(azimuth, "azimuth", CrystalError)
             sine = math.sin(angle)
             sines = (sine * math.cos(azimuth), sine * math.sin(azimuth))
             theta_x, theta_y = (
@@ -829,12 +868,15 @@ class CrystalLaunch(Displayed):
         The values are raw forward-transform coefficients in time and across the beam,
         whose scale depends on the grid. The run's grid must have the same spacings
         and windows as theirs, not only the same shape, which is all that is checked.
+        :class:`SampledLaunch` says which plane wave a column holds and how to transform
+        a field onto the columns: an optics-convention field put through ``np.fft.fft``
+        across the beam is launched as its mirror image.
 
         Parameters
         ----------
         branches : numpy.ndarray or None, optional
-            Equal-flux branch amplitudes, shape ``(n_modes, 2, n_omega)``. Give this
-            or `fields`.
+            Equal-flux branch amplitudes, shape ``(n_modes, 2, n_omega)``, the columns
+            flattened with x fastest. Give this or `fields`.
         fields : numpy.ndarray or None, optional
             The laboratory ``E_x`` and ``E_y`` in V/m, the same shape.
         convention : str
@@ -906,7 +948,9 @@ class CrystalLaunch(Displayed):
         str
             For example ``CrystalLaunch(members=ordinary + fields)``.
         """
-        names = " + ".join(_kind(member) for member in self.members)
+        names = " + ".join(
+            member.label or member.kind.partition(" ")[0] for member in self.members
+        )
         return line("CrystalLaunch", [("members", names)])
 
     def _describe(self) -> tuple[str, list[tuple[str, object]]]:
@@ -963,15 +1007,6 @@ def member_text(member: LaunchMember) -> str:
     if member.label is not None:
         return f"{member.label} branch: {member.beam!r}"
     return f"laboratory fields {member.jones!r}: {member.beam!r}"
-
-
-def _kind(member: LaunchMember) -> str:
-    """Return a member's one word: its label, "external", "sampled" or "fields"."""
-    if member.label is not None:
-        return member.label
-    if member.sampled is not None:
-        return "sampled"
-    return "fields" if member.external is None else "external"
 
 
 def _too_steep(tilts: tuple[float, ...]) -> bool:

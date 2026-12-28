@@ -757,7 +757,9 @@ def test_launch_refusal_names_the_box_or_the_mask():
                 thresholds=emptied,
                 launch_budget=1e-6,  # a test value
             )
-        assert "lower cutoff_fraction" in str(mask.value)
+        assert "Lower cutoff_fraction" in str(mask.value)
+        assert "reduce the tilt" in str(mask.value)
+        assert "state a larger launch_budget" in str(mask.value)
         assert "more finely" not in str(mask.value)
 
 

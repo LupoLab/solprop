@@ -800,6 +800,13 @@ _CRYSTAL_ENTRIES: dict[str, tuple[str, str]] = {
         "the used carrier's bin m on the frequency lattice, omega0 = m domega, "
         "domega = 2 pi / (n_t dt) from synthesis/n_t and synthesis/dt",
     ),
+    "launch.kind": (
+        _TEXT,
+        "what each launch member is, in the launch's order: 'branch' (a beam on one "
+        "branch), 'fields' (a beam of laboratory fields), 'external' (a beam from "
+        "outside), 'sampled branches' or 'sampled fields' (an array launched as "
+        "given), shape (n_members,)",
+    ),
     "launch.crossed": (
         "1",
         "whether each launch member came from outside, through the entrance face, "
@@ -822,9 +829,9 @@ _CRYSTAL_ENTRIES: dict[str, tuple[str, str]] = {
         "the share of each member's field norm that the run does not hold, shape "
         "(n_members,): for a beam, the light off the sample mask or outside the "
         "product box, in the active band; for a beam from outside, that and the light "
-        "no column of the grid holds, because its direction leaves the grid's band or "
-        "does not reach the face; for a sampled field, the light off the mask or "
-        "outside the box over every bin of the array as given",
+        "no column of the grid holds, because its direction leaves the grid's "
+        "transverse band or does not reach the face; for a sampled field, the light "
+        "off the mask or outside the box over every bin of the array as given",
     ),
     "launch.component_reading": (
         _LAUNCH_ENERGY,

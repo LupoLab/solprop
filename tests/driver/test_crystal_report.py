@@ -76,6 +76,7 @@ from solprop.exceptions import (
 from solprop.grid import FieldGrid, FreeGrid, LineGrid, PlaneWaveGrid
 from solprop.physdata import OptmatGlass, glass
 from solprop.physdata.mixtures import Mixture
+from solprop.profiles import Linear
 from solprop.pulses import GaussianPulse, SpatialPulse
 from solprop.spatial import SpatialMedium
 from solprop.stepper import (
@@ -850,7 +851,8 @@ def test_report_gives_each_member_its_energy_account(given):
     report = simulation.crystal_report()
     assert simulation.crystal is not None
     assert report.launch_members is simulation.crystal.launch_state.members
-    assert report.launch_kinds == ("beam", "outside beam", f"sampled {given}")
+    kinds = [account.kind for account in report.launch_members]
+    assert kinds == ["branch", "external", f"sampled {given}"]
     assert report.entrance is simulation.crystal.entrance
     first, second, third = report.launch_members
     # p light in the plane of the optic axis is extraordinary, the fast branch; a
@@ -892,15 +894,11 @@ def test_report_gives_each_member_its_energy_account(given):
     assert all(f"{key}: {value}" in flat for key, value in rows.items())
     # A carrier the branches cannot be solved at has no direction to print.
     unsolved = second._replace(directions=np.full((1, 2, 3), math.nan))
-    alone = dataclasses.replace(
-        report, launch_members=(unsolved,), launch_kinds=("outside beam",)
-    )
+    alone = dataclasses.replace(report, launch_members=(unsolved,))
     flat = " ".join(str(alone).split())
     assert "carrier 1: slow not evaluated, fast not evaluated" in flat
     # Sampled fields alone: one norm, over every bin, and nothing rescaled.
-    alone = dataclasses.replace(
-        report, launch_members=(third,), launch_kinds=(f"sampled {given}",)
-    )
+    alone = dataclasses.replace(report, launch_members=(third,))
     flat = " ".join(str(alone).split())
     assert "of the given array's norm over every bin, launch budget" in flat
     assert "; launched as given, not rescaled; 2 x 2" in flat
@@ -911,13 +909,18 @@ def test_report_gives_each_member_its_energy_account(given):
     [
         (SpatialMedium(material=1.5 + 0.1j), "constant index 1.5+0.1j"),
         (SpatialMedium("Air", pressure=0.5), "Air 0.5 bar, 293.15 K"),
+        (SpatialMedium("Air", pressure=np.float64(2.0)), "Air 2.0 bar, 293.15 K"),
+        (
+            SpatialMedium("Air", pressure=Linear(0.5, 1.0, 1.0)),
+            f"Air {Linear(0.5, 1.0, 1.0)!r} bar, 293.15 K",
+        ),
         (SpatialMedium(glass("CaF2")), f"CaF2 ({glass('CaF2').source})"),
         (
             SpatialMedium(Mixture.fill({"He": 0.5, "Ar": 0.5}, 1.0)),
             "Mixture(He+Ar, 1 bar, 293.15 K)",
         ),
     ],
-    ids=["index", "gas", "glass", "mixture"],
+    ids=["index", "gas", "gas-numpy-pressure", "gas-path", "glass", "mixture"],
 )
 def test_report_names_the_entrance_s_outside_medium(outside, text):
     # On one short row, without the models a gas or a glass carries.

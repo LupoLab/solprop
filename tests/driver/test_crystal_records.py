@@ -346,6 +346,7 @@ def test_the_crystal_file_records_the_launch(tmp_path):
     accounts = simulation.crystal.launch_state.members
     path = tmp_path / "run.h5"
     _quietly(simulation, path)
+    kinds = ["branch", "external"]
     expected = {
         "crossed": np.array([False, True]),
         "given": np.array([one.given for one in accounts]),
@@ -359,7 +360,9 @@ def test_the_crystal_file_records_the_launch(tmp_path):
     energy = "J/m^2 (plane wave), J/m (line) or J (Cartesian)"
     with h5py.File(path, "r") as file:
         group: Any = file["crystal/launch"]
-        assert set(group) == set(expected)
+        assert set(group) == {"kind", *expected}
+        assert list(group["kind"].asstr()[()]) == kinds
+        assert group["kind"].attrs["units"] == "text"
         assert group.attrs["description"] == _CRYSTAL_GROUPS["launch"]
         for name, value in expected.items():
             np.testing.assert_array_equal(group[name][()], value, err_msg=name)
@@ -370,7 +373,8 @@ def test_the_crystal_file_records_the_launch(tmp_path):
         read = handler.metadata
     assert read is not None and read.crystal is not None
     launch = cast("dict[str, np.ndarray]", read.crystal["launch"])
-    assert set(launch) == set(expected)
+    assert set(launch) == {"kind", *expected}
+    assert list(launch["kind"]) == kinds
     for name, value in expected.items():
         assert launch[name].dtype == value.dtype, name
         np.testing.assert_array_equal(launch[name], value, err_msg=name)
