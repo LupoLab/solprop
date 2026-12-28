@@ -3209,6 +3209,13 @@ run of this code; what is inferred is said to be.*
     $6\times10^{-7}$ at a 5 µm waist and $10^{-9}$ at 25 µm. A plane given two components takes the full map.
   - *The oblique interface does return two components* from a one-component Cartesian plane
     (§4.4). There s and p are transmitted differently. A one-component run refuses such a plane.
+  - *The default interface refuses a plane that would gain energy* (§4.4), where §4.4 keeps the
+    default as it was. The condition is more energy out than in, and an estimated error above
+    the 1 % at which the warning begins; below that a gain, such as the $10^{-6}$ of p light
+    from a gas into vacuum, is admitted. From glass into air p light is refused beyond 14.1°;
+    at 35° the coefficient gives out 1.54 times the energy. The message names
+    `model="fresnel"`, a `FreeGrid` for a radial plane, or the removal of light that is
+    evanescent in the first medium.
   - *The interface's absorption is averaged over all the incident light* (§4.4), where §4.4
     leaves out what is totally reflected. By that rule a metal beyond the critical angle of its
     real index passed as a perfect mirror. One wave counts at most $\min(1,8\sqrt{x})$ with
@@ -3268,8 +3275,9 @@ run of this code; what is inferred is said to be.*
   - `ScreenCertificate.cone_cosine` is removed, since the certificate of §4.2 has no cone.
 - **Decisions:** ADR-083 records the measure of a plane's energy.
   - *Q5 is settled: a keyword.* `PlanarInterface(model=)` takes `"normal"`, `"fresnel"` or
-    `"reflectionless"`. The default stays `"normal"`, so existing results do not change. It
-    warns where its estimated error exceeds 1 % of the energy.
+    `"reflectionless"`. The default stays `"normal"`, so existing results do not change,
+    except that a plane which would gain energy is refused, as above. It warns where its
+    estimated error exceeds 1 % of the energy.
   - *Q19 is settled: `ThinLens(axis="x")`* focuses along $x$ alone, on a line or a Cartesian
     plane. On a line the default, `axis=None`, is the same lens.
   - *Grazing light under `"fresnel"` is reported and not refused.* §4.3 refuses it for the

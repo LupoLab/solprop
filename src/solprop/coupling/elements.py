@@ -2189,13 +2189,13 @@ class PlanarInterface:
     - ``"normal"``, the default, gives every wave the coefficient of normal incidence,
       :math:`t_E=2n_1/(n_1+n_2)` per frequency. Its loss is
       :math:`R=(n_1-n_2)^2/(n_1+n_2)^2` of the input, and what an oblique wave does
-      otherwise is reported as approximation error. For steep light that is wrong, and
-      can come out above the input. An
+      otherwise is reported as approximation error. For steep light that is wrong. An
       :class:`~solprop.exceptions.ObliqueInterfaceWarning` is issued where an estimate
-      of the error exceeds 1 % of the input: ``oblique_departure`` in the diagnostics,
-      the departure of each wave's s and p energy from :math:`1-R`, added in magnitude.
-      Where the warning begins it is within about 25 % of the error between glass and
-      air, and within about a factor of 2 at a high contrast of index.
+      of the error exceeds 1 % of the input, and the plane is refused where, besides,
+      more energy would come out than went in. The estimate is ``oblique_departure`` in
+      the diagnostics, the departure of each wave's s and p energy from :math:`1-R`,
+      added in magnitude. Where the warning begins it is within about 25 % of the error
+      between glass and air, and within about a factor of 2 at a high contrast of index.
     - ``"fresnel"`` gives each wave its own s and p coefficients, which are exact, on a
       Cartesian or line plane. The reflected light is the loss.
     - ``"reflectionless"`` refracts each wave at equal flux, as a perfect coating would,
@@ -2268,14 +2268,17 @@ class PlanarInterface:
             If the plane is not in `first`, a medium absorbs the light or has no
             positive real index where it is, or, under an oblique model, the plane is
             radial or holds evanescent light, or the reflectionless model would send
-            light out close to grazing.
+            light out close to grazing. Under the default model, if more energy would
+            come out than went in and the estimated error exceeds 1 % of the input: p
+            light from glass into air beyond about 14 degrees in the glass, for example.
 
         Warns
         -----
         ObliqueInterfaceWarning
-            If the estimated error of the default model exceeds 1 % of the input. Where
-            most of it comes from light that is evanescent in `first`, the warning says
-            so and names how to remove that light.
+            If the estimated error of the default model exceeds 1 % of the input, and
+            no more energy comes out than went in. Where most of it comes from light
+            that is evanescent in `first`, the warning says so and names how to remove
+            that light.
         """
         grid = state.grid
         if not _same_medium(state.medium, self.first, grid):
@@ -2343,33 +2346,7 @@ class PlanarInterface:
         departure, evanescent = normal_departure(
             state.spectrum, fluxes, transmission, reflectance
         )
-        if departure > _OBLIQUE_DEPARTURE:
-            if evanescent > 0.5:
-                msg = (
-                    "PlanarInterface: light that is evanescent in the first medium "
-                    "carries no energy there, yet the normal-incidence coefficient "
-                    "gives it some in the second, and that is most of the error "
-                    "estimated here. No model here describes light that tunnels: "
-                    "remove it first, FreeSpace(0.0, first, band_limit=1.57), or widen "
-                    "the beam"
-                )
-            else:
-                msg = (
-                    "PlanarInterface: the error of the normal-incidence coefficient is "
-                    f"estimated at {departure:.3g} of the incident energy, added up "
-                    "over the s and p parts of every plane wave: the light is too "
-                    'steep for it. Use model="fresnel", which gives each wave its own '
-                    "coefficient"
-                )
-                if isinstance(state.space, RadialGrid):
-                    msg += (
-                        ", with the plane built on a Cartesian grid (FreeGrid): a "
-                        "radial plane cannot hold the difference between s and p"
-                    )
-            warnings.warn(
-                ObliqueInterfaceWarning(msg), skip_file_prefixes=PACKAGE_FILES
-            )
-        return _uniform_result(
+        result = _uniform_result(
             state,
             after,
             element="PlanarInterface(normal incidence)",
@@ -2381,6 +2358,66 @@ class PlanarInterface:
                 }
             ),
         )
+        if departure > _OBLIQUE_DEPARTURE:
+            _judge_oblique(result.report, departure, evanescent, state.space)
+        return result
+
+
+def _judge_oblique(
+    report: ElementReport,
+    departure: float,
+    evanescent: float,
+    space: RadialGrid | FreeGrid,
+) -> None:
+    """Refuse the normal-incidence coefficient where it creates energy, or warn.
+
+    - ``departure``, ``evanescent``: the results of :func:`.interface.normal_departure`,
+      the first above the level of the warning.
+    """
+    clear = "FreeSpace(0.0, first, band_limit=1.57)"
+    radial = "a radial plane cannot hold the difference between s and p"
+    tunnels = (
+        "light that is evanescent in the first medium carries no energy there, yet the "
+        "normal-incidence coefficient gives it some in the second, and that is most of "
+        "the error estimated here. No model here describes light that tunnels: remove "
+        f"it first, {clear}, or widen the beam"
+    )
+    if report.energy_out > report.energy_in:
+        given = report.energy_in
+        ratio = report.energy_out / given if given > 0 else math.inf
+        stated = f"{ratio:.4g}" if ratio > 1.001 else f"(1 + {ratio - 1:.2g})"
+        msg = (
+            "PlanarInterface: the normal-incidence coefficient gives out "
+            f"{stated} times the energy that came in: "
+        )
+        if evanescent > 0.5:
+            raise CouplingError(msg + tunnels)
+        msg += (
+            'the light is too steep for it. Use model="fresnel", which gives each wave '
+            'its own coefficient, or model="reflectionless" for a surface with an '
+            "antireflection coating"
+        )
+        if isinstance(space, RadialGrid):
+            msg += f", with the plane built on a Cartesian grid (FreeGrid): {radial}"
+        # Less than this the oblique models admit, or name the same remedy themselves.
+        if evanescent > 1e-12:
+            msg += (
+                ". Both refuse light that is evanescent in the first medium: remove "
+                f"that first, {clear}"
+            )
+        raise CouplingError(msg)
+    if evanescent > 0.5:
+        msg = f"PlanarInterface: {tunnels}"
+    else:
+        msg = (
+            "PlanarInterface: the error of the normal-incidence coefficient is "
+            f"estimated at {departure:.3g} of the incident energy, added up over the s "
+            "and p parts of every plane wave: the light is too steep for it. Use "
+            'model="fresnel", which gives each wave its own coefficient'
+        )
+        if isinstance(space, RadialGrid):
+            msg += f", with the plane built on a Cartesian grid (FreeGrid): {radial}"
+    warnings.warn(ObliqueInterfaceWarning(msg), skip_file_prefixes=PACKAGE_FILES)
 
 
 # --------------------------------------------------------------------- spectral optics
