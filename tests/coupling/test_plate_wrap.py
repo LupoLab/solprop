@@ -127,16 +127,68 @@ def test_two_colours_leave_by_their_own_delays():
         assert late_share(column(dark), 0.0, window) == pytest.approx(0.1, abs=NONE)
 
 
-def test_light_that_fills_every_delay_takes_the_length_that_misplaces_least():
-    # A move that runs from -5 to 65 windows over the band: some light comes round to
-    # the start of a longer window of any length.
-    window, n_bin = 500e-15, 121
-    field = np.zeros((1, 2, n_bin), complex)
-    field[0, 0] = pulse(window, 0.0)
-    delay = np.linspace(-5, 65, n_bin)[None] * window
-    none = np.zeros((1, n_bin))
-    moves = ModeMoves(field, none, none, delay, np.zeros((1, 2, n_bin)))
-    assert 0.8 < late_share(moves, 0.0, window) <= 1.0
+def followed(field: np.ndarray, moves: np.ndarray) -> float:
+    """Return the late share of light along x whose bins move by `moves` windows."""
+    one = np.stack([field, 0 * field])[None] + 0j
+    none = np.zeros((1, field.size))
+    still = np.zeros((1, 2, field.size))
+    return late_share(ModeMoves(one, none, none, moves[None], still), 0.0, 1.0)
+
+
+@pytest.mark.parametrize(
+    ("weak", "lumps"),
+    [
+        (0.0, [(496.0, 70)]),
+        (0.0, [(-496.0, 70)]),
+        (1.6e-3, [(496.0, 200)]),
+        (1.2e-3, [(7.8, 200), (64.8, 330)]),
+    ],
+)
+def test_light_moved_very_far_is_counted_beside_light_that_stays(weak, lumps):
+    # 496 windows are whole turns of a longer window of 4 and of 16, and no length
+    # keeps both 7.8 and 64.8 windows clear. A strong pulse sits at bin 70, and moves
+    # only in the first case; a weak one sits at each other centre.
+    bins = np.arange(401)
+
+    def lump(centre: int) -> np.ndarray:
+        return (-1.0) ** bins * np.exp(-(((bins - centre) / 12) ** 2))
+
+    field = lump(70) + weak * np.sum([lump(centre) for _, centre in lumps], axis=0)
+    moves = np.zeros(bins.size)
+    for move, centre in lumps:
+        moves[np.abs(bins - centre) < 62] = move
+    power = field**2
+    truth = np.sum(power[moves != 0]) / np.sum(power)
+    # The count's own allowance, and the strong pulse's e^-53 past the moves' steps.
+    assert followed(field, moves) == pytest.approx(truth, rel=1e-6, abs=NONE)
+
+
+@pytest.mark.parametrize("move", [0.0, 0.45, -0.5, 0.55, 1.2, 1.3, -3.0])
+def test_a_moved_pulse_is_counted_once_by_its_error_function(move):
+    # 30 fs in 500 fs: exp(-t^2 / w^2) with w the reciprocal of the spectrum's width.
+    bins, width = np.arange(121), 0.06
+    field = np.exp(-0.5 * (2 * math.pi * width * (bins - 60)) ** 2) * (-1.0) ** bins
+    truth = erfc((0.5 - abs(move)) / width) / 2
+    # The window is read in cells of 1/125: the midpoint rule's error, a 24th of the
+    # cell squared by the profile's slope at the end, at most 0.484 / width^2, and
+    # 5 % for the next order.
+    cell = 1.05 * 0.484 / 24 * (1 / 125 / width) ** 2
+    assert followed(field, np.full(121, move)) == pytest.approx(truth, abs=cell)
+
+
+@pytest.mark.parametrize(("slope", "loss"), [(0.6, 0.0), (3.0, 1 / 16)])
+def test_a_pulse_chirped_over_many_windows_loses_at_most_what_comes_round(slope, loss):
+    # The move grows by `slope` windows a bin: the pulse becomes a Gaussian 4 or 20
+    # windows wide. The first fits in a longer window of 16. The second fills it, and
+    # the window that is read holds at most a 16th of the light besides its own.
+    bins, band = np.arange(-60, 61), 6.6
+    field = np.exp(-((bins / band) ** 2) / 2) * (-1.0) ** bins
+    turned = 2 * math.pi * slope * band**2
+    width = math.hypot(1, turned) / (2 * math.pi * band)
+    truth = erfc(0.5 / width)
+    got = followed(field, slope * bins)
+    # The midpoint rule in cells of 1/125 is exact to 1e-6 for so wide a pulse.
+    assert truth - loss - 1e-6 < got < truth + 1e-6
 
 
 def test_a_field_grids_pulse_is_counted_in_its_own_window():
