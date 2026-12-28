@@ -623,6 +623,33 @@ def test_light_near_grazing_is_refused_without_reflection(grid: EnvelopeGrid):
     assert 0 < report.diagnostics["grazing_share"] < 1.01e-4
 
 
+def test_a_beam_near_the_critical_angle_reports_its_grazing_share(grid: EnvelopeGrid):
+    # V18, with a beam whose edge passes the critical angle, 41.8 degrees.
+    line = LineGrid(100e-6, 1024)
+    plain = PlanarInterface(GLASS, VACUUM, "reflectionless")
+    band = grid.active_mask & (grid.omega > 0)
+    shares = []
+    for degrees in (38.8, 39.4):
+        state = _beam(grid, line, GLASS, 0.02, math.radians(degrees))
+        # By hand: the p waves' flux in the glass, |E_x|^2 n / cos(theta), which this
+        # model keeps, over the waves that cross. An envelope grid's bins weigh alike.
+        square = (np.asarray(line.k_x)[:, None] * C / grid.omega[band]) ** 2
+        energy = np.abs(state.spectrum[:, 0, band]) ** 2 / np.sqrt(
+            np.maximum(1.5**2 - square, 1e-30)
+        )
+        crosses, grazes = square < 1, (square < 1) & (square > 1 - 0.1**2)
+        share = np.sum(energy[grazes]) / np.sum(energy[crosses])
+        shares.append(share)
+        if share > 1e-4:
+            with pytest.raises(CouplingError, match=re.escape(f"{share:.3e}")):
+                plain.apply(state)
+            continue
+        report = plain.apply(state).report
+        assert report.diagnostics["grazing_share"] == pytest.approx(share, rel=1e-10)
+        _closed(report)
+    assert 1e-6 < shares[0] < 1e-4 < shares[1]
+
+
 def test_a_large_plane_is_mapped_in_tiles(monkeypatch, grid: EnvelopeGrid):
     space = FreeGrid(6e-6, 12, 6e-6, 10)
     state = _beam(grid, space, GLASS, 0.1)

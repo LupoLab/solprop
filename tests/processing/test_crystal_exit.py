@@ -14,6 +14,7 @@ on, with the far-field and slit readings outside.
 
 import dataclasses
 import functools
+import itertools
 import math
 import tracemalloc
 from typing import cast
@@ -44,6 +45,7 @@ from solprop.coupling import (
     CouplingModel,
     FieldPlane,
     FreeSpace,
+    PlanarInterface,
     couple,
     transport,
 )
@@ -927,6 +929,45 @@ def test_a_beam_through_a_crystal_and_a_gap_arrives_where_and_when_it_should():
     # The gap loses nothing: rounding of the sums.
     assert far.energy() == pytest.approx(float(np.sum(report.transmitted)), rel=1e-12)
     assert far.geometry.origin == pytest.approx((0.0, 0.0, crystal + gap), rel=1e-12)
+
+
+def test_a_beam_leaves_through_a_window_and_a_gap():
+    # Out of the crystal into a plate of index 1.5 against it, through that plate, out of
+    # it by its far face and on through a gap: each step at Snell's angle for one q.
+    tilt, plate, gap = 0.03, 0.5e-3, 1e-3
+    glass = SpatialMedium(material=1.5 + 0j)
+    beam = CrystalLaunch.ordinary(SpatialPulse(PULSE, 60e-6, tilt=(tilt, 0.0)))
+    output = _run(space=LineGrid(400e-6, 320), launch=beam)
+    plane, report = crystal_exit(output, Face(glass, "fresnel"))
+    face = PlanarInterface(glass, AIR, model="fresnel")
+    far, ledger = transport(plane, [FreeSpace(plate, glass), face, FreeSpace(gap, AIR)])
+    assert far.medium == AIR
+    omega = 2 * math.pi * C / 800e-9
+    crystal = OptmatGlass.from_model(default_model("BBO", axis="o"))
+    index = float(np.real(crystal.index(omega)))
+    group = index + omega * float(np.real(crystal.dindex_domega(omega)))
+    angles = [tilt] + [math.asin(index * math.sin(tilt) / n) for n in (1.5, 1.0)]
+    lengths = (LENGTH, plate, gap)
+    x, arrival = _centroid(far)
+    # The mean over the beam's angles, and over its colours at one angle in the crystal.
+    landing = sum(d * math.tan(a) for d, a in zip(lengths, angles, strict=True))
+    delays = (
+        d * n / (C * math.cos(a))
+        for d, n, a in zip(lengths, (group, 1.5, 1.0), angles, strict=True)
+    )
+    late = sum(delays)
+    # The s wave crosses each face with 1 - r_s^2.
+    kept = 1.0
+    normal = [n * math.cos(a) for n, a in zip((index, 1.5, 1.0), angles, strict=True)]
+    for before, after in itertools.pairwise(normal):
+        kept *= 1 - ((before - after) / (before + after)) ** 2
+    share = far.energy() / float(np.sum(report.inside))
+    assert x == pytest.approx(landing, rel=1e-4)
+    assert arrival == pytest.approx(late, rel=2e-5)
+    assert share == pytest.approx(kept, rel=1e-5)
+    # One ledger from the crystal's face to behind the gap: rounding of its sums.
+    assert ledger.energy_in == pytest.approx(np.sum(report.transmitted), rel=1e-12)
+    assert abs(ledger.approximation_error) <= 1e-12 * ledger.energy_in
 
 
 def _extraordinary(omega: float) -> tuple[float, float]:
