@@ -748,11 +748,19 @@ real plate or coating at that wave's own angle. It differs from $J$ on $(E_x,E_y
 order in the angle, and a multiple of the identity in a `PolarisationTransform` not at all.
 A perfect conductor acts exactly as $J$ alone does, except in the last (Nyquist) column of
 an axis it reverses, whose reflected direction is not on the grid; that column keeps its
-energy. Evanescent waves, which carry no flux, and a radial plane take $J$ as it is. On a
-Cartesian plane a one-component beam gains the second component where the matrix treats its
-s and p parts differently: a tiny one, of the fourth order of the angle in energy. A
-receiving run on the same grid must then have two components too; one with a single
-component refuses the plane.
+energy. A radial plane takes $J$ as it is, and so do evanescent waves, which carry no flux
+(in an absorbing medium, the waves with $\operatorname{Re}k_z^2\le0$, whose small flux the
+package does not count). A wave within $10^{-6}$ of grazing in $\cos\theta$ counts as
+evanescent, in the energies and the certificate too.
+
+A plane of one component, polarised along x, stays so when the element makes no y field of
+an x one: a retarder or a polariser along the axes, or a mirror. Its field is multiplied by
+the one coefficient, $J_{xx}$, $r_p$ or $r_s$, which never raises the energy of any wave,
+and the plane still launches a one-component run. The map above would add a y field of the
+second order in the angle, because a wave off the grid's axes holds s and p at once; the x
+field differs from that map's by $6\times10^{-7}$ at a 5 µm waist and $10^{-9}$ at 25 µm, at
+800 nm. For the full map give the plane two components, `jones=(1, 0)` in its
+`SpatialPulse`.
 
 **The Fresnel interface.** {py:class}`~solprop.coupling.elements.PlanarInterface`
 applies $t_E=2n_1/(n_1+n_2)$ per frequency, with power transmission

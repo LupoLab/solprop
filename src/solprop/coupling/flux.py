@@ -37,15 +37,59 @@ __all__ = [
     "per_component_flux",
     "polarised_density",
     "polarised_weights",
+    "transverse_squares",
 ]
 
 
-def _squares(
-    space: RadialGrid | FreeGrid, columns: slice
-) -> Float[np.ndarray, "n_modes 1"]:
-    """Return each column's squared transverse wave number, m^-2."""
-    square = space.k_r**2 if isinstance(space, RadialGrid) else space.kperp_sq
-    return np.asarray(square)[columns, None]
+_CUTOFF = 1e-6
+"""Cosine to the axis below which a column counts as evanescent."""
+
+
+def transverse_squares(space: RadialGrid | FreeGrid) -> Float[np.ndarray, " n_modes"]:
+    """Return the squared transverse wave number of each stored column.
+
+    Parameters
+    ----------
+    space : solprop.grid.RadialGrid or solprop.grid.FreeGrid
+        The transverse grid.
+
+    Returns
+    -------
+    numpy.ndarray
+        ``k_r**2``, or ``kperp_sq`` on a Cartesian or line grid, in m^-2, shape
+        ``(n_modes,)``.
+
+    Examples
+    --------
+    >>> from solprop.coupling.flux import transverse_squares
+    >>> from solprop.grid import LineGrid
+    >>> line = LineGrid(20e-6, 16)
+    >>> bool(transverse_squares(line)[1] == line.k_x[1] ** 2)
+    True
+    """
+    return space.k_r**2 if isinstance(space, RadialGrid) else space.kperp_sq
+
+
+def _forward(
+    admittance: Complex[np.ndarray, "n_modes n_omega"],
+    omega: Float[np.ndarray, " n_omega"],
+    space: RadialGrid | FreeGrid,
+    columns: slice,
+) -> tuple[Float[np.ndarray, "n_modes n_omega"], Float[np.ndarray, "n_modes n_omega"]]:
+    r"""Return ``Re(Y)`` and ``1 / |k_z|^2``, both zero in a column without flux.
+
+    A column whose cosine to the axis is below ``_CUTOFF`` counts as evanescent. On a
+    window of a whole number of half wavelengths a column lies on :math:`q=k` itself,
+    where :math:`k_z=0` and rounding leaves a cosine of some 1e-8: a p wave there would
+    weigh 1e8 times its content. The limit is far above that rounding and far below the
+    smallest cosine a column off cutoff has, 3e-3 on windows of some hundred
+    wavelengths. The admittance itself is left alone, since a run's statistics use it.
+    """
+    size = (np.abs(admittance) * omega / C) ** 2
+    # At cutoff q = |k|, so |k_z| / q is the cosine.
+    live = size > _CUTOFF**2 * transverse_squares(space)[columns, None]
+    inverse = np.divide(1.0, size, out=np.zeros_like(size), where=live)
+    return np.where(live, np.real(admittance), 0.0), inverse
 
 
 def _projected(
@@ -56,7 +100,7 @@ def _projected(
     """Return ``|q . E_perp|^2`` of each column; its azimuthal mean on a radial grid."""
     if isinstance(space, RadialGrid):
         density = np.sum(np.abs(samples) ** 2, axis=1)
-        return 0.5 * _squares(space, columns) * density
+        return 0.5 * transverse_squares(space)[columns, None] * density
     k_x = np.tile(space.k_x, space.n_y)[columns, None]
     projected = k_x * samples[:, 0]
     if samples.shape[1] == 2:
@@ -127,7 +171,9 @@ def column_flux(
     admittance : numpy.ndarray
         Dimensionless :math:`Y=ck_z/\omega` of each column, shape
         ``(n_modes, n_omega)``. A column with :math:`Y=0`, or with an imaginary one
-        (evanescent in a lossless medium), carries no flux.
+        (evanescent in a lossless medium), carries no flux, and neither does one within
+        1e-6 of grazing in :math:`\cos\theta`: there :math:`k_z` is the rounding of
+        zero, and :math:`1/\cos\theta` of it would swamp the plane's energy.
     omega : numpy.ndarray
         Absolute angular frequency of each bin, rad/s, shape ``(n_omega,)``.
     space : solprop.grid.RadialGrid or solprop.grid.FreeGrid
@@ -160,10 +206,9 @@ def column_flux(
     s 0.866025
     p 1.154701
     """
-    along = _projected(samples, space, columns)
-    size = (np.abs(admittance) * omega / C) ** 2
-    axial = np.divide(along, size, out=np.zeros_like(along), where=size > 0)
-    return per_component_flux(samples, admittance) + np.real(admittance) * axial
+    across, inverse = _forward(admittance, omega, space, columns)
+    axial = _projected(samples, space, columns) * inverse
+    return per_component_flux(samples, across) + across * axial
 
 
 def polarised_weights(
@@ -195,7 +240,8 @@ def polarised_weights(
     Returns
     -------
     across : numpy.ndarray
-        :math:`Y_s`, shape ``(n_modes, n_omega)``; zero in a column without flux.
+        :math:`Y_s`, shape ``(n_modes, n_omega)``; zero in a column without flux,
+        as :func:`column_flux` counts them.
     along : numpy.ndarray
         :math:`Y_p`, the same shape and zeros.
 
@@ -214,12 +260,9 @@ def polarised_weights(
     >>> round(float(across[0, 0]), 6), round(float(along[0, 0]), 6)
     (0.866025, 1.154701)
     """
-    across = np.real(admittance)
-    size = (np.abs(admittance) * omega / C) ** 2
-    ratio = np.divide(
-        _squares(space, columns), size, out=np.zeros_like(size), where=across > 0
-    )
-    return across, across * (1.0 + ratio)
+    across, inverse = _forward(admittance, omega, space, columns)
+    square = transverse_squares(space)[columns, None]
+    return across, across * (1.0 + square * inverse)
 
 
 def polarised_density(
@@ -265,7 +308,7 @@ def polarised_density(
     (16.0, 9.0)
     """
     density = np.sum(np.abs(samples) ** 2, axis=1)
-    square = _squares(space, columns)
+    square = transverse_squares(space)[columns, None]
     along = _projected(samples, space, columns) / np.where(square > 0, square, 1.0)
     # Rounding may leave a pure p wave a negative remainder.
     return np.maximum(density - along, 0.0), along
