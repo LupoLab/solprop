@@ -875,6 +875,7 @@ MODULES = {
                 "materials",
                 "keywords",
                 "crystal",
+                "crystal_cone",
                 "crystal_memory",
             ),
         ),

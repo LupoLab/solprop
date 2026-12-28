@@ -274,7 +274,7 @@ text { font-family: Inter, "Helvetica Neue", Helvetica, Arial, sans-serif; fill:
 <text x="531.8" y="1634.0" font-size="15" class="bold ink-d">driver/routes/</text>
 <text x="531.8" y="1649.5" font-size="12" class="dim">gnlse · hollow · general · spatial</text>
 <text x="531.8" y="1665.0" font-size="12" class="dim">materials · keywords · crystal</text>
-<text x="531.8" y="1680.5" font-size="12" class="dim">crystal_memory</text>
+<text x="531.8" y="1680.5" font-size="12" class="dim">crystal_cone · crystal_memory</text>
 <rect x="307.0" y="1703.5" width="244.4" height="159.0" rx="7" ry="7" class="fill-d" />
 <text x="317.0" y="1725.5" font-size="15" class="bold ink-d">driver/</text>
 <text x="317.0" y="1741.0" font-size="12" class="dim">simulation · settings · inputs</text>

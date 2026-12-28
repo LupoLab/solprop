@@ -1275,7 +1275,7 @@ makes the cone hold every admitted sample, even where an index peaks between two
 samples. The bound is conservative: it pairs the smallest index with the lowest frequency. A fine
 grid admits wave normals to grazing, and then the cutoff fraction alone sets the cone:
 choose it as a largest wave-normal angle, with the orientation, so that the optic axes
-lie outside. {py:func}`~solprop.driver.routes.crystal.cutoff_fraction_for_angle` returns
+lie outside. {py:func}`~solprop.driver.routes.crystal_cone.cutoff_fraction_for_angle` returns
 $n_{hi}\cos\theta_{\max}$ for an angle and, given the orientation, refuses a fraction at
 or above the least forward index at normal incidence, which would leave bins with no
 sample on the mask.
@@ -1293,7 +1293,7 @@ A model type I case, constant indices 1.66 and 1.55, its optic axis 29° from $z
 ```python
 import dataclasses
 
-from solprop.driver.routes.crystal import cone_report, cutoff_fraction_for_angle
+from solprop.driver.routes.crystal_cone import cone_report, cutoff_fraction_for_angle
 from solprop.exceptions import DriverError
 from solprop.grid import FreeGrid, LineGrid
 from solprop.physdata import SellmeierGlass
