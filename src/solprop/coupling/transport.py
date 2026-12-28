@@ -21,8 +21,9 @@ reference, so the absolute spectrum
 (:meth:`~solprop.coupling.plane.FieldPlane.absolute`) stays exact over any distance;
 a spectral element that drops its own constant phase or group delay leaves that term
 of the reference uncalibrated; a mirror turns the plane's axes with its polarisation;
-an interface changes its medium; and the power metric is resolved again with SEP 34's
-:meth:`solprop.spatial.SpatialFlux.resolve` in the output medium and grid.
+an interface changes its medium; and the power metric, the exact axial Poynting flux of
+:func:`solprop.coupling.flux.column_flux`, takes the admittance of the output medium and
+grid (:meth:`solprop.spatial.SpatialFlux.resolve`).
 
 The elements themselves act on the plain internal record
 :class:`~solprop.coupling.elements.SpatialState`, the documented interface for
@@ -44,6 +45,8 @@ from solprop.coupling.elements import (
     Mirror,
     SpatialState,
     SpectralTransfer,
+    _flux,
+    _measure,
 )
 from solprop.coupling.plane import (
     Calibration,
@@ -58,7 +61,7 @@ from solprop.fourier import spectrum_to_internal, spectrum_to_optics
 from solprop.grid import TimeGrid
 from solprop.linear import Frame, frame_origin
 from solprop.optics import TransferFunction
-from solprop.spatial import FluxSide, SpatialFlux, SpatialMedium, spatial_energy
+from solprop.spatial import FluxSide, SpatialFlux, SpatialMedium
 
 __all__ = ["TransportReport", "transport"]
 
@@ -232,8 +235,7 @@ def _sequence(
         energy_in = reports[0].energy_in
         energy_out = reports[-1].energy_out
     else:
-        flux = SpatialFlux.resolve(state.grid, state.space, state.medium)
-        energy_in = energy_out = spatial_energy(state.spectrum, flux)
+        energy_in = energy_out = _measure(state, _flux(state)).energy
     report = TransportReport(
         elements=tuple(reports),
         energy_in=energy_in,

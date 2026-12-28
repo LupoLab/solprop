@@ -24,6 +24,7 @@ from solprop.coupling.elements import (
     SpatialState,
     ThinLens,
 )
+from solprop.coupling.flux import column_flux
 from solprop.exceptions import CouplingError, WindowDelayWarning
 from solprop.grid import EnvelopeGrid, FieldGrid, FreeGrid, RadialGrid
 from solprop.optics import Chain, TaylorPhase
@@ -32,7 +33,6 @@ from solprop.spatial import (
     SpatialFlux,
     SpatialMedium,
     aperture_profile,
-    spatial_energy,
     spatial_power,
 )
 
@@ -408,10 +408,15 @@ def test_energy_spectrum_splits_spatial_energy(beam: BeamFactory, air: SpatialMe
     state = beam(space, 0.3e-3)
     report = FreeSpace(0.0, air).apply(state).report
     flux = SpatialFlux.resolve(state.grid, space, air)
-    assert np.sum(report.spectrum_in) == pytest.approx(
-        spatial_energy(state.spectrum, flux), rel=1e-13
-    )
-    assert report.energy_in == pytest.approx(1e-6, rel=1e-12)
+    grid = state.grid
+    density = column_flux(state.spectrum, flux.admittance(), grid.omega, space)
+    bins = fourier.energy_weights(grid.n_omega, grid.dt, kind=grid.kind)
+    exact = flux.energy_scale * np.sum(space.spectral_weights @ density * bins)
+    assert np.sum(report.spectrum_in) == pytest.approx(exact, rel=1e-13)
+    # The state was built to 1 uJ in the measure without E_z, which is 1 / (k w)^2 of
+    # it to leading order; the pulse's bandwidth moves that by under 2 %.
+    axial = (800e-9 / (2 * np.pi * 0.3e-3)) ** 2
+    assert report.energy_in / 1e-6 - 1 == pytest.approx(axial, rel=0.02)
 
 
 def test_default_frame_delay_keeps_a_field_grid_pulse_in_its_window():

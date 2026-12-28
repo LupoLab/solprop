@@ -154,7 +154,7 @@ def _plane(record: Mapping[str, object]) -> FieldPlane:
         return dict(cast("Mapping[str, object]", record[name]))
 
     basis = part("basis")
-    space = basis.pop("space")
+    space = None if basis["space"] is None else _space_from_record(basis["space"])
     geometry = part("geometry")
     provenance = part("provenance")
     metric = part("metric")
@@ -171,7 +171,7 @@ def _plane(record: Mapping[str, object]) -> FieldPlane:
             cast("str", basis["kind"]),  # pyright: ignore[reportArgumentType] - checked
             cast("str | None", basis["identity"]),
             tuple(cast("Sequence[str]", basis["labels"])),
-            None if space is None else _space_from_record(space),
+            space,
         ),
         PlaneReference.from_record(part("reference")),
         PlaneGeometry(
@@ -189,6 +189,8 @@ def _plane(record: Mapping[str, object]) -> FieldPlane:
             cast("float", metric["scale"]),
             None,
             cast("str", metric["reason"]),
+            # The file holds the grid once, in the basis.
+            space if metric["kind"] == "admittance" else None,
         ),
         record["exterior"],  # pyright: ignore[reportArgumentType] - checked
         None,

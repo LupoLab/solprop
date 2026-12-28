@@ -619,6 +619,7 @@ MODULES = {
         Module(
             "coupling/",
             (
+                "flux",
                 "plane",
                 "port",
                 "remap",

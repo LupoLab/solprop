@@ -25,6 +25,7 @@ from solprop._helpers import PLAIN, Helpers
 from solprop.backends.numpy_ref import NumpyRefBackend
 from solprop.boundaries import DEFAULT_BOUNDARY_N, Absorber, absorber
 from solprop.constants import EPS0, C
+from solprop.coupling import FieldPlane
 from solprop.crystal.branches import berreman_matrices
 from solprop.crystal.medium import CrystalMedium
 from solprop.crystal.tensor import contract, symmetric_part
@@ -316,6 +317,23 @@ def constant_index(
         citation="a dispersionless test index",
         poles=((n**2 - 1.0, 0.0),),
     )
+
+
+def axial_field_excess(plane: FieldPlane) -> np.ndarray:
+    """Return what a capillary plane's exact flux exceeds its modal power by, per bin.
+
+    A mode's power goes as ``cos(theta) |E|^2``, ``sin(theta) = u c / (omega a)``, and
+    the flux of its free-space field as the azimuthal mean of s and p,
+    ``(cos(theta) + 1 / cos(theta)) / 2``: higher by ``theta^2 / 2`` to leading order.
+
+    - Returns: the relative excess, weighted by the modes' powers, shape ``(n_omega,)``.
+    """
+    omega, profiles = plane.grid.omega, plane.profiles
+    assert profiles is not None
+    power = np.sum(np.abs(plane.samples) ** 2, axis=1)
+    share = power / np.maximum(np.sum(power, axis=0), 1e-300)
+    sine = profiles.u[:, None] * C / (np.maximum(omega, 1.0) * profiles.radius)
+    return 0.5 * np.sum(share * sine**2, axis=0)
 
 
 def one_pole_index(

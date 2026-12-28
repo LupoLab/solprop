@@ -1695,6 +1695,12 @@ def _source_metric_item(
 ) -> AdmissionItem:
     """Return the relative defect between the common measure and the source's own.
 
+    For a spatial plane the native measure is the exact axial flux: against ``M0`` it
+    weighs an s wave by ``cos(theta)`` and a p wave by ``1 / cos(theta)``. The defect is
+    taken per bin, so where a beam holds both, as a round one does, the two cancel to
+    leading order, and what it bounds is the energy and not the angles, which the
+    angular item bounds.
+
     - ``incident``: the incident energy per bin in the common measure, J.
     - ``native``: the plane's energy per bin in its native metric, J.
     """

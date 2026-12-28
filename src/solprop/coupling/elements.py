@@ -23,8 +23,8 @@ internal (FFT) temporal convention: every physical expression here (a propagatio
 phase :math:`e^{+ik_zL}`, a lens, a mask, a Jones matrix) is written in the optics
 convention of ``docs/dev/conventions.md`` section 2 and crosses to the stored spectrum
 as its complex conjugate, as :func:`solprop.optics.stored_factor` does; transverse
-transforms are not conjugated. Energies are the medium's axial Poynting flux
-(:class:`solprop.spatial.SpatialFlux`, SEP 34), and every report closes its own ledger
+transforms are not conjugated. Energies are the plane's exact axial Poynting flux
+(:func:`solprop.coupling.flux.column_flux`), and every report closes its own ledger
 in joules, or in joules per metre of y on a line (:class:`solprop.grid.LineGrid`, SEP 62
 section 5.5),
 :math:`U_{\rm out} = U_{\rm in} - L_{\rm spec} - U_{\rm removed} + \epsilon`,
@@ -49,6 +49,7 @@ from scipy.special import j0
 from solprop import fourier
 from solprop._validation import PACKAGE_FILES
 from solprop.constants import C
+from solprop.coupling.flux import column_flux
 from solprop.coupling.moves import share_outside_window
 from solprop.exceptions import (
     CouplingError,
@@ -74,7 +75,6 @@ from solprop.spatial import (
     aperture_outline,
     aperture_profile,
     spatial_energy,
-    spatial_energy_spectrum,
 )
 
 __all__ = [
@@ -365,10 +365,10 @@ class SpectralCalibration:
 class ElementReport:
     """The accounting of one element's application (SEP 31 §4.7).
 
-    Energies are the physical axial flux of the plane's medium (SEP 34) on the
-    whole represented plane, in J, or in J/m, per metre of y, on a line
-    (:class:`solprop.grid.LineGrid`). They satisfy ``energy_out = energy_in -
-    specified_loss - removed + approximation_error`` exactly.
+    Energies are the exact axial Poynting flux in the plane's medium, the axial field
+    included (SEP 62 section 4.2), on the whole represented plane, in J, or in J/m, per
+    metre of y, on a line (:class:`solprop.grid.LineGrid`). They satisfy ``energy_out =
+    energy_in - specified_loss - removed + approximation_error`` exactly.
 
     Attributes
     ----------
@@ -558,7 +558,7 @@ class _Measured:
     Attributes
     ----------
     energy : float
-        Total energy in J (:func:`solprop.spatial.spatial_energy`).
+        Total energy in J.
     spectrum : numpy.ndarray
         Energy per bin in J.
     """
@@ -567,15 +567,31 @@ class _Measured:
     spectrum: Float[np.ndarray, " n_omega"]
 
 
-def _measure(state: SpatialState, flux: SpatialFlux) -> _Measured:
-    """Measure the physical energy of a state.
+def _measure(
+    state: SpatialState,
+    flux: SpatialFlux,
+    spectrum: Complex[np.ndarray, "n_modes n_pol n_omega"] | None = None,
+) -> _Measured:
+    """Measure the physical energy of a state, its axial field component included.
 
+    - ``spectrum``: another spectrum on the state's plane; the state's own by default.
     - Returns: total and per-bin energy, J.
     """
-    return _Measured(
-        spatial_energy(state.spectrum, flux),
-        spatial_energy_spectrum(state.spectrum, flux),
-    )
+    grid, space = state.grid, state.space
+    spectrum = state.spectrum if spectrum is None else spectrum
+    total = np.zeros(grid.n_omega)
+    for columns in flux.chunks():
+        density = column_flux(
+            spectrum[columns],
+            flux.admittance(columns),
+            grid.omega,
+            space,
+            columns=columns,
+        )
+        total += np.sum(space.spectral_weights[columns, None] * density, axis=0)
+    weights = fourier.energy_weights(grid.n_omega, grid.dt, kind=grid.kind)
+    bins = flux.energy_scale * weights * total
+    return _Measured(float(np.sum(bins)), bins)
 
 
 @dataclass(frozen=True)
@@ -2652,7 +2668,7 @@ class FreeSpace:
         keep = (squares[:, None] <= reach[None, :]) & _band(state.grid)[None, :]
         # A nonpropagating column is never kept, whatever the angle: sin <= 1.
         kept = state.with_spectrum(keep[:, None, :] * state.spectrum)
-        return kept, measured.energy - spatial_energy(kept.spectrum, flux)
+        return kept, measured.energy - _measure(kept, flux).energy
 
     def _wavenumber(
         self, state: SpatialState, columns: slice
@@ -2693,8 +2709,8 @@ class FreeSpace:
         source = state
         if self.beyond_window == "remove":
             source = state.with_spectrum(~beyond[:, None, :] * state.spectrum)
-            window_removed = spatial_energy(state.spectrum, flux) - spatial_energy(
-                source.spectrum, flux
+            window_removed = (
+                _measure(state, flux).energy - _measure(source, flux).energy
             )
         elif share > self.sampling_tolerance:
             msg = (
@@ -2723,8 +2739,8 @@ class FreeSpace:
             factor = np.where(band[None, :], np.exp(exponent), 1.0)
             spectrum[columns] *= factor[:, None, :]
             attenuated[columns] *= np.abs(factor)[:, None, :]
-        absorbed = spatial_energy(source.spectrum, flux) - spatial_energy(
-            attenuated, flux
+        absorbed = (
+            _measure(source, flux).energy - _measure(source, flux, attenuated).energy
         )
         if np.all(np.imag(_index(state.medium, grid))[band] == 0):
             absorbed = 0.0

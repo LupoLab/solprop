@@ -26,9 +26,11 @@
   move out of the time window.
 
 A physics-layer package: it imports no translation, driver or backend module. A
-spatial plane's power metric is a :class:`solprop.spatial.SpatialFlux` (SEP 34), whose
-resolution and admittance call translation code through lazy imports in
-:mod:`solprop.spatial`, so a coupling that measures a plane runs it at runtime.
+spatial plane's power metric is its exact axial Poynting flux
+(:mod:`solprop.coupling.flux`), with the admittance of a
+:class:`solprop.spatial.SpatialFlux` (SEP 34). Its resolution and admittance call
+translation code through lazy imports in :mod:`solprop.spatial`, so a coupling that
+measures a plane runs it at runtime.
 Extraction from a saved run is :func:`solprop.processing.planes.field_plane`;
 installing a launch is :meth:`solprop.driver.simulation.Simulation.with_input`. The
 manual page is ``docs/guide/workflows/coupling.md``.

@@ -26,14 +26,16 @@ together with everything needed to use them:
 | `grid` | the temporal grid: field or envelope layout, time samples, the absolute frequency of every bin, the carrier |
 | `reference` | the affine reference of the stored spectrum (below) |
 | `geometry` | the plane's position, the side of a declared index jump, and its oriented right-handed transverse frame |
-| `metric` | how energy is measured there: the identity for true-power coefficients, a general basis's Gram, or the medium's axial admittance for a spatial plane ([medium flux](../free-space/flux.md)) |
+| `metric` | how energy is measured there: the identity for true-power coefficients, a general basis's Gram, or for a spatial plane the exact axial Poynting flux from the medium's axial admittance and the transverse grid ([medium flux](../free-space/flux.md#a-field-planes-energy-includes-the-axial-field)) |
 | `exterior` | whether the record is zero outside its samples or unknown there |
 | `certificate` | the scoped path certificate of a run through a gas gradient: it bounds the linear background path, not the whole nonlinear run |
 | `provenance` | the source run's configuration hash, the plane, its lineage and what was done to it |
 
 The plane owns read-only copies of its arrays, so it cannot be changed through an
 alias. `plane.energy()` is the physical energy crossing the plane in joules,
-`plane.spectral_energy()` the energy per bin.
+`plane.spectral_energy()` the energy per bin. A spatial plane's includes the axial field
+component; `plane.component_energy()` leaves it out, as the source run's `stats/energy`
+does.
 
 **The reference.** A run's spectrum is stored in its moving frame: the linear operator
 removed $R(\omega,z) = \beta_0(z) + \beta_1(z)(\omega - \omega_o)$ (the
@@ -259,9 +261,9 @@ kept apart ([SEP 31](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/
 Hermitian E/H flux pairing $F$ of a modal basis, the Gram $G = S^\dagger MS$ of a scalar
 least-squares fit in a common measure $M$, and a representation's native power metric
 $Q$ -- the identity for ordinary true-power coefficients, a dense Gram for a declared
-general basis, the axial admittance for a spatial plane. They coincide only where a
-model establishes it, and the uncaptured energy is a physical, nonnegative loss only
-in a common positive metric. The models are:
+general basis, the exact axial Poynting flux, its axial field included, for a spatial
+plane. They coincide only where a model establishes it, and the uncaptured energy is a
+physical, nonnegative loss only in a common positive metric. The models are:
 
 | model | what it admits | what it computes |
 |---|---|---|
@@ -301,7 +303,7 @@ these items, every one a relative energy discrepancy:
 | `angular` | $[(1 - \cos\theta_*)U_{\rm cone} + U_{\rm tail}]/U$ of the incident field, and of the worst unit field in the retained target subspace; the cone term is the cone rule's allocation, about $\epsilon_m/8$ of the cone share, not a measured defect | the total |
 | `contrast` | the weak-guidance screen $\Delta = \max|n^2 - n_{\rm ref}^2|/(2n_{\rm ref}^2)$ of a solid guide; not applied to a capillary wall; a recorded pair envelope may replace it | $\epsilon_m/8$ |
 | `target metric` | $G$ (or $F$) against the target's native $Q$, whitened | $\epsilon_m/8$ |
-| `source metric` | the common measure $M_0$ against the source's native metric | $\epsilon_m/8$ |
+| `source metric` | the common measure $M_0$ against the source's native metric, bin by bin; for a spatial plane that is the net exact flux, in which s light at an angle $\theta$ weighs $\cos\theta$ and p light $1/\cos\theta$, so that a beam holding both cancels to leading order and one of p light alone does not | $\epsilon_m/8$ |
 | `closure` | $2\delta + \delta^2$ of the H-closure's field error $\delta$ (vector model) | $\epsilon_m/8$ |
 | `passivity` | the whitened certificate $C^\dagger Q_BC \preceq Q_A$: an apparent gain within the model's own defects is reported here, never rescaled or clipped; a larger one refuses | the total |
 | `envelope` | the recorded provider-pair envelope's allowance -- for a capillary, the discrepancy evaluated for this field -- plus the incident share of any bins outside its range | the total |
@@ -605,8 +607,8 @@ with `field_plane(run, source=simulation)`.
 {py:class}`~solprop.optics.Chain` or any other known transfer function may stand in the
 sequence directly: it is one frequency-only block, its factors commute among
 themselves, and it is never moved past focusing, clipping, propagation or a Jones map.
-Every element reports its input and output energies in joules (the axial Poynting flux
-of the medium, [medium flux](../free-space/flux.md)), the per-frequency spectra of both,
+Every element reports its input and output energies in joules (the exact axial Poynting
+flux, [medium flux](../free-space/flux.md#a-field-planes-energy-includes-the-axial-field)), the per-frequency spectra of both,
 the declared loss, any intentional removal and the signed approximation error that
 closes its ledger. The report of the sequence chains them: each element's input energy
 is the previous one's output, losses add in joules, and broadband efficiencies are never

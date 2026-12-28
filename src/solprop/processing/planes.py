@@ -358,6 +358,7 @@ def _spatial_metric(
         weights=space.spectral_weights,
         scale=0.5 * EPS0 * C,
         flux=flux,
+        space=space,
     )
     return metric, medium, plan.admission
 

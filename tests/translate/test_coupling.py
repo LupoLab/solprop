@@ -53,7 +53,10 @@ def test_an_operator_without_its_frame_tables_has_no_frame_record():
 def test_a_spatial_problem_without_its_plane_measure_has_no_port_metric():
     simulation = radial()
     problem = simulation.translate()
-    assert port_metric(problem, simulation.grid, 0.0).kind == "admittance"
+    space = simulation.spatial_grid
+    assert isinstance(space, RadialGrid)
+    metric = port_metric(problem, simulation.grid, 0.0, space)
+    assert metric.kind == "admittance" and metric.space is space
     # A hand-assembled, unvalidated problem that dropped its plane measure (set past
     # the route's own refusal on construction).
     route = copy.copy(problem.route)
@@ -63,4 +66,5 @@ def test_a_spatial_problem_without_its_plane_measure_has_no_port_metric():
             dataclasses.replace(problem, route=route),
             simulation.grid,
             0.0,
+            space,
         )

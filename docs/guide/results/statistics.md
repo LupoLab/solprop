@@ -236,8 +236,10 @@ solprop.spatial.spatial_energy; the run's own beam statistics are energy. ...
 ```
 
 A spectral reader on a radial, Cartesian or line file points to
-{py:func}`~solprop.spatial.spatial_energy_spectrum`, the energy per bin that is also the
-`spectral_energy` of the plane {py:func}`~solprop.processing.planes.field_plane` reads,
+{py:func}`~solprop.spatial.spatial_energy_spectrum`, the energy per bin in the measure of
+the run's `stats/energy`, to the `spectral_energy` of the plane
+{py:func}`~solprop.processing.planes.field_plane` reads, which adds the axial field's
+share ([medium flux](../free-space/flux.md#a-field-planes-energy-includes-the-axial-field)),
 or to {py:func}`~solprop.spatial.on_axis_spectrum`; on a planar file, whose planes
 `field_plane` does not read, it points to `spatial_energy_spectrum` alone, which sums
 each bin over the slab modes and y frequencies of the stored slab amplitudes. `time_1d` is refused for a field too, since it would label a column's
