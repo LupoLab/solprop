@@ -101,16 +101,15 @@ take their own paths, below.
 
 **A member from outside** (SEP 62 section 4.5) is formed in the medium before the
 entrance face as equal-flux ``(b_s, b_p)``
-(:func:`~solprop.translate.crystal_external.outside_amplitudes`) and held to the time
+(:func:`~solprop.translate.crystal_external.outside_amplitudes`) and held to the grid's
+columns (:func:`~solprop.translate.crystal_external.share_on_no_column`) and its time
 and space windows (:func:`~solprop.translate.crystal_external.refuse_wrap`). It is then
 zeroed and judged as in step 5 and scaled as in step 6, both before the face, so that
 its request is the energy of the incident field that the grid carries. The judged share
 also counts the light that no column stands for, because its transverse wavenumber is
-beyond the grid's or it goes away from the face
-(:func:`~solprop.translate.crystal_external.unreached_share`): a colour the grid cannot
-hold is refused, and never made up by the others. So is a steep beam on a grid with a
-column on grazing, which would misread its energies
-(:func:`~solprop.translate.crystal_external.column_error`). Last, the face takes it onto
+beyond the grid's or it goes away from the face: a colour the grid cannot hold is
+refused, and never made up by the others. So is a steep beam on a grid with a column on
+grazing, which would misread its energies. Last, the face takes it onto
 the two branches, in equal flux on both sides
 (:func:`~solprop.translate.crystal_face.crystal_face_maps`): under a reflectionless face
 the launched energy is the request, under a Fresnel face the request less what is
@@ -180,7 +179,6 @@ from solprop.pulses import (
     ShapedPulse,
     SpatialPulse,
     beam_is_moved,
-    reaches_window_edge,
     rounding_share,
 )
 from solprop.spatial import SpatialMedium
@@ -192,12 +190,9 @@ from solprop.translate.crystal import (
     product_box,
 )
 from solprop.translate.crystal_external import (
-    BeamEnergy,
-    UnreachedShare,
-    beam_energy,
-    column_error,
     outside_amplitudes,
-    refuse_wrap,
+    refuse_window_edge,
+    share_on_no_column,
 )
 from solprop.translate.crystal_face import (
     active_bins,
@@ -209,7 +204,6 @@ from solprop.translate.crystal_face import (
     oblique_energy,
     refuse_absorption,
 )
-from solprop.translate.masks import build_masks
 
 __all__ = [
     "LaunchState",
@@ -223,12 +217,6 @@ _ROOT_ORDER: Final = {"slow": 0, "fast": 1}
 
 _LIT_BIN = 1e-6
 """The share of a beam's strongest bin above which a bin counts as holding light."""
-
-_COLUMN_ERROR: Final = 1e-6
-"""The error of the columns' energies allowed a steep beam under any smaller budget.
-
-What the 1e-6 of peak fluence that :func:`~solprop.pulses.reaches_window_edge` lets
-through at the window's edge can already do to a sum over columns."""
 
 
 class MemberAccount(NamedTuple):
@@ -511,7 +499,7 @@ def crystal_launch_state(
             frame, medium, orientation, separation_margin=thresholds.separation_margin
         ),
         largest_index=_largest_index(medium, grid),
-        band=np.asarray(build_masks(grid).active_mask) & (np.asarray(grid.omega) > 0.0),
+        band=np.asarray(grid.active_mask),
         box=product_box(space, thresholds.product_margin),
         column_weight=np.asarray(space.spectral_weights, dtype=np.float64),
         budget=max(float(launch_budget), rounding_share(space.n_columns, grid.n_omega)),
@@ -546,7 +534,7 @@ def crystal_launch_state(
 class _Run(NamedTuple):
     """What a run's members are realised on.
 
-    `band` is the active bins of positive frequency, `box` the columns inside the
+    `band` is the active bins, all of positive frequency, `box` the columns inside the
     product box, `budget` the launch budget in force and `beta1` the frame's group
     delay per length, s/m.
     """
@@ -624,7 +612,14 @@ def _inside(
         if spatial is not None:
             amplitudes = _aligned(amplitudes, spatial, free, None)
     if aligned:
-        _refuse_edge(amplitudes, cast("SpatialPulse", spatial), free)
+        beam = cast("SpatialPulse", spatial)
+        refuse_window_edge(
+            amplitudes,
+            grid,
+            free,
+            beam=f"displaced by {beam.displacement} m and tilted by {beam.tilt}",
+            plane="launch plane",
+        )
     requested = _requested(member, grid)
     amplitudes = _scaled(amplitudes, requested, member, run)
     account = MemberAccount(
@@ -784,19 +779,9 @@ def _from_outside(
     """
     grid, space = run.grid, run.space
     formed = outside_amplitudes(member, grid, space, index)
-    # Light on no column is judged first: what is left of a beam cut at the grid's band
-    # also fills the window, whose refusal would name the wrong remedy.
-    lost = UnreachedShare(0.0, 0.0)
-    energy = beam_energy(member, grid, space, index)
-    if energy is not None:
-        lost = energy.unreached
-        _refuse_unreached(lost, run)
-    refuse_wrap(member, formed, grid, space, index)
-    # After the window, whose images also change the columns' sums.
-    if energy is not None:
-        _refuse_grazing_column(energy, formed, member, run)
+    lost = share_on_no_column(member, formed, grid, space, index, run.budget)
     keep = run.kept()
-    share = _judged(formed, keep, member, run, unreached=lost.band + lost.grazing)
+    share = _judged(formed, keep, member, run, unreached=lost)
     formed = np.where(keep[:, None, :], formed, 0.0)
     # The energy is requested before the face, so it is set there.
     requested = _requested(member, grid)
@@ -814,59 +799,6 @@ def _from_outside(
         removed_share=share,
     )
     return amplitudes, account, slanted
-
-
-def _refuse_unreached(lost: UnreachedShare, run: _Run) -> None:
-    """Refuse a beam from outside with more than the budget on no column."""
-    share = lost.band + lost.grazing
-    if share <= run.budget:
-        return
-    if lost.band >= lost.grazing:
-        where = "beyond the grid's transverse band"
-        remedy = (
-            "sample each transverse axis more finely (a wavelength lambda at an angle "
-            "theta needs a spacing below lambda / (2 n sin(theta)), and below "
-            "product_margin times that for the product box, less the beam's own "
-            "divergence), or use a smaller angle"
-        )
-    else:
-        where = "past grazing, away from the face"
-        remedy = "use a smaller angle or a wider waist, as finer sampling does not help"
-    msg = (
-        f"the launch member from outside has {share:.3e} of its energy in the active "
-        f"band on no column of the grid, above the launch budget of {run.budget:.3e}, "
-        f"most of it {where}: {remedy}"
-    )
-    raise TranslationError(msg)
-
-
-def _refuse_grazing_column(
-    energy: BeamEnergy,
-    formed: Complex[np.ndarray, "n_modes 2 n_omega"],
-    member: LaunchMember,
-    run: _Run,
-) -> None:
-    """Refuse a steep beam whose energy per bin the columns misread.
-
-    Judged before the scaling to the request, which would hide it.
-    """
-    error = column_error(energy, formed, run.grid, run.space)
-    allowed = max(run.budget, _COLUMN_ERROR)
-    if error <= allowed:
-        return
-    window = "window"
-    if not isinstance(run.space, LineGrid):
-        tilts = cast("ExternalBeam", member.external).angle
-        window += " along y" if abs(tilts[1]) > abs(tilts[0]) else " along x"
-    msg = (
-        "a column of the grid falls on grazing, k_z = 0 in the outside medium, or next "
-        "to it, where the launch member from outside still has light: the columns' "
-        f"energy per frequency is off by {error:.3e} of the beam's, above "
-        f"{allowed:.3e}. Change the {window} by a fraction of a wavelength (more "
-        "points in the same window leave its columns where they are), or use a smaller "
-        "angle or a wider waist"
-    )
-    raise TranslationError(msg)
 
 
 def _crossed(
@@ -1217,7 +1149,7 @@ def _normal_wavenumber(
     # The two rows after the first of V^T in the SVD of s: an orthonormal basis of
     # the plane normal to s.
     plane = np.linalg.svd(normal[None, :])[2][1:]
-    active = np.flatnonzero(build_masks(grid).active_mask)
+    active = active_bins(grid)
     omega = np.asarray(grid.omega)[active]
     inverse = np.linalg.inv(medium.permittivity_lab(omega, orientation))
     eigenvalues = np.linalg.eigvalsh(plane @ inverse @ plane.T)
@@ -1261,28 +1193,6 @@ def _aligned(
         )
         cube = cube * shift[:, :, None, None]
     return cube.reshape(field.shape)
-
-
-def _refuse_edge(
-    amplitudes: Complex[np.ndarray, "n_modes 2 n_omega"],
-    beam: SpatialPulse,
-    space: FreeGrid,
-) -> None:
-    """Refuse an aligned beam whose launch-plane fluence reaches the window's edge.
-
-    :class:`~solprop.pulses.SpatialPulse`'s test on the launch-plane field, read on
-    the branch amplitudes: a node at or beyond the window's half-width above
-    ``1e-6`` of the peak, summed over the branches and the bins.
-    """
-    cube = amplitudes.reshape(space.n_y, space.n_x, *amplitudes.shape[1:])
-    fluence = np.sum(np.abs(np.fft.ifft2(cube, axes=(0, 1))) ** 2, axis=(2, 3))
-    if reaches_window_edge(fluence, space):
-        msg = (
-            f"the beam, displaced by {beam.displacement} m and tilted by {beam.tilt} "
-            "rad, reaches the window's edge at the launch plane: keep it inside the "
-            "window or widen the grid"
-        )
-        raise TranslationError(msg)
 
 
 def launch_budget_refusal(launch_budget: object) -> str | None:
