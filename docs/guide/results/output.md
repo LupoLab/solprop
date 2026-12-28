@@ -453,6 +453,7 @@ the launch's order ([the account](../free-space/crystals.md#launching-from-outsi
 
 | dataset | shape | meaning |
 |---|---|---|
+| `kind` | `(n_members,)` | what the member is, as text: `branch` or `fields` for a beam launched inside, `external` for one from outside, `sampled branches` or `sampled fields` |
 | `crossed` | `(n_members,)` | whether the member came from outside, through the entrance face |
 | `given` | `(n_members,)` | its energy as given: in front of the face for one that crossed it, in the crystal for the others |
 | `reflected` | `(n_members,)` | the energy the face reflected |
