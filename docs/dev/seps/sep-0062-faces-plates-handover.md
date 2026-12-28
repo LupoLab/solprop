@@ -2851,8 +2851,8 @@ run of this code; what is inferred is said to be.*
   53f0ad688, c71f81d06 and 7ce8b1f60 (the tilted beam), b74539ad2, e677a7175 and 8759be4c1
   (the launch through the face), ac3aaa1a7 and 84dbda1ba (sampled fields), 0526e36d7 (the
   run's entrance, report and file), bc7a8e199 (merge), 70c04e91b and 59d2b605d (merge),
-  8e9138228 and 50fa7be8e (the manual), 845ba53e3 to 543f7c3c7 (the corrections after the
-  final review) and the commits of this report.
+  8e9138228 and 50fa7be8e (the manual), 845ba53e3 to 543f7c3c7 (corrections), 37f2de3a6,
+  4e095b70a and 6f5f4e3bf (measured pulses) and the commits of this report.
 - **Delivered:**
   - Physics: `src/solprop/crystal/face.py` (new): `Face`, `FaceModel`, the outside waves,
     the overlap $C$ and both entrance maps. `src/solprop/crystal/launch.py`:
@@ -2900,14 +2900,29 @@ run of this code; what is inferred is said to be.*
   - *A pulse that arrives away from the window's centre is held to the window too.* §4.5's rule
     does not see a pulse's own delay. A beam of 68 µm waist at 0.3 rad, 30 fs, in a window of
     767 fs was admitted with `t0` = 300 fs and had 1.2 % of its energy in the first tenth of
-    the window. The launch is now refused as well when $T+L+D$ exceeds half the window. $T$ is
-    the reach of the pulse without its delay and phases, plus the largest group delay that
+    the window. The launch is now refused as well when $T+L+D$ exceeds half the window. For a
+    pulse whose delay and phases are stated, $T$ is the reach of the pulse without its delay and phases, plus the largest group delay that
     `t0`, the phases and the outside dispersion over `propz` together give the bins that hold
     all but $10^{-6}$ of the energy. It is read from the phases, so that a delay of a whole
     window is seen. The case above is admitted at 100 fs and refused at 150 fs. The rule
     applies only where these move the light by a time step or more. Applied to every pulse it
     refused 14 launches of the existing tests, whose undelayed pulse alone fills a short
     window (a reach of 80.06 fs against 79.78 fs, for example).
+  - *A measured pulse is held to the window by what stands above its noise.* A `DataPulse` or
+    a `TimeDataPulse` holds a delay and a chirp of its own, which the rule above cannot read
+    from stated phases. The pulse is formed on a window at least eight times longer, with its
+    own delay, `t0`, `phases` and the dispersion over `propz` together, so that one can undo
+    another. $T$ is then the furthest time at which its power exceeds a tenth of its peak, and
+    the rule applies to a pulse at the centre too. Fainter light is never refused. When more
+    than $10^{-4}$ of the energy lies beyond the window the launch warns once, with the share
+    and what to do about noise and about a second pulse. Holding all but $10^{-6}$ of the
+    energy to the window, as for a stated pulse, refused ordinary noisy data.
+    A record centred at 300 fs, in the case above, had 1.2 % of its energy on the wrong side
+    and is refused. A record at 200 fs with `t0` = −200 fs is admitted. Records and spectra
+    with noise floors of $10^{-4}$ to $10^{-2}$ were admitted in all 144 cases tried, at 0 and
+    0.2 rad. A second pulse of 9 % at 600 fs is warned about, with a share of 0.083. In five
+    cases the share agreed within 0.1 % with that of the field formed on a window 16 times
+    longer.
   - *Light that no column holds is counted directly.* §4.5 judges what the mask, the box and
     grazing remove from the columns. Light beyond the grid's last column is on no column, so
     that share cannot see it. In a measured case, 800 nm and 2400 nm of equal energy at
@@ -3000,34 +3015,56 @@ run of this code; what is inferred is said to be.*
   | V5, entrance | Continuity $6.8\times10^{-16}$ (uniaxial) and $5.5\times10^{-16}$ (biaxial); $a$ $9.2\times10^{-16}$ and $\rho$ $6.7\times10^{-16}$ against the 4×4 solve. Of the exit's side, already covered per plane wave: $\tau$ $2.3\times10^{-15}$, the reflection $6.2\times10^{-15}$ with one case at $3.3\times10^{-13}$ (Part I records $3.4\times10^{-14}$). The 4×4 condition number is 642 to 675 | F the same, and `test_the_solution_is_continuous_across_the_face`; on a launched state, within $10^{-11}$ of the peak, E `test_the_launched_amplitudes_are_the_continuous_fields` |
   | V6 | Second harmonic against the closed form: +0.87 % at 0.3 rad and +0.11 % at 0.6 rad from vacuum, +0.28 % at 0.4 rad from an index of 1.3 (tolerances 1.5, 0.4 and 0.6 %); an s wave gives $8.4\times10^{-24}$ J/m against $10^{-10}$ to $10^{-8}$ | D `test_second_harmonic_driven_through_e_z_alone` |
   | V14, realised launch | Exact | D `test_configuration_hash_keys_an_outside_launch`, `test_an_entrance_without_an_outside_member_is_recorded`, `test_replacing_the_entrance_realises_the_launch_again`, `test_a_checkpoint_under_another_entrance_model_is_not_resumed`; S `test_the_configuration_hash_keys_the_samples`; L `test_one_external_launch_has_one_record` |
-  | V20, Phase 1 | Each refused, with its cause named | E `test_a_beam_that_would_wrap_is_refused`, `test_a_cartesian_beam_that_would_wrap_is_refused`, `test_a_diverged_beam_that_would_wrap_is_refused`, `test_a_tilt_beyond_the_grid_s_band_is_refused`, `test_a_colour_off_the_grid_is_refused`, `test_light_past_grazing_is_refused_by_name`, `test_a_column_on_grazing_is_refused`, `test_a_delayed_pulse_on_a_tilted_front_is_refused`, `test_dispersion_before_the_face_is_held_to_the_window`, `test_an_absorbing_outside_medium_is_refused`, `test_an_external_member_needs_an_entrance`; L `test_external_and_sampled_refusals`. Admitted: E `test_a_beam_whose_front_fits_the_window_is_admitted`, `test_a_beam_from_fused_silica_is_launched_with_its_real_index` |
+  | V20, Phase 1 | Each refused, with its cause named | E `test_a_beam_that_would_wrap_is_refused`, `test_a_cartesian_beam_that_would_wrap_is_refused`, `test_a_diverged_beam_that_would_wrap_is_refused`, `test_a_tilt_beyond_the_grid_s_band_is_refused`, `test_a_colour_off_the_grid_is_refused`, `test_light_past_grazing_is_refused_by_name`, `test_a_column_on_grazing_is_refused`, `test_a_delayed_pulse_on_a_tilted_front_is_refused`, `test_dispersion_before_the_face_is_held_to_the_window`, `test_a_delay_held_by_measured_data_is_refused`, `test_an_absorbing_outside_medium_is_refused`, `test_an_external_member_needs_an_entrance`; L `test_external_and_sampled_refusals`. Admitted: E `test_a_beam_whose_front_fits_the_window_is_admitted`, `test_a_beam_from_fused_silica_is_launched_with_its_real_index`, `test_measured_data_centred_by_its_delay_is_admitted`, `test_a_noise_floor_is_not_the_pulse`. Warned about: E `test_measured_light_beyond_the_window_is_warned_about_once` |
   | V21, option A | Gaussian, 10 µm on a line, against the exact spectrum: $2.8\times10^{-15}$ at 3°, $6.1\times10^{-15}$ at −0.1 rad, $1.3\times10^{-13}$ at 58.9°. Super-Gaussians against a direct transform: at most $6.7\times10^{-11}$ on a line and $6.4\times10^{-9}$ on Cartesian axes ($m$ = 2 and 4). `propz` against the waist beam carried by $k_z$: $4.5\times10^{-10}$ at ±5 mm | E `test_a_gaussian_matches_the_exact_tilted_beam`, `test_a_super_gaussian_matches_a_direct_transform`, `test_a_beam_past_its_waist_is_the_waist_beam_carried_along_its_axis`, `test_positive_tilt_lies_at_negative_stored_k` |
 
   - Energy: the request equals reflected plus launched within $2.1\times10^{-16}$, and field
     and envelope grids give the same branch energies within $1.9\times10^{-14}$.
   - V3 belongs to Phase 2, but the isotropic Fresnel coefficients are already tested against
     [2] (F `test_fresnel_isotropic_limit_against_byrnes`).
-  - The final review of 59d2b605d, by an AI in a fresh context, wrote its own checks. A 4×4
-    boundary solve agreed with the launch to $10^{-5}$ for uniaxial and biaxial cuts with the
-    axes out of the plane of incidence, for an outside index of 1.5, and on a Cartesian grid
-    with two tilts. The position and the arrival time of the light at the exit of a 300 µm
-    crystal were as expected. Of 22 errors put into the source on purpose, the tests caught
-    all 22. It also found the two gaps that the deviations above close, the late pulse and
-    the refused silica.
+  - Independent checks of 59d2b605d, written apart from the tests: a 4×4 boundary solve
+    agreed with the launch to $10^{-5}$ for uniaxial and biaxial cuts with the axes out of the
+    plane of incidence, for an outside index of 1.5, and on a Cartesian grid with two tilts.
+    Of 22 errors put into the source on purpose, the tests caught all 22. The late pulse and
+    the refused silica of the deviations above were found in the same way.
+  - A whole run against ray optics, repeated on 6f5f4e3bf: 300 µm of a linear uniaxial crystal
+    with constant indices of 1.6 and 1.5, its optic axis along $y$, entered from an index of
+    1.2 at 0.35 rad through a Fresnel face, by a 30 fs beam of 15 µm waist whose axis crosses
+    the face at $x=-40$ µm. The p light is the ordinary wave and the s light the
+    extraordinary one.
+
+    | At the exit | p, run | p, expected | s, run | s, expected |
+    |---|---|---|---|---|
+    | Centroid of the energy in $x$ | 39.839 µm | 39.837 µm | 45.580 µm | 45.578 µm |
+    | Mean arrival time | 55.75 fs | 55.73 fs | −40.16 fs | −40.19 fs |
+    | Share reflected at the entrance | 0.016628 | 0.016629 | 0.015048 | 0.015047 |
+
+    Expected are the refracted ray of the beam's axis, its delay
+    $L(n/\cos\theta-n_o)/c$ in the run's frame, which moves with ordinary light along $z$,
+    and the textbook reflectance at the angle of the axis. The p run's exit field on
+    the native backend differs from that on `numpy_ref` by $7.9\times10^{-17}$ in relative
+    norm. The crystal is linear, so this tests the launch and the linear step alone.
   - Local tests, at 895b4ca7c: 15744 passed, 16 skipped, 5 expected failures and 1 failure.
     The failure is `test_the_node_rows_follow_the_settings_node_budget[10-native]`. It fails
     on that machine at the base commit too, and it ran and passed in CI on 7ce8b1f60 (macOS
     arm64, Windows amd64 and the coverage lane). 543f7c3c7 then added tests for two branches
-    that run had not covered, and only the two files it changed were run again. The slow
-    tests and other platforms were not run locally on this code.
+    that run had not covered. After the change for measured pulses, at 6f5f4e3bf, the launch,
+    record and report tests and `tests/backends` gave 7237 passed, 4 skipped and 1 expected
+    failure. The full suite, the slow tests and other platforms were not run locally on that
+    commit.
   - CI: on 7ce8b1f60, before the launch through the face, every lane passed, slow and
     coverage included. **On 59d2b605d it failed**: the documentation build, on a public
     function missing from `__all__`, and the first test shard on every platform, the lowest
     dependencies and the coverage lane, on a test that compared NaN with NaN in the new
-    record. Both are corrected in 845ba53e3; CI had not run on that when this was written.
-    **The separate `growth` check failed on both commits**: `src/solprop` had grown by 2120 and
-    then 3406 lines net against a budget of 1500. A maintainer agreed to the `size-ok` label,
-    and the check passes with it.
+    record. Both are corrected in 845ba53e3. **On 543f7c3c7 one lane failed**, a part of the
+    coverage run, on `test_a_reducing_run_keeps_no_more_alive_as_it_goes[numpy_ref]`, which
+    bounds the memory a run keeps from plane to plane. It found 295 kB kept by a table of
+    `src/solprop/_ownership.py`. Every other lane passed, the documentation and slow ones
+    included. This phase does not touch that code or that test, so a growth of the table by
+    chance is the likely cause; that is inferred, not shown. CI had not run on 6f5f4e3bf when this was written.
+    **The separate `growth` check failed on 7ce8b1f60 and on 59d2b605d**: `src/solprop` had
+    grown by 2120 and then 3406 lines net against a budget of 1500. A maintainer agreed to the
+    `size-ok` label, and the check passes with it.
   - The native backend already takes a launch as an array of amplitudes, so a run of this
     phase on `backend="auto"` uses it where it is installed; the manual's example does. No
     test compares the two backends on such a launch. By hand, V6's values agree with
@@ -3048,10 +3085,18 @@ run of this code; what is inferred is said to be.*
     `removed_share` does not show it. The worst found on a line grid is $3.9\times10^{-5}$ at
     a budget of $10^{-4}$, with a share of $1.9\times10^{-5}$; on a Cartesian grid,
     $1.2\times10^{-5}$ with a share of $3\times10^{-8}$.
-  - A pulse at the centre of the window is held to §4.5's rule for the front only. One whose
-    own length nearly fills the window can still wrap at a steep angle.
-  - Phases inside measured data, or of a pulse class of the user's own, are seen only as the
-    field on the grid shows them, so a delay of about a window there can be missed.
+  - Four gaps of the time-window rule, which can wait:
+    - For stated pulses the verdict steps where the delay reaches one time step. A 160 fs
+      pulse at 0.3 rad is admitted with `t0` = 0 and refused with 1 fs.
+    - A stated pulse at the centre is held to §4.5's rule for the front only, so one whose own
+      length fills the window can wrap. A plane wave of 300 fs that fills its window is
+      admitted with $2.5\times10^{-3}$ of its energy outside.
+    - A delay inside a pulse class of the user's own, or inside the shape of a `CustomPulse`,
+      is not known to the rule, and alone it is never refused.
+    - A second pulse of measured data below a tenth of the peak power is only warned about
+      when it wraps.
+  - Noise of $10^{-2}$ can itself pass a tenth of the peak. One such record, centred by `t0`,
+    is refused at normal incidence; the `t0` that the message gives admits it.
   - One sample mask serves both branches. A beam from outside is refused if the cutoff
     fraction removes either at its angle, even one that would hold no light. The message says
     that the mask is common, not which branch it cut.
@@ -3068,20 +3113,20 @@ run of this code; what is inferred is said to be.*
     the crossing of the face takes 6.9 s.
 - **Open questions:** Q10 is closed in code, by option A alone. Q16 is decided for the
   entrance, as above, and stays open for Phase 4. No new question is raised.
-- **Cost:** net lines added from d5b34f785 to 543f7c3c7, counted as `poe size` counts them:
+- **Cost:** net lines added from d5b34f785 to 6f5f4e3bf, counted as `poe size` counts them:
 
   | | §6.9's estimate | Added |
   |---|---|---|
-  | Source | 1000 | 1803 |
-  | Docstrings | 800 | 1612 |
-  | Tests, all lines | 1100 | 4212 |
+  | Source | 1000 | 1946 |
+  | Docstrings | 800 | 1659 |
+  | Tests, all lines | 1100 | 4502 |
 
-  With comments and blank lines `src/solprop` grew by 3669 lines. The source is 1.8 times the
-  estimate, the docstrings 2.0 times and the tests 3.8 times.
+  With comments and blank lines `src/solprop` grew by 3890 lines. The source is 1.9 times the
+  estimate, the docstrings 2.1 times and the tests 4.1 times.
   §6.9 was revised from a prototype of 1552 lines of source and docstrings, and its table
   names what that left out: the sampled launches, super-Gaussian members and the run-level
   `entrance`. These took more than was allowed for them. Not foreseen there were the
-  divergence delay, the late pulse, the light that no column holds, the comparison next to
+  divergence delay, the late pulse, measured or stated, the light that no column holds, the comparison next to
   grazing, the outside medium's loss, and the account per branch and bin with its report rows
   and file group. The tests grew most, because each refusal has an independent reference and
   the modules are covered in every branch. The estimates of the later phases rest on the same prototype and should be expected to be low too.

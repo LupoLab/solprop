@@ -267,6 +267,7 @@ NOT_FINITE = np.full((1, 2, 4), np.nan + 0j)
         (lambda: _crossing("01"), "two finite tilts"),
         (lambda: _crossing(0.1), "two finite tilts"),
         (lambda: _crossing((0.1, 0.0, 0.0)), "two finite tilts"),
+        (lambda: _crossing(((0.1, 0.2), 0.3)), "two finite tilts"),
         (lambda: _crossing((1.0, 1.0)), r"sin\^2\(theta_y\) < 1"),
         (lambda: ExternalBeam((0.1, 0.0), "p", 0.0), "azimuth is kept only"),
         (

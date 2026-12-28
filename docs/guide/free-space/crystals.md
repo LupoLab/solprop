@@ -464,14 +464,39 @@ exit face, on a line or Cartesian grid ([below](#the-field-outside-the-crystal))
   `simulation.grid.t[-1] - simulation.grid.t[0]`: `from_limits` may make the window longer
   than the one asked for (398 fs for the example's 300 fs).
 
-  A pulse that does not arrive at the centre of the window needs more. When its `t0`, its
-  spectral phases or the dispersion over `propz` move its light by a time step or more, the
+  A pulse that does not arrive at the centre of the window needs more. For a pulse whose
+  delay and phases you state, such as a `GaussianPulse`: when its `t0`, its spectral phases
+  or the dispersion over `propz` move its light by a time step or more, the
   launch is also refused if the pulse's furthest reach from the centre (its own length and
   those delays, which add with their signs) and the front's delay to one side (half the
   delay above) together exceed half the window. A 30 fs pulse with a waist of 68 µm at
   0.3 rad in a window of 767 fs is admitted with `t0` = 100 fs and refused with 150 fs. The
   rule does not cover a pulse at the centre whose own length nearly fills the window: leave
   room for that yourself.
+
+  Measured data, a {py:class}`~solprop.pulses.TimeDataPulse` or a
+  {py:class}`~solprop.pulses.DataPulse`, hold a delay and a chirp of their own. These count
+  together with `t0`, `phases` and `propz`, and one may cancel another: a record centred at
+  200 fs with `t0=-200e-15` is a pulse at the centre. Only what stands out of the noise is
+  held to the window:
+
+  - *Refused*: the part of the pulse above a tenth of its peak power, with the front's delay
+    to one side, does not fit in half the window. This holds for a pulse at the centre too.
+    The message gives the `t0` that centres the pulse. If centring is not enough, widen the
+    window, undo the chirp with `phases`, or use a smaller beam or angle, as it says. A
+    spike of noise above a tenth of the peak, which a noise floor near 1e-2 of the peak can
+    hold, counts as the pulse: cut the record to the pulse.
+  - *Warned about*: fainter light is never refused for this. When more than 1e-4 of the
+    energy lies beyond the window, the launch logs one warning with the share. That light
+    comes back at the other end of the window. If it is a noise floor, cut the record to the
+    pulse, or subtract the noise floor and taper the dark part of a spectrum to zero: a hard
+    cut rings at its own edge. At a floor of 1e-2 of the peak no treatment tried silenced the
+    warning for every record. If it is a second pulse, widen the window. The run's own boundary check may still stop such a run.
+
+  Noise also has colours that the pulse does not. At wavelengths too short for the spacing
+  they lie outside the product box, and the launch can be refused for that: remove them from
+  the data. A delay inside the shape of a {py:class}`~solprop.pulses.CustomPulse`, or inside
+  a pulse class of your own, is not known to the run, and alone it is never refused.
 - *Close to grazing.* Light of a tightly focused, steep beam that travels along the face
   or away from it counts against the launch budget. Where the beam's cone reaches grazing,
   a column of the grid may fall so close to it that the sum over columns misreads the
@@ -1477,7 +1502,7 @@ makes the cone hold every admitted sample, even where an index peaks between two
 samples. The bound is conservative: it pairs the smallest index with the lowest frequency. A fine
 grid admits wave normals to grazing, and then the cutoff fraction alone sets the cone:
 choose it as a largest wave-normal angle, with the orientation, so that the optic axes
-lie outside. {py:func}`~solprop.driver.routes.crystal.cutoff_fraction_for_angle` returns
+lie outside. {py:func}`~solprop.driver.routes.crystal_cone.cutoff_fraction_for_angle` returns
 $n_{hi}\cos\theta_{\max}$ for an angle and, given the orientation, refuses a fraction at
 or above the least forward index at normal incidence, which would leave bins with no
 sample on the mask.
@@ -1495,7 +1520,7 @@ A model type I case, constant indices 1.66 and 1.55, its optic axis 29° from $z
 ```python
 import dataclasses
 
-from solprop.driver.routes.crystal import cone_report, cutoff_fraction_for_angle
+from solprop.driver.routes.crystal_cone import cone_report, cutoff_fraction_for_angle
 from solprop.exceptions import DriverError
 from solprop.grid import FreeGrid, LineGrid
 from solprop.physdata import SellmeierGlass
