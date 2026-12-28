@@ -14,6 +14,7 @@ whose field is known in closed form.
 import dataclasses
 import functools
 import math
+import tracemalloc
 from typing import cast
 
 import numpy as np
@@ -24,18 +25,31 @@ from scipy.spatial.transform import Rotation
 from builders import biaxial_medium, grid_at, uniaxial_medium
 from crystal.test_crystal_face import _full_basis
 from crystal_route_cases import THRESHOLDS
+from runtime_types import unchecked
 from solprop import fourier
+from solprop._display import engineering
 from solprop.constants import EPS0, C
-from solprop.coupling import FieldPlane, FreeSpace, transport
+from solprop.coupling import (
+    CouplingModel,
+    FieldPlane,
+    FreeSpace,
+    couple,
+    transport,
+)
 from solprop.crystal import (
     CrystalFrame,
     CrystalLaunch,
     CrystalMedium,
     CrystalOrientation,
 )
-from solprop.crystal.face import Face, outside_vectors
+from solprop.crystal.face import Face
 from solprop.driver import Simulation, SimulationSettings
-from solprop.exceptions import OutputError, ProcessingError, TranslationError
+from solprop.exceptions import (
+    CouplingError,
+    OutputError,
+    ProcessingError,
+    TranslationError,
+)
 from solprop.grid import (
     EnvelopeGrid,
     FieldGrid,
@@ -45,7 +59,7 @@ from solprop.grid import (
     TimeGrid,
 )
 from solprop.output import HDF5Output, MemoryOutput, open_file
-from solprop.physdata import OptmatGlass
+from solprop.physdata import Mixture, OptmatGlass
 from solprop.processing import (
     example_output,
     field_plane,
@@ -187,8 +201,30 @@ def test_the_exit_accounts_for_every_column(model, n_a, monkeypatch):
         )
 
 
+def _outside_waves(n_a, omega, q_x, q_y):
+    """The forward s and p waves (E_x, E_y, H_x, H_y) of unit axial flux, by hand.
+
+    From k alone: s = z x q / |q|, p = s x k / |k| and H = n eps0 c (k / |k|) x E, each
+    over the root of n cos(theta), its flux.
+    """
+    k = np.stack([q_x, q_y, np.sqrt((n_a * omega / C) ** 2 - q_x**2 - q_y**2)], -1)
+    k /= np.linalg.norm(k, axis=-1, keepdims=True)
+    q = np.hypot(q_x, q_y)
+    axial = q == 0.0  # s = y there
+    sine = np.where(axial, 0.0, q_y / np.where(axial, 1.0, q))
+    cosine = np.where(axial, 1.0, q_x / np.where(axial, 1.0, q))
+    s = np.stack([-sine, cosine, np.zeros_like(q)], -1)
+    waves = []
+    for electric in (s, np.cross(s, k)):
+        magnetic = n_a * EPS0 * C * np.cross(k, electric)
+        wave = np.concatenate([electric[:, :2], magnetic[:, :2]], axis=-1)
+        waves.append(wave / np.sqrt(n_a * k[:, 2:]))
+    return np.stack(waves, axis=-1)
+
+
+@pytest.mark.parametrize("n_a", [1.0, 1.3])
 @pytest.mark.parametrize("crystal", ["uniaxial", "biaxial"])
-def test_the_exit_is_the_four_by_four_solution(crystal):
+def test_the_exit_is_the_four_by_four_solution(crystal, n_a):
     # V4 and V5 on the grid: the transmitted amplitudes and the reported reflection
     # against the 4 x 4 system of section 4.4 at every propagating column of one bin,
     # its backward pair from numpy's eigensolver.
@@ -198,14 +234,13 @@ def test_the_exit_is_the_four_by_four_solution(crystal):
     at = int(bins[bins.size // 2])
     omega = float(GRID.omega[at])
     q_x, q_y = crystal_columns(SMALL)
-    live = tables.admitted[:, at] & (np.hypot(q_x, q_y) < 0.98 * omega / C)
+    live = tables.admitted[:, at] & (np.hypot(q_x, q_y) < 0.98 * n_a * omega / C)
     assert np.sum(live) > 15
     keep = np.zeros_like(tables.admitted)
     keep[live, at] = True
     state = _random_state(keep, 11)
     q_x, q_y = q_x[live], q_y[live]
-    frequency = np.full(q_x.shape, omega)
-    forward, _, _ = outside_vectors(np.ones(q_x.shape), frequency, q_x, q_y)
+    forward = _outside_waves(n_a, omega, q_x, q_y)
     permittivity = medium.permittivity_lab(np.array([omega]), orientation)[0]
     _, backward = _full_basis(permittivity, q_x, q_y, omega)
     # The package's forward pair, as fields: E from the map, H = k x E / (omega mu0).
@@ -226,7 +261,9 @@ def test_the_exit_is_the_four_by_four_solution(crystal):
     size = np.max(np.abs(state))
     # The solve's own rounding: about 4500 units times its condition number, 650.
     tolerance = 1e-12 * np.max(np.linalg.cond(system))
-    amplitudes, fluxes = apply_exit(Face(AIR, "fresnel"), tables, state, GRID, SMALL)
+    outside = SpatialMedium(material=n_a + 0j)
+    bare, plain_face = Face(outside, "fresnel"), Face(outside, "reflectionless")
+    amplitudes, fluxes = apply_exit(bare, tables, state, GRID, SMALL)
     np.testing.assert_allclose(
         amplitudes[live][..., at], solved[:, :2], rtol=0, atol=tolerance * size
     )
@@ -238,9 +275,9 @@ def test_the_exit_is_the_four_by_four_solution(crystal):
         rtol=0,
         atol=tolerance * fluxes.inside[at],
     )
-    assert fluxes.reflected[at] > 0.01 * fluxes.inside[at]
+    assert fluxes.reflected[at] > 0.005 * fluxes.inside[at]
     # The reflectionless exit is the unitary factor of the same transmission.
-    plain, _ = apply_exit(Face(AIR, "reflectionless"), tables, state, GRID, SMALL)
+    plain, _ = apply_exit(plain_face, tables, state, GRID, SMALL)
     transmission = np.linalg.solve(system, pair)[:, :2]
     left, _, right = np.linalg.svd(transmission)
     np.testing.assert_allclose(
@@ -357,6 +394,24 @@ def test_a_state_off_the_mask_is_refused():
     state[0, 0, STEEP_BIN] = np.nan
     with pytest.raises(TranslationError, match="not finite"):
         apply_exit(face, tables, state, GRID, SMALL)
+
+
+def test_the_exit_holds_no_copy_of_the_state(monkeypatch):
+    # The result is one state's size; the maps are formed a tile at a time and every
+    # sum is taken as it goes.
+    monkeypatch.setattr(crystal_face, "TILE_SAMPLES", 1024)
+    space = FreeGrid(60e-6, 32, 60e-6, 32)
+    tables = _tables("uniaxial", space)
+    state = _random_state(tables.admitted, 13)
+    face = Face(AIR, "fresnel")
+    apply_exit(face, tables, state, GRID, space)  # what is imported or cached at first
+    tracemalloc.start()
+    try:
+        apply_exit(face, tables, state, GRID, space)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 1.6 * state.nbytes
 
 
 def test_a_plane_wave_leaves_at_normal_incidence():
@@ -480,14 +535,19 @@ def test_the_exit_plane_is_a_field_plane_outside(kind, unit, model):
     assert transmitted / 1e-6 == pytest.approx(expected, rel=1e-4)
     history = plane.provenance.history
     assert len(history) == 1
-    assert history[0].startswith(f"exit: {model} face into SpatialMedium(")
+    assert history[0].startswith("exit: transmitted ")
+    assert history[0].endswith(f"; {model} face into a constant index of 1")
     for name, value in (
         ("transmitted", transmitted),
         ("reflected", float(np.sum(report.reflected))),
         ("totally reflected", 0.0),
     ):
         assert f"{name} {value:.6e} {unit}" in history[0]
-    assert "\n" not in history[0]
+    assert report.unit == unit
+    # Four sums with their unit, and no array.
+    assert repr(report).startswith(f"ExitReport({model}, 1 u{unit} inside, ")
+    assert "array" not in repr(report) + str(report)
+    assert f"{engineering(transmitted, unit)}" in str(report)
     same = field_plane(output, exit=Face(AIR, model))
     np.testing.assert_array_equal(same.samples, plane.samples)
     # Twice the rms width of a Gaussian of intensity FWHM 30 fs, broadened by 100 um of
@@ -594,8 +654,35 @@ def test_the_round_trip_leaves_out_a_bin_beside_the_mask():
         (slow, fast), rel=1e-11
     )
     admitted[0, ::2] = False
-    with pytest.raises(ProcessingError, match="no three neighbouring"):
-        _round_trip(holed, inside, LENGTH, GRID)
+    holed = BranchTables(tables.field_map, admitted, k_z, tables.anchor_bin)
+    assert np.all(np.isnan(_round_trip(holed, inside, LENGTH, GRID)))
+
+
+def test_a_plane_without_a_round_trip_is_still_read(monkeypatch):
+    # The axial wave on every other bin alone: no group delay, and nothing else amiss.
+    output = _output("line")
+    record = dict(cast("dict", _metadata(output).crystal))
+    admitted = np.array(record["admitted"], dtype=bool)
+    admitted[0, ::2] = False
+    state = np.where(admitted[:, None, :], output.plane_field(1, "fft"), 0.0)
+    _with(output, monkeypatch, crystal={**record, "admitted": admitted})
+    monkeypatch.setattr(output, "plane_field", lambda plane, convention: state)
+    plane, report = crystal_exit(output, Face(AIR, "fresnel"))
+    assert np.all(np.isnan(report.round_trip))
+    assert "undefined" in str(report)
+    inside = np.sum(_line_energy(state))
+    assert np.sum(report.inside) == pytest.approx(inside, rel=1e-12)  # rounding
+    transmitted = float(np.sum(report.transmitted))
+    assert transmitted > 0.9 * inside
+    assert plane.energy() == pytest.approx(transmitted, rel=1e-12)
+    assert report.duration > 0.0
+
+
+def _line_energy(state: np.ndarray) -> np.ndarray:
+    """The energy per bin of branch amplitudes on `LINE` and `FIELD`, J/m."""
+    weights = fourier.energy_weights(FIELD.n_omega, FIELD.dt, kind="field")
+    power = np.sum(np.abs(state) ** 2, axis=1)
+    return 0.5 * EPS0 * C * weights * (np.asarray(LINE.spectral_weights) @ power)
 
 
 @pytest.mark.parametrize("grid", [FIELD, ENVELOPE], ids=["field", "envelope"])
@@ -646,6 +733,28 @@ def _with(output: MemoryOutput, monkeypatch, **changes) -> None:
     monkeypatch.setattr(output, "_metadata", metadata)
 
 
+@pytest.mark.parametrize(
+    ("medium", "name"),
+    [
+        (SpatialMedium("Air", 0.5, 300.0), "Air at 0.5 bar and 300 K"),
+        (
+            SpatialMedium(Mixture.fill({"N2": 0.8, "O2": 0.2}, 1.0)),
+            "Mixture(N2+O2, 1 bar, 293.15 K)",
+        ),
+        (
+            SpatialMedium(OptmatGlass.from_model(default_model("BBO", axis="o"))),
+            "BBO at 293.15 K",
+        ),
+        (SpatialMedium(material=1.0 + 2e-6j), "a constant index of 1+2e-06j"),
+    ],
+    ids=["gas", "mixture", "glass", "index"],
+)
+def test_the_history_names_its_medium_briefly(medium, name):
+    line = field_plane(_output("line"), exit=Face(medium, "fresnel")).provenance.history
+    assert line[0].endswith(f"; fresnel face into {name}")
+    assert len(line[0]) < 200
+
+
 def test_an_uncalibrated_origin_stays_uncalibrated(monkeypatch):
     # A known delay cannot calibrate an unknown one.
     output = _output("line")
@@ -687,38 +796,76 @@ def test_an_exit_is_stated_on_a_crystal_run_and_no_other():
         crystal_exit(example_crystal_output(), face)
     with pytest.raises(ProcessingError, match="no plane is stored"):
         crystal_exit(crystal, face, z=0.4 * LENGTH)
+    for wrong in ("fresnel", AIR):
+        given = f"must be a Face .* got {type(wrong).__name__}: "
+        with pytest.raises(ProcessingError, match=f"^exit {given}"):
+            unchecked(field_plane)(crystal, exit=wrong)
+        with pytest.raises(ProcessingError, match=f"^face {given}"):
+            unchecked(crystal_exit)(crystal, wrong)
 
 
 def test_a_file_s_exit_is_the_live_run_s(tmp_path):
     # Read from HDF5, and kept as a plane file: the same samples, place and history.
     path = tmp_path / "crystal.h5"
     with HDF5Output(path) as handler:
-        _run(handler=handler)
+        _run(space=SQUARE, handler=handler)
     face = Face(AIR, "fresnel")
-    live, _ = crystal_exit(_output("line"), face)
+    live, _ = crystal_exit(_output("cartesian"), face)
     with open_file(path) as stored:
         plane, _ = crystal_exit(stored, face, z=LENGTH)
     np.testing.assert_array_equal(plane.samples, live.samples)
     assert plane.reference == live.reference
-    # A plane file holds no medium: the refusal's own remedy.
-    with pytest.raises(ProcessingError, match=r"plane\.metric, flux=None"):
-        save_field_plane(plane, tmp_path / "plane.h5")
-    bare = dataclasses.replace(
-        plane, medium=None, metric=dataclasses.replace(plane.metric, flux=None)
-    )
-    save_field_plane(bare, tmp_path / "plane.h5")
-    kept = load_field_plane(tmp_path / "plane.h5")
+    save_field_plane(plane, tmp_path / "plane.h5")
+    kept = load_field_plane(tmp_path / "plane.h5", medium=AIR)
     np.testing.assert_array_equal(kept.samples, plane.samples)
     assert kept.geometry == plane.geometry
     assert kept.provenance.history == plane.provenance.history
-    assert kept.energy() == pytest.approx(plane.energy(), rel=1e-12)  # rounding
+    # The same numbers in, the same arithmetic: to the last bit.
+    assert kept.energy() == plane.energy()
+    gap = [FreeSpace(1e-3, AIR)]
+    (far, account), (direct, expected) = transport(kept, gap), transport(plane, gap)
+    np.testing.assert_array_equal(far.samples, direct.samples)
+    assert far.reference == direct.reference and far.geometry == direct.geometry
+    assert far.energy() == direct.energy()
+    assert account.energy_out == expected.energy_out
 
 
-def _centroid(plane: FieldPlane) -> tuple[float, float]:
-    """The energy's mean x, m, and mean absolute time, s."""
+def test_an_exit_plane_launches_a_free_space_run():
+    # The plane lies at L on the crystal's axis and the run begins at its own origin:
+    # the refusal's own remedy states the plane in the run's coordinates.
+    plane = field_plane(_output("cartesian"), exit=Face(AIR, "fresnel"))
+    port = Simulation.from_free(
+        FIELD,
+        SQUARE,
+        AIR,
+        [],
+        SpatialPulse(PULSE, 60e-6, jones=(1.0, 0.0)),
+        settings=SimulationSettings(
+            controller=PIController(rtol=1e-6, atol=1e-12),
+            save_planes=[LENGTH],
+            backend="numpy_ref",
+        ),
+        noise=None,
+    ).input_port()
+    same = CouplingModel("same_basis")
+    with pytest.raises(CouplingError, match=r"geometry=port\.geometry"):
+        couple(plane, port, model=same)
+    placed, _ = transport(plane, [], geometry=port.geometry)
+    launched = couple(placed, port, model=same)
+    np.testing.assert_array_equal(launched.launch.samples, plane.samples)
+    assert launched.report.launched_energy == pytest.approx(plane.energy(), rel=1e-12)
+
+
+def _centroid(
+    plane: FieldPlane, band: tuple[float, float] = (0.0, 1.0)
+) -> tuple[float, float]:
+    """The energy's mean x, m, and mean absolute time, s, over a wavelength band, m."""
     space = plane.basis.space
     assert isinstance(space, FreeGrid)
-    internal = fourier.spectrum_to_internal(plane.node_spectra(), kind=plane.grid.kind)
+    omega = np.asarray(plane.grid.omega)
+    kept = (omega * band[1] > 2 * math.pi * C) & (omega * band[0] < 2 * math.pi * C)
+    nodes = np.where(kept, plane.node_spectra(), 0.0)
+    internal = fourier.spectrum_to_internal(nodes, kind=plane.grid.kind)
     waves = fourier.analytic_signal(np.real(fourier.inverse(internal, kind="field")))
     power = np.sum(np.abs(waves) ** 2, axis=1)
     x = np.tile(np.asarray(space.x), space.n_y)
@@ -767,6 +914,70 @@ def test_a_beam_through_a_crystal_and_a_gap_arrives_where_and_when_it_should():
     # The gap loses nothing: rounding of the sums.
     assert far.energy() == pytest.approx(float(np.sum(report.transmitted)), rel=1e-12)
     assert far.geometry.origin == pytest.approx((0.0, 0.0, crystal + gap), rel=1e-12)
+
+
+def _extraordinary(omega: float) -> tuple[float, float]:
+    """The extraordinary axial wave's index and -dk_z/dq_x at q = 0, by hand.
+
+    In the x-z plane eps_zz k_z^2 + 2 eps_xz q k_z + eps_xx q^2 = det (omega / c)^2, so
+    at q = 0 the index is sqrt(det / eps_zz) and the slope -eps_xz / eps_zz.
+    """
+    eps = BBO.permittivity_lab(np.array([omega]), CUT)[0]
+    determinant = eps[0, 0] * eps[2, 2] - eps[0, 2] ** 2
+    return math.sqrt(determinant / eps[2, 2]), float(eps[0, 2] / eps[2, 2])
+
+
+@pytest.mark.medium
+def test_two_waves_of_two_colours_leave_each_in_its_own_place_and_time():
+    # An extraordinary beam at 1100 nm walks off by -L dk_z/dq_x, an ordinary one at
+    # 700 nm does not. Each has its own group delay and its own faces' transmission.
+    length = 0.5e-3
+    energies = {700e-9: 1e-6, 1100e-9: 3e-6}
+    beams = {
+        colour: SpatialPulse(
+            GaussianPulse(wavelength=colour, fwhm=30e-15, energy=energy), 40e-6
+        )
+        for colour, energy in energies.items()
+    }
+    output = _run(
+        FieldGrid.from_limits(length, 800e-9, (500e-9, 1.6e-6), 300e-15),
+        FreeGrid(200e-6, 48, 160e-6, 24),
+        CrystalLaunch.ordinary(beams[700e-9])
+        + CrystalLaunch.extraordinary(beams[1100e-9]),
+        length=length,
+    )
+    plane, report = crystal_exit(output, Face(AIR, "fresnel"))
+    omega = np.asarray(plane.grid.omega)
+    split = 2 * math.pi * C / 860e-9  # midway in frequency
+    cases = {
+        700e-9: ((0.0, 860e-9), omega > split),
+        1100e-9: ((860e-9, 1.0), omega <= split),
+    }
+    walk_off = _extraordinary(2 * math.pi * C / 1100e-9)[1] * length
+    assert abs(walk_off) > 25e-6
+    for colour, (band, bins) in cases.items():
+        centre = 2 * math.pi * C / colour
+
+        def index(at: float, ordinary: bool = colour == 700e-9) -> float:
+            return (
+                float(_ordinary(np.array([at]))[0])
+                if ordinary
+                else _extraordinary(at)[0]
+            )
+
+        step = 1e-3 * centre
+        group = index(centre) + centre * (
+            index(centre + step) - index(centre - step)
+        ) / (2 * step)
+        x, arrival = _centroid(plane, band)
+        shift = walk_off if colour == 1100e-9 else 0.0
+        # The beams' angles and colours: 1e-3 of the shift, 1e-4 of the delay.
+        assert x == pytest.approx(shift, abs=1e-3 * abs(walk_off))
+        assert arrival == pytest.approx(length * group / C, rel=1e-4)
+        crossing = 4 * index(centre) / (1 + index(centre)) ** 2
+        assert np.sum(report.transmitted[bins]) == pytest.approx(
+            energies[colour] * crossing, rel=1e-3
+        )
 
 
 def test_a_medium_with_no_index_where_the_light_is_not_is_admitted():

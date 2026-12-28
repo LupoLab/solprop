@@ -37,6 +37,7 @@ import numpy as np
 from jaxtyping import Complex, Float
 
 from solprop import fourier
+from solprop._display import Displayed, engineering, line
 from solprop.coupling import (
     FieldPlane,
     PlaneBasis,
@@ -49,10 +50,12 @@ from solprop.crystal.face import Face, FaceModel
 from solprop.exceptions import ProcessingError
 from solprop.grid import FreeGrid, PlaneWaveGrid, TimeGrid
 from solprop.output.store import Output
+from solprop.physdata import Gas, GlassIndex, Mixture
 from solprop.processing.axes import _plane_field, grid_of
 from solprop.processing.crystal import _field_map, _record, _space
 from solprop.processing.planes import _lineage, _reference_record, _selected
-from solprop.spatial import SpatialFlux
+from solprop.profiles import ZProfile
+from solprop.spatial import SpatialFlux, SpatialMedium
 from solprop.translate.crystal import BranchTables
 from solprop.translate.crystal_face import (
     ExitFluxes,
@@ -68,7 +71,7 @@ _UNITS: Mapping[object, str] = {"area": "J", "per_unit_width": "J/m"}
 
 
 @dataclass(frozen=True, eq=False)
-class ExitReport:
+class ExitReport(Displayed):
     """The account of a crystal run's exit (SEP 62 section 5.4).
 
     ``inside = transmitted + reflected + totally_reflected`` in every bin. Energies are
@@ -96,11 +99,15 @@ class ExitReport:
         The share of the transmitted energy within 5.7 degrees of grazing outside.
     round_trip : tuple of float
         The delay of light reflected at both faces, on the slow and the fast branch, s:
-        two group delays along the axis over the length run, at the strongest bin.
+        two group delays along the axis over the length run, at the strongest bin. NaN
+        where it is undefined: no three neighbouring bins of the axial wave are on the
+        crystal's mask.
     duration : float
         Twice the root-mean-square width of the transmitted power in time, summed over
         the plane, s; 0 if nothing leaves. The run follows a single pass, and a pulse
         much shorter than `round_trip` does not overlap its own echo.
+    unit : str
+        The unit of every energy here: "J" on a Cartesian grid, "J/m" on a line.
     """
 
     model: FaceModel
@@ -112,6 +119,46 @@ class ExitReport:
     grazing_share: float
     round_trip: tuple[float, float]
     duration: float
+    unit: str
+
+    def _sums(self) -> list[tuple[str, str]]:
+        """Return each energy's name and its sum over the bins, with its unit."""
+        return [
+            (name.replace("_", " "), _text(getattr(self, name), self.unit))
+            for name in ("inside", "transmitted", "reflected", "totally_reflected")
+        ]
+
+    def __repr__(self) -> str:
+        """Return a one-line description, never an array.
+
+        Returns
+        -------
+        str
+            For example ``ExitReport(fresnel, 1 uJ inside, 938.3 nJ transmitted, ...)``.
+        """
+        sums = [("", f"{value} {name}") for name, value in self._sums()]
+        return line("ExitReport", [("", self.model), *sums])
+
+    def _describe(self) -> tuple[str, list[tuple[str, object]]]:
+        """Return the title and rows of the printed block.
+
+        - Returns: the title and ``(key, value)`` rows.
+        """
+        slow, fast = self.round_trip
+        rows: list[tuple[str, object]] = [
+            ("model", self.model),
+            *self._sums(),
+            ("component energy", engineering(self.component_energy, self.unit)),
+            ("grazing share", f"{self.grazing_share:.3e} of the transmitted energy"),
+            (
+                "round trip",
+                "undefined (too few axial bins on the mask)"
+                if math.isnan(slow)
+                else f"{engineering(slow, 's')} slow, {engineering(fast, 's')} fast",
+            ),
+            ("pulse duration", f"{engineering(self.duration, 's')} (twice the rms)"),
+        ]
+        return "ExitReport: light leaving a crystal through its exit face", rows
 
 
 def crystal_exit(
@@ -123,7 +170,8 @@ def crystal_exit(
 ) -> tuple[FieldPlane, ExitReport]:
     """Read a crystal run's saved plane through its exit face, with the account.
 
-    Any saved plane may be read, as if the crystal ended there.
+    Any saved plane may be read, as if the crystal ended there. Each call forms the
+    face's maps again, on every column: a sweep over z costs that per plane.
 
     Parameters
     ----------
@@ -152,9 +200,9 @@ def crystal_exit(
     solprop.exceptions.OutputError
         If the handler holds no crystal run, or the plane kept no field.
     ProcessingError
-        If the run is a plane wave, which has no transverse grid to lay a plane on; if
-        the selection names no stored plane; if the record has no plane reference; or
-        if no three neighbouring bins of the axial wave are on the crystal's mask.
+        If `face` is not a :class:`~solprop.crystal.face.Face`; if the run is a plane
+        wave, which has no transverse grid to lay a plane on; if the selection names no
+        stored plane; or if the record has no plane reference.
     solprop.exceptions.TranslationError
         As :func:`~solprop.translate.crystal_face.apply_exit`: an unsuitable outside
         medium, or a reflectionless exit too close to grazing.
@@ -199,6 +247,7 @@ def crystal_exit(
     >>> round(float(share), 4), round(4 * 1.6 / 2.6**2, 4)  # 4 n / (1 + n)^2
     (0.9467, 0.9467)
     """
+    _refuse_no_face(face, "face")
     record = _record(output, "crystal_exit")
     metadata = output.metadata
     assert metadata is not None  # _record refuses a handler without one
@@ -225,6 +274,7 @@ def crystal_exit(
     geometry = PlaneGeometry(position, origin=(0.0, 0.0, length))
     flux = SpatialFlux.resolve(grid, space, face.outside, z=position)
     basis = PlaneBasis.of_space(space)
+    unit = _UNITS[record["transverse_measure"]]
     result = FieldPlane(
         basis.kind,
         fourier.spectrum_to_optics(field, kind=grid.kind),
@@ -241,7 +291,7 @@ def crystal_exit(
             index,
             position,
             _lineage(metadata),
-            (_history(face, fluxes, _UNITS[record["transverse_measure"]]),),
+            (_history(face, fluxes, unit),),
         ),
     )
     report = ExitReport(
@@ -254,18 +304,49 @@ def crystal_exit(
         grazing_share=fluxes.grazing_share,
         round_trip=_round_trip(tables, fluxes.inside, length, grid),
         duration=_duration(amplitudes, grid, space),
+        unit=unit,
     )
     return result, report
 
 
 def _history(face: Face, fluxes: ExitFluxes, unit: str) -> str:
-    """Return the plane's history line: the face, and the account's sums in `unit`."""
+    """Return the plane's history line: the account's sums in `unit`, and the face."""
     return (
-        f"exit: {face.model} face into {face.outside!r}; transmitted "
-        f"{np.sum(fluxes.transmitted):.6e} {unit}, reflected "
+        f"exit: transmitted {np.sum(fluxes.transmitted):.6e} {unit}, reflected "
         f"{np.sum(fluxes.reflected):.6e} {unit}, totally reflected "
-        f"{np.sum(fluxes.totally_reflected):.6e} {unit}"
+        f"{np.sum(fluxes.totally_reflected):.6e} {unit}; {face.model} face into "
+        f"{_medium_text(face.outside)}"
     )
+
+
+def _medium_text(medium: SpatialMedium) -> str:
+    """Return a homogeneous medium in a few words, without its models' tables."""
+    material = medium.material
+    if isinstance(material, Mixture):
+        return repr(material)  # its species, pressure and temperature
+    if isinstance(material, Gas):
+        path = medium.pressure
+        pressure = path(np.zeros(1))[0] if isinstance(path, ZProfile) else path
+        return f"{material.value} at {pressure:g} bar and {medium.temperature:g} K"
+    if isinstance(material, GlassIndex):
+        return f"{material.name} at {medium.temperature:g} K"
+    index = complex(material)
+    return f"a constant index of {index if index.imag else index.real:.8g}"
+
+
+def _text(energies: Float[np.ndarray, " n_omega"], unit: str) -> str:
+    """Return the sum of energies per bin as a person would write it."""
+    return engineering(float(np.sum(energies)), unit)
+
+
+def _refuse_no_face(face: object, name: str) -> None:
+    """Refuse an exit that is not a :class:`~solprop.crystal.face.Face`, by name."""
+    if not isinstance(face, Face):
+        msg = (
+            f"{name} must be a Face (the outside medium and the face's model), got "
+            f"{type(face).__name__}: {face!r}"
+        )
+        raise ProcessingError(msg)
 
 
 def _round_trip(
@@ -276,19 +357,15 @@ def _round_trip(
 ) -> tuple[float, float]:
     """Return ``2 length dk_z/domega`` of the slow and the fast branch at ``q = 0``, s.
 
-    A central difference at the strongest bin whose two neighbours are on the mask.
+    A central difference at the strongest bin whose two neighbours are on the mask; NaN
+    if there is none. It informs only, so it refuses nothing.
     """
     order = np.argsort(np.asarray(grid.omega))  # an envelope grid is in FFT order
     omega = np.asarray(grid.omega, dtype=np.float64)[order]
     admitted = tables.admitted[0, order]
     centred = np.flatnonzero(admitted[:-2] & admitted[1:-1] & admitted[2:]) + 1
     if centred.size == 0:
-        msg = (
-            "no three neighbouring frequency bins of the axial wave are on the "
-            "crystal's mask, so it has no group delay: use a longer time window, whose "
-            "bins are closer, or a wider band"
-        )
-        raise ProcessingError(msg)
+        return math.nan, math.nan
     at = int(centred[np.argmax(inside[order][centred])])
     roots = tables.k_z[0][:, order]
     slope = (roots[:, at + 1] - roots[:, at - 1]) / (omega[at + 1] - omega[at - 1])

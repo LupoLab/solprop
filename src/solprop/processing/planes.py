@@ -471,14 +471,17 @@ def _general_parts(
 
 def _outside_crystal(
     output: Output,
-    exit: Face | None,
+    exit: object,
     plane: int | None,
     z: float | None,
     source: object | None,
 ) -> FieldPlane:
     """Return a crystal run's plane outside its exit face; refuse it without one."""
     # Here: the exit module selects its plane with this module's helpers.
-    from solprop.processing.crystal_exit import crystal_exit  # noqa: PLC0415
+    from solprop.processing.crystal_exit import (  # noqa: PLC0415
+        _refuse_no_face,
+        crystal_exit,
+    )
 
     if exit is None:
         msg = (
@@ -488,13 +491,14 @@ def _outside_crystal(
             "'fresnel'. The field inside is read by solprop.processing.crystal"
         )
         raise ProcessingError(msg)
+    _refuse_no_face(exit, "exit")
     if source is not None:
         msg = (
             "source= is not used with exit=: a crystal file holds all that its exit "
             "needs. Leave source= out"
         )
         raise ProcessingError(msg)
-    return crystal_exit(output, exit, plane, z=z)[0]
+    return crystal_exit(output, cast("Face", exit), plane, z=z)[0]
 
 
 def field_plane(

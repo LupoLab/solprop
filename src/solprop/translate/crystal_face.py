@@ -33,7 +33,7 @@ large grid are never held together.
 """
 
 import math
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Literal
 
@@ -300,27 +300,38 @@ def oblique_energy(
     >>> bool(np.allclose(oblique, equal_flux_energy(b, grid, space).sum(axis=0)))
     True
     """
-    active = active_bins(grid)
-    squared = _squared_cosine(index, grid, space)
-    secant = np.where(squared > 0.0, 1.0, 0.0) / np.sqrt(
-        np.abs(squared) + (squared == 0)
+    size = np.hypot(*crystal_columns(space))
+    slanted = _weighted_energy(
+        amplitudes, grid, space, lambda tile: _slant(index, grid, size[tile])
     )
-    slanted = np.zeros_like(amplitudes)
-    slanted[..., active] = amplitudes[..., active] * secant[:, None, :]
-    return np.sum(equal_flux_energy(slanted, grid, space), axis=0)
+    return np.sum(slanted, axis=0)
+
+
+def _slant(
+    index: Float[np.ndarray, " n_omega"],
+    grid: TimeGrid,
+    size: Float[np.ndarray, " n_tile"],
+) -> Float[np.ndarray, "n_tile n_omega"]:
+    """Return ``1 / cos^2(theta)`` outside; 0 where the wave does not propagate."""
+    squared = _squared_cosine(index, grid, size)
+    propagating = squared > 0.0
+    return propagating / np.where(propagating, squared, 1.0)
 
 
 def _squared_cosine(
     index: Float[np.ndarray, " n_omega"],
     grid: TimeGrid,
-    space: PlaneWaveGrid | FreeGrid,
-) -> Float[np.ndarray, "n_modes n_active"]:
-    """Return ``cos^2(theta)`` outside on the active bins; negative if evanescent."""
+    size: Float[np.ndarray, " n_tile"],
+) -> Float[np.ndarray, "n_tile n_omega"]:
+    """Return ``cos^2(theta)`` outside for columns of ``|q|`` `size`, rad/m.
+
+    Negative if evanescent, and minus infinity off the active band.
+    """
     active = active_bins(grid)
     omega = np.asarray(grid.omega, dtype=np.float64)[active]
-    q_x, q_y = crystal_columns(space)
-    sine = np.hypot(q_x, q_y)[:, None] / (index[active] * omega / C)
-    return 1.0 - sine**2
+    squared = np.full((size.size, grid.n_omega), -np.inf)
+    squared[:, active] = 1.0 - (size[:, None] / (index[active] * omega / C)) ** 2
+    return squared
 
 
 def refuse_absorption(
@@ -619,11 +630,28 @@ def equal_flux_energy(
     >>> np.argwhere(equal_flux_energy(b, grid, PlaneWaveGrid())).tolist()
     [[1, 50]]
     """
+    return _weighted_energy(amplitudes, grid, space)
+
+
+def _weighted_energy(
+    amplitudes: Complex[np.ndarray, "n_modes 2 n_omega"],
+    grid: TimeGrid,
+    space: PlaneWaveGrid | FreeGrid,
+    weight: Callable[[slice], np.ndarray] | None = None,
+) -> Float[np.ndarray, "2 n_omega"]:
+    """Return :func:`equal_flux_energy`, each sample's energy times a weight.
+
+    - ``weight``: a tile of columns to its samples' weights, shape (n_tile, n_omega),
+      numbers or a mask; None for one. Taken tile by tile, so that no copy of the
+      amplitudes is made to be summed.
+    """
     weights = fourier.energy_weights(grid.n_omega, grid.dt, kind=grid.kind)
     column = np.asarray(space.spectral_weights, dtype=np.float64)
     density = np.zeros((2, grid.n_omega))
     for tile in column_tiles(grid, column.size):
         power = np.abs(amplitudes[tile]) ** 2
+        if weight is not None:
+            power *= weight(tile)[:, None, :]
         density += np.einsum("c,cjw->jw", column[tile], power)
     return 0.5 * EPS0 * C * weights * density
 
@@ -735,17 +763,18 @@ def apply_exit(
     index = np.real(medium_index)
     active = active_bins(grid)
     amplitudes = np.zeros(state.shape, dtype=np.complex128)
-    trapped = np.zeros(state.shape, dtype=np.complex128)
+    beyond = np.zeros(tables.admitted.shape, dtype=bool)
     for tile in column_tiles(grid, state.shape[0]):
         maps = crystal_face_maps(face, tables, grid, space, index=index, columns=tile)
         arriving = state[tile][..., active]
         # The pair last, as a column vector per sample.
         crossing = maps.exit @ np.moveaxis(arriving, 1, 2)[..., None]
         amplitudes[tile][..., active] = np.moveaxis(crossing[..., 0], 2, 1)
-        beyond = tables.admitted[tile][:, active] & ~maps.propagating
-        trapped[tile][..., active] = np.where(beyond[:, None, :], arriving, 0.0)
+        beyond[tile][:, active] = tables.admitted[tile][:, active] & ~maps.propagating
     transmitted = np.sum(equal_flux_energy(amplitudes, grid, space), axis=0)
-    totally_reflected = np.sum(equal_flux_energy(trapped, grid, space), axis=0)
+    totally_reflected = np.sum(
+        _weighted_energy(state, grid, space, lambda tile: beyond[tile]), axis=0
+    )
     leaving = float(np.sum(transmitted))
     grazing = 0.0
     if leaving > 0.0:
@@ -778,8 +807,11 @@ def _refuse_unmapped(
             "holds a value that is not finite or whose square overflows"
         )
         raise TranslationError(msg)
-    unmapped = np.where(tables.admitted[:, None, :], 0.0, state)
-    lost = float(np.sum(equal_flux_energy(unmapped, grid, space)))
+    lost = float(
+        np.sum(
+            _weighted_energy(state, grid, space, lambda tile: ~tables.admitted[tile])
+        )
+    )
     if lost > _LARGEST_UNMAPPED * total:
         msg = (
             f"the state at the exit face holds {lost / total:.3e} of its energy on "
@@ -797,11 +829,12 @@ def _grazing_energy(
     space: PlaneWaveGrid | FreeGrid,
 ) -> float:
     """Return the energy of the outside waves at ``cos(theta) < 0.1``."""
-    active = active_bins(grid)
-    steep = _squared_cosine(index, grid, space) < _GRAZING_COSINE**2
-    grazing = np.zeros_like(amplitudes)
-    grazing[..., active] = np.where(steep[:, None, :], amplitudes[..., active], 0.0)
-    return float(np.sum(equal_flux_energy(grazing, grid, space)))
+    size = np.hypot(*crystal_columns(space))
+
+    def steep(tile: slice) -> Bool[np.ndarray, "n_tile n_omega"]:
+        return _squared_cosine(index, grid, size[tile]) < _GRAZING_COSINE**2
+
+    return float(np.sum(_weighted_energy(amplitudes, grid, space, steep)))
 
 
 def _refuse_grazing(face: Face, share: float) -> None:
