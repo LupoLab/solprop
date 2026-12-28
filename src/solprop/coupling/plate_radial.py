@@ -142,7 +142,8 @@ class RadialPlate:
     error : float
         The rms relative field error of the axisymmetric field: the distance from the
         exact plate's field over the input's, both weighed by the flux. For light close
-        to grazing it is not bounded by 2, and can only warn too soon.
+        to grazing it is not bounded by 2, and can differ from the error in the energy
+        flux either way.
     azimuths : int
         Azimuths per ring behind every number here.
     converged : bool
@@ -155,6 +156,9 @@ class RadialPlate:
         mode, the error is :math:`1/\sqrt2` of it for a Gaussian beam at its waist, and
         more of it behind the waist. On a biaxial crystal's optic axis the modes have no
         displacement of their own, and it gives only the size of their cone.
+    shares : numpy.ndarray
+        The share of the energy in each mode, by the light's polarisation and the modes'
+        on the axis, slow mode first, shape (2,): how much light `walk_off` moves.
     losses : PlateLosses
         The energy that does not leave.
     grazing : float
@@ -166,8 +170,8 @@ class RadialPlate:
         time window (:func:`solprop.coupling.plate_wrap.late_share`). The shifts are
         zero: a radial plane holds none. The field is that behind reflectionless faces:
         it has the bulk's absorption, and not the Fresnel transmission of the entrance
-        nor of the exit. A share can be wrong by up to the difference of the two
-        modes' transmittances.
+        nor of the exit. A share can be wrong by about the relative difference of the
+        two modes' transmittances.
     """
 
     field: Complex[np.ndarray, "n_r 2 n_bin"]
@@ -175,6 +179,7 @@ class RadialPlate:
     azimuths: int
     converged: bool
     walk_off: Float[np.ndarray, "2"]
+    shares: Float[np.ndarray, "2"]
     losses: PlateLosses
     grazing: float
     moves: ModeMoves
@@ -491,35 +496,40 @@ class _Rings:
         )
         # What is left is the faces', so that the account closes.
         faces = gone - absorbed - reflected - masked - evanescent
+        moved, shares = self._walk_off() if self.total else (np.zeros(2), np.zeros(2))
         return RadialPlate(
             field=field,
             error=error,
             azimuths=azimuths,
             converged=converged,
-            walk_off=self._walk_off() / radius if self.total else np.zeros(2),
+            walk_off=moved / radius if self.total else moved,
+            shares=shares,
             losses=PlateLosses(faces, absorbed, reflected, masked, evanescent),
             grazing=grazing,
             moves=_mode_moves(self.records, azimuths),
         )
 
-    def _walk_off(self) -> Float[np.ndarray, "2"]:
-        """Return each mode's displacement on the axis, m, rms over its light."""
+    def _walk_off(self) -> tuple[np.ndarray, np.ndarray]:
+        """Return each mode's displacement on the axis, m, and its share of the light.
+
+        The displacement is rms over the mode's light.
+        """
         axis = np.zeros(self.lit.size)
         waves = self.solver.solve(
             self.omega, np.arange(self.lit.size), axis, axis, moves=True
         )
         assert waves.shift is not None
-        moved = np.zeros(2)
+        moved, shares = np.zeros(2), np.zeros(2)
         for mode, square in enumerate(np.sum(waves.shift**2, axis=-1).T):
             angle = waves.direction + mode * np.pi / 2
             along = (
                 np.cos(angle) * self.unit[..., 0] + np.sin(angle) * self.unit[..., 1]
             )
             light = np.abs(along) ** 2
-            share = self._weigh(light)
-            if share > _NO_LIGHT:
-                moved[mode] = math.sqrt(self._weigh(light * square) / share)
-        return moved
+            shares[mode] = self._weigh(light)
+            if shares[mode] > _NO_LIGHT:
+                moved[mode] = math.sqrt(self._weigh(light * square) / shares[mode])
+        return moved, shares
 
 
 def _absorbed(waves: PlateTransfer, incident: np.ndarray) -> np.ndarray:
@@ -728,13 +738,14 @@ def radial_plate(
     azimuths, error, converged = converge(rings.estimate, warning_level)
     result = rings.plate(azimuths, error, converged, radius)
     if error > warning_level or not converged:
+        mode = int(np.argmax(result.walk_off))
         unsettled = f", not converged at {azimuths} azimuths" if not converged else ""
         msg = (
             "this plate does not keep a radial plane's field axisymmetric: "
             f"the field kept has an rms relative field error of {error:.3e}{unsettled} "
-            f"(warning level {warning_level:g}; walk-off over the beam's rms "
-            f"radius {np.max(result.walk_off):.3e}). For the exact plate use a "
-            "Cartesian plane"
+            f"(warning level {warning_level:g}; walk-off {result.walk_off[mode]:.3g} "
+            f"rms radii of the beam, on {result.shares[mode]:.1g} of the energy). For "
+            "the exact plate use a Cartesian plane"
         )
         warnings.warn(RadialPlateWarning(msg), skip_file_prefixes=PACKAGE_FILES)
     return result

@@ -477,7 +477,7 @@ def test_the_walk_off_is_over_the_beams_rms_radius(lengths):
     energy = _energy(k_r, omega, optics, rings.spectral_weights[:, None])
     solver = _plate("quartz", thickness, OBLIQUE)
     radius = rms_radius(rings, optics, np.ones(1))
-    with pytest.warns(RadialPlateWarning, match="walk-off over the beam's rms radius"):
+    with pytest.warns(RadialPlateWarning, match=r"walk-off \S+ rms radii of the beam"):
         result = radial_plate(
             solver, k_r, omega, optics, energy, radius=radius, warning_level=LEVEL
         )
@@ -505,6 +505,17 @@ def test_only_a_mode_with_light_walks_off(jones, expected):
     assert shift > 1e-5
     walk_off = [0.0, expected * shift / RADIUS]
     np.testing.assert_allclose(result.walk_off, walk_off, atol=1e-9)
+    # On the axis nearly: the shares are the light's own.
+    share = jones[0] ** 2 / (jones[0] ** 2 + jones[1] ** 2)
+    np.testing.assert_allclose(result.shares, [1 - share, share], atol=1e-6)
+
+
+def test_the_warning_says_how_much_light_walks_off():
+    # A mode with 2e-8 of the light walks off by far, and does not make the error.
+    solver = _plate("calcite", 3e-3, OBLIQUE)
+    said = r"walk-off 3\.\d+ rms radii of the beam, on 2e-08 of the energy"
+    with pytest.warns(RadialPlateWarning, match=said):
+        _one_ring(solver, 0.05, (math.sqrt(2e-8), 1.0))
 
 
 # ------------------------------------------------------------ closed forms (V8, V23)
