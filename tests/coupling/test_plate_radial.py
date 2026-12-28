@@ -30,7 +30,7 @@ from solprop.coupling.plate_radial import (
     rms_radius,
 )
 from solprop.coupling.plate_wrap import late_share
-from solprop.crystal import CrystalOrientation
+from solprop.crystal import CrystalMedium, CrystalOrientation
 from solprop.crystal.plate import PlateSolver, reference_branch, tilt_rotation
 from solprop.exceptions import CouplingError, CrystalError, RadialPlateWarning
 from solprop.grid import EnvelopeGrid, FreeGrid, RadialGrid
@@ -898,6 +898,27 @@ def test_an_index_is_asked_for_only_where_there_is_light():
 
 
 # --------------------------------------------------------------------------- blocks
+
+
+def test_the_media_are_evaluated_once(monkeypatch):
+    # However many blocks and azimuths, and so never in a thread: a crystal's evaluation
+    # sets warning filters, which belong to the whole process.
+    seen = []
+
+    def recorded(self, omega):
+        seen.append(np.size(omega))
+        return evaluate(self, omega)
+
+    evaluate = CrystalMedium.principal_permittivity
+    monkeypatch.setattr(CrystalMedium, "principal_permittivity", recorded)
+    monkeypatch.setattr("solprop.coupling.plate_radial._BLOCK", 16)
+    omega = OMEGA * np.linspace(0.98, 1.02, 5)
+    k_r = K0 * np.array([0.01, 0.02])
+    optics = np.ones((2, 2, 5), complex)
+    solver = _plate("calcite", 1e-6, _in_face(0.0))
+    options = {"radius": RADIUS, "warning_level": 10.0}
+    radial_plate(solver, k_r, omega, optics, np.ones((2, 5)), **options)
+    assert seen == [5]
 
 
 def test_the_records_are_not_held_twice(monkeypatch):

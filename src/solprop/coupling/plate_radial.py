@@ -324,13 +324,15 @@ class _Rings:
         """Keep the bins that hold light: a medium may have no index on the others."""
         self.lit = np.flatnonzero(np.any(energy != 0.0, axis=0))
         self.n_bin = omega.size
-        self.solver, self.k_r, self.omega = solver, k_r, omega[self.lit]
+        self.k_r, self.omega = k_r, omega[self.lit]
         self.energy = energy[:, self.lit]
         self.total = float(np.sum(self.energy))
         self.optics = np.moveaxis(optics[:, :, self.lit], 1, -1)
         size = np.linalg.norm(self.optics, axis=-1, keepdims=True)
         self.unit = self.optics / np.where(size > 0.0, size, 1.0)
         if self.lit.size:
+            # The media are evaluated here once: not in the threads.
+            self.waves = solver.at(self.omega, moves=True)
             index = np.real(solver.outside.index(self.omega))
             self.k_z_square = np.maximum(
                 (index * self.omega / C) ** 2 - k_r[:, None] ** 2, 0.0
@@ -418,13 +420,10 @@ class _Rings:
         records: _Records,
     ) -> np.ndarray:
         """Solve one block, fill its part of the stores and return its energies."""
-        omega = self.omega[bins]
+        which = np.arange(self.lit.size)[bins]
         kappa = self.k_r[rings, None, None]
         cosine, sine = np.cos(angles)[:, None], np.sin(angles)[:, None]
-        which = np.arange(omega.size)
-        waves = self.solver.solve(
-            omega, which, kappa * cosine, kappa * sine, moves=True
-        )
+        waves = self.waves(which, kappa * cosine, kappa * sine)
         unit = self.unit[rings, None, bins]
         energy = self.energy[rings, None, bins]
 
@@ -515,9 +514,7 @@ class _Rings:
         The displacement is rms over the mode's light.
         """
         axis = np.zeros(self.lit.size)
-        waves = self.solver.solve(
-            self.omega, np.arange(self.lit.size), axis, axis, moves=True
-        )
+        waves = self.waves(np.arange(self.lit.size), axis, axis)
         assert waves.shift is not None
         moved, shares = np.zeros(2), np.zeros(2)
         for mode, square in enumerate(np.sum(waves.shift**2, axis=-1).T):
