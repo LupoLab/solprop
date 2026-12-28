@@ -3013,10 +3013,8 @@ class FreeSpace:
             # The stored spectrum is the conjugate of the optics-convention one.
             amplitudes = np.conj(state.spectrum[columns][:, :, band])
             amplitudes *= np.sqrt(measure)[:, None, :]
-            across = np.broadcast_to(transverse[columns, None], measure.shape)
-            # A colour at which the medium has no real index has a square of zero.
-            ratio = np.zeros(measure.shape)
-            np.divide(across, square, out=ratio, where=across < square)
+            ratio = transverse[columns, None] / square
+            ratio = np.where(ratio < 1, ratio, 0.0)
             obliquity = 1 + ratio / 2 if paraxial else 1 / np.sqrt(1 - ratio)
             delays = (axial * obliquity)[:, None, :]
             return amplitudes, np.broadcast_to(delays, amplitudes.shape)

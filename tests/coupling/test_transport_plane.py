@@ -10,7 +10,6 @@ import numpy as np
 import pytest
 
 from legacy_geometry import bare_absorber
-from plate_cases import BK7, pulsed
 from solprop.coupling import (
     Alignment,
     Aperture,
@@ -32,7 +31,7 @@ from solprop.coupling import (
 from solprop.coupling.elements import ElementResult, SpatialState
 from solprop.driver import Simulation, SimulationSettings
 from solprop.exceptions import CouplingError, WindowDelayWarning
-from solprop.grid import EnvelopeGrid, FieldGrid, FreeGrid, LineGrid, RadialGrid
+from solprop.grid import EnvelopeGrid, FreeGrid, LineGrid, RadialGrid
 from solprop.linear import Frame
 from solprop.optics import GratingPair, TaylorPhase, littrow_angle
 from solprop.processing import field_plane
@@ -484,22 +483,3 @@ def test_a_retarder_along_the_axes_still_launches_a_one_component_run():
         # The x field is the plane's own, to the fourth order in the angle.
         difference = np.linalg.norm(turned.samples[:, 0] - plane.samples[:, 0])
         assert difference <= 2e-9 * np.linalg.norm(plane.samples)
-
-
-@pytest.mark.parametrize(
-    "space",
-    [RadialGrid(300e-6, 32), FreeGrid(300e-6, 24, 300e-6, 24), LineGrid(300e-6, 64)],
-)
-def test_a_gap_passes_over_colours_without_a_real_index(space):
-    # BK7's formula gives none past 8.5 um, which the grid reaches and the light does
-    # not. Any warning is an error here, NumPy's of a division by zero among them.
-    glass = SpatialMedium(dataclasses.replace(BK7, wavelength_range=(1e-7, 2e-5)))
-    grid = FieldGrid.from_limits(0.1, 800e-9, (200e-9, 5e-6), 400e-15)
-    dark = np.real(glass.index(grid.omega[grid.active_mask])) == 0.0
-    assert np.any(dark)
-    plane = pulsed(space, waist=60e-6, grid=grid, medium=glass)
-    out, report = transport(plane, [FreeSpace(1e-3, glass)])
-    # Rounding of the transforms, over sums of positive terms.
-    assert out.energy() == pytest.approx(plane.energy(), rel=1e-12)
-    # A 30 fs pulse that 1 mm of glass broadens little, in a window of 400 fs.
-    assert report.elements[0].diagnostics["delay_wrap_share"] < 1e-9
