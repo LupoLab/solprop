@@ -84,11 +84,12 @@ _MODELS: tuple[str, ...] = get_args(FaceModel.__value__)
 
 @dataclass(frozen=True)
 class Face:
-    """A plane face: the homogeneous lossless medium outside it, and its model.
+    """A plane face: the homogeneous medium outside it, and its model.
 
     A face is a record (SEP 62 section 5.1): it evaluates nothing, so whether the
-    outside medium is homogeneous and lossless is checked where the face is applied,
-    on the frequencies in use.
+    outside medium is homogeneous is checked where the face is applied, on the
+    frequencies in use. The face uses the medium's real index, and is refused there for
+    a medium that absorbs the light (SEP 62 section 4.4).
 
     Attributes
     ----------

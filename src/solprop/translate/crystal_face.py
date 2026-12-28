@@ -35,7 +35,7 @@ large grid are never held together.
 from collections.abc import Iterator
 
 import numpy as np
-from jaxtyping import Complex, Float, Int
+from jaxtyping import Bool, Complex, Float, Int
 
 from solprop import fourier
 from solprop.constants import EPS0, C
@@ -54,15 +54,18 @@ from solprop.translate.crystal import TILE_SAMPLES, BranchTables, crystal_column
 __all__ = [
     "active_bins",
     "column_tiles",
+    "complex_outside_index",
     "crystal_branch_vectors",
     "crystal_face_maps",
     "equal_flux_energy",
+    "oblique_energy",
     "outside_index",
+    "refuse_absorption",
     "sp_to_transverse",
 ]
 
-_LOSSLESS_TOLERANCE = 1e-12
-"""Largest ``|Im n| / Re n`` read as lossless: a face's outside medium must be."""
+_LARGEST_LOSS = 1e-4
+"""The largest loss of a face's outside medium, averaged over the light (SEP 62 4.4)."""
 
 
 def active_bins(grid: TimeGrid) -> Int[np.ndarray, " n_active"]:
@@ -118,42 +121,51 @@ def column_tiles(grid: TimeGrid, n_columns: int) -> Iterator[slice]:
         yield slice(start, min(start + step, n_columns))
 
 
-def outside_index(
-    medium: SpatialMedium, grid: TimeGrid
-) -> Float[np.ndarray, " n_omega"]:
-    """Return a lossless medium's real index at every active bin; 1 elsewhere.
+def complex_outside_index(
+    medium: SpatialMedium,
+    grid: TimeGrid,
+    *,
+    lit: Bool[np.ndarray, " n_omega"] | None = None,
+) -> Complex[np.ndarray, " n_omega"]:
+    """Return a homogeneous medium's complex index at every active bin; 1 elsewhere.
 
-    The medium is evaluated on the active band alone: a real air or glass model need
-    not cover the bins beyond it, which hold no light.
+    The medium is evaluated once, on the active band alone: a real air or glass model
+    need not cover the bins beyond it, which hold no light. The faces use the real part;
+    :func:`refuse_absorption` judges the imaginary one.
 
     Parameters
     ----------
     medium : SpatialMedium
-        The medium outside a face: homogeneous, and lossless in the active band.
+        The medium outside a face, homogeneous.
     grid : TimeGrid
         The run's temporal grid.
+    lit : numpy.ndarray or None, optional
+        The bins that hold light, shape (n_omega,), the only ones that must have a
+        positive real index. An active bin without one that holds none takes the real
+        index interpolated between its neighbours. None (the default) is every active
+        bin.
 
     Returns
     -------
     numpy.ndarray
-        The index, shape (n_omega,); 1.0 off the active band.
+        The index, shape (n_omega,), the sign of its imaginary part the medium's; 1
+        off the active band.
 
     Raises
     ------
     TranslationError
-        If the medium varies along z or across the beam, or if its index in the
-        active band has an imaginary part beyond 1e-12 of the real one or is not
-        positive.
+        If the medium varies along z or across the beam, or if its real index is not
+        positive in a bin that holds light.
 
     Examples
     --------
     >>> from solprop.grid import FieldGrid
     >>> from solprop.spatial import SpatialMedium
-    >>> from solprop.translate.crystal_face import outside_index
+    >>> from solprop.translate.crystal_face import complex_outside_index
     >>> grid = FieldGrid.from_limits(1e-3, 800e-9, (400e-9, 2e-6), 200e-15)
-    >>> index = outside_index(SpatialMedium(material=1.5 + 0j), grid)
-    >>> index[grid.active_mask].max().item(), index[0].item()
-    (1.5, 1.0)
+    >>> index = complex_outside_index(SpatialMedium(material=1.5 + 1e-5j), grid)
+    >>> index[grid.active_mask][0].item(), index[0].item()
+    ((1.5+1e-05j), (1+0j))
     """
     varying = [
         name for name, path in medium.parameter_paths.items() if not path.is_constant
@@ -171,23 +183,172 @@ def outside_index(
         )
         raise TranslationError(msg)
     active = active_bins(grid)
-    values = medium.index(np.asarray(grid.omega, dtype=np.float64)[active])
-    real, imaginary = np.real(values), np.imag(values)
-    for wrong, needed in (
-        (real <= 0.0, "have a positive real index"),
-        (np.abs(imaginary) > _LOSSLESS_TOLERANCE * np.abs(real), "be lossless"),
-    ):
-        if np.any(wrong):
-            first = int(np.argmax(wrong))
-            wavelength = 2.0 * np.pi * C / grid.omega[active[first]]
-            msg = (
-                f"a face's outside medium must {needed} across the active band, got "
-                f"an index of {complex(values[first])!r} at {wavelength * 1e9:.4g} nm"
-            )
-            raise TranslationError(msg)
-    index = np.ones(grid.n_omega)
-    index[active] = real
+    omega = np.asarray(grid.omega, dtype=np.float64)[active]
+    order = np.argsort(omega)
+    active, omega = active[order], omega[order]
+    values = np.asarray(medium.index(omega), dtype=np.complex128)
+    unusable = np.real(values) <= 0.0
+    wrong = unusable if lit is None else unusable & lit[active]
+    if np.any(wrong):
+        first = int(np.argmax(wrong))
+        msg = (
+            "a face's outside medium must have a positive real index wherever the "
+            f"light lies, got an index of {complex(values[first])!r} at "
+            f"{2e9 * np.pi * C / omega[first]:.4g} nm"
+        )
+        raise TranslationError(msg)
+    if np.any(unusable):
+        usable = ~unusable
+        values[unusable] = (
+            np.interp(omega[unusable], omega[usable], np.real(values[usable]))
+            if np.any(usable)
+            else 1.0
+        )
+    index = np.ones(grid.n_omega, dtype=np.complex128)
+    index[active] = values
     return index
+
+
+def outside_index(
+    medium: SpatialMedium, grid: TimeGrid
+) -> Float[np.ndarray, " n_omega"]:
+    """Return the real part of :func:`complex_outside_index`, every active bin judged.
+
+    Parameters
+    ----------
+    medium : SpatialMedium
+        The medium outside a face, homogeneous.
+    grid : TimeGrid
+        The run's temporal grid.
+
+    Returns
+    -------
+    numpy.ndarray
+        The index, shape (n_omega,); 1.0 off the active band.
+
+    Examples
+    --------
+    >>> from solprop.grid import FieldGrid
+    >>> from solprop.spatial import SpatialMedium
+    >>> from solprop.translate.crystal_face import outside_index
+    >>> grid = FieldGrid.from_limits(1e-3, 800e-9, (400e-9, 2e-6), 200e-15)
+    >>> index = outside_index(SpatialMedium(material=1.5 + 0j), grid)
+    >>> index[grid.active_mask].max().item(), index[0].item()
+    (1.5, 1.0)
+    """
+    return np.real(complex_outside_index(medium, grid))
+
+
+def oblique_energy(
+    amplitudes: Complex[np.ndarray, "n_modes 2 n_omega"],
+    index: Float[np.ndarray, " n_omega"],
+    grid: TimeGrid,
+    space: PlaneWaveGrid | FreeGrid,
+) -> Float[np.ndarray, " n_omega"]:
+    """Return the energy per bin of equal-flux waves, each over its ``cos^2(theta)``.
+
+    ``theta`` is the angle in the outside medium; a wave that does not propagate there
+    is left out. A medium's small loss changes a wave's ``k_z`` by ``|Im n| / (Re n
+    cos^2(theta))`` of it, which :func:`refuse_absorption` averages.
+
+    Parameters
+    ----------
+    amplitudes : numpy.ndarray
+        ``(b_s, b_p)``, V/m equal-flux, shape (n_modes, 2, n_omega).
+    index : numpy.ndarray
+        The medium's real index per bin (:func:`outside_index`), shape (n_omega,).
+    grid : TimeGrid
+        The temporal grid.
+    space : PlaneWaveGrid or FreeGrid
+        The transverse grid.
+
+    Returns
+    -------
+    numpy.ndarray
+        J, J/m or J/m^2 by grid, shape (n_omega,); zero off the active band.
+
+    Examples
+    --------
+    At normal incidence it is the energy:
+
+    >>> import numpy as np
+    >>> from solprop.grid import FieldGrid, PlaneWaveGrid
+    >>> from solprop.translate.crystal_face import equal_flux_energy, oblique_energy
+    >>> grid, space = (
+    ...     FieldGrid.from_limits(1e-3, 800e-9, (400e-9, 2e-6), 200e-15),
+    ...     PlaneWaveGrid())
+    >>> b = np.where(grid.active_mask, 1.0 + 0j, 0.0) * np.ones((1, 2, 1))
+    >>> oblique = oblique_energy(b, np.ones(grid.n_omega), grid, space)
+    >>> bool(np.allclose(oblique, equal_flux_energy(b, grid, space).sum(axis=0)))
+    True
+    """
+    active = active_bins(grid)
+    omega = np.asarray(grid.omega, dtype=np.float64)[active]
+    q_x, q_y = crystal_columns(space)
+    sine = np.hypot(q_x, q_y)[:, None] / (index[active] * omega / C)
+    squared = 1.0 - sine**2
+    secant = np.where(squared > 0.0, 1.0, 0.0) / np.sqrt(
+        np.abs(squared) + (squared == 0)
+    )
+    slanted = np.zeros_like(amplitudes)
+    slanted[..., active] = amplitudes[..., active] * secant[:, None, :]
+    return np.sum(equal_flux_energy(slanted, grid, space), axis=0)
+
+
+def refuse_absorption(
+    index: Complex[np.ndarray, " n_omega"],
+    oblique: Float[np.ndarray, " n_omega"],
+    energy: float,
+    grid: TimeGrid,
+) -> None:
+    """Refuse an outside medium that absorbs where the light is (SEP 62 section 4.4).
+
+    The faces use the real index. That is right to ``|Im n| / (Re n cos^2(theta))``,
+    which averaged over the light's energy may be at most 1e-4.
+
+    Parameters
+    ----------
+    index : numpy.ndarray
+        The medium's index per bin (:func:`complex_outside_index`), shape (n_omega,).
+    oblique : numpy.ndarray
+        The :func:`oblique_energy` of all the light outside, shape (n_omega,).
+    energy : float
+        Its energy, in the same unit.
+    grid : TimeGrid
+        The temporal grid.
+
+    Raises
+    ------
+    TranslationError
+        If the average exceeds 1e-4.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.grid import FieldGrid
+    >>> from solprop.translate.crystal_face import refuse_absorption
+    >>> grid = FieldGrid.from_limits(1e-3, 800e-9, (400e-9, 2e-6), 200e-15)
+    >>> light = np.where(np.arange(grid.n_omega) == 50, 1.0, 0.0)
+    >>> refuse_absorption(np.full(grid.n_omega, 1.5 + 1e-3j), light, 1.0, grid)
+    Traceback (most recent call last):
+        ...
+    solprop.exceptions.TranslationError: the medium outside the entrance face ...
+    """
+    loss = np.abs(np.imag(index)) / np.real(index)
+    shares = loss * oblique / energy
+    average = float(np.sum(shares))
+    if average <= _LARGEST_LOSS:
+        return
+    worst = int(np.argmax(shares))
+    msg = (
+        "the medium outside the entrance face absorbs the light launched through it: "
+        "|Im n| / (Re n cos^2(theta)), averaged over the energy of every beam from "
+        f"outside, is {average:.3e}, above {_LARGEST_LOSS:g}, most of it from the "
+        f"light at {2e9 * np.pi * C / grid.omega[worst]:.4g} nm, where |Im n| / Re n "
+        f"is {loss[worst]:.3e}. Keep the light clear of that wavelength, or state a "
+        "medium with a real index if its absorption is to be neglected"
+    )
+    raise TranslationError(msg)
 
 
 def crystal_branch_vectors(

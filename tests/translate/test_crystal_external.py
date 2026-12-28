@@ -90,6 +90,7 @@ from solprop.translate.crystal_external import (
 )
 from solprop.translate.crystal_face import (
     column_tiles,
+    complex_outside_index,
     crystal_face_maps,
     equal_flux_energy,
     outside_index,
@@ -170,11 +171,33 @@ class _NegativeIndex(GlassIndex):
         return np.full(omega.shape, -1.5 + 0j), np.zeros(omega.shape, dtype=complex)
 
 
+@dataclasses.dataclass(frozen=True)
+class _SteppedIndex(GlassIndex):
+    """A material of one index up to 1.2 um and of another beyond."""
+
+    below: complex = 1.0
+    beyond: complex = 1.0
+
+    def _index_and_derivative(self, omega):
+        long = omega <= 2 * math.pi * C / 1.2e-6
+        return np.where(long, self.beyond, self.below), np.zeros(omega.shape) + 0j
+
+
+def _stepped(below: complex, beyond: complex) -> SpatialMedium:
+    material = _SteppedIndex(
+        name="test",
+        source="two constants",
+        wavelength_range=(0.0, math.inf),
+        citation="a step at 1.2 um",
+        below=below,
+        beyond=beyond,
+    )
+    return SpatialMedium(material=material)
+
+
 @pytest.mark.parametrize(
     ("medium", "match"),
     [
-        (SpatialMedium(material=1.5 + 1e-9j), "lossless"),
-        (SpatialMedium(material=1.5 - 1e-9j), "lossless"),
         (
             SpatialMedium(
                 material=_NegativeIndex(
@@ -198,9 +221,30 @@ def test_an_unsuitable_outside_medium_is_refused(medium, match):
         outside_index(medium, GRID)
 
 
-def test_rounding_in_an_outside_index_is_no_loss():
-    index = outside_index(SpatialMedium(material=1.5 + 1e-13j), GRID)
-    assert np.all(index[np.asarray(GRID.active_mask)] == 1.5)
+def test_the_index_of_an_outside_medium_with_loss_is_its_real_part():
+    # What its loss may be is judged on the light launched, not on the band.
+    medium = SpatialMedium(material=1.5 + 1e-3j)
+    active = np.asarray(GRID.active_mask)
+    assert np.all(outside_index(medium, GRID)[active] == 1.5)
+    assert np.all(complex_outside_index(medium, GRID)[active] == 1.5 + 1e-3j)
+
+
+def test_an_index_that_is_none_where_no_light_lies_is_interpolated():
+    # Beyond 1.2 um this model has no positive real index. A run whose light keeps
+    # clear of it reads the index there from the bins that have one.
+    active = np.asarray(GRID.active_mask)
+    good = active & (np.asarray(GRID.omega) > 2 * math.pi * C / 1.2e-6)
+    assert np.any(active & ~good)
+    medium = _stepped(1.5 + 0j, -1.5 + 1j)
+    index = complex_outside_index(medium, GRID, lit=good)
+    assert np.all(index[active] == 1.5)
+    for lit in (None, active):
+        with pytest.raises(TranslationError, match="positive real index"):
+            complex_outside_index(medium, GRID, lit=lit)
+    # A medium with no real index at all, and no light to judge it by.
+    nowhere = _stepped(-1.5 + 0j, -1.5 + 0j)
+    dark = complex_outside_index(nowhere, GRID, lit=np.zeros_like(good))
+    assert np.all(dark == 1.0)
 
 
 # ------------------------------------------------------------------ the face on a grid
@@ -1969,6 +2013,65 @@ def test_an_external_launch_on_an_envelope_grid_matches_the_field_grid():
     np.testing.assert_allclose(totals[1], totals[0], rtol=1e-12)
     assert other.reflected == pytest.approx(field.reflected, rel=1e-12)
     assert other.component_reading == pytest.approx(field.component_reading, rel=1e-12)
+
+
+# The transparent model says what it drops at the end of the band.
+@pytest.mark.filterwarnings("ignore::solprop.exceptions.MaterialRangeWarning")
+def test_a_beam_from_fused_silica_is_launched_with_its_real_index():
+    # Its model has an imaginary part of 6e-4 at 2.7 um and none at 800 nm, where the
+    # light is: the launch is that from the same glass without it.
+    silica = cast("OptmatGlass", fused_silica(model="recommended"))
+    loss = np.imag(complex_outside_index(SpatialMedium(material=silica), GRID))
+    assert np.max(np.abs(loss)) > 1e-4
+    launch = _external(30e-6)
+    states = [
+        _realise(launch, outside=SpatialMedium(material=glass))[0].state
+        for glass in (silica, silica.as_transparent())
+    ]
+    assert np.array_equal(states[0], states[1])
+    assert np.all(np.isfinite(states[0]))
+
+
+def test_what_an_outside_medium_does_on_dark_bins_changes_nothing():
+    launch = CrystalLaunch.external(
+        SpatialPulse(PULSE, 30e-6), angle=(0.1, 0.0), polarisation="p"
+    )
+    plain, _ = _realise(launch, outside=SpatialMedium(material=1.5 + 0j))
+    for beyond in (-1.5 + 0j, 1.5 + 1e-2j):
+        realised, _ = _realise(launch, outside=_stepped(1.5 + 0j, beyond))
+        assert np.array_equal(realised.state, plain.state)
+
+
+def test_an_absorbing_outside_medium_is_refused():
+    # |Im n| / Re n = 2e-4 is twice what the faces allow; 9e-5 is allowed head on and
+    # not at 0.45 rad, where 1 / cos^2 makes it 1.11e-4.
+    normal, steep = _external(20e-6, (0.0, 0.0)), _external(20e-6, (0.45, 0.0))
+    space = LineGrid(100e-6, 1024)
+    with pytest.raises(TranslationError, match=r"absorbs.*real index") as refused:
+        _realise(normal, space, outside=SpatialMedium(material=1 + 2e-4j))
+    # The cone's own 1 / cos^2, 1e-4 above 1, and the message's four figures.
+    share = float(str(refused.value).split("is ")[1].split(",")[0])
+    assert share == pytest.approx(2e-4, rel=1e-3)
+    slightly = SpatialMedium(material=1 - 9e-5j)
+    _realise(normal, space, outside=slightly)
+    with pytest.raises(TranslationError, match="absorbs"):
+        _realise(steep, space, outside=slightly)
+
+
+def test_the_loss_is_averaged_over_every_beam_from_outside():
+    # Only the light beyond 1.2 um is absorbed: 1 % of it, in a beam that holds a
+    # thousandth of the launch's energy, and then a tenth.
+    outside = _stepped(1.5 + 0j, 1.5 * (1 + 1e-2j))
+
+    def launch(energy):
+        infrared = GaussianPulse(wavelength=1.4e-6, fwhm=50e-15, energy=energy)
+        return _external(30e-6) + CrystalLaunch.external(
+            SpatialPulse(infrared, 60e-6), angle=(0.0, 0.0), polarisation="s"
+        )
+
+    _realise(launch(1e-3 * ENERGY), outside=outside)
+    with pytest.raises(TranslationError, match=r"most of it.* at 1[34]\d\d nm"):
+        _realise(launch(1e-1 * ENERGY), outside=outside)
 
 
 def test_an_external_launch_on_a_twin_envelope_grid_has_the_mapped_state():

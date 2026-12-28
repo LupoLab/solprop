@@ -202,10 +202,12 @@ from solprop.translate.crystal_external import (
 from solprop.translate.crystal_face import (
     active_bins,
     column_tiles,
+    complex_outside_index,
     crystal_branch_vectors,
     crystal_face_maps,
     equal_flux_energy,
-    outside_index,
+    oblique_energy,
+    refuse_absorption,
 )
 from solprop.translate.masks import build_masks
 
@@ -218,6 +220,9 @@ __all__ = [
 
 _ROOT_ORDER: Final = {"slow": 0, "fast": 1}
 """The root of each root-order label."""
+
+_LIT_BIN = 1e-6
+"""The share of a beam's strongest bin above which a bin counts as holding light."""
 
 _COLUMN_ERROR: Final = 1e-6
 """The error of the columns' energies allowed a steep beam under any smaller budget.
@@ -415,10 +420,11 @@ def crystal_launch_state(
         more than the budget in force of its in-band norm off the mask or outside
         the box, naming the share and the budget; if `launch_budget` is not finite
         and in ``[0, 1)``; if a member comes from outside and there is no `entrance`,
-        its medium is not homogeneous and lossless
-        (:func:`~solprop.translate.crystal_face.outside_index`), or the beam does not
-        suit the grid, has light on a column at grazing, or would wrap round its windows
-        (:func:`~solprop.translate.crystal_external.outside_amplitudes`,
+        its medium is not homogeneous
+        (:func:`~solprop.translate.crystal_face.complex_outside_index`) or absorbs where
+        the light is (:func:`~solprop.translate.crystal_face.refuse_absorption`), or the
+        beam does not suit the grid, has light on a column at grazing, or would wrap
+        round its windows (:func:`~solprop.translate.crystal_external.outside_amplitudes`,
         :func:`~solprop.translate.crystal_external.refuse_wrap`); if a sampled field
         does not have the shape ``(n_modes, 2, n_omega)`` of the run's grid, is stated
         in a gauge other than :data:`~solprop.crystal.gauge.GAUGE_RULE`, or has an
@@ -512,6 +518,7 @@ def crystal_launch_state(
     state = np.zeros((space.n_columns, 2, grid.n_omega), dtype=np.complex128)
     condition = 1.0
     accounts: list[MemberAccount] = []
+    oblique = np.zeros(grid.n_omega)
     for member in launch.members:
         if member.sampled is not None:
             amplitudes, account, member_condition = _as_sampled(member.sampled, run)
@@ -519,12 +526,18 @@ def crystal_launch_state(
         elif (
             member.external is not None and entrance is not None and outside is not None
         ):
-            amplitudes, account = _from_outside(member, run, entrance, outside)
+            amplitudes, account, slanted = _from_outside(
+                member, run, entrance, np.real(outside)
+            )
+            oblique += slanted
         else:
             amplitudes, account, member_condition = _inside(member, run)
             condition = max(condition, member_condition)
         accounts.append(account)
         state += amplitudes
+    if outside is not None:
+        incident = sum(account.given for account in accounts if account.crossed)
+        refuse_absorption(outside, oblique, incident, grid)
     removed = max(account.removed_share for account in accounts)
     return LaunchState(state, removed, condition, run.budget, tuple(accounts)), tables
 
@@ -730,9 +743,10 @@ def _sampled_share(
 
 def _entrance_index(
     launch: CrystalLaunch, entrance: Face | None, grid: TimeGrid
-) -> Float[np.ndarray, " n_omega"] | None:
+) -> Complex[np.ndarray, " n_omega"] | None:
     """Return the entrance's outside index per bin, or None if no member crosses it."""
-    if all(member.external is None for member in launch.members):
+    beams = [member.beam for member in launch.members if member.external is not None]
+    if not beams:
         return None
     if entrance is None:
         msg = (
@@ -741,7 +755,15 @@ def _entrance_index(
             "the face's model"
         )
         raise TranslationError(msg)
-    return outside_index(entrance.outside, grid)
+    # A bin holds light above 1e-6 of a beam's strongest one.
+    lit = np.zeros(grid.n_omega, dtype=bool)
+    for beam in beams:
+        temporal = cast(
+            "Pulse", beam.temporal if isinstance(beam, SpatialPulse) else beam
+        )
+        power = np.max(np.abs(np.asarray(temporal.build(grid))) ** 2, axis=(0, 1))
+        lit |= power > _LIT_BIN * np.max(power)
+    return complex_outside_index(entrance.outside, grid, lit=lit)
 
 
 def _from_outside(
@@ -749,10 +771,15 @@ def _from_outside(
     run: _Run,
     entrance: Face,
     index: Float[np.ndarray, " n_omega"],
-) -> tuple[Complex[np.ndarray, "n_modes 2 n_omega"], MemberAccount]:
+) -> tuple[
+    Complex[np.ndarray, "n_modes 2 n_omega"],
+    MemberAccount,
+    Float[np.ndarray, " n_omega"],
+]:
     """Realise a member from outside (SEP 62 4.5): its amplitudes and its account.
 
-    `index` is the outside medium's per bin.
+    And the :func:`~solprop.translate.crystal_face.oblique_energy` of its light before
+    the face. `index` is the outside medium's per bin.
     """
     grid, space = run.grid, run.space
     formed = outside_amplitudes(member, grid, space, index)
@@ -774,6 +801,7 @@ def _from_outside(
     requested = _requested(member, grid)
     formed = _scaled(formed, requested, member, run)
     reading = _component_reading(formed, index, grid, space)
+    slanted = oblique_energy(formed, index, grid, space)
     amplitudes, reflected = _crossed(formed, run, entrance, index)
     account = MemberAccount(
         crossed=True,
@@ -784,7 +812,7 @@ def _from_outside(
         directions=_directions(member, run, entrance.outside),
         removed_share=share,
     )
-    return amplitudes, account
+    return amplitudes, account, slanted
 
 
 def _refuse_unreached(lost: UnreachedShare, run: _Run) -> None:
