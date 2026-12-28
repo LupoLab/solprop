@@ -261,9 +261,9 @@ kept apart ([SEP 31](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/
 Hermitian E/H flux pairing $F$ of a modal basis, the Gram $G = S^\dagger MS$ of a scalar
 least-squares fit in a common measure $M$, and a representation's native power metric
 $Q$ -- the identity for ordinary true-power coefficients, a dense Gram for a declared
-general basis, the axial admittance for a spatial plane. They coincide only where a
-model establishes it, and the uncaptured energy is a physical, nonnegative loss only
-in a common positive metric. The models are:
+general basis, the exact axial Poynting flux, its axial field included, for a spatial
+plane. They coincide only where a model establishes it, and the uncaptured energy is a
+physical, nonnegative loss only in a common positive metric. The models are:
 
 | model | what it admits | what it computes |
 |---|---|---|
@@ -303,7 +303,7 @@ these items, every one a relative energy discrepancy:
 | `angular` | $[(1 - \cos\theta_*)U_{\rm cone} + U_{\rm tail}]/U$ of the incident field, and of the worst unit field in the retained target subspace; the cone term is the cone rule's allocation, about $\epsilon_m/8$ of the cone share, not a measured defect | the total |
 | `contrast` | the weak-guidance screen $\Delta = \max|n^2 - n_{\rm ref}^2|/(2n_{\rm ref}^2)$ of a solid guide; not applied to a capillary wall; a recorded pair envelope may replace it | $\epsilon_m/8$ |
 | `target metric` | $G$ (or $F$) against the target's native $Q$, whitened | $\epsilon_m/8$ |
-| `source metric` | the common measure $M_0$ against the source's native metric | $\epsilon_m/8$ |
+| `source metric` | the common measure $M_0$ against the source's native metric, bin by bin; for a spatial plane that is the net exact flux, in which s light at an angle $\theta$ weighs $\cos\theta$ and p light $1/\cos\theta$, so that a beam holding both cancels to leading order and one of p light alone does not | $\epsilon_m/8$ |
 | `closure` | $2\delta + \delta^2$ of the H-closure's field error $\delta$ (vector model) | $\epsilon_m/8$ |
 | `passivity` | the whitened certificate $C^\dagger Q_BC \preceq Q_A$: an apparent gain within the model's own defects is reported here, never rescaled or clipped; a larger one refuses | the total |
 | `envelope` | the recorded provider-pair envelope's allowance -- for a capillary, the discrepancy evaluated for this field -- plus the incident share of any bins outside its range | the total |

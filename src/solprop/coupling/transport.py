@@ -20,8 +20,9 @@ reference, so the absolute spectrum
 (:meth:`~solprop.coupling.plane.FieldPlane.absolute`) stays exact over any distance;
 a spectral element that drops its own constant phase or group delay leaves that term
 of the reference uncalibrated; a mirror turns the plane's axes with its polarisation;
-an interface changes its medium; and the power metric is resolved again with SEP 34's
-:meth:`solprop.spatial.SpatialFlux.resolve` in the output medium and grid.
+an interface changes its medium; and the power metric, the exact axial Poynting flux of
+:func:`solprop.coupling.flux.column_flux`, takes the admittance of the output medium and
+grid (:meth:`solprop.spatial.SpatialFlux.resolve`).
 
 The elements themselves act on the plain internal record
 :class:`~solprop.coupling.elements.SpatialState`, the documented interface for

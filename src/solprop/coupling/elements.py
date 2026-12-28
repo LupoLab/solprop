@@ -347,9 +347,9 @@ class SpectralCalibration:
 class ElementReport:
     """The accounting of one element's application (SEP 31 §4.7).
 
-    Energies are the physical axial flux of the plane's medium (SEP 34) on the
-    whole represented plane. They satisfy ``energy_out = energy_in -
-    specified_loss - removed + approximation_error`` exactly.
+    Energies are the exact axial Poynting flux in the plane's medium, the axial field
+    included (SEP 62 section 4.2), on the whole represented plane. They satisfy
+    ``energy_out = energy_in - specified_loss - removed + approximation_error`` exactly.
 
     Attributes
     ----------

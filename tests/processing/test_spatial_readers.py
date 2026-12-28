@@ -16,9 +16,11 @@ import pytest
 
 from solprop import capabilities
 from solprop._host import ObserverSpend
+from solprop.coupling.flux import per_component_flux
 from solprop.driver import Simulation, SimulationSettings
 from solprop.driver.plane_view import PlaneView
 from solprop.exceptions import OutputError, ProcessingError
+from solprop.fourier import energy_weights
 from solprop.grid import EnvelopeGrid, FieldGrid, FreeGrid, LineGrid, RadialGrid
 from solprop.modes import PlanarGrid, SlabMode
 from solprop.output.capability import COLUMN_READINGS, reading_refusal
@@ -265,11 +267,17 @@ def test_the_advice_names_only_what_works_on_the_route(spatial_run):
     functional = spatial_energy_spectrum(stored, flux)
     assert functional.shape == (simulation.grid.n_omega,)
     assert float(np.sum(functional)) == pytest.approx(recorded, rel=1e-12)
-    # The plane's energy per bin adds the axial field's share to it, in every bin that
-    # holds light, to the rounding of the two sums.
-    per_bin = plane.spectral_energy()
-    assert np.all(per_bin >= functional * (1 - 1e-12))
-    assert float(np.sum(per_bin)) > recorded
+    # The plane's per-component flux is that split in every bin: the same weighted
+    # terms, the optics convention's conjugate and the order of the products apart.
+    metric, grid = plane.metric, plane.grid
+    assert metric.weights is not None and metric.admittance is not None
+    weighted = metric.weights[:, None] * metric.admittance
+    bins = energy_weights(grid.n_omega, grid.dt, kind=grid.kind)
+    components = per_component_flux(plane.samples, weighted)
+    per_bin = metric.scale * bins * np.sum(components, axis=0)
+    np.testing.assert_allclose(
+        per_bin, functional, rtol=1e-12, atol=1e-12 * np.max(functional)
+    )
     assert on_axis_spectrum(stored, flux).shape == (simulation.grid.n_omega,)
 
 

@@ -21,6 +21,7 @@ import numpy as np
 import pytest
 from scipy.special import j0, j1, jn_zeros
 
+from builders import axial_field_excess
 from solprop import fourier
 from solprop.constants import EPS0, C
 from solprop.coupling import (
@@ -672,15 +673,9 @@ def test_a_capillary_radius_change_by_direct_overlap_and_by_synthesis():
     direct = couple(plane, second, model=SCALAR)
     assert direct.report.launched_energy < direct.report.incident_energy
     radial = Outcouple(RadialGrid(500e-6, 512)).apply(plane)
-    grid, profiles = plane.grid, plane.profiles
-    # Matched exit: the plane's exact flux against the modal power. A mode's power goes
-    # as cos(theta) |E|^2, sin(theta) = u c / (omega a), and its flux as the azimuthal
-    # mean of s and p, (cos(theta) + 1 / cos(theta)) / 2: higher by theta^2 / 2. What
-    # is left is the wall's shift of n_eff and the synthesis window.
-    power = np.sum(np.abs(plane.samples) ** 2, axis=1)
-    share = power / np.maximum(np.sum(power, axis=0), 1e-300)
-    sine = profiles.u[:, None] * C / (np.maximum(grid.omega, 1.0) * profiles.radius)
-    excess = 0.5 * np.sum(share * sine**2, axis=0)
+    # Matched exit: the plane's exact flux against the modal power. What is left is the
+    # wall's shift of n_eff and the synthesis window.
+    excess = axial_field_excess(plane)
     np.testing.assert_allclose(
         np.sum(radial.synthesised), np.sum(radial.modal * (1 + excess)), rtol=1e-6
     )

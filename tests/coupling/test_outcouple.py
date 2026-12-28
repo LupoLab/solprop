@@ -9,7 +9,7 @@ import math
 import numpy as np
 import pytest
 
-from solprop.constants import C
+from builders import axial_field_excess
 from solprop.coupling import (
     FieldPlane,
     Outcouple,
@@ -53,14 +53,9 @@ def test_both_polarisation_columns_of_a_mode_are_synthesised_as_x_and_y():
     x_energy = np.sum(weights * np.abs(synthesised[:, 0]) ** 2)
     y_energy = np.sum(weights * np.abs(synthesised[:, 1]) ** 2)
     assert y_energy / x_energy == pytest.approx(0.25 / 1.04, rel=1e-3)
-    # Matched exit: the plane's exact flux against the modal power. A mode's power goes
-    # as cos(theta) |E|^2, sin(theta) = u c / (omega a), and its flux as the azimuthal
-    # mean of s and p, (cos(theta) + 1 / cos(theta)) / 2: higher by theta^2 / 2. What
-    # is left is the wall's shift of n_eff and the synthesis window.
-    power = np.sum(np.abs(plane.samples) ** 2, axis=1)
-    share = power / np.maximum(np.sum(power, axis=0), 1e-300)
-    sine = profiles.u[:, None] * C / (np.maximum(grid.omega, 1.0) * profiles.radius)
-    excess = 0.5 * np.sum(share * sine**2, axis=0)
+    # Matched exit: the plane's exact flux against the modal power. What is left is the
+    # wall's shift of n_eff and the synthesis window.
+    excess = axial_field_excess(plane)
     np.testing.assert_allclose(
         np.sum(result.synthesised), np.sum(result.modal * (1 + excess)), rtol=1e-6
     )
