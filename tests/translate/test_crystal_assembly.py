@@ -34,6 +34,7 @@ from backends.crystal_cases import kerr_bins
 from bounds import EPS
 from builders import biaxial_medium, uniaxial_medium
 from envelope_grids import twin_envelope_grid
+from solprop._ownership import hold
 from solprop.boundaries import (
     SplitCrossing,
     absorber,
@@ -566,6 +567,77 @@ def test_assemble_crystal_refuses_a_launch_off_the_mask_or_box(kind):
         off_box[int(np.flatnonzero(~box)[0]), 0, _GRID.active_mask] = 1e-300
         with pytest.raises(TranslationError, match="outside their product box"):
             _assemble(kind, space=space, launch=off_box)
+
+
+@pytest.mark.parametrize("kind", ["line", "cartesian"])
+def test_a_handed_over_state_may_fill_columns_outside_the_box(kind):
+    # SEP 62 section 4.8: a state handed over from another run's plane is held to the
+    # mask alone. Without the flag one sample outside the product box is refused, at
+    # assembly and by the problem's own check; with it, it is launched as given. The
+    # plane wave's one column lies in its box, so it has no such case.
+    space = _space(kind)
+    box = crystal.product_box(space, _THRESHOLDS.product_margin)
+    launch = _launch(space)
+    column = int(np.flatnonzero(~box)[0])
+    bin_ = int(np.flatnonzero(_GRID.active_mask)[0])
+    launch[column, 0, bin_] = 1e-3
+    with pytest.raises(TranslationError, match="outside their product box"):
+        _assemble(kind, space=space, launch=launch)
+    problem, request = _assemble(kind, space=space, launch=launch, handed_over=True)
+    tables = crystal_tables_of(problem.route)
+    assert tables is not None
+    assert tables.handed_over is True
+    # The box itself is recorded as before, and the state is not cut.
+    assert np.array_equal(tables.product_box, box)
+    assert problem.initial.field0.tobytes() == launch.tobytes()
+    validate_run(problem, request)
+    held_to_box = dataclasses.replace(
+        problem,
+        route=dataclasses.replace(
+            problem.route, tables=dataclasses.replace(tables, handed_over=False)
+        ),
+    )
+    with pytest.raises(TranslationError, match="outside their product box"):
+        held_to_box.validate()
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+def test_the_handed_over_flag_changes_no_array(kind):
+    # The flag changes what is checked, not what runs: for a launch inside the box the
+    # two problems agree to the bit, the flag apart.
+    plain, plain_request = _assemble(kind)
+    handed, handed_request = _assemble(kind, handed_over=True)
+    ours, theirs = _walk_arrays(handed, None), _walk_arrays(plain, None)
+    assert [name for name, _ in ours] == [name for name, _ in theirs]
+    for (name, mine), (_, other) in zip(ours, theirs, strict=True):
+        assert mine.tobytes() == other.tobytes(), name
+    assert handed_request.stepper.dz_max == plain_request.stepper.dz_max
+    assert handed_request.stepper.dz_init == plain_request.stepper.dz_init
+    assert plain.route.tables.handed_over is False
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+def test_the_mask_holds_for_a_handed_over_state(kind):
+    # SEP 62 section 4.8: only the box is lifted. A sample off the mask, here on an
+    # inactive bin and on the plane wave's or a box column, or outside the box, is
+    # refused at assembly and by the problem's own check, and the message no longer
+    # names the box.
+    space = _space(kind)
+    box = crystal.product_box(space, _THRESHOLDS.product_margin)
+    inactive = int(np.flatnonzero(~_GRID.active_mask)[0])
+    columns = [0] if kind == "plane_wave" else [0, int(np.flatnonzero(~box)[0])]
+    match = r"off the crystal tables' mask; 1 sample\(s\) are not"
+    problem, _ = _assemble(kind, space=space, handed_over=True)
+    for column in columns:
+        launch = _launch(space)
+        launch[column, 1, inactive] = 1e-300
+        with pytest.raises(TranslationError, match=match):
+            _assemble(kind, space=space, launch=launch, handed_over=True)
+        spoiled = dataclasses.replace(
+            problem, initial=dataclasses.replace(problem.initial, field0=hold(launch))
+        )
+        with pytest.raises(TranslationError, match=match):
+            spoiled.validate()
 
 
 def _off_mask_case():
