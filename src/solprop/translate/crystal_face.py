@@ -257,6 +257,7 @@ def crystal_face_maps(
     *,
     index: Float[np.ndarray, " n_omega"],
     columns: slice,
+    inside: Float[np.ndarray, "n_columns n_active 4 2"] | None = None,
 ) -> FaceMaps:
     """Return the maps between a face's outside medium and a crystal run's branches.
 
@@ -281,6 +282,9 @@ def crystal_face_maps(
     columns : slice
         The columns, one of :func:`column_tiles`: the maps take about 100 B per column
         and bin, and several times that while they are formed.
+    inside : numpy.ndarray or None, optional
+        The tile's :func:`crystal_branch_vectors`, from a caller that has them. None
+        (the default) forms them.
 
     Returns
     -------
@@ -314,7 +318,8 @@ def crystal_face_maps(
     omega = np.asarray(grid.omega, dtype=np.float64)[active]
     q_x, q_y = (q[columns, None] for q in crystal_columns(space))
     vectors, _, propagating = outside_vectors(index[active], omega, q_x, q_y)
-    inside = crystal_branch_vectors(tables, grid, space, columns=columns)
+    if inside is None:
+        inside = crystal_branch_vectors(tables, grid, space, columns=columns)
     live = propagating & tables.admitted[columns][:, active]
     maps = face_maps(vectors, inside, live, face.model)
 
