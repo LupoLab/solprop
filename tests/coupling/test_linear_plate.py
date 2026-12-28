@@ -594,6 +594,7 @@ def test_the_count_in_time_follows_each_mode_with_its_own_light(reference):
     assert report.diagnostics["delay_wrap_share"] == pytest.approx(truth, abs=1e-3)
 
 
+@pytest.mark.medium
 @pytest.mark.parametrize("psi", [UNEQUAL, math.pi / 2 - UNEQUAL])
 def test_the_count_in_space_follows_each_mode_with_its_own_light(psi):
     # Crossed beams in calcite, whose two modes refract by different angles: about one
@@ -656,7 +657,7 @@ def _on_an_optic_axis() -> tuple[FieldPlane, LinearPlate]:
     # The rows are the plate's axes in the principal frame.
     frame = np.stack([first, np.cross(axis, first), axis])
     orientation = dataclasses.replace(in_face(0.0), rotation=frame)
-    plane = pulsed(FreeGrid(400e-6, 64, 400e-6, 64), jones=(1.0, 1.0))
+    plane = pulsed(FreeGrid(400e-6, 32, 400e-6, 32), jones=(1.0, 1.0))
     return plane, crystal(BIAXIAL, 1e-3, orientation)
 
 

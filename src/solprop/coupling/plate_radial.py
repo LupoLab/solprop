@@ -45,6 +45,8 @@ from solprop.exceptions import CouplingError, RadialPlateWarning
 from solprop.grid import RadialGrid
 
 __all__ = [
+    "GRAZING",
+    "SAMPLE_BYTES",
     "PlateLosses",
     "RadialPlate",
     "converge",

@@ -332,7 +332,11 @@ def off_axis(plane: FieldPlane, elements) -> list[str]:
 
 
 @pytest.mark.parametrize(
-    "space", [FreeGrid(800e-6, 96, 800e-6, 96), LineGrid(800e-6, 96)]
+    "space",
+    [
+        pytest.param(FreeGrid(800e-6, 96, 800e-6, 96), marks=pytest.mark.medium),
+        LineGrid(800e-6, 96),
+    ],
 )
 def test_the_storages_agree_through_a_sequence(space):
     # The fold images the shift to -x, where the aperture is. Its edge is Gaussian,
@@ -356,6 +360,26 @@ def test_the_storages_agree_through_a_sequence(space):
     assert relative(held.samples, window.samples) < 1e-12
     assert held.reference == window.reference
     assert held.geometry.oriented_as(window.geometry)
+
+
+@pytest.mark.parametrize("alpha", [0.0, 0.5])
+def test_a_plate_in_a_gap_leaves_the_plane_where_the_gap_ends(alpha):
+    # The legs hold the outside medium alone: they and d cos(alpha) make the gap.
+    gap, advance = 20e-3, 1e-3 * math.cos(alpha)
+    plate = tilted("origin", tilt=("y", alpha) if alpha else None)
+    first = FreeSpace(5e-3, AIR)
+    rest = FreeSpace(gap - advance - 5e-3, AIR)
+    start = pulsed(LINE, waist=100e-6)
+    out, _ = transport(start, [first, plate, rest])
+    # Rounding of a sum of lengths.
+    assert out.geometry.z == pytest.approx(gap, abs=1e-15)
+    assert out.geometry.origin == pytest.approx((0.0, 0.0, gap), abs=1e-15)
+    # And the light: the beam arrives after the gap less the plate's advance in air,
+    # and the plate's delay, which its report gives.
+    between, report = transport(start, [plate])
+    delay = report.elements[0].diagnostics["delay_removed"]
+    assert between.geometry.z == pytest.approx(advance, abs=1e-15)
+    assert out.reference.delay == pytest.approx(delay + (gap - advance) / C, rel=1e-12)
 
 
 @pytest.mark.parametrize("space", [SPACE, LINE])
@@ -382,18 +406,23 @@ def test_the_offset_warning_names_the_plate(displacement, space):
 
 
 def test_the_offset_remedies_clear_the_warning():
-    start = pulsed(SPACE, waist=100e-6)
+    start = pulsed(LINE, waist=100e-6)
+
+    def lens(**options) -> ThinLens:
+        """A lens on the line."""
+        return ThinLens(0.1, 0.5, axis="x", **options)
+
     for displacement in ("origin", "window"):
         plate = tilted(displacement)
-        (message,) = off_axis(start, [plate, LENS])
+        (message,) = off_axis(start, [plate, lens()])
         for remedy, sequence in {
-            "add Recentre() before the lens": [plate, Recentre(), LENS],
-            'LinearPlate(..., displacement="recentre")': [tilted("recentre"), LENS],
+            "add Recentre() before the lens": [plate, Recentre(), lens()],
+            'LinearPlate(..., displacement="recentre")': [tilted("recentre"), lens()],
             "centre=(0.0001858, 0) m": [
                 plate,
-                ThinLens(0.1, 0.5, centre=(0.0001858, 0)),
+                lens(centre=(0.0001858, 0)),
             ],
-            "warn_offset=False": [plate, ThinLens(0.1, 0.5, warn_offset=False)],
+            "warn_offset=False": [plate, lens(warn_offset=False)],
         }.items():
             assert remedy in message
             assert off_axis(start, sequence) == []
@@ -440,7 +469,7 @@ def test_recentring_leaves_the_lateral_colour():
 def test_recentre_centres_the_energy_and_the_plate_its_reference(reference):
     # Calcite cut at 45 degrees: the ordinary (slow) half goes straight on, and the
     # extraordinary half walks off by 106 um towards -x.
-    start = pulsed(SPACE, waist=100e-6, jones=DIAGONAL, trange=1.5e-12)
+    start = pulsed(LINE, waist=100e-6, jones=DIAGONAL, trange=1.5e-12)
     options = {"reference": reference, "displacement": "recentre"}
     plate = crystal(CALCITE, 1e-3, CUT, **options)
     out, report = transport(start, [plate])
@@ -457,7 +486,7 @@ def test_recentre_centres_the_energy_and_the_plate_its_reference(reference):
     np.testing.assert_allclose(halves, [-apart / 2, apart / 2], rtol=1e-4)
     # The other mode's light is what a lens then meets off the axis, so the warning does
     # not offer what has been done.
-    (message,) = off_axis(start, [plate, LENS])
+    (message,) = off_axis(start, [plate, ThinLens(0.1, 0.5, axis="x")])
     assert "where the elements before it have sent it" in message
     assert 'displacement="recentre"' not in message
 
@@ -470,8 +499,8 @@ def _pair(share: float, apart: float) -> FieldPlane:
 
     They lie at minus and plus `apart`, m.
     """
-    options = {"fwhm": 60e-15, "span": (770e-9, 830e-9), "trange": 1.2e-12}
-    beam = pulsed(LineGrid(1.6e-3, 2048), waist=50e-6, **options)
+    options = {"fwhm": 60e-15, "span": (770e-9, 830e-9), "trange": 600e-15}
+    beam = pulsed(LineGrid(1e-3, 512), waist=50e-6, **options)
     k_x = np.asarray(free_grid(beam).k_x)[:, None, None]
     first = turned(beam, -0.05).samples * np.exp(-1j * k_x * apart)
     second = turned(beam, 0.05).samples * np.exp(1j * k_x * apart)
@@ -520,7 +549,7 @@ def test_the_warning_is_true_of_crossed_beams(apart, alpha):
 
 
 def test_equal_crossed_beams_draw_no_warning():
-    start = crossed(pulsed(LineGrid(1.6e-3, 1024), waist=50e-6), 0.05)
+    start = crossed(pulsed(LineGrid(1e-3, 512), waist=50e-6), 0.05)
     lens = ThinLens(0.1, model_error=0.5, axis="x")
     assert off_axis(start, [tilted("origin", tilt=None), lens]) == []
 
