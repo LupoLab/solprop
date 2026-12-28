@@ -1,0 +1,1073 @@
+# SPDX-FileCopyrightText: 2026 John C. Travers and contributors
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+r"""A linear plate as an element between planes (SEP 62 section 4.7).
+
+:class:`LinearPlate` takes a Cartesian or line plane through a waveplate, a compensator,
+a window or a tilted slab. Every plane wave of the plane is solved exactly by
+:class:`~solprop.crystal.plate.PlateSolver`; this module decides which waves those are,
+what is moved out of the field into the plane's reference and position, and what must be
+refused or warned of.
+
+**From face to face.** The input plane passes through the point where the beam's axis
+meets the entrance face, the output plane through the exit-face point opposite,
+:math:`d\cos\alpha` downstream and :math:`d\sin\alpha` aside. In the input's window
+coordinates the field that leaves is, in the optics convention,
+
+.. math::
+
+    \mathbf E'(\omega,\boldsymbol\kappa)=
+    e^{-i(\phi_0+\omega\tau_0)}\,
+    e^{-i\boldsymbol\kappa\cdot(\hat{\mathbf n}_\perp d-\boldsymbol\Delta)}\,
+    J(\omega,\boldsymbol\kappa)\,\mathbf E(\omega,\boldsymbol\kappa),
+
+with :math:`J` the plate's matrix, :math:`\phi_0` and :math:`\tau_0` the phase and
+delay that go to the plane's reference, and :math:`\boldsymbol\Delta` the shift that is
+held or removed. The stored spectrum is the conjugate, on the axis
+:math:`\mathbf k=-\boldsymbol\kappa`.
+
+**The energy.** What enters is shared out per plane wave, by its axial flux: what the
+faces reflect, what the bulk absorbs and what is totally reflected are losses of the
+plate; light that it cannot carry is removed and, above 1e-4 of the energy, refused.
+"""
+
+import math
+import warnings
+from collections.abc import Sequence
+from dataclasses import KW_ONLY, dataclass, field
+from typing import Final, Literal, NamedTuple
+
+import numpy as np
+from jaxtyping import Complex, Float
+
+from solprop import fourier
+from solprop._process import parallel_rows
+from solprop._validation import PACKAGE_FILES, choice, finite_real, positive
+from solprop.constants import C
+from solprop.coupling.elements import (
+    ElementReport,
+    ElementResult,
+    SpatialState,
+    _edge_share,
+    _Extras,
+    _flux,
+    _measure,
+    _report,
+    _same_medium,
+)
+from solprop.coupling.flux import column_flux
+from solprop.coupling.plate_wrap import ModeMoves, late_share, shifted_shares
+from solprop.coupling.position import crossing_shares, translation_factor
+from solprop.crystal.face import FaceModel, inhomogeneity
+from solprop.crystal.medium import CrystalMedium, CrystalOrientation
+from solprop.crystal.plate import (
+    PlateCentre,
+    PlateReference,
+    PlateSolver,
+    PlateTransfer,
+    reference_branch,
+    tilt_rotation,
+)
+from solprop.exceptions import (
+    CouplingError,
+    CrystalError,
+    WindowDelayWarning,
+    WindowShiftWarning,
+)
+from solprop.grid import FreeGrid, LineGrid, RadialGrid
+from solprop.spatial import SpatialMedium
+
+__all__ = ["LinearPlate"]
+
+type Tilt = tuple[Literal["x", "y"] | tuple[float, float], float]
+"""A tilt: its axis, named or as ``(x, y)``, and its angle in rad."""
+
+_BLOCK = 16384
+"""Plane waves solved in one call, whatever the thread count."""
+_SAMPLE_BYTES = 1024
+"""What the solve of one plane wave reads and writes, for the choice of threads."""
+_UNMODELLED: Final = 1e-4
+"""Energy share above which light that the plate cannot carry is refused."""
+_LARGEST_LOSS: Final = 1e-4
+"""Largest energy-averaged ``|Im n| / (Re n cos^2)`` that the real-index faces admit."""
+_GRAZING: Final = 0.1
+"""Cosine to the face's normal below which a wave grazes it."""
+_RANGE_FLOOR: Final = 1e-12
+"""Largest share of the strongest sample dropped outside a crystal's index range."""
+_LATE: Final = 1e-6
+"""Energy share moved out of the time window above which the plate warns."""
+_SHIFTED: Final = 1e-4
+"""The same across the beam. A hard edge alone reads up to 2e-4 with 128 nodes."""
+_MODES: Final = ("slow", "fast")
+
+
+@dataclass(frozen=True, eq=False)
+class LinearPlate:
+    r"""A plate of a crystal or an isotropic medium, tilted or not, between equal media.
+
+    An element of :func:`~solprop.coupling.transport`, exact for every plane wave of a
+    Cartesian or line plane: refraction, birefringence, walk-off, dispersion and
+    diffraction inside the plate, and its faces' losses. It goes from face to face, with
+    no air of its own: the output plane lies ``thickness * cos(angle)`` downstream. A
+    radial plane is refused.
+
+    A scalar plane stays scalar only through an isotropic plate with reflectionless
+    faces; any other gives it two components.
+
+    Attributes
+    ----------
+    medium : solprop.crystal.CrystalMedium or solprop.spatial.SpatialMedium
+        The plate's material. A crystal's nonlinear terms are not used. An isotropic
+        medium is homogeneous and may absorb.
+    thickness : float
+        ``d`` in m, along the plate's normal, positive.
+    outside : solprop.spatial.SpatialMedium
+        The homogeneous medium on both sides, which must be the plane's.
+    face : {"reflectionless", "fresnel"}
+        The model of the two faces: ideal coatings, or bare faces.
+    orientation : solprop.crystal.CrystalOrientation or None
+        A crystal's orientation in the plate's frame, whose z is the normal and whose x
+        and y are the plane's own when untilted; None for an isotropic medium.
+    tilt : tuple or None
+        ``(axis, angle)``: the axis ``"x"``, ``"y"`` or an ``(x, y)`` direction in the
+        plane's own axes, and the right-handed angle in rad, below ``pi / 2`` in size. A
+        positive angle about ``"y"`` moves the beam towards +x. Held as a unit axis with
+        the sign on the angle, None for no tilt. Default None. On a line the axis is y.
+    reference : {"slow", "fast", "x", "y"} or float
+        Whose group delay and phase, at the carrier on the axis, go to the plane's
+        reference: a mode's, by speed or as the one that carries at least 90 % of light
+        polarised along the plane's own x or y; or a stated group delay in s, with no
+        phase. Default ``"slow"``.
+    displacement : {"origin", "window", "recentre"}
+        What becomes of the reference mode's sideways shift: held in the plane's
+        geometry with the beam centred in the window (``"origin"``, the default), left
+        in the field (``"window"``), or removed as if the optics behind were realigned
+        (``"recentre"``). A stated delay names no mode, and the slow mode's shift is
+        then taken.
+    content_floor : float
+        Plane waves at or below this share of the strongest one's energy are dropped,
+        in [0, 1). Default 0: every wave with light is solved.
+    warning_level : float
+        On a radial plane, the field error above which the plate warns. Default 1e-3. A
+        Cartesian or line plane has no such error.
+    edge_tolerance : float
+        Largest share of the light that may leave the space window, or lie in its outer
+        band behind the plate. Default 1e-4.
+
+    Raises
+    ------
+    CrystalError
+        If a field is not as above.
+
+    Notes
+    -----
+    The report's ``diagnostics`` hold, in SI units, energies in J (J/m on a line) and
+    NaN where a mode has no such value (on a biaxial crystal's optic axis):
+
+    - for each mode, ``slow`` and ``fast``, at the carrier on the beam's axis:
+      ``group_delay_slow``; ``transmission_slow``, the energy fraction that passes both
+      faces and the bulk of light in the mode's own polarisation;
+      ``displacement_slow_x`` and ``_y``; ``round_trip_delay_slow``, by which a pulse
+      reflected at both faces follows the main one;
+    - ``reference_branch`` (0 slow, 1 fast, NaN for a stated delay),
+      ``reference_share`` of the light polarised along x or y where that names the
+      mode, ``delay_removed``, ``phase_removed``, and ``branch_kink_delay`` (as a group
+      index) and ``branch_kink_shift`` (rad), which are large at an optic axis;
+    - ``axial_advance``; ``translation_x`` and ``_y``, the exit-face point's; and of the
+      reference mode's shift ``held_shift_x``, ``side_shift_x`` (how far the beam moved
+      in space, zero when recentred) and ``recentred_x``, each with its ``_y``. On an
+      optic axis the side shift is the modes' mean;
+    - ``face_loss``, ``absorbed`` and ``totally_reflected``, which add up to the
+      specified loss; ``out_of_range_energy`` outside a crystal's index models,
+      ``floor_energy`` below the content floor, and ``evanescent_energy``, the
+      ``n |E|^2`` of waves that decay outside and carry no flux;
+    - ``back_facing_share`` that would meet the other face, ``grazing_share`` within
+      5.7 degrees of a face outside or inside, and ``masked_share`` with only one
+      propagating wave inside: the three (without grazing under ``"fresnel"``) may add
+      up to 1e-4;
+    - ``wrap_share_space``, the input that the modes' shifts at the beam's centre carry
+      past the window's edge; ``delay_wrap_share`` and ``shift_wrap_share_x`` and
+      ``_y``, the energy that leaves the window when every wave moves by its own delay
+      and shift; ``edge_share`` of the output; and ``solved_samples``.
+
+    Examples
+    --------
+    A beam through 1 mm of glass at 30 degrees moves by ``d sin(a - b) / cos(b)``:
+
+    >>> import numpy as np
+    >>> from solprop.coupling import FieldPlane, LinearPlate, PlaneGeometry, transport
+    >>> from solprop.grid import EnvelopeGrid, LineGrid
+    >>> from solprop.pulses import GaussianPulse, SpatialPulse
+    >>> from solprop.spatial import SpatialMedium
+    >>> air = SpatialMedium(material=1.0 + 0j)
+    >>> pulse = GaussianPulse(wavelength=1e-6, fwhm=100e-15, energy=1e-6)
+    >>> plane = FieldPlane.from_pulse(SpatialPulse(pulse, 100e-6),
+    ...     EnvelopeGrid.from_limits(0.1, 1e-6, (900e-9, 1100e-9), 600e-15),
+    ...     PlaneGeometry(0.0), space=LineGrid(500e-6, 32), medium=air)
+    >>> plate = LinearPlate(SpatialMedium(material=1.5 + 0j), 1e-3, outside=air,
+    ...     face="reflectionless", tilt=("y", np.pi / 6))
+    >>> after, report = transport(plane, [plate])
+    >>> f"{after.geometry.held[0] * 1e3:.4f} mm, {after.geometry.z * 1e3:.4f} mm"
+    '0.1938 mm, 0.8660 mm'
+    >>> known = report.elements[0].diagnostics
+    >>> f"{known['delay_removed'] * 1e12:.3f} ps"
+    '4.717 ps'
+    """
+
+    medium: CrystalMedium | SpatialMedium
+    thickness: float
+    _: KW_ONLY
+    outside: SpatialMedium
+    face: FaceModel
+    orientation: CrystalOrientation | None = None
+    tilt: Tilt | None = None
+    reference: PlateReference = "slow"
+    displacement: Literal["origin", "window", "recentre"] = "origin"
+    content_floor: float = 0.0
+    warning_level: float = 1e-3
+    edge_tolerance: float = 1e-4
+    _solver: PlateSolver = field(init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        """Refuse a plate that is none, and hold each tilt in one form."""
+        tilt = _one_tilt(self.tilt)
+        solver = PlateSolver(
+            medium=self.medium,
+            thickness=self.thickness,
+            outside=self.outside,
+            face=self.face,
+            orientation=self.orientation,
+            rotation=np.eye(3) if tilt is None else tilt_rotation(*tilt),
+        )
+        reference = self.reference
+        if isinstance(reference, str):
+            choice(reference, "reference", ("slow", "fast", "x", "y"), CrystalError)
+        else:
+            reference = finite_real(reference, "reference", CrystalError)
+        stores = ("origin", "window", "recentre")
+        choice(self.displacement, "displacement", stores, CrystalError)
+        floor = finite_real(self.content_floor, "content_floor", CrystalError)
+        if not 0.0 <= floor < 1.0:
+            msg = f"content_floor must be a share in [0, 1), got {floor!r}"
+            raise CrystalError(msg)
+        for name, value in (
+            ("tilt", tilt),
+            ("thickness", solver.thickness),
+            ("reference", reference),
+            ("content_floor", floor),
+            ("warning_level", self._level("warning_level")),
+            ("edge_tolerance", self._level("edge_tolerance")),
+            ("_solver", solver),
+        ):
+            object.__setattr__(self, name, value)
+
+    def _level(self, name: str) -> float:
+        """Return a level, refused unless positive."""
+        return positive(getattr(self, name), name, CrystalError, reject_bool=True)
+
+    def apply(self, state: SpatialState) -> ElementResult:
+        """Take a plane through the plate.
+
+        Parameters
+        ----------
+        state : SpatialState
+            The input plane, in the medium `outside`.
+
+        Returns
+        -------
+        ElementResult
+            The output plane and the report (class docstring).
+
+        Raises
+        ------
+        CouplingError
+            If the plane is radial, lies in another medium, or is a line and the tilt
+            is not about y; if the outside medium or the plate absorbs too strongly for
+            faces that take the real index; if a mode's shift would carry light round
+            the window; if more than 1e-4 of the energy is light that the plate cannot
+            carry; or if the output fills the window's outer band.
+        CrystalError
+            If the plate does not carry the central wave at the carrier; if `reference`
+            names no mode there; or if a crystal has no index where there is light.
+
+        Warns
+        -----
+        WindowDelayWarning
+            If the plate moves more than 1e-6 of the energy out of the time window.
+        WindowShiftWarning
+            If it moves more than 1e-4 of the energy out of the space window.
+        """
+        space = self._check_plane(state)
+        solver, omega0 = self._solver, float(state.grid.omega0)
+        frame = self._frame(solver.centre(omega0), omega0, isinstance(space, LineGrid))
+        light = _Light.of(state, space)
+        self._check_losses(light)
+        solvable = self._solvable(light)
+        wrapped = self._check_wrap(light, frame, omega0)
+
+        waves = _Waves(solver, light, solvable, frame)
+        spectrum, counts = waves.solve()
+        shares = counts.shares(light.total)
+        self._check_carried(shares)
+        late, aside = 0.0, (0.0, 0.0)
+        if solvable.samples.size:
+            late = late_share(waves.moves, frame.delay, light.window[0])
+            aside = shifted_shares(waves.moves, frame.removed, space)
+        self._warn(late, aside, counts, light)
+
+        held = (0.0, 0.0) if self.displacement == "recentre" else frame.removed
+        after = state.with_spectrum(
+            spectrum, held=(state.held[0] + held[0], state.held[1] + held[1])
+        )
+        edge = _edge_share(after)
+        self._check_edge(edge)
+        known = {
+            **self._mode_report(frame, omega0),
+            **self._geometry_report(frame, held),
+            "face_loss": counts.face_loss if self.face == "fresnel" else 0.0,
+            "absorbed": counts.absorbed,
+            "totally_reflected": counts.totally_reflected,
+            "out_of_range_energy": float(np.sum(light.energy[:, ~solvable.bins])),
+            "floor_energy": solvable.floor_energy,
+            "evanescent_energy": light.decaying + counts.evanescent,
+            **shares,
+            "wrap_share_space": wrapped,
+            "delay_wrap_share": late,
+            "shift_wrap_share_x": aside[0],
+            "shift_wrap_share_y": aside[1],
+            "edge_share": edge,
+            "solved_samples": solvable.samples.size,
+        }
+        return ElementResult(after, self._account(state, after, counts, known))
+
+    # ------------------------------------------------------------ before the solve
+
+    def _check_plane(self, state: SpatialState) -> FreeGrid:
+        """Refuse a plane that the plate cannot take, and return its grid."""
+        varies = inhomogeneity(state.medium)
+        if varies or not _same_medium(state.medium, self.outside, state.grid):
+            msg = (
+                "the plate's outside medium is not the plane's"
+                + (f", which is not homogeneous: {varies}" if varies else "")
+                + ". Bring the plane into it first, through a PlanarInterface, or name "
+                "the plane's own medium"
+            )
+            raise CouplingError(msg)
+        space = state.space
+        if isinstance(space, RadialGrid):
+            msg = (
+                "a tilted plate moves the beam off the axis of a radial plane, which "
+                "cannot hold it: use a Cartesian plane (FreeGrid)"
+                if self.tilt is not None
+                else "a LinearPlate does not take a radial plane: use a Cartesian "
+                "plane (FreeGrid)"
+            )
+            raise CouplingError(msg)
+        if isinstance(space, LineGrid) and self.tilt and self.tilt[0] != (0.0, 1.0):
+            msg = (
+                "a line plane is uniform in y and takes a plate tilted about y only: a "
+                f"tilt about {self.tilt[0]} moves the beam in y. Use a Cartesian plane "
+                "(FreeGrid)"
+            )
+            raise CouplingError(msg)
+        return space
+
+    def _frame(self, centre: PlateCentre, omega0: float, line: bool) -> "_Frame":
+        """Return what goes from the field to the plane's reference and position.
+
+        - ``line``: whether the plane is uniform in y, so that no shift in y applies.
+        """
+        reference = self.reference
+        stated = not isinstance(reference, str)
+        branch, share, degenerate = 0, math.nan, False
+        try:
+            named = reference if isinstance(reference, str) else "slow"
+            branch, share = reference_branch(centre, named)
+        except CrystalError:
+            if not (stated and self.displacement == "window"):
+                raise
+            degenerate = True
+        if not isinstance(reference, str):
+            delay, phase = reference, 0.0
+        else:
+            delay = float(centre.delay[branch])
+            phase = float(centre.phase[branch]) - omega0 * delay
+        shift = np.mean(centre.shift, axis=0) if degenerate else centre.shift[branch]
+        moved = float(shift[0]), 0.0 if line else float(shift[1])
+        return _Frame(
+            centre=centre,
+            branch=math.nan if stated else float(branch),
+            share=share,
+            degenerate=degenerate,
+            delay=delay,
+            phase=phase,
+            moved=moved,
+            removed=(0.0, 0.0) if self.displacement == "window" else moved,
+        )
+
+    def _check_losses(self, light: "_Light") -> None:
+        """Refuse absorption that the faces, which take real indices, do not model.
+
+        They are right to ``|Im n| / (Re n cos^2)``, with the cosine to the face's
+        normal in that medium (SEP 62 section 4.4), averaged here over the energy. A
+        wave that does not enter the medium does not count.
+        """
+        lit = np.flatnonzero(np.any(light.energy > 0.0, axis=0))
+        media = {"outside": self.outside, "plate's": self.medium}
+        for name, medium in media.items():
+            if isinstance(medium, CrystalMedium) or not lit.size:
+                continue
+            index = medium.index(light.omega[lit])
+            loss = np.abs(np.imag(index)) / np.real(index)
+            if not np.any(loss):
+                continue
+            wave = light.wave[lit]
+            cosine = _cosine_outside(
+                self._solver.rotation, light.k_x[:, None], light.k_y[:, None], wave
+            )
+            ratio = wave / (np.real(index) * light.omega[lit] / C)
+            square = 1.0 - (1.0 - cosine**2) * ratio**2
+            enters = (cosine > 0.0) & (square > 0.0)
+            oblique = np.divide(
+                light.energy[:, lit], square, out=np.zeros_like(square), where=enters
+            )
+            shares = loss * np.sum(oblique, axis=0) / light.total
+            average = float(np.sum(shares))
+            if average <= _LARGEST_LOSS:
+                continue
+            worst = int(np.argmax(shares))
+            msg = (
+                f"the {name} medium absorbs the light at the plate's faces, which take "
+                "its real index: |Im n| / (Re n cos^2(theta)), averaged over the "
+                f"energy, is {average:.3e}, above {_LARGEST_LOSS:g}, most of it from "
+                f"the light at {_nanometres(light.omega[lit[worst]])} nm, where "
+                f"|Im n| / Re n is {loss[worst]:.3e}. Keep the light clear of that "
+                "wavelength, or state a medium with a real index if its absorption is "
+                "to be neglected"
+            )
+            raise CouplingError(msg)
+
+    def _solvable(self, light: "_Light") -> "_Solvable":
+        """Choose the plane waves to solve; refuse light where a crystal has no index.
+
+        A crystal's index models hold over their own ranges, and a band often reaches
+        beyond them with nothing but a pulse's rounding there.
+        """
+        energy, floor = light.energy, self.content_floor
+        peak = float(np.max(energy, initial=0.0))
+        inside = np.ones(light.omega.size, dtype=bool)
+        if isinstance(self.medium, CrystalMedium):
+            wavelength = 2 * np.pi * C / light.omega
+            for model in self.medium.permittivity:
+                shortest, longest = model.wavelength_range
+                inside &= (wavelength >= shortest) & (wavelength <= longest)
+            largest = max(_RANGE_FLOOR, floor) * peak
+            occupied = ~inside & np.any(energy > largest, axis=0)
+            if np.any(occupied):
+                # Refuses, naming the model and its range.
+                self.medium.principal_permittivity(light.omega[occupied])
+        above = energy > floor * peak
+        return _Solvable(
+            bins=inside,
+            samples=np.flatnonzero(above & inside),
+            floor_energy=float(np.sum(energy[~above & inside])),
+        )
+
+    def _check_wrap(self, light: "_Light", frame: "_Frame", omega0: float) -> float:
+        """Refuse a plate that would carry a mode's light round the space window.
+
+        Each mode's part of the input is moved, unwrapped, by the mode's shift at the
+        carrier and the beam's mean wavevector. The whole field moved by a period looks
+        untouched afterwards, so this comes before the solve.
+
+        - Returns: the share carried past the window's edge.
+        """
+        if light.total == 0.0:
+            return 0.0
+        kappa = [np.array(float(one)) for one in light.mean_kappa()]
+        near = self._solver.solve(np.array([omega0]), np.array(0), *kappa, moves=True)
+        assert near.shift is not None
+        shift = near.shift if near.live else frame.centre.shift
+        contents = light.mode_contents(frame.centre.axes)
+
+        def crossing(removed: Sequence[float]) -> tuple[bool, float, float]:
+            """Return whether the window holds the moves, and the shares it loses."""
+            after, before, past = crossing_shares(
+                contents, light.space, shift - np.asarray(removed)
+            )
+            level = self.edge_tolerance
+            return after <= max(level, before) and past <= level, after, past
+
+        fits, after, past = crossing(frame.removed)
+        if fits:
+            return past
+        places = " and ".join(
+            f"({_microns(x)}, {_microns(y)}) um for the {mode} mode"
+            for mode, (x, y) in zip(_MODES, shift, strict=True)
+        )
+        msg = (
+            f"the plate moves {after:.3e} of the light beyond the space window less "
+            f"its outer band and {past:.3e} past its edge (edge_tolerance "
+            f"{self.edge_tolerance:.1e}), where it would come back in at the other "
+            f"side: the beam's shift is {places}"
+        )
+        if any(frame.removed):
+            x, y = map(_microns, frame.removed)
+            msg += f", of which ({x}, {y}) um is kept out of the window"
+        msg += ". Use a wider window"
+        if not (any(frame.removed) or frame.degenerate) and crossing(frame.moved)[0]:
+            msg += (
+                ", or keep the reference mode's shift in the plane's geometry with "
+                "displacement='origin'"
+            )
+        raise CouplingError(msg)
+
+    # ------------------------------------------------------------- after the solve
+
+    def _check_carried(self, shares: dict[str, float]) -> None:
+        """Refuse more than a little light that the plate cannot carry."""
+        fresnel = self.face == "fresnel"
+        parts = {
+            "back_facing_share": (
+                "travels away from the plate's entrance face and would meet its other "
+                "face",
+                "reduce the tilt or the beam's divergence",
+            ),
+            "grazing_share": (
+                "grazes a face, outside or inside, where no coating is without "
+                "reflection",
+                "use bare faces, face='fresnel', or a smaller angle",
+            ),
+            "masked_share": (
+                "enters the crystal as only one of its two waves, or grazes the face "
+                "inside",
+                "reduce the angle to the plate's normal",
+            ),
+        }
+        if fresnel:
+            del parts["grazing_share"]
+        total = sum(shares[name] for name in parts)
+        if total <= _UNMODELLED:
+            return
+        told = [(shares[name], *parts[name]) for name in parts if shares[name] > 0.0]
+        msg = (
+            f"the plate cannot carry {total:.3e} of the energy, above "
+            f"{_UNMODELLED:g}: "
+            + "; ".join(f"{share:.3e} {what} ({how})" for share, what, how in told)
+        )
+        raise CouplingError(msg)
+
+    def _warn(
+        self,
+        late: float,
+        aside: tuple[float, float],
+        counts: "_Counts",
+        light: "_Light",
+    ) -> None:
+        """Warn of light that leaves the window in time or across the beam."""
+        if late > _LATE:
+            where, move = counts.furthest(0, light.omega)
+            msg = (
+                f"the plate moves {late:.3e} of the energy out of the time window of "
+                f"{light.window[0]:.4g} s, most strongly near {where} nm, by "
+                f"{move:.3g} s from the delay it removes. That light wraps round the "
+                "window and is read at a wrong time. Use a longer time window or, for "
+                "a pulse displaced as a whole, reference=<its arrival in seconds>"
+            )
+            warnings.warn(WindowDelayWarning(msg), skip_file_prefixes=PACKAGE_FILES)
+        for axis, share in enumerate(aside):
+            if share <= _SHIFTED:
+                continue
+            where, move = counts.furthest(1 + axis, light.omega)
+            msg = (
+                f"the plate moves {share:.3e} of the energy out of the window in "
+                f"{'xy'[axis]}, most strongly near {where} nm, by {move:.3g} m. That "
+                "light comes back in at the other side. Use a wider window. A beam "
+                "with a hard edge reads up to 2e-4 with 128 nodes across the window, "
+                "and 9e-4 with 64, where nothing leaves: soften the edge or refine the "
+                "grid"
+            )
+            warnings.warn(WindowShiftWarning(msg), skip_file_prefixes=PACKAGE_FILES)
+
+    def _check_edge(self, edge: float) -> None:
+        """Refuse an output that fills the window's outer band."""
+        if edge <= self.edge_tolerance:
+            return
+        msg = (
+            f"behind the plate {edge:.3e} of the field lies in the window's outer band "
+            f"(edge_tolerance {self.edge_tolerance:.1e}), where a periodic grid wraps "
+            "it: use a wider window"
+        )
+        raise CouplingError(msg)
+
+    # ------------------------------------------------------------------ the report
+
+    def _mode_report(self, frame: "_Frame", omega0: float) -> dict[str, float]:
+        """Return the modes' and the reference's numbers."""
+        centre = frame.centre
+        zero = np.array(0.0)
+        wave = self._solver.solve(np.array([omega0]), np.array(0), zero, zero)
+        entering = wave.forward @ centre.axes
+        passed = np.sum(np.abs(wave.middle @ entering) ** 2, axis=0)
+        passed /= np.sum(entering**2, axis=0)
+        known: dict[str, float] = {}
+        for at, mode in enumerate(_MODES):
+            values = {
+                f"group_delay_{mode}": centre.delay[at],
+                f"transmission_{mode}": passed[at],
+                f"displacement_{mode}_x": centre.shift[at, 0],
+                f"displacement_{mode}_y": centre.shift[at, 1],
+                f"round_trip_delay_{mode}": centre.round_trip[at],
+            }
+            known |= dict.fromkeys(values, math.nan) if frame.degenerate else values
+        return known | {
+            "reference_branch": frame.branch,
+            "reference_share": frame.share,
+            "delay_removed": frame.delay,
+            "phase_removed": frame.phase,
+            "branch_kink_delay": centre.kink_delay,
+            "branch_kink_shift": centre.kink_shift,
+        }
+
+    def _geometry_report(
+        self, frame: "_Frame", held: tuple[float, float]
+    ) -> dict[str, float]:
+        """Return where the output plane lies and where the beam went."""
+        normal = self.thickness * self._solver.rotation[:, 2]
+        recentred = self.displacement == "recentre"
+        nowhere = (0.0, 0.0)
+        pairs = {
+            "translation": normal[:2],
+            "held_shift": held,
+            "side_shift": nowhere if recentred else frame.moved,
+            "recentred": frame.moved if recentred else nowhere,
+        }
+        return {"axial_advance": normal[2]} | {
+            f"{name}_{axis}": pair[at]
+            for name, pair in pairs.items()
+            for at, axis in enumerate("xy")
+        }
+
+    def _account(
+        self,
+        state: SpatialState,
+        after: SpatialState,
+        counts: "_Counts",
+        known: dict[str, float],
+    ) -> ElementReport:
+        """Close the plate's energy account."""
+        # One NaN object: a report then equals another of the same plate.
+        numbers = {
+            name: math.nan if math.isnan(value) else float(value)
+            for name, value in known.items()
+        }
+        removed = (
+            numbers["out_of_range_energy"]
+            + numbers["floor_energy"]
+            + counts.masked
+            + counts.back_facing
+            + counts.evanescent
+        )
+        return _report(
+            self._label(),
+            _measure(state, _flux(state)),
+            _measure(after, _flux(after)),
+            specified_loss=numbers["face_loss"]
+            + numbers["absorbed"]
+            + numbers["totally_reflected"],
+            removed=removed,
+            extras=_Extras(diagnostics=numbers),
+        )
+
+    def _label(self) -> str:
+        """Return the plate's name in a report and in a plane's history."""
+        parts = [_material(self.medium)]
+        if isinstance(self.medium, CrystalMedium):
+            assert self.orientation is not None
+            axes = self.orientation.rotation.T
+            if self.medium.optic_class == "uniaxial":
+                parts.append(f"optic axis {_direction(axes[2])}")
+            else:
+                parts += [f"axis {i} {_direction(axes[i - 1])}" for i in (1, 3)]
+        parts.append(f"d={self.thickness:g} m")
+        if self.tilt is not None:
+            axis, angle = self.tilt
+            parts.append(f"tilt={angle:g} rad about {_direction(np.asarray(axis))}")
+        stated = not isinstance(self.reference, str)
+        named = f"{self.reference:g} s" if stated else self.reference
+        parts += [self.face, f"reference={named}"]
+        return f"LinearPlate({', '.join(parts)})"
+
+
+# ---------------------------------------------------------------------- names and tilts
+
+
+def _one_tilt(tilt: Tilt | None) -> tuple[tuple[float, float], float] | None:
+    """Return a tilt as a unit axis and an angle, one form for one plate.
+
+    The axis points to +y, or to +x along x. A unit axis is kept to the last bit.
+    """
+    if tilt is None:
+        return None
+    axis, angle = tilt
+    if isinstance(axis, str):
+        choice(axis, "a tilt axis given by name", ("x", "y"), CrystalError)
+        axis = (1.0, 0.0) if axis == "x" else (0.0, 1.0)
+    angle = float(angle)
+    tilt_rotation(axis, angle)  # refuses an axis or an angle that is none
+    if angle == 0.0:
+        return None
+    x, y = float(axis[0]), float(axis[1])
+    if y < 0.0 or (y == 0.0 and x < 0.0):
+        x, y, angle = -x, -y, -angle
+    if abs(math.hypot(x, y) - 1.0) > 4 * np.finfo(float).eps:
+        # By the larger first, so that multiples of an axis give one quotient.
+        size = max(abs(x), abs(y))
+        x, y = x / size, y / size
+        length = math.hypot(x, y)
+        x, y = x / length, y / length
+    return (x + 0.0, y), angle  # + 0.0 turns -0.0 to 0.0
+
+
+def _material(medium: CrystalMedium | SpatialMedium) -> str:
+    """Return a medium's name."""
+    if isinstance(medium, CrystalMedium):
+        return "/".join(dict.fromkeys(model.name for model in medium.permittivity))
+    material = medium.material
+    if isinstance(material, int | float | complex):
+        value = complex(material)
+        return f"n={value:g}" if value.imag else f"n={value.real:g}"
+    return str(getattr(material, "name", material))
+
+
+def _direction(vector: np.ndarray) -> str:
+    """Return a unit vector's components, to 1e-6."""
+    return f"({', '.join(f'{round(float(one), 6) + 0.0:g}' for one in vector)})"
+
+
+def _microns(length: float) -> str:
+    """Return a length in m as micrometres, to 1 pm."""
+    return f"{round(1e6 * float(length), 6) + 0.0:.4g}"
+
+
+def _nanometres(omega: float | np.ndarray) -> str:
+    """Return the vacuum wavelength of an angular frequency, in nm."""
+    return f"{2e9 * np.pi * C / float(omega):.4g}"
+
+
+def _cosine_outside(
+    rotation: np.ndarray, k_x: np.ndarray, k_y: np.ndarray, wave: np.ndarray
+) -> np.ndarray:
+    """Return the cosine of waves outside to the plate's normal, broadcast.
+
+    - ``k_x``, ``k_y``: the *stored* transverse wavenumbers, minus the physical ones.
+    - ``wave``: the wavenumber outside, rad/m. An evanescent wave counts as along the
+      plane.
+    """
+    axial = np.sqrt(np.maximum(wave**2 - k_x**2 - k_y**2, 0.0))
+    normal = rotation[:, 2]
+    return (axial * normal[2] - k_x * normal[0] - k_y * normal[1]) / wave
+
+
+# -------------------------------------------------------------- the light and its solve
+
+
+class _Frame(NamedTuple):
+    """What leaves the field for the plane's reference and position."""
+
+    centre: PlateCentre
+    branch: float
+    """The reference mode; NaN for a stated delay."""
+    share: float
+    degenerate: bool
+    """The central wave lies on an optic axis, and no mode has a delay or a shift."""
+    delay: float
+    phase: float
+    moved: tuple[float, float]
+    """The reference mode's shift, m; on an optic axis the modes' mean."""
+    removed: tuple[float, float]
+    """What of it is taken out of the field."""
+
+
+class _Solvable(NamedTuple):
+    """The plane waves to solve."""
+
+    bins: np.ndarray
+    """Where the plate has an index, (n_bin,)."""
+    samples: np.ndarray
+    """Flat indices into (column, bin), ascending."""
+    floor_energy: float
+
+
+@dataclass(frozen=True, eq=False)
+class _Light:
+    """A plane's light on the bins that hold any, neighbours in ascending frequency."""
+
+    space: FreeGrid
+    spectrum: np.ndarray
+    """The stored spectrum on the whole grid."""
+    bins: np.ndarray
+    omega: np.ndarray
+    wave: np.ndarray
+    """Real wavenumber outside, rad/m, (n_bin,)."""
+    k_x: np.ndarray
+    k_y: np.ndarray
+    """Stored transverse wavenumbers of the columns, minus the physical ones."""
+    energy: np.ndarray
+    """Axial flux per column and bin, J."""
+    content: np.ndarray
+    """Weight per bin of a node's ``|E|^2``, n times the bin's."""
+    total: float
+    decaying: float
+    """``n |E|^2`` of the field that carries no flux, J."""
+    window: tuple[float, float, float]
+    """The periods in time, s, and in x and y, m; infinite in y on a line."""
+
+    @classmethod
+    def of(cls, state: SpatialState, space: FreeGrid) -> "_Light":
+        """Measure a state's light."""
+        grid, spectrum = state.grid, state.spectrum
+        order = np.argsort(grid.omega)
+        lit = np.flatnonzero(np.any(spectrum, axis=(0, 1))[order])
+        bins = order[lit[0] : lit[-1] + 1] if lit.size else order[:0]
+        omega = np.asarray(grid.omega)[bins]
+        index = np.real(state.medium.index(omega)) if bins.size else omega
+        flux = _flux(state)
+        weights = fourier.energy_weights(grid.n_omega, grid.dt, kind=grid.kind)[bins]
+        energy = np.zeros((space.n_columns, bins.size))
+        decaying = 0.0
+        for columns in flux.chunks():
+            samples = spectrum[columns][:, :, bins]
+            scale = flux.energy_scale * weights * space.spectral_weights[columns, None]
+            admittance = flux.admittance(columns)[:, bins]
+            energy[columns] = scale * column_flux(
+                samples, admittance, omega, space, columns=columns
+            )
+            content = scale * index * np.sum(np.abs(samples) ** 2, axis=1)
+            decaying += float(np.sum(content[energy[columns] <= 0.0]))
+        periods = [
+            2 * np.pi / float(k[1]) if k.size > 1 else math.inf
+            for k in (space.k_x, space.k_y)
+        ]
+        return cls(
+            space=space,
+            spectrum=spectrum,
+            bins=bins,
+            omega=omega,
+            wave=index * omega / C,
+            k_x=np.tile(space.k_x, space.n_y),
+            k_y=np.repeat(space.k_y, space.n_x),
+            energy=energy,
+            content=weights * index,
+            total=float(np.sum(energy)),
+            decaying=decaying,
+            window=(grid.n_t * grid.dt, periods[0], periods[1]),
+        )
+
+    def mean_kappa(self) -> tuple[float, float]:
+        """Return the energy's mean physical transverse wavevector, rad/m."""
+        columns = np.sum(self.energy, axis=1) / self.total
+        return -float(columns @ self.k_x), -float(columns @ self.k_y)
+
+    def mode_contents(self, axes: np.ndarray) -> Float[np.ndarray, "2 n_nodes"]:
+        """Return each mode's ``n |E|^2`` at the nodes, any unit.
+
+        - ``axes``: the modes' polarisations, columns; real, so that they serve the
+          stored field too.
+        """
+        space, n_pol = self.space, self.spectrum.shape[1]
+        parts = np.linalg.inv(axes)[:, :n_pol]
+
+        def content(some: slice) -> np.ndarray:
+            """Return the content of some bins."""
+            field = np.moveaxis(self.spectrum[:, :, self.bins[some]], 1, -1) @ parts.T
+            square = field.reshape(space.n_y, space.n_x, -1, 2)
+            nodes = np.abs(np.fft.ifft2(square, axes=(0, 1))) ** 2
+            return np.einsum("yxbm,b->myx", nodes, self.content[some])
+
+        size = self.spectrum[:, :, :1].nbytes * self.bins.size
+        whole = sum(parallel_rows(self.bins.size, size, content))
+        return np.asarray(whole).reshape(2, -1)
+
+
+@dataclass(frozen=True, eq=False)
+class _Counts:
+    """Energies, J, of the light solved."""
+
+    face_loss: float
+    absorbed: float
+    totally_reflected: float
+    masked: float
+    back_facing: float
+    evanescent: float
+    """Flux of waves that decay outside, which only an absorbing medium gives them."""
+    grazing: float
+    far: np.ndarray
+    """Per move (time, x, y) and bin, the weight of the light by how far it moves, and
+    that weight times the move, (2, 3, n_bin)."""
+
+    def shares(self, total: float) -> dict[str, float]:
+        """Return the shares of the light that the plate cannot, or barely, carry."""
+        whole = total if total > 0.0 else 1.0
+        return {
+            "back_facing_share": self.back_facing / whole,
+            "grazing_share": self.grazing / whole,
+            "masked_share": self.masked / whole,
+        }
+
+    def furthest(self, move: int, omega: np.ndarray) -> tuple[str, float]:
+        """Return the wavelength, nm, whose light moves furthest, and how far."""
+        weight, weighted = self.far[:, move]
+        at = int(np.argmax(weight))
+        return _nanometres(omega[at]), float(weighted[at] / weight[at])
+
+
+class _Waves:
+    """The plate's solution on a plane's light."""
+
+    def __init__(
+        self, solver: PlateSolver, light: _Light, solvable: _Solvable, frame: _Frame
+    ) -> None:
+        """Prepare the stores and what every wave of a column or a bin shares."""
+        self.solver, self.light, self.samples = solver, light, solvable.samples
+        shape = light.energy.shape
+        scalar = solver.orientation is None and solver.face == "reflectionless"
+        self.n_out = light.spectrum.shape[1] if scalar else 2
+        self.delay, self.removed = frame.delay, np.asarray(frame.removed)
+        # On the stored spectrum, the conjugate of the module docstring's factors.
+        aside = solver.thickness * solver.rotation[:2, 2] - self.removed
+        self.aside = translation_factor(light.space, (float(aside[0]), float(aside[1])))
+        self.affine = np.exp(1j * (frame.phase + light.omega * frame.delay))
+        self.moves = ModeMoves(
+            field=np.zeros((shape[0], 2, shape[1]), np.complex64),
+            direction=np.zeros(shape, np.float32),
+            retardance=np.zeros(shape),
+            delay=np.zeros(shape, np.float32),
+            shift=np.zeros((shape[0], 2, shape[1]), np.float32),
+        )
+
+    def solve(self) -> tuple[Complex[np.ndarray, "n_modes n_pol n_omega"], _Counts]:
+        """Solve every wave, in blocks on threads.
+
+        - Returns: the stored spectrum behind the plate, and the energies.
+        """
+        light, samples = self.light, self.samples
+        n_columns, _, n_omega = light.spectrum.shape
+        out = np.zeros((n_columns, self.n_out, n_omega), complex)
+        n_bin = light.omega.size
+        sums, far = np.zeros(7), np.zeros((2, 3, n_bin))
+        if samples.size:
+            solved = np.zeros(n_bin, dtype=bool)
+            solved[samples % n_bin] = True
+            # The media are evaluated here once: not in the threads.
+            solve = self.solver.at(light.omega[solved], moves=True)
+            place = np.cumsum(solved) - 1
+            starts = range(0, samples.size, _BLOCK)
+
+            def some(blocks: slice) -> list[tuple[np.ndarray, np.ndarray]]:
+                """Solve some blocks, each into its own samples of the stores."""
+                parts = []
+                for first in starts[blocks]:
+                    column, at = np.divmod(samples[first : first + _BLOCK], n_bin)
+                    waves = solve(place[at], -light.k_x[column], -light.k_y[column])
+                    parts.append(self._block(waves, column, at, out))
+                return parts
+
+            size = samples.size * _SAMPLE_BYTES
+            for run in parallel_rows(len(starts), size, some):
+                for energies, moved in run:
+                    sums += energies
+                    far += moved
+        lost, absorbed, *rest = map(float, sums)
+        return out, _Counts(lost - absorbed, absorbed, *rest, far=far)
+
+    def _block(
+        self, waves: PlateTransfer, column: np.ndarray, at: np.ndarray, out: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Store one block's field and moves; return its energies and far light."""
+        light, moves = self.light, self.moves
+        stored = light.spectrum[column, :, light.bins[at]]
+        optics = np.zeros((column.size, 2), complex)
+        optics[:, : stored.shape[1]] = np.conj(stored)
+        energy = light.energy[column, at]
+
+        sent = np.conj((waves.jones @ optics[..., None])[:, : self.n_out, 0])
+        factor = self.aside[column] * self.affine[at]
+        out[column, :, light.bins[at]] = sent * factor[:, None]
+
+        inside = (waves.forward @ optics[..., None])[..., 0]
+        size = np.sum(np.abs(inside) ** 2, axis=-1)
+        # A dark wave has no field inside; its energy is counted by what darkens it.
+        size = np.where(size > 0.0, size, 1.0)
+        passed = np.sum(
+            np.abs((waves.middle @ inside[..., None])[..., 0]) ** 2, axis=-1
+        )
+        passed *= energy / size
+        axes = (waves.transverse @ optics[..., None])[..., 0] / np.sqrt(size)[:, None]
+        moves.field[column, :, at] = axes * np.sqrt(passed)[:, None]
+        moves.direction[column, at] = waves.direction
+        moves.retardance[column, at] = waves.phase[:, 0] - waves.phase[:, 1]
+        assert waves.delay is not None and waves.shift is not None
+        moves.delay[column, at] = np.mean(waves.delay, axis=1)
+        moves.shift[column, :, at] = np.mean(waves.shift, axis=1)
+
+        cosine, sine = np.cos(waves.direction), np.sin(waves.direction)
+        each = energy[:, None] * np.stack(
+            [
+                np.abs(cosine * axes[:, 0] + sine * axes[:, 1]) ** 2,
+                np.abs(cosine * axes[:, 1] - sine * axes[:, 0]) ** 2,
+            ],
+            axis=1,
+        )
+        outside = _cosine_outside(
+            self.solver.rotation, light.k_x[column], light.k_y[column], light.wave[at]
+        )
+        grazes = (outside[:, None] < _GRAZING) | (waves.cos_inside < _GRAZING)
+        lost_as = (waves.totally_reflected, waves.masked, ~waves.facing)
+        other = ~(waves.live | np.any(lost_as, axis=0))
+        energies = [
+            np.sum((energy - passed)[waves.live]),
+            np.sum(energy / size * _absorbed(waves, inside)),
+            *(np.sum(energy[kind]) for kind in (*lost_as, other)),
+            np.sum(each[grazes]),
+        ]
+        return np.array(energies), self._far(waves, each, at)
+
+    def _far(
+        self, waves: PlateTransfer, each: np.ndarray, at: np.ndarray
+    ) -> np.ndarray:
+        """Return what :attr:`_Counts.far` holds, for one block.
+
+        The weight is the energy times the eighth power of the move over half a window,
+        at most 1: weak light that leaves then outweighs strong light that stays.
+
+        - ``each``: the energy in each mode, (n, 2).
+        """
+        assert waves.delay is not None and waves.shift is not None
+        shift = np.abs(waves.shift - self.removed)
+        moved = [np.abs(waves.delay - self.delay), shift[..., 0], shift[..., 1]]
+        n_bin = self.light.omega.size
+        far = np.zeros((2, 3, n_bin))
+        for which, (move, window) in enumerate(
+            zip(moved, self.light.window, strict=True)
+        ):
+            weight = each * np.minimum(2.0 * move / window, 1.0) ** 8
+            for row, values in enumerate((weight, weight * move)):
+                far[row, which] = np.bincount(at, np.sum(values, axis=1), n_bin)
+        return far
+
+
+def _absorbed(waves: PlateTransfer, incident: np.ndarray) -> np.ndarray:
+    """Return what the bulk takes of each wave, in the units of ``|incident|^2``.
+
+    An isotropic plate's two modes decay alike, so its matrix is diagonal in (s, p): the
+    decay times a face's transmittance, which the wave has met once before the bulk. A
+    crystal's decay is 1.
+
+    - ``incident``: the (s, p) amplitudes outside, (n, 2).
+    """
+    decay = waves.attenuation
+    both = np.abs(np.diagonal(waves.middle, axis1=-2, axis2=-1))
+    entered = np.divide(both, decay, out=np.zeros_like(both), where=decay > 0.0)
+    return np.sum((1.0 - decay**2) * entered * np.abs(incident) ** 2, axis=-1)

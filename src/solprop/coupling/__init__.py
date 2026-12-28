@@ -26,6 +26,8 @@
   move out of the time window.
 - :mod:`~solprop.coupling.position`: where a beam sits on its transverse grid by its
   energy flux, and the share of it that a move carries past the window's edge (SEP 62).
+- :mod:`~solprop.coupling.plate`: :class:`~solprop.coupling.plate.LinearPlate`, the
+  element for a waveplate, a window or a tilted slab (SEP 62).
 - :mod:`~solprop.coupling.plate_wrap`: the shares that a birefringent plate moves out of
   the window in time and in space (SEP 62).
 
@@ -93,6 +95,7 @@ from solprop.coupling.plane import (
     reference_at,
     space_record,
 )
+from solprop.coupling.plate import LinearPlate
 from solprop.coupling.port import (
     ENTRANCE_TOLERANCE,
     METRIC_TOLERANCE,
@@ -127,6 +130,7 @@ __all__ = [
     "FieldPlane",
     "FreeSpace",
     "InputPort",
+    "LinearPlate",
     "MetricKind",
     "Mirror",
     "NodalField",

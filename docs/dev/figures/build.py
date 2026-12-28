@@ -631,6 +631,7 @@ MODULES = {
                 "elements",
                 "moves",
                 "position",
+                "plate",
                 "plate_wrap",
             ),
         ),
