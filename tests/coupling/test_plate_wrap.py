@@ -11,17 +11,15 @@ closed-form phases in a window four times as wide, which uses nothing of the mod
 
 import math
 from collections.abc import Callable
+from dataclasses import replace
 
 import numpy as np
 import pytest
 from scipy.special import erfc
 
-from solprop.coupling.plate_wrap import (
-    ModeMoves,
-    fixed_axes,
-    late_share,
-    shifted_shares,
-)
+from solprop.coupling import plate_wrap
+from solprop.coupling.plate_wrap import ModeMoves, late_share, shifted_shares
+from solprop.exceptions import CouplingError
 from solprop.fourier import forward
 from solprop.grid import FieldGrid, FreeGrid, LineGrid
 
@@ -29,7 +27,7 @@ K0 = 2 * math.pi / 800e-9
 CALCITE = (1.6488, 1.4820)
 HALF = math.sqrt(0.5)
 NONE = 1e-9
-"""Room about 0 and 1: the emptiest records, below 1e-9 of the energy, are skipped."""
+"""Room about 0 and 1: the share that the count may leave out or misplace."""
 
 Samples = Callable[[np.ndarray, np.ndarray], np.ndarray]
 
@@ -45,50 +43,100 @@ def pulse(window: float, arrival: float, n_bin: int = 121) -> np.ndarray:
 
 
 def in_time(
-    field: np.ndarray, direction: float | np.ndarray, delays: tuple[object, object]
+    field: np.ndarray, window: float, delay_x: float, delay_y: float, turn: float = 0.0
 ) -> ModeMoves:
-    """Return one column's record, its modes delayed by `delays` (s, or per bin)."""
+    """Return a column whose light along x and along y has its own constant delay, s.
+
+    The modes are ordered by their phases, as a plate's solution orders them. The phases
+    cross where they differ by `turn` (rad) at mid-band.
+    """
     n_bin = field.shape[1]
-    delay = np.stack([np.broadcast_to(np.asarray(d, float), n_bin) for d in delays])
+    offset = 2 * math.pi / window * (np.arange(n_bin) - n_bin // 2)
+    ahead = offset * (delay_x - delay_y) + turn
     return ModeMoves(
-        field=field[None].astype(np.complex64),
-        direction=np.broadcast_to(direction, (1, n_bin)).astype(np.float32),
-        delay=delay[None].astype(np.float32),
-        shift=np.zeros((1, 2, 2, n_bin), np.float32),
+        field=field[None],
+        direction=np.where(ahead >= 0, 0.0, math.pi / 2)[None],
+        retardance=np.abs(ahead)[None],
+        delay=np.full((1, n_bin), (delay_x + delay_y) / 2),
+        shift=np.zeros((1, 2, n_bin)),
     )
 
 
 def test_a_mode_that_two_plates_delay_leaves_the_window():
     # The light along x is 153 fs late already and gains 153 fs more, past the end of a
     # window of 510 fs; the light along y stays at the middle.
-    field = HALF * np.stack([pulse(510e-15, 153e-15), pulse(510e-15, 0.0)])
-    moves = in_time(field, 0.0, (153e-15, 0.0))
+    window = 510e-15
+    field = HALF * np.stack([pulse(window, 153e-15), pulse(window, 0.0)])
+    moves = in_time(field, window, 153e-15, 0.0, turn=900.0)
     # Half the light, less the part of the late pulse still inside: 306 against 255 fs.
     inside = 0.25 * erfc((306 - 255) / 12)
-    # The energies of two pulses held in single precision, 6e-8 a value.
-    assert late_share(moves, 0.0, 510e-15) == pytest.approx(0.5 - inside, abs=1e-8)
+    assert late_share(moves, 0.0, window) == pytest.approx(0.5 - inside, abs=NONE)
 
 
 def test_a_late_pulse_brought_back_is_not_counted():
     # 130 fs late in a window of 400 fs and 230 fs earlier after the plate: a move of
     # more than half the window that ends inside it.
-    field = HALF * np.stack([pulse(400e-15, 130e-15), pulse(400e-15, 0.0)])
-    moves = in_time(field, 0.0, (5e-12 - 230e-15, 5e-12))
-    assert late_share(moves, 5e-12, 400e-15) == pytest.approx(0.0, abs=NONE)
+    window = 400e-15
+    field = HALF * np.stack([pulse(window, 130e-15), pulse(window, 0.0)])
+    moves = in_time(field, window, 5e-12 - 230e-15, 5e-12, turn=-300.0)
+    assert late_share(moves, 5e-12, window) == pytest.approx(0.0, abs=NONE)
 
 
-@pytest.mark.parametrize(("parting", "share"), [(0.2, 0.0), (1.0, 0.5)])
-def test_modes_that_change_order_in_mid_band_are_followed(parting, share):
-    # The light along y arrives `parting` after the light along x at every frequency.
-    # Its phase is the slower one above mid-band only, where the modes change places.
-    window, n_bin = 500e-15, 121
+@pytest.mark.parametrize("turn", [0.0, 1.0, 900.0])
+@pytest.mark.parametrize(
+    ("parting", "share"), [(0.2, 0.0), (1.0, 0.5), (3.9, 0.5), (4.0, 0.5), (60.0, 0.5)]
+)
+def test_modes_part_by_any_distance_and_cross_anywhere(parting, share, turn):
+    # The light along y arrives `parting` windows after the light along x. The phases
+    # cross at mid-band, beside it or far from it, where the ordered modes change
+    # places. Four windows bring light back to the start of a longer window of four.
+    window = 500e-15
     field = HALF * np.stack([pulse(window, 0.0), pulse(window, 0.0)])
-    upper = np.arange(n_bin) > n_bin // 2
-    slow = np.where(upper, parting * window, 0.0)
-    fast = np.where(upper, 0.0, parting * window)
-    direction = np.where(upper, math.pi / 2, 0.0)
-    got = late_share(in_time(field, direction, (slow, fast)), 0.0, window)
-    assert got == pytest.approx(share, abs=NONE)
+    moves = in_time(field, window, 0.0, parting * window, turn)
+    assert late_share(moves, 0.0, window) == pytest.approx(share, abs=NONE)
+
+
+@pytest.mark.parametrize("light", [(1.0, 0.0), (0.0, 1.0)])
+def test_light_in_one_mode_is_followed_to_where_that_mode_goes(light):
+    # The light along x moves by four windows, all round a longer window of four; the
+    # light along y stays.
+    window = 500e-15
+    moves = in_time(np.outer(light, pulse(window, 0.0)), window, 4 * window, 0.0, 900.0)
+    assert late_share(moves, 0.0, window) == pytest.approx(light[0], abs=NONE)
+
+
+def test_two_colours_leave_by_their_own_delays():
+    # Two pulses a hundred dark bins apart, the bluer a tenth of the energy; what the
+    # dark bins hold is not read.
+    window, n_bin = 500e-15, 341
+    field = np.zeros((2, n_bin), complex)
+    field[0, :121] = pulse(window, 0.0)
+    field[1, 220:] = pulse(window, 0.0) / 3
+    lit = np.any(field, axis=0)
+    rng = np.random.default_rng(62)
+    delay = np.where(np.arange(n_bin) < 170, 0.0, 1.3 * window)
+
+    def column(dark: np.ndarray) -> ModeMoves:
+        direction, retardance, delays = (
+            np.where(lit, a, dark)[None] for a in (0.4, 250.0, delay)
+        )
+        still = np.zeros((1, 2, n_bin))
+        return ModeMoves(field[None], direction, retardance, delays, still)
+
+    for dark in (np.zeros(n_bin), 1e3 * rng.normal(size=n_bin)):
+        assert late_share(column(dark), 0.0, window) == pytest.approx(0.1, abs=NONE)
+
+
+def test_light_that_fills_every_delay_takes_the_length_that_misplaces_least():
+    # A move that runs from -5 to 65 windows over the band: some light comes round to the
+    # start of a longer window of any length.
+    window, n_bin = 500e-15, 121
+    field = np.zeros((1, 2, n_bin), complex)
+    field[0, 0] = pulse(window, 0.0)
+    delay = np.linspace(-5, 65, n_bin)[None] * window
+    none = np.zeros((1, n_bin))
+    moves = ModeMoves(field, none, none, delay, np.zeros((1, 2, n_bin)))
+    assert 0.8 < late_share(moves, 0.0, window) <= 1.0
 
 
 def test_a_field_grids_pulse_is_counted_in_its_own_window():
@@ -96,12 +144,10 @@ def test_a_field_grids_pulse_is_counted_in_its_own_window():
     window = grid.n_t * grid.dt
     t = np.asarray(grid.t)
     wave = np.exp(-((t / 15e-15) ** 2)) * np.cos(grid.omega0 * t)
-    stored = forward(wave, kind="field")
     # Conjugate of the raw transform: the phase counts from the first sample.
-    bins = np.flatnonzero(grid.active_mask)
-    record = np.conj(stored[bins])
+    record = np.conj(forward(wave, kind="field")[grid.active_mask])
     field = np.stack([record, 2 * record])
-    moves = in_time(field, 0.0, (0.75 * window, 0.2 * window))
+    moves = in_time(field, window, 0.75 * window, 0.2 * window, turn=40.0)
     # The first mode, a fifth of the energy, lands a quarter of a window past the end.
     assert late_share(moves, 0.0, window) == pytest.approx(0.2, abs=NONE)
     assert late_share(moves, 0.5 * window, window) == pytest.approx(0.0, abs=NONE)
@@ -137,39 +183,54 @@ def beam(waist: float, at=(0.0, 0.0), tilt: float = 0.0) -> Samples:
 def in_space(
     space: FreeGrid,
     field: np.ndarray,
-    direction: float | np.ndarray,
+    phase: np.ndarray,
     shift: np.ndarray,
+    slow: float | np.ndarray = 0.0,
 ) -> ModeMoves:
-    """Return one bin's columns with modes that move by `shift`, m, (2, 2, n_modes)."""
+    """Return one bin's columns from the modes' phases, rad, and shifts, m.
+
+    - ``phase``: slow and fast, (2, n_modes); ``shift``: of each along x and y.
+    """
     n = space.n_columns
     return ModeMoves(
         field=field.T[:, :, None].astype(np.complex64),
-        direction=np.broadcast_to(direction, n)[:, None].astype(np.float32),
-        delay=np.zeros((n, 2, 1), np.float32),
-        shift=np.moveaxis(shift, -1, 0)[..., None].astype(np.float32),
+        direction=np.broadcast_to(slow, n)[:, None].astype(np.float32),
+        retardance=(phase[0] - phase[1])[:, None],
+        delay=np.zeros((n, 1), np.float32),
+        shift=np.mean(shift, axis=0).T[:, :, None].astype(np.float32),
     )
 
 
-def crystal(space: FreeGrid, thickness: float, angle: float):
+def rigid(space: FreeGrid, field: np.ndarray, move) -> ModeMoves:
+    """Return a plate that moves all of a field by one shift, (x, y) in m."""
+    n = space.n_columns
+    shift = np.broadcast_to(np.reshape(move, (1, 2, 1)), (2, 2, n))
+    return in_space(space, field, np.zeros((2, n)), shift, 0.3)
+
+
+def crystal(space: FreeGrid, thickness: float, angle: float, azimuth: float = 0.0):
     """Return calcite's phases, shifts and slow direction for each column.
 
-    The optic axis lies in the x-z plane at `angle` from the normal. The ordinary wave
-    obeys k^2 = (n_o k0)^2 and the extraordinary one k.eps.k = (n_o n_e k0)^2; each is
-    moved along the gradient of its surface. Calcite's slow wave is the ordinary one,
-    polarised across the axis and the wave vector.
+    The optic axis is `angle` from the normal, towards `azimuth` in the x-y plane. The
+    ordinary wave obeys k^2 = (n_o k0)^2 and the extraordinary one
+    k.eps.k = (n_o n_e k0)^2; each is moved along the gradient of its surface.
+    Calcite's slow wave is the ordinary one, polarised across the axis and the wave
+    vector.
     """
     q_x, q_y = physical(space)
     o, e = (n**2 for n in CALCITE)
-    c, s = math.cos(angle), math.sin(angle)
-    eps = o * np.eye(3) + (e - o) * np.outer((s, 0, c), (s, 0, c))
+    s_x, s_y = math.sin(angle) * math.cos(azimuth), math.sin(angle) * math.sin(azimuth)
+    c = math.cos(angle)
+    eps = o * np.eye(3) + (e - o) * np.outer((s_x, s_y, c), (s_x, s_y, c))
     k_o = np.sqrt(o * K0**2 - q_x**2 - q_y**2)
-    half = eps[0, 2] * q_x / eps[2, 2]
-    rest = eps[0, 0] * q_x**2 + eps[1, 1] * q_y**2 - o * e * K0**2
+    half = (eps[0, 2] * q_x + eps[1, 2] * q_y) / eps[2, 2]
+    rest = eps[0, 0] * q_x**2 + eps[1, 1] * q_y**2 + 2 * eps[0, 1] * q_x * q_y
+    rest = rest - o * e * K0**2
     k_e = -half + np.sqrt(half**2 - rest / eps[2, 2])
     wave = np.stack([q_x, q_y, k_e])
     ray = eps @ wave
     shift = thickness * np.array([[q_x / k_o, q_y / k_o], ray[:2] / ray[2]])
-    slow = np.arctan2(s * k_o - c * q_x, c * q_y)
+    slow = np.arctan2(s_x * k_o - c * q_x, c * q_y - s_y * k_o)
     return thickness * np.stack([k_o, k_e]), shift, slow
 
 
@@ -181,20 +242,21 @@ def wider(space: FreeGrid) -> FreeGrid:
 
 
 def true_shares(
-    space: FreeGrid, samples: Samples, jones: tuple[float, float], plate
+    space: FreeGrid, samples: Samples, plate, removed=(0.0, 0.0)
 ) -> tuple[float, float]:
     """Return the shares outside `space` after `plate` acts in a wider window."""
     wide = wider(space)
     phase, _, slow = plate(wide)
-    field = columns(wide, samples(*nodes(wide)))
+    q_x, q_y = physical(wide)
+    phase = phase + q_x * removed[0] + q_y * removed[1]
+    along, across = (columns(wide, one) for one in samples(*nodes(wide)))
     axes = (
         np.stack([np.cos(slow), np.sin(slow)]),
         np.stack([-np.sin(slow), np.cos(slow)]),
     )
     out = np.zeros((2, wide.n_columns), complex)
     for axis, one in zip(axes, phase, strict=True):
-        amplitude = (jones[0] * axis[0] + jones[1] * axis[1]) * field
-        out += axis * amplitude * np.exp(1j * one)
+        out += axis * (axis[0] * along + axis[1] * across) * np.exp(1j * one)
     square = np.conj(out).reshape(2, wide.n_y, wide.n_x)
     power = np.sum(np.abs(np.fft.ifft2(square, norm="ortho")) ** 2, axis=0)
     shares = []
@@ -210,25 +272,30 @@ def true_shares(
 
 
 def counted(
-    space: FreeGrid, samples: Samples, jones: tuple[float, float], plate
+    space: FreeGrid, samples: Samples, plate, removed=(0.0, 0.0)
 ) -> tuple[float, float]:
     """Return the shares the module counts for the same field and plate."""
-    _, shift, slow = plate(space)
-    field = np.multiply.outer(jones, columns(space, samples(*nodes(space))))
-    return shifted_shares(in_space(space, field, slow, shift), (0.0, 0.0), space)
+    phase, shift, slow = plate(space)
+    field = np.stack([columns(space, one) for one in samples(*nodes(space))])
+    return shifted_shares(in_space(space, field, phase, shift, slow), removed, space)
+
+
+def polarised(jones: tuple[float, float], *beams: Samples) -> Samples:
+    """Return the two components of beams of one polarisation."""
+    return lambda x, y: np.multiply.outer(jones, sum(one(x, y) for one in beams))
 
 
 @pytest.mark.parametrize(("step", "share"), [(270e-6, 1.0), (100e-6, 0.0)])
 def test_beams_that_cross_are_counted_apart(step, share):
     # A first plate left two beams at +-step; the second moves each outwards again.
     space, tilt = LineGrid(400e-6, 1024), 0.1526
-    x, y = nodes(space)
-    left, right = (beam(40e-6, (a * step, 0), a * tilt)(x, y) for a in (-1, 1))
-    samples = left + right
+    beams = [beam(40e-6, (a * step, 0), a * tilt) for a in (-1, 1)]
     q_x, _ = physical(space)
     along = step * q_x / (K0 * math.sin(tilt))
     shift = np.stack([np.stack([along, 0 * along])] * 2)
-    moves = in_space(space, np.outer((1, 0), columns(space, samples)), 0.0, shift)
+    field = polarised((1, 0), *beams)(*nodes(space))
+    field = np.stack([columns(space, one) for one in field])
+    moves = in_space(space, field, np.zeros((2, 1024)), shift)
     got = shifted_shares(moves, (0.0, 0.0), space)
     assert got == pytest.approx((share, 0.0), abs=NONE)
 
@@ -236,11 +303,12 @@ def test_beams_that_cross_are_counted_apart(step, share):
 @pytest.mark.parametrize("waist", [25e-6, 10e-6])
 def test_a_plate_cut_across_its_axis_gives_no_false_count(waist):
     # The modes are radial and azimuthal, and turn through every direction about the
-    # normal: followed one by one they would jump there. The mean of their moves is not
-    # quite smooth there either, which reads 6e-10 here and 2e-8 in half the window.
-    space = FreeGrid(150e-6, 128, 150e-6, 128)
-    got = counted(space, beam(waist), (1.0, 0.0), lambda g: crystal(g, 1e-3, 0.0))
-    assert got == pytest.approx((0.0, 0.0), abs=NONE)
+    # normal: followed one by one they would jump there.
+    space = FreeGrid(100e-6, 96, 100e-6, 96)
+    light = polarised((1.0, 0.0), beam(waist))
+    got = counted(space, light, lambda grid: crystal(grid, 1e-3, 0.0))
+    # The beam ends 3 waists or more inside: 1e-13 of it leaves in a wider window.
+    assert got == pytest.approx((0.0, 0.0), abs=1e-11)
 
 
 def test_a_steep_beam_through_the_same_plate_is_counted():
@@ -249,13 +317,11 @@ def test_a_steep_beam_through_the_same_plate_is_counted():
     def plate(grid: FreeGrid):
         return crystal(grid, 1e-3, 0.0)
 
-    truth = true_shares(space, beam(5e-6), (1.0, 0.0), plate)
+    light = polarised((1.0, 0.0), beam(5e-6))
+    truth = true_shares(space, light, plate)
     assert min(truth) > 1e-4 and max(truth) < 1e-1
-    # Light between the radial and the azimuthal mode takes the mean of their moves, and
-    # the extraordinary part of it goes farther: the count is low, here by 10 and 40 %.
-    assert counted(space, beam(5e-6), (1.0, 0.0), plate) == pytest.approx(
-        truth, rel=0.5
-    )
+    # The spacing of the nodes on either side of the edge sets the error of both sums.
+    assert counted(space, light, plate) == pytest.approx(truth, rel=0.05)
 
 
 @pytest.mark.parametrize("thickness", [0.5e-3, 0.7e-3, 0.9e-3])
@@ -265,11 +331,55 @@ def test_a_beam_that_walks_off_is_counted(thickness):
     def plate(grid: FreeGrid):
         return crystal(grid, thickness, math.pi / 4)
 
-    truth = true_shares(space, beam(20e-6), (HALF, HALF), plate)
-    got = counted(space, beam(20e-6), (HALF, HALF), plate)
+    light = polarised((HALF, HALF), beam(20e-6))
+    truth = true_shares(space, light, plate)
+    got = counted(space, light, plate)
     assert truth[0] > 1e-7 > truth[1]
     # The spacing of the nodes on either side of the edge sets the error of both sums.
     assert got == pytest.approx(truth, rel=0.1, abs=NONE)
+
+
+@pytest.mark.parametrize(("angle", "jones"), [(0.1, (HALF, -HALF)), (0.06, (0.0, 1.0))])
+def test_a_weak_beam_across_a_strong_one_is_counted_near_an_optic_axis(angle, jones):
+    # The strong beam runs near the optic axis. The weak one, a tenth of it, crosses at
+    # 0.15 rad, where the modes have turned and part by more: it alone leaves.
+    space = FreeGrid(200e-6, 224, 150e-6, 96)
+
+    def plate(grid: FreeGrid):
+        return crystal(grid, 2e-3, angle, math.pi / 2)
+
+    def light(x: np.ndarray, y: np.ndarray) -> np.ndarray:
+        weak = polarised(jones, beam(25e-6, (-60e-6, 0.0), 0.15))
+        return polarised((1.0, 0.0), beam(25e-6))(x, y) + 0.3 * weak(x, y)
+
+    # Referred to the slow mode at the normal.
+    _, shift, _ = plate(space)
+    removed = (float(shift[0, 0, 0]), float(shift[0, 1, 0]))
+    truth = true_shares(space, light, plate, removed)
+    assert truth[0] > 1e-4 and truth[1] < 1e-11
+    got = counted(space, light, plate, removed)
+    # The spacing of the nodes on either side of the edge sets the error of both sums.
+    assert got == pytest.approx(truth, rel=0.05, abs=1e-11)
+
+
+@pytest.mark.parametrize("radius", [65e-6, 90e-6])
+def test_a_beam_along_a_biaxial_axis_spreads_into_a_cone(radius):
+    # The phases meet in a point, K = +-radius |q|, with the slow direction at half the
+    # azimuth: neither mode has a shift there, and the beam becomes a ring.
+    space = FreeGrid(80e-6, 160, 70e-6, 140)
+
+    def plate(grid: FreeGrid):
+        q_x, q_y = physical(grid)
+        q, azimuth = np.hypot(q_x, q_y), np.arctan2(q_y, q_x)
+        shift = -radius * np.stack([np.cos(azimuth), np.sin(azimuth)])
+        phase = radius * np.stack([q, -q])
+        return phase, np.stack([shift, -shift]), azimuth / 2
+
+    light = polarised((1.0, 0.0), beam(12e-6))
+    truth = true_shares(space, light, plate)
+    assert min(truth) > 1e-5
+    # The spacing of the nodes on either side of the edge sets the error of both sums.
+    assert counted(space, light, plate) == pytest.approx(truth, rel=0.05)
 
 
 def test_a_weak_wing_in_the_corner_is_counted_on_each_axis_it_leaves():
@@ -281,8 +391,7 @@ def test_a_weak_wing_in_the_corner_is_counted_on_each_axis_it_leaves():
     field = np.outer((0.6, 0.8), columns(space, main + wing))
 
     def shares(move: tuple[float, float], removed=(0.0, 0.0)) -> tuple[float, float]:
-        shift = np.broadcast_to(np.reshape(move, (1, 2, 1)), (2, 2, space.n_columns))
-        return shifted_shares(in_space(space, field, 0.3, shift), removed, space)
+        return shifted_shares(rigid(space, field, move), removed, space)
 
     assert share == pytest.approx(7.9e-7, rel=1e-2)
     # The wing lands 20 um or more past an edge, but for 3e-7 of its light.
@@ -298,12 +407,12 @@ def test_a_positive_shift_moves_to_plus_x_and_plus_y(axis):
     at = np.zeros(2)
     at[axis] = 45e-6
     field = np.outer((1, 0), columns(space, beam(8e-6, tuple(at))(*nodes(space))))
-    shift = np.zeros((2, 2, space.n_columns))
-    shift[:, axis] = 90e-6
+    shift = np.zeros(2)
+    shift[axis] = 90e-6
     expected = [0.0, 0.0]
     expected[axis] = 1.0
-    out = shifted_shares(in_space(space, field, 0.0, shift), (0.0, 0.0), space)
-    back = shifted_shares(in_space(space, field, 0.0, -shift), (0.0, 0.0), space)
+    out = shifted_shares(rigid(space, field, shift), (0.0, 0.0), space)
+    back = shifted_shares(rigid(space, field, -shift), (0.0, 0.0), space)
     assert out == pytest.approx(tuple(expected), abs=1e-6)
     assert back == pytest.approx((0.0, 0.0), abs=1e-6)
 
@@ -317,10 +426,8 @@ def test_a_beam_cut_sharply_rings_past_the_window_at_any_move(move):
     for n_x in (256, 512):
         space = LineGrid(300e-6, n_x)
         cut = np.where(np.abs(space.x) <= 75e-6, 1.0, 0.0)
-        shift = np.zeros((2, 2, n_x))
-        shift[:, 0] = move * 600e-6 / n_x
         field = np.outer((1, 0), columns(space, cut))
-        moves = in_space(space, field, 0.0, shift)
+        moves = rigid(space, field, (move * 600e-6 / n_x, 0.0))
         reads.append(shifted_shares(moves, (0.0, 0.0), space)[0])
     assert 1e-6 < reads[0] < 1e-4
     # The edges' distances to the window's end differ a little between the grids.
@@ -329,87 +436,91 @@ def test_a_beam_cut_sharply_rings_past_the_window_at_any_move(move):
 
 def test_a_dark_plane_moves_nothing():
     space = LineGrid(100e-6, 16)
-    dark = in_space(space, np.zeros((2, 16)), 0.0, np.ones((2, 2, 16)))
+    dark = rigid(space, np.zeros((2, 16)), (1.0, 1.0))
     assert shifted_shares(dark, (0.0, 0.0), space) == (0.0, 0.0)
     assert late_share(dark, 0.0, 1e-12) == 0.0
 
 
-# ------------------------------------------------------------------- the two parts
+def test_a_single_column_fills_the_axis():
+    # One plane wave, in one bin: its record in time is a single value.
+    wave = np.array([[[1.0], [0.0]]]) + 0j
+    one = np.ones((1, 1))
+    moves = ModeMoves(wave, 0 * one, 3 * one, 1e-12 * one, np.zeros((1, 2, 1)))
+    assert late_share(moves, 1e-12, 1e-12) == pytest.approx(0.0, abs=NONE)
+    assert late_share(moves, 0.0, 1e-12) == pytest.approx(1.0, abs=NONE)
 
 
-def random_modes(n_record: int = 5, n_bin: int = 40):
-    """Return a record's field, slow direction and mode moves, in single precision."""
-    rng = np.random.default_rng(62)
-    field = rng.normal(size=(n_record, 2, n_bin, 2)) @ (1, 1j)
-    direction = rng.uniform(0, math.pi, (n_record, n_bin))
-    moves = rng.normal(size=(n_record, 2, n_bin))
-    return (
-        field.astype(np.complex64),
-        direction.astype(np.float32),
-        moves.astype(np.float32),
-    )
+# ------------------------------------------------------------------ what it is given
 
 
-def test_the_split_keeps_the_energy():
-    field, direction, moves = random_modes()
-    parts, moved = fixed_axes(field, direction, moves)
-    # Single precision.
-    np.testing.assert_allclose(
-        np.sum(np.abs(parts) ** 2, axis=1),
-        np.sum(np.abs(field) ** 2, axis=1),
-        rtol=1e-6,
-    )
-    # The two parts share out the modes' moves: their sum is kept as well.
-    np.testing.assert_allclose(
-        np.sum(moved, axis=1), np.sum(moves, axis=1), rtol=0, atol=1e-6
-    )
+def walking() -> tuple[FreeGrid, ModeMoves, tuple[float, float]]:
+    """Return a grid, a beam that partly leaves it along x and y, and its shares."""
+    space = FreeGrid(70e-6, 40, 60e-6, 30)
+    phase, shift, slow = crystal(space, 1e-3, 0.3, 0.7)
+    field = np.outer((0.6, 0.8), columns(space, beam(12e-6)(*nodes(space))))
+    moves = in_space(space, field, phase, shift, slow)
+    shares = shifted_shares(moves, (0.0, 0.0), space)
+    assert min(shares) > 1e-3
+    return space, moves, shares
 
 
 def test_the_mode_sign_and_order_do_not_matter():
-    field, direction, moves = random_modes()
-    parts, moved = fixed_axes(field, direction, moves)
-    turned = direction + np.float32(math.pi)
-    exchanged = direction + np.float32(math.pi / 2)
-    # Single precision, on angles of a few radians and values of a few units.
-    same = {"rtol": 0, "atol": 1e-5}
-    other, other_moved = fixed_axes(field, turned, moves)
-    np.testing.assert_allclose(np.abs(other), np.abs(parts), **same)
-    np.testing.assert_allclose(other_moved, moved, **same)
-    other, other_moved = fixed_axes(field, exchanged, moves[:, ::-1])
-    np.testing.assert_allclose(np.abs(other), np.abs(parts)[:, ::-1], **same)
-    np.testing.assert_allclose(other_moved, moved[:, ::-1], **same)
-
-
-def test_the_parts_are_the_modes_where_the_record_is_strongest():
-    field, direction, moves = random_modes()
-    parts, moved = fixed_axes(field, direction, moves)
-    for record, at in enumerate(np.argmax(np.sum(np.abs(field) ** 2, axis=1), axis=1)):
-        angle = direction[record, at]
-        slow = np.array([np.cos(angle), np.sin(angle)]) @ field[record, :, at]
-        # Single precision.
-        assert abs(parts[record, 0, at] - slow) < 1e-6
-        np.testing.assert_allclose(
-            moved[record, :, at], moves[record, :, at], rtol=0, atol=1e-6
-        )
-
-
-def test_a_records_parts_are_its_modes_where_they_do_not_turn():
-    field, _, moves = random_modes()
-    direction = np.full((5, 40), 0.4, np.float32)
-    parts, moved = fixed_axes(field, direction, moves)
-    slow = math.cos(0.4) * field[:, 0] + math.sin(0.4) * field[:, 1]
-    # Single precision.
-    np.testing.assert_allclose(parts[:, 0], slow, rtol=0, atol=1e-6)
-    np.testing.assert_allclose(moved, moves, rtol=0, atol=1e-6)
+    space, moves, shares = walking()
+    turned = replace(moves, direction=moves.direction + np.float32(math.pi))
+    exchanged = replace(
+        moves,
+        direction=moves.direction + np.float32(math.pi / 2),
+        retardance=-moves.retardance,
+    )
+    for same in (turned, exchanged):
+        got = shifted_shares(same, (0.0, 0.0), space)
+        # Directions in single precision.
+        assert got == pytest.approx(shares, rel=1e-5)
 
 
 def test_the_count_does_not_depend_on_the_slices(monkeypatch):
-    space = FreeGrid(70e-6, 40, 60e-6, 30)
-    _, shift, slow = crystal(space, 1e-3, 0.0)
-    field = np.outer((0.6, 0.8), columns(space, beam(8e-6)(*nodes(space))))
-    moves = in_space(space, field, slow, shift + 50e-6)
-    whole = shifted_shares(moves, (0.0, 0.0), space)
-    assert min(whole) > 1e-3
-    monkeypatch.setattr("solprop.coupling.plate_wrap._SLICE", 1)
+    space, moves, shares = walking()
+    monkeypatch.setattr(plate_wrap, "_SLICE", 1)
+    monkeypatch.setattr(plate_wrap, "_TILE", 1)
     # The order of the sums over records.
-    assert shifted_shares(moves, (0.0, 0.0), space) == pytest.approx(whole, rel=1e-12)
+    assert shifted_shares(moves, (0.0, 0.0), space) == pytest.approx(shares, rel=1e-12)
+
+
+@pytest.mark.parametrize("bad", [math.nan, math.inf])
+@pytest.mark.parametrize("name", ["field", "direction", "retardance", "delay", "shift"])
+def test_a_value_that_is_not_finite_is_refused(name, bad):
+    # On a dark sample of a lit row, as a wave without a solution gives it: the share
+    # would be undefined, and no warning level is above or below that.
+    _, moves, _ = walking()
+    field = moves.field.copy()
+    field[7] = 0
+    values = field.copy() if name == "field" else getattr(moves, name).copy()
+    values[7] = bad
+    with pytest.raises(CouplingError, match=rf"ModeMoves\.{name} .* evanescent"):
+        replace(moves, **{"field": field, name: values})
+
+
+def test_dark_samples_may_hold_any_finite_value():
+    space, moves, _ = walking()
+    dark = np.abs(moves.field[:, 0, 0]) < 1e-3 * np.max(np.abs(moves.field))
+    assert 0 < np.sum(dark) < dark.size
+    field = np.where(dark[:, None, None], 0, moves.field)
+    plain = replace(moves, field=field)
+    changed = {
+        name: np.where(
+            dark.reshape(-1, *[1] * (getattr(moves, name).ndim - 1)),
+            -7e4,
+            getattr(moves, name),
+        )
+        for name in ("direction", "retardance", "delay", "shift")
+    }
+    # Not read, so the same arithmetic on the same numbers.
+    assert shifted_shares(replace(plain, **changed), (0.0, 0.0), space) == (
+        shifted_shares(plain, (0.0, 0.0), space)
+    )
+
+
+def test_a_grid_with_other_columns_is_refused():
+    _, moves, _ = walking()
+    with pytest.raises(CouplingError, match=r"1200 columns and .* has 800"):
+        shifted_shares(moves, (0.0, 0.0), FreeGrid(70e-6, 40, 60e-6, 20))

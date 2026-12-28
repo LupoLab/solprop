@@ -8,39 +8,68 @@ A plate gives each plane wave two modes, each with its own delay and sideways sh
 (SEP 62 section 4.7). A plane is periodic in time and in space, so light moved past an
 end comes back in at the other, at a wrong time or place and with nothing to show it.
 :func:`late_share` counts what leaves in time and :func:`shifted_shares` what leaves
-along x and along y, by :func:`solprop.coupling.moves.share_outside_window`.
+along x and along y.
 
-That count runs along records: one column's spectrum in time; in space, the columns
-along one transverse axis at one frequency. It needs an amplitude continuous along the
-record. A mode's amplitude is not: its sign is arbitrary, near an optic axis its
-polarisation turns by any angle from one column to the next, and where two modes cross,
-slow and fast change places. :func:`fixed_axes` therefore splits a record along two
-polarisations that stay the same over all of it, those of the modes where the record is
-strongest, and moves each part by the mean of the modes' moves, weighted by the energy
-it puts into each. Where the modes do not turn the parts are the modes. Where they turn
-fast, near an optic axis, their moves agree.
+The count runs along records: one column's spectrum in time; in space, the columns along
+one transverse axis at one frequency. A record is set in a window several times as long,
+empty elsewhere, where its spectrum is known on a finer grid. There the plate acts on it
+and what lies outside the first window is summed, as
+:func:`solprop.coupling.moves.energy_outside` does for one delay. The plate's action is
+
+.. math::
+
+    e^{i\bar\varphi}\left[\cos\tfrac\delta2+i\sin\tfrac\delta2
+    \begin{pmatrix}\cos2\vartheta&\sin2\vartheta\\
+    \sin2\vartheta&-\cos2\vartheta\end{pmatrix}\right],
+
+with :math:`\bar\varphi` the mean of the modes' phases, whose slope is the mean of
+their moves, :math:`\delta` the slow mode's phase less the fast one's and
+:math:`\vartheta` the direction of the slow one. A mode by itself is no smooth function
+of the wave: its sign is arbitrary, two modes that cross change places, and round an
+optic axis their directions turn through every angle. The vector
+:math:`\delta\,(\cos2\vartheta,\sin2\vartheta)` is smooth through all of these, and it
+is what is interpolated on the finer grid.
 """
 
+import math
+from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 
 import numpy as np
-from jaxtyping import Complex, Float
+from jaxtyping import Bool, Complex, Float
+from scipy import fft
 
-from solprop.coupling.moves import share_outside_window
+from solprop.exceptions import CouplingError
 from solprop.grid import FreeGrid
 
-__all__ = ["ModeMoves", "fixed_axes", "late_share", "shifted_shares"]
+__all__ = ["ModeMoves", "late_share", "shifted_shares"]
 
+_LENGTHS = (4, 5, 7, 9, 11, 16)
+"""Lengths, in windows, of the longer window that a record may take."""
+_CLEAR = 1.25
+"""Moves, in windows, that must not come round to a longer window's start.
+
+Light moved by one window has left the first whatever its place there, and the rest is
+room for what the move spreads.
+"""
+_EMPTY = 1e-9
+"""Share of the energy that the count may leave out or misplace."""
 _SLICE = 2**19
 """Samples held at a time in double precision (16 MiB of field)."""
+_TILE = 2**18
+"""Samples of one tile's longer records (8 MiB of field)."""
 
 
 @dataclass(frozen=True, eq=False)
 class ModeMoves:
     """What a plate does to each plane wave's place in time and space.
 
-    Single precision is enough, 44 bytes a sample. Every value is finite, on dark
-    samples too.
+    From a solution of the plate for each wave, slow mode first, `retardance` is the
+    difference of the two phases, and `delay` and `shift` are the means of the two
+    modes' values. A bin without light may hold any finite value in all but `field`: it
+    is not read. Single precision is enough, but for `retardance`, which a thick plate
+    makes thousands of radians: 40 bytes a sample.
 
     Attributes
     ----------
@@ -49,92 +78,60 @@ class ModeMoves:
         convention, their phase counted from the window's first sample and first node
         (the conjugate of the stored spectrum), and scaled so that
         ``abs(field)**2`` is the energy that leaves the plate's bulk; shape
-        ``(n_modes, 2, n_bin)``. The columns are in the grid's order, x fastest; the
-        bins are neighbours, in ascending frequency, with zeros in any gap.
+        ``(n_modes, 2, n_bin)``. Exactly zero where the plate has no solution, as for an
+        evanescent wave. The columns are in the grid's order, x fastest; the bins are
+        neighbours, in ascending frequency, with zeros in any gap.
     direction : numpy.ndarray
         Angle of the slow mode's polarisation from the first of those axes, rad, modulo
         pi, shape ``(n_modes, n_bin)``; the fast mode is at right angles to it.
+    retardance : numpy.ndarray
+        Phase of the slow mode less that of the fast one from face to face, rad, in
+        full and not modulo a turn, shape ``(n_modes, n_bin)``. Zero for an isotropic
+        plate. With the modes exchanged it changes sign.
     delay : numpy.ndarray
-        Delay of the slow and the fast mode, s, shape ``(n_modes, 2, n_bin)``.
+        Mean of the two modes' group delays, s, shape ``(n_modes, n_bin)``.
     shift : numpy.ndarray
-        Sideways shift of the slow and the fast mode, m, along x and y, shape
-        ``(n_modes, 2, 2, n_bin)``, the mode before the axis.
+        Mean of the two modes' sideways shifts along x and y, m, shape
+        ``(n_modes, 2, n_bin)``.
+
+    Raises
+    ------
+    CouplingError
+        If a value is not finite.
     """
 
     field: Complex[np.ndarray, "n_modes 2 n_bin"]
     direction: Float[np.ndarray, "n_modes n_bin"]
-    delay: Float[np.ndarray, "n_modes 2 n_bin"]
-    shift: Float[np.ndarray, "n_modes 2 2 n_bin"]
+    retardance: Float[np.ndarray, "n_modes n_bin"]
+    delay: Float[np.ndarray, "n_modes n_bin"]
+    shift: Float[np.ndarray, "n_modes 2 n_bin"]
 
-
-def fixed_axes(
-    field: Complex[np.ndarray, "n_record 2 n_bin"],
-    direction: Float[np.ndarray, "n_record n_bin"],
-    moves: Float[np.ndarray, "n_record 2 n_bin"],
-) -> tuple[
-    Complex[np.ndarray, "n_record 2 n_bin"], Float[np.ndarray, "n_record 2 n_bin"]
-]:
-    r"""Split records along two polarisations that stay the same over each record.
-
-    They are the modes' polarisations at the record's strongest bin. A part at the angle
-    :math:`\vartheta` from a mode has the share :math:`\cos^2\vartheta` of its energy
-    in it, and moves by the mean of the two modes' moves with those weights. The sign
-    and the order of the modes do not matter.
-
-    Parameters
-    ----------
-    field : numpy.ndarray
-        Two transverse components along each record, shape ``(n_record, 2, n_bin)``.
-    direction : numpy.ndarray
-        Angle of the first mode's polarisation, rad, shape ``(n_record, n_bin)``; the
-        second is at right angles to it.
-    moves : numpy.ndarray
-        Move of each mode, in any unit, shape ``(n_record, 2, n_bin)``.
-
-    Returns
-    -------
-    parts : numpy.ndarray
-        Amplitude of each part, shape ``(n_record, 2, n_bin)``. The parts have the
-        field's energy at every bin.
-    part_moves : numpy.ndarray
-        Move of each part in the unit of `moves`, same shape.
-
-    Examples
-    --------
-    Two modes that change places in mid-record, as at a crossing. Each part keeps its
-    polarisation, and its move:
-
-    >>> import numpy as np
-    >>> from solprop.coupling.plate_wrap import fixed_axes
-    >>> field = np.array([[[2.0, 1.0], [0.0, 1.0]]]) + 0j
-    >>> direction = np.array([[0.0, np.pi / 2]])
-    >>> moves = np.array([[[3.0, 5.0], [5.0, 3.0]]])
-    >>> parts, part_moves = fixed_axes(field, direction, moves)
-    >>> np.abs(parts[0]).tolist()
-    [[2.0, 1.0], [0.0, 1.0]]
-    >>> part_moves[0].tolist()
-    [[3.0, 3.0], [5.0, 5.0]]
-    """
-    strongest = np.argmax(np.sum(np.abs(field) ** 2, axis=1), axis=1)
-    fixed = np.take_along_axis(direction, strongest[:, None], axis=1)
-    cosine, sine = np.cos(fixed), np.sin(fixed)
-    first = cosine * field[:, 0] + sine * field[:, 1]
-    second = cosine * field[:, 1] - sine * field[:, 0]
-    own = np.cos(direction - fixed) ** 2
-    apart = moves[:, 0] - moves[:, 1]
-    return (
-        np.stack([first, second], axis=1),
-        np.stack([moves[:, 1] + own * apart, moves[:, 0] - own * apart], axis=1),
-    )
+    def __post_init__(self) -> None:
+        """Refuse values that would make a share undefined, which no level catches."""
+        for name in ("field", "direction", "retardance", "delay", "shift"):
+            values = getattr(self, name)
+            bad = values.size - np.count_nonzero(np.isfinite(values))
+            if bad:
+                msg = (
+                    f"ModeMoves.{name} holds {bad} values that are not finite, so the "
+                    "light that the plate moves out of the window cannot be counted. "
+                    "The likely cause is a wave for which the plate has no solution, "
+                    "evanescent outside or inside it: give it a zero field and any "
+                    "finite phase and moves"
+                )
+                raise CouplingError(msg)
 
 
 def late_share(moves: ModeMoves, removed: float, window: float) -> float:
     """Return the share of the energy that a plate's delays move out of the time window.
 
+    A plate that spreads one pulse over more than some ten windows brings part of it
+    back into the count, and the share, near one, reads a few hundredths low.
+
     Parameters
     ----------
     moves : ModeMoves
-        The field and its modes' delays.
+        The field, and the phases and delays of the plate's modes.
     removed : float
         Delay removed from the whole field, s.
     window : float
@@ -151,21 +148,19 @@ def late_share(moves: ModeMoves, removed: float, window: float) -> float:
 
     >>> import numpy as np
     >>> from solprop.coupling.plate_wrap import ModeMoves, late_share
-    >>> bins = np.arange(33)
+    >>> window, bins = 1e-12, np.arange(33)
     >>> pulse = (-1.0) ** bins * np.exp(-(((bins - 16) / 5) ** 2))
     >>> field = np.stack([pulse, pulse])[None] + 0j
-    >>> delay = np.array([1e-12, 0.0])[None, :, None] * np.ones(33)
-    >>> plate = ModeMoves(field, np.zeros((1, 33)), delay, np.zeros((1, 2, 2, 33)))
-    >>> f"{late_share(plate, 0.0, 1e-12):.3f}"
+    >>> retardance = 2 * np.pi * bins[None]  # rad: one turn a bin is one window
+    >>> mean = np.full((1, 33), window / 2)
+    >>> still = np.zeros((1, 2, 33))
+    >>> plate = ModeMoves(field, np.zeros((1, 33)), retardance, mean, still)
+    >>> f"{late_share(plate, 0.0, window):.3f}"
     '0.500'
     """
     n_modes, _, n_bin = moves.field.shape
-
-    def _parts(rows: slice) -> tuple[np.ndarray, np.ndarray]:
-        """Return the two parts of some columns."""
-        return _split(moves.field[rows], moves.direction[rows], moves.delay[rows])
-
-    return share_outside_window(_parts, _slices(n_modes, n_bin), removed, window)
+    slices = _slices(n_modes, n_bin)
+    return _share(moves, moves.delay, (removed, window), slices, _columns)
 
 
 def shifted_shares(
@@ -175,17 +170,18 @@ def shifted_shares(
 
     Light that leaves past a corner is in both shares.
 
-    Two things limit the count. A field cut sharply at the scale of the grid, as by an
-    aperture's hard edge, rings between its nodes over the whole window, and reads some
-    1e-6 to 1e-4 outside after any move that is not of whole cells: less on a finer
-    grid, as the square of the spacing. And where the modes turn along a record, a steep
-    beam through a plate cut across its optic axis, the mean move of a part hides the
-    farther mode, and a small share can read several times too low.
+    A field cut sharply at the scale of the grid, as by an aperture's hard edge, rings
+    between its nodes over the whole window, and some of that reads as outside after any
+    move that is not of whole cells. The reading falls as the square of the spacing. For
+    a flat beam or slit at least a tenth of the window wide it was up to 9e-4 with 64
+    nodes across the window, 2e-4 with 128 and 6e-5 with 256, and three times as much
+    for a width of a thirtieth.
 
     Parameters
     ----------
     moves : ModeMoves
-        The field and its modes' shifts, on the columns of `space`.
+        The field, and the phases and shifts of the plate's modes, on the columns of
+        `space`.
     removed : tuple of float
         Shift along x and y removed from the whole field, m.
     space : solprop.grid.FreeGrid
@@ -198,6 +194,11 @@ def shifted_shares(
         period either side of its middle; the second is zero on a line grid, uniform in
         y. Both are zero for a dark plane.
 
+    Raises
+    ------
+    CouplingError
+        If `space` has another number of columns than the field.
+
     Examples
     --------
     A beam on the axis, half of it in a mode moved by a window along x:
@@ -208,73 +209,232 @@ def shifted_shares(
     >>> line = LineGrid(1e-4, 32)
     >>> beam = np.conj(np.fft.fft(np.exp(-((line.x / 2e-5) ** 2))))
     >>> field = np.stack([beam, beam], axis=1)[:, :, None]
-    >>> shift = np.zeros((32, 2, 2, 1))
-    >>> shift[:, 0, 0] = 2e-4
-    >>> plate = ModeMoves(field, np.zeros((32, 1)), np.zeros((32, 2, 1)), shift)
+    >>> none = np.zeros((32, 1))
+    >>> shift = np.zeros((32, 2, 1))
+    >>> shift[:, 0] = 1e-4
+    >>> plate = ModeMoves(field, none, line.k_x[:, None] * 2e-4, none, shift)
     >>> x, y = shifted_shares(plate, (0.0, 0.0), line)
     >>> f"{x:.3f}", y
     ('0.500', 0.0)
     """
-    grid = np.arange(space.n_columns).reshape(space.n_y, space.n_x)
+    n_modes, _, n_bin = moves.field.shape
+    if n_modes != space.n_columns:
+        msg = (
+            f"the field has {n_modes} columns and {space!r} has {space.n_columns}: "
+            "give the grid that the plate's waves were taken from"
+        )
+        raise CouplingError(msg)
+    columns = np.arange(n_modes).reshape(space.n_y, space.n_x)
     # The optics field is a sum of exp(-i k r) over the stored axis k, so that records
     # in ascending k have their positive moves towards +x and +y.
-    along_x = grid[:, np.argsort(space.k_x)]
-    along_y = grid[np.argsort(space.k_y)].T
-    x = _shifted_share(moves, along_x, 0, removed[0], space.k_x)
-    if space.n_y == 1:
-        return x, 0.0
-    return x, _shifted_share(moves, along_y, 1, removed[1], space.k_y)
-
-
-def _shifted_share(
-    moves: ModeMoves,
-    order: np.ndarray,
-    axis: int,
-    removed: float,
-    frequencies: Float[np.ndarray, " n"],
-) -> float:
-    """Return the share that leaves the window along one axis.
-
-    - ``order``: the columns of each record, one record a row, in ascending ``k``.
-    - ``removed``: m.
-    - ``frequencies``: the axis's stored angular frequencies, rad/m, whose first step
-      gives the window's length.
-    """
-
-    def _parts(rows: slice) -> tuple[np.ndarray, np.ndarray]:
-        """Return the two parts of some rows of columns, a record a row and bin."""
-        some = order[rows]
-        n_along = some.shape[1]
-        field = np.moveaxis(moves.field[some], 1, -1)
-        direction = np.moveaxis(moves.direction[some], 1, -1)
-        shift = np.moveaxis(moves.shift[some, :, axis], 1, -1)
-        return _split(
-            np.moveaxis(field, 1, 2).reshape(-1, 2, n_along),
-            direction.reshape(-1, n_along),
-            np.moveaxis(shift, 1, 2).reshape(-1, 2, n_along),
+    along_x = columns[:, np.argsort(space.k_x)]
+    along_y = columns[np.argsort(space.k_y)].T
+    shares = [0.0, 0.0]
+    for axis, (order, k) in enumerate(((along_x, space.k_x), (along_y, space.k_y))):
+        n_rows, n_along = order.shape
+        if n_along == 1:
+            continue
+        shares[axis] = _share(
+            moves,
+            moves.shift[:, axis],
+            (removed[axis], 2 * np.pi / float(k[1])),
+            _slices(n_rows, n_along * n_bin),
+            partial(_rows, order),
         )
-
-    window = 2 * np.pi / float(frequencies[1])
-    n_rows, n_along = order.shape
-    slices = _slices(n_rows, n_along * moves.field.shape[2])
-    return share_outside_window(_parts, slices, removed, window)
-
-
-def _split(
-    field: np.ndarray, direction: np.ndarray, moves: np.ndarray
-) -> tuple[np.ndarray, np.ndarray]:
-    """Return :func:`fixed_axes` in double precision, which the moves' phases need.
-
-    Their sum over a band runs to thousands of turns.
-    """
-    return fixed_axes(
-        field.astype(np.complex128),
-        direction.astype(np.float64),
-        moves.astype(np.float64),
-    )
+    return shares[0], shares[1]
 
 
 def _slices(n_rows: int, n_each: int) -> list[slice]:
     """Return slices over `n_rows` rows of `n_each` samples, `_SLICE` samples each."""
     step = max(1, _SLICE // n_each)
     return [slice(a, min(a + step, n_rows)) for a in range(0, n_rows, step)]
+
+
+def _columns(values: np.ndarray, rows: slice) -> np.ndarray:
+    """Return some columns, each a record over its bins."""
+    return values[rows]
+
+
+def _rows(order: np.ndarray, values: np.ndarray, rows: slice) -> np.ndarray:
+    """Return some rows of columns, a record along the row for each row and bin."""
+    records = np.moveaxis(values[order[rows]], 1, -1)
+    records = np.moveaxis(records, -2, 1)
+    return records.reshape(-1, *records.shape[2:])
+
+
+def _share(
+    moves: ModeMoves,
+    mean: Float[np.ndarray, "n_modes n_bin"],
+    along: tuple[float, float],
+    slices: list[slice],
+    arrange: Callable[[np.ndarray, slice], np.ndarray],
+) -> float:
+    """Return the share of the energy that leaves the window along one axis.
+
+    - ``mean``: the mean of the modes' moves along the axis, s or m.
+    - ``along``: the move removed from the whole field and the window's length.
+    - ``arrange``: a slice of an array's records, the record's own axis last.
+    """
+    energies = [
+        np.sum(np.abs(arrange(moves.field, rows)) ** 2, axis=(1, 2), dtype=float)
+        for rows in slices
+    ]
+    ranked = np.sort(np.concatenate(energies))
+    total = float(np.sum(ranked))
+    if total == 0:
+        return 0.0
+    # The emptiest records, together below `_EMPTY` of the energy, are left out.
+    floor = ranked[np.searchsorted(np.cumsum(ranked), _EMPTY * total, side="right")]
+    removed, window = along
+    outside = 0.0
+    for rows, energy in zip(slices, energies, strict=True):
+        live = np.flatnonzero(energy >= floor)
+        if not live.size:
+            continue
+        field = arrange(moves.field, rows)[live].astype(np.complex128)
+        twice = 2 * arrange(moves.direction, rows)[live].astype(np.float64)
+        moved = (arrange(mean, rows)[live].astype(np.float64) - removed) / window
+        # The vector of the module's docstring, and the mean move after it.
+        action = arrange(moves.retardance, rows)[live, None] * np.stack(
+            [np.cos(twice), np.sin(twice), np.zeros(twice.shape)], axis=1
+        )
+        action[:, 2] = moved
+        action = _across_dark(action, np.any(field, axis=1))
+        lengths = _longer(field, twice, action)
+        for longer in np.unique(lengths):
+            some = np.flatnonzero(lengths == longer)
+            tile = max(1, _TILE // (int(longer) * field.shape[2]))
+            for first in range(0, some.size, tile):
+                part = some[first : first + tile]
+                outside += _energy_outside(field[part], action[part], int(longer))
+    return min(outside / total, 1.0)
+
+
+def _across_dark(
+    values: Float[np.ndarray, "n_record 3 n_band"],
+    lit: Bool[np.ndarray, "n_record n_band"],
+) -> Float[np.ndarray, "n_record 3 n_band"]:
+    """Return `values` carried in a straight line over samples without light.
+
+    What a dark sample holds would otherwise bend the interpolation next to it. Past the
+    last lit sample the value there is kept.
+    """
+    if np.all(lit):
+        return values
+    n_band = lit.shape[1]
+    at = np.arange(n_band)
+    before = np.maximum.accumulate(np.where(lit, at, -1), axis=1)
+    after = np.where(lit, at, n_band)[:, ::-1]
+    after = np.minimum.accumulate(after, axis=1)[:, ::-1]
+    before, after = (
+        np.where(before < 0, after, before),
+        np.where(after == n_band, before, after),
+    )
+    part = ((at - before) / np.maximum(after - before, 1))[:, None]
+    low = np.take_along_axis(values, before[:, None], axis=2)
+    return low + part * (np.take_along_axis(values, after[:, None], axis=2) - low)
+
+
+def _longer(
+    field: Complex[np.ndarray, "n_record 2 n_band"],
+    twice: Float[np.ndarray, "n_record n_band"],
+    action: Float[np.ndarray, "n_record 3 n_band"],
+) -> np.ndarray:
+    """Return the length of each record's longer window, in windows.
+
+    The longer window is periodic too. It is the shortest whose length brings no light
+    from far outside back round to its start, or the one that brings the least.
+
+    - ``twice``: twice the slow mode's direction, rad.
+    """
+    cosine, sine = np.cos(twice / 2), np.sin(twice / 2)
+    slow = np.abs(cosine * field[:, 0] + sine * field[:, 1]) ** 2
+    fast = np.abs(cosine * field[:, 1] - sine * field[:, 0]) ** 2
+    ends = np.pad(
+        action[:, :2], ((0, 0), (0, 0), (1, 1)), "reflect", reflect_type="odd"
+    )
+    slope = (ends[..., 2:] - ends[..., :-2]) / 2
+    # Half of what the modes part by: a phase of one turn a bin is a move of a window.
+    half = (np.cos(twice) * slope[:, 0] + np.sin(twice) * slope[:, 1]) / (4 * np.pi)
+    back = []
+    for length in _LENGTHS:
+        light = np.zeros(len(field))
+        for energy, move in ((slow, action[:, 2] + half), (fast, action[:, 2] - half)):
+            rounds = np.round(move / length)
+            near = (rounds != 0) & (np.abs(move - length * rounds) < _CLEAR)
+            light += np.sum(energy * near, axis=1)
+        back.append(light)
+    # Light below the count's own allowance is as good as none.
+    allowed = _EMPTY * np.sum(slow + fast, axis=1)
+    least = np.argmin(np.where(np.array(back) <= allowed, 0.0, back), axis=0)
+    return np.array(_LENGTHS)[least]
+
+
+def _energy_outside(
+    field: Complex[np.ndarray, "n_record 2 n_band"],
+    action: Float[np.ndarray, "n_record 3 n_band"],
+    longer: int,
+) -> float:
+    """Return the energy that the plate puts outside the window of some records.
+
+    :func:`solprop.coupling.moves.energy_outside` for two components that a plate mixes.
+
+    - ``action``: the vector of the retardance, rad, and the mean move, in windows.
+    - ``longer``: length of the longer window, in windows.
+    """
+    n_band = field.shape[2]
+    n_short = int(fft.next_fast_len(n_band))
+    n_long = longer * n_short
+    # Sampled at the middle of its n_short cells, which then fill the window exactly.
+    middle = np.exp(-1j * np.pi * np.arange(n_band) / n_short)
+    record = fft.fft(field * middle, n=n_short, axis=2)
+    # The finer grid runs from below the band to above it, half of the padding on each
+    # side; taking its bins in this order only turns the phase of the moved record.
+    below = (longer * (n_short - n_band) + longer - 1) // 2
+    position = np.arange(n_long) - below
+    finer = fft.ifft(record, n=n_long, axis=2)[:, :, position % n_long]
+    along, across, move = np.moveaxis(_interpolate(action, position / longer), 1, 0)
+    turns = np.zeros(move.shape)
+    np.cumsum((move[:, 1:] + move[:, :-1]) / (2 * longer), axis=1, out=turns[:, 1:])
+    mean = np.exp(2j * np.pi * turns)
+    size = np.hypot(along, across)
+    still = np.cos(size / 2)
+    # sin(size / 2) / size, which is 1/2 where the modes meet.
+    mixing = 0.5j * np.sinc(size / (2 * np.pi))
+    along, across = mixing * along, mixing * across
+    moved = np.stack(
+        [
+            mean * ((still + along) * finer[:, 0] + across * finer[:, 1]),
+            mean * (across * finer[:, 0] + (still - along) * finer[:, 1]),
+        ]
+    )
+    moved = fft.fft(moved, axis=2, overwrite_x=True)
+    return float(np.sum(np.abs(moved[:, :, n_short:]) ** 2)) / n_short
+
+
+def _interpolate(
+    values: Float[np.ndarray, "n_record 3 n_band"], position: Float[np.ndarray, " n"]
+) -> Float[np.ndarray, "n_record 3 n"]:
+    """Return samples between those of `values`, by the cubic through four neighbours.
+
+    A retardance of thousands of radians whose axes turn along the record needs more
+    than a straight line. Past the ends the values go on as they came.
+
+    - ``position``: in samples of the band, within a few of its ends.
+    """
+    room = 3 + math.ceil(max(-position[0], position[-1] - values.shape[2] + 1))
+    padded = np.pad(
+        values, ((0, 0), (0, 0), (room, room)), "reflect", reflect_type="odd"
+    )
+    base = np.floor(position).astype(int)
+    f = position - base
+    weights = (
+        -f * (1 - f) * (2 - f) / 6,
+        (1 + f) * (1 - f) * (2 - f) / 2,
+        (1 + f) * f * (2 - f) / 2,
+        -(1 + f) * f * (1 - f) / 6,
+    )
+    out = np.zeros((*values.shape[:2], position.size))
+    for offset, weight in enumerate(weights):
+        out += weight * padded[:, :, base + room - 1 + offset]
+    return out
