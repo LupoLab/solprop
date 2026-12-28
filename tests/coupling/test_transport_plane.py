@@ -23,7 +23,7 @@ from solprop.coupling import (
     transport,
 )
 from solprop.driver import Simulation, SimulationSettings
-from solprop.exceptions import CouplingError
+from solprop.exceptions import CouplingError, WindowDelayWarning
 from solprop.grid import EnvelopeGrid, FreeGrid, RadialGrid
 from solprop.linear import Frame
 from solprop.optics import GratingPair, TaylorPhase, littrow_angle
@@ -111,15 +111,17 @@ def test_the_plane_record_follows_the_elements():
     plane = _plane(grid, RadialGrid(4e-3, 128), air)
     pair = GratingPair(600e3, littrow_angle(600e3, 800e-9), 0.01, 800e-9)
     gdd = TaylorPhase((0.0, 0.0, 100e-30), 800e-9)
-    focus, report = transport(
-        plane,
-        [
-            ThinLens(1.0, model_error=1e-3),
-            FreeSpace(0.25, air, frame_delay=1e-12, frame_phase=0.5),
-            gdd,
-            FreeSpace(0.25, air),
-        ],
-    )
+    # The declared delay is not the pulse's own, which leaves the window by it.
+    with pytest.warns(WindowDelayWarning):
+        focus, report = transport(
+            plane,
+            [
+                ThinLens(1.0, model_error=1e-3),
+                FreeSpace(0.25, air, frame_delay=1e-12, frame_phase=0.5),
+                gdd,
+                FreeSpace(0.25, air),
+            ],
+        )
     # Each gap adds what it removed: its declared term, or beta1 L of vacuum.
     assert focus.reference.delay == pytest.approx(1e-12 + 0.25 / 299792458.0)
     assert focus.reference.phase == 0.5
@@ -284,7 +286,9 @@ def test_a_fixed_frame_sets_the_removed_affine_term():
     plane = _plane(grid, RadialGrid(4e-3, 64), air)
     gap = FreeSpace(0.2, air)
     fixed = Frame(grid.omega0, subtract_beta0=True, beta0=3.0, beta1=4e-9)
-    moved, _ = transport(plane, [gap], frame=fixed)
+    # Its beta1 is not the gap's, so the pulse leaves the window.
+    with pytest.warns(WindowDelayWarning):
+        moved, _ = transport(plane, [gap], frame=fixed)
     # The run's reference law: phase (beta0 - omega_o beta1) L, delay beta1 L.
     assert moved.reference.delay == pytest.approx(4e-9 * 0.2, rel=1e-15)
     assert moved.reference.phase == pytest.approx(

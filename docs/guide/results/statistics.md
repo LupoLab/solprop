@@ -546,7 +546,8 @@ width: give a slit a $D_y$ like its $D_x$. Radial and planar-hybrid
 geometry have no far-field statistic at all. The offline
 {py:class}`~solprop.coupling.elements.Aperture` takes the same outlines from the same
 seam ({py:class}`~solprop.spatial.ApertureOutline`) and refuses all but a circle on a
-radial grid, and a set of unset `shapes`, `profiles` and `extents` keeps its record and
+radial grid; it also has a `"slit"` of one width $D_x$, the only shape with two edges
+that it takes on a line. A set of unset `shapes`, `profiles` and `extents` keeps its record and
 its configuration hash from before they existed.
 
 ```{code-block} python

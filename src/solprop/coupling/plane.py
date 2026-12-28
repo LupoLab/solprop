@@ -46,7 +46,7 @@ from solprop.adiabatic import AdiabaticAdmission
 from solprop.constants import EPS0, C
 from solprop.coupling.models import ScalarModeBasis
 from solprop.exceptions import CouplingError, PulseError
-from solprop.grid import FreeGrid, RadialGrid, TimeGrid
+from solprop.grid import FreeGrid, LineGrid, RadialGrid, TimeGrid
 from solprop.modes.protocol import Mode
 from solprop.modes.slab import PlanarGrid
 from solprop.spatial import FluxSide, SpatialFlux, SpatialMedium
@@ -1500,6 +1500,8 @@ class FieldPlane:
         - on a radial grid ``field(r, omega)`` with ``r`` of shape ``(n_nodes,)``;
         - on a Cartesian grid ``field(x, y, omega)`` with ``x`` and ``y`` of shape
           ``(n_nodes,)``;
+        - on a line ``field(x, y, omega)`` too, with ``y`` zero: the field is taken to
+          be uniform in y, and the plane's energies are per metre of y, J/m;
 
         each returning shape ``(n_nodes, n_pol, n_bins)`` (``n_pol`` 1 for x, 2 for
         x and y) or ``(n_nodes, n_bins)`` for an x-polarised field. A raw DFT bin of
@@ -1507,14 +1509,16 @@ class FieldPlane:
         field grid and 2 on an envelope grid, whose envelope is the analytic signal.
 
         **Support and exterior.** `support` declares the field zero beyond a radius
-        (m), where it is not evaluated; without it the field is unbounded and only a
-        convergence check bounds what the window misses. The plane records
+        (m; on a line a distance ``|x|``), where it is not evaluated; without it the
+        field is unbounded and only a convergence check bounds what the window misses.
+        The plane records
         (:class:`AnalyticRecord`) the relative change of its energy when the window
         is doubled at the same spacing (the domain check) and when the spacing is
-        halved in the same window (the resolution check), so a coupling counts both
-        as numerical error rather than assuming a crop is the whole beam. `exterior`
-        is what the record says beyond the window: ``'zero'`` for a field whose
-        tails the domain check bounds, ``'unknown'`` where they are not known.
+        halved in the same window (the resolution check), on a line in x alone, so a
+        coupling counts both as numerical error rather than assuming a crop is the
+        whole beam. `exterior` is what the record says beyond the window: ``'zero'`` for
+        a field whose tails the domain check bounds, ``'unknown'`` where they are not
+        known.
 
         Parameters
         ----------
@@ -1524,8 +1528,8 @@ class FieldPlane:
             The plane.
         field : callable
             The analytic field, as above.
-        space : solprop.grid.RadialGrid or solprop.grid.FreeGrid
-            Transverse grid.
+        space : RadialGrid, FreeGrid or LineGrid
+            Transverse grid (:mod:`solprop.grid`).
         medium : solprop.spatial.SpatialMedium or None, optional
             The medium at the plane.
         index : numpy.ndarray or None, optional
@@ -1790,9 +1794,14 @@ def _node_positions(space: RadialGrid | FreeGrid) -> Float[np.ndarray, "n_nodes 
 
 
 def _extent(space: RadialGrid | FreeGrid) -> float:
-    """Return the radius of the largest centred disc inside a grid's window, m."""
+    """Return the radius of the largest centred disc inside a grid's window, m.
+
+    A line's window is bounded in x alone.
+    """
     if isinstance(space, RadialGrid):
         return float(space.hankel.radius)
+    if isinstance(space, LineGrid):
+        return float(np.max(np.abs(space.x)))
     return float(min(np.max(np.abs(space.x)), np.max(np.abs(space.y))))
 
 
@@ -1800,6 +1809,8 @@ def _enlarged(space: RadialGrid | FreeGrid) -> RadialGrid | FreeGrid:
     """Return the grid with its window doubled at the same node spacing."""
     if isinstance(space, RadialGrid):
         return RadialGrid(2.0 * space.radius, 2 * space.n_r, space.collar_fraction)
+    if isinstance(space, LineGrid):
+        return LineGrid(2.0 * space.radius_x, 2 * space.n_x, space.collar_fraction)
     return FreeGrid(
         2.0 * space.radius_x,
         2 * space.n_x,
@@ -1813,6 +1824,8 @@ def _refined(space: RadialGrid | FreeGrid) -> RadialGrid | FreeGrid:
     """Return the grid with its node spacing halved in the same window."""
     if isinstance(space, RadialGrid):
         return RadialGrid(space.radius, 2 * space.n_r, space.collar_fraction)
+    if isinstance(space, LineGrid):
+        return LineGrid(space.radius_x, 2 * space.n_x, space.collar_fraction)
     return FreeGrid(
         space.radius_x,
         2 * space.n_x,

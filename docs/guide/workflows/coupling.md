@@ -580,7 +580,7 @@ counted through its recorded envelope (above).
 
 ## Transporting a plane between planes
 
-{py:func}`~solprop.coupling.transport` carries a radial or Cartesian field
+{py:func}`~solprop.coupling.transport` carries a radial, Cartesian or line field
 plane through an ordered sequence of linear optical elements and returns the plane at
 the last element's output together with a
 {py:class}`~solprop.coupling.transport.TransportReport`. A modal plane holds guide
@@ -591,10 +591,11 @@ with `field_plane(run, source=simulation)`.
 | element | what it does |
 |---|---|
 | {py:class}`~solprop.coupling.elements.FreeSpace` | homogeneous propagation $e^{ik_zL}$ with the exact $k_z=\sqrt{(\omega n/c)^2-\kappa^2}$, on the plane's own grid or onto another output plane |
-| {py:class}`~solprop.coupling.elements.ThinLens` | the paraxial phase screen $e^{-ik(\omega)r^2/2f(\omega)}$, with a constant or chromatic focal length |
-| {py:class}`~solprop.coupling.elements.Aperture` | the edge profile $W$ of {py:func}`~solprop.spatial.aperture_profile` on a circle, or on the [other outlines](../results/statistics.md#aperture-shapes) of the in-run aperture statistics on a Cartesian plane, with their weighting |
+| {py:class}`~solprop.coupling.elements.ThinLens` | the paraxial phase screen $e^{-ik(\omega)r^2/2f(\omega)}$, with a constant or chromatic focal length; `axis="x"` is the cylindrical lens $e^{-ik(\omega)x^2/2f(\omega)}$, which focuses along x, and `axis="y"` the one along y |
+| {py:class}`~solprop.coupling.elements.Aperture` | the edge profile $W$ of {py:func}`~solprop.spatial.aperture_profile` on a circle, or on the [other outlines](../results/statistics.md#aperture-shapes) of the in-run aperture statistics on a Cartesian plane, with their weighting; or a slit, `shape="slit", extent=D_x` |
 | {py:class}`~solprop.coupling.elements.TransmissionMask` | a complex field transmission $T(x, y, \omega)$, as a function or as samples |
-| {py:class}`~solprop.coupling.elements.Alignment` | a lateral displacement and a tilt of a Cartesian field |
+| {py:class}`~solprop.coupling.elements.Alignment` | a lateral displacement and a tilt of a Cartesian or line field |
+| {py:class}`~solprop.coupling.elements.Attenuator` | a neutral loss: a power fraction $T(\omega)$, a number or a function, applied as $\sqrt T$ |
 | {py:class}`~solprop.coupling.elements.PolarisationTransform` | a uniform Jones matrix in the plane's local axes |
 | {py:class}`~solprop.coupling.elements.Mirror` | spectral p/s reflection and the change of frame |
 | {py:class}`~solprop.coupling.elements.PlanarInterface` | the normal-incidence Fresnel interface between two lossless media |
@@ -653,6 +654,17 @@ between them automatically:
 Both build their kernels in blocks; no transverse-by-transverse-by-frequency array is
 formed.
 
+**Light that leaves the time window.** One delay is removed from the whole field, but
+light at an angle θ arrives later than light along the axis, by about $L\theta^2/2c$, and
+its arrival is read modulo the time window. A beam at 0.05 rad is 417 fs late after 0.1 m.
+Every gap reports `delay_wrap_share`, the share of the energy in samples whose own delay
+$L\,dk_z/d\omega$, at fixed transverse wave number, is more than half the window from the
+delay removed; the Fresnel output takes the delay of its own kernel. Above $10^{-6}$ it
+issues a {py:class}`~solprop.exceptions.WindowDelayWarning`, and the remedy is a longer
+time window. A `frame_delay=` far from the pulse's own delay displaces the whole pulse and
+is reported in the same way. The measure takes the pulse to be near the window's centre
+at the gap's input.
+
 **The thin-screen certificate.** A lens, an aperture, a mask and a tilt are local
 electric-field screens at each frequency. A screen is exact in the local reference
 measure $U_0$, which weighs every plane wave by $\operatorname{Re} n\,\varepsilon_0 c$;
@@ -669,6 +681,13 @@ statistics: `"amplitude"` (the default) applies $W$ to the field, so the power g
 $W^2$; `"quadrature"` takes $W$ as a power weight and applies $\sqrt W$. The
 intensity-defined aperture of SEP 31 is the `"quadrature"` case; a hard aperture is the
 same either way.
+
+A **slit**, `Aperture(0.0, model_error=..., shape="slit", extent=D_x)`, has the full width
+$D_x$ in x and no edge in y. A hard slit keeps whole nodes, so it passes the light of its
+realised width, the nodes kept times the spacing: on a 10 µm grid a 15 µm slit keeps one
+node and passes what a 10 µm slit would. The report gives `realised_width`, and a
+{py:class}`~solprop.exceptions.SlitWidthWarning` says where it is more than 5 % off the
+width asked for. Refine the grid, or use a soft edge, which its own width resolves.
 
 **Mirrors and Jones frames.** A mirror takes its incoming and outgoing propagation
 directions and an s axis perpendicular to both (at normal incidence the s axis
@@ -697,6 +716,48 @@ negative material length or an inverse mirror phase is flagged as a reconstructi
 not a passive element. A callable that is not a known optics element states its
 calibration with
 {py:class}`~solprop.coupling.elements.SpectralCalibration`.
+
+**Attenuators.** {py:class}`~solprop.coupling.elements.Attenuator` multiplies the field
+by $\sqrt{T(\omega)}$, alike in both polarisations and at every node, with no phase or
+delay; the energy it takes is reported as its specified loss. It is a neutral filter, or
+one output of a beam splitter: the two outputs are two calls on the same plane, with $T$
+and $1-T$.
+
+**Line planes.** A plane on a {py:class}`~solprop.grid.LineGrid` is uniform in y, and
+every energy in its reports is per metre of y, J/m
+([the line](../free-space/model.md#the-line-uniform-in-y)). `FreeSpace`, `Attenuator`,
+`PolarisationTransform`, `SpectralTransfer` and `PlanarInterface` act as on any plane;
+the Fresnel output uses the one-dimensional kernel $\sqrt{k/2\pi iL}\,e^{ikL}
+\int E\,e^{ik(x-x')^2/2L}dx'$. A `ThinLens` is the cylindrical lens along x, an `Aperture`
+a slit or a half-plane in x, an `Alignment` tilts in x only, and a `Mirror` has its s
+axis along x or y. What would end the uniformity in y is refused: any other aperture, a
+tilt or a lens in y, and a `TransmissionMask`, whose dependence on y the line could not
+see. `couple` takes a line plane only into a line run on the identical grid, and
+`Outcouple` does not synthesise a guide's exit onto a line.
+
+```python
+import numpy as np
+
+from solprop.coupling import Aperture, Attenuator, FieldPlane, FreeSpace, PlaneGeometry
+from solprop.coupling import ThinLens, transport
+from solprop.grid import EnvelopeGrid, LineGrid
+from solprop.pulses import GaussianPulse, SpatialPulse
+from solprop.spatial import SpatialMedium
+
+grid = EnvelopeGrid.from_limits(0.1, 800e-9, (750e-9, 850e-9), 200e-15)
+air = SpatialMedium()
+sheet = SpatialPulse(GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-3), 0.5e-3)
+plane = FieldPlane.from_pulse(  # 1 mJ per metre of y
+    sheet, grid, PlaneGeometry(0.0), space=LineGrid(4e-3, 512), medium=air
+)
+slit = Aperture(
+    0.0, model_error=1e-2, shape="slit", extent=1e-3, edge=0.1e-3, kind="tanh"
+)
+focus, report = transport(
+    plane, [Attenuator(0.5), slit, ThinLens(0.5, model_error=1e-3), FreeSpace(0.5, air)]
+)
+print(report.energy_in, report.energy_out)  # J/m
+```
 
 **Example: a Gaussian focused by a lens.**
 

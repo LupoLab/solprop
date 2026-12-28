@@ -58,6 +58,7 @@ __all__ = [
     "RunTerminated",
     "SampledPeakWarning",
     "SignAmbiguityError",
+    "SlitWidthWarning",
     "SolpropError",
     "SolpropWarning",
     "StepperError",
@@ -71,6 +72,7 @@ __all__ = [
     "TDSEUnqualifiedModelWarning",
     "ToolsError",
     "TranslationError",
+    "WindowDelayWarning",
 ]
 
 
@@ -616,6 +618,15 @@ class SampledPeakWarning(SolpropWarning):
     """
 
 
+class SlitWidthWarning(SolpropWarning):
+    """A hard slit on a transverse grid is not as wide as the one asked for.
+
+    It keeps whole nodes, so its width is their number times the spacing. Issued by
+    :class:`solprop.coupling.elements.Aperture` where that is more than 5 % off the
+    requested width (SEP 62 section 5.5).
+    """
+
+
 class SurrogateAreaWarning(SolpropWarning):
     """A scalar model takes a provider channel's area at a frequency nobody chose."""
 
@@ -634,3 +645,13 @@ class TDSEConsistencyWarning(SolpropWarning):
 
 class TDSEUnqualifiedModelWarning(SolpropWarning):
     """A custom haCC basis has no qualified accuracy, or lacks the current closure."""
+
+
+class WindowDelayWarning(SolpropWarning):
+    """Part of a transported beam is delayed past the end of the time window.
+
+    Light at an angle arrives later than light along the axis, by more than the one
+    delay a :class:`solprop.coupling.elements.FreeSpace` removes from the whole field.
+    Issued where more than 1e-6 of the energy is moved by over half the time window,
+    and so appears at a wrong time (SEP 62 section 5.5). The remedy is a longer window.
+    """

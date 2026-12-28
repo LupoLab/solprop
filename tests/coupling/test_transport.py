@@ -23,7 +23,7 @@ from solprop.coupling.elements import (
     SpatialState,
     ThinLens,
 )
-from solprop.exceptions import CouplingError
+from solprop.exceptions import CouplingError, WindowDelayWarning
 from solprop.grid import EnvelopeGrid, FieldGrid, FreeGrid, RadialGrid
 from solprop.optics import Chain, TaylorPhase
 from solprop.pulses import GaussianPulse, SpatialPulse
@@ -76,7 +76,10 @@ def test_gaussian_waist_curvature_and_gouy_phase(
     k = _wavenumber(grid, centre)
     rayleigh = k * waist**2 / 2
     distance = fraction * rayleigh
-    result = FreeSpace(distance, air, frame_delay=0.0).apply(state)
+    # No delay is removed, so that the phase k L stays in the field: the pulse then
+    # leaves its time window, which one bin's phase does not see.
+    with pytest.warns(WindowDelayWarning):
+        result = FreeSpace(distance, air, frame_delay=0.0).apply(state)
     radius = waist * math.hypot(1.0, distance / rayleigh)
     curvature = distance * (1 + (rayleigh / distance) ** 2)
     gouy = math.atan(distance / rayleigh)
@@ -136,14 +139,15 @@ def test_direct_fresnel_matches_the_angular_spectrum_and_quadrature(
     observed = RadialGrid(0.25e-3, 64)
     # The 5 um edge leaves 2e-6 of the field near the source grid's Nyquist rate,
     # where the kernel's chirp would alias it; the comparison below is coarser.
-    result = FreeSpace(
-        distance,
-        air,
-        output=observed,
-        output_method="fresnel",
-        frame_delay=0.0,
-        sampling_tolerance=1e-5,
-    ).apply(clipped.state)
+    with pytest.warns(WindowDelayWarning):  # no delay is removed, to keep k L
+        result = FreeSpace(
+            distance,
+            air,
+            output=observed,
+            output_method="fresnel",
+            frame_delay=0.0,
+            sampling_tolerance=1e-5,
+        ).apply(clipped.state)
     field = _radial_field(observed, result.state, centre)
     amplitude = _radial_field(source, flat, centre)[0]
     expected = []
@@ -182,9 +186,10 @@ def test_finite_distance_converges_to_fraunhofer_at_first_order(
     for ratio in (10.0, 20.0, 40.0):
         distance = ratio * rayleigh
         output = RadialGrid(4 * waist * ratio, 128)
-        result = FreeSpace(
-            distance, air, output=output, output_method="fresnel", frame_delay=0.0
-        ).apply(state)
+        with pytest.warns(WindowDelayWarning):  # no delay is removed, to keep k L
+            result = FreeSpace(
+                distance, air, output=output, output_method="fresnel", frame_delay=0.0
+            ).apply(state)
         field = _radial_field(output, result.state, centre)
         # SEP 31 section 4.6 with the continuous Hankel transform of the Gaussian,
         # (w^2/2) exp(-q^2 w^2/4) at q = k r / L.
@@ -219,21 +224,22 @@ def test_aperture_far_field_is_the_airy_pattern(
     source = RadialGrid(0.5e-3, 512)
     flat = beam(source, 0.3e-3, order=10)
     output = RadialGrid(8e-3, 256)
-    result = apply_sequence(
-        flat,
-        [
-            Aperture(radius, model_error=0.05, edge=2e-6, kind="rcos"),
-            # The 2 um edge puts 4e-6 of the field where the kernel aliases it.
-            FreeSpace(
-                distance,
-                air,
-                output=output,
-                output_method="fresnel",
-                frame_delay=0.0,
-                sampling_tolerance=1e-5,
-            ),
-        ],
-    )
+    with pytest.warns(WindowDelayWarning):  # no delay is removed, to keep k L
+        result = apply_sequence(
+            flat,
+            [
+                Aperture(radius, model_error=0.05, edge=2e-6, kind="rcos"),
+                # The 2 um edge puts 4e-6 of the field where the kernel aliases it.
+                FreeSpace(
+                    distance,
+                    air,
+                    output=output,
+                    output_method="fresnel",
+                    frame_delay=0.0,
+                    sampling_tolerance=1e-5,
+                ),
+            ],
+        )
     k = _wavenumber(grid, centre)
     field = _radial_field(output, result.state, centre)
     peak = abs(_on_axis(result.state, centre)) ** 2

@@ -51,7 +51,7 @@ from solprop.coupling import (
 )
 from solprop.coupling.transport import TransportReport
 from solprop.driver import Simulation, SimulationSettings
-from solprop.exceptions import CouplingError
+from solprop.exceptions import CouplingError, WindowDelayWarning
 from solprop.grid import EnvelopeGrid, FieldGrid, FreeGrid, RadialGrid
 from solprop.modes import StepIndexMode
 from solprop.nonlinear.optmat_rates import OptmatRate
@@ -741,24 +741,27 @@ def test_a_capillary_exit_at_a_distant_free_space_plane(capillary_exit):
     intensity pattern then converges to the Fraunhofer limit, the mismatch between
     successive distances falling as the Fresnel number does. Energy is booked:
     the far planes carry the exit's energy less the Fresnel route's reported
-    paraxial approximation error (2.1e-4 of it, measured).
+    paraxial approximation error (2.1e-4 of it, measured). The light at the
+    widest angles, beyond some 27 mrad over 0.1 m, arrives later than half the time
+    window, and the gap says so.
     """
     _, plane = capillary_exit
     synthesised = Outcouple(RadialGrid(400e-6, 256), medium=ARGON).apply(plane)
     centre = int(np.argmax(synthesised.synthesised))
     patterns = []
     for distance in (0.1, 0.2, 0.4):
-        far, ledger = transport(
-            synthesised.plane,
-            [
-                FreeSpace(
-                    distance,
-                    ARGON,
-                    output=RadialGrid(30e-3 * distance, 256),
-                    output_method="fresnel",
-                )
-            ],
-        )
+        with pytest.warns(WindowDelayWarning):
+            far, ledger = transport(
+                synthesised.plane,
+                [
+                    FreeSpace(
+                        distance,
+                        ARGON,
+                        output=RadialGrid(30e-3 * distance, 256),
+                        output_method="fresnel",
+                    )
+                ],
+            )
         assert_transported(ledger)
         assert far.geometry.z == pytest.approx(plane.geometry.z + distance)
         assert abs(ledger.approximation_error) < 1e-3 * ledger.energy_in

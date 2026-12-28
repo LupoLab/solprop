@@ -36,7 +36,7 @@ from solprop.coupling.coupler import _channels, target_columns
 from solprop.coupling.plane import FieldPlane, PlaneBasis, PlaneMetric
 from solprop.coupling.port import METRIC_TOLERANCE
 from solprop.exceptions import CouplingError
-from solprop.grid import FreeGrid, RadialGrid
+from solprop.grid import FreeGrid, LineGrid, RadialGrid
 from solprop.spatial import SpatialFlux, SpatialMedium
 
 __all__ = ["Outcouple", "OutcoupleResult", "OutcouplingModel"]
@@ -79,7 +79,8 @@ class Outcouple:
     Attributes
     ----------
     space : solprop.grid.RadialGrid or solprop.grid.FreeGrid
-        The grid of the synthesised plane, centred on the guide's axis.
+        The grid of the synthesised plane, centred on the guide's axis. A
+        :class:`solprop.grid.LineGrid` is refused.
     interface : {'matched'}
         The declared forward interface model. ``'matched'``: the exit medium has
         the guide's core index, so the transverse field is continuous and there is
@@ -94,7 +95,7 @@ class Outcouple:
     Raises
     ------
     CouplingError
-        For both a medium and an index.
+        For both a medium and an index, or a line grid.
 
     Examples
     --------
@@ -109,7 +110,13 @@ class Outcouple:
     index: Float[np.ndarray, " n_omega"] | None = None
 
     def __post_init__(self) -> None:
-        """Check that the exit medium is given once."""
+        """Check the grid, and that the exit medium is given once."""
+        if isinstance(self.space, LineGrid):
+            msg = (
+                "a guide's exit field is not uniform in y, so it has no plane on a "
+                "line (LineGrid): synthesise it on a RadialGrid or a Cartesian FreeGrid"
+            )
+            raise CouplingError(msg)
         if self.medium is not None and self.index is not None:
             msg = "give the exit medium or its index, not both"
             raise CouplingError(msg)

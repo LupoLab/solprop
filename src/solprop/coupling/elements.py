@@ -5,12 +5,13 @@
 r"""Linear optical elements acting on a spatial field between planes (SEP 31 §4.6).
 
 Each element is a frozen record satisfying the :class:`Element` protocol: its
-``apply`` takes a :class:`SpatialState` (a radial or Cartesian spectrum with its
+``apply`` takes a :class:`SpatialState` (a radial, Cartesian or line spectrum with its
 temporal grid, homogeneous medium and oriented local frame) and returns an
 :class:`ElementResult`, the new state with an :class:`ElementReport`. The elements are
 :class:`FreeSpace`, :class:`ThinLens`, :class:`Aperture`, :class:`TransmissionMask`,
-:class:`Alignment`, :class:`PolarisationTransform`, :class:`Mirror`,
-:class:`PlanarInterface` and :class:`SpectralTransfer`; :class:`ScreenCertificate`
+:class:`Alignment`, :class:`PolarisationTransform`, :class:`Attenuator`,
+:class:`Mirror`, :class:`PlanarInterface` and :class:`SpectralTransfer`;
+:class:`ScreenCertificate`
 is a thin screen's admission record and :class:`SpectralCalibration` says which
 affine spectral phase a frequency-only element removes.
 :func:`solprop.coupling.transport` carries a
@@ -24,7 +25,9 @@ convention of ``docs/dev/conventions.md`` section 2 and crosses to the stored sp
 as its complex conjugate, as :func:`solprop.optics.stored_factor` does; transverse
 transforms are not conjugated. Energies are the medium's axial Poynting flux
 (:class:`solprop.spatial.SpatialFlux`, SEP 34), and every report closes its own ledger
-in joules, :math:`U_{\rm out} = U_{\rm in} - L_{\rm spec} - U_{\rm removed} + \epsilon`,
+in joules, or in joules per metre of y on a line (:class:`solprop.grid.LineGrid`, SEP 62
+section 5.5),
+:math:`U_{\rm out} = U_{\rm in} - L_{\rm spec} - U_{\rm removed} + \epsilon`,
 where :math:`\epsilon` is the signed change that neither a declared loss nor an
 intentional removal explains. Every refusal raises
 :class:`solprop.exceptions.CouplingError`. The manual page is
@@ -32,6 +35,7 @@ intentional removal explains. Every refusal raises
 """
 
 import math
+import warnings
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
@@ -44,7 +48,12 @@ from scipy.special import j0
 
 from solprop import fourier
 from solprop.constants import C
-from solprop.exceptions import CouplingError, OutputError
+from solprop.exceptions import (
+    CouplingError,
+    OutputError,
+    SlitWidthWarning,
+    WindowDelayWarning,
+)
 from solprop.grid import FreeGrid, LineGrid, RadialGrid, TimeGrid
 from solprop.optics import (
     Chain,
@@ -69,6 +78,7 @@ from solprop.spatial import (
 __all__ = [
     "Alignment",
     "Aperture",
+    "Attenuator",
     "Element",
     "ElementReport",
     "ElementResult",
@@ -91,6 +101,10 @@ _OCCUPIED = 1e-12
 """Relative content below which a node or column counts as empty in a diagnostic."""
 _FRAME_TOLERANCE = 1e-12
 """Orthonormality tolerance of a local frame and of a declared direction."""
+_DELAY_WRAP = 1e-6
+"""Energy share moved by more than half the time window above which a gap warns."""
+_SLIT_WIDTH = 0.05
+"""Relative departure of a hard slit's realised width above which it warns."""
 
 _Positions = Float[np.ndarray, " n_nodes"]
 _Band = Float[np.ndarray, " n_band"]
@@ -123,9 +137,9 @@ class SpatialState:
     ----------
     grid : solprop.grid.TimeGrid
         Temporal grid of the spectrum.
-    space : solprop.grid.RadialGrid or solprop.grid.FreeGrid
-        Transverse representation. A :class:`solprop.grid.LineGrid` (per unit
-        width) and a planar grid (slab amplitudes) are refused.
+    space : solprop.grid.RadialGrid, solprop.grid.FreeGrid or solprop.grid.LineGrid
+        Transverse representation. A line is a field uniform in y, whose energies are
+        per metre of y, J/m. A planar grid (slab amplitudes) is refused.
     spectrum : numpy.ndarray
         Internal-convention Hankel/temporal spectrum in V m or Cartesian
         DFT/temporal spectrum in V/m, complex128, shape ``(n_modes, n_pol,
@@ -146,7 +160,7 @@ class SpatialState:
     """
 
     grid: TimeGrid
-    space: RadialGrid | FreeGrid
+    space: RadialGrid | FreeGrid | LineGrid
     spectrum: Complex[np.ndarray, "n_modes n_pol n_omega"]
     medium: SpatialMedium
     frame: Float[np.ndarray, "3 3"] = field(default_factory=lambda: np.eye(3))
@@ -154,11 +168,11 @@ class SpatialState:
     def __post_init__(self) -> None:
         """Validate and freeze the representation, the spectrum and the frame."""
         space = self.space
-        if isinstance(space, LineGrid) or not isinstance(space, RadialGrid | FreeGrid):
+        if not isinstance(space, RadialGrid | FreeGrid):  # a LineGrid is a FreeGrid
             msg = (
-                "transport takes a radial or Cartesian field plane; a line grid "
-                "(per unit width) and a planar grid (slab amplitudes) are not field "
-                f"planes of a finite beam, got {type(space).__name__}"
+                "transport takes a radial, Cartesian or line field plane; a planar "
+                "grid (slab amplitudes) is not a field plane, got "
+                f"{type(space).__name__}"
             )
             raise CouplingError(msg)
         spectrum = np.array(self.spectrum, dtype=np.complex128, copy=True)
@@ -348,7 +362,8 @@ class ElementReport:
     """The accounting of one element's application (SEP 31 §4.7).
 
     Energies are the physical axial flux of the plane's medium (SEP 34) on the
-    whole represented plane. They satisfy ``energy_out = energy_in -
+    whole represented plane, in J, or in J/m, per metre of y, on a line
+    (:class:`solprop.grid.LineGrid`). They satisfy ``energy_out = energy_in -
     specified_loss - removed + approximation_error`` exactly.
 
     Attributes
@@ -1020,8 +1035,12 @@ class ThinLens:
     r"""A thin paraxial lens, the phase screen :math:`e^{-ik(\omega)r^2/(2f(\omega))}`.
 
     :math:`k=\operatorname{Re}n\,\omega/c` is the wave number of the plane's
-    medium and :math:`r` the distance from the plane's axis. The screen is
-    certified per field against `model_error` (:class:`ScreenCertificate`).
+    medium and :math:`r` the distance from the plane's axis. With `axis` the lens is
+    cylindrical and focuses **along** that axis: ``axis="x"`` is the screen
+    :math:`e^{-ik(\omega)x^2/(2f(\omega))}`, whose cylinder lies along y and which
+    leaves y alone, and ``axis="y"`` is :math:`e^{-ik(\omega)y^2/(2f(\omega))}`. A line
+    (:class:`solprop.grid.LineGrid`) has :math:`r=|x|`, so its lens is the x one. The
+    screen is certified per field against `model_error` (:class:`ScreenCertificate`).
 
     Attributes
     ----------
@@ -1030,16 +1049,23 @@ class ThinLens:
         positive angular frequency in rad/s returning it per band bin.
     model_error : float
         Required thin-screen budget in (0, 1).
+    axis : {'x', 'y'} or None
+        The transverse axis a cylindrical lens focuses along; None, the default, is a
+        spherical lens on a radial or Cartesian grid and the x lens on a line. A radial
+        grid takes None alone, and a line None or ``'x'``.
 
     Examples
     --------
     >>> from solprop.coupling.elements import ThinLens
     >>> ThinLens(0.5, model_error=1e-3).focal_length
     0.5
+    >>> ThinLens(0.5, model_error=1e-3, axis="x").axis
+    'x'
     """
 
     focal_length: float | _SpectralFunction
     model_error: float
+    axis: Literal["x", "y"] | None = None
 
     def apply(self, state: SpatialState) -> ElementResult:
         """Apply the lens screen.
@@ -1057,8 +1083,10 @@ class ThinLens:
         Raises
         ------
         CouplingError
-            If a focal length is zero or not finite.
+            If a focal length is zero or not finite, or the grid does not take the
+            lens's axis.
         """
+        self._check_axis(state.space)
         band = _band(state.grid)
         omega = state.grid.omega[band]
         focal = np.real(_spectral_values(self.focal_length, omega, "focal_length"))
@@ -1067,23 +1095,42 @@ class ThinLens:
             raise CouplingError(msg)
         wavenumber = np.real(_index(state.medium, state.grid))[band] * omega / C
         x, y = _nodes(state.space)
-        square = x * x + y * y
+        square = {None: x * x + y * y, "x": x * x, "y": y * y}[self.axis]
         curvature = wavenumber / (2 * focal)
         transmission = np.exp(-1j * square[:, None] * curvature[None, :])
         gradient = np.sqrt(square)[:, None] * np.abs(2 * curvature)[None, :]
-        label = (
-            f"ThinLens(f={self.focal_length:g} m)"
+        focus = (
+            f"f={self.focal_length:g} m"
             if isinstance(self.focal_length, float | int)
-            else "ThinLens(chromatic f)"
+            else "chromatic f"
         )
+        along = "" if self.axis is None else f", axis={self.axis}"
         return _apply_screen(
             state,
             transmission,
-            element=label,
+            element=f"ThinLens({focus}{along})",
             model_error=self.model_error,
             phase_only=True,
             gradient=gradient,
         )
+
+    def _check_axis(self, space: RadialGrid | FreeGrid) -> None:
+        """Refuse an axis that is unknown, or that the grid does not have."""
+        if self.axis not in ("x", "y", None):
+            msg = f"a thin lens's axis is 'x', 'y' or None, got {self.axis!r}"
+            raise CouplingError(msg)
+        if isinstance(space, RadialGrid) and self.axis is not None:
+            msg = (
+                "a cylindrical lens breaks cylindrical symmetry: use axis=None, the "
+                "spherical lens, or a Cartesian FreeGrid"
+            )
+            raise CouplingError(msg)
+        if isinstance(space, LineGrid) and self.axis == "y":
+            msg = (
+                "a line plane (LineGrid) is uniform in y, which a lens focusing along "
+                "y would end: use axis='x', or a Cartesian FreeGrid"
+            )
+            raise CouplingError(msg)
 
 
 @dataclass(frozen=True, eq=False)
@@ -1105,6 +1152,16 @@ class Aperture:
     is evaluated at the half-width given, a quadrature ellipse carries no correction of
     its half-width, as a circle carries none.
 
+    ``shape="slit"`` is a slit along y of full width ``D_x``, on a Cartesian or line
+    grid: the edge profile of the distance in x from the centre. A line
+    (:class:`solprop.grid.LineGrid`) takes it and the half-planes in x, and refuses the
+    shapes with an edge in y. A hard slit keeps whole nodes, so what it passes is the
+    light of its realised width, the nodes kept times the spacing. The report gives
+    that as ``realised_width`` (m) in its diagnostics, and
+    :class:`~solprop.exceptions.SlitWidthWarning` says where it is more than 5 % off
+    `extent`; a slit that keeps no node is refused. A soft edge is resolved by its own
+    width and has no such number.
+
     Attributes
     ----------
     radius : float
@@ -1119,22 +1176,26 @@ class Aperture:
         Edge profile. Default ``'hard'``.
     centre : tuple of float
         Centre ``(x, y)`` in m in the local frame; a radial grid needs the axis. A
-        half-plane's edge is at the coordinate it names, and the other must be zero.
+        half-plane's edge is at the coordinate it names, and the other must be zero,
+        as must a slit's y.
     weighting : {'amplitude', 'quadrature'}
         ``'amplitude'`` applies ``W`` to the field, ``'quadrature'`` applies
         ``sqrt(W)``. Default ``'amplitude'``.
     shape : str or None
-        One of :data:`solprop.spatial.APERTURE_SHAPES`; ``None`` (the default) is
-        ``circle``, and ``"circle"`` is stored as ``None``, so the two record alike.
-    extent : tuple of float or None
-        The full widths ``(D_x, D_y)`` of an ellipse or a rectangle in m, positive;
-        ``None`` for any other shape.
+        One of :data:`solprop.spatial.APERTURE_SHAPES`, or ``"slit"``; ``None`` (the
+        default) is ``circle``, and ``"circle"`` is stored as ``None``, so the two
+        record alike.
+    extent : tuple of float, float or None
+        The full widths ``(D_x, D_y)`` of an ellipse or a rectangle in m, or the one
+        full width ``D_x`` of a slit, positive; ``None`` for any other shape.
 
     Examples
     --------
     >>> from solprop.coupling import Aperture
     >>> Aperture(1e-3, model_error=1e-2, weighting="quadrature").weighting
     'quadrature'
+    >>> Aperture(0.0, model_error=1e-2, shape="slit", extent=300e-6).extent
+    0.0003
     """
 
     radius: float
@@ -1143,8 +1204,8 @@ class Aperture:
     kind: Literal["hard", "tanh", "rcos", "supergauss"] = "hard"
     centre: tuple[float, float] = (0.0, 0.0)
     weighting: Literal["amplitude", "quadrature"] = "amplitude"
-    shape: ApertureShape | None = None
-    extent: tuple[float, float] | None = None
+    shape: ApertureShape | Literal["slit"] | None = None
+    extent: tuple[float, float] | float | None = None
 
     def __post_init__(self) -> None:
         """Store a circle as ``None``, so naming the default records nothing new."""
@@ -1168,8 +1229,14 @@ class Aperture:
         ------
         CouplingError
             If the weighting is unknown; the centre is not finite; an off-axis aperture
-            or anything but a circle is asked of a radial grid; or the shape's measures
-            break their rules.
+            or anything but a circle is asked of a radial grid; a shape with an edge in
+            y is asked of a line; the shape's measures break their rules; or a hard
+            slit keeps no node.
+
+        Warns
+        -----
+        SlitWidthWarning
+            If a hard slit's realised width is more than 5 % off the requested one.
         """
         if self.weighting not in ("amplitude", "quadrature"):
             msg = f"weighting is 'amplitude' or 'quadrature', got {self.weighting!r}"
@@ -1181,6 +1248,17 @@ class Aperture:
             msg = (
                 "an off-axis aperture breaks cylindrical symmetry: use a Cartesian "
                 "FreeGrid"
+            )
+            raise CouplingError(msg)
+        if isinstance(state.space, LineGrid) and self.shape not in (
+            "slit",
+            "half_plane_x_ge",
+            "half_plane_x_lt",
+        ):
+            msg = (
+                "a line plane (LineGrid) is uniform in y, so its aperture is a slit "
+                '(shape="slit", extent=D_x) or a half-plane in x, not '
+                f"{self.shape or 'circle'!r}: use one of those, or a Cartesian FreeGrid"
             )
             raise CouplingError(msg)
         x, y = _nodes(state.space)
@@ -1196,7 +1274,11 @@ class Aperture:
         n_band = int(np.sum(_band(state.grid)))
         transmission = np.repeat(amplitude[:, None], n_band, axis=1).astype(complex)
         outline = f"radius={self.radius:g} m" if self.shape is None else f"{self.shape}"
-        return _apply_screen(
+        realised: dict[str, float] = {}
+        if self.shape == "slit" and self.kind == "hard":
+            assert isinstance(state.space, FreeGrid)  # a radial grid refused the slit
+            realised["realised_width"] = self._realised_width(state.space, weight)
+        result = _apply_screen(
             state,
             transmission,
             element=(f"Aperture({outline}, {self.kind}, {self.weighting})"),
@@ -1208,6 +1290,48 @@ class Aperture:
                 else "field transmission W; power goes as W**2",
             ),
         )
+        report = result.report
+        return replace(
+            result,
+            report=replace(report, diagnostics={**report.diagnostics, **realised}),
+        )
+
+    def _realised_width(
+        self, space: FreeGrid, weight: Float[np.ndarray, " n_nodes"]
+    ) -> float:
+        """Return a hard slit's width on the grid, m, and warn where it is far off.
+
+        - ``weight``: the slit's weight at the nodes, zero or one.
+        """
+        kept = int(np.count_nonzero(weight[: space.n_x]))  # every row is the same
+        spacing = float(space.x[1] - space.x[0])
+        if kept == 0:
+            msg = (
+                f"a hard slit of {self._slit_width():.4g} m keeps no node of a grid of "
+                f"{spacing:.3g} m spacing: refine the grid, or use a soft edge"
+            )
+            raise CouplingError(msg)
+        width, asked = kept * spacing, self._slit_width()
+        if abs(width - asked) > _SLIT_WIDTH * asked:
+            msg = (
+                f"a hard slit of {asked:.4g} m keeps {kept} of the grid's nodes "
+                f"in x, {spacing:.3g} m apart, and passes the light of one of "
+                f"{width:.4g} m: refine or widen the grid, ask for a width it "
+                "realises, or use a soft edge"
+            )
+            warnings.warn(SlitWidthWarning(msg), stacklevel=3)
+        return width
+
+    def _slit_width(self) -> float:
+        """Return a slit's requested full width, m, once checked."""
+        width = np.asarray(self.extent, dtype=float)  # None becomes nan
+        if width.ndim != 0 or not np.isfinite(width) or width <= 0:
+            msg = (
+                "a slit needs one finite, positive full width, extent=D_x, got "
+                f"{self.extent!r}"
+            )
+            raise CouplingError(msg)
+        return float(width)
 
     def _shaped_weight(
         self,
@@ -1228,34 +1352,41 @@ class Aperture:
                 "a circle on the axis"
             )
             raise CouplingError(msg)
-        half_plane = shape.startswith("half_plane")
+        slit, half_plane = shape == "slit", shape.startswith("half_plane")
         if self.radius != 0:
             msg = f"a radius is a circle's; give zero for a {shape}, and extent"
             raise CouplingError(msg)
-        if half_plane == (self.extent is not None) or (
-            self.extent is not None
-            and (
-                len(self.extent) != 2
-                or not np.all(np.isfinite(self.extent))
-                or min(self.extent) <= 0
-            )
-        ):
-            msg = (
-                f"a {shape} needs no extent"
-                if half_plane
-                else f"a {shape} needs finite, positive full widths, extent=(D_x, D_y)"
-            )
+        off_axis = 1 if slit or shape.startswith("half_plane_x") else 0
+        if (half_plane or slit) and self.centre[off_axis] != 0:
+            msg = f"a {shape} has edges on one axis; its other centre must be zero"
             raise CouplingError(msg)
-        off_axis = 1 if shape.startswith("half_plane_x") else 0
-        if half_plane and self.centre[off_axis] != 0:
-            msg = f"a {shape} has an edge on one axis; its other centre must be zero"
-            raise CouplingError(msg)
-        extent = (0.0, 0.0) if self.extent is None else self.extent
         try:
-            outline = aperture_outline(shape, 0.0, extent, self.edge, self.kind)
+            if shape == "slit":
+                distance = np.abs(x - self.centre[0])
+                half = self._slit_width() / 2
+                return aperture_profile(distance, half, self.edge, self.kind)
+            widths = self._full_widths(shape, half_plane)
+            outline = aperture_outline(shape, 0.0, widths, self.edge, self.kind)
         except OutputError as error:
             raise CouplingError(str(error)) from error
         return outline.weight(self.centre[0] - x, self.centre[1] - y)
+
+    def _full_widths(self, shape: str, half_plane: bool) -> tuple[float, float]:
+        """Return a shape's checked full widths in x and y, m; zero for a half-plane."""
+        if half_plane:
+            if self.extent is not None:
+                msg = f"a {shape} needs no extent"
+                raise CouplingError(msg)
+            return 0.0, 0.0
+        widths = np.asarray(self.extent, dtype=float)  # None becomes nan
+        if (
+            widths.shape != (2,)
+            or not np.all(np.isfinite(widths))
+            or np.min(widths) <= 0
+        ):
+            msg = f"a {shape} needs finite, positive full widths, extent=(D_x, D_y)"
+            raise CouplingError(msg)
+        return float(widths[0]), float(widths[1])
 
 
 @dataclass(frozen=True, eq=False)
@@ -1269,8 +1400,8 @@ class TransmissionMask:
         ``(n_nodes,)``; band angular frequencies in rad/s, shape ``(n_band,)``;
         a result broadcasting to ``(n_nodes, n_band)``), or samples at the
         state's nodes, shape ``(n_nodes,)`` or ``(n_nodes, n_band)``. A
-        function on a radial grid must not depend on the azimuth.
-        ``|T| <= 1`` everywhere.
+        function on a radial grid must not depend on the azimuth. A line, uniform
+        in y, takes no mask. ``|T| <= 1`` everywhere.
     model_error : float
         Required thin-screen budget in (0, 1).
     phase_only : bool
@@ -1298,9 +1429,16 @@ class TransmissionMask:
         ------
         CouplingError
             If sampled values have the wrong shape, a declared phase-only mask
-            changes the modulus, or a function depends on the azimuth on a
-            radial grid.
+            changes the modulus, a function depends on the azimuth on a radial
+            grid, or the plane is a line.
         """
+        if isinstance(state.space, LineGrid):
+            msg = (
+                "TransmissionMask does not take a line plane (LineGrid): evaluated at "
+                "the line's one y, it would silently be assumed uniform in y. Use an "
+                "Aperture slit, a cylindrical ThinLens or a Cartesian FreeGrid"
+            )
+            raise CouplingError(msg)
         band = _band(state.grid)
         omega = state.grid.omega[band]
         n_nodes = state.space.n_columns
@@ -1349,7 +1487,7 @@ class TransmissionMask:
 
 @dataclass(frozen=True, eq=False)
 class Alignment:
-    """A lateral displacement and a paraxial tilt of a Cartesian field.
+    """A lateral displacement and a paraxial tilt of a Cartesian or line field.
 
     The field is tilted about the plane's origin and then displaced rigidly:
     ``E'(x, y) = T(x - d_x, y - d_y) E(x - d_x, y - d_y)`` with the optics-convention
@@ -1357,7 +1495,8 @@ class Alignment:
     real wave number. A positive displacement moves the beam towards +x (+y); a
     positive tilt makes it propagate towards +x (+y). The displacement is exact in
     the periodic DFT representation; the tilt is a phase screen certified against
-    `model_error`. A radial grid refuses both.
+    `model_error`. A radial grid refuses both. A line refuses a tilt in y, and a
+    displacement in y leaves its field, uniform in y, as it is.
 
     Attributes
     ----------
@@ -1390,8 +1529,8 @@ class Alignment:
         Raises
         ------
         CouplingError
-            If a nonzero alignment is asked of a radial grid, or a tilt has no
-            budget or exceeds it.
+            If a nonzero alignment is asked of a radial grid or a y tilt of a line,
+            or a tilt has no budget or exceeds it.
         """
         values = (*self.displacement, *self.tilt)
         if not all(math.isfinite(value) for value in values) or any(
@@ -1410,6 +1549,12 @@ class Alignment:
             measured = _measure(state, flux)
             return ElementResult(state, _report("Alignment(none)", measured, measured))
         space = state.space
+        if isinstance(space, LineGrid) and self.tilt[1] != 0:
+            msg = (
+                "a tilt in y takes a line plane (LineGrid) out of its x-z plane, and "
+                "the line carries k_y = 0 alone: use a Cartesian FreeGrid"
+            )
+            raise CouplingError(msg)
         result: ElementResult | None = None
         current = state
         if any(self.tilt):
@@ -1592,6 +1737,68 @@ class PolarisationTransform:
         return _uniform_result(state, after, element="PolarisationTransform")
 
 
+@dataclass(frozen=True, eq=False)
+class Attenuator:
+    r"""A neutral loss: the field times :math:`\sqrt{T(\omega)}` at every node.
+
+    It stands for a neutral filter, or for one output of a beam splitter, whose two
+    outputs are two applications to the same plane, with :math:`T` and :math:`1-T`.
+    Both polarisations are attenuated alike, and it adds no phase, delay or
+    displacement: the glass of a real splitter is a separate element, and a splitter
+    whose s and p transmissions differ is a :class:`PolarisationTransform`. The energy
+    of each frequency falls by exactly :math:`T(\omega)` on any grid (SEP 62 section
+    5.5), and the report gives what was taken as the element's specified loss.
+
+    Attributes
+    ----------
+    transmission : float or callable
+        Power fraction :math:`T` in [0, 1], or a function of positive angular frequency
+        in rad/s, shape ``(n_band,)``, returning it per band bin. It is not evaluated
+        off the band.
+
+    Examples
+    --------
+    >>> from solprop.coupling import Attenuator
+    >>> Attenuator(0.5).transmission
+    0.5
+    """
+
+    transmission: float | _SpectralFunction
+
+    def apply(self, state: SpatialState) -> ElementResult:
+        """Attenuate the plane.
+
+        Parameters
+        ----------
+        state : SpatialState
+            The input plane.
+
+        Returns
+        -------
+        ElementResult
+            The output plane and its report.
+
+        Raises
+        ------
+        CouplingError
+            If the transmission is complex, not finite or outside [0, 1] on a band
+            bin.
+        """
+        band = _band(state.grid)
+        values = _spectral_values(
+            self.transmission, state.grid.omega[band], "transmission"
+        )
+        fraction = np.real(values)
+        if np.any((np.imag(values) != 0) | (fraction < 0) | (fraction > 1)):
+            msg = "an attenuator's transmission is a real power fraction in [0, 1]"
+            raise CouplingError(msg)
+        factor = np.ones(state.grid.n_omega)
+        factor[band] = np.sqrt(fraction)
+        after = state.with_spectrum(factor * state.spectrum)
+        label = "T(omega)" if callable(self.transmission) else f"{self.transmission:g}"
+        return _uniform_result(state, after, element=f"Attenuator({label})")
+
+
 def _unit_vector(
     vector: Sequence[float] | np.ndarray, name: str
 ) -> Float[np.ndarray, " 3"]:
@@ -1635,7 +1842,8 @@ class Mirror:
     s_axis : sequence of float or numpy.ndarray
         Direction perpendicular to both, hence normal to the plane of incidence
         when there is one; at normal incidence it resolves the degeneracy. Its
-        sign does not change the map.
+        sign does not change the map. On a Cartesian grid or a line it lies along a
+        local transverse axis, x or y.
     """
 
     reflectivity_p: complex | _SpectralFunction
@@ -1745,7 +1953,8 @@ def _mirror_image(
     shape = (space.n_y, space.n_x, *spectrum.shape[1:])
     samples = _to_field(space, spectrum).reshape(shape)
     for axis, count, flip in ((1, space.n_x, flips[0]), (0, space.n_y, flips[1])):
-        if flip < 0:
+        # A line's one y sample, of a field uniform in y, is its own mirror image.
+        if flip < 0 and not (axis == 0 and isinstance(space, LineGrid)):
             if count % 2:
                 msg = (
                     "an odd sample count places no sample at zero, so the mirror "
@@ -2060,8 +2269,8 @@ class FreeSpace:
 
     :math:`k_z=\sqrt{(\omega n/c)^2-\kappa^2}` at each absolute frequency and
     transverse wave number, on the order-zero Hankel columns of a radial grid or the
-    DFT columns of a Cartesian one. An affine frame term is removed from the whole
-    field, :math:`e^{-i(\phi_f+\omega\tau_f)}`, so that the pulse stays in its
+    DFT columns of a Cartesian grid or a line. An affine frame term is removed from the
+    whole field, :math:`e^{-i(\phi_f+\omega\tau_f)}`, so that the pulse stays in its
     window; the report records ``delay_removed`` and ``phase_removed`` and
     :func:`solprop.coupling.transport` adds them to the plane's reference.
 
@@ -2087,12 +2296,25 @@ class FreeSpace:
       samples (zero outside the source window) at the output nodes with the
       paraxial kernel, radial
       :math:`\frac{k}{iL}e^{ikL}e^{ik\rho^2/2L}\int E\,e^{ikr^2/2L}J_0(k\rho r/L)r\,dr`,
-      Cartesian separably. It reaches any observation window; its paraxial phase
+      Cartesian separably, and on a line the one-dimensional
+      :math:`\sqrt{\frac{k}{2\pi iL}}e^{ikL}\int E\,e^{ik(x-x')^2/2L}dx'`.
+      It reaches any observation window; its paraxial phase
       bound :math:`k(\rho_{\max}+r_{\rm occ})^4/(8L^3)` is reported, and an
       undersampled kernel is refused.
 
     Significant evanescent content is refused rather than capped, unless an explicit
     `band_limit` removes it, with the removed energy reported.
+
+    **Delay.** Light at an angle arrives later than the one delay removed from the
+    field, and its arrival is read modulo the time window. The report's
+    ``delay_wrap_share`` is the share of the energy in samples with
+    :math:`|L\,dk_z/d\omega-\tau_f|` above half the window, the derivative taken at
+    fixed transverse wave number; the Fresnel output uses its own kernel's
+    :math:`k-\kappa^2/2k`. Above 1e-6 a :class:`~solprop.exceptions.WindowDelayWarning`
+    is issued: the remedy is a longer time window or, where a declared `frame_delay`
+    displaces the whole pulse, a delay at its arrival. This takes the pulse to be near
+    the window's centre at the input; one already away from it can wrap unreported, or
+    be reported and not wrap.
 
     Attributes
     ----------
@@ -2102,8 +2324,9 @@ class FreeSpace:
     medium : solprop.spatial.SpatialMedium
         The homogeneous medium of the gap; must be the plane's medium (a change of
         medium is a :class:`PlanarInterface`).
-    output : solprop.grid.RadialGrid, solprop.grid.FreeGrid or None
-        Output plane of the same kind as the source; None keeps the source grid.
+    output : RadialGrid, FreeGrid, LineGrid or None
+        Output plane of the same kind as the source, a line for a line
+        (:mod:`solprop.grid`); None keeps the source grid.
     output_method : {'angular', 'fresnel'}
         How an `output` plane is evaluated. Default ``'angular'``.
     band_limit : float or None
@@ -2181,12 +2404,14 @@ class FreeSpace:
                 "PlanarInterface, applied once"
             )
             raise CouplingError(msg)
-        if self.output is not None and (
-            isinstance(self.output, LineGrid)
-            or isinstance(self.output, RadialGrid)
-            != isinstance(state.space, RadialGrid)
+        if self.output is not None and any(
+            isinstance(self.output, kind) != isinstance(state.space, kind)
+            for kind in (RadialGrid, LineGrid)
         ):
-            msg = "the output plane must be the same kind of grid as the source"
+            msg = (
+                "the output plane must be the same kind of grid as the source: give a "
+                f"{type(state.space).__name__}, not a {type(self.output).__name__}"
+            )
             raise CouplingError(msg)
 
     def _delay(self, state: SpatialState) -> float:
@@ -2223,6 +2448,11 @@ class FreeSpace:
             the propagated field fills the window's outer band on the same grid,
             the angular output leaves the source window, or the Fresnel kernel is
             undersampled.
+
+        Warns
+        -----
+        WindowDelayWarning
+            If more than 1e-6 of the energy is delayed by over half the time window.
         """
         self._validate(state)
         delay = self._delay(state)
@@ -2256,9 +2486,13 @@ class FreeSpace:
             notes = ("output plane by direct angular-spectrum summation",)
         diagnostics["delay_removed"] = delay
         diagnostics["phase_removed"] = self.frame_phase
+        element = f"FreeSpace(L={self.distance:g} m)"
+        diagnostics["delay_wrap_share"] = _delay_wrap_share(
+            propagated, self.distance, delay, element, paraxial=False
+        )
         measured_out = _measure(result, _flux(result))
         report = _report(
-            f"FreeSpace(L={self.distance:g} m)",
+            element,
             measured_in,
             measured_out,
             specified_loss=absorbed,
@@ -2468,8 +2702,10 @@ class FreeSpace:
                 * (1 - np.exp(-2 * np.imag(index) * grid.omega / C * self.distance))
             )
         )
+        element = f"FreeSpace(L={self.distance:g} m, Fresnel output)"
+        late = _delay_wrap_share(kept, self.distance, delay, element, paraxial=True)
         report = _report(
-            f"FreeSpace(L={self.distance:g} m, Fresnel output)",
+            element,
             measured_in,
             measured_out,
             specified_loss=absorbed,
@@ -2482,11 +2718,60 @@ class FreeSpace:
                     "output_edge_share": _edge_share(result),
                     "delay_removed": delay,
                     "phase_removed": self.frame_phase,
+                    "delay_wrap_share": late,
                 },
                 notes=("paraxial Fresnel kernel from the source samples",),
             ),
         )
         return ElementResult(result, report)
+
+
+def _delay_wrap_share(
+    state: SpatialState, distance: float, delay: float, element: str, *, paraxial: bool
+) -> float:
+    r"""Return the energy share a gap moves by over half the time window, and warn.
+
+    At fixed :math:`\kappa`, :math:`dk_z/d\omega=k'k/k_z` for the exact propagator and
+    :math:`k'(1+\kappa^2/2k^2)` for the Fresnel kernel's :math:`k-\kappa^2/2k`, with
+    :math:`k'=dk/d\omega`. Nonpropagating columns carry no flux and are not counted.
+
+    - ``distance``, ``delay``: the gap's length in m and the delay it removes in s.
+    - ``element``: the gap's description, which the warning names.
+    """
+    grid = state.grid
+    band = _band(grid)
+    omega = grid.omega[band]
+    index = np.real(_index(state.medium, grid)[band])
+    slope = np.real(state.medium.dindex_domega(omega))
+    square = (index * omega / C) ** 2
+    slowness = (index + omega * slope) / C
+    half_window = grid.n_t * grid.dt / 2
+    flux = _flux(state)
+    late = np.zeros((state.space.n_columns, grid.n_omega), dtype=bool)
+    for columns in flux.chunks():
+        ratio = _transverse_squares(state.space)[columns, None] / square
+        propagating = ratio < 1
+        obliquity = (
+            1 + ratio / 2
+            if paraxial
+            else 1 / np.sqrt(1 - np.where(propagating, ratio, 0.0))
+        )
+        shift = np.abs(distance * slowness * obliquity - delay)
+        late[columns, band] = propagating & (shift > half_window)
+    total = _measure(state, flux).energy
+    if total == 0 or not np.any(late):
+        return 0.0
+    moved = state.with_spectrum(late[:, None, :] * state.spectrum)
+    share = _measure(moved, flux).energy / total
+    if share > _DELAY_WRAP:
+        msg = (
+            f"{element}: {share:.3e} of the energy arrives more than half the time "
+            f"window ({half_window:.3g} s) from the {delay:.4g} s the gap removes, so "
+            "it wraps round the window and is read at a wrong time. Use a longer time "
+            "window or, for a pulse displaced as a whole, a frame_delay at its arrival"
+        )
+        warnings.warn(WindowDelayWarning(msg), stacklevel=3)
+    return share
 
 
 class _WrapCount:
@@ -2528,8 +2813,10 @@ class _WrapCount:
             k_x = np.tile(space.k_x, space.n_y)[columns]
             k_y = np.repeat(space.k_y, space.n_x)[columns]
             half_x = space.n_x * float(space.x[1] - space.x[0]) / 2
-            half_y = space.n_y * float(space.y[1] - space.y[0]) / 2
-            ratios = [np.abs(k_x)[:, None] / half_x, np.abs(k_y)[:, None] / half_y]
+            ratios = [np.abs(k_x)[:, None] / half_x]
+            if not isinstance(space, LineGrid):  # which has k_y = 0 and no y edge
+                half_y = space.n_y * float(space.y[1] - space.y[0]) / 2
+                ratios.append(np.abs(k_y)[:, None] / half_y)
         ratio = np.zeros(content.shape)
         positive = real > 0
         for part in ratios:
@@ -2584,6 +2871,8 @@ def _spacing(space: RadialGrid | FreeGrid) -> float:
     """
     if isinstance(space, RadialGrid):
         return float(np.max(np.diff(np.concatenate([[0.0], space.r]))))
+    if isinstance(space, LineGrid):
+        return float(space.x[1] - space.x[0])
     return max(float(space.x[1] - space.x[0]), float(space.y[1] - space.y[0]))
 
 
@@ -2618,7 +2907,12 @@ def _angular_output(
         return _to_spectrum(output, field_out)
     assert isinstance(output, FreeGrid)
     kernel_x = _interpolant(space.x, space.k_x, output.x)
-    kernel_y = _interpolant(space.y, space.k_y, output.y)
+    # A line's one y sample carries k_y = 0, whose interpolant is one.
+    kernel_y = (
+        np.ones((1, 1), dtype=np.complex128)
+        if isinstance(space, LineGrid)
+        else _interpolant(space.y, space.k_y, output.y)
+    )
     cube = spectrum.reshape(space.n_y, space.n_x, -1)
     n_inner = cube.shape[2]
     block = max(1, _CHUNK // max(1, space.n_y * output.n_x))
@@ -2670,7 +2964,9 @@ def _fresnel_bin(
     radial :math:`\frac{k}{iL}e^{ikL}e^{ik\rho^2/2L}\sum_m\frac{v_m}{2\pi}E_m
     e^{ikr_m^2/2L}J_0(k\rho r_m/L)`, Cartesian
     :math:`\frac{k}{2\pi iL}e^{ikL}\sum_nE_ne^{ik|\boldsymbol\rho-\mathbf r_n|^2/2L}
-    \Delta A`, separable in x and y. The real part of ``k`` sets the phases and
+    \Delta A`, separable in x and y, and on a line
+    :math:`\sqrt{k/2\pi iL}\,e^{ikL}\sum_nE_ne^{ik(x-x_n)^2/2L}\Delta x`, its integral
+    over y for a field uniform in y. The real part of ``k`` sets the phases and
     the imaginary part attenuates through ``exp(ikL)`` only.
 
     - ``wavenumber``: :math:`k = \omega n / c` in m^-1.
@@ -2697,6 +2993,11 @@ def _fresnel_bin(
     assert isinstance(source, FreeGrid)
     phase = k / (2 * distance)
     kernel_x = np.exp(-1j * phase * np.subtract.outer(output.x, source.x) ** 2)
+    if isinstance(source, LineGrid):
+        # The square root, too, is taken in the optics convention and then conjugated.
+        root = np.sqrt(wavenumber / (2j * math.pi * distance))
+        scale = np.conj(root * np.exp(1j * wavenumber * distance))
+        return scale * float(source.spatial_weights[0]) * (kernel_x @ samples)
     kernel_y = np.exp(-1j * phase * np.subtract.outer(output.y, source.y) ** 2)
     area = float(source.spatial_weights[0])
     plane = samples.reshape(source.n_y, source.n_x, -1)

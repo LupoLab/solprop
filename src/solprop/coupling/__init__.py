@@ -41,6 +41,7 @@ from solprop.coupling.coupler import (
 from solprop.coupling.elements import (
     Alignment,
     Aperture,
+    Attenuator,
     FreeSpace,
     Mirror,
     PlanarInterface,
@@ -106,6 +107,7 @@ __all__ = [
     "Alignment",
     "AnalyticRecord",
     "Aperture",
+    "Attenuator",
     "BasisChange",
     "Calibration",
     "CouplingLaunch",

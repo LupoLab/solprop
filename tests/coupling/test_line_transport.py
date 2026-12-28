@@ -1,0 +1,786 @@
+# SPDX-FileCopyrightText: 2026 John C. Travers and contributors
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Line planes in transport (SEP 62 section 5.5), and what they refuse (section 5.6).
+
+A Cartesian plane whose samples are the same in every row holds the line's spectrum,
+times ``n_y``, in its ``k_y = 0`` row and zero elsewhere. Every element that keeps a
+field uniform in y must therefore give the same field, row for row, and the same energy
+per metre of y (the Cartesian energy over the window's y width), to rounding.
+"""
+
+import math
+import warnings
+from collections.abc import Callable
+
+import numpy as np
+import pytest
+from scipy.special import erf
+
+from legacy_geometry import bare_absorber
+from solprop.constants import EPS0, C
+from solprop.coupling import (
+    Alignment,
+    Aperture,
+    Attenuator,
+    BasisChange,
+    CouplingModel,
+    FieldPlane,
+    FreeSpace,
+    Mirror,
+    Outcouple,
+    PlanarInterface,
+    PlaneBasis,
+    PlaneGeometry,
+    PolarisationTransform,
+    SpectralTransfer,
+    ThinLens,
+    TransmissionMask,
+    couple,
+    transport,
+)
+from solprop.coupling.elements import Element, ElementResult, SpatialState
+from solprop.driver import Simulation, SimulationSettings
+from solprop.exceptions import CouplingError, SlitWidthWarning, WindowDelayWarning
+from solprop.grid import EnvelopeGrid, FreeGrid, LineGrid, RadialGrid
+from solprop.optics import TaylorPhase
+from solprop.physdata import fused_silica
+from solprop.processing import field_plane
+from solprop.pulses import GaussianPulse, SpatialPulse
+from solprop.spatial import SpatialMedium
+from solprop.stepper import PIController
+
+BeamFactory = Callable[..., SpatialState]
+
+HALF_X, N_X = 1.5e-3, 64
+# Even, for the mirror image in y; the outer tenth of the y window holds one row of
+# twenty, which the screens' certificate counts as edge content (twice, 0.1).
+N_Y = 20
+BUDGET = 0.3  # covers that edge count of the uniform Cartesian copy
+HARD_BUDGET = 0.9  # and the wide diffraction of a hard edge on top of it
+WAIST = 0.3e-3
+GLASS = SpatialMedium(1.45)
+VACUUM = SpatialMedium()
+
+
+def _uniform(line: SpatialState, space: FreeGrid) -> SpatialState:
+    """Return the Cartesian state uniform in y that copies a line state."""
+    spectrum = np.zeros((space.n_columns, *line.spectrum.shape[1:]), complex)
+    spectrum[: space.n_x] = space.n_y * line.spectrum  # the k_y = 0 row of the DFT
+    return SpatialState(line.grid, space, spectrum, line.medium)
+
+
+def _nodes(state: SpatialState) -> np.ndarray:
+    """Return a Cartesian or line state's samples, ``(n_y, n_x, n_pol, n_omega)``."""
+    space = state.space
+    assert isinstance(space, FreeGrid)
+    shape = (space.n_y, space.n_x, *state.spectrum.shape[1:])
+    return np.fft.ifft2(state.spectrum.reshape(shape), axes=(0, 1))
+
+
+def _axes(space: object) -> tuple[np.ndarray, np.ndarray]:
+    """Return a Cartesian or line grid's axes."""
+    assert isinstance(space, FreeGrid)
+    return space.x, space.y
+
+
+def _steep(
+    grid: EnvelopeGrid,
+    space: LineGrid | FreeGrid,
+    angle: float,
+    waist: float,
+    fwhm: float = 30e-15,
+) -> SpatialState:
+    """Return a two-component Gaussian beam at an angle in x, built at the nodes."""
+    band = grid.active_mask & (grid.omega > 0)
+    omega = grid.omega[band]
+    width = fwhm / (2 * math.sqrt(math.log(2)))
+    x, y = np.tile(space.x, space.n_y), np.repeat(space.y, space.n_x)
+    pulse = np.exp(-(((omega - grid.omega0) * width / 2) ** 2))
+    # The stored spectrum is the conjugate of the optics-convention field.
+    phase = np.exp(-1j * math.sin(angle) * np.outer(x, omega / C))
+    field = np.exp(-(x**2 + y**2) / waist**2)[:, None] * phase * pulse
+    samples = np.zeros((x.size, 2, grid.n_omega), complex)
+    samples[:, 0, band], samples[:, 1, band] = field, 0.5j * field
+    shaped = samples.reshape(space.n_y, space.n_x, 2, -1)
+    spectrum = np.fft.fft2(shaped, axes=(0, 1)).reshape(samples.shape)
+    return SpatialState(grid, space, spectrum, VACUUM)
+
+
+def _assert_same(line_result: ElementResult, flat_result: ElementResult) -> None:
+    """Check field, frame, medium and energies per metre of y against each other."""
+    line, flat = line_result.state, flat_result.state
+    space = flat.space
+    assert isinstance(space, FreeGrid)
+    rows = flat.spectrum.reshape(space.n_y, space.n_x, *flat.spectrum.shape[1:])
+    peak = np.max(np.abs(line.spectrum))
+    # Rounding of the transforms and kernels, of order log2(N) eps = 1e-15 of the peak;
+    # 1e-13 leaves margin (measured below 1e-15).
+    np.testing.assert_allclose(
+        rows[0] / space.n_y, line.spectrum, rtol=0, atol=1e-13 * peak
+    )
+    np.testing.assert_allclose(
+        rows[1:] / space.n_y, np.zeros_like(rows[1:]), rtol=0, atol=1e-13 * peak
+    )
+    np.testing.assert_array_equal(line.frame, flat.frame)
+    assert line.medium is flat.medium
+    width = space.n_y * float(space.y[1] - space.y[0])
+    for name in ("energy_in", "energy_out", "removed", "specified_loss"):
+        # Sums of some thousand positive terms, each to a few eps; a loss that is
+        # zero is so to the rounding of the energies it is the difference of.
+        assert getattr(line_result.report, name) == pytest.approx(
+            getattr(flat_result.report, name) / width,
+            rel=1e-12,
+            abs=1e-14 * line_result.report.energy_in,
+        )
+
+
+# Each case: the element on the line, and the one on the uniform Cartesian copy. The
+# copy fills its y window, so its gaps admit the field it has at the y edge.
+CASES: dict[str, tuple[Element, Element | None]] = {
+    "free space": (
+        FreeSpace(0.05, VACUUM),
+        FreeSpace(0.05, VACUUM, edge_tolerance=0.2),
+    ),
+    "free space, band limited": (
+        FreeSpace(0.05, VACUUM, band_limit=5e-4, edge_tolerance=0.2),
+        FreeSpace(0.05, VACUUM, band_limit=5e-4, edge_tolerance=0.2),
+    ),
+    "free space, angular output": (
+        FreeSpace(0.05, VACUUM, output=LineGrid(HALF_X, 48)),
+        FreeSpace(
+            0.05,
+            VACUUM,
+            output=FreeGrid(HALF_X, 48, HALF_X, N_Y),
+            sampling_tolerance=0.2,
+        ),
+    ),
+    "lens": (ThinLens(5.0, BUDGET), ThinLens(5.0, BUDGET, axis="x")),
+    "lens, axis x": (ThinLens(5.0, BUDGET, axis="x"), None),
+    "hard slit": (Aperture(0.0, HARD_BUDGET, shape="slit", extent=0.8e-3), None),
+    "soft slit": (
+        Aperture(
+            0.0,
+            HARD_BUDGET,
+            shape="slit",
+            extent=0.8e-3,
+            edge=0.1e-3,
+            kind="tanh",
+            centre=(1e-4, 0.0),
+            weighting="quadrature",
+        ),
+        None,
+    ),
+    "half-plane": (
+        Aperture(0.0, HARD_BUDGET, shape="half_plane_x_ge", centre=(1e-4, 0.0)),
+        None,
+    ),
+    "x tilt and displacement": (
+        Alignment((2e-4, 3e-4), (1e-3, 0.0), model_error=BUDGET),
+        None,
+    ),
+    "polariser": (
+        PolarisationTransform(np.array([[0.5, 0.5j], [-0.5j, 0.5]])),
+        None,
+    ),
+    "mirror, s along y": (Mirror(0.9, -0.9, (0, 0, 1), (1, 0, 0), (0, 1, 0)), None),
+    "mirror, s along x": (Mirror(0.9, -0.9, (0, 0, 1), (0, 1, 0), (1, 0, 0)), None),
+    "interface": (PlanarInterface(VACUUM, GLASS), None),
+    "spectral transfer": (
+        SpectralTransfer(TaylorPhase((0.0, 0.0, 200e-30), 800e-9)),
+        None,
+    ),
+    "attenuator": (Attenuator(0.3), None),
+}
+
+
+@pytest.mark.parametrize("name", CASES)
+def test_a_line_element_is_the_uniform_cartesian_one(beam: BeamFactory, name: str):
+    element, counterpart = CASES[name]
+    line = beam(LineGrid(HALF_X, N_X), WAIST, medium=VACUUM, jones=(1.0 + 0.0j, 0.3j))
+    flat = _uniform(line, FreeGrid(HALF_X, N_X, HALF_X, N_Y))
+    other = element if counterpart is None else counterpart
+    _assert_same(element.apply(line), other.apply(flat))
+
+
+def test_the_cylindrical_lens_is_an_x_phase_screen(beam: BeamFactory):
+    space = FreeGrid(1.5e-3, 48, 1.5e-3, 48)
+    # Off the axis by different amounts, so that x and y are not interchangeable.
+    state = Alignment((1e-4, 3e-4)).apply(beam(space, WAIST)).state
+    focal = 3.0
+
+    def cylinder(x, y, omega):
+        return np.exp(-1j * np.outer(x**2, omega / C) / (2 * focal))
+
+    along_x = ThinLens(focal, BUDGET, axis="x").apply(state)
+    screen = TransmissionMask(cylinder, BUDGET, phase_only=True).apply(state)
+    peak = np.max(np.abs(state.spectrum))
+    # Rounding of one phase and two transforms, as above.
+    np.testing.assert_allclose(
+        along_x.state.spectrum, screen.state.spectrum, rtol=0, atol=1e-13 * peak
+    )
+    assert np.max(np.abs(along_x.state.spectrum - state.spectrum)) > 1e-2 * peak
+
+    def transposed(spectrum):
+        shaped = spectrum.reshape(48, 48, *spectrum.shape[1:])
+        return np.swapaxes(shaped, 0, 1).reshape(spectrum.shape)
+
+    turned = state.with_spectrum(transposed(state.spectrum))
+    along_y = ThinLens(focal, BUDGET, axis="y").apply(turned)
+    np.testing.assert_allclose(
+        transposed(along_y.state.spectrum),
+        along_x.state.spectrum,
+        rtol=0,
+        atol=1e-13 * peak,
+    )
+    assert along_y.report.element == "ThinLens(f=3 m, axis=y)"
+
+
+def test_a_cylindrical_lens_focuses_a_line_to_its_one_dimensional_waist(
+    beam: BeamFactory, centre: int
+):
+    waist, focus = 0.5e-3, 0.5
+    line = beam(LineGrid(2e-3, 256), waist)
+    state = ThinLens(focus, 1e-3).apply(line).state
+    state = FreeSpace(focus, VACUUM).apply(state).state
+    x, _ = _axes(line.space)
+    intensity = np.abs(_nodes(state)[0, :, 0, centre]) ** 2
+    second = float(np.sum(x**2 * intensity) / np.sum(intensity))
+    # In the focal plane the 1/e^2 radius is lambda f / (pi w) for any input curvature
+    # here zero; what is left is the exact k_z against the paraxial one, of order
+    # (w / f)^2 = 1e-6, and the window's tails.
+    expected = 2 * math.pi * C / line.grid.omega[centre] * focus / (math.pi * waist)
+    assert 2 * math.sqrt(second) == pytest.approx(expected, rel=1e-5)
+
+
+def test_the_line_fresnel_output_is_a_factor_of_the_cartesian_one(beam: BeamFactory):
+    """The two-dimensional node sum factorises on a field uniform in y.
+
+    What the Cartesian window cuts in y is no part of the comparison: the discrete y sum
+    is computed here, with the rest of the prefactor, and divided out.
+    """
+    distance = 0.3
+    line = beam(LineGrid(HALF_X, 128), WAIST)
+    space = FreeGrid(HALF_X, 128, HALF_X, 128)
+    flat = _uniform(line, space)
+    out, out_flat = LineGrid(1.2e-3, 32), FreeGrid(1.2e-3, 32, 1.2e-3, 6)
+    one = FreeSpace(distance, VACUUM, output=out, output_method="fresnel").apply(line)
+    two = FreeSpace(distance, VACUUM, output=out_flat, output_method="fresnel").apply(
+        flat
+    )
+    band = line.grid.active_mask & (line.grid.omega > 0)
+    k = line.grid.omega[band] / C
+    offset = np.subtract.outer(out_flat.y, space.y)
+    chirp = np.exp(1j * k * offset[..., None] ** 2 / (2 * distance))
+    spacing = float(space.y[1] - space.y[0])
+    factor = np.sqrt(k / (2j * math.pi * distance)) * spacing * np.sum(chirp, axis=1)
+    field_line = _nodes(one.state)[0][:, 0, band]
+    field_flat = _nodes(two.state)[:, :, 0, band]
+    # The stored samples are the conjugates; two sums of 128 terms and the output
+    # transforms round at some 1e-15 of the peak (measured 6e-15).
+    np.testing.assert_allclose(
+        field_flat / np.conj(factor)[:, None, :],
+        np.broadcast_to(field_line, field_flat.shape),
+        rtol=0,
+        atol=1e-12 * np.max(np.abs(field_line)),
+    )
+    # The cut y window makes the factor differ from one, so its form is exercised.
+    assert np.max(np.abs(factor - 1)) > 0.1
+
+
+def test_the_line_fresnel_output_against_the_angular_one(beam: BeamFactory):
+    line = beam(LineGrid(HALF_X, 512), WAIST)
+    output = LineGrid(1.2e-3, 40)
+    exact = FreeSpace(0.3, VACUUM, output=output).apply(line)
+    fresnel = FreeSpace(0.3, VACUUM, output=output, output_method="fresnel").apply(line)
+    bound = fresnel.report.diagnostics["fresnel_phase_bound"]
+    peak = np.max(np.abs(exact.state.spectrum))
+    error = np.max(np.abs(fresnel.state.spectrum - exact.state.spectrum)) / peak
+    # A model comparison: the paraxial kernel's phase error, which the element bounds
+    # over the occupied nodes (measured 8e-8 of the peak against 1.2e-3 rad).
+    assert error <= bound < 2e-3
+
+
+THIRTY = math.radians(30.0)
+ATTENUATED: dict[str, Callable[[EnvelopeGrid], SpatialState]] = {
+    "line": lambda grid: _steep(grid, LineGrid(HALF_X, N_X), 0.0, WAIST),
+    "line at 30 degrees": lambda grid: _steep(grid, LineGrid(64e-6, 256), THIRTY, 2e-5),
+    "cartesian": lambda grid: _steep(
+        grid, FreeGrid(HALF_X, 32, HALF_X, 32), 0.0, WAIST
+    ),
+    "cartesian at 30 degrees": lambda grid: _steep(
+        grid, FreeGrid(16e-6, 64, 16e-6, 8), THIRTY, 5e-6
+    ),
+}
+
+
+def _slope(omega: np.ndarray) -> np.ndarray:
+    """Return a transmission that varies across the band, in (0, 1)."""
+    return 0.5 + 0.4 * np.tanh((omega - 2.35e15) / 5e13)
+
+
+@pytest.mark.parametrize("varies", [False, True], ids=["number", "function"])
+@pytest.mark.parametrize("name", [*ATTENUATED, "radial"])
+def test_an_attenuator_takes_its_fraction_of_every_bin(
+    grid: EnvelopeGrid, beam: BeamFactory, name: str, varies: bool
+):
+    state = (
+        beam(RadialGrid(HALF_X, 64), WAIST)
+        if name == "radial"
+        else ATTENUATED[name](grid)
+    )
+    band = grid.active_mask & (grid.omega > 0)
+    share = np.zeros(grid.n_omega)
+    share[band] = _slope(grid.omega[band]) if varies else 0.3
+    taken = Attenuator(_slope if varies else 0.3)
+    rest = Attenuator((lambda omega: 1 - _slope(omega)) if varies else 0.7)
+    first, second = taken.apply(state), rest.apply(state)
+    report = first.report
+    # The square of a rounded root, and sums over up to 1024 columns whose rounding
+    # grows as the root of their number: some 40 eps.
+    np.testing.assert_allclose(
+        report.spectrum_out, share * report.spectrum_in, rtol=1e-14, atol=0
+    )
+    np.testing.assert_allclose(
+        report.spectrum_out + second.report.spectrum_out,
+        report.spectrum_in,
+        rtol=1e-14,
+        atol=0,
+    )
+    # The loss is a difference of the two energies, so to their rounding.
+    assert report.specified_loss == pytest.approx(
+        float(np.sum((1 - share) * report.spectrum_in)), rel=1e-13
+    )
+    assert report.removed == 0.0
+    assert abs(report.approximation_error) <= 1e-14 * report.energy_in
+
+
+def test_an_attenuator_closed_and_open(grid: EnvelopeGrid):
+    pulse = GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-6)
+    plane = FieldPlane.from_pulse(
+        SpatialPulse(pulse, WAIST),
+        grid,
+        PlaneGeometry(0.2),
+        space=LineGrid(HALF_X, N_X),
+        medium=VACUUM,
+    )
+    whole, report = transport(plane, [Attenuator(1.0)])
+    np.testing.assert_array_equal(whole.samples, plane.samples)
+    assert report.specified_loss == 0.0
+    assert whole.reference == plane.reference
+    assert whole.geometry == plane.geometry
+    dark, report = transport(plane, [Attenuator(0.0)])
+    assert not np.any(dark.samples)
+    assert report.specified_loss == report.energy_in > 0
+    assert dark.reference == plane.reference
+    assert dark.geometry == plane.geometry
+
+
+def test_an_attenuator_refuses_what_is_no_power_fraction(
+    grid: EnvelopeGrid, beam: BeamFactory
+):
+    state = beam(LineGrid(HALF_X, N_X), WAIST)
+    band = grid.omega[grid.active_mask & (grid.omega > 0)]
+    seen: list[np.ndarray] = []
+
+    def recorded(omega):
+        seen.append(omega)
+        return np.where(omega == band[3], 1.0 + 1e-9, 0.5)
+
+    def lossy(omega):
+        return np.full(omega.shape, 0.5 + 0.1j)
+
+    for transmission in (recorded, -0.1, 1.1, lossy):
+        with pytest.raises(CouplingError, match=r"power fraction in \[0, 1\]"):
+            Attenuator(transmission).apply(state)
+    with pytest.raises(CouplingError, match="finite"):
+        Attenuator(math.nan).apply(state)
+    # Off the band it is not evaluated.
+    np.testing.assert_array_equal(seen[0], band)
+
+
+@pytest.mark.parametrize("component", ["p", "s"])
+def test_from_analytic_on_a_line(grid: EnvelopeGrid, component: str):
+    """A sampled Gaussian's energy per metre against the vector flux in closed form.
+
+    Each plane wave carries ``eps0 c |E|^2 / 2`` times ``cos(theta)`` for s and
+    ``1 / cos(theta)`` for p. A Gaussian of 1/e radius w has ``<q^2> = 1 / w^2``, so the
+    mean is ``1 -+ 1 / (2 k^2 w^2)``.
+    """
+    waist, duration, peak = 50e-6, 15e-15, 1e-5
+
+    def field(x, y, omega):
+        assert not np.any(y)
+        spectral = peak * np.exp(-(((omega - grid.omega0) * duration) ** 2))
+        beam = np.exp(-((x / waist) ** 2))[:, None] * spectral
+        zero = np.zeros_like(beam)
+        return np.stack((beam, zero) if component == "p" else (zero, beam), axis=1)
+
+    plane = FieldPlane.from_analytic(
+        grid, PlaneGeometry(0.0), field, space=LineGrid(300e-6, 128), medium=VACUUM
+    )
+    # The requested band: the grid's own reaches longer waves, where the next order of
+    # the obliquity comes up to the tolerance.
+    live = np.abs(2 * math.pi * C / grid.omega - 800e-9) <= 50e-9
+    omega = grid.omega[live]
+    spectral = peak * np.exp(-(((omega - grid.omega0) * duration) ** 2))
+    # The energy of a real field over positive frequencies is eps0 c |E|^2 / pi, in
+    # J/m^2 per rad/s; the bin width and the integral of exp(-2 x^2 / w^2) follow.
+    spacing = 2 * math.pi / (grid.n_t * grid.dt)
+    paraxial = EPS0 * C / math.pi * spectral**2 * spacing
+    paraxial = paraxial * waist * math.sqrt(math.pi / 2)
+    oblique = 1 / (2 * (omega / C * waist) ** 2)
+    expected = paraxial * (1 + oblique if component == "p" else 1 - oblique)
+    # The next order of the obliquity is below 1e-10, and the paraxial form 3e-6 off.
+    np.testing.assert_allclose(plane.spectral_energy()[live], expected, rtol=1e-9)
+    assert np.all(oblique > 2e-6)
+    assert plane.analytic is not None
+    # The Gaussian is exp(-72) in power at the window's edge: rounding of the sums.
+    assert plane.analytic.domain_change < 1e-12
+    assert plane.analytic.resolution_change < 1e-12
+
+
+def test_a_declared_support_on_a_line_is_a_half_width(grid: EnvelopeGrid):
+    def flat(x, y, omega):
+        return np.ones((x.size, omega.size))
+
+    space = LineGrid(300e-6, 128)
+    plane = FieldPlane.from_analytic(
+        grid, PlaneGeometry(0.0), flat, space=space, medium=VACUUM, support=100e-6
+    )
+    occupied = np.any(np.abs(plane.node_spectra()) > 1e-3 / grid.dt, axis=(1, 2))
+    np.testing.assert_array_equal(occupied, np.abs(space.x) <= 100e-6)
+    with pytest.raises(CouplingError, match="outside the window"):
+        FieldPlane.from_analytic(
+            grid, PlaneGeometry(0.0), flat, space=space, medium=VACUUM, support=1e-3
+        )
+
+
+def _slit(width: float, **options) -> Aperture:
+    return Aperture(0.0, BUDGET, shape="slit", extent=width, **options)
+
+
+def test_a_slit_passes_its_realised_width(beam: BeamFactory):
+    waist = 300e-6
+    errors = []
+    # The widths whose edges fall midway between nodes, on grids of 10 and 5 um.
+    for count, width in ((240, 50e-6), (480, 55e-6)):
+        state = beam(LineGrid(1.2e-3, count), waist)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            report = _slit(width).apply(state).report
+        realised = report.diagnostics["realised_width"]
+        # A count of nodes times the spacing, rounded once or twice.
+        assert realised == pytest.approx(width, rel=1e-12)
+        share = 1 - report.specified_loss / report.energy_in
+        expected = float(erf(math.sqrt(2) * realised / (2 * waist)))
+        errors.append(abs(share / expected - 1))
+    # The midpoint rule over the slit is h^2 / (6 w^2) off: 1.9e-4, then 4.6e-5.
+    assert errors[0] < 5e-4
+    assert errors[0] / errors[1] == pytest.approx(4.0, rel=0.05)
+
+
+@pytest.mark.parametrize("cartesian", [False, True], ids=["line", "cartesian"])
+def test_a_slit_near_the_spacing_warns_of_what_it_passes(
+    beam: BeamFactory, cartesian: bool
+):
+    space = FreeGrid(1.2e-3, 240, 1.2e-3, 16) if cartesian else LineGrid(1.2e-3, 240)
+    state = beam(space, 300e-6)
+    with pytest.warns(SlitWidthWarning, match=r"1.5e-05 m .* one of 1e-05 m"):
+        report = _slit(15e-6).apply(state).report
+    # One node of a 10 um grid, whatever was asked.
+    assert report.diagnostics["realised_width"] == pytest.approx(1e-5, rel=1e-12)
+    with pytest.raises(CouplingError, match=r"keeps no node.*refine"):
+        _slit(4e-6, centre=(5e-6, 0.0)).apply(state)
+    # A soft edge resolves its width itself, so it reports no count of nodes.
+    soft = Aperture(
+        0.0, BUDGET, shape="slit", extent=55e-6, edge=20e-6, kind="tanh"
+    ).apply(state)
+    assert "realised_width" not in soft.report.diagnostics
+
+
+@pytest.fixture(scope="module")
+def long_grid() -> EnvelopeGrid:
+    """Return the band of the shared grid in a window of about 650 fs."""
+    return EnvelopeGrid.from_limits(0.1, 800e-9, (750e-9, 850e-9), 500e-15)
+
+
+def test_oblique_light_past_the_time_window_warns(long_grid: EnvelopeGrid):
+    state = _steep(long_grid, LineGrid(7e-3, 2048), 0.05, 0.2e-3)
+    # The delay past the one the gap removes is L (1 / cos(0.05) - 1) / c: 209 fs over
+    # 0.05 m and 417 fs over 0.10 m, against half the window.
+    half = long_grid.n_t * long_grid.dt / 2
+    assert 250e-15 < half < 330e-15
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        near = FreeSpace(0.05, VACUUM).apply(state)
+    assert near.report.diagnostics["delay_wrap_share"] <= 1e-6
+    with pytest.warns(
+        WindowDelayWarning, match=r"FreeSpace\(L=0.1 m\).*longer time window"
+    ):
+        far = FreeSpace(0.10, VACUUM).apply(state)
+    assert far.report.diagnostics["delay_wrap_share"] > 0.99
+
+
+def test_oblique_light_past_the_time_window_warns_through_the_fresnel_output(
+    long_grid: EnvelopeGrid,
+):
+    state = _steep(long_grid, LineGrid(1e-3, 800), 0.05, 0.2e-3)
+    gap = FreeSpace(0.3, VACUUM, output=LineGrid(17e-3, 5000), output_method="fresnel")
+    with pytest.warns(WindowDelayWarning, match=r"L=0.3 m, Fresnel output"):
+        report = gap.apply(state).report
+    assert report.diagnostics["delay_wrap_share"] > 0.99
+    # The beam is on the output, 15 mm off the axis: its energy, to the obliquity's
+    # 1e-3 that the paraxial kernel leaves in the angle.
+    assert report.energy_out == pytest.approx(report.energy_in, rel=5e-3)
+
+
+def test_the_delay_share_follows_the_medium_and_the_kernel(beam: BeamFactory):
+    """The light's own delay at fixed transverse wavenumber, against a difference.
+
+    ``frame_delay`` moves the window over the arrival, so the share steps from none to
+    all of a narrow beam where the arrival leaves the window.
+    """
+    fused = SpatialMedium(fused_silica())
+    straight = beam(LineGrid(0.6e-3, 2048), 0.1e-3, medium=fused, fwhm=100e-15)
+    state = Alignment(tilt=(0.05, 0.0), model_error=0.05).apply(straight).state
+    grid, distance = state.grid, 5e-3
+    omega0 = grid.omega0
+    index0 = float(np.real(fused.index(np.array([omega0])))[0])
+    q = index0 * omega0 / C * math.sin(0.05)
+    half = grid.n_t * grid.dt / 2
+
+    def phase(omega: float, paraxial: bool) -> float:
+        k = float(np.real(fused.index(np.array([omega])))[0]) * omega / C
+        return distance * (k - q**2 / (2 * k) if paraxial else math.sqrt(k**2 - q**2))
+
+    step = 1e-4 * omega0
+    for paraxial in (False, True):
+        arrival = (phase(omega0 + step, paraxial) - phase(omega0 - step, paraxial)) / (
+            2 * step
+        )
+        shares = []
+        # 15 fs inside and outside the edge: more than the spread of the band's and the
+        # beam's delays, a few fs each.
+        for margin in (-15e-15, 15e-15):
+            gap = FreeSpace(
+                distance,
+                fused,
+                output=LineGrid(0.45e-3, 400),
+                output_method="fresnel" if paraxial else "angular",
+                frame_delay=arrival - half - margin,
+            )
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", WindowDelayWarning)
+                report = gap.apply(state).report
+            shares.append(report.diagnostics["delay_wrap_share"])
+        assert shares[0] < 1e-3
+        assert shares[1] > 1 - 1e-3
+
+
+def test_a_dark_plane_has_no_delay_share(beam: BeamFactory):
+    state = beam(LineGrid(HALF_X, N_X), WAIST)
+    dark = state.with_spectrum(np.zeros_like(state.spectrum))
+    report = FreeSpace(0.05, VACUUM, frame_delay=1e-9).apply(dark).report
+    assert report.diagnostics["delay_wrap_share"] == 0.0
+
+
+def _line_run(space: LineGrid) -> Simulation:
+    """Return a short linear line run in argon."""
+    grid = EnvelopeGrid.from_limits(2e-3, 800e-9, (600e-9, 1.2e-6), 400e-15)
+    pulse = GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=3e-9)
+    return Simulation.from_free(
+        grid,
+        space,
+        SpatialMedium("Ar", 1.0),
+        [],
+        SpatialPulse(pulse, 2.5e-5),
+        settings=SimulationSettings(
+            controller=PIController(rtol=1e-8, atol=1e-14),
+            save_planes=[1e-3, 2e-3],
+            dz_max=2e-4,
+            dz_init=2e-4,
+            backend="numpy_ref",
+            absorber=bare_absorber(grid),
+        ),
+        noise=None,
+    )
+
+
+def test_free_space_continues_a_line_run():
+    simulation = _line_run(LineGrid(3e-4, 128))
+    output = simulation.run(progress="none")
+    start = field_plane(output, 1, source=simulation)
+    end = field_plane(output, 2, source=simulation)
+    argon = SpatialMedium("Ar", 1.0)
+    framed, report = transport(start, [FreeSpace(1e-3, argon)], frame=simulation.frame)
+    assert isinstance(framed.basis.space, LineGrid)
+    # The same exact k_z on the same columns as the run's five steps, whose phases of
+    # some 1e4 rad round at 1e-12 (measured 6e-13).
+    scale = np.linalg.norm(end.samples)
+    assert np.linalg.norm(framed.samples - end.samples) <= 1e-11 * scale
+    assert framed.reference.phase == pytest.approx(end.reference.phase, rel=1e-12)
+    assert framed.reference.delay == pytest.approx(end.reference.delay, rel=1e-12)
+    assert framed.basis.identity == end.basis.identity
+    # Sums of the same positive terms.
+    assert framed.energy() == pytest.approx(end.energy(), rel=1e-12)
+    assert abs(report.ledger_residual) <= 1e-14 * report.energy_in
+
+
+def _line_plane(port, space: LineGrid) -> FieldPlane:
+    """Return a microjoule-per-metre line plane on a port's temporal grid."""
+    pulse = GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-6)
+    return FieldPlane.from_pulse(
+        SpatialPulse(pulse, 5e-5),
+        port.grid,
+        PlaneGeometry(0.0),
+        space=space,
+        medium=SpatialMedium("Ar", 1.0),
+    )
+
+
+def test_a_line_coupling_report_reads_per_metre():
+    space = LineGrid(3e-4, 128)
+    port = _line_run(space).input_port()
+    report = couple(
+        _line_plane(port, space), port, model=CouplingModel("same_basis")
+    ).report
+    assert report.energy_unit == "J/m"
+    line = repr(report)
+    assert "uJ/m incident" in line
+    assert "uJ/m launched" in line
+    rows = dict(report._describe()[1])
+    for name in ("incident", "launched", "uncaptured"):
+        assert str(rows[name]).endswith("J/m")
+
+
+def test_couple_refuses_a_line_plane_into_any_other_port():
+    space = LineGrid(3e-4, 128)
+    port = _line_run(space).input_port()
+    other = _line_plane(port, LineGrid(3e-4, 64))
+    assert other.basis.identity is not None
+    assert port.basis.identity is not None
+    change = BasisChange(
+        np.ones((128, 64), complex), other.basis.identity, port.basis.identity
+    )
+    guide = Simulation.from_capillary(
+        75e-6,
+        2e-3,
+        "Ar",
+        1.0,
+        modes=2,
+        n_save=2,
+        noise=None,
+        energy=1e-6,
+        fwhm=30e-15,
+        wavelength=800e-9,
+        grid=port.grid,
+        envelope=True,
+    ).input_port()
+    for target, model in (
+        (port, CouplingModel("same_basis")),
+        (port, CouplingModel("same_basis", basis_change=change)),
+        (guide, CouplingModel("scalar_paraxial", model_error=0.1)),
+        (guide, CouplingModel("same_basis")),
+    ):
+        with pytest.raises(CouplingError, match=r"J/m.*FreeGrid"):
+            couple(other, target, model=model)
+
+
+LINE, FLAT, ROUND = "line", "cartesian", "radial"
+SPACES: dict[str, LineGrid | FreeGrid | RadialGrid] = {
+    LINE: LineGrid(HALF_X, N_X),
+    FLAT: FreeGrid(HALF_X, 32, HALF_X, 32),
+    ROUND: RadialGrid(HALF_X, 32),
+}
+OBLIQUE_S = (math.sqrt(0.5), math.sqrt(0.5), 0.0)
+REFUSED: dict[str, tuple[str, Element, str]] = {
+    "circle": (LINE, Aperture(5e-4, BUDGET), "slit.*not 'circle'.*FreeGrid"),
+    "ellipse": (
+        LINE,
+        Aperture(0.0, BUDGET, shape="ellipse", extent=(1e-3, 1e-3)),
+        "slit.*not 'ellipse'.*FreeGrid",
+    ),
+    "rectangle": (
+        LINE,
+        Aperture(0.0, BUDGET, shape="rectangle", extent=(1e-3, 1e-3)),
+        "slit.*not 'rectangle'.*FreeGrid",
+    ),
+    "y half-plane": (
+        LINE,
+        Aperture(0.0, BUDGET, shape="half_plane_y_ge"),
+        "half-plane in x, not 'half_plane_y_ge'.*FreeGrid",
+    ),
+    "mask": (LINE, TransmissionMask(np.ones(N_X), BUDGET), "uniform in y.*FreeGrid"),
+    "y tilt": (
+        LINE,
+        Alignment(tilt=(0.0, 1e-3), model_error=BUDGET),
+        "x-z plane.*FreeGrid",
+    ),
+    "y lens": (LINE, ThinLens(1.0, BUDGET, axis="y"), "axis='x'.*FreeGrid"),
+    "oblique mirror": (
+        LINE,
+        Mirror(1.0, -1.0, (0, 0, 1), (0, 0, -1), OBLIQUE_S),
+        "align the s axis with the local x or y axis",
+    ),
+    "output of another kind": (
+        LINE,
+        FreeSpace(0.05, VACUUM, output=FreeGrid(1e-3, 32, 1e-3, 32)),
+        "same kind of grid as the source.*LineGrid",
+    ),
+    "a line output of a plane": (
+        FLAT,
+        FreeSpace(0.05, VACUUM, output=LineGrid(1e-3, 32)),
+        "same kind of grid as the source.*FreeGrid",
+    ),
+    "radial x lens": (ROUND, ThinLens(1.0, BUDGET, axis="x"), "axis=None.*FreeGrid"),
+    "radial y lens": (ROUND, ThinLens(1.0, BUDGET, axis="y"), "axis=None.*FreeGrid"),
+    "radial slit": (ROUND, _slit(1e-3), "slit breaks cylindrical symmetry.*FreeGrid"),
+    "slit off centre in y": (FLAT, _slit(1e-3, centre=(0.0, 1e-4)), "must be zero"),
+    "slit with a radius": (
+        FLAT,
+        Aperture(1e-3, BUDGET, shape="slit", extent=1e-3),
+        "give zero for a slit",
+    ),
+    "slit with two widths": (
+        LINE,
+        Aperture(0.0, BUDGET, shape="slit", extent=(1e-3, 1e-3)),
+        "one finite, positive full width, extent=D_x",
+    ),
+    "slit with no width": (
+        LINE,
+        Aperture(0.0, BUDGET, shape="slit"),
+        "one finite, positive full width, extent=D_x",
+    ),
+    "slit of zero width": (LINE, _slit(0.0), "one finite, positive full width"),
+    "slit with a bad edge": (LINE, _slit(1e-3, kind="tanh"), "edge"),
+    "rectangle with one width": (
+        FLAT,
+        Aperture(0.0, BUDGET, shape="rectangle", extent=1e-3),
+        r"extent=\(D_x, D_y\)",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", REFUSED)
+def test_an_element_refuses_a_grid_it_does_not_fit(beam: BeamFactory, name: str):
+    space, element, match = REFUSED[name]
+    with pytest.raises(CouplingError, match=match):
+        element.apply(beam(SPACES[space], WAIST))
+
+
+def test_a_lens_axis_is_x_y_or_none(beam: BeamFactory):
+    lens = ThinLens(1.0, BUDGET)
+    object.__setattr__(lens, "axis", "z")
+    with pytest.raises(CouplingError, match="'x', 'y' or None"):
+        lens.apply(beam(SPACES[FLAT], WAIST))
+
+
+def test_outcouple_refuses_a_line():
+    with pytest.raises(CouplingError, match=r"not uniform in y.*FreeGrid"):
+        Outcouple(LineGrid(HALF_X, N_X))
+
+
+def test_a_line_basis_is_cartesian():
+    assert PlaneBasis.of_space(LineGrid(HALF_X, N_X)).kind == "cartesian"
