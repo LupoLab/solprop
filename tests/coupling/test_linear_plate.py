@@ -13,6 +13,7 @@ several times larger. Everything is in the optics convention with the physical
 import dataclasses
 import math
 import re
+import warnings
 
 import numpy as np
 import pytest
@@ -61,6 +62,7 @@ from solprop.crystal import optic_axes
 from solprop.exceptions import (
     CouplingError,
     CrystalError,
+    MaterialRangeWarning,
     RadialPlateWarning,
     WindowDelayWarning,
     WindowShiftWarning,
@@ -1476,11 +1478,19 @@ def test_colours_without_a_real_index_are_dropped_or_refused(space, side, face):
         run(plane, dataclasses.replace(plate, content_floor=_offered(text)))
 
 
-def test_no_floor_is_offered_that_would_drop_the_beam():
-    plane = _with_a_far_colour(LineGrid(300e-6, 64), AIR, 1.0)
-    with pytest.raises(CrystalError, match="no real index there") as refused:
-        run(plane, LinearPlate(CLEAR, 1e-4, outside=AIR, face="fresnel"))
-    assert "content_floor" not in str(refused.value)
+@filled
+def test_no_floor_is_offered_that_would_cut_the_beam():
+    # A floor of 1e-3 cuts a beam's wings so that it no longer fits its window.
+    plate = LinearPlate(CLEAR, 1e-4, outside=AIR, face="fresnel")
+    for level, offered in ((0.9e-4, True), (1.1e-4, False), (1.0, False)):
+        plane = _with_a_far_colour(FreeGrid(300e-6, 24, 300e-6, 24), AIR, level)
+        with pytest.raises(CrystalError, match="no real index there") as refused:
+            run(plane, plate)
+        text = str(refused.value)
+        assert ("content_floor" in text) == offered
+        assert ("the beam's own weak waves" in text) == offered
+        if offered:
+            run(plane, dataclasses.replace(plate, content_floor=_offered(text)))
 
 
 @dataclasses.dataclass(frozen=True, eq=False)
@@ -1513,6 +1523,22 @@ def test_an_index_that_is_not_a_number_is_none():
     beyond = np.abs(np.asarray(plane.grid.omega)) < 2 * np.pi * C / 860e-9
     assert not np.any(out.samples[:, :, beyond])
     assert report.diagnostics["out_of_range_energy"] > 0.0
+
+
+def test_a_bin_without_an_index_does_not_repeat_the_medium_s_warnings():
+    # The glass warns of its range with the band asked for in the text, so that asking
+    # bin by bin would give a new warning for each of the lit bins.
+    grid = FieldGrid.from_limits(0.1, 800e-9, (400e-9, 2e-6), 400e-15)
+    plane = pulsed(TIGHT, grid=grid)
+    glassy = SpatialMedium(_TabulatedGlass(wavelength_range=(5e-7, 8.5e-7)))
+    plate = LinearPlate(glassy, 1e-5, outside=AIR, face="fresnel", content_floor=1e-3)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("default")
+        run(plane, plate)
+    ranges = [one for one in caught if one.category is MaterialRangeWarning]
+    # One for the whole band, and one each for the bins that are left.
+    assert len(ranges) == len(caught) <= 3
+    assert "spans" in str(ranges[0].message)
 
 
 @filled

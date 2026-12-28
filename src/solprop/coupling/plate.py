@@ -93,8 +93,11 @@ _LARGEST_LOSS: Final = 1e-4
 """Largest energy-averaged ``|Im n| / (Re n cos^2)`` that the real-index faces admit."""
 _GRAZING: Final = 0.1
 """Cosine to the face's normal below which a wave grazes it."""
-_WEAK: Final = 0.01
-"""Largest content floor that a message offers: more would drop the light itself."""
+_WEAK: Final = 1e-4
+"""Largest content floor that a message offers.
+
+A floor cuts the beam's own wings too: at 1e-3 what is left can fail the edge check.
+"""
 _RANGE_FLOOR: Final = 1e-12
 """Largest share of the strongest sample dropped where a medium has no index."""
 _LATE: Final = 1e-6
@@ -186,11 +189,13 @@ class LinearPlate:
       in space, zero when recentred) and ``recentred_x``, each with its ``_y``. On an
       optic axis the side shift is the modes' mean;
     - ``face_loss``, ``absorbed`` and ``totally_reflected``, which add up to the
-      specified loss; ``out_of_range_energy`` where a medium has no real
-      index or a crystal's models do not reach, at most 1e-12 (or `content_floor`) of
-      the strongest plane wave in each wave, more being refused; ``floor_energy`` below
-      the content floor; and ``evanescent_energy``, the
-      ``n |E|^2`` of waves that decay outside and carry no flux;
+      specified loss; ``out_of_range_energy`` where a medium has no real index or a
+      crystal's models do not reach, at most 1e-12 (or `content_floor`) of the
+      strongest plane wave in each wave, more being refused; ``floor_energy`` below the
+      content floor; and ``evanescent_energy``, the ``n |E|^2`` of waves that decay
+      outside and carry no flux. Light where the *outside* medium has no index carries
+      none either: ``out_of_range_energy`` holds its ``|E|^2`` at an index of one, which
+      is not part of the report's ``removed``;
     - ``back_facing_share`` that would meet the other face, ``grazing_share`` within
       5.7 degrees of a face outside or inside, and ``masked_share`` with only one
       propagating wave inside: the three (without grazing under ``"fresnel"``) may add
@@ -546,8 +551,8 @@ class LinearPlate:
         )
         if 1.01 * level < _WEAK:
             msg += (
-                f"; or drop every plane wave as weak as that, with "
-                f"content_floor={1.01 * level:.3g}"
+                "; or drop every plane wave as weak as that, the beam's own weak waves "
+                f"included, with content_floor={1.01 * level:.3g}"
             )
         raise CrystalError(msg)
 
@@ -873,16 +878,20 @@ def _has_index(medium: SpatialMedium, omega: Float[np.ndarray, " n_bin"]) -> np.
     """Return where a medium's real index is positive and finite.
 
     A medium refuses a set of frequencies of which one has no finite index, so they are
-    then asked one by one.
+    then asked one by one, in silence: the whole set has warned already.
     """
     if not omega.size:
         return np.zeros(0, dtype=bool)
-    try:
-        return np.real(medium.index(omega)) > 0.0
-    except MaterialError:
-        if omega.size == 1:
-            return np.zeros(1, dtype=bool)
-        return np.concatenate([_has_index(medium, one) for one in omega[:, None]])
+    with np.errstate(divide="ignore", invalid="ignore"):
+        try:
+            return np.real(medium.index(omega)) > 0.0
+        except MaterialError:
+            if omega.size == 1:
+                return np.zeros(1, dtype=bool)
+        # Not in a thread: the filters belong to the whole process.
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return np.concatenate([_has_index(medium, one) for one in omega[:, None]])
 
 
 def _material(medium: CrystalMedium | SpatialMedium) -> str:
