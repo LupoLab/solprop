@@ -478,6 +478,7 @@ def _signal(
     return dataclasses.replace(plane, **changes)
 
 
+@pytest.mark.medium
 def test_a_plane_s_identity_is_what_it_holds(tmp_path):
     # V14, exact.
     plane = _signal()
@@ -634,6 +635,7 @@ def _plane(
     return dataclasses.replace(plane, **changes)
 
 
+@pytest.mark.medium
 @pytest.mark.parametrize("model", ["reflectionless", "fresnel"])
 def test_the_account_closes(model):
     # Both polarisations, in every bin: what is given is launched, reflected or cut.

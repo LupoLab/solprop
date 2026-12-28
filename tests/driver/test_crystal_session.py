@@ -451,6 +451,7 @@ def test_a_transverse_collar_is_checked_for_the_new_launch():
     assert _key(derived) == _key(fresh)
 
 
+@pytest.mark.medium
 def test_a_collar_made_for_another_launch_is_in_the_key(tmp_path):
     # The collar's band is the launch's: a derived run keeps its parent's operator.
     kept: Any = {"spatial_absorber": SpatialAbsorber(real_space=True)}
@@ -489,6 +490,7 @@ def test_a_chain_of_launches_is_held_to_the_collar_s_own_band():
         run.with_input(CrystalLaunch.plane(_plane(GRID, COLLARED)))
 
 
+@pytest.mark.medium
 @pytest.mark.parametrize("collar", [False, True])
 def test_the_record_s_shares_are_the_new_launch_s(collar):
     space = COLLARED if collar else LINE
@@ -570,6 +572,7 @@ def test_a_derived_problem_has_its_own_record():
         metadata_for(copy, parent.run_request(), parent.grid)
 
 
+@pytest.mark.medium
 def test_the_coupling_record_follows_a_replaced_launch(tmp_path):
     parent = _parent()
     other = PlaneReference(0.2, 1.32e-12)
@@ -891,6 +894,7 @@ def test_a_crystal_launch_is_refused_by_other_runs():
         )
 
 
+@pytest.mark.medium
 def test_a_runner_runs_each_input_and_not_its_first(monkeypatch):
     built = []
     select = runner_module.select
