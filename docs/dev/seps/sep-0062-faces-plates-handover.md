@@ -3271,7 +3271,7 @@ run of this code; what is inferred is said to be.*
     `"reflectionless"`. The default stays `"normal"`, so existing results do not change. It
     warns where its estimated error exceeds 1 % of the energy.
   - *Q19 is settled: `ThinLens(axis="x")`* focuses along $x$ alone, on a line or a Cartesian
-    plane. A line plane needs the keyword.
+    plane. On a line the default, `axis=None`, is the same lens.
   - *Grazing light under `"fresnel"` is reported and not refused.* §4.3 refuses it for the
     reflectionless model alone.
 - **Verification:** on macOS arm64, double precision. Tests are in
