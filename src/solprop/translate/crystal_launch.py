@@ -61,10 +61,10 @@ take their own paths, below.
    uses. The beam's centre enters at `displacement`. The refusals are
    :class:`~solprop.pulses.SpatialPulse`'s, made with the largest principal index's
    wavenumber, the largest of any branch: a tilt whose transverse wavenumber reaches
-   the grid's band, a pulse-front delay across the beam beyond half the time window,
-   a y tilt or displacement on a line, and an aligned beam whose launch-plane
-   fluence reaches the window's edge (above ``1e-6`` of its peak, read on the
-   branch amplitudes).
+   the grid's transverse band, a pulse-front delay across the beam beyond half the time
+   window, a y tilt or displacement on a line, and an aligned beam whose
+   launch-plane fluence reaches the window's edge (above ``1e-6`` of its peak, read
+   on the branch amplitudes).
 5. What the grid and the mask cannot hold is zeroed: every sample off ``M`` or
    outside the product box. A sample outside the active band is off ``M`` (SEP 8
    section 4.5), so a spectrum reaching beyond the band is cut there, as
@@ -101,16 +101,15 @@ take their own paths, below.
 
 **A member from outside** (SEP 62 section 4.5) is formed in the medium before the
 entrance face as equal-flux ``(b_s, b_p)``
-(:func:`~solprop.translate.crystal_external.outside_amplitudes`) and held to the time
+(:func:`~solprop.translate.crystal_external.outside_amplitudes`) and held to the grid's
+columns (:func:`~solprop.translate.crystal_external.share_on_no_column`) and its time
 and space windows (:func:`~solprop.translate.crystal_external.refuse_wrap`). It is then
 zeroed and judged as in step 5 and scaled as in step 6, both before the face, so that
 its request is the energy of the incident field that the grid carries. The judged share
 also counts the light that no column stands for, because its transverse wavenumber is
-beyond the grid's or it goes away from the face
-(:func:`~solprop.translate.crystal_external.unreached_share`): a colour the grid cannot
-hold is refused, and never made up by the others. So is a steep beam on a grid with a
-column on grazing, which would misread its energies
-(:func:`~solprop.translate.crystal_external.column_error`). Last, the face takes it onto
+beyond the grid's or it goes away from the face: a colour the grid cannot hold is
+refused, and never made up by the others. So is a steep beam on a grid with a column on
+grazing, which would misread its energies. Last, the face takes it onto
 the two branches, in equal flux on both sides
 (:func:`~solprop.translate.crystal_face.crystal_face_maps`): under a reflectionless face
 the launched energy is the request, under a Fresnel face the request less what is
@@ -164,6 +163,7 @@ from solprop.crystal.launch import (
     ExternalBeam,
     LaunchLabel,
     LaunchMember,
+    MemberKind,
     SampledLaunch,
 )
 from solprop.crystal.medium import CrystalMedium, CrystalOrientation
@@ -180,7 +180,6 @@ from solprop.pulses import (
     ShapedPulse,
     SpatialPulse,
     beam_is_moved,
-    reaches_window_edge,
     rounding_share,
 )
 from solprop.spatial import SpatialMedium
@@ -192,22 +191,20 @@ from solprop.translate.crystal import (
     product_box,
 )
 from solprop.translate.crystal_external import (
-    BeamEnergy,
-    UnreachedShare,
-    beam_energy,
-    column_error,
     outside_amplitudes,
-    refuse_wrap,
+    refuse_window_edge,
+    share_on_no_column,
 )
 from solprop.translate.crystal_face import (
     active_bins,
     column_tiles,
+    complex_outside_index,
     crystal_branch_vectors,
     crystal_face_maps,
     equal_flux_energy,
-    outside_index,
+    oblique_energy,
+    refuse_absorption,
 )
-from solprop.translate.masks import build_masks
 
 __all__ = [
     "LaunchState",
@@ -219,11 +216,8 @@ __all__ = [
 _ROOT_ORDER: Final = {"slow": 0, "fast": 1}
 """The root of each root-order label."""
 
-_COLUMN_ERROR: Final = 1e-6
-"""The error of the columns' energies allowed a steep beam under any smaller budget.
-
-What the 1e-6 of peak fluence that :func:`~solprop.pulses.reaches_window_edge` lets
-through at the window's edge can already do to a sum over columns."""
+_LIT_BIN = 1e-6
+"""The share of a beam's strongest bin above which a bin counts as holding light."""
 
 
 class MemberAccount(NamedTuple):
@@ -238,8 +232,8 @@ class MemberAccount(NamedTuple):
 
     Attributes
     ----------
-    crossed : bool
-        Whether the member came from outside, through the entrance face.
+    kind : str
+        What the member is, as :attr:`~solprop.crystal.launch.LaunchMember.kind`.
     given : float
         The member's requested energy: for a member from outside the vector flux of
         its field before the face, for one inside the crystal's. For sampled branch
@@ -275,7 +269,7 @@ class MemberAccount(NamedTuple):
     >>> import numpy as np
     >>> from solprop.translate.crystal_launch import MemberAccount
     >>> account = MemberAccount(
-    ...     crossed=True, given=1.0, launched=np.array([[0.25, 0.7], [0.0, 0.0]]),
+    ...     kind="external", given=1.0, launched=np.array([[0.25, 0.7], [0.0, 0.0]]),
     ...     reflected=0.05, component_reading=1.0, directions=None, removed_share=0.0)
     >>> np.sum(account.launched, axis=1).tolist()  # per branch
     [0.95, 0.0]
@@ -283,13 +277,18 @@ class MemberAccount(NamedTuple):
     True
     """
 
-    crossed: bool
+    kind: MemberKind
     given: float
     launched: Float[np.ndarray, "2 n_omega"]
     reflected: float
     component_reading: float | None
     directions: Float[np.ndarray, "n_carriers 2 3"] | None
     removed_share: float
+
+    @property
+    def crossed(self) -> bool:  # numpydoc ignore=RT01
+        """Whether the member came from outside, through the entrance face."""
+        return self.kind == "external"
 
 
 class LaunchState(NamedTuple):
@@ -306,10 +305,10 @@ class LaunchState(NamedTuple):
         they are shares of differ by kind. A beam's is the light off the mask or
         outside the box, of its weighted squared field norm in the active band; a beam
         from outside also counts, in the share and in the norm, the light no column of
-        the grid holds, because its direction leaves the grid's band or does not reach
-        the face. Each beam was then rescaled to its requested energy. A sampled
-        field's is the light off the mask or outside the box, of the norm of the array
-        as given over every bin; it is not rescaled.
+        the grid holds, because its direction leaves the grid's transverse band or
+        does not reach the face. Each beam was then rescaled to its requested energy.
+        A sampled field's is the light off the mask or outside the box, of the norm of
+        the array as given over every bin; it is not rescaled.
     condition : float
         The largest 2 x 2 condition number of ``F_xy`` used to project laboratory
         fields, a beam's or sampled ones; 1.0 if there are none.
@@ -415,9 +414,11 @@ def crystal_launch_state(
         more than the budget in force of its in-band norm off the mask or outside
         the box, naming the share and the budget; if `launch_budget` is not finite
         and in ``[0, 1)``; if a member comes from outside and there is no `entrance`,
-        its medium is not homogeneous and lossless
-        (:func:`~solprop.translate.crystal_face.outside_index`), or the beam does not
-        suit the grid, has light on a column at grazing, or would wrap round its windows
+        its medium is not homogeneous
+        (:func:`~solprop.translate.crystal_face.complex_outside_index`) or absorbs where
+        the light is (:func:`~solprop.translate.crystal_face.refuse_absorption`), or the
+        beam does not suit the grid, has light on a column at grazing, or would wrap
+        round its windows
         (:func:`~solprop.translate.crystal_external.outside_amplitudes`,
         :func:`~solprop.translate.crystal_external.refuse_wrap`); if a sampled field
         does not have the shape ``(n_modes, 2, n_omega)`` of the run's grid, is stated
@@ -504,7 +505,7 @@ def crystal_launch_state(
             frame, medium, orientation, separation_margin=thresholds.separation_margin
         ),
         largest_index=_largest_index(medium, grid),
-        band=np.asarray(build_masks(grid).active_mask) & (np.asarray(grid.omega) > 0.0),
+        band=np.asarray(grid.active_mask),
         box=product_box(space, thresholds.product_margin),
         column_weight=np.asarray(space.spectral_weights, dtype=np.float64),
         budget=max(float(launch_budget), rounding_share(space.n_columns, grid.n_omega)),
@@ -512,19 +513,26 @@ def crystal_launch_state(
     state = np.zeros((space.n_columns, 2, grid.n_omega), dtype=np.complex128)
     condition = 1.0
     accounts: list[MemberAccount] = []
+    oblique = np.zeros(grid.n_omega)
     for member in launch.members:
         if member.sampled is not None:
-            amplitudes, account, member_condition = _as_sampled(member.sampled, run)
+            amplitudes, account, member_condition = _as_sampled(member, run)
             condition = max(condition, member_condition)
         elif (
             member.external is not None and entrance is not None and outside is not None
         ):
-            amplitudes, account = _from_outside(member, run, entrance, outside)
+            amplitudes, account, slanted = _from_outside(
+                member, run, entrance, np.real(outside)
+            )
+            oblique += slanted
         else:
             amplitudes, account, member_condition = _inside(member, run)
             condition = max(condition, member_condition)
         accounts.append(account)
         state += amplitudes
+    if outside is not None:
+        incident = sum(account.given for account in accounts if account.crossed)
+        refuse_absorption(outside, oblique, incident, grid)
     removed = max(account.removed_share for account in accounts)
     return LaunchState(state, removed, condition, run.budget, tuple(accounts)), tables
 
@@ -532,7 +540,7 @@ def crystal_launch_state(
 class _Run(NamedTuple):
     """What a run's members are realised on.
 
-    `band` is the active bins of positive frequency, `box` the columns inside the
+    `band` is the active bins, all of positive frequency, `box` the columns inside the
     product box, `budget` the launch budget in force and `beta1` the frame's group
     delay per length, s/m.
     """
@@ -610,11 +618,18 @@ def _inside(
         if spatial is not None:
             amplitudes = _aligned(amplitudes, spatial, free, None)
     if aligned:
-        _refuse_edge(amplitudes, cast("SpatialPulse", spatial), free)
+        beam = cast("SpatialPulse", spatial)
+        refuse_window_edge(
+            amplitudes,
+            grid,
+            free,
+            beam=f"displaced by {beam.displacement} m and tilted by {beam.tilt}",
+            plane="launch plane",
+        )
     requested = _requested(member, grid)
     amplitudes = _scaled(amplitudes, requested, member, run)
     account = MemberAccount(
-        crossed=False,
+        kind=member.kind,
         given=requested,
         launched=equal_flux_energy(amplitudes, grid, run.space),
         reflected=0.0,
@@ -648,7 +663,7 @@ def _refuse_samples(
 
 
 def _as_sampled(
-    sampled: SampledLaunch, run: _Run
+    member: LaunchMember, run: _Run
 ) -> tuple[Complex[np.ndarray, "n_modes 2 n_omega"], MemberAccount, float]:
     """Realise a sampled field as given: cut at the mask and the box, never rescaled.
 
@@ -656,6 +671,7 @@ def _as_sampled(
     branch amplitudes).
     """
     grid, space = run.grid, run.space
+    sampled = cast("SampledLaunch", member.sampled)
     amplitudes = sampled.samples
     if sampled.convention == "optics":
         amplitudes = fourier.spectrum_to_internal(amplitudes, kind=grid.kind)
@@ -667,7 +683,7 @@ def _as_sampled(
     given = float(np.sum(equal_flux_energy(amplitudes, grid, space)))
     amplitudes = np.where(keep[:, None, :], amplitudes, 0.0)
     account = MemberAccount(
-        crossed=False,
+        kind=member.kind,
         given=given,
         launched=equal_flux_energy(amplitudes, grid, space),
         reflected=0.0,
@@ -730,9 +746,10 @@ def _sampled_share(
 
 def _entrance_index(
     launch: CrystalLaunch, entrance: Face | None, grid: TimeGrid
-) -> Float[np.ndarray, " n_omega"] | None:
+) -> Complex[np.ndarray, " n_omega"] | None:
     """Return the entrance's outside index per bin, or None if no member crosses it."""
-    if all(member.external is None for member in launch.members):
+    beams = [member.beam for member in launch.members if member.external is not None]
+    if not beams:
         return None
     if entrance is None:
         msg = (
@@ -741,7 +758,15 @@ def _entrance_index(
             "the face's model"
         )
         raise TranslationError(msg)
-    return outside_index(entrance.outside, grid)
+    # A bin holds light above 1e-6 of a beam's strongest one.
+    lit = np.zeros(grid.n_omega, dtype=bool)
+    for beam in beams:
+        temporal = cast(
+            "Pulse", beam.temporal if isinstance(beam, SpatialPulse) else beam
+        )
+        power = np.max(np.abs(np.asarray(temporal.build(grid))) ** 2, axis=(0, 1))
+        lit |= power > _LIT_BIN * np.max(power)
+    return complex_outside_index(entrance.outside, grid, lit=lit)
 
 
 def _from_outside(
@@ -749,34 +774,30 @@ def _from_outside(
     run: _Run,
     entrance: Face,
     index: Float[np.ndarray, " n_omega"],
-) -> tuple[Complex[np.ndarray, "n_modes 2 n_omega"], MemberAccount]:
+) -> tuple[
+    Complex[np.ndarray, "n_modes 2 n_omega"],
+    MemberAccount,
+    Float[np.ndarray, " n_omega"],
+]:
     """Realise a member from outside (SEP 62 4.5): its amplitudes and its account.
 
-    `index` is the outside medium's per bin.
+    And the :func:`~solprop.translate.crystal_face.oblique_energy` of its light before
+    the face. `index` is the outside medium's per bin.
     """
     grid, space = run.grid, run.space
     formed = outside_amplitudes(member, grid, space, index)
-    # Light on no column is judged first: what is left of a beam cut at the grid's band
-    # also fills the window, whose refusal would name the wrong remedy.
-    lost = UnreachedShare(0.0, 0.0)
-    energy = beam_energy(member, grid, space, index)
-    if energy is not None:
-        lost = energy.unreached
-        _refuse_unreached(lost, run)
-    refuse_wrap(member, formed, grid, space, index)
-    # After the window, whose images also change the columns' sums.
-    if energy is not None:
-        _refuse_grazing_column(energy, formed, run)
+    lost = share_on_no_column(member, formed, grid, space, index, run.budget)
     keep = run.kept()
-    share = _judged(formed, keep, member, run, unreached=lost.band + lost.grazing)
+    share = _judged(formed, keep, member, run, unreached=lost)
     formed = np.where(keep[:, None, :], formed, 0.0)
     # The energy is requested before the face, so it is set there.
     requested = _requested(member, grid)
     formed = _scaled(formed, requested, member, run)
     reading = _component_reading(formed, index, grid, space)
+    slanted = oblique_energy(formed, index, grid, space)
     amplitudes, reflected = _crossed(formed, run, entrance, index)
     account = MemberAccount(
-        crossed=True,
+        kind=member.kind,
         given=requested,
         launched=equal_flux_energy(amplitudes, grid, space),
         reflected=reflected,
@@ -784,52 +805,7 @@ def _from_outside(
         directions=_directions(member, run, entrance.outside),
         removed_share=share,
     )
-    return amplitudes, account
-
-
-def _refuse_unreached(lost: UnreachedShare, run: _Run) -> None:
-    """Refuse a beam from outside with more than the budget on no column."""
-    share = lost.band + lost.grazing
-    if share <= run.budget:
-        return
-    if lost.band >= lost.grazing:
-        where = "beyond the grid's transverse band"
-        remedy = (
-            "sample each transverse axis more finely (a wavelength lambda at an angle "
-            "theta needs a spacing below lambda / (2 n sin(theta)), and below "
-            "product_margin times that for the product box, less the beam's own "
-            "divergence), or use a smaller angle"
-        )
-    else:
-        where = "past grazing, away from the face"
-        remedy = "use a smaller angle or a wider waist, as finer sampling does not help"
-    msg = (
-        f"the launch member from outside has {share:.3e} of its energy in the active "
-        f"band on no column of the grid, above the launch budget of {run.budget:.3e}, "
-        f"most of it {where}: {remedy}"
-    )
-    raise TranslationError(msg)
-
-
-def _refuse_grazing_column(
-    energy: BeamEnergy, formed: Complex[np.ndarray, "n_modes 2 n_omega"], run: _Run
-) -> None:
-    """Refuse a steep beam whose energy per bin the columns misread.
-
-    Judged before the scaling to the request, which would hide it.
-    """
-    error = column_error(energy, formed, run.grid, run.space)
-    allowed = max(run.budget, _COLUMN_ERROR)
-    if error <= allowed:
-        return
-    msg = (
-        "a column of the grid falls on grazing, k_z = 0 in the outside medium, or next "
-        "to it, where the launch member from outside still has light: the columns' "
-        f"energy per frequency is off by {error:.3e} of the beam's, above "
-        f"{allowed:.3e}. Change the window or the sampling slightly, by a fraction of "
-        "a wavelength in the window, or use a smaller angle or a wider waist"
-    )
-    raise TranslationError(msg)
+    return amplitudes, account, slanted
 
 
 def _crossed(
@@ -862,16 +838,15 @@ def _crossed(
             columns=tile,
             inside=inside,
         )
-        amplitudes[tile] = np.einsum("cwij,cjw->ciw", maps.entrance, formed[tile])
+        # The pair last, as a column vector per sample.
+        incident = np.moveaxis(formed[tile][..., active], 1, 2)[..., None]
+        crossing = (maps.entrance @ incident)[..., 0]
+        amplitudes[tile][..., active] = np.moveaxis(crossing, 2, 1)
         if fresnel:
             backward, _, _ = outside_vectors(
                 index[active], omega, q_x[tile, None], q_y[tile, None], direction=-1
             )
-            reflected = entrance_reflection(
-                backward,
-                inside,
-                np.moveaxis(amplitudes[tile][..., active], 1, 2),
-            )
+            reflected = entrance_reflection(backward, inside, crossing)
             returned[tile][..., active] = np.moveaxis(reflected, 2, 1)
     energy = float(np.sum(equal_flux_energy(returned, grid, space)))
     if not fresnel:
@@ -993,10 +968,10 @@ def _refuse_carriers(member: LaunchMember, grid: TimeGrid) -> None:
 
 
 def _name(member: LaunchMember) -> str:
-    """Return a member's name in a message: its label, its origin or its fields."""
-    if member.external is not None:
+    """Return a beam's name in a message: its label, its origin or its fields."""
+    if member.kind == "external":
         return "from outside"
-    return "of laboratory fields" if member.label is None else f"on {member.label!r}"
+    return "of laboratory fields" if member.kind == "fields" else f"on {member.label!r}"
 
 
 def _largest_index(medium: CrystalMedium, grid: TimeGrid) -> float:
@@ -1099,8 +1074,8 @@ def _refuse_alignment(
 
     :class:`~solprop.pulses.SpatialPulse`'s refusals at the launch medium of the
     largest principal index, the largest wavenumber of any branch: a tilt reaching
-    the grid's band, a pulse-front delay over half the time window, and a y tilt or
-    displacement on a line.
+    the grid's transverse band, a pulse-front delay over half the time window, and a y
+    tilt or displacement on a line.
     """
     medium = SpatialMedium(material=complex(index))
     return beam_is_moved(beam, grid, space, medium, 0.0)
@@ -1181,7 +1156,7 @@ def _normal_wavenumber(
     # The two rows after the first of V^T in the SVD of s: an orthonormal basis of
     # the plane normal to s.
     plane = np.linalg.svd(normal[None, :])[2][1:]
-    active = np.flatnonzero(build_masks(grid).active_mask)
+    active = active_bins(grid)
     omega = np.asarray(grid.omega)[active]
     inverse = np.linalg.inv(medium.permittivity_lab(omega, orientation))
     eigenvalues = np.linalg.eigvalsh(plane @ inverse @ plane.T)
@@ -1225,28 +1200,6 @@ def _aligned(
         )
         cube = cube * shift[:, :, None, None]
     return cube.reshape(field.shape)
-
-
-def _refuse_edge(
-    amplitudes: Complex[np.ndarray, "n_modes 2 n_omega"],
-    beam: SpatialPulse,
-    space: FreeGrid,
-) -> None:
-    """Refuse an aligned beam whose launch-plane fluence reaches the window's edge.
-
-    :class:`~solprop.pulses.SpatialPulse`'s test on the launch-plane field, read on
-    the branch amplitudes: a node at or beyond the window's half-width above
-    ``1e-6`` of the peak, summed over the branches and the bins.
-    """
-    cube = amplitudes.reshape(space.n_y, space.n_x, *amplitudes.shape[1:])
-    fluence = np.sum(np.abs(np.fft.ifft2(cube, axes=(0, 1))) ** 2, axis=(2, 3))
-    if reaches_window_edge(fluence, space):
-        msg = (
-            f"the beam, displaced by {beam.displacement} m and tilted by {beam.tilt} "
-            "rad, reaches the window's edge at the launch plane: keep it inside the "
-            "window or widen the grid"
-        )
-        raise TranslationError(msg)
 
 
 def launch_budget_refusal(launch_budget: object) -> str | None:
@@ -1330,24 +1283,26 @@ def _refuse_share(
     mask's, whose samples inside the box the cutoff fraction or the separation
     margin remove.
     """
+    lean = "tilt" if member.external is None else "angle"
+    article = "a" if member.external is None else "an"
     if 2.0 * outside >= share:
         remedy = (
             f"{outside:.3e} of it lies outside the product box: sample each "
             "transverse axis more finely, widen the waist against the spacing, "
             "or raise product_margin (a Gaussian of waist w puts about "
             "erfc(product_margin pi w / (sqrt(2) dx)) beyond the box per axis); "
-            "a tilt moves the beam's spectrum towards the box's edge, so reduce "
-            "it; or state a larger launch_budget"
+            f"{article} {lean} moves the beam's spectrum towards the box's edge, so "
+            "reduce it; or state a larger launch_budget"
         )
     else:
         remedy = (
             f"{outside:.3e} of it lies outside the product box and the rest on "
-            "samples inside it that the mask removes: a branch is cut off "
-            "there (the cutoff fraction, or a crowded or evanescent sample), "
-            "which a tilt beyond the branch's reach under the mask also meets; "
-            "lower cutoff_fraction (the construction report gives each "
-            "branch's reach) or reduce the tilt, as finer sampling does not "
-            "help"
+            "samples inside it that the mask removes: a branch is cut off there (the "
+            "cutoff fraction, or a crowded or evanescent sample), and one sample mask "
+            "serves both branches, so the other is cut with it. Lower cutoff_fraction "
+            "(the construction report gives each branch's reach), reduce the "
+            f"{lean}, widen the waist, or state a larger launch_budget: finer "
+            "sampling does not help"
         )
     msg = (
         f"the launch member {_name(member)} puts {share:.3e} of its field norm in "

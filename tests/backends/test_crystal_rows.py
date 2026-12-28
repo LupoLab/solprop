@@ -450,7 +450,7 @@ def _tabulated(model: GlassIndex, nodes: np.ndarray) -> _Tabulated:
 
 
 def _same(first, second) -> bool:
-    """Deep equality, arrays compared bit for bit."""
+    """Deep equality, arrays compared bit for bit, with NaN equal to NaN."""
     if isinstance(first, dict) and isinstance(second, dict):
         return first.keys() == second.keys() and all(
             _same(first[key], second[key]) for key in first
@@ -460,7 +460,10 @@ def _same(first, second) -> bool:
             _same(a, b) for a, b in zip(first, second, strict=True)
         )
     if isinstance(first, np.ndarray) or isinstance(second, np.ndarray):
-        return np.array_equal(np.asarray(first), np.asarray(second))
+        arrays = np.asarray(first), np.asarray(second)
+        # Only a float or complex array can hold a NaN, or be asked for one.
+        numeric = all(array.dtype.kind in "fc" for array in arrays)
+        return np.array_equal(*arrays, equal_nan=numeric)
     return type(first) is type(second) and first == second
 
 

@@ -44,6 +44,7 @@ import numpy as np
 
 from solprop import fourier
 from solprop._display import Displayed, engineering, line
+from solprop._validation import is_real
 from solprop.boundaries import (
     MIN_COLLAR_SAMPLES,
     Absorber,
@@ -65,7 +66,7 @@ from solprop.crystal import (
     optic_axes,
 )
 from solprop.crystal.face import Face
-from solprop.crystal.launch import CrystalLaunch, LaunchMember, member_text
+from solprop.crystal.launch import CrystalLaunch, member_text
 from solprop.driver.crystal_record import (
     _remember_crystal_record,  # pyright: ignore[reportPrivateUsage] - the driver's own derivation
     crystal_record,
@@ -1139,9 +1140,6 @@ class CrystalReport(Displayed):
         (:class:`~solprop.translate.crystal_launch.MemberAccount`; J, J/m or J/m^2
         by grid): for one from outside, its energy before the entrance face, what the
         face reflected and its directions inside.
-    launch_kinds : tuple of str
-        What each of `launch_members` is: ``'beam'`` (launched inside the crystal),
-        ``'outside beam'``, ``'sampled branches'`` or ``'sampled fields'``.
     entrance : solprop.crystal.Face or None
         The run's entrance face, which only the outside beams cross; ``None`` for a
         run without one.
@@ -1188,7 +1186,6 @@ class CrystalReport(Displayed):
     memory_plane: int = 0
     memory_kept_fields: int = 0
     launch_members: tuple[MemberAccount, ...] = ()
-    launch_kinds: tuple[str, ...] = ()
     entrance: Face | None = None
 
     def __repr__(self) -> str:
@@ -1281,10 +1278,8 @@ class CrystalReport(Displayed):
             *_entrance_rows(self.entrance),
             ("launch", self._launch_text()),
             *(
-                (f"launch member {index}", _account_text(account, what, self.kind))
-                for index, (account, what) in enumerate(
-                    zip(self.launch_members, self.launch_kinds, strict=True)
-                )
+                (f"launch member {index}", _account_text(account, self.kind))
+                for index, account in enumerate(self.launch_members)
             ),
             (
                 "phase matching",
@@ -1308,7 +1303,7 @@ class CrystalReport(Displayed):
 
     def _launch_text(self) -> str:
         """Return the launch's row: of which norm its share is, and what was scaled."""
-        sampled = [what.startswith("sampled") for what in self.launch_kinds]
+        sampled = [one.kind.startswith("sampled") for one in self.launch_members]
         norm, scaled = "of the band's norm", "rescaled to the requested energy"
         if any(sampled):
             norm = "of the given array's norm over every bin"
@@ -1389,13 +1384,6 @@ class CrystalReport(Displayed):
         ]
 
 
-def _member_kind(member: LaunchMember) -> str:
-    """Return what a launch member is, as `CrystalReport.launch_kinds` names it."""
-    if member.sampled is not None:
-        return f"sampled {member.sampled.kind}"
-    return "beam" if member.external is None else "outside beam"
-
-
 def _entrance_rows(entrance: Face | None) -> list[tuple[str, object]]:
     """Return the row naming the entrance's model and outside medium, if it has one."""
     if entrance is None:
@@ -1407,24 +1395,27 @@ def _entrance_rows(entrance: Face | None) -> list[tuple[str, object]]:
     elif isinstance(material, Mixture):
         text = repr(material)
     elif isinstance(material, str):
-        # The repr of a pressure is a number, or a path's own description.
-        text = f"{material} {outside.pressure!r} bar, {outside.temperature:g} K"
+        # A path prints its own description, a NumPy scalar as the number it is.
+        pressure = outside.pressure
+        if is_real(pressure):
+            pressure = float(pressure)
+        text = f"{material} {pressure!r} bar, {outside.temperature:g} K"
     else:
         index = complex(material)
         text = f"constant index {index if index.imag else index.real:.6g}"
     return [("entrance", f"{entrance.model} face; outside medium {text}")]
 
 
-def _account_text(account: MemberAccount, what: str, kind: str) -> str:
+def _account_text(account: MemberAccount, kind: str) -> str:
     """Return a launch member's energy account, a line for each carrier inside.
 
-    `what` is the member's kind (`_member_kind`), `kind` the run's.
+    `kind` is the run's.
     """
     unit = _ENERGY_UNITS[kind]
     slow, fast = np.sum(account.launched, axis=1)
     if account.component_reading is None:
         text = f"inside the crystal: {account.given:.4g} {unit} given"
-        if what == "sampled fields":
+        if account.kind == "sampled fields":
             text += " (the part the sample mask admits)"
     else:
         text = (
@@ -1774,7 +1765,6 @@ def crystal_report(
         launch_removed_share=spec.launch_state.removed_share,
         launch_condition=spec.launch_state.condition,
         launch_members=spec.launch_state.members,
-        launch_kinds=tuple(_member_kind(member) for member in spec.launch.members),
         entrance=spec.entrance,
         phase_matching=None
         if arguments is None
@@ -2344,12 +2334,12 @@ def _default_frame(launch: CrystalLaunch, grid: TimeGrid) -> CrystalFrame:
         member = launch.members[0]
         if len(launch.members) > 1:
             what = f"a launch of {len(launch.members)} members"
-        elif member.external is not None:
+        elif member.kind == "external":
             what = "a launch from outside"
-        elif member.sampled is not None:
-            what = "a launch of a sampled field"
-        else:
+        elif member.kind == "fields":
             what = "a launch of laboratory fields"
+        else:
+            what = "a launch of a sampled field"
         msg = (
             f"{what} has no single branch to default the frame to (SEP 8 section "
             "5.2): give frame=CrystalFrame.branch(...) or CrystalFrame.direct(...)"

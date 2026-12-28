@@ -380,19 +380,34 @@ face yet; the run's output is the field inside the crystal at the last plane.
   wave takes normal incidence alone.
 - `polarisation` is `"s"`, `"p"`, or two complex components $(x', y')$ in the beam's own
   transverse axes, which are $x$ and $y$ turned with the beam, in the optics convention
-  ($e^{-i\omega t}$). Only their ratio matters: the energy is the beam's. At normal incidence s is
-  along $y$ and p along $x$, unless `azimuth` says otherwise.
+  ($e^{-i\omega t}$). Only their ratio matters: the energy is the beam's. At normal
+  incidence s is along $y$ and p along $x$, unless `azimuth` says otherwise.
 - The beam's waist is its own, measured across its axis, not across the face. `propz` is
   the distance from the waist to the face along the axis (negative for a waist beyond the
   face, as if the outside medium went on), and `displacement` is the point where the axis
   crosses the face. The beam's own `tilt` and a two-component `jones` are refused, since
   `angle` and `polarisation` state them.
+- The pulse's delay `t0` is its timing at the waist. Over `propz` the run takes off the
+  group delay of light at the grid's reference wavelength, as for every
+  {py:class}`~solprop.pulses.SpatialPulse`. A pulse of another colour therefore reaches the
+  face later than `t0` by
+
+  $$\Delta t=\mathtt{propz}\left(\frac{1}{v_g(\lambda)}-\frac{1}{v_g(\lambda_\text{ref})}\right),$$
+
+  $v_g$ the group velocity in the outside medium: 17.8 fs for 515 nm against a reference of
+  800 nm over 0.5 m of air at 1 bar. In vacuum, or with `propz=0`, it is zero. To have the
+  pulse at the face at $t=0$, give it `t0` $=-\Delta t$; two colours that are to meet at the
+  face need this each.
 - The **energy** is that in front of the face, in the unit of the grid. What the grid
   cannot carry is cut first, within the launch budget, and the rest is scaled to the
   energy asked for; the face then takes its share.
-- `Face(outside, model)`: the outside medium must be uniform and lossless over the active
-  band. `SpatialMedium()` is vacuum. A run needs an `entrance` only for members from
-  outside, and only they cross it.
+- `Face(outside, model)`: the outside medium must be uniform. `SpatialMedium()` is vacuum.
+  The face uses the real part of its index, so its loss must be small where the light is:
+  the launch is refused when
+  $|\mathrm{Im}\,n_a|/(\mathrm{Re}\,n_a\cos^2\theta)$, averaged over the energy of all the
+  beams from outside, exceeds 1e-4. Loss at wavelengths that hold no light does not count,
+  so a real glass such as fused silica can be the outside medium. A run needs an `entrance`
+  only for members from outside, and only they cross it.
 
 **Sizing the grid.** A beam at an angle needs more of the grid than one along $z$:
 
@@ -429,8 +444,11 @@ face yet; the run's output is the field inside the crystal at the last plane.
   construction report gives the lower bound (`cone.cutoff_to_clear`), 1.493 for the
   example. The upper one is 1.628, that of the fast branch at 800 nm, and a little less at
   the red end: 1.61 is admitted and 1.63 refused. For the same beam at 0.4 rad, with the
-  crystal cut to match, 1.32 to 1.58 is admitted, 1.30 and 1.59 refused. Take $f_c$ near the lower bound, since a
-  larger one also removes light generated at steeper angles.
+  crystal cut to match, 1.32 to 1.58 is admitted, 1.30 and 1.59 refused. Take $f_c$ near the lower
+  bound, since a larger one also removes light generated at steeper angles. A transverse
+  wave is kept or removed for both branches together, so a beam can be refused for the
+  branch it does not use. Where only the beam's wings are cut, a larger `launch_budget` is
+  another remedy.
 - *The windows.* The pulse front of a tilted beam reaches one side of its footprint later
   than the other, and a beam far from its waist arrives later at its edge than on its axis.
   The grids are periodic, so what does not fit would come back at the other end of the
@@ -443,6 +461,15 @@ face yet; the run's output is the field inside the crystal at the last plane.
   in a window of 448 fs and admitted in one of 597 fs. These are the realised windows,
   `simulation.grid.t[-1] - simulation.grid.t[0]`: `from_limits` may make the window longer
   than the one asked for (398 fs for the example's 300 fs).
+
+  A pulse that does not arrive at the centre of the window needs more. When its `t0`, its
+  spectral phases or the dispersion over `propz` move its light by a time step or more, the
+  launch is also refused if the pulse's furthest reach from the centre (its own length and
+  those delays, which add with their signs) and the front's delay to one side (half the
+  delay above) together exceed half the window. A 30 fs pulse with a waist of 68 µm at
+  0.3 rad in a window of 767 fs is admitted with `t0` = 100 fs and refused with 150 fs. The
+  rule does not cover a pulse at the centre whose own length nearly fills the window: leave
+  room for that yourself.
 - *Close to grazing.* Light of a tightly focused, steep beam that travels along the face
   or away from it counts against the launch budget. Where the beam's cone reaches grazing,
   a column of the grid may fall so close to it that the sum over columns misreads the
@@ -488,9 +515,9 @@ plane: another run's output, or a field computed elsewhere. It crosses no face, 
 
 Either has the shape `(n_columns, 2, n_omega)`, on the run's own transverse columns and
 frequency bins, and `convention` says whether it is in the optics convention, as files are,
-or in the kernel's (`"internal"`, which `branch_amplitudes` calls `"kernel"`). To launch another energy, scale the array by the square
-root of the energy ratio. This sends half of the first example's output into a second
-crystal like the first:
+or in the kernel's (`"internal"`, which `branch_amplitudes` calls `"kernel"`). To launch
+another energy, scale the array by the square root of the energy ratio. This sends half of
+the first example's output into a second crystal like the first:
 
 ```python
 from solprop.crystal import GAUGE_RULE
@@ -520,8 +547,9 @@ transforms, over time and, on a line or Cartesian grid, across the beam, with th
 in the order of the transverse grid's `k_x` and `k_y` (NumPy's, unshifted). In the optics
 convention the spectrum is conjugated and its time origin is the centre of the window,
 $t=0$; {py:func}`~solprop.fourier.spectrum_to_optics` does both
-([the formula](../results/output.md#what-goes-in-and-in-which-convention)). This launches a real field in V/m, a pulse that
-arrives 100 fs late, as the first crystal's ordinary wave, which is polarised along $y$:
+([the formula](../results/output.md#what-goes-in-and-in-which-convention)). This launches
+a real field in V/m, a pulse that arrives 100 fs late, as the first crystal's ordinary
+wave, which is polarised along $y$:
 
 ```python
 from solprop.fourier import spectrum_to_optics
@@ -551,11 +579,27 @@ print(f"{account.given:.3f} J/m^2 launched, {expected:.3f} by hand")
 assert abs(account.given / expected - 1) < 1e-5
 ```
 
-`np.conj(np.fft.rfft(np.fft.ifftshift(e_y)))` is the same spectrum. On a line grid, with
-the samples of $E(x,t)$ in rows of `LineGrid.x`, take
-`np.fft.fft(np.fft.rfft(field, axis=-1), axis=0)` before the conversion; the transform
-across the beam is not conjugated. Given as `"internal"`, the values are the plain
-transforms, without `spectrum_to_optics`.
+`np.conj(np.fft.rfft(np.fft.ifftshift(e_y)))` is the same spectrum. Given as `"internal"`,
+the values are the plain transforms, without `spectrum_to_optics`.
+
+With a transverse grid, take a real field `e` of shape `(n_y, n_x, n_t)`, sampled at the
+grid's `x` and `y` (`n_y` = 1 on a line). One polarisation's columns are
+
+```{code-block} python
+across = np.fft.fft2(np.fft.rfft(e, axis=-1), axes=(0, 1))
+columns = spectrum_to_optics(across.reshape(-1, grid.n_omega), kind="field")
+```
+
+The columns are flattened with $x$ running fastest, `i_x + n_x * i_y`: an array of shape
+`(n_x, n_y, ...)` must be transposed first. On a square grid nothing can tell if it was
+not. In both conventions, column `c` holds the plane wave that travels towards
+$-(k_x,k_y)$ of the grid's own axes: the conversion changes time, not direction.
+
+A field that is already a spectrum in the optics convention at each point, `spectrum`, takes
+the inverse transform across the beam,
+`n_x * n_y * np.fft.ifft2(spectrum, axes=(0, 1))`, flattened in the same way. `fft2` of it
+would launch the mirror image, displaced and tilted to the other side, and that is not
+refused either.
 
 - The values are raw transform coefficients, whose scale depends on the grid. The run's grid
   must have the spacings and windows of the grid the array was made on. Only the shape can

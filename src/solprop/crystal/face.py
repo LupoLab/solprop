@@ -84,11 +84,12 @@ _MODELS: tuple[str, ...] = get_args(FaceModel.__value__)
 
 @dataclass(frozen=True)
 class Face:
-    """A plane face: the homogeneous lossless medium outside it, and its model.
+    """A plane face: the homogeneous medium outside it, and its model.
 
     A face is a record (SEP 62 section 5.1): it evaluates nothing, so whether the
-    outside medium is homogeneous and lossless is checked where the face is applied,
-    on the frequencies in use.
+    outside medium is homogeneous is checked where the face is applied, on the
+    frequencies in use. The face uses the medium's real index, and is refused there for
+    a medium that absorbs the light (SEP 62 section 4.4).
 
     Attributes
     ----------
@@ -100,7 +101,8 @@ class Face:
     Raises
     ------
     CrystalError
-        If `model` is neither.
+        If `outside` is not a :class:`~solprop.spatial.SpatialMedium`, or `model` is
+        neither.
 
     Examples
     --------
@@ -114,7 +116,13 @@ class Face:
     model: FaceModel
 
     def __post_init__(self) -> None:
-        """Refuse a model that is not one."""
+        """Refuse a medium or a model that is not one."""
+        if not isinstance(self.outside, SpatialMedium):
+            msg = (
+                "outside must be a SpatialMedium, got "
+                f"{self.outside!r}: SpatialMedium('Air', pressure=1.0) is air at 1 bar"
+            )
+            raise CrystalError(msg)
         if self.model not in _MODELS:
             msg = f"model must be one of {_MODELS!r}, got {self.model!r}"
             raise CrystalError(msg)
@@ -336,9 +344,7 @@ def overlap(
     >>> np.round(overlap(one, two), 6).tolist()  # (1 + n) / (2 sqrt n) on the diagonal
     [[1.020621, 0.0], [0.0, 1.020621]]
     """
-    return np.einsum("...ia,ij,...jb->...ab", outside, FLUX_FORM, inside) / (
-        2.0 * _ADMITTANCE
-    )
+    return np.swapaxes(outside, -1, -2) @ (FLUX_FORM / (2.0 * _ADMITTANCE)) @ inside
 
 
 @dataclass(frozen=True)
@@ -530,5 +536,5 @@ def entrance_reflection(
     >>> np.round(entrance_reflection(back, two, a), 6).tolist()  # r_s = -0.2
     [-0.2, 0.0]
     """
-    left = -np.einsum("...ia,ij->...aj", backward, FLUX_FORM) / (2.0 * _ADMITTANCE)
-    return np.einsum("...aj,...jb,...b->...a", left, inside, amplitudes)
+    # From 0.0, not negated: a zero amplitude is 0.0 and not -0.0.
+    return 0.0 - (overlap(backward, inside) @ amplitudes[..., None])[..., 0]

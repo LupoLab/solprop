@@ -237,6 +237,14 @@ def test_vectors_and_maps_vanish_where_the_outside_is_evanescent():
             assert np.all(np.linalg.det(one[:1]) > 0.0) and not np.any(one[1:])
 
 
+@pytest.mark.parametrize("outside", ["air", 1.0, None])
+def test_face_refuses_an_outside_that_is_no_medium(outside):
+    # A number passed construction, and failed as an AttributeError at the launch.
+    face = object.__new__(Face)
+    with pytest.raises(CrystalError, match=r"^outside must be a SpatialMedium, got"):
+        unchecked(Face.__init__)(face, outside=outside, model="fresnel")
+
+
 def test_face_refuses_an_unknown_model():
     # Called past the test session's annotation checks, as production calls it.
     outside = SpatialMedium(material=1.0 + 0j)

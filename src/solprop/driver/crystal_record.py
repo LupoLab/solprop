@@ -407,6 +407,7 @@ def _launch(members: Sequence[MemberAccount]) -> dict[str, object]:
     readings = [one.component_reading for one in members]
     return {
         "launch": {
+            "kind": [one.kind for one in members],
             "crossed": np.array([one.crossed for one in members]),
             "given": np.array([one.given for one in members]),
             "reflected": np.array([one.reflected for one in members]),
@@ -586,7 +587,8 @@ def crystal_record(
       requested one's; and ``bin``, the used carrier's bin ``m``,
       ``omega0 = m d_omega``;
     - ``launch``, when `launch` is given (SEP 62 section 5.2), one row per launch
-      member: ``crossed``, whether it came through the entrance face; ``given``,
+      member: ``kind``, what it is (:data:`~solprop.crystal.launch.MemberKind`);
+      ``crossed``, whether it came through the entrance face; ``given``,
       ``reflected`` and ``component_reading`` (J, J/m or J/m² by kind; the last NaN
       for a member that did not cross), and ``removed_share`` (dimensionless), each
       ``(n_members,)``; and ``launched``, its energy per branch and bin,

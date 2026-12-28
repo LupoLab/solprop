@@ -61,7 +61,12 @@ CASES = {
 }
 
 
-def _launched(launch, grid=GRID, space=LINE, **keywords):
+def _launched(
+    launch,
+    grid: TimeGrid = GRID,
+    space: PlaneWaveGrid | FreeGrid = LINE,
+    **keywords,
+):
     return crystal_launch_state(
         launch,
         grid,
@@ -211,6 +216,84 @@ def test_fields_relaunch_the_branches_that_made_them(case, convention):
     np.testing.assert_allclose(
         account.given, _energy(state, grid, space), rtol=1e-12, atol=0
     )
+
+
+def _by_hand(space: FreeGrid, centre, slope, delay) -> np.ndarray:
+    """A real pulse E(x, y, t) polarised along y, V/m, shape (n_y, n_x, n_t).
+
+    A 45 um Gaussian at `centre` whose plane waves go towards the transverse
+    wavevector `slope`, rad/m, and that peaks there at `delay`: written from
+    ``cos(q . r - omega (t - tau))``.
+    """
+    x, y = space.x[None, :, None], space.y[:, None, None]
+    late = np.asarray(GRID.t) - delay
+    omega = 2 * math.pi * C / WAVELENGTH
+    radius = ((x - centre[0]) ** 2 + (y - centre[1]) ** 2) / 45e-6**2
+    phase = slope[0] * (x - centre[0]) + slope[1] * (y - centre[1]) - omega * late
+    return 1e9 * np.exp(-radius - (late / 15e-15) ** 2) * np.cos(phase)
+
+
+def _centroid(state, tables, space: FreeGrid, z: float) -> tuple[float, float, float]:
+    """Where a state's ordinary wave is after `z` of the crystal: x, y and t."""
+    carried = state[:, 0] * np.exp(-1j * np.nan_to_num(tables.k_z[:, 0]) * z)
+    grouped = np.exp(1j * 1.66 / C * np.asarray(GRID.omega) * z)  # its own time
+    planes = (carried * grouped).reshape(space.n_y, space.n_x, -1)
+    nodes = np.fft.ifft2(planes, axes=(0, 1))
+    envelope = fourier.analytic_signal(fourier.inverse(nodes, kind="field"))
+    density = np.abs(envelope) ** 2 / np.sum(np.abs(envelope) ** 2)
+    return (
+        float(np.sum(density * space.x[None, :, None])),
+        float(np.sum(density * space.y[:, None, None])),
+        float(np.sum(density * np.asarray(GRID.t))),
+    )
+
+
+def test_a_field_transformed_by_hand_is_launched_where_and_how_it_travels():
+    # The recipe of `SampledLaunch`, on unequal axes with x fastest: the plain forward
+    # transforms of the real field over t, y and x, then `spectrum_to_optics`; or, from
+    # the optics-convention spectrum at each node, the transform with exp(+i k . r).
+    # Position, arrival and the way it moves are read from the launched state, the last
+    # by carrying the state through the crystal with its own k_z.
+    space = FreeGrid(220e-6, 48, 200e-6, 36)
+    centre, slope, delay = (45e-6, -20e-6), (3e4, -6e4), 12e-15
+    waveform = _by_hand(space, centre, slope, delay)
+    shape = (space.n_columns, GRID.n_omega)
+    plain = np.fft.fft2(np.fft.rfft(waveform, axis=-1), axes=(0, 1)).reshape(shape)
+    spectrum = fourier.spectrum_to_optics(np.fft.rfft(waveform, axis=-1), kind="field")
+    size = space.n_x * space.n_y
+    raised = (size * np.fft.ifft2(spectrum, axes=(0, 1))).reshape(shape)
+    given = fourier.spectrum_to_optics(plain, kind="field")
+    rounding = 1e-13 * float(np.max(np.abs(given)))
+    np.testing.assert_allclose(raised, given, rtol=0, atol=rounding)
+
+    def launched(column_values):
+        fields = np.stack([np.zeros(shape), column_values], axis=1)
+        launch = CrystalLaunch.sampled(fields=fields, convention="optics")
+        # The band and box cut under 1e-3 of the 15 fs pulse; nothing below reads it.
+        return _launched(launch, GRID, space, launch_budget=1e-3)
+
+    realised, tables = launched(given)
+    x, y, t = _centroid(realised.state, tables, space, 0.0)
+    # The cut of up to 1e-3 of the energy, 1e-2 of the size of what it is read over.
+    np.testing.assert_allclose((x, y), centre, rtol=0, atol=0.5e-6)
+    assert t == pytest.approx(delay, abs=0.2e-15)
+    # Over z it moves by z q / k along the slope, 1.66 the ordinary index.
+    z = 3e-3
+    moved = np.array(_centroid(realised.state, tables, space, z)[:2]) - (x, y)
+    wavenumber = 2 * math.pi * 1.66 / WAVELENGTH
+    # The pulse's band: k is not its mean's to within 1 % of the 9 and 18 um.
+    np.testing.assert_allclose(moved, z * np.array(slope) / wavenumber, rtol=0.03)
+
+    # The transform with exp(-i k . r) of the optics-convention field is the mirror
+    # image, launched without a word.
+    mirrored = np.fft.fft2(spectrum, axes=(0, 1)).reshape(shape)
+    realised, tables = launched(mirrored)
+    x, y, _ = _centroid(realised.state, tables, space, 0.0)
+    step = (space.x[1] - space.x[0], space.y[1] - space.y[0])
+    # The even count puts the image's centre one node off -centre.
+    np.testing.assert_allclose((x, y), (-centre[0], -centre[1]), atol=1.1 * max(step))
+    back = np.array(_centroid(realised.state, tables, space, z)[:2]) - (x, y)
+    np.testing.assert_allclose(back, -moved, rtol=0.03)
 
 
 def _spilt(where: str) -> np.ndarray:
