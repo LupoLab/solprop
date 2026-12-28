@@ -982,3 +982,24 @@ def test_a_plate_that_is_none_is_refused(options, message):
         object.__setattr__(plate, name, value)
     with pytest.raises(CrystalError, match=message):
         plate.__post_init__()
+
+
+@pytest.mark.parametrize("face", ["reflectionless", "fresnel"])
+def test_a_wave_that_the_bulk_takes_whole_has_met_the_entrance(face):
+    # 1 cm takes exp(-785) of the field, no floating-point number: what is absorbed is
+    # still what the entrance lets in, and not nothing or all.
+    omega, zero = np.array([OMEGA]), np.zeros(1)
+    plate = PlateSolver(
+        medium=SpatialMedium(material=1.5 + 0.1j),
+        thickness=1e-2,
+        outside=SpatialMedium(material=1.0 + 0j),
+        face=face,
+        orientation=None,
+        rotation=np.eye(3),
+    )
+    waves = plate.solve(omega, np.array([0]), zero, zero)
+    entered = 1.0 if face == "reflectionless" else 0.96  # 1 - (0.5 / 2.5)^2
+    taken = waves.absorbed(np.array([[0.6, 0.8j]]))
+    # Rounding.
+    assert taken[0] == pytest.approx(entered, rel=1e-12)
+    assert np.max(np.abs(waves.jones)) < 1e-100

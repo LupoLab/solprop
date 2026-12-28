@@ -113,6 +113,9 @@ bend apart: by twice the cone's angle at a conical point, 0.1 for indices 1.5, 1
 1 um per mm, one stands for the other.
 """
 
+_DEEPEST: Final = 300.0
+"""Largest exponent of a wave's decay: ``exp(-300)`` squared is no underflow."""
+
 _LEAST_SHARE: Final = 0.9
 """The least share of light polarised along x or y that names the mode carrying it."""
 
@@ -190,7 +193,8 @@ class PlateTransfer:
         slow mode first.
     attenuation : numpy.ndarray
         ``exp(-Im(K_zj) d)``, the factor on each mode's field, shape (..., 2); 1 for a
-        crystal and where `live` is False.
+        crystal and where `live` is False. Never below ``exp(-300)``, so that `middle`
+        still holds the faces' part of a wave that the bulk takes whole.
     forward : numpy.ndarray
         ``P``, beam-frame ``(E_x, E_y)`` to the plate's (s, p) field amplitudes, shape
         (..., 2, 2), real.
@@ -263,6 +267,29 @@ class PlateTransfer:
     masked: Bool[np.ndarray, "..."]
     delay: Float[np.ndarray, "... 2"] | None = None
     shift: Float[np.ndarray, "... 2 2"] | None = None
+
+    def absorbed(
+        self, incident: Complex[np.ndarray, "... 2"]
+    ) -> Float[np.ndarray, "..."]:
+        """Return the flux that the plate's bulk takes of each wave.
+
+        An isotropic plate's two modes decay alike, so `middle` is diagonal in (s, p):
+        the decay times a face's transmittance, which the wave has met once before the
+        bulk. A crystal's decay is 1, and it takes nothing.
+
+        Parameters
+        ----------
+        incident : numpy.ndarray
+            The (s, p) amplitudes outside, `forward` times the field, shape (..., 2).
+
+        Returns
+        -------
+        numpy.ndarray
+            The flux taken, in the units of ``abs(incident)**2``, shape (...).
+        """
+        decay = self.attenuation
+        entered = np.abs(np.diagonal(self.middle, axis1=-2, axis2=-1)) / decay
+        return np.sum((1.0 - decay**2) * entered * np.abs(incident) ** 2, axis=-1)
 
 
 @dataclass(frozen=True, eq=False)
@@ -715,7 +742,7 @@ class PlateSolver:
             maps = face_maps(outside, inside.vectors, live, "fresnel")
         roots = np.where(live[:, None], inside.roots, 0.0)
         phase = np.real(roots) * d
-        attenuation = np.exp(-np.imag(roots) * d)
+        attenuation = np.exp(-np.minimum(np.imag(roots) * d, _DEEPEST))
         carried = (attenuation * np.exp(1j * phase))[..., None] * maps.entrance
         middle = maps.exit @ carried
 

@@ -48,6 +48,7 @@ from scipy.special import j0, j1
 
 from solprop import fourier
 from solprop._display import engineering
+from solprop._process import parallel_rows
 from solprop._validation import PACKAGE_FILES
 from solprop.constants import C
 from solprop.coupling.flux import (
@@ -741,11 +742,21 @@ def _node_content(
 
     - ``index``: real index per bin, zero off band.
     """
+    return _summed_content(space, grid, index, np.sum(np.abs(samples) ** 2, axis=1))
+
+
+def _summed_content(
+    space: RadialGrid | FreeGrid,
+    grid: TimeGrid,
+    index: Float[np.ndarray, " n_omega"],
+    density: Float[np.ndarray, "n_modes n_omega"],
+) -> Float[np.ndarray, " n_modes"]:
+    """Return :func:`_node_content` from ``|E|^2`` per node and bin, overwriting it."""
     weights = fourier.energy_weights(grid.n_omega, grid.dt, kind=grid.kind)
-    density = np.sum(np.abs(samples) ** 2, axis=1)
     radial = isinstance(space, RadialGrid)
     area = space.radial_weights if radial else space.spatial_weights
-    return area * np.sum((weights * index) * density, axis=1)
+    density *= weights * index
+    return area * np.sum(density, axis=1)
 
 
 def _edge_share(state: SpatialState) -> float:
@@ -755,9 +766,20 @@ def _edge_share(state: SpatialState) -> float:
       for a zero field.
     """
     index = np.real(_index(state.medium, state.grid))
-    content = _node_content(
-        state.space, state.grid, index, _to_field(state.space, state.spectrum)
-    )
+    space, spectrum = state.space, state.spectrum
+    if isinstance(space, RadialGrid):
+        content = _node_content(space, state.grid, index, _to_field(space, spectrum))
+    else:
+        # The field some bins at a time: the whole of it would be another state.
+        n_columns, _, n_omega = spectrum.shape
+        density = np.empty((n_columns, n_omega))
+
+        def fill(bins: slice) -> None:
+            field = _to_field(space, spectrum[:, :, bins])
+            density[:, bins] = np.sum(np.abs(field) ** 2, axis=1)
+
+        parallel_rows(n_omega, spectrum.nbytes, fill)
+        content = _summed_content(space, state.grid, index, density)
     total = float(np.sum(content))
     if total == 0:
         return 0.0

@@ -1117,6 +1117,18 @@ def test_one_plate_has_one_label():
     )
 
 
+def test_a_label_says_where_the_beam_was_moved():
+    # Held or in the window the light is the same, and re-centred it is not.
+    plane = pulsed(LineGrid(800e-6, 64), waist=100e-6)
+    labels = [
+        run(plane, dataclasses.replace(PLATE, tilt=("y", 0.3), displacement=one))[1]
+        for one in ("origin", "window", "recentre")
+    ]
+    kept, window, moved = (one.element for one in labels)
+    assert kept == window
+    assert moved == f"{kept[:-1]}, displacement=recentre)"
+
+
 def test_a_label_names_the_material_and_its_axes():
     plane = pulsed(LineGrid(400e-6, 32), trange=1e-12)
     uniaxial = crystal(CALCITE, 1e-4, along((1.0, 0.0, 1.0)), face="fresnel")

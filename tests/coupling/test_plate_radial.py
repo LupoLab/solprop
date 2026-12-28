@@ -665,11 +665,18 @@ def test_the_faces_and_the_bulk_share_the_loss():
 
 @pytest.mark.parametrize("face", ["reflectionless", "fresnel"])
 def test_a_plate_that_lets_nothing_out_absorbs_it(face):
-    # exp(-Im K_z d) underflows to zero: a loss, and no number that is none.
+    # exp(-Im K_z d) would underflow to zero. The bulk takes what a face lets in, the
+    # same share as in a thin plate, and the faces the rest.
     result = _one_ring(_glass(1.5 + 0.1j, 1e-2, face=face), 0.1)
-    assert not np.any(result.field)
-    assert result.losses.absorbed == pytest.approx(1.0, abs=ROUNDING)
-    assert result.losses.total == pytest.approx(1.0, abs=ROUNDING)
+    assert np.max(np.abs(result.field)) < 1e-100
+    losses = result.losses
+    assert losses.total == pytest.approx(1.0, abs=ROUNDING)
+    thin = _one_ring(_glass(1.5 + 0.1j, 1e-4, face=face), 0.1).losses  # exp(-78)
+    assert losses.absorbed == pytest.approx(thin.absorbed, abs=ROUNDING)
+    # At normal incidence (0.5 / 2.5)^2 = 0.04 is reflected, the ring's mean of s and p
+    # the same to the fourth order in its angle.
+    entered = 1.0 if face == "reflectionless" else 0.96
+    assert losses.absorbed == pytest.approx(entered, abs=1e-5)
 
 
 @pytest.mark.parametrize("face", ["reflectionless", "fresnel"])

@@ -58,8 +58,18 @@ from solprop.coupling.elements import (
     _same_medium,
 )
 from solprop.coupling.flux import column_flux
-from solprop.coupling.plate_radial import radial_plate, rms_radius
-from solprop.coupling.plate_wrap import ModeMoves, late_share, shifted_shares
+from solprop.coupling.plate_radial import (
+    GRAZING,
+    SAMPLE_BYTES,
+    radial_plate,
+    rms_radius,
+)
+from solprop.coupling.plate_wrap import (
+    ModeMoves,
+    late_share,
+    mode_parts,
+    shifted_shares,
+)
 from solprop.coupling.position import crossing_shares, translation_factor
 from solprop.crystal.face import FaceModel, inhomogeneity
 from solprop.crystal.medium import CrystalMedium, CrystalOrientation
@@ -85,14 +95,10 @@ __all__ = ["LinearPlate"]
 
 _BLOCK = 16384
 """Plane waves solved in one call, whatever the thread count."""
-_SAMPLE_BYTES = 1024
-"""What the solve of one plane wave reads and writes, for the choice of threads."""
 _UNMODELLED: Final = 1e-4
 """Energy share above which light that the plate cannot carry is refused."""
 _LARGEST_LOSS: Final = 1e-4
 """Largest energy-averaged ``|Im n| / (Re n cos^2)`` that the real-index faces admit."""
-_GRAZING: Final = 0.1
-"""Cosine to the face's normal below which a wave grazes it."""
 _WEAK: Final = 1e-4
 """Largest content floor that a message offers.
 
@@ -177,7 +183,8 @@ class LinearPlate:
 
     - for each mode, ``slow`` and ``fast``, at the carrier on the beam's axis:
       ``group_delay_slow``; ``transmission_slow``, the energy fraction that passes both
-      faces and the bulk of light in the mode's own polarisation;
+      faces and the bulk of light in the mode's own polarisation (an isotropic plate has
+      no such modes: ``slow`` is then light polarised along x and ``fast`` along y);
       ``displacement_slow_x`` and ``_y``; ``round_trip_delay_slow``, by which a pulse
       reflected at both faces follows the main one;
     - ``reference_branch`` (0 slow, 1 fast, NaN for a stated delay),
@@ -333,6 +340,7 @@ class LinearPlate:
             waves = _Waves(self._solver, light, space, solvable, frame)
             spectrum, counts = waves.solve()
             moves = waves.moves
+            del waves
         else:
             spectrum, counts, moves, own = self._rings(light, space, solvable, frame)
         shares = counts.shares(light.total)
@@ -343,11 +351,13 @@ class LinearPlate:
             if isinstance(space, FreeGrid):
                 aside = shifted_shares(moves, frame.removed, space)
         self._warn(late, aside, counts, light)
+        del moves  # with the spectrum below, twice the plane that comes after
 
         held = (0.0, 0.0) if self.displacement == "recentre" else frame.removed
         after = state.with_spectrum(
             spectrum, held=(state.held[0] + held[0], state.held[1] + held[1])
         )
+        del spectrum
         edge = _edge_share(after)
         self._check_edge(edge)
         known = {
@@ -836,6 +846,9 @@ class LinearPlate:
         stated = not isinstance(self.reference, str)
         named = f"{self.reference:g} s" if stated else self.reference
         parts += [self.face, f"reference={named}"]
+        if self.displacement == "recentre":
+            # This moves the beam; the other two store one light in two ways.
+            parts.append("displacement=recentre")
         return f"LinearPlate({', '.join(parts)})"
 
 
@@ -1162,7 +1175,7 @@ class _Waves:
                     parts.append(self._block(waves, column, at, out))
                 return parts
 
-            size = samples.size * _SAMPLE_BYTES
+            size = samples.size * SAMPLE_BYTES
             for run in parallel_rows(len(starts), size, some):
                 for energies, moved in run:
                     sums += energies
@@ -1200,23 +1213,17 @@ class _Waves:
         moves.delay[column, at] = np.mean(waves.delay, axis=1)
         moves.shift[column, :, at] = np.mean(waves.shift, axis=1)
 
-        cosine, sine = np.cos(waves.direction), np.sin(waves.direction)
-        each = energy[:, None] * np.stack(
-            [
-                np.abs(cosine * axes[:, 0] + sine * axes[:, 1]) ** 2,
-                np.abs(cosine * axes[:, 1] - sine * axes[:, 0]) ** 2,
-            ],
-            axis=1,
-        )
+        parts = mode_parts(waves.direction, axes[:, 0], axes[:, 1])
+        each = energy[:, None] * np.abs(np.stack(parts, axis=1)) ** 2
         outside = _cosine_outside(
             self.solver.rotation, light.k_x[column], light.k_y[column], light.wave[at]
         )
-        grazes = (outside[:, None] < _GRAZING) | (waves.cos_inside < _GRAZING)
+        grazes = (outside[:, None] < GRAZING) | (waves.cos_inside < GRAZING)
         lost_as = (waves.totally_reflected, waves.masked, ~waves.facing)
         other = ~(waves.live | np.any(lost_as, axis=0))
         energies = [
             np.sum((energy - passed)[waves.live]),
-            np.sum(energy / size * _absorbed(waves, inside)),
+            np.sum(energy / size * waves.absorbed(inside)),
             *(np.sum(energy[kind]) for kind in (*lost_as, other)),
             np.sum(each[grazes]),
         ]
@@ -1263,25 +1270,9 @@ def _far_in_time(
     half = np.zeros(moves.delay.shape)
     if light.omega.size > 1:
         half = np.gradient(moves.retardance, light.omega, axis=1) / 2
-    cosine, sine = np.cos(moves.direction), np.sin(moves.direction)
-    x, y = moves.field[:, 0], moves.field[:, 1]
-    for sign, along in ((1, cosine * x + sine * y), (-1, cosine * y - sine * x)):
+    slow, fast = mode_parts(moves.direction, moves.field[:, 0], moves.field[:, 1])
+    for sign, along in ((1, slow), (-1, fast)):
         move = np.abs(moves.delay + sign * half - removed)
         weight = np.abs(along) ** 2 * np.minimum(2.0 * move / light.window[0], 1.0) ** 8
         far[:, 0] += np.sum(weight, axis=0), np.sum(weight * move, axis=0)
     return far
-
-
-def _absorbed(waves: PlateTransfer, incident: np.ndarray) -> np.ndarray:
-    """Return what the bulk takes of each wave, in the units of ``|incident|^2``.
-
-    An isotropic plate's two modes decay alike, so its matrix is diagonal in (s, p): the
-    decay times a face's transmittance, which the wave has met once before the bulk. A
-    crystal's decay is 1.
-
-    - ``incident``: the (s, p) amplitudes outside, (n, 2).
-    """
-    decay = waves.attenuation
-    both = np.abs(np.diagonal(waves.middle, axis1=-2, axis2=-1))
-    entered = np.divide(both, decay, out=np.zeros_like(both), where=decay > 0.0)
-    return np.sum((1.0 - decay**2) * entered * np.abs(incident) ** 2, axis=-1)

@@ -39,7 +39,7 @@ from jaxtyping import Complex, Float
 from solprop._process import parallel_rows
 from solprop._validation import PACKAGE_FILES
 from solprop.constants import C
-from solprop.coupling.plate_wrap import ModeMoves
+from solprop.coupling.plate_wrap import ModeMoves, mode_parts
 from solprop.crystal.plate import PlateSolver, PlateTransfer
 from solprop.exceptions import CouplingError, RadialPlateWarning
 from solprop.grid import RadialGrid
@@ -62,7 +62,7 @@ _MOST: Final = 128
 _SETTLED: Final = 0.1
 """The change of a settled estimate, over the larger of itself and the level."""
 
-_GRAZING: Final = 0.1
+GRAZING: Final = 0.1
 """Cosine of the angle to the normal below which a wave grazes a face.
 
 There a reflectionless face passes light that a real one mostly reflects.
@@ -77,7 +77,7 @@ Whatever the mode does to it, the field's relative error stays below 2e-4.
 _BLOCK: Final = 2**14
 """Samples solved at once: some 20 MiB of work, whatever the plane's size."""
 
-_SAMPLE_BYTES: Final = 1024
+SAMPLE_BYTES: Final = 1024
 """Bytes of work a sample, by which a large plane takes the process's threads."""
 
 
@@ -92,8 +92,7 @@ class PlateLosses:
     faces : float
         Reflected at the two faces, zero to rounding for reflectionless ones.
     absorbed : float
-        Absorbed in an isotropic medium's bulk. Where nothing at all is left at the far
-        face the entrance's reflection is counted here too.
+        Absorbed in an isotropic medium's bulk.
     totally_reflected : float
         On waves that no wave inside takes up.
     masked : float
@@ -405,7 +404,7 @@ class _Rings:
             """Solve some blocks."""
             return [self._block(angles, *one, means, records) for one in blocks[chosen]]
 
-        size = n_r * count * n_lit * _SAMPLE_BYTES
+        size = n_r * count * n_lit * SAMPLE_BYTES
         parts = parallel_rows(len(blocks), size, some)
         return means._replace(
             energies=sum((one for part in parts for one in part), means.energies)
@@ -457,7 +456,7 @@ class _Rings:
         carried_in = (waves.forward @ unit[..., None])[..., 0] / root[..., None]
         other = ~(waves.live | waves.totally_reflected | waves.masked)
         kinds = [
-            energy * _absorbed(waves, carried_in),
+            energy * waves.absorbed(carried_in),
             np.where(waves.totally_reflected, incident, 0.0),
             np.where(waves.masked, incident, 0.0),
             np.where(other, incident, 0.0),
@@ -470,11 +469,10 @@ class _Rings:
         waves: PlateTransfer, axes: np.ndarray, k_z: np.ndarray, kappa: np.ndarray
     ) -> np.ndarray:
         """Return the flux of each wave that grazes a face, outside or inside."""
-        cosine, sine = np.cos(waves.direction), np.sin(waves.direction)
-        slow = np.abs(cosine * axes[..., 0] + sine * axes[..., 1]) ** 2
-        fast = np.abs(cosine * axes[..., 1] - sine * axes[..., 0]) ** 2
-        outside = k_z < _GRAZING * np.hypot(k_z, kappa)
-        inside = waves.cos_inside < _GRAZING
+        parts = mode_parts(waves.direction, axes[..., 0], axes[..., 1])
+        slow, fast = (np.abs(one) ** 2 for one in parts)
+        outside = k_z < GRAZING * np.hypot(k_z, kappa)
+        inside = waves.cos_inside < GRAZING
         # A dark wave's field on the plate's axes is zero.
         return slow * (outside | inside[..., 0]) + fast * (outside | inside[..., 1])
 
@@ -527,20 +525,6 @@ class _Rings:
             if shares[mode] > _NO_LIGHT:
                 moved[mode] = math.sqrt(self._weigh(light * square) / shares[mode])
         return moved, shares
-
-
-def _absorbed(waves: PlateTransfer, incident: np.ndarray) -> np.ndarray:
-    """Return the flux that an isotropic plate's bulk takes of each wave.
-
-    Its two modes decay alike, so ``M`` is diagonal in (s, p), each element the decay
-    ``a`` times a face's transmittance, which the wave has met once before the bulk.
-
-    - ``incident``: the (s, p) amplitudes outside.
-    """
-    decay = waves.attenuation
-    both = np.abs(np.diagonal(waves.middle, axis1=-2, axis2=-1))
-    entered = np.divide(both, decay, out=np.ones_like(both), where=decay > 0.0)
-    return np.sum((1.0 - decay**2) * entered * np.abs(incident) ** 2, axis=-1)
 
 
 def _mode_moves(records: list[_Records], azimuths: int) -> ModeMoves:
