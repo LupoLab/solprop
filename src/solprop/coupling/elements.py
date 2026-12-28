@@ -60,6 +60,7 @@ from solprop.coupling.flux import (
 )
 from solprop.coupling.moves import share_outside_window
 from solprop.coupling.position import edge_nodes, translation_factor
+from solprop.crystal.face import inhomogeneity
 from solprop.exceptions import (
     CouplingError,
     OutputError,
@@ -2132,7 +2133,7 @@ class PlanarInterface:
     first : solprop.spatial.SpatialMedium
         The incident medium; must be the plane's medium.
     second : solprop.spatial.SpatialMedium
-        The transmitted medium.
+        The transmitted medium, homogeneous.
     """
 
     first: SpatialMedium
@@ -2154,7 +2155,8 @@ class PlanarInterface:
         Raises
         ------
         CouplingError
-            If the plane is not in `first` or either medium is lossy.
+            If the plane is not in `first`, `second` is not homogeneous or either
+            medium is lossy.
         """
         grid = state.grid
         if not _same_medium(state.medium, self.first, grid):
@@ -2162,6 +2164,9 @@ class PlanarInterface:
                 "the plane is not in the interface's first medium; a Fresnel factor "
                 "is applied once, at the declared interface"
             )
+            raise CouplingError(msg)
+        if varies := inhomogeneity(self.second):
+            msg = f"the interface's second medium must be homogeneous, but {varies}"
             raise CouplingError(msg)
         band = _band(grid)
         first = _index(self.first, grid)[band]
