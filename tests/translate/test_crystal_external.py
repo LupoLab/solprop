@@ -65,12 +65,15 @@ from solprop.translate.crystal import (
     product_box,
 )
 from solprop.translate.crystal_external import (
+    BeamEnergy,
     _beam_transform,
     _front_delays,
     _node_fluence,
     beam_axes,
+    beam_energy,
     beam_spectrum,
     central_polarisation,
+    column_error,
     outside_amplitudes,
     refuse_wrap,
     unreached_share,
@@ -1263,6 +1266,9 @@ def test_an_external_member_the_grid_cannot_carry_is_refused(beam, angle, space,
 BAND_END = "beyond the grid's transverse band"
 """The refusal of light that no column of the grid stands for."""
 
+GRAZING_COLUMN = r"falls on grazing.*Change the window or the sampling"
+"""The refusal of a grid whose columns misread a steep beam."""
+
 
 @pytest.mark.parametrize(
     ("angle", "match"),
@@ -1501,6 +1507,182 @@ def test_light_past_grazing_is_refused_by_name():
     launch = _external(3e-6, (1.4, 0.0))
     with pytest.raises(TranslationError, match=r"past grazing.*smaller angle"):
         _realise(launch, space, grid=NARROW)
+
+
+STEEP_GRID = EnvelopeGrid.from_limits(1e-3, 800e-9, (700e-9, 920e-9), 600e-15)
+"""A grid with a bin at 800 nm, where 200 um is 250 wavelengths."""
+
+ON_GRAZING = LineGrid(100e-6, 1110)
+"""A window with a column at grazing for 800 nm, to rounding."""
+
+OFF_GRAZING = LineGrid(100.1e-6, 1110)
+"""The same with no column there."""
+
+STEEP_SQUARE_GRID = EnvelopeGrid.from_limits(1e-3, 800e-9, (770e-9, 832e-9), 400e-15)
+STEEP_PULSE = GaussianPulse(wavelength=800e-9, fwhm=150e-15, energy=1e-6)
+CLOSE_COLOURS = PulseSum(
+    tuple(
+        GaussianPulse(wavelength=wavelength, fwhm=80e-15, energy=1e-6)
+        for wavelength in (800e-9, 760e-9)
+    )
+)
+
+
+def _steep(
+    pulse,
+    waist: float,
+    angle: tuple[float, float],
+    polarisation: Literal["s", "p"] | tuple[complex, complex] = "p",
+) -> LaunchMember:
+    """A tightly focused beam from outside at a large angle."""
+    return CrystalLaunch.external(
+        SpatialPulse(pulse, waist), angle=angle, polarisation=polarisation
+    ).members[0]
+
+
+def _launch_steep(member, space, *, grid=STEEP_GRID, budget=0.0):
+    """Launch a member into a dispersionless crystal that carries all of its light."""
+    realised, _ = crystal_launch_state(
+        CrystalLaunch((member,)),
+        grid,
+        space,
+        uniaxial_medium(1.6, 1.5),
+        GLASS_AXIS_Y,
+        frame=CrystalFrame.branch("slow", wavelength=800e-9),
+        thresholds=WIDE,
+        entrance=Face(AIR, "reflectionless"),
+        launch_budget=budget,
+    )
+    return realised
+
+
+def _launched_and_own(realised, member, space, grid=STEEP_GRID):
+    """The launched and the beam's own share of the energy in each active bin."""
+    energy = beam_energy(member, grid, space, outside_index(AIR, grid))
+    assert energy is not None
+    own = energy.whole - energy.band - energy.grazing
+    launched = np.sum(realised.members[0].launched, axis=0)[grid.active_mask]
+    return launched / np.sum(launched), own / np.sum(own)
+
+
+@pytest.mark.parametrize(
+    ("pulse", "waist", "angle", "budget"),
+    [
+        # Unrefused, the bins' energies are off by 7e-4, by 0.44, and by 0.45 uJ/m of
+        # the 1 uJ/m of each colour, under shares of 2e-10, 4e-7 and 3e-7.
+        (PULSE, 3e-6, 1.3, 0.0),
+        (PULSE, 2e-6, 1.25, 1e-6),
+        (CLOSE_COLOURS, 2e-6, 1.25, 1e-6),
+    ],
+)
+def test_a_column_on_grazing_is_refused(pulse, waist, angle, budget):
+    member = _steep(pulse, waist, (angle, 0.0))
+    with pytest.raises(TranslationError, match=GRAZING_COLUMN):
+        _launch_steep(member, ON_GRAZING, budget=budget)
+
+
+@pytest.mark.parametrize(
+    ("pulse", "waist", "angle", "budget"),
+    [
+        (PULSE, 3e-6, 1.3, 0.0),
+        # At a budget of 1e-6 the columns next to grazing are still off by 2e-6.
+        (CLOSE_COLOURS, 2e-6, 1.25, 1e-5),
+    ],
+)
+def test_a_window_changed_by_a_thousandth_is_admitted(pulse, waist, angle, budget):
+    member = _steep(pulse, waist, (angle, 0.0))
+    realised = _launch_steep(member, OFF_GRAZING, budget=budget)
+    launched, own = _launched_and_own(realised, member, OFF_GRAZING)
+    allowed = max(budget, 1e-6)
+    assert np.sum(np.abs(launched - own)) < allowed
+    (account,) = realised.members
+    assert np.sum(account.launched) == pytest.approx(account.given, rel=1e-12)
+
+
+def test_two_steep_colours_keep_their_energies():
+    member = _steep(CLOSE_COLOURS, 2e-6, (1.25, 0.0))
+    realised = _launch_steep(member, OFF_GRAZING, budget=1e-5)
+    per_bin = np.sum(realised.members[0].launched, axis=0)
+    blue = np.asarray(STEEP_GRID.omega) > 2 * math.pi * C / 780e-9
+    # The flux of a 2 um beam depends on its divergence: 2e-4 between the colours.
+    assert np.sum(per_bin[blue]) == pytest.approx(1e-6, rel=5e-4)
+    assert np.sum(per_bin[~blue]) == pytest.approx(1e-6, rel=5e-4)
+
+
+def test_a_column_on_grazing_is_refused_on_cartesian_axes():
+    # 24 um is 30 wavelengths; 24.2 um is not a whole number.
+    member = _steep(STEEP_PULSE, 1.5e-6, (1.0, 0.0))
+    hit, missed = (FreeGrid(r, 140, 8e-6, 48) for r in (12e-6, 12.1e-6))
+    with pytest.raises(TranslationError, match=GRAZING_COLUMN):
+        _launch_steep(member, hit, grid=STEEP_SQUARE_GRID)
+    realised = _launch_steep(member, missed, grid=STEEP_SQUARE_GRID)
+    launched, own = _launched_and_own(realised, member, missed, STEEP_SQUARE_GRID)
+    assert np.sum(np.abs(launched - own)) < 1e-6
+
+
+def test_an_ordinary_steep_beam_is_admitted_beside_a_grazing_column():
+    # Its cone reaches grazing, with no light there to speak of.
+    member = _steep(PULSE, 3e-6, (1.1, 0.0))
+    energy = beam_energy(member, STEEP_GRID, ON_GRAZING, outside_index(AIR, STEEP_GRID))
+    assert energy is not None and np.any(energy.steep)
+    realised = _launch_steep(member, ON_GRAZING)
+    launched, own = _launched_and_own(realised, member, ON_GRAZING)
+    assert launched == pytest.approx(own, rel=1e-12, abs=1e-12)
+
+
+@pytest.mark.parametrize(
+    ("grid", "space", "waist", "angle"),
+    [
+        (STEEP_GRID, LineGrid(100e-6, 1110), 3e-6, (1.1, 0.0)),
+        (STEEP_GRID, LineGrid(37e-6, 500), 2e-6, (1.0, 0.0)),
+        (STEEP_SQUARE_GRID, FreeGrid(16e-6, 180, 16e-6, 180), 2.5e-6, (0.75, -0.55)),
+        (STEEP_SQUARE_GRID, FreeGrid(18e-6, 200, 13e-6, 160), 2e-6, (0.95, 0.0)),
+    ],
+)
+def test_the_beam_s_energy_is_that_of_its_amplitudes(grid, space, waist, angle):
+    # Absolutely, bin by bin: the sum over columns, written out here, against the
+    # integral, on windows wide enough for the sum to be one.
+    member = _steep(STEEP_PULSE, waist, angle, (0.6, 0.8j))
+    index = outside_index(AIR, grid)
+    formed = outside_amplitudes(member, grid, space, index)
+    step = 2 * space.radius_x / space.n_x**2
+    if not isinstance(space, LineGrid):
+        step *= 2 * space.radius_y / space.n_y**2
+    bins = fourier.energy_weights(grid.n_omega, grid.dt, kind="envelope")
+    power = np.sum(np.abs(formed) ** 2, axis=(0, 1))
+    found = (0.5 * EPS0 * C * step * bins * power)[grid.active_mask]
+    energy = beam_energy(member, grid, space, index)
+    assert energy is not None
+    own = energy.whole - energy.band - energy.grazing
+    # The table's rule over steps of 0.02 is good to 3e-9 here, the window to 1e-7.
+    peak = float(np.max(found))
+    assert own == pytest.approx(found, rel=1e-6, abs=1e-6 * peak)
+    assert np.sum(own) == pytest.approx(np.sum(found), rel=1e-7)
+
+
+def test_the_column_error_is_of_the_steep_bins_over_the_whole_beam():
+    count = int(np.count_nonzero(STEEP_GRID.active_mask))
+    steep = np.arange(count) < 10
+    whole = np.full(count, 2.0)
+    band, grazing = np.where(steep, 0.5, 0.0), np.where(steep, 0.25, 0.0)
+    # Dark columns miss the ten steep bins' energy and the others', which is not judged.
+    space = LineGrid(100e-6, 250)
+    dark = np.zeros((space.n_columns, 2, STEEP_GRID.n_omega), dtype=complex)
+    energy = BeamEnergy(whole, band, grazing, steep)
+    error = column_error(energy, dark, STEEP_GRID, space)
+    assert error == pytest.approx(12.5 / (12.5 + 2.0 * (count - 10)), rel=1e-12)
+
+
+def test_the_columns_of_a_beam_short_of_grazing_are_not_judged():
+    # Clipped by the band alone, and dark.
+    index = outside_index(AIR, STEEP_GRID)
+    coarse = LineGrid(100e-6, 250)
+    for pulse, angle, steep in ((PULSE, 0.5, False), (_OneBin(0.0), 1.2, True)):
+        member = _steep(pulse, 3e-6, (angle, 0.0))
+        energy = beam_energy(member, STEEP_GRID, coarse, index)
+        assert energy is not None and np.any(energy.steep) == steep
+        ones = np.ones((coarse.n_columns, 2, STEEP_GRID.n_omega), dtype=complex)
+        assert column_error(energy, ones, STEEP_GRID, coarse) == 0.0
 
 
 @pytest.mark.parametrize(

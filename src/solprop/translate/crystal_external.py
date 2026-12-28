@@ -9,8 +9,9 @@ r"""An outside beam on a crystal run's columns, as equal-flux s and p (SEP 62 4.
 bin, as the equal-flux ``(b_s, b_p)`` of the outside medium (SEP 62 section 4.2),
 unscaled: the launch's realisation scales it to the request in the outside vector flux
 and carries it through the face. :func:`unreached_share` is the share of the beam that
-no column stands for, and :func:`refuse_wrap` holds the beam to the time and space
-windows.
+no column stands for, :func:`column_error` tells a grid with a column on grazing from
+one that holds a steep beam, and :func:`refuse_wrap` holds the beam to the time and
+space windows.
 
 **Conventions.** Kernel (internal) convention, the layout ``(n_modes, 2, n_omega)``,
 column ``c`` holding physical ``q_c = -k^(s)_c``. The stored transverse spectrum is
@@ -45,11 +46,12 @@ from typing import NamedTuple, cast
 
 import numpy as np
 from jaxtyping import Bool, Complex, Float
+from scipy.integrate import cumulative_simpson
 from scipy.interpolate import CubicSpline
 from scipy.special import j0, roots_legendre
 
 from solprop import fourier
-from solprop.constants import C
+from solprop.constants import EPS0, C
 from solprop.crystal.face import sp_frame
 from solprop.crystal.launch import ExternalBeam, LaunchMember
 from solprop.exceptions import TranslationError
@@ -64,8 +66,10 @@ from solprop.translate.crystal_face import (
 )
 
 __all__ = [
+    "BeamEnergy",
     "UnreachedShare",
     "beam_axes",
+    "beam_energy",
     "beam_spectrum",
     "central_polarisation",
     "outside_amplitudes",
@@ -525,6 +529,147 @@ class UnreachedShare(NamedTuple):
     grazing: float
 
 
+class BeamEnergy(NamedTuple):
+    """An outside beam's own energy per active bin, before a grid samples it.
+
+    On the scale of :func:`outside_amplitudes`, so that a bin's
+    ``whole - band - grazing`` is what
+    :func:`~solprop.translate.crystal_face.equal_flux_energy` of the amplitudes sums to.
+    Units are the grid's, J/m on a line and J on Cartesian axes, up to the one factor
+    the amplitudes are short of; each shape (n_active,).
+
+    Attributes
+    ----------
+    whole : numpy.ndarray
+        Of every plane wave.
+    band : numpy.ndarray
+        Of those beyond the outermost columns.
+    grazing : numpy.ndarray
+        Of those that go away from the face or along it.
+    steep : numpy.ndarray
+        Whether the beam's cone reaches grazing in the bin.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.translate.crystal_external import BeamEnergy
+    >>> energy = BeamEnergy(np.array([3.0, 1.0]), np.array([0.0, 1.0]),
+    ...     np.zeros(2), np.zeros(2, dtype=bool))
+    >>> energy.unreached
+    UnreachedShare(band=0.25, grazing=0.0)
+    """
+
+    whole: Float[np.ndarray, " n_active"]
+    band: Float[np.ndarray, " n_active"]
+    grazing: Float[np.ndarray, " n_active"]
+    steep: Bool[np.ndarray, " n_active"]
+
+    @property
+    def unreached(self) -> UnreachedShare:  # numpydoc ignore=RT01
+        """The shares on no column; zero for a beam with no light in the band."""
+        total = float(np.sum(self.whole))
+        if total == 0.0:
+            return UnreachedShare(0.0, 0.0)
+        return UnreachedShare(
+            float(np.sum(self.band)) / total, float(np.sum(self.grazing)) / total
+        )
+
+
+def beam_energy(
+    member: LaunchMember,
+    grid: TimeGrid,
+    space: PlaneWaveGrid | FreeGrid,
+    index: Float[np.ndarray, " n_omega"],
+) -> BeamEnergy | None:
+    """Return an outside beam's energy per bin, integrated in its own frame.
+
+    :func:`outside_amplitudes` samples the beam on the grid's columns, so the plane
+    waves beyond the outermost columns, and those a steep beam sends away from the face,
+    appear nowhere in it: a colour wholly off the grid leaves no trace. A plane wave at
+    ``theta'`` from the axis carries ``n_a cos(theta') |E'|^2`` per ``d^2 kappa'``
+    (``d kappa'`` on a line), what the columns' ``|b|^2`` sum to when divided by the
+    area ``dk_x dk_y`` (the step ``dk_x``) that a column stands for. Along each azimuth
+    about the axis the limits are met at angles known in closed form, and the energy
+    between two angles is read from a cumulative table.
+
+    The columns' own sum gives neither the lost part nor the whole. It is wrong by up to
+    1e-6 for a beam near the window's edge, and by any factor where a column falls next
+    to grazing (:func:`column_error`).
+
+    Energy beyond the cone that holds all but a rounding unit of the beam is left out.
+
+    Parameters
+    ----------
+    member : LaunchMember
+        A member launched from outside.
+    grid : TimeGrid
+        The run's temporal grid, whose active band alone is judged.
+    space : PlaneWaveGrid or FreeGrid
+        The run's transverse grid.
+    index : numpy.ndarray
+        The outside medium's real index per bin, shape (n_omega,).
+
+    Returns
+    -------
+    BeamEnergy or None
+        None, without integrating, for a beam whose cone lies inside the limits at
+        every bin: it loses exactly nothing. So does the plane wave.
+
+    Examples
+    --------
+    >>> from solprop.crystal import CrystalLaunch
+    >>> from solprop.grid import FieldGrid, LineGrid
+    >>> from solprop.pulses import GaussianPulse, SpatialPulse
+    >>> from solprop.spatial import SpatialMedium
+    >>> from solprop.translate.crystal_external import beam_energy
+    >>> from solprop.translate.crystal_face import outside_index
+    >>> grid = FieldGrid.from_limits(1e-3, 800e-9, (700e-9, 920e-9), 300e-15)
+    >>> index = outside_index(SpatialMedium(), grid)
+    >>> pulse = GaussianPulse(wavelength=800e-9, fwhm=50e-15, energy=1e-6)
+    >>> def energy(angle):
+    ...     member = CrystalLaunch.external(SpatialPulse(pulse, 5e-6),
+    ...         angle=(angle, 0.0), polarisation="p").members[0]
+    ...     return beam_energy(member, grid, LineGrid(100e-6, 1000), index)
+    >>> energy(0.1) is None, bool(energy(1.3).steep.any())
+    (True, True)
+    """
+    beam = member.beam
+    if isinstance(space, PlaneWaveGrid) or not isinstance(beam, SpatialPulse):
+        return None
+    external = cast("ExternalBeam", member.external)
+    line = isinstance(space, LineGrid)
+    active = active_bins(grid)
+    omega = np.asarray(grid.omega, dtype=np.float64)[active]
+    wavenumber = index[active] * omega / C
+    axes = beam_axes(external.angle)
+    normals, limits = _column_limits(space)
+    s, squared = _beam_support(beam, float(np.max(wavenumber)), line=line)
+    # The largest component along each limit's normal of a direction in the cone.
+    cone = np.arcsin(np.minimum(s[-1] / (wavenumber * beam.waist), 1.0))
+    apart = np.arccos(np.clip(normals @ axes[2], -1.0, 1.0))
+    reach = np.cos(np.maximum(apart - cone[:, None], 0.0))
+    beyond = wavenumber[:, None] * reach > limits
+    clipped = np.any(beyond, axis=1)
+    if not np.any(clipped):
+        return None
+    rays = _Rays.about(axes, central_polarisation(external)[0], line=line)
+    weights = fourier.energy_weights(grid.n_omega, grid.dt, kind=grid.kind)[active]
+    # The tables are over s = kappa' w, and the columns' weights are all one.
+    area = float(space.k_x[1] - space.k_x[0]) * beam.waist
+    if not line:
+        area *= float(space.k_y[1] - space.k_y[0]) * beam.waist
+    scale = 0.5 * EPS0 * C * float(space.spectral_weights[0]) / area
+    flux = np.abs(_temporal_spectrum(member, grid)[active]) ** 2 * weights
+    flux = scale * flux * index[active]
+    whole, lost = np.zeros(active.size), np.zeros((active.size, 2))
+    for at in np.flatnonzero(flux):
+        table = _ConeEnergy.of(s, squared, wavenumber[at] * beam.waist, line=line)
+        whole[at] = flux[at] * rays.whole(table)
+        if clipped[at]:
+            lost[at] = flux[at] * rays.lost(table, normals, limits / wavenumber[at])
+    return BeamEnergy(whole, lost[:, 0], lost[:, 1], beyond[:, -1])
+
+
 def unreached_share(
     member: LaunchMember,
     grid: TimeGrid,
@@ -533,22 +678,7 @@ def unreached_share(
 ) -> UnreachedShare:
     """Return the share of an outside beam's energy that its amplitudes leave out.
 
-    :func:`outside_amplitudes` samples the beam on the grid's columns, so the plane
-    waves beyond the outermost columns, and those a steep beam sends away from the face,
-    appear nowhere in it: a colour wholly off the grid leaves no trace. Their energy is
-    integrated here in the beam's own frame, bin by bin, and divided by the integral
-    over the whole beam. A plane wave at ``theta'`` from the axis carries
-    ``n_a cos(theta') |E'|^2`` per ``d^2 kappa'`` (``d kappa'`` on a line), what the
-    columns' ``|b|^2`` sum to. Along each azimuth about the axis the limits are met at
-    angles known in closed form, and the energy between two angles is read from a
-    cumulative table.
-
-    The columns' own sum is used for neither. It is wrong by up to 1e-6 for a beam near
-    the window's edge, and by any factor where a column falls next to grazing, since
-    ``|b|^2`` grows there as ``1 / k_z``.
-
-    Energy beyond the cone that holds all but a rounding unit of the beam is left out. A
-    beam whose cone lies inside the limits at every bin loses exactly nothing.
+    The lost part of :func:`beam_energy` over the whole, summed over the active bins.
 
     Parameters
     ----------
@@ -588,37 +718,71 @@ def unreached_share(
     >>> f"{lost.band:.3f}", lost.grazing
     ('0.500', 0.0)
     """
-    beam = member.beam
-    if isinstance(space, PlaneWaveGrid) or not isinstance(beam, SpatialPulse):
-        return UnreachedShare(0.0, 0.0)
-    external = cast("ExternalBeam", member.external)
-    line = isinstance(space, LineGrid)
-    active = active_bins(grid)
-    omega = np.asarray(grid.omega, dtype=np.float64)[active]
-    wavenumber = index[active] * omega / C
-    axes = beam_axes(external.angle)
-    normals, limits = _column_limits(space)
-    s, squared = _beam_support(beam, float(np.max(wavenumber)), line=line)
-    # The largest component along each limit's normal of a direction in the cone.
-    cone = np.arcsin(np.minimum(s[-1] / (wavenumber * beam.waist), 1.0))
-    apart = np.arccos(np.clip(normals @ axes[2], -1.0, 1.0))
-    reach = np.cos(np.maximum(apart - cone[:, None], 0.0))
-    clipped = np.any(wavenumber[:, None] * reach > limits, axis=1)
-    if not np.any(clipped):
-        return UnreachedShare(0.0, 0.0)
-    rays = _Rays.about(axes, central_polarisation(external)[0], line=line)
-    weights = fourier.energy_weights(grid.n_omega, grid.dt, kind=grid.kind)[active]
-    power = np.abs(_temporal_spectrum(member, grid)[active]) ** 2 * weights
-    lost, total = np.zeros(2), 0.0
-    for at in np.flatnonzero(power):
-        table = _ConeEnergy.of(s, squared, wavenumber[at] * beam.waist, line=line)
-        flux = float(power[at] * index[active[at]])
-        total += flux * rays.whole(table)
-        if clipped[at]:
-            lost += flux * rays.lost(table, normals, limits / wavenumber[at])
-    if total == 0.0:
-        return UnreachedShare(0.0, 0.0)
-    return UnreachedShare(*(float(part) for part in lost / total))
+    energy = beam_energy(member, grid, space, index)
+    return UnreachedShare(0.0, 0.0) if energy is None else energy.unreached
+
+
+def column_error(
+    energy: BeamEnergy,
+    formed: Complex[np.ndarray, "n_modes 2 n_omega"],
+    grid: TimeGrid,
+    space: PlaneWaveGrid | FreeGrid,
+) -> float:
+    """Return how far the columns' energies are from a steep beam's own.
+
+    ``|b|^2`` grows as ``1 / k_z`` towards grazing, where p light has a flux but no
+    transverse field. Its integral is finite, but one column that lands on ``k_z = 0``
+    to rounding can outweigh all the others in its bin, and the scaling to the request
+    then takes the energy from the other bins. The result is
+    ``sum |S_b - I_b| / sum I_b``, with ``S_b`` the columns' energy and ``I_b`` the
+    beam's own less what no column stands for. The first sum is over the bins whose cone
+    reaches grazing, the second over all.
+
+    Parameters
+    ----------
+    energy : BeamEnergy
+        The beam's own energies, from :func:`beam_energy`.
+    formed : numpy.ndarray
+        Its amplitudes as :func:`outside_amplitudes` returns them, unscaled.
+    grid : TimeGrid
+        The run's temporal grid.
+    space : PlaneWaveGrid or FreeGrid
+        The run's transverse grid.
+
+    Returns
+    -------
+    float
+        Zero, without a sum over the columns, for a beam that reaches grazing nowhere.
+
+    Examples
+    --------
+    At 800 nm a window of 200 um, 250 wavelengths, has a column on grazing.
+
+    >>> from solprop.crystal import CrystalLaunch
+    >>> from solprop.grid import EnvelopeGrid, LineGrid
+    >>> from solprop.pulses import GaussianPulse, SpatialPulse
+    >>> from solprop.spatial import SpatialMedium
+    >>> from solprop.translate.crystal_external import (
+    ...     beam_energy, column_error, outside_amplitudes)
+    >>> from solprop.translate.crystal_face import outside_index
+    >>> grid = EnvelopeGrid.from_limits(1e-3, 800e-9, (700e-9, 920e-9), 600e-15)
+    >>> index = outside_index(SpatialMedium(), grid)
+    >>> pulse = GaussianPulse(wavelength=800e-9, fwhm=50e-15, energy=1e-6)
+    >>> member = CrystalLaunch.external(SpatialPulse(pulse, 2e-6), angle=(1.25, 0.0),
+    ...     polarisation="p").members[0]
+    >>> def error(space):
+    ...     energy = beam_energy(member, grid, space, index)
+    ...     formed = outside_amplitudes(member, grid, space, index)
+    ...     return column_error(energy, formed, grid, space)
+    >>> error(LineGrid(100e-6, 1110)) > 0.5, error(LineGrid(100.1e-6, 1110)) < 1e-2
+    (True, True)
+    """
+    carried = energy.whole - energy.band - energy.grazing
+    total = float(np.sum(carried))
+    if total <= 0.0 or not np.any(energy.steep):
+        return 0.0
+    found = np.sum(equal_flux_energy(formed, grid, space), axis=0)[active_bins(grid)]
+    return float(np.sum(np.abs(found - carried)[energy.steep])) / total
 
 
 def _column_limits(
@@ -679,7 +843,8 @@ class _ConeEnergy(NamedTuple):
     ) -> "_ConeEnergy":
         """Integrate from the outside in, for a beam of `size` ``k w``."""
         # A tightly focused beam ends at 90 degrees, before its spectrum does.
-        inside = int(np.searchsorted(s, size))
+        # The last step is half a spacing at least, as the rule divides by the steps.
+        inside = int(np.searchsorted(s, size - 0.5 * _TABLE_SPACING))
         if inside < s.size:
             squared = np.append(squared[:inside], np.interp(size, s, squared))
             s = np.append(s[:inside], size)
@@ -688,8 +853,9 @@ class _ConeEnergy(NamedTuple):
         density = size * squared if line else size * squared * s
 
         def _beyond(values: np.ndarray) -> np.ndarray:
-            steps = 0.5 * (values[1:] + values[:-1]) * np.diff(angle)
-            return np.append(np.cumsum(steps[::-1])[::-1], 0.0)
+            # From the outside in, so that a small outer part keeps its own accuracy.
+            inward = cumulative_simpson(values[::-1], x=-angle[::-1], initial=0.0)
+            return inward[::-1]
 
         return cls(
             angle,

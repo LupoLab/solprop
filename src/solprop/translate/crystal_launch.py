@@ -108,8 +108,10 @@ its request is the energy of the incident field that the grid carries. The judge
 also counts the light that no column stands for, because its transverse wavenumber is
 beyond the grid's or it goes away from the face
 (:func:`~solprop.translate.crystal_external.unreached_share`): a colour the grid cannot
-hold is refused, and never made up by the others. Last, the face takes it onto the two
-branches, in equal flux on both sides
+hold is refused, and never made up by the others. So is a steep beam on a grid with a
+column on grazing, which would misread its energies
+(:func:`~solprop.translate.crystal_external.column_error`). Last, the face takes it onto
+the two branches, in equal flux on both sides
 (:func:`~solprop.translate.crystal_face.crystal_face_maps`): under a reflectionless face
 the launched energy is the request, under a Fresnel face the request less what is
 reflected. Each member's energies are in its :class:`MemberAccount`.
@@ -179,10 +181,12 @@ from solprop.translate.crystal import (
     product_box,
 )
 from solprop.translate.crystal_external import (
+    BeamEnergy,
     UnreachedShare,
+    beam_energy,
+    column_error,
     outside_amplitudes,
     refuse_wrap,
-    unreached_share,
 )
 from solprop.translate.crystal_face import (
     active_bins,
@@ -203,6 +207,12 @@ __all__ = [
 
 _ROOT_ORDER: Final = {"slow": 0, "fast": 1}
 """The root of each root-order label."""
+
+_COLUMN_ERROR: Final = 1e-6
+"""The error of the columns' energies allowed a steep beam under any smaller budget.
+
+What the 1e-6 of peak fluence that :func:`~solprop.pulses.reaches_window_edge` lets
+through at the window's edge can already do to a sum over columns."""
 
 
 class MemberAccount(NamedTuple):
@@ -383,7 +393,7 @@ def crystal_launch_state(
         and in ``[0, 1)``; if a member comes from outside and there is no `entrance`,
         its medium is not homogeneous and lossless
         (:func:`~solprop.translate.crystal_face.outside_index`), or the beam does not
-        suit the grid or would wrap round its windows
+        suit the grid, has light on a column at grazing, or would wrap round its windows
         (:func:`~solprop.translate.crystal_external.outside_amplitudes`,
         :func:`~solprop.translate.crystal_external.refuse_wrap`); or if a member puts
         no light on the mask in the box, or
@@ -608,9 +618,15 @@ def _from_outside(
     formed = outside_amplitudes(member, grid, space, index)
     # Light on no column is judged first: what is left of a beam cut at the grid's band
     # also fills the window, whose refusal would name the wrong remedy.
-    lost = unreached_share(member, grid, space, index)
-    _refuse_unreached(lost, run)
+    lost = UnreachedShare(0.0, 0.0)
+    energy = beam_energy(member, grid, space, index)
+    if energy is not None:
+        lost = energy.unreached
+        _refuse_unreached(lost, run)
     refuse_wrap(member, formed, grid, space, index)
+    # After the window, whose images also change the columns' sums.
+    if energy is not None:
+        _refuse_grazing_column(energy, formed, run)
     keep = run.kept()
     share = _judged(formed, keep, member, run, unreached=lost.band + lost.grazing)
     formed = np.where(keep[:, None, :], formed, 0.0)
@@ -651,6 +667,27 @@ def _refuse_unreached(lost: UnreachedShare, run: _Run) -> None:
         f"the launch member from outside has {share:.3e} of its energy in the active "
         f"band on no column of the grid, above the launch budget of {run.budget:.3e}, "
         f"most of it {where}: {remedy}"
+    )
+    raise TranslationError(msg)
+
+
+def _refuse_grazing_column(
+    energy: BeamEnergy, formed: Complex[np.ndarray, "n_modes 2 n_omega"], run: _Run
+) -> None:
+    """Refuse a steep beam whose energy per bin the columns misread.
+
+    Judged before the scaling to the request, which would hide it.
+    """
+    error = column_error(energy, formed, run.grid, run.space)
+    allowed = max(run.budget, _COLUMN_ERROR)
+    if error <= allowed:
+        return
+    msg = (
+        "a column of the grid falls on grazing, k_z = 0 in the outside medium, or next "
+        "to it, where the launch member from outside still has light: the columns' "
+        f"energy per frequency is off by {error:.3e} of the beam's, above "
+        f"{allowed:.3e}. Change the window or the sampling slightly, by a fraction of "
+        "a wavelength in the window, or use a smaller angle or a wider waist"
     )
     raise TranslationError(msg)
 
