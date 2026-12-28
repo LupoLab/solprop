@@ -608,14 +608,14 @@ def rms_radius(
     """
     lit = np.flatnonzero(np.any(spectrum, axis=(0, 1)))
 
-    def some(chosen: slice) -> np.ndarray:
+    def _content(chosen: slice) -> np.ndarray:
         """Return the content of some bins at each node."""
         bins = lit[chosen]
         samples = space.hankel.inverse(np.moveaxis(spectrum[:, :, bins], 0, -1))
         return np.sum(weights[bins] @ np.abs(samples) ** 2, axis=0)
 
     size = spectrum[:, :, :1].nbytes * lit.size
-    content = space.radial_weights * sum(parallel_rows(lit.size, size, some))
+    content = space.radial_weights * sum(parallel_rows(lit.size, size, _content))
     total = float(np.sum(content))
     if total == 0.0:
         return 0.0
