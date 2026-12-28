@@ -53,9 +53,19 @@ from solprop.grid import (
     PlaneWaveGrid,
     TimeGrid,
 )
-from solprop.physdata import GlassIndex, OptmatGlass, fused_silica
+from solprop.physdata import (
+    GlassIndex,
+    OptmatGlass,
+    SellmeierGlass,
+    fused_silica,
+)
 from solprop.profiles import Linear
-from solprop.pulses import GaussianPulse, PulseSum, SpatialPulse
+from solprop.pulses import (
+    DataPulse,
+    GaussianPulse,
+    PulseSum,
+    SpatialPulse,
+)
 from solprop.spatial import SpatialMedium
 from solprop.translate import crystal_external, crystal_face, crystal_launch
 from solprop.translate.crystal import (
@@ -772,8 +782,13 @@ def test_the_front_s_delay_is_measured_along_the_plane_of_incidence(
     )
     assert _span(short) / 2 < 2 * reach * sine / C
     assert _span(long) / 2 > 2 * (reach + 2 * spacing) * sine / C
-    with pytest.raises(TranslationError, match=r"angle .* delays the pulse front"):
+    with pytest.raises(TranslationError, match=r"angle .* delays the pulse front") as (
+        refused
+    ):
         _wrap(member, space, short)
+    assert f"more than half of the {_span(short):.3g} s time window" in str(
+        refused.value
+    )
     _wrap(member, space, long)
 
 
@@ -929,6 +944,126 @@ def test_a_spread_super_gaussian_is_refused_by_its_own_width():
         _wrap(member, space)
     wide = FieldGrid.from_limits(1e-3, 800e-9, LIMITS, 3e-12)
     _wrap(member, space, wide)
+
+
+# ------------------------------------------------------------ the arrival in the window
+
+SELLMEIER_SILICA = SellmeierGlass(
+    name="fused silica",
+    source="Malitson 1965",
+    wavelength_range=(0.21e-6, 6.7e-6),
+    citation="doi:10.1364/JOSA.55.001205",
+    poles=((0.6961663, 0.0684043), (0.4079426, 0.1162414), (0.8974794, 9.896161)),
+)
+"""Fused silica with no loss: dispersion outside the crystal, and nothing else."""
+
+ARRIVAL = FieldGrid.from_limits(1e-3, 800e-9, (450e-9, 1.7e-6), 600e-15)
+"""A window of +-384 fs."""
+
+
+def _held(pulse, angle=0.0, *, outside=AIR, grid: TimeGrid = ARRIVAL, **beam) -> None:
+    """Hold a beam of this pulse, of waist 68 um, to the windows, `outside` it."""
+    index = outside_index(outside, grid)
+    space = LineGrid(600e-6, 1024)
+    waist = beam.pop("waist", 68e-6)
+    member = CrystalLaunch.external(
+        SpatialPulse(pulse, waist, **beam), angle=(angle, 0.0), polarisation="s"
+    ).members[0]
+    formed = outside_amplitudes(member, grid, space, index)
+    refuse_wrap(member, formed, grid, space, index)
+
+
+def _pulse(fwhm=30e-15, wavelength=800e-9, **keywords) -> GaussianPulse:
+    return GaussianPulse(wavelength=wavelength, fwhm=fwhm, energy=1e-6, **keywords)
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+@pytest.mark.parametrize("delay", [250e-15, 300e-15])
+def test_a_delayed_pulse_on_a_tilted_front_is_refused(delay, sign):
+    # The front takes 185 fs of the half window's 384 fs and the 30 fs pulse 62 fs, so
+    # that 250 and 300 fs of delay put its light at the other end of the window.
+    with pytest.raises(TranslationError, match=r"delay and phases.*t0 nearer zero"):
+        _held(_pulse(t0=sign * delay), 0.3)
+    _held(_pulse(t0=sign * 100e-15), 0.3)
+    _held(_pulse(t0=sign * delay), 0.0)
+
+
+@pytest.mark.parametrize("kind", ["field", "envelope"])
+def test_a_delay_of_a_whole_window_is_refused(kind):
+    # The spectral phase of one whole window's delay brings the pulse back to t = 0, so
+    # the field formed on the grid shows nothing.
+    grid: TimeGrid = ARRIVAL
+    if kind == "envelope":
+        grid = EnvelopeGrid.from_limits(1e-3, 800e-9, (450e-9, 1.7e-6), 600e-15)
+    window = grid.n_t * grid.dt
+    late = _pulse(phases=(0.0, window))
+    spectrum = late.build(grid)[0, 0]
+    if grid.kind == "field":
+        envelope = fourier.analytic_signal(fourier.inverse(spectrum, kind="field"))
+    else:
+        envelope = fourier.inverse(spectrum, kind="envelope")
+    assert abs(grid.t[int(np.argmax(np.abs(envelope)))]) < 2 * grid.dt
+    with pytest.raises(TranslationError, match="delay and phases"):
+        _held(late, grid=grid)
+    # One of a sum's pulses is enough, and a measured pulse's phases count as well.
+    with pytest.raises(TranslationError, match="delay and phases"):
+        _held(PulseSum((_pulse(), late)), grid=grid)
+    omega = np.linspace(2.0e15, 2.7e15, 256)
+    measured = DataPulse.from_spectral_density(
+        omega,
+        np.exp(-(((omega - 2.35e15) / 1e14) ** 2)),
+        np.zeros_like(omega),
+        energy=1e-6,
+        phases=(0.0, window),
+    )
+    with pytest.raises(TranslationError, match="delay and phases"):
+        _held(measured, grid=grid)
+
+
+def test_the_arrival_of_a_plane_wave_is_held_to_the_window():
+    def held(delay):
+        member = CrystalLaunch.external(
+            _pulse(t0=delay), angle=(0.0, 0.0), polarisation="s"
+        ).members[0]
+        space, index = PlaneWaveGrid(), outside_index(AIR, ARRIVAL)
+        formed = outside_amplitudes(member, ARRIVAL, space, index)
+        refuse_wrap(member, formed, ARRIVAL, space, index)
+
+    held(300e-15)
+    # 62 fs of the pulse's own reach on 350 fs passes the 384 fs of the half window.
+    with pytest.raises(TranslationError, match="t0 nearer zero"):
+        held(350e-15)
+
+
+@pytest.mark.parametrize("propz", [20e-3, -20e-3])
+def test_dispersion_before_the_face_is_held_to_the_window(propz):
+    # Over 20 mm of silica 1300 nm arrives 367 fs from the 800 nm reference, and an 8 fs
+    # pulse at 800 nm is stretched to 105 fs, its spectrum's ends far later than that.
+    glass = SpatialMedium(material=SELLMEIER_SILICA)
+    grid = FieldGrid.from_limits(1e-3, 800e-9, (600e-9, 1.7e-6), 600e-15)
+    for pulse in (_pulse(wavelength=1300e-9), _pulse(8e-15)):
+        with pytest.raises(TranslationError, match=r"propz=.*a propz nearer zero"):
+            _held(pulse, outside=glass, grid=grid, waist=150e-6, propz=propz)
+    _held(_pulse(), outside=glass, grid=grid, waist=150e-6, propz=propz)
+
+
+def test_a_chirp_that_the_outside_medium_undoes_is_admitted():
+    # The two phases are added before their reach is read: a pulse stretched beyond the
+    # window's half on its way, and short again at the face, does not wrap there.
+    glass = SpatialMedium(material=SELLMEIER_SILICA)
+    beta_2 = 36.1e-27  # s^2/m, fused silica at 800 nm (Malitson's formula)
+    propz = 60e-3
+    reach = {"outside": glass, "waist": 150e-6, "propz": propz}
+    with pytest.raises(TranslationError, match="a propz nearer zero"):
+        _held(_pulse(15e-15), **reach)
+    _held(_pulse(15e-15, phases=(0.0, 0.0, -beta_2 * propz)), **reach)
+
+
+@pytest.mark.parametrize("propz", [50e-3, -50e-3])
+@pytest.mark.parametrize("material", ["Air", 1.0 + 0j])
+def test_an_ordinary_beam_from_air_or_vacuum_keeps_to_the_window(material, propz):
+    outside = SpatialMedium(material=material, pressure=1.0)
+    _held(_pulse(), 0.1, outside=outside, propz=propz, waist=100e-6)
 
 
 def test_a_beam_with_no_light_on_the_grid_does_not_wrap():

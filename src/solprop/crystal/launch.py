@@ -742,7 +742,10 @@ class CrystalLaunch(Displayed):
             A spatial beam with a one-component Jones vector and no tilt, or, on the
             plane wave, a temporal pulse. Its `displacement` (m) is where its axis
             crosses the face, and its waist lies `propz` metres before the face along
-            its axis.
+            its axis. Light at the grid's reference frequency crosses the face at the
+            pulse's `t0`; another colour arrives
+            ``propz (1 / v_g(carrier) - 1 / v_g(reference))`` away from it, in the
+            outside medium (17.8 fs for 515 nm against 800 nm over 0.5 m of air).
         angle : float or tuple of float
             The external direction in rad: two tilts ``(theta_x, theta_y)``, or one
             angle from ``z`` in ``[0, pi/2)`` with `azimuth`.
