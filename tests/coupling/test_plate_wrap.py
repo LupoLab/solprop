@@ -128,8 +128,8 @@ def test_two_colours_leave_by_their_own_delays():
 
 
 def test_light_that_fills_every_delay_takes_the_length_that_misplaces_least():
-    # A move that runs from -5 to 65 windows over the band: some light comes round to the
-    # start of a longer window of any length.
+    # A move that runs from -5 to 65 windows over the band: some light comes round to
+    # the start of a longer window of any length.
     window, n_bin = 500e-15, 121
     field = np.zeros((1, 2, n_bin), complex)
     field[0, 0] = pulse(window, 0.0)
