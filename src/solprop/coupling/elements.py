@@ -2486,8 +2486,9 @@ class FreeSpace:
     band_limit : float or None
         Largest retained propagation angle in rad, in (0, pi/2]; columns beyond it,
         and every nonpropagating column, are removed and reported. A column within
-        1e-6 of grazing in the cosine lies at pi/2, so any smaller limit removes it;
-        it carries no energy to report. None removes nothing.
+        1e-6 of grazing in the cosine lies at pi/2, so any limit smaller than pi/2 by
+        more than about 1e-6 rad removes it; it carries no energy to report. None
+        removes nothing.
     frame_delay : float or None
         Delay :math:`\tau_f` in s removed from the whole field; None removes the
         group delay of the medium at the grid's reference frequency,
