@@ -59,6 +59,7 @@ from solprop.coupling.flux import (
     transverse_squares,
 )
 from solprop.coupling.moves import share_outside_window
+from solprop.coupling.position import edge_nodes, translation_factor
 from solprop.exceptions import (
     CouplingError,
     OutputError,
@@ -686,23 +687,6 @@ def _reference_norm(
     return float(np.sum(space.spectral_weights[:, None] * (weights * index) * density))
 
 
-def _edge_nodes(space: RadialGrid | FreeGrid) -> Bool[np.ndarray, " n_nodes"]:
-    """Return the nodes of the window's outer band.
-
-    The room outside the requested size where the grid has some, otherwise the
-    outer tenth of each half-width.
-    """
-    if space.collar_fraction > 0:
-        return np.asarray(space.window < 1)
-    if isinstance(space, RadialGrid):
-        return np.asarray(space.r > 0.9 * space.outer_radius)
-    x, y = _nodes(space)
-    return np.asarray(
-        (np.abs(x) > 0.9 * np.max(np.abs(space.x)))
-        | (np.abs(y) > 0.9 * np.max(np.abs(space.y)))
-    )
-
-
 def _node_content(
     space: RadialGrid | FreeGrid,
     grid: TimeGrid,
@@ -733,7 +717,7 @@ def _edge_share(state: SpatialState) -> float:
     total = float(np.sum(content))
     if total == 0:
         return 0.0
-    return float(np.sum(content[_edge_nodes(state.space)])) / total
+    return float(np.sum(content[edge_nodes(state.space)])) / total
 
 
 def _round_trip_error(state: SpatialState) -> float:
@@ -1636,13 +1620,7 @@ class Alignment:
                 gradient=np.broadcast_to(slope * wavenumber, (x.size, wavenumber.size)),
             )
             current = result.state
-        shift = np.exp(
-            -1j
-            * (
-                np.tile(space.k_x, space.n_y) * self.displacement[0]
-                + np.repeat(space.k_y, space.n_x) * self.displacement[1]
-            )
-        )
+        shift = translation_factor(space, self.displacement)
         moved = current.with_spectrum(shift[:, None, None] * current.spectrum)
         flux = _flux(state)
         measured_in = _measure(state, flux)

@@ -11,15 +11,15 @@ import pytest
 
 from solprop import _process
 from solprop.constants import C
-from solprop.coupling.elements import _edge_nodes
 from solprop.coupling.position import (
     centroid,
     crossing_shares,
+    edge_nodes,
     flux_content,
     translation_factor,
 )
 from solprop.fourier import energy_weights
-from solprop.grid import EnvelopeGrid, FreeGrid, LineGrid
+from solprop.grid import EnvelopeGrid, FreeGrid, LineGrid, RadialGrid
 from solprop.spatial import SpatialFlux, SpatialMedium, spatial_energy
 
 LINE = LineGrid(10e-6, 48)
@@ -306,7 +306,7 @@ def test_the_inner_window_is_the_one_the_transport_keeps(space, collar):
         space = LineGrid(space.radius_x, space.n_x, collar)
     else:
         space = FreeGrid(space.radius_x, space.n_x, space.radius_y, space.n_y, collar)
-    edge = _edge_nodes(space)
+    edge = edge_nodes(space)
     assert 0 < np.sum(edge) < edge.size
     for node in range(space.n_columns):
         content = np.zeros((1, space.n_columns))
@@ -316,10 +316,48 @@ def test_the_inner_window_is_the_one_the_transport_keeps(space, collar):
         assert shares == (float(edge[node]), float(edge[node]), 0.0)
 
 
+@pytest.mark.parametrize("collar", [0.0, 0.25])
+def test_the_outer_band_is_the_collar_or_the_last_tenth(collar):
+    plane = FreeGrid(8e-6, 32, 6e-6, 20, collar)
+    disc = RadialGrid(8e-6, 32, collar)
+    x, y = nodes(plane)
+    if collar:
+        # Outside the requested half-widths, which the grids put inside their collars.
+        expected = (np.abs(x) > 8e-6) | (np.abs(y) > 6e-6)
+        ring = disc.r > 8e-6
+    else:
+        # The last nodes lie at -8 and -6 um.
+        expected = (np.abs(x) > 7.2e-6) | (np.abs(y) > 5.4e-6)
+        ring = disc.r > 7.2e-6
+    np.testing.assert_array_equal(edge_nodes(plane), expected)
+    np.testing.assert_array_equal(edge_nodes(disc), ring)
+
+
+@pytest.mark.parametrize("axis", [0, 1])
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_a_boundary_lies_half_a_cell_past_the_last_node(axis, sign):
+    # 0.4 of a cell leaves a node's centre inside the boundary and 0.6 puts it outside:
+    # the inner window's from its last node, the window's own from the end node.
+    space = FreeGrid(8e-6, 32, 6e-6, 20)
+    positions = (space.x, space.y)[axis]
+    step = float(positions[1] - positions[0])
+    inner = np.flatnonzero(np.abs(positions) <= 0.9 * np.max(np.abs(positions)))
+    end = -1 if sign > 0 else 0
+    for node, at in ((inner[end], 0), (np.arange(positions.size)[end], 2)):
+        place = [0.0, 0.0]
+        place[axis] = float(positions[node])
+        content = content_at(space, (place[0], place[1], 1.0))
+        for cells, share in ((0.4, 0.0), (0.6, 1.0)):
+            move = np.zeros((1, 2))
+            move[0, axis] = sign * cells * step
+            # One node of unit content: structural, out or not.
+            assert crossing_shares(content[None], space, move)[at] == share
+
+
 def test_a_move_by_whole_cells_to_the_last_inner_node_stays_inside():
     # Here most such moves round to just past the last inner node.
     space = LineGrid(1e-3, 96)
-    inner = np.flatnonzero(~_edge_nodes(space))
+    inner = np.flatnonzero(~edge_nodes(space))
     step = float(space.x[1] - space.x[0])
     for start in inner:
         content = np.zeros((1, space.n_x))
@@ -332,7 +370,7 @@ def test_a_move_by_whole_cells_to_the_last_inner_node_stays_inside():
 def test_a_window_that_is_all_collar_has_no_inside():
     # Three samples of a wide collar: every node lies outside the requested width.
     space = LineGrid(1e-6, 3, 5.0)
-    assert np.all(_edge_nodes(space))
+    assert np.all(edge_nodes(space))
     shares = crossing_shares(np.ones((1, 3)), space, np.zeros((1, 2)))
     assert shares == (1.0, 1.0, 0.0)
 

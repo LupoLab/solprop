@@ -9,10 +9,12 @@ energy (SEP 62 section 4.2), and :func:`centroid` the position it puts the beam 
 :func:`translation_factor` moves a stored spectrum. The grid is periodic, so light moved
 past an edge comes back in at the other side, where no test of the result can see it:
 :func:`crossing_shares` counts it from unwrapped positions (SEP 62 section 4.8).
+:func:`edge_nodes` gives the window's outer band.
 
-These are functions of arrays on a Cartesian or a line grid. Positions are in the
-grid's own window, in metres, with nodes and columns flattened x fastest. On a line
-grid, uniform in y, energies are per metre of y and only x counts.
+These are functions of arrays on a Cartesian or a line grid, and :func:`edge_nodes` on a
+radial one too. Positions are in the grid's own window, in metres, with nodes and
+columns flattened x fastest. On a line grid, uniform in y, energies are per metre of y
+and only x counts.
 """
 
 import math
@@ -22,9 +24,15 @@ from jaxtyping import Bool, Complex, Float
 
 from solprop._process import parallel_rows
 from solprop.constants import C
-from solprop.grid import FreeGrid
+from solprop.grid import FreeGrid, RadialGrid
 
-__all__ = ["centroid", "crossing_shares", "flux_content", "translation_factor"]
+__all__ = [
+    "centroid",
+    "crossing_shares",
+    "edge_nodes",
+    "flux_content",
+    "translation_factor",
+]
 
 
 def translation_factor(
@@ -201,8 +209,7 @@ def crossing_shares(
     """Return the shares of the energy that moves carry out of the window.
 
     Each part's nodes move by the part's own move, unwrapped, and each node with its
-    cell. The inner window is the window less its outer band: the room round the
-    requested size, or the outer tenth of each half-width on a grid without that room.
+    cell. The inner window is the window less its outer band (:func:`edge_nodes`).
     Light past two edges at once, in a corner, counts once.
 
     Compare the first share with the second, so that a beam that already reaches into
@@ -248,6 +255,37 @@ def crossing_shares(
         past += _outside(content, space, move, whole)
     before = _outside(np.sum(contents, axis=0), space, np.zeros(2), inner)
     return after / total, before / total, past / total
+
+
+def edge_nodes(space: RadialGrid | FreeGrid) -> Bool[np.ndarray, " n_nodes"]:
+    """Return the nodes of the window's outer band.
+
+    The room round the requested size, or on a grid without that room the outer tenth of
+    each half-width.
+
+    Parameters
+    ----------
+    space : solprop.grid.RadialGrid or solprop.grid.FreeGrid
+        The radial, Cartesian or line grid of the nodes.
+
+    Returns
+    -------
+    numpy.ndarray
+        True in the band, shape ``(n_nodes,)``, x fastest.
+
+    Examples
+    --------
+    >>> from solprop.coupling.position import edge_nodes
+    >>> from solprop.grid import LineGrid
+    >>> edge_nodes(LineGrid(4e-6, 8)).tolist()  # nodes from -4 to 3 um
+    [True, False, False, False, False, False, False, False]
+    """
+    if isinstance(space, RadialGrid):
+        if space.collar_fraction > 0:
+            return np.asarray(space.window < 1)
+        return np.asarray(space.r > 0.9 * space.outer_radius)
+    x, y = _inner_nodes(space)
+    return ~(y[:, None] & x[None, :]).ravel()
 
 
 def _inner_nodes(
