@@ -21,6 +21,7 @@ import numpy as np
 import pytest
 from scipy.special import j0, j1, jn_zeros
 
+from builders import axial_field_excess
 from solprop import fourier
 from solprop.constants import EPS0, C
 from solprop.coupling import (
@@ -672,10 +673,11 @@ def test_a_capillary_radius_change_by_direct_overlap_and_by_synthesis():
     direct = couple(plane, second, model=SCALAR)
     assert direct.report.launched_energy < direct.report.incident_energy
     radial = Outcouple(RadialGrid(500e-6, 512)).apply(plane)
-    # Matched exit: the field's flux in the core gas against the modal power differs
-    # by the profiles' obliquity, n_core cos(theta) against n_eff.
+    # Matched exit: the plane's exact flux against the modal power. What is left is the
+    # wall's shift of n_eff and the synthesis window.
+    excess = axial_field_excess(plane)
     np.testing.assert_allclose(
-        np.sum(radial.synthesised), np.sum(radial.modal), rtol=1e-6
+        np.sum(radial.synthesised), np.sum(radial.modal * (1 + excess)), rtol=1e-6
     )
     through = couple(radial.plane, second, model=SCALAR)
     scale = float(np.max(np.abs(direct.launch.samples)))
@@ -1117,10 +1119,12 @@ def test_from_analytic_records_and_refuses(port):
     measured = FieldPlane.from_pulse(
         beam, grid, PlaneGeometry(0.0), space=space, index=index
     )
-    # The incident measure M0 holds the request; the axial flux is below it by the
-    # beam's obliquity, a few parts in 1e5 for a 30 um beam at 800 nm.
-    assert measured.energy() == pytest.approx(1e-6, rel=1e-4)
-    assert measured.energy() < 1e-6
+    # The incident measure M0 holds the request, and the samples are scaled so that the
+    # plane's energy is it, to the closed-form area against the grid's sum; the
+    # reading without E_z is below it by a few parts in 1e5 for a 30 um beam at 800 nm.
+    assert measured.energy() == pytest.approx(1e-6, rel=1e-12)
+    assert measured.component_energy() == pytest.approx(1e-6, rel=1e-4)
+    assert measured.component_energy() < measured.energy()
 
 
 def test_outcouple_refuses_what_it_does_not_model(port):

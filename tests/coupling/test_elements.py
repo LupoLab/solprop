@@ -26,7 +26,13 @@ from solprop.coupling.elements import (
     TransmissionMask,
 )
 from solprop.exceptions import CouplingError
-from solprop.grid import EnvelopeGrid, FreeGrid, LineGrid, RadialGrid
+from solprop.grid import (
+    EnvelopeGrid,
+    FreeGrid,
+    LineGrid,
+    PlaneWaveGrid,
+    RadialGrid,
+)
 from solprop.optics import (
     Chain,
     ChirpedMirror,
@@ -442,8 +448,12 @@ def test_cartesian_masks_and_alignment_refusals(beam: BeamFactory):
 def test_state_validation(grid: EnvelopeGrid, air: SpatialMedium, beam: BeamFactory):
     space = RadialGrid(1e-3, 16)
     zero = np.zeros((16, 1, grid.n_omega), complex)
-    with pytest.raises(CouplingError, match="line grid"):
-        SpatialState(grid, LineGrid(1e-3, 16), zero, air)
+    line = LineGrid(1e-3, 16)
+    accepted = SpatialState(grid, line, zero, air)
+    assert accepted.space is line
+    object.__setattr__(accepted, "space", PlaneWaveGrid())
+    with pytest.raises(CouplingError, match="radial, Cartesian or line field plane"):
+        accepted.__post_init__()
     with pytest.raises(CouplingError, match="shape"):
         SpatialState(grid, space, np.zeros((15, 1, grid.n_omega), complex), air)
     outside = zero.copy()

@@ -22,11 +22,19 @@
   it): :func:`solprop.coupling.transport` carries a spatial plane through an
   ordered sequence of linear elements, with its
   :class:`~solprop.coupling.transport.TransportReport`.
+- :mod:`~solprop.coupling.moves`: the share of a plane's energy that an element's delays
+  move out of the time window.
+- :mod:`~solprop.coupling.position`: where a beam sits on its transverse grid by its
+  energy flux, and the share of it that a move carries past the window's edge (SEP 62).
+- :mod:`~solprop.coupling.plate_wrap`: the shares that a birefringent plate moves out of
+  the window in time and in space (SEP 62).
 
 A physics-layer package: it imports no translation, driver or backend module. A
-spatial plane's power metric is a :class:`solprop.spatial.SpatialFlux` (SEP 34), whose
-resolution and admittance call translation code through lazy imports in
-:mod:`solprop.spatial`, so a coupling that measures a plane runs it at runtime.
+spatial plane's power metric is its exact axial Poynting flux
+(:mod:`solprop.coupling.flux`), with the admittance of a
+:class:`solprop.spatial.SpatialFlux` (SEP 34). Its resolution and admittance call
+translation code through lazy imports in :mod:`solprop.spatial`, so a coupling that
+measures a plane runs it at runtime.
 Extraction from a saved run is :func:`solprop.processing.planes.field_plane`;
 installing a launch is :meth:`solprop.driver.simulation.Simulation.with_input`. The
 manual page is ``docs/guide/workflows/coupling.md``.
@@ -41,6 +49,7 @@ from solprop.coupling.coupler import (
 from solprop.coupling.elements import (
     Alignment,
     Aperture,
+    Attenuator,
     FreeSpace,
     Mirror,
     PlanarInterface,
@@ -106,6 +115,7 @@ __all__ = [
     "Alignment",
     "AnalyticRecord",
     "Aperture",
+    "Attenuator",
     "BasisChange",
     "Calibration",
     "CouplingLaunch",

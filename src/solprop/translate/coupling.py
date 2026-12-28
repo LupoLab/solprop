@@ -37,7 +37,7 @@ from solprop.coupling import (
     reference_at,
 )
 from solprop.exceptions import CouplingError, TranslationError
-from solprop.grid import TimeGrid
+from solprop.grid import FreeGrid, RadialGrid, TimeGrid
 from solprop.modes.graded_index import RadialPermittivity, radial_profile
 from solprop.modes.guide import ModalGuide
 from solprop.modes.protocol import Mode
@@ -113,7 +113,12 @@ def _antiderivative(values: PiecewiseChebyshev) -> dict[str, object]:
     }
 
 
-def port_metric(problem: PropagationProblem, grid: TimeGrid, z: float) -> PlaneMetric:
+def port_metric(
+    problem: PropagationProblem,
+    grid: TimeGrid,
+    z: float,
+    space: RadialGrid | FreeGrid | None = None,
+) -> PlaneMetric:
     """Return the native metric of a translated problem's state at a plane.
 
     Parameters
@@ -124,6 +129,9 @@ def port_metric(problem: PropagationProblem, grid: TimeGrid, z: float) -> PlaneM
         Its temporal grid.
     z : float
         The plane's position, m.
+    space : solprop.grid.RadialGrid, solprop.grid.FreeGrid or None, optional
+        The transverse grid of a radial or Cartesian problem, which its metric needs;
+        None for a modal one.
 
     Returns
     -------
@@ -143,7 +151,8 @@ def port_metric(problem: PropagationProblem, grid: TimeGrid, z: float) -> PlaneM
             "admittance",
             admittance=admittance,
             weights=geometry.spectral_weights,
-            scale=1.0 if geometry.kind == "slab" else 0.5 * EPS0 * C,
+            scale=0.5 * EPS0 * C,
+            space=space,
         )
     matrix = metric_at(problem.linear.modal_metric, z)
     if matrix is None:
@@ -256,7 +265,7 @@ def input_port(
         shape,
         PlaneGeometry(z, side),
         entrance,
-        port_metric(problem, grid, z),
+        port_metric(problem, grid, z, basis.space),
         index,
         reference,
         models,
