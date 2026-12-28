@@ -765,8 +765,11 @@ The result is the same, to the last bit, as from the plane that was not saved.
 A crystal's grid is narrow, and a tilted beam soon walks off it. The tilted run above leaves at
 0.1 rad on a line 0.4 mm wide, and a gap of 1 mm on that line is refused. The Fresnel output, on
 a screen that reaches the beam, is refused at any distance: the line's 1.48 µm spacing is too
-coarse for it. The crystal need not be run again: a gap of zero length puts the plane on another
-line, wider or finer, and adds nothing to the field.
+coarse for it. The crystal need not be run again: a gap of zero length puts the plane on a wider
+line at the same spacing, or on a finer one, and changes nothing in the field. The new line's
+spacing must stay below $\lambda/(2\sin\theta)$ for the shortest colour present: 2 µm for the
+harmonic here, and 1.8 µm with the beam's own spread of angles. On a coarser line the light would
+be read at another angle, and an {py:class}`~solprop.exceptions.OutputSpacingWarning` says so.
 
 ```python
 from solprop.constants import C
@@ -790,7 +793,11 @@ print(f"phase bound {ledger.elements[1].diagnostics['fresnel_phase_bound']:.0f} 
 ```
 
 Without the `frame_delay`, light at 0.1 rad would come 0.33 ps late and leave the time window
-([what the warning means](../workflows/coupling.md#transporting-a-plane-between-planes)).
+([what the warning means](../workflows/coupling.md#transporting-a-plane-between-planes)). One
+delay moves the whole beam, though, and the beam's spread of angles also spreads its arrival. At
+100 mm, 6 % of the energy leaves the 0.40 ps window even with the right `frame_delay`. A window of
+1.6 ps, given to the plane by `regrid` before the gap (`1200e-15` in `FieldGrid.from_limits`),
+holds it all to $10^{-8}$.
 
 **Which to take.** The wider line, as long as the grid stays affordable: it keeps the
 crystal's spacing, and its half-width must leave the beam, at $L\tan\theta$, clear of the
@@ -800,9 +807,10 @@ resolve the phase of the field and of the kernel together, which needs
 $$\Delta x<\frac{\lambda_{\min}}{2\,[\sin\theta+(X+r)/L]},$$
 
 with $X$ the half-width of the screen, $r$ the radius out to which the source plane holds light,
-$\theta$ the steepest angle in the beam and $\lambda_{\min}$ the shortest wavelength that the
-time grid keeps, in the medium. Here $\lambda_{\min}$ is 319 nm, a little below the 350 nm
-asked for, and the rule gives 0.7 µm.
+$\theta$ the steepest angle in the beam and $\lambda_{\min}$ the shortest wavelength of the time
+grid's active band, in the medium:
+`2 * math.pi * C / grid.omega[grid.active_mask].max()`, with `grid = exit_plane.grid`, over the
+index there. Here that is 319 nm, a little below the 350 nm asked for, and the rule gives 0.7 µm.
 
 **What the phase bound means.** `fresnel_phase_bound` is the largest phase error of the paraxial
 kernel anywhere: for the shortest wavelength, from one edge of the source to the far edge of the

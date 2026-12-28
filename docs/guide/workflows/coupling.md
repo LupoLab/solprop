@@ -664,7 +664,9 @@ between them automatically:
 
 - `output_method="angular"` sums the propagated spectrum at the output nodes. It is
   exact and nonparaxial but lives inside the source window: a field that reaches the
-  source window's edge is refused, and the refusal suggests the Fresnel route.
+  source window's edge is refused, and the refusal suggests the Fresnel route. The output's
+  spacing must hold the light's angles, $\Delta x<\lambda/(2\sin\theta)$. Above $10^{-4}$
+  of the energy in steeper waves it warns.
 - `output_method="fresnel"` evaluates the paraxial Fresnel integral of the source
   samples at the output nodes. It reaches any observation window, including the far
   field; it reports its paraxial phase bound $k(\rho_{\max}+r_{\rm occ})^4/8L^3$ and
@@ -695,9 +697,10 @@ wrapped before the gap, which is taken where the window shows it, nor the ringin
 an angular band that `band_limit` or `beyond_window="remove"` cuts, and other elements, a
 `SpectralTransfer` among them, are not checked.
 
-A `frame_delay=` far from the pulse's own delay moves the whole pulse out and warns too. So
-does `transport(..., frame=...)` with the frame of another wavelength or another medium: every
-gap then removes that frame's delay, not its own medium's. The spectrum stays exact, bin by bin. Where only the phase $kL$ is wanted, leave `frame_delay`
+A `frame_delay=` far from the pulse's own delay moves the whole pulse out and warns too. So does
+`transport(..., frame=...)` with a `Frame` whose `beta1` is fixed at another value. A frame for
+another wavelength takes the gap medium's group delay there, which matters over long or
+dispersive gaps. The spectrum stays exact, bin by bin. Where only the phase $kL$ is wanted, leave `frame_delay`
 out, so that the arrival delay is removed, and read `plane.absolute()`, which restores it.
 
 **The thin-screen certificate.** A lens, an aperture, a mask and a tilt are local
@@ -937,6 +940,7 @@ for:
 |---|---|---|
 | {py:class}`~solprop.exceptions.ObliqueInterfaceWarning` | An interface with the default model has met light too steep for the coefficient of normal incidence: its error is estimated above 1 % of the energy. The angles and arrival times are right; the energies and the shares of s and p are not. | Use `model="fresnel"`, or `"reflectionless"` for a coated surface. A radial plane takes neither: build the beam on a line or a Cartesian grid. If the message names evanescent light, remove that light first, as it says. |
 | {py:class}`~solprop.exceptions.WindowDelayWarning` | A gap has delayed more than $10^{-6}$ of the energy past the end of the time window, and that light now appears at a wrong time. Energies, spectra and fluences are still right. Pulse shapes, durations and arrival times are not, nor is any later nonlinear run. | Use a longer time window: put the plane on one with `regrid` before the gap, as below, without repeating the run. If all the light is late together, a `frame_delay` at its arrival also does it. If you gave a `frame_delay` or a `frame=`, check that its delay is the light's. |
+| {py:class}`~solprop.exceptions.OutputSpacingWarning` | An angular `output=` grid is too coarse for the angle of more than $10^{-4}$ of the light, the `output_folded_share`. The field at its nodes is right, but it is read at another angle there and by every later element. A Fresnel output reports the share and does not warn, since a coarse, distant screen is ordinary use: read its profile, and don't carry the field on from it. | Use an output at least as fine as the spacing in the message. |
 | {py:class}`~solprop.exceptions.SlitWidthWarning` | A hard slit keeps whole grid points, and the width it keeps is more than 5 % off the width asked for. The energy it passes is that of the `realised_width` in its report. | Use a finer grid, a width of a whole number of spacings, or a soft edge at least one spacing wide. |
 
 A beam at 0.05 rad over 0.1 m, with each remedy:
