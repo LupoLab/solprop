@@ -101,7 +101,8 @@ class Face:
     Raises
     ------
     CrystalError
-        If `model` is neither.
+        If `outside` is not a :class:`~solprop.spatial.SpatialMedium`, or `model` is
+        neither.
 
     Examples
     --------
@@ -115,7 +116,13 @@ class Face:
     model: FaceModel
 
     def __post_init__(self) -> None:
-        """Refuse a model that is not one."""
+        """Refuse a medium or a model that is not one."""
+        if not isinstance(self.outside, SpatialMedium):
+            msg = (
+                "outside must be a SpatialMedium, got "
+                f"{self.outside!r}: SpatialMedium('Air', pressure=1.0) is air at 1 bar"
+            )
+            raise CrystalError(msg)
         if self.model not in _MODELS:
             msg = f"model must be one of {_MODELS!r}, got {self.model!r}"
             raise CrystalError(msg)
