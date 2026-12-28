@@ -1445,7 +1445,7 @@ def test_an_external_member_the_grid_cannot_carry_is_refused(beam, angle, space,
 BAND_END = "beyond the grid's transverse band"
 """The refusal of light that no column of the grid stands for."""
 
-GRAZING_COLUMN = r"falls on grazing.*Change the window or the sampling"
+GRAZING_COLUMN = r"falls on grazing.*Change the window by a fraction of a wavelength"
 """The refusal of a grid whose columns misread a steep beam."""
 
 
@@ -1788,11 +1788,20 @@ def test_two_steep_colours_keep_their_energies():
     assert np.sum(per_bin[~blue]) == pytest.approx(1e-6, rel=5e-4)
 
 
+def test_a_grazing_column_along_y_names_that_window():
+    member = _steep(STEEP_PULSE, 1.5e-6, (0.0, 1.0))
+    space = FreeGrid(8e-6, 48, 12e-6, 140)
+    match = r"Change the window along y by a fraction of a wavelength"
+    with pytest.raises(TranslationError, match=match) as refused:
+        _launch_steep(member, space, grid=STEEP_SQUARE_GRID)
+    assert "sampling" not in str(refused.value)
+
+
 def test_a_column_on_grazing_is_refused_on_cartesian_axes():
     # 24 um is 30 wavelengths; 24.2 um is not a whole number.
     member = _steep(STEEP_PULSE, 1.5e-6, (1.0, 0.0))
     hit, missed = (FreeGrid(r, 140, 8e-6, 48) for r in (12e-6, 12.1e-6))
-    with pytest.raises(TranslationError, match=GRAZING_COLUMN):
+    with pytest.raises(TranslationError, match=r"Change the window along x by"):
         _launch_steep(member, hit, grid=STEEP_SQUARE_GRID)
     realised = _launch_steep(member, missed, grid=STEEP_SQUARE_GRID)
     launched, own = _launched_and_own(realised, member, missed, STEEP_SQUARE_GRID)
@@ -2072,6 +2081,21 @@ def test_the_loss_is_averaged_over_every_beam_from_outside():
     _realise(launch(1e-3 * ENERGY), outside=outside)
     with pytest.raises(TranslationError, match=r"most of it.* at 1[34]\d\d nm"):
         _realise(launch(1e-1 * ENERGY), outside=outside)
+
+
+def test_a_tight_focus_that_the_mask_cuts_is_refused_with_what_helps():
+    # The cone of a 1.5 um waist passes the cutoff fraction's by more than the smallest
+    # budget. There is no tilt to reduce: a wider waist, a lower fraction or a budget.
+    launch = _external(1.5e-6, (0.0, 0.0))
+    space = LineGrid(30e-6, 512)
+    with pytest.raises(TranslationError, match="the mask removes") as refused:
+        _realise(launch, space)
+    message = str(refused.value)
+    assert "one sample mask serves both branches" in message
+    assert "reduce the angle, widen the waist" in message
+    assert "or state a larger launch_budget" in message
+    assert "tilt" not in message
+    _realise(launch, space, launch_budget=0.5)
 
 
 def test_an_external_launch_on_a_twin_envelope_grid_has_the_mapped_state():

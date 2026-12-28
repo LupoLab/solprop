@@ -424,7 +424,8 @@ def crystal_launch_state(
         (:func:`~solprop.translate.crystal_face.complex_outside_index`) or absorbs where
         the light is (:func:`~solprop.translate.crystal_face.refuse_absorption`), or the
         beam does not suit the grid, has light on a column at grazing, or would wrap
-        round its windows (:func:`~solprop.translate.crystal_external.outside_amplitudes`,
+        round its windows
+        (:func:`~solprop.translate.crystal_external.outside_amplitudes`,
         :func:`~solprop.translate.crystal_external.refuse_wrap`); if a sampled field
         does not have the shape ``(n_modes, 2, n_omega)`` of the run's grid, is stated
         in a gauge other than :data:`~solprop.crystal.gauge.GAUGE_RULE`, or has an
@@ -793,7 +794,7 @@ def _from_outside(
     refuse_wrap(member, formed, grid, space, index)
     # After the window, whose images also change the columns' sums.
     if energy is not None:
-        _refuse_grazing_column(energy, formed, run)
+        _refuse_grazing_column(energy, formed, member, run)
     keep = run.kept()
     share = _judged(formed, keep, member, run, unreached=lost.band + lost.grazing)
     formed = np.where(keep[:, None, :], formed, 0.0)
@@ -840,7 +841,10 @@ def _refuse_unreached(lost: UnreachedShare, run: _Run) -> None:
 
 
 def _refuse_grazing_column(
-    energy: BeamEnergy, formed: Complex[np.ndarray, "n_modes 2 n_omega"], run: _Run
+    energy: BeamEnergy,
+    formed: Complex[np.ndarray, "n_modes 2 n_omega"],
+    member: LaunchMember,
+    run: _Run,
 ) -> None:
     """Refuse a steep beam whose energy per bin the columns misread.
 
@@ -850,12 +854,17 @@ def _refuse_grazing_column(
     allowed = max(run.budget, _COLUMN_ERROR)
     if error <= allowed:
         return
+    window = "window"
+    if not isinstance(run.space, LineGrid):
+        tilts = cast("ExternalBeam", member.external).angle
+        window += " along y" if abs(tilts[1]) > abs(tilts[0]) else " along x"
     msg = (
         "a column of the grid falls on grazing, k_z = 0 in the outside medium, or next "
         "to it, where the launch member from outside still has light: the columns' "
         f"energy per frequency is off by {error:.3e} of the beam's, above "
-        f"{allowed:.3e}. Change the window or the sampling slightly, by a fraction of "
-        "a wavelength in the window, or use a smaller angle or a wider waist"
+        f"{allowed:.3e}. Change the {window} by a fraction of a wavelength (more "
+        "points in the same window leave its columns where they are), or use a smaller "
+        "angle or a wider waist"
     )
     raise TranslationError(msg)
 
@@ -1358,24 +1367,26 @@ def _refuse_share(
     mask's, whose samples inside the box the cutoff fraction or the separation
     margin remove.
     """
+    lean = "tilt" if member.external is None else "angle"
+    article = "a" if member.external is None else "an"
     if 2.0 * outside >= share:
         remedy = (
             f"{outside:.3e} of it lies outside the product box: sample each "
             "transverse axis more finely, widen the waist against the spacing, "
             "or raise product_margin (a Gaussian of waist w puts about "
             "erfc(product_margin pi w / (sqrt(2) dx)) beyond the box per axis); "
-            "a tilt moves the beam's spectrum towards the box's edge, so reduce "
-            "it; or state a larger launch_budget"
+            f"{article} {lean} moves the beam's spectrum towards the box's edge, so "
+            "reduce it; or state a larger launch_budget"
         )
     else:
         remedy = (
             f"{outside:.3e} of it lies outside the product box and the rest on "
-            "samples inside it that the mask removes: a branch is cut off "
-            "there (the cutoff fraction, or a crowded or evanescent sample), "
-            "which a tilt beyond the branch's reach under the mask also meets; "
-            "lower cutoff_fraction (the construction report gives each "
-            "branch's reach) or reduce the tilt, as finer sampling does not "
-            "help"
+            "samples inside it that the mask removes: a branch is cut off there (the "
+            "cutoff fraction, or a crowded or evanescent sample), and one sample mask "
+            "serves both branches, so the other is cut with it. Lower cutoff_fraction "
+            "(the construction report gives each branch's reach), reduce the "
+            f"{lean}, widen the waist, or state a larger launch_budget: finer "
+            "sampling does not help"
         )
     msg = (
         f"the launch member {_name(member)} puts {share:.3e} of its field norm in "
