@@ -468,9 +468,11 @@ def test_a_collar_made_for_another_launch_is_in_the_key(tmp_path):
         derived.run(path, progress=Interrupt(2))
     with pytest.raises(OutputError, match="configuration"):
         fresh.run(path, resume=True, progress="none")
-    # Without a collar the operator is no launch's, and nothing is recorded.
+    # The ramp alone is no launch's, and its run records nothing.
     assert "collar_band" in fresh.metadata().configuration
-    assert "collar_band" not in _parent().metadata().configuration
+    ramped = _parent(spatial_absorber=None)
+    assert _transverse(ramped) is not None
+    assert "collar_band" not in ramped.metadata().configuration
 
 
 def test_a_chain_of_launches_is_held_to_the_collar_s_own_band():
