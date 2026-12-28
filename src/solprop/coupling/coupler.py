@@ -23,9 +23,11 @@ admission item and the recorded envelopes are in ``docs/guide/workflows/coupling
 section "Coupling between different representations".
 """
 
+import contextlib
 import math
+import warnings
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Literal, cast
 
@@ -36,9 +38,11 @@ from scipy.special import factorial, j0, j1
 from solprop import fourier
 from solprop._display import Displayed, engineering, line
 from solprop._process import host_blas
+from solprop._validation import PACKAGE_FILES
 from solprop.adiabatic import AdiabaticAdmission
 from solprop.constants import EPS0, C
 from solprop.coupling import _leaky
+from solprop.coupling.elements import _WRAPPED
 from solprop.coupling.envelopes import (
     CAPILLARY_ENVELOPE,
     STEP_INDEX_BEAM_ENVELOPE,
@@ -52,6 +56,13 @@ from solprop.coupling.models import (
     ScalarModeBasis,
     radial_rule,
 )
+from solprop.coupling.off_axis import (
+    _Beam,
+    _in_microns,
+    _in_radii,
+    _locate_plane,
+    _plane_content,
+)
 from solprop.coupling.plane import FieldPlane, PlaneMetric, lattice_identity
 from solprop.coupling.port import (
     METRIC_TOLERANCE,
@@ -60,7 +71,8 @@ from solprop.coupling.port import (
     check_same_medium,
     occupied_outside,
 )
-from solprop.exceptions import CouplingError
+from solprop.coupling.position import crossing_shares, translation_factor
+from solprop.exceptions import CouplingError, OffAxisWarning
 from solprop.grid import FreeGrid, LineGrid, RadialGrid
 
 __all__ = [
@@ -196,6 +208,14 @@ class CouplingReport(Displayed):
     energy_unit : {'J', 'J/m'}
         The unit of every energy here: J/m for a plane on a
         :class:`solprop.grid.LineGrid`, and J, the default, otherwise.
+    offset : tuple of float or None, optional
+        ``(x, y)`` from the port's axis to the beam, the centroid of its energy flux, m
+        along the plane's axes: the shift the plane held and the place in its window
+        together. None for a modal or radial plane, whose field is on its axis, and for
+        one without energy.
+    radius : float or None, optional
+        The beam's rms radius about that centroid, m, to set the offset against (along
+        x alone on a line). None where `offset` is.
     """
 
     model: str
@@ -211,6 +231,8 @@ class CouplingReport(Displayed):
     source: Mapping[str, object]
     port: str
     energy_unit: Literal["J", "J/m"] = "J"
+    offset: tuple[float, float] | None = None
+    radius: float | None = None
 
     def __post_init__(self) -> None:
         """Own read-only arrays and mappings, checked against one another."""
@@ -309,6 +331,8 @@ class CouplingReport(Displayed):
         """
         efficiency = self.efficiency
         unit = self.energy_unit
+        # A tilted beam can pass the budget and couple next to nothing: say how little.
+        digits = ".3e" if efficiency and efficiency < 1e-3 else ".4f"
         rows: list[tuple[str, object]] = [
             ("model", self.model),
             ("incident", engineering(self.incident_energy, unit)),
@@ -317,7 +341,7 @@ class CouplingReport(Displayed):
                 "launched share",
                 "undefined (nothing incident)"
                 if efficiency is None
-                else f"{efficiency:.4f} of the incident energy",
+                else f"{efficiency:{digits}} of the incident energy",
             ),
         ]
         uncaptured = self.uncaptured_energy
@@ -329,6 +353,17 @@ class CouplingReport(Displayed):
                 else "not defined",
             )
         )
+        if self.offset is not None and self.radius is not None:
+            # Below a ten-thousandth of the beam it is the rounding of a centroid.
+            floor = 1e-4 * self.radius
+            x, y = (one if abs(one) > floor else 0.0 for one in self.offset)
+            rows.append(
+                (
+                    "beam offset",
+                    f"({1e6 * x:+.4g}, {1e6 * y:+.4g}) µm from the port's axis; "
+                    f"rms radius {1e6 * self.radius:.4g} µm",
+                )
+            )
         if self.model_error is not None:
             rows.append(
                 ("budget", f"{self.budget:.3e} of model_error {self.model_error:g}")
@@ -377,6 +412,12 @@ def couple(
     qualified for is refused by name; nothing restores energy the target does not
     take, and nothing is rescaled.
 
+    The port acts about the plane's path axis (SEP 62 section 4.8). A Cartesian or line
+    plane that holds a shift (:attr:`~solprop.coupling.plane.PlaneGeometry.held`) is
+    first moved by it into the port's window, so a displaced beam couples alike whether
+    the plane holds its displacement or shows it. The report gives the beam's offset
+    from the axis.
+
     ``same_basis``
         Exact recovery: a copy for an identical basis; a declared
         :class:`~solprop.coupling.models.BasisChange`; or, for a general modal
@@ -409,24 +450,39 @@ def couple(
     ------
     CouplingError
         If a line plane is coupled into anything but a line run of its own basis,
-        the port does not admit the model, the plane holds a shift
-        (:attr:`~solprop.coupling.plane.PlaneGeometry.held`), the lattice,
-        orientation or band differ, the pair is not one the model is qualified for,
-        or an admission item or the total budget is exceeded.
+        the port does not admit the model, the lattice, path or band differ, a held
+        shift would carry light past the edge of the window or into its outer band, or
+        is held by a radial or modal plane, the pair is not one the model is qualified
+        for, or an admission item or the total budget is exceeded.
+
+    Warns
+    -----
+    OffAxisWarning
+        If a held shift puts the beam more than a tenth of its rms radius off the axis
+        of a guide's port. ``same_basis`` launches the beam where it is, and a shift in
+        the window may be meant: neither warns.
     """
     _refuse_line(plane, port)
     if model.kind not in port.models:
         msg = f"this port admits {port.models}, not {model.kind}"
         raise CouplingError(msg)
     _check_common(plane, port)
+    placed = _on_port_axis(plane)
     if model.kind == "same_basis":
-        samples, report = _same_basis(plane, port, model)
+        samples, report = _same_basis(placed, port, model)
     elif model.kind == "scalar_paraxial":
-        samples, report = _scalar_paraxial(plane, port, model)
+        samples, report = _scalar_paraxial(placed, port, model)
     else:
-        samples, report = _vector_paraxial(plane, port, model)
+        samples, report = _vector_paraxial(placed, port, model)
+    beam = _locate_plane(plane)
+    if beam is not None:
+        x, y = beam.offset
+        radius = math.hypot(*beam.widths)
+        report = replace(report, offset=(float(x), float(y)), radius=radius)
+        if model.kind != "same_basis":
+            _warn_off_axis(plane, beam)
     provenance = {
-        "plane": plane.provenance.record(),
+        "plane": placed.provenance.record(),
         "reference": plane.reference.record(),
     }
     launch = CouplingLaunch(
@@ -457,39 +513,103 @@ def _refuse_line(plane: FieldPlane, port: InputPort) -> None:
 
 
 def _refuse_held(plane: FieldPlane) -> None:
-    """Refuse a plane that holds a shift: its samples alone would put it on the axis."""
+    """Refuse a shift held by a plane whose field cannot be moved across the axis."""
     x, y = plane.geometry.held
-    if max(abs(x), abs(y)) <= 1e-12:  # m, as for a plane's origin and axes
+    # The tolerance, in m, is that of a plane's origin and axes.
+    if plane.kind == "cartesian" or max(abs(x), abs(y)) <= 1e-12:
         return
-    if plane.kind == "cartesian":
-        remedy = (
-            "put it on the axis with Recentre() before the coupling, or with "
-            'displacement="recentre" in the plate that moved it; displacement="window" '
-            "keeps the beam off the axis, in a window wide enough for the shift"
-        )
-    else:
-        remedy = (
-            f"a {plane.kind} plane cannot be moved across it. If the beam is really on "
-            "the axis, declare the plane with held=(0.0, 0.0) in its geometry; if not, "
-            "use a Cartesian plane"
-        )
     msg = (
         f"the plane's beam is held ({1e6 * x:+.4g}, {1e6 * y:+.4g}) µm off the "
-        f"entrance's axis: {remedy}"
+        f"entrance's axis: a {plane.kind} plane cannot be moved across it. If the beam "
+        "is really on the axis, declare the plane with held=(0.0, 0.0) in its "
+        "geometry; if not, use a Cartesian plane"
     )
     raise CouplingError(msg)
 
 
+def _on_port_axis(plane: FieldPlane) -> FieldPlane:
+    """Return a plane whose window is centred on its path axis, as a port's is.
+
+    A held shift is moved into the samples (SEP 62 section 4.8). The translation is
+    exact and periodic, so light carried past the window's edge would come back in at
+    the other side; both limits count it by its unwrapped position. No third test of
+    the outer band after the move is needed: what lies there was beyond the inner
+    window unwrapped, and is counted.
+    """
+    space, held = plane.basis.space, plane.geometry.held
+    shift = held[0], 0.0 if isinstance(space, LineGrid) else held[1]
+    if plane.kind != "cartesian" or not any(shift):
+        return plane
+    admittance = plane.metric.admittance
+    label = f"the held shift ({1e6 * shift[0]:+.4g}, {1e6 * shift[1]:+.4g}) µm"
+    if not isinstance(space, FreeGrid) or admittance is None:
+        msg = (
+            f"{label} is moved into the plane's window before the port, by a metric "
+            "that weighs its light; read the plane with source=, or build it with its "
+            f"medium: its metric is {plane.metric.kind}"
+        )
+        raise CouplingError(msg)
+    content = _plane_content(plane, space, admittance)
+    beyond, before, past = crossing_shares(content[None], space, np.array([shift]))
+    allowed = max(_WRAPPED, before)
+    if not (beyond <= allowed and past <= _WRAPPED):
+        msg = (
+            f"{label}, moved into the plane's window to centre it on the port's axis, "
+            f"carries {beyond:.3e} of the field into the window's outer band or beyond "
+            f"(at most {allowed:.3g}) and {past:.3e} past its edge (at most "
+            f"{_WRAPPED:g}), where it would come back in at the other side. Widen the "
+            "window, or put the beam on the axis with Recentre() before the port"
+        )
+        raise CouplingError(msg)
+    internal = fourier.spectrum_to_internal(plane.samples, kind=plane.grid.kind)
+    moved = translation_factor(space, shift)[:, None, None] * internal
+    return replace(
+        plane,
+        samples=fourier.spectrum_to_optics(moved, kind=plane.grid.kind),
+        geometry=replace(plane.geometry, held=(0.0, 0.0)),
+        provenance=plane.provenance.then(f"couple: moved by {label}"),
+    )
+
+
+def _warn_off_axis(plane: FieldPlane, beam: _Beam) -> None:
+    """Warn of a guide that meets a beam which a held shift puts off its axis.
+
+    A plane holds a shift only as an element's side effect. One in the window cannot be
+    told from a deliberate one, so nothing is said where it alone moves the beam.
+    """
+    axes = np.ones(2)
+    if not beam.off(axes) or math.hypot(*plane.geometry.held) <= beam.limit(axes):
+        return
+    msg = (
+        "the port is centred on the plane's path axis, but the plane holds a shift "
+        f"that puts the beam's centroid off it by {_in_microns(beam.offset)} "
+        f"{_in_radii(beam.offset, beam, axes)}: it couples as a displaced beam. To "
+        "centre it, add Recentre() to the transport before the port, or use "
+        'LinearPlate(..., displacement="recentre") for the plate that displaced it'
+    )
+    # host_blas decorates couple through contextlib, whose frame lies in between.
+    skipped = (*PACKAGE_FILES, contextlib.__file__)
+    warnings.warn(OffAxisWarning(msg), skip_file_prefixes=skipped)
+
+
 def _check_common(plane: FieldPlane, port: InputPort) -> None:
-    """Refuse a plane on another lattice, position or outside the port's band."""
+    """Refuse a plane on another lattice or path, or outside the port's band."""
     _refuse_held(plane)
     if lattice_identity(plane.grid) != port.lattice or not np.array_equal(
         plane.grid.omega, port.grid.omega
     ):
         msg = "the plane's temporal lattice is not the port's: regrid it first"
         raise CouplingError(msg)
-    if not plane.geometry.oriented_as(port.geometry):
-        msg = "the plane and the entrance are oriented differently"
+    here, there = plane.geometry, port.geometry
+    # The path alone: a held shift is the beam's place beside it.
+    if not replace(here, held=there.held).oriented_as(there):
+        msg = (
+            "the plane and the entrance are placed or oriented differently: origins "
+            f"{here.origin} and {there.origin} m, normals {here.normal} and "
+            f"{there.normal}, x axes {here.x_axis} and {there.x_axis}. Where only the "
+            "origins differ, declare the plane in the port's coordinates with "
+            "transport(..., geometry=port.geometry)"
+        )
         raise CouplingError(msg)
     outside = occupied_outside(plane.samples, port.grid)
     floor = (plane.grid.n_omega * float(np.finfo(float).eps)) ** 2

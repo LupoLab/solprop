@@ -52,9 +52,9 @@ print(PlaneGeometry(0.0).held, PlaneGeometry(0.0, held=(1.858e-4, 0.0)).held)
 
 A free-space gap keeps the shift and a mirror images it with the pattern. A lens or an
 aperture [acts about the path axis](#elements-act-about-the-path-axis), so it meets the beam
-where it really is, and `Recentre()` puts the beam back on the axis. `couple` does not
-move the beam by it: a plane that holds a shift is refused by name, rather than launched on
-the entrance's axis, where the beam is not.
+where it really is, and `Recentre()` puts the beam back on the axis. `couple` moves the
+field by it into the receiving run's window
+([below](#a-beam-off-the-ports-axis)), so the beam enters where it is.
 
 **The reference.** A run's spectrum is stored in its moving frame: the linear operator
 removed $R(\omega,z) = \beta_0(z) + \beta_1(z)(\omega - \omega_o)$ (the
@@ -418,6 +418,74 @@ approximate models omit, measured by the test suite against independent physics:
 A pair outside its envelope's range is refused, not extrapolated; bins of a covered pair
 whose $\delta$, V or contrast leave the range carry an unbounded discrepancy, so their share of
 the incident energy is added to the item in full.
+
+**Tilted beams.** The cone above is the only limit on light at an angle, and the budget is a
+share of the *incident* energy, so it says nothing of how much is coupled. A 48 µm beam into
+the fundamental mode of a 75 µm capillary, under `model_error=0.01` ($\theta_*$ = 50 mrad),
+is admitted at a tilt of 25 mrad with 0.29 of its budget used and couples
+$4.6\times10^{-7}$ of its energy: the report's launched share is the only sign. At 45 mrad
+the beam's own spread crosses the cone, and it is refused. Light all s or all p reaches the
+`source metric`'s limit at the same angle $\theta_*$. `same_basis` is exact at any angle
+and has no cone.
+
+### A beam off the port's axis
+
+A port acts about the plane's path axis, as [an element
+does](#elements-act-about-the-path-axis). A Cartesian or line plane that holds a shift
+(`plane.geometry.held`) is moved by it into the window before any model, once, so a
+displaced beam couples alike whether the plane holds its displacement or shows it: the
+amplitudes agree to rounding. A radial or modal plane that holds one is refused, since its
+field cannot leave the axis.
+
+The report prints the beam's offset from the port's axis, the centroid of its energy flux,
+beside its rms radius (`report.offset` and `report.radius`, in metres; `None` for a radial or
+modal plane). `couple` issues an {py:class}`~solprop.exceptions.OffAxisWarning` where a held
+shift puts the beam more than a tenth of its rms radius off a guide's axis. A displacement in
+the window may be meant, and `same_basis` launches the beam where it is: neither warns.
+`Recentre()` before the port brings the beam onto the axis.
+
+The move is periodic on the grid, so it is refused where more than $10^{-4}$ of the field would
+pass the window's edge and come back in at the other side, or would end in the window's outer
+band or beyond, unless as much lay in that band before.
+
+```python
+import warnings
+
+from solprop.coupling import CouplingModel, FieldPlane, PlaneGeometry, couple
+from solprop.exceptions import OffAxisWarning
+from solprop.grid import FreeGrid
+from solprop.pulses import GaussianPulse, SpatialPulse
+from solprop.spatial import SpatialMedium
+
+tube = Simulation.from_capillary(
+    75e-6,
+    1e-3,
+    "Ar",
+    1.0,
+    wavelength=800e-9,
+    wavelength_limits=(700e-9, 920e-9),
+    trange=200e-15,
+    fwhm=30e-15,
+    energy=1e-6,
+    modes=4,
+    n_save=2,
+    noise=None,
+)
+entrance = tube.input_port()
+displaced = FieldPlane.from_pulse(  # a tilted plate moved this beam by 17 um
+    SpatialPulse(GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-6), 37.5e-6),
+    entrance.grid,
+    PlaneGeometry(0.0, held=(1.7e-5, 0.0)),
+    space=FreeGrid(150e-6, 48, 150e-6, 48),
+    medium=SpatialMedium("Ar", 1.0),
+)
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore", OffAxisWarning)  # the offset is known here
+    off_axis = couple(
+        displaced, entrance, model=CouplingModel("scalar_paraxial", model_error=0.05)
+    )
+print(off_axis.report.offset, off_axis.report.efficiency)  # 0.82; on the axis 0.999
+```
 
 ### A Gaussian beam into a capillary
 
@@ -970,9 +1038,11 @@ Three things to keep in mind when chaining:
   holds it: the active band is checked, and light outside it is refused unless cropped
   explicitly.
 - **Planes in the receiver's coordinates.** A transported plane moves along its normal,
-  so its origin is where the optics put it. Pass `geometry=port.geometry` to `transport`
+  so its origin is where the optics put it, and `couple` refuses a plane on another path
+  than the port's, naming both origins. Pass `geometry=port.geometry` to `transport`
   to declare the last plane in the receiving run's own coordinates; its axes must be the
-  ones the field arrives with, or the coupling is refused as oriented differently.
+  ones the field arrives with. The declaration is trusted: nothing checks that the path
+  ends at the port. A shift the plane holds stays with it.
 - **Budgets.** Every approximate step has its own budget: a coupling's `model_error`, a
   thin screen's `model_error`, a free-space gap's `sampling_tolerance` (or
   `beyond_window="remove"`, which books the removed angular band). They are reported

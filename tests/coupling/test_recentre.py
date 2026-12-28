@@ -250,7 +250,8 @@ def test_recentre_takes_no_arguments():
         pytest.param(LINE, (0.0, 3e-5), id="line, held in y"),
     ],
 )
-def test_recentre_clears_the_refusal_of_a_held_shift(space, held):
+def test_recentre_brings_a_held_beam_onto_a_port_s_axis(space, held):
+    """A port takes the beam where the plane holds it, and re-centred on its axis."""
     plane = beam_plane(space, held=held)
     pulse = GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-6)
     port = Simulation.from_free(
@@ -263,9 +264,12 @@ def test_recentre_clears_the_refusal_of_a_held_shift(space, held):
         noise=None,
     ).input_port()
     same = CouplingModel("same_basis")
-    with pytest.raises(CouplingError, match=r"held .* Recentre\(\)"):
-        couple(plane, port, model=same)
     centred, _ = transport(plane, [Recentre()])
-    report = couple(centred, port, model=same).report
-    # One basis: the whole beam enters, to the rounding of the energy sums.
-    assert report.launched_energy == pytest.approx(plane.energy(), rel=1e-12)
+    # A line is uniform in y: a shift held there is no displacement.
+    seen = (held[0], 0.0 if space is LINE else held[1])
+    for each, place in ((plane, seen), (centred, (0.0, 0.0))):
+        report = couple(each, port, model=same).report
+        # The centroid's rounding, in a window of 1.6 mm.
+        assert report.offset == pytest.approx(place, rel=1e-12, abs=1e-15)
+        # One basis: the whole beam enters, to the rounding of the energy sums.
+        assert report.launched_energy == pytest.approx(plane.energy(), rel=1e-12)

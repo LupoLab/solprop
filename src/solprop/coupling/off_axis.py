@@ -12,6 +12,7 @@ that realigns the beam onto the axis. :class:`OffAxisLedger` is what
 :func:`solprop.coupling.transport` keeps, for one call, to warn
 (:class:`~solprop.exceptions.OffAxisWarning`) of an element on the axis that meets a
 beam off it, and to name what put it there.
+:func:`solprop.coupling.coupler.couple` warns by the same measure of a guide's port.
 
 The beam's place is the centroid of its energy flux
 (:func:`~solprop.coupling.position.flux_content`). The manual page is
@@ -23,7 +24,7 @@ import warnings
 from dataclasses import dataclass
 
 import numpy as np
-from jaxtyping import Float
+from jaxtyping import Complex, Float
 
 from solprop import fourier
 from solprop._validation import PACKAGE_FILES
@@ -48,6 +49,7 @@ from solprop.coupling.elements import (
     _translated,
 )
 from solprop.coupling.flux import polarised_weights
+from solprop.coupling.plane import FieldPlane
 from solprop.coupling.position import centroid, flux_content, rms_widths
 from solprop.exceptions import CouplingError, OffAxisWarning
 from solprop.grid import FreeGrid, LineGrid, RadialGrid
@@ -74,14 +76,26 @@ def _window_centroid(state: SpatialState) -> tuple[float, float] | None:
     admittance = np.empty((space.n_columns, grid.n_omega), dtype=np.complex128)
     for columns in flux.chunks():
         block = flux.admittance(columns)
-        # Light at cutoff carries no flux, but its 1/k_z is the rounding of zero and
-        # would outweigh the beam.
-        live = polarised_weights(block, grid.omega, space, columns=columns)[0] > 0
-        admittance[columns] = np.where(live, block, 0)
+        admittance[columns] = _carrying(block, grid.omega, space, columns)
     weights = fourier.energy_weights(grid.n_omega, grid.dt, kind=grid.kind)
     weights = flux.energy_scale * weights
     content = flux_content(state.spectrum, admittance, grid.omega, weights, space)
     return centroid(content, space) if np.sum(content) > 0 else None
+
+
+def _carrying(
+    admittance: Complex[np.ndarray, "n_modes n_omega"],
+    omega: Float[np.ndarray, " n_omega"],
+    space: FreeGrid,
+    columns: slice = slice(None),
+) -> Complex[np.ndarray, "n_modes n_omega"]:
+    """Return the admittance of the columns that carry energy, zero in the others.
+
+    Light at cutoff carries no flux, but its 1/k_z is the rounding of zero and would
+    outweigh the beam.
+    """
+    across = polarised_weights(admittance, omega, space, columns=columns)[0]
+    return np.where(across > 0, admittance, 0)
 
 
 @dataclass(frozen=True, eq=False)
@@ -222,6 +236,43 @@ def _locate(state: SpatialState) -> _Beam | None:
     content = _node_content(space, state.grid, index, samples)
     held = state.held[0], 0.0 if isinstance(space, LineGrid) else state.held[1]
     return _Beam(np.add(at, held), np.array(rms_widths(content, space, at)))
+
+
+def _locate_plane(plane: FieldPlane) -> _Beam | None:
+    """Measure a field plane's beam; None for one without energy or a place of its own.
+
+    By the plane's own metric, so a plane read from a file, which has no medium, is
+    measured too. A modal or radial plane is on its axis.
+    """
+    space, grid = plane.basis.space, plane.grid
+    admittance = plane.metric.admittance
+    if not isinstance(space, FreeGrid) or admittance is None:
+        return None
+    spectrum = fourier.spectrum_to_internal(plane.samples, kind=grid.kind)
+    weights = fourier.energy_weights(grid.n_omega, grid.dt, kind=grid.kind)
+    carrying = _carrying(admittance, grid.omega, space)
+    flux = flux_content(spectrum, carrying, grid.omega, weights, space)
+    if not np.sum(flux) > 0:
+        return None
+    at = centroid(flux, space)
+    content = _plane_content(plane, space, admittance)
+    held = plane.geometry.held
+    across = 0.0 if isinstance(space, LineGrid) else held[1]
+    return _Beam(
+        np.add(at, (held[0], across)), np.array(rms_widths(content, space, at))
+    )
+
+
+def _plane_content(
+    plane: FieldPlane,
+    space: FreeGrid,
+    admittance: Complex[np.ndarray, "n_modes n_omega"],
+) -> Float[np.ndarray, " n_nodes"]:
+    """Return n|E|^2 of a Cartesian or line plane at each node, up to a constant."""
+    # The first column is the axial wave, whose admittance is the medium's index.
+    index = np.real(admittance[0])
+    spectrum = fourier.spectrum_to_internal(plane.samples, kind=plane.grid.kind)
+    return _node_content(space, plane.grid, index, _to_field(space, spectrum))
 
 
 class OffAxisLedger:

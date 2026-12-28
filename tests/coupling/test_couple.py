@@ -28,6 +28,7 @@ from solprop.coupling import (
     CAPILLARY_ENVELOPE,
     STEP_INDEX_BEAM_ENVELOPE,
     STEP_INDEX_ENVELOPE,
+    Alignment,
     BasisChange,
     CouplingModel,
     FieldPlane,
@@ -47,12 +48,13 @@ from solprop.coupling.coupler import (
     _contrast_items,
     _gain_item,
     _highest_order,
+    _on_port_axis,
     _whitened_extremes,
 )
 from solprop.coupling.models import cone_angle, radial_rule
 from solprop.driver import Simulation, SimulationSettings
-from solprop.exceptions import CouplingError
-from solprop.grid import FieldGrid, FreeGrid, RadialGrid
+from solprop.exceptions import CouplingError, OffAxisWarning
+from solprop.grid import FieldGrid, FreeGrid, LineGrid, RadialGrid
 from solprop.modes import MarcatiliMode, Mode, StepIndexMode
 from solprop.modes.collection import ModeCollection
 from solprop.processing import field_plane
@@ -946,6 +948,338 @@ def test_a_beam_into_a_weakly_guiding_fibre_is_admitted_within_its_envelope():
         )
 
 
+# ----------------------------------------------------------- a beam off the axis
+#
+# SEP 62 section 4.8: a port acts about the path axis, and where a plane keeps its
+# beam's displacement, in the window or held beside it, has no physical effect.
+
+PLATE_SHIFT = 16.94e-6
+"""What 0.5 mm of BK7 tilted by 0.1 rad displaces a beam by in argon at 800 nm, m."""
+
+NARROW = FreeGrid(150e-6, 48, 150e-6, 48)
+"""A window of period 300 um."""
+
+
+def placed_beam(
+    grid,
+    *,
+    at=(0.0, 0.0),
+    held=(0.0, 0.0),
+    space: FreeGrid | RadialGrid = NARROW,
+    waist=37.5e-6,
+):
+    """Return a round Gaussian at `at` in a window that holds the shift `held`, m."""
+    pulse = GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-6)
+    return FieldPlane.from_pulse(
+        SpatialPulse(pulse, waist, displacement=at),
+        grid,
+        PlaneGeometry(0.0, held=held),
+        space=space,
+        medium=MEDIUM,
+    )
+
+
+def in_the_window(plane, shift):
+    """Return a plane with its beam moved by `shift` (m) in the window."""
+    return transport(plane, [Alignment(displacement=shift)])[0]
+
+
+def holding(plane, shift):
+    """Return a plane that holds `shift` (m), its samples as they are."""
+    geometry = dataclasses.replace(plane.geometry, held=shift)
+    return dataclasses.replace(plane, geometry=geometry)
+
+
+def free_port(grid, space):
+    """Return the port of a free-space argon run on a transverse grid."""
+    pulse = GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-6)
+    settings = SimulationSettings(backend="numpy_ref")
+    beam = SpatialPulse(pulse, 5e-5)
+    return Simulation.from_free(
+        grid, space, MEDIUM, [], beam, settings=settings, noise=None
+    ).input_port()
+
+
+def distance(first, second):
+    """Return the relative distance between the amplitudes of two couplings."""
+    a, b = first.launch.samples, second.launch.samples
+    return np.linalg.norm(a - b) / np.linalg.norm(a)
+
+
+def test_a_displaced_beam_couples_alike_in_either_storage(port):
+    """The displacement of a tilted plate, held or in the window, and re-centred."""
+    plane = placed_beam(port.grid)
+    window = in_the_window(plane, (PLATE_SHIFT, 0.0))
+    with pytest.warns(OffAxisWarning):
+        held = couple(holding(plane, (PLATE_SHIFT, 0.0)), port, model=SCALAR)
+    stored = couple(window, port, model=SCALAR)
+    # The translation is exact on the grid: the overlaps' rounding is left.
+    assert distance(held, stored) <= 1e-12
+    captured = held.report.captured_energy
+    assert captured == pytest.approx(stored.report.captured_energy, rel=1e-12)
+    # A displaced Gaussian's share of four modes, to its last digit.
+    assert held.report.efficiency == pytest.approx(0.8222, abs=1e-4)
+    for each in (window, holding(plane, (PLATE_SHIFT, 0.0))):
+        centred, _ = transport(each, [Recentre()])
+        realigned = couple(centred, port, model=SCALAR)
+        assert realigned.report.efficiency == pytest.approx(0.9994, abs=1e-4)
+        # Recentre leaves the beam within 1e-19 m of the axis: rounding again.
+        assert distance(realigned, couple(plane, port, model=SCALAR)) <= 1e-12
+
+
+def test_a_held_shift_moves_the_beam_by_itself_once_and_forwards(port):
+    """A beam off its window's centre too, against the beam built where it is.
+
+    A round guide couples mirror images alike, so a beam at the window's centre does
+    not show the sign of the shift: here a shift of either sign, twice or not at all
+    leaves the beam at another distance from the axis, on each of the two.
+    """
+    space = FreeGrid(300e-6, 96, 300e-6, 96)
+    there = placed_beam(port.grid, at=(22e-6, -13e-6), space=space)
+    beam = placed_beam(port.grid, at=(8e-6, -4e-6), held=(14e-6, -9e-6), space=space)
+    with pytest.warns(OffAxisWarning):
+        moved = couple(beam, port, model=SCALAR)
+    # The window holds the beam to exp(-120) in intensity and its nodes resolve it.
+    assert distance(couple(there, port, model=SCALAR), moved) <= 1e-12
+
+
+@pytest.mark.parametrize("line", [False, True])
+def test_a_free_space_port_takes_a_held_shift(port, line):
+    """The samples a run starts from are the moved beam's, for a grid and a line."""
+    space = LineGrid(300e-6, 64) if line else FreeGrid(300e-6, 64, 300e-6, 48)
+    receiver = free_port(port.grid, space)
+    # A line is uniform in y: it holds a shift there to no effect.
+    shift = (3.1e-5, 2.3e-5)
+    seen = (shift[0], 0.0 if line else shift[1])
+    plane = placed_beam(port.grid, space=space, waist=4e-5)
+    held = couple(holding(plane, shift), receiver, model=SAME)
+    stored = couple(in_the_window(plane, seen), receiver, model=SAME)
+    built = placed_beam(port.grid, at=seen, space=space, waist=4e-5)
+    assert distance(held, stored) <= 1e-13  # rounding of one product
+    # The beam is exp(-90) in intensity at the window's edge; the nodes resolve it.
+    assert distance(held, couple(built, receiver, model=SAME)) <= 1e-10
+    for result in (held, stored):
+        # The centroid's rounding, on a beam the grid resolves.
+        assert result.report.offset == pytest.approx(seen, rel=1e-9, abs=1e-15)
+    across = couple(holding(plane, (0.0, shift[1])), receiver, model=SAME)
+    centred = couple(plane, receiver, model=SAME)
+    assert np.array_equal(across.launch.samples, centred.launch.samples) == line
+
+
+def test_a_free_space_port_refuses_a_radial_plane_s_held_shift(port):
+    """A radially symmetric field cannot be moved off its axis."""
+    space = RadialGrid(300e-6, 64)
+    plane = placed_beam(port.grid, space=space)
+    receiver = free_port(port.grid, space)
+    couple(plane, receiver, model=SAME)
+    with pytest.raises(CouplingError, match="radial plane cannot be moved"):
+        couple(holding(plane, (1e-5, 0.0)), receiver, model=SAME)
+
+
+def test_no_shift_changes_nothing(port):
+    """Without a held shift the samples reach the model as they are."""
+    plane = placed_beam(port.grid)
+    assert _on_port_axis(plane) is plane
+    space = LineGrid(300e-6, 64)
+    sheet = placed_beam(port.grid, space=space)
+    launched = couple(sheet, free_port(port.grid, space), model=SAME).launch.samples
+    np.testing.assert_array_equal(launched, sheet.samples)
+
+
+def lobes(grid, space, shares):
+    """Return a line plane of narrow beams, `shares` their energy by position in m.
+
+    Each lies at the node nearest its position, as close to the edge as asked.
+    """
+    plane = placed_beam(grid, space=space, waist=3e-5)
+    # Optics samples are the conjugate spectrum, whose way to the nodes is the fft.
+    nodes = np.fft.fft(plane.samples, axis=0)
+    spacing = space.x[1] - space.x[0]
+    total = sum(
+        math.sqrt(share) * np.roll(nodes, round(x / spacing), axis=0)
+        for x, share in shares.items()
+    )
+    return dataclasses.replace(plane, samples=np.fft.ifft(total, axis=0))
+
+
+@pytest.mark.parametrize(
+    ("shares", "shift", "refused"),
+    [
+        # A move onto itself, by one period.
+        ({0.0: 1.0}, 2.4e-3, True),
+        # Into the outer band, which starts at 1.08 mm, but not past the edge.
+        ({0.0: 0.999, 0.9e-3: 1e-3}, 0.24e-3, True),
+        ({0.0: 0.99999, 0.9e-3: 1e-5}, 0.24e-3, False),
+        # Light that leaves the band makes no room for other light to wrap.
+        ({-1.14e-3: 0.02, 0.0: 0.97, 0.94e-3: 0.01}, 0.48e-3, True),
+        ({-1.14e-3: 0.02, 0.0: 0.98}, 0.48e-3, False),
+        # Light already in the band may stay there.
+        ({-1.14e-3: 0.02, 0.0: 0.98}, 0.02e-3, False),
+    ],
+)
+def test_a_held_shift_that_would_wrap_is_refused(port, shares, shift, refused):
+    """The two limits of a move: light in the outer band, and light past the edge."""
+    space = LineGrid(1.2e-3, 128)
+    receiver = free_port(port.grid, space)
+    plane = holding(lobes(port.grid, space, shares), (shift, 0.0))
+    if not refused:
+        couple(plane, receiver, model=SAME)
+        return
+    with pytest.raises(CouplingError, match=r"come back in at the other side.*Recent"):
+        couple(plane, receiver, model=SAME)
+
+
+def test_a_fibre_refuses_a_held_shift_of_one_period(port):
+    """The beam would land on itself, on the axis."""
+    plane = placed_beam(port.grid, held=(0.0, 300e-6))
+    with pytest.raises(CouplingError, match=r"\(\+0, \+300\) µm.*1\.000e\+00"):
+        couple(plane, port, model=SCALAR)
+
+
+def test_a_held_shift_needs_no_medium_but_a_metric(port):
+    """A plane read from a file has no medium: its metric weighs the light."""
+    plane = placed_beam(port.grid)
+    bare = dataclasses.replace(
+        holding(plane, (PLATE_SHIFT, 0.0)),
+        medium=None,
+        metric=dataclasses.replace(plane.metric, flux=None),
+    )
+    with pytest.warns(OffAxisWarning):
+        result = couple(bare, port, model=SCALAR)
+    # The same samples and the same metric: only the overlaps' rounding.
+    window = in_the_window(plane, (PLATE_SHIFT, 0.0))
+    assert distance(result, couple(window, port, model=SCALAR)) <= 1e-12
+    assert result.report.offset is not None
+    unknown = dataclasses.replace(bare, metric=PlaneMetric("unknown", reason="regrid"))
+    with pytest.raises(CouplingError, match=r"source=.*its metric is unknown"):
+        couple(unknown, port, model=SCALAR)
+
+
+def test_the_report_prints_the_offset(port):
+    """The beam's centroid from the port's axis, whichever way the plane keeps it."""
+    plane = placed_beam(port.grid)
+    window = couple(in_the_window(plane, (PLATE_SHIFT, 0.0)), port, model=SCALAR)
+    with pytest.warns(OffAxisWarning):
+        held = couple(holding(plane, (PLATE_SHIFT, 0.0)), port, model=SCALAR)
+    for result in (held, window):
+        offset, radius = result.report.offset, result.report.radius
+        # The narrow window cuts the displaced beam's tail, 1e-5 of its energy.
+        assert offset == pytest.approx((PLATE_SHIFT, 0.0), rel=1e-3, abs=1e-12)
+        # The rms radius of a Gaussian is its 1/e^2 radius over sqrt(2).
+        assert radius == pytest.approx(37.5e-6 / math.sqrt(2), rel=1e-3)
+        text = str(result.report)
+        assert "beam offset" in text
+        assert "(+16.94, +0) µm from the port's axis; rms radius 26.52 µm" in text
+    with pytest.warns(OffAxisWarning):
+        above = couple(holding(plane, (0.0, -PLATE_SHIFT)), port, model=SCALAR)
+    assert "(+0, -16.94) µm" in str(above.report)
+    assert "(+0, +0) µm" in str(couple(plane, port, model=SCALAR).report)
+
+
+@pytest.mark.parametrize("kind", ["modal", "radial", "empty"])
+def test_a_plane_without_a_place_reports_no_offset(port, kind):
+    """A modal or radial plane is on its axis, and a dark one has no centroid."""
+    if kind == "modal":
+        plane = modal_plane(capillary(), [1.0, 0.5, 0.0, 0.0])
+    else:
+        space = RadialGrid(300e-6, 128) if kind == "radial" else NARROW
+        plane = placed_beam(port.grid, space=space)
+    if kind == "empty":
+        dark = dataclasses.replace(plane, samples=np.zeros_like(plane.samples))
+        plane = holding(dark, (PLATE_SHIFT, 0.0))
+    report = couple(plane, port, model=SCALAR).report
+    assert report.offset is None and report.radius is None
+    assert "beam offset" not in str(report)
+
+
+def test_only_a_held_shift_warns(port):
+    """A shift in the window may be meant; same_basis moves the beam where it is."""
+    plane = placed_beam(port.grid)
+    with pytest.warns(OffAxisWarning) as caught:
+        couple(holding(plane, (PLATE_SHIFT, 0.0)), port, model=SCALAR)
+    (warning,) = caught
+    message = str(warning.message)
+    assert "+16.94 µm in x (0.64 of its rms radius, 26.52 µm)" in message
+    assert "Recentre()" in message and 'displacement="recentre"' in message
+    # Warnings are errors here: none of these gives one.
+    couple(in_the_window(plane, (PLATE_SHIFT, 0.0)), port, model=SCALAR)
+    # Within a tenth of the rms radius, 2.65 um, and just beyond it.
+    couple(holding(plane, (2.6e-6, 0.0)), port, model=SCALAR)
+    with pytest.warns(OffAxisWarning):
+        couple(holding(plane, (2.7e-6, 0.0)), port, model=SCALAR)
+    # A held shift that puts the beam on the axis, and one too small to matter beside
+    # a displacement of the window's own.
+    moved = in_the_window(plane, (PLATE_SHIFT, 0.0))
+    couple(holding(moved, (-PLATE_SHIFT, 0.0)), port, model=SCALAR)
+    couple(holding(moved, (1e-6, 0.0)), port, model=SCALAR)
+    couple(holding(plane, (PLATE_SHIFT, 0.0)), free_port(port.grid, NARROW), model=SAME)
+
+
+def test_a_launch_records_the_shift_it_was_moved_by(port):
+    """The plane's history says that its beam was moved into the port's window."""
+    plane = placed_beam(port.grid)
+    receiver = free_port(port.grid, NARROW)
+    result = couple(holding(plane, (PLATE_SHIFT, 0.0)), receiver, model=SAME)
+    history = result.report.source["history"]
+    step = "couple: moved by the held shift (+16.94, +0) µm"
+    assert isinstance(history, list | tuple) and history[-1] == step
+    source = result.launch.provenance["plane"]
+    assert isinstance(source, dict) and source["history"] == history
+
+
+def test_a_plane_off_the_port_s_path_is_named(port):
+    """Two origins are named with the way to declare the plane in the port's frame."""
+    beam = placed_beam(port.grid, held=(PLATE_SHIFT, 0.0))
+    moved = dataclasses.replace(beam.geometry, origin=(0.0, 1e-3, 0.02))
+    away = dataclasses.replace(beam, geometry=moved)
+    with pytest.raises(CouplingError) as refused:
+        couple(away, port, model=SCALAR)
+    message = str(refused.value)
+    assert "(0.0, 0.001, 0.02)" in message and "(0.0, 0.0, 0.0)" in message
+    assert "geometry=port.geometry" in message
+    declared, _ = transport(away, [], geometry=port.geometry)
+    with pytest.warns(OffAxisWarning):
+        couple(declared, port, model=SCALAR)
+
+
+def test_a_tilted_beam_is_admitted_as_the_cone_says():
+    """The cone of the budget is the only limit on a tilted beam, and admits a poor one.
+
+    ``1 - cos(theta) = model_error / 8`` bounds the light the model takes, everything
+    steeper counting as error. A beam well inside it is admitted however little of it
+    the guide takes: the report's efficiency is what says so.
+    """
+    port = capillary(modes=1).input_port()
+    cone = cone_angle(0.01)
+    model = CouplingModel("scalar_paraxial", model_error=0.01)
+
+    def tilted(share, jones=(1, 0)):
+        beam = cartesian_beam(port.grid, 48e-6, tilt=share * cone, jones=jones)
+        return FieldPlane.from_analytic(
+            port.grid,
+            PlaneGeometry(0.0),
+            beam,
+            space=FreeGrid(300e-6, 128, 300e-6, 128),
+            medium=MEDIUM,
+        )
+
+    report = couple(tilted(0.5), port, model=model).report
+    assert report.efficiency is not None
+    # Two digits of a share that falls as exp(-(k w theta)^2 / 2).
+    assert report.efficiency == pytest.approx(4.6e-7, rel=0.02)
+    assert report.budget == pytest.approx(2.9e-3, rel=0.01)
+    assert "0.0000 of the incident energy" not in str(report)
+    # The beam's own spread crosses the cone's edge.
+    with pytest.raises(CouplingError, match=r"sum to .*: angular 3\.18\de-02"):
+        couple(tilted(0.9), port, model=model)
+    # Half s and half p light, whose errors in the flux cancel, leaves the cone alone.
+    with pytest.raises(CouplingError, match=r"sum to .*: angular 6\.52\de-01"):
+        couple(tilted(1.02, jones=(1, 1)), port, model=model)
+    # p light alone passes the same angle in its flux, 1/cos(theta) - 1.
+    with pytest.raises(CouplingError, match="source metric"):
+        couple(tilted(1.02), port, model=model)
+
+
 # --------------------------------------------------------------------- refusals
 
 
@@ -976,49 +1310,6 @@ def test_couple_refuses_by_name(port):
         couple(beam, port, model=SAME)
     with pytest.raises(CouplingError, match="sum to"):
         couple(beam, port, model=CouplingModel("scalar_paraxial", model_error=3e-3))
-
-
-@pytest.mark.parametrize("receiver", ["fibre", "free space"])
-def test_couple_names_a_held_shift(port, receiver):
-    """A beam held off its window's centre is refused, not launched on the axis."""
-    model = SCALAR
-    space = FreeGrid(300e-6, 32, 300e-6, 32)
-    pulse = GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-6)
-    beam = SpatialPulse(pulse, 5e-5)
-    if receiver == "free space":
-        model = SAME
-        port = Simulation.from_free(
-            port.grid,
-            space,
-            MEDIUM,
-            [],
-            beam,
-            settings=SimulationSettings(backend="numpy_ref"),
-            noise=None,
-        ).input_port()
-    plane = FieldPlane.from_pulse(
-        beam, port.grid, PlaneGeometry(0.0), space=space, medium=MEDIUM
-    )
-    couple(plane, port, model=model)  # admitted on the axis
-    held = PlaneGeometry(0.0, held=(1.8576e-4, -2e-5))
-    with pytest.raises(CouplingError) as refused:
-        couple(dataclasses.replace(plane, geometry=held), port, model=model)
-    message = str(refused.value)
-    assert "the plane's beam is held (+185.8, -20) µm off" in message
-    for name in ("Recentre()", 'displacement="recentre"', 'displacement="window"'):
-        assert name in message
-    # The remedy: the beam then couples as the one on the axis does.
-    centred, _ = transport(dataclasses.replace(plane, geometry=held), [Recentre()])
-    launched = [
-        couple(each, port, model=model).report.launched_energy
-        for each in (plane, centred)
-    ]
-    # The overlaps' rounding: the beam lies within 1e-19 m of the axis.
-    assert launched[1] == pytest.approx(launched[0], rel=1e-12)
-    # The shift is named even where the plane's axes differ too.
-    turned = dataclasses.replace(held, x_axis=(0.0, 1.0, 0.0))
-    with pytest.raises(CouplingError, match="Recentre"):
-        couple(dataclasses.replace(plane, geometry=turned), port, model=model)
 
 
 @pytest.mark.parametrize("kind", ["radial", "modal"])
