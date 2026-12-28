@@ -215,15 +215,15 @@ def test_normal_incidence_is_unchanged(grid: EnvelopeGrid):
 def test_the_default_warns_on_steep_light(grid: EnvelopeGrid):
     line = LineGrid(60e-6, 512)
     interface = PlanarInterface(GLASS, VACUUM)
-    steep = _beam(grid, line, GLASS, 0.02, math.radians(20.0))
+    steep = _beam(grid, line, GLASS, 0.02, math.radians(12.0))
     with pytest.warns(ObliqueInterfaceWarning, match='model="fresnel"') as caught:
         report = interface.apply(steep).report
     # The first line outside the package, which the type checks of a test run may hold.
     assert len(caught) == 1 and not caught[0].filename.startswith(PACKAGE_FILES)
-    # The plane wave's own ratio, 0.96 cos_1 / cos_2 / 0.96 = 1.095 of the transmitted
-    # share: 1.051 of the input, moved by the beam's own spread of angles.
-    assert report.energy_out / report.energy_in == pytest.approx(1.051, abs=2e-3)
-    assert report.diagnostics["oblique_departure"] == pytest.approx(0.091, abs=2e-3)
+    # The plane wave's own ratio, cos_1 / cos_2 = 1.029 of the transmitted share: 0.988
+    # of the input, moved by the beam's own spread of angles.
+    assert report.energy_out / report.energy_in == pytest.approx(0.988, abs=2e-3)
+    assert report.diagnostics["oblique_departure"] == pytest.approx(0.028, abs=2e-3)
     # The remedy it names is exact, and creates no energy.
     exact = PlanarInterface(GLASS, VACUUM, "fresnel").apply(steep).report
     assert exact.energy_out < exact.energy_in
@@ -245,6 +245,117 @@ def test_the_default_warns_where_s_and_p_cancel(grid: EnvelopeGrid):
     net = abs(report.approximation_error) / report.energy_in
     assert net < 0.1 * report.diagnostics["oblique_departure"]
     assert report.diagnostics["oblique_departure"] > 0.01
+
+
+STEEP = re.compile(r"^PlanarInterface: .* gives out (\(1 \+ )?([\d.e+-]+|inf)\)? times")
+
+
+def _gain(caught: pytest.ExceptionInfo[CouplingError]) -> float:
+    """Return the ratio of the energies that a refusal states."""
+    stated = STEEP.match(str(caught.value))
+    assert stated is not None, str(caught.value)
+    return float(stated[2]) + (stated[1] is not None)
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "degrees", "field"),
+    [(GLASS, VACUUM, 35.0, (1.0,)), (VACUUM, GLASS, 60.0, (0.0, 1.0))],
+    ids=["p, into air", "s, into glass"],
+)
+def test_the_default_refuses_to_create_energy(
+    grid: EnvelopeGrid, centre: int, first, second, degrees, field
+):
+    n_1, n_2 = (
+        float(np.real(one.index(grid.omega)[centre])) for one in (first, second)
+    )
+    space = _tilted(n_1 * math.sin(math.radians(degrees)))
+    state = _waves(grid, space, {5: field}, first)
+    with pytest.raises(CouplingError, match='model="fresnel"') as caught:
+        PlanarInterface(first, second).apply(state)
+    sine = float(space.k_x[5]) * C / (n_1 * grid.omega[centre])
+    cos_1, cos_2 = math.sqrt(1 - sine**2), math.sqrt(1 - (n_1 * sine / n_2) ** 2)
+    # The flux of a p wave of given transverse field goes as n / cos, of an s as n cos.
+    ratio = cos_1 / cos_2 if len(field) == 1 else cos_2 / cos_1
+    expected = (n_2 / n_1) * (2 * n_1 / (n_1 + n_2)) ** 2 * ratio
+    assert expected > 1.5
+    # The message has four digits.
+    assert _gain(caught) == pytest.approx(expected, rel=5e-4)
+    assert "reflectionless" in str(caught.value)
+    assert "FreeGrid" not in str(caught.value) and "band_limit" not in str(caught.value)
+    # Either remedy, on the same plane.
+    for model in OBLIQUE:
+        _closed(PlanarInterface(first, second, model).apply(state).report)
+
+
+def test_the_default_is_refused_from_where_it_creates_energy(grid: EnvelopeGrid):
+    # 0.96 cos_1 / cos_2 = 1, with sin_2 = 1.5 sin_1.
+    edge = math.sqrt((1 - 0.96**2) / (1.5**2 - 0.96**2))
+    assert math.degrees(math.asin(edge)) == pytest.approx(14.06, abs=0.01)
+    interface = PlanarInterface(GLASS, VACUUM)
+
+    def wave(sine: float, *field: complex) -> SpatialState:
+        return _waves(grid, _tilted(1.5 * sine), {5: field}, GLASS)
+
+    # The carrier's bin lies within 1e-3 of 800 nm, and so does the wave's sine.
+    with pytest.warns(ObliqueInterfaceWarning, match='model="fresnel"'):
+        report = interface.apply(wave(edge * (1 - 2e-3), 1.0)).report
+    assert 0.999 < report.energy_out / report.energy_in < 1
+    with pytest.raises(CouplingError, match="gives out") as caught:
+        interface.apply(wave(edge * (1 + 2e-3), 1.0))
+    assert 1 < _gain(caught) < 1.001
+    # s light loses energy there, and as much of it as of p light hides the gain.
+    steep = math.sin(math.radians(35.0))
+    for field in ((0.0, 1.0), (0.5, 1.0)):
+        with pytest.warns(ObliqueInterfaceWarning):
+            report = interface.apply(wave(steep, *field)).report
+        assert report.energy_out < report.energy_in
+
+
+@pytest.mark.parametrize("n_1", [1.0003, 1.0])
+def test_a_gain_far_below_the_warning_is_silent(grid: EnvelopeGrid, n_1: float):
+    # From a gas into vacuum R is 2e-8, less than p light at 5 degrees gains; between
+    # equal indices only rounding is left.
+    first = SpatialMedium(n_1)
+    state = _waves(grid, _tilted(math.sin(math.radians(5.0))), {5: (1.0,)}, first)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        report = PlanarInterface(first, VACUUM).apply(state).report
+    gain = report.energy_out / report.energy_in - 1
+    sine = math.sin(math.radians(5.0)) / n_1
+    expected = math.sqrt((1 - sine**2) / (1 - (n_1 * sine) ** 2)) * (
+        1 - ((n_1 - 1) / (n_1 + 1)) ** 2
+    )
+    # The carrier's bin moves the square of the sine by up to 2e-3 of itself; rounding.
+    assert gain == pytest.approx(expected - 1, rel=3e-3, abs=1e-14)
+    assert n_1 == 1.0 or gain > 1e-6
+
+
+def test_a_radial_gain_is_refused_and_names_a_grid_that_works(grid: EnvelopeGrid):
+    space = RadialGrid(20e-6, 64)
+    column = int(np.argmin(np.abs(space.k_r - 1.5 * K_0 * math.sin(0.65))))
+    state = _waves(grid, space, {column: (1.0,)}, GLASS)
+    with pytest.raises(CouplingError, match=r"plane built on.*FreeGrid") as caught:
+        PlanarInterface(GLASS, VACUUM).apply(state)
+    assert _gain(caught) > 1 and 'model="fresnel"' in str(caught.value)
+    # The remedy: the same ring of light on a Cartesian grid.
+    square = FreeGrid(8.3e-6, 48, 8.3e-6, 48)
+    k_r = np.hypot(np.tile(square.k_x, 48), np.repeat(square.k_y, 48))
+    ring = np.flatnonzero(np.abs(k_r - space.k_r[column]) < square.k_x[1])
+    built = _waves(grid, square, dict.fromkeys(ring.tolist(), (1.0,)), GLASS)
+    report = PlanarInterface(GLASS, VACUUM, "fresnel").apply(built).report
+    assert report.energy_out < report.energy_in
+    _closed(report)
+
+
+def test_a_gain_with_some_evanescent_light_names_both_remedies(grid: EnvelopeGrid):
+    # s light at 64 degrees gains more than the weak evanescent wave is given.
+    state = _waves(grid, _tilted(1.2, 8, 32), {6: (0.0, 1.0), 8: (0.0, 1e-2)})
+    interface = PlanarInterface(VACUUM, GLASS)
+    with pytest.raises(CouplingError, match=r'fresnel".*band_limit=1\.57'):
+        interface.apply(state)
+    gap = FreeSpace(0.0, VACUUM, band_limit=1.57, edge_tolerance=1.0)
+    cleared = gap.apply(state).state
+    _closed(PlanarInterface(VACUUM, GLASS, "fresnel").apply(cleared).report)
 
 
 def test_a_radial_plane_keeps_the_normal_model_and_names_the_grid(
@@ -488,42 +599,61 @@ def test_a_beam_reflected_inside_glass_against_air_is_admitted(broad: EnvelopeGr
         assert report.specified_loss == pytest.approx(report.energy_in, rel=1e-12)
 
 
-@pytest.mark.parametrize("propagating", [1e-6, 1e-1])
-def test_a_trace_of_propagating_light_leaves_the_evanescent_warning(
+@pytest.mark.parametrize("propagating", [1e-6, 1e-1, 9.0])
+def test_evanescent_light_that_gains_energy_names_its_removal(
     grid: EnvelopeGrid, propagating: float
 ):
-    # 1e-12 and 1e-2 of the light, by |E|^2, travels along the axis; the rest is
-    # evanescent in the vacuum and gets energy in the glass from the default model.
+    # 1e-12, 1e-2 and 81 times the evanescent light, by |E|^2, travels along the axis.
+    # The default model gives the evanescent light energy in the glass: more than came
+    # in, and in the last case less than the axis loses to reflection.
     state = _waves(grid, _tilted(1.2), {0: (propagating,), 5: (1.0,)})
-    with pytest.warns(ObliqueInterfaceWarning, match="evanescent") as caught:
-        report = PlanarInterface(VACUUM, GLASS).apply(state).report
-    assert 10 < report.diagnostics["oblique_departure"] < math.inf
-    assert "model=" not in str(caught[0].message)
-    assert "of the incident energy" not in str(caught[0].message)
+    interface = PlanarInterface(VACUUM, GLASS)
+    if propagating < 1:
+        with pytest.raises(CouplingError, match="evanescent") as refused:
+            interface.apply(state)
+        assert 10 < _gain(refused) < math.inf
+        message = str(refused.value)
+    else:
+        with pytest.warns(ObliqueInterfaceWarning, match="evanescent") as caught:
+            report = interface.apply(state).report
+        assert report.energy_out < report.energy_in
+        assert report.diagnostics["oblique_departure"] > 0.01
+        message = str(caught[0].message)
+    # The oblique models would refuse the plane, so neither names one.
+    assert "model=" not in message and "of the incident energy" not in message
     # The remedy leaves the light along the axis, for which the default is exact. One
     # plane wave fills the window, as a beam would not.
     gap = FreeSpace(0.0, VACUUM, band_limit=1.57, edge_tolerance=1.0)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        report = PlanarInterface(VACUUM, GLASS).apply(gap.apply(state).state).report
+        report = interface.apply(gap.apply(state).state).report
     assert report.energy_out / report.energy_in == pytest.approx(0.96, rel=1e-12)
 
 
-def test_evanescent_light_alone_makes_the_default_warn(grid: EnvelopeGrid):
-    state = _waves(grid, _tilted(1.2), {5: (1.0,)})
-    with pytest.warns(ObliqueInterfaceWarning, match="evanescent") as caught:
-        report = PlanarInterface(VACUUM, GLASS).apply(state).report
-    assert report.energy_in == 0 and report.energy_out > 0
-    assert report.diagnostics["oblique_departure"] == math.inf
-    # The oblique models would refuse it, so the warning does not name one.
-    assert "model=" not in str(caught[0].message)
-    # The remedy the warning names: no light is left, and nothing is said.
+@pytest.mark.parametrize("radial", [False, True], ids=["line", "radial"])
+def test_evanescent_light_alone_is_refused_by_the_default(
+    grid: EnvelopeGrid, radial: bool
+):
+    space, column = _tilted(1.2), 5
+    if radial:
+        space = RadialGrid(10e-6, 64)
+        column = int(np.argmin(np.abs(space.k_r - 1.2 * K_0)))
+    interface = PlanarInterface(VACUUM, GLASS)
+    state = _waves(grid, space, {column: (1.0,)})
+    with pytest.raises(CouplingError, match="evanescent") as caught:
+        interface.apply(state)
+    assert _gain(caught) == math.inf  # none came in
+    # No model fits, so the message does not name one.
+    assert "model=" not in str(caught.value) and "FreeGrid" not in str(caught.value)
+    # The remedy it names: no light is left, and nothing is said.
     gap = FreeSpace(0.0, VACUUM, band_limit=1.57)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        empty = PlanarInterface(VACUUM, GLASS).apply(gap.apply(state).state).report
+        empty = interface.apply(gap.apply(state).state).report
     assert empty.energy_out == 0 and empty.diagnostics["oblique_departure"] == 0
-    # Evanescent in both media, it gives nothing out.
+
+
+def test_light_evanescent_in_both_media_gives_nothing_out(grid: EnvelopeGrid):
     beyond = _waves(grid, _tilted(1.8), {5: (1.0,)})
     assert PlanarInterface(VACUUM, GLASS).apply(beyond).report.energy_out == 0
 

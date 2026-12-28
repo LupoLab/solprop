@@ -638,7 +638,8 @@ class ObliqueInterfaceWarning(SolpropWarning):
 
     Issued by :class:`solprop.coupling.elements.PlanarInterface` with its default model
     where that coefficient's error, estimated from the energies of the s and p parts of
-    every plane wave, exceeds 1 % of the incident energy (SEP 62 section 4.4). The
+    every plane wave, exceeds 1 % of the incident energy (SEP 62 section 4.4). A plane
+    that would, besides, leave with more energy than it brought is refused instead. The
     remedy is ``model="fresnel"``, on a Cartesian or line grid. Where most of
     that error comes from light that is evanescent in the first medium, to which the
     coefficient gives energy in the second, the remedy is to remove that light first.

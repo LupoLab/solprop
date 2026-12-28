@@ -846,14 +846,15 @@ what its amplitude does (SEP 62 §4.3 and §4.4).
 What a p-polarised beam of 30 µm waist keeps of its energy from glass ($n=1.5$) into air, by
 its angle in the glass:
 
-| `model` | 0° | 5° | 20° | 33.7° | use it for |
-|---|---|---|---|---|---|
-| `"normal"` | 0.960 | 0.965 | 1.051 | 1.440 | light close to the axis, and any radial plane |
-| `"fresnel"` | 0.960 | 0.961 | 0.976 | 1.000 | a bare surface, at any angle |
-| `"reflectionless"` | 1.000 | 1.000 | 1.000 | 1.000 | a surface with a good antireflection coating |
+| `model` | 0° | 5° | 10° | 20° | 33.7° | use it for |
+|---|---|---|---|---|---|---|
+| `"normal"` | 0.960 | 0.965 | 0.979, warns | refused | refused | light close to the axis, and any radial plane |
+| `"fresnel"` | 0.960 | 0.961 | 0.964 | 0.976 | 1.000 | a bare surface, at any angle |
+| `"reflectionless"` | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | a surface with a good antireflection coating |
 
-33.7° is Brewster's angle. Steep light makes the default wrong, to the point of giving out
-more energy than came in. For a bare surface `"fresnel"` is never the worse choice on a line or
+33.7° is Brewster's angle. Steep light makes the default wrong, and in the end it would give
+out more energy than came in: 1.051 times as much at 20°, and 1.441 times at 33.7°. Such a
+plane is refused. For a bare surface `"fresnel"` is never the worse choice on a line or
 Cartesian plane; the default is there because a radial plane needs it, and because earlier
 results stay as they were. The report estimates the error as `oblique_departure`, a share of the
 input: how far the energy of each plane wave's s and p part departs from $1-R$, added in
@@ -861,9 +862,18 @@ magnitude, since in a round beam the two cancel in the energy but not in the fie
 the warning begins, the estimate is within about 25 % of the true error between glass and
 air, and within about a factor of 2 at a high contrast of index. Above 1 % an
 {py:class}`~solprop.exceptions.ObliqueInterfaceWarning` names `model="fresnel"`. For a p beam
-from glass into air that begins near 7° in the glass. The default gives energy to light that is
-evanescent in the first medium too, and where most of the estimate comes from such light the
-warning says so and names how to remove it.
+from glass into air that begins near 7° in the glass. Where the plane would also leave with
+more energy than it brought, a `CouplingError` takes the warning's place, with the ratio of the
+two energies: from glass into air beyond about 14° for p light, and into glass at steep angles
+for s light. Light whose energy falls, s light into air or a mixture of s and p, is only warned
+of, and its error can be as large. A gain with an estimated error below 1 %, as of p light from a
+gas into vacuum, is admitted.
+
+The remedy is `model="fresnel"`, or `"reflectionless"` for a coated surface. A radial plane takes
+neither, so build the plane on a `FreeGrid` for them. The default gives energy to light that is
+evanescent in the first medium too, and where most of the estimate comes from such light, the
+warning or the refusal says so and names how to remove it:
+`FreeSpace(0.0, first, band_limit=1.57)`.
 
 The two oblique models need a Cartesian or line plane: a radial one cannot hold the
 difference between s and p, and keeps the default. On a Cartesian plane a one-component beam
@@ -911,7 +921,7 @@ beam = SpatialPulse(
 plane = FieldPlane.from_pulse(
     beam, grid, PlaneGeometry(0.0), space=LineGrid(120e-6, 1200), medium=glass
 )
-for model in ("normal", "fresnel", "reflectionless"):  # the first one warns
+for model in ("fresnel", "reflectionless"):  # the default, "normal", refuses this beam
     outside, _ = transport(plane, [PlanarInterface(glass, air, model=model)])
     print(f"{model}: {outside.energy() / plane.energy():.3f}")
 ```
@@ -975,7 +985,7 @@ for:
 
 | warning | what has happened | what to do |
 |---|---|---|
-| {py:class}`~solprop.exceptions.ObliqueInterfaceWarning` | An interface with the default model has met light too steep for the coefficient of normal incidence: its error is estimated above 1 % of the energy. The angles and arrival times are right; the energies and the shares of s and p are not. | Use `model="fresnel"`, or `"reflectionless"` for a coated surface. A radial plane takes neither: build the beam on a line or a Cartesian grid. If the message names evanescent light, remove that light first, as it says. |
+| {py:class}`~solprop.exceptions.ObliqueInterfaceWarning` | An interface with the default model has met light too steep for the coefficient of normal incidence: its error is estimated above 1 % of the energy. Where more energy would come out than went in, the plane is refused instead. The angles and arrival times are right; the energies and the shares of s and p are not. | Use `model="fresnel"`, or `"reflectionless"` for a coated surface. A radial plane takes neither: build the beam on a line or a Cartesian grid. If the message names evanescent light, remove that light first, as it says. |
 | {py:class}`~solprop.exceptions.WindowDelayWarning` | A gap or a plate has delayed more than $10^{-6}$ of the energy past the end of the time window, and that light now appears at a wrong time. Energies, spectra and fluences are still right. Pulse shapes, durations and arrival times are not, nor is any later nonlinear run. | Use a longer time window: put the plane on one with `regrid` before the gap, as below, without repeating the run. If all the light is late together, a `frame_delay` at its arrival also does it, or for a plate `reference=` the arrival in seconds. If you gave a `frame_delay` or a `frame=`, check that its delay is the light's. Behind a birefringent plate the two polarisations may lie further apart than the window is long: only a longer one holds both. |
 | {py:class}`~solprop.exceptions.WindowShiftWarning` | A plate has moved more than $10^{-4}$ of the energy sideways past the window's edge, and it has come back in at the other side. | Use a wider window. If the whole beam is displaced, `displacement="origin"` keeps the shift out of the window. A beam cut by a hard edge can warn with nothing amiss: its ringing alone reads up to $2\times10^{-4}$ on 128 nodes, and less on a finer grid. |
 | {py:class}`~solprop.exceptions.RadialPlateWarning` | A plate on a radial plane does not keep the field axisymmetric, and the radial plane has dropped the rest: the rms error of the field is above the plate's `warning_level`, $10^{-3}$. | Use a Cartesian plane, or raise `warning_level` if the error in the message will do. |
