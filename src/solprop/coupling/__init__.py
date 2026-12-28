@@ -37,6 +37,8 @@
   the window in time and in space (SEP 62).
 - :mod:`~solprop.coupling.plate_radial`: an untilted plate on a radial plane, one matrix
   a ring, with the error of keeping the field axisymmetric (SEP 62).
+- :mod:`~solprop.coupling.cartesian`: :func:`~solprop.coupling.cartesian.to_cartesian`
+  puts a radial plane on a Cartesian grid, for a stage that has no radial form (SEP 62).
 
 A physics-layer package: it imports no translation, driver or backend module. A
 spatial plane's power metric is its exact axial Poynting flux
@@ -49,6 +51,7 @@ installing a launch is :meth:`solprop.driver.simulation.Simulation.with_input`. 
 manual page is ``docs/guide/workflows/coupling.md``.
 """
 
+from solprop.coupling.cartesian import CartesianReport, to_cartesian
 from solprop.coupling.coupler import (
     AdmissionItem,
     CouplingReport,
@@ -130,6 +133,7 @@ __all__ = [
     "Attenuator",
     "BasisChange",
     "Calibration",
+    "CartesianReport",
     "CouplingLaunch",
     "CouplingModel",
     "CouplingReport",
@@ -170,5 +174,6 @@ __all__ = [
     "reference_at",
     "regrid",
     "space_record",
+    "to_cartesian",
     "transport",
 ]

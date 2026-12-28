@@ -636,6 +636,7 @@ MODULES = {
                 "plate",
                 "plate_wrap",
                 "plate_radial",
+                "cartesian",
             ),
         ),
         Module(

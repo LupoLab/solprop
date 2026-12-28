@@ -183,6 +183,76 @@ declares it zero outside. Nothing is ever renormalised: a conversion does not re
 clipped, aliased or absorbed light. `delay=` and `phase=` change the reference: a later
 delay moves the record earlier in its window, with the absolute field unchanged.
 
+## A radial plane on a Cartesian grid
+
+A radial run is far cheaper than a Cartesian one, but some stages have no radial form: a
+crystal, a tilted element, a beam off the axis. White light made in a plate on a radial
+grid can still seed a crystal, because
+{py:func}`~solprop.coupling.cartesian.to_cartesian` puts a radial plane on a
+{py:class}`~solprop.grid.FreeGrid`. The two-dimensional transform of a round field depends
+on $|\kappa|$ alone and is its Hankel transform, so each Cartesian column takes
+
+$$
+\tilde E(\boldsymbol\kappa)=2\pi\int_0^R E(\rho)\,J_0(|\boldsymbol\kappa|\rho)\,\rho\,d\rho
+$$
+
+with the radial grid's own nodes and weights. Nothing is interpolated or renormalised. The
+temporal grid, the reference, the geometry and the medium stay, and a scalar plane stays
+scalar, polarised along its x axis.
+
+```python
+from solprop.coupling import FieldPlane, PlaneGeometry, to_cartesian
+from solprop.grid import EnvelopeGrid, FreeGrid, RadialGrid
+from solprop.pulses import GaussianPulse, SpatialPulse
+from solprop.spatial import SpatialMedium
+
+seed = FieldPlane.from_pulse(
+    SpatialPulse(GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-6), 100e-6),
+    EnvelopeGrid.from_limits(1.0, 800e-9, (600e-9, 1.2e-6), 200e-15),
+    PlaneGeometry(0.0),
+    space=RadialGrid(600e-6, 96),
+    medium=SpatialMedium(),
+)
+square, report = to_cartesian(seed, FreeGrid(400e-6, 32, 400e-6, 32))
+print(square.kind, report.energy_out / report.energy_in)
+print(report.window_loss, report.band_loss, report.source_edge)
+```
+
+Size the Cartesian grid by the light at this plane, not by the grid its run needed: the
+half-width holds the beam, and the spacing is at most $\lambda/(2n\sin\theta)$ for the
+steepest wave to keep, at the angle $\theta$ in a medium of index $n$. Collimate or image
+the beam with `transport` on the radial plane first, and convert last. The
+{py:class}`~solprop.coupling.cartesian.CartesianReport` gives the energy on both sides and
+what the grid could not hold, in total and for each frequency: a weak wing of a broad
+spectrum can lose most of its light within a small total. The same holds for the radial
+grid itself. `report.edge_spectrum` is, for each frequency in `report.omega`, the share of
+its own content near the end of the radial grid's band, and a colour with a large share is
+not resolved even when the total, `source_edge`, passes. Look at the seed's own colours; a
+frequency that holds only noise has a large share by nature.
+
+A conversion is refused, with the cause named, for the first of these that fails:
+
+- **The radial grid does not resolve the field.** More than $10^{-4}$ of the field, weighted
+  by $n|E|^2$, lies above 0.9 of the radial grid's own band. No option lifts this, since no
+  Cartesian grid repairs it: rerun the radial stage with more nodes. Light that a run made
+  far beyond its band has already folded to smaller angles, where the test cannot tell it
+  from light that belongs there, and a wave at the very end of the band vanishes at every
+  node, so check a radial run by refining it.
+- **The window.** More than `tolerance`, $10^{-4}$ by default, lies outside the requested
+  half-widths. In a long, narrow window the light outside can fold onto a node from several
+  periods, and the share is counted once for each.
+- **The band.** More than `tolerance` of the energy is in waves steeper than the spacing
+  holds. A larger `tolerance` leaves them out, as a sharp angular filter does, and reports
+  them.
+- **Grazing waves.** The flux of p-polarised light per $n|E|^2$ grows as $1/\cos\theta$, and
+  the two grids' sums of it differ by more than `tolerance`. It takes a focus of about half a
+  wavelength. Remove the steep and the evanescent light on the radial plane, with
+  `FreeSpace(0.0, medium, band_limit=1.2)` (an angle in rad) in a window wide enough for the
+  cut beam, or raise `tolerance`.
+- **The norm.** $n|E|^2$, summed over each plane, changes by more than the losses allow, as
+  for a field that fills the radial window up to its wall. Use more radial nodes or a wider
+  radial window; if the norm falls, a finer Cartesian spacing can also be the remedy.
+
 ## Saving a plane to a file
 
 {py:func}`~solprop.processing.plane_file.save_field_plane` writes a plane to a new HDF5
