@@ -97,6 +97,9 @@ _SEPARATION_MARGIN: Final = 1e-3
 _CUTOFF_FRACTION: Final = 0.05
 """The mask's least forward root, in ``omega / c``."""
 
+_CUTOFF_ROUNDING: Final = 8 * float(np.finfo(float).eps)
+"""``K_z^2`` over ``(n omega / c)^2`` that is zero within rounding, without a mask."""
+
 _STEP: Final = 1e-5
 """Relative step in frequency, and in ``kappa / k``, of the one-sided differences."""
 
@@ -736,6 +739,11 @@ class PlateSolver:
             index = bins.inside[which]
             vectors, _, passes = outside_vectors(np.real(index), omega, q_x, q_y)
             square = (index * omega / C) ** 2 - q_x**2 - q_y**2
+            # K_z = 0 within rounding is no wave: its delay would be infinite. Where the
+            # medium absorbs, K_z has an imaginary part.
+            floor = _CUTOFF_ROUNDING * (np.real(index) * omega / C) ** 2
+            passes = passes & ((np.real(square) > floor) | (np.imag(index) > 0.0))
+            vectors = np.where(passes[:, None, None], vectors, 0.0)
             # The principal root: Im K_z >= 0 for Im n >= 0.
             root = np.sqrt(np.where(passes, square, 1.0))
             both = np.stack([root, root], axis=-1)
