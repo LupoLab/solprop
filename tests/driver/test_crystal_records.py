@@ -354,6 +354,9 @@ def test_the_crystal_file_records_the_launch(tmp_path):
         "removed_share": np.array([one.removed_share for one in accounts]),
         "component_reading": np.array([math.nan, accounts[1].component_reading]),
         "launched": np.stack([one.launched for one in accounts]),
+        # Of a field plane alone, and this launch has none.
+        "cut": np.array([math.nan, math.nan]),
+        "outside_box": np.array([math.nan, math.nan]),
     }
     assert expected["launched"].shape == (2, 2, GRID.n_omega)
     assert expected["reflected"][0] == 0.0 < expected["reflected"][1]
@@ -366,7 +369,7 @@ def test_the_crystal_file_records_the_launch(tmp_path):
         assert group.attrs["description"] == _CRYSTAL_GROUPS["launch"]
         for name, value in expected.items():
             np.testing.assert_array_equal(group[name][()], value, err_msg=name)
-            shares = name in ("crossed", "removed_share")
+            shares = name in ("crossed", "removed_share", "outside_box")
             assert group[name].attrs["units"] == ("1" if shares else energy), name
             assert group[name].attrs["description"], name
     with open_file(path) as handler:
@@ -1436,9 +1439,9 @@ def test_record_carrier_group_is_unkeyed():
 FIELD_RECORD_ENTRIES = frozenset({
     "kind", "transverse_measure", "mask_warning", "field_map", "admitted", "k_z",
     "space", "q", "column_weight", "product_box", "active", "omega_active",
-    "principal_permittivity", "rotation", "medium", "frame", "beta1", "anchor_bin",
-    "gauge_rule", "label_rule", "thresholds", "evanescent_rate", "spectral_rate",
-    "transverse_rate", "flux_convention", "field_units",
+    "handed_over", "principal_permittivity", "rotation", "medium", "frame", "beta1",
+    "anchor_bin", "gauge_rule", "label_rule", "thresholds", "evanescent_rate",
+    "spectral_rate", "transverse_rate", "flux_convention", "field_units",
     "longitudinal_feedback_omega", "longitudinal_feedback_n2",
     "longitudinal_feedback_refused", "synthesis",
 })  # fmt: skip

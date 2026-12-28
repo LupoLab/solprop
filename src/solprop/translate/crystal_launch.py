@@ -115,6 +115,11 @@ the two branches, in equal flux on both sides
 the launched energy is the request, under a Fresnel face the request less what is
 reflected. Each member's energies are in its :class:`MemberAccount`.
 
+**A field plane** (SEP 62 section 4.8) is light of another stage in the medium before
+the entrance face. It is launched as given: moved to its true time and position, cut at
+the mask but not at the product box, and carried through the face, never rescaled
+(:mod:`solprop.translate.crystal_plane`).
+
 **A sampled field** (SEP 62 section 4.5) lies inside the crystal on the run's own
 columns and bins and is launched as given, never rescaled. Its shape and its gauge are
 checked, and an array in the optics convention is converted by
@@ -154,6 +159,7 @@ from jaxtyping import Bool, Complex, Float, Int
 
 from solprop import fourier
 from solprop.constants import EPS0, C
+from solprop.coupling.plane import PlaneGeometry, PlaneReference
 from solprop.crystal.branches import masked_branches
 from solprop.crystal.face import Face, entrance_reflection, outside_vectors
 from solprop.crystal.frame import CrystalFrame, frame_group_delay
@@ -231,11 +237,12 @@ class MemberAccount(NamedTuple):
     """The energy account of one launch member (SEP 62 section 4.5).
 
     Energies are in J on a Cartesian grid, J/m on a line and J/m^2 on the plane wave.
-    To rounding, ``given = launched.sum() + reflected`` for a member that crossed the
-    face and ``given = launched.sum()`` for a beam inside. A sampled field is never
-    rescaled. For branch amplitudes ``given - launched.sum()`` is all the energy cut;
-    for laboratory fields it is the part outside the product box alone, since light off
-    the mask has no branch amplitudes and counts in `removed_share` only.
+    To rounding, ``given = launched.sum() + reflected + cut`` for a member that crossed
+    the face and ``given = launched.sum()`` for a beam inside. A sampled field and a
+    field plane are never rescaled. For branch amplitudes ``given - launched.sum()`` is
+    all the energy cut; for laboratory fields it is the part outside the product box
+    alone, since light off the mask has no branch amplitudes and counts in
+    `removed_share` only.
 
     Attributes
     ----------
@@ -243,7 +250,8 @@ class MemberAccount(NamedTuple):
         What the member is, as :attr:`~solprop.crystal.launch.LaunchMember.kind`.
     given : float
         The member's requested energy: for a member from outside the vector flux of
-        its field before the face, for one inside the crystal's. For sampled branch
+        its field before the face, for one inside the crystal's. For a field plane its
+        own vector flux in the run's active band. For sampled branch
         amplitudes the energy of the array as given, over every column and bin; for
         sampled laboratory fields that of the amplitudes they project to wherever the
         mask admits the branches, in the product box or not.
@@ -256,18 +264,26 @@ class MemberAccount(NamedTuple):
     component_reading : float or None
         The outside field's energy before the face as the per-component measure of a
         plane reads it, low by ``cos^2(theta)`` for p light; None for a member that
-        does not cross.
+        does not cross. A field plane's is of the light the mask admits.
     directions : numpy.ndarray or None
         The unit wave normal inside, laboratory ``(x, y, z)``, of the beam's axis at
         each carrier of its pulse and on each branch, shape (n_carriers, 2, 3); a
         pulse without a stated carrier (a measured one) has none. NaN at a carrier
         outside the active band, or at which the axis is off the crystal's mask. None
-        for a member that does not cross.
+        for a member that does not cross and for a field plane, which states no axis.
     removed_share : float
         The share of the member's in-band norm zeroed off the mask or outside the box,
         before it was scaled to its request; for a member from outside, also of its
         light that no column stands for; for a sampled field, which is not scaled, the
-        share over every bin of the array as given.
+        share over every bin of the array as given. A field plane is not scaled either:
+        its share is of light that is evanescent outside or off the mask, and what lies
+        outside the box is kept (`outside_box`).
+    cut : float
+        The vector flux of a field plane's light that propagates outside and is off the
+        mask; 0.0 for any other member. Evanescent light carries none.
+    outside_box : float
+        The share of `given` that a field plane launches outside the product box; 0.0
+        for any other member, which is cut there.
 
     Examples
     --------
@@ -291,11 +307,13 @@ class MemberAccount(NamedTuple):
     component_reading: float | None
     directions: Float[np.ndarray, "n_carriers 2 3"] | None
     removed_share: float
+    cut: float = 0.0
+    outside_box: float = 0.0
 
     @property
     def crossed(self) -> bool:  # numpydoc ignore=RT01
         """Whether the member came from outside, through the entrance face."""
-        return self.kind == "external"
+        return self.kind in ("external", "plane")
 
 
 class LaunchState(NamedTuple):
@@ -306,7 +324,7 @@ class LaunchState(NamedTuple):
     state : numpy.ndarray
         The branch amplitudes, complex128, shape ``(n_modes, 2, n_omega)``, kernel
         convention, equal-flux V/m (branch 0 the slow one); exactly zero off the
-        sample mask and outside the product box.
+        sample mask and, unless `handed_over`, outside the product box.
     removed_share : float
         The largest over the members of their shares, at most `budget`. The norms
         they are shares of differ by kind. A beam's is the light off the mask or
@@ -315,7 +333,9 @@ class LaunchState(NamedTuple):
         the grid holds, because its direction leaves the grid's transverse band or
         does not reach the face. Each beam was then rescaled to its requested energy.
         A sampled field's is the light off the mask or outside the box, of the norm of
-        the array as given over every bin; it is not rescaled.
+        the array as given over every bin; it is not rescaled. Nor is a field plane,
+        whose share is of the light in the band that is off the mask or evanescent
+        outside.
     condition : float
         The largest 2 x 2 condition number of ``F_xy`` used to project laboratory
         fields, a beam's or sampled ones; 1.0 if there are none.
@@ -324,6 +344,18 @@ class LaunchState(NamedTuple):
         :func:`~solprop.pulses.rounding_share` of the grid.
     members : tuple of MemberAccount
         The energy account of each member, in the launch's order.
+    handed_over : bool
+        Whether the launch has a field plane, whose light may lie outside the product
+        box (SEP 62 section 4.8).
+    origin : PlaneReference or None
+        The run's time origin: the reference of the first field plane, or None without
+        one.
+    axis : PlaneGeometry or None
+        The run's transverse axis and laboratory frame: the geometry of the first field
+        plane, or None without one. Its held shift is that plane's, not the axis's.
+    axial_mismatch : float
+        The largest distance along the normal between the first field plane's path
+        origin and another's, m: at most 1e-9, and taken as none.
     """
 
     state: Complex[np.ndarray, "n_modes 2 n_omega"]
@@ -331,6 +363,10 @@ class LaunchState(NamedTuple):
     condition: float
     budget: float
     members: tuple[MemberAccount, ...] = ()
+    handed_over: bool = False
+    origin: PlaneReference | None = None
+    axis: PlaneGeometry | None = None
+    axial_mismatch: float = 0.0
 
 
 def crystal_launch_state(
@@ -393,10 +429,10 @@ def crystal_launch_state(
         default) takes the frame's; given beside a frame that names another, it is
         refused. One axis serves the whole run.
     entrance : Face or None, optional
-        The crystal's entrance face, which every member from outside crosses and no
-        other member does. None (the default) refuses a member from outside. A warning
-        is logged, once, when more than 1e-4 of the energy of a measured pulse launched
-        through it lies beyond the time window.
+        The crystal's entrance face, which every member from outside and every field
+        plane crosses and no other member does. None (the default) refuses both. A
+        warning is logged, once, when more than 1e-4 of the energy of a measured pulse
+        launched through it lies beyond the time window.
 
     Returns
     -------
@@ -432,7 +468,12 @@ def crystal_launch_state(
         :func:`~solprop.translate.crystal_external.refuse_wrap`); if a sampled field
         does not have the shape ``(n_modes, 2, n_omega)`` of the run's grid, is stated
         in a gauge other than :data:`~solprop.crystal.gauge.GAUGE_RULE`, or has an
-        energy that underflows or overflows; or if a member puts
+        energy that underflows or overflows; if a field plane does not suit the run
+        (:func:`~solprop.translate.crystal_plane.refuse_planes`), lies in another
+        medium than the entrance's
+        (:func:`~solprop.translate.crystal_plane.refuse_another_medium`) or cannot be
+        moved to its place and time
+        (:func:`~solprop.translate.crystal_plane.realise_plane`); or if a member puts
         no light on the mask in the box, or
         too little to scale to its request in floating point (a
         :class:`~solprop.pulses.SpatialPulse` with nothing in the active band is
@@ -490,14 +531,28 @@ def crystal_launch_state(
     >>> f"{0.5 * EPS0 * C * np.sum(weights * np.abs(state) ** 2):.6f} J/m^2"
     '1.000000 J/m^2'
     """
-    beams = tuple(member for member in launch.members if member.sampled is None)
+    # crystal_plane is built on this module's member steps, which it imports.
+    from solprop.translate.crystal_plane import (  # noqa: PLC0415 - as said above
+        plane_axis,
+        realise_plane,
+        refuse_another_medium,
+        refuse_planes,
+    )
+
+    beams = tuple(member for member in launch.members if member.beam is not None)
     if beams:
         _refuse_grids(CrystalLaunch(beams), grid, space)
     for member in launch.members:
         if member.sampled is not None:
             _refuse_samples(member.sampled, grid, space)
     _check_budget(launch_budget)
+    refuse_planes(launch, grid, space)
+    path, mismatch = plane_axis(launch)
+    origin = next(
+        (one.plane.plane.reference for one in launch.members if one.plane), None
+    )
     outside = _entrance_index(launch, entrance, grid)
+    refuse_another_medium(launch, entrance)
     axis = _plane_normal_axis(plane_normal_axis, frame)
     tables = branch_tiles(
         medium, orientation, grid, space, frame=frame, thresholds=thresholds
@@ -528,6 +583,18 @@ def crystal_launch_state(
         if member.sampled is not None:
             amplitudes, account, member_condition = _as_sampled(member, run)
             condition = max(condition, member_condition)
+        elif member.plane is not None:
+            # The first plane gives the run's origin and axis, and _entrance_index
+            # refuses a plane without a face.
+            amplitudes, account, slanted = realise_plane(
+                member,
+                run,
+                cast("Face", entrance),
+                np.real(cast("np.ndarray", outside)),
+                origin=cast("PlaneReference", origin),
+                axis=cast("PlaneGeometry", path),
+            )
+            oblique += slanted
         elif (
             member.external is not None and entrance is not None and outside is not None
         ):
@@ -554,7 +621,18 @@ def crystal_launch_state(
             latest,
         )
     removed = max(account.removed_share for account in accounts)
-    return LaunchState(state, removed, condition, run.budget, tuple(accounts)), tables
+    realised = LaunchState(
+        state,
+        removed,
+        condition,
+        run.budget,
+        tuple(accounts),
+        handed_over=path is not None,
+        origin=origin,
+        axis=path,
+        axial_mismatch=mismatch,
+    )
+    return realised, tables
 
 
 class _Run(NamedTuple):
@@ -769,21 +847,25 @@ def _entrance_index(
 ) -> Complex[np.ndarray, " n_omega"] | None:
     """Return the entrance's outside index per bin, or None if no member crosses it."""
     beams = [member.beam for member in launch.members if member.external is not None]
-    if not beams:
+    planes = [member.plane.plane for member in launch.members if member.plane]
+    if not beams and not planes:
         return None
     if entrance is None:
         msg = (
-            "the launch has a member from outside, which enters through the crystal's "
-            "entrance face: state it, entrance=Face(...) with the outside medium and "
-            "the face's model"
+            "the launch has a member from outside or a field plane, which enters "
+            "through the crystal's entrance face: state it, entrance=Face(...) with "
+            "the outside medium and the face's model"
         )
         raise TranslationError(msg)
-    lit = np.zeros(grid.n_omega, dtype=bool)
+    fields = [plane.samples for plane in planes]
     for beam in beams:
         temporal = cast(
             "Pulse", beam.temporal if isinstance(beam, SpatialPulse) else beam
         )
-        power = np.max(np.abs(np.asarray(temporal.build(grid))) ** 2, axis=(0, 1))
+        fields.append(np.asarray(temporal.build(grid)))
+    lit = np.zeros(grid.n_omega, dtype=bool)
+    for one in fields:
+        power = np.max(np.abs(one) ** 2, axis=(0, 1))
         lit |= power > LIT_BIN * np.max(power)
     return complex_outside_index(entrance.outside, grid, lit=lit)
 

@@ -415,6 +415,15 @@ def _launch(members: Sequence[MemberAccount]) -> dict[str, object]:
             "component_reading": np.array(
                 [math.nan if one is None else one for one in readings]
             ),
+            "cut": np.array(
+                [one.cut if one.kind == "plane" else math.nan for one in members]
+            ),
+            "outside_box": np.array(
+                [
+                    one.outside_box if one.kind == "plane" else math.nan
+                    for one in members
+                ]
+            ),
             "launched": np.stack([one.launched for one in members]),
         }
     }
@@ -782,6 +791,7 @@ def crystal_record(
         "q": tables.q,
         "column_weight": tables.column_weight,
         "product_box": tables.product_box,
+        "handed_over": tables.handed_over,
         "active": active.astype(np.int64),
         "omega_active": omega_active,
         "principal_permittivity": medium.principal_permittivity(omega_active),

@@ -7,7 +7,8 @@
 A :class:`CrystalLaunch` says what light enters the crystal (SEP 8 section 5.2,
 SEP 62 sections 5.2 and 5.3). Its realisation on a run's grid and branch tables is
 :func:`solprop.translate.crystal_launch.crystal_launch_state`. Each
-:class:`LaunchMember` is one beam or one sampled field, launched one of four ways:
+:class:`LaunchMember` is one beam, one sampled field or one field plane, launched one of
+five ways:
 
 - **on one branch**, named by a polarisation label
   (:data:`~solprop.crystal.labels.BranchLabel`: "ordinary", "extraordinary",
@@ -23,7 +24,10 @@ SEP 62 sections 5.2 and 5.3). Its realisation on a run's grid and branch tables 
   before the face, its direction and polarisation stated by an :class:`ExternalBeam`
   and its energy measured there, before the face;
 - **as a sampled field** inside the crystal, a :class:`SampledLaunch`: an array of
-  branch amplitudes or of laboratory fields, used as given and never rescaled.
+  branch amplitudes or of laboratory fields, used as given and never rescaled;
+- **as a field plane** before the entrance face, a :class:`PlaneLaunch`: light from
+  another stage, used as given, at the position and time the plane states (SEP 62
+  section 4.8).
 
 An external member is described by :class:`ExternalBeam`; the rest of this
 description is of members on a branch or as laboratory fields, which hold no array.
@@ -79,7 +83,7 @@ import numpy as np
 
 from solprop._display import Displayed, line
 from solprop._validation import finite_real
-from solprop.coupling.plane import quantised_digest
+from solprop.coupling.plane import FieldPlane, quantised_digest
 from solprop.crystal.labels import BranchLabel
 from solprop.exceptions import CrystalError
 from solprop.pulses import (
@@ -91,6 +95,7 @@ from solprop.pulses import (
     SpatialPulse,
     SpatialPulseSum,
 )
+from solprop.spatial import SpatialMedium
 
 __all__ = [
     "CrystalLaunch",
@@ -98,15 +103,17 @@ __all__ = [
     "LaunchLabel",
     "LaunchMember",
     "MemberKind",
+    "PlaneLaunch",
     "SampledLaunch",
     "member_text",
 ]
 
 type MemberKind = Literal[
-    "branch", "fields", "external", "sampled branches", "sampled fields"
+    "branch", "fields", "external", "sampled branches", "sampled fields", "plane"
 ]
 """What a launch member is: a beam on a branch, as laboratory fields or from outside the
-crystal, or a sampled array of branch amplitudes or of laboratory fields."""
+crystal, a sampled array of branch amplitudes or of laboratory fields, or a field
+plane."""
 
 type LaunchLabel = BranchLabel | Literal["slow", "fast"]
 """The branch of a labelled launch member: a polarisation label or a root order."""
@@ -356,8 +363,135 @@ class SampledLaunch:
 
 
 @dataclass(frozen=True, eq=False)
+class PlaneLaunch:
+    """A field plane launched through the entrance face, as given (SEP 62 5.3).
+
+    Two plane launches compare by identity. The run's record holds what tells one
+    plane from another -- its medium, provenance, reference, place and a digest of its
+    samples -- and not the plane (section 6.6). These parts are formed from the plane,
+    and a value given for one is replaced.
+
+    Attributes
+    ----------
+    plane : FieldPlane
+        A line or Cartesian plane in the medium outside the entrance face. One stored
+        component is polarised along the plane's x axis.
+    port : str or None
+        The identity of the input port the plane was coupled to, or None; not
+        recorded.
+    outside : SpatialMedium
+        The plane's medium.
+    source : dict
+        The plane's provenance record: the run, the saved plane and the history.
+    reference : dict
+        The plane's reference record: phase (rad), delay (s) and which are calibrated.
+    digest : str
+        The shape and the :func:`~solprop.coupling.plane.quantised_digest` of the
+        samples' real and imaginary parts, as :attr:`SampledLaunch.digest`.
+    geometry : dict
+        The plane's path origin (m), normal, x axis and held shift (m), which place it
+        in the run.
+
+    Raises
+    ------
+    CrystalError
+        If `plane` is not a line or Cartesian :class:`~solprop.coupling.FieldPlane`,
+        has no medium, or holds no light.
+
+    Examples
+    --------
+    >>> from solprop.coupling import FieldPlane, PlaneGeometry
+    >>> from solprop.crystal.launch import PlaneLaunch
+    >>> from solprop.grid import FieldGrid, LineGrid
+    >>> from solprop.pulses import GaussianPulse, SpatialPulse
+    >>> from solprop.spatial import SpatialMedium
+    >>> beam = SpatialPulse(
+    ...     GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-6), 100e-6)
+    >>> plane = FieldPlane.from_pulse(
+    ...     beam, FieldGrid.from_limits(1e-3, 800e-9, (500e-9, 2e-6), 200e-15),
+    ...     PlaneGeometry(0.0), space=LineGrid(500e-6, 32), medium=SpatialMedium())
+    >>> PlaneLaunch(plane).geometry["origin"]
+    [0.0, 0.0, 0.0]
+    """
+
+    plane: FieldPlane = field(metadata={"record": False}, repr=False)
+    port: str | None = field(default=None, metadata={"record": False}, repr=False)
+    outside: SpatialMedium = field(kw_only=True, default_factory=SpatialMedium)
+    source: dict[str, object] = field(kw_only=True, default_factory=dict)
+    reference: dict[str, object] = field(kw_only=True, default_factory=dict)
+    digest: str = field(kw_only=True, default="")
+    geometry: dict[str, object] = field(kw_only=True, default_factory=dict)
+
+    def __deepcopy__(self, memo: dict[int, object]) -> "PlaneLaunch":
+        """Return this record itself, as :class:`SampledLaunch` does.
+
+        Parameters
+        ----------
+        memo : dict
+            The memo of :func:`copy.deepcopy`.
+
+        Returns
+        -------
+        PlaneLaunch
+            This object.
+        """
+        return self
+
+    def __post_init__(self) -> None:
+        """Refuse a plane that cannot be launched, and form the recorded parts."""
+        plane = self.plane
+        if not isinstance(plane, FieldPlane):
+            msg = f"plane must be a FieldPlane, got {type(plane).__name__}"
+            raise CrystalError(msg)
+        if plane.kind == "radial":
+            msg = (
+                "a crystal has no axial symmetry, so it takes no radial plane: put it "
+                "on the run's Cartesian grid first, solprop.coupling.to_cartesian"
+            )
+            raise CrystalError(msg)
+        if plane.kind != "cartesian":
+            msg = (
+                "a crystal launches a line or Cartesian field plane, whose columns are "
+                f"plane waves, got a {plane.kind!r} plane: bring the light into free "
+                "space first (Outcouple)"
+            )
+            raise CrystalError(msg)
+        if plane.medium is None:
+            msg = (
+                "the plane has no medium, which must be the one outside the entrance "
+                "face. A saved plane leaves it out: give it back with "
+                "load_field_plane(path, medium=...)"
+            )
+            raise CrystalError(msg)
+        samples = np.asarray(plane.samples, dtype=np.complex128)
+        if not np.any(samples):
+            msg = "the plane holds no light to launch"
+            raise CrystalError(msg)
+        # Adding 0.0 turns -0.0 into 0.0, which the record would tell apart.
+        parts = np.stack([samples.real, samples.imag]) + 0.0
+        reference = plane.reference
+        where = plane.geometry
+        formed = {
+            "outside": plane.medium,
+            "source": plane.provenance.record(),
+            "reference": {
+                **reference.record(),
+                "phase": reference.phase + 0.0,
+                "delay": reference.delay + 0.0,
+            },
+            "digest": f"{samples.shape}:{quantised_digest(parts)}",
+            "geometry": {
+                name: [value + 0.0 for value in getattr(where, name)]
+                for name in ("origin", "normal", "x_axis", "held")
+            },
+        }
+        for name, value in formed.items():
+            object.__setattr__(self, name, value)
+
+
+@dataclass(frozen=True, eq=False)
 class LaunchMember:
-    """One beam or sampled field of a :class:`CrystalLaunch`.
+    """One beam, sampled field or field plane of a :class:`CrystalLaunch`.
 
     Build members through :class:`CrystalLaunch`'s constructors; a member made
     directly is checked alike. Two members compare by identity.
@@ -368,11 +502,11 @@ class LaunchMember:
         The beam: a :class:`~solprop.pulses.SpatialPulse` for a line or Cartesian
         grid, a temporal pulse for the plane wave. Its temporal pulse's energy is
         the member's requested energy (J, J/m or J/m^2 by grid). None for a sampled
-        member alone.
+        member or a field plane.
     label : str or None
         The branch the beam is launched on ("ordinary", "extraordinary",
         "in_plane", "out_of_plane", "slow" or "fast"), or None for laboratory
-        ``x``/``y`` fields, an external member or a sampled one.
+        ``x``/``y`` fields, an external member, a sampled one or a field plane.
     jones : tuple of complex or None
         For laboratory fields, the optics-convention ``(x, y)`` components: a
         spatial beam's own two-component Jones vector, or the one given beside a
@@ -383,13 +517,15 @@ class LaunchMember:
         crosses the face, and `propz` the distance from its waist to the face.
     sampled : SampledLaunch or None
         The sampled field of a member that has no beam, or None.
+    plane : PlaneLaunch or None
+        The field plane of a member that is one, or None.
 
     Raises
     ------
     CrystalError
         Naming the beam, label or polarisation, if a check of
         :class:`CrystalLaunch` fails, or if the parts of an external or sampled
-        member contradict each other.
+        member or of a field plane contradict each other.
 
     Examples
     --------
@@ -405,10 +541,13 @@ class LaunchMember:
     jones: tuple[complex, complex] | None = None
     external: ExternalBeam | None = None
     sampled: SampledLaunch | None = None
+    plane: PlaneLaunch | None = None
 
     @property
     def kind(self) -> MemberKind:  # numpydoc ignore=RT01
         """What the member is, a :data:`MemberKind`."""
+        if self.plane is not None:
+            return "plane"
         if self.sampled is not None:
             return (
                 "sampled branches"
@@ -422,8 +561,8 @@ class LaunchMember:
     def __post_init__(self) -> None:
         """Refuse a beam, label or polarisation the launch cannot carry."""
         beam = self.beam
-        if self.sampled is not None:
-            _refuse_beside_sampled(self)
+        if self.plane is not None or self.sampled is not None:
+            _refuse_beside_samples(self)
             return
         if isinstance(beam, SpatialPulseSum):
             msg = (
@@ -499,19 +638,21 @@ class LaunchMember:
 
 @dataclass(frozen=True, eq=False)
 class CrystalLaunch(Displayed):
-    """The light launched into a crystal: beams and sampled fields.
+    """The light launched into a crystal: beams, sampled fields and field planes.
 
     A launch of one or more :class:`LaunchMember`, built with :meth:`branch` (or its
     shorthands :meth:`ordinary`, :meth:`extraordinary`, :meth:`slow` and
-    :meth:`fast`), :meth:`fields`, :meth:`external` and :meth:`sampled`, and combined
-    with ``+``. Each beam is normalised to its own requested energy and a sampled
-    field is used as given (module docstring); members with overlapping spectra then
-    interfere, as fields do. Two launches compare by identity.
+    :meth:`fast`), :meth:`fields`, :meth:`external`, :meth:`sampled` and
+    :meth:`plane`, and combined with ``+``. Each beam is normalised to its own requested
+    energy, and a sampled field and a field plane are used as given (module docstring);
+    members with overlapping spectra then interfere, as fields do. The first field plane
+    sets the run's axis and time origin (:meth:`plane`), so among planes the order
+    matters. Two launches compare by identity.
 
     Attributes
     ----------
     members : tuple of LaunchMember
-        The beams and sampled fields, at least one.
+        The beams, sampled fields and field planes, at least one.
 
     Raises
     ------
@@ -916,6 +1057,58 @@ class CrystalLaunch(Displayed):
             )
         return cls((LaunchMember(None, None, sampled=sampled),))
 
+    @classmethod
+    def plane(cls, plane: FieldPlane) -> "CrystalLaunch":
+        """Return a launch of a field plane through the entrance face, as given.
+
+        The plane comes from an earlier stage -- a crystal's exit, a fibre brought into
+        free space, anything :func:`~solprop.coupling.transport` returns -- and lies in
+        the medium outside the run's entrance face, on the run's transverse grid and
+        time samples. It is never rescaled: set its energy on the plane, with an
+        :class:`~solprop.coupling.Attenuator`.
+
+        The run's laboratory frame is the plane's own axes, against which the crystal's
+        orientation is stated: a :class:`~solprop.coupling.Mirror` before the crystal
+        turns them. The first plane of a launch sets the run's axis, its path origin
+        along its normal, and the run's time origin, its reference. A later plane is
+        launched at its true position and time relative to the first's: moved by its
+        held shift and the offset of its path origin, and delayed by the difference of
+        the references. Every other member lies where it is requested relative to that
+        axis and to the first plane's ``t = 0`` (SEP 62 section 4.8).
+
+        Parameters
+        ----------
+        plane : FieldPlane
+            A line or Cartesian plane with its medium.
+
+        Returns
+        -------
+        CrystalLaunch
+            The launch of one plane member.
+
+        Raises
+        ------
+        CrystalError
+            As :class:`PlaneLaunch`.
+
+        Examples
+        --------
+        >>> from solprop.coupling import FieldPlane, PlaneGeometry
+        >>> from solprop.crystal import CrystalLaunch
+        >>> from solprop.grid import FieldGrid, LineGrid
+        >>> from solprop.pulses import GaussianPulse, SpatialPulse
+        >>> from solprop.spatial import SpatialMedium
+        >>> beam = SpatialPulse(
+        ...     GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-6), 100e-6)
+        >>> plane = FieldPlane.from_pulse(
+        ...     beam, FieldGrid.from_limits(1e-3, 800e-9, (500e-9, 2e-6), 200e-15),
+        ...     PlaneGeometry(0.0), space=LineGrid(500e-6, 32), medium=SpatialMedium())
+        >>> pump = CrystalLaunch.external(beam, angle=(0.0, 0.0), polarisation="s")
+        >>> CrystalLaunch.plane(plane) + pump
+        CrystalLaunch(members=plane + external)
+        """
+        return cls((LaunchMember(None, None, plane=PlaneLaunch(plane)),))
+
     def __add__(self, other: "CrystalLaunch") -> "CrystalLaunch":
         """Return the launch of both launches' members, this one's first.
 
@@ -977,7 +1170,8 @@ def member_text(member: LaunchMember) -> str:
     -------
     str
         Its branch, laboratory fields or direction outside (rad), then its beam; for
-        a sampled member its kind, convention, gauge and digest.
+        a sampled member its kind, convention, gauge and digest; for a field plane its
+        shape, place, reference and digest.
 
     Examples
     --------
@@ -988,6 +1182,15 @@ def member_text(member: LaunchMember) -> str:
     >>> member_text(CrystalLaunch.slow(pulse).members[0])[:24]
     'slow branch: GaussianPul'
     """
+    if member.plane is not None:
+        launched = member.plane
+        reference = launched.plane.reference
+        return (
+            f"field plane as given: {launched.plane!r}, path origin "
+            f"{launched.plane.geometry.origin!r} m, reference {reference.phase:.6g} "
+            f"rad and {reference.delay:.6g} s, samples "
+            f"{launched.digest.rpartition(':')[2][:12]}"
+        )
     if member.sampled is not None:
         sampled = member.sampled
         gauge = "" if sampled.gauge is None else f", gauge {sampled.gauge!r}"
@@ -1017,6 +1220,26 @@ def _too_steep(tilts: tuple[float, ...]) -> bool:
 def _no_direction(tilts: tuple[float, ...]) -> bool:
     """Return whether the two tilts' sines leave no axial component."""
     return sum(math.sin(value) ** 2 for value in tilts) >= 1.0
+
+
+def _refuse_beside_samples(member: LaunchMember) -> None:
+    """Refuse a sampled field or a plane beside a beam, each other or how to aim."""
+    if member.plane is None:
+        _refuse_beside_sampled(member)
+        return
+    if not isinstance(member.plane, PlaneLaunch):
+        msg = (
+            f"plane must be a PlaneLaunch, got {type(member.plane).__name__}: use "
+            "CrystalLaunch.plane(plane)"
+        )
+        raise CrystalError(msg)
+    parts = (member.beam, member.label, member.jones, member.external, member.sampled)
+    if any(part is not None for part in parts):
+        msg = (
+            "a plane member holds its field itself: beam, label, jones, external and "
+            f"sampled must be None, got {parts!r}"
+        )
+        raise CrystalError(msg)
 
 
 def _refuse_beside_sampled(member: LaunchMember) -> None:

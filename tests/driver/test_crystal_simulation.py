@@ -2010,6 +2010,7 @@ def test_the_tables_are_released_after_the_first_translation():
     spec = simulation.crystal
     assert spec is not None
     fields = ("state", "removed_share", "condition", "budget", "members")
+    fields += ("handed_over", "origin", "axis", "axial_mismatch")
     assert spec.launch_state._fields == fields
     assert not any(isinstance(value, BranchTables) for value in spec.launch_state)
     held = spec.handover._tables  # pyright: ignore[reportPrivateUsage]

@@ -317,7 +317,7 @@ def assemble_crystal(
         ``energy_window`` or ``peak_power_window`` with no energy window; a nonzero
         ``absorber.user_rate``; `branches` without `branches_inputs` or the
         reverse, a record of other than six inputs, or one whose input is not the
-        object given here, naming it; and as
+        object given here, naming it; a `handed_over` that is not a bool; and as
         :func:`~solprop.translate.crystal.branch_tiles`, the transverse design and
         :func:`~solprop.translate.problem.validate_run`, which refuses a launch that
         is not exactly zero off the mask and, unless `handed_over`, outside the
@@ -422,8 +422,7 @@ def assemble_crystal(
     # The box half of the launch's check, in the shared message, whose count here
     # covers the samples outside the box alone; the mask half needs the tables.
     box = product_box(space, thresholds.product_margin)
-    # A handed-over state is exempt from the box (SEP 62 section 4.8), not the mask.
-    _refuse_crystal_launch(state, (box | handed_over)[:, np.newaxis, np.newaxis])
+    _refuse_crystal_launch(state, _launch_columns(box, handed_over))
     branches = (
         branch_tiles(
             medium, orientation, grid, space, frame=frame, thresholds=thresholds
@@ -878,6 +877,22 @@ def _refuse_branches(
                 "built from this problem's own objects, or none, to build them here"
             )
             raise TranslationError(msg)
+
+
+def _launch_columns(
+    box: Bool[np.ndarray, " n_modes"], handed_over: object
+) -> Bool[np.ndarray, "n_modes 1 1"]:
+    """Return the columns a launch may fill, refusing a flag that is not a bool.
+
+    A handed-over state is exempt from the box (SEP 62 section 4.8), not the mask.
+    """
+    if not isinstance(handed_over, bool):
+        msg = (
+            "handed_over must be a bool, got a "
+            f"{type(handed_over).__name__} ({handed_over!r})"
+        )
+        raise TranslationError(msg)
+    return (box | handed_over)[:, np.newaxis, np.newaxis]
 
 
 def _refuse_custom_rate(absorber: Absorber | None) -> None:

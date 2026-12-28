@@ -22,7 +22,9 @@ transverse phase origin stays the grid's first node.
 z0)`` that the run's moving frame removed, with no phase, on field and envelope grids
 alike. A crystal file written without a frame record reads as uncalibrated. The plane
 lies at ``(0, 0, z - z0)`` on the laboratory axis, ``z0`` the run's first position; a
-walk-off is in the field.
+walk-off is in the field. A run launched from field planes has an axis of its own (SEP
+62 section 4.8), which its exit continues: the plane lies ``z - z0`` along that axis's
+normal from its origin, and has its axes and no held shift.
 
 **Energy.** The account and the plane's own energy are the same quantity, the axial flux
 of the waves outside (SEP 62 section 4.2): J on a Cartesian grid, J/m on a line.
@@ -271,7 +273,7 @@ def crystal_exit(
     )
     amplitudes, fluxes = apply_exit(face, tables, state, grid, space)
     field = sp_to_transverse(amplitudes, fluxes.index, grid, space)
-    geometry = PlaneGeometry(position, origin=(0.0, 0.0, length))
+    geometry = _geometry(metadata.configuration, position, length)
     flux = SpatialFlux.resolve(grid, space, face.outside, z=position)
     basis = PlaneBasis.of_space(space)
     unit = _UNITS[record["transverse_measure"]]
@@ -307,6 +309,27 @@ def crystal_exit(
         unit=unit,
     )
     return result, report
+
+
+def _geometry(
+    configuration: Mapping[str, object], position: float, length: float
+) -> PlaneGeometry:
+    """Return where a plane lies: on the run's axis, or at `position` without one."""
+    launch = cast("Mapping[str, object]", configuration.get("realised_launch", {}))
+    if "axis" not in launch:
+        return PlaneGeometry(position, origin=(0.0, 0.0, length))
+    axis = cast("Mapping[str, object]", launch["axis"])
+    start, normal, x_axis = (
+        np.asarray(axis[name], dtype=np.float64)
+        for name in ("origin", "normal", "x_axis")
+    )
+    x, y, z = (float(value) for value in start + length * normal)
+    return PlaneGeometry(
+        cast("float", axis["z"]) + length,
+        origin=(x, y, z),
+        normal=cast("tuple[float, float, float]", tuple(normal.tolist())),
+        x_axis=cast("tuple[float, float, float]", tuple(x_axis.tolist())),
+    )
 
 
 def _history(face: Face, fluxes: ExitFluxes, unit: str) -> str:

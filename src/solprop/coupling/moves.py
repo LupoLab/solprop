@@ -9,7 +9,8 @@ the end of the window reappears at its start, at a wrong time and without a sign
 spectrum. :func:`energy_outside` moves records along one periodic axis in a longer
 window, which holds the result, and sums what lies outside the first.
 :func:`share_outside_window` runs it over the columns of a plane
-(``docs/guide/workflows/coupling.md``).
+(``docs/guide/workflows/coupling.md``). A delay common to every frequency needs none of
+that: :func:`delayed_shares` counts the samples it carries out.
 
 What is counted is what one element moves out of the window, given its input as the
 window shows it: the duration, the chirp and the place of the light in the window all
@@ -24,8 +25,9 @@ from jaxtyping import Complex, Float
 from scipy import fft
 
 from solprop.exceptions import CouplingError
+from solprop.grid import TimeGrid
 
-__all__ = ["DelayedParts", "energy_outside", "share_outside_window"]
+__all__ = ["DelayedParts", "delayed_shares", "energy_outside", "share_outside_window"]
 
 _LONGER = 4
 """Length of the window that holds the moved records, in windows."""
@@ -33,6 +35,8 @@ _HELD = 1.25
 """Largest move applied, in windows: beyond one window all of a record is outside."""
 _EMPTY = 1e-9
 """Share of the energy, in the emptiest parts, that the count leaves out."""
+_STILL = 1e-6
+"""Share of a time step below which a delay moves no sample out of the window."""
 _TILE = 2**20
 """Complex elements of one tile's longer record (16 MiB)."""
 
@@ -49,6 +53,63 @@ DelayedParts = Callable[
 components of a gap. A birefringent plate turns its modes with the wave, and has its own
 count in :mod:`solprop.coupling.plate_wrap`.
 """
+
+
+def delayed_shares(
+    power: Float[np.ndarray, " n_t"], grid: TimeGrid, delay: float
+) -> tuple[float, float, float]:
+    """Return the shares of a pulse's energy that one delay carries out of the window.
+
+    Each sample moves by `delay`, unwrapped: the counterpart in time of
+    :func:`~solprop.coupling.position.crossing_shares`, for a delay common to every
+    frequency, where a sample's own time says whether it leaves. The inner window is the
+    time window less its collar, which is the window the grid was asked for.
+
+    Compare the first share with the second, so that a pulse that already reaches into
+    the collar may move, and the third with a fixed budget, since the light in the
+    collar before need not be the light that wraps. The delay is periodic in the record,
+    and what it then puts in the collar is no more than the first share.
+
+    Parameters
+    ----------
+    power : numpy.ndarray
+        The power at each time sample ``grid.t``, any unit, shape ``(n_t,)``.
+    grid : solprop.grid.TimeGrid
+        The temporal grid.
+    delay : float
+        How much later the pulse arrives, s; negative for earlier.
+
+    Returns
+    -------
+    tuple of float
+        The share outside the inner window after the delay, the share there before it,
+        and the share past the record's ends, which wraps. Zero for no power.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.coupling.moves import delayed_shares
+    >>> from solprop.grid import FieldGrid
+    >>> grid = FieldGrid.from_limits(1e-3, 800e-9, (500e-9, 2e-6), 200e-15)
+    >>> pulse = np.exp(-((grid.t / 10e-15) ** 2))
+    >>> [round(share, 6) for share in delayed_shares(pulse, grid, 5 * grid.t[-1])]
+    [1.0, 0.0, 1.0]
+    """
+    total = float(np.sum(power))
+    if total == 0.0:
+        return 0.0, 0.0, 0.0
+    t = np.asarray(grid.t)
+    collar = grid.t_collar
+    inner = t[(t >= collar.one_low) & (t <= collar.one_high)]
+    # The rounding of a delay between two equal references is no move.
+    slack = _STILL * grid.dt
+
+    def _outside(moved: np.ndarray, held: np.ndarray) -> float:
+        """Return the share of the power at times beyond those of `held`."""
+        within = (moved >= held[0] - slack) & (moved <= held[-1] + slack)
+        return float(np.sum(power[~within])) / total
+
+    return _outside(t + delay, inner), _outside(t, inner), _outside(t + delay, t)
 
 
 def energy_outside(

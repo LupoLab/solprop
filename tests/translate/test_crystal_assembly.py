@@ -601,6 +601,12 @@ def test_a_handed_over_state_may_fill_columns_outside_the_box(kind):
         held_to_box.validate()
 
 
+@pytest.mark.parametrize("flag", [1, None, np.True_, "yes"])
+def test_a_handed_over_flag_that_is_not_a_bool_is_refused(flag):
+    with pytest.raises(TranslationError, match=r"handed_over must be a bool, got a"):
+        _assemble("line", handed_over=flag)
+
+
 @pytest.mark.parametrize("kind", _KINDS)
 def test_the_handed_over_flag_changes_no_array(kind):
     # The flag changes what is checked, not what runs: for a launch inside the box the
