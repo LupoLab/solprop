@@ -42,6 +42,7 @@ from jaxtyping import Bool, Complex, Float, Int
 
 from solprop import fourier
 from solprop.constants import EPS0, C
+from solprop.coupling.flux import CUTOFF_COSINE
 from solprop.crystal.face import (
     Face,
     FaceMaps,
@@ -69,6 +70,7 @@ __all__ = [
     "outside_index",
     "refuse_absorption",
     "sp_to_transverse",
+    "transverse_to_sp",
 ]
 
 _LARGEST_LOSS = 1e-4
@@ -578,6 +580,80 @@ def sp_to_transverse(
             "cwij,cjw->ciw", vectors[..., :2, :], amplitudes[tile][..., active]
         )
     return field
+
+
+def transverse_to_sp(
+    field: Complex[np.ndarray, "n_modes 2 n_omega"],
+    index: Float[np.ndarray, " n_omega"],
+    grid: TimeGrid,
+    space: PlaneWaveGrid | FreeGrid,
+) -> tuple[
+    Complex[np.ndarray, "n_modes 2 n_omega"], Float[np.ndarray, "n_modes n_omega"]
+]:
+    """Return the equal-flux ``(s, p)`` amplitudes of a stored transverse field.
+
+    The inverse of :func:`sp_to_transverse`: ``b_s = sqrt(eta) s_hat . E_perp`` and
+    ``b_p = sqrt(eta) q_hat . E_perp / cos(theta)`` with ``eta = n cos(theta)``, whose
+    squares are the axial flux, the axial field's share included (SEP 62 section 4.2). A
+    column within 1e-6 of grazing in ``cos(theta)`` carries no flux, as in
+    :func:`~solprop.coupling.flux.column_flux`.
+
+    Parameters
+    ----------
+    field : numpy.ndarray
+        ``(E_x, E_y)`` in V/m on the grid's stored columns, shape (n_modes, 2,
+        n_omega), either convention.
+    index : numpy.ndarray
+        The medium's real index per bin (:func:`outside_index`), shape (n_omega,).
+    grid : TimeGrid
+        The temporal grid.
+    space : PlaneWaveGrid or FreeGrid
+        The transverse grid.
+
+    Returns
+    -------
+    amplitudes : numpy.ndarray
+        ``(b_s, b_p)`` in V/m equal-flux, shape (n_modes, 2, n_omega), in the
+        convention of `field`; zero where `eta` is.
+    eta : numpy.ndarray
+        ``n cos(theta)`` of each sample, shape (n_modes, n_omega): zero off the active
+        band and where the wave carries no flux.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.grid import FieldGrid, PlaneWaveGrid
+    >>> from solprop.translate.crystal_face import transverse_to_sp
+    >>> grid = FieldGrid.from_limits(1e-3, 800e-9, (400e-9, 2e-6), 200e-15)
+    >>> field = np.zeros((1, 2, grid.n_omega), dtype=complex)
+    >>> field[0, :, 50] = 1.5j, 1.0
+    >>> b, eta = transverse_to_sp(
+    ...     field, np.full(grid.n_omega, 4.0), grid, PlaneWaveGrid())
+    >>> b[0, :, 50].tolist(), eta[0, 50].item()  # s along y, p along x
+    ([(2+0j), 3j], 4.0)
+    """
+    active = active_bins(grid)
+    omega = np.asarray(grid.omega, dtype=np.float64)[active]
+    q_x, q_y = crystal_columns(space)
+    amplitudes = np.zeros(field.shape, dtype=np.complex128)
+    eta = np.zeros((q_x.size, grid.n_omega))
+    for tile in column_tiles(grid, q_x.size):
+        vectors, forward, _ = outside_vectors(
+            index[active], omega, q_x[tile, None], q_y[tile, None]
+        )
+        live = forward > CUTOFF_COSINE * index[active]
+        # The electric rows are orthogonal, s_hat / sqrt(eta) and
+        # cos(theta) q_hat / sqrt(eta): each amplitude is a projection on its own.
+        electric = np.where(live[..., None, None], vectors[..., :2, :], 0.0)
+        square = np.sum(electric**2, axis=-2, keepdims=True)
+        inverse = np.divide(
+            electric, square, out=np.zeros_like(electric), where=square > 0.0
+        )
+        amplitudes[tile][..., active] = np.einsum(
+            "cwij,ciw->cjw", inverse, field[tile][..., active]
+        )
+        eta[tile][..., active] = np.where(live, forward, 0.0)
+    return amplitudes, eta
 
 
 def equal_flux_energy(

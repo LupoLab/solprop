@@ -140,6 +140,12 @@ unit in the last place still alters the rounding of about one value in 8192, so 
 array computed again on another machine, or with another library, usually gives another
 key and a refused resume, never a wrong result. Keep the array itself with the run.
 
+A [field plane](../free-space/crystals.md#launching-from-an-earlier-stage) is keyed by the
+same digest of its samples, with its medium, its place, its reference and where it came from:
+the run, the saved plane and the faces and elements since. `realised_launch` then holds the
+run's axis too. Save the plane (`save_field_plane`) to resume later; read back with its medium,
+it gives the same key.
+
 Nor is the mask-share warning level: it changes what the run reports, not what it
 computes. It is recorded with the crystal record, though, and a resume states the
 level the file records: another level, `None` included, is refused by name. A resumed

@@ -112,6 +112,7 @@ from solprop.coupling.port import (
     ENTRANCE_TOLERANCE,
     METRIC_TOLERANCE,
     CouplingLaunch,
+    CrystalEntrance,
     InputPort,
 )
 from solprop.coupling.remap import DEFAULT_TOLERANCE, RegridReport, regrid
@@ -138,6 +139,7 @@ __all__ = [
     "CouplingModel",
     "CouplingReport",
     "CouplingResult",
+    "CrystalEntrance",
     "Exterior",
     "FieldEnvelope",
     "FieldPlane",

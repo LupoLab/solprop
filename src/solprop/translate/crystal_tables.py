@@ -149,7 +149,8 @@ class CrystalTables:
         ``|q_x| <= f max|q_x|`` and ``|q_y| <= f max|q_y|``, ``f`` the thresholds'
         product margin, and ``3 |j| < N`` on each axis, ``j`` the column's integer
         DFT index and ``N`` the axis's sample count, within which the launch may put
-        light (:func:`~solprop.translate.crystal.product_box`).
+        light (:func:`~solprop.translate.crystal.product_box`), unless it is handed
+        over (`handed_over`).
     d_lab : numpy.ndarray
         The contracted second-order tensor in the laboratory frame, m/V, float64,
         shape ``(3, 6)``, columns (xx, yy, zz, yz, xz, xy).

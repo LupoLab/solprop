@@ -186,6 +186,39 @@ def test_a_new_launch_gets_its_own_check() -> None:
     assert design.check is not transverse_of(parent.translate().route).check  # pyright: ignore[reportOptionalMemberAccess]
 
 
+def test_a_chain_of_launches_is_held_to_the_collar_s_own_band() -> None:
+    # The collar was made for the first launch: a second narrow one spreads beyond it
+    # as the first did, and the first launch again does not.
+    run = suite(2.6, SpatialAbsorber())
+    for waist in (0.8 * W0, 0.82 * W0):
+        with pytest.warns(BoundaryWarning, match="spreads beyond the band"):
+            run = run.with_input(_pulse(waist=waist))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", BoundaryWarning)
+        run.with_input(_pulse())
+
+
+def test_the_ramp_s_share_is_the_new_launch_s() -> None:
+    # Without a collar too, as a fresh translation of the launch records it.
+    parent = suite(1.0, None)
+    launched = parent.with_input(_pulse(waist=0.08 * W0))
+    child = launched.metadata().transverse
+    before = parent.metadata().transverse
+    assert child is not None and before is not None
+    design = transverse_of(parent.translate().route)
+    assert design is not None
+    space = cast("RadialGrid", parent.spatial_grid)
+    field0 = np.asarray(launched.translate().initial.field0)
+    band = parent.grid.inband_mask & parent.grid.active_mask
+    power = space.spectral_weights * np.sum(np.abs(field0[..., band]) ** 2, axis=(1, 2))
+    share = np.sum(power[design.ramp_rate > 0.0]) / np.sum(power)
+    assert cast("dict[str, float]", child["notes"])["ramp_band_share"] == pytest.approx(
+        share,
+        rel=1e-12,  # the rounding of the sums
+    )
+    assert share > cast("dict[str, float]", before["notes"])["ramp_band_share"]
+
+
 def test_a_pending_check_runs_on_the_launch_it_is_given() -> None:
     # A coupled child is translated before its launch exists (section 5.2): it cannot
     # start pending, and with_input checks the launch it is given.

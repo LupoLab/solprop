@@ -1614,6 +1614,7 @@ def test_launch_returns_the_tables_it_built(kind, monkeypatch):
         assert getattr(tables, name).tobytes() == getattr(rebuilt, name).tobytes()
     assert tables.anchor_bin == rebuilt.anchor_bin
     fields = ("state", "removed_share", "condition", "budget", "members")
+    fields += ("handed_over", "origin", "axis", "axial_mismatch")
     assert realised._fields == fields
     assert not any(isinstance(value, BranchTables) for value in realised)
 

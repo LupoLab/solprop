@@ -453,6 +453,7 @@ _CRYSTAL_UNKEYED = frozenset(
         "longitudinal_feedback_refused",
         "synthesis",
         "carrier",
+        "handed_over",
         "launch",
     }
 )
@@ -470,7 +471,8 @@ which changes what a run reports and not what it computes, and the synthesis axe
 which follow from the keyed grid. Nor is an envelope run's carrier group: the keyed
 grid holds the carrier the run used, and the keyed frame the request it was resolved
 from. Nor is the launch's energy account, which the solver derives from the launch, its
-budget and the entrance face, all in the keyed configuration.
+budget and the entrance face, all in the keyed configuration, nor whether the launch is
+handed over, which the keyed launch says.
 """
 
 _CRYSTAL_FIELD_CONVENTION = (
@@ -549,7 +551,13 @@ _CRYSTAL_ENTRIES: dict[str, tuple[str, str]] = {
         "1",
         "whether each column lies in the box |q| <= product_margin max|q| and "
         "3|j| < N per axis, j the column's integer DFT index and N the axis's "
-        "sample count, within which the launch may put light, shape (n_columns,)",
+        "sample count, within which the launch may put light unless it is handed over "
+        "(handed_over), shape (n_columns,)",
+    ),
+    "handed_over": (
+        "1",
+        "whether the launch has a field plane of an earlier stage, whose light may lie "
+        "outside product_box",
     ),
     "active": (
         "index",
@@ -805,7 +813,8 @@ _CRYSTAL_ENTRIES: dict[str, tuple[str, str]] = {
         "what each launch member is, in the launch's order: 'branch' (a beam on one "
         "branch), 'fields' (a beam of laboratory fields), 'external' (a beam from "
         "outside), 'sampled branches' or 'sampled fields' (an array launched as "
-        "given), shape (n_members,)",
+        "given) or 'plane' (a field plane of an earlier stage, launched as given), "
+        "shape (n_members,)",
     ),
     "launch.crossed": (
         "1",
@@ -831,7 +840,21 @@ _CRYSTAL_ENTRIES: dict[str, tuple[str, str]] = {
         "product box, in the active band; for a beam from outside, that and the light "
         "no column of the grid holds, because its direction leaves the grid's "
         "transverse band or does not reach the face; for a sampled field, the light "
-        "off the mask or outside the box over every bin of the array as given",
+        "off the mask or outside the box over every bin of the array as given; for a "
+        "field plane, the light in the active band that is evanescent outside the "
+        "entrance face or off the mask",
+    ),
+    "launch.cut": (
+        _LAUNCH_ENERGY,
+        "each field plane's energy that propagates outside the entrance face and is "
+        "off the sample mask, not launched, shape (n_members,): given is launched, "
+        "reflected and cut together; NaN for a member of another kind",
+    ),
+    "launch.outside_box": (
+        "1",
+        "the share of each field plane's given energy that is launched outside "
+        "product_box, shape (n_members,); NaN for a member of another kind, which is "
+        "cut there",
     ),
     "launch.component_energy": (
         _LAUNCH_ENERGY,

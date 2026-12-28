@@ -682,9 +682,11 @@ class PropagationProblem:
     def validate_launch(self, request: "RunRequest") -> None:
         """Check the launch against the save planes, and a schedule against them.
 
-        The part of :func:`validate_run` a replaced input with a new launch position
-        needs again (:meth:`solprop.driver.simulation.Simulation.with_input`): every
-        other leaf is shared, unchanged, with a problem that was validated whole.
+        The part of :func:`validate_run` a replaced input needs again
+        (:meth:`solprop.driver.simulation.Simulation.with_input`): every other leaf is
+        shared, unchanged, with a problem that was validated whole. A crystal's launch
+        is also held to its tables' sample mask and, unless it is handed over from an
+        earlier stage, to their product box (SEP 62 section 4.8).
 
         Parameters
         ----------
@@ -694,8 +696,9 @@ class PropagationProblem:
         Raises
         ------
         TranslationError
-            If a save plane does not follow the launch, or a replayed schedule does
-            not land on every save plane and hard kink.
+            If a save plane does not follow the launch, a replayed schedule does
+            not land on every save plane and hard kink, or a crystal's launch has a
+            sample off its mask or box.
 
         Examples
         --------
@@ -714,6 +717,8 @@ class PropagationProblem:
             raise TranslationError("save planes must follow the initial position")
         if stepper.schedule is not None:
             self._check_schedule(stepper)
+        if isinstance(self.route, CrystalRoute):
+            self._check_crystal_launch(self.route.tables)
 
     def _check_route(self, run: _RunPolicy | None) -> None:
         """Visit the route variant and check what it shares with the other groups.

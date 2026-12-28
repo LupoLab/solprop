@@ -21,13 +21,18 @@ whatever the array shapes. :func:`solprop.coupling.coupler.couple` computes one.
 (to :data:`METRIC_TOLERANCE`; two ports' entrances agree to
 :data:`ENTRANCE_TOLERANCE`), and :func:`occupied_outside` measures a record's share
 outside a grid's active band.
+
+The port of a χ⁽²⁾ crystal run also holds its :class:`CrystalEntrance`. A field plane
+enters it as given, whatever the port's path, so what is asked of the plane is less than
+of a coupling: the run's own grids (:func:`plane_grid_refusal`) and the medium outside
+its entrance face (:func:`plane_medium_refusal`).
 """
 
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Literal, cast
 
 import numpy as np
 from jaxtyping import Bool, Complex, Float
@@ -36,17 +41,24 @@ from solprop import fourier
 from solprop._identity import canonical_digest
 from solprop.coupling.models import ScalarModeBasis
 from solprop.coupling.plane import (
+    FieldPlane,
     PlaneBasis,
     PlaneGeometry,
     PlaneKind,
     PlaneMetric,
     PlaneReference,
     lattice_identity,
+    light_in_another_medium,
+    quantised_digest,
 )
 from solprop.exceptions import CouplingError
-from solprop.grid import TimeGrid
+from solprop.grid import FreeGrid, PlaneWaveGrid, TimeGrid
+from solprop.spatial import SpatialFlux, SpatialMedium
 
 if TYPE_CHECKING:
+    # The crystal package imports the planes of this one.
+    from solprop.crystal.face import Face
+
     # translate imports this module through translate.coupling.
     from solprop.translate.modal_tables import ModalReference
 
@@ -54,9 +66,13 @@ __all__ = [
     "ENTRANCE_TOLERANCE",
     "METRIC_TOLERANCE",
     "CouplingLaunch",
+    "CrystalEntrance",
     "InputPort",
     "check_same_medium",
+    "moved_carrier_refusal",
     "occupied_outside",
+    "plane_grid_refusal",
+    "plane_medium_refusal",
 ]
 
 ENTRANCE_TOLERANCE = 1e-12
@@ -73,6 +89,10 @@ The same medium at the same plane evaluates its admittance through one arithmeti
 path (SEP 34) and agrees to rounding; a different medium differs by its index, a
 few parts in a million for a gas. Anything between is a different medium.
 """
+
+
+_OTHER_MEDIUM = 1e-6
+"""The share of a plane's light that may lie where the entrance's medium differs."""
 
 
 def occupied_outside(
@@ -95,6 +115,203 @@ def occupied_outside(
     power = np.sum(np.abs(samples) ** 2, axis=(0, 1))
     total = float(np.sum(power))
     return 0.0 if total == 0.0 else float(np.sum(power[~grid.active_mask]) / total)
+
+
+def plane_grid_refusal(
+    plane: FieldPlane, grid: TimeGrid, space: PlaneWaveGrid | FreeGrid
+) -> str | None:
+    """Return why a field plane is not on a crystal run's grids, or None if it is.
+
+    The one rule of :func:`~solprop.coupling.coupler.couple` and of a launch built with
+    :meth:`CrystalLaunch.plane <solprop.crystal.launch.CrystalLaunch.plane>`
+    (SEP 62 section 4.8).
+
+    Parameters
+    ----------
+    plane : FieldPlane
+        The plane to launch.
+    grid : TimeGrid
+        The run's temporal grid.
+    space : PlaneWaveGrid or FreeGrid
+        The run's transverse grid.
+
+    Returns
+    -------
+    str or None
+        That the run is a plane wave, that the plane's time samples or transverse grid
+        are not the run's, or that it holds light outside the run's active band, where
+        no medium is evaluated; with the way out.
+
+    Examples
+    --------
+    >>> from solprop.coupling import FieldPlane, PlaneGeometry
+    >>> from solprop.coupling.port import plane_grid_refusal
+    >>> from solprop.grid import FieldGrid, LineGrid
+    >>> from solprop.pulses import GaussianPulse, SpatialPulse
+    >>> from solprop.spatial import SpatialMedium
+    >>> beam = SpatialPulse(
+    ...     GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-6), 100e-6)
+    >>> grid, line = FieldGrid.from_limits(
+    ...     1e-3, 800e-9, (500e-9, 2e-6), 200e-15), LineGrid(500e-6, 32)
+    >>> plane = FieldPlane.from_pulse(
+    ...     beam, grid, PlaneGeometry(0.0), space=line, medium=SpatialMedium())
+    >>> plane_grid_refusal(plane, grid, line) is None
+    True
+    >>> "the plane's own grid" in plane_grid_refusal(plane, grid, LineGrid(4e-4, 32))
+    True
+    """
+    if isinstance(space, PlaneWaveGrid):
+        return (
+            "a field plane has a transverse shape, which a plane-wave run cannot "
+            "carry: run the crystal on the plane's own line or Cartesian grid"
+        )
+    if lattice_identity(plane.grid) != lattice_identity(grid):
+        return (
+            "the field plane's time samples are not the run's: put it on the run's "
+            "grid first, solprop.coupling.regrid(plane, grid)"
+        )
+    if plane.basis.identity != PlaneBasis.of_space(space).identity:
+        return (
+            f"the field plane's transverse grid is not the run's {space!r}: a "
+            "plane is launched as given, not resampled, so run the crystal on the "
+            "plane's own grid"
+        )
+    beyond = occupied_outside(plane.samples, grid)
+    # The rounding of a transform, as solprop.coupling.couple admits it.
+    if not beyond <= (grid.n_omega * float(np.finfo(float).eps)) ** 2:
+        return (
+            f"{beyond:.3e} of the field plane lies outside the run's active band, "
+            "which the run would remove: widen the run's band, or remove that "
+            "light first and see how much it was, solprop.coupling.regrid(plane, "
+            "grid, crop_band=True)"
+        )
+    return None
+
+
+def plane_medium_refusal(plane: FieldPlane, outside: SpatialMedium) -> str | None:
+    """Return why a plane's medium is not the one outside a face, or None if it is.
+
+    The face would be applied to light on neither of its sides. The media are compared
+    where the plane holds light, by what they do to it
+    (:func:`~solprop.coupling.plane.light_in_another_medium`; SEP 62 section 5.3).
+
+    Parameters
+    ----------
+    plane : FieldPlane
+        A line or Cartesian plane with its medium, on a run's grids.
+    outside : SpatialMedium
+        The medium outside the run's entrance face.
+
+    Returns
+    -------
+    str or None
+        The share of the light, when it is above 1e-6, that the two media would measure
+        otherwise, with the way out.
+
+    Examples
+    --------
+    >>> from solprop.coupling import FieldPlane, PlaneGeometry
+    >>> from solprop.coupling.port import plane_medium_refusal
+    >>> from solprop.grid import FieldGrid, LineGrid
+    >>> from solprop.pulses import GaussianPulse, SpatialPulse
+    >>> from solprop.spatial import SpatialMedium
+    >>> beam = SpatialPulse(
+    ...     GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-6), 100e-6)
+    >>> plane = FieldPlane.from_pulse(
+    ...     beam, FieldGrid.from_limits(1e-3, 800e-9, (500e-9, 2e-6), 200e-15),
+    ...     PlaneGeometry(0.0), space=LineGrid(500e-6, 32), medium=SpatialMedium())
+    >>> plane_medium_refusal(plane, SpatialMedium()) is None
+    True
+    >>> "PlanarInterface" in plane_medium_refusal(plane, SpatialMedium(material=1.5))
+    True
+    """
+    space = cast("FreeGrid", plane.basis.space)
+    where, own = plane.geometry, cast("SpatialMedium", plane.medium)
+    media = [
+        SpatialFlux.resolve(plane.grid, space, own, z=where.z, side=where.side),
+        SpatialFlux.resolve(plane.grid, space, outside),
+    ]
+    one, other = (flux.admittance() for flux in media)
+    changed = light_in_another_medium(
+        plane.samples, one, other, np.asarray(space.spectral_weights)
+    )
+    if changed <= _OTHER_MEDIUM:
+        return None
+    return (
+        f"the field plane lies in {own!r}, which for {changed:.3e} of its "
+        "light is not the medium outside the entrance face, "
+        f"{outside!r}: state the plane's medium, "
+        "entrance=Face(plane.medium, ...), or carry the light into the face's "
+        "medium first (PlanarInterface)"
+    )
+
+
+def moved_carrier_refusal(what: str, shift: float) -> str | None:
+    """Return why samples cannot enter a crystal run that moved its grid's carrier.
+
+    Parameters
+    ----------
+    what : str
+        What was given, with its article: ``"a field plane"``.
+    shift : float
+        How far the run moved the carrier, in frequency bins.
+
+    Returns
+    -------
+    str or None
+        The refusal with the way out; None for no shift.
+
+    Examples
+    --------
+    >>> from solprop.coupling.port import moved_carrier_refusal
+    >>> moved_carrier_refusal("a field plane", 0.0) is None
+    True
+    >>> "moved_grid(grid)" in moved_carrier_refusal("a field plane", 0.25)
+    True
+    """
+    if shift == 0.0:
+        return None
+    return (
+        f"{what} belongs to the grid as given, whose carrier this route moves by "
+        f"{shift:+.4f} of a bin onto the frequency lattice (SEP 8 section 5.5): sample "
+        "it on, and build the simulation with, "
+        "solprop.translate.crystal_envelope.moved_grid(grid)"
+    )
+
+
+@dataclass(frozen=True, eq=False)
+class CrystalEntrance:
+    """What a χ⁽²⁾ crystal run's port has beside every other's (SEP 62 section 5.3).
+
+    The laboratory frame that the crystal's orientation is stated in is the port's: the
+    normal and the x axis of :attr:`InputPort.geometry`. A field plane launched there
+    brings its own, which become the run's.
+
+    Attributes
+    ----------
+    face : solprop.crystal.Face or None
+        The entrance face, which a field plane crosses: the medium outside and the
+        face's model. None for a run without one, which takes no field plane.
+    energy_unit : {'J', 'J/m'}
+        The unit of the run's energies: J on a Cartesian grid, J/m on a line.
+    carrier_shift : float
+        How far the run moved the carrier of the envelope grid it was given, in
+        frequency bins; 0 for a run on the grid as given. Any other value refuses every
+        field plane (:func:`moved_carrier_refusal`). Not in the port's identity, whose
+        lattice is the moved one.
+
+    Examples
+    --------
+    >>> from solprop.coupling.port import CrystalEntrance
+    >>> from solprop.crystal import Face
+    >>> from solprop.spatial import SpatialMedium
+    >>> CrystalEntrance(Face(SpatialMedium(), "fresnel"), "J/m").face.model
+    'fresnel'
+    """
+
+    face: "Face | None"
+    energy_unit: Literal["J", "J/m"]
+    carrier_shift: float = 0.0
 
 
 @dataclass(frozen=True, eq=False)
@@ -132,7 +349,8 @@ class InputPort:
         nodes.
     models : tuple of str, optional
         The coupling models of :class:`~solprop.coupling.models.CouplingModel` the
-        port admits; ``same_basis`` always.
+        port admits; ``same_basis`` always, but for a crystal's port, which admits
+        ``crystal`` alone.
     profiles : solprop.coupling.models.ScalarModeBasis or None, optional
         The scalar transverse profiles of an ordinary mode set's columns: a
         capillary's HE1m modes or a weakly guiding step-index fibre's LP0m modes.
@@ -153,12 +371,16 @@ class InputPort:
         route's ``channel_mask`` (SEP 55). A launch is solved at each bin on the
         channels present there and holds zero in the others. None where every channel
         has the whole band.
+    crystal : CrystalEntrance or None, optional
+        The entrance face and energy unit of a χ⁽²⁾ crystal run, whose
+        `reference_index` is the index of the medium outside the face; None for every
+        other run.
 
     Raises
     ------
     CouplingError
-        If the shape disagrees with the grid or the basis kind with the route, or the
-        entrance holds a shift.
+        If the shape disagrees with the grid or the basis kind with the route, the
+        entrance holds a shift, or a crystal's face has no reference index.
     """
 
     route: PlaneKind
@@ -175,6 +397,7 @@ class InputPort:
     contrast: Float[np.ndarray, " n_omega"] | None = None
     normalised_frequency: Float[np.ndarray, " n_omega"] | None = None
     channel_mask: Bool[np.ndarray, "n_modes n_omega"] | None = None
+    crystal: CrystalEntrance | None = None
 
     def __post_init__(self) -> None:
         """Check the entrance, the shape, the basis and the reference index."""
@@ -231,6 +454,16 @@ class InputPort:
                 raise CouplingError(msg)
             mask.setflags(write=False)
             object.__setattr__(self, "channel_mask", mask)
+        if (
+            self.crystal is not None
+            and self.crystal.face is not None
+            and self.reference_index is None
+        ):
+            msg = (
+                "a crystal's port with an entrance face needs the reference index of "
+                "the medium outside it"
+            )
+            raise CouplingError(msg)
 
     def present(self, index: int) -> Bool[np.ndarray, " n_modes"]:
         """Return which channels are present at one bin.
@@ -262,9 +495,10 @@ class InputPort:
         """The port's identity: route, lattice, basis and entrance.
 
         A SHA-256 hex digest; two ports with the same identity accept the same
-        launch.
+        launch. A crystal's holds its face, by the model and the index outside, and its
+        energy unit as well.
         """
-        record = {
+        record: dict[str, object] = {
             "route": self.route,
             "lattice": self.lattice,
             "basis": self.basis.identity,
@@ -272,7 +506,29 @@ class InputPort:
             "z": self.geometry.z,
             "side": self.geometry.side,
         }
+        entrance = self._entrance_record()
+        if entrance is not None:
+            record["crystal"] = entrance
         return canonical_digest(record)
+
+    def _entrance_record(self) -> dict[str, object] | None:
+        """Return the identity of a crystal's entrance; None for any other port.
+
+        The medium outside is its index on the lattice, so two spellings of one medium
+        are one.
+        """
+        if self.crystal is None:
+            return None
+        face = self.crystal.face
+        return {
+            "energy_unit": self.crystal.energy_unit,
+            "face": None
+            if face is None
+            else {
+                "model": face.model,
+                "index": quantised_digest(cast("np.ndarray", self.reference_index)),
+            },
+        }
 
     def accepts(self, other: "InputPort") -> str | None:
         """Return why a launch bound to `other` cannot enter this port, or None.
@@ -286,8 +542,8 @@ class InputPort:
         -------
         str or None
             The first disagreement -- route, lattice, basis, shape, entrance,
-            orientation or metric (the medium) -- named; None when the two are the
-            same port.
+            a crystal's face, orientation or metric (the medium) -- named; None when
+            the two are the same port.
         """
         for name, mine, theirs in (
             ("route", self.route, other.route),
@@ -295,6 +551,7 @@ class InputPort:
             ("basis", self.basis.identity, other.basis.identity),
             ("shape", self.shape, other.shape),
             ("side", self.geometry.side, other.geometry.side),
+            ("crystal entrance", self._entrance_record(), other._entrance_record()),
         ):
             if mine != theirs:
                 return f"the launch's {name} is not this simulation's"

@@ -19,6 +19,7 @@ import numpy as np
 
 from solprop.coupling import PlaneReference
 from solprop.driver.crystal_record import (
+    _derived_coupling,  # pyright: ignore[reportPrivateUsage] - the driver's own derivation
     _derived_crystal_record,  # pyright: ignore[reportPrivateUsage] - the driver's own derivation
 )
 from solprop.driver.material_output import material_record, processing_record
@@ -380,12 +381,15 @@ def _plane_reference_record(
     coupled computes no basis identity.
 
     - ``configuration``: the run's configuration; a ``coupling`` entry supplies the
-      inherited origin and the parent's provenance.
+      inherited origin and the parent's provenance, as does, without one, the launch
+      of a crystal simulation's problem.
     - ``frame``: the run's frame, or ``None`` for the co-moving one.
     - Returns: ``carrier``, ``origin``, ``parent`` and ``frame``, as
       :attr:`solprop.output.metadata.RunMetadata.reference` documents them.
     """
-    coupling = configuration.get("coupling")
+    # A crystal problem knows the field plane it was launched from, whether or not the
+    # caller passes the run's configuration.
+    coupling = configuration.get("coupling", _derived_coupling(problem))
     origin: object = PlaneReference().record()
     parent: object = None
     if isinstance(coupling, Mapping):
