@@ -213,26 +213,6 @@ def test_fields_relaunch_the_branches_that_made_them(case, convention):
     )
 
 
-@pytest.mark.parametrize("kind", ["branches", "fields"])
-def test_a_sampled_launch_is_never_rescaled(kind):
-    state, _ = _made("line")
-    gauge = GAUGE_RULE if kind == "branches" else None
-    once, twice = (
-        _launched(
-            CrystalLaunch.sampled(
-                **{kind: factor * state}, convention="internal", gauge=gauge
-            )
-        )[0]
-        for factor in (1.0, 2.0)
-    )
-    first, second = once.members[0], twice.members[0]
-    # A power of two scales every product exactly; 1e-12 is slack for the solve.
-    np.testing.assert_allclose(
-        second.launched.sum(), 4 * first.launched.sum(), rtol=1e-12
-    )
-    np.testing.assert_allclose(second.given, 4 * first.given, rtol=1e-12)
-
-
 def _spilt(where: str) -> np.ndarray:
     """A line's branch amplitudes with a sample added where the run keeps none."""
     state, tables = _made("line")
@@ -244,6 +224,34 @@ def _spilt(where: str) -> np.ndarray:
     given = state.copy()
     given[column, 1, bin_] = 0.3 * np.max(np.abs(state))
     return given
+
+
+@pytest.mark.parametrize("kind", ["branches", "fields"])
+def test_a_sampled_launch_is_never_rescaled(kind):
+    # Part of the array lies outside the box and is cut: what is left keeps its own
+    # energy, and is not scaled up to the array's.
+    state, tables = _made("line")
+    array = _spilt("box")
+    if kind == "fields":
+        array = np.einsum("cijw,cjw->ciw", tables.field_map[:, :2], array)
+    gauge = GAUGE_RULE if kind == "branches" else None
+    once, twice = (
+        _launched(
+            CrystalLaunch.sampled(
+                **{kind: factor * array}, convention="internal", gauge=gauge
+            ),
+            launch_budget=0.5,
+        )[0].members[0]
+        for factor in (1.0, 2.0)
+    )
+    # 1e-12 is slack for the 2 x 2 solve and the sums over the line's samples; the
+    # cut is a share of 1e-4 or more.
+    kept, whole = _energy(state, GRID, LINE), _energy(_spilt("box"), GRID, LINE)
+    assert whole > (1 + 1e-4) * kept
+    np.testing.assert_allclose(once.launched.sum(), kept, rtol=1e-12)
+    np.testing.assert_allclose(once.given, whole, rtol=1e-12)
+    np.testing.assert_allclose(twice.launched.sum(), 4 * kept, rtol=1e-12)
+    np.testing.assert_allclose(twice.given, 4 * whole, rtol=1e-12)
 
 
 @pytest.mark.parametrize(
@@ -262,6 +270,8 @@ def test_light_outside_the_band_or_box_is_refused_above_the_budget(where, named)
         _launched(_branches(given), launch_budget=0.99 * share)
     assert f"put {share:.3e} of their squared norm" in str(refused.value)
     assert f"launch budget of {0.99 * share:.3e}" in str(refused.value)
+    assert "a grid whose band and box hold it" in str(refused.value)
+    assert "cutoff_fraction" not in str(refused.value)
 
     realised = _launched(_branches(given), launch_budget=1.01 * share)[0]
     assert np.array_equal(realised.state, state)
@@ -330,8 +340,13 @@ def test_a_sample_the_mask_removes_inside_the_band_and_box_is_named():
     column, bin_ = removed[0]
     given = centre.copy()
     given[column, 0, bin_] = 1.0
-    with pytest.raises(TranslationError, match=r"5\.000e-01 on samples inside both"):
+    with pytest.raises(
+        TranslationError, match=r"5\.000e-01 on samples inside both"
+    ) as (refused):
         launched(_branches(given), 0.0)
+    # No other grid holds what the mask removes: the remedy is the threshold's.
+    assert "lower cutoff_fraction" in str(refused.value)
+    assert "a grid whose band and box hold it" not in str(refused.value)
 
 
 def test_a_sampled_member_beside_others_keeps_its_own_account():
@@ -396,6 +411,32 @@ def test_samples_on_an_envelope_grid_whose_carrier_moves_are_refused():
     assert np.array_equal(crystal.launch_state.state, _made("envelope")[0])
     # A beam is built on whichever grid the run takes.
     assert _simulation(_beam(PlaneWaveGrid()), ENVELOPE).grid.omega0 == moved.omega0
+
+
+def _with_launch(simulation: Simulation, launch: CrystalLaunch) -> Simulation:
+    """A simulation of a copied specification that holds another launch."""
+    assert simulation.crystal is not None
+    return Simulation(
+        simulation.grid,
+        (),
+        (),
+        launch,
+        settings=simulation.settings,
+        crystal=dataclasses.replace(simulation.crystal, launch=launch),
+    )
+
+
+def test_a_copied_specification_refuses_samples_on_a_moved_carrier():
+    # The copy launches as a fresh simulation of it does: the refusal too.
+    state = _made("envelope")[0]
+    launch, beam = _branches(state), _beam(PlaneWaveGrid())
+    with pytest.raises(DriverError, match=r"crystal_envelope\.moved_grid") as refused:
+        _with_launch(_simulation(beam, ENVELOPE), launch)
+    assert refused.value.parameter == "launch"
+    for grid, given in ((moved_grid(ENVELOPE), state), (GRID, _made("plane_wave")[0])):
+        copy = _with_launch(_simulation(beam, grid), _branches(given)).crystal
+        assert copy is not None
+        assert np.array_equal(copy.launch_state.state, given)
 
 
 def test_the_configuration_hash_keys_the_samples():

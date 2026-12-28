@@ -214,7 +214,9 @@ class MemberAccount(NamedTuple):
     Energies are in J on a Cartesian grid, J/m on a line and J/m^2 on the plane wave.
     To rounding, ``given = launched.sum() + reflected`` for a member that crossed the
     face and ``given = launched.sum()`` for a beam inside. A sampled field is never
-    rescaled: ``given - launched.sum()`` is the energy cut from it.
+    rescaled. For branch amplitudes ``given - launched.sum()`` is all the energy cut;
+    for laboratory fields it is the part outside the product box alone, since light off
+    the mask has no branch amplitudes and counts in `removed_share` only.
 
     Attributes
     ----------
@@ -668,16 +670,23 @@ def _sampled_share(
     if share > run.budget:
         # The three places add up to the share.
         band, box = run.band[None, :], run.box[:, None]
+        masked = _energy(~keep & band & box) / total
+        if 2.0 * masked >= share:
+            remedy = (
+                "lower cutoff_fraction, where a branch is cut off (the construction "
+                "report gives each branch's reach), as another grid does not help"
+            )
+        else:
+            remedy = "sample the field on a grid whose band and box hold it"
         msg = (
             f"the sampled {kind} put {share:.3e} of their squared norm where the "
             f"run holds no light, above the launch budget of {run.budget:.3e}: "
             f"{_energy(~keep & ~band) / total:.3e} outside the active band, "
             f"{_energy(~keep & band & ~box) / total:.3e} outside the product box, and "
-            f"{_energy(~keep & band & box) / total:.3e} on samples inside both that "
+            f"{masked:.3e} on samples inside both that "
             "the mask removes (below cutoff, crowded or evanescent). Those samples "
             "are zeroed and a sampled launch is never rescaled to make up for them: "
-            "sample the field on a grid whose band and box hold it, or state a larger "
-            "launch_budget"
+            f"{remedy}, or state a larger launch_budget"
         )
         raise TranslationError(msg)
     return share
