@@ -196,7 +196,8 @@ CASES: dict[str, tuple[Element, Element | None]] = {
     ),
     "x tilt and displacement": (
         Alignment((2e-4, 3e-4), (1e-3, 0.0), model_error=BUDGET),
-        None,
+        # Moved in y, the copy, which fills its window, would wrap and be refused.
+        Alignment((2e-4, 0.0), (1e-3, 0.0), model_error=BUDGET),
     ),
     "polariser": (
         PolarisationTransform(np.array([[0.5, 0.5j], [-0.5j, 0.5]])),

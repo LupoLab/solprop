@@ -174,6 +174,8 @@ def test_ports_and_launches_refuse_malformed_parts():
         port_of(shape=(1, 1, 3))
     with pytest.raises(CouplingError, match="reference index"):
         port_of(reference_index=np.ones(3))
+    with pytest.raises(CouplingError, match="entrance holds no shift"):
+        port_of(geometry=PlaneGeometry(0.02, held=(0.0, -2e-5)))
     port = port_of(reference_index=np.ones(grid.n_omega))
     assert port.reference_index is not None and not port.reference_index.flags.writeable
     with pytest.raises(CouplingError, match="port's shape"):

@@ -4,11 +4,14 @@
 
 """Transport of a field plane: its record follows the field (SEP 31 §4.5-4.7)."""
 
+import dataclasses
+
 import numpy as np
 import pytest
 
 from legacy_geometry import bare_absorber
 from solprop.coupling import (
+    Alignment,
     Aperture,
     CouplingModel,
     FieldPlane,
@@ -25,9 +28,10 @@ from solprop.coupling import (
     couple,
     transport,
 )
+from solprop.coupling.elements import ElementResult, SpatialState
 from solprop.driver import Simulation, SimulationSettings
 from solprop.exceptions import CouplingError, WindowDelayWarning
-from solprop.grid import EnvelopeGrid, FreeGrid, RadialGrid
+from solprop.grid import EnvelopeGrid, FreeGrid, LineGrid, RadialGrid
 from solprop.linear import Frame
 from solprop.optics import GratingPair, TaylorPhase, littrow_angle
 from solprop.processing import field_plane
@@ -176,6 +180,125 @@ def test_a_mirror_turns_the_plane_axes_with_the_polarisation():
     assert received.geometry is declared
     with pytest.raises(CouplingError, match="arrives with normal"):
         transport(plane, [fold], geometry=PlaneGeometry(0.0))
+
+
+FOLD_ABOUT_X = ((0.0, 1.0, 0.0), (1.0, 0.0, 0.0))
+FOLD_ABOUT_Y = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0))
+BACK = ((0.0, 0.0, -1.0), (0.0, 1.0, 0.0))
+
+
+def _beam_position(plane: FieldPlane) -> np.ndarray:
+    """Return the beam's centre in the laboratory, m: origin, held shift and window."""
+    space = plane.basis.space
+    assert isinstance(space, FreeGrid)
+    weights = np.sum(np.abs(plane.node_spectra()) ** 2, axis=(1, 2))
+    x, y = np.tile(space.x, space.n_y), np.repeat(space.y, space.n_x)
+    window = np.array([weights @ x, weights @ y]) / np.sum(weights)
+    geometry = plane.geometry
+    across = window + geometry.held
+    axes = np.array([geometry.x_axis, geometry.y_axis])
+    return np.array(geometry.origin) + across @ axes
+
+
+@pytest.mark.parametrize("space", ["cartesian", "line"])
+@pytest.mark.parametrize(
+    ("fold", "image"),
+    [(FOLD_ABOUT_X, (1, -1)), (FOLD_ABOUT_Y, (-1, 1)), (BACK, (-1, 1))],
+    ids=["about x", "about y", "back"],
+)
+def test_a_mirror_images_the_held_shift(space, fold, image):
+    grid = EnvelopeGrid.from_limits(0.1, 800e-9, (750e-9, 850e-9), 200e-15)
+    line = space == "line"
+    shift = (1.7e-4, 0.0) if line else (1.7e-4, -0.9e-4)
+    plane = _plane(
+        grid,
+        LineGrid(1.5e-3, 64) if line else FreeGrid(1.5e-3, 64, 1.5e-3, 64),
+        SpatialMedium(),
+        jones=(1.0, 0.5j),
+    )
+    held = dataclasses.replace(plane, geometry=PlaneGeometry(0.0, held=shift))
+    outgoing, axis = fold
+    mirror = Mirror(**CONDUCTOR, incident=(0, 0, 1), outgoing=outgoing, s_axis=axis)
+    folded, _ = transport(held, [mirror])
+    assert folded.geometry.held == (image[0] * shift[0], image[1] * shift[1])
+    # The mirror's plane, through the origin, reflects the beam's laboratory position,
+    # wherever the shift is kept.
+    normal = np.array(outgoing) - (0.0, 0.0, 1.0)
+    normal /= np.linalg.norm(normal)
+    place = np.array([*shift, 0.0])
+    reflected = place - 2 * (place @ normal) * normal
+    moved, _ = transport(plane, [Alignment(displacement=shift), mirror])
+    assert moved.geometry.held == (0.0, 0.0)
+    for result in (folded, moved):
+        # Rounding of millimetre positions; a 0.3 mm Gaussian at a node spacing of
+        # 47 um has nothing at its band edge or at the window's end.
+        np.testing.assert_allclose(
+            _beam_position(result), reflected, rtol=0, atol=1e-15
+        )
+
+
+def test_an_oblique_fold_images_a_radial_plane_s_held_shift():
+    # A radial field has no axis to be oblique to, but its held shift has: the image
+    # through the diagonal exchanges the two parts.
+    grid = EnvelopeGrid.from_limits(0.1, 800e-9, (750e-9, 850e-9), 200e-15)
+    geometry = PlaneGeometry(0.0, held=(1.7e-4, -0.9e-4))
+    plane = _plane(grid, RadialGrid(2e-3, 32), SpatialMedium(), geometry=geometry)
+    mirror = Mirror(
+        **CONDUCTOR, incident=(0, 0, 1), outgoing=(0, 0, -1), s_axis=(1, 1, 0)
+    )
+    folded, _ = transport(plane, [mirror])
+    # A few roundings of a tenth of a millimetre.
+    assert folded.geometry.held == pytest.approx((-0.9e-4, 1.7e-4), abs=1e-18)
+
+
+@dataclasses.dataclass(frozen=True)
+class _Slab:
+    """An element that moves the plane on and holds a shift, and leaves the field."""
+
+    advance: float
+    shift: tuple[float, float]
+
+    def apply(self, state: SpatialState) -> ElementResult:
+        held = (state.held[0] + self.shift[0], state.held[1] + self.shift[1])
+        report = Alignment().apply(state).report
+        return ElementResult(
+            state.with_spectrum(state.spectrum, held=held),
+            dataclasses.replace(report, diagnostics={"axial_advance": self.advance}),
+        )
+
+
+def test_the_plane_moves_on_by_an_element_s_own_length():
+    grid = EnvelopeGrid.from_limits(0.1, 800e-9, (750e-9, 850e-9), 200e-15)
+    air = SpatialMedium()
+    start = PlaneGeometry(0.5, origin=(0.0, 0.0, 0.5), held=(1e-5, 0.0))
+    plane = _plane(grid, FreeGrid(1.5e-3, 32, 1.5e-3, 32), air, geometry=start)
+    at_a_jump = dataclasses.replace(start, side="after")
+    fold = Mirror(**CONDUCTOR, incident=(0, 0, 1), outgoing=(1, 0, 0), s_axis=(0, 1, 0))
+    slab = _Slab(2e-3, (1e-4, 3e-5))
+    end, _ = transport(plane, [slab, fold, FreeSpace(0.1, air), slab])
+    # Sums of a few decimal lengths.
+    assert end.geometry.z == pytest.approx(0.604, rel=1e-15)
+    assert end.geometry.origin == pytest.approx((0.102, 0.0, 0.502), rel=1e-15)
+    # Imaged by the fold, then added to in the turned axes.
+    assert end.geometry.held == pytest.approx((-1.1e-4 + 1e-4, 6e-5), abs=1e-19)
+    moved_on, _ = transport(dataclasses.replace(plane, geometry=at_a_jump), [slab])
+    assert moved_on.geometry.side is None
+    unmoved, _ = transport(plane, [_Slab(0.0, (0.0, 0.0))])
+    assert unmoved.geometry == start
+
+
+def test_a_declared_plane_keeps_the_held_shift():
+    grid = EnvelopeGrid.from_limits(0.1, 800e-9, (750e-9, 850e-9), 200e-15)
+    shift = (1e-4, 3e-5)
+    plane = _plane(grid, FreeGrid(1.5e-3, 32, 1.5e-3, 32), SpatialMedium())
+    declared = PlaneGeometry(0.0, origin=(0.0, 0.0, 1.0))
+    slab = _Slab(2e-3, shift)
+    received, _ = transport(plane, [slab], geometry=declared)
+    assert received.geometry == dataclasses.replace(declared, held=shift)
+    stated = dataclasses.replace(declared, held=shift)
+    assert transport(plane, [slab], geometry=stated)[0].geometry is stated
+    with pytest.raises(CouplingError, match="the beam arrives with"):
+        transport(plane, [], geometry=stated)
 
 
 def test_an_interface_changes_the_plane_medium_and_metric():

@@ -37,6 +37,7 @@ from solprop.coupling import (
     PlaneGeometry,
     PlaneMetric,
     PlaneReference,
+    Recentre,
     ScalarModeBasis,
     basis_identity,
     couple,
@@ -975,6 +976,72 @@ def test_couple_refuses_by_name(port):
         couple(beam, port, model=SAME)
     with pytest.raises(CouplingError, match="sum to"):
         couple(beam, port, model=CouplingModel("scalar_paraxial", model_error=3e-3))
+
+
+@pytest.mark.parametrize("receiver", ["fibre", "free space"])
+def test_couple_names_a_held_shift(port, receiver):
+    """A beam held off its window's centre is refused, not launched on the axis."""
+    model = SCALAR
+    space = FreeGrid(300e-6, 32, 300e-6, 32)
+    pulse = GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-6)
+    beam = SpatialPulse(pulse, 5e-5)
+    if receiver == "free space":
+        model = SAME
+        port = Simulation.from_free(
+            port.grid,
+            space,
+            MEDIUM,
+            [],
+            beam,
+            settings=SimulationSettings(backend="numpy_ref"),
+            noise=None,
+        ).input_port()
+    plane = FieldPlane.from_pulse(
+        beam, port.grid, PlaneGeometry(0.0), space=space, medium=MEDIUM
+    )
+    couple(plane, port, model=model)  # admitted on the axis
+    held = PlaneGeometry(0.0, held=(1.8576e-4, -2e-5))
+    with pytest.raises(CouplingError) as refused:
+        couple(dataclasses.replace(plane, geometry=held), port, model=model)
+    message = str(refused.value)
+    assert "the plane's beam is held (+185.8, -20) µm off" in message
+    for name in ("Recentre()", 'displacement="recentre"', 'displacement="window"'):
+        assert name in message
+    # The remedy: the beam then couples as the one on the axis does.
+    centred, _ = transport(dataclasses.replace(plane, geometry=held), [Recentre()])
+    launched = [
+        couple(each, port, model=model).report.launched_energy
+        for each in (plane, centred)
+    ]
+    # The overlaps' rounding: the beam lies within 1e-19 m of the axis.
+    assert launched[1] == pytest.approx(launched[0], rel=1e-12)
+    # The shift is named even where the plane's axes differ too.
+    turned = dataclasses.replace(held, x_axis=(0.0, 1.0, 0.0))
+    with pytest.raises(CouplingError, match="Recentre"):
+        couple(dataclasses.replace(plane, geometry=turned), port, model=model)
+
+
+@pytest.mark.parametrize("kind", ["radial", "modal"])
+def test_couple_s_remedy_for_a_held_shift_fits_the_plane(port, kind):
+    """No element re-centres these planes: the remedy given is one that works."""
+    if kind == "modal":
+        plane = modal_plane(capillary(), [1.0, 0.0, 0.0, 0.0])
+    else:
+        plane = FieldPlane.from_analytic(
+            port.grid,
+            PlaneGeometry(0.0),
+            radial_beam(port.grid, 0.64 * RADIUS),
+            space=RadialGrid(300e-6, 128),
+            medium=MEDIUM,
+        )
+    geometry = dataclasses.replace(plane.geometry, held=(1e-5, 0.0))
+    held = dataclasses.replace(plane, geometry=geometry)
+    with pytest.raises(CouplingError, match="Cartesian") as refused:
+        couple(held, port, model=SCALAR)
+    assert "Recentre" not in str(refused.value)
+    assert "held=(0.0, 0.0)" in str(refused.value)
+    bare = dataclasses.replace(geometry, held=(0.0, 0.0))
+    couple(dataclasses.replace(held, geometry=bare), port, model=SCALAR)
 
 
 def test_couple_refuses_unqualified_pairs_by_name(port):

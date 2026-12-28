@@ -24,8 +24,15 @@
   :class:`~solprop.coupling.transport.TransportReport`.
 - :mod:`~solprop.coupling.interface`: the plane waves of a field at an interface between
   two isotropic media, for :class:`~solprop.coupling.elements.PlanarInterface`.
+- :mod:`~solprop.coupling.off_axis`: :class:`~solprop.coupling.off_axis.Recentre` puts a
+  beam back on its path axis, and the ledger behind the warning of a beam off it
+  (SEP 62).
 - :mod:`~solprop.coupling.moves`: the share of a plane's energy that an element's delays
   move out of the time window.
+- :mod:`~solprop.coupling.position`: where a beam sits on its transverse grid by its
+  energy flux, and the share of it that a move carries past the window's edge (SEP 62).
+- :mod:`~solprop.coupling.plate_wrap`: the shares that a birefringent plate moves out of
+  the window in time and in space (SEP 62).
 
 A physics-layer package: it imports no translation, driver or backend module. A
 spatial plane's power metric is its exact axial Poynting flux
@@ -71,6 +78,7 @@ from solprop.coupling.models import (
     CouplingModel,
     ScalarModeBasis,
 )
+from solprop.coupling.off_axis import Recentre
 from solprop.coupling.outcouple import Outcouple, OutcoupleResult
 from solprop.coupling.plane import (
     PLANE_KINDS,
@@ -141,6 +149,7 @@ __all__ = [
     "PlaneProvenance",
     "PlaneReference",
     "PolarisationTransform",
+    "Recentre",
     "RegridReport",
     "ScalarModeBasis",
     "SpectralCalibration",
