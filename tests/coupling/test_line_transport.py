@@ -47,13 +47,14 @@ from solprop.coupling.elements import Element, ElementResult, SpatialState
 from solprop.driver import Simulation, SimulationSettings
 from solprop.exceptions import (
     CouplingError,
+    MaterialRangeWarning,
     OutputSpacingWarning,
     SlitWidthWarning,
     WindowDelayWarning,
 )
-from solprop.grid import EnvelopeGrid, FreeGrid, LineGrid, RadialGrid
+from solprop.grid import EnvelopeGrid, FieldGrid, FreeGrid, LineGrid, RadialGrid
 from solprop.optics import TaylorPhase
-from solprop.physdata import fused_silica
+from solprop.physdata import bk7, fused_silica
 from solprop.processing import field_plane
 from solprop.pulses import GaussianPulse, SpatialPulse
 from solprop.spatial import SpatialMedium
@@ -739,6 +740,43 @@ def test_the_delay_share_is_what_a_long_window_finds_outside(name: str):
     # Every output holds the whole beam, the Fresnel one 3.5 mm off the axis: its energy
     # is kept to the obliquity's 1e-3 that the paraxial kernel leaves in the angle.
     assert report.energy_out == pytest.approx(report.energy_in, rel=5e-3)
+
+
+@pytest.mark.parametrize(
+    ("space", "distance", "fresnel"),
+    [
+        (LineGrid(200e-6, 128), 1e-3, False),
+        (FreeGrid(200e-6, 24, 200e-6, 24), 1e-3, False),
+        (LineGrid(200e-6, 256), 20e-3, True),  # far enough for the kernel
+    ],
+    ids=["line", "cartesian", "line, Fresnel output"],
+)
+def test_a_gap_is_silent_where_a_glass_has_no_index_and_no_light(
+    space: FreeGrid, distance: float, fresnel: bool
+):
+    # Schott's formula for N-BK7 has no real index in the band's far infrared.
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", MaterialRangeWarning)
+        glass = SpatialMedium(bk7())
+        grid = FieldGrid.from_limits(0.1, 800e-9, (200e-9, 5e-6), 400e-15)
+        lit = grid.active_mask & (grid.omega > 0)
+        assert np.any(np.real(glass.index(grid.omega[lit])) == 0)
+        pulse = GaussianPulse(wavelength=800e-9, fwhm=50e-15, energy=1e-6)
+        plane = FieldPlane.from_pulse(
+            SpatialPulse(pulse, 50e-6),
+            grid,
+            PlaneGeometry(0.0),
+            space=space,
+            medium=glass,
+        )
+    options = {"output": space, "output_method": "fresnel"} if fresnel else {}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        warnings.simplefilter("ignore", MaterialRangeWarning)
+        out, report = transport(plane, [FreeSpace(distance, glass, **options)])
+    assert np.all(np.isfinite(out.samples))
+    # The warning's own threshold: 20 mm of glass lengthens the pulse to 70 fs.
+    assert report.elements[0].diagnostics["delay_wrap_share"] < 1e-6
 
 
 def test_a_chain_of_gaps_warns_where_the_light_leaves(long_grid: EnvelopeGrid):
