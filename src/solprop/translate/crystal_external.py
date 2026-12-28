@@ -72,6 +72,7 @@ __all__ = [
     "beam_energy",
     "beam_spectrum",
     "central_polarisation",
+    "column_error",
     "outside_amplitudes",
     "refuse_wrap",
     "unreached_share",
