@@ -54,6 +54,7 @@ from solprop.translate.crystal import TILE_SAMPLES, BranchTables, crystal_column
 __all__ = [
     "active_bins",
     "column_tiles",
+    "crystal_branch_vectors",
     "crystal_face_maps",
     "equal_flux_energy",
     "outside_index",
@@ -189,12 +190,72 @@ def outside_index(
     return index
 
 
+def crystal_branch_vectors(
+    tables: BranchTables,
+    grid: TimeGrid,
+    space: PlaneWaveGrid | FreeGrid,
+    *,
+    columns: slice,
+) -> Float[np.ndarray, "n_columns n_active 4 2"]:
+    """Return a crystal run's forward branches as 4-vectors on a tile's active bins.
+
+    :func:`~solprop.crystal.face.branch_vectors` of the run's own gauged tables at each
+    column's physical ``q``.
+
+    Parameters
+    ----------
+    tables : BranchTables
+        The run's branch tables on `grid` and `space`.
+    grid : TimeGrid
+        The run's temporal grid.
+    space : PlaneWaveGrid or FreeGrid
+        The run's transverse grid.
+    columns : slice
+        The columns, one of :func:`column_tiles`.
+
+    Returns
+    -------
+    numpy.ndarray
+        ``(e_x, e_y, h_x, h_y)`` of the two branches, V/m and A/m per V/m of
+        equal-flux amplitude, shape (n_columns, n_active, 4, 2) over
+        :func:`active_bins`; zero off the crystal's mask.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from solprop.constants import C
+    >>> from solprop.grid import FieldGrid, PlaneWaveGrid
+    >>> from solprop.translate.crystal import BranchTables
+    >>> from solprop.translate.crystal_face import (
+    ...     active_bins, crystal_branch_vectors)
+    >>> grid = FieldGrid.from_limits(1e-3, 800e-9, (400e-9, 2e-6), 200e-15)
+    >>> field = np.zeros((1, 3, 2, grid.n_omega))
+    >>> field[0, 0, 0] = field[0, 1, 1] = 1.5**-0.5  # equal flux at index 1.5
+    >>> tables = BranchTables(field, grid.active_mask[None, :],
+    ...     np.tile(1.5 * grid.omega / C, (1, 2, 1)), 0)
+    >>> vectors = crystal_branch_vectors(
+    ...     tables, grid, PlaneWaveGrid(), columns=slice(0, 1))
+    >>> vectors.shape == (1, active_bins(grid).size, 4, 2)
+    True
+    """
+    active = active_bins(grid)
+    q_x, q_y = (q[columns, None] for q in crystal_columns(space))
+    return branch_vectors(
+        np.moveaxis(tables.field_map[columns][..., active], -1, 1),
+        np.moveaxis(tables.k_z[columns][..., active], -1, 1),
+        np.asarray(grid.omega, dtype=np.float64)[active],
+        q_x,
+        q_y,
+    )
+
+
 def crystal_face_maps(
     face: Face,
     tables: BranchTables,
     grid: TimeGrid,
     space: PlaneWaveGrid | FreeGrid,
     *,
+    index: Float[np.ndarray, " n_omega"],
     columns: slice,
 ) -> FaceMaps:
     """Return the maps between a face's outside medium and a crystal run's branches.
@@ -207,13 +268,16 @@ def crystal_face_maps(
     Parameters
     ----------
     face : Face
-        The face: its outside medium, lossless and homogeneous, and its model.
+        The face, whose model the maps follow.
     tables : BranchTables
         The run's branch tables on `grid` and `space`.
     grid : TimeGrid
         The run's temporal grid.
     space : PlaneWaveGrid or FreeGrid
         The run's transverse grid.
+    index : numpy.ndarray
+        The real index of the face's outside medium per bin, shape (n_omega,): its
+        :func:`outside_index`, read once for all the tiles.
     columns : slice
         The columns, one of :func:`column_tiles`: the maps take about 100 B per column
         and bin, and several times that while they are formed.
@@ -222,11 +286,6 @@ def crystal_face_maps(
     -------
     FaceMaps
         Arrays of shape (n_columns, n_omega, 2, 2) and (n_columns, n_omega).
-
-    Raises
-    ------
-    TranslationError
-        As :func:`outside_index`.
 
     Examples
     --------
@@ -239,30 +298,23 @@ def crystal_face_maps(
     >>> from solprop.grid import FieldGrid, PlaneWaveGrid
     >>> from solprop.spatial import SpatialMedium
     >>> from solprop.translate.crystal import BranchTables
-    >>> from solprop.translate.crystal_face import crystal_face_maps
+    >>> from solprop.translate.crystal_face import crystal_face_maps, outside_index
     >>> grid = FieldGrid.from_limits(1e-3, 800e-9, (400e-9, 2e-6), 200e-15)
     >>> field = np.zeros((1, 3, 2, grid.n_omega))
     >>> field[0, 0, 0] = field[0, 1, 1] = 1.5**-0.5  # equal flux at index 1.5
     >>> tables = BranchTables(field, grid.active_mask[None, :],
     ...     np.tile(1.5 * grid.omega / C, (1, 2, 1)), 0)
-    >>> maps = crystal_face_maps(Face(SpatialMedium(), "reflectionless"), tables, grid,
-    ...     PlaneWaveGrid(), columns=slice(0, 1))
+    >>> face = Face(SpatialMedium(), "reflectionless")
+    >>> maps = crystal_face_maps(face, tables, grid, PlaneWaveGrid(),
+    ...     index=outside_index(face.outside, grid), columns=slice(0, 1))
     >>> maps.entrance[0, np.flatnonzero(grid.active_mask)[0]].round(12).tolist()
     [[0.0, 1.0], [1.0, 0.0]]
     """
     active = active_bins(grid)
     omega = np.asarray(grid.omega, dtype=np.float64)[active]
     q_x, q_y = (q[columns, None] for q in crystal_columns(space))
-    vectors, _, propagating = outside_vectors(
-        outside_index(face.outside, grid)[active], omega, q_x, q_y
-    )
-    inside = branch_vectors(
-        np.moveaxis(tables.field_map[columns][..., active], -1, 1),
-        np.moveaxis(tables.k_z[columns][..., active], -1, 1),
-        omega,
-        q_x,
-        q_y,
-    )
+    vectors, _, propagating = outside_vectors(index[active], omega, q_x, q_y)
+    inside = crystal_branch_vectors(tables, grid, space, columns=columns)
     live = propagating & tables.admitted[columns][:, active]
     maps = face_maps(vectors, inside, live, face.model)
 

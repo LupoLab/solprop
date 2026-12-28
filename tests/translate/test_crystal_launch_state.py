@@ -61,6 +61,7 @@ from solprop.crystal import (
     forward_branches,
     masked_branches,
 )
+from solprop.crystal.face import Face
 from solprop.crystal.launch import CrystalLaunch
 from solprop.exceptions import PlaneNormalRequiredError, PulseError, TranslationError
 from solprop.grid import EnvelopeGrid, FieldGrid, FreeGrid, LineGrid, PlaneWaveGrid
@@ -1459,6 +1460,78 @@ def test_launch_state_survives_pickling():
     )
 
 
+def _two_inside(kind: str) -> CrystalLaunch:
+    """An ordinary beam and laboratory fields of a quarter of its energy."""
+    energy = ENERGY[kind]
+    if kind == "plane_wave":
+        fields = CrystalLaunch.fields(_pulse(energy / 4), jones=(0.6, 0.8j))
+    else:
+        fields = CrystalLaunch.fields(_beam(kind, energy / 4, jones=(0.6, 0.8j)))
+    return CrystalLaunch.ordinary(_beam(kind, energy)) + fields
+
+
+@pytest.mark.parametrize("kind", ["plane_wave", "line"])
+@pytest.mark.parametrize("model", ["reflectionless", "fresnel"])
+def test_launch_state_without_an_entrance_is_unchanged(kind, model):
+    # Inside members do not cross the face, whatever lies outside it: not even a
+    # medium that a member from outside could not lie in is looked at.
+    absorbing = SpatialMedium(material=1.5 + 0.1j)
+    plain, faced = (
+        crystal_launch_state(
+            _two_inside(kind),
+            GRID,
+            _space(kind),
+            MEDIUM,
+            ORIENTATION,
+            frame=FRAME,
+            thresholds=TEST_THRESHOLDS,
+            entrance=entrance,
+        )[0]
+        for entrance in (None, Face(absorbing, model))
+    )
+    assert faced.state.tobytes() == plain.state.tobytes()
+    assert faced[1:4] == plain[1:4]
+    for one, other in zip(plain.members, faced.members, strict=True):
+        assert np.array_equal(one.launched, other.launched)
+        assert one.given == other.given
+
+
+@pytest.mark.parametrize("kind", ["plane_wave", "line"])
+def test_every_inside_member_has_an_account(kind):
+    # Its request, on the branches it was launched on, bin by bin: nothing reflected,
+    # and none of what only a crossing has.
+    realised = _realised(_two_inside(kind), _space(kind))
+    alone = [
+        _realised(CrystalLaunch((member,)), _space(kind)).state
+        for member in _two_inside(kind).members
+    ]
+    column = np.asarray(_space(kind).spectral_weights)[:, None, None]
+    energies = (_requested(_pulse(ENERGY[kind] / part)) for part in (1, 4))
+    for account, state, energy in zip(realised.members, alone, energies, strict=True):
+        assert_within(account.given, energy, gamma(4), what="request")
+        expected = 0.5 * EPS0 * C * _weights() * np.sum(column * abs(state) ** 2, 0)
+        np.testing.assert_allclose(
+            account.launched, expected, rtol=gamma(state.shape[0] + 8), atol=0
+        )
+        assert_within(
+            float(np.sum(account.launched)), energy, gamma(state.size), what="launched"
+        )
+        assert not account.crossed
+        assert account.reflected == 0.0
+        assert account.component_reading is None
+        assert account.directions is None
+    ordinary, fields = realised.members
+    assert not np.any(ordinary.launched[1])  # the ordinary wave is the slow one here
+    assert np.all(np.sum(fields.launched, axis=1) > 0)
+    shares = [account.removed_share for account in realised.members]
+    assert realised.removed_share == max(shares)
+    # The members' order is the launch's, and changes no run-wide figure.
+    first, second = _two_inside(kind).members
+    swapped = _realised(CrystalLaunch((second, first)), _space(kind))
+    assert swapped.members[0].given == fields.given
+    assert swapped.condition == realised.condition > 1.0
+
+
 @pytest.mark.parametrize(("jones", "branch"), [((0.0, 1.0), 0), ((1.0, 0.0), 1)])
 def test_fields_launch_enters_at_its_displacement(jones, branch):
     # Laboratory fields carried by propz take the branches' own k_z, then are
@@ -1538,7 +1611,8 @@ def test_launch_returns_the_tables_it_built(kind, monkeypatch):
     for name in ("field_map", "admitted", "k_z"):
         assert getattr(tables, name).tobytes() == getattr(rebuilt, name).tobytes()
     assert tables.anchor_bin == rebuilt.anchor_bin
-    assert realised._fields == ("state", "removed_share", "condition", "budget")
+    fields = ("state", "removed_share", "condition", "budget", "members")
+    assert realised._fields == fields
     assert not any(isinstance(value, BranchTables) for value in realised)
 
 

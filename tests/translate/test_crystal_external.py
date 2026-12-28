@@ -6,27 +6,41 @@
 
 The beam at normal incidence against :class:`~solprop.pulses.SpatialPulse`, the tilted
 beam against its exact angular spectrum (V21), the rules that refuse a beam that would
-wrap, and the face maps on a grid's columns. References are scaled by a positive number
-only, so a wrong sign, conjugate or direction fails them.
+wrap, the face maps on a grid's columns, and the beam realised through the entrance
+face with its energy account (V20). References are scaled by a positive number only, so
+a wrong sign, conjugate or direction fails them.
 """
 
 import dataclasses
 import functools
 import math
 import tracemalloc
+import warnings
 from typing import Literal, cast
 
 import numpy as np
 import pytest
+from optmat.solid.models.registry import default_model
 from scipy.spatial.transform import Rotation
 from scipy.special import erfcinv, j0
 
 from builders import uniaxial_medium
 from crystal_route_cases import THRESHOLDS
+from envelope_grids import state_map, twin_envelope_grid
 from solprop import fourier
 from solprop.constants import EPS0, C
-from solprop.crystal import CrystalFrame, CrystalLaunch, CrystalOrientation
-from solprop.crystal.face import Face, branch_vectors, outside_vectors
+from solprop.crystal import (
+    CrystalFrame,
+    CrystalLaunch,
+    CrystalMedium,
+    CrystalOrientation,
+)
+from solprop.crystal.face import (
+    Face,
+    FaceModel,
+    branch_vectors,
+    outside_vectors,
+)
 from solprop.crystal.launch import ExternalBeam, LaunchMember
 from solprop.exceptions import MaterialRangeWarning, TranslationError
 from solprop.grid import (
@@ -39,10 +53,15 @@ from solprop.grid import (
 )
 from solprop.physdata import GlassIndex, OptmatGlass, fused_silica
 from solprop.profiles import Linear
-from solprop.pulses import GaussianPulse, SpatialPulse
+from solprop.pulses import GaussianPulse, PulseSum, SpatialPulse
 from solprop.spatial import SpatialMedium
-from solprop.translate import crystal_external, crystal_face
-from solprop.translate.crystal import TILE_SAMPLES, branch_tiles, crystal_columns
+from solprop.translate import crystal_external, crystal_face, crystal_launch
+from solprop.translate.crystal import (
+    TILE_SAMPLES,
+    branch_tiles,
+    crystal_columns,
+    product_box,
+)
 from solprop.translate.crystal_external import (
     _beam_transform,
     _front_delays,
@@ -60,6 +79,7 @@ from solprop.translate.crystal_face import (
     outside_index,
     sp_to_transverse,
 )
+from solprop.translate.crystal_launch import crystal_launch_state
 from solprop.transverse_profile import PowerLawProfile
 
 AIR = SpatialMedium(material=1.0 + 0j)
@@ -187,7 +207,9 @@ def test_the_face_maps_follow_the_columns(model):
         thresholds=WIDE,
     )
     columns = slice(5, 90)
-    maps = crystal_face_maps(Face(AIR, model), tables, GRID, space, columns=columns)
+    maps = crystal_face_maps(
+        Face(AIR, model), tables, GRID, space, index=INDEX, columns=columns
+    )
     n_columns = columns.stop - columns.start
     assert maps.entrance.shape == (n_columns, GRID.n_omega, 2, 2)
     omega = np.asarray(GRID.omega)
@@ -972,3 +994,431 @@ def test_a_beam_is_formed_in_the_memory_of_its_result(step):
     }[step]
     bound = formed.nbytes + 500 * TILE_SAMPLES + 200 * space.n_columns
     assert _peak(work) <= bound
+
+
+# ------------------------------------------------------------ through the entrance face
+
+ENERGY = 1e-6
+"""The energy `PULSE` requests: J/m on a line, J on a Cartesian grid."""
+
+BBO = CrystalMedium.uniaxial(
+    ordinary=OptmatGlass.from_model(default_model("BBO", axis="o")),
+    extraordinary=OptmatGlass.from_model(default_model("BBO", axis="e")),
+    chi2=np.zeros((3, 6)),
+    form="d",
+    source="no tensor",
+    symmetry_tolerance=1e-12,
+)
+
+OPTIC_AXIS = Rotation.from_euler("yz", [40, 30], degrees=True).apply([0.0, 0.0, 1.0])
+"""40 deg from z and 30 deg out of the x-z plane: s and p each meet both branches."""
+
+TILTED_AXIS = CrystalOrientation(
+    Rotation.from_euler("yz", [40, 30], degrees=True).as_matrix()
+)
+"""BBO turned so that principal axis 3, the optic axis, lies along `OPTIC_AXIS`."""
+
+CONE = dataclasses.replace(THRESHOLDS, cutoff_fraction=1.5)
+"""Test values: a cone that clears BBO's optic axis, 40 deg from z, on a fine grid."""
+
+LINE = LineGrid(200e-6, 512)
+
+NARROW = FieldGrid.from_limits(1e-3, 800e-9, (700e-9, 920e-9), 100e-15)
+"""A few active bins, so that a Cartesian grid stays small."""
+
+SQUARE = FreeGrid(48e-6, 64, 48e-6, 64)
+
+
+def _realise(
+    launch: CrystalLaunch,
+    space: PlaneWaveGrid | FreeGrid = LINE,
+    *,
+    grid: TimeGrid = GRID,
+    model: FaceModel = "fresnel",
+    outside: SpatialMedium = AIR,
+    **changes,
+):
+    """Realise a launch in BBO behind a face; the state and the branch tables."""
+    return crystal_launch_state(
+        launch,
+        grid,
+        space,
+        BBO,
+        TILTED_AXIS,
+        frame=CrystalFrame.branch("ordinary", wavelength=800e-9),
+        thresholds=CONE,
+        **{"entrance": Face(outside, model), **changes},
+    )
+
+
+def _external(
+    waist: float,
+    angle: tuple[float, float] = (0.1, 0.0),
+    polarisation: Literal["s", "p"] | tuple[complex, complex] = "s",
+    **beam,
+) -> CrystalLaunch:
+    """A launch of one beam of `PULSE` from outside."""
+    return CrystalLaunch.external(
+        SpatialPulse(PULSE, waist, **beam), angle=angle, polarisation=polarisation
+    )
+
+
+@pytest.mark.parametrize("model", ["reflectionless", "fresnel"])
+@pytest.mark.parametrize("polarisation", ["s", "p", (0.6, 0.8j)])
+def test_external_launch_energy_applies_before_the_face(model, polarisation):
+    # The request is the outside vector-flux energy before the face: what crosses is
+    # the request, less the reflection of a Fresnel face, and the state carries it.
+    realised, _ = _realise(_external(30e-6, polarisation=polarisation), model=model)
+    (account,) = realised.members
+    rounding = 1e-12 * ENERGY  # sums of about 1e5 positive terms
+    assert account.crossed
+    # The pulse's energy is its own spectrum's: the request to rounding.
+    assert account.given == pytest.approx(ENERGY, rel=1e-12)
+    assert account.launched.shape == (2, GRID.n_omega)
+    inside = equal_flux_energy(realised.state, GRID, LINE)
+    np.testing.assert_allclose(account.launched, inside, rtol=1e-12, atol=0)
+    assert np.all(np.sum(account.launched, axis=1) > 0.1 * ENERGY)
+    # Under Fresnel's face `reflected` comes from the reflected waves alone.
+    balance = np.sum(account.launched) + account.reflected
+    assert abs(balance - account.given) <= rounding
+    if model == "reflectionless":
+        assert abs(account.reflected) <= rounding
+    else:
+        # A bare BBO face at 0.1 rad: 4.6 to 6.2 % by branch (n_e to n_o).
+        assert 0.04 * ENERGY < account.reflected < 0.07 * ENERGY
+    # The per-component reading is low by sin^2(theta) of the p energy alone, to the
+    # beam's angular spread (a waist of 30 um: about 1e-2 rad).
+    p_share = {"s": 0.0, "p": 1.0}.get(cast("str", polarisation), 0.36)
+    expected = ENERGY * (1 - p_share * math.sin(0.1) ** 2)
+    assert account.component_reading == pytest.approx(expected, rel=2e-4)
+
+
+def _incident_columns(space, grid, waist, angle, jones) -> np.ndarray:
+    """The outside (E_x, E_y, E_z) of a Gaussian beam at each column and bin, kernel.
+
+    Its closed-form spectrum about axes turned by SciPy's rotation, with the Jacobian
+    k'_z / k_z, any one positive scale; zero where air does not propagate. Shape
+    (n_columns, n_omega, 3).
+    """
+    q_x, q_y = (q[:, None] for q in crystal_columns(space))
+    k_z_squared = (np.asarray(grid.omega) / C) ** 2 - q_x**2 - q_y**2
+    k_z = np.sqrt(np.maximum(k_z_squared, 1.0))
+    wave = np.stack([q_x + 0 * k_z, q_y + 0 * k_z, k_z], axis=-1)
+    sines = np.sin(angle)
+    axis = np.array([*sines, math.sqrt(1 - np.sum(sines**2))])
+    turn = np.cross([0.0, 0.0, 1.0], axis)
+    to_lab = Rotation.from_rotvec(
+        turn / np.linalg.norm(turn) * math.acos(axis[2])
+    ).as_matrix()
+    kappa_1, kappa_2, along = np.moveaxis(wave @ to_lab, -1, 0)
+    own = np.stack(
+        [
+            np.full(k_z.shape, complex(jones[0])),
+            np.full(k_z.shape, complex(jones[1])),
+            -(kappa_1 * jones[0] + kappa_2 * jones[1]) / along,
+        ],
+        axis=-1,
+    )
+    shape = np.exp(-(kappa_1**2 + kappa_2**2) * waist**2 / 4) * along / k_z
+    origin = np.exp(-1j * (q_x * float(space.x[0]) + q_y * float(space.y[0])))
+    scale = PULSE.build(grid)[0, 0] * shape * origin * (k_z_squared > 0)
+    return np.conj(own @ to_lab.T) * scale[..., None]
+
+
+def _tangential(wave, electric, omega) -> np.ndarray:
+    """(E_x, E_y, H_x, H_y) of plane waves, H in units of E: k x E c / omega."""
+    magnetic = np.cross(wave, electric) * (C / omega)[..., None]
+    return np.concatenate([electric[..., :2], magnetic[..., :2]], axis=-1)
+
+
+@pytest.mark.parametrize("model", ["reflectionless", "fresnel"])
+@pytest.mark.parametrize(
+    ("space", "grid", "waist", "angle"),
+    [(LINE, GRID, 30e-6, (0.1, 0.0)), (SQUARE, NARROW, 12e-6, (0.03, -0.04))],
+    ids=["line", "cartesian"],
+)
+def test_the_launched_amplitudes_are_the_continuous_fields(
+    model, space, grid, waist, angle
+):
+    # The state itself, sign and phase, against the continuity of E_x, E_y, H_x and
+    # H_y with two reflected waves at every sample: an elliptical beam, s and p
+    # together, off the principal planes. One positive number scales the reference: the
+    # request over its own incident flux.
+    jones = (0.6, 0.8j)
+    realised, tables = _realise(
+        _external(waist, angle, jones), space, grid=grid, model=model
+    )
+    incident = _incident_columns(space, grid, waist, angle, jones)
+    box = product_box(space, CONE.product_margin)
+    column, position = np.nonzero(
+        tables.admitted & box[:, None] & np.any(incident != 0, axis=-1)
+    )
+    omega = np.asarray(grid.omega)[position]
+    q_x, q_y = (q[column] for q in crystal_columns(space))
+    k_z = np.sqrt((omega / C) ** 2 - q_x**2 - q_y**2)
+    forward = np.stack([q_x, q_y, k_z], axis=-1)
+    backward = np.stack([q_x, q_y, -k_z], axis=-1)
+    # Any two unit fields across k serve as the outside pair: the maps turn with them.
+    first = np.cross(forward, [0.3, 1.0, 0.2])
+    first /= np.linalg.norm(first, axis=-1, keepdims=True)
+    second = np.cross(forward, first) * (C / omega)[:, None]
+    # The branches' own fields and roots, the magnetic part by curl.
+    branches = [
+        _tangential(
+            np.stack([q_x, q_y, tables.k_z[column, j, position]], axis=-1),
+            tables.field_map[column, :, j, position],
+            omega,
+        )
+        for j in range(2)
+    ]
+    reflected = [
+        _tangential(backward, np.cross(backward, unit) * (C / omega)[:, None], omega)
+        for unit in (first, second)
+    ]
+    pair = np.stack([_tangential(forward, unit, omega) for unit in (first, second)], -1)
+    matrix = np.stack([*branches, -reflected[0], -reflected[1]], axis=-1)
+    # Per unit equal-flux amplitude: over sqrt(eta), eta = c k_z / omega.
+    eta = C * k_z / omega
+    crossing = np.linalg.solve(matrix, pair)[:, :2] / np.sqrt(eta)[:, None, None]
+    if model == "reflectionless":
+        left, _, right = np.linalg.svd(crossing)
+        crossing = left @ right
+    field = incident[column, position]
+    b = np.sqrt(eta)[:, None] * np.stack(
+        [np.sum(field * unit, axis=-1) for unit in (first, second)], axis=-1
+    )
+    weights = fourier.energy_weights(grid.n_omega, grid.dt, kind="field")
+    measure = np.asarray(space.spectral_weights)[column] * weights[position]
+    energy = 0.5 * EPS0 * C * np.sum(measure * np.sum(np.abs(b) ** 2, axis=-1))
+    expected = np.zeros_like(realised.state)
+    expected[column, :, position] = np.einsum("nij,nj->ni", crossing, b)
+    expected *= math.sqrt(ENERGY / energy)
+    # Both branches hold a good share, so that neither is compared with nothing.
+    peaks = np.max(np.abs(expected), axis=(0, 2))
+    assert np.min(peaks) > 0.05 * np.max(peaks)
+    # Some tens of rounding units of a phase of up to 1e3 rad.
+    np.testing.assert_allclose(
+        realised.state, expected, rtol=0, atol=1e-11 * np.max(peaks)
+    )
+    # The reflected waves' energy closes the account, for two tilts too.
+    (account,) = realised.members
+    balance = np.sum(account.launched) + account.reflected
+    assert balance == pytest.approx(ENERGY, rel=1e-12)
+
+
+@pytest.mark.parametrize("branch", [0, 1])
+def test_fresnel_normal_incidence_on_one_branch_is_the_textbook_transmittance(branch):
+    # At q = 0 a Jones vector along a branch's own transverse field crosses onto that
+    # branch alone, with 4 n / (1 + n)^2 at the carrier bin.
+    space = PlaneWaveGrid()
+    _, tables = _realise(CrystalLaunch.slow(PULSE), space)
+    along = tables.field_map[0, :2, branch, CARRIER]
+    launch = CrystalLaunch.external(
+        PULSE, angle=(0.0, 0.0), polarisation=(complex(along[0]), complex(along[1]))
+    )
+    realised, _ = _realise(launch, space)
+    state = realised.state[0, :, CARRIER]
+    # Rounding of the branches' transverse orthogonality at q = 0.
+    assert abs(state[1 - branch]) <= 1e-12 * abs(state[branch])
+    n = float(tables.k_z[0, branch, CARRIER]) / WAVENUMBER
+    # Off the active band the pulse is cut before the request is met.
+    spectrum = np.where(GRID.active_mask, PULSE.build(GRID)[0, 0], 0.0)
+    weights = fourier.energy_weights(GRID.n_omega, GRID.dt, kind="field")
+    before = 0.5 * EPS0 * C * np.sum(weights * np.abs(spectrum) ** 2)
+    incident = abs(spectrum[CARRIER]) ** 2 * ENERGY / before
+    transmittance = abs(state[branch]) ** 2 / incident
+    assert transmittance == pytest.approx(4 * n / (1 + n) ** 2, rel=1e-12)
+
+
+def test_an_external_member_needs_an_entrance():
+    inside = CrystalLaunch.ordinary(SpatialPulse(PULSE, 30e-6))
+    with pytest.raises(TranslationError, match=r"entrance=Face\(\.\.\.\)"):
+        _realise(inside + _external(30e-6), entrance=None)
+
+
+@pytest.mark.parametrize(
+    ("beam", "angle", "space", "match"),
+    [
+        (PULSE, (0.1, 0.0), PlaneWaveGrid(), "normal incidence"),
+        (SpatialPulse(PULSE, 30e-6), (0.0, 0.1), LINE, "uniform in y"),
+        (PULSE, (0.0, 0.0), LINE, "from outside is a temporal"),
+        (SpatialPulse(PULSE, 30e-6), (0.0, 0.0), PlaneWaveGrid(), "is a SpatialPulse"),
+        # The rules of the windows are applied, before anything is cut.
+        (SpatialPulse(PULSE, 90e-6), (0.0, 0.0), LINE, "window's edge at the face"),
+    ],
+)
+def test_an_external_member_the_grid_cannot_carry_is_refused(beam, angle, space, match):
+    launch = CrystalLaunch.external(beam, angle=angle, polarisation="s")
+    with pytest.raises(TranslationError, match=match):
+        _realise(launch, space)
+
+
+@pytest.mark.parametrize(
+    ("angle", "match"),
+    [
+        (0.25, "outside the product box"),
+        (-0.25, "outside the product box"),
+        (0.4, "outside the product box"),
+        (0.6, "window's edge"),
+        (-1.2, "window's edge"),
+    ],
+)
+def test_a_tilt_beyond_the_grid_s_band_is_refused(angle, match):
+    # The grid holds |q| up to pi / dx, the box half of that: at 800 nm the band ends
+    # at 0.52 rad and the box at 0.25. Nothing folds back into the box. Off the grid
+    # only the beam's tail is left, on the last columns, which no window holds.
+    space = LineGrid(100e-6, 250)
+    band = float(np.max(np.abs(space.k_x))) / WAVENUMBER
+    assert math.sin(0.4) < band < math.sin(0.6)
+    with pytest.raises(TranslationError, match=match):
+        _realise(_external(20e-6, (angle, 0.0)), space)
+    _realise(_external(20e-6, (math.copysign(0.05, angle), 0.0)), space)
+
+
+def test_an_external_member_is_cut_before_its_energy_is_set():
+    # A beam with 1e-3 of its flux beyond the box: refused by default, and with a
+    # budget that admits it cut there, the rest rescaled to the whole request.
+    space = LineGrid(200e-6, 200)
+    launch = _external(8e-6, (0.05, 0.0), "p")
+    with pytest.raises(TranslationError, match="from outside puts"):
+        _realise(launch, space)
+    realised, _ = _realise(launch, space, launch_budget=0.1)
+    (account,) = realised.members
+    index = outside_index(AIR, GRID)
+    formed = outside_amplitudes(launch.members[0], GRID, space, index)
+    outside = ~product_box(space, CONE.product_margin)
+    beyond = np.where(outside[:, None, None], formed, 0.0)
+    share = np.sum(equal_flux_energy(beyond, GRID, space)) / np.sum(
+        equal_flux_energy(formed, GRID, space)
+    )
+    assert 1e-4 < share < 0.1
+    # Rounding of the sums.
+    assert account.removed_share == pytest.approx(share, rel=1e-10)
+    assert realised.removed_share == account.removed_share
+    assert not np.any(realised.state[outside])
+    balance = np.sum(account.launched) + account.reflected
+    assert balance == pytest.approx(ENERGY, rel=1e-12)
+
+
+def test_mixed_members_keep_their_own_kind():
+    inside = CrystalLaunch.ordinary(SpatialPulse(PULSE, 30e-6))
+    outside = _external(30e-6, polarisation="p")
+    both, _ = _realise(inside + outside)
+    alone = [_realise(launch)[0] for launch in (inside, outside)]
+    expected = alone[0].state + alone[1].state
+    # One sum of two terms.
+    atol = 1e-15 * np.max(np.abs(expected))
+    np.testing.assert_allclose(both.state, expected, rtol=0, atol=atol)
+    assert [account.crossed for account in both.members] == [False, True]
+    for account, one in zip(both.members, alone, strict=True):
+        assert np.array_equal(account.launched, one.members[0].launched)
+        assert account.reflected == one.members[0].reflected
+
+
+def test_directions_obey_snell():
+    # n_a sin(theta) = n_j(d) d along x and along y, with n_j the wave-normal index of
+    # the direction reported: n_o, and 1 / n^2 = cos^2 / n_o^2 + sin^2 / n_e^2 about
+    # the optic axis. Two carriers, from a medium that is not air.
+    beam = PulseSum((PULSE, GaussianPulse(wavelength=850e-9, fwhm=50e-15, energy=1e-6)))
+    angle = (0.03, -0.04)
+    launch = CrystalLaunch.external(
+        SpatialPulse(beam, 12e-6), angle=angle, polarisation="s"
+    )
+    realised, _ = _realise(
+        launch, SQUARE, grid=NARROW, outside=SpatialMedium(material=1.3 + 0j)
+    )
+    directions = realised.members[0].directions
+    assert directions is not None
+    assert directions.shape == (2, 2, 3)
+    for wavelength, pair in zip((800e-9, 850e-9), directions, strict=True):
+        omega = np.array([2 * math.pi * C / wavelength])
+        n_o, _, n_e = np.sqrt(np.ravel(BBO.principal_permittivity(omega)))
+        cosine = float(pair[1] @ OPTIC_AXIS)
+        extraordinary = 1 / math.sqrt(cosine**2 / n_o**2 + (1 - cosine**2) / n_e**2)
+        # BBO is negative uniaxial: the slow branch is the ordinary one.
+        for direction, index in zip(pair, (n_o, extraordinary), strict=True):
+            assert np.linalg.norm(direction) == pytest.approx(1.0, rel=1e-14)
+            assert direction[2] > 0
+            # The branch solver's rounding.
+            np.testing.assert_allclose(
+                index * direction[:2], 1.3 * np.sin(angle), rtol=1e-10
+            )
+
+
+@dataclasses.dataclass(frozen=True)
+class _Measured:
+    """A pulse that states no carrier, as a measured one does."""
+
+    def build(self, grid):
+        return PULSE.build(grid)
+
+
+def test_a_pulse_without_a_carrier_has_no_directions():
+    launch = CrystalLaunch.external(_Measured(), angle=(0.0, 0.0), polarisation="s")
+    (account,) = _realise(launch, PlaneWaveGrid())[0].members
+    assert account.directions is not None
+    assert account.directions.shape == (0, 2, 3)
+
+
+def test_an_external_launch_on_an_envelope_grid_matches_the_field_grid():
+    # The grids' lattices and active bins differ. The pulse has at most 5e-23 of its
+    # energy off either band, so rounding is left: 7e-16 per branch when written.
+    envelope = EnvelopeGrid.from_limits(1e-3, 800e-9, LIMITS, 300e-15)
+    launch = _external(30e-6, polarisation=(0.6, 0.8j), propz=1e-4)
+    (field,), (other,) = (
+        _realise(launch, grid=grid)[0].members for grid in (GRID, envelope)
+    )
+    totals = [np.sum(account.launched, axis=1) for account in (field, other)]
+    np.testing.assert_allclose(totals[1], totals[0], rtol=1e-12)
+    assert other.reflected == pytest.approx(field.reflected, rel=1e-12)
+    assert other.component_reading == pytest.approx(field.component_reading, rel=1e-12)
+
+
+def test_an_external_launch_on_a_twin_envelope_grid_has_the_mapped_state():
+    # On one lattice the envelope's amplitudes are the field's, mapped bin by bin.
+    launch = _external(30e-6, polarisation=(0.6, 0.8j), propz=1e-4)
+    twin = twin_envelope_grid(GRID)
+    field, envelope = (_realise(launch, grid=grid)[0].state for grid in (GRID, twin))
+    expected = state_map(field, GRID, twin)
+    # The delay of `propz` is a numerical derivative, on a phase of 1e3 rad.
+    np.testing.assert_allclose(
+        envelope, expected, rtol=0, atol=1e-10 * np.max(np.abs(expected))
+    )
+
+
+def test_the_outside_medium_is_read_once(monkeypatch):
+    # A medium qualified over less than the band warns once, not once per tile.
+    monkeypatch.setattr(crystal_face, "TILE_SAMPLES", 1)
+    grid = FieldGrid.from_limits(1e-3, 800e-9, (190e-9, 1.6e-6), 100e-15)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        crystal_launch_state(
+            CrystalLaunch.external(
+                SpatialPulse(PULSE, 60e-6), angle=(0.0, 0.0), polarisation="s"
+            ),
+            grid,
+            LineGrid(300e-6, 32),
+            uniaxial_medium(1.6, 1.5),
+            GLASS_AXIS_Y,
+            frame=CrystalFrame.branch("slow", wavelength=800e-9),
+            thresholds=WIDE,
+            launch_budget=1e-3,
+            entrance=Face(SpatialMedium("Air", pressure=1.0), "fresnel"),
+        )
+    ranges = [one for one in caught if issubclass(one.category, MaterialRangeWarning)]
+    assert len(ranges) == 1
+
+
+@pytest.mark.parametrize("model", ["reflectionless", "fresnel"])
+def test_an_external_launch_stays_within_the_launch_s_memory(model, monkeypatch):
+    # Beside the branch tables: at most 190 B per column and bin, what an inside launch
+    # takes (122 to 135 when written, the tile's included), and one tile's face maps,
+    # at most 700 B per sample of the tile (540 to 650).
+    n_active = int(np.count_nonzero(GRID.active_mask))
+    space = LineGrid(2e-3, 2 * (32 * TILE_SAMPLES // n_active + 1))
+    assert space.n_columns * n_active >= 64 * TILE_SAMPLES
+    launch = _external(200e-6, (0.05, 0.0), (0.6, 0.8j))
+    tables = _realise(launch, space, model=model)[1]
+    monkeypatch.setattr(crystal_launch, "branch_tiles", lambda *_, **__: tables)
+    bound = 190 * space.n_columns * GRID.n_omega + 700 * TILE_SAMPLES
+    assert _peak(lambda: _realise(launch, space, model=model)) <= bound

@@ -22,7 +22,8 @@ laboratory field built in the kernel convention
 (:meth:`~solprop.pulses.SpatialPulse.build` returns it) satisfies
 ``E^int_{x,y} = F^int_{xy} a^int`` sample by sample (SEP 8 section 6.4).
 
-**Each member, in order.**
+**Each member inside the crystal, in order.** One from outside takes its own path,
+below.
 
 1. Its waist in the kernel convention: on a line or Cartesian grid the beam built by
    :meth:`~solprop.pulses.SpatialPulse.build` centred, untilted and with `propz`
@@ -98,6 +99,18 @@ laboratory field built in the kernel convention
    of ``y``) on a line, J on a Cartesian grid. A member with no light left is
    refused.
 
+**A member from outside** (SEP 62 section 4.5) is formed in the medium before the
+entrance face as equal-flux ``(b_s, b_p)``
+(:func:`~solprop.translate.crystal_external.outside_amplitudes`) and held to the time
+and space windows (:func:`~solprop.translate.crystal_external.refuse_wrap`). It is then
+zeroed and judged as in step 5 and scaled as in step 6, both before the face, so that
+its request is the energy of the incident field that the grid carries. Last, the face
+takes it onto the two branches, in equal flux on both sides
+(:func:`~solprop.translate.crystal_face.crystal_face_maps`): under a reflectionless
+face the launched energy is the request, under a Fresnel face the request less what is
+reflected. Columns evanescent outside hold nothing from the start and are not in the
+judged share. Each member's energies are in its :class:`MemberAccount`.
+
 The members are then summed; each is normalised alone, so two members on one branch
 with overlapping spectra interfere, and their energies do not simply add.
 
@@ -127,9 +140,16 @@ from jaxtyping import Bool, Complex, Float, Int
 
 from solprop import fourier
 from solprop.constants import EPS0, C
+from solprop.crystal.branches import forward_branches
+from solprop.crystal.face import Face, entrance_reflection, outside_vectors
 from solprop.crystal.frame import CrystalFrame, frame_group_delay
 from solprop.crystal.labels import BranchLabel, label_rule, root_of_label
-from solprop.crystal.launch import CrystalLaunch, LaunchLabel, LaunchMember
+from solprop.crystal.launch import (
+    CrystalLaunch,
+    ExternalBeam,
+    LaunchLabel,
+    LaunchMember,
+)
 from solprop.crystal.medium import CrystalMedium, CrystalOrientation
 from solprop.crystal.thresholds import CrystalThresholds
 from solprop.exceptions import PlaneNormalRequiredError, TranslationError
@@ -152,14 +172,72 @@ from solprop.translate.crystal import (
     TILE_SAMPLES,
     BranchTables,
     branch_tiles,
+    crystal_columns,
     product_box,
+)
+from solprop.translate.crystal_external import outside_amplitudes, refuse_wrap
+from solprop.translate.crystal_face import (
+    active_bins,
+    column_tiles,
+    crystal_branch_vectors,
+    crystal_face_maps,
+    equal_flux_energy,
+    outside_index,
 )
 from solprop.translate.masks import build_masks
 
-__all__ = ["LaunchState", "crystal_launch_state", "launch_budget_refusal"]
+__all__ = [
+    "LaunchState",
+    "MemberAccount",
+    "crystal_launch_state",
+    "launch_budget_refusal",
+]
 
 _ROOT_ORDER: Final = {"slow": 0, "fast": 1}
 """The root of each root-order label."""
+
+
+class MemberAccount(NamedTuple):
+    """The energy account of one launch member (SEP 62 section 4.5).
+
+    Energies are in J on a Cartesian grid, J/m on a line and J/m^2 on the plane wave.
+    For a member that crossed the face, ``given = launched.sum() + reflected`` to
+    rounding; for one inside, ``given = launched.sum()``.
+
+    Attributes
+    ----------
+    crossed : bool
+        Whether the member came from outside, through the entrance face.
+    given : float
+        The member's requested energy: for a member from outside the vector flux of
+        its field before the face, for one inside the crystal's.
+    launched : numpy.ndarray
+        The crystal's energy per branch and bin, shape (2, n_omega).
+    reflected : float
+        The energy reflected at the face: under a Fresnel face that of the reflected
+        waves themselves, under a reflectionless one the incident energy less the
+        launched, zero to rounding. 0.0 for a member that does not cross.
+    component_reading : float or None
+        The outside field's energy before the face as the per-component measure of a
+        plane reads it, low by ``cos^2(theta)`` for p light; None for a member that
+        does not cross.
+    directions : numpy.ndarray or None
+        The unit wave normal inside, laboratory ``(x, y, z)``, of the beam's axis at
+        each carrier of its pulse and on each branch, shape (n_carriers, 2, 3); a
+        pulse without a stated carrier (a measured one) has none. None for a member
+        that does not cross.
+    removed_share : float
+        The share of the member's in-band norm zeroed off the mask or outside the box,
+        before it was scaled to its request.
+    """
+
+    crossed: bool
+    given: float
+    launched: Float[np.ndarray, "2 n_omega"]
+    reflected: float
+    component_reading: float | None
+    directions: Float[np.ndarray, "n_carriers 2 3"] | None
+    removed_share: float
 
 
 class LaunchState(NamedTuple):
@@ -181,12 +259,15 @@ class LaunchState(NamedTuple):
     budget : float
         The budget in force: the larger of the stated launch budget and
         :func:`~solprop.pulses.rounding_share` of the grid.
+    members : tuple of MemberAccount
+        The energy account of each member, in the launch's order.
     """
 
     state: Complex[np.ndarray, "n_modes 2 n_omega"]
     removed_share: float
     condition: float
     budget: float
+    members: tuple[MemberAccount, ...] = ()
 
 
 def crystal_launch_state(
@@ -200,6 +281,7 @@ def crystal_launch_state(
     thresholds: CrystalThresholds,
     launch_budget: float = 0.0,
     plane_normal_axis: int | None = None,
+    entrance: Face | None = None,
 ) -> tuple[LaunchState, BranchTables]:
     """Return a crystal launch's branch amplitudes on a run's grid (SEP 8 5.2; V-G4).
 
@@ -246,12 +328,15 @@ def crystal_launch_state(
         name, as :func:`~solprop.crystal.labels.label_rule` takes it. None (the
         default) takes the frame's; given beside a frame that names another, it is
         refused. One axis serves the whole run.
+    entrance : Face or None, optional
+        The crystal's entrance face, which every member from outside crosses and no
+        other member does. None (the default) refuses a member from outside.
 
     Returns
     -------
     LaunchState
-        The amplitudes, the largest removed share and the largest condition number.
-        It holds no branch table.
+        The amplitudes, the largest removed share, the largest condition number and
+        each member's energy account. It holds no branch table.
     BranchTables
         The branch tables the launch was realised on: those
         :func:`~solprop.translate.crystal.branch_tiles` builds from `medium`,
@@ -271,14 +356,22 @@ def crystal_launch_state(
         aligned beam reaches the window's edge at the launch plane; if a member puts
         more than the budget in force of its in-band norm off the mask or outside
         the box, naming the share and the budget; if `launch_budget` is not finite
-        and in ``[0, 1)``; or if a member puts no light on the mask in the box, or
+        and in ``[0, 1)``; if a member comes from outside and there is no `entrance`,
+        its medium is not homogeneous and lossless
+        (:func:`~solprop.translate.crystal_face.outside_index`), or the beam does not
+        suit the grid or would wrap round its windows
+        (:func:`~solprop.translate.crystal_external.outside_amplitudes`,
+        :func:`~solprop.translate.crystal_external.refuse_wrap`); or if a member puts
+        no light on the mask in the box, or
         too little to scale to its request in floating point (a
         :class:`~solprop.pulses.SpatialPulse` with nothing in the active band is
         refused before that, as a `PulseError`).
     CrystalError
         As :func:`~solprop.translate.crystal.branch_tiles`,
         :func:`~solprop.crystal.frame.frame_group_delay` and
-        :func:`~solprop.crystal.labels.label_rule`.
+        :func:`~solprop.crystal.labels.label_rule`; and as
+        :func:`~solprop.crystal.branches.forward_branches` where the axis of a beam
+        from outside does not propagate inside at one of its carriers.
     PulseError
         As :meth:`~solprop.pulses.SpatialPulse.build`, among them a member on a line
         or Cartesian grid with no light in the active band ("no positive forward
@@ -330,73 +423,277 @@ def crystal_launch_state(
     """
     _refuse_grids(launch, grid, space)
     _check_budget(launch_budget)
+    outside = _entrance_index(launch, entrance, grid)
     axis = _plane_normal_axis(plane_normal_axis, frame)
     tables = branch_tiles(
         medium, orientation, grid, space, frame=frame, thresholds=thresholds
     )
-    box = product_box(space, thresholds.product_margin)
-    beta1 = frame_group_delay(
-        frame, medium, orientation, separation_margin=thresholds.separation_margin
+    run = _Run(
+        grid=grid,
+        space=space,
+        medium=medium,
+        orientation=orientation,
+        thresholds=thresholds,
+        plane_normal_axis=axis,
+        tables=tables,
+        beta1=frame_group_delay(
+            frame, medium, orientation, separation_margin=thresholds.separation_margin
+        ),
+        largest_index=_largest_index(medium, grid),
+        band=np.asarray(build_masks(grid).active_mask) & (np.asarray(grid.omega) > 0.0),
+        box=product_box(space, thresholds.product_margin),
+        column_weight=np.asarray(space.spectral_weights, dtype=np.float64),
+        budget=max(float(launch_budget), rounding_share(space.n_columns, grid.n_omega)),
     )
-    kept = tables.admitted & box[:, None]
-    column_weight = np.asarray(space.spectral_weights, dtype=np.float64)
-    budget = max(float(launch_budget), rounding_share(space.n_columns, grid.n_omega))
-    band = np.asarray(build_masks(grid).active_mask) & (np.asarray(grid.omega) > 0.0)
-    index = _largest_index(medium, grid)
     state = np.zeros((space.n_columns, 2, grid.n_omega), dtype=np.complex128)
-    removed, condition = 0.0, 1.0
-    bins = np.arange(grid.n_omega)
+    condition = 1.0
+    accounts: list[MemberAccount] = []
     for member in launch.members:
-        formed = _shape(member, grid, space, index)
-        beam = member.beam
-        # A spatial beam lies on a FreeGrid: _refuse_grids keeps the plane wave's
-        # beams temporal.
-        free = cast("FreeGrid", space)
-        spatial = beam if isinstance(beam, SpatialPulse) else None
-        aligned = spatial is not None and _refuse_alignment(spatial, grid, free, index)
-        keep = kept
-        if member.label is not None:
-            root = _roots(member.label, tables, medium, orientation, axis)
-            # A bin whose root is not admitted at q = 0 names no branch. In every
-            # launch the tests build and do not refuse, admitted[0] holds the whole
-            # active band, so this changes nothing there and no test through the
-            # constructor reaches it; it keeps a table admitted off axis but not at
-            # q = 0 from naming a root it never decided.
-            keep = kept & tables.admitted[0][None, :]
-            if spatial is not None and spatial.propz != 0:
-                carry = _carried(
-                    tables.k_z[:, root, bins], tables.admitted, spatial, beta1, grid
-                )
-                formed = _recentred(formed * carry[:, None, :], free)
-            if spatial is not None:
-                wavenumber = _normal_wavenumber(
-                    spatial.tilt, root, medium, orientation, grid
-                )
-                formed = _aligned(formed, spatial, free, wavenumber)
-            share = _judged(
-                formed, keep, band, box, grid, column_weight, budget, member
-            )
-            amplitudes = np.zeros_like(state)
-            amplitudes[:, root, bins] = np.where(keep, formed[:, 0, :], 0.0)
+        if member.external is not None and entrance is not None and outside is not None:
+            amplitudes, account = _from_outside(member, run, entrance, outside)
         else:
-            share = _judged(
-                formed, keep, band, box, grid, column_weight, budget, member
-            )
-            formed = np.where(keep[:, None, :], formed, 0.0)
-            amplitudes, member_condition = _projected(formed, tables, keep)
+            amplitudes, account, member_condition = _inside(member, run)
             condition = max(condition, member_condition)
-            if spatial is not None and spatial.propz != 0:
-                carry = _carried(
-                    tables.k_z, tables.admitted[:, None, :], spatial, beta1, grid
-                )
-                amplitudes = _recentred(amplitudes * carry, free)
-            if spatial is not None:
-                amplitudes = _aligned(amplitudes, spatial, free, None)
-        if aligned:
-            _refuse_edge(amplitudes, cast("SpatialPulse", spatial), free)
-        removed = max(removed, share)
-        state += _scaled(amplitudes, member, grid, column_weight, _energy_unit(space))
-    return LaunchState(state, removed, condition, budget), tables
+        accounts.append(account)
+        state += amplitudes
+    removed = max(account.removed_share for account in accounts)
+    return LaunchState(state, removed, condition, run.budget, tuple(accounts)), tables
+
+
+class _Run(NamedTuple):
+    """What a run's members are realised on.
+
+    `band` is the active bins of positive frequency, `box` the columns inside the
+    product box, `budget` the launch budget in force and `beta1` the frame's group
+    delay per length, s/m.
+    """
+
+    grid: TimeGrid
+    space: PlaneWaveGrid | FreeGrid
+    medium: CrystalMedium
+    orientation: CrystalOrientation
+    thresholds: CrystalThresholds
+    plane_normal_axis: int | None
+    tables: BranchTables
+    beta1: float
+    largest_index: float
+    band: Bool[np.ndarray, " n_omega"]
+    box: Bool[np.ndarray, " n_modes"]
+    column_weight: Float[np.ndarray, " n_modes"]
+    budget: float
+
+    def kept(self) -> Bool[np.ndarray, "n_modes n_omega"]:
+        """Return the samples a member may fill: on the mask and in the box."""
+        return self.tables.admitted & self.box[:, None]
+
+
+def _inside(
+    member: LaunchMember, run: _Run
+) -> tuple[Complex[np.ndarray, "n_modes 2 n_omega"], MemberAccount, float]:
+    """Realise a member on a branch or as laboratory fields, steps 1 to 6.
+
+    Its amplitudes and account, and the condition number of its projection (1 on a
+    branch).
+    """
+    grid, tables, index = run.grid, run.tables, run.largest_index
+    formed = _shape(member, grid, run.space, index)
+    beam = member.beam
+    # A spatial beam lies on a FreeGrid: _refuse_grids keeps the plane wave's
+    # beams temporal.
+    free = cast("FreeGrid", run.space)
+    spatial = beam if isinstance(beam, SpatialPulse) else None
+    aligned = spatial is not None and _refuse_alignment(spatial, grid, free, index)
+    keep = run.kept()
+    condition = 1.0
+    if member.label is not None:
+        bins = np.arange(grid.n_omega)
+        root = _roots(
+            member.label, tables, run.medium, run.orientation, run.plane_normal_axis
+        )
+        # A bin whose root is not admitted at q = 0 names no branch. In every
+        # launch the tests build and do not refuse, admitted[0] holds the whole
+        # active band, so this changes nothing there and no test through the
+        # constructor reaches it; it keeps a table admitted off axis but not at
+        # q = 0 from naming a root it never decided.
+        keep = keep & tables.admitted[0][None, :]
+        if spatial is not None and spatial.propz != 0:
+            carry = _carried(
+                tables.k_z[:, root, bins], tables.admitted, spatial, run.beta1, grid
+            )
+            formed = _recentred(formed * carry[:, None, :], free)
+        if spatial is not None:
+            wavenumber = _normal_wavenumber(
+                spatial.tilt, root, run.medium, run.orientation, grid
+            )
+            formed = _aligned(formed, spatial, free, wavenumber)
+        share = _judged(formed, keep, member, run)
+        amplitudes = np.zeros((keep.shape[0], 2, grid.n_omega), dtype=np.complex128)
+        amplitudes[:, root, bins] = np.where(keep, formed[:, 0, :], 0.0)
+    else:
+        share = _judged(formed, keep, member, run)
+        formed = np.where(keep[:, None, :], formed, 0.0)
+        amplitudes, condition = _projected(formed, tables, keep)
+        if spatial is not None and spatial.propz != 0:
+            carry = _carried(
+                tables.k_z, tables.admitted[:, None, :], spatial, run.beta1, grid
+            )
+            amplitudes = _recentred(amplitudes * carry, free)
+        if spatial is not None:
+            amplitudes = _aligned(amplitudes, spatial, free, None)
+    if aligned:
+        _refuse_edge(amplitudes, cast("SpatialPulse", spatial), free)
+    requested = _requested(member, grid)
+    amplitudes = _scaled(amplitudes, requested, member, run)
+    account = MemberAccount(
+        crossed=False,
+        given=requested,
+        launched=equal_flux_energy(amplitudes, grid, run.space),
+        reflected=0.0,
+        component_reading=None,
+        directions=None,
+        removed_share=share,
+    )
+    return amplitudes, account, condition
+
+
+def _entrance_index(
+    launch: CrystalLaunch, entrance: Face | None, grid: TimeGrid
+) -> Float[np.ndarray, " n_omega"] | None:
+    """Return the entrance's outside index per bin, or None if no member crosses it."""
+    if all(member.external is None for member in launch.members):
+        return None
+    if entrance is None:
+        msg = (
+            "the launch has a member from outside, which enters through the crystal's "
+            "entrance face: state it, entrance=Face(...) with the outside medium and "
+            "the face's model"
+        )
+        raise TranslationError(msg)
+    return outside_index(entrance.outside, grid)
+
+
+def _from_outside(
+    member: LaunchMember,
+    run: _Run,
+    entrance: Face,
+    index: Float[np.ndarray, " n_omega"],
+) -> tuple[Complex[np.ndarray, "n_modes 2 n_omega"], MemberAccount]:
+    """Realise a member from outside (SEP 62 4.5): its amplitudes and its account.
+
+    `index` is the outside medium's per bin.
+    """
+    grid, space = run.grid, run.space
+    # Zero already on the columns evanescent outside.
+    formed = outside_amplitudes(member, grid, space, index)
+    refuse_wrap(member, formed, grid, space, index)
+    keep = run.kept()
+    share = _judged(formed, keep, member, run)
+    formed = np.where(keep[:, None, :], formed, 0.0)
+    # The energy is requested before the face, so it is set there.
+    requested = _requested(member, grid)
+    formed = _scaled(formed, requested, member, run)
+    reading = _component_reading(formed, index, grid, space)
+    amplitudes, reflected = _crossed(formed, run, entrance, index)
+    account = MemberAccount(
+        crossed=True,
+        given=requested,
+        launched=equal_flux_energy(amplitudes, grid, space),
+        reflected=reflected,
+        component_reading=reading,
+        directions=_directions(member, run, entrance.outside),
+        removed_share=share,
+    )
+    return amplitudes, account
+
+
+def _crossed(
+    formed: Complex[np.ndarray, "n_modes 2 n_omega"],
+    run: _Run,
+    entrance: Face,
+    index: Float[np.ndarray, " n_omega"],
+) -> tuple[Complex[np.ndarray, "n_modes 2 n_omega"], float]:
+    """Carry outside ``(b_s, b_p)`` onto the branches; also the reflected energy.
+
+    A Fresnel face's is the energy of the reflected waves, formed from the fields and
+    not as a difference. A reflectionless face has no reflected waves: it is what the
+    incident flux exceeds the launched by, zero to rounding.
+    """
+    grid, space = run.grid, run.space
+    active = active_bins(grid)
+    omega = np.asarray(grid.omega, dtype=np.float64)[active]
+    q_x, q_y = crystal_columns(space)
+    fresnel = entrance.model == "fresnel"
+    amplitudes = np.zeros_like(formed)
+    returned = np.zeros_like(formed) if fresnel else formed
+    for tile in column_tiles(grid, q_x.size):
+        maps = crystal_face_maps(
+            entrance, run.tables, grid, space, index=index, columns=tile
+        )
+        amplitudes[tile] = np.einsum("cwij,cjw->ciw", maps.entrance, formed[tile])
+        if fresnel:
+            backward, _, _ = outside_vectors(
+                index[active], omega, q_x[tile, None], q_y[tile, None], direction=-1
+            )
+            reflected = entrance_reflection(
+                backward,
+                crystal_branch_vectors(run.tables, grid, space, columns=tile),
+                np.moveaxis(amplitudes[tile][..., active], 1, 2),
+            )
+            returned[tile][..., active] = np.moveaxis(reflected, 2, 1)
+    energy = float(np.sum(equal_flux_energy(returned, grid, space)))
+    if not fresnel:
+        energy -= float(np.sum(equal_flux_energy(amplitudes, grid, space)))
+    return amplitudes, energy
+
+
+def _component_reading(
+    amplitudes: Complex[np.ndarray, "n_modes 2 n_omega"],
+    index: Float[np.ndarray, " n_omega"],
+    grid: TimeGrid,
+    space: PlaneWaveGrid | FreeGrid,
+) -> float:
+    """Return the per-component measure ``(eps0 c / 2) sum eta |E_perp|^2``.
+
+    As :class:`~solprop.translate.flux.SpatialFlux` weighs a plane. With ``E_perp =
+    (b_s s_hat + b_p cos(theta) q_hat) / sqrt(eta)`` it is the equal-flux energy of
+    ``(b_s, cos(theta) b_p)``.
+    """
+    active = active_bins(grid)
+    wavenumber = index[active] * np.asarray(grid.omega, dtype=np.float64)[active] / C
+    q_x, q_y = crystal_columns(space)
+    sine = np.hypot(q_x, q_y)[:, None] / wavenumber
+    weighted = amplitudes.copy()
+    weighted[:, 1, active] *= np.sqrt(np.maximum(1.0 - sine**2, 0.0))
+    return float(np.sum(equal_flux_energy(weighted, grid, space)))
+
+
+def _directions(
+    member: LaunchMember, run: _Run, outside: SpatialMedium
+) -> Float[np.ndarray, "n_carriers 2 3"]:
+    """Return each branch's unit wave normal inside, at each carrier of a member.
+
+    Of the beam's axis, whose transverse wavevector ``n_a (omega / c) (sin(theta_x),
+    sin(theta_y))`` the face conserves.
+    """
+    external = cast("ExternalBeam", member.external)
+    wavelengths = _carriers(cast("SpatialPulse | Pulse", member.beam))
+    omega = 2.0 * math.pi * C / np.array(wavelengths, dtype=np.float64)
+    directions = np.empty((omega.size, 2, 3))
+    if omega.size == 0:
+        return directions
+    along = np.real(outside.index(omega)) * omega / C
+    q_x, q_y = (along * math.sin(tilt) for tilt in external.angle)
+    branches = forward_branches(
+        run.medium.permittivity_lab(omega, run.orientation),
+        omega,
+        q_x,
+        q_y,
+        separation_margin=run.thresholds.separation_margin,
+    )
+    directions[..., 0] = q_x[:, None]
+    directions[..., 1] = q_y[:, None]
+    directions[..., 2] = branches.k_z
+    return directions / np.linalg.norm(directions, axis=-1, keepdims=True)
 
 
 def _refuse_grids(launch: CrystalLaunch, grid: TimeGrid, space: object) -> None:
@@ -458,7 +755,9 @@ def _refuse_carriers(member: LaunchMember, grid: TimeGrid) -> None:
 
 
 def _name(member: LaunchMember) -> str:
-    """Return a member's name in a message: its label, or the laboratory fields."""
+    """Return a member's name in a message: its label, its origin or its fields."""
+    if member.external is not None:
+        return "from outside"
     return "of laboratory fields" if member.label is None else f"on {member.label!r}"
 
 
@@ -757,26 +1056,22 @@ def _check_budget(launch_budget: object) -> None:
         raise TranslationError(reason)
 
 
-def _judged(  # noqa: PLR0917 - a private helper called positionally
+def _judged(
     formed: Complex[np.ndarray, "n_modes n_pol n_omega"],
     keep: Bool[np.ndarray, "n_modes n_omega"],
-    band: Bool[np.ndarray, " n_omega"],
-    box: Bool[np.ndarray, " n_modes"],
-    grid: TimeGrid,
-    column_weight: Float[np.ndarray, " n_modes"],
-    budget: float,
     member: LaunchMember,
+    run: _Run,
 ) -> float:
-    """Return a member's in-band share off `keep`, refusing it above `budget`.
+    """Return a member's in-band share off `keep`, refusing it above the budget.
 
     The share of the box's outside is formed only for a refused member, whose remedy
     it chooses.
     """
-    share = _removed_share(formed, keep, band, grid, column_weight)
-    if share > budget:
-        inside = np.broadcast_to(box[:, None], keep.shape)
-        outside = _removed_share(formed, inside, band, grid, column_weight)
-        _refuse_share(share, budget, member, outside=outside)
+    share = _removed_share(formed, keep, run.band, run.grid, run.column_weight)
+    if share > run.budget:
+        inside = np.broadcast_to(run.box[:, None], keep.shape)
+        outside = _removed_share(formed, inside, run.band, run.grid, run.column_weight)
+        _refuse_share(share, run.budget, member, outside=outside)
     return share
 
 
@@ -866,22 +1161,23 @@ def _projected(
     return amplitudes, condition
 
 
-def _scaled(
-    amplitudes: Complex[np.ndarray, "n_modes 2 n_omega"],
-    member: LaunchMember,
-    grid: TimeGrid,
-    column_weight: Float[np.ndarray, " n_modes"],
-    unit: str,
-) -> Complex[np.ndarray, "n_modes 2 n_omega"]:
-    """Scale a member's amplitudes to its requested energy (step 6).
-
-    `unit` is the unit of the run's energies, for the refusal's text.
-    """
+def _requested(member: LaunchMember, grid: TimeGrid) -> float:
+    """Return a member's requested energy: its built temporal pulse's."""
     beam = cast("SpatialPulse | Pulse", member.beam)
     temporal = (beam.temporal if isinstance(beam, SpatialPulse) else beam).build(grid)
-    target = float(fourier.energy_omega(temporal[0, 0], grid.dt, kind=grid.kind))
+    return float(fourier.energy_omega(temporal[0, 0], grid.dt, kind=grid.kind))
+
+
+def _scaled(
+    amplitudes: Complex[np.ndarray, "n_modes 2 n_omega"],
+    target: float,
+    member: LaunchMember,
+    run: _Run,
+) -> Complex[np.ndarray, "n_modes 2 n_omega"]:
+    """Scale a member's equal-flux amplitudes to its requested energy (step 6)."""
+    grid, unit = run.grid, _energy_unit(run.space)
     weights = fourier.energy_weights(grid.n_omega, grid.dt, kind=grid.kind)
-    measured = _equal_flux_energy(amplitudes, column_weight, weights)
+    measured = _equal_flux_energy(amplitudes, run.column_weight, weights)
     # A remnant on the mask so small that the factor overflows (a subnormal energy)
     # cannot be launched either, as SpatialPulse.build's flux underflows to none there;
     # but it is light, and the refusal says how much.
