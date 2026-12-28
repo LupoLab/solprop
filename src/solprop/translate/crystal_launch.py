@@ -268,10 +268,14 @@ class LaunchState(NamedTuple):
         convention, equal-flux V/m (branch 0 the slow one); exactly zero off the
         sample mask and outside the product box.
     removed_share : float
-        The largest share, over the members, of a member's weighted squared field
-        norm in the active band that was zeroed off the mask or outside the box;
-        at most `budget`. Each beam was then rescaled to its requested energy. A
-        sampled field's share is over every bin, and it is not rescaled.
+        The largest over the members of their shares, at most `budget`. The norms
+        they are shares of differ by kind. A beam's is the light off the mask or
+        outside the box, of its weighted squared field norm in the active band; a beam
+        from outside also counts, in the share and in the norm, the light no column of
+        the grid holds, because its direction leaves the grid's band or does not reach
+        the face. Each beam was then rescaled to its requested energy. A sampled
+        field's is the light off the mask or outside the box, of the norm of the array
+        as given over every bin; it is not rescaled.
     condition : float
         The largest 2 x 2 condition number of ``F_xy`` used to project laboratory
         fields, a beam's or sampled ones; 1.0 if there are none.

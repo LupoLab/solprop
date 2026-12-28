@@ -819,9 +819,12 @@ _CRYSTAL_ENTRIES: dict[str, tuple[str, str]] = {
     ),
     "launch.removed_share": (
         "1",
-        "the share of each member's field norm zeroed off the sample mask or outside "
-        "the product box, shape (n_members,): of a beam's in the active band, and of a "
-        "sampled field's over every bin as given",
+        "the share of each member's field norm that the run does not hold, shape "
+        "(n_members,): for a beam, the light off the sample mask or outside the "
+        "product box, in the active band; for a beam from outside, that and the light "
+        "no column of the grid holds, because its direction leaves the grid's band or "
+        "does not reach the face; for a sampled field, the light off the mask or "
+        "outside the box over every bin of the array as given",
     ),
     "launch.component_reading": (
         _LAUNCH_ENERGY,

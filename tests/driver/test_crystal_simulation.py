@@ -1908,6 +1908,14 @@ def test_printed_transverse_boundary_is_the_summary_s(kind):
     assert "transverse boundary" in str(simulation)
 
 
+def test_a_printed_run_names_its_entrance():
+    # The face's model and its outside medium on one row; none without an entrance.
+    assert _printed_row(_simulation(), "entrance") is None
+    assert _printed_row(_simulation(entrance=_FRESNEL), "entrance") == (
+        "fresnel face; outside medium constant index 1"
+    )
+
+
 @pytest.mark.medium
 def test_printed_collar_is_resolved_at_translation():
     # A requested collar's rate and design check are what translation resolves: the
@@ -2272,6 +2280,29 @@ def test_a_checkpoint_of_a_run_on_another_launch_is_not_resumed(tmp_path, monkey
         other.run(path, progress=Interrupt(2))
     with pytest.raises(OutputError, match="realised_launch"):
         fresh.run(path, resume=True, progress="none")
+
+
+# A crash and a refused resume: a propagation test.
+@pytest.mark.medium
+def test_a_checkpoint_under_another_entrance_model_is_not_resumed(tmp_path):
+    # Two runs with one launch, on the branch, whose entrances differ in the model
+    # alone: no member crosses the face, so they start from the same state, and only
+    # the entrance as stated keeps one from continuing the other's checkpoint.
+    def run_of_three_planes(entrance):
+        return _simulation(
+            entrance=entrance,
+            mask_warning=None,
+            boundary_check=None,
+            settings=_settings(n_save=3),
+        )
+
+    path = tmp_path / "other.h5"
+    with pytest.raises(CrashError):
+        run_of_three_planes(_FRESNEL).run(path, progress=Interrupt(2))
+    with pytest.raises(OutputError, match=r"entrance\.model"):
+        run_of_three_planes(_REFLECTIONLESS).run(path, resume=True, progress="none")
+    resumed = run_of_three_planes(_FRESNEL).run(path, resume=True, progress="none")
+    assert resumed.n_saved == 3
 
 
 def test_a_crystal_specification_defaults_its_internal_fields():
@@ -3266,12 +3297,17 @@ def test_launch_text_says_what_is_rescaled():
     assert "each beam rescaled to its request and no sampled field" in text
 
 
-def _second_harmonic(theta: float, polarisation: Literal["s", "p"]) -> float:
+def _second_harmonic(
+    theta: float, polarisation: Literal["s", "p"], index: float = 1.0
+) -> tuple[float, float]:
     """The second harmonic's energy after 20 um of a d_zzz crystal, J/m.
+
+    And the centroid of the launched state in stored k_x at the bin nearest the
+    carrier, over that bin's vacuum wavenumber.
 
     Constant indices (1.6, 1.5), the optic axis along the laboratory y, and one
     tensor element, d_zzz = 1 pm/V (principal d_11, principal axis 1 along z). A
-    50 fs, 1 mJ/m pulse of waist 10 um enters from air at `theta`.
+    50 fs, 1 mJ/m pulse of waist 10 um enters at `theta` from a medium of `index`.
     """
     length, steps = 20e-6, 4
     tensor = np.zeros((3, 6))
@@ -3287,7 +3323,7 @@ def _second_harmonic(theta: float, polarisation: Literal["s", "p"]) -> float:
         CrystalLaunch.external(
             SpatialPulse(pulse, 10e-6), angle=(theta, 0.0), polarisation=polarisation
         ),
-        entrance=_REFLECTIONLESS,
+        entrance=Face(SpatialMedium(material=complex(index)), "reflectionless"),
         # Test values: a cone of 58 deg inside, which the sign gauge admits.
         thresholds=dataclasses.replace(TEST_THRESHOLDS, cutoff_fraction=0.85),
         settings=_settings(
@@ -3304,7 +3340,14 @@ def _second_harmonic(theta: float, polarisation: Literal["s", "p"]) -> float:
     output = cast("MemoryOutput", simulation.run(progress="none"))
     harmonic = np.asarray(grid.omega) > 3.0 * math.pi * C / 800e-9
     energy = equal_flux_energy(np.asarray(output.planes()[-1].field), grid, space)
-    return float(np.sum(energy[:, harmonic]))
+    assert simulation.crystal is not None
+    omega = np.asarray(grid.omega)
+    carrier = int(np.argmin(np.abs(omega - 2.0 * math.pi * C / 800e-9)))
+    weight = np.sum(
+        np.abs(simulation.crystal.launch_state.state[:, :, carrier]) ** 2, axis=1
+    )
+    centroid = float(np.sum(weight * np.asarray(space.k_x)) / np.sum(weight))
+    return float(np.sum(energy[:, harmonic])), centroid * C / float(omega[carrier])
 
 
 @pytest.mark.medium
@@ -3313,19 +3356,30 @@ def test_second_harmonic_driven_through_e_z_alone():
     # angle, and only its E_z drives d_zzz. Undepleted and phase-matched (constant
     # index, q_2 = 2 q_1): U_2 = (2 / (eps0 c)) kappa^2 L^2 U_1^2 R_x R_t, with
     # kappa = (omega_2 / 2c) d |e_z|^3, |e_z| = sin(t) / sqrt(n cos(t)) at the
-    # internal angle t, R_x = cos(theta) / (w sqrt(pi)) of the footprint and
+    # internal angle t (sin(t) = n_a sin(theta) / n from an outside index n_a),
+    # R_x = cos(theta) / (w sqrt(pi)) of the footprint and
     # R_t = sqrt(2 ln 2 / pi) / fwhm of the pulse. The tolerances are set by the
-    # beam's angular spread, (1 / (k w t))^2, which the closed form leaves out: 0.87 %
-    # above it at 0.3 rad and 0.11 % at 0.6 rad when written.
+    # beam's angular spread, (1 / (k w t))^2, which the closed form leaves out: from
+    # air 0.87 % above it at 0.3 rad and 0.11 % at 0.6 rad when written, and 0.28 % at
+    # 0.4 rad from an index of 1.3.
     omega = 2.0 * math.pi * C / 800e-9
-    for theta, tolerance in ((0.3, 0.015), (0.6, 0.004)):
-        internal = math.asin(math.sin(theta) / 1.6)
+    for theta, index, tolerance in (
+        (0.3, 1.0, 0.015),
+        (0.6, 1.0, 0.004),
+        (0.4, 1.3, 0.006),
+    ):
+        internal = math.asin(index * math.sin(theta) / 1.6)
         e_z = math.sin(internal) / math.sqrt(1.6 * math.cos(internal))
         kappa = omega / C * 1e-12 * e_z**3
         r_x = math.cos(theta) / (10e-6 * math.sqrt(math.pi))
         r_t = math.sqrt(2.0 * math.log(2.0) / math.pi) / 50e-15
         expected = 2.0 / (EPS0 * C) * (kappa * 20e-6 * 1e-3) ** 2 * r_x * r_t
-        assert _second_harmonic(theta, "p") == pytest.approx(expected, rel=tolerance)
+        energy, centroid = _second_harmonic(theta, "p", index)
+        assert energy == pytest.approx(expected, rel=tolerance)
+        # A positive tilt lies at physical q_x > 0, stored k_x < 0, and the face keeps
+        # q_x = n_a (omega / c) sin(theta); off it by the angular spread, (1 / (k w))^2.
+        assert centroid < 0.0
+        assert centroid == pytest.approx(-index * math.sin(theta), rel=1e-3)
     # s lies along y: no E_z, so nothing beyond the fundamental's own spectral tail in
     # the harmonic's band (8.4e-24 J/m when written).
-    assert _second_harmonic(0.6, "s") < 1e-20
+    assert _second_harmonic(0.6, "s")[0] < 1e-20

@@ -65,7 +65,7 @@ from solprop.crystal import (
     optic_axes,
 )
 from solprop.crystal.face import Face
-from solprop.crystal.launch import CrystalLaunch, member_text
+from solprop.crystal.launch import CrystalLaunch, LaunchMember, member_text
 from solprop.driver.crystal_record import (
     _remember_crystal_record,  # pyright: ignore[reportPrivateUsage] - the driver's own derivation
     crystal_record,
@@ -101,6 +101,8 @@ from solprop.grid import (
     TimeGrid,
 )
 from solprop.monitor import DEFAULT_BOUNDARY_CHECK, BoundaryCheck
+from solprop.physdata.glasses import GlassIndex
+from solprop.physdata.mixtures import Mixture
 from solprop.stats import StatsSpec, default_spec
 from solprop.stats.catalogue import CRYSTAL_ENVELOPE_REFUSED, crystal_refusal
 from solprop.stepper.controller import PIController
@@ -1010,11 +1012,15 @@ class CrystalReport(Displayed):
         The share of the samples of every column in the active band that lie on the
         sample mask, in ``[0, 1]``. Samples outside the active band are not counted.
     launch_removed_share : float
-        The largest share of a launch member's weighted squared field norm in the
-        active band zeroed off the mask or outside the product box; each beam was
-        then rescaled to its requested energy. A beam's spectrum outside the active
-        band is cut and not counted, as on the free-space route; a sampled field's
-        share is over every bin of the array as given, and it is not rescaled.
+        The largest share, over the launch's members, of a member's weighted squared
+        field norm that the run does not hold. For a beam it is the light off the mask
+        or outside the product box, in the active band; the beam was then rescaled to
+        its requested energy, and its spectrum outside the band is cut and not
+        counted, as on the free-space route. For a beam from outside it is that and
+        the light no column of the grid holds, because its direction leaves the grid's
+        band or does not reach the face. For a sampled field it is the light off the
+        mask or outside the box over every bin of the array as given, which is not
+        rescaled.
     launch_condition : float
         The largest 2 x 2 condition number of the ``F_xy`` solves that project a
         laboratory-field member onto the branches; 1.0 when every member is
@@ -1133,6 +1139,12 @@ class CrystalReport(Displayed):
         (:class:`~solprop.translate.crystal_launch.MemberAccount`; J, J/m or J/m^2
         by grid): for one from outside, its energy before the entrance face, what the
         face reflected and its directions inside.
+    launch_kinds : tuple of str
+        What each of `launch_members` is: ``'beam'`` (launched inside the crystal),
+        ``'outside beam'``, ``'sampled branches'`` or ``'sampled fields'``.
+    entrance : solprop.crystal.Face or None
+        The run's entrance face, which only the outside beams cross; ``None`` for a
+        run without one.
 
     Examples
     --------
@@ -1176,6 +1188,8 @@ class CrystalReport(Displayed):
     memory_plane: int = 0
     memory_kept_fields: int = 0
     launch_members: tuple[MemberAccount, ...] = ()
+    launch_kinds: tuple[str, ...] = ()
+    entrance: Face | None = None
 
     def __repr__(self) -> str:
         """Return a one-line description: the feedback, the cone and its clearance.
@@ -1264,16 +1278,13 @@ class CrystalReport(Displayed):
                 "admitted",
                 f"{100.0 * self.admitted_share:.4g} % of the active band's samples",
             ),
-            (
-                "launch",
-                f"removed share {self.launch_removed_share:.4g} of the band's "
-                f"norm, launch budget in force {self.launch_budget:.4g}; rescaled to "
-                "the requested energy (a sampled field is not); 2 x 2 condition number "
-                f"{self.launch_condition:.4g}",
-            ),
+            *_entrance_rows(self.entrance),
+            ("launch", self._launch_text()),
             *(
-                (f"launch member {index}", _account_text(account, self.kind))
-                for index, account in enumerate(self.launch_members)
+                (f"launch member {index}", _account_text(account, what, self.kind))
+                for index, (account, what) in enumerate(
+                    zip(self.launch_members, self.launch_kinds, strict=True)
+                )
             ),
             (
                 "phase matching",
@@ -1294,6 +1305,25 @@ class CrystalReport(Displayed):
             ),
         ]
         return f"CrystalReport: what the {self.kind} run's construction found", rows
+
+    def _launch_text(self) -> str:
+        """Return the launch's row: of which norm its share is, and what was scaled."""
+        sampled = [what.startswith("sampled") for what in self.launch_kinds]
+        norm, scaled = "of the band's norm", "rescaled to the requested energy"
+        if any(sampled):
+            norm = "of the given array's norm over every bin"
+            scaled = "launched as given, not rescaled"
+            if not all(sampled):
+                norm = (
+                    "(the largest of a beam's, of its norm in the band, and a sampled "
+                    "field's, of its norm over every bin)"
+                )
+                scaled = "beams rescaled to the requested energy, sampled fields not"
+        return (
+            f"removed share {self.launch_removed_share:.4g} {norm}, launch budget in "
+            f"force {self.launch_budget:.4g}; {scaled}; 2 x 2 condition number "
+            f"{self.launch_condition:.4g}"
+        )
 
     def _envelope_rows(self) -> list[tuple[str, object]]:
         """Return an envelope grid's rows: carrier, temporal rules, skips, left out."""
@@ -1359,15 +1389,43 @@ class CrystalReport(Displayed):
         ]
 
 
-def _account_text(account: MemberAccount, kind: str) -> str:
-    """Return a launch member's energy account, a line for each carrier inside."""
+def _member_kind(member: LaunchMember) -> str:
+    """Return what a launch member is, as `CrystalReport.launch_kinds` names it."""
+    if member.sampled is not None:
+        return f"sampled {member.sampled.kind}"
+    return "beam" if member.external is None else "outside beam"
+
+
+def _entrance_rows(entrance: Face | None) -> list[tuple[str, object]]:
+    """Return the row naming the entrance's model and outside medium, if it has one."""
+    if entrance is None:
+        return []
+    outside = entrance.outside
+    material = outside.material
+    if isinstance(material, GlassIndex):
+        text = f"{material.name} ({material.source})"
+    elif isinstance(material, Mixture):
+        text = repr(material)
+    elif isinstance(material, str):
+        # The repr of a pressure is a number, or a path's own description.
+        text = f"{material} {outside.pressure!r} bar, {outside.temperature:g} K"
+    else:
+        index = complex(material)
+        text = f"constant index {index if index.imag else index.real:.6g}"
+    return [("entrance", f"{entrance.model} face; outside medium {text}")]
+
+
+def _account_text(account: MemberAccount, what: str, kind: str) -> str:
+    """Return a launch member's energy account, a line for each carrier inside.
+
+    `what` is the member's kind (`_member_kind`), `kind` the run's.
+    """
     unit = _ENERGY_UNITS[kind]
     slow, fast = np.sum(account.launched, axis=1)
     if account.component_reading is None:
-        text = (
-            f"inside the crystal: {account.given:.4g} {unit} given (of sampled "
-            "fields, the part the sample mask admits)"
-        )
+        text = f"inside the crystal: {account.given:.4g} {unit} given"
+        if what == "sampled fields":
+            text += " (the part the sample mask admits)"
     else:
         text = (
             f"from outside: {account.given:.4g} {unit} before the face "
@@ -1716,6 +1774,8 @@ def crystal_report(
         launch_removed_share=spec.launch_state.removed_share,
         launch_condition=spec.launch_state.condition,
         launch_members=spec.launch_state.members,
+        launch_kinds=tuple(_member_kind(member) for member in spec.launch.members),
+        entrance=spec.entrance,
         phase_matching=None
         if arguments is None
         else crystal_phase_matching(
@@ -3306,6 +3366,7 @@ def describe(simulation: "Simulation") -> tuple[str, list[tuple[str, object]]]:
             else (("transverse boundary", _boundary_text(simulation)),)
         ),
         ("thresholds", thresholds_text(_threshold_values(spec.thresholds))),
+        *_entrance_rows(spec.entrance),
         ("launch", launch_text(spec.launch, _ENERGY_UNITS[kind], spec.launch_budget)),
         ("mask warning", repr(spec.mask_warning)),
         ("noise", "none (SEP 8 refuses noise in a crystal)"),
