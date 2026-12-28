@@ -709,6 +709,24 @@ def test_a_chain_of_gaps_warns_where_the_light_leaves(long_grid: EnvelopeGrid):
     assert second.report.diagnostics["delay_wrap_share"] > 0.99
 
 
+def test_transport_names_a_delay_only_where_one_was_declared():
+    # `transport` states the medium's own delay for the gap: no delay to correct.
+    grid = EnvelopeGrid.from_limits(0.1, 800e-9, (750e-9, 850e-9), 500e-15)
+    plane = FieldPlane.from_pulse(
+        SpatialPulse(
+            GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-6),
+            0.2e-3,
+            tilt=(0.05, 0.0),
+        ),
+        grid,
+        PlaneGeometry(0.0),
+        space=LineGrid(8e-3, 2560),
+        medium=VACUUM,
+    )
+    with pytest.warns(WindowDelayWarning, match="longer time window$"):
+        transport(plane, [FreeSpace(0.1, VACUUM)])
+
+
 @pytest.mark.parametrize("fresnel", [False, True], ids=["same grid", "fresnel"])
 def test_a_kept_phase_warns_and_is_read_with_the_delay_removed(
     grid: EnvelopeGrid, fresnel: bool

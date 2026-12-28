@@ -2577,8 +2577,10 @@ class FreeSpace:
 
         - Returns: ``frame_delay``, or ``beta1(omega0) L`` in s.
         """
-        if self.frame_delay is not None:
-            return self.frame_delay
+        return self._own_delay(state) if self.frame_delay is None else self.frame_delay
+
+    def _own_delay(self, state: SpatialState) -> float:
+        """Return the medium's group delay over the gap, ``beta1(omega0) L``, s."""
         reference = np.array([state.grid.omega0])
         index = float(np.real(self.medium.index(reference))[0])
         slope = float(np.real(self.medium.dindex_domega(reference))[0])
@@ -2619,7 +2621,7 @@ class FreeSpace:
         kept, removed = self._limited(state, flux, measured_in)
         if self.output is not None and self.output_method == "fresnel":
             result = self._fresnel(state, kept, measured_in, removed, delay)
-            self._check_arrival(result.report)
+            self._check_arrival(result.report, self._own_delay(state))
             return result
         propagated, absorbed, window_removed, diagnostics = self._propagate(
             kept, flux, delay
@@ -2662,7 +2664,7 @@ class FreeSpace:
                 reconstruction=self.distance < 0, diagnostics=diagnostics, notes=notes
             ),
         )
-        self._check_arrival(report)
+        self._check_arrival(report, self._own_delay(state))
         return ElementResult(result, report)
 
     def _outside(
@@ -2705,8 +2707,12 @@ class FreeSpace:
 
         return share_outside_window(parts, flux.chunks(), delay, grid.n_t * grid.dt)
 
-    def _check_arrival(self, report: ElementReport) -> None:
-        """Warn where the gap moves light out of the time window."""
+    def _check_arrival(self, report: ElementReport, own: float) -> None:
+        """Warn where the gap moves light out of the time window.
+
+        - ``own``: the medium's group delay over the gap, s. A caller may have stated
+          this same delay, as `transport` does, and then it is not what to change.
+        """
         share = report.diagnostics["delay_wrap_share"]
         if share <= _DELAY_WRAP:
             return
@@ -2716,7 +2722,7 @@ class FreeSpace:
             "removes, so it wraps round the window and is read at a wrong time. Use a "
             "longer time window"
         )
-        if self.frame_delay is not None:
+        if not math.isclose(report.diagnostics["delay_removed"], own, rel_tol=1e-9):
             msg += (
                 " or, for a pulse displaced as a whole, a frame_delay at its arrival. "
                 "The spectrum stays exact. If only the phase k L is wanted, remove the "
