@@ -59,6 +59,7 @@ from solprop.coupling.flux import (
     transverse_squares,
 )
 from solprop.coupling.moves import share_outside_window
+from solprop.coupling.plane import _frozen
 from solprop.coupling.position import (
     crossing_shares,
     edge_nodes,
@@ -150,6 +151,8 @@ class SpatialState:
     component of a scalar state (``n_pol = 1``) is polarised along the frame's x
     axis; two components are the optics-convention ``(x, y)`` Jones components
     stored conjugated, as :meth:`solprop.pulses.SpatialPulse.build` stores them.
+    An element returns ``state.with_spectrum(...)``, which keeps the frame and the held
+    shift; a state built anew has neither.
 
     Attributes
     ----------
@@ -225,13 +228,11 @@ class SpatialState:
             )
             raise CouplingError(msg)
         frame = _unit_frame(self.frame)
-        if not all(math.isfinite(one) for one in self.held):
-            msg = f"a spatial state's held shift must be finite, got {self.held} m"
-            raise CouplingError(msg)
+        held = _frozen(self.held, float, "a spatial state's held shift", (2,))
         spectrum.setflags(write=False)
         object.__setattr__(self, "spectrum", spectrum)
         object.__setattr__(self, "frame", frame)
-        object.__setattr__(self, "held", tuple(float(one) for one in self.held))
+        object.__setattr__(self, "held", (float(held[0]), float(held[1])))
 
     @property
     def n_pol(self) -> int:  # numpydoc ignore=RT01

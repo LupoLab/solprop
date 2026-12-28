@@ -201,8 +201,10 @@ and its identity, the reference, the geometry with its held shift, the path cert
 the provenance, so `couple` accepts or refuses the loaded plane as it would the original. An
 existing file is not replaced. A file written before planes held a shift reads with none.
 
-The file has its own schema version (`solprop.processing.PLANE_FILE_SCHEMA`), and a file
-of any other version is refused by name. A plane's live medium has no file form, so a plane
+The file has its own schema version, 1, or 2 for a plane that holds a shift. This release
+reads both (`solprop.processing.PLANE_FILE_SCHEMA` is the newest) and refuses any other by
+name; releases that know of no held shift read 1 and refuse 2, so none of them loses the
+shift. A plane's live medium has no file form, so a plane
 holding one is refused: read the run without `source=`. That means a loaded plane cannot
 resolve its metric again on another temporal grid, and `regrid` gives it an `unknown`
 metric there. Planar planes and runs with the modified noise model are refused as

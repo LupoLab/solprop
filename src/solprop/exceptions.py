@@ -685,6 +685,6 @@ class WindowShiftWarning(SolpropWarning):
 
     The counterpart in space of :class:`WindowDelayWarning`. A tilted or birefringent
     plate moves each plane wave by its own distance, and light moved past an edge comes
-    back in at the other side. Issued where a plate does so with more than 1e-4 of the
-    energy (SEP 62 section 4.7). The remedy is a wider window.
+    back in at the other side (counted as in SEP 62 section 4.7). Issued where a plate
+    does so with more than 1e-4 of the energy. The remedy is a wider window.
     """

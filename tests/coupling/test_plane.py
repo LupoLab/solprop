@@ -4,6 +4,8 @@
 
 """The field plane, its references, geometry, metric and identities (SEP 31)."""
 
+import dataclasses
+
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose
@@ -78,6 +80,23 @@ def test_a_plane_s_geometry_refuses_what_is_not_a_frame(changes):
     arguments = {"z": 0.0, **changes}
     with pytest.raises(CouplingError):
         PlaneGeometry(**arguments)
+
+
+@pytest.mark.parametrize("held", [(1e-4,), (1e-4, 0.0, 0.0), 1e-4])
+def test_a_held_shift_is_two_lengths(held):
+    # Past the annotation, which the session checks at the call.
+    geometry = PlaneGeometry(0.0)
+    object.__setattr__(geometry, "held", held)
+    with pytest.raises(CouplingError, match="held shift"):
+        geometry.__post_init__()
+
+
+def test_a_plane_s_description_shows_a_held_shift():
+    plane = modal_plane()
+    assert "held" not in repr(plane)
+    geometry = PlaneGeometry(0.0, held=(1.858e-4, -2e-5))
+    shifted = dataclasses.replace(plane, geometry=geometry)
+    assert "z=0 m, held (+185.8, -20) µm," in repr(shifted)
 
 
 def test_a_reference_composes_and_keeps_only_shared_calibrations():
