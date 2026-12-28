@@ -73,6 +73,9 @@ __all__ = [
 _FOOTPRINT_FLUENCE = 1e-6
 """The share of the peak fluence a beam's footprint reaches out to (SEP 62 4.5)."""
 
+_DIVERGED_SHARE = 1e-6
+"""The share of a beam's energy left beyond the angle its divergence is read at."""
+
 _OCCUPIED_BIN = 1e-6
 """The share of the strongest bin's energy above which a bin counts as occupied."""
 
@@ -506,21 +509,21 @@ def refuse_wrap(
     centre lies inside the space window; the fluence of its transverse field at the
     window's edge is at most 1e-6 of the peak
     (:func:`~solprop.pulses.reaches_window_edge`); and the delay of the pulse front
-    across its footprint is at most half the time window. That delay is
-    ``2 (n_a X sin(theta_a) + n_a r^2 |z| / (2 (z^2 + z_R^2))) / c``. ``X`` is the
-    largest distance from the beam's centre, along the plane of incidence, of a node
-    whose fluence exceeds 1e-6 of the peak, plus one node spacing: the formed beam's
-    own width, `propz` and shape included. ``r`` is the same in any direction.
+    across its footprint is at most half the time window. That delay is ``2 (L + C)``:
 
-    The second term is the wavefront's curvature ``z = propz`` from the waist, with
-    ``z_R = k w^2 / 2`` at the strongest bin; SEP 62 section 4.5 states the first
-    alone. It is a Gaussian beam's, used for every shape: right for a super-Gaussian in
-    the far field, but too small within about ``z_R`` of its waist, where light
-    diffracted from the profile's edge arrives later than it says.
+    - ``L = n_a X sin(theta_a) / c``, the tilt's. ``X`` is the largest distance from
+      the beam's centre, along the plane of incidence, of a node whose fluence exceeds
+      1e-6 of the peak, plus one node spacing: the formed beam's own width, `propz` and
+      shape included.
+    - ``C = n_a |propz| (1 / cos(theta'_e) - 1) / c``, the divergence's, which SEP 62
+      section 4.5 does not have. A plane wave at the angle ``theta'`` to the beam's axis
+      is later than the axis by this much after `propz`, at every node, whatever the
+      beam's shape. ``theta'_e`` is the angle beyond which 1e-6 of the beam's energy
+      lies, read on the formed amplitudes at the strongest bin. At the waist ``C = 0``.
 
-    ``n_a`` is the phase index, the largest over the occupied bins, while the front
-    moves with the group index: about 1 % more in silica, inside the rule's factor of
-    two.
+    In both terms ``n_a`` is the phase index, the largest over the occupied bins, while
+    the front moves with the group index: about 1 % more in silica, inside the rule's
+    factor of two.
 
     Parameters
     ----------
@@ -583,12 +586,12 @@ def refuse_wrap(
             "inside the window or widen the grid"
         )
         raise TranslationError(msg)
-    tilt, curvature = _front_delays(member, formed, fluence, space, index, grid)
-    delay = 2.0 * (tilt + curvature)
+    tilt, divergence = _front_delays(member, formed, fluence, space, index, grid)
+    delay = 2.0 * (tilt + divergence)
     span = float(grid.t[-1] - grid.t[0])
     if delay <= span / 2.0:
         return
-    if curvature > tilt:
+    if divergence > tilt:
         cause = f"propz={beam.propz!r} m curves the pulse front, delaying it"
         remedy = "a beam nearer its waist or a wider waist"
     else:
@@ -610,9 +613,9 @@ def _front_delays(  # noqa: PLR0917 - called positionally
     index: Float[np.ndarray, " n_omega"],
     grid: TimeGrid,
 ) -> tuple[float, float]:
-    """Return how late the front is at the footprint's edge: by tilt and by curvature.
+    """Return how late the beam's last light is: by its tilt and by its divergence.
 
-    In s, from the beam's centre, both nonnegative (:func:`refuse_wrap`).
+    ``L`` and ``C`` of :func:`refuse_wrap`, s, both nonnegative.
     """
     beam = cast("SpatialPulse", member.beam)
     angle = cast("ExternalBeam", member.external).angle
@@ -620,24 +623,40 @@ def _front_delays(  # noqa: PLR0917 - called positionally
     x = (space.x - beam.displacement[0])[None, :]
     y = (space.y - beam.displacement[1])[:, None]
     inside = fluence > _FOOTPRINT_FLUENCE * np.max(fluence)
-    # The distance along the plane of incidence times sin(theta_a), and any distance.
+    # The distance along the plane of incidence times sin(theta_a).
     projection = np.abs(x * math.sin(angle[0]) + y * math.sin(angle[1]))
     along = float(np.max(projection[inside]))
-    radius = float(np.max(np.hypot(x, y)[inside]))
     # One node further: the footprint ends between two nodes. A line has one y.
-    step_x = float(space.x[1] - space.x[0])
-    step_y = 0.0 if isinstance(space, LineGrid) else float(space.y[1] - space.y[0])
-    along += sin_x * step_x + sin_y * step_y
-    radius += max(step_x, step_y)
+    along += sin_x * float(space.x[1] - space.x[0])
+    if sin_y != 0.0:
+        along += sin_y * float(space.y[1] - space.y[0])
     energy = np.sum(equal_flux_energy(formed, grid, space), axis=0)
     strongest = int(np.argmax(energy))
     occupied = energy > _OCCUPIED_BIN * energy[strongest]
     slowness = float(np.max(index[occupied])) / C
-    wavenumber = float(index[strongest] * grid.omega[strongest]) / C
-    rayleigh = wavenumber * beam.waist**2 / 2.0
-    # 1 / (2 R) of a Gaussian's wavefront: exactly zero at the waist.
-    bend = abs(beam.propz) / (2.0 * (beam.propz**2 + rayleigh**2))
-    return slowness * along, slowness * radius**2 * bend
+    wavenumber = np.array([index[strongest] * grid.omega[strongest] / C])
+    cosine = _edge_cosine(formed[..., strongest], beam_axes(angle), wavenumber, space)
+    return slowness * along, slowness * abs(beam.propz) * (1.0 / cosine - 1.0)
+
+
+def _edge_cosine(
+    amplitudes: Complex[np.ndarray, "n_modes 2"],
+    axes: Float[np.ndarray, "3 3"],
+    wavenumber: Float[np.ndarray, " 1"],
+    space: FreeGrid,
+) -> float:
+    """Return ``cos(theta')`` of the cone about a beam's axis that holds its light.
+
+    All but :data:`_DIVERGED_SHARE` of one bin's energy. The columns of these grids
+    weigh alike.
+    """
+    q_x, q_y = crystal_columns(space)
+    frame = _BeamFrame.of(axes, wavenumber, q_x[:, None], q_y[:, None])
+    power = np.sum(np.abs(amplitudes) ** 2, axis=1)
+    order = np.argsort(frame.radius()[:, 0])[::-1]
+    beyond = np.cumsum(power[order])
+    edge = order[int(np.argmax(beyond > _DIVERGED_SHARE * beyond[-1]))]
+    return float(frame.along[edge, 0] / wavenumber[0])
 
 
 def _node_fluence(

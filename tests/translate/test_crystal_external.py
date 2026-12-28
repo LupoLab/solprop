@@ -19,7 +19,7 @@ from typing import Literal, cast
 import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
-from scipy.special import j0
+from scipy.special import erfcinv, j0
 
 from builders import uniaxial_medium
 from crystal_route_cases import THRESHOLDS
@@ -773,23 +773,43 @@ def test_a_diverged_beam_that_would_wrap_is_refused(waist, propz, angle, sign):
         _wrap(_diverged(waist, sign * propz, angle), space, grid)
 
 
+@pytest.mark.parametrize(
+    ("m", "waist", "propz", "radius"),
+    [
+        (8, 10e-6, 0.393e-3, 0.7e-3),
+        (20, 20e-6, 0.157e-3, 0.22e-3),
+        (20, 30e-6, 1.06e-3, 0.66e-3),
+    ],
+)
+def test_light_diffracted_off_a_steep_edge_is_held_to_the_window(
+    m, waist, propz, radius
+):
+    # Within a Rayleigh range of the waist, where a Gaussian's front is nearly flat, the
+    # light off the edge of these profiles arrives 207, 154 and 318 fs late; 5e-5, 7e-6
+    # and 1e-4 of the energy lies outside this window of 213 fs.
+    grid = FieldGrid.from_limits(1e-3, 800e-9, LIMITS, 150e-15)
+    with pytest.raises(TranslationError, match="curves the pulse front"):
+        _wrap(_diverged(waist, propz, m=m), LineGrid(radius, 8192), grid)
+
+
 def test_a_beam_whose_front_fits_the_window_is_admitted():
-    # 37 fs late at the edge of the footprint, in a window of 213 fs; and the narrow
-    # beam at its waist, whose front is flat.
+    # 37 fs late at the edge of the footprint, in a window of 213 fs; the narrow beam at
+    # its waist, whose front is flat; and a wide flat-topped one 1 mm past its waist,
+    # deep in its near field, late by a fraction of a femtosecond.
     grid = FieldGrid.from_limits(1e-3, 800e-9, LIMITS, 150e-15)
     _wrap(_diverged(10e-6, 5e-3), LineGrid(1e-3, 2048), grid)
     _wrap(_diverged(5e-6, 0.0), LineGrid(100e-6, 256), grid)
+    _wrap(_diverged(1e-3, 1e-3, m=20), LineGrid(1.5e-3, 4096), grid)
 
 
-def test_the_front_s_curvature_is_read_in_every_direction():
+def test_a_round_beam_s_divergence_is_read_in_every_direction():
     # At normal incidence there is no plane of incidence, and the edge of the footprint
     # of a displaced round beam, 67 um from its centre, arrives 15 fs late.
     space = FreeGrid(120e-6, 128, 120e-6, 128)
     member = _diverged(5e-6, 0.5e-3, displacement=(20e-6, -30e-6))
-    rayleigh = WAVENUMBER * 5e-6**2 / 2
-    width = 5e-6 * math.hypot(1.0, 0.5e-3 / rayleigh)
-    reach = width * math.sqrt(math.log(1e6) / 2)
-    late = reach**2 * 0.5e-3 / (2 * (0.5e-3**2 + rayleigh**2)) / C
+    # exp(-(kappa' w)^2 / 2) of a round Gaussian's energy lies beyond kappa'.
+    sine = math.sqrt(2 * math.log(1e6)) / 5e-6 / WAVENUMBER
+    late = 0.5e-3 * (1 / math.sqrt(1 - sine**2) - 1) / C
     short, long = (
         FieldGrid.from_limits(1e-3, 800e-9, LIMITS, trange)
         for trange in (40e-15, 58e-15)
@@ -800,29 +820,68 @@ def test_the_front_s_curvature_is_read_in_every_direction():
     _wrap(member, space, long)
 
 
+def test_the_two_delays_add_against_the_window():
+    # Of a quarter of this window, 53 fs, the divergence takes 32 fs and the tilt 34 fs:
+    # each alone would fit.
+    grid = FieldGrid.from_limits(1e-3, 800e-9, LIMITS, 150e-15)
+    index = outside_index(AIR, grid)
+    space = LineGrid(1e-3, 4096)
+    member = _diverged(10e-6, 5e-3, 0.03)
+    formed = outside_amplitudes(member, grid, space, index)
+    fluence = _node_fluence(formed, index, grid, space)
+    delays = _front_delays(member, formed, fluence, space, index, grid)
+    assert max(delays) < _span(grid) / 4 < sum(delays)
+    with pytest.raises(TranslationError, match="the pulse front"):
+        _wrap(member, space, grid)
+
+
+def test_the_delays_are_the_same_for_a_tilt_in_x_and_in_y():
+    space = FreeGrid(120e-6, 64, 120e-6, 64)
+    index = outside_index(AIR, GRID)
+    delays = []
+    for angle in ((0.1, 0.0), (0.0, 0.1)):
+        beam = SpatialPulse(SHORT_PULSE, 20e-6, propz=0.5e-3)
+        member = CrystalLaunch.external(beam, angle=angle, polarisation="s").members[0]
+        formed = outside_amplitudes(member, GRID, space, index)
+        fluence = _node_fluence(formed, index, GRID, space)
+        delays.append(_front_delays(member, formed, fluence, space, index, GRID))
+    # One beam turned by a right angle on a square grid: rounding alone.
+    np.testing.assert_allclose(delays[1], delays[0], rtol=1e-9)
+
+
 @pytest.mark.parametrize("propz", [5e-3, -5e-3])
 @pytest.mark.parametrize(("waist", "angle"), [(5e-6, 0.0), (5e-6, 0.02), (10e-6, 0.1)])
 def test_the_predicted_delay_is_the_front_s_own(waist, propz, angle):
     # The mean arrival at the two ends of the footprint, formed in a window of 2.3 ps:
-    # the tilt makes +x late and -x early; the curvature makes both late past the waist
-    # and early before it. The prediction reads one node spacing further.
+    # the tilt makes +x late and -x early; the divergence makes both late past the
+    # waist and early before it.
     grid = FieldGrid.from_limits(1e-3, 800e-9, LIMITS, 1.6e-12)
     index = outside_index(AIR, grid)
     space = LineGrid(1e-3, 4096)
     member = _diverged(waist, propz, angle)
     formed = outside_amplitudes(member, grid, space, index)
-    tilt, curvature = _front_delays(
+    tilt, divergence = _front_delays(
         member, formed, _node_fluence(formed, index, grid, space), space, index, grid
     )
+    # On a line, erfc(kappa' w / sqrt(2)) of a Gaussian's energy lies beyond kappa'.
+    sine = math.sqrt(2) * float(erfcinv(1e-6)) / waist / WAVENUMBER
+    expected = 5e-3 * (1 / math.sqrt(1 - sine**2) - 1) / C
+    # The angle is read at a column, 1 % apart there.
+    assert divergence == pytest.approx(expected, rel=0.03)
     nodes = np.fft.ifft(sp_to_transverse(formed, index, grid, space)[:, 1], axis=0)
     fluence = np.sum(np.fft.irfft(nodes, n=grid.n_t, axis=1) ** 2, axis=1)
     inside = np.flatnonzero(fluence > 1e-6 * np.max(fluence))
     waveforms = np.fft.irfft(nodes[inside[[0, -1]]], n=grid.n_t, axis=1) ** 2
     early, late = np.sum(waveforms * grid.t, axis=1) / np.sum(waveforms, axis=1)
     sign = math.copysign(1.0, propz)
-    # Next order in the divergence, and the node beyond the footprint.
-    assert late == pytest.approx(sign * curvature + tilt, rel=0.04)
-    assert early == pytest.approx(sign * curvature - tilt, rel=0.04)
+    # The footprint ends where the fluence is 1e-6 of the peak, at kappa' w = 5.26; all
+    # but 1e-6 of the energy lies within 4.89. The delay goes as the square, 16 % more,
+    # and the 20 fs pulse's longer wavelengths, which diverge more, add 1 to 2 %.
+    # The tilt is read at the farther end of the footprint; the nearer is up to 0.7 %
+    # closer (theta_a times the divergence angle), and one node spacing is added.
+    bound = 0.19 * divergence + 0.01 * tilt
+    assert late == pytest.approx(sign * divergence + tilt, abs=bound)
+    assert early == pytest.approx(sign * divergence - tilt, abs=bound)
 
 
 def test_a_spread_super_gaussian_is_refused_by_its_own_width():
