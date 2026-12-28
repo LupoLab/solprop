@@ -750,7 +750,9 @@ A perfect conductor acts exactly as $J$ alone does, except in the last (Nyquist)
 an axis it reverses, whose reflected direction is not on the grid; that column keeps its
 energy. Evanescent waves, which carry no flux, and a radial plane take $J$ as it is. On a
 Cartesian plane a one-component beam gains the second component where the matrix treats its
-s and p parts differently: a tiny one, of the fourth order of the angle in energy.
+s and p parts differently: a tiny one, of the fourth order of the angle in energy. A
+receiving run on the same grid must then have two components too; one with a single
+component refuses the plane.
 
 **The Fresnel interface.** {py:class}`~solprop.coupling.elements.PlanarInterface`
 applies $t_E=2n_1/(n_1+n_2)$ per frequency, with power transmission
