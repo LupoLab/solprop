@@ -612,7 +612,7 @@ already ([the field outside the crystal](../free-space/crystals.md#the-field-out
 | {py:class}`~solprop.coupling.elements.Attenuator` | a neutral loss: a power fraction $T(\omega)$, a number or a function, applied as $\sqrt T$ |
 | {py:class}`~solprop.coupling.elements.PolarisationTransform` | a uniform Jones matrix in the plane's local axes |
 | {py:class}`~solprop.coupling.elements.Mirror` | spectral p/s reflection and the change of frame |
-| {py:class}`~solprop.coupling.elements.PlanarInterface` | the normal-incidence Fresnel interface between two lossless media |
+| {py:class}`~solprop.coupling.elements.PlanarInterface` | the interface between two isotropic media: the normal-incidence coefficient, or `model="fresnel"` and `"reflectionless"` for each plane wave at its own angle |
 | {py:class}`~solprop.coupling.elements.SpectralTransfer` | any {py:mod}`solprop.optics` transfer function, or a compressor's response, acting on every sample |
 
 **Order.** The elements are applied exactly in the order given. An
@@ -785,12 +785,82 @@ field differs from that map's by $6\times10^{-7}$ at a 5 µm waist and $10^{-9}$
 800 nm. For the full map give the plane two components, `jones=(1, 0)` in its
 `SpatialPulse`.
 
-**The Fresnel interface.** {py:class}`~solprop.coupling.elements.PlanarInterface`
-applies $t_E=2n_1/(n_1+n_2)$ per frequency, with power transmission
-$T=(n_2/n_1)|t_E|^2$ and the reflected $R=|r_E|^2$ reported as loss; $R+T=1$. It is
-the normal-incidence model: oblique columns' departure from $T$ is reported as
-approximation error. The output plane is in the second medium, so applying the same
-factor twice -- in an element and again in a launch -- is refused.
+**The interface between two media.** {py:class}`~solprop.coupling.elements.PlanarInterface`
+takes the plane from one isotropic medium into another. Each plane wave keeps its frequency
+and its transverse wave vector $\mathbf q$, so it refracts by Snell's law; the `model` says
+what its amplitude does (SEP 62 §4.3 and §4.4).
+
+- `"normal"`, the default, applies $t_E=2n_1/(n_1+n_2)$ per frequency to every wave, with
+  the power transmission $T=(n_2/n_1)|t_E|^2$ and the reflected $R=|r_E|^2$ reported as
+  loss; $R+T=1$. An oblique wave's departure from $T$ is reported as approximation error.
+- `"fresnel"` applies to each wave its own coefficients, with $\theta_1$ and $\theta_2$ its
+  angles in the two media:
+
+  $$
+  t_s=\frac{2n_1\cos\theta_1}{n_1\cos\theta_1+n_2\cos\theta_2},\qquad
+  t_p=\frac{2n_1\cos\theta_1}{n_2\cos\theta_1+n_1\cos\theta_2}.
+  $$
+
+  This is exact. The reflected energy is the loss, total reflection included.
+- `"reflectionless"` refracts each wave and keeps its flux, as an ideal coating would. It
+  reflects only what is beyond the critical angle.
+
+Steep light makes the default wrong, and not only by a little: from glass ($n=1.5$) into
+air, p-polarised light at 20° in the glass comes out with 1.05 times the energy it had, and
+at 30° with 1.26 times. The report estimates the error as `oblique_departure`, a share of the
+input: how far the energy of each plane wave's s and p part departs from $1-R$, added in
+magnitude, since in a round beam the two cancel in the energy but not in the field. Where
+the warning begins, the estimate is within about 25 % of the true error between glass and
+air, and within about a factor of 2 at a high contrast of index. Above 1 % an
+{py:class}`~solprop.exceptions.ObliqueInterfaceWarning` names `model="fresnel"`. For a p beam
+from glass into air that begins near 7° in the glass. The default also warns where all the
+light is evanescent in the first medium and energy comes out of none.
+
+The two oblique models need a Cartesian or line plane: a radial one cannot hold the
+difference between s and p, and keeps the default. On a Cartesian plane a one-component beam
+gains its second component, because a wave off the grid's axes holds s and p at once; a run
+that continues the plane must then have two components too. Their reports give
+
+- `totally_reflected`, the energy in waves beyond the critical angle, part of the loss;
+- `grazing_share`, the share of the transmitted energy within 5.7° of grazing
+  ($\cos\theta_2<0.1$). The reflectionless model is refused above $10^{-4}$, since a real
+  surface reflects most of that light, unless it is below $10^{-12}$ of the input;
+- `evanescent_share`, the share of the input, by $|\mathbf E_\perp|^2$, in waves that are
+  evanescent in the first medium. They carry no energy but could tunnel into a denser second
+  medium, which no model here describes: above the rounding of the transforms they are
+  refused, and `FreeSpace(0.0, first, band_limit=1.57)` removes them; below it they are set
+  to zero.
+
+The coefficients use the real index. A medium may absorb where there is no light, as a real
+glass does at the ends of its range; it is refused where
+$x/|\cos^2\theta|$, with $x=|\operatorname{Im}n|/\operatorname{Re}n$, averaged over the incident
+energy exceeds $10^{-4}$. One wave counts at most $8\sqrt{x}$, about what absorption changes at
+the critical angle, and at most 1. Totally reflected light counts, so a metal is refused at
+any angle. The output plane is in the second medium, so applying the same factor twice -- in
+an element and again in a launch -- is refused.
+
+```python
+import math
+
+import numpy as np
+
+from solprop.coupling import PlanarInterface
+from solprop.coupling.elements import SpatialState
+from solprop.grid import EnvelopeGrid, LineGrid
+from solprop.spatial import SpatialMedium
+
+glass, air = SpatialMedium(1.5), SpatialMedium()
+grid = EnvelopeGrid.from_limits(0.1, 800e-9, (750e-9, 850e-9), 200e-15)
+line = LineGrid(60e-6, 512)
+# A p-polarised beam at Brewster's angle in the glass, 33.7 degrees.
+k = 1.5 * 2 * math.pi / 800e-9
+beam = np.exp(-(((line.k_x + k * math.sin(math.atan(1 / 1.5))) / (0.01 * k)) ** 2))
+spectrum = np.zeros((line.n_columns, 1, grid.n_omega), complex)
+spectrum[:, 0, np.argmin(np.abs(grid.omega - grid.omega0))] = beam
+state = SpatialState(grid, line, spectrum, glass)
+report = PlanarInterface(glass, air, model="fresnel").apply(state).report
+print(f"reflected: {report.specified_loss / report.energy_in:.1e}")
+```
 
 **Spectral optics.** {py:class}`~solprop.coupling.elements.SpectralTransfer` adapts
 `Material`, `ChirpedMirror`, `GratingPair`, `PrismPair`, `TaylorPhase` and a `Chain` of

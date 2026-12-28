@@ -45,6 +45,7 @@ __all__ = [
     "ModeError",
     "NoZeroDispersionError",
     "NoiseError",
+    "ObliqueInterfaceWarning",
     "OpticsGeometryError",
     "OutputError",
     "OutputRequestError",
@@ -615,6 +616,18 @@ class SampledPeakWarning(SolpropWarning):
 
     A field-scale radial rule of few nodes (SEP 19) integrates the source but samples
     the axial peak at its innermost node; the ``on_axis_*`` statistics read the axis.
+    """
+
+
+class ObliqueInterfaceWarning(SolpropWarning):
+    """The normal-incidence coefficient of an interface is applied to steep light.
+
+    Issued by :class:`solprop.coupling.elements.PlanarInterface` with its default model
+    where that coefficient's error, estimated from the energies of the s and p parts of
+    every plane wave, exceeds 1 % of the incident energy (SEP 62 section 4.4). The
+    remedy is ``model="fresnel"``, on a Cartesian or line grid. Issued too where all the
+    light is evanescent in the first medium and the coefficient gives it energy in the
+    second.
     """
 
 

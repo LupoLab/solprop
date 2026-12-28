@@ -39,7 +39,7 @@ import warnings
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
-from typing import Literal, Protocol, runtime_checkable
+from typing import Literal, Protocol, get_args, runtime_checkable
 
 import numpy as np
 from jaxtyping import Bool, Complex, Float
@@ -58,9 +58,17 @@ from solprop.coupling.flux import (
     polarised_weights,
     transverse_squares,
 )
+from solprop.coupling.interface import (
+    InterfaceModel,
+    cross_interface,
+    interface_index,
+    normal_departure,
+    refuse_absorption,
+)
 from solprop.coupling.moves import share_outside_window
 from solprop.exceptions import (
     CouplingError,
+    ObliqueInterfaceWarning,
     OutputError,
     SlitWidthWarning,
     WindowDelayWarning,
@@ -112,6 +120,8 @@ _FRAME_TOLERANCE = 1e-12
 """Orthonormality tolerance of a local frame and of a declared direction."""
 _DELAY_WRAP = 1e-6
 """Energy share moved out of the time window above which a gap warns."""
+_OBLIQUE_DEPARTURE = 0.01
+"""Error of the normal-incidence coefficient, over the input, above which it warns."""
 _SLIT_WIDTH = 0.05
 """Relative departure of a hard slit's realised width above which it warns."""
 _SLIT_ROUNDING = 1e-6
@@ -2117,15 +2127,41 @@ def _mirror_flips(
 
 @dataclass(frozen=True, eq=False)
 class PlanarInterface:
-    r"""A plane boundary between two lossless media, at normal incidence.
+    r"""A plane boundary between two media, at right angles to the plane's axis.
 
-    Tangential E/H continuity gives :math:`t_E=2n_1/(n_1+n_2)` and
-    :math:`r_E=(n_1-n_2)/(n_1+n_2)` per frequency, with
-    :math:`T=(n_2/n_1)|t_E|^2` and :math:`R+T=1`. The factor is applied to every
-    angular column, and the departure of an oblique column's flux from the
-    normal-incidence coefficient is reported as approximation error. The output
-    plane is in `second`, so a second application of the same interface is
-    refused: a Fresnel factor is applied once.
+    Tangential E/H continuity conserves the frequency and the transverse wave vector of
+    every plane wave. The `model` says what each wave's amplitude does (SEP 62 sections
+    4.3 and 4.4):
+
+    - ``"normal"``, the default, gives every wave the coefficient of normal incidence,
+      :math:`t_E=2n_1/(n_1+n_2)` per frequency. Its loss is
+      :math:`R=(n_1-n_2)^2/(n_1+n_2)^2` of the input, and what an oblique wave does
+      otherwise is reported as approximation error. For steep light that is wrong, and
+      can come out above the input. An
+      :class:`~solprop.exceptions.ObliqueInterfaceWarning` is issued where an estimate
+      of the error exceeds 1 % of the input: ``oblique_departure`` in the diagnostics,
+      the departure of each wave's s and p energy from :math:`1-R`, added in magnitude.
+      Where the warning begins it is within about 25 % of the error between glass and
+      air, and within about a factor of 2 at a high contrast of index.
+    - ``"fresnel"`` gives each wave its own s and p coefficients, which are exact, on a
+      Cartesian or line plane. The reflected light is the loss.
+    - ``"reflectionless"`` refracts each wave at equal flux, as a perfect coating would,
+      on a Cartesian or line plane. It is refused where more than 1e-4 of the
+      transmitted light is within 5.7 degrees of grazing in `second`.
+
+    The two oblique models report the loss to total reflection, in J (J/m on a line), as
+    ``totally_reflected``, and as ``grazing_share`` and ``evanescent_share`` the share
+    of the transmitted light at a cosine below 0.1 and the share of the input that was
+    evanescent in `first`, which is set to zero, and refused above rounding. A
+    one-component Cartesian plane becomes a two-component one under them, since a wave
+    off the grid's axes mixes s and p; a receiving run needs two components then.
+
+    The coefficients use the real index. Each medium may absorb a little: it is refused
+    where :math:`x/|\cos^2\theta|`, with :math:`x=|\operatorname{Im}n|/
+    \operatorname{Re}n`, averaged over the incident light exceeds 1e-4. For one wave it
+    counts at most :math:`8\sqrt{x}`, about what absorption changes at the critical
+    angle, and at most 1. The output plane is in `second`, so a second application of
+    the same interface is refused: a Fresnel factor is applied once.
 
     Attributes
     ----------
@@ -2133,10 +2169,32 @@ class PlanarInterface:
         The incident medium; must be the plane's medium.
     second : solprop.spatial.SpatialMedium
         The transmitted medium.
+    model : {'normal', 'fresnel', 'reflectionless'}
+        The coefficients. Default ``'normal'``, the only one for a radial plane.
+
+    Raises
+    ------
+    CouplingError
+        If `model` is none of these.
+
+    Examples
+    --------
+    >>> from solprop.coupling import PlanarInterface
+    >>> from solprop.spatial import SpatialMedium
+    >>> PlanarInterface(SpatialMedium(), SpatialMedium(1.5), model="fresnel").model
+    'fresnel'
     """
 
     first: SpatialMedium
     second: SpatialMedium
+    model: InterfaceModel = "normal"
+
+    def __post_init__(self) -> None:
+        """Refuse a model that is not one."""
+        models = get_args(InterfaceModel.__value__)
+        if self.model not in models:
+            msg = f"model must be one of {models!r}, got {self.model!r}"
+            raise CouplingError(msg)
 
     def apply(self, state: SpatialState) -> ElementResult:
         """Transmit the plane through the interface.
@@ -2154,7 +2212,16 @@ class PlanarInterface:
         Raises
         ------
         CouplingError
-            If the plane is not in `first` or either medium is lossy.
+            If the plane is not in `first`, a medium absorbs the light or has no
+            positive real index where it is, or, under an oblique model, the plane is
+            radial or holds evanescent light, or the reflectionless model would send
+            light out close to grazing.
+
+        Warns
+        -----
+        ObliqueInterfaceWarning
+            If the estimated error of the default model exceeds 1 % of the input, or
+            all the light is evanescent in `first` and some comes out in `second`.
         """
         grid = state.grid
         if not _same_medium(state.medium, self.first, grid):
@@ -2163,33 +2230,99 @@ class PlanarInterface:
                 "is applied once, at the declared interface"
             )
             raise CouplingError(msg)
-        band = _band(grid)
-        first = _index(self.first, grid)[band]
-        second = _index(self.second, grid)[band]
-        for values in (first, second):
-            if np.any(np.abs(np.imag(values)) > 1e-12 * np.real(values)):
-                msg = "the normal-incidence interface model is for lossless media"
-                raise CouplingError(msg)
-        n_1, n_2 = np.real(first), np.real(second)
+        if self.model != "normal" and isinstance(state.space, RadialGrid):
+            msg = (
+                f"the {self.model} interface needs a plane on a Cartesian or line "
+                "grid: a radial plane cannot hold the difference between s and p at an "
+                'angle. Use model="normal" on it, or build the plane on a FreeGrid'
+            )
+            raise CouplingError(msg)
+        fluxes = (
+            _flux(state),
+            SpatialFlux.resolve(grid, state.space, self.second, z=0.0),
+        )
+        measured_in = _measure(state, fluxes[0])
+        first, second = (
+            interface_index(_index(medium, grid), measured_in.spectrum, grid, side)
+            for medium, side in ((self.first, "first"), (self.second, "second"))
+        )
+        refuse_absorption(state.spectrum, fluxes[0], (first, second))
+        if self.model == "normal":
+            return self._normal(state, fluxes, np.real(first), np.real(second))
+        crossing = cross_interface(
+            state.spectrum, fluxes[0], (np.real(first), np.real(second)), self.model
+        )
+        after = state.with_spectrum(crossing.spectrum, medium=self.second)
+        report = _report(
+            f"PlanarInterface({self.model})",
+            measured_in,
+            _measure(after, fluxes[1]),
+            specified_loss=crossing.reflected,
+            extras=_Extras(
+                diagnostics={
+                    "totally_reflected": crossing.totally_reflected,
+                    "grazing_share": crossing.grazing_share,
+                    "evanescent_share": crossing.evanescent_share,
+                }
+            ),
+        )
+        return ElementResult(after, report)
+
+    def _normal(
+        self,
+        state: SpatialState,
+        fluxes: tuple[SpatialFlux, SpatialFlux],
+        n_1: Float[np.ndarray, " n_omega"],
+        n_2: Float[np.ndarray, " n_omega"],
+    ) -> ElementResult:
+        """Apply the normal-incidence coefficient to every wave, and judge its error.
+
+        - ``fluxes``: the plane's measures in the two media.
+        - ``n_1``, ``n_2``: the real indices, 1 in a bin that cannot hold light.
+        """
         transmission = 2 * n_1 / (n_1 + n_2)
-        reflectance = np.zeros(grid.n_omega)
-        reflectance[band] = ((n_1 - n_2) / (n_1 + n_2)) ** 2
-        factor = np.ones(grid.n_omega)
-        factor[band] = transmission
+        reflectance = ((n_1 - n_2) / (n_1 + n_2)) ** 2
         after = state.with_spectrum(
-            factor[None, None, :] * state.spectrum, medium=self.second
+            transmission[None, None, :] * state.spectrum, medium=self.second
         )
-        defect = (
-            float(np.max(np.abs(reflectance[band] + (n_2 / n_1) * transmission**2 - 1)))
-            if n_1.size
-            else 0.0
-        )
+        defect = np.max(np.abs(reflectance + (n_2 / n_1) * transmission**2 - 1))
+        departure = normal_departure(state.spectrum, fluxes, transmission, reflectance)
+        if departure > _OBLIQUE_DEPARTURE:
+            if math.isinf(departure):
+                msg = (
+                    "PlanarInterface: all the light is evanescent in the first medium "
+                    "and carries no energy there, yet the normal-incidence coefficient "
+                    "gives it some in the second. No model here describes light that "
+                    "tunnels: remove it first, FreeSpace(0.0, first, band_limit=1.57), "
+                    "or widen the beam"
+                )
+            else:
+                msg = (
+                    "PlanarInterface: the error of the normal-incidence coefficient is "
+                    f"estimated at {departure:.3g} of the incident energy, added up "
+                    "over the s and p parts of every plane wave: the light is too "
+                    'steep for it. Use model="fresnel", which gives each wave its own '
+                    "coefficient"
+                )
+                if isinstance(state.space, RadialGrid):
+                    msg += (
+                        ", with the plane built on a Cartesian grid (FreeGrid): a "
+                        "radial plane cannot hold the difference between s and p"
+                    )
+            warnings.warn(
+                ObliqueInterfaceWarning(msg), skip_file_prefixes=PACKAGE_FILES
+            )
         return _uniform_result(
             state,
             after,
             element="PlanarInterface(normal incidence)",
             reflected=reflectance,
-            extras=_Extras(diagnostics={"fresnel_defect": defect}),
+            extras=_Extras(
+                diagnostics={
+                    "fresnel_defect": float(defect),
+                    "oblique_departure": departure,
+                }
+            ),
         )
 
 

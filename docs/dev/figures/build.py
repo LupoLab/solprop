@@ -629,6 +629,7 @@ MODULES = {
                 "envelopes",
                 "transport",
                 "elements",
+                "interface",
                 "moves",
             ),
         ),
