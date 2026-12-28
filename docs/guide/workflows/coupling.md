@@ -42,7 +42,7 @@ tilted plate displaces it. `plane.geometry.held`, `(h_x, h_y)` in metres along t
 own axes, records a displacement that is kept out of the samples: the point $(x, y)$ of the
 window lies at $(h_x + x, h_y + y)$ from the path axis, which runs through
 `geometry.origin` along the normal, so a beam centred in its window is really $h$ off the
-axis. It is zero unless something sets it:
+axis. It is zero unless something sets it, as [a plate](#a-linear-plate) does:
 
 ```python
 from solprop.coupling import PlaneGeometry
@@ -636,6 +636,7 @@ already ([the field outside the crystal](../free-space/crystals.md#the-field-out
 | {py:class}`~solprop.coupling.elements.PolarisationTransform` | a uniform Jones matrix in the plane's local axes |
 | {py:class}`~solprop.coupling.elements.Mirror` | spectral p/s reflection and the change of frame |
 | {py:class}`~solprop.coupling.elements.PlanarInterface` | the interface between two isotropic media: the normal-incidence coefficient, or `model="fresnel"` and `"reflectionless"` for each plane wave at its own angle |
+| {py:class}`~solprop.coupling.plate.LinearPlate` | [a plate](#a-linear-plate) of a crystal or a glass, tilted or not: a waveplate, a compensator, a window |
 | {py:class}`~solprop.coupling.elements.SpectralTransfer` | any {py:mod}`solprop.optics` transfer function, or a compressor's response, acting on every sample |
 
 **Order.** The elements are applied exactly in the order given. An
@@ -719,8 +720,9 @@ $\beta_1L(1+\theta^2/2)$. That delay moves the window with the light, and the pl
 The share counts the pulse's duration, its chirp and its place in the window, so each gap of
 a chain is judged on the light as it arrives there. It does not count light that had already
 wrapped before the gap, which is taken where the window shows it, nor the ringing in time of
-an angular band that `band_limit` or `beyond_window="remove"` cuts, and other elements, a
-`SpectralTransfer` among them, are not checked.
+an angular band that `band_limit` or `beyond_window="remove"` cuts. A `LinearPlate` makes
+the same count for the delays of its two modes. Other elements, a `SpectralTransfer` among
+them, are not checked.
 
 A `frame_delay=` far from the pulse's own delay moves the whole pulse out and warns too. So does
 `transport(..., frame=...)` with a `Frame` whose `beta1` is fixed at another value. A frame for
@@ -814,7 +816,7 @@ field differs from that map's by $6\times10^{-7}$ at a 5 µm waist and $10^{-9}$
 `SpatialPulse`.
 
 **The interface between two media.** {py:class}`~solprop.coupling.elements.PlanarInterface`
-takes the plane from one isotropic medium into another. Each plane wave keeps its frequency
+takes the plane from one isotropic medium into another, both homogeneous. Each plane wave keeps its frequency
 and its transverse wave vector $\mathbf q$, so it refracts by Snell's law; the `model` says
 what its amplitude does (SEP 62 §4.3 and §4.4).
 
@@ -925,7 +927,8 @@ and $1-T$.
 **Line planes.** A plane on a {py:class}`~solprop.grid.LineGrid` is uniform in y, and
 every energy in its reports is per metre of y, J/m
 ([the line](../free-space/model.md#the-line-uniform-in-y)). `FreeSpace`, `Attenuator`,
-`PolarisationTransform`, `SpectralTransfer` and `PlanarInterface` act as on any plane;
+`PolarisationTransform`, `SpectralTransfer` and `PlanarInterface` act as on any plane, and
+so does a `LinearPlate`, which may be tilted about y only;
 the Fresnel output uses the one-dimensional kernel $\sqrt{k/2\pi iL}\,e^{ikL}
 \int E\,e^{ik(x-x')^2/2L}dx'$. A `ThinLens` is the cylindrical lens along x, an `Aperture`
 a slit or a half-plane in x, an `Alignment` tilts in x only, and a `Mirror` has its s
@@ -964,7 +967,10 @@ for:
 | warning | what has happened | what to do |
 |---|---|---|
 | {py:class}`~solprop.exceptions.ObliqueInterfaceWarning` | An interface with the default model has met light too steep for the coefficient of normal incidence: its error is estimated above 1 % of the energy. The angles and arrival times are right; the energies and the shares of s and p are not. | Use `model="fresnel"`, or `"reflectionless"` for a coated surface. A radial plane takes neither: build the beam on a line or a Cartesian grid. If the message names evanescent light, remove that light first, as it says. |
-| {py:class}`~solprop.exceptions.WindowDelayWarning` | A gap has delayed more than $10^{-6}$ of the energy past the end of the time window, and that light now appears at a wrong time. Energies, spectra and fluences are still right. Pulse shapes, durations and arrival times are not, nor is any later nonlinear run. | Use a longer time window: put the plane on one with `regrid` before the gap, as below, without repeating the run. If all the light is late together, a `frame_delay` at its arrival also does it. If you gave a `frame_delay` or a `frame=`, check that its delay is the light's. |
+| {py:class}`~solprop.exceptions.WindowDelayWarning` | A gap or a plate has delayed more than $10^{-6}$ of the energy past the end of the time window, and that light now appears at a wrong time. Energies, spectra and fluences are still right. Pulse shapes, durations and arrival times are not, nor is any later nonlinear run. | Use a longer time window: put the plane on one with `regrid` before the gap, as below, without repeating the run. If all the light is late together, a `frame_delay` at its arrival also does it. If you gave a `frame_delay` or a `frame=`, check that its delay is the light's. Behind a birefringent plate the two polarisations may lie further apart than the window is long: only a longer one holds both. |
+| {py:class}`~solprop.exceptions.WindowShiftWarning` | A plate has moved more than $10^{-4}$ of the energy sideways past the window's edge, and it has come back in at the other side. | Use a wider window. If the whole beam is displaced, `displacement="origin"` keeps the shift out of the window. A beam cut by a hard edge can warn with nothing amiss: its ringing alone reads up to $2\times10^{-4}$ on 128 nodes, and less on a finer grid. |
+| {py:class}`~solprop.exceptions.RadialPlateWarning` | A plate on a radial plane does not keep the field axisymmetric, and the radial plane has dropped the rest: the rms error of the field is above the plate's `warning_level`, $10^{-3}$. | Use a Cartesian plane, or raise `warning_level` if the error in the message will do. |
+| {py:class}`~solprop.exceptions.OffAxisWarning` | A lens, an aperture or a mask on the path axis has met a beam that lies [off it](#elements-act-about-the-path-axis), and has steered or clipped it. The result is right for that arrangement. | `Recentre()` before the element, `centre=` on the beam, or `warn_offset=False` if it is meant. |
 | {py:class}`~solprop.exceptions.OutputSpacingWarning` | An angular `output=` grid is too coarse for the angle of more than $10^{-4}$ of the light, the `output_folded_share`. The field at its nodes is right, but it is read at another angle there and by every later element. A Fresnel output reports the share and does not warn, since a coarse, distant screen is ordinary use: read its profile, and don't carry the field on from it. | Use an output at least as fine as the spacing in the message. |
 | {py:class}`~solprop.exceptions.SlitWidthWarning` | A hard slit keeps whole grid points, and the width it keeps is more than 5 % off the width asked for. The energy it passes is that of the `realised_width` in its report. | Use a finer grid, a width of a whole number of spacings, or a soft edge at least one spacing wide. |
 
@@ -1057,9 +1063,9 @@ the axis. It counts only the axes the element acts on: x for `axis="x"`, a slit 
 half-plane in x. The warning names the element that displaced the beam, if one reported it.
 Otherwise it compares the offset with the one the plane arrived with, and says that it came
 with the plane, that the elements before made it, or, where both did, how much the plane
-brought. Each element warns once in a call, and an `Alignment`'s own displacement, a deliberate move,
-draws no warning. The next call does not know what an earlier one did: to it, that
-offset came with the plane.
+brought. Each element warns once in a call, and an `Alignment`'s own displacement, a
+deliberate move, draws no warning. The next call does not know what an earlier one did: to
+it, that offset came with the plane.
 
 - `Recentre()` before the element moves the beam's centroid onto the axis and clears the held
   shift. Its report gives the move, `recentred_x` and `recentred_y`.
@@ -1096,6 +1102,109 @@ followed, _ = transport(
     plane, [ThinLens(0.1, model_error=1e-2, centre=plane.geometry.held)]
 )
 ```
+
+### A linear plate
+
+{py:class}`~solprop.coupling.plate.LinearPlate` is a waveplate, a compensator, a window or a
+tilted slab, of a crystal (`CrystalMedium` with its `orientation`) or of an isotropic
+`SpatialMedium`. It is linear: a crystal's $\chi^{(2)}$ is not used. On a Cartesian or line
+plane every plane wave is solved exactly from face to face, with refraction, birefringence,
+walk-off, dispersion and diffraction, and with the losses of bare faces under
+`face="fresnel"` (SEP 62 §4.7). `tilt=("y", angle)` turns the plate about the plane's y axis,
+and a positive angle moves the beam towards +x.
+
+```python
+import math
+
+from solprop.coupling import FieldPlane, FreeSpace, LinearPlate, PlaneGeometry
+from solprop.coupling import Recentre, ThinLens, transport
+from solprop.grid import EnvelopeGrid, LineGrid
+from solprop.pulses import GaussianPulse, SpatialPulse
+from solprop.spatial import SpatialMedium
+
+air = SpatialMedium()
+grid = EnvelopeGrid.from_limits(0.1, 800e-9, (750e-9, 850e-9), 400e-15)
+sheet = SpatialPulse(GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-3), 100e-6)
+plane = FieldPlane.from_pulse(
+    sheet, grid, PlaneGeometry(0.0), space=LineGrid(800e-6, 64), medium=air
+)
+window = LinearPlate(
+    SpatialMedium(1.5), 1e-3, outside=air, face="fresnel", tilt=("y", 0.5)
+)
+lens = ThinLens(0.1, model_error=1e-2)
+rest = FreeSpace(20e-3 - 1e-3 * math.cos(0.5), air)  # 20 mm from bench to lens
+after, report = transport(plane, [window, rest, Recentre(), lens])
+known = report.elements[0].diagnostics
+print(f"{known['side_shift_x'] * 1e6:.1f} um, {known['delay_removed'] * 1e12:.3f} ps")
+print(f"{known['transmission_slow']:.3f}, {after.geometry.z * 1e3:.3f} mm")
+```
+
+It prints a shift of 183.4 µm, a delay of 4.741 ps, a transmission of 0.948 and the lens's
+place, 20.000 mm.
+
+**Distances.** The plate goes from face to face and holds no air. Its output plane is square
+to the path and lies $d\cos\alpha$ beyond the input plane, for a thickness $d$ and a tilt
+$\alpha$; the longer path in the glass is in the phase. A plate in a gap of length $L$
+therefore stands between `FreeSpace` legs that add up to $L-d\cos\alpha$, as above. A tilted
+plate's output plane cuts through the glass on one side of the axis. The field on it is there
+the field behind the plate, continued back, and not the one inside the glass. An
+element placed so close that it would touch the real plate is not noticed.
+
+**`reference`: whose delay is removed.** A millimetre of glass delays a pulse by picoseconds,
+so the group delay and phase of one of the plate's two modes go to the plane's reference, and
+that mode stays where it was in the time window. The other one moves by the difference: 303 fs
+in 0.5 mm of calcite at 800 nm.
+
+- `"slow"` (the default) or `"fast"` takes the mode by its speed.
+- `"x"` or `"y"` takes the mode that carries the light polarised along the plane's own x or y
+  axis. It must carry at least 90 % of it, which allows the plate's axes to stand up to 18°
+  from the plane's, and is refused otherwise. Use it to keep one pulse in place through
+  several plates: light along x may be the slow mode of one plate and the fast mode of the
+  next. The axes are the plane's, which a `Mirror` turns with the beam.
+- A number is a group delay in seconds, removed with no phase. It suits a pulse that the
+  plate splits evenly, or a comparison at one fixed time.
+
+The light is the same for all of them: `plane.absolute()` with the plane's held shift.
+
+**`displacement`: what becomes of the sideways shift.** A tilted plate moves the beam aside
+and a birefringent one walks one mode off. The shift of the reference mode at the carrier is
+handled in one of three ways; the other mode, and other colours, keep their distance from it.
+
+| `displacement` | the beam in space | in the window | use it for |
+|---|---|---|---|
+| `"origin"` (default) | displaced | centred; the shift is in `geometry.held` | any shift, also one wider than the window |
+| `"window"` | displaced | displaced | a receiver that takes no [held shift](#a-plane-and-what-it-means), where the displaced beam is what is wanted |
+| `"recentre"` | on the axis | centred | optics realigned behind the plate |
+
+The first two describe the same light, and [the elements behind](#elements-act-about-the-path-axis)
+treat them alike. The third is a physical realignment. It moves the beam by the ray shift of
+the reference mode at the carrier, `recentred_x` in the report. The element `Recentre()` moves
+it by the centroid of its energy, whatever displaced it. For a glass plate the two differ by
+the spread of the shift over the colours, 0.6 nm in 186 µm for a 30 fs pulse. For a
+birefringent plate they differ by more: after 1 mm of calcite cut at 45°, with half the light
+in each mode, `"recentre"` puts the reference mode on the axis and leaves the other 106 µm
+away, and `Recentre()` puts them 53 µm to either side. A lens after the first still
+warns, since the energy is off the axis. Two plates that displace the beam in turn add their
+shifts.
+
+**Radial planes** take an untilted plate alone, and hold no shift. The field is kept
+axisymmetric, by one matrix for each ring. That is exact for a glass with reflectionless
+faces. For a birefringent plate it drops the walk-off and a part of the change of
+retardance with angle, and the report states the error as `radial_error_estimate`: it is
+$2\times10^{-6}$ for a 3 mm MgF₂ waveplate and $2\times10^{-2}$ for 0.2 mm of calcite cut
+at 45°, which warns.
+
+**What is refused.** Light that the plate cannot carry, above $10^{-4}$ of the energy in all:
+waves that would meet the other face, waves within 5.7° of grazing a reflectionless face, and
+those with only one propagating wave inside. Totally reflected light is a loss and is
+reported. Reflections between the faces are left out; `round_trip_delay_slow` says how late
+the first would be.
+
+**Memory.** The plate holds the whole output and solves in blocks. A Cartesian plane of
+256 × 256 nodes with 742 frequencies peaks at 11 GB and takes about a minute on eight threads;
+with 185 frequencies, 5.5 GB and 14 s. A line of 2304 nodes with 742 frequencies needs 1.3 GB
+and 2 s. `content_floor=1e-12` saves time, not memory: it
+leaves out the plane waves below that share of the strongest one.
 
 ## Composing simulations
 
