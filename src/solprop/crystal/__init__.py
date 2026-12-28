@@ -57,6 +57,10 @@ object that is not a medium, an orientation or a table of branches) may raise
   beams on named branches or as laboratory ``x``/``y`` fields, each requesting an
   energy (section 5.2); its realisation on a run's grid is
   :func:`solprop.translate.crystal_launch.crystal_launch_state`.
+- **The face**: :mod:`~solprop.crystal.face`, a plane face between an isotropic medium
+  and a crystal (SEP 62): :class:`~solprop.crystal.face.Face`, the medium outside it and
+  its model (:data:`~solprop.crystal.face.FaceModel`), and the module's 2 x 2 maps
+  between the equal-flux amplitudes on its two sides.
 - **The memory**: :mod:`~solprop.crystal.memory`,
   :func:`~solprop.crystal.memory.crystal_memory`, the bytes of each allocation of a run
   (:class:`~solprop.crystal.memory.CrystalMemory`), by section 6.8's arithmetic, and
@@ -115,6 +119,7 @@ from solprop.crystal.branches import (
     masked_branches,
     source_map,
 )
+from solprop.crystal.face import Face, FaceModel
 from solprop.crystal.feedback import FeedbackIndex, longitudinal_feedback_index
 from solprop.crystal.frame import CrystalFrame, frame_group_delay
 from solprop.crystal.gauge import (
@@ -181,6 +186,8 @@ __all__ = [
     "CrystalOrientation",
     "CrystalThresholds",
     "DegeneracyKeywords",
+    "Face",
+    "FaceModel",
     "FeedbackIndex",
     "ForwardBranches",
     "GaugeKeywords",

@@ -702,6 +702,7 @@ MODULES = {
                 "thresholds",
                 "frame",
                 "poynting",
+                "face",
                 "launch",
             ),
         ),
