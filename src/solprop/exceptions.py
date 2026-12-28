@@ -45,6 +45,7 @@ __all__ = [
     "ModeError",
     "NoZeroDispersionError",
     "NoiseError",
+    "ObliqueInterfaceWarning",
     "OpticsGeometryError",
     "OutputError",
     "OutputRequestError",
@@ -58,6 +59,7 @@ __all__ = [
     "RunTerminated",
     "SampledPeakWarning",
     "SignAmbiguityError",
+    "SlitWidthWarning",
     "SolpropError",
     "SolpropWarning",
     "StepperError",
@@ -71,6 +73,7 @@ __all__ = [
     "TDSEUnqualifiedModelWarning",
     "ToolsError",
     "TranslationError",
+    "WindowDelayWarning",
 ]
 
 
@@ -616,6 +619,27 @@ class SampledPeakWarning(SolpropWarning):
     """
 
 
+class ObliqueInterfaceWarning(SolpropWarning):
+    """The normal-incidence coefficient of an interface is applied to steep light.
+
+    Issued by :class:`solprop.coupling.elements.PlanarInterface` with its default model
+    where that coefficient's error, estimated from the energies of the s and p parts of
+    every plane wave, exceeds 1 % of the incident energy (SEP 62 section 4.4). The
+    remedy is ``model="fresnel"``, on a Cartesian or line grid. Where most of
+    that error comes from light that is evanescent in the first medium, to which the
+    coefficient gives energy in the second, the remedy is to remove that light first.
+    """
+
+
+class SlitWidthWarning(SolpropWarning):
+    """A hard slit on a transverse grid is not as wide as the one asked for.
+
+    It keeps whole nodes, so its width is their number times the spacing. Issued by
+    :class:`solprop.coupling.elements.Aperture` where that is more than 5 % off the
+    requested width (SEP 62 section 5.5).
+    """
+
+
 class SurrogateAreaWarning(SolpropWarning):
     """A scalar model takes a provider channel's area at a frequency nobody chose."""
 
@@ -634,3 +658,15 @@ class TDSEConsistencyWarning(SolpropWarning):
 
 class TDSEUnqualifiedModelWarning(SolpropWarning):
     """A custom haCC basis has no qualified accuracy, or lacks the current closure."""
+
+
+class WindowDelayWarning(SolpropWarning):
+    """Part of a transported beam is delayed past the end of the time window.
+
+    Light at an angle arrives later than light along the axis, by more than the one
+    delay a :class:`solprop.coupling.elements.FreeSpace` removes from the whole field.
+    Issued where a gap moves more than 1e-6 of the energy out of the time window, given
+    the light's duration and place in the window at its input, so that it appears at a
+    wrong time (SEP 62 section 5.5). The remedy is a longer window or, if
+    all the light is late together, a ``frame_delay`` at its arrival.
+    """

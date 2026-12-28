@@ -2623,3 +2623,48 @@ Withdrawn (development-process record, not a design decision).
   and H calls `modal_reference` or `reference_tables`, and does not read them from the
   record. A moving guide's sections rebuild their reference per position in the same
   way.
+
+## ADR-083 — A field plane's energy is its exact axial Poynting flux
+
+- **Status:** accepted (Chris Brahms), 2026-12-21, as Q9 and Q14 of
+  [SEP 62](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/sep-0062-faces-plates-handover.md); the rescaling of `from_pulse`
+  2026-12-28. Replaces the plane statistic of
+  [SEP 34](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0034-medium-flux.md), and nothing else of it.
+- **Context:** SEP 34 weighs each stored field component with the medium's axial
+  admittance. For the plane wave a column holds, that is exact for s light and low by
+  `cos² θ` for p light, because it leaves out `E_z = -q.E_perp/k_z`: 0.3 % at 3°, 25 % at
+  30°. A face between two media conserves the exact flux, so a ledger kept in the
+  per-component measure cannot close across one for oblique p light.
+- **Decision:**
+  - *The energy of a radial, Cartesian or line `FieldPlane`* is
+    `sum w Re(Y) (|E_perp|² + |E_z|²)`, with the complex `k_z` in an absorbing medium and
+    the azimuthal mean on a radial grid (`solprop.coupling.flux.column_flux`). The
+    transport elements report in the same flux, and `couple` follows its metrics.
+    `FieldPlane.component_energy()` keeps the per-component reading as a diagnostic.
+  - *`PlaneMetric` of kind `admittance` carries its transverse grid*, which `E_z` needs.
+    A metric without one is refused; it never falls back to the old measure. A plane
+    file holds the grid in its basis, so files written before still read back, now with
+    the exact energy.
+  - *`FieldPlane.from_pulse` meets the requested energy in the exact flux.* The beam is
+    built in the approximate measure and each bin multiplied by one real factor, the
+    square root of the ratio of the two energies of the plane as built. A factor per
+    bin, not one for the plane, because each member of a sum was scaled in the
+    approximate measure at its own frequencies.
+  - *A thin screen's certificate and the uniform Jones maps follow.* The certificate
+    bounds the change of the exact flux, its s and p defects added in magnitude, and
+    replaces the cone of [SEP 31](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/archive/sep-0031-simulation-coupling.md),
+    section 4.6. `PolarisationTransform` and `Mirror` act on equal-flux amplitudes on
+    Cartesian and line planes, so a passive matrix is passive for every wave. A plane of
+    one component keeps it where the matrix makes no y of x, and takes the x coefficient
+    alone, also passive: SEP 62's map would give it a second component of the second
+    order in the angle, which a one-component run cannot take.
+  - *Run statistics, launches and noise keep SEP 34's measure.* The scalar forward
+    equation conserves it, and its error for oblique p light is the model's.
+- **Why:** one flux for every account across a face, a plate or a hand-over, exact for
+  the field that is stored, at a cost paid once per plane and not per step.
+- **Consequences:** a run's `stats/energy` and the energy of the plane read from it differ
+  at second order in the beam's angles, `1/(k w)²` for a Gaussian beam. So do the energy
+  of a mode and of the plane it is synthesised on. A tilt changes a p beam's energy
+  slightly, and a tilt element reports that change as its approximation error. The samples
+  `from_pulse` returns change by half the same amount. `PlaneMetric("admittance", ...)`
+  needs `space=`.

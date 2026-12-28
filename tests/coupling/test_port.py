@@ -25,7 +25,7 @@ from solprop.coupling import (
 )
 from solprop.exceptions import CouplingError
 from solprop.fourier import spectrum_to_internal, spectrum_to_optics
-from solprop.grid import EnvelopeGrid
+from solprop.grid import EnvelopeGrid, RadialGrid
 from solprop.pulses import GaussianPulse
 
 LIMITS = (600e-9, 1.2e-6)
@@ -148,18 +148,22 @@ def test_same_basis_refuses_light_the_receiving_band_would_remove():
 
 def test_admittance_metrics_must_be_the_same_medium():
     grid = grid_of()
-    weights = np.ones(1)
-    gas = np.full((1, grid.n_omega), 1.0003 + 0j)
-    port = port_of(
-        metric=PlaneMetric("admittance", admittance=gas, weights=weights, scale=2.0)
-    )
-    same = PlaneMetric("admittance", admittance=gas.copy(), weights=weights, scale=2.0)
-    assert port.accepts(dataclasses.replace(port, metric=same)) is None
-    for metric in (
-        PlaneMetric("admittance", admittance=gas * 1.0001, weights=weights, scale=2.0),
-        PlaneMetric("admittance", admittance=gas, weights=weights, scale=1.0),
-    ):
-        assert port.accepts(dataclasses.replace(port, metric=metric)) is not None
+    gas = np.full((2, grid.n_omega), 1.0003 + 0j)
+
+    def metric(admittance, scale=2.0):
+        """Return a metric of two radial columns with unit weights."""
+        return PlaneMetric(
+            "admittance",
+            admittance=admittance,
+            weights=np.ones(2),
+            scale=scale,
+            space=RadialGrid(1e-4, 2),
+        )
+
+    port = port_of(metric=metric(gas))
+    assert port.accepts(dataclasses.replace(port, metric=metric(gas.copy()))) is None
+    for other in (metric(gas * 1.0001), metric(gas, scale=1.0)):
+        assert port.accepts(dataclasses.replace(port, metric=other)) is not None
 
 
 def test_ports_and_launches_refuse_malformed_parts():

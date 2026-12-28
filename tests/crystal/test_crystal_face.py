@@ -90,13 +90,13 @@ def _columns(n_a: float) -> tuple[np.ndarray, np.ndarray]:
     return (size * np.cos(phi)).ravel(), (size * np.sin(phi)).ravel()
 
 
-def _full_basis(permittivity, q_x, q_y):
+def _full_basis(permittivity, q_x, q_y, omega=OMEGA):
     """The eigensolver's forward and backward pairs, each flux-normalised to +-unit.
 
     Independent of the package's Ritz step: numpy's eig on K, classified by the sign
     of the flux and scaled to ``psi^H G psi / 4 = +-eps0 c / 2``.
     """
-    k, _ = berreman_matrices(permittivity, np.full(q_x.shape, OMEGA), q_x, q_y)
+    k, _ = berreman_matrices(permittivity, np.full(q_x.shape, omega), q_x, q_y)
     _, vectors = np.linalg.eig(k)
     flux = (
         np.einsum("...ia,ij,...ja->...a", vectors.conj(), FLUX_FORM, vectors).real / 4

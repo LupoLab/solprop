@@ -37,16 +37,17 @@ from dataclasses import dataclass, field
 from typing import Literal, cast
 
 import numpy as np
-from jaxtyping import Complex, Float
+from jaxtyping import Complex, Float, Inexact
 
 from solprop import fourier
 from solprop._identity import canonical_digest
 from solprop._process import host_blas
 from solprop.adiabatic import AdiabaticAdmission
 from solprop.constants import EPS0, C
+from solprop.coupling.flux import column_flux, per_component_flux
 from solprop.coupling.models import ScalarModeBasis
 from solprop.exceptions import CouplingError, PulseError
-from solprop.grid import FreeGrid, RadialGrid, TimeGrid
+from solprop.grid import FreeGrid, LineGrid, RadialGrid, TimeGrid
 from solprop.modes.protocol import Mode
 from solprop.modes.slab import PlanarGrid
 from solprop.spatial import FluxSide, SpatialFlux, SpatialMedium
@@ -645,8 +646,10 @@ class PlaneMetric:
     ==============  ==============================================================
     ``identity``    ``e_k sum |s|^2``: ordinary true-power coefficients
     ``dense``       ``e_k s_k^H Q_k s_k``: a general basis Gram, optics convention
-    ``admittance``  ``scale e_k sum_j v_j Re(Y_jk) |s_jk|^2``: a spatial plane's
-                    axial admittance ``Y = c k_z / omega`` (SEP 34)
+    ``admittance``  ``scale e_k sum_j v_j Re(Y_jk) (|s_jk|^2 + |s_z,jk|^2)``: a
+                    spatial plane's axial Poynting flux, with the admittance ``Y =
+                    c k_z / omega`` and the axial field ``s_z = -q . s / k_z`` of
+                    each column (:func:`solprop.coupling.flux.column_flux`)
     ``unknown``     no energy can be formed; `reason` says why
     ==============  ==============================================================
 
@@ -674,11 +677,14 @@ class PlaneMetric:
         on another temporal grid.
     reason : str, optional
         Why an ``unknown`` metric is unknown.
+    space : solprop.grid.RadialGrid, solprop.grid.FreeGrid or None, optional
+        The transverse grid of the columns, whose wave vectors give the axial field;
+        exactly for ``admittance``.
 
     Raises
     ------
     CouplingError
-        If the arrays present are not the ones `kind` names, or an unknown metric
+        If the parts present are not the ones `kind` names, or an unknown metric
         gives no reason.
     """
 
@@ -689,18 +695,19 @@ class PlaneMetric:
     scale: float = 1.0
     flux: SpatialFlux | None = None
     reason: str = ""
+    space: RadialGrid | FreeGrid | None = None
 
     def __post_init__(self) -> None:
-        """Own the arrays and check they are the ones the kind names."""
+        """Own the arrays and check the parts are the ones the kind names."""
         wanted = {
             "identity": (),
             "dense": ("matrix",),
-            "admittance": ("admittance", "weights"),
+            "admittance": ("admittance", "weights", "space"),
             "unknown": (),
         }
         present = tuple(
             name
-            for name in ("matrix", "admittance", "weights")
+            for name in ("matrix", "admittance", "weights", "space")
             if getattr(self, name) is not None
         )
         if present != wanted[self.kind]:
@@ -732,12 +739,15 @@ class PlaneMetric:
         PlaneMetric
             The ``admittance`` metric, keeping `flux`.
         """
+        space = flux.space
         return cls(
             "admittance",
             admittance=flux.admittance(),
-            weights=flux.space.spectral_weights,
+            weights=space.spectral_weights,
             scale=flux.energy_scale,
             flux=flux,
+            # A planar grid's slab amplitudes have no E_z here: left out, and refused.
+            space=None if isinstance(space, PlanarGrid) else space,
         )
 
     @classmethod
@@ -792,12 +802,15 @@ class PlaneMetric:
             admittance=admittance.astype(np.complex128),
             weights=space.spectral_weights,
             scale=0.5 * EPS0 * C,
+            space=space,
         )
 
     def spectral_energy(
         self, samples: Complex[np.ndarray, "n_modes n_pol n_omega"], grid: TimeGrid
     ) -> Float[np.ndarray, " n_omega"]:
         """Return the energy each bin carries through the plane, J.
+
+        A spatial plane's is its axial Poynting flux, the axial field included.
 
         Parameters
         ----------
@@ -831,14 +844,47 @@ class PlaneMetric:
             return bins * np.real(form)
         admittance = cast("np.ndarray", self.admittance)
         weights = cast("np.ndarray", self.weights)
+        space = cast("RadialGrid | FreeGrid", self.space)
         if admittance.shape != (samples.shape[0], samples.shape[2]):
             msg = f"admittance shape {admittance.shape} does not match {samples.shape}"
             raise CouplingError(msg)
-        density = np.sum(np.abs(samples) ** 2, axis=1)
-        return (
-            self.scale
-            * bins
-            * np.sum(weights[:, None] * np.real(admittance) * density, axis=0)
+        density = column_flux(samples, admittance, grid.omega, space)
+        return self.scale * bins * np.sum(weights[:, None] * density, axis=0)
+
+    def _component_energy(
+        self,
+        samples: Complex[np.ndarray, "n_modes n_pol n_omega"],
+        grid: TimeGrid,
+        admittance: Inexact[np.ndarray, "#n_modes n_omega"],
+    ) -> Float[np.ndarray, " n_omega"]:
+        """Return each bin's energy in a measure of the stored components alone, J.
+
+        - ``admittance``: the weight of ``|s|^2``: an ``admittance`` metric's own, or
+          a medium's index for the paraxial measure.
+        """
+        bins = fourier.energy_weights(grid.n_omega, grid.dt, kind=grid.kind)
+        # The column weights go first, the order of spatial_energy_spectrum's sum.
+        weighted = cast("np.ndarray", self.weights)[:, None] * admittance
+        return self.scale * bins * np.sum(per_component_flux(samples, weighted), axis=0)
+
+    def _rescaled(
+        self,
+        samples: Complex[np.ndarray, "n_modes n_pol n_omega"],
+        grid: TimeGrid,
+        admittance: Inexact[np.ndarray, "#n_modes n_omega"],
+    ) -> Complex[np.ndarray, "n_modes n_pol n_omega"]:
+        """Return samples whose energy in this metric is theirs in another, per bin.
+
+        One real factor per bin, both energies being taken on the samples as given: what
+        the window left out stays out, and overlapping pulses still interfere. A bin
+        without flux keeps its samples.
+
+        - ``admittance``: that of the other measure, as :meth:`_component_energy`'s.
+        """
+        met = self._component_energy(samples, grid, admittance)
+        exact = self.spectral_energy(samples, grid)
+        return samples * np.sqrt(
+            np.divide(met, exact, out=np.ones_like(met), where=exact > 0)
         )
 
 
@@ -1326,12 +1372,35 @@ class FieldPlane:
     def energy(self) -> float:
         """Return the physical energy crossing the plane, J.
 
+        A spatial plane's is its exact axial Poynting flux, the axial field component
+        included (SEP 62, section 4.2).
+
         Returns
         -------
         float
             The sum of :meth:`spectral_energy`; J per metre of y on a line.
         """
         return float(np.sum(self.spectral_energy()))
+
+    def component_energy(self) -> float:
+        """Return the energy the stored field components carry by themselves, J.
+
+        A diagnostic beside :meth:`energy`: SEP 34's per-component measure, which a
+        run's ``stats/energy`` takes. It leaves out the axial field component, and so
+        is low by the square of the angle for light polarised in its plane of
+        incidence. A modal plane has no such component, and this is its energy.
+
+        Returns
+        -------
+        float
+            The per-component energy; J per metre of y on a line.
+        """
+        admittance = self.metric.admittance
+        if admittance is None:
+            return self.energy()
+        return float(
+            np.sum(self.metric._component_energy(self.samples, self.grid, admittance))
+        )
 
     def node_spectra(self) -> Complex[np.ndarray, "n_nodes n_pol n_omega"]:
         """Return a spatial plane's electric field at its grid's nodes.
@@ -1383,8 +1452,19 @@ class FieldPlane:
           nodes: the request is met over the beam's whole plane in the paraxial
           measure :math:`M_0 = n\varepsilon_0c\,dA/2`, in closed form, and the
           plane's metric is the axial admittance :math:`\sqrt{n^2 - (c\kappa/
-          \omega)^2}` of that index. The two measures differ by the beam's
-          obliquity, which a coupling model reports as its source-measure defect.
+          \omega)^2}` of that index.
+
+        On a :class:`~solprop.grid.LineGrid` both take the request per metre of y.
+        They treat a beam that the window cuts differently: `medium` meets the
+        request with the light on the grid, and `index` loses the light outside.
+
+        Both measures leave out the axial field component, and the second the beam's
+        obliquity too. The samples are therefore rescaled, by one real factor per
+        frequency, so that the plane's exact energy (:meth:`energy`) is what that
+        measure gives for the beam as sampled. The change is second order in the
+        beam's angles: for an untilted 800 nm beam, 1.6e-4 of the energy at a waist
+        of 10 um with `medium`. Overlapping pulses still interfere, so their plane's
+        energy need not be the sum of their requests.
 
         The exterior is zero: the closed-form beam is resolved on the grid's window.
 
@@ -1437,15 +1517,17 @@ class FieldPlane:
             flux = SpatialFlux.resolve(
                 grid, space, medium, z=geometry.z, side=geometry.side
             )
+            metric = PlaneMetric.from_flux(flux)
+            samples = fourier.spectrum_to_optics(spectrum, kind=grid.kind)
             return cls(
                 basis.kind,
-                fourier.spectrum_to_optics(spectrum, kind=grid.kind),
+                metric._rescaled(samples, grid, cast("np.ndarray", metric.admittance)),
                 grid,
                 units,
                 basis,
                 reference,
                 geometry,
-                PlaneMetric.from_flux(flux),
+                metric,
                 "zero",
                 medium,
                 provenance=provenance,
@@ -1453,7 +1535,7 @@ class FieldPlane:
         values = np.asarray(index, dtype=np.float64)
         xy = _node_positions(space)
         try:
-            sampled = incident(grid, xy, index=values)
+            sampled = incident(grid, xy, index=values, line=isinstance(space, LineGrid))
         except PulseError as error:
             raise CouplingError(str(error)) from error
         nodal = np.asarray(getattr(sampled, "field"), dtype=np.complex128)  # noqa: B009 - the pulse is duck-typed in this P module
@@ -1462,15 +1544,16 @@ class FieldPlane:
         columns = fourier.spectrum_to_optics(
             _transverse(nodal, space, inverse=False), kind=grid.kind
         )
+        metric = PlaneMetric.paraxial(space, values, grid)
         return cls(
             basis.kind,
-            columns,
+            metric._rescaled(columns, grid, values[None, :]),
             grid,
             units,
             basis,
             reference,
             geometry,
-            PlaneMetric.paraxial(space, values, grid),
+            metric,
             "zero",
             provenance=provenance,
         )
@@ -1500,6 +1583,8 @@ class FieldPlane:
         - on a radial grid ``field(r, omega)`` with ``r`` of shape ``(n_nodes,)``;
         - on a Cartesian grid ``field(x, y, omega)`` with ``x`` and ``y`` of shape
           ``(n_nodes,)``;
+        - on a line ``field(x, y, omega)`` too, with ``y`` zero: the field is taken to
+          be uniform in y, and the plane's energies are per metre of y, J/m;
 
         each returning shape ``(n_nodes, n_pol, n_bins)`` (``n_pol`` 1 for x, 2 for
         x and y) or ``(n_nodes, n_bins)`` for an x-polarised field. A raw DFT bin of
@@ -1507,14 +1592,16 @@ class FieldPlane:
         field grid and 2 on an envelope grid, whose envelope is the analytic signal.
 
         **Support and exterior.** `support` declares the field zero beyond a radius
-        (m), where it is not evaluated; without it the field is unbounded and only a
-        convergence check bounds what the window misses. The plane records
+        (m; on a line a distance ``|x|``), where it is not evaluated; without it the
+        field is unbounded and only a convergence check bounds what the window misses.
+        The plane records
         (:class:`AnalyticRecord`) the relative change of its energy when the window
         is doubled at the same spacing (the domain check) and when the spacing is
-        halved in the same window (the resolution check), so a coupling counts both
-        as numerical error rather than assuming a crop is the whole beam. `exterior`
-        is what the record says beyond the window: ``'zero'`` for a field whose
-        tails the domain check bounds, ``'unknown'`` where they are not known.
+        halved in the same window (the resolution check), on a line in x alone, so a
+        coupling counts both as numerical error rather than assuming a crop is the
+        whole beam. `exterior` is what the record says beyond the window: ``'zero'`` for
+        a field whose tails the domain check bounds, ``'unknown'`` where they are not
+        known.
 
         Parameters
         ----------
@@ -1524,8 +1611,8 @@ class FieldPlane:
             The plane.
         field : callable
             The analytic field, as above.
-        space : solprop.grid.RadialGrid or solprop.grid.FreeGrid
-            Transverse grid.
+        space : RadialGrid, FreeGrid or LineGrid
+            Transverse grid (:mod:`solprop.grid`).
         medium : solprop.spatial.SpatialMedium or None, optional
             The medium at the plane.
         index : numpy.ndarray or None, optional
@@ -1790,9 +1877,14 @@ def _node_positions(space: RadialGrid | FreeGrid) -> Float[np.ndarray, "n_nodes 
 
 
 def _extent(space: RadialGrid | FreeGrid) -> float:
-    """Return the radius of the largest centred disc inside a grid's window, m."""
+    """Return the radius of the largest centred disc inside a grid's window, m.
+
+    A line's window is bounded in x alone.
+    """
     if isinstance(space, RadialGrid):
         return float(space.hankel.radius)
+    if isinstance(space, LineGrid):
+        return float(np.max(np.abs(space.x)))
     return float(min(np.max(np.abs(space.x)), np.max(np.abs(space.y))))
 
 
@@ -1800,6 +1892,8 @@ def _enlarged(space: RadialGrid | FreeGrid) -> RadialGrid | FreeGrid:
     """Return the grid with its window doubled at the same node spacing."""
     if isinstance(space, RadialGrid):
         return RadialGrid(2.0 * space.radius, 2 * space.n_r, space.collar_fraction)
+    if isinstance(space, LineGrid):
+        return LineGrid(2.0 * space.radius_x, 2 * space.n_x, space.collar_fraction)
     return FreeGrid(
         2.0 * space.radius_x,
         2 * space.n_x,
@@ -1813,6 +1907,8 @@ def _refined(space: RadialGrid | FreeGrid) -> RadialGrid | FreeGrid:
     """Return the grid with its node spacing halved in the same window."""
     if isinstance(space, RadialGrid):
         return RadialGrid(space.radius, 2 * space.n_r, space.collar_fraction)
+    if isinstance(space, LineGrid):
+        return LineGrid(space.radius_x, 2 * space.n_x, space.collar_fraction)
     return FreeGrid(
         space.radius_x,
         2 * space.n_x,

@@ -619,6 +619,7 @@ MODULES = {
         Module(
             "coupling/",
             (
+                "flux",
                 "plane",
                 "port",
                 "remap",
@@ -628,6 +629,8 @@ MODULES = {
                 "envelopes",
                 "transport",
                 "elements",
+                "interface",
+                "moves",
             ),
         ),
         Module(
@@ -941,6 +944,7 @@ MODULES = {
                 "plane_file",
                 "scans",
                 "crystal",
+                "crystal_exit",
             ),
         ),
         Module(

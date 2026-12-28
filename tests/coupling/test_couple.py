@@ -21,6 +21,7 @@ import numpy as np
 import pytest
 from scipy.special import j0, j1, jn_zeros
 
+from builders import axial_field_excess
 from solprop import fourier
 from solprop.constants import EPS0, C
 from solprop.coupling import (
@@ -39,6 +40,7 @@ from solprop.coupling import (
     ScalarModeBasis,
     basis_identity,
     couple,
+    transport,
 )
 from solprop.coupling.coupler import (
     _contrast_items,
@@ -672,10 +674,11 @@ def test_a_capillary_radius_change_by_direct_overlap_and_by_synthesis():
     direct = couple(plane, second, model=SCALAR)
     assert direct.report.launched_energy < direct.report.incident_energy
     radial = Outcouple(RadialGrid(500e-6, 512)).apply(plane)
-    # Matched exit: the field's flux in the core gas against the modal power differs
-    # by the profiles' obliquity, n_core cos(theta) against n_eff.
+    # Matched exit: the plane's exact flux against the modal power. What is left is the
+    # wall's shift of n_eff and the synthesis window.
+    excess = axial_field_excess(plane)
     np.testing.assert_allclose(
-        np.sum(radial.synthesised), np.sum(radial.modal), rtol=1e-6
+        np.sum(radial.synthesised), np.sum(radial.modal * (1 + excess)), rtol=1e-6
     )
     through = couple(radial.plane, second, model=SCALAR)
     scale = float(np.max(np.abs(direct.launch.samples)))
@@ -1045,6 +1048,58 @@ def test_couple_refuses_unqualified_pairs_by_name(port):
     del other
 
 
+def test_a_plane_elsewhere_is_told_where_and_how_to_be_restated():
+    # Only the origins differ: each is named, and each kind's remedy is taken.
+    port = capillary().input_port()
+    away = PlaneGeometry(0.0, origin=(0.0, 0.0, 1e-3))
+    pulse = GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-6)
+    beam = FieldPlane.from_pulse(
+        SpatialPulse(pulse, 0.64 * RADIUS),
+        port.grid,
+        away,
+        space=RadialGrid(300e-6, 64),
+        medium=MEDIUM,
+    )
+    named = r"\(0\.0, 0\.0, 0\.001\).*\(0\.0, 0\.0, 0\.0\)"
+    with pytest.raises(
+        CouplingError, match=named + r".*transport\(plane, \[\], geom"
+    ) as refused:
+        couple(beam, port, model=SCALAR)
+    # The two lie on one axis, so nothing is lost by restating the plane.
+    assert "off the entrance's axis" not in str(refused.value)
+    placed, _ = transport(beam, [], geometry=port.geometry)
+    couple(placed, port, model=SCALAR)
+    modal = dataclasses.replace(
+        modal_plane(capillary(), [1.0, 0.0, 0.0, 0.0]),
+        geometry=away,
+        basis=port.basis,
+    )
+    with pytest.raises(CouplingError, match=named + r".*replace\(plane, geometry=port"):
+        couple(modal, port, model=SAME)
+    couple(dataclasses.replace(modal, geometry=port.geometry), port, model=SAME)
+
+
+@pytest.mark.parametrize(
+    ("origin", "offset"),
+    [
+        ((50e-6, 0.0, 1e-3), r"50 um along x and 0 m along y"),
+        ((0.0, -20e-6, 0.0), r"0 m along x and -20 um along y"),
+    ],
+)
+def test_a_plane_off_the_axis_is_told_what_restating_it_drops(origin, offset):
+    # Restated, a beam 50 um off the axis would enter on it.
+    port = capillary().input_port()
+    modal = dataclasses.replace(
+        modal_plane(capillary(), [1.0, 0.0, 0.0, 0.0]),
+        geometry=PlaneGeometry(0.0, origin=origin),
+        basis=port.basis,
+    )
+    with pytest.raises(
+        CouplingError, match=rf"lies {offset} off the entrance's axis.*drops"
+    ):
+        couple(modal, port, model=SAME)
+
+
 def cast_profiles_or_none(port):
     """Return a port's profiles, which may be None."""
     return port.profiles
@@ -1117,10 +1172,12 @@ def test_from_analytic_records_and_refuses(port):
     measured = FieldPlane.from_pulse(
         beam, grid, PlaneGeometry(0.0), space=space, index=index
     )
-    # The incident measure M0 holds the request; the axial flux is below it by the
-    # beam's obliquity, a few parts in 1e5 for a 30 um beam at 800 nm.
-    assert measured.energy() == pytest.approx(1e-6, rel=1e-4)
-    assert measured.energy() < 1e-6
+    # The incident measure M0 holds the request, and the samples are scaled so that the
+    # plane's energy is it, to the closed-form area against the grid's sum; the
+    # reading without E_z is below it by a few parts in 1e5 for a 30 um beam at 800 nm.
+    assert measured.energy() == pytest.approx(1e-6, rel=1e-12)
+    assert measured.component_energy() == pytest.approx(1e-6, rel=1e-4)
+    assert measured.component_energy() < measured.energy()
 
 
 def test_outcouple_refuses_what_it_does_not_model(port):

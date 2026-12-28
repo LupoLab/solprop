@@ -26,14 +26,16 @@ together with everything needed to use them:
 | `grid` | the temporal grid: field or envelope layout, time samples, the absolute frequency of every bin, the carrier |
 | `reference` | the affine reference of the stored spectrum (below) |
 | `geometry` | the plane's position, the side of a declared index jump, and its oriented right-handed transverse frame |
-| `metric` | how energy is measured there: the identity for true-power coefficients, a general basis's Gram, or the medium's axial admittance for a spatial plane ([medium flux](../free-space/flux.md)) |
+| `metric` | how energy is measured there: the identity for true-power coefficients, a general basis's Gram, or for a spatial plane the exact axial Poynting flux from the medium's axial admittance and the transverse grid ([medium flux](../free-space/flux.md#a-field-planes-energy-includes-the-axial-field)) |
 | `exterior` | whether the record is zero outside its samples or unknown there |
 | `certificate` | the scoped path certificate of a run through a gas gradient: it bounds the linear background path, not the whole nonlinear run |
 | `provenance` | the source run's configuration hash, the plane, its lineage and what was done to it |
 
 The plane owns read-only copies of its arrays, so it cannot be changed through an
 alias. `plane.energy()` is the physical energy crossing the plane in joules,
-`plane.spectral_energy()` the energy per bin.
+`plane.spectral_energy()` the energy per bin. A spatial plane's includes the axial field
+component; `plane.component_energy()` leaves it out, as the source run's `stats/energy`
+does.
 
 **The reference.** A run's spectrum is stored in its moving frame: the linear operator
 removed $R(\omega,z) = \beta_0(z) + \beta_1(z)(\omega - \omega_o)$ (the
@@ -181,10 +183,21 @@ and its identity, the reference, the geometry, the path certificate and the prov
 is not replaced.
 
 The file has its own schema version (`solprop.processing.PLANE_FILE_SCHEMA`), and a file
-of any other version is refused by name. A plane's live medium has no file form, so a plane
-holding one is refused: read the run without `source=`. That means a loaded plane cannot
-resolve its metric again on another temporal grid, and `regrid` gives it an `unknown`
-metric there. Planar planes and runs with the modified noise model are refused as
+of any other version is refused by name. A plane's live medium has no file form, so the file
+leaves it out. `couple` does not need it, but `transport` does, and so does `regrid` to
+keep the metric on another temporal grid (without it the metric there is `unknown`). Give it
+back when you load the plane:
+
+```{code-block} python
+plane = load_field_plane("exit_plane.h5", medium=SpatialMedium("Air", pressure=1.0))
+focus, report = transport(plane, [ThinLens(0.1, model_error=1e-3), FreeSpace(0.1, plane.medium)])
+```
+
+A medium other than the plane's own is refused: it must give the stored metric wherever the
+plane holds light. For the exit plane of a crystal run it is the medium behind the exit face
+([the field outside the crystal](../free-space/crystals.md#the-field-outside-the-crystal)).
+Radial, Cartesian and line planes go on from a file exactly as they do from the run.
+Planar planes and runs with the modified noise model are refused as
 `field_plane` refuses them. A recipe can't yet name a saved plane as its launch.
 
 ## Relaunching into the same basis
@@ -259,9 +272,9 @@ kept apart ([SEP 31](https://github.com/LupoLab/solprop/blob/main/docs/dev/seps/
 Hermitian E/H flux pairing $F$ of a modal basis, the Gram $G = S^\dagger MS$ of a scalar
 least-squares fit in a common measure $M$, and a representation's native power metric
 $Q$ -- the identity for ordinary true-power coefficients, a dense Gram for a declared
-general basis, the axial admittance for a spatial plane. They coincide only where a
-model establishes it, and the uncaptured energy is a physical, nonnegative loss only
-in a common positive metric. The models are:
+general basis, the exact axial Poynting flux, its axial field included, for a spatial
+plane. They coincide only where a model establishes it, and the uncaptured energy is a
+physical, nonnegative loss only in a common positive metric. The models are:
 
 | model | what it admits | what it computes |
 |---|---|---|
@@ -301,7 +314,7 @@ these items, every one a relative energy discrepancy:
 | `angular` | $[(1 - \cos\theta_*)U_{\rm cone} + U_{\rm tail}]/U$ of the incident field, and of the worst unit field in the retained target subspace; the cone term is the cone rule's allocation, about $\epsilon_m/8$ of the cone share, not a measured defect | the total |
 | `contrast` | the weak-guidance screen $\Delta = \max|n^2 - n_{\rm ref}^2|/(2n_{\rm ref}^2)$ of a solid guide; not applied to a capillary wall; a recorded pair envelope may replace it | $\epsilon_m/8$ |
 | `target metric` | $G$ (or $F$) against the target's native $Q$, whitened | $\epsilon_m/8$ |
-| `source metric` | the common measure $M_0$ against the source's native metric | $\epsilon_m/8$ |
+| `source metric` | the common measure $M_0$ against the source's native metric, bin by bin; for a spatial plane that is the net exact flux, in which s light at an angle $\theta$ weighs $\cos\theta$ and p light $1/\cos\theta$, so that the two cancel to leading order in a beam with equal shares of both, as a round one has, and not in any other | $\epsilon_m/8$ |
 | `closure` | $2\delta + \delta^2$ of the H-closure's field error $\delta$ (vector model) | $\epsilon_m/8$ |
 | `passivity` | the whitened certificate $C^\dagger Q_BC \preceq Q_A$: an apparent gain within the model's own defects is reported here, never rescaled or clipped; a larger one refuses | the total |
 | `envelope` | the recorded provider-pair envelope's allowance -- for a capillary, the discrepancy evaluated for this field -- plus the incident share of any bins outside its range | the total |
@@ -580,36 +593,40 @@ counted through its recorded envelope (above).
 
 ## Transporting a plane between planes
 
-{py:func}`~solprop.coupling.transport` carries a radial or Cartesian field
+{py:func}`~solprop.coupling.transport` carries a radial, Cartesian or line field
 plane through an ordered sequence of linear optical elements and returns the plane at
 the last element's output together with a
 {py:class}`~solprop.coupling.transport.TransportReport`. A modal plane holds guide
 coefficients, not a field on a transverse grid, and is refused: its exit field is
 synthesised first by `Outcouple`. The plane needs its medium, so a saved plane is read
-with `field_plane(run, source=simulation)`.
+with `field_plane(run, source=simulation)`. The exit plane of a crystal run has its medium
+already ([the field outside the crystal](../free-space/crystals.md#the-field-outside-the-crystal)).
 
 | element | what it does |
 |---|---|
 | {py:class}`~solprop.coupling.elements.FreeSpace` | homogeneous propagation $e^{ik_zL}$ with the exact $k_z=\sqrt{(\omega n/c)^2-\kappa^2}$, on the plane's own grid or onto another output plane |
-| {py:class}`~solprop.coupling.elements.ThinLens` | the paraxial phase screen $e^{-ik(\omega)r^2/2f(\omega)}$, with a constant or chromatic focal length |
-| {py:class}`~solprop.coupling.elements.Aperture` | the edge profile $W$ of {py:func}`~solprop.spatial.aperture_profile` on a circle, or on the [other outlines](../results/statistics.md#aperture-shapes) of the in-run aperture statistics on a Cartesian plane, with their weighting |
+| {py:class}`~solprop.coupling.elements.ThinLens` | the paraxial phase screen $e^{-ik(\omega)r^2/2f(\omega)}$, with a constant or chromatic focal length; `axis="x"` is the cylindrical lens $e^{-ik(\omega)x^2/2f(\omega)}$, which focuses along x, and `axis="y"` the one along y |
+| {py:class}`~solprop.coupling.elements.Aperture` | the edge profile $W$ of {py:func}`~solprop.spatial.aperture_profile` on a circle, or on the [other outlines](../results/statistics.md#aperture-shapes) of the in-run aperture statistics on a Cartesian plane, with their weighting; or a slit, `shape="slit", extent=D_x` |
 | {py:class}`~solprop.coupling.elements.TransmissionMask` | a complex field transmission $T(x, y, \omega)$, as a function or as samples |
-| {py:class}`~solprop.coupling.elements.Alignment` | a lateral displacement and a tilt of a Cartesian field |
+| {py:class}`~solprop.coupling.elements.Alignment` | a lateral displacement and a tilt of a Cartesian or line field |
+| {py:class}`~solprop.coupling.elements.Attenuator` | a neutral loss: a power fraction $T(\omega)$, a number or a function, applied as $\sqrt T$ |
 | {py:class}`~solprop.coupling.elements.PolarisationTransform` | a uniform Jones matrix in the plane's local axes |
 | {py:class}`~solprop.coupling.elements.Mirror` | spectral p/s reflection and the change of frame |
-| {py:class}`~solprop.coupling.elements.PlanarInterface` | the normal-incidence Fresnel interface between two lossless media |
+| {py:class}`~solprop.coupling.elements.PlanarInterface` | the interface between two isotropic media: the normal-incidence coefficient, or `model="fresnel"` and `"reflectionless"` for each plane wave at its own angle |
 | {py:class}`~solprop.coupling.elements.SpectralTransfer` | any {py:mod}`solprop.optics` transfer function, or a compressor's response, acting on every sample |
 
 **Order.** The elements are applied exactly in the order given. An
 {py:class}`~solprop.optics.Chain` or any other known transfer function may stand in the
 sequence directly: it is one frequency-only block, its factors commute among
 themselves, and it is never moved past focusing, clipping, propagation or a Jones map.
-Every element reports its input and output energies in joules (the axial Poynting flux
-of the medium, [medium flux](../free-space/flux.md)), the per-frequency spectra of both,
+Every element reports its input and output energies in joules (the exact axial Poynting
+flux, [medium flux](../free-space/flux.md#a-field-planes-energy-includes-the-axial-field)), the per-frequency spectra of both,
 the declared loss, any intentional removal and the signed approximation error that
-closes its ledger. The report of the sequence chains them: each element's input energy
-is the previous one's output, losses add in joules, and broadband efficiencies are never
-multiplied. A source plane's path certificate is carried as its own item,
+closes its ledger. Its diagnostics give the same two energies without the axial field
+component, `per_component_in` and `per_component_out`, the reading of
+`plane.component_energy()`. The report of the sequence chains them: each element's input
+energy is the previous one's output, losses add in joules, and broadband efficiencies are
+never multiplied. A source plane's path certificate is carried as its own item,
 `report.source_certificate`, because it bounds the producing run, not the transport.
 
 **The plane's record follows the field.** Each `FreeSpace` removes a frame term from the
@@ -632,10 +649,13 @@ A column at angle θ moves its rays by $L\tan\theta$; content whose rays would l
 window wraps back, which is the same as sampling the propagator's phase below its
 Nyquist rate, and is refused beyond `sampling_tolerance`. `beyond_window="remove"`
 declares the removal of that angular band instead, and the removed energy is reported.
-Significant nonpropagating content is refused too, or removed explicitly with
-`band_limit=`. The ray test does not see a field that has already spread into the
-window's outer band (the declared collar, or the outer tenth of each half-width), where
-the representation wraps or reflects it; a propagated field whose share there exceeds
+Significant nonpropagating content is refused too, and any at all over a negative
+distance, along which it would grow; or it is removed explicitly with `band_limit=`. A wave
+within $10^{-6}$ of grazing in $\cos\theta$ is not counted there: its $k_z$ is zero to
+rounding, so it neither grows nor decays. The ray test does count it, since it leaves any
+window. The ray test does not see a field that has already spread into the window's outer
+band (the declared collar, or the outer tenth of each half-width), where the
+representation wraps or reflects it; a propagated field whose share there exceeds
 `edge_tolerance` (default $10^{-4}$) is refused too, and the refusal suggests a larger
 window, `beyond_window="remove"` when the removal is not yet declared, or a Fresnel
 output plane. The share is reported as `edge_share` either way. An output plane of
@@ -648,20 +668,59 @@ between them automatically:
 - `output_method="fresnel"` evaluates the paraxial Fresnel integral of the source
   samples at the output nodes. It reaches any observation window, including the far
   field; it reports its paraxial phase bound $k(\rho_{\max}+r_{\rm occ})^4/8L^3$ and
-  refuses a kernel that would alias on the source nodes.
+  refuses a kernel that would alias on the source nodes. It does not refuse a large bound:
+  read `fresnel_phase_bound`, in rad. The result is paraxial in angle and in delay. Light at
+  an angle θ lands at $L\sin\theta$ instead of $L\tan\theta$, and arrives
+  $3L\theta^4/8c$ early. At 0.1 rad over 20 mm that is 10 µm and 2.5 fs, and at 0.05 rad
+  1.3 µm and 0.16 fs.
 
 Both build their kernels in blocks; no transverse-by-transverse-by-frequency array is
 formed.
 
+**Light that leaves the time window.** One delay is removed from the whole field, but
+light at an angle θ arrives later than light along the axis, by about $L\theta^2/2c$, and
+its arrival is read modulo the time window. A beam at 0.05 rad is 417 fs late after 0.1 m.
+Every gap reports `delay_wrap_share`, the share of the energy that it moves out of the time
+window. Each column's own temporal profile, as it lies in the window at the gap's input, is
+moved and dispersed by its delay $L\,dk_z/d\omega$, at fixed transverse wave number, less the
+delay removed, and what falls outside is counted; the Fresnel output takes the delay of its
+own kernel. Above $10^{-6}$ the gap issues a
+{py:class}`~solprop.exceptions.WindowDelayWarning`. The remedy is a longer time window or, if
+all the light is late together, a `frame_delay=` at its arrival, about
+$\beta_1L(1+\theta^2/2)$. That delay moves the window with the light, and the plane's
+`reference.delay` records it.
+The share counts the pulse's duration, its chirp and its place in the window, so each gap of
+a chain is judged on the light as it arrives there. It does not count light that had already
+wrapped before the gap, which is taken where the window shows it, nor the ringing in time of
+an angular band that `band_limit` or `beyond_window="remove"` cuts, and other elements, a
+`SpectralTransfer` among them, are not checked.
+
+A `frame_delay=` far from the pulse's own delay moves the whole pulse out and warns too. So
+does `transport(..., frame=...)` with the frame of another wavelength or another medium: every
+gap then removes that frame's delay, not its own medium's. The spectrum stays exact, bin by bin. Where only the phase $kL$ is wanted, leave `frame_delay`
+out, so that the arrival delay is removed, and read `plane.absolute()`, which restores it.
+
 **The thin-screen certificate.** A lens, an aperture, a mask and a tilt are local
 electric-field screens at each frequency. A screen is exact in the local reference
-measure $U_0$, which weighs every plane wave by $\operatorname{Re} n\,\varepsilon_0 c$;
-the physical axial energy $U_Y$ weighs it by a further $\cos\theta$. With the required
-`model_error` $\epsilon_m$ and the cone $1-\cos\theta_*=\epsilon_m/8$, the defect
-$d(E)=(1-\cos\theta_*)U_{0,\rm cone}+U_{0,\rm tail}$ bounds $U_0-U_Y$ for the input
-and for the output field, and the screen is admitted only when
-$[d(E_{\rm in})+d(E_{\rm out})]/U_Y(E_{\rm in})$, plus the transform's round-trip and
-edge error, is at most $\epsilon_m$ (SEP 31 §4.6). The certificate,
+measure $U_0$, which weighs the transverse field of every plane wave by
+$\operatorname{Re} n\,\varepsilon_0 c$. The energy $U$, the exact axial flux, weighs an s
+wave at an angle $\theta$ by $\cos\theta$ of that and a p wave by $1/\cos\theta$. The
+defect
+
+$$
+d(E)=\sum\left[(1-\cos\theta)\,U_{0,s}+\left(\frac1{\cos\theta}-1\right)U_{0,p}\right],
+$$
+
+summed over the plane waves and with an evanescent wave's whole content, bounds
+$|U_0-U|$, and the screen is admitted only when
+$[d(E_{\rm in})+d(E_{\rm out})]/U(E_{\rm in})$, plus the transform's round-trip and edge
+error, is at most the required `model_error` $\epsilon_m$ (SEP 62 §4.2). The two terms are
+added although the flux changes in opposite directions: in a round beam their difference
+nearly vanishes, which says nothing of how steep the beam is. Light sent close to grazing
+counts for much more when it is p-polarised, since its flux grows without limit: a phase
+grating that puts $2\times10^{-4}$ of a beam at $\cos\theta=0.05$ has a defect of
+$1.9\times10^{-4}$ for s light and $3.9\times10^{-3}$ for p. In an absorbing medium the two
+weights are those of its complex $k_z$. The certificate,
 `report.elements[i].certificate`, applies to that one field. A screen whose phase changes
 by π or more between neighbouring nodes where the field is, or one with gain, is
 refused. An aperture's `weighting` has the meaning it has for the in-run aperture
@@ -669,6 +728,17 @@ statistics: `"amplitude"` (the default) applies $W$ to the field, so the power g
 $W^2$; `"quadrature"` takes $W$ as a power weight and applies $\sqrt W$. The
 intensity-defined aperture of SEP 31 is the `"quadrature"` case; a hard aperture is the
 same either way.
+
+A **slit**, `Aperture(0.0, model_error=..., shape="slit", extent=D_x)`, has the full width
+$D_x$ in x and no edge in y. A hard slit keeps whole nodes, so it passes the light of its
+realised width, the nodes kept times the spacing: on a 10 µm grid a 15 µm slit keeps one
+node and passes what a 10 µm slit would. The report gives `realised_width`, and a
+{py:class}`~solprop.exceptions.SlitWidthWarning` says where it is more than 5 % off the
+width asked for. The slit is half-open, $X-D_x/2\le x<X+D_x/2$, so a width of a whole
+number of spacings keeps that number of nodes wherever its centre $X$ is. Refine the grid,
+or use a soft edge at least about one grid spacing wide. A soft edge narrower than that is
+not resolved and passes the wrong share of the light, without a warning. A slit that keeps
+no node is refused.
 
 **Mirrors and Jones frames.** A mirror takes its incoming and outgoing propagation
 directions and an s axis perpendicular to both (at normal incidence the s axis
@@ -680,12 +750,132 @@ transverse pattern along p. In this convention a perfect conductor has $r_p=+1$,
 $r_s=-1$ at any incidence; coefficients calibrated in another convention are converted
 first. Two reflections restore the field and its frame.
 
-**The Fresnel interface.** {py:class}`~solprop.coupling.elements.PlanarInterface`
-applies $t_E=2n_1/(n_1+n_2)$ per frequency, with power transmission
-$T=(n_2/n_1)|t_E|^2$ and the reflected $R=|r_E|^2$ reported as loss; $R+T=1$. It is
-the normal-incidence model: oblique columns' departure from $T$ is reported as
-approximation error. The output plane is in the second medium, so applying the same
-factor twice -- in an element and again in a launch -- is refused.
+A `Mirror` or a `PolarisationTransform` holds one Jones matrix for the whole beam, and a
+wave at an angle $\theta$ to the axis has a transverse field that weighs differently in s
+and in p. On a Cartesian or line plane the matrix $J$ therefore acts on amplitudes whose
+squares are the flux:
+
+$$
+\mathbf E_\perp(\mathbf q_{\rm out})=S(\mathbf q_{\rm out})^{-1}JS(\mathbf q_{\rm in})\,
+\mathbf E_\perp(\mathbf q_{\rm in}),\qquad
+S=\frac{\hat{\mathbf q}\hat{\mathbf q}^T}{\sqrt{\cos\theta}}
++\sqrt{\cos\theta}\,\hat{\mathbf s}\hat{\mathbf s}^T
+$$
+
+in a lossless medium, with $\hat{\mathbf q}$ and $\hat{\mathbf s}$ along and across the
+wave's transverse wave vector $\mathbf q$, which a mirror reverses along p. A passive
+matrix then never raises the energy of any wave, and a unitary one keeps it: a half-wave
+plate that turns s light at 30° into p light would otherwise gain a third. The element is
+the ideal one, which treats each wave as it treats the central one; it is not a model of a
+real plate or coating at that wave's own angle. It differs from $J$ on $(E_x,E_y)$ at second
+order in the angle, and a multiple of the identity in a `PolarisationTransform` not at all.
+A perfect conductor acts exactly as $J$ alone does, except in the last (Nyquist) column of
+an axis it reverses, whose reflected direction is not on the grid; that column keeps its
+energy. A radial plane takes $J$ as it is, and so do evanescent waves, which carry no flux
+(in an absorbing medium, the waves with $\operatorname{Re}k_z^2\le0$, whose small flux the
+package does not count). A wave within $10^{-6}$ of grazing in $\cos\theta$ counts as
+evanescent, in the energies and the certificate too.
+
+A plane of one component, polarised along x, stays so when the element makes no y field of
+an x one: a retarder or a polariser along the axes, or a mirror. Its field is multiplied by
+the one coefficient, $J_{xx}$, $r_p$ or $r_s$, which never raises the energy of any wave,
+and the plane still launches a one-component run. The map above would add a y field of the
+second order in the angle, because a wave off the grid's axes holds s and p at once; the x
+field differs from that map's by $6\times10^{-7}$ at a 5 µm waist and $10^{-9}$ at 25 µm, at
+800 nm. For the full map give the plane two components, `jones=(1, 0)` in its
+`SpatialPulse`.
+
+**The interface between two media.** {py:class}`~solprop.coupling.elements.PlanarInterface`
+takes the plane from one isotropic medium into another. Each plane wave keeps its frequency
+and its transverse wave vector $\mathbf q$, so it refracts by Snell's law; the `model` says
+what its amplitude does (SEP 62 §4.3 and §4.4).
+
+- `"normal"`, the default, applies $t_E=2n_1/(n_1+n_2)$ per frequency to every wave, with
+  the power transmission $T=(n_2/n_1)|t_E|^2$ and the reflected $R=|r_E|^2$ reported as
+  loss; $R+T=1$. An oblique wave's departure from $T$ is reported as approximation error.
+- `"fresnel"` applies to each wave its own coefficients, with $\theta_1$ and $\theta_2$ its
+  angles in the two media:
+
+  $$
+  t_s=\frac{2n_1\cos\theta_1}{n_1\cos\theta_1+n_2\cos\theta_2},\qquad
+  t_p=\frac{2n_1\cos\theta_1}{n_2\cos\theta_1+n_1\cos\theta_2}.
+  $$
+
+  This is exact. The reflected energy is the loss, total reflection included.
+- `"reflectionless"` refracts each wave and keeps its flux, as an ideal coating would. It
+  reflects only what is beyond the critical angle.
+
+What a p-polarised beam of 30 µm waist keeps of its energy from glass ($n=1.5$) into air, by
+its angle in the glass:
+
+| `model` | 0° | 5° | 20° | 33.7° | use it for |
+|---|---|---|---|---|---|
+| `"normal"` | 0.960 | 0.965 | 1.051 | 1.440 | light close to the axis, and any radial plane |
+| `"fresnel"` | 0.960 | 0.961 | 0.976 | 1.000 | a bare surface, at any angle |
+| `"reflectionless"` | 1.000 | 1.000 | 1.000 | 1.000 | a surface with a good antireflection coating |
+
+33.7° is Brewster's angle. Steep light makes the default wrong, to the point of giving out
+more energy than came in. For a bare surface `"fresnel"` is never the worse choice on a line or
+Cartesian plane; the default is there because a radial plane needs it, and because earlier
+results stay as they were. The report estimates the error as `oblique_departure`, a share of the
+input: how far the energy of each plane wave's s and p part departs from $1-R$, added in
+magnitude, since in a round beam the two cancel in the energy but not in the field. Where
+the warning begins, the estimate is within about 25 % of the true error between glass and
+air, and within about a factor of 2 at a high contrast of index. Above 1 % an
+{py:class}`~solprop.exceptions.ObliqueInterfaceWarning` names `model="fresnel"`. For a p beam
+from glass into air that begins near 7° in the glass. The default gives energy to light that is
+evanescent in the first medium too, and where most of the estimate comes from such light the
+warning says so and names how to remove it.
+
+The two oblique models need a Cartesian or line plane: a radial one cannot hold the
+difference between s and p, and keeps the default. On a Cartesian plane a one-component beam
+gains its second component, because a wave off the grid's axes holds s and p at once; a run
+that continues the plane must then have two components too. Their reports give
+
+- `totally_reflected`, the energy in waves beyond the critical angle, part of the loss;
+- `grazing_share`, the share of the transmitted energy within 5.7° of grazing
+  ($\cos\theta_2<0.1$). The reflectionless model is refused above $10^{-4}$, since a real
+  surface reflects most of that light, unless it is below $10^{-12}$ of the input;
+- `evanescent_share`, the share of the input, by $|\mathbf E_\perp|^2$, in waves that are
+  evanescent in the first medium. They carry no energy but could tunnel into a denser second
+  medium, which no model here describes: above the rounding of the transforms they are
+  refused, and `FreeSpace(0.0, first, band_limit=1.57)` removes them; below it they are set
+  to zero.
+
+The coefficients use the real index. A medium may absorb where there is no light, as a real
+glass does at the ends of its range; it is refused where
+$x/|\cos^2\theta|$, with $x=|\operatorname{Im}n|/\operatorname{Re}n$, averaged over the incident
+energy exceeds $10^{-4}$. One wave counts at most $8\sqrt{x}$, about what absorption changes at
+the critical angle, and at most 1. Totally reflected light counts, so a metal is refused at
+any angle. This average is an estimate of what the neglected absorption would change, not a
+bound. For most light it is far too high. It can be too low by a factor of about 4, for steep
+p-polarised light that is totally reflected, and by up to 20 at the critical angle between
+nearly equal media. An admitted plane can therefore be wrong by a few $10^{-4}$ of its energy.
+For a beam centred on the critical angle the grid can also decide: near the limit, a line of
+one width is admitted and one slightly wider is not. The output plane is in the second medium, so applying the same factor twice -- in
+an element and again in a launch -- is refused.
+
+```python
+import math
+
+from solprop.coupling import FieldPlane, PlanarInterface, PlaneGeometry, transport
+from solprop.grid import EnvelopeGrid, LineGrid
+from solprop.pulses import GaussianPulse, SpatialPulse
+from solprop.spatial import SpatialMedium
+
+glass, air = SpatialMedium(1.5), SpatialMedium()
+grid = EnvelopeGrid.from_limits(0.1, 800e-9, (750e-9, 850e-9), 600e-15)
+pulse = GaussianPulse(wavelength=800e-9, fwhm=100e-15, energy=1e-3)
+beam = SpatialPulse(
+    pulse, 30e-6, tilt=(math.radians(20), 0.0)
+)  # the angle in the glass
+plane = FieldPlane.from_pulse(
+    beam, grid, PlaneGeometry(0.0), space=LineGrid(120e-6, 1200), medium=glass
+)
+for model in ("normal", "fresnel", "reflectionless"):  # the first one warns
+    outside, _ = transport(plane, [PlanarInterface(glass, air, model=model)])
+    print(f"{model}: {outside.energy() / plane.energy():.3f}")
+```
 
 **Spectral optics.** {py:class}`~solprop.coupling.elements.SpectralTransfer` adapts
 `Material`, `ChirpedMirror`, `GratingPair`, `PrismPair`, `TaylorPhase` and a `Chain` of
@@ -697,6 +887,92 @@ negative material length or an inverse mirror phase is flagged as a reconstructi
 not a passive element. A callable that is not a known optics element states its
 calibration with
 {py:class}`~solprop.coupling.elements.SpectralCalibration`.
+
+**Attenuators.** {py:class}`~solprop.coupling.elements.Attenuator` multiplies the field
+by $\sqrt{T(\omega)}$, alike in both polarisations and at every node, with no phase or
+delay; the energy it takes is reported as its specified loss. It is a neutral filter, or
+one output of a beam splitter: the two outputs are two calls on the same plane, with $T$
+and $1-T$.
+
+**Line planes.** A plane on a {py:class}`~solprop.grid.LineGrid` is uniform in y, and
+every energy in its reports is per metre of y, J/m
+([the line](../free-space/model.md#the-line-uniform-in-y)). `FreeSpace`, `Attenuator`,
+`PolarisationTransform`, `SpectralTransfer` and `PlanarInterface` act as on any plane;
+the Fresnel output uses the one-dimensional kernel $\sqrt{k/2\pi iL}\,e^{ikL}
+\int E\,e^{ik(x-x')^2/2L}dx'$. A `ThinLens` is the cylindrical lens along x, an `Aperture`
+a slit or a half-plane in x, an `Alignment` tilts in x only, and a `Mirror` has its s
+axis along x or y. What would end the uniformity in y is refused: any other aperture, a
+tilt or a lens in y, and a `TransmissionMask`, whose dependence on y the line could not
+see. `couple` takes a line plane only into a line run on the identical grid, and
+`Outcouple` does not synthesise a guide's exit onto a line.
+
+```python
+import numpy as np
+
+from solprop.coupling import Aperture, Attenuator, FieldPlane, FreeSpace, PlaneGeometry
+from solprop.coupling import ThinLens, transport
+from solprop.grid import EnvelopeGrid, LineGrid
+from solprop.pulses import GaussianPulse, SpatialPulse
+from solprop.spatial import SpatialMedium
+
+grid = EnvelopeGrid.from_limits(0.1, 800e-9, (750e-9, 850e-9), 200e-15)
+air = SpatialMedium()
+sheet = SpatialPulse(GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-3), 0.5e-3)
+plane = FieldPlane.from_pulse(  # 1 mJ per metre of y
+    sheet, grid, PlaneGeometry(0.0), space=LineGrid(4e-3, 512), medium=air
+)
+slit = Aperture(
+    0.0, model_error=1e-2, shape="slit", extent=1e-3, edge=0.1e-3, kind="tanh"
+)
+focus, report = transport(
+    plane, [Attenuator(0.5), slit, ThinLens(0.5, model_error=1e-3), FreeSpace(0.5, air)]
+)
+print(report.energy_in, report.energy_out)  # J/m
+```
+
+**What the warnings mean.** Each comes with a result, which is not quite what was asked
+for:
+
+| warning | what has happened | what to do |
+|---|---|---|
+| {py:class}`~solprop.exceptions.ObliqueInterfaceWarning` | An interface with the default model has met light too steep for the coefficient of normal incidence: its error is estimated above 1 % of the energy. The angles and arrival times are right; the energies and the shares of s and p are not. | Use `model="fresnel"`, or `"reflectionless"` for a coated surface. A radial plane takes neither: build the beam on a line or a Cartesian grid. If the message names evanescent light, remove that light first, as it says. |
+| {py:class}`~solprop.exceptions.WindowDelayWarning` | A gap has delayed more than $10^{-6}$ of the energy past the end of the time window, and that light now appears at a wrong time. Energies, spectra and fluences are still right. Pulse shapes, durations and arrival times are not, nor is any later nonlinear run. | Use a longer time window: put the plane on one with `regrid` before the gap, as below, without repeating the run. If all the light is late together, a `frame_delay` at its arrival also does it. If you gave a `frame_delay` or a `frame=`, check that its delay is the light's. |
+| {py:class}`~solprop.exceptions.SlitWidthWarning` | A hard slit keeps whole grid points, and the width it keeps is more than 5 % off the width asked for. The energy it passes is that of the `realised_width` in its report. | Use a finer grid, a width of a whole number of spacings, or a soft edge at least one spacing wide. |
+
+A beam at 0.05 rad over 0.1 m, with each remedy:
+
+```python
+from solprop.coupling import FieldPlane, FreeSpace, PlaneGeometry, regrid, transport
+from solprop.grid import EnvelopeGrid, LineGrid
+from solprop.pulses import GaussianPulse, SpatialPulse
+from solprop.spatial import SpatialMedium
+
+air = SpatialMedium()
+short = EnvelopeGrid.from_limits(0.1, 800e-9, (750e-9, 850e-9), 500e-15)
+tilted = SpatialPulse(
+    GaussianPulse(wavelength=800e-9, fwhm=30e-15, energy=1e-3), 0.2e-3, tilt=(0.05, 0.0)
+)
+plane = FieldPlane.from_pulse(
+    tilted, short, PlaneGeometry(0.0), space=LineGrid(8e-3, 2560), medium=air
+)
+gap = FreeSpace(0.1, air)
+_, wrapped = transport(plane, [gap])  # warns
+longer = EnvelopeGrid.from_limits(0.1, 800e-9, (750e-9, 850e-9), 2e-12)
+moved, _ = regrid(plane, longer)
+_, clear = transport(moved, [gap])  # does not
+arrival = 0.1 / 299792458 * (1 + 0.05**2 / 2)  # s; beta_1 is 1/c here
+late_gap = FreeSpace(0.1, air, frame_delay=arrival)
+_, followed = transport(plane, [late_gap])  # nor does this
+for ledger in (wrapped, clear, followed):
+    print(f"{ledger.elements[0].diagnostics['delay_wrap_share']:.1e}")
+```
+
+It prints 1.0e+00, 1.3e-15 and 5.4e-12. One `frame_delay` serves one direction. Light that
+leaves at several angles, as crossed beams do, needs the longer window, unless each beam is
+[taken out and carried alone](../free-space/crystals.md#one-colour-or-one-beam).
+
+If the pulse's wings reach the absorbing edges of the short window, `regrid` asks for
+`truncate=True`, which takes the field to be zero beyond that window.
 
 **Example: a Gaussian focused by a lens.**
 
@@ -726,10 +1002,10 @@ print(focus.geometry.z, focus.energy(), report.elements[0].certificate.ratio)
 The second-moment radius at the focus is the Fourier-plane waist
 $\lambda f/\pi w_0 \approx 127$ µm to about $10^{-6}$ here (the tests hold the lens
 and the free-space output to their analytic references); the focal plane carries the
-launched microjoule less $10^{-6}$ of it. That is the lens's own axial-flux defect: the
-converging plane waves cross the plane obliquely, carrying $\cos\theta$ of their local
-measure, and the report books it as the lens's approximation error, inside its
-certificate (ratio $2.5\times10^{-4}$ against the budget of $10^{-3}$).
+launched microjoule to about $10^{-12}$ of it. The lens turns the plane waves towards the
+axis, which lowers the flux of their s parts and raises that of their p parts by
+$\theta^2/2$; in a round beam the two cancel. The certificate adds them, and its ratio is
+$1.0\times10^{-6}$ against the budget of $10^{-3}$.
 
 ## Composing simulations
 
@@ -748,6 +1024,8 @@ step control. The test suite runs every one of them as a short integrated case
 | an arbitrary analytic field into a guide | `FieldPlane.from_analytic`, a callable of the nodes and the absolute frequency; nonseparable fields (a waist that changes with frequency) are fine |
 | an arbitrary Cartesian beam into a guide | a Cartesian plane, aligned with `Alignment` (displacement and tilt) or sampled directly; a radial plane refuses anything that would break its symmetry |
 | a capillary's output at a distant plane | `Outcouple` onto a spatial grid in the exit medium, then `FreeSpace(L, medium, output=..., output_method="fresnel")` to any observation plane, the far field included |
+| a crystal's output behind a lens or at a distant plane | `crystal_exit(run, Face(medium, ...))`, then `transport` ([the field outside the crystal](../free-space/crystals.md#the-field-outside-the-crystal)) |
+| a crystal's output into a free-space run on the same grids | the exit plane, `transport(plane, [], geometry=port.geometry)` to state it in the receiving run's coordinates, then `couple` with `same_basis`; the receiving run needs two polarisation components |
 | SPM, a compressor and another capillary | the first capillary's exit, `Outcouple`, `SpectralTransfer` of an optics element or `Chain`, lenses, apertures and free space, then `couple` into the second capillary |
 
 Three things to keep in mind when chaining:
