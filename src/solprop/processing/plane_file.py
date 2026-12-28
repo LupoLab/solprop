@@ -185,8 +185,7 @@ def _plane(record: Mapping[str, object]) -> FieldPlane:
             tuple(cast("Sequence[float]", geometry["origin"])),  # pyright: ignore[reportArgumentType] - three
             tuple(cast("Sequence[float]", geometry["normal"])),  # pyright: ignore[reportArgumentType] - three
             tuple(cast("Sequence[float]", geometry["x_axis"])),  # pyright: ignore[reportArgumentType] - three
-            # A file of a release that knew of no held shift has none.
-            tuple(cast("Sequence[float]", geometry.get("held", (0.0, 0.0)))),  # pyright: ignore[reportArgumentType] - two
+            tuple(cast("Sequence[float]", geometry["held"])),  # pyright: ignore[reportArgumentType] - two
         ),
         PlaneMetric(
             metric["kind"],  # pyright: ignore[reportArgumentType] - checked
@@ -332,6 +331,10 @@ def load_field_plane(path: Path | str) -> FieldPlane:
                 )
                 raise OutputError(msg)
             record = _read(file)
+        if int(declared) == 1:
+            # A release that knew of no held shift wrote none. Schema 2 is written for a
+            # plane that holds one, so there its absence is damage.
+            cast("dict[str, object]", record["geometry"]).setdefault("held", (0.0, 0.0))
         return _plane(record)
     except (OSError, KeyError, TypeError, ValueError) as error:
         msg = f"cannot read the field-plane file {path}: {error!r}"
